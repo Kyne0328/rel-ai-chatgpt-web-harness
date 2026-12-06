@@ -110,7 +110,7 @@ fn checked_pattern(v: &Value, fold: bool) -> Option<&str> {
     (!s.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
         .is_empty()
         && s.encode_utf16().take(MAX_PATTERN + 1).count() <= MAX_PATTERN
-        && !s.chars().any(char::is_control)
+        && !s.chars().any(|c| c.is_control() && c != '\t')
         && (!fold || s.is_ascii()))
     .then_some(s)
 }
@@ -334,6 +334,29 @@ pub(crate) fn call(
 #[cfg(test)]
 mod tests {
     use super::*;
+    // A horizontal tab is a literal, within-line byte. Other control
+    // characters remain excluded even between ordinary characters.
+    #[test]
+    fn horizontal_tab_terms_can_select_exact_fields_without_widening_grants() {
+        assert_eq!(
+            checked_pattern(&json!("red\tblue"), false),
+            Some("red\tblue")
+        );
+        assert_eq!(checked_pattern(&json!("\tBLUE"), true), Some("\tBLUE"));
+        for term in [
+            "\t",
+            " \t \t",
+            "red\nblue",
+            "red\rblue",
+            "red\0blue",
+            "red\u{000b}blue",
+            "red\u{007f}blue",
+            "red\u{0085}blue",
+        ] {
+            assert_eq!(checked_pattern(&json!(term), false), None, "{term:?}");
+        }
+    }
+
     #[test]
     fn one_snapshot_deduplicates_and_clips_each_query_without_reordering() {
         let req = json!({"workspace":"owned","action":"text","mode":"compact","fixed":true,"glob":"a.txt","queries":["a","b","a"],"maxResults":1});

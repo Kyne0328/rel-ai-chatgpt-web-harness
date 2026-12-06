@@ -259,15 +259,23 @@ pub(crate) fn call(
         && count < limit
         && wire_count == count
         && files.iter().all(|p| {
-            p.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'/'))
+            // Interior ASCII spaces are already valid connector labels;
+            // they only participate in the presentation permutation here.
+            p.bytes().all(|b| {
+                b.is_ascii_alphanumeric()
+                    || matches!(b, b'_' | b'-' | b'.' | b'/')
+                    || (!local_stdio && b == b' ')
+            }) && (local_stdio
+                || p.split('/')
+                    .all(|part| !part.starts_with(' ') && !part.ends_with(' ')))
         })
     {
         files.sort_unstable_by(|a, b| {
             display_cmp(a, b, |byte| match byte {
-                b'_' => 0,
-                b'-' => 1,
-                b'.' => 2,
+                b' ' => 0,
+                b'_' => 1,
+                b'-' => 2,
+                b'.' => 3,
                 _ => byte.to_ascii_lowercase(),
             })
         });
@@ -561,6 +569,52 @@ mod tests {
                 assert!(out.get("skipped").is_none());
                 assert!(!out.to_string().contains("a.dat"));
             }
+        }
+    }
+
+    #[test]
+    fn connector_sorts_only_interior_ascii_spaces_in_complete_lists() {
+        let old = [
+            "folder one/a-a.txt",
+            "folder one/a_a.txt",
+            "folder_one/a.txt",
+        ];
+        for (local, cap, extra, expected) in [
+            (false, 8, None, vec![old[1], old[0], old[2]]),
+            (true, 8, None, old.to_vec()),
+            (false, 3, None, old.to_vec()),
+            (
+                false,
+                8,
+                Some("z /old.txt"),
+                vec![old[0], old[1], old[2], "z /old.txt"],
+            ),
+            (
+                false,
+                8,
+                Some("zé.txt"),
+                vec![old[0], old[1], old[2], "zé.txt"],
+            ),
+        ] {
+            let mut grants = paths(&old);
+            grants.extend(extra.map(str::to_owned));
+            let mut checked = Vec::new();
+            let out = call(
+                inner(&json!({"workspace":"w","includeFiles":true,"maxEntries":cap})),
+                "w",
+                &grants,
+                local,
+                |_| true,
+                |path, capture| {
+                    assert!(!capture);
+                    checked.push(path.to_owned());
+                    text_prefix(&mut &b"x"[..], 1, false)
+                },
+            )
+            .unwrap();
+            let checked_expected: Vec<_> = old.iter().copied().chain(extra).collect();
+            assert_eq!(checked, checked_expected);
+            assert_eq!(out["structuredContent"]["files"], json!(expected));
         }
     }
 

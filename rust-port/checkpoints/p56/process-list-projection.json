@@ -1,0 +1,10 @@
+{
+  "rustComponentTests": 5,
+  "isolatedStockChecks": 7,
+  "commonFactsCompared": 3,
+  "stockScope": "terminal synthetic records only",
+  "rustScope": "immutable synthetic owner/workspace snapshots",
+  "mcpRegistered": false,
+  "ownerProducerImplemented": false,
+  "noStockInputMutation": true
+}

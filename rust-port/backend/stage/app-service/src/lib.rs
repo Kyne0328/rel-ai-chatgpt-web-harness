@@ -131,6 +131,10 @@ pub mod repo_read;
 ))]
 pub mod process_runtime;
 
+// Internal projection only. There is no configured owner or runtime caller.
+#[allow(dead_code)]
+mod process_list_projection;
+
 #[cfg(unix)]
 pub mod history_upgrade;
 

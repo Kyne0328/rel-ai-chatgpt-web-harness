@@ -16,7 +16,7 @@ use syn::{
 };
 
 pub(crate) const IMPLEMENTATION: &str = "implementation";
-const IMPLEMENTATION_REFUSED: &str = "Structural implementation unavailable. Select the trait name in a plain empty same-file impl for a declared unit struct.";
+const IMPLEMENTATION_REFUSED: &str = "Structural implementation unavailable. Select the trait name in a supported same-file impl for a declared unit struct.";
 pub(crate) const ACTION: &str = "references";
 const MAX_RESULTS: usize = 1_000;
 const DEFAULT_MAX_RESULTS: usize = 200;
@@ -983,7 +983,7 @@ pub(crate) fn augment_anchored_tool(mut tool: Value) -> Value {
     schema["properties"]["action"]["enum"] =
         json!(["symbol", ACTION, DEFINITION, HOVER, TRACE, IMPLEMENTATION]);
     schema["properties"]["action"]["description"] = json!(
-        "symbol: top-level declaration; references: single-file syntactic positions; definition: structural declaration at a verified single-file use; hover: normalized function signature at a verified single-file use; trace: bounded positive same-file direct call evidence; implementation: exact same-file empty marker trait impl for a unit struct, structural fallback only."
+        "symbol: top-level declaration; references: single-file syntactic positions; definition: structural declaration at a verified single-file use; hover: normalized function signature at a verified single-file use; trace: bounded positive same-file direct call evidence; implementation: exact same-file impl for a unit struct, with no members or one matched empty &self method; structural fallback only."
     );
     schema["properties"]["path"] = json!({"type":"string","minLength":1,"maxLength":240});
     schema["properties"]["line"] = json!({"type":"integer","minimum":1,"maximum":10000000});
@@ -1003,22 +1003,42 @@ fn definition_row(path: &str, symbol: &str, source: &str, start: Point, end: Poi
         "sourceSha256":format!("{:x}", Sha256::digest(source.as_bytes()))})
 }
 
-// Permit only layout whitespace around an empty block. Syn ignores
-// comments, so also verify the source spelling before calling a block
-// empty; leave inner attributes, comments and all non-layout text out.
-fn marker_empty_block(spelling: &str, expected_header: &str) -> bool {
-    let Some((header, rest)) = spelling.split_once('{') else {
-        return false;
-    };
-    header.trim_end_matches([' ', '\t', '\r', '\n']) == expected_header
-        && rest.strip_suffix('}').is_some_and(|body| {
-            body.bytes()
-                .all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
-        })
+// Header and body spellings are checked after the bounded Rust parse.
+// In particular comments and attributes are not treated as layout because
+// the syntax tree alone may not distinguish them from an empty body.
+const IMPLEMENTATION_LAYOUT: [char; 4] = [' ', '\t', '\r', '\n'];
+
+fn implementation_block<'a>(spelling: &'a str, expected_header: &str) -> Option<&'a str> {
+    let (header, rest) = spelling.split_once('{')?;
+    if header.trim_end_matches(IMPLEMENTATION_LAYOUT) != expected_header {
+        return None;
+    }
+    Some(rest.strip_suffix('}')?.trim_matches(IMPLEMENTATION_LAYOUT))
 }
 
-// A single marker-trait impl can be observed directly in the already
-// granted file. Neither infer type resolution nor claim an LSP response.
+fn required_receiver_method(body: &str) -> Option<Option<&str>> {
+    if body.is_empty() {
+        return Some(None);
+    }
+    let name = body.strip_prefix("fn ")?.strip_suffix("(&self);")?;
+    (plain_query(name) && name != "gen").then_some(Some(name))
+}
+
+fn provided_receiver_method(body: &str) -> Option<Option<&str>> {
+    if body.is_empty() {
+        return Some(None);
+    }
+    let header = body
+        .split_once('{')?
+        .0
+        .trim_end_matches(IMPLEMENTATION_LAYOUT);
+    let name = header.strip_prefix("fn ")?.strip_suffix("(&self)")?;
+    (plain_query(name) && name != "gen" && implementation_block(body, header) == Some(""))
+        .then_some(Some(name))
+}
+
+// Observe only what is explicitly written in the one granted file:
+// a marker or a trait/impl pair with one matching, empty unit method.
 fn marker_implementation(
     workspace: &str,
     path: &str,
@@ -1042,14 +1062,12 @@ fn marker_implementation(
         let range = item.span().byte_range();
         let spelling = source.get(range.clone())?;
         match item {
-            Item::Trait(t)
-                if t.ident == symbol
-                    && t.attrs.is_empty()
-                    && visibility.iter().any(|prefix| {
-                        marker_empty_block(spelling, &format!("{prefix}trait {symbol}"))
-                    }) =>
-            {
-                declaration = Some((pos.point(range.start)?, pos.point(range.end)?));
+            Item::Trait(t) if t.ident == symbol && t.attrs.is_empty() => {
+                let body = visibility.iter().find_map(|prefix| {
+                    implementation_block(spelling, &format!("{prefix}trait {symbol}"))
+                })?;
+                let required = required_receiver_method(body)?;
+                declaration = Some((pos.point(range.start)?, pos.point(range.end)?, required));
             }
             Item::Struct(t) if t.attrs.is_empty() => {
                 let name = t.ident.to_string();
@@ -1067,26 +1085,33 @@ fn marker_implementation(
                 let (trait_path, _) = i.trait_.as_ref()?;
                 let target = simple_ident(trait_path)?;
                 let name = simple_type_ident(&i.self_ty)?.to_string();
-                if target != symbol
-                    || !marker_empty_block(spelling, &format!("impl {symbol} for {name}"))
-                    || pos.point(pos.ident_offset(target)?)? != anchor
-                {
+                if target != symbol || pos.point(pos.ident_offset(target)?)? != anchor {
                     return None;
                 }
-                marker_impl = Some((name, pos.point(range.start)?, pos.point(range.end)?));
+                let body = implementation_block(spelling, &format!("impl {symbol} for {name}"))?;
+                let provided = provided_receiver_method(body)?;
+                marker_impl = Some((
+                    name,
+                    pos.point(range.start)?,
+                    pos.point(range.end)?,
+                    provided,
+                ));
             }
             _ => return None,
         }
     }
-    let (name, start, end) = marker_impl?;
-    if name != implementor? {
+    let (name, start, end, provided) = marker_impl?;
+    let (a, b, required) = declaration?;
+    if name != implementor?
+        || required != provided
+        || required.is_some_and(|method| method == symbol || method == name)
+    {
         return None;
     }
-    let (a, b) = declaration?;
     let mut definition = definition_row(path, symbol, source, a, b);
     definition["kind"] = json!("trait");
     Some(json!({
-        "isError":false,"content":[{"type":"text","text":"Located one explicit impl for the selected marker trait in the same granted Rust file. This is structural evidence, not language-server resolution."}],
+        "isError":false,"content":[{"type":"text","text":"Located one explicit impl for the selected trait in the same granted Rust file. This is structural evidence, not language-server resolution."}],
         "structuredContent":{"ok":true,"workspace":workspace,"action":IMPLEMENTATION,"symbol":symbol,
         "definitions":[definition],"definitionCount":1,"fallbackResultKind":"symbol",
         "anchor":{"path":path,"line":anchor.line,"column":anchor.column},

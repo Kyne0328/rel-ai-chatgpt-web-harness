@@ -1,4 +1,4 @@
-//! Positive named export/import navigation for two already-granted JS
+//! Positive named export/import navigation for two already-granted JS or TS
 //! siblings. This is first-line syntactic evidence, not graph or resolution.
 use crate::released_import_impact as pair;
 use serde_json::{Map, Value, json};
@@ -7,9 +7,24 @@ use std::collections::BTreeSet;
 pub(crate) const NAME: &str = "relai_inspect";
 pub(crate) const ACTION: &str = "related";
 const ASYNC_EXPORT_PREFIX: &str = "export async function ";
+const TS_REFUSED: &str = "Related TypeScript export unavailable. One simple exact name and matching first-line typed function and named import in the two granted sibling .ts files are required.";
 const REFUSED: &str = "Related export unavailable. One simple exact symbol and a matching explicit export/import in the two granted JavaScript files are required.";
 
-pub(crate) fn tool(mut base: Value) -> Value {
+pub(crate) fn tool(base: Value) -> Value {
+    related_tool(
+        base,
+        "related: find an exact named export function header (synchronous or async) and its literal named import (including a single as alias) in the two pregranted sibling JS files. No repository ranking, graph, body excerpts, or binding resolution.",
+    )
+}
+
+pub(crate) fn typescript_tool(base: Value) -> Value {
+    related_tool(
+        base,
+        "related: locate a first-line plain exported function with explicit primitive TypeScript types and its matching first-line named import from the exact sibling .ts file. Returns only the two file and line locations, without signatures, snippets, module resolution, or execution.",
+    )
+}
+
+fn related_tool(mut base: Value, description: &str) -> Value {
     let old = base["inputSchema"].clone();
     let mut fields = old["properties"].clone();
     if let Some(actions) = fields["action"]["enum"].as_array_mut() {
@@ -24,9 +39,7 @@ pub(crate) fn tool(mut base: Value) -> Value {
             "maxResults":{"type":"number","minimum":2,"maximum":1000}}
     });
     let text = base["description"].as_str().unwrap_or_default();
-    base["description"] = json!(format!(
-        "{text} related: find an exact named export function header (synchronous or async) and its literal named import (including a single as alias) in the two pregranted sibling JS files. No repository ranking, graph, body excerpts, or binding resolution."
-    ));
+    base["description"] = json!(format!("{text} {description}"));
     base["inputSchema"] = json!({
         "type":"object","required":["workspace","action"],"properties":fields,"additionalProperties":false,
         "allOf":[{"if":{"required":["action"],"properties":{"action":{"const":ACTION}}},
@@ -82,6 +95,47 @@ fn named_function_header<'a>(bytes: &'a [u8], name: &str, prefix: &str) -> Optio
     Some(line)
 }
 
+fn plain_typescript_function_header(bytes: &[u8], name: &str) -> Option<()> {
+    fn trim(s: &str) -> &str {
+        s.trim_matches([' ', '\t'])
+    }
+    fn primitive(s: &str) -> bool {
+        matches!(
+            trim(s),
+            "number" | "string" | "boolean" | "bigint" | "symbol"
+        )
+    }
+    let line = trimmed(bytes)?;
+    let body = line
+        .strip_prefix("export function ")?
+        .strip_prefix(name)?
+        .strip_prefix('(')?;
+    let (params, return_annotation) = body.split_once(')')?;
+    let return_type = trim(
+        trim(return_annotation)
+            .strip_prefix(':')?
+            .strip_suffix('{')?,
+    );
+    if return_type != "void" && !primitive(return_type) {
+        return None;
+    }
+    if !trim(params).is_empty() {
+        let mut seen = BTreeSet::new();
+        for param in params.split(',') {
+            let (param_name, kind) = param.split_once(':')?;
+            let param_name = trim(param_name);
+            if seen.len() == 4
+                || !pair::identifier(param_name)
+                || !seen.insert(param_name)
+                || !primitive(kind)
+            {
+                return None;
+            }
+        }
+    }
+    Some(())
+}
+
 fn matches_named_import(line: &str, target_leaf: &str, symbol: &str) -> bool {
     if pair::named_literal(line.as_bytes(), target_leaf) == Some(symbol) {
         return true;
@@ -120,6 +174,8 @@ pub(crate) fn call(
     paths: &BTreeSet<String>,
     mut first_line: impl FnMut(&str) -> Option<Vec<u8>>,
 ) -> Result<Value, &'static str> {
+    let typescript = pair::advertises_typescript(paths);
+    let refused = if typescript { TS_REFUSED } else { REFUSED };
     if args
         .keys()
         .any(|k| !matches!(k.as_str(), "workspace" | "action" | "symbol" | "maxResults"))
@@ -128,19 +184,53 @@ pub(crate) fn call(
         || args
             .get("maxResults")
             .is_some_and(|v| !v.as_f64().is_some_and(|n| (2.0..=1000.0).contains(&n)))
-        || !pair::advertises(paths)
+        || (!typescript && !pair::advertises(paths))
     {
-        return Err(REFUSED);
+        return Err(refused);
     }
     let symbol = args
         .get("symbol")
         .and_then(Value::as_str)
-        .filter(|s| query(s))
-        .ok_or(REFUSED)?;
-    let a = paths.first().ok_or(REFUSED)?;
-    let b = paths.last().ok_or(REFUSED)?;
-    let a_header = first_line(a).ok_or(REFUSED)?;
-    let b_header = first_line(b).ok_or(REFUSED)?;
+        .filter(|s| query(s) && (!typescript || *s != "type"))
+        .ok_or(refused)?;
+    let a = paths.first().ok_or(refused)?;
+    let b = paths.last().ok_or(refused)?;
+    let a_header = first_line(a).ok_or(refused)?;
+    let b_header = first_line(b).ok_or(refused)?;
+    if typescript {
+        let (exporter, imported_by) = match (
+            plain_typescript_function_header(&a_header, symbol).is_some()
+                && trimmed(&b_header)
+                    .is_some_and(|line| matches_named_import(line, pair::names(a).1, symbol)),
+            plain_typescript_function_header(&b_header, symbol).is_some()
+                && trimmed(&a_header)
+                    .is_some_and(|line| matches_named_import(line, pair::names(b).1, symbol)),
+        ) {
+            (true, false) => (a, b),
+            (false, true) => (b, a),
+            _ => return Err(refused),
+        };
+        return Ok(json!({
+            "isError":false,
+            "content":[{"type":"text","text":"Exact named TypeScript export and its importer. Only the two verified file and line locations are returned."}],
+            "structuredContent":{
+                "ok":true,"workspace":workspace,"action":ACTION,"query":symbol,
+                "strategy":"explicit-typescript-named-export-import-locations","coverage":"exactGrantedSiblingPair",
+                "files":[
+                    {"path":exporter,"language":"typescript","test":pair::test_name(exporter),"line":1,
+                        "reasons":[format!("exact-symbol:{symbol}")]},
+                    {"path":imported_by,"language":"typescript","test":pair::test_name(imported_by),"line":1,
+                        "reasons":[format!("direct-named-import:{symbol}")]}
+                ],
+                "relation":{"symbol":symbol,"exportedFrom":exporter,"importedBy":imported_by,
+                    "exportLine":1,"importLine":1,"observation":"lexicalTypeScriptLocations"},
+                "matchCount":2,"truncated":false,"rankingPerformed":false,
+                "semanticResolution":false,"completeRepositoryEvidence":false,
+                "sourceReturned":false,"sourceBodyReturned":false,
+                "next":"Use the two line locations for direct review. Other files and module resolution were not inspected."
+            }
+        }));
+    }
     // Both opens are from the immutable grant; neither request nor source
     // constructs an alternative filesystem path.
     let (exporter, imported_by, export, import_bytes) =
@@ -196,6 +286,36 @@ mod tests {
             b"export function calibrate(n) { // private",
         ] {
             assert!(export_header(row, "calibrate").is_none());
+        }
+    }
+
+    #[test]
+    fn typescript_header_proves_location_without_signature() {
+        assert!(
+            plain_typescript_function_header(
+                b"export function pigment(shade: number): number {",
+                "pigment"
+            )
+            .is_some()
+        );
+        assert!(
+            plain_typescript_function_header(b"export function pigment() : void {", "pigment")
+                .is_some()
+        );
+        for row in [
+            "export function pigment(shade: number): number { return shade; }",
+            "export function pigment(shade: number = 2): number {",
+            "export function pigment(shade: number, shade: number): number {",
+            "export function pigment(shade?: number): number {",
+            "export function pigment(shade: Color): Color {",
+            "export function pigment(): number | string {",
+            "export function pigment(shade): number {",
+            "export declare function pigment(shade: number): number;",
+        ] {
+            assert!(
+                plain_typescript_function_header(row.as_bytes(), "pigment").is_none(),
+                "{row}"
+            );
         }
     }
 

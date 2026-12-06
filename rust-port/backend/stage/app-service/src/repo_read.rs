@@ -498,7 +498,9 @@ impl ReadGrant {
             let scoped = if impact::advertises(&self.paths) {
                 Some(crate::released_related_export::tool(impact::tool(architecture)))
             } else if impact::advertises_typescript(&self.paths) {
-                Some(impact::typescript_tool(architecture))
+                Some(crate::released_related_export::typescript_tool(
+                    impact::typescript_tool(architecture),
+                ))
             } else {
                 architecture
             };
