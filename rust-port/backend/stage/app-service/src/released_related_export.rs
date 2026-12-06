@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 pub(crate) const NAME: &str = "relai_inspect";
 pub(crate) const ACTION: &str = "related";
 const ASYNC_EXPORT_PREFIX: &str = "export async function ";
-const TS_REFUSED: &str = "Related TypeScript export unavailable. One simple exact name and matching first-line typed function and named import in the two granted sibling .ts files are required.";
+const TS_REFUSED: &str = "Related TypeScript export unavailable. One simple exact name and matching first-line typed declaration and named import in the two granted sibling .ts files are required.";
 const REFUSED: &str = "Related export unavailable. One simple exact symbol and a matching explicit export/import in the two granted JavaScript files are required.";
 
 pub(crate) fn tool(base: Value) -> Value {
@@ -20,7 +20,7 @@ pub(crate) fn tool(base: Value) -> Value {
 pub(crate) fn typescript_tool(base: Value) -> Value {
     related_tool(
         base,
-        "related: locate a first-line plain exported function with explicit primitive TypeScript types and its matching first-line named import from the exact sibling .ts file. Returns only the two file and line locations, without signatures, snippets, module resolution, or execution.",
+        "related: locate a first-line plain exported function with explicit primitive TypeScript types or an explicitly typed integer or boolean const, and its matching first-line named import from the exact sibling .ts file. Returns only the two file and line locations, without signatures, snippets, module resolution, or execution.",
     )
 }
 
@@ -136,6 +136,36 @@ fn plain_typescript_function_header(bytes: &[u8], name: &str) -> Option<()> {
     Some(())
 }
 
+fn typescript_scalar_const_header(bytes: &[u8], name: &str) -> bool {
+    let Some((kind, literal)) = trimmed(bytes)
+        .and_then(|line| line.strip_prefix("export const "))
+        .and_then(|tail| tail.strip_prefix(name))
+        .and_then(|tail| tail.trim_start_matches([' ', '\t']).strip_prefix(':'))
+        .and_then(|tail| tail.strip_suffix(';'))
+        .and_then(|tail| tail.split_once('='))
+    else {
+        return false;
+    };
+    // Only classify a complete primitive literal. Never expose, interpret,
+    // or resolve a value or use it to derive a path or other relationship.
+    let literal = literal.trim_matches([' ', '\t']);
+    match kind.trim_matches([' ', '\t']) {
+        "boolean" => matches!(literal, "true" | "false"),
+        "number" => {
+            let digits = literal.strip_prefix('-').unwrap_or(literal);
+            (1..=16).contains(&digits.len())
+                && (!digits.starts_with('0') || digits.len() == 1)
+                && digits.bytes().all(|byte| byte.is_ascii_digit())
+        }
+        _ => false,
+    }
+}
+
+fn typescript_declaration_header(bytes: &[u8], name: &str) -> bool {
+    plain_typescript_function_header(bytes, name).is_some()
+        || typescript_scalar_const_header(bytes, name)
+}
+
 fn matches_named_import(line: &str, target_leaf: &str, symbol: &str) -> bool {
     if pair::named_literal(line.as_bytes(), target_leaf) == Some(symbol) {
         return true;
@@ -199,10 +229,10 @@ pub(crate) fn call(
     let b_header = first_line(b).ok_or(refused)?;
     if typescript {
         let (exporter, imported_by) = match (
-            plain_typescript_function_header(&a_header, symbol).is_some()
+            typescript_declaration_header(&a_header, symbol)
                 && trimmed(&b_header)
                     .is_some_and(|line| matches_named_import(line, pair::names(a).1, symbol)),
-            plain_typescript_function_header(&b_header, symbol).is_some()
+            typescript_declaration_header(&b_header, symbol)
                 && trimmed(&a_header)
                     .is_some_and(|line| matches_named_import(line, pair::names(b).1, symbol)),
         ) {
@@ -269,6 +299,35 @@ pub(crate) fn call(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn typed_const_headers_match_only_exact_literal_declarations() {
+        for header in [
+            "export const pigment: number = 325;",
+            "export const pigment\t: number = -3;",
+            "  export const pigment: boolean = false;",
+        ] {
+            assert!(typescript_scalar_const_header(header.as_bytes(), "pigment"));
+            assert!(!typescript_scalar_const_header(header.as_bytes(), "pig"));
+        }
+        for header in [
+            "export const pigment = 3;",
+            "export let pigment: number = 3;",
+            "export const pigment: number = 01;",
+            "export const pigment: number = 3",
+            "export const pigment: number = call();",
+            "export const pigment: number = 3 + 4;",
+            "export const pigment: number = true;",
+            "export const pigment: boolean = Boolean(1);",
+            "export const pigment: number = 3; tracking();",
+            "export const pigment: string = 'unsafe';",
+        ] {
+            assert!(
+                !typescript_scalar_const_header(header.as_bytes(), "pigment"),
+                "{header}"
+            );
+        }
+    }
+
     #[test]
     fn supports_only_plain_unambiguous_export_headers() {
         let row = b"export function calibrate(n, option) {";

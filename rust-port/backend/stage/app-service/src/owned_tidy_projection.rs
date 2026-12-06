@@ -107,10 +107,10 @@ pub(crate) enum Skip {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Projection<'a> {
     scope: Scope<'a>,
-    pub(crate) created_ms: u64,
-    pub(crate) expires_ms: u64,
-    pub(crate) candidates: Vec<Candidate<'a>>,
-    pub(crate) skipped: Vec<(&'a str, Skip)>,
+    created_ms: u64,
+    expires_ms: u64,
+    candidates: Vec<Candidate<'a>>,
+    skipped: Vec<(&'a str, Skip)>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -605,5 +605,394 @@ mod tests {
             project(BASE, &a, &o, None, u64::MAX),
             Err(Withheld::Expired)
         );
+    }
+}
+
+/// Pure post-write consistency check. A future independent custodian must
+/// authenticate the scope, read back the private plan and journal, and attest
+/// stable store/record identities. This module does not perform those writes
+/// or reads, generate a plan ID, or expose a public success path.
+pub(crate) mod custody {
+    use super::{Candidate, Projection, Scope, Skip};
+
+    // Non-Serde tags for identities obtained by a cooperating local custodian.
+    // They prevent accidentally comparing a store identity to a record identity.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub(crate) struct StoreInstance(pub(crate) [u8; 32]);
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub(crate) struct RecordInstance(pub(crate) [u8; 32]);
+
+    pub(crate) struct Pending<'p, 'a> {
+        plan: &'p Projection<'a>,
+        id: &'a str,
+        store_instance: StoreInstance,
+    }
+
+    /// Exact tagged plan fields already decoded and verified by the custodian,
+    /// including that this was a regular, owner-held file at its expected name.
+    pub(crate) struct VerifiedPlanReadback<'p, 'a> {
+        pub(crate) store_instance: StoreInstance,
+        pub(crate) record_instance: RecordInstance,
+        pub(crate) scope: Scope<'a>,
+        pub(crate) id: &'a str,
+        pub(crate) private_regular: bool,
+        pub(crate) permissions: u32,
+        pub(crate) mode: &'a str,
+        pub(crate) created_ms: u64,
+        pub(crate) expires_ms: u64,
+        pub(crate) candidates: &'p [Candidate<'a>],
+        pub(crate) skipped: &'p [(&'a str, Skip)],
+    }
+
+    /// The attested journal row from the same private custody. The future
+    /// producer must bind it to the observed plan instance in its own context;
+    /// a raw stock journal row alone carries no instance proof.
+    pub(crate) struct VerifiedJournalReadback<'a> {
+        pub(crate) store_instance: StoreInstance,
+        pub(crate) plan_record_instance: RecordInstance,
+        pub(crate) scope: Scope<'a>,
+        pub(crate) id: &'a str,
+        pub(crate) kind: &'a str,
+        pub(crate) operation: &'a str,
+        pub(crate) mode: &'a str,
+        pub(crate) ok: bool,
+        pub(crate) unique_entry: bool,
+        pub(crate) paths: &'a [&'a str],
+        pub(crate) candidate_count: usize,
+    }
+
+    // No identifiers or file data appear in this error or in Debug output.
+    #[derive(Debug, PartialEq, Eq)]
+    pub(crate) struct Withheld;
+
+    fn valid_id(id: &str) -> bool {
+        if id.len() > 5 + 13 + 1 + 12 {
+            return false;
+        }
+        let Some((time, suffix)) = id.strip_prefix("tidy_").and_then(|v| v.split_once('_')) else {
+            return false;
+        };
+        !time.is_empty()
+            && time
+                .bytes()
+                .all(|b| b.is_ascii_digit() || b.is_ascii_lowercase())
+            && suffix.len() == 12
+            && suffix
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    }
+
+    impl<'p, 'a> Pending<'p, 'a> {
+        pub(crate) fn bind(
+            projected: &'p Projection<'a>,
+            exact_scope: Scope<'_>,
+            private_store: StoreInstance,
+            supplied_id: &'a str,
+            now_ms: u64,
+        ) -> Result<Self, Withheld> {
+            if projected.scope != exact_scope
+                || !valid_id(supplied_id)
+                || now_ms < projected.created_ms
+                || now_ms >= projected.expires_ms
+            {
+                return Err(Withheld);
+            }
+            Ok(Self {
+                plan: projected,
+                id: supplied_id,
+                store_instance: private_store,
+            })
+        }
+
+        /// Internal check only, not a capability or a client receipt. Run
+        /// immediately before release, with both independent owner readbacks.
+        pub(crate) fn consistent(
+            &self,
+            plan: &VerifiedPlanReadback<'_, '_>,
+            journal: &VerifiedJournalReadback<'_>,
+            now_ms: u64,
+        ) -> Result<(), Withheld> {
+            if now_ms < self.plan.created_ms
+                || now_ms >= self.plan.expires_ms
+                || plan.store_instance != self.store_instance
+                || journal.store_instance != self.store_instance
+                || plan.record_instance != journal.plan_record_instance
+                || plan.scope != self.plan.scope
+                || journal.scope != self.plan.scope
+                || plan.id != self.id
+                || journal.id != self.id
+                || !plan.private_regular
+                || plan.permissions != 0o600
+                || plan.mode != "session_untracked"
+                || plan.created_ms != self.plan.created_ms
+                || plan.expires_ms != self.plan.expires_ms
+                || plan.candidates != self.plan.candidates
+                || plan.skipped != self.plan.skipped
+                || journal.kind != "workspace_tidy_plan"
+                || journal.operation != "workspaceTidyPlan"
+                || journal.mode != "session_untracked"
+                || !journal.ok
+                || !journal.unique_entry
+                || !journal.paths.is_empty()
+                || journal.candidate_count != self.plan.candidates.len()
+            {
+                return Err(Withheld);
+            }
+            Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod custody_tests {
+    use super::{custody::*, *};
+
+    const SCOPE: Scope<'static> = Scope {
+        owner: [1; 32],
+        workspace: "sample",
+        workspace_instance: [2; 32],
+        task: "work",
+        snapshot: [3; 32],
+    };
+    const STORE: StoreInstance = StoreInstance([4; 32]);
+    const INSTANCE: RecordInstance = RecordInstance([5; 32]);
+    const ID: &str = "tidy_ke_012345abcdef";
+
+    fn draft() -> Projection<'static> {
+        const FACT: Fact<'static> = Fact {
+            path: "only.txt",
+            baseline: Baseline::Absent,
+            status: Status::Untracked,
+            claim: Claim::Exclusive,
+            current: Current::VerifiedRegular(VerifiedFile {
+                sha256: [6; 32],
+                size_bytes: 7,
+                modified_ms: 8,
+            }),
+        };
+        const MISSING: Fact<'static> = Fact {
+            path: "missing.txt",
+            current: Current::Missing,
+            ..FACT
+        };
+        const ROWS: [Fact<'static>; 2] = [FACT, MISSING];
+        let scope = SCOPE;
+        let a = Admission {
+            scope,
+            paths: &["only.txt", "missing.txt"],
+            valid_until_ms: 1000,
+        };
+        let o = Observation {
+            scope,
+            facts: &ROWS,
+            observed_ms: 199,
+            valid_until_ms: 999,
+            verified_baseline: true,
+            verified_status: true,
+            verified_claims: true,
+        };
+        project(scope, &a, &o, None, 200).unwrap()
+    }
+
+    fn store<'p>(p: &'p Projection<'static>) -> VerifiedPlanReadback<'p, 'static> {
+        VerifiedPlanReadback {
+            store_instance: STORE,
+            record_instance: INSTANCE,
+            scope: SCOPE,
+            id: ID,
+            private_regular: true,
+            permissions: 0o600,
+            mode: "session_untracked",
+            created_ms: 200,
+            expires_ms: 999,
+            candidates: &p.candidates,
+            skipped: &p.skipped,
+        }
+    }
+
+    fn journal() -> VerifiedJournalReadback<'static> {
+        VerifiedJournalReadback {
+            store_instance: STORE,
+            plan_record_instance: INSTANCE,
+            scope: SCOPE,
+            id: ID,
+            kind: "workspace_tidy_plan",
+            operation: "workspaceTidyPlan",
+            mode: "session_untracked",
+            ok: true,
+            unique_entry: true,
+            paths: &[],
+            candidate_count: 1,
+        }
+    }
+
+    #[test]
+    fn exact_both_readbacks_before_expiry() {
+        let plan = draft();
+        let p = Pending::bind(&plan, SCOPE, STORE, ID, 200).unwrap();
+        let (readback, row) = (store(&plan), journal());
+        assert_eq!(p.consistent(&readback, &row, 998), Ok(()));
+        assert_eq!(p.consistent(&readback, &row, 999), Err(custody::Withheld));
+        assert_eq!(p.consistent(&readback, &row, 199), Err(custody::Withheld));
+        assert!(Pending::bind(&plan, SCOPE, STORE, ID, 999).is_err());
+    }
+
+    #[test]
+    fn plan_id_and_scope_cannot_be_substituted() {
+        let plan = draft();
+        for bad in [
+            "tidy__012345abcdef",
+            "tidy_ke_012345abcdEF",
+            "tidy_../x_012345abcdef",
+            "tidy_ke_012345abcdef.json",
+            "tidy_ke_012345abcde",
+            "tidy_ke_012345abcdef/",
+        ] {
+            assert!(Pending::bind(&plan, SCOPE, STORE, bad, 200).is_err());
+        }
+        for other in [
+            Scope {
+                owner: [22; 32],
+                ..SCOPE
+            },
+            Scope {
+                workspace_instance: [22; 32],
+                ..SCOPE
+            },
+            Scope {
+                task: "some-other-task",
+                ..SCOPE
+            },
+            Scope {
+                snapshot: [22; 32],
+                ..SCOPE
+            },
+        ] {
+            assert!(Pending::bind(&plan, other, STORE, ID, 200).is_err());
+            let p = Pending::bind(&plan, SCOPE, STORE, ID, 200).unwrap();
+            assert_eq!(
+                p.consistent(
+                    &VerifiedPlanReadback {
+                        scope: other,
+                        ..store(&plan)
+                    },
+                    &journal(),
+                    200
+                ),
+                Err(custody::Withheld)
+            );
+            assert_eq!(
+                p.consistent(
+                    &store(&plan),
+                    &VerifiedJournalReadback {
+                        scope: other,
+                        ..journal()
+                    },
+                    200
+                ),
+                Err(custody::Withheld)
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_other_store_and_witness_from_another_plan_instance() {
+        let plan = draft();
+        let p = Pending::bind(&plan, SCOPE, STORE, ID, 200).unwrap();
+        for bad in [
+            VerifiedPlanReadback {
+                store_instance: StoreInstance([8; 32]),
+                ..store(&plan)
+            },
+            VerifiedPlanReadback {
+                record_instance: RecordInstance([9; 32]),
+                ..store(&plan)
+            },
+            VerifiedPlanReadback {
+                id: "tidy_kf_012345abcdef",
+                ..store(&plan)
+            },
+        ] {
+            assert_eq!(p.consistent(&bad, &journal(), 200), Err(custody::Withheld));
+        }
+        assert_eq!(
+            p.consistent(
+                &store(&plan),
+                &VerifiedJournalReadback {
+                    store_instance: StoreInstance([8; 32]),
+                    ..journal()
+                },
+                200
+            ),
+            Err(custody::Withheld)
+        );
+    }
+
+    #[test]
+    fn rejects_public_permissions_any_row_drift_and_unmatched_journal() {
+        let plan = draft();
+        let p = Pending::bind(&plan, SCOPE, STORE, ID, 200).unwrap();
+        let modified = [Candidate {
+            path: "only.txt",
+            file: VerifiedFile {
+                sha256: [0; 32],
+                ..plan.candidates[0].file
+            },
+        }];
+        for bad in [
+            VerifiedPlanReadback {
+                private_regular: false,
+                ..store(&plan)
+            },
+            VerifiedPlanReadback {
+                permissions: 0o644,
+                ..store(&plan)
+            },
+            VerifiedPlanReadback {
+                expires_ms: 1000,
+                ..store(&plan)
+            },
+            VerifiedPlanReadback {
+                candidates: &modified,
+                ..store(&plan)
+            },
+            VerifiedPlanReadback {
+                skipped: &[],
+                ..store(&plan)
+            },
+        ] {
+            assert_eq!(p.consistent(&bad, &journal(), 200), Err(custody::Withheld));
+        }
+        for bad in [
+            VerifiedJournalReadback {
+                ok: false,
+                ..journal()
+            },
+            VerifiedJournalReadback {
+                unique_entry: false,
+                ..journal()
+            },
+            VerifiedJournalReadback {
+                candidate_count: 0,
+                ..journal()
+            },
+            VerifiedJournalReadback {
+                paths: &["only.txt"],
+                ..journal()
+            },
+            VerifiedJournalReadback {
+                kind: "workspace_tidy_apply",
+                ..journal()
+            },
+            VerifiedJournalReadback {
+                id: "tidy_kf_012345abcdef",
+                ..journal()
+            },
+        ] {
+            assert_eq!(
+                p.consistent(&store(&plan), &bad, 200),
+                Err(custody::Withheld)
+            );
+        }
     }
 }

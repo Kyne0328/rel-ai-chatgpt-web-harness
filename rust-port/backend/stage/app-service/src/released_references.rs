@@ -251,10 +251,47 @@ enum ObservationMode {
     Trace,
 }
 
+// The one-parameter Definition subset checks written syntax only.
+#[derive(Clone, Copy)]
+enum DefinitionParameter {
+    Integer,
+    Bool,
+}
+
+fn definition_parameter(function: &ItemFn) -> Option<DefinitionParameter> {
+    let inputs = &function.sig.inputs;
+    let Some(syn::FnArg::Typed(argument)) = inputs.first() else {
+        return None;
+    };
+    let Pat::Ident(name) = argument.pat.as_ref() else {
+        return None;
+    };
+    if inputs.len() != 1
+        || !argument.attrs.is_empty()
+        || !name.attrs.is_empty()
+        || name.by_ref.is_some()
+        || name.mutability.is_some()
+        || name.subpat.is_some()
+        || !plain_query(&name.ident.to_string())
+        || name.ident == function.sig.ident
+        || name.ident == "gen"
+    {
+        return None;
+    }
+    let scalar = simple_type_ident(&argument.ty)?.to_string();
+    match scalar.as_str() {
+        "bool" => Some(DefinitionParameter::Bool),
+        "u8" | "u16" | "u32" | "u64" | "u128" | "usize"
+        | "i8" | "i16" | "i32" | "i64" | "i128" | "isize" => Some(DefinitionParameter::Integer),
+        _ => None,
+    }
+}
+
 struct Inspect<'a> {
     source: Source<'a>,
     symbol: &'a str,
     mode: ObservationMode,
+    selected_parameter: Option<DefinitionParameter>,
     items: Vec<Location>,
     remaining: usize,
 }
@@ -322,12 +359,30 @@ impl Inspect<'_> {
             Expr::Path(bare) if bare.attrs.is_empty() && bare.qself.is_none() => {
                 self.hit_path(&bare.path, Role::Usage)?;
             }
-            Expr::Call(call) if call.attrs.is_empty() && call.args.is_empty() => {
+            Expr::Call(call) if call.attrs.is_empty() => {
                 let Expr::Path(bare) = call.func.as_ref() else {
                     return None;
                 };
                 if !bare.attrs.is_empty() || bare.qself.is_some() {
                     return None;
+                }
+                let parameter = if simple_ident(&bare.path).is_some_and(|ident| ident == self.symbol) {
+                    self.selected_parameter
+                } else {
+                    None
+                };
+                match (parameter, call.args.first(), call.args.len()) {
+                    (None, None, 0) => {}
+                    (Some(parameter), Some(arg @ Expr::Lit(literal)), 1)
+                        if matches!(
+                            (parameter, &literal.lit),
+                            (DefinitionParameter::Integer, Lit::Int(_))
+                                | (DefinitionParameter::Bool, Lit::Bool(_))
+                        ) =>
+                    {
+                        self.expression(arg, depth + 1)?;
+                    }
+                    _ => return None,
                 }
                 self.hit_path(&bare.path, Role::Call)?;
             }
@@ -465,10 +520,19 @@ fn supported_file(source: &str, symbol: &str, mode: ObservationMode) -> Option<I
     if file.shebang.is_some() || !file.attrs.is_empty() {
         return None;
     }
+    let selected_parameter = if mode == ObservationMode::LocalDefinition {
+        file.items.iter().find_map(|item| match item {
+            Item::Fn(function) if function.sig.ident == symbol => definition_parameter(function),
+            _ => None,
+        })
+    } else {
+        None
+    };
     let mut inspection = Inspect {
         source: Source::new(source),
         symbol,
         mode,
+        selected_parameter,
         items: vec![],
         remaining: MAX_EXPR_NODES,
     };
@@ -507,7 +571,7 @@ fn supported_file(source: &str, symbol: &str, mode: ObservationMode) -> Option<I
             || sig.generics.lt_token.is_some()
             || !sig.generics.params.is_empty()
             || sig.generics.where_clause.is_some()
-            || !sig.inputs.is_empty()
+            || !(sig.inputs.is_empty() || (sig.ident == symbol && selected_parameter.is_some()))
         {
             return None;
         }

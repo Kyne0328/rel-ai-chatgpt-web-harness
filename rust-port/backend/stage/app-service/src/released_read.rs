@@ -112,6 +112,7 @@ enum Fault {
     Refused,
     Invalid(String),
     InvalidLineTypes(String),
+    InvalidLineBounds(Value),
 }
 
 // The tagged ordinary-stdio shape validator reports non-numeric endpoint
@@ -134,6 +135,60 @@ fn line_type_issues(
         add(row, &format!("data/ranges/{index}"));
     }
     issues
+}
+
+// Match the release's repair receipt for numeric schema bounds, without
+// exposing alternative operations or fields outside this granted Read surface.
+fn line_bound_validation(
+    args: &Map<String, Value>,
+    ranges: &[(&str, &Map<String, Value>)],
+) -> Option<Value> {
+    let mut first = None;
+    let mut issues = Vec::new();
+    let mut add = |fields: &Map<String, Value>, row: Option<usize>| {
+        for name in ["startLine", "endLine"] {
+            let Some(n) = fields.get(name).and_then(Value::as_f64) else {
+                continue;
+            };
+            let bound = if n < 1.0 {
+                ">= 1"
+            } else if n > 10_000_000.0 {
+                "<= 10000000"
+            } else {
+                continue;
+            };
+            if let Some(i) = row {
+                first.get_or_insert_with(|| format!("ranges.{i}.{name}"));
+                issues.push(format!("data/ranges/{i}/{name} must be {bound}"));
+            } else {
+                first.get_or_insert_with(|| name.to_owned());
+                issues.push(format!("data/{name} must be {bound}"));
+            }
+        }
+    };
+    add(args, None);
+    for (i, (_, row)) in ranges.iter().enumerate() {
+        add(row, Some(i));
+    }
+    let field = first?;
+    let message = issues.join(", ");
+    Some(json!({
+        "ok":false,"error":format!("Input validation error for relai_read: <root>: {message}."),
+        "retryable":true,"errorCode":"INVALID_TOOL_ARGUMENTS",
+        "validation":{
+            "action":"default","issues":[{"field":field,"action":"default","message":message}],
+            "allowedFields":["asResource","endLine","guidanceMode","maxBytes","paths","ranges","startLine","workspace"],
+            "requiredFields":[],"maximumBatchSizes":{"paths":MAX_PATHS,"ranges":MAX_PATHS}
+        },
+        "errorDetails":{
+            "retryable":true,"code":"INVALID_TOOL_ARGUMENTS","source":"rel-ai-mcp","operation":"read",
+            "requiresUserConfirmation":false,"allowedAlternatives":[
+                "Choose fields supported by action default.",
+                format!("Split paths into batches of at most {MAX_PATHS}."),
+                format!("Split ranges into batches of at most {MAX_PATHS}.")
+            ]
+        }
+    }))
 }
 
 fn parse_lines(args: &Map<String, Value>) -> Result<Lines, Fault> {
@@ -329,6 +384,9 @@ fn plan<'a>(
                 issues.join(", ")
             )));
         }
+        if let Some(payload) = line_bound_validation(args, &ranges) {
+            return Err(Fault::InvalidLineBounds(payload));
+        }
     }
     // The full batch is admitted before handling any semantic errors or
     // asking the immutable-grant caller to open a descriptor.
@@ -504,7 +562,13 @@ fn reply(payload: Value, failed: bool) -> Value {
     }
     if failed {
         if let Some(why) = payload["error"].as_str() {
-            text.push_str(&format!("\nError: {why}"));
+            if payload["errorCode"] == "INVALID_TOOL_ARGUMENTS" && why.len() > 2400 {
+                // This receipt contains fixed ASCII words, endpoint names and
+                // bounded row indices, so bytes equal UTF-16 summary units.
+                text.push_str(&format!("\nError: {}\n[truncated]", &why[..2400]));
+            } else {
+                text.push_str(&format!("\nError: {why}"));
+            }
         }
     } else if let Some(items) = payload["items"].as_array() {
         if let [item] = items.as_slice()
@@ -571,6 +635,7 @@ pub(crate) fn call(
         Err(Fault::InvalidLineTypes(text)) => {
             return Ok(json!({"isError":true,"content":[{"type":"text","text":text}]}));
         }
+        Err(Fault::InvalidLineBounds(payload)) => return Ok(reply(payload, true)),
         Err(Fault::Refused) => return Err(REFUSED),
     };
     let requested = requests.len();
@@ -806,6 +871,28 @@ mod tests {
             other["structuredContent"]["error"],
             "relai_read startLine must be a positive integer no greater than 10000000."
         );
+    }
+
+    #[test]
+    fn numeric_schema_bounds_report_before_read_only_inside_exact_scope() {
+        let grant = BTreeSet::from(["a.txt".into(), "b.txt".into()]);
+        let bad = json!({"workspace":"w","paths":["a.txt","b.txt"],"startLine":0,
+            "ranges":[{"path":"b.txt","endLine":10000001}]});
+        let no_read = |_: &str| -> Result<Vec<u8>, &'static str> { panic!("validation must precede file I/O") };
+        let response = call(bad.as_object().unwrap(), "w", &grant, false, no_read).unwrap();
+        let receipt = &response["structuredContent"];
+        assert_eq!(receipt["errorCode"], "INVALID_TOOL_ARGUMENTS");
+        assert_eq!(receipt["validation"]["issues"][0], json!({
+            "field":"startLine","action":"default",
+            "message":"data/startLine must be >= 1, data/ranges/0/endLine must be <= 10000000"
+        }));
+        assert!(receipt["validation"]["allowedFields"].as_array().unwrap().iter().all(|field|
+            !matches!(field.as_str(), Some("root" | "skill" | "outputRef" | "work_id"))));
+        let connector = call(bad.as_object().unwrap(), "w", &grant, true, no_read).unwrap();
+        assert!(connector["structuredContent"]["validation"].is_null());
+        let mut outside = bad;
+        outside["ranges"][0]["path"] = json!("outside.txt");
+        assert_eq!(call(outside.as_object().unwrap(), "w", &grant, false, no_read), Err(REFUSED));
     }
 
     #[test]

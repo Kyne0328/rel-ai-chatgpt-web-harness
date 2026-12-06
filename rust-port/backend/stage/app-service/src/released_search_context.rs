@@ -204,8 +204,9 @@ pub(crate) fn multi_tool(mut base: Value, exact_pair: bool) -> Value {
         ));
     }
     if exact_pair && let Some(description) = base["description"].as_str() {
+        let description = description.replace("Above 20 or ambiguous results, choose explicit compact/context or narrow the search.", "Use explicit compact/context or narrow the search when automatic context is unsupported.");
         base["description"] = json!(format!(
-            "{description} With exactly two ordinary grants, omitting mode while giving a context option selects the same grouped context; omit glob or use one exact granted label. Explicit mode:context also supports ignoreCase:true when the fixed pattern is printable ASCII and every selected file is entirely ASCII. It preserves source case and permits only those same exact labels."
+            "{description} With exactly two ordinary grants, omitting mode while giving a context option selects the same grouped context; omit glob or use one exact granted label. Explicit mode:context also supports ignoreCase:true when the fixed pattern is printable ASCII and every selected file is entirely ASCII. It preserves source case and permits only those same exact labels. With exactly two ordinary grants, explicit mode:auto without glob and an integer maxResults from 21 through 100 also supports 21–100 fully observed matches."
         ));
     }
     base
@@ -291,6 +292,12 @@ pub(crate) fn call_multiple(
     if args.get("ignoreCase") == Some(&Value::Bool(true)) && !ascii_fold {
         return Err(REFUSED);
     }
+    // Both already-selected snapshots must be read completely, with no
+    // selector expansion and no partial match population promoted to a tier.
+    let moderate_allowed = granted.len() == 2
+        && args.get("mode").and_then(Value::as_str) == Some("auto")
+        && !args.contains_key("glob")
+        && moderate_limit(args);
     let mut remaining = MAX_SCOPE_BYTES;
     let inferred_pair = multi_inferred(args, granted);
     call_scoped(
@@ -298,7 +305,7 @@ pub(crate) fn call_multiple(
         alias,
         &selection,
         automatic,
-        false,
+        moderate_allowed,
         ascii_fold,
         inferred_pair,
         |p| {
@@ -392,12 +399,7 @@ pub(crate) fn call(
     }
     let moderate_allowed = args.get("mode").and_then(Value::as_str) == Some("auto")
         && args.get("glob").and_then(Value::as_str) == Some(path)
-        && args
-            .get("maxResults")
-            .and_then(Value::as_u64)
-            .is_some_and(|limit| {
-                (MAX_FOCUSED_MATCHES as u64 + 1..=MAX_MODERATE_MATCHES as u64).contains(&limit)
-            });
+        && moderate_limit(args);
     let ascii_fold = args.get("ignoreCase") == Some(&Value::Bool(true))
         && args.get("mode").and_then(Value::as_str) == Some("context")
         && single_auto_available(path);
@@ -412,6 +414,14 @@ pub(crate) fn call(
         false,
         |_| read.take().expect("one admitted exact file")(),
     )
+}
+
+fn moderate_limit(args: &Map<String, Value>) -> bool {
+    args.get("maxResults")
+        .and_then(Value::as_u64)
+        .is_some_and(|limit| {
+            (MAX_FOCUSED_MATCHES as u64 + 1..=MAX_MODERATE_MATCHES as u64).contains(&limit)
+        })
 }
 
 fn context_literal(s: &str, allow_tab: bool, require_ascii: bool) -> bool {
@@ -1140,6 +1150,31 @@ mod tests {
     }
 
     #[test]
+    fn exact_pair_moderate_requires_complete_population_and_explicit_limit() {
+        let pair = grant(&["a.txt", "b.txt"]);
+        let mut req =
+            json!({"workspace":"w","pattern":"mark","fixed":true,"mode":"auto","maxResults":21});
+        let run = |q: &Value| {
+            call_multiple(q.as_object().unwrap(), "w", &pair, |p, left| {
+                let data = b"mark\n".repeat(if p == "a.txt" { 10 } else { 11 });
+                *left -= data.len() as u64;
+                Ok(data)
+            })
+        };
+        let result = run(&req).unwrap();
+        let sc = &result["structuredContent"];
+        assert_eq!(sc["autoTier"], "moderate");
+        assert_eq!(sc["matchCount"], 21);
+        assert_eq!(sc["returnedFileCount"], 2);
+        assert_eq!(sc["truncated"], false);
+        req["maxResults"] = json!(20);
+        assert_eq!(run(&req), Err(REFUSED));
+        req["maxResults"] = json!(21);
+        req.as_object_mut().unwrap().remove("mode");
+        assert_eq!(run(&req), Err(REFUSED));
+    }
+
+    #[test]
     fn one_owned_snapshot_feeds_match_and_excerpt() {
         let v = call(args().as_object().unwrap(), "w", "a.txt", || {
             Ok(b"first\r\nneedle!".to_vec())
@@ -1160,7 +1195,7 @@ mod tests {
     fn refuse_invalid_scope_or_pattern_before_read() {
         for (key, value) in [
             ("glob", json!("b.txt")),
-            ("ignoreCase", json!(true)),
+            ("ignoreCase", json!("true")),
             ("workspace", json!("other")),
             ("pattern", json!(" \u{feff} ")),
             ("root", json!("/tmp")),
