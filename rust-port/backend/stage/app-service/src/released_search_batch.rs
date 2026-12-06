@@ -14,6 +14,8 @@ const MAX_MATCH_PAYLOAD_BYTES: usize = 112 * 1024;
 const MAX_PATHS: usize = (MAX_SCOPE_BYTES / MAX_FILE_BYTES) as usize;
 const MAX_PATH_BYTES: usize = 256;
 const MAX_TERMS: usize = 8;
+const TAGGED_NEXT: &str = "Batched search completed in one call. Read only the most relevant returned ranges or refine the smallest query that still needs more evidence.";
+const ENCODED_LIMIT_NEXT: &str = "Read only the most relevant matches with relai_read ranges, using each exact path and its own startLine/endLine in the order you want to read. Refine the narrowest query if you need more evidence.";
 const MAX_PATTERN: usize = 1000;
 const MAX_BYTES: usize = 393_216;
 
@@ -163,14 +165,15 @@ pub(crate) fn call(
         }
         None if multi_available(granted) => granted.iter().map(String::as_str).collect(),
         // Read the one stored label, never the project root or an inferred path.
-        None if granted.len() == 1 => vec![granted
-            .first()
-            .filter(|path| eligible(path) && portable(path))
-            .map(String::as_str)
-            .ok_or(REFUSED)?],
+        None if granted.len() == 1 => vec![
+            granted
+                .first()
+                .filter(|path| eligible(path) && portable(path))
+                .map(String::as_str)
+                .ok_or(REFUSED)?,
+        ],
         _ => return Err(REFUSED),
     };
-    let multiple = paths.len() > 1;
     let fold = args
         .get("ignoreCase")
         .map_or(Some(false), Value::as_bool)
@@ -307,10 +310,14 @@ pub(crate) fn call(
         rows.push(child);
     }
     let result_count = total - remaining;
-    let next = if multiple {
-        "Read only the most relevant matches with relai_read ranges, using each exact path and its own startLine/endLine in the order you want to read. Refine the narrowest query if you need more evidence."
+    // The tagged result-limit behavior is already represented by the per-query
+    // and top-level counters. Change guidance only when the stricter local
+    // encoded-hit budget actually withholds a row from a whole-grant batch.
+    // The exact-member path keeps its previous response.
+    let next = if byte_limit_hit && paths.len() > 1 {
+        ENCODED_LIMIT_NEXT
     } else {
-        "Batched search completed in one call. Read only the most relevant returned ranges or refine the smallest query that still needs more evidence."
+        TAGGED_NEXT
     };
     let result = json!({"isError":false,"content":[{"type":"text","text":visible}],"structuredContent":{
         "ok":true,"workspace":alias,"queries":unique,"queryCount":unique.len(),"maxBytes":max_bytes,
@@ -439,6 +446,7 @@ mod tests {
             json!([{"path":"b.rs","line":1,"text":"beta here"}])
         );
         assert_eq!(hits[0]["glob"], Value::Null);
+        assert_eq!(reply["structuredContent"]["next"], TAGGED_NEXT);
         let retained = [
             &hits[1]["matches"][0],
             &hits[0]["matches"][1],
@@ -504,6 +512,7 @@ mod tests {
             .map(|h| serde_json::to_vec(h).unwrap().len())
             .sum();
         assert!(bytes <= 1000);
+        assert_eq!(sc["next"], ENCODED_LIMIT_NEXT);
         req["maxResults"] = json!(1);
         let r = call(req.as_object().unwrap(), "owned", &grant, |_, _| {
             Ok(body.as_bytes().to_vec())

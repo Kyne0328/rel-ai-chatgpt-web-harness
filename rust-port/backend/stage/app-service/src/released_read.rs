@@ -10,7 +10,6 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(crate) const NAME: &str = "relai_read";
 const REFUSED: &str = "Read denied or file unavailable.";
 const RANGE_ORDER: &str = "relai_read endLine must be greater than or equal to startLine.";
-const RANGE_REQUIRED: &str = "Each relai_read ranges entry requires startLine or endLine.";
 const MAX_PATHS: usize = 100;
 const MAX_PATH_BYTES: usize = 1000;
 const MAX_ORDINARY_REQUEST_BYTES: u64 = 10 * 1024 * 1024;
@@ -106,10 +105,9 @@ struct Lines {
     end: Option<u64>,
 }
 
-#[derive(Clone, Copy)]
 enum Fault {
     Refused,
-    Invalid(&'static str),
+    Invalid(String),
 }
 
 fn parse_lines(args: &Map<String, Value>) -> Result<Lines, Fault> {
@@ -128,13 +126,13 @@ fn parse_lines(args: &Map<String, Value>) -> Result<Lines, Fault> {
         let n = value
             .as_f64()
             .filter(|v| (1.0..=10_000_000.0).contains(v) && v.fract() == 0.0)
-            .ok_or(Fault::Invalid(label))?;
+            .ok_or_else(|| Fault::Invalid(label.to_owned()))?;
         Ok(Some(n as u64))
     }
     let start = line(args, "startLine")?;
     let end = line(args, "endLine")?;
     if matches!((start,end),(Some(s),Some(e)) if e<s) {
-        return Err(Fault::Invalid(RANGE_ORDER));
+        return Err(Fault::Invalid(RANGE_ORDER.to_owned()));
     }
     Ok(Lines { start, end })
 }
@@ -278,15 +276,19 @@ fn plan<'a>(
     }
     // The full batch is admitted before handling any semantic errors or
     // asking the immutable-grant caller to open a descriptor.
-    let default_range = parse_lines(args)?;
     let mut ordered = Vec::with_capacity(ranges.len());
     for (p, fields) in ranges {
         let lines = parse_lines(fields)?;
         if lines.start.is_none() && lines.end.is_none() {
-            return Err(Fault::Invalid(RANGE_REQUIRED));
+            return Err(Fault::Invalid(format!(
+                "relai_read ranges entry for {p} requires startLine or endLine."
+            )));
         }
         ordered.push((p, lines));
     }
+    // The release reports the first malformed per-file range before a
+    // malformed batch default. All paths were already checked above.
+    let default_range = parse_lines(args)?;
     let requests: Vec<_> = match paths {
         None => ordered
             .into_iter()

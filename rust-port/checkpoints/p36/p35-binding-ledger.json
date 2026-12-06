@@ -1,0 +1,167 @@
+{
+  "tag": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "candidateCommit": "8a8eae57aa3d8a5cb9492504a7b4d6533f5bf142",
+  "linuxServiceSha256": "7c7de5b8501fb4fde45cf118168b770efd269e0f666e872275a2b70cdd384a9c",
+  "scope": "P35 closeout evidence only. Historical witnesses from the frozen P26 mapping are not assumed to hold at P35. A positive row is a restricted path, not full action parity. Catalog names, refusals, and internal/DTO tests alone never qualify.",
+  "countsByStatus": {
+    "not_established": 83,
+    "older_scoped_positive": 16,
+    "current_scoped_positive": 2
+  },
+  "publicFamilyCount": 16,
+  "publicBindingCount": 101,
+  "catalogOnly": {
+    "noGrant": [],
+    "oneText": [
+      "relai_read",
+      "relai_search",
+      "relai_snapshot"
+    ],
+    "oneRust": [
+      "relai_inspect",
+      "relai_read",
+      "relai_search",
+      "relai_snapshot"
+    ],
+    "twoText": [
+      "relai_read",
+      "relai_search",
+      "relai_snapshot"
+    ]
+  },
+  "bindings": {
+    "relai_compose": {
+      "default": "not_established"
+    },
+    "relai_work": {
+      "begin": "older_scoped_positive",
+      "context": "older_scoped_positive",
+      "plan": "older_scoped_positive",
+      "status": "older_scoped_positive",
+      "result": "not_established",
+      "history": "not_established",
+      "stop": "not_established",
+      "finish": "older_scoped_positive",
+      "complete": "older_scoped_positive",
+      "cancel": "older_scoped_positive",
+      "goal_status": "not_established",
+      "goal_stop": "not_established",
+      "goal_pause": "not_established",
+      "goal_resume": "not_established",
+      "goal_update": "not_established"
+    },
+    "relai_snapshot": {
+      "default": "older_scoped_positive"
+    },
+    "relai_read": {
+      "default": "current_scoped_positive"
+    },
+    "relai_search": {
+      "text": "current_scoped_positive",
+      "semantic": "not_established"
+    },
+    "relai_inspect": {
+      "symbol": "older_scoped_positive",
+      "definition": "older_scoped_positive",
+      "references": "older_scoped_positive",
+      "hover": "not_established",
+      "implementation": "not_established",
+      "related": "not_established",
+      "impact": "not_established",
+      "trace": "older_scoped_positive",
+      "diagnostics": "not_established",
+      "architecture": "not_established",
+      "audit": "not_established"
+    },
+    "relai_edit": {
+      "default": "older_scoped_positive"
+    },
+    "relai_exec": {
+      "default": "not_established"
+    },
+    "relai_process": {
+      "start": "not_established",
+      "read": "not_established",
+      "write": "not_established",
+      "stop": "not_established",
+      "list": "not_established"
+    },
+    "relai_browser": {
+      "status": "not_established",
+      "start": "not_established",
+      "tabs": "not_established",
+      "open_tab": "not_established",
+      "close_tab": "not_established",
+      "navigate": "not_established",
+      "snapshot": "not_established",
+      "interact": "not_established",
+      "screenshot": "not_established",
+      "upload": "not_established",
+      "download": "not_established",
+      "handoff": "not_established",
+      "resume": "not_established",
+      "stop": "not_established"
+    },
+    "relai_ui": {
+      "start": "not_established",
+      "navigate": "not_established",
+      "snapshot": "not_established",
+      "interact": "not_established",
+      "screenshot": "not_established",
+      "console": "not_established",
+      "network": "not_established",
+      "viewport": "not_established",
+      "reload": "not_established",
+      "stop": "not_established"
+    },
+    "relai_desktop": {
+      "open_path": "not_established",
+      "reveal_path": "not_established",
+      "open_uri": "not_established",
+      "launch_application": "not_established",
+      "clipboard_read": "not_established",
+      "clipboard_write": "not_established"
+    },
+    "relai_computer": {
+      "status": "not_established",
+      "displays": "not_established",
+      "observe": "not_established",
+      "activate": "not_established",
+      "set_value": "not_established",
+      "screenshot": "not_established",
+      "wait_for_change": "not_established",
+      "wait_for_stable": "not_established",
+      "move": "not_established",
+      "click": "not_established",
+      "double_click": "not_established",
+      "right_click": "not_established",
+      "drag": "not_established",
+      "scroll": "not_established",
+      "type": "not_established",
+      "key": "not_established",
+      "hotkey": "not_established",
+      "batch": "not_established",
+      "stop": "not_established",
+      "approve_app": "not_established",
+      "revoke_app": "not_established"
+    },
+    "relai_validate": {
+      "checks": "not_established",
+      "diagnostics": "not_established",
+      "http": "not_established"
+    },
+    "relai_changes": {
+      "diff": "older_scoped_positive",
+      "checkpoint": "not_established",
+      "replay": "older_scoped_positive",
+      "restore": "older_scoped_positive",
+      "tidy_plan": "not_established",
+      "tidy_run": "not_established"
+    },
+    "relai_publish": {
+      "commit": "not_established",
+      "push": "not_established",
+      "draft_pr": "not_established"
+    }
+  }
+}

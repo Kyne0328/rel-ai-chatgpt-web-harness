@@ -55,3 +55,8 @@ on the sole ordinary grant. See [P34 backend verification](../checkpoints/p34).
 
 The granted-read smoke also exercises a bounded prefix of a larger
 explicitly granted file. See [P35 backend verification](../checkpoints/p35).
+
+The asset-free Snapshot smoke uses one disposable workspace with a few exact
+grants: `python3 rust-port/backend/tests/backend-snapshot-smoke.py /path/to/relai-service`.
+See [P36 backend verification](../checkpoints/p36) and the
+[P35 coverage ledger](../checkpoints/p36/P35-COVERAGE.md).

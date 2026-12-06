@@ -64,6 +64,16 @@ pub fn error(id: &Value, code: i32, message: &str, data: Option<Value>) -> Value
     json!({"jsonrpc":"2.0","id":id,"error":body})
 }
 
+// Tagged discovery's static revision information, not its wider tool,
+// event, resource, deployment, or task claims.
+fn released_stdio_discovery_revision() -> Value {
+    json!({
+        "targetProtocolVersion": protocol::VERSION,
+        "supportedProtocolVersions": [protocol::VERSION],
+        "compatibilityMode": "modern",
+    })
+}
+
 fn resource() -> Value {
     json!({
         "uri": WORKSPACES, "name": "Rel.AI MCP Workspaces",
@@ -297,6 +307,10 @@ fn dispatch_with_mode(
                 discovery["instructions"] = json!(
                     "Rel.AI MCP provides access to explicitly granted workspace files. Only tools listed by this server are available."
                 );
+                if !connector {
+                    discovery["capabilities"]["experimental"] =
+                        json!({"relai": released_stdio_discovery_revision()});
+                }
             }
             discovery
         }
@@ -493,6 +507,32 @@ mod identity_tests {
         let before = unsupported.clone();
         sort_release_stdio_workspace_rows(&mut unsupported);
         assert_eq!(unsupported, before);
+    }
+
+    #[test]
+    fn released_ordinary_stdio_discovery_revision_is_metadata_only() {
+        assert_eq!(
+            released_stdio_discovery_revision(),
+            json!({
+                "targetProtocolVersion": protocol::VERSION,
+                "supportedProtocolVersions": [protocol::VERSION],
+                "compatibilityMode": "modern",
+            })
+        );
+        let discovery = json!({"method":"server/discover","params":{}});
+        let id = json!("local-discovery");
+        let configs = json!({});
+        let dispatch = |release, connector| {
+            dispatch_with_mode(&discovery, &configs, &id, None, release, connector).unwrap()
+        };
+        let mut local = dispatch(true, false);
+        let features = local["result"]["capabilities"].as_object_mut().unwrap();
+        assert_eq!(
+            features.remove("experimental").unwrap(),
+            json!({"relai": released_stdio_discovery_revision()})
+        );
+        assert_eq!(local, dispatch(true, true));
+        assert!(dispatch(false, false)["result"]["capabilities"].get("experimental").is_none());
     }
 
     #[test]
