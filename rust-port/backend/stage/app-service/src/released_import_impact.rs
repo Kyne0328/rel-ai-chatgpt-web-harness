@@ -7,7 +7,7 @@ pub(crate) const ACTION: &str = "impact";
 pub(crate) const NAME: &str = "relai_inspect";
 pub(crate) const FILE_CAP: u64 = 16 * 1024;
 pub(crate) const PREFIX_CAP: usize = 512;
-const TS_REFUSED: &str = "Direct TypeScript import impact unavailable. Select one seed from a pregranted sibling .ts pair with one complete first-line literal named, default, or namespace import.";
+const TS_REFUSED: &str = "Direct TypeScript import impact unavailable. Select one seed from a pregranted sibling .ts pair with one complete first-line literal named, default, namespace, or side-effect import.";
 const REFUSED: &str = "Direct import impact unavailable. Select one seed from a pregranted sibling JavaScript pair with an evidenced first-line literal import.";
 
 pub(crate) fn names(path: &str) -> (&str, &str) {
@@ -89,7 +89,7 @@ pub(crate) fn tool(architecture: Option<Value>) -> Value {
 pub(crate) fn typescript_tool(architecture: Option<Value>) -> Value {
     impact_tool(
         architecture,
-        "impact: report one direct first-line named ESM import (one binding, optionally renamed with as), default import, or namespace import from the exact pregranted sibling .ts file. Require the literal .ts suffix, a terminating semicolon, one granted seed in paths and maxDepth:1. No type-only imports, module resolution, graph, execution, or source excerpts.",
+        "impact: report one direct first-line named ESM import (one binding, optionally renamed with as), default import, or namespace import from the exact pregranted sibling .ts file. Also recognizes a first-line side-effect import as a file dependency without executing it. Require the literal .ts suffix, a terminating semicolon, one granted seed in paths and maxDepth:1. No type-only imports, module resolution, graph, execution, or source excerpts.",
     )
 }
 
@@ -258,6 +258,7 @@ fn namespace_import_match(line: &[u8], target_leaf: &str) -> bool {
 
 // Recognize only a complete static statement on line one. A default or
 // namespace import proves a file edge, not a binding or a namespace member.
+// A side-effect import records the same kind of edge without evaluating it.
 fn typescript_import_observation(line: &[u8], target_leaf: &str) -> Option<&'static str> {
     let clause = keyword(trim(std::str::from_utf8(line).ok()?), "import")?;
     if keyword(clause, "type").is_some() {
@@ -269,6 +270,8 @@ fn typescript_import_observation(line: &[u8], target_leaf: &str) -> Option<&'sta
         Some("firstLineLiteralTypeScriptDefaultImport")
     } else if namespace_import_match(line, target_leaf) {
         Some("firstLineLiteralTypeScriptNamespaceImport")
+    } else if side_effect_import_match(line, target_leaf) {
+        Some("firstLineLiteralTypeScriptSideEffectImport")
     } else {
         None
     }
@@ -780,13 +783,39 @@ mod tests {
             "import * as Colors from '../palette.ts';",
             "import Color from './palette.js';",
             "import * as Colors from './palette.ts' with {};",
-            "import './palette.ts';",
+            "import './palette.ts'",
             "export * from './palette.ts';",
         ] {
             assert_eq!(
                 typescript_import_observation(invalid.as_bytes(), "palette.ts"),
                 None,
                 "{invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn typescript_side_effect_import_admits_only_a_terminated_exact_sibling() {
+        for line in ["import './palette.ts';", "  import\t\"./palette.ts\" ;"] {
+            assert_eq!(
+                typescript_import_observation(line.as_bytes(), "palette.ts"),
+                Some("firstLineLiteralTypeScriptSideEffectImport")
+            );
+        }
+        for line in [
+            "import './palette.ts'",
+            "import './palette.ts'; import './other.ts';",
+            "import './palette.ts' with {};",
+            "import './palette.js';",
+            "import '../palette.ts';",
+            "import('./palette.ts');",
+            "import 'palette.ts';",
+            "export * from './palette.ts';",
+        ] {
+            assert_eq!(
+                typescript_import_observation(line.as_bytes(), "palette.ts"),
+                None,
+                "{line}"
             );
         }
     }

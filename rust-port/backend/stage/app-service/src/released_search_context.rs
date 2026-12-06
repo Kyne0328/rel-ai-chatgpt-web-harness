@@ -381,6 +381,16 @@ pub(crate) fn call(
     )
 }
 
+fn context_literal(s: &str, allow_tab: bool, require_ascii: bool) -> bool {
+    !s.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
+        .is_empty()
+        && !s
+            .chars()
+            .any(|c| c.is_control() && !(allow_tab && c == '\t'))
+        && s.encode_utf16().take(1001).count() <= 1000
+        && (!require_ascii || s.is_ascii())
+}
+
 fn call_scoped(
     args: &Map<String, Value>,
     alias: &str,
@@ -421,16 +431,14 @@ fn call_scoped(
     {
         return Err(REFUSED);
     }
+    // A tab inside a fixed explicit literal is a field separator or an
+    // indentation byte; it cannot span lines. Other modes keep their prior
+    // grammar, including the exact printable ASCII automatic subset.
+    let allow_tab = !ascii_fold && args.get("mode").and_then(Value::as_str) == Some("context");
     let pattern = args
         .get("pattern")
         .and_then(Value::as_str)
-        .filter(|s| {
-            !s.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
-                .is_empty()
-                && !s.chars().any(char::is_control)
-                && s.encode_utf16().take(1001).count() <= 1000
-                && (!(automatic || ascii_fold) || s.is_ascii())
-        })
+        .filter(|s| context_literal(s, allow_tab, automatic || ascii_fold))
         .ok_or(REFUSED)?;
     let mut limits = [0; 7];
     for (v, (name, min, max, default)) in limits.iter_mut().zip(OPTIONS) {
@@ -712,6 +720,24 @@ mod tests {
             "contextBefore":1,"contextAfter":1})
     }
 
+    #[test]
+    fn explicit_context_accepts_only_horizontal_tab_inside_a_nonblank_literal() {
+        assert!(context_literal("build\tsource", true, false));
+        assert!(context_literal("\tfinish", true, false));
+        assert!(!context_literal("build\tsource", false, false));
+        for pattern in [
+            "\t",
+            " \t ",
+            "build\nsource",
+            "build\rsource",
+            "build\u{0000}source",
+            "build\t\u{000b}source",
+            "build\u{007f}source",
+            "build\u{0085}source",
+        ] {
+            assert!(!context_literal(pattern, true, false), "{pattern:?}");
+        }
+    }
     #[test]
     fn valid_replacement_suffix_obeys_real_byte_clipping_not_window_collapse() {
         let mut req = args();
