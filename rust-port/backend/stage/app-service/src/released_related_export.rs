@@ -20,7 +20,7 @@ pub(crate) fn tool(base: Value) -> Value {
 pub(crate) fn typescript_tool(base: Value) -> Value {
     related_tool(
         base,
-        "related: locate a first-line plain exported function with explicit primitive TypeScript types or an explicitly typed integer or boolean const, and its matching first-line named import from the exact sibling .ts file. Returns only the two file and line locations, without signatures, snippets, module resolution, or execution.",
+        "related: locate a first-line plain exported function with explicit primitive TypeScript types (including an async function with a literal Promise of a primitive or void return annotation), or an explicitly typed integer or boolean const, and its matching first-line named import from the exact sibling .ts file. Returns only the two file and line locations, without signatures, snippets, module resolution, or execution.",
     )
 }
 
@@ -95,7 +95,7 @@ fn named_function_header<'a>(bytes: &'a [u8], name: &str, prefix: &str) -> Optio
     Some(line)
 }
 
-fn plain_typescript_function_header(bytes: &[u8], name: &str) -> Option<()> {
+fn typescript_function_header(bytes: &[u8], name: &str) -> Option<()> {
     fn trim(s: &str) -> &str {
         s.trim_matches([' ', '\t'])
     }
@@ -106,16 +106,25 @@ fn plain_typescript_function_header(bytes: &[u8], name: &str) -> Option<()> {
         )
     }
     let line = trimmed(bytes)?;
-    let body = line
-        .strip_prefix("export function ")?
-        .strip_prefix(name)?
-        .strip_prefix('(')?;
+    let (rest, is_async) = if let Some(rest) = line.strip_prefix(ASYNC_EXPORT_PREFIX) {
+        (rest, true)
+    } else {
+        (line.strip_prefix("export function ")?, false)
+    };
+    let body = rest.strip_prefix(name)?.strip_prefix('(')?;
     let (params, return_annotation) = body.split_once(')')?;
     let return_type = trim(
         trim(return_annotation)
             .strip_prefix(':')?
             .strip_suffix('{')?,
     );
+    // This is the exact lexical spelling of one annotation, not a resolved
+    // Promise type. Parameters and the opening brace keep their prior bounds.
+    let return_type = if is_async {
+        trim(return_type.strip_prefix("Promise<")?.strip_suffix('>')?)
+    } else {
+        return_type
+    };
     if return_type != "void" && !primitive(return_type) {
         return None;
     }
@@ -162,7 +171,7 @@ fn typescript_scalar_const_header(bytes: &[u8], name: &str) -> bool {
 }
 
 fn typescript_declaration_header(bytes: &[u8], name: &str) -> bool {
-    plain_typescript_function_header(bytes, name).is_some()
+    typescript_function_header(bytes, name).is_some()
         || typescript_scalar_const_header(bytes, name)
 }
 
@@ -351,14 +360,14 @@ mod tests {
     #[test]
     fn typescript_header_proves_location_without_signature() {
         assert!(
-            plain_typescript_function_header(
+            typescript_function_header(
                 b"export function pigment(shade: number): number {",
                 "pigment"
             )
             .is_some()
         );
         assert!(
-            plain_typescript_function_header(b"export function pigment() : void {", "pigment")
+            typescript_function_header(b"export function pigment() : void {", "pigment")
                 .is_some()
         );
         for row in [
@@ -372,9 +381,34 @@ mod tests {
             "export declare function pigment(shade: number): number;",
         ] {
             assert!(
-                plain_typescript_function_header(row.as_bytes(), "pigment").is_none(),
+                typescript_function_header(row.as_bytes(), "pigment").is_none(),
                 "{row}"
             );
+        }
+    }
+
+    #[test]
+    fn typescript_async_header_requires_a_complete_literal_primitive_promise() {
+        for header in [
+            "export async function pigment(shade: number): Promise<number> {",
+            "  export async function pigment(): Promise< void > {",
+            "export async function pigment(ok: boolean): Promise<boolean> {",
+        ] {
+            assert!(typescript_function_header(header.as_bytes(), "pigment").is_some());
+            assert!(typescript_function_header(header.as_bytes(), "pig").is_none());
+        }
+        for header in [
+            "export async function pigment(shade: Color): Promise<number> {",
+            "export async function pigment(shade: number = 1): Promise<number> {",
+            "export async function pigment(): number {",
+            "export async function pigment(): Promise<Shade> {",
+            "export async function pigment(): Promise<Promise<number>> {",
+            "export async function pigment(): Promise<number | string> {",
+            "export function pigment(): Promise<number> {",
+            "export async function pigment(): Promise<number> { return 2; }",
+            "export async function pigment(): Promise<void>;",
+        ] {
+            assert!(typescript_function_header(header.as_bytes(), "pigment").is_none(), "{header}");
         }
     }
 

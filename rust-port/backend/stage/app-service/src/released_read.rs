@@ -111,18 +111,21 @@ struct Lines {
 enum Fault {
     Refused,
     Invalid(String),
-    InvalidLineTypes(String),
-    InvalidLineBounds(Value),
+    InvalidReadTypes(String),
+    InvalidReadBounds(Value),
 }
 
-// The tagged ordinary-stdio shape validator reports non-numeric endpoint
-// types before line semantics. Report only fixed field names and row indices,
-// never the supplied value or path.
-fn line_type_issues(
+// The tagged ordinary-stdio shape validator reports non-numeric byte budgets
+// and line endpoints before numeric schema bounds and per-range semantics.
+// Report only fixed field names and row indices, never values or paths.
+fn read_type_issues(
     args: &Map<String, Value>,
     ranges: &[(&str, &Map<String, Value>)],
 ) -> Vec<String> {
     let mut issues = Vec::new();
+    if args.get("maxBytes").is_some_and(|v| !v.is_number()) {
+        issues.push("data/maxBytes must be number".to_owned());
+    }
     let mut add = |fields: &Map<String, Value>, prefix: &str| {
         for field in ["startLine", "endLine"] {
             if fields.get(field).is_some_and(|v| !v.is_number()) {
@@ -139,12 +142,25 @@ fn line_type_issues(
 
 // Match the release's repair receipt for numeric schema bounds, without
 // exposing alternative operations or fields outside this granted Read surface.
-fn line_bound_validation(
+fn read_bound_validation(
     args: &Map<String, Value>,
     ranges: &[(&str, &Map<String, Value>)],
 ) -> Option<Value> {
     let mut first = None;
     let mut issues = Vec::new();
+    if let Some(n) = args.get("maxBytes").and_then(Value::as_f64) {
+        let bound = if n < 1000.0 {
+            Some(">= 1000".to_owned())
+        } else if n > MAX_ORDINARY_REQUEST_BYTES as f64 {
+            Some(format!("<= {MAX_ORDINARY_REQUEST_BYTES}"))
+        } else {
+            None
+        };
+        if let Some(bound) = bound {
+            first = Some("maxBytes".to_owned());
+            issues.push(format!("data/maxBytes must be {bound}"));
+        }
+    }
     let mut add = |fields: &Map<String, Value>, row: Option<usize>| {
         for name in ["startLine", "endLine"] {
             let Some(n) = fields.get(name).and_then(Value::as_f64) else {
@@ -369,23 +385,18 @@ fn plan<'a>(
         && args
             .get("guidanceMode")
             .is_none_or(|v| matches!(v.as_str(), Some("none" | "compact" | "full")))
-        && args.get("maxBytes").is_none_or(|v| {
-            v.as_f64()
-                .is_some_and(|n| (1000.0..=MAX_ORDINARY_REQUEST_BYTES as f64).contains(&n))
-        })
     {
-        let issues = line_type_issues(args, &ranges);
+        let issues = read_type_issues(args, &ranges);
         if !issues.is_empty() {
-            // Keep the existing scoped diagnostics for unrelated validation
-            // failures, and don't publish unsupported alternatives from the
-            // release's broader input schema.
-            return Err(Fault::InvalidLineTypes(format!(
+            // Do not publish unsupported alternatives from the release's
+            // broader input schema.
+            return Err(Fault::InvalidReadTypes(format!(
                 "Input validation error: Invalid arguments for tool relai_read: {}",
                 issues.join(", ")
             )));
         }
-        if let Some(payload) = line_bound_validation(args, &ranges) {
-            return Err(Fault::InvalidLineBounds(payload));
+        if let Some(payload) = read_bound_validation(args, &ranges) {
+            return Err(Fault::InvalidReadBounds(payload));
         }
     }
     // The full batch is admitted before handling any semantic errors or
@@ -632,10 +643,10 @@ pub(crate) fn call(
     } = match plan(args, workspace, granted, connector) {
         Ok(p) => p,
         Err(Fault::Invalid(msg)) => return Ok(reply(json!({"ok":false,"error":msg}), true)),
-        Err(Fault::InvalidLineTypes(text)) => {
+        Err(Fault::InvalidReadTypes(text)) => {
             return Ok(json!({"isError":true,"content":[{"type":"text","text":text}]}));
         }
-        Err(Fault::InvalidLineBounds(payload)) => return Ok(reply(payload, true)),
+        Err(Fault::InvalidReadBounds(payload)) => return Ok(reply(payload, true)),
         Err(Fault::Refused) => return Err(REFUSED),
     };
     let requested = requests.len();
@@ -870,6 +881,30 @@ mod tests {
         assert_eq!(
             other["structuredContent"]["error"],
             "relai_read startLine must be a positive integer no greater than 10000000."
+        );
+    }
+
+    #[test]
+    fn invalid_byte_budget_has_ordinary_repair_without_access_or_policy_changes() {
+        let grant = BTreeSet::from(["a.txt".into(), "b.txt".into()]);
+        let args = json!({"workspace":"w","paths":["a.txt","b.txt"],"maxBytes":999,
+            "ranges":[{"path":"b.txt","endLine":0}]});
+        let no_read = |_: &str| -> Result<Vec<u8>, &'static str> {
+            panic!("validation must precede file I/O")
+        };
+        let local = call(args.as_object().unwrap(), "w", &grant, false, no_read).unwrap();
+        assert_eq!(
+            local["structuredContent"]["validation"]["issues"][0],
+            json!({"field":"maxBytes","action":"default",
+                "message":"data/maxBytes must be >= 1000, data/ranges/0/endLine must be >= 1"})
+        );
+        let connector = call(args.as_object().unwrap(), "w", &grant, true, no_read).unwrap();
+        assert!(connector["structuredContent"]["validation"].is_null());
+        let mut outside = args;
+        outside["paths"][0] = json!("outside.txt");
+        assert_eq!(
+            call(outside.as_object().unwrap(), "w", &grant, false, no_read),
+            Err(REFUSED)
         );
     }
 

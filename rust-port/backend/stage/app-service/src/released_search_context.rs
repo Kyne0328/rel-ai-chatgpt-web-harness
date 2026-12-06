@@ -14,6 +14,7 @@ const MAX_SCOPE_BYTES: u64 = MAX_FILE_BYTES * MAX_CONTEXT_PATHS as u64;
 const MAX_REPLY_BYTES: usize = 256 * 1024;
 const MAX_FOCUSED_MATCHES: usize = 20;
 const MAX_MODERATE_MATCHES: usize = 100;
+const MAX_BROAD_PAIR_MATCHES: usize = 200;
 const GROUP_FLAGS: [&str; 2] = ["groupByFile", "mergeOverlaps"];
 const EMPTY_NEXT: &str =
     "No matches. Try a shorter pattern, ignoreCase:true, or relai_snapshot for the file list.";
@@ -206,7 +207,7 @@ pub(crate) fn multi_tool(mut base: Value, exact_pair: bool) -> Value {
     if exact_pair && let Some(description) = base["description"].as_str() {
         let description = description.replace("Above 20 or ambiguous results, choose explicit compact/context or narrow the search.", "Use explicit compact/context or narrow the search when automatic context is unsupported.");
         base["description"] = json!(format!(
-            "{description} With exactly two ordinary grants, omitting mode while giving a context option selects the same grouped context; omit glob or use one exact granted label. Explicit mode:context also supports ignoreCase:true when the fixed pattern is printable ASCII and every selected file is entirely ASCII. It preserves source case and permits only those same exact labels. With exactly two ordinary grants, explicit mode:auto without glob and an integer maxResults from 21 through 100 also supports 21–100 fully observed matches."
+            "{description} With exactly two ordinary grants, omitting mode while giving a context option selects the same grouped context; omit glob or use one exact granted label. Explicit mode:context also supports ignoreCase:true when the fixed pattern is printable ASCII and every selected file is entirely ASCII. It preserves source case and permits only those same exact labels. With exactly two ordinary grants, explicit mode:auto without glob and an integer maxResults from 21 through 100 supports 21–100 fully observed matches in the moderate tier. Request an integer maxResults from 101 through 200 to additionally support up to 200 fully observed matches in the broad tier."
         ));
     }
     base
@@ -294,10 +295,10 @@ pub(crate) fn call_multiple(
     }
     // Both already-selected snapshots must be read completely, with no
     // selector expansion and no partial match population promoted to a tier.
-    let moderate_allowed = granted.len() == 2
+    let extended_auto_allowed = granted.len() == 2
         && args.get("mode").and_then(Value::as_str) == Some("auto")
         && !args.contains_key("glob")
-        && moderate_limit(args);
+        && extended_auto_limit(args, MAX_BROAD_PAIR_MATCHES);
     let mut remaining = MAX_SCOPE_BYTES;
     let inferred_pair = multi_inferred(args, granted);
     call_scoped(
@@ -305,7 +306,7 @@ pub(crate) fn call_multiple(
         alias,
         &selection,
         automatic,
-        moderate_allowed,
+        extended_auto_allowed,
         ascii_fold,
         inferred_pair,
         |p| {
@@ -397,9 +398,9 @@ pub(crate) fn call(
             return Err(REFUSED);
         }
     }
-    let moderate_allowed = args.get("mode").and_then(Value::as_str) == Some("auto")
+    let extended_auto_allowed = args.get("mode").and_then(Value::as_str) == Some("auto")
         && args.get("glob").and_then(Value::as_str) == Some(path)
-        && moderate_limit(args);
+        && extended_auto_limit(args, MAX_MODERATE_MATCHES);
     let ascii_fold = args.get("ignoreCase") == Some(&Value::Bool(true))
         && args.get("mode").and_then(Value::as_str) == Some("context")
         && single_auto_available(path);
@@ -409,19 +410,17 @@ pub(crate) fn call(
         alias,
         &[path],
         automatic,
-        moderate_allowed,
+        extended_auto_allowed,
         ascii_fold,
         false,
         |_| read.take().expect("one admitted exact file")(),
     )
 }
 
-fn moderate_limit(args: &Map<String, Value>) -> bool {
+fn extended_auto_limit(args: &Map<String, Value>, cap: usize) -> bool {
     args.get("maxResults")
         .and_then(Value::as_u64)
-        .is_some_and(|limit| {
-            (MAX_FOCUSED_MATCHES as u64 + 1..=MAX_MODERATE_MATCHES as u64).contains(&limit)
-        })
+        .is_some_and(|limit| (MAX_FOCUSED_MATCHES as u64 + 1..=cap as u64).contains(&limit))
 }
 
 fn context_literal(s: &str, allow_tab: bool, require_ascii: bool) -> bool {
@@ -439,7 +438,7 @@ fn call_scoped(
     alias: &str,
     paths: &[&str],
     automatic: bool,
-    moderate_allowed: bool,
+    extended_auto_allowed: bool,
     ascii_fold: bool,
     inferred_pair: bool,
     mut read: impl FnMut(&str) -> io::Result<Vec<u8>>,
@@ -555,7 +554,7 @@ fn call_scoped(
     let mut matches = Vec::new();
     let mut truncated = false;
     let mut visible = format!("Rel.AI operation succeeded.\nWorkspace: {alias}");
-    let hit_cap = if automatic && !moderate_allowed {
+    let hit_cap = if automatic && !extended_auto_allowed {
         max_results.min(MAX_FOCUSED_MATCHES)
     } else {
         max_results
@@ -623,17 +622,33 @@ fn call_scoped(
             std::cmp::Reverse((rank(path, hits.len(), &tokens, &combined), hits.len()))
         });
     }
-    let moderate = automatic && matches.len() > MAX_FOCUSED_MATCHES;
-    if moderate {
-        // 1.3.0's moderate tier shares lengths/budget with focused, but
-        // changes the default file and range counts. Explicit limits win.
-        if !args.contains_key("maxFiles") {
-            limits[3] = 10;
+    let auto_tier = if !automatic || matches.len() <= MAX_FOCUSED_MATCHES {
+        "focused"
+    } else if matches.len() <= MAX_MODERATE_MATCHES {
+        // Moderate shares focused defaults except for files/ranges.
+        for (key, i, default) in [("maxFiles", 3, 10), ("maxRangesPerFile", 4, 8)] {
+            if !args.contains_key(key) {
+                limits[i] = default;
+            }
         }
-        if !args.contains_key("maxRangesPerFile") {
-            limits[4] = 8;
+        "moderate"
+    } else {
+        // Only the explicit exact-pair window can reach this point. The
+        // tagged broad tier's tighter defaults do not alter explicit limits.
+        for (key, i, default) in [
+            ("contextBefore", 1, 2),
+            ("contextAfter", 2, 4),
+            ("maxFiles", 3, 5),
+            ("maxRangesPerFile", 4, 4),
+            ("maxRangeLines", 5, 60),
+            ("maxBytes", 6, 12 * 1024),
+        ] {
+            if !args.contains_key(key) {
+                limits[i] = default;
+            }
         }
-    }
+        "broad"
+    };
     let [
         _,
         before,
@@ -711,7 +726,7 @@ fn call_scoped(
     if automatic {
         result["mode"] = json!("auto");
         result["effectiveMode"] = json!("context");
-        result["autoTier"] = json!(if moderate { "moderate" } else { "focused" });
+        result["autoTier"] = json!(auto_tier);
         result["selectionStrategy"] = json!("path-and-match-density");
     }
     let response = json!({"content":[{"type":"text","text":visible}],"structuredContent":result,"isError":false});
@@ -1171,6 +1186,32 @@ mod tests {
         assert_eq!(run(&req), Err(REFUSED));
         req["maxResults"] = json!(21);
         req.as_object_mut().unwrap().remove("mode");
+        assert_eq!(run(&req), Err(REFUSED));
+    }
+
+    #[test]
+    fn exact_pair_broad_uses_tagged_default_windows_without_promoting_incomplete_counts() {
+        let pair = grant(&["a.txt", "b.txt"]);
+        let mut req =
+            json!({"workspace":"w","pattern":"mark","fixed":true,"mode":"auto","maxResults":101});
+        let run = |q: &Value| {
+            call_multiple(q.as_object().unwrap(), "w", &pair, |p, left| {
+                let data = b"mark\n".repeat(if p == "a.txt" { 50 } else { 51 });
+                *left -= data.len() as u64;
+                Ok(data)
+            })
+        };
+        let result = run(&req).unwrap();
+        let sc = &result["structuredContent"];
+        assert_eq!(sc["autoTier"], "broad");
+        assert_eq!(sc["matchCount"], 101);
+        assert_eq!(sc["contextBefore"], 2);
+        assert_eq!(sc["contextAfter"], 4);
+        assert_eq!(sc["maxRangesPerFile"], 4);
+        assert_eq!(sc["maxRangeLines"], 60);
+        assert_eq!(sc["maxBytes"], 12 * 1024);
+        assert_eq!(sc["truncated"], false);
+        req["maxResults"] = json!(100);
         assert_eq!(run(&req), Err(REFUSED));
     }
 

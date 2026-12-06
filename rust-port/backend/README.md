@@ -25,7 +25,31 @@ The source includes sibling path dependencies required for this build.
 Binaries, local user profiles, caches, historic work logs and archived payloads
 are not part of this subtree. No Windows, macOS or desktop GUI parity claim.
 
-## Local smoke test
+## Current verified scope
+
+The [P62 coverage table](../checkpoints/p62/P62-COVERAGE.md) and its
+action-by-action ledger list what passed on the current Linux build.
+Those are bounded cases, not full release parity.
+
+## Local smoke tests
+
+To check a local build without dashboard assets or a real profile, run
+this from the repository root. Set `service` to the path of the binary
+you built.
+
+```sh
+service=/path/to/relai-service
+for fixture in transport workflow modern-stdio-session artifact-restart parallel-sessions; do
+  python3 "rust-port/backend/tests/backend-$fixture-smoke.py" "$service" || exit
+done
+```
+
+This verifies local stdio startup and file workflows, modern session
+handling, artifact lifetime across restarts, and two concurrent scoped
+sessions. The scripts create temporary profiles and fixture files.
+It does not run the full tagged comparison suite.
+
+### Individual checks
 
 After building, pass the service binary to
 `python3 rust-port/backend/tests/backend-smoke.py /path/to/relai-service`.

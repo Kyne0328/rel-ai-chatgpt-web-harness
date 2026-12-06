@@ -245,20 +245,21 @@ fn file_dialect(source: &str) -> bool {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ObservationMode {
     References,
+    LocalReferences,
     Anchor,
     LocalDefinition,
     LocalHover,
     Trace,
 }
 
-// The one-parameter Definition subset checks written syntax only.
+// The one-parameter navigation subset checks written syntax only.
 #[derive(Clone, Copy)]
-enum DefinitionParameter {
+enum SelectedParameter {
     Integer,
     Bool,
 }
 
-fn definition_parameter(function: &ItemFn) -> Option<DefinitionParameter> {
+fn scalar_parameter(function: &ItemFn) -> Option<SelectedParameter> {
     let inputs = &function.sig.inputs;
     let Some(syn::FnArg::Typed(argument)) = inputs.first() else {
         return None;
@@ -280,9 +281,9 @@ fn definition_parameter(function: &ItemFn) -> Option<DefinitionParameter> {
     }
     let scalar = simple_type_ident(&argument.ty)?.to_string();
     match scalar.as_str() {
-        "bool" => Some(DefinitionParameter::Bool),
+        "bool" => Some(SelectedParameter::Bool),
         "u8" | "u16" | "u32" | "u64" | "u128" | "usize"
-        | "i8" | "i16" | "i32" | "i64" | "i128" | "isize" => Some(DefinitionParameter::Integer),
+        | "i8" | "i16" | "i32" | "i64" | "i128" | "isize" => Some(SelectedParameter::Integer),
         _ => None,
     }
 }
@@ -291,7 +292,7 @@ struct Inspect<'a> {
     source: Source<'a>,
     symbol: &'a str,
     mode: ObservationMode,
-    selected_parameter: Option<DefinitionParameter>,
+    selected_parameter: Option<SelectedParameter>,
     items: Vec<Location>,
     remaining: usize,
 }
@@ -352,7 +353,8 @@ impl Inspect<'_> {
             // wrapper and inner expression to the existing depth/node limits.
             // This does not change the separate bare-callee check below.
             Expr::Paren(group)
-                if self.mode == ObservationMode::References && group.attrs.is_empty() =>
+                if matches!(self.mode, ObservationMode::References | ObservationMode::LocalReferences)
+                    && group.attrs.is_empty() =>
             {
                 self.expression(&group.expr, depth + 1)?;
             }
@@ -376,8 +378,8 @@ impl Inspect<'_> {
                     (Some(parameter), Some(arg @ Expr::Lit(literal)), 1)
                         if matches!(
                             (parameter, &literal.lit),
-                            (DefinitionParameter::Integer, Lit::Int(_))
-                                | (DefinitionParameter::Bool, Lit::Bool(_))
+                            (SelectedParameter::Integer, Lit::Int(_))
+                                | (SelectedParameter::Bool, Lit::Bool(_))
                         ) =>
                     {
                         self.expression(arg, depth + 1)?;
@@ -520,9 +522,11 @@ fn supported_file(source: &str, symbol: &str, mode: ObservationMode) -> Option<I
     if file.shebang.is_some() || !file.attrs.is_empty() {
         return None;
     }
-    let selected_parameter = if mode == ObservationMode::LocalDefinition {
+    let selected_parameter = if matches!(
+        mode, ObservationMode::LocalDefinition | ObservationMode::LocalReferences
+    ) {
         file.items.iter().find_map(|item| match item {
-            Item::Fn(function) if function.sig.ident == symbol => definition_parameter(function),
+            Item::Fn(function) if function.sig.ident == symbol => scalar_parameter(function),
             _ => None,
         })
     } else {
@@ -549,7 +553,8 @@ fn supported_file(source: &str, symbol: &str, mode: ObservationMode) -> Option<I
             Visibility::Inherited => (DeclarationVisibility::Private, sig.fn_token.span),
             Visibility::Public(token) => (DeclarationVisibility::Public, token.span),
             Visibility::Restricted(restricted)
-                if matches!(mode, ObservationMode::LocalDefinition | ObservationMode::LocalHover)
+                if (matches!(mode, ObservationMode::LocalDefinition | ObservationMode::LocalHover)
+                    || (mode == ObservationMode::LocalReferences && selected_parameter.is_some()))
                     && name == symbol
                     && restricted.in_token.is_none()
                     && restricted.path.is_ident("crate")
@@ -686,11 +691,18 @@ fn project(
     source: &str,
     limit: usize,
 ) -> Result<Value, &'static str> {
+    let mode = if crate::released_read::ordinary_navigation_label(path)
+        && !path.split('/').any(|part| part.starts_with('.'))
+    {
+        ObservationMode::LocalReferences
+    } else {
+        ObservationMode::References
+    };
     let InspectedFile {
         declaration,
         locations,
         ..
-    } = supported_file(source, symbol, ObservationMode::References).ok_or(REFUSED)?;
+    } = supported_file(source, symbol, mode).ok_or(REFUSED)?;
     let test = test_path(path);
     let reference_count = locations.len();
     let call_count = locations

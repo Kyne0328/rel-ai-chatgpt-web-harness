@@ -46,7 +46,11 @@ pub(super) fn entry_limit(value: Option<&Value>) -> Option<usize> {
 // previously selected order for other component spellings.
 fn portable_components(label: &str) -> bool {
     label.split('/').all(|component| {
+        // A single leading dot is ordinary for already-admitted labels
+        // such as .editorconfig and .well-known; double dots still fall back.
         component
+            .strip_prefix('.')
+            .unwrap_or(component)
             .split('.')
             // Restrict punctuation to dot-separated, nonempty segments;
             // other labels keep their existing ordering.
