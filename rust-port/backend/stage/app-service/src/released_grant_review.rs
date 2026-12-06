@@ -353,7 +353,7 @@ fn audit(workspace: &str, review: &Review<'_>, limit: usize, file_cap_hit: bool)
         .collect::<Vec<_>>();
     let links = adjacency.iter().flatten().filter(|&&e| e).count();
     let truncated = file_cap_hit || groups.len() > limit || degrees.len() > limit;
-    reply(
+    let mut response = reply(
         workspace,
         AUDIT,
         "Scoped import review of the already granted JavaScript files. The shown cycles and hotspots are file-level leading-literal evidence, not a complete audit.",
@@ -366,7 +366,21 @@ fn audit(workspace: &str, review: &Review<'_>, limit: usize, file_cap_hit: bool)
             "notInspected":["workspaceTree","moduleResolution","runtimeRelationships","validationChecks"],
             "next":"Read the exact granted files in evidenced cycles; absent edges are not proof of no dependency."
         }),
-    )
+    );
+    // Stock ranks multiple modules using index-wide edge counts. Provide only
+    // the unambiguous single module of the files actually read for this Audit,
+    // never repo-wide symbol/edge counts or unobserved files at maxFiles.
+    if let Some((first, rest)) = review.selected.split_first() {
+        let module = crate::released_architecture::module_name(first);
+        if rest.iter().all(|p| crate::released_architecture::module_name(p) == module) {
+            let tests = review.selected.iter().filter(|p| pair::test_name(p)).count();
+            response["structuredContent"]["modules"] = json!([{
+                "name": module, "fileCount": n, "testFileCount": tests,
+                "languages": {"javascript": n}
+            }]);
+        }
+    }
+    response
 }
 
 fn impact(workspace: &str, review: &Review<'_>, seeds: Vec<&str>, limit: usize) -> Value {

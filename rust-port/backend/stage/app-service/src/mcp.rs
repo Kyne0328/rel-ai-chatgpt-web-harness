@@ -296,6 +296,24 @@ fn order_released_stdio_tools(tools: &mut [Value]) {
     }
 }
 
+// Match only the two human-facing invocation labels for the read tools
+// already selected for this stdio catalog. In particular, do not copy the
+// reference tool's securitySchemes, permissions, or full input/output schema.
+#[cfg(target_os = "linux")]
+fn add_released_stdio_invocation_labels(tools: &mut [Value]) {
+    for tool in tools {
+        let (invoking, invoked) = match tool["name"].as_str() {
+            Some("relai_snapshot") => ("Scanning repository…", "Repository scanned"),
+            Some("relai_read") => ("Reading repository…", "Repository read"),
+            Some("relai_search") => ("Searching repository…", "Repository searched"),
+            Some("relai_inspect") => ("Inspecting code…", "Code inspected"),
+            _ => continue,
+        };
+        tool["_meta"]["openai/toolInvocation/invoking"] = json!(invoking);
+        tool["_meta"]["openai/toolInvocation/invoked"] = json!(invoked);
+    }
+}
+
 fn dispatch_with_mode(
     message: &Value,
     cfg: &Value,
@@ -337,6 +355,7 @@ fn dispatch_with_mode(
                 .unwrap_or_default();
             if !connector {
                 order_released_stdio_tools(&mut tools);
+                add_released_stdio_invocation_labels(&mut tools);
             }
             json!({"tools":tools})
         }

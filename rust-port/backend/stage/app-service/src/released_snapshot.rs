@@ -98,11 +98,11 @@ fn ordinary_manifest_text(text: &str) -> bool {
     })
 }
 
-fn display_cmp(left: &str, right: &str) -> Ordering {
-    fn key_order(l: &str, r: &str) -> Ordering {
+fn display_cmp(left: &str, right: &str, weight: fn(u8) -> u8) -> Ordering {
+    fn key_order(l: &str, r: &str, weight: fn(u8) -> u8) -> Ordering {
         l.bytes()
-            .map(|b| b.to_ascii_lowercase())
-            .cmp(r.bytes().map(|b| b.to_ascii_lowercase()))
+            .map(weight)
+            .cmp(r.bytes().map(weight))
             .then_with(|| r.cmp(l))
     }
     let mut l = left.split('/');
@@ -110,7 +110,7 @@ fn display_cmp(left: &str, right: &str) -> Ordering {
     loop {
         match (l.next(), r.next()) {
             (Some(a), Some(b)) => {
-                let ord = key_order(a, b);
+                let ord = key_order(a, b, weight);
                 if ord != Ordering::Equal {
                     return ord;
                 }
@@ -176,7 +176,7 @@ pub(crate) fn call(
         .map(String::as_str)
         .filter(|p| allowed(p))
         .collect();
-    candidates.sort_unstable_by(|left, right| display_cmp(left, right));
+    candidates.sort_unstable_by(|left, right| display_cmp(left, right, |b| b.to_ascii_lowercase()));
     let protected_count = paths.len() - candidates.len();
 
     let mut observed = BTreeMap::<&str, Option<bool>>::new();
@@ -244,6 +244,26 @@ pub(crate) fn call(
     if local_stdio {
         out["skipped"] = json!(skipped);
         if include_files {
+            // This is a display-only pass, after descriptor observations. Keep
+            // the exact prior selection/order for capped, partial or nonportable
+            // pages, and do not change connector prefix compaction.
+            if count == paths.len()
+                && count < limit
+                && files.iter().all(|p| {
+                    p.bytes().all(|b| {
+                        b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'/')
+                    })
+                })
+            {
+                files.sort_unstable_by(|a, b| {
+                    display_cmp(a, b, |byte| match byte {
+                        b'_' => 0,
+                        b'-' => 1,
+                        b'.' => 2,
+                        _ => byte.to_ascii_lowercase(),
+                    })
+                });
+            }
             out["files"] = json!(files);
         }
     } else {
@@ -360,6 +380,39 @@ mod tests {
         assert_eq!(value["additionalManifestsChecked"], 1);
         assert_eq!(checked, ["Cargo.toml", "package.json"]);
         assert!(!value.to_string().contains(".env"));
+    }
+
+    #[test]
+    fn only_a_complete_uncapped_local_list_reorders_observed_portable_names() {
+        let old = ["file-1.txt", "file.1.txt", "file_1.txt", "z.txt"];
+        let granted = paths(&old);
+        for (local, cap, failing, expected) in [
+            (true, 5, false, vec![old[2], old[0], old[1], old[3]]),
+            (true, 4, false, old.to_vec()),
+            (true, 2, false, old[..2].to_vec()),
+            (false, 5, false, old.to_vec()),
+            (true, 5, true, old[..3].to_vec()),
+        ] {
+            let mut seen = Vec::new();
+            let value = call(
+                inner(&json!({"workspace":"w","includeFiles":true,"maxEntries":cap})),
+                "w",
+                &granted,
+                local,
+                |_| true,
+                |path, capture| {
+                    seen.push(path.to_owned());
+                    assert!(!capture);
+                    if failing && path == "z.txt" {
+                        return Err(io::Error::other("unavailable"));
+                    }
+                    text_prefix(&mut &b"x"[..], 1, false)
+                },
+            )
+            .unwrap();
+            assert_eq!(seen, old[..cap.min(old.len())]);
+            assert_eq!(value["structuredContent"]["files"], json!(expected));
+        }
     }
 
     #[test]

@@ -44,11 +44,16 @@ pub(super) fn entry_limit(value: Option<&Value>) -> Option<usize> {
 
 // A narrow domain of the tagged default English collation. Keep the
 // previously selected order for other component spellings.
-fn plain_components(label: &str) -> bool {
+fn portable_components(label: &str) -> bool {
     label.split('/').all(|component| {
         component
             .split('.')
-            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric()))
+            // Restrict punctuation to dot-separated, nonempty segments;
+            // other labels keep their existing ordering.
+            .all(|part| {
+                !part.is_empty()
+                    && part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            })
     })
 }
 
@@ -56,6 +61,15 @@ fn display_order(left: &str, right: &str) -> Ordering {
     // Compare each path component, not the whole slash-joined label:
     // stock lists sorted siblings depth-first. Lowercase sorts first
     // when primary ASCII-letter/digit/dot ordering ties.
+    fn primary(c: u8) -> u8 {
+        match c {
+            b'_' => 0,
+            b'-' => 1,
+            b'.' => 2,
+            other => other.to_ascii_lowercase(),
+        }
+    }
+
     let mut left = left.split('/');
     let mut right = right.split('/');
     loop {
@@ -63,8 +77,8 @@ fn display_order(left: &str, right: &str) -> Ordering {
             (Some(a), Some(b)) => {
                 let order = a
                     .bytes()
-                    .map(|c| c.to_ascii_lowercase())
-                    .cmp(b.bytes().map(|c| c.to_ascii_lowercase()))
+                    .map(primary)
+                    .cmp(b.bytes().map(primary))
                     .then_with(|| b.cmp(a));
                 if order != Ordering::Equal {
                     return order;
@@ -100,7 +114,7 @@ pub(super) fn project(
     // Sort only an exhaustive selection strictly below its label cap, and
     // only already selected labels. This cannot alter admission, membership,
     // response byte size, observation, or what a bounded prefix reveals.
-    if count < limit && !truncated && files.iter().all(|label| plain_components(label)) {
+    if count < limit && !truncated && files.iter().all(|label| portable_components(label)) {
         files.sort_unstable_by(|left, right| display_order(left, right));
     }
     // This item intentionally describes labels, not live files or a full tree.

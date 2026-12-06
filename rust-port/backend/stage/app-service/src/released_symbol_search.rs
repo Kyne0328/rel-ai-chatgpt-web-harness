@@ -79,6 +79,31 @@ fn query(value: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
 }
 
+// Recognize only a shallow list of ordinary type-parameter names. The caller
+// already requires a unique, parsed top-level function at this exact line.
+// Do not consume bounds, defaults, attributes, lifetimes or const parameters.
+fn parameters_follow_name(tail: &str) -> bool {
+    if tail.starts_with('(') {
+        return true;
+    }
+    let Some((names, args)) = tail.strip_prefix('<').and_then(|s| s.split_once('>')) else {
+        return false;
+    };
+    if !args.starts_with('(') {
+        return false;
+    }
+    let mut seen = BTreeSet::new();
+    names.split(',').all(|piece| {
+        let name = piece.trim_matches([' ', '\t']);
+        !name.is_empty()
+            && name.len() <= 32
+            && name.as_bytes()[0].is_ascii_uppercase()
+            && name.bytes().all(|b| b.is_ascii_alphanumeric())
+            && seen.len() < 4
+            && seen.insert(name)
+    })
+}
+
 fn header<'a>(source: &'a str, line: usize, query: &str) -> Option<&'a str> {
     let first = source.split('\n').nth(line.checked_sub(1)?)?;
     let row = first
@@ -89,7 +114,9 @@ fn header<'a>(source: &'a str, line: usize, query: &str) -> Option<&'a str> {
         .strip_prefix("fn ")
         .or_else(|| row.strip_prefix("pub fn "))
         .or_else(|| row.strip_prefix("pub(crate) fn "))?;
-    name.strip_prefix(query)?.strip_prefix('(')?;
+    if !parameters_follow_name(name.strip_prefix(query)?) {
+        return None;
+    }
     let sig = row.strip_suffix('{')?;
     (row.len() <= MAX_HEADER
         && sig
@@ -218,6 +245,36 @@ mod tests {
             assert_eq!(header(row, 1, "calibrate"), None, "{row}");
         }
     }
+    #[test]
+    fn generic_header_is_still_a_single_body_free_declaration() {
+        for row in [
+            "fn keep<T>(value: T) -> T {",
+            "pub fn choose<Left, Right>(a: Left, b: Right) -> Right {",
+            "pub(crate) fn select<A, B,C,D>(a: A, b: B, c: C, d: D) -> A {",
+        ] {
+            let name = row.split("fn ").nth(1).unwrap().split('<').next().unwrap();
+            assert_eq!(header(row, 1, name), Some(row));
+        }
+        for tail in [
+            "<>(",
+            "<T: Copy>(",
+            "<'a>(",
+            "<const N: usize>(",
+            "<T=u8>(",
+            "<T,T>(",
+            "<A,B,C,D,E>(",
+            "<T,>(",
+            "<#[cfg(yes)] T>(",
+            "<T>where(",
+            "<lower>(",
+            "<T>>(",
+        ] {
+            assert!(!parameters_follow_name(tail), "{tail}");
+        }
+        assert_eq!(header("fn keep<T>(x: T) -> T { x }", 1, "keep"), None);
+        assert_eq!(header("fn keep<T>(x: T) -> T { // x", 1, "keep"), None);
+    }
+
     #[test]
     fn crate_visible_header_uses_the_same_exact_snapshot_and_redaction() {
         let label = "tests/scale.rs";

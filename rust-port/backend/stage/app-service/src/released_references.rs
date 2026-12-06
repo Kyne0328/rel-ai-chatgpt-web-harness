@@ -244,7 +244,7 @@ fn file_dialect(source: &str) -> bool {
 enum ObservationMode {
     References,
     Anchor,
-    CrateVisibleHover,
+    LocalHover,
     Trace,
 }
 
@@ -271,6 +271,37 @@ impl Inspect<'_> {
         Some(())
     }
 
+    // In an ordinary visible single-file Hover only, `self::name` spells
+    // the current module, not another hierarchy to inspect. Admit only the
+    // exact selected terminal token; reject every other qualified spelling.
+    fn hit_path(&mut self, path: &syn::Path, role: Role) -> Option<()> {
+        if let Some(ident) = simple_ident(path) {
+            return self.hit(ident, role);
+        }
+        if self.mode != ObservationMode::LocalHover
+            || path.leading_colon.is_some()
+            || path.segments.len() != 2
+        {
+            return None;
+        }
+        let first = path.segments.first()?;
+        let last = path.segments.last()?;
+        if first.ident != "self"
+            || !first.arguments.is_empty()
+            || last.ident != self.symbol
+            || !last.arguments.is_empty()
+            || self
+                .source
+                .text
+                .get(path.span().byte_range())?
+                .strip_prefix("self::")?
+                != self.symbol
+        {
+            return None;
+        }
+        self.hit(&last.ident, role)
+    }
+
     fn expression(&mut self, expr: &Expr, depth: usize) -> Option<()> {
         self.remaining = self.remaining.checked_sub(1)?;
         if depth > MAX_EXPR_DEPTH {
@@ -286,7 +317,7 @@ impl Inspect<'_> {
                 self.expression(&group.expr, depth + 1)?;
             }
             Expr::Path(bare) if bare.attrs.is_empty() && bare.qself.is_none() => {
-                self.hit(simple_ident(&bare.path)?, Role::Usage)?;
+                self.hit_path(&bare.path, Role::Usage)?;
             }
             Expr::Call(call) if call.attrs.is_empty() && call.args.is_empty() => {
                 let Expr::Path(bare) = call.func.as_ref() else {
@@ -295,7 +326,7 @@ impl Inspect<'_> {
                 if !bare.attrs.is_empty() || bare.qself.is_some() {
                     return None;
                 }
-                self.hit(simple_ident(&bare.path)?, Role::Call)?;
+                self.hit_path(&bare.path, Role::Call)?;
             }
             Expr::Binary(binary)
                 if binary.attrs.is_empty()
@@ -451,7 +482,7 @@ fn supported_file(source: &str, symbol: &str, mode: ObservationMode) -> Option<I
             Visibility::Inherited => (DeclarationVisibility::Private, sig.fn_token.span),
             Visibility::Public(token) => (DeclarationVisibility::Public, token.span),
             Visibility::Restricted(restricted)
-                if mode == ObservationMode::CrateVisibleHover
+                if mode == ObservationMode::LocalHover
                     && name == symbol
                     && restricted.in_token.is_none()
                     && restricted.path.is_ident("crate")
@@ -1018,7 +1049,7 @@ pub(crate) fn anchored_call(
         && crate::released_read::ordinary_navigation_label(path)
         && !path.split('/').any(|part| part.starts_with('.'))
     {
-        ObservationMode::CrateVisibleHover
+        ObservationMode::LocalHover
     } else {
         ObservationMode::Anchor
     };
@@ -1191,14 +1222,7 @@ mod hover_tests {
             assert!(supported_file(source, "picked", unchanged).is_none());
         }
         let restricted_other = source.replace("fn caller()", "pub(crate) fn caller()");
-        assert!(
-            supported_file(
-                &restricted_other,
-                "picked",
-                ObservationMode::CrateVisibleHover
-            )
-            .is_none()
-        );
+        assert!(supported_file(&restricted_other, "picked", ObservationMode::LocalHover).is_none());
     }
 
     #[test]

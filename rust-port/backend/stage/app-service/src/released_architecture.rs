@@ -83,7 +83,7 @@ fn test(path: &str) -> bool {
 }
 
 // 1.3.0 src/repository/intelligence/architecture.js: moduleForPath.
-fn module_name(path: &str) -> String {
+pub(crate) fn module_name(path: &str) -> String {
     let mut parts = path.split('/');
     let first = parts.next().unwrap_or_default();
     let Some(second) = parts.next() else {
