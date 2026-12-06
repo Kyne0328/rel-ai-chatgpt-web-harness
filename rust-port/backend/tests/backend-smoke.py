@@ -94,7 +94,10 @@ def exchange(service, config, root, env, calls):
                       and "error" not in reply and isinstance(reply.get("result"), dict),
                       f"{method} did not return a matching successful JSON-RPC reply")
                 body = reply["result"]
-                check(body.get("_meta", {}).get(SERVER) == {"name": "rel-ai-mcp", "version": "1.3.0"}
+                check(body.get("_meta", {}).get(SERVER) == {
+                    "name": "rel-ai-mcp", "version": "1.3.0",
+                    "websiteUrl": "https://kyne0328.github.io/rel-ai-chatgpt-web-harness/",
+                }
                       and body.get("resultType") == "complete" and body.get("cacheScope") == "private"
                       and body.get("ttlMs") == 0, f"{method} returned unexpected server metadata")
                 results[method] = body

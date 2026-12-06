@@ -767,59 +767,83 @@ mod tests {
 
 pub(crate) const MAX_CAPPED_RANGE_FILE_BYTES: u64 = 256 * 1024;
 
-/// Only the already-admitted one-file ordinary request can get a streamed
-/// fallback. This runs only after the previous ordinary byte read refused.
-pub(crate) fn capped_range(
+/// Applies only after the ordinary smaller-file read was unavailable. Accept
+/// explicit line windows of one pre-granted file and preserve caller order.
+pub(crate) fn capped_ranges(
     args: &Map<String, Value>,
     workspace: &str,
     granted: &BTreeSet<String>,
     observe: impl FnOnce(
         &str,
-        crate::large_range_scan::Window,
-    ) -> Option<crate::large_range_scan::Observation>,
+        &[crate::large_range_scan::Window],
+    ) -> Option<crate::large_range_scan::BatchObservation>,
 ) -> Option<Value> {
+    use crate::large_range_scan::{MAX_WINDOW_BATCH_BYTES, MAX_WINDOWS, Window};
     if granted.len() != 1 || args.get("guidanceMode").and_then(Value::as_str) != Some("none") {
         return None;
     }
-    // Both released spellings may describe one window. Never combine selector forms
-    // in the large-file fallback or upgrade a list into a multi-window read.
     match (args.get("paths"), args.get("ranges")) {
         (Some(Value::Array(p)), None) if p.len() == 1 => {}
         (None, Some(Value::Array(r)))
-            if r.len() == 1 && !args.contains_key("startLine") && !args.contains_key("endLine") => {}
+            if (1..=MAX_WINDOWS).contains(&r.len())
+                && !args.contains_key("startLine")
+                && !args.contains_key("endLine") => {}
         _ => return None,
     }
     let planned = plan(args, workspace, granted, false).ok()?;
-    let [(path, Item::File(lines))] = planned.requests.as_slice() else {
-        return None;
-    };
-    let (start, end) = (lines.start?, lines.end?);
+    let path = granted.first()?.as_str();
     let bytes = args
         .get("maxBytes")?
         .as_f64()
-        .filter(|v| (1000.0..=16_384.0).contains(v))? as usize;
-    if end < start || end - start >= 256 {
+        .filter(|v| (1000.0..=MAX_WINDOW_BATCH_BYTES as f64).contains(v))? as usize;
+    let count = planned.requests.len();
+    if bytes.checked_mul(count)? > MAX_WINDOW_BATCH_BYTES {
         return None;
     }
-    let window = crate::large_range_scan::Window { start, end, bytes };
-    let observed = observe(path, window)?;
-    if !(MAX_TEXT_PER_CALL as u64 + 1..=MAX_CAPPED_RANGE_FILE_BYTES).contains(&observed.bytes) {
+    let mut windows = Vec::with_capacity(count);
+    let mut seen = BTreeSet::new();
+    let mut lines_requested = 0;
+    for (label, item) in planned.requests {
+        let Item::File(lines) = item else {
+            return None;
+        };
+        let (start, end) = (lines.start?, lines.end?);
+        if label != path || !seen.insert((start, end)) {
+            return None;
+        }
+        lines_requested += end.checked_sub(start)? + 1;
+        if lines_requested > 256 {
+            return None;
+        }
+        windows.push(Window { start, end, bytes });
+    }
+    let observed = observe(path, &windows)?;
+    if !(MAX_TEXT_PER_CALL as u64 + 1..=MAX_CAPPED_RANGE_FILE_BYTES).contains(&observed.bytes)
+        || observed.windows.len() != count
+    {
         return None;
     }
-    let end_line = end.min(observed.lines);
-    let mut item = json!({
-        "type":"file","path":path,"sha256":observed.sha,"bytes":observed.bytes,"returnedBytes":observed.selected.len(),
-        "lineCount":observed.lines,"truncated":observed.truncated,"content":observed.selected,
-        "lineRange":{"startLine":start,"endLine":if start<=end_line {end_line}else{start-1},"totalLines":observed.lines}
-    });
-    let mut payload = json!({"ok":true,"workspace":workspace,"items":[],"skipped":[],"requestedCount":1,"returnedCount":1});
-    if observed.truncated {
-        item["hint"] = json!(format!(
-            "Content truncated. Re-call relai_read with startLine/endLine (file has {} lines).",
-            observed.lines
-        ));
+    let mut items = Vec::with_capacity(count);
+    let mut truncated = false;
+    for (window, result) in windows.into_iter().zip(observed.windows) {
+        let end_line = window.end.min(observed.lines);
+        let mut item = json!({
+            "type":"file","path":path,"sha256":observed.sha,"bytes":observed.bytes,"returnedBytes":result.selected.len(),
+            "lineCount":observed.lines,"truncated":result.truncated,"content":result.selected,
+            "lineRange":{"startLine":window.start,"endLine":if window.start<=end_line {end_line}else{window.start-1},"totalLines":observed.lines}
+        });
+        if result.truncated {
+            item["hint"] = json!(format!(
+                "Content truncated. Re-call relai_read with startLine/endLine (file has {} lines).",
+                observed.lines
+            ));
+            truncated = true;
+        }
+        items.push(item);
+    }
+    let mut payload = json!({"ok":true,"workspace":workspace,"items":items,"skipped":[],"requestedCount":count,"returnedCount":count});
+    if truncated {
         payload["truncated"] = json!(true);
     }
-    payload["items"] = json!([item]);
     Some(reply(payload, false))
 }

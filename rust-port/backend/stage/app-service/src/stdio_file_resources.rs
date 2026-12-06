@@ -4,7 +4,7 @@
 mod png_container;
 #[path = "stdio_project_skill.rs"]
 pub(crate) mod project_skill;
-use super::{ReadGrant, SERVER_INFO_KEY, dispatch_with_mode, error, validate_stdio};
+use super::{ReadGrant, dispatch_with_mode, error, server_metadata, validate_stdio};
 use base64::{
     Engine,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
@@ -414,7 +414,7 @@ impl<'a> StdioFileResources<'a> {
                 value["resultType"] = json!("complete");
                 value["ttlMs"] = json!(0);
                 value["cacheScope"] = json!("private");
-                value["_meta"] = json!({SERVER_INFO_KEY:{"name":"rel-ai-mcp","version":"1.3.0"}});
+                value["_meta"] = server_metadata(true);
                 json!({"jsonrpc":"2.0","id":id,"result":value})
             }
             None => error(id, -32602, FAILURE, None),

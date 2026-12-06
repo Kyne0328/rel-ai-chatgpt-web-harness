@@ -31,3 +31,8 @@ After building, pass the service binary to
 `python3 rust-port/backend/tests/backend-smoke.py /path/to/relai-service`.
 The smoke uses disposable local stdio fixtures and does not need renderer
 assets or network access. See [P29 backend verification](../checkpoints/p29).
+
+For a positive file-read check without renderer assets, also run
+`python3 rust-port/backend/tests/backend-granted-read-smoke.py /path/to/relai-service`.
+See [P30 backend verification](../checkpoints/p30) for the tagged
+file-range replay and the scope of the Snapshot check.

@@ -181,7 +181,7 @@ impl ReadGrant {
             && let Some(description) = tool["description"].as_str()
         {
             tool["description"] = json!(format!(
-                "{description} Local stdio can also read one explicit bounded window (paths/startLine/endLine or one ranges entry with both line bounds) from the sole granted text file up to 256 KiB. Set guidanceMode:none and maxBytes from 1000 through 16384. No whole-file fallback."
+                "{description} Local stdio can also read up to eight distinct explicit windows from the sole granted text file up to 256 KiB in request order. Use paths/startLine/endLine for a single window or ranges entries with both bounds; do not mix forms. Set guidanceMode:none and maxBytes of at least 1000 per window, with at most 16384 requested bytes and 256 requested lines across the request. No whole-file fallback."
             ));
         }
         tool
@@ -202,17 +202,17 @@ impl ReadGrant {
         if !connector
             && ordinary["isError"] == true
             && ordinary["structuredContent"]["skipped"][0]["reason"] == "unavailable"
-            && let Some(result) = crate::released_read::capped_range(
+            && let Some(result) = crate::released_read::capped_ranges(
                 args,
                 &self.alias,
                 &self.paths,
-                |path, window| {
+                |path, windows| {
                     linux::with_stable_read(
                         &self.root,
                         path,
                         crate::released_read::MAX_CAPPED_RANGE_FILE_BYTES,
                         |reader, len| {
-                            crate::large_range_scan::scan(reader, len, window)
+                            crate::large_range_scan::scan_many(reader, len, windows)
                                 .map_err(std::io::Error::other)
                         },
                     )

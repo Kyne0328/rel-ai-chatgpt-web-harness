@@ -17,6 +17,27 @@ pub const CAPS_KEY: &str = "io.modelcontextprotocol/clientCapabilities";
 const SERVER_INFO_KEY: &str = "io.modelcontextprotocol/serverInfo";
 pub const MAX_FRAME: u64 = 1024 * 1024;
 
+// Canonical public connector identity from the tagged 1.3.0 package metadata.
+// Do not claim the full stock toolSurfaceVersion until its contracts match.
+fn server_metadata(release: bool) -> Value {
+    if release {
+        json!({
+            SERVER_INFO_KEY: {
+                "name": "rel-ai-mcp",
+                "version": "1.3.0",
+                "websiteUrl": "https://kyne0328.github.io/rel-ai-chatgpt-web-harness/",
+            },
+        })
+    } else {
+        json!({
+            SERVER_INFO_KEY: {
+                "name": "rel-ai-mcp-rust-preview",
+                "version": env!("CARGO_PKG_VERSION"),
+            },
+        })
+    }
+}
+
 #[cfg(target_os = "linux")]
 pub const RELEASE_FILE_TOOL_NAMES: &[&str] = &[
     crate::released_read::NAME,
@@ -183,7 +204,7 @@ pub(crate) fn dispatch_work(
     result["resultType"] = json!("complete");
     result["ttlMs"] = json!(0);
     result["cacheScope"] = json!("private");
-    result["_meta"] = json!({SERVER_INFO_KEY:{"name":"rel-ai-mcp","version":"1.3.0"}});
+    result["_meta"] = server_metadata(true);
     let args = &message["params"]["arguments"];
     if message["method"] == "tools/call"
         && args["action"] == "status"
@@ -353,8 +374,7 @@ fn dispatch_with_mode(
                     projection["resultType"] = json!("complete");
                     projection["ttlMs"] = json!(0);
                     projection["cacheScope"] = json!("private");
-                    projection["_meta"] =
-                        json!({SERVER_INFO_KEY:{"name":"rel-ai-mcp","version":"1.3.0"}});
+                    projection["_meta"] = server_metadata(true);
                     return Some(json!({"jsonrpc":"2.0","id":id,"result":projection}));
                 }
                 if release && !connector && uri.starts_with("relai://workspace/") {
@@ -406,11 +426,31 @@ fn dispatch_with_mode(
     result["resultType"] = json!("complete");
     result["ttlMs"] = json!(0);
     result["cacheScope"] = json!("private");
-    let (name, version) = if release {
-        ("rel-ai-mcp", "1.3.0")
-    } else {
-        ("rel-ai-mcp-rust-preview", env!("CARGO_PKG_VERSION"))
-    };
-    result["_meta"] = json!({ SERVER_INFO_KEY: {"name":name,"version":version} });
+    result["_meta"] = server_metadata(release);
     Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::*;
+
+    #[test]
+    fn released_metadata_adds_only_the_canonical_website() {
+        let release = server_metadata(true);
+        let info = release[SERVER_INFO_KEY].as_object().unwrap();
+        assert_eq!(info.len(), 3);
+        assert_eq!(info["name"], "rel-ai-mcp");
+        assert_eq!(info["version"], "1.3.0");
+        assert_eq!(
+            info["websiteUrl"],
+            "https://kyne0328.github.io/rel-ai-chatgpt-web-harness/"
+        );
+        assert!(!info.contains_key("toolSurfaceVersion"));
+        assert_eq!(
+            server_metadata(false),
+            json!({SERVER_INFO_KEY:{
+                "name":"rel-ai-mcp-rust-preview","version":env!("CARGO_PKG_VERSION")
+            }})
+        );
+    }
 }

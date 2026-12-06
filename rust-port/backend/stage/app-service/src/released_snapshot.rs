@@ -16,6 +16,7 @@ const MAX_ENTRIES: f64 = 20_000.0;
 const MAX_GRANTED_FILES: usize = 100;
 const MAX_PATH_BYTES: usize = 1_000;
 const MAX_RECEIPT_BYTES: usize = 224 * 1024;
+const CONNECTOR_FILE_LIST_BYTES: usize = 4 * 1024;
 const REFUSED: &str = "Snapshot denied or workspace unavailable.";
 const MANIFESTS: &[&str] = &[
     "package.json",
@@ -121,11 +122,30 @@ fn display_cmp(left: &str, right: &str) -> Ordering {
     }
 }
 
+// The 1.3.0 connector serializes the longest prefix that fits the list
+// budget, including quotes, JSON escaping, commas and array brackets.
+// Truncating the response must not change which granted files were observed.
+fn connector_file_list_len(files: &[&str]) -> usize {
+    let mut bytes = 2;
+    files
+        .iter()
+        .enumerate()
+        .take_while(|&(index, path)| {
+            let next = serde_json::to_string(path)
+                .expect("string serializes")
+                .len()
+                + usize::from(index > 0);
+            bytes += next;
+            bytes <= CONNECTOR_FILE_LIST_BYTES
+        })
+        .count()
+}
+
 pub(crate) fn call(
     args: &Map<String, Value>,
     alias: &str,
     paths: &BTreeSet<String>,
-    local_manifest_contents: bool,
+    local_stdio: bool,
     eligible: impl Fn(&str) -> bool,
     mut observe: impl FnMut(&str, bool) -> io::Result<Probe>,
 ) -> Result<Value, &'static str> {
@@ -182,7 +202,7 @@ pub(crate) fn call(
             break;
         }
         checked_count += 1;
-        let capture = local_manifest_contents && include_files && content_label(path);
+        let capture = local_stdio && include_files && content_label(path);
         match observe_once(path, capture) {
             Some(true) => files.push(path),
             Some(false) => skipped.push(json!({"path":path,"reason":"binary-looking file"})),
@@ -221,8 +241,29 @@ pub(crate) fn call(
         "notInspected":["workspaceTree","workspaceCollectionPolicy","workspaceSources",
             "git","commandDiscovery","manifestContents","instructions","skills","operationJournal"]
     });
-    if include_files {
-        out["files"] = json!(files);
+    if local_stdio {
+        if include_files {
+            out["files"] = json!(files);
+        }
+    } else {
+        // As in the release, a count of omitted file labels is about the
+        // response limit, never about ungranted or unobserved workspace paths.
+        out["omittedFiles"] = json!(0);
+        if include_files {
+            let returned = connector_file_list_len(&files);
+            let omitted = files.len() - returned;
+            out["returnedFileCount"] = json!(returned);
+            out["omittedFiles"] = json!(omitted);
+            if returned > 0 {
+                out["files"] = json!(&files[..returned]);
+            }
+            if omitted > 0 {
+                out["truncated"] = json!(true);
+                out["next"] = json!(
+                    "Use relai_search or targeted relai_read calls for omitted repository paths."
+                );
+            }
+        }
     }
     let wire = |payload| {
         json!({
@@ -334,6 +375,73 @@ mod tests {
         assert_eq!(value["skipped"][0]["path"], "a.dat");
         assert!(!value.to_string().contains("private detail"));
         assert!(!value.to_string().contains("b.py"));
+    }
+
+    #[test]
+    fn connector_prefix_counts_exact_serialized_bytes() {
+        let a = "a".repeat(1_000);
+        let b = "b".repeat(1_000);
+        let c = "c".repeat(1_000);
+        let d = "d".repeat(992);
+        let exact = "é".repeat(44);
+        let one_more = format!("{exact}x");
+        // Each of the first three consumes 1002 bytes excluding commas;
+        // brackets + four commas + 994 bytes for d leave 90 for exact.
+        assert_eq!(connector_file_list_len(&[&a, &b, &c, &d, &exact]), 5);
+        assert_eq!(
+            connector_file_list_len(&[&a, &b, &c, &d, &one_more, "z"]),
+            4
+        );
+    }
+
+    #[test]
+    fn connector_receipt_does_not_change_observation_or_local_result() {
+        let long = "a".repeat(24);
+        let names: Vec<_> = (0..64)
+            .map(|index| format!("{index:02}/{}-{}.txt", long.repeat(3), "é".repeat(10)))
+            .collect();
+        let granted: BTreeSet<_> = names.iter().cloned().collect();
+        let query = json!({"workspace":"w","includeFiles":true});
+        let run = |args: &Value, local| {
+            let mut checked = vec![];
+            let value = call(
+                inner(args),
+                "w",
+                &granted,
+                local,
+                |_| true,
+                |path, capture| {
+                    assert!(!capture);
+                    checked.push(path.to_owned());
+                    Ok(Probe {
+                        text: true,
+                        contents: None,
+                    })
+                },
+            )
+            .unwrap();
+            (value["structuredContent"].clone(), checked)
+        };
+        let (local, checked_local) = run(&query, true);
+        let (connector, checked_connector) = run(&query, false);
+        assert_eq!(checked_local, checked_connector);
+        assert_eq!(connector["checkedFiles"], names.len());
+        assert_eq!(connector["fileCount"], names.len());
+        assert_eq!(local["files"], json!(names));
+        assert!(local.get("omittedFiles").is_none());
+        assert_eq!(local["truncated"], false);
+        let transmitted = connector["files"].as_array().unwrap();
+        assert!(transmitted.len() < names.len());
+        assert_eq!(connector["returnedFileCount"], transmitted.len());
+        assert_eq!(connector["omittedFiles"], names.len() - transmitted.len());
+        assert_eq!(connector["truncated"], true);
+        assert!(connector["next"].as_str().unwrap().contains("relai_read"));
+        let (without_list, checked) = run(&json!({"workspace":"w"}), false);
+        assert_eq!(checked, checked_connector);
+        assert!(without_list.get("files").is_none());
+        assert!(without_list.get("returnedFileCount").is_none());
+        assert_eq!(without_list["omittedFiles"], 0);
+        assert_eq!(without_list["truncated"], false);
     }
 
     #[test]

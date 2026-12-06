@@ -3,6 +3,8 @@
 use sha2::{Digest, Sha256};
 use std::io::Read;
 pub(crate) const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
+pub(crate) const MAX_WINDOWS: usize = 8;
+pub(crate) const MAX_WINDOW_BATCH_BYTES: usize = 16 * 1024;
 const LEGACY_MAX_BYTES: u64 = 96 * 1024;
 const RELEASE_STREAM_THRESHOLD: u64 = 512 * 1024;
 const CHUNK_BYTES: usize = 16 * 1024;
@@ -14,12 +16,25 @@ pub(crate) struct Window {
     pub(crate) bytes: usize,
 }
 
+#[cfg(feature = "large-range-preview")]
 pub(crate) struct Observation {
     pub(crate) bytes: u64,
     pub(crate) sha: String,
     pub(crate) lines: u64,
     pub(crate) selected: String,
     pub(crate) truncated: bool,
+}
+
+pub(crate) struct WindowObservation {
+    pub(crate) selected: String,
+    pub(crate) truncated: bool,
+}
+
+pub(crate) struct BatchObservation {
+    pub(crate) bytes: u64,
+    pub(crate) sha: String,
+    pub(crate) lines: u64,
+    pub(crate) windows: Vec<WindowObservation>,
 }
 
 impl Window {
@@ -35,12 +50,41 @@ impl Window {
 
 /// Consume one stream of exactly its pre-checked descriptor length, carry at
 /// most three bytes across UTF-8 chunk boundaries, and never keep the full file.
+#[cfg(feature = "large-range-preview")]
 pub(crate) fn scan(
     input: &mut dyn Read,
     expected_bytes: u64,
     window: Window,
 ) -> Result<Observation, &'static str> {
-    if !(LEGACY_MAX_BYTES + 1..=MAX_FILE_BYTES).contains(&expected_bytes) {
+    let mut batch = scan_many(input, expected_bytes, &[window])?;
+    let WindowObservation {
+        selected,
+        truncated,
+    } = batch.windows.pop().ok_or(REFUSED)?;
+    Ok(Observation {
+        bytes: batch.bytes,
+        sha: batch.sha,
+        lines: batch.lines,
+        selected,
+        truncated,
+    })
+}
+
+/// One pass and digest for all already-validated windows. Keep request order
+/// without read-ahead storage, reopening, or another file selection.
+pub(crate) fn scan_many(
+    input: &mut dyn Read,
+    expected_bytes: u64,
+    windows: &[Window],
+) -> Result<BatchObservation, &'static str> {
+    if !(LEGACY_MAX_BYTES + 1..=MAX_FILE_BYTES).contains(&expected_bytes)
+        || !(1..=MAX_WINDOWS).contains(&windows.len())
+        || (windows.len() > 1
+            && windows
+                .iter()
+                .try_fold(0usize, |sum, w| sum.checked_add(w.bytes))
+                .is_none_or(|sum| sum > MAX_WINDOW_BATCH_BYTES))
+    {
         return Err(REFUSED);
     }
     let mut buf = [0u8; CHUNK_BYTES + 3];
@@ -48,8 +92,10 @@ pub(crate) fn scan(
     let mut scanned = 0;
     let mut line = 1;
     let mut digest = Sha256::new();
-    let mut selected = Vec::with_capacity(window.bytes);
-    let mut truncated = false;
+    let mut selections = windows
+        .iter()
+        .map(|w| (Vec::with_capacity(w.bytes), false))
+        .collect::<Vec<_>>();
     while scanned < expected_bytes {
         let width = ((expected_bytes - scanned) as usize).min(CHUNK_BYTES);
         let pulled = input
@@ -70,12 +116,16 @@ pub(crate) fn scan(
         let mut start = 0;
         for (offset, byte) in chunk.iter().copied().enumerate() {
             if byte == b'\n' {
-                window.include(line, &chunk[start..=offset], &mut selected, &mut truncated);
+                for (window, (selected, truncated)) in windows.iter().zip(&mut selections) {
+                    window.include(line, &chunk[start..=offset], selected, truncated);
+                }
                 line += 1;
                 start = offset + 1;
             }
         }
-        window.include(line, &chunk[start..], &mut selected, &mut truncated);
+        for (window, (selected, truncated)) in windows.iter().zip(&mut selections) {
+            window.include(line, &chunk[start..], selected, truncated);
+        }
         scanned += pulled as u64;
         carry = match std::str::from_utf8(&buf[..used]) {
             Ok(_) => 0,
@@ -93,6 +143,23 @@ pub(crate) fn scan(
     if carry != 0 || input.read(&mut buf[..1]).map_err(|_| REFUSED)? != 0 {
         return Err(REFUSED);
     }
+    let windows = selections
+        .into_iter()
+        .map(|(selected, truncated)| finish(expected_bytes, selected, truncated))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(BatchObservation {
+        bytes: scanned,
+        sha: format!("{:x}", digest.finalize()),
+        lines: line,
+        windows,
+    })
+}
+
+fn finish(
+    expected_bytes: u64,
+    selected: Vec<u8>,
+    truncated: bool,
+) -> Result<WindowObservation, &'static str> {
     let text = match std::str::from_utf8(&selected) {
         Ok(text) => text,
         Err(error) if truncated && error.error_len().is_none() => {
@@ -108,11 +175,66 @@ pub(crate) fn scan(
         text
     }
     .to_owned();
-    Ok(Observation {
-        bytes: scanned,
-        sha: format!("{:x}", digest.finalize()),
-        lines: line,
+    Ok(WindowObservation {
         selected,
         truncated,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn ordered_windows_use_one_input_and_digest_even_when_they_overlap() {
+        // An emoji straddles a read chunk; CRLF and EOF have different boundaries.
+        let raw = format!("{}🦀\r\nold\r\nnew tail", "f".repeat(7 * CHUNK_BYTES - 1));
+        let bytes = raw.as_bytes();
+        let windows = [
+            Window {
+                start: 3,
+                end: 3,
+                bytes: 1000,
+            },
+            Window {
+                start: 2,
+                end: 3,
+                bytes: 1000,
+            },
+            Window {
+                start: 1,
+                end: 1,
+                bytes: CHUNK_BYTES - 1,
+            },
+        ];
+        let mut cursor = std::io::Cursor::new(bytes);
+        let rejected = scan_many(&mut cursor, bytes.len() as u64, &windows);
+        assert!(rejected.is_err());
+        assert_eq!(cursor.position(), 0);
+        let windows = [
+            windows[0],
+            windows[1],
+            Window {
+                bytes: 1000,
+                ..windows[2]
+            },
+        ];
+        let result = scan_many(&mut cursor, bytes.len() as u64, &windows).unwrap();
+        assert_eq!(cursor.position(), bytes.len() as u64);
+        assert_eq!(result.sha, format!("{:x}", Sha256::digest(bytes)));
+        assert_eq!(result.lines, 3);
+        assert_eq!(result.bytes, bytes.len() as u64);
+        #[cfg(feature = "large-range-preview")]
+        {
+            let single = scan(&mut raw.as_bytes(), bytes.len() as u64, windows[2]).unwrap();
+            assert_eq!(single.sha, result.sha);
+            assert_eq!(single.lines, result.lines);
+            assert_eq!(single.bytes, result.bytes);
+            assert_eq!(single.selected, result.windows[2].selected);
+            assert_eq!(single.truncated, result.windows[2].truncated);
+        }
+        assert_eq!(result.windows[0].selected, "new tail");
+        assert_eq!(result.windows[1].selected, "old\r\nnew tail");
+        assert_eq!(result.windows[2].selected, "f".repeat(1000));
+        assert!(result.windows[2].truncated);
+    }
 }
