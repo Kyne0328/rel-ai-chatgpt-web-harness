@@ -310,13 +310,15 @@ fn plan<'a>(
     let directory_limit = if has_directories {
         Some(directory::entry_limit(args.get("maxEntries")).ok_or(Fault::Refused)?)
     } else if args.contains_key("maxEntries") {
-        // A two-file follow-up may retain the directory limit from its
-        // template. Stock does not apply that option to files; validate
-        // it anyway, and leave existing exact-file checks to the planner.
-        let pair = paths
-            .as_ref()
-            .is_some_and(|rows| matches!(rows.as_slice(), [a, b] if a != b));
-        if !pair || granted.len() != 2 || directory::entry_limit(args.get("maxEntries")).is_none() {
+        // An explicit file follow-up may retain the directory limit from its
+        // template. Stock does not apply that option to files. Validate it and
+        // allow only the sole-file form or the existing exact two-file pair.
+        let exact = paths.as_ref().is_some_and(|rows| match rows.as_slice() {
+            [_] => granted.len() == 1,
+            [a, b] => granted.len() == 2 && a != b,
+            _ => false,
+        });
+        if !exact || directory::entry_limit(args.get("maxEntries")).is_none() {
             return Err(Fault::Refused);
         }
         None

@@ -89,7 +89,7 @@ pub(crate) fn tool(architecture: Option<Value>) -> Value {
 pub(crate) fn typescript_tool(architecture: Option<Value>) -> Value {
     impact_tool(
         architecture,
-        "impact: report one direct first-line named ESM import (one to four distinct value bindings, optionally renamed with as), default import, or namespace import from the exact pregranted sibling .ts file. A mixed default-and-named import accepts one default and up to three distinct named value bindings. Also recognizes a first-line side-effect import as a file dependency without executing it. A named re-export (one to four distinct value bindings, optionally renamed with as) or a plain or namespace star re-export reports only a direct file dependency, not exported members. Require the literal .ts suffix, a terminating semicolon, one granted seed in paths and maxDepth:1. No type-only imports or re-exports, module resolution, graph, execution, or source excerpts.",
+        "impact: report one direct first-line named ESM import (one to four distinct value bindings, optionally renamed with as), default import, or namespace import from the exact pregranted sibling .ts file. A mixed default-and-named import accepts one default and up to three distinct named value bindings. A mixed default-and-namespace import accepts two distinct local bindings and reports no namespace members. Also recognizes a first-line side-effect import as a file dependency without executing it. A named re-export (one to four distinct value bindings, optionally renamed with as) or a plain or namespace star re-export reports only a direct file dependency, not exported members. Require the literal .ts suffix, a terminating semicolon, one granted seed in paths and maxDepth:1. No type-only imports or re-exports, module resolution, graph, execution, or source excerpts.",
     )
 }
 
@@ -287,6 +287,28 @@ fn typescript_default_and_named_import(line: &[u8], target_leaf: &str) -> bool {
         && typescript_named_value_list(trim(bindings), 1, Some(local))
 }
 
+fn typescript_default_and_namespace_import(line: &[u8], target_leaf: &str) -> bool {
+    let Some((default_local, namespace_local, source)) = std::str::from_utf8(line)
+        .ok()
+        .and_then(|line| keyword(trim(line), "import"))
+        .and_then(|clause| clause.split_once(','))
+        .and_then(|(default_local, clause)| {
+            let (namespace_local, source) = keyword(keyword(trim(clause), "*")?, "as")?
+                .split_once([' ', '\t'])?;
+            Some((trim(default_local), namespace_local, source))
+        })
+    else {
+        return false;
+    };
+    // Both lexical names stay local to this check. No namespace member or
+    // default export is resolved by the direct file-edge receipt.
+    default_local != "type"
+        && default_local != namespace_local
+        && identifier(default_local)
+        && identifier(namespace_local)
+        && literal_sibling_target(source) == Some(target_leaf)
+}
+
 fn default_import_match(line: &[u8], target_leaf: &str) -> bool {
     let Some((binding, tail)) = std::str::from_utf8(line)
         .ok()
@@ -329,6 +351,8 @@ fn typescript_import_observation(line: &[u8], target_leaf: &str) -> Option<&'sta
         Some("firstLineLiteralTypeScriptGroupedNamedImport")
     } else if typescript_default_and_named_import(line, target_leaf) {
         Some("firstLineLiteralTypeScriptDefaultAndNamedImport")
+    } else if typescript_default_and_namespace_import(line, target_leaf) {
+        Some("firstLineLiteralTypeScriptDefaultAndNamespaceImport")
     } else if default_import_match(line, target_leaf) {
         Some("firstLineLiteralTypeScriptDefaultImport")
     } else if namespace_import_match(line, target_leaf) {
@@ -887,7 +911,7 @@ mod tests {
             "import type Color from './palette.ts';",
             "import type * as Colors from './palette.ts';",
             "import Color, { type Pigment } from './palette.ts';",
-            "import Color, * as Colors from './palette.ts';",
+            "import Color, * as Color from './palette.ts';",
             "import Color = require('./palette.ts');",
             "import * as Colors from './palette.ts'",
             "import * as Colors from '../palette.ts';",
@@ -967,6 +991,28 @@ mod tests {
             "import palette, { pigment } from './palette.ts'",
         ] {
             assert!(!typescript_default_and_named_import(header.as_bytes(), "palette.ts"), "{header}");
+        }
+    }
+
+    #[test]
+    fn typescript_mixed_default_namespace_requires_two_distinct_values() {
+        for header in [
+            "import Color, * as Colors from './palette.ts';",
+            "import pigment, * as colors from './palette.ts';",
+            "  import\tpalette , *\tas colors from \"./palette.ts\" ;",
+        ] {
+            assert!(typescript_default_and_namespace_import(header.as_bytes(), "palette.ts"));
+            assert!(!typescript_default_and_namespace_import(header.as_bytes(), "other.ts"));
+        }
+        for header in [
+            "import type palette, * as colors from './palette.ts';",
+            "import palette, * as palette from './palette.ts';",
+            "import palette, * as colors from './palette.ts'",
+            "import palette, * as colors from '../palette.ts';",
+            "import palette, * as colors from './palette.ts' with {};",
+            "import palette, * as colors, tint from './palette.ts';",
+        ] {
+            assert!(!typescript_default_and_namespace_import(header.as_bytes(), "palette.ts"), "{header}");
         }
     }
 

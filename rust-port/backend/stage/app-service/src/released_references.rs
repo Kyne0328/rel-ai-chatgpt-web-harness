@@ -1092,7 +1092,7 @@ pub(crate) fn augment_anchored_tool(mut tool: Value) -> Value {
     schema["properties"]["action"]["enum"] =
         json!(["symbol", ACTION, DEFINITION, HOVER, TRACE, IMPLEMENTATION]);
     schema["properties"]["action"]["description"] = json!(
-        "symbol: top-level declaration; references: single-file syntactic positions; definition: structural declaration at a verified single-file use; hover: normalized function signature at a verified single-file use; trace: bounded positive same-file direct call evidence; implementation: select one exact same-file impl; up to two unit marker impls, one marker impl for a struct with one or two private scalar fields, or one unit impl with a matched empty &self method; structural fallback only."
+        "symbol: top-level declaration; references: single-file syntactic positions; definition: structural declaration at a verified single-file use; hover: normalized function signature at a verified single-file use; trace: bounded positive same-file direct call evidence; implementation: select one exact same-file impl; up to two unit marker impls, one marker impl for a struct with one or two private scalar fields or an enum with one to four unit variants, or one unit impl with a matched empty &self method; structural fallback only."
     );
     schema["properties"]["path"] = json!({"type":"string","minLength":1,"maxLength":240});
     schema["properties"]["line"] = json!({"type":"integer","minimum":1,"maximum":10000000});
@@ -1186,9 +1186,46 @@ fn scalar_marker_struct(item: &syn::ItemStruct, spelling: &str, visibility: &[&s
     members.next().is_none()
 }
 
+// A closed enum can implement the same local marker without resolving any
+// paths or enumerating/reporting its variants.
+fn unit_variant_enum(item: &syn::ItemEnum, spelling: &str, visibility: &[&str]) -> bool {
+    if !(1..=4).contains(&item.variants.len()) {
+        return false;
+    }
+    let Some(body) = visibility.iter().find_map(|prefix| {
+        implementation_block(spelling, &format!("{prefix}enum {}", item.ident))
+    }) else {
+        return false;
+    };
+    let mut members = body.strip_suffix(',').unwrap_or(body).split(',');
+    let mut names = BTreeSet::new();
+    for (index, variant) in item.variants.iter().enumerate() {
+        let name = variant.ident.to_string();
+        let Some(member) = members.next() else {
+            return false;
+        };
+        let member = if index == 0 {
+            member
+        } else {
+            member.trim_start_matches(IMPLEMENTATION_LAYOUT)
+        };
+        if !variant.attrs.is_empty()
+            || !matches!(variant.fields, syn::Fields::Unit)
+            || variant.discriminant.is_some()
+            || !plain_query(&name)
+            || name == "gen"
+            || member != name
+            || !names.insert(name)
+        {
+            return false;
+        }
+    }
+    members.next().is_none()
+}
+
 // Observe only explicit supported impls in the one granted file. Check the
 // whole subset, but return only the anchored impl. Two impls must still be
-// unit marker impls; a scalar-field struct is limited to one marker impl.
+// unit marker impls; a scalar-field struct or closed enum needs one marker impl.
 fn marker_implementation(
     workspace: &str,
     path: &str,
@@ -1213,7 +1250,7 @@ fn marker_implementation(
     let mut implementors = BTreeSet::new();
     let mut implementations = BTreeSet::new();
     let mut selected = None;
-    let mut has_scalar_struct = false;
+    let mut has_marker_only_type = false;
     let visibility = ["", "pub ", "pub(crate) "];
     for item in &file.items {
         let range = item.span().byte_range();
@@ -1238,11 +1275,22 @@ fn marker_implementation(
                     if expected != 1 || !scalar_marker_struct(t, spelling, &visibility) {
                         return None;
                     }
-                    has_scalar_struct = true;
+                    has_marker_only_type = true;
                 }
                 if !implementors.insert(name) {
                     return None;
                 }
+            }
+            Item::Enum(t) if t.attrs.is_empty() && expected == 1 => {
+                let name = t.ident.to_string();
+                if !plain_query(&name)
+                    || name == symbol
+                    || !unit_variant_enum(t, spelling, &visibility)
+                    || !implementors.insert(name)
+                {
+                    return None;
+                }
+                has_marker_only_type = true;
             }
             Item::Impl(i) if i.attrs.is_empty() => {
                 let (trait_path, _) = i.trait_.as_ref()?;
@@ -1272,7 +1320,7 @@ fn marker_implementation(
     let (a, b, required) = declaration?;
     if implementors.len() != expected
         || implementors != implementations
-        || ((expected == 2 || has_scalar_struct) && required.is_some())
+        || ((expected == 2 || has_marker_only_type) && required.is_some())
         || required != provided
         || required.is_some_and(|method| method == symbol || method == name)
     {

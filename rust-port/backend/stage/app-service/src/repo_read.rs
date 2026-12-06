@@ -422,15 +422,22 @@ impl ReadGrant {
         // Narrow the original grant only. No returned or filesystem-derived
         // names are used to resolve the request; the existing held root and
         // stable descriptor reader remain its only authority.
-        let path = selector
+        let selector = selector
             .as_str()
-            .filter(|path| {
-                released_search::literal_file_selector(path)
-                    && self.paths.contains(*path)
-                    && crate::released_read::ordinary(path)
-                    && args.get("workspace").and_then(Value::as_str) == Some(self.alias.as_str())
-            })
+            .filter(|_| args.get("workspace").and_then(Value::as_str) == Some(self.alias.as_str()))
             .ok_or(released_search::REFUSED)?;
+        let path = if released_search::literal_file_selector(selector)
+            && self.paths.contains(selector)
+            && crate::released_read::ordinary(selector)
+        {
+            selector
+        } else if !connector && args.get("mode").and_then(Value::as_str) == Some("compact") {
+            crate::released_search_batch::select_folder(&self.paths, selector)
+                .map(String::as_str)
+                .ok_or(released_search::REFUSED)?
+        } else {
+            return Err(released_search::REFUSED);
+        };
         let singleton = std::collections::BTreeSet::from([path.to_owned()]);
         let mut request = args.clone();
         request.remove("glob");
@@ -438,7 +445,7 @@ impl ReadGrant {
         if result.get("isError") != Some(&Value::Bool(false)) {
             return Err(released_search::REFUSED);
         }
-        result["structuredContent"]["glob"] = json!(path);
+        result["structuredContent"]["glob"] = json!(selector);
         Ok(result)
     }
 

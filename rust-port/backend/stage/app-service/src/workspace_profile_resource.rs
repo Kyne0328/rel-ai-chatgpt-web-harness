@@ -11,6 +11,7 @@ const MANIFESTS: &[&str] = &[
     "pnpm-lock.yaml",
     "yarn.lock",
     "package-lock.json",
+    "bun.lockb",
     "pyproject.toml",
     "requirements.txt",
     "poetry.lock",
@@ -19,6 +20,7 @@ const MANIFESTS: &[&str] = &[
     "go.mod",
     "pom.xml",
     "build.gradle",
+    "gradlew",
     "composer.json",
     "Gemfile",
     "pubspec.yaml",
@@ -213,6 +215,32 @@ mod tests {
         let nested = paths(&["docs/pom.xml"]);
         assert!(tool("demo", &nested).is_none());
         assert!(profile("demo", &nested, &uri, |_| panic!("nested manifest was observed")).is_none());
+    }
+
+    #[test]
+    fn binary_lockfile_and_wrapper_are_exact_stat_only_names() {
+        let cases = [
+            ("bun.lockb", "nested/bun.lockb", "bun.lock"),
+            ("gradlew", "nested/gradlew", "gradlew.bat"),
+        ];
+        for (root, nested, unsupported) in cases {
+            let granted = paths(&[root, nested, unsupported, ".env"]);
+            let uri = uri("demo", &granted).unwrap();
+            let mut observed = Vec::new();
+            let wire = profile("demo", &granted, &uri, |p| {
+                observed.push(p.to_owned());
+                true
+            })
+            .unwrap();
+            let body: Value =
+                serde_json::from_str(wire["contents"][0]["text"].as_str().unwrap()).unwrap();
+            assert_eq!(observed, [root]);
+            assert_eq!(body["manifests"], json!([root]));
+            assert_eq!(body["hints"], json!([]));
+            assert!(body.get("manifestContents").is_none());
+            assert!(profile("demo", &granted, &uri, |_| false).is_none());
+        }
+        assert!(uri("demo", &paths(&["nested/bun.lockb", "nested/gradlew"])).is_none());
     }
 
     #[test]
