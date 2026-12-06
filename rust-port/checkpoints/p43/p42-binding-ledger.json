@@ -1,0 +1,763 @@
+{
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "candidateCommit": "8cc9c8aa05d76b5e915f791e179e07103b063e52",
+  "linuxServiceSha256": "0e237cc61ab3af2af0fc1e0876b9069590fb678de4d3f89b954acccc96290f33",
+  "pinnedNodeSha256": "8a22a371fd85aecf5411636574309f6380fbc42694aaf0651a089a8ef9c44e52",
+  "publishedHistoricalLedger": "../p36/p35-binding-ledger.json",
+  "publishedHistoricalLedgerSha256": "19f06771ffc9cbc41f4801d9941be04dcdd57266fadc88df694dc8f73fca143d",
+  "taggedPublicFamilyCount": 16,
+  "taggedPublicBindingCount": 101,
+  "countsByStatus": {
+    "not_established": 79,
+    "prior_only_scoped_positive": 12,
+    "current_scoped_positive": 10
+  },
+  "currentFamiliesCount": 4,
+  "priorOrCurrentPositiveBindingCount": 22,
+  "newToEvidenceLedger": [
+    "relai_inspect:audit",
+    "relai_inspect:impact",
+    "relai_inspect:related",
+    "relai_search:semantic"
+  ],
+  "fullBindingParityClaims": 0,
+  "qualification": "A digest-pinned P42 linked Linux process must return an affirmative ordinary public tool/action response for the restricted tested scope. A tagged projection comparison or standalone ordinary positive smoke may qualify; the witness marks which. Catalog/listing, refusal, protocol methods, resource methods, Dashboard/health, internal/off-by-default tests and raw source presence do not qualify. No absence or percent-complete inference.",
+  "commandEnvironment": {
+    "PORT": "Absolute rust-port subtree path at P43 or later (P42 source for the tested binary).",
+    "TAG": "Absolute exact stock 1.3.0 source checkout.",
+    "STOCK": "Absolute prepared stock checkout with the same tracked files.",
+    "NODE": "Pinned Node 26.8.2 absolute executable.",
+    "SERVICE": "Absolute linked P42 Linux relai-service.",
+    "SHA": "Expected P42 service digest.",
+    "ASSETS": "Absolute matching stock 1.3.0 public renderer asset directory; only needed for HTTP replays."
+  },
+  "witnesses": {
+    "bounded-prefix": {
+      "evidenceType": "positive projected comparison against exact tagged ordinary tool",
+      "transport": "ordinary Linux MCP stdio with isolated explicit grants",
+      "bindings": [
+        "relai_read:default"
+      ],
+      "frozenReceiptFile": "bounded-prefix.json",
+      "frozenReceiptSha256": "5fe2e8c09ff0ff10529680816a96627c2a5cd34560e41299f14cf9bbdcf824b2",
+      "replayScript": "checkpoints/p35/accept-bounded-prefix.mjs",
+      "replayScriptSha256": "2b76d5ac448e19baddea3af5a591c903b91a0254415c9eaa3ea0ceed4fcd14e0",
+      "command": "\"$NODE\" \"$PORT/checkpoints/p35/accept-bounded-prefix.mjs\" \"$TAG\" \"$STOCK\" \"$SERVICE\" \"$SHA\" candidate",
+      "verifiedMetrics": {
+        "tagSha": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+        "mode": "candidate",
+        "matchingBoundedPrefixRequests": 7,
+        "olderExplicitAndSmallControls": 11,
+        "failClosedCases": 23
+      },
+      "limits": "Exact selected ranges and receipt fields; excluded timing/execution envelope. One large, already-granted file; 8 windows and retained byte/line bounds."
+    },
+    "two-file-read-receipts": {
+      "evidenceType": "positive projected comparison against exact tagged ordinary tool",
+      "transport": "ordinary Linux MCP stdio with isolated explicit grants",
+      "bindings": [
+        "relai_read:default"
+      ],
+      "frozenReceiptFile": "two-file-read-receipts.json",
+      "frozenReceiptSha256": "61167c46ffcf11f9d89c5d4f4ae2c4e87a9eba3e97686c90cb4f0cc6200208d9",
+      "replayScript": "checkpoints/p41/accept-two-file-receipts.mjs",
+      "replayScriptSha256": "7988614801993bde9223078acb69dc25b3e31f3be277113451848d087d7dd601",
+      "command": "\"$NODE\" \"$PORT/checkpoints/p41/accept-two-file-receipts.mjs\" \"$TAG\" \"$STOCK\" \"$SERVICE\" \"$SHA\" candidate",
+      "verifiedMetrics": {
+        "tagSha": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+        "matchedGuidanceCases": 15,
+        "matchedRangeCases": 7,
+        "totalMatched": 22,
+        "twoExactGrants": true,
+        "fixtureUnchanged": true
+      },
+      "limits": "Two fixed ordinary grants, including UTF-8 and guidance thresholds; excludes timing/execution fields."
+    },
+    "http-read": {
+      "evidenceType": "positive projected comparison against exact tagged ordinary tool",
+      "transport": "ordinary authorized localhost MCP JSON HTTP on Linux; disposable exact grants",
+      "bindings": [
+        "relai_read:default"
+      ],
+      "frozenReceiptFile": "http-read.json",
+      "frozenReceiptSha256": "d5b5fd3aff1d6cf6f1c3d2de255623ef74b17647354ea0f67bb732c9820dac28",
+      "replayScript": "checkpoints/p41/accept-http-read.mjs",
+      "replayScriptSha256": "91d18195c6188388d05a04dfd55eb168f47a1f4c0c56d5cb7ad333a8713ef75e",
+      "command": "\"$NODE\" \"$PORT/checkpoints/p41/accept-http-read.mjs\" --tag \"$TAG\" --stock \"$STOCK\" --node \"$NODE\" --service \"$SERVICE\" --sha256 \"$SHA\" --assets \"$ASSETS\" --expect-skipped-absent",
+      "verifiedMetrics": {
+        "tag": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+        "positiveExactGrantCount": 1,
+        "fixtureUnchanged": true,
+        "managedCleanEof": true
+      },
+      "limits": "Two complete nonempty compact reads compared in one exact grant. Stable output/body only; response drain and transport close checked. Not a claim for failed, partial or truncated connector reads."
+    },
+    "snapshot": {
+      "evidenceType": "positive linked ordinary smoke; not a full tagged comparison",
+      "transport": "ordinary Linux MCP stdio with isolated explicit grants",
+      "bindings": [
+        "relai_snapshot:default"
+      ],
+      "frozenReceiptFile": "snapshot.json",
+      "frozenReceiptSha256": "67e7d62058c9d897f77d4d2cb5888de10e483f37f95a19ccd1a123e1d1b13c79",
+      "replayScript": "backend/tests/backend-snapshot-smoke.py",
+      "replayScriptSha256": "a21ae8267a9c91395d1a28bedb31910b5f8e2c7c3cd39f749895f6224bf7a9a9",
+      "command": "python3 -B \"$PORT/backend/tests/backend-snapshot-smoke.py\" \"$SERVICE\" --sha256 \"$SHA\"",
+      "verifiedMetrics": {
+        "status": "pass",
+        "granted_regular_files": 3,
+        "only_granted_labels_and_permitted_manifest_bytes_reported": true,
+        "coverage": "explicitFileGrant"
+      },
+      "limits": "Two bounded/full projections of three granted files, including public fixture manifest bytes; no whole-workspace discovery or raw tagged DTO equivalence."
+    },
+    "http-snapshot-workflow": {
+      "evidenceType": "positive linked ordinary smoke; not a full tagged comparison",
+      "transport": "ordinary authorized localhost MCP JSON HTTP on Linux; disposable exact grants",
+      "bindings": [
+        "relai_snapshot:default",
+        "relai_read:default"
+      ],
+      "frozenReceiptFile": "http-snapshot-workflow.json",
+      "frozenReceiptSha256": "bb1d58c49eb838f5ea8a22ffbd34440ae77a91d3d7a03425a569c41b062e45a0",
+      "replayScript": "backend/tests/backend-http-workflow-smoke.py",
+      "replayScriptSha256": "104c8a11622dad5f415bdfbf0950f69a47c5ba8edb4d1e8e520676a2acaeeb6d",
+      "command": "python3 -B \"$PORT/backend/tests/backend-http-workflow-smoke.py\" \"$SERVICE\" --sha256 \"$SHA\" --assets \"$ASSETS\"",
+      "verifiedMetrics": {
+        "status": "pass",
+        "granted_regular_files": 2,
+        "positive_authorized_posts": 2,
+        "response_derived_read_paths": 1,
+        "snapshot_coverage": "explicitFileGrant",
+        "unselected_neighbor_not_returned": true
+      },
+      "limits": "Snapshot yields one exact path used by Read, whose exact bytes and full-file digest match. No parser/index or full connector parity claim."
+    },
+    "batch-continuation": {
+      "evidenceType": "positive projected comparison against exact tagged ordinary tool",
+      "transport": "ordinary Linux MCP stdio with isolated explicit grants",
+      "bindings": [
+        "relai_search:text"
+      ],
+      "frozenReceiptFile": "batch-continuation.json",
+      "frozenReceiptSha256": "6e49b8b7d5a2445c545ef551e14c53ea311dddbbd4c0f7a27dc94e11da678ff1",
+      "replayScript": "checkpoints/p36/accept-whole-grant-compact.mjs",
+      "replayScriptSha256": "192f3ad0893f0fd4008452387e03e44c7a950cf88bafc342546457ebdd0fffcd",
+      "command": "\"$NODE\" \"$PORT/checkpoints/p36/accept-whole-grant-compact.mjs\" \"$TAG\" \"$STOCK\" \"$SERVICE\" \"$SHA\" candidate",
+      "verifiedMetrics": {
+        "tagSha": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+        "mode": "candidate",
+        "completeExactDtos": 6,
+        "existingExactMemberMatches": 6,
+        "stockCalls": 24,
+        "gitAndNonGitAgree": true,
+        "strictLocalByteBudgetRetained": true
+      },
+      "limits": "Fixed literal compact text across existing whole exact file grants with existing caps. Result/body fields excluding timing/execution metadata, not repository default search parity."
+    },
+    "sole-context": {
+      "evidenceType": "positive projected comparison against exact tagged ordinary tool",
+      "transport": "ordinary Linux MCP stdio with isolated explicit grants",
+      "bindings": [
+        "relai_search:text"
+      ],
+      "frozenReceiptFile": "sole-context.json",
+      "frozenReceiptSha256": "9f365cd1cad3d62f56b5f9b884fbe4455a75119662b35fe356e735bb4ba1bfd3",
+      "replayScript": "checkpoints/p34/accept-sole-context-omit-glob.mjs",
+      "replayScriptSha256": "a6072b9a4353f49569662883de6fa68534ef0fa419ec493c40d80a71e142c9c0",
+      "command": "\"$NODE\" \"$PORT/checkpoints/p34/accept-sole-context-omit-glob.mjs\" \"$TAG\" \"$STOCK\" \"$SERVICE\" \"$SHA\" candidate",
+      "verifiedMetrics": {
+        "stockCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+        "mode": "candidate",
+        "caseSensitiveNoGlobMatched": 6,
+        "explicitGlobControls": 6,
+        "stockCalls": 24,
+        "refusals": 12
+      },
+      "limits": "Case-sensitive grouped exact-file literal search with redundant glob omitted; existing grant and match/window/cap behavior, no other modes asserted here."
+    },
+    "crate-header-search": {
+      "evidenceType": "positive projected comparison against exact tagged ordinary tool",
+      "transport": "ordinary Linux MCP stdio with isolated explicit grants",
+      "bindings": [
+        "relai_search:semantic"
+      ],
+      "frozenReceiptFile": "crate-header-search.json",
+      "frozenReceiptSha256": "bc4bbf092480e9dd60414ac3895372470b43dd2af54604e9db58bae47fd0f5d5",
+      "replayScript": "checkpoints/p41/accept-crate-header-search.mjs",
+      "replayScriptSha256": "1394076838b484aaa72392d7db078981e5c14b0b3b746867f793a9b82faabb10",
+      "command": "\"$NODE\" \"$PORT/checkpoints/p41/accept-crate-header-search.mjs\" \"$TAG\" \"$STOCK\" \"$SERVICE\" \"$SHA\" candidate",
+      "verifiedMetrics": {
+        "stock": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+        "mode": "candidate",
+        "stockOrdinary": 10,
+        "matched": 6,
+        "retained": 4,
+        "scopeRefusals": 14
+      },
+      "limits": "Exact header, path, language, test flag and exact-symbol reason from one granted Rust file; no neural embeddings, ranking, provider, body or tagged strategy/complete output equivalence."
+    },
+    "scalar-group": {
+      "evidenceType": "positive projected comparison against exact tagged ordinary tool",
+      "transport": "ordinary Linux MCP stdio with isolated explicit grants",
+      "bindings": [
+        "relai_inspect:symbol"
+      ],
+      "frozenReceiptFile": "scalar-group.json",
+      "frozenReceiptSha256": "a732b7993d266c283401ef2af9ba8ad5840fb51c6de4ee2f114466ec90143d04",
+      "replayScript": "checkpoints/p38/accept-scalar-group.mjs",
+      "replayScriptSha256": "aeb647c6ad40e29866c288cde00e071f0b3e8f3af3ad70d0c63feb634ade1be1",
+      "command": "\"$NODE\" \"$PORT/checkpoints/p38/accept-scalar-group.mjs\" \"$TAG\" \"$STOCK\" \"$SERVICE\" \"$SHA\" candidate",
+      "verifiedMetrics": {
+        "stock": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+        "mode": "candidate",
+        "stockOrdinary": 16,
+        "matched": 12,
+        "retained": 4,
+        "scopeRefusals": 20
+      },
+      "limits": "Only exact name/kind/location/test flag/file digest for up to eight distinct simple declarations. Stock source excerpts, resolver/confidence and full workspace output are not claimed."
+    },
+    "spaced-qualified-definition": {
+      "evidenceType": "positive projected comparison against exact tagged ordinary tool",
+      "transport": "ordinary Linux MCP stdio with isolated explicit grants",
+      "bindings": [
+        "relai_inspect:definition",
+        "relai_read:default"
+      ],
+      "frozenReceiptFile": "spaced-qualified-definition.json",
+      "frozenReceiptSha256": "b29efd03e6afc52a02030a5a188f5140405acd64e333dec8f893edbd103f5606",
+      "replayScript": "checkpoints/p42/accept-spaced-qualified-definition.mjs",
+      "replayScriptSha256": "9cc4cf4f82fab4c462a354e2d13a4d211615ebe20081fcea7447be8158006062",
+      "command": "\"$NODE\" \"$PORT/checkpoints/p42/accept-spaced-qualified-definition.mjs\" \"$TAG\" \"$STOCK\" \"$SERVICE\" \"$SHA\" candidate",
+      "verifiedMetrics": {
+        "stock": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+        "mode": "candidate",
+        "stockDefinitions": 6,
+        "stockTargetedReads": 6,
+        "passed": 4,
+        "retained": 2,
+        "scopeRefusals": 8,
+        "unchangedFixture": true
+      },
+      "limits": "Both exact UTF-16 anchors for same-line literal crate/module/function calls across two existing Rust grants. Metadata and exact targeted CRLF header; no language-server resolution or body equivalence."
+    },
+    "parenthesized-references": {
+      "evidenceType": "positive projected comparison against exact tagged ordinary tool",
+      "transport": "ordinary Linux MCP stdio with isolated explicit grants",
+      "bindings": [
+        "relai_inspect:references"
+      ],
+      "frozenReceiptFile": "parenthesized-references.json",
+      "frozenReceiptSha256": "7920240ce0cdeb5c6442331e408c5138321cf7c5a6479e383fcccfa0d4a1105d",
+      "replayScript": "checkpoints/p40/accept-parenthesized-references.mjs",
+      "replayScriptSha256": "d20d72abbc3a73f5951b5c7527cfaa01f373f4c6d8852f3153268e72c089235c",
+      "command": "\"$NODE\" \"$PORT/checkpoints/p40/accept-parenthesized-references.mjs\" \"$TAG\" \"$STOCK\" \"$SERVICE\" \"$SHA\" candidate",
+      "verifiedMetrics": {
+        "stock": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+        "mode": "candidate",
+        "stockOrdinary": 21,
+        "matched": 15,
+        "retained": 6,
+        "scopeRefusals": 14
+      },
+      "limits": "Exact scoped occurrence rows, cap/truncation and totals, UTF-16 anchors and definition metadata; not resolved references, preview text or calls outside the single grant."
+    },
+    "references-workflow": {
+      "evidenceType": "positive linked ordinary smoke; not a full tagged comparison",
+      "transport": "ordinary Linux MCP stdio with isolated explicit grants",
+      "bindings": [
+        "relai_inspect:references",
+        "relai_read:default"
+      ],
+      "frozenReceiptFile": "references-workflow.json",
+      "frozenReceiptSha256": "aa8717b9bca14f78f1a0dbab6cb8addf406c3fb13f5e1a35d5c3ae7c15cbfaa5",
+      "replayScript": "backend/tests/backend-rust-reference-workflow-smoke.py",
+      "replayScriptSha256": "6c8b71b31c693c6aefb84aa8fbf07903b2482396c84099fb86cab425934de2f2",
+      "command": "python3 -B \"$PORT/backend/tests/backend-rust-reference-workflow-smoke.py\" \"$SERVICE\" --sha256 \"$SHA\"",
+      "verifiedMetrics": {
+        "status": "pass",
+        "same_stdio_process": true,
+        "call_positions": 2,
+        "usage_positions": 2,
+        "response_derived_line_windows": 2,
+        "utf16_columns_verified_against_read": true
+      },
+      "limits": "Response positions select two exact read windows; checks full-file identity and absence of out-of-grant data."
+    },
+    "related-alias": {
+      "evidenceType": "positive projected comparison against exact tagged ordinary tool",
+      "transport": "ordinary Linux MCP stdio with isolated explicit grants",
+      "bindings": [
+        "relai_inspect:related"
+      ],
+      "frozenReceiptFile": "related-alias.json",
+      "frozenReceiptSha256": "a6fa8203dcd57c6888e4a6e832222dd53a813cc0df9c6f5c6b4ce6973336c939",
+      "replayScript": "checkpoints/p41/probe-related-alias.mjs",
+      "replayScriptSha256": "2755208b9fe073e37d66d6fdd762875602bf9efdef901d07e08d766841e61f75",
+      "command": "\"$NODE\" \"$PORT/checkpoints/p41/probe-related-alias.mjs\" \"$TAG\" \"$STOCK\" \"$SERVICE\" \"$SHA\" candidate",
+      "verifiedMetrics": {
+        "commit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+        "mode": "candidate",
+        "stockCalls": 5,
+        "aliasMatches": 4,
+        "keptPlain": 1,
+        "refusals": 17,
+        "fixtureAndBinaryUnchanged": true
+      },
+      "limits": "Compare exact first-line text plus path/language/test labels of existing two JavaScript siblings; stock can include extra snippets and broader index/ranking, not claimed."
+    },
+    "js-workflow": {
+      "evidenceType": "positive linked ordinary smoke; not a full tagged comparison",
+      "transport": "ordinary Linux MCP stdio with isolated explicit grants",
+      "bindings": [
+        "relai_inspect:related",
+        "relai_read:default"
+      ],
+      "frozenReceiptFile": "js-workflow.json",
+      "frozenReceiptSha256": "4d44029a2592ab7647fdc7727cc6f63ca2aade6d09d27416972a65ba04f61bbb",
+      "replayScript": "backend/tests/backend-js-navigation-smoke.py",
+      "replayScriptSha256": "87eaef0f5ea609257abaeadc25f50a7e822ccacb541f55f1bb39ec8a839872bd",
+      "command": "python3 -B \"$PORT/backend/tests/backend-js-navigation-smoke.py\" \"$SERVICE\" --sha256 \"$SHA\"",
+      "verifiedMetrics": {
+        "status": "pass",
+        "response_derived_ranges": 2,
+        "same_stdio_process": true,
+        "exact_preview_file_hashes_matched": 2,
+        "unselected_neighbor_not_returned": true
+      },
+      "limits": "Ordinary named JavaScript import; exact returned locations drive read windows within two grants, no unselected neighbor."
+    },
+    "aliased-direct-impact": {
+      "evidenceType": "positive projected comparison against exact tagged ordinary tool",
+      "transport": "ordinary Linux MCP stdio with isolated explicit grants",
+      "bindings": [
+        "relai_inspect:impact"
+      ],
+      "frozenReceiptFile": "aliased-direct-impact.json",
+      "frozenReceiptSha256": "79b93e7e24f334f233dda828a37068dccb0e080dead9f1fd2a9ec3e0e641219d",
+      "replayScript": "checkpoints/p43/accept-p42-retained-impact.mjs",
+      "replayScriptSha256": "2b2b12a68ad9f3756ef375635e053fcdef7b08923c6f39eb171edcd2e87fd248",
+      "command": "\"$NODE\" \"$PORT/checkpoints/p43/accept-p42-retained-impact.mjs\" \"$TAG\" \"$STOCK\" \"$SERVICE\" \"$SHA\" candidate",
+      "verifiedMetrics": {
+        "commit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+        "mode": "candidate",
+        "actualTaggedImpactCalls": 5,
+        "matchedAliasedMetadata": 4,
+        "plainImportControl": 1,
+        "rawWireParityNotClaimed": true
+      },
+      "limits": "Compare seed/depth/path/test/truncation and the set of distinct direct edges in exact JS sibling grants. Tagged index may repeat edges; Rust reports one lexical observation per distinct edge."
+    },
+    "audit-display-order": {
+      "evidenceType": "positive projected comparison against exact tagged ordinary tool",
+      "transport": "ordinary Linux MCP stdio with isolated explicit grants",
+      "bindings": [
+        "relai_inspect:audit"
+      ],
+      "frozenReceiptFile": "audit-display-order.json",
+      "frozenReceiptSha256": "bd07756fa4cdc151367f0a48c9337a45ea11a87098d09418a131af2c6d80baa3",
+      "replayScript": "checkpoints/p39/accept-audit-hotspot-order.mjs",
+      "replayScriptSha256": "d7d8ee7f384531ce1639978aa99eb3df403dc84964508365a46382bc17f58c56",
+      "command": "\"$NODE\" \"$PORT/checkpoints/p39/accept-audit-hotspot-order.mjs\" \"$TAG\" \"$STOCK\" \"$SERVICE\" \"$SHA\" candidate",
+      "verifiedMetrics": {
+        "stock": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+        "mode": "candidate",
+        "nativeEdges": 4,
+        "tagIndexedEdges": 8,
+        "ordinaryScopeRefusals": 5,
+        "sameFixtureBytes": true
+      },
+      "limits": "Compare display order and path/language/test metadata of already-observed exact JS sibling hotspots. Rust collapses repeated indexed relationships into distinct file edges: 4 vs 8 in this fixture. No full graph/commands/validation claim."
+    }
+  },
+  "bindings": {
+    "relai_compose": {
+      "default": {
+        "status": "not_established"
+      }
+    },
+    "relai_work": {
+      "begin": {
+        "status": "prior_only_scoped_positive",
+        "priorLedger": "../p36/p35-binding-ledger.json"
+      },
+      "context": {
+        "status": "prior_only_scoped_positive",
+        "priorLedger": "../p36/p35-binding-ledger.json"
+      },
+      "plan": {
+        "status": "prior_only_scoped_positive",
+        "priorLedger": "../p36/p35-binding-ledger.json"
+      },
+      "status": {
+        "status": "prior_only_scoped_positive",
+        "priorLedger": "../p36/p35-binding-ledger.json"
+      },
+      "result": {
+        "status": "not_established"
+      },
+      "history": {
+        "status": "not_established"
+      },
+      "stop": {
+        "status": "not_established"
+      },
+      "finish": {
+        "status": "prior_only_scoped_positive",
+        "priorLedger": "../p36/p35-binding-ledger.json"
+      },
+      "complete": {
+        "status": "prior_only_scoped_positive",
+        "priorLedger": "../p36/p35-binding-ledger.json"
+      },
+      "cancel": {
+        "status": "prior_only_scoped_positive",
+        "priorLedger": "../p36/p35-binding-ledger.json"
+      },
+      "goal_status": {
+        "status": "not_established"
+      },
+      "goal_stop": {
+        "status": "not_established"
+      },
+      "goal_pause": {
+        "status": "not_established"
+      },
+      "goal_resume": {
+        "status": "not_established"
+      },
+      "goal_update": {
+        "status": "not_established"
+      }
+    },
+    "relai_snapshot": {
+      "default": {
+        "status": "current_scoped_positive",
+        "witnesses": [
+          "snapshot",
+          "http-snapshot-workflow"
+        ]
+      }
+    },
+    "relai_read": {
+      "default": {
+        "status": "current_scoped_positive",
+        "witnesses": [
+          "bounded-prefix",
+          "two-file-read-receipts",
+          "http-read",
+          "http-snapshot-workflow",
+          "spaced-qualified-definition",
+          "references-workflow",
+          "js-workflow"
+        ]
+      }
+    },
+    "relai_search": {
+      "text": {
+        "status": "current_scoped_positive",
+        "witnesses": [
+          "batch-continuation",
+          "sole-context"
+        ]
+      },
+      "semantic": {
+        "status": "current_scoped_positive",
+        "witnesses": [
+          "crate-header-search"
+        ]
+      }
+    },
+    "relai_inspect": {
+      "symbol": {
+        "status": "current_scoped_positive",
+        "witnesses": [
+          "scalar-group"
+        ]
+      },
+      "definition": {
+        "status": "current_scoped_positive",
+        "witnesses": [
+          "spaced-qualified-definition"
+        ]
+      },
+      "references": {
+        "status": "current_scoped_positive",
+        "witnesses": [
+          "parenthesized-references",
+          "references-workflow"
+        ]
+      },
+      "hover": {
+        "status": "not_established"
+      },
+      "implementation": {
+        "status": "not_established"
+      },
+      "related": {
+        "status": "current_scoped_positive",
+        "witnesses": [
+          "related-alias",
+          "js-workflow"
+        ]
+      },
+      "impact": {
+        "status": "current_scoped_positive",
+        "witnesses": [
+          "aliased-direct-impact"
+        ]
+      },
+      "trace": {
+        "status": "prior_only_scoped_positive",
+        "priorLedger": "../p36/p35-binding-ledger.json"
+      },
+      "diagnostics": {
+        "status": "not_established"
+      },
+      "architecture": {
+        "status": "not_established"
+      },
+      "audit": {
+        "status": "current_scoped_positive",
+        "witnesses": [
+          "audit-display-order"
+        ]
+      }
+    },
+    "relai_edit": {
+      "default": {
+        "status": "prior_only_scoped_positive",
+        "priorLedger": "../p36/p35-binding-ledger.json"
+      }
+    },
+    "relai_exec": {
+      "default": {
+        "status": "not_established"
+      }
+    },
+    "relai_process": {
+      "start": {
+        "status": "not_established"
+      },
+      "read": {
+        "status": "not_established"
+      },
+      "write": {
+        "status": "not_established"
+      },
+      "stop": {
+        "status": "not_established"
+      },
+      "list": {
+        "status": "not_established"
+      }
+    },
+    "relai_browser": {
+      "status": {
+        "status": "not_established"
+      },
+      "start": {
+        "status": "not_established"
+      },
+      "tabs": {
+        "status": "not_established"
+      },
+      "open_tab": {
+        "status": "not_established"
+      },
+      "close_tab": {
+        "status": "not_established"
+      },
+      "navigate": {
+        "status": "not_established"
+      },
+      "snapshot": {
+        "status": "not_established"
+      },
+      "interact": {
+        "status": "not_established"
+      },
+      "screenshot": {
+        "status": "not_established"
+      },
+      "upload": {
+        "status": "not_established"
+      },
+      "download": {
+        "status": "not_established"
+      },
+      "handoff": {
+        "status": "not_established"
+      },
+      "resume": {
+        "status": "not_established"
+      },
+      "stop": {
+        "status": "not_established"
+      }
+    },
+    "relai_ui": {
+      "start": {
+        "status": "not_established"
+      },
+      "navigate": {
+        "status": "not_established"
+      },
+      "snapshot": {
+        "status": "not_established"
+      },
+      "interact": {
+        "status": "not_established"
+      },
+      "screenshot": {
+        "status": "not_established"
+      },
+      "console": {
+        "status": "not_established"
+      },
+      "network": {
+        "status": "not_established"
+      },
+      "viewport": {
+        "status": "not_established"
+      },
+      "reload": {
+        "status": "not_established"
+      },
+      "stop": {
+        "status": "not_established"
+      }
+    },
+    "relai_desktop": {
+      "open_path": {
+        "status": "not_established"
+      },
+      "reveal_path": {
+        "status": "not_established"
+      },
+      "open_uri": {
+        "status": "not_established"
+      },
+      "launch_application": {
+        "status": "not_established"
+      },
+      "clipboard_read": {
+        "status": "not_established"
+      },
+      "clipboard_write": {
+        "status": "not_established"
+      }
+    },
+    "relai_computer": {
+      "status": {
+        "status": "not_established"
+      },
+      "displays": {
+        "status": "not_established"
+      },
+      "observe": {
+        "status": "not_established"
+      },
+      "activate": {
+        "status": "not_established"
+      },
+      "set_value": {
+        "status": "not_established"
+      },
+      "screenshot": {
+        "status": "not_established"
+      },
+      "wait_for_change": {
+        "status": "not_established"
+      },
+      "wait_for_stable": {
+        "status": "not_established"
+      },
+      "move": {
+        "status": "not_established"
+      },
+      "click": {
+        "status": "not_established"
+      },
+      "double_click": {
+        "status": "not_established"
+      },
+      "right_click": {
+        "status": "not_established"
+      },
+      "drag": {
+        "status": "not_established"
+      },
+      "scroll": {
+        "status": "not_established"
+      },
+      "type": {
+        "status": "not_established"
+      },
+      "key": {
+        "status": "not_established"
+      },
+      "hotkey": {
+        "status": "not_established"
+      },
+      "batch": {
+        "status": "not_established"
+      },
+      "stop": {
+        "status": "not_established"
+      },
+      "approve_app": {
+        "status": "not_established"
+      },
+      "revoke_app": {
+        "status": "not_established"
+      }
+    },
+    "relai_validate": {
+      "checks": {
+        "status": "not_established"
+      },
+      "diagnostics": {
+        "status": "not_established"
+      },
+      "http": {
+        "status": "not_established"
+      }
+    },
+    "relai_changes": {
+      "diff": {
+        "status": "prior_only_scoped_positive",
+        "priorLedger": "../p36/p35-binding-ledger.json"
+      },
+      "checkpoint": {
+        "status": "not_established"
+      },
+      "replay": {
+        "status": "prior_only_scoped_positive",
+        "priorLedger": "../p36/p35-binding-ledger.json"
+      },
+      "restore": {
+        "status": "prior_only_scoped_positive",
+        "priorLedger": "../p36/p35-binding-ledger.json"
+      },
+      "tidy_plan": {
+        "status": "not_established"
+      },
+      "tidy_run": {
+        "status": "not_established"
+      }
+    },
+    "relai_publish": {
+      "commit": {
+        "status": "not_established"
+      },
+      "push": {
+        "status": "not_established"
+      },
+      "draft_pr": {
+        "status": "not_established"
+      }
+    }
+  }
+}

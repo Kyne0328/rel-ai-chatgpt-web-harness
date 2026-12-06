@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 
 pub(crate) const NAME: &str = "relai_inspect";
 pub(crate) const ACTION: &str = "related";
+const ASYNC_EXPORT_PREFIX: &str = "export async function ";
 const REFUSED: &str = "Related export unavailable. One simple exact symbol and a matching explicit export/import in the two granted JavaScript files are required.";
 
 pub(crate) fn tool(mut base: Value) -> Value {
@@ -24,7 +25,7 @@ pub(crate) fn tool(mut base: Value) -> Value {
     });
     let text = base["description"].as_str().unwrap_or_default();
     base["description"] = json!(format!(
-        "{text} related: find an exact named export function header and its literal named import (including a single as alias) in the two pregranted sibling JS files. No repository ranking, graph, body excerpts, or binding resolution."
+        "{text} related: find an exact named export function header and its literal named import (including a single as alias) in the two pregranted sibling JS files. A named async export requires an unaliased named import. No repository ranking, graph, body excerpts, or binding resolution."
     ));
     base["inputSchema"] = json!({
         "type":"object","required":["workspace","action"],"properties":fields,"additionalProperties":false,
@@ -51,9 +52,18 @@ fn trimmed(bytes: &[u8]) -> Option<&str> {
 }
 
 pub(crate) fn export_header<'a>(bytes: &'a [u8], name: &str) -> Option<&'a str> {
+    // Keep the original synchronous header contract for the grant review.
+    named_function_header(bytes, name, "export function ")
+}
+
+fn related_export_header<'a>(bytes: &'a [u8], name: &str) -> Option<&'a str> {
+    export_header(bytes, name).or_else(|| named_function_header(bytes, name, ASYNC_EXPORT_PREFIX))
+}
+
+fn named_function_header<'a>(bytes: &'a [u8], name: &str, prefix: &str) -> Option<&'a str> {
     let line = trimmed(bytes)?;
     let tail = line
-        .strip_prefix("export function ")?
+        .strip_prefix(prefix)?
         .strip_prefix(name)?
         .strip_prefix('(')?;
     let (args, closing) = tail.split_once(')')?;
@@ -134,15 +144,22 @@ pub(crate) fn call(
     // Both opens are from the immutable grant; neither request nor source
     // constructs an alternative filesystem path.
     let (exporter, imported_by, export, import_bytes) =
-        if let Some(export) = export_header(&a_header, symbol) {
+        if let Some(export) = related_export_header(&a_header, symbol) {
             (a, b, export, &b_header)
-        } else if let Some(export) = export_header(&b_header, symbol) {
+        } else if let Some(export) = related_export_header(&b_header, symbol) {
             (b, a, export, &a_header)
         } else {
             return Err(REFUSED);
         };
     let import = trimmed(import_bytes).ok_or(REFUSED)?;
-    if !matches_named_import(import, pair::names(exporter).1, symbol) {
+    let leaf = pair::names(exporter).1;
+    let matches_import = if export.starts_with(ASYNC_EXPORT_PREFIX) {
+        // Only the plain unchanged binding is proven for async headers.
+        pair::named_literal(import.as_bytes(), leaf) == Some(symbol)
+    } else {
+        matches_named_import(import, leaf, symbol)
+    };
+    if !matches_import {
         return Err(REFUSED);
     }
     Ok(json!({
@@ -204,6 +221,51 @@ mod tests {
             "import { calibrate as local } from './base';",
         ] {
             assert!(!matches_named_import(invalid, "base.js", "calibrate"));
+        }
+    }
+
+    #[test]
+    fn async_export_uses_the_same_exact_pair_and_unaliased_import() {
+        let paths = BTreeSet::from(["src/base.js".into(), "src/peer.test.js".into()]);
+        let args = json!({"workspace":"owned","action":ACTION,"symbol":"calibrate"});
+        let export = b"export async function calibrate(amount, fee) {";
+        assert!(export_header(export, "calibrate").is_none());
+        assert_eq!(
+            export_header(b"export function calibrate(amount, fee) {", "calibrate"),
+            Some("export function calibrate(amount, fee) {")
+        );
+        let test = |import: &[u8]| {
+            call(args.as_object().unwrap(), "owned", &paths, |path| {
+                Some(if path == "src/base.js" {
+                    export.to_vec()
+                } else {
+                    import.to_vec()
+                })
+            })
+        };
+        let reply = test(b"import { calibrate } from './base.js';").unwrap();
+        let result = &reply["structuredContent"];
+        assert_eq!(
+            result["files"][0]["snippets"][0]["text"],
+            str::from_utf8(export).unwrap()
+        );
+        assert_eq!(result["relation"]["importLine"], 1);
+        assert_eq!(result["sourceBodyReturned"], false);
+        assert_eq!(
+            test(b"import { calibrate as local } from './base.js';"),
+            Err(REFUSED)
+        );
+        assert_eq!(
+            test(b"import { calibrate } from './other.js';"),
+            Err(REFUSED)
+        );
+        for invalid in [
+            b"export default async function calibrate() {".as_slice(),
+            b"export async function* calibrate() {",
+            b"export async function calibrate(amount=1) {",
+            b"export async function calibrate() { return 1; }",
+        ] {
+            assert!(related_export_header(invalid, "calibrate").is_none());
         }
     }
 

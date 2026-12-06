@@ -81,3 +81,7 @@ and a positive local HTTP connector Read against one exact grant.
 
 The [P42 local HTTP workflow smoke](../checkpoints/p42) uses two temporary
 file grants and feeds an observed Snapshot label into Read.
+
+The [P43 checks](../checkpoints/p43) cover exact Definition→Read and
+multi-file range workflows. See the dated [P42 coverage ledger](../checkpoints/p43/P42-COVERAGE.md)
+for the bounded action-by-action evidence inventory.
