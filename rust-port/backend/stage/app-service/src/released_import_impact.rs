@@ -59,6 +59,7 @@ pub(crate) fn tool(architecture: Option<Value>) -> Value {
         " Also recognizes one explicit first-line named re-export (one binding, optionally renamed with as) of the same exact pregranted sibling.",
         " Also recognizes a single first-line default import of the same exact pregranted sibling, with a terminating semicolon.",
         " Also recognizes a single first-line namespace import of the same exact pregranted sibling, with a terminating semicolon.",
+        " Also recognizes a complete first-line side-effect import of the same exact pregranted sibling; it reports a file edge without running any code.",
     );
     let base = architecture.is_some();
     let mut t = architecture.unwrap_or_else(|| json!({
@@ -168,7 +169,11 @@ fn source_clause<'a>(line: &'a [u8], target_leaf: &str, statement: &str) -> Opti
 }
 
 fn literal_sibling_target(tail: &str) -> Option<&str> {
-    let rest = trim(keyword(trim(tail), "from")?.strip_suffix(';')?);
+    terminated_sibling_name(keyword(trim(tail), "from")?)
+}
+
+fn terminated_sibling_name(specifier: &str) -> Option<&str> {
+    let rest = trim(specifier.strip_suffix(';')?);
     let quote = rest.chars().next().filter(|q| matches!(q, '\'' | '"'))?;
     rest.strip_prefix(quote)?
         .strip_suffix(quote)?
@@ -210,6 +215,16 @@ fn namespace_import_match(line: &[u8], target_leaf: &str) -> bool {
     // A lone namespace binding evidences only the same literal file edge.
     // It does not resolve the namespace or any of its members.
     identifier(binding) && literal_sibling_target(tail) == Some(target_leaf)
+}
+
+fn side_effect_import_match(line: &[u8], target_leaf: &str) -> bool {
+    // Only the quoted sibling and explicit terminator are allowed after
+    // `import`: this never loads or evaluates the imported module.
+    std::str::from_utf8(line)
+        .ok()
+        .and_then(|line| keyword(trim(line), "import"))
+        .and_then(terminated_sibling_name)
+        == Some(target_leaf)
 }
 
 fn reexport_match(line: &[u8], target_leaf: &str) -> bool {
@@ -299,6 +314,13 @@ pub(crate) fn call(
             "importerFilenameOnly",
             "One direct literal namespace import in the exact granted file pair. Use this as a review hint, not full project impact.",
             "Review the shown direct namespace import. No other files or runtime relationships were inspected.",
+        )
+    } else if side_effect_import_match(&header, leaf) {
+        (
+            "firstLineLiteralSideEffectImport",
+            "importerFilenameOnly",
+            "One direct literal side-effect import in the exact granted file pair. Use this as a review hint, not full project impact.",
+            "Review the shown direct side-effect import. No other files or runtime relationships were inspected.",
         )
     } else if reexport_match(&header, leaf) {
         (
@@ -454,6 +476,56 @@ mod tests {
         assert_eq!((seed_reads, prefix_reads), (1, 1));
         let data = &reply["structuredContent"];
         assert_eq!(data["observation"], "firstLineLiteralNamespaceImport");
+        assert_eq!(data["sourceReturned"], false);
+        assert_eq!(
+            data["importEdges"],
+            json!([{"from":"src/view.test.js","to":"src/lib.js"}])
+        );
+    }
+
+    #[test]
+    fn terminated_side_effect_import_is_only_an_exact_impact_edge() {
+        let header = b"import\t'./lib.js';";
+        assert!(side_effect_import_match(header, "lib.js"));
+        assert!(!side_effect_import_match(header, "other.js"));
+        assert!(named_literal(header, "lib.js").is_none());
+        assert!(!literal_match(header, "lib.js"));
+        assert!(!default_import_match(header, "lib.js"));
+        assert!(!namespace_import_match(header, "lib.js"));
+        assert!(!reexport_match(header, "lib.js"));
+        for invalid in [
+            b"import './lib.js'".as_slice(),
+            b"import './lib.js' with { type: 'json' };",
+            b"import './lib.js'; import './other.js';",
+            b"import('./lib.js');",
+            b"import './lib';",
+            b"import 'lib.js';",
+        ] {
+            assert!(!side_effect_import_match(invalid, "lib.js"));
+        }
+        let paths = BTreeSet::from(["src/lib.js".into(), "src/view.test.js".into()]);
+        let req = json!({"workspace":"w","action":ACTION,"paths":["src/lib.js"],"maxDepth":1});
+        let mut seed_reads = 0;
+        let mut prefix_reads = 0;
+        let reply = call(
+            req.as_object().unwrap(),
+            "w",
+            &paths,
+            |p| {
+                assert_eq!(p, "src/lib.js");
+                seed_reads += 1;
+                true
+            },
+            |p| {
+                assert_eq!(p, "src/view.test.js");
+                prefix_reads += 1;
+                Some(header.to_vec())
+            },
+        )
+        .unwrap();
+        assert_eq!((seed_reads, prefix_reads), (1, 1));
+        let data = &reply["structuredContent"];
+        assert_eq!(data["observation"], "firstLineLiteralSideEffectImport");
         assert_eq!(data["sourceReturned"], false);
         assert_eq!(
             data["importEdges"],

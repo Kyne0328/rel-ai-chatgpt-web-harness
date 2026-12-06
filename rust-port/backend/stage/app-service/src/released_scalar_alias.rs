@@ -1,7 +1,7 @@
 //! One direct ordinary scalar type alias for canonical optional Rust symbol.
 //! Consumes only the already admitted AST on its joined parser worker. No type
 //! resolution, macro expansion, project/index, path or output source access.
-use syn::{ItemType, Type, Visibility, visit::Visit};
+use syn::{ItemType, Type, Visibility, spanned::Spanned, visit::Visit};
 
 pub(super) fn scalar_spelling(name: &str) -> bool {
     matches!(
@@ -79,10 +79,32 @@ impl<'ast> Visit<'ast> for LocalBoundary<'_> {
 }
 
 pub(super) fn admits(file: &syn::File, alias: &ItemType, query: &str, source: &str) -> bool {
+    matches!(alias.vis, Visibility::Inherited | Visibility::Public(_))
+        && admits_shape(file, alias, query, source)
+}
+
+// Only the scoped ordinary local symbol route calls this stricter variant.
+// Keep restricted visibility out of the established shared alias admission.
+pub(super) fn admits_local_crate(
+    file: &syn::File,
+    alias: &ItemType,
+    query: &str,
+    source: &str,
+) -> bool {
+    let Visibility::Restricted(visibility) = &alias.vis else {
+        return false;
+    };
+    file.items.len() == 1
+        && visibility.in_token.is_none()
+        && visibility.path.is_ident("crate")
+        && source.get(visibility.span().byte_range()) == Some("pub(crate)")
+        && admits_shape(file, alias, query, source)
+}
+
+fn admits_shape(file: &syn::File, alias: &ItemType, query: &str, source: &str) -> bool {
     if source.get(alias.ident.span().byte_range()) != Some(query)
         || scalar_spelling(query)
         || alias.modifiers.require_empty().is_err()
-        || !matches!(alias.vis, Visibility::Inherited | Visibility::Public(_))
         || alias.generics.lt_token.is_some()
         || !alias.generics.params.is_empty()
         || alias.generics.where_clause.is_some()

@@ -217,7 +217,7 @@ fn local_plain_trait(
 pub(crate) fn local_trait_tool(mut tool: Value) -> Value {
     if let Some(description) = tool["description"].as_str() {
         tool["description"] = json!(format!(
-            "{description} Local symbol lookup also locates a plain Rust trait declared alone in the granted file. In a visible file the precise pub(crate) spelling is also recognized. It may have required &self or &mut self methods with scalar or implicit unit returns. In a visible Rust file containing only one to eight distinct plain const or immutable static declarations, each with an explicit scalar type and simple literal initializer, lookup returns only the matching declaration location. No method bodies, initializer text or values, type resolution, or implementation lookup. A sole otherwise-supported plain scalar const or immutable static in a visible file may also use the precise pub(crate) spelling."
+            "{description} Local symbol lookup also locates a plain Rust trait declared alone in the granted file. In a visible file the precise pub(crate) spelling is also recognized. It may have required &self or &mut self methods with scalar or implicit unit returns. In a visible Rust file containing only one to eight distinct plain const or immutable static declarations, each with an explicit scalar type and simple literal initializer, lookup returns only the matching declaration location. No method bodies, initializer text or values, type resolution, or implementation lookup. A sole otherwise-supported plain scalar const or immutable static in a visible file may also use the precise pub(crate) spelling. A sole plain scalar type alias in a visible file may also use the precise pub(crate) spelling."
         ));
     }
     tool
@@ -377,7 +377,12 @@ fn top_level_kind(
             }
             syn::Item::Type(item)
                 if item.ident == name
-                    && released_scalar_alias::admits(&file, item, name, source) =>
+                    && (released_scalar_alias::admits(&file, item, name, source)
+                        || (allow_local_declarations
+                            && visible_label
+                            && released_scalar_alias::admits_local_crate(
+                                &file, item, name, source,
+                            ))) =>
             {
                 (&item.ident, "type")
             }
@@ -671,6 +676,77 @@ mod tests {
                     false
                 ),
                 Err(REFUSED),
+            );
+        }
+    }
+
+    #[test]
+    fn sole_crate_visible_scalar_alias_keeps_location_only_and_local_scope() {
+        let path = "tests/fixture.rs";
+        let grant = paths(&[path]);
+        let hidden = paths(&["tests/.fixture.rs"]);
+        let source = "/* omitted fixture 🐝 */ pub(crate) type Rate =\r\n   f64;\r\n";
+        let args = json!({"workspace":"fixture","action":"symbol","symbol":"Rate"});
+        let request = args.as_object().unwrap();
+        let mut opens = 0;
+        let response = call_scoped(
+            request,
+            "fixture",
+            &grant,
+            |_| true,
+            |label| {
+                assert_eq!(label, path);
+                opens += 1;
+                Ok(source.as_bytes().to_vec())
+            },
+            true,
+        )
+        .unwrap();
+        assert_eq!(opens, 1);
+        assert_eq!(
+            response["structuredContent"]["definitions"],
+            json!([{"name":"Rate","qualifiedName":"Rate","kind":"type","path":path,"language":"rust",
+                "test":true,"line":1,"column":26,"endLine":2,"endColumn":8,
+                "sourceSha256":format!("{:x}", Sha256::digest(source.as_bytes()))}]),
+        );
+        for marker in ["f64", "omitted fixture", "🐝", "pub(crate)"] {
+            assert!(!response.to_string().contains(marker));
+        }
+        for (paths, local) in [(&grant, false), (&hidden, true)] {
+            assert_eq!(
+                call_scoped(
+                    request,
+                    "fixture",
+                    paths,
+                    |_| true,
+                    |_| Ok(source.as_bytes().to_vec()),
+                    local,
+                ),
+                Err(REFUSED),
+            );
+        }
+        assert_eq!(
+            top_level_kind("type Rate = f64; fn other() {}", "Rate", false, true),
+            Some("type"),
+        );
+        for excluded in [
+            "pub (crate) type Rate = f64;",
+            "pub(crate ) type Rate = f64;",
+            "pub(in crate) type Rate = f64;",
+            "pub(super) type Rate = f64;",
+            "pub(crate) type Rate<T> = f64;",
+            "pub(crate) type Rate = ::core::primitive::f64;",
+            "pub(crate) type Rate = r#f64;",
+            "#[cfg(unknown)] pub(crate) type Rate = f64;",
+            "pub(crate) type Rate = f64; fn sibling() {}",
+            "pub(crate) type Rate = f64; type Rate = u32;",
+            "pub(crate) type Rate = f64; struct f64;",
+            "mod child { pub(crate) type Rate = f64; }",
+        ] {
+            assert_eq!(
+                project_symbol("fixture", path, "Rate", excluded, true),
+                Err(REFUSED),
+                "{excluded}"
             );
         }
     }
