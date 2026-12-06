@@ -15,6 +15,8 @@ use syn::{
     spanned::Spanned,
 };
 
+pub(crate) const IMPLEMENTATION: &str = "implementation";
+const IMPLEMENTATION_REFUSED: &str = "Structural implementation unavailable. Select the trait name in a plain empty same-file impl for a declared unit struct.";
 pub(crate) const ACTION: &str = "references";
 const MAX_RESULTS: usize = 1_000;
 const DEFAULT_MAX_RESULTS: usize = 200;
@@ -978,14 +980,15 @@ pub(crate) fn augment_anchored_tool(mut tool: Value) -> Value {
         ));
     }
     let schema = &mut tool["inputSchema"];
-    schema["properties"]["action"]["enum"] = json!(["symbol", ACTION, DEFINITION, HOVER, TRACE]);
+    schema["properties"]["action"]["enum"] =
+        json!(["symbol", ACTION, DEFINITION, HOVER, TRACE, IMPLEMENTATION]);
     schema["properties"]["action"]["description"] = json!(
-        "symbol: top-level declaration; references: single-file syntactic positions; definition: structural declaration at a verified single-file use; hover: normalized function signature at a verified single-file use; trace: bounded positive same-file direct call evidence."
+        "symbol: top-level declaration; references: single-file syntactic positions; definition: structural declaration at a verified single-file use; hover: normalized function signature at a verified single-file use; trace: bounded positive same-file direct call evidence; implementation: exact same-file empty marker trait impl for a unit struct, structural fallback only."
     );
     schema["properties"]["path"] = json!({"type":"string","minLength":1,"maxLength":240});
     schema["properties"]["line"] = json!({"type":"integer","minimum":1,"maximum":10000000});
     schema["properties"]["column"] = schema["properties"]["line"].clone();
-    schema["if"] = json!({"properties":{"action":{"enum":[DEFINITION,HOVER]}}});
+    schema["if"] = json!({"properties":{"action":{"enum":[DEFINITION,HOVER,IMPLEMENTATION]}}});
     schema["then"] = json!({"required":["path","line","column"],"not":{"required":["maxResults"]}});
     schema["else"] = json!({"not":{"anyOf":[{"required":["path"]},{"required":["line"]},{"required":["column"]}]}});
     schema["properties"]["maxDepth"] = json!({"type":"integer","const":1,"description":"Direct single-file trace only. No graph is traversed."});
@@ -1000,6 +1003,83 @@ fn definition_row(path: &str, symbol: &str, source: &str, start: Point, end: Poi
         "sourceSha256":format!("{:x}", Sha256::digest(source.as_bytes()))})
 }
 
+// A single marker-trait impl can be observed directly in the already
+// granted file. Neither infer type resolution nor claim an LSP response.
+fn marker_implementation(
+    workspace: &str,
+    path: &str,
+    symbol: &str,
+    source: &str,
+    anchor: Point,
+) -> Option<Value> {
+    if !file_dialect(source) {
+        return None;
+    }
+    let file = bounded_file(source).ok()?;
+    if file.shebang.is_some() || !file.attrs.is_empty() || file.items.len() != 3 {
+        return None;
+    }
+    let pos = Source::new(source);
+    let mut declaration = None;
+    let mut implementor = None;
+    let mut marker_impl = None;
+    for item in &file.items {
+        let range = item.span().byte_range();
+        let spelling = source.get(range.clone())?;
+        match item {
+            Item::Trait(t)
+                if t.ident == symbol
+                    && t.attrs.is_empty()
+                    && (spelling == format!("trait {symbol} {{}}")
+                        || spelling == format!("pub trait {symbol} {{}}")) =>
+            {
+                declaration = Some((pos.point(range.start)?, pos.point(range.end)?));
+            }
+            Item::Struct(t) if t.attrs.is_empty() => {
+                let name = t.ident.to_string();
+                if !plain_query(&name)
+                    || name == symbol
+                    || !(spelling == format!("struct {name};")
+                        || spelling == format!("pub struct {name};"))
+                {
+                    return None;
+                }
+                implementor = Some(name);
+            }
+            Item::Impl(i) if i.attrs.is_empty() => {
+                let (trait_path, _) = i.trait_.as_ref()?;
+                let target = simple_ident(trait_path)?;
+                let name = simple_type_ident(&i.self_ty)?.to_string();
+                if target != symbol
+                    || spelling != format!("impl {symbol} for {name} {{}}")
+                    || pos.point(pos.ident_offset(target)?)? != anchor
+                {
+                    return None;
+                }
+                marker_impl = Some((name, pos.point(range.start)?, pos.point(range.end)?));
+            }
+            _ => return None,
+        }
+    }
+    let (name, start, end) = marker_impl?;
+    if name != implementor? {
+        return None;
+    }
+    let (a, b) = declaration?;
+    let mut definition = definition_row(path, symbol, source, a, b);
+    definition["kind"] = json!("trait");
+    Some(json!({
+        "isError":false,"content":[{"type":"text","text":"Located one explicit impl for the selected marker trait in the same granted Rust file. This is structural evidence, not language-server resolution."}],
+        "structuredContent":{"ok":true,"workspace":workspace,"action":IMPLEMENTATION,"symbol":symbol,
+        "definitions":[definition],"definitionCount":1,"fallbackResultKind":"symbol",
+        "anchor":{"path":path,"line":anchor.line,"column":anchor.column},
+        "structuralImplementation":{"trait":symbol,"implementor":name,"path":path,
+             "line":start.line,"column":start.column,"endLine":end.line,"endColumn":end.column},
+        "coverage":"explicitSingleRustFileGrant","syntaxOnly":true,
+        "semanticResolution":false,"completeRepositoryEvidence":false,"languageServerAttempted":false}
+    }))
+}
+
 pub(crate) fn anchored_call(
     args: &Map<String, Value>,
     workspace: &str,
@@ -1010,6 +1090,7 @@ pub(crate) fn anchored_call(
     let (action, refused) = match args.get("action").and_then(Value::as_str) {
         Some(DEFINITION) => (DEFINITION, DEFINITION_REFUSED),
         Some(HOVER) => (HOVER, HOVER_REFUSED),
+        Some(IMPLEMENTATION) => (IMPLEMENTATION, IMPLEMENTATION_REFUSED),
         _ => return Err(DEFINITION_REFUSED),
     };
     if args.keys().any(|k| {
@@ -1040,6 +1121,12 @@ pub(crate) fn anchored_call(
         line: coordinate("line")?,
         column: coordinate("column")?,
     };
+    if action == IMPLEMENTATION
+        && (!crate::released_read::ordinary_navigation_label(path)
+            || path.split('/').any(|p| p.starts_with('.')))
+    {
+        return Err(refused);
+    }
     let bytes = read(path).map_err(|_| refused)?;
     if bytes.len() as u64 > MAX_FILE_BYTES || bytes.contains(&0) {
         return Err(refused);
@@ -1054,6 +1141,9 @@ pub(crate) fn anchored_call(
         ObservationMode::Anchor
     };
     inspect_owned_parse::once(refused, || {
+        if action == IMPLEMENTATION {
+            return marker_implementation(workspace, path, symbol, source, anchor).ok_or(refused);
+        }
         let InspectedFile {
             declaration,
             locations,

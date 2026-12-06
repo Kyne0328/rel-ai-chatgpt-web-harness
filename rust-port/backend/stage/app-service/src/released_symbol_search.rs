@@ -104,6 +104,46 @@ fn parameters_follow_name(tail: &str) -> bool {
     })
 }
 
+// A return ending in `>` is new. Require the *entire* return to be an
+// ordinary path type, not a bound, expression, qualified associated type,
+// or trailing where clause. No item, import, or type is resolved.
+fn simple_path_type(ty: &syn::Type, depth: usize) -> bool {
+    if depth > 3 {
+        return false;
+    }
+    if let syn::Type::Tuple(tuple) = ty {
+        return depth != 0 && tuple.elems.is_empty();
+    }
+    let syn::Type::Path(p) = ty else { return false };
+    if p.qself.is_some() || p.path.leading_colon.is_some() || p.path.segments.len() > 5 {
+        return false;
+    }
+    p.path.segments.iter().enumerate().all(|(i, seg)| {
+        match &seg.arguments {
+        syn::PathArguments::None => true,
+        syn::PathArguments::AngleBracketed(params) => {
+            i + 1 == p.path.segments.len()
+                && params.colon2_token.is_none()
+                && !params.args.is_empty()
+                && params.args.len() <= 4
+                && params.args.iter().all(|arg| {
+                    matches!(arg, syn::GenericArgument::Type(t) if simple_path_type(t, depth + 1))
+                })
+        }
+        syn::PathArguments::Parenthesized(_) => false,
+    }
+    })
+}
+
+fn generic_return(sig: &str) -> bool {
+    if !sig.ends_with('>') {
+        return false;
+    }
+    sig.split_once("->")
+        .and_then(|(_, suffix)| syn::parse_str::<syn::Type>(suffix.trim()).ok())
+        .is_some_and(|ty| simple_path_type(&ty, 0))
+}
+
 fn header<'a>(source: &'a str, line: usize, query: &str) -> Option<&'a str> {
     let first = source.split('\n').nth(line.checked_sub(1)?)?;
     let row = first
@@ -119,9 +159,10 @@ fn header<'a>(source: &'a str, line: usize, query: &str) -> Option<&'a str> {
     }
     let sig = row.strip_suffix('{')?;
     (row.len() <= MAX_HEADER
-        && sig
+        && (sig
             .trim_end()
             .ends_with(|c: char| c == ')' || c.is_ascii_alphanumeric() || c == '_')
+            || generic_return(sig.trim_end()))
         && sig
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b" _\t(),:<>&[]-".contains(&b)))
@@ -245,6 +286,41 @@ mod tests {
             assert_eq!(header(row, 1, "calibrate"), None, "{row}");
         }
     }
+    #[test]
+    fn generic_return_is_a_bounded_non_resolved_path_type() {
+        for line in [
+            "fn load() -> Result<(), Error> {",
+            "pub fn list<T>() -> Vec<T> {",
+            "pub(crate) fn nested() -> std::result::Result<Vec<u8>, std::io::Error> {",
+        ] {
+            let name = line
+                .split("fn ")
+                .nth(1)
+                .unwrap()
+                .split(['<', '('])
+                .next()
+                .unwrap();
+            assert_eq!(header(line, 1, name), Some(line));
+        }
+        for tail in [
+            "impl Iterator<Item = u8>",
+            "Box<dyn Send>",
+            "Array<u8, 3>",
+            "Vec<&T>",
+            "Vec<Outer<A<B<C<D>>>>>",
+            "Vec<<T as Trait>::Item>",
+            "Vec<T> where T: Into<U>",
+            "Vec<(u8, u8)>",
+            "Vec<fn() -> u8>",
+            "Vec<UP<X>::Name>",
+            "A<B,C,D,E,F>",
+        ] {
+            assert!(!generic_return(&format!("fn load() -> {tail}")), "{tail}");
+        }
+        assert!(header("fn load() -> Vec<u8> { // source comment", 1, "load").is_none());
+        assert!(header("fn load() -> Vec<u8> { vec![] }", 1, "load").is_none());
+    }
+
     #[test]
     fn generic_header_is_still_a_single_body_free_declaration() {
         for row in [

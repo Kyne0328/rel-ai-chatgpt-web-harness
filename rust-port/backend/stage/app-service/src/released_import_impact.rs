@@ -60,6 +60,7 @@ pub(crate) fn tool(architecture: Option<Value>) -> Value {
         " Also recognizes a single first-line default import of the same exact pregranted sibling, with a terminating semicolon.",
         " Also recognizes a single first-line namespace import of the same exact pregranted sibling, with a terminating semicolon.",
         " Also recognizes a complete first-line side-effect import of the same exact pregranted sibling; it reports a file edge without running any code.",
+        " A complete first-line star re-export, with or without a namespace name, reports only the direct file edge; individual exports are not resolved.",
     );
     let base = architecture.is_some();
     let mut t = architecture.unwrap_or_else(|| json!({
@@ -231,6 +232,26 @@ fn reexport_match(line: &[u8], target_leaf: &str) -> bool {
     source_clause(line, target_leaf, "export").is_some_and(single_named_binding)
 }
 
+// Classify the first line only. A star re-export forms a file edge even
+// when the set of exported members is unknown. Never enumerate that set.
+fn star_reexport_match(line: &[u8], target_leaf: &str) -> bool {
+    let Some(tail) = std::str::from_utf8(line)
+        .ok()
+        .and_then(|line| keyword(trim(line), "export"))
+        .and_then(|clause| keyword(clause, "*"))
+    else {
+        return false;
+    };
+    let tail = match keyword(tail, "as") {
+        Some(named) => match named.split_once([' ', '\t']) {
+            Some((binding, rest)) if identifier(binding) => rest,
+            _ => return false,
+        },
+        None => tail,
+    };
+    literal_sibling_target(tail) == Some(target_leaf)
+}
+
 fn single_named_binding(clause: &str) -> bool {
     if identifier(clause) {
         return true;
@@ -328,6 +349,13 @@ pub(crate) fn call(
             "reexporterFilenameOnly",
             "One direct literal re-export in the exact granted file pair. Use this as a review hint, not full project impact.",
             "Review the shown direct re-export. No other files or runtime relationships were inspected.",
+        )
+    } else if star_reexport_match(&header, leaf) {
+        (
+            "firstLineLiteralStarReexport",
+            "reexporterFilenameOnly",
+            "One direct literal star re-export in the exact granted file pair. Its exported members were not inspected.",
+            "Review the direct file dependency. No exported members or transitive relationships were resolved.",
         )
     } else {
         return Err(REFUSED);
@@ -581,6 +609,33 @@ mod tests {
             data["importEdges"],
             json!([{"from":"src/view.test.js","to":"src/lib.js"}])
         );
+    }
+
+    #[test]
+    fn star_reexport_is_a_file_edge_only() {
+        for row in [
+            "export * from './seed.js';",
+            "  export\t*\tas\tColors from \"./seed.js\" ;",
+        ] {
+            assert!(star_reexport_match(row.as_bytes(), "seed.js"));
+            assert!(!reexport_match(row.as_bytes(), "seed.js"));
+            assert!(!star_reexport_match(row.as_bytes(), "other.js"));
+        }
+        for invalid in [
+            "export * from './seed.js'",
+            "export * as return from './seed.js';",
+            "export * as colors as more from './seed.js';",
+            "export * from '../seed.js';",
+            "export * from './seed.js' with {};",
+            "export * from './seed.js'; // note",
+            "export * from './seed.js'; export { local };",
+            "export { * } from './seed.js';",
+        ] {
+            assert!(
+                !star_reexport_match(invalid.as_bytes(), "seed.js"),
+                "{invalid}"
+            );
+        }
     }
 
     #[test]

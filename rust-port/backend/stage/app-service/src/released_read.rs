@@ -881,6 +881,17 @@ pub(crate) fn capped_ranges(
     }
     match (args.get("paths"), args.get("ranges")) {
         (Some(Value::Array(p)), None) if p.len() == 1 => {}
+        // Both spellings name the same already-granted file. With one
+        // explicit range and no competing defaults there is exactly one
+        // effective window. The normal planner still verifies both labels
+        // and every input field before the existing bounded observation.
+        (Some(Value::Array(p)), Some(Value::Array(r)))
+            if p.len() == 1
+                && r.len() == 1
+                && p[0].as_str().is_some()
+                && p[0].as_str() == r[0].get("path").and_then(Value::as_str)
+                && !args.contains_key("startLine")
+                && !args.contains_key("endLine") => {}
         (None, Some(Value::Array(r)))
             if (1..=MAX_WINDOWS).contains(&r.len())
                 && !args.contains_key("startLine")

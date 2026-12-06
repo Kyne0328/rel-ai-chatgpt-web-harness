@@ -181,7 +181,7 @@ impl ReadGrant {
             && let Some(description) = tool["description"].as_str()
         {
             tool["description"] = json!(format!(
-                "{description} Local stdio can also read up to eight distinct explicit windows from the sole granted text file up to 256 KiB in request order. Use paths with endLine for a single window, or ranges entries with endLine; an omitted startLine means line 1. Do not mix forms. Set guidanceMode:none or guidanceMode:compact, and maxBytes of at least 1000 per window. Compact adds advisory text only. Requests allow at most 16384 requested bytes and 256 requested lines across the request. No whole-file fallback."
+                "{description} Local stdio can also read up to eight distinct explicit windows from the sole granted text file up to 256 KiB in request order. Use paths with endLine for a single window, or ranges entries with endLine; an omitted startLine means line 1. Do not mix forms unless paths names the sole granted file and ranges contains exactly one window for that same file, with no top-level startLine or endLine. Set guidanceMode:none or guidanceMode:compact, and maxBytes of at least 1000 per window. Compact adds advisory text only. Requests allow at most 16384 requested bytes and 256 requested lines across the request. No whole-file fallback."
             ));
         }
         tool
@@ -683,7 +683,7 @@ impl ReadGrant {
         if !connector
             && matches!(
                 args.get("action").and_then(Value::as_str),
-                Some(crate::released_references::DEFINITION | crate::released_references::HOVER)
+                Some(crate::released_references::DEFINITION | crate::released_references::HOVER | crate::released_references::IMPLEMENTATION)
             )
         {
             return crate::released_references::anchored_call(

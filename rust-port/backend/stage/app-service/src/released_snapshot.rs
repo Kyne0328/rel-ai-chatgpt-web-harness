@@ -241,29 +241,35 @@ pub(crate) fn call(
         "notInspected":["workspaceTree","workspaceCollectionPolicy","workspaceSources",
             "git","commandDiscovery","manifestContents","instructions","skills","operationJournal"]
     });
+    // Determine any connector omission before presentation sorting. A full
+    // permutation has the same JSON byte length, so a fully returned page
+    // stays within budget. Never reselect or reorder a truncated prefix.
+    let wire_count = if !local_stdio && include_files {
+        connector_file_list_len(&files)
+    } else {
+        count
+    };
+    if include_files
+        && count == paths.len()
+        && count < limit
+        && wire_count == count
+        && files.iter().all(|p| {
+            p.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'/'))
+        })
+    {
+        files.sort_unstable_by(|a, b| {
+            display_cmp(a, b, |byte| match byte {
+                b'_' => 0,
+                b'-' => 1,
+                b'.' => 2,
+                _ => byte.to_ascii_lowercase(),
+            })
+        });
+    }
     if local_stdio {
         out["skipped"] = json!(skipped);
         if include_files {
-            // This is a display-only pass, after descriptor observations. Keep
-            // the exact prior selection/order for capped, partial or nonportable
-            // pages, and do not change connector prefix compaction.
-            if count == paths.len()
-                && count < limit
-                && files.iter().all(|p| {
-                    p.bytes().all(|b| {
-                        b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'/')
-                    })
-                })
-            {
-                files.sort_unstable_by(|a, b| {
-                    display_cmp(a, b, |byte| match byte {
-                        b'_' => 0,
-                        b'-' => 1,
-                        b'.' => 2,
-                        _ => byte.to_ascii_lowercase(),
-                    })
-                });
-            }
             out["files"] = json!(files);
         }
     } else {
@@ -287,7 +293,7 @@ pub(crate) fn call(
         // response limit, never about ungranted or unobserved workspace paths.
         out["omittedFiles"] = json!(0);
         if include_files {
-            let returned = connector_file_list_len(&files);
+            let returned = wire_count;
             let omitted = files.len() - returned;
             out["returnedFileCount"] = json!(returned);
             out["omittedFiles"] = json!(omitted);
@@ -383,14 +389,17 @@ mod tests {
     }
 
     #[test]
-    fn only_a_complete_uncapped_local_list_reorders_observed_portable_names() {
+    fn only_a_complete_uncapped_fully_returned_list_reorders_observed_portable_names() {
         let old = ["file-1.txt", "file.1.txt", "file_1.txt", "z.txt"];
         let granted = paths(&old);
         for (local, cap, failing, expected) in [
             (true, 5, false, vec![old[2], old[0], old[1], old[3]]),
             (true, 4, false, old.to_vec()),
             (true, 2, false, old[..2].to_vec()),
-            (false, 5, false, old.to_vec()),
+            (false, 5, false, vec![old[2], old[0], old[1], old[3]]),
+            (false, 4, false, old.to_vec()),
+            (false, 2, false, old[..2].to_vec()),
+            (false, 5, true, old[..3].to_vec()),
             (true, 5, true, old[..3].to_vec()),
         ] {
             let mut seen = Vec::new();
@@ -513,6 +522,41 @@ mod tests {
             connector_file_list_len(&[&a, &b, &c, &d, &one_more, "z"]),
             4
         );
+    }
+
+    #[test]
+    fn connector_does_not_resort_a_byte_truncated_portable_prefix() {
+        // Punctuation reverses in the full stock display order. It must not
+        // change the exposed membership of an already-bounded response.
+        let width = "x".repeat(990);
+        let names: Vec<_> = ["a-", "a_", "b-", "b_", "c-", "c_"]
+            .iter()
+            .map(|prefix| format!("{prefix}{width}.txt"))
+            .collect();
+        let granted = names.iter().cloned().collect();
+        let mut checked = Vec::new();
+        let value = call(
+            inner(&json!({"workspace":"w","includeFiles":true})),
+            "w",
+            &granted,
+            false,
+            |_| true,
+            |p, capture| {
+                assert!(!capture);
+                checked.push(p.to_owned());
+                Ok(Probe {
+                    text: true,
+                    contents: None,
+                })
+            },
+        )
+        .unwrap();
+        let out = &value["structuredContent"];
+        assert_eq!(checked, names);
+        assert_eq!(out["files"], json!(&names[..4]));
+        assert_eq!(out["returnedFileCount"], 4);
+        assert_eq!(out["omittedFiles"], 2);
+        assert_eq!(out["truncated"], true);
     }
 
     #[test]
