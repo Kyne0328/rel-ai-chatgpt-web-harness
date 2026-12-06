@@ -10,7 +10,10 @@ use proc_macro2::{Ident, Span};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, io};
-use syn::{BinOp, Expr, Item, ItemFn, Lit, Pat, ReturnType, Safety, Stmt, Type, Visibility};
+use syn::{
+    BinOp, Expr, Item, ItemFn, Lit, Pat, ReturnType, Safety, Stmt, Type, Visibility,
+    spanned::Spanned,
+};
 
 pub(crate) const ACTION: &str = "references";
 const MAX_RESULTS: usize = 1_000;
@@ -241,6 +244,7 @@ fn file_dialect(source: &str) -> bool {
 enum ObservationMode {
     References,
     Anchor,
+    CrateVisibleHover,
     Trace,
 }
 
@@ -348,15 +352,6 @@ impl Inspect<'_> {
         Some(())
     }
 
-    fn definition(&self, item: &ItemFn) -> Option<(Point, Point)> {
-        let start = match &item.vis {
-            Visibility::Inherited => item.sig.fn_token.span,
-            Visibility::Public(pub_token) => pub_token.span,
-            _ => return None,
-        };
-        self.span_points(start, item.block.brace_token.span.close())
-    }
-
     fn span_points(&self, start: Span, end: Span) -> Option<(Point, Point)> {
         let start_offset = start.byte_range().start;
         let end_offset = end.byte_range().end;
@@ -370,16 +365,41 @@ impl Inspect<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
+enum DeclarationVisibility {
+    Private,
+    Public,
+    Crate,
+}
+
+impl DeclarationVisibility {
+    fn spelling(self) -> &'static str {
+        match self {
+            Self::Private => "",
+            Self::Public => "pub ",
+            Self::Crate => "pub(crate) ",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Private => "private",
+            Self::Public => "public",
+            Self::Crate => "crate",
+        }
+    }
+}
+
 struct Declaration {
     start: Point,
     end: Point,
-    is_public: bool,
+    visibility: DeclarationVisibility,
     explicit_return: Option<String>,
 }
 
 impl Declaration {
     fn structural_signature(&self, name: &str) -> String {
-        let visibility = if self.is_public { "pub " } else { "" };
+        let visibility = self.visibility.spelling();
         let suffix = self
             .explicit_return
             .as_ref()
@@ -427,9 +447,22 @@ fn supported_file(source: &str, symbol: &str, mode: ObservationMode) -> Option<I
         };
         let sig = &function.sig;
         let name = sig.ident.to_string();
+        let (visibility, header_start) = match &function.vis {
+            Visibility::Inherited => (DeclarationVisibility::Private, sig.fn_token.span),
+            Visibility::Public(token) => (DeclarationVisibility::Public, token.span),
+            Visibility::Restricted(restricted)
+                if mode == ObservationMode::CrateVisibleHover
+                    && name == symbol
+                    && restricted.in_token.is_none()
+                    && restricted.path.is_ident("crate")
+                    && source.get(restricted.span().byte_range()) == Some("pub(crate)") =>
+            {
+                (DeclarationVisibility::Crate, restricted.pub_token.span)
+            }
+            _ => return None,
+        };
         if !function.attrs.is_empty()
             || function.modifiers.require_empty().is_err()
-            || !matches!(function.vis, Visibility::Inherited | Visibility::Public(_))
             || !plain_name(&name)
             || !names.insert(name)
             || sig.constness.is_some()
@@ -447,12 +480,13 @@ fn supported_file(source: &str, symbol: &str, mode: ObservationMode) -> Option<I
         let explicit_return = declared_return(&sig.output, symbol)?;
         inspection.source.ident_offset(&sig.ident)?;
         if collect_trace || sig.ident == symbol {
-            let (start, end) = inspection.definition(function)?;
+            let (start, end) =
+                inspection.span_points(header_start, function.block.brace_token.span.close())?;
             if sig.ident == symbol {
                 definition = Some(Declaration {
                     start,
                     end,
-                    is_public: matches!(function.vis, Visibility::Public(_)),
+                    visibility,
                     explicit_return,
                 });
             }
@@ -980,12 +1014,20 @@ pub(crate) fn anchored_call(
         return Err(refused);
     }
     let source = std::str::from_utf8(&bytes).map_err(|_| refused)?;
+    let mode = if action == HOVER
+        && crate::released_read::ordinary_navigation_label(path)
+        && !path.split('/').any(|part| part.starts_with('.'))
+    {
+        ObservationMode::CrateVisibleHover
+    } else {
+        ObservationMode::Anchor
+    };
     inspect_owned_parse::once(refused, || {
         let InspectedFile {
             declaration,
             locations,
             ..
-        } = supported_file(source, symbol, ObservationMode::Anchor).ok_or(refused)?;
+        } = supported_file(source, symbol, mode).ok_or(refused)?;
         let loc = locations
             .iter()
             .find(|loc| loc.point == anchor)
@@ -1013,7 +1055,7 @@ Structural declaration only. No language server or binding resolution was attemp
             // this is an explicitly named Rust projection, not an LSP hover.
             response["structuredContent"]["structuralHover"] = json!({
                 "signature":signature,
-                "visibility": if declaration.is_public { "public" } else { "private" },
+                "visibility": declaration.visibility.label(),
                 "explicitReturnType":declaration.explicit_return,
                 "parameterCount":0
             });
@@ -1076,6 +1118,88 @@ mod definition_tests {
 #[cfg(test)]
 mod hover_tests {
     use super::*;
+
+    #[test]
+    fn crate_visible_hover_is_anchored_redacted_and_ordinary_only() {
+        let path = "src/lib.rs";
+        let source =
+            "pub(crate) fn picked() -> u16 { 41 }\r\nfn caller() -> u16 { /* 🐝 */ picked() }\r\n";
+        let grant = BTreeSet::from([path.to_owned()]);
+        let args = json!({"workspace":"w","action":HOVER,"symbol":"picked","path":path,"line":2,"column":31});
+        let mut reads = 0;
+        let answer = anchored_call(
+            args.as_object().unwrap(),
+            "w",
+            &grant,
+            |_| true,
+            |read| {
+                assert_eq!(read, path);
+                reads += 1;
+                Ok(source.as_bytes().to_vec())
+            },
+        )
+        .unwrap();
+        assert_eq!(reads, 1);
+        let facts = &answer["structuredContent"];
+        assert_eq!(
+            facts["definitions"],
+            json!([definition_row(
+                path,
+                "picked",
+                source,
+                Point { line: 1, column: 1 },
+                Point {
+                    line: 1,
+                    column: 37
+                }
+            )])
+        );
+        assert_eq!(
+            facts["anchor"],
+            json!({"path":path,"line":2,"column":31,"classification":"call"})
+        );
+        assert_eq!(
+            facts["structuralHover"],
+            json!({"signature":"pub(crate) fn picked() -> u16",
+            "visibility":"crate","explicitReturnType":"u16","parameterCount":0})
+        );
+        assert_eq!(facts["semanticResolution"], false);
+        assert!(!answer.to_string().contains("{ 41 }"));
+        assert!(!answer.to_string().contains("🐝"));
+        for (path, action, column, expected) in [
+            (path, DEFINITION, 31, DEFINITION_REFUSED),
+            (path, HOVER, 32, HOVER_REFUSED),
+            ("src/.hidden.rs", HOVER, 31, HOVER_REFUSED),
+        ] {
+            let args = json!({"workspace":"w","action":action,"symbol":"picked","path":path,"line":2,"column":column});
+            assert_eq!(
+                anchored_call(
+                    args.as_object().unwrap(),
+                    "w",
+                    &BTreeSet::from([path.to_owned()]),
+                    |_| true,
+                    |_| Ok(source.as_bytes().to_vec())
+                ),
+                Err(expected)
+            );
+        }
+        for unchanged in [
+            ObservationMode::References,
+            ObservationMode::Anchor,
+            ObservationMode::Trace,
+        ] {
+            assert!(supported_file(source, "picked", unchanged).is_none());
+        }
+        let restricted_other = source.replace("fn caller()", "pub(crate) fn caller()");
+        assert!(
+            supported_file(
+                &restricted_other,
+                "picked",
+                ObservationMode::CrateVisibleHover
+            )
+            .is_none()
+        );
+    }
 
     #[test]
     fn hover_only_formats_the_checked_declaration_subset() {
