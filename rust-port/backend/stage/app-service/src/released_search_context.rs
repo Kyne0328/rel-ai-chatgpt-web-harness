@@ -156,6 +156,14 @@ pub(crate) fn multi_tool(mut base: Value, exact_pair: bool) -> Value {
            .map(|name|json!({"required":[name]})).collect::<Vec<_>>()}}}]);
     let mut branches = vec![compact.clone(), context.clone(), automatic];
     if exact_pair {
+        let mut folded = context.clone();
+        folded["required"] = json!(["workspace", "pattern", "fixed", "mode", "ignoreCase"]);
+        folded["properties"]["ignoreCase"] = json!({"type":"boolean","const":true});
+        folded["properties"]["pattern"]["pattern"] = json!(r"^[ -~]+$");
+        folded["properties"]["glob"]["pattern"] = json!(r"^[A-Za-z0-9_. -]+(/[A-Za-z0-9_. -]+)*$");
+        folded["properties"]["glob"]["description"] =
+            json!("Optional exact granted file label; omitted selects the same two files.");
+        branches.push(folded);
         let mut inferred = context;
         inferred["required"] = json!(["workspace", "pattern", "fixed"]);
         inferred["properties"]
@@ -197,7 +205,7 @@ pub(crate) fn multi_tool(mut base: Value, exact_pair: bool) -> Value {
     }
     if exact_pair && let Some(description) = base["description"].as_str() {
         base["description"] = json!(format!(
-            "{description} With exactly two ordinary grants, omitting mode while giving a context option selects the same grouped context; omit glob or use one exact granted label."
+            "{description} With exactly two ordinary grants, omitting mode while giving a context option selects the same grouped context; omit glob or use one exact granted label. Explicit mode:context also supports ignoreCase:true when the fixed pattern is printable ASCII and every selected file is entirely ASCII. It preserves source case and permits only those same exact labels."
         ));
     }
     base
@@ -255,6 +263,16 @@ pub(crate) fn multi_inferred(args: &Map<String, Value>, granted: &BTreeSet<Strin
             .is_none_or(|v| v.as_str().is_some_and(|label| granted.contains(label)))
 }
 
+pub(crate) fn multi_ascii_context(args: &Map<String, Value>, granted: &BTreeSet<String>) -> bool {
+    granted.len() == 2
+        && multi_available(granted)
+        && args.get("mode").and_then(Value::as_str) == Some("context")
+        && args.get("ignoreCase") == Some(&Value::Bool(true))
+        && args
+            .get("glob")
+            .is_none_or(|v| v.as_str().is_some_and(|label| granted.contains(label)))
+}
+
 pub(crate) fn call_multiple(
     args: &Map<String, Value>,
     alias: &str,
@@ -269,16 +287,29 @@ pub(crate) fn call_multiple(
     if inferred_context_request(args) && !multi_inferred(args, granted) {
         return Err(REFUSED);
     }
+    let ascii_fold = multi_ascii_context(args, granted);
+    if args.get("ignoreCase") == Some(&Value::Bool(true)) && !ascii_fold {
+        return Err(REFUSED);
+    }
     let mut remaining = MAX_SCOPE_BYTES;
     let inferred_pair = multi_inferred(args, granted);
-    call_scoped(args, alias, &selection, automatic, false, false, inferred_pair, |p| {
-        let before = remaining;
-        let bytes = read(p, &mut remaining)?;
-        if before.checked_sub(remaining) != Some(bytes.len() as u64) {
-            return Err(io::Error::other("Invalid bounded read accounting."));
-        }
-        Ok(bytes)
-    })
+    call_scoped(
+        args,
+        alias,
+        &selection,
+        automatic,
+        false,
+        ascii_fold,
+        inferred_pair,
+        |p| {
+            let before = remaining;
+            let bytes = read(p, &mut remaining)?;
+            if before.checked_sub(remaining) != Some(bytes.len() as u64) {
+                return Err(io::Error::other("Invalid bounded read accounting."));
+            }
+            Ok(bytes)
+        },
+    )
 }
 
 pub(crate) fn auto_request(args: &Map<String, Value>) -> bool {
@@ -436,7 +467,8 @@ fn call_scoped(
     }
     // A horizontal tab is literal in fixed grouped context. Omitted mode
     // is allowed here only when the caller validated an ordinary exact pair.
-    let allow_tab = !ascii_fold && (inferred_pair || args.get("mode").and_then(Value::as_str) == Some("context"));
+    let allow_tab = !ascii_fold
+        && (inferred_pair || args.get("mode").and_then(Value::as_str) == Some("context"));
     let pattern = args
         .get("pattern")
         .and_then(Value::as_str)
@@ -911,7 +943,6 @@ mod tests {
             ("glob", json!("*.txt")),
             ("glob", json!("missing.txt")),
             ("workspace", json!("other")),
-            ("ignoreCase", json!(true)),
             ("groupByFile", json!(false)),
             ("queries", json!(["mark"])),
             ("maxBytes", json!(999)),
@@ -1065,6 +1096,47 @@ mod tests {
             );
         }
         assert!(!multi_inferred(explicit.as_object().unwrap(), &pair));
+    }
+
+    #[test]
+    fn exact_pair_folds_only_confirmed_selected_ascii_snapshots() {
+        let pair = grant(&["src/a.txt", "src/b.txt"]);
+        let mut req = multi_args();
+        req["ignoreCase"] = json!(true);
+        let mut opened = Vec::new();
+        let mut read = |p: &str, left: &mut u64| {
+            let bytes = if p == "src/a.txt" {
+                b"MARK\r\n".to_vec()
+            } else {
+                b"mArK\n".to_vec()
+            };
+            opened.push(p.to_owned());
+            *left -= bytes.len() as u64;
+            Ok(bytes)
+        };
+        let out = call_multiple(req.as_object().unwrap(), "w", &pair, &mut read).unwrap();
+        assert_eq!(out["structuredContent"]["matches"][0]["text"], "MARK");
+        assert_eq!(out["structuredContent"]["matches"][1]["text"], "mArK");
+        req["glob"] = json!("src/b.txt");
+        let out = call_multiple(req.as_object().unwrap(), "w", &pair, &mut read).unwrap();
+        assert_eq!(out["structuredContent"]["matches"][0]["text"], "mArK");
+        assert_eq!(opened, ["src/a.txt", "src/b.txt", "src/b.txt"]);
+        req["glob"] = json!("src/**");
+        assert_eq!(
+            call_multiple(req.as_object().unwrap(), "w", &pair, |_, _| panic!(
+                "prefix not admitted"
+            )),
+            Err(REFUSED)
+        );
+        req.as_object_mut().unwrap().remove("glob");
+        assert_eq!(
+            call_multiple(req.as_object().unwrap(), "w", &pair, |p, left| {
+                let source = if p == "src/a.txt" { "MARK" } else { "mark é" };
+                *left -= source.len() as u64;
+                Ok(source.as_bytes().to_vec())
+            }),
+            Err(REFUSED)
+        );
     }
 
     #[test]

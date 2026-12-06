@@ -181,7 +181,7 @@ impl ReadGrant {
             && let Some(description) = tool["description"].as_str()
         {
             tool["description"] = json!(format!(
-                "{description} Local stdio can also read up to eight distinct explicit windows from the sole granted text file up to 256 KiB in request order. Use paths with endLine for a single window, or ranges entries with endLine; an omitted startLine means line 1. Do not mix forms unless paths names the sole granted file and ranges contains exactly one window for that same file, with no top-level startLine or endLine. Set guidanceMode:none or guidanceMode:compact, and maxBytes of at least 1000 per window. Compact adds advisory text only. Requests allow at most 16384 requested bytes and 256 requested lines across the request. No whole-file fallback."
+                "{description} Local stdio can also read up to eight distinct explicit windows from the sole granted text file up to 256 KiB in request order. Use paths with endLine for a single window, or ranges entries with endLine; an omitted startLine means line 1. Do not mix forms unless paths names the sole granted file and ranges contains exactly one window for that same file, with either no top-level line endpoints or both endpoints exactly matching that window. Set guidanceMode:none or guidanceMode:compact, and maxBytes of at least 1000 per window. Compact adds advisory text only. Requests allow at most 16384 requested bytes and 256 requested lines across the request. No whole-file fallback."
             ));
         }
         tool
@@ -334,7 +334,8 @@ impl ReadGrant {
         let explicit_context = args.get("mode").and_then(Value::as_str) == Some("context");
         let exact_ascii_context = explicit_context
             && !connector
-            && self.single_context_path().is_some_and(context::single_auto_available);
+            && (self.single_context_path().is_some_and(context::single_auto_available)
+                || context::multi_ascii_context(args, &self.paths));
         if (explicit_context
             || (!connector
                 && context::inferred_context_request(args)

@@ -139,6 +139,9 @@ mod process_list_projection;
 #[allow(dead_code)]
 mod process_roster_lifecycle;
 
+// Pure scoped projection; neither an owner custodian nor an MCP route.
+mod owned_tidy_projection;
+
 #[cfg(unix)]
 pub mod history_upgrade;
 

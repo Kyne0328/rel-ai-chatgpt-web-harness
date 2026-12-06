@@ -7,7 +7,7 @@ pub(crate) const ACTION: &str = "impact";
 pub(crate) const NAME: &str = "relai_inspect";
 pub(crate) const FILE_CAP: u64 = 16 * 1024;
 pub(crate) const PREFIX_CAP: usize = 512;
-const TS_REFUSED: &str = "Direct TypeScript import impact unavailable. Select one seed from a pregranted sibling .ts pair with one complete first-line literal named, default, namespace, or side-effect import or a literal star re-export.";
+const TS_REFUSED: &str = "Direct TypeScript import impact unavailable. Select one seed from a pregranted sibling .ts pair with one complete first-line literal named, default, namespace, or side-effect import or a literal named or star re-export.";
 const REFUSED: &str = "Direct import impact unavailable. Select one seed from a pregranted sibling JavaScript pair with an evidenced first-line literal import.";
 
 pub(crate) fn names(path: &str) -> (&str, &str) {
@@ -89,7 +89,7 @@ pub(crate) fn tool(architecture: Option<Value>) -> Value {
 pub(crate) fn typescript_tool(architecture: Option<Value>) -> Value {
     impact_tool(
         architecture,
-        "impact: report one direct first-line named ESM import (one binding, optionally renamed with as), default import, or namespace import from the exact pregranted sibling .ts file. Also recognizes a first-line side-effect import as a file dependency without executing it. A plain or namespace star re-export reports only a direct file dependency, not exported members. Require the literal .ts suffix, a terminating semicolon, one granted seed in paths and maxDepth:1. No type-only imports, module resolution, graph, execution, or source excerpts.",
+        "impact: report one direct first-line named ESM import (one binding, optionally renamed with as), default import, or namespace import from the exact pregranted sibling .ts file. Also recognizes a first-line side-effect import as a file dependency without executing it. A single named re-export (optionally renamed with as) or a plain or namespace star re-export reports only a direct file dependency, not exported members. Require the literal .ts suffix, a terminating semicolon, one granted seed in paths and maxDepth:1. No type-only imports or re-exports, module resolution, graph, execution, or source excerpts.",
     )
 }
 
@@ -223,7 +223,11 @@ fn literal_match(line: &[u8], target_leaf: &str) -> bool {
 }
 
 fn typescript_named_import_match(line: &[u8], target_leaf: &str) -> bool {
-    source_clause(line, target_leaf, "import").is_some_and(|binding| {
+    typescript_named_clause(line, target_leaf, "import")
+}
+
+fn typescript_named_clause(line: &[u8], target_leaf: &str, statement: &str) -> bool {
+    source_clause(line, target_leaf, statement).is_some_and(|binding| {
         !matches!(binding.split([' ', '\t']).next(), Some("type")) && single_named_binding(binding)
     })
 }
@@ -376,7 +380,14 @@ pub(crate) fn call(
     }
     let header = first_line(importer).ok_or(refused)?;
     let leaf = names(seed).1;
-    let (observation, test_basis, summary, next) = if typescript && star_reexport_match(&header, leaf) {
+    let (observation, test_basis, summary, next) = if typescript && typescript_named_clause(&header, leaf, "export") {
+        (
+            "firstLineLiteralTypeScriptNamedReexport",
+            "reexporterFilenameOnly",
+            "One direct literal TypeScript named re-export in the exact granted file pair. Its exported binding was not resolved.",
+            "Review the direct file dependency. No exported members or transitive relationships were resolved.",
+        )
+    } else if typescript && star_reexport_match(&header, leaf) {
         (
             "firstLineLiteralTypeScriptStarReexport",
             "reexporterFilenameOnly",
@@ -749,6 +760,32 @@ mod tests {
         ] {
             assert!(
                 !typescript_named_import_match(header.as_bytes(), "palette.ts"),
+                "{header}"
+            );
+        }
+    }
+
+    #[test]
+    fn typescript_named_reexport_requires_one_non_type_binding_and_exact_literal_sibling() {
+        for header in [
+            "export { pigment } from './palette.ts';",
+            "  export\t{ pigment as color } from \"./palette.ts\" ;",
+        ] {
+            assert!(typescript_named_clause(header.as_bytes(), "palette.ts", "export"));
+            assert!(!typescript_named_clause(header.as_bytes(), "other.ts", "export"));
+        }
+        for header in [
+            "export type { Pigment } from './palette.ts';",
+            "export { type Pigment } from './palette.ts';",
+            "export { type as Color } from './palette.ts';",
+            "export { pigment, shade } from './palette.ts';",
+            "export { pigment } from './palette.ts'",
+            "export { pigment } from '../palette.ts';",
+            "export { pigment } from './palette.ts' with {};",
+            "export { pigment } from './palette.ts'; local();",
+        ] {
+            assert!(
+                !typescript_named_clause(header.as_bytes(), "palette.ts", "export"),
                 "{header}"
             );
         }

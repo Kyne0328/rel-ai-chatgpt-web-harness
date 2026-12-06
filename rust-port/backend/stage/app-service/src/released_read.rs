@@ -898,9 +898,23 @@ pub(crate) fn capped_ranges(
             if p.len() == 1
                 && r.len() == 1
                 && p[0].as_str().is_some()
-                && p[0].as_str() == r[0].get("path").and_then(Value::as_str)
-                && !args.contains_key("startLine")
-                && !args.contains_key("endLine") => {}
+                && p[0].as_str() == r[0].get("path").and_then(Value::as_str) =>
+        {
+            // A client may copy the selected window into the request defaults
+            // as well as the explicit override. Permit only an exact echo:
+            // conflicting or partial defaults still refuse the bounded scan.
+            if args.contains_key("startLine") || args.contains_key("endLine") {
+                let default = parse_lines(args).ok()?;
+                let explicit = parse_lines(r[0].as_object()?).ok()?;
+                if default.start.is_none()
+                    || default.end.is_none()
+                    || default.start != explicit.start
+                    || default.end != explicit.end
+                {
+                    return None;
+                }
+            }
+        }
         (None, Some(Value::Array(r)))
             if (1..=MAX_WINDOWS).contains(&r.len())
                 && !args.contains_key("startLine")

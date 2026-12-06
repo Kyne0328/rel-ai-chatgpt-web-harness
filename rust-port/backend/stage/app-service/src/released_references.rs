@@ -246,6 +246,7 @@ fn file_dialect(source: &str) -> bool {
 enum ObservationMode {
     References,
     Anchor,
+    LocalDefinition,
     LocalHover,
     Trace,
 }
@@ -484,7 +485,7 @@ fn supported_file(source: &str, symbol: &str, mode: ObservationMode) -> Option<I
             Visibility::Inherited => (DeclarationVisibility::Private, sig.fn_token.span),
             Visibility::Public(token) => (DeclarationVisibility::Public, token.span),
             Visibility::Restricted(restricted)
-                if mode == ObservationMode::LocalHover
+                if matches!(mode, ObservationMode::LocalDefinition | ObservationMode::LocalHover)
                     && name == symbol
                     && restricted.in_token.is_none()
                     && restricted.path.is_ident("crate")
@@ -1235,13 +1236,12 @@ pub(crate) fn anchored_call(
         return Err(refused);
     }
     let source = std::str::from_utf8(&bytes).map_err(|_| refused)?;
-    let mode = if action == HOVER
-        && crate::released_read::ordinary_navigation_label(path)
-        && !path.split('/').any(|part| part.starts_with('.'))
-    {
-        ObservationMode::LocalHover
-    } else {
-        ObservationMode::Anchor
+    let ordinary = crate::released_read::ordinary_navigation_label(path)
+        && !path.split('/').any(|part| part.starts_with('.'));
+    let mode = match (action, ordinary) {
+        (DEFINITION, true) => ObservationMode::LocalDefinition,
+        (HOVER, true) => ObservationMode::LocalHover,
+        _ => ObservationMode::Anchor,
     };
     inspect_owned_parse::once(refused, || {
         if action == IMPLEMENTATION {
@@ -1323,6 +1323,30 @@ mod definition_tests {
             "call"
         );
         assert_eq!(valid["structuredContent"]["definitions"][0]["line"], 1);
+        let crate_visible = source.replacen("pub fn", "pub(crate) fn", 1);
+        let crate_result = anchored_call(
+            input.as_object().unwrap(),
+            "owned",
+            &grant,
+            |_| true,
+            |_| Ok(crate_visible.as_bytes().to_vec()),
+        )
+        .unwrap();
+        assert_eq!(crate_result["structuredContent"]["definitions"][0]["line"], 1);
+        assert!(crate_result["structuredContent"].get("structuralHover").is_none());
+        let qualified = crate_visible.replace("*/ chosen()", "*/ self::chosen()");
+        let mut use_terminal = input.clone();
+        use_terminal["column"] = json!(column + 6);
+        assert_eq!(
+            anchored_call(
+                use_terminal.as_object().unwrap(),
+                "owned",
+                &grant,
+                |_| true,
+                |_| Ok(qualified.as_bytes().to_vec()),
+            ),
+            Err(DEFINITION_REFUSED)
+        );
         input["column"] = json!(column + 1);
         assert_eq!(call(&input), Err(DEFINITION_REFUSED));
         input["path"] = json!("src/foreign.rs");
@@ -1391,7 +1415,7 @@ mod hover_tests {
         assert!(!answer.to_string().contains("{ 41 }"));
         assert!(!answer.to_string().contains("🐝"));
         for (path, action, column, expected) in [
-            (path, DEFINITION, 31, DEFINITION_REFUSED),
+            ("src/.hidden.rs", DEFINITION, 31, DEFINITION_REFUSED),
             (path, HOVER, 32, HOVER_REFUSED),
             ("src/.hidden.rs", HOVER, 31, HOVER_REFUSED),
         ] {

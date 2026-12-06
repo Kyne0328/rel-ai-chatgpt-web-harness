@@ -1,0 +1,9 @@
+running 6 tests
+test tests::incomplete_or_contradictory_evidence_is_not_an_empty_plan ... ok
+test tests::no_scope_keys_in_debug_and_unknown_proofs_refuse_whole_set ... ok
+test tests::stock_intersection_order_duplicates_and_skips ... ok
+test tests::mismatched_owner_workspace_instance_task_snapshot_or_paths_refuse ... ok
+test tests::ttl_never_extends_snapshot_or_owner_window ... ok
+test tests::default_clamped_candidate_limits_and_evidence_budget ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
