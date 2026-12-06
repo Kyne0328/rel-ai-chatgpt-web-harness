@@ -4,7 +4,7 @@
 //! repository collection policy, or actual directory completeness.
 use super::{MAX_PATHS, REFUSED, ordinary};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::{cmp::Ordering, collections::BTreeSet};
 
 pub(crate) fn eligible_label(path: &str) -> bool {
     ordinary(path)
@@ -42,6 +42,41 @@ pub(super) fn entry_limit(value: Option<&Value>) -> Option<usize> {
         .map(|n| n.ceil() as usize)
 }
 
+// A narrow domain of the tagged default English collation. Keep the
+// previously selected order for other component spellings.
+fn plain_components(label: &str) -> bool {
+    label.split('/').all(|component| {
+        component
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric()))
+    })
+}
+
+fn display_order(left: &str, right: &str) -> Ordering {
+    // Compare each path component, not the whole slash-joined label:
+    // stock lists sorted siblings depth-first. Lowercase sorts first
+    // when primary ASCII-letter/digit/dot ordering ties.
+    let mut left = left.split('/');
+    let mut right = right.split('/');
+    loop {
+        match (left.next(), right.next()) {
+            (Some(a), Some(b)) => {
+                let order = a
+                    .bytes()
+                    .map(|c| c.to_ascii_lowercase())
+                    .cmp(b.bytes().map(|c| c.to_ascii_lowercase()))
+                    .then_with(|| b.cmp(a));
+                if order != Ordering::Equal {
+                    return order;
+                }
+            }
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (None, None) => return Ordering::Equal,
+        }
+    }
+}
+
 pub(super) fn project(
     granted: &BTreeSet<String>,
     directory: &str,
@@ -55,13 +90,19 @@ pub(super) fn project(
         .iter()
         .map(String::as_str)
         .filter(|p| p.starts_with(&prefix) && eligible_label(p));
-    let files: Vec<_> = members.by_ref().take(limit).collect();
+    let mut files: Vec<_> = members.by_ref().take(limit).collect();
     if files.is_empty() {
         // Unknown, out-of-scope and protected-only prefixes are indistinguishable.
         return Err(REFUSED);
     }
     let truncated = members.next().is_some();
     let count = files.len();
+    // Sort only an exhaustive selection strictly below its label cap, and
+    // only already selected labels. This cannot alter admission, membership,
+    // response byte size, observation, or what a bounded prefix reveals.
+    if count < limit && !truncated && files.iter().all(|label| plain_components(label)) {
+        files.sort_unstable_by(|left, right| display_order(left, right));
+    }
     // This item intentionally describes labels, not live files or a full tree.
     // Absence from this reply gives no information about an ungranted file.
     Ok(json!({

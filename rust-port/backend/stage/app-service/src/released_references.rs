@@ -22,7 +22,7 @@ const REFUSED: &str = "Structural references unavailable. An exact ordinary Rust
 
 pub(crate) fn augment_tool(mut tool: Value) -> Value {
     tool["description"] = json!(
-        "Inspect one explicitly granted Rust file. symbol locates a unique top-level function, struct, enum, or plain scalar type alias by name (maxResults 1–1000); alias lookup does not resolve types or imports. references locates bare syntactic call/usage positions for a unique simple function (maxResults 1–1000, default 200) only if the entire file has supported simple function syntax. Counts apply only to that file. Unavailable is not zero references. No source excerpts, binding resolution, index, other files, language server, compiler, or command."
+        "Inspect one explicitly granted Rust file. symbol locates a unique top-level function, struct, enum, or plain scalar type alias by name (maxResults 1–1000); alias lookup does not resolve types or imports. references locates bare syntactic call/usage positions for a unique simple function (maxResults 1–1000, default 200) only if the entire file has supported simple function syntax. Plain parentheses can group an otherwise supported expression; they do not make parenthesized callees or other compound forms eligible. Counts apply only to that file. Unavailable is not zero references. No source excerpts, binding resolution, index, other files, language server, compiler, or command."
     );
     let schema = &mut tool["inputSchema"];
     schema["properties"]["action"] = json!({
@@ -237,9 +237,17 @@ fn file_dialect(source: &str) -> bool {
             .all(|(offset, _)| source.as_bytes().get(offset + 1) == Some(&b'\n'))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ObservationMode {
+    References,
+    Anchor,
+    Trace,
+}
+
 struct Inspect<'a> {
     source: Source<'a>,
     symbol: &'a str,
+    mode: ObservationMode,
     items: Vec<Location>,
     remaining: usize,
 }
@@ -265,6 +273,14 @@ impl Inspect<'_> {
             return None;
         }
         match expr {
+            // Keep the inner token's own source span and charge both the
+            // wrapper and inner expression to the existing depth/node limits.
+            // This does not change the separate bare-callee check below.
+            Expr::Paren(group)
+                if self.mode == ObservationMode::References && group.attrs.is_empty() =>
+            {
+                self.expression(&group.expr, depth + 1)?;
+            }
             Expr::Path(bare) if bare.attrs.is_empty() && bare.qself.is_none() => {
                 self.hit(simple_ident(&bare.path)?, Role::Usage)?;
             }
@@ -384,7 +400,8 @@ struct InspectedFile {
     trace_peers: Vec<TracePeer>,
 }
 
-fn supported_file(source: &str, symbol: &str, collect_trace: bool) -> Option<InspectedFile> {
+fn supported_file(source: &str, symbol: &str, mode: ObservationMode) -> Option<InspectedFile> {
+    let collect_trace = mode == ObservationMode::Trace;
     if !file_dialect(source) {
         return None;
     }
@@ -397,6 +414,7 @@ fn supported_file(source: &str, symbol: &str, collect_trace: bool) -> Option<Ins
     let mut inspection = Inspect {
         source: Source::new(source),
         symbol,
+        mode,
         items: vec![],
         remaining: MAX_EXPR_NODES,
     };
@@ -540,7 +558,7 @@ fn project(
         declaration,
         locations,
         ..
-    } = supported_file(source, symbol, false).ok_or(REFUSED)?;
+    } = supported_file(source, symbol, ObservationMode::References).ok_or(REFUSED)?;
     let test = test_path(path);
     let reference_count = locations.len();
     let call_count = locations
@@ -640,6 +658,60 @@ mod tests {
     fn definition(name: &str, line: usize, end_column: usize) -> Value {
         json!({"name":name,"qualifiedName":name,"kind":"function","path":"src/lib.rs","line":line,
             "column":1,"endLine":line,"endColumn":end_column,"language":"rust","test":false,"sourceSha256":SIMPLE_SHA})
+    }
+
+    #[test]
+    fn reference_parentheses_keep_token_columns_and_leave_other_modes_unchanged() {
+        let source = concat!(
+            "fn selected() -> u8 { 7 }\r\n",
+            "fn calls() -> u8 { /* 🐝 */ (selected() + selected()) }\r\n",
+            "fn values() { let first = ((selected)); let second = (selected); }\r\n",
+        );
+        let response = receipt("selected", None, source.as_bytes()).unwrap();
+        let report = &response["structuredContent"];
+        let cols = |line: usize| {
+            let row = source.lines().nth(line - 1).unwrap();
+            row.match_indices("selected")
+                .map(|(byte, _)| row[..byte].encode_utf16().count() + 1)
+                .collect::<Vec<_>>()
+        };
+        let calls = cols(2);
+        let values = cols(3);
+        assert_eq!(
+            report["items"],
+            json!([
+                item(2, calls[0], "call"),
+                item(2, calls[1], "call"),
+                item(3, values[1], "usage"),
+                item(3, values[0], "usage")
+            ])
+        );
+        assert_eq!(report["callCount"], 2);
+        assert_eq!(report["referenceCount"], 4);
+        assert!(!response.to_string().contains("🐝"));
+        assert!(supported_file(source, "selected", ObservationMode::Anchor).is_none());
+        assert!(supported_file(source, "selected", ObservationMode::Trace).is_none());
+
+        for body in [
+            "(selected)()",
+            "(selected,)",
+            "({ selected() })",
+            "(crate::selected())",
+            "(stringify!(selected))",
+        ] {
+            let unsuitable = format!("fn selected() {{}}\nfn peer() {{ {body}; }}");
+            assert_eq!(
+                receipt("selected", None, unsuitable.as_bytes()),
+                Err(REFUSED),
+                "{body}"
+            );
+        }
+        let too_deep = format!(
+            "fn selected() {{}} fn peer() {{ {}selected(){}; }}",
+            "(".repeat(MAX_EXPR_DEPTH + 1),
+            ")".repeat(MAX_EXPR_DEPTH + 1)
+        );
+        assert_eq!(receipt("selected", None, too_deep.as_bytes()), Err(REFUSED));
     }
 
     #[test]
@@ -913,7 +985,7 @@ pub(crate) fn anchored_call(
             declaration,
             locations,
             ..
-        } = supported_file(source, symbol, false).ok_or(refused)?;
+        } = supported_file(source, symbol, ObservationMode::Anchor).ok_or(refused)?;
         let loc = locations
             .iter()
             .find(|loc| loc.point == anchor)
@@ -1120,7 +1192,7 @@ fn trace_projection(
         declaration,
         locations,
         trace_peers,
-    } = supported_file(source, symbol, true).ok_or(TRACE_REFUSED)?;
+    } = supported_file(source, symbol, ObservationMode::Trace).ok_or(TRACE_REFUSED)?;
     let test = test_path(path);
     let mut selected = Vec::new();
     let mut direct = Vec::new();

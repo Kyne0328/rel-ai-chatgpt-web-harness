@@ -72,3 +72,6 @@ the read-only configuration Doctor.
 
 The [P39 notes](../checkpoints/p39) cover two ordinary-session artifact
 smokes: UTF-8 artifacts across clean starts and exact checked PNG bytes.
+
+The [P40 JavaScript navigation smoke](../checkpoints/p40) follows a named
+import between two exact file grants, then reads only the returned header ranges.

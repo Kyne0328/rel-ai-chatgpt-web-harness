@@ -54,7 +54,7 @@ pub(crate) fn advertises(paths: &BTreeSet<String>) -> bool {
 }
 
 pub(crate) fn tool(architecture: Option<Value>) -> Value {
-    let impact_description = "impact: report one direct first-line named ESM import from the exact pregranted sibling JavaScript file. Supply one granted seed in paths and maxDepth:1. No transitive resolution, graph, execution, or source excerpts.";
+    let impact_description = "impact: report one direct first-line named ESM import (one binding, optionally renamed with as) from the exact pregranted sibling JavaScript file. Supply one granted seed in paths and maxDepth:1. No transitive resolution, graph, execution, or source excerpts.";
     let base = architecture.is_some();
     let mut t = architecture.unwrap_or_else(|| json!({
         "name":NAME,"title":"Inspect Code Relationships","description":impact_description,
@@ -153,16 +153,13 @@ fn keyword<'a>(input: &'a str, word: &str) -> Option<&'a str> {
     rest.starts_with([' ', '\t']).then(|| trim(rest))
 }
 
-pub(crate) fn named_literal<'a>(line: &'a [u8], target_leaf: &str) -> Option<&'a str> {
+fn literal_clause<'a>(line: &'a [u8], target_leaf: &str) -> Option<&'a str> {
     let line = std::str::from_utf8(line).ok()?;
-    // Only a first-line static import, with one named binding from an exact
-    // sibling filename. No comments, aliases or escapes.
+    // Keep the same first-line static import and exact literal sibling check.
+    // The raw brace clause is not yet admitted as a binding.
     let open = keyword(trim(line), "import")?.strip_prefix('{')?;
     let (binding, after) = open.split_once('}')?;
     let binding = trim(binding);
-    if !identifier(binding) {
-        return None;
-    }
     let rest = trim(keyword(trim(after), "from")?.strip_suffix(';')?);
     let quote = rest.chars().next().filter(|q| matches!(q, '\'' | '"'))?;
     let matched = rest
@@ -172,8 +169,26 @@ pub(crate) fn named_literal<'a>(line: &'a [u8], target_leaf: &str) -> Option<&'a
     (matched == target_leaf).then_some(binding)
 }
 
+pub(crate) fn named_literal<'a>(line: &'a [u8], target_leaf: &str) -> Option<&'a str> {
+    // Related-export navigation requires a simple unchanged binding.
+    literal_clause(line, target_leaf).filter(|binding| identifier(binding))
+}
+
 fn literal_match(line: &[u8], target_leaf: &str) -> bool {
-    named_literal(line, target_leaf).is_some()
+    let Some(clause) = literal_clause(line, target_leaf) else {
+        return false;
+    };
+    if identifier(clause) {
+        return true;
+    }
+    // The impact result reports the existing file edge, never the alias or a
+    // semantic binding claim. Admit exactly three horizontal-space tokens.
+    let mut tokens = clause.split([' ', '\t']).filter(|token| !token.is_empty());
+    matches!(
+        (tokens.next(), tokens.next(), tokens.next(), tokens.next()),
+        (Some(original), Some("as"), Some(local), None)
+            if identifier(original) && identifier(local)
+    )
 }
 
 pub(crate) fn test_name(path: &str) -> bool {
@@ -253,7 +268,12 @@ mod tests {
             b"import { item } from '../lib.js';",
             b"import { item } from './lib';",
             b"import { item } from './lib.js'; rogue",
-            b"import { item as local } from './lib.js';",
+            b"import { item as local, another } from './lib.js';",
+            b"import { item as local, } from './lib.js';",
+            b"import { item as local as second } from './lib.js';",
+            b"import { item as return } from './lib.js';",
+            b"import { item as local } from './lib';",
+            b"import * as local from './lib.js';",
             b"import { default } from './lib.js';",
             b"import { item } from './lib.js' with {};",
         ] {
@@ -264,6 +284,15 @@ mod tests {
             "lib.js"
         ));
     }
+    #[test]
+    fn aliased_named_binding_evidences_only_the_exact_path_edge() {
+        let alias = b"import { item  as\tlocal } from './lib.js';";
+        assert!(literal_match(alias, "lib.js"));
+        assert!(!literal_match(alias, "different.js"));
+        assert!(named_literal(alias, "lib.js").is_none());
+        assert!(named_literal(b"import { item } from './lib.js';", "lib.js").is_some());
+    }
+
     #[test]
     fn does_not_touch_out_of_grant_or_transitive_requests() {
         let paths = BTreeSet::from(["src/lib.js".into(), "src/view.test.js".into()]);
