@@ -1,4 +1,4 @@
-//! A positive, direct, literal JavaScript import edge inside two already
+//! A positive, direct, literal JavaScript dependency edge inside two already
 //! granted sibling files. No caller path lookup, module resolver, or index.
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
@@ -54,7 +54,10 @@ pub(crate) fn advertises(paths: &BTreeSet<String>) -> bool {
 }
 
 pub(crate) fn tool(architecture: Option<Value>) -> Value {
-    let impact_description = "impact: report one direct first-line named ESM import (one binding, optionally renamed with as) from the exact pregranted sibling JavaScript file. Supply one granted seed in paths and maxDepth:1. No transitive resolution, graph, execution, or source excerpts.";
+    let impact_description = concat!(
+        "impact: report one direct first-line named ESM import (one binding, optionally renamed with as) from the exact pregranted sibling JavaScript file. Supply one granted seed in paths and maxDepth:1. No transitive resolution, graph, execution, or source excerpts.",
+        " Also recognizes one explicit first-line named re-export (one binding, optionally renamed with as) of the same exact pregranted sibling.",
+    );
     let base = architecture.is_some();
     let mut t = architecture.unwrap_or_else(|| json!({
         "name":NAME,"title":"Inspect Code Relationships","description":impact_description,
@@ -153,11 +156,11 @@ fn keyword<'a>(input: &'a str, word: &str) -> Option<&'a str> {
     rest.starts_with([' ', '\t']).then(|| trim(rest))
 }
 
-fn literal_clause<'a>(line: &'a [u8], target_leaf: &str) -> Option<&'a str> {
+fn source_clause<'a>(line: &'a [u8], target_leaf: &str, statement: &str) -> Option<&'a str> {
     let line = std::str::from_utf8(line).ok()?;
-    // Keep the same first-line static import and exact literal sibling check.
+    // First-line static source clause, followed by the exact literal sibling.
     // The raw brace clause is not yet admitted as a binding.
-    let open = keyword(trim(line), "import")?.strip_prefix('{')?;
+    let open = keyword(trim(line), statement)?.strip_prefix('{')?;
     let (binding, after) = open.split_once('}')?;
     let binding = trim(binding);
     let rest = trim(keyword(trim(after), "from")?.strip_suffix(';')?);
@@ -171,13 +174,18 @@ fn literal_clause<'a>(line: &'a [u8], target_leaf: &str) -> Option<&'a str> {
 
 pub(crate) fn named_literal<'a>(line: &'a [u8], target_leaf: &str) -> Option<&'a str> {
     // Related-export navigation requires a simple unchanged binding.
-    literal_clause(line, target_leaf).filter(|binding| identifier(binding))
+    source_clause(line, target_leaf, "import").filter(|binding| identifier(binding))
 }
 
 fn literal_match(line: &[u8], target_leaf: &str) -> bool {
-    let Some(clause) = literal_clause(line, target_leaf) else {
-        return false;
-    };
+    source_clause(line, target_leaf, "import").is_some_and(single_named_binding)
+}
+
+fn reexport_match(line: &[u8], target_leaf: &str) -> bool {
+    source_clause(line, target_leaf, "export").is_some_and(single_named_binding)
+}
+
+fn single_named_binding(clause: &str) -> bool {
     if identifier(clause) {
         return true;
     }
@@ -235,13 +243,30 @@ pub(crate) fn call(
     // The request and import do not resolve or open a derived path: both
     // callbacks only receive existing immutable exact grant members.
     let importer = paths.iter().find(|p| *p != seed).ok_or(REFUSED)?;
-    if !stable_seed(seed)
-        || !first_line(importer).is_some_and(|line| literal_match(&line, names(seed).1))
-    {
+    if !stable_seed(seed) {
         return Err(REFUSED);
     }
+    let header = first_line(importer).ok_or(REFUSED)?;
+    let leaf = names(seed).1;
+    let (observation, test_basis, summary, next) = if literal_match(&header, leaf) {
+        (
+            "firstLineLiteralNamedImport",
+            "importerFilenameOnly",
+            "One direct literal import in the exact granted file pair. Use this as a review hint, not full project impact.",
+            "Review the shown direct import. No other files or runtime relationships were inspected.",
+        )
+    } else if reexport_match(&header, leaf) {
+        (
+            "firstLineLiteralNamedReexport",
+            "reexporterFilenameOnly",
+            "One direct literal re-export in the exact granted file pair. Use this as a review hint, not full project impact.",
+            "Review the shown direct re-export. No other files or runtime relationships were inspected.",
+        )
+    } else {
+        return Err(REFUSED);
+    };
     Ok(json!({"isError":false,
-      "content":[{"type":"text","text":"One direct literal import in the exact granted file pair. Use this as a review hint, not full project impact."}],
+      "content":[{"type":"text","text":summary}],
       "structuredContent":{
         "ok":true,"workspace":workspace,"action":ACTION,
         "seeds":[seed],"maxDepth":1,"impactedPaths":[
@@ -249,10 +274,10 @@ pub(crate) fn call(
           {"path":importer,"depth":1,"reason":format!("imports:{seed}")}],
         "impactedPathCount":2,"importEdges":[{"from":importer,"to":seed}],
         "affectedTests":if test_name(importer) {vec![importer]} else {Vec::new()},"truncated":false,
-        "coverage":"exactGrantedSiblingPair","observation":"firstLineLiteralNamedImport",
+        "coverage":"exactGrantedSiblingPair","observation":observation,
         "completeRepositoryEvidence":false,"semanticResolution":false,"transitiveTraversal":false,
-        "affectedTestsBasis":"importerFilenameOnly","sourceReturned":false,
-        "next":"Review the shown direct import. No other files or runtime relationships were inspected."
+        "affectedTestsBasis":test_basis,"sourceReturned":false,
+        "next":next
       }
     }))
 }
@@ -291,6 +316,56 @@ mod tests {
         assert!(!literal_match(alias, "different.js"));
         assert!(named_literal(alias, "lib.js").is_none());
         assert!(named_literal(b"import { item } from './lib.js';", "lib.js").is_some());
+    }
+
+    #[test]
+    fn explicit_reexport_is_impact_only_and_uses_the_same_exact_holds() {
+        let header = b"export { item  as\tother } from './lib.js';";
+        assert!(reexport_match(header, "lib.js"));
+        assert!(reexport_match(
+            b"export { item } from './lib.js';",
+            "lib.js"
+        ));
+        assert!(!reexport_match(header, "other.js"));
+        assert!(!literal_match(header, "lib.js"));
+        assert!(named_literal(header, "lib.js").is_none());
+        for invalid in [
+            b"export * from './lib.js';".as_slice(),
+            b"export { item as other, second } from './lib.js';",
+            b"export { item as other };",
+            b"export { item as other } from './lib';",
+        ] {
+            assert!(!reexport_match(invalid, "lib.js"));
+        }
+        let paths = BTreeSet::from(["src/lib.js".into(), "src/view.test.js".into()]);
+        let req = json!({"workspace":"w","action":ACTION,"paths":["src/lib.js"],"maxDepth":1});
+        let mut seed_reads = 0;
+        let mut prefix_reads = 0;
+        let reply = call(
+            req.as_object().unwrap(),
+            "w",
+            &paths,
+            |p| {
+                assert_eq!(p, "src/lib.js");
+                seed_reads += 1;
+                true
+            },
+            |p| {
+                assert_eq!(p, "src/view.test.js");
+                prefix_reads += 1;
+                Some(header.to_vec())
+            },
+        )
+        .unwrap();
+        assert_eq!((seed_reads, prefix_reads), (1, 1));
+        let data = &reply["structuredContent"];
+        assert_eq!(data["observation"], "firstLineLiteralNamedReexport");
+        assert_eq!(data["affectedTestsBasis"], "reexporterFilenameOnly");
+        assert_eq!(data["sourceReturned"], false);
+        assert_eq!(
+            data["importEdges"],
+            json!([{"from":"src/view.test.js","to":"src/lib.js"}])
+        );
     }
 
     #[test]
