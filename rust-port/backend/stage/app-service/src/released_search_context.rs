@@ -171,8 +171,9 @@ pub(crate) fn multi_tool(mut base: Value, exact_pair: bool) -> Value {
             .as_object_mut()
             .expect("known grouped context properties")
             .remove("mode");
-        inferred["properties"]["glob"]["description"] =
-            json!("Optional exact granted file label; omitted selects the same two files.");
+        inferred["properties"]["glob"]["description"] = json!(
+            "Optional exact granted file label or literal directory prefix ending in /** that selects exactly one of the two stored labels; omitted selects both."
+        );
         inferred["anyOf"] = json!(
             GROUP_FLAGS
                 .iter()
@@ -207,7 +208,7 @@ pub(crate) fn multi_tool(mut base: Value, exact_pair: bool) -> Value {
     if exact_pair && let Some(description) = base["description"].as_str() {
         let description = description.replace("Above 20 or ambiguous results, choose explicit compact/context or narrow the search.", "Use explicit compact/context or narrow the search when automatic context is unsupported.");
         base["description"] = json!(format!(
-            "{description} With exactly two ordinary grants, omitting mode while giving a context option selects the same grouped context; omit glob or use one exact granted label. Explicit mode:context also supports ignoreCase:true when the fixed pattern is printable ASCII and every selected file is entirely ASCII. It preserves source case and permits only those same exact labels. With exactly two ordinary grants, explicit mode:auto without glob and an integer maxResults from 21 through 100 supports 21–100 fully observed matches in the moderate tier. Request an integer maxResults from 101 through 200 to additionally support up to 200 fully observed matches in the broad tier."
+            "{description} With exactly two ordinary grants, omitting mode while giving a context option selects the same grouped context; omit glob, use one exact granted label, or use a literal directory prefix ending in /** that selects exactly one of the two stored labels. Explicit mode:context also supports ignoreCase:true when the fixed pattern is printable ASCII and every selected file is entirely ASCII. It preserves source case and permits only those same exact labels. With exactly two ordinary grants, explicit mode:auto without glob and an integer maxResults from 21 through 100 supports 21–100 fully observed matches in the moderate tier. Request an integer maxResults from 101 through 200 to additionally support up to 200 fully observed matches in the broad tier."
         ));
     }
     base
@@ -248,21 +249,34 @@ fn select_labels<'a>(
     Ok(granted
         .iter()
         .map(String::as_str)
-        .filter(|label| {
-            label
-                .strip_prefix(prefix)
-                .is_some_and(|suffix| suffix.starts_with('/'))
-        })
+        .filter(|label| within_folder(label, prefix))
         .collect())
+}
+
+fn within_folder(label: &str, prefix: &str) -> bool {
+    label
+        .strip_prefix(prefix)
+        .is_some_and(|suffix| suffix.starts_with('/'))
 }
 
 pub(crate) fn multi_inferred(args: &Map<String, Value>, granted: &BTreeSet<String>) -> bool {
     granted.len() == 2
         && multi_available(granted)
         && inferred_context_request(args)
-        && args
-            .get("glob")
-            .is_none_or(|v| v.as_str().is_some_and(|label| granted.contains(label)))
+        && args.get("glob").is_none_or(|v| {
+            v.as_str().is_some_and(|selector| {
+                granted.contains(selector)
+                    || folder_prefix(selector).is_some_and(|prefix| {
+                        // This inferred filter must strictly narrow an exact
+                        // pair; it never enumerates additional labels.
+                        granted
+                            .iter()
+                            .filter(|path| within_folder(path, prefix))
+                            .count()
+                            == 1
+                    })
+            })
+        })
 }
 
 pub(crate) fn multi_ascii_context(args: &Map<String, Value>, granted: &BTreeSet<String>) -> bool {

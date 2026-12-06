@@ -251,7 +251,7 @@ pub(crate) fn call(
     };
     // On HTTP, a known binary skip is not a missing observation. When the
     // connector already checked every grant and no probe failed, reorder
-    // just the readable projection. Keep stdio and incomplete pages intact.
+    // just the readable projection. Incomplete stdio and truncated pages keep their original order.
     let complete_inventory =
         count == paths.len() || (!local_stdio && checked_count == paths.len() && unavailable == 0);
     if include_files
@@ -259,15 +259,12 @@ pub(crate) fn call(
         && count < limit
         && wire_count == count
         && files.iter().all(|p| {
-            // Interior ASCII spaces are already valid connector labels;
-            // they only participate in the presentation permutation here.
-            p.bytes().all(|b| {
-                b.is_ascii_alphanumeric()
-                    || matches!(b, b'_' | b'-' | b'.' | b'/')
-                    || (!local_stdio && b == b' ')
-            }) && (local_stdio
-                || p.split('/')
-                    .all(|part| !part.starts_with(' ') && !part.ends_with(' ')))
+            // Interior ASCII spaces in existing eligible labels participate
+            // only in this presentation permutation on either transport.
+            p.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'/' | b' '))
+                && p.split('/')
+                    .all(|part| !part.starts_with(' ') && !part.ends_with(' '))
         })
     {
         files.sort_unstable_by(|a, b| {
@@ -573,7 +570,7 @@ mod tests {
     }
 
     #[test]
-    fn connector_sorts_only_interior_ascii_spaces_in_complete_lists() {
+    fn both_transports_sort_only_interior_ascii_spaces_in_complete_lists() {
         let old = [
             "folder one/a-a.txt",
             "folder one/a_a.txt",
@@ -581,8 +578,16 @@ mod tests {
         ];
         for (local, cap, extra, expected) in [
             (false, 8, None, vec![old[1], old[0], old[2]]),
-            (true, 8, None, old.to_vec()),
+            (true, 8, None, vec![old[1], old[0], old[2]]),
             (false, 3, None, old.to_vec()),
+            (true, 3, None, old.to_vec()),
+            (true, 2, None, old[..2].to_vec()),
+            (
+                true,
+                8,
+                Some("z /old.txt"),
+                vec![old[0], old[1], old[2], "z /old.txt"],
+            ),
             (
                 false,
                 8,
@@ -612,7 +617,7 @@ mod tests {
                 },
             )
             .unwrap();
-            let checked_expected: Vec<_> = old.iter().copied().chain(extra).collect();
+            let checked_expected: Vec<_> = old.iter().copied().chain(extra).take(cap).collect();
             assert_eq!(checked, checked_expected);
             assert_eq!(out["structuredContent"]["files"], json!(expected));
         }

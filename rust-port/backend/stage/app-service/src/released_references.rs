@@ -255,7 +255,7 @@ enum ObservationMode {
 // The one-parameter navigation subset checks written syntax only.
 #[derive(Clone, Copy)]
 enum SelectedParameter {
-    Integer,
+    Integer(&'static str),
     Bool,
 }
 
@@ -280,11 +280,13 @@ fn scalar_parameter(function: &ItemFn) -> Option<SelectedParameter> {
         return None;
     }
     let scalar = simple_type_ident(&argument.ty)?.to_string();
-    match scalar.as_str() {
-        "bool" => Some(SelectedParameter::Bool),
-        "u8" | "u16" | "u32" | "u64" | "u128" | "usize"
-        | "i8" | "i16" | "i32" | "i64" | "i128" | "isize" => Some(SelectedParameter::Integer),
-        _ => None,
+    if scalar == "bool" {
+        Some(SelectedParameter::Bool)
+    } else {
+        const INTEGERS: [&str; 12] = [
+            "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize",
+        ];
+        INTEGERS.into_iter().find(|name| *name == scalar).map(SelectedParameter::Integer)
     }
 }
 
@@ -320,6 +322,7 @@ impl Inspect<'_> {
             return self.hit(ident, role);
         }
         if self.mode != ObservationMode::LocalHover
+            || self.selected_parameter.is_some()
             || path.leading_colon.is_some()
             || path.segments.len() != 2
         {
@@ -378,7 +381,7 @@ impl Inspect<'_> {
                     (Some(parameter), Some(arg @ Expr::Lit(literal)), 1)
                         if matches!(
                             (parameter, &literal.lit),
-                            (SelectedParameter::Integer, Lit::Int(_))
+                            (SelectedParameter::Integer(_), Lit::Int(_))
                                 | (SelectedParameter::Bool, Lit::Bool(_))
                         ) =>
                     {
@@ -486,6 +489,7 @@ struct Declaration {
     end: Point,
     visibility: DeclarationVisibility,
     explicit_return: Option<String>,
+    parameter: Option<SelectedParameter>,
 }
 
 impl Declaration {
@@ -495,7 +499,13 @@ impl Declaration {
             .explicit_return
             .as_ref()
             .map_or_else(String::new, |ty| format!(" -> {ty}"));
-        format!("{visibility}fn {name}(){suffix}")
+        // Canonical placeholder: never include the written argument binding.
+        let parameter = match self.parameter {
+            Some(SelectedParameter::Integer(scalar)) => format!("_: {scalar}"),
+            Some(SelectedParameter::Bool) => "_: bool".to_owned(),
+            None => String::new(),
+        };
+        format!("{visibility}fn {name}({parameter}){suffix}")
     }
 }
 
@@ -523,7 +533,7 @@ fn supported_file(source: &str, symbol: &str, mode: ObservationMode) -> Option<I
         return None;
     }
     let selected_parameter = if matches!(
-        mode, ObservationMode::LocalDefinition | ObservationMode::LocalReferences
+        mode, ObservationMode::LocalDefinition | ObservationMode::LocalReferences | ObservationMode::LocalHover
     ) {
         file.items.iter().find_map(|item| match item {
             Item::Fn(function) if function.sig.ident == symbol => scalar_parameter(function),
@@ -591,6 +601,7 @@ fn supported_file(source: &str, symbol: &str, mode: ObservationMode) -> Option<I
                     end,
                     visibility,
                     explicit_return,
+                    parameter: selected_parameter,
                 });
             }
             // Released peer ordering is by start line. When two declarations
@@ -1357,7 +1368,7 @@ Structural declaration only. No language server or binding resolution was attemp
                 "signature":signature,
                 "visibility": declaration.visibility.label(),
                 "explicitReturnType":declaration.explicit_return,
-                "parameterCount":0
+                "parameterCount":usize::from(declaration.parameter.is_some())
             });
         }
         Ok(response)
