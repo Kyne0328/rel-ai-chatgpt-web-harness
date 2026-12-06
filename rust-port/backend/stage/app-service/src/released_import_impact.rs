@@ -7,7 +7,7 @@ pub(crate) const ACTION: &str = "impact";
 pub(crate) const NAME: &str = "relai_inspect";
 pub(crate) const FILE_CAP: u64 = 16 * 1024;
 pub(crate) const PREFIX_CAP: usize = 512;
-const TS_REFUSED: &str = "Direct TypeScript import impact unavailable. Select one seed from a pregranted sibling .ts pair with one complete first-line literal named, default, namespace, or side-effect import.";
+const TS_REFUSED: &str = "Direct TypeScript import impact unavailable. Select one seed from a pregranted sibling .ts pair with one complete first-line literal named, default, namespace, or side-effect import or a literal star re-export.";
 const REFUSED: &str = "Direct import impact unavailable. Select one seed from a pregranted sibling JavaScript pair with an evidenced first-line literal import.";
 
 pub(crate) fn names(path: &str) -> (&str, &str) {
@@ -89,7 +89,7 @@ pub(crate) fn tool(architecture: Option<Value>) -> Value {
 pub(crate) fn typescript_tool(architecture: Option<Value>) -> Value {
     impact_tool(
         architecture,
-        "impact: report one direct first-line named ESM import (one binding, optionally renamed with as), default import, or namespace import from the exact pregranted sibling .ts file. Also recognizes a first-line side-effect import as a file dependency without executing it. Require the literal .ts suffix, a terminating semicolon, one granted seed in paths and maxDepth:1. No type-only imports, module resolution, graph, execution, or source excerpts.",
+        "impact: report one direct first-line named ESM import (one binding, optionally renamed with as), default import, or namespace import from the exact pregranted sibling .ts file. Also recognizes a first-line side-effect import as a file dependency without executing it. A plain or namespace star re-export reports only a direct file dependency, not exported members. Require the literal .ts suffix, a terminating semicolon, one granted seed in paths and maxDepth:1. No type-only imports, module resolution, graph, execution, or source excerpts.",
     )
 }
 
@@ -376,7 +376,14 @@ pub(crate) fn call(
     }
     let header = first_line(importer).ok_or(refused)?;
     let leaf = names(seed).1;
-    let (observation, test_basis, summary, next) = if typescript {
+    let (observation, test_basis, summary, next) = if typescript && star_reexport_match(&header, leaf) {
+        (
+            "firstLineLiteralTypeScriptStarReexport",
+            "reexporterFilenameOnly",
+            "One direct literal TypeScript star re-export in the exact granted file pair. Its exported members were not inspected.",
+            "Review the direct file dependency. No exported members or transitive relationships were resolved.",
+        )
+    } else if typescript {
         let observation = typescript_import_observation(&header, leaf).ok_or(refused)?;
         (
             observation,

@@ -1,0 +1,1 @@
+{"serviceSha256": "f05029dea98ac47bfc0996326b1c8c087b9721d82864649f6b948d50fb48693d", "transports": ["normal-stdio", "authenticated-localhost-http"], "tidyPlanUnknownToolRefusals": 4, "exactReadControls": 2, "catalogsBeforeAndAfter": 4, "syntheticFixturesUnchanged": true, "privateOwnerModeExercised": false, "cleanEof": true}

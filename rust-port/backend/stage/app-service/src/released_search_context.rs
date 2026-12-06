@@ -270,7 +270,8 @@ pub(crate) fn call_multiple(
         return Err(REFUSED);
     }
     let mut remaining = MAX_SCOPE_BYTES;
-    call_scoped(args, alias, &selection, automatic, false, false, |p| {
+    let inferred_pair = multi_inferred(args, granted);
+    call_scoped(args, alias, &selection, automatic, false, false, inferred_pair, |p| {
         let before = remaining;
         let bytes = read(p, &mut remaining)?;
         if before.checked_sub(remaining) != Some(bytes.len() as u64) {
@@ -377,6 +378,7 @@ pub(crate) fn call(
         automatic,
         moderate_allowed,
         ascii_fold,
+        false,
         |_| read.take().expect("one admitted exact file")(),
     )
 }
@@ -398,6 +400,7 @@ fn call_scoped(
     automatic: bool,
     moderate_allowed: bool,
     ascii_fold: bool,
+    inferred_pair: bool,
     mut read: impl FnMut(&str) -> io::Result<Vec<u8>>,
 ) -> Result<Value, &'static str> {
     if args.get("workspace").and_then(Value::as_str) != Some(alias)
@@ -431,10 +434,9 @@ fn call_scoped(
     {
         return Err(REFUSED);
     }
-    // A tab inside a fixed explicit literal is a field separator or an
-    // indentation byte; it cannot span lines. Other modes keep their prior
-    // grammar, including the exact printable ASCII automatic subset.
-    let allow_tab = !ascii_fold && args.get("mode").and_then(Value::as_str) == Some("context");
+    // A horizontal tab is literal in fixed grouped context. Omitted mode
+    // is allowed here only when the caller validated an ordinary exact pair.
+    let allow_tab = !ascii_fold && (inferred_pair || args.get("mode").and_then(Value::as_str) == Some("context"));
     let pattern = args
         .get("pattern")
         .and_then(Value::as_str)
