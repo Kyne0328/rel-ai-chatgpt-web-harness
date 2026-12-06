@@ -258,6 +258,26 @@ fn reply(workspace: &str, action: &str, note: &str, mut details: Value) -> Value
     json!({"isError":false,"content":[{"type":"text","text":note}],"structuredContent":details})
 }
 
+// Ordinary Audit is restricted to ASCII JavaScript siblings, so every
+// contender has the same directory prefix. Compare only their eligible
+// not-hidden filenames, using the tagged default English tie order.
+fn released_audit_label_order(left: &str, right: &str) -> std::cmp::Ordering {
+    fn key(byte: u8) -> u8 {
+        match byte {
+            b'_' => 0,
+            b'-' => 1,
+            b'.' => 2,
+            other => other.to_ascii_lowercase(),
+        }
+    }
+    let left = pair::names(left).1;
+    let right = pair::names(right).1;
+    left.bytes()
+        .map(key)
+        .cmp(right.bytes().map(key))
+        .then_with(|| right.cmp(left))
+}
+
 fn audit(workspace: &str, review: &Review<'_>, limit: usize, file_cap_hit: bool) -> Value {
     let n = review.selected.len();
     let mut adjacency = [[false; MAX_FILES]; MAX_FILES];
@@ -314,9 +334,16 @@ fn audit(workspace: &str, review: &Review<'_>, limit: usize, file_cap_hit: bool)
         })
         .collect::<Vec<_>>();
     degrees.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)).then(a.3.cmp(b.3)));
-    let hotspots = degrees
+    // Keep the established hotspot membership at the output cap. Only
+    // re-order the already selected rows, never the review input or graph.
+    let shown = degrees.len().min(limit);
+    degrees[..shown].sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then(b.1.cmp(&a.1))
+            .then_with(|| released_audit_label_order(a.3, b.3))
+    });
+    let hotspots = degrees[..shown]
         .iter()
-        .take(limit)
         .map(|&(score, incoming, outgoing, path)| {
             json!({
                 "path":path,"language":"javascript","test":pair::test_name(path),"score":score,
@@ -558,6 +585,65 @@ mod tests {
         assert_eq!(out["sourceReturned"], false);
         assert!(!result.to_string().contains("private_catalog_body"));
         out.clone()
+    }
+
+    #[test]
+    fn audit_hotspot_presentation_keeps_original_membership_at_the_cap() {
+        let selected = vec![
+            "src/Beta.js",
+            "src/alpha.js",
+            "src/z-util.js",
+            "src/z_util.js",
+        ];
+        let edges = (0..selected.len())
+            .map(|i| Edge {
+                from: selected[i],
+                to: selected[(i + 1) % selected.len()],
+                line: 1,
+                name: "synthetic".to_owned(),
+            })
+            .collect();
+        let review = Review {
+            selected,
+            edges,
+            exports: BTreeMap::new(),
+        };
+        let names = |value: &Value| {
+            value["structuredContent"]["hotspots"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["path"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let full = audit("fixture", &review, 4, false);
+        assert_eq!(
+            names(&full),
+            [
+                "src/alpha.js",
+                "src/Beta.js",
+                "src/z_util.js",
+                "src/z-util.js"
+            ]
+        );
+        assert_eq!(
+            names(&audit("fixture", &review, 2, false)),
+            ["src/alpha.js", "src/Beta.js"]
+        );
+        assert_eq!(names(&audit("fixture", &review, 1, false)), ["src/Beta.js"]);
+        assert_eq!(full["structuredContent"]["relationshipTypes"]["IMPORTS"], 4);
+        assert_eq!(
+            full["structuredContent"]["architecture"]["analyzedFileCount"],
+            4
+        );
+        assert_eq!(
+            released_audit_label_order("src/peer.js", "src/Peer.js"),
+            std::cmp::Ordering::Less
+        );
+        assert_eq!(
+            released_audit_label_order("src/peer-1.js", "src/peer.1.js"),
+            std::cmp::Ordering::Less
+        );
     }
 
     #[test]

@@ -34,6 +34,26 @@ pub(crate) fn available(paths: &BTreeSet<String>) -> bool {
     (1..=MAX_SELECTED_FILES).contains(&count)
 }
 
+fn trim_tagged_description(value: &str) -> &str {
+    // ECMAScript whitespace differs from Rust by BOM and NEXT LINE.
+    value.trim_matches(|ch: char| ch == '\u{feff}' || (ch != '\u{0085}' && ch.is_whitespace()))
+}
+
+fn unquote_metadata_value(value: &str, trim: for<'a> fn(&'a str) -> &'a str) -> String {
+    let value = trim(value);
+    let unquoted = match value.as_bytes() {
+        [b'"', .., b'"'] => serde_json::from_str::<String>(value)
+            .unwrap_or_else(|_| trim(&value[1..value.len() - 1]).into()),
+        [b'\'', .., b'\''] => trim(&value[1..value.len() - 1]).into(),
+        _ => value.into(),
+    };
+    trim(&unquoted).to_owned()
+}
+
+fn bounded_description(value: &str) -> Option<String> {
+    String::from_utf16(&value.encode_utf16().take(500).collect::<Vec<_>>()).ok()
+}
+
 fn metadata(text: &str, folder: &str) -> Option<(String, String)> {
     let Some(header) = text.strip_prefix("---") else {
         return Some((folder.into(), String::new()));
@@ -41,6 +61,7 @@ fn metadata(text: &str, folder: &str) -> Option<(String, String)> {
     let (leading, _) = header.split_once("\n---")?;
     let mut name = None;
     let mut description = None;
+    let mut description_source = None;
     for line in leading.lines() {
         let Some((key, value)) = line.split_once(':') else {
             continue;
@@ -48,6 +69,7 @@ fn metadata(text: &str, folder: &str) -> Option<(String, String)> {
         let target = if key.trim().eq_ignore_ascii_case("name") {
             &mut name
         } else if key.trim().eq_ignore_ascii_case("description") {
+            description_source = Some(value);
             &mut description
         } else {
             continue;
@@ -56,22 +78,20 @@ fn metadata(text: &str, folder: &str) -> Option<(String, String)> {
         if target.is_some() {
             return None;
         }
-        let value = value.trim();
-        let unquoted = match value.as_bytes() {
-            [b'"', .., b'"'] => serde_json::from_str::<String>(value)
-                .unwrap_or_else(|_| value[1..value.len() - 1].trim().into()),
-            [b'\'', .., b'\''] => value[1..value.len() - 1].trim().into(),
-            _ => value.into(),
-        };
-        *target = Some(unquoted.trim().to_string());
+        *target = Some(unquote_metadata_value(value, str::trim));
     }
     let name = name
         .filter(|n| !n.is_empty())
         .unwrap_or_else(|| folder.into())
         .to_ascii_lowercase();
-    let description = description.unwrap_or_default();
-    let description =
-        String::from_utf16(&description.encode_utf16().take(500).collect::<Vec<_>>()).ok()?;
+    // Preserve the existing validity/admission decision. The tagged trim
+    // affects only display metadata, never name selection, content or reads.
+    let description = bounded_description(&description.unwrap_or_default())?;
+    let description = description_source
+        .and_then(|value| {
+            bounded_description(&unquote_metadata_value(value, trim_tagged_description))
+        })
+        .unwrap_or(description);
     canonical_name(&name).then_some((name, description))
 }
 

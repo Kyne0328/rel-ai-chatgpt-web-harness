@@ -69,3 +69,6 @@ For an end-to-end stdio check, run
 `python3 rust-port/backend/tests/backend-workflow-smoke.py /path/to/relai-service`.
 The [P38 notes](../checkpoints/p38) also cover a clean profile restart and
 the read-only configuration Doctor.
+
+The [P39 notes](../checkpoints/p39) cover two ordinary-session artifact
+smokes: UTF-8 artifacts across clean starts and exact checked PNG bytes.
