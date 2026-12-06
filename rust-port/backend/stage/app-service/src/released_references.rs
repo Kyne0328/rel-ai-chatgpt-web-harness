@@ -1003,6 +1003,20 @@ fn definition_row(path: &str, symbol: &str, source: &str, start: Point, end: Poi
         "sourceSha256":format!("{:x}", Sha256::digest(source.as_bytes()))})
 }
 
+// Permit only layout whitespace around an empty block. Syn ignores
+// comments, so also verify the source spelling before calling a block
+// empty; leave inner attributes, comments and all non-layout text out.
+fn marker_empty_block(spelling: &str, expected_header: &str) -> bool {
+    let Some((header, rest)) = spelling.split_once('{') else {
+        return false;
+    };
+    header.trim_end_matches([' ', '\t', '\r', '\n']) == expected_header
+        && rest.strip_suffix('}').is_some_and(|body| {
+            body.bytes()
+                .all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+        })
+}
+
 // A single marker-trait impl can be observed directly in the already
 // granted file. Neither infer type resolution nor claim an LSP response.
 fn marker_implementation(
@@ -1023,6 +1037,7 @@ fn marker_implementation(
     let mut declaration = None;
     let mut implementor = None;
     let mut marker_impl = None;
+    let visibility = ["", "pub ", "pub(crate) "];
     for item in &file.items {
         let range = item.span().byte_range();
         let spelling = source.get(range.clone())?;
@@ -1030,8 +1045,9 @@ fn marker_implementation(
             Item::Trait(t)
                 if t.ident == symbol
                     && t.attrs.is_empty()
-                    && (spelling == format!("trait {symbol} {{}}")
-                        || spelling == format!("pub trait {symbol} {{}}")) =>
+                    && visibility.iter().any(|prefix| {
+                        marker_empty_block(spelling, &format!("{prefix}trait {symbol}"))
+                    }) =>
             {
                 declaration = Some((pos.point(range.start)?, pos.point(range.end)?));
             }
@@ -1039,8 +1055,9 @@ fn marker_implementation(
                 let name = t.ident.to_string();
                 if !plain_query(&name)
                     || name == symbol
-                    || !(spelling == format!("struct {name};")
-                        || spelling == format!("pub struct {name};"))
+                    || !visibility
+                        .iter()
+                        .any(|prefix| spelling == format!("{prefix}struct {name};"))
                 {
                     return None;
                 }
@@ -1051,7 +1068,7 @@ fn marker_implementation(
                 let target = simple_ident(trait_path)?;
                 let name = simple_type_ident(&i.self_ty)?.to_string();
                 if target != symbol
-                    || spelling != format!("impl {symbol} for {name} {{}}")
+                    || !marker_empty_block(spelling, &format!("impl {symbol} for {name}"))
                     || pos.point(pos.ident_offset(target)?)? != anchor
                 {
                     return None;

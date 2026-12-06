@@ -494,10 +494,11 @@ impl ReadGrant {
         #[cfg(feature = "released-rust-references")]
         if !connector {
             let architecture = self.released_architecture_available().then(crate::released_architecture::tool);
-            let scoped = if self.released_import_impact_available() {
-                Some(crate::released_related_export::tool(
-                    crate::released_import_impact::tool(architecture),
-                ))
+            use crate::released_import_impact as impact;
+            let scoped = if impact::advertises(&self.paths) {
+                Some(crate::released_related_export::tool(impact::tool(architecture)))
+            } else if impact::advertises_typescript(&self.paths) {
+                Some(impact::typescript_tool(architecture))
             } else {
                 architecture
             };
@@ -535,7 +536,8 @@ impl ReadGrant {
 
     #[cfg(all(target_os = "linux", feature = "released-rust-references"))]
     pub(crate) fn released_import_impact_available(&self) -> bool {
-        crate::released_import_impact::advertises(&self.paths)
+        use crate::released_import_impact as impact;
+        impact::advertises(&self.paths) || impact::advertises_typescript(&self.paths)
     }
 
     #[cfg(all(target_os = "linux", feature = "released-rust-references"))]

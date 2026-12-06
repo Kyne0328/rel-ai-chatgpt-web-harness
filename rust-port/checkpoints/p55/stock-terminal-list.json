@@ -1,0 +1,15 @@
+{
+  "source": "tagged listManagedProcesses function, not MCP wire",
+  "syntheticRetainedRecords": 4,
+  "checks": 7,
+  "defaultActiveCount": 0,
+  "terminalCount": 2,
+  "terminalOrder": [
+    "owner-new",
+    "owner-old"
+  ],
+  "foreignPrincipalCount": 0,
+  "inputBytesUnchanged": true,
+  "processLaunchAllowed": false,
+  "networkAllowed": false
+}

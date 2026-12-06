@@ -249,8 +249,13 @@ pub(crate) fn call(
     } else {
         count
     };
+    // On HTTP, a known binary skip is not a missing observation. When the
+    // connector already checked every grant and no probe failed, reorder
+    // just the readable projection. Keep stdio and incomplete pages intact.
+    let complete_inventory =
+        count == paths.len() || (!local_stdio && checked_count == paths.len() && unavailable == 0);
     if include_files
-        && count == paths.len()
+        && complete_inventory
         && count < limit
         && wire_count == count
         && files.iter().all(|p| {
@@ -503,6 +508,58 @@ mod tests {
                 assert_eq!(out["skippedCount"], 1);
                 assert!(out.get("skipped").is_none());
                 assert!(!out.to_string().contains("a.archive"));
+            }
+        }
+    }
+
+    #[test]
+    fn connector_reorders_complete_observations_after_known_binary_skips_only() {
+        let grants = paths(&["a.dat", "p-a.txt", "p_a.txt", "z.txt"]);
+        let prior = ["p-a.txt", "p_a.txt", "z.txt"];
+        for (local, cap, blocked, unavailable, expected) in [
+            (false, 4, false, false, vec!["p_a.txt", "p-a.txt", "z.txt"]),
+            (true, 4, false, false, prior.to_vec()),
+            (false, 3, false, false, prior.to_vec()),
+            (false, 1, false, false, vec!["p-a.txt"]),
+            (false, 4, true, false, prior[..2].to_vec()),
+            (false, 4, false, true, prior[..2].to_vec()),
+        ] {
+            let mut checked = Vec::new();
+            let value = call(
+                inner(&json!({"workspace":"w","includeFiles":true,"maxEntries":cap})),
+                "w",
+                &grants,
+                local,
+                |path| !(blocked && path == "z.txt"),
+                |path, capture| {
+                    assert!(!capture);
+                    checked.push(path.to_owned());
+                    if unavailable && path == "z.txt" {
+                        return Err(io::Error::other("gone"));
+                    }
+                    let bytes: &[u8] = if path == "a.dat" { b"\0" } else { b"x" };
+                    text_prefix(&mut &bytes[..], 1, false)
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                checked,
+                if cap == 1 {
+                    vec!["a.dat", "p-a.txt"]
+                } else if blocked {
+                    vec!["a.dat", "p-a.txt", "p_a.txt"]
+                } else {
+                    vec!["a.dat", "p-a.txt", "p_a.txt", "z.txt"]
+                }
+            );
+            let out = &value["structuredContent"];
+            assert_eq!(out["files"], json!(expected));
+            assert_eq!(out["unavailableFiles"], usize::from(unavailable));
+            assert_eq!(out["omittedGrantedPaths"], usize::from(blocked));
+            if !local {
+                assert_eq!(out["skippedCount"], 1);
+                assert!(out.get("skipped").is_none());
+                assert!(!out.to_string().contains("a.dat"));
             }
         }
     }

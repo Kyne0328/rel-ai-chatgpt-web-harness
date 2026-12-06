@@ -45,7 +45,7 @@ pub(crate) fn tool(mut base: Value) -> Value {
         "regular expression, command",
     );
     base["description"] = json!(format!(
-        "{description} semantic is a local exact-symbol subset for the sole granted Rust file. Supply its exact pathPrefix, language rust, and one simple lowercase function name as query. Only the bounded one-line fn, pub fn, or pub(crate) fn declaration header is returned; no body, fuzzy matching, index, providers, graph, or repository-wide ranking."
+        "{description} semantic is a local exact-symbol subset for the sole granted Rust file. Supply its exact pathPrefix, language rust, and one simple lowercase function name as query. Only the bounded one-line fn, pub fn, or pub(crate) fn declaration header (with optional async) is returned; no body, fuzzy matching, index, providers, graph, or repository-wide ranking."
     ));
     let mut fields = old["properties"].clone();
     fields["action"]["enum"] = json!(["text", ACTION]);
@@ -150,10 +150,14 @@ fn header<'a>(source: &'a str, line: usize, query: &str) -> Option<&'a str> {
         .strip_suffix('\r')
         .unwrap_or(first)
         .trim_matches([' ', '\t']);
-    let name = row
-        .strip_prefix("fn ")
-        .or_else(|| row.strip_prefix("pub fn "))
-        .or_else(|| row.strip_prefix("pub(crate) fn "))?;
+    let declaration = row
+        .strip_prefix("pub(crate) ")
+        .or_else(|| row.strip_prefix("pub "))
+        .unwrap_or(row);
+    let name = declaration
+        .strip_prefix("async ")
+        .unwrap_or(declaration)
+        .strip_prefix("fn ")?;
     if !parameters_follow_name(name.strip_prefix(query)?) {
         return None;
     }
@@ -286,6 +290,27 @@ mod tests {
             assert_eq!(header(row, 1, "calibrate"), None, "{row}");
         }
     }
+    #[test]
+    fn only_the_bounded_one_line_async_header_is_visible() {
+        for line in [
+            "async fn fetch() -> u8 {",
+            "pub async fn fetch<T>(value: T) -> Result<T, Error> {",
+            "pub(crate) async fn fetch() -> Vec<u8> {",
+        ] {
+            assert_eq!(header(line, 1, "fetch"), Some(line));
+        }
+        for line in [
+            "async unsafe fn fetch() {",
+            "pub(in crate::foo) async fn fetch() {",
+            "pub(crate) async const fn fetch() {",
+            "pub async fn fetch<T>(value: T) -> T { value }",
+            "async fn fetch() { // body comment",
+            "async fn fetch(\narg: u8) -> u8 {",
+        ] {
+            assert!(header(line, 1, "fetch").is_none(), "{line}");
+        }
+    }
+
     #[test]
     fn generic_return_is_a_bounded_non_resolved_path_type() {
         for line in [

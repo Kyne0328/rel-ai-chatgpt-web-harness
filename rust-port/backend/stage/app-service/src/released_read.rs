@@ -896,6 +896,23 @@ pub(crate) fn capped_ranges(
             if (1..=MAX_WINDOWS).contains(&r.len())
                 && !args.contains_key("startLine")
                 && !args.contains_key("endLine") => {}
+        // Some clients preserve the original fully bounded window as a
+        // top-level default when constructing a two-window continuation.
+        // With no paths list the ordered ranges are authoritative. Accept
+        // only an exact echo of the first explicit range, not a conflicting
+        // or open-ended third window.
+        (None, Some(Value::Array(r))) if r.len() == 2 => {
+            let first = r[0].as_object()?;
+            let default = parse_lines(args).ok()?;
+            let echoed = parse_lines(first).ok()?;
+            if default.start.is_none()
+                || default.end.is_none()
+                || default.start != echoed.start
+                || default.end != echoed.end
+            {
+                return None;
+            }
+        }
         _ => return None,
     }
     let planned = plan(args, workspace, granted, false).ok()?;

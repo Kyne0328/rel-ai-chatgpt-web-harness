@@ -1,5 +1,5 @@
-//! A positive, direct, literal JavaScript dependency edge inside two already
-//! granted sibling files. No caller path lookup, module resolver, or index.
+//! A positive, direct, literal JavaScript or TypeScript dependency edge inside
+//! two already granted sibling files. No caller path lookup, module resolver, or index.
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 
@@ -7,6 +7,7 @@ pub(crate) const ACTION: &str = "impact";
 pub(crate) const NAME: &str = "relai_inspect";
 pub(crate) const FILE_CAP: u64 = 16 * 1024;
 pub(crate) const PREFIX_CAP: usize = 512;
+const TS_REFUSED: &str = "Direct TypeScript import impact unavailable. Select one seed from a pregranted sibling .ts pair with one complete first-line literal named import.";
 const REFUSED: &str = "Direct import impact unavailable. Select one seed from a pregranted sibling JavaScript pair with an evidenced first-line literal import.";
 
 pub(crate) fn names(path: &str) -> (&str, &str) {
@@ -14,12 +15,24 @@ pub(crate) fn names(path: &str) -> (&str, &str) {
 }
 
 pub(crate) fn ordinary(path: &str) -> bool {
+    names(path)
+        .1
+        .strip_suffix(".js")
+        .is_some_and(|stem| !stem.is_empty())
+        && ordinary_location(path)
+}
+
+fn ordinary_typescript(path: &str) -> bool {
+    let leaf = names(path).1;
+    leaf.strip_suffix(".ts")
+        .is_some_and(|stem| !stem.is_empty())
+        && !leaf.to_ascii_lowercase().ends_with(".d.ts")
+        && ordinary_location(path)
+}
+
+fn ordinary_location(path: &str) -> bool {
     path.len() <= 160
         && crate::released_read::ordinary(path)
-        && names(path)
-            .1
-            .strip_suffix(".js")
-            .is_some_and(|stem| !stem.is_empty())
         && path.split('/').all(|part| {
             let lower = part.to_ascii_lowercase();
             part.as_bytes()
@@ -48,8 +61,16 @@ pub(crate) fn ordinary(path: &str) -> bool {
 }
 
 pub(crate) fn advertises(paths: &BTreeSet<String>) -> bool {
+    sibling_pair(paths, ordinary)
+}
+
+pub(crate) fn advertises_typescript(paths: &BTreeSet<String>) -> bool {
+    sibling_pair(paths, ordinary_typescript)
+}
+
+fn sibling_pair(paths: &BTreeSet<String>, eligible: fn(&str) -> bool) -> bool {
     paths.len() == 2
-        && paths.iter().all(|p| ordinary(p))
+        && paths.iter().all(|p| eligible(p))
         && names(paths.first().expect("two paths")).0 == names(paths.last().expect("two paths")).0
 }
 
@@ -62,6 +83,17 @@ pub(crate) fn tool(architecture: Option<Value>) -> Value {
         " Also recognizes a complete first-line side-effect import of the same exact pregranted sibling; it reports a file edge without running any code.",
         " A complete first-line star re-export, with or without a namespace name, reports only the direct file edge; individual exports are not resolved.",
     );
+    impact_tool(architecture, impact_description)
+}
+
+pub(crate) fn typescript_tool(architecture: Option<Value>) -> Value {
+    impact_tool(
+        architecture,
+        "impact: report one direct first-line named ESM import (one binding, optionally renamed with as) from the exact pregranted sibling .ts file. Require the literal .ts suffix, a terminating semicolon, one granted seed in paths and maxDepth:1. No type-only imports, module resolution, graph, execution, or source excerpts.",
+    )
+}
+
+fn impact_tool(architecture: Option<Value>, impact_description: &str) -> Value {
     let base = architecture.is_some();
     let mut t = architecture.unwrap_or_else(|| json!({
         "name":NAME,"title":"Inspect Code Relationships","description":impact_description,
@@ -190,6 +222,12 @@ fn literal_match(line: &[u8], target_leaf: &str) -> bool {
     source_clause(line, target_leaf, "import").is_some_and(single_named_binding)
 }
 
+fn typescript_named_import_match(line: &[u8], target_leaf: &str) -> bool {
+    source_clause(line, target_leaf, "import").is_some_and(|binding| {
+        !matches!(binding.split([' ', '\t']).next(), Some("type")) && single_named_binding(binding)
+    })
+}
+
 fn default_import_match(line: &[u8], target_leaf: &str) -> bool {
     let Some((binding, tail)) = std::str::from_utf8(line)
         .ok()
@@ -284,6 +322,8 @@ pub(crate) fn call(
     mut stable_seed: impl FnMut(&str) -> bool,
     mut first_line: impl FnMut(&str) -> Option<Vec<u8>>,
 ) -> Result<Value, &'static str> {
+    let typescript = advertises_typescript(paths);
+    let refused = if typescript { TS_REFUSED } else { REFUSED };
     if args.keys().any(|k| {
         !matches!(
             k.as_str(),
@@ -295,9 +335,9 @@ pub(crate) fn call(
         || args
             .get("maxResults")
             .is_some_and(|v| !v.as_f64().is_some_and(|n| (2.0..=1000.0).contains(&n)))
-        || !advertises(paths)
+        || (!typescript && !advertises(paths))
     {
-        return Err(REFUSED);
+        return Err(refused);
     }
     let seed = args
         .get("paths")
@@ -306,16 +346,26 @@ pub(crate) fn call(
             [value] => value.as_str().filter(|path| paths.contains(*path)),
             _ => None,
         })
-        .ok_or(REFUSED)?;
+        .ok_or(refused)?;
     // The request and import do not resolve or open a derived path: both
     // callbacks only receive existing immutable exact grant members.
-    let importer = paths.iter().find(|p| *p != seed).ok_or(REFUSED)?;
+    let importer = paths.iter().find(|p| *p != seed).ok_or(refused)?;
     if !stable_seed(seed) {
-        return Err(REFUSED);
+        return Err(refused);
     }
-    let header = first_line(importer).ok_or(REFUSED)?;
+    let header = first_line(importer).ok_or(refused)?;
     let leaf = names(seed).1;
-    let (observation, test_basis, summary, next) = if literal_match(&header, leaf) {
+    let (observation, test_basis, summary, next) = if typescript {
+        if !typescript_named_import_match(&header, leaf) {
+            return Err(refused);
+        }
+        (
+            "firstLineLiteralTypeScriptNamedImport",
+            "importerFilenameOnly",
+            "One direct literal TypeScript import in the exact granted file pair. Use this as a review hint, not full project impact.",
+            "Review the direct file dependency. Type checking, module resolution, and runtime relationships were not performed.",
+        )
+    } else if literal_match(&header, leaf) {
         (
             "firstLineLiteralNamedImport",
             "importerFilenameOnly",
@@ -358,7 +408,7 @@ pub(crate) fn call(
             "Review the direct file dependency. No exported members or transitive relationships were resolved.",
         )
     } else {
-        return Err(REFUSED);
+        return Err(refused);
     };
     Ok(json!({"isError":false,
       "content":[{"type":"text","text":summary}],
@@ -634,6 +684,46 @@ mod tests {
             assert!(
                 !star_reexport_match(invalid.as_bytes(), "seed.js"),
                 "{invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn typescript_pair_is_plain_exact_only() {
+        let paths = |a: &str, b: &str| BTreeSet::from([a.into(), b.into()]);
+        let pair = paths("src/palette.ts", "src/renderer.test.ts");
+        assert!(advertises_typescript(&pair));
+        assert!(!advertises(&pair));
+        for choice in [
+            "src/palette.d.ts",
+            "src/palette.D.ts",
+            "other/palette.ts",
+            "src/palette.js",
+            "src/palette.tsx",
+            "src/secret-token.ts",
+        ] {
+            assert!(!advertises_typescript(&paths(
+                choice,
+                "src/renderer.test.ts"
+            )));
+        }
+        assert!(typescript_named_import_match(
+            b"import { pigment as local } from './palette.ts';",
+            "palette.ts"
+        ));
+        for header in [
+            "import type { Pigment } from './palette.ts';",
+            "import { type Pigment } from './palette.ts';",
+            "import { type as local } from './palette.ts';",
+            "import { Pigment } from './palette';",
+            "import { pigment } from './palette.js';",
+            "import paint from './palette.ts';",
+            "export * from './palette.ts';",
+            "import { pigment } from './palette.ts'",
+        ] {
+            assert!(
+                !typescript_named_import_match(header.as_bytes(), "palette.ts"),
+                "{header}"
             );
         }
     }
