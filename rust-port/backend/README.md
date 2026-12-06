@@ -36,3 +36,8 @@ For a positive file-read check without renderer assets, also run
 `python3 rust-port/backend/tests/backend-granted-read-smoke.py /path/to/relai-service`.
 See [P30 backend verification](../checkpoints/p30) for the tagged
 file-range replay and the scope of the Snapshot check.
+
+To run both local stdio smokes together, or add a public HTTP check when
+you already have matching renderer assets, use
+`python3 rust-port/backend/tests/backend-transport-smoke.py /path/to/relai-service`.
+See [P31 backend verification](../checkpoints/p31) for the optional assets flag.

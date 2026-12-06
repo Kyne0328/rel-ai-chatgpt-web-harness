@@ -2,6 +2,11 @@
 //! The authorized launcher passes only the mounted handler's tool count,
 //! never a credential or a saved connection/profile document.
 
+use axum::{
+    body::Body,
+    http::{HeaderValue, header},
+    response::Response,
+};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -48,6 +53,23 @@ impl LocalHealth {
             "activeToolCount": self.mounted_tool_count.unwrap_or(0),
             "auth": if self.mounted() { "bearer" } else { "disabled" },
         })
+    }
+
+    /// The original JSON health representation carries a terminal LF.
+    /// Preserve its byte count when the public HEAD branch discards the body.
+    pub(super) fn public_response(self) -> Response {
+        let mut body = self.health().to_string();
+        body.push('\n');
+        let length = HeaderValue::from(body.len());
+        let mut response = Response::new(Body::from(body));
+        let headers = response.headers_mut();
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json; charset=utf-8"),
+        );
+        headers.insert(header::CONTENT_LENGTH, length);
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        response
     }
 
     /// Local endpoint summary shared by the authorized snapshots and direct
@@ -157,6 +179,36 @@ impl LocalHealth {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn public_health_headers_describe_the_get_representation() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        for count in [None, Some(0), Some(2)] {
+            let health = LocalHealth::new(3300, count);
+            let response = health.public_response();
+            assert_eq!(response.status(), axum::http::StatusCode::OK);
+            let headers = response.headers();
+            assert_eq!(headers[header::CONTENT_TYPE], "application/json; charset=utf-8");
+            assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+            assert!(!headers.contains_key(header::SET_COOKIE));
+            let length = headers[header::CONTENT_LENGTH]
+                .to_str()
+                .unwrap()
+                .parse::<usize>()
+                .unwrap();
+            let bytes = runtime
+                .block_on(axum::body::to_bytes(response.into_body(), 1024))
+                .unwrap();
+            assert_eq!(bytes.len(), length);
+            assert!(bytes.ends_with(b"}\n"));
+            assert_eq!(
+                serde_json::from_slice::<Value>(&bytes).unwrap(),
+                health.health()
+            );
+        }
+    }
 
     #[test]
     fn zero_tools_does_not_imply_unmounted() {

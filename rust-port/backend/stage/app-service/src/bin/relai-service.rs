@@ -1198,11 +1198,7 @@ fn public_asset_path(path: &str) -> Option<&str> {
 async fn route(app: &Dashboard, req: Request) -> Response {
     let path = req.uri().path();
     if path == "/health" && req.uri().query().is_none() {
-        let mut response = Json(app.health.health()).into_response();
-        response
-            .headers_mut()
-            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-        return response;
+        return app.health.public_response();
     }
     if let Some(asset) = public_asset_path(path) {
         return asset_response(app, asset);

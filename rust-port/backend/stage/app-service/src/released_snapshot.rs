@@ -246,6 +246,19 @@ pub(crate) fn call(
             out["files"] = json!(files);
         }
     } else {
+        // The released connector compact result omits empty manifest and
+        // project hint arrays. Local stdio keeps those arrays.
+        if manifests.is_empty() || hints.is_empty() {
+            let scoped = out.as_object_mut().expect("Snapshot output object");
+            for (empty, key) in [
+                (manifests.is_empty(), "manifests"),
+                (hints.is_empty(), "hints"),
+            ] {
+                if empty {
+                    scoped.remove(key);
+                }
+            }
+        }
         // As in the release, a count of omitted file labels is about the
         // response limit, never about ungranted or unobserved workspace paths.
         out["omittedFiles"] = json!(0);
@@ -442,6 +455,36 @@ mod tests {
         assert!(without_list.get("returnedFileCount").is_none());
         assert_eq!(without_list["omittedFiles"], 0);
         assert_eq!(without_list["truncated"], false);
+    }
+
+    #[test]
+    fn connector_omits_empty_manifest_and_hint_arrays_only() {
+        let empty = json!([]);
+        for (path, names) in [("note.txt", None), ("Makefile", Some(json!(["Makefile"])))] {
+            for local in [false, true] {
+                let query = json!({"workspace":"w","includeFiles":false});
+                let result = call(
+                    inner(&query),
+                    "w",
+                    &paths(&[path]),
+                    local,
+                    |_| true,
+                    |p, capture| {
+                        assert_eq!(p, path);
+                        assert!(!capture);
+                        text_prefix(&mut &b"hello"[..], 5, false)
+                    },
+                )
+                .unwrap();
+                let value = &result["structuredContent"];
+                assert_eq!(
+                    value.get("manifests"),
+                    names.as_ref().or_else(|| local.then_some(&empty))
+                );
+                assert_eq!(value.get("hints"), local.then_some(&empty));
+                assert!(!value.as_object().unwrap().contains_key("manifestContents"));
+            }
+        }
     }
 
     #[test]

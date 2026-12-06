@@ -327,6 +327,9 @@ impl ReadGrant {
         use crate::released_search_context as context;
         if (args.get("mode").and_then(Value::as_str) == Some("context")
             || (!connector
+                && context::inferred_context_request(args)
+                && self.single_context_path().is_some_and(context::single_auto_available))
+            || (!connector
                 && context::auto_request(args)
                 && (context::multi_available(&self.paths)
                     || self

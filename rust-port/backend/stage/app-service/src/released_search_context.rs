@@ -45,8 +45,8 @@ pub(crate) fn tool(mut base: Value) -> Value {
     base
 }
 
-/// Add one auto branch without changing existing sole-file compact/batch or
-/// explicit-context requests. Omitted mode is auto only with no context options.
+/// Match the tagged automatic and context-mode inference on the sole eligible
+/// grant without changing its explicit compact/batch or context contracts.
 pub(crate) fn single_auto_tool(mut base: Value) -> Value {
     let existing = base["inputSchema"].clone();
     let mut props = existing["properties"].clone();
@@ -66,11 +66,23 @@ pub(crate) fn single_auto_tool(mut base: Value) -> Value {
             "then":{"not":{"anyOf": GROUP_FLAGS.iter().copied()
                .chain(OPTIONS.iter().skip(1).map(|(name, ..)|*name))
                .map(|name|json!({"required":[name]})).collect::<Vec<_>>()}}}]});
+    let mut inferred_props = props.clone();
+    let inferred = inferred_props
+        .as_object_mut()
+        .expect("known search properties");
+    inferred.remove("mode");
+    inferred.remove("queries");
+    inferred_props["ignoreCase"] = json!({"type":"boolean","const":false});
+    inferred_props["glob"]["maxLength"] = json!(256);
+    let inferred_context = json!({"type":"object","additionalProperties":false,
+        "required":["workspace","pattern","fixed","glob"],"properties":inferred_props,
+        "anyOf":GROUP_FLAGS.iter().copied().chain(OPTIONS.iter().skip(1).map(|(name, ..)|*name))
+            .map(|name|json!({"required":[name]})).collect::<Vec<_>>()});
     base["inputSchema"] = json!({"type":"object","additionalProperties":false,
-        "properties":props,"oneOf":[existing,automatic]});
+        "properties":props,"oneOf":[existing,automatic,inferred_context]});
     if let Some(description) = base["description"].as_str() {
         base["description"] = json!(format!(
-            "{description} On one ordinary local file, mode:auto (or omit mode and all context options) searches only the existing grant. Omit glob or use the exact granted label. It returns focused context for 1–20 fully observed printable-ASCII literal matches and compact output for no matches. Use explicit compact/context if results are broader or unsupported."
+            "{description} On one ordinary local file, mode:auto (or omit mode and all context options) searches only the existing grant. Omit glob or use the exact granted label. It returns focused context for 1–20 fully observed printable-ASCII literal matches and compact output for no matches. Use explicit compact/context if results are broader or unsupported. If mode is omitted but context options are supplied, grouped context is selected only with the exact sole granted glob."
         ));
     }
     base
@@ -194,6 +206,9 @@ pub(crate) fn call_multiple(
     }
     let selection = select_labels(granted, args.get("glob"))?;
     let automatic = auto_request(args);
+    if inferred_context_request(args) {
+        return Err(REFUSED);
+    }
     let mut remaining = MAX_SCOPE_BYTES;
     call_scoped(args, alias, &selection, automatic, |p| {
         let before = remaining;
@@ -216,6 +231,10 @@ pub(crate) fn auto_request(args: &Map<String, Value>) -> bool {
                     .any(|(key, ..)| args.contains_key(*key))
         }
     }
+}
+
+pub(crate) fn inferred_context_request(args: &Map<String, Value>) -> bool {
+    !args.contains_key("mode") && !auto_request(args)
 }
 
 // Tagged searchPlanner pathSearchTokens for the mutually proven printable
@@ -267,7 +286,9 @@ pub(crate) fn call(
         {
             return Err(REFUSED);
         }
-    } else if args.get("glob").and_then(Value::as_str) != Some(path) {
+    } else if args.get("glob").and_then(Value::as_str) != Some(path)
+        || (inferred_context_request(args) && !single_auto_available(path))
+    {
         return Err(REFUSED);
     }
     let mut read = Some(read);
@@ -285,7 +306,9 @@ fn call_scoped(
 ) -> Result<Value, &'static str> {
     if args.get("workspace").and_then(Value::as_str) != Some(alias)
         || args.get("fixed") != Some(&Value::Bool(true))
-        || (!automatic && args.get("mode").and_then(Value::as_str) != Some("context"))
+        || (!automatic
+            && args.get("mode").and_then(Value::as_str) != Some("context")
+            && !inferred_context_request(args))
         || args
             .get("action")
             .is_some_and(|v| v.as_str() != Some("text"))
