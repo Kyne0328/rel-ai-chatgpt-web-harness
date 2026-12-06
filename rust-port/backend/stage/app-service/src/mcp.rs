@@ -72,6 +72,41 @@ fn resource() -> Value {
     })
 }
 
+// Match the tagged default en-US collation for its configured ASCII alias
+// alphabet only. These keys sort display rows after resolution, never requests
+// or eligible aliases. Prior display order is retained outside that alphabet.
+fn sort_release_stdio_workspace_rows(rows: &mut [Value]) {
+    fn primary(byte: u8) -> u8 {
+        match byte {
+            b'_' => 0,
+            b'-' => 1,
+            b'.' => 2,
+            other => other.to_ascii_lowercase(),
+        }
+    }
+
+    if !rows.iter().all(|row| {
+        row["alias"].as_str().is_some_and(|alias| {
+            (1..=80).contains(&alias.len())
+                && alias
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+        })
+    }) {
+        return;
+    }
+    rows.sort_by(|left, right| {
+        let l = left["alias"].as_str().expect("checked workspace alias");
+        let r = right["alias"].as_str().expect("checked workspace alias");
+        l.bytes()
+            .map(primary)
+            .cmp(r.bytes().map(primary))
+            // The lower-case form precedes the upper-case form at each first
+            // case-only difference, after the entire primary comparison.
+            .then_with(|| r.cmp(l))
+    });
+}
+
 pub fn dispatch_stdio(message: &Value, cfg: &Value, grant: Option<&ReadGrant>) -> Option<Value> {
     dispatch_stdio_mode(message, cfg, grant, false)
 }
@@ -414,6 +449,9 @@ fn dispatch_with_mode(
                 };
                 entries.push(json!({"alias":w.alias,"path":w.root,"repoSlug":w.repo_slug,"context":w.context}));
             }
+            if release && !connector && grant.is_none() {
+                sort_release_stdio_workspace_rows(&mut entries);
+            }
             let mut text = serde_json::to_string_pretty(
                 &json!({"ok":true,"count":entries.len(),"workspaces":entries}),
             )
@@ -433,6 +471,29 @@ fn dispatch_with_mode(
 #[cfg(test)]
 mod identity_tests {
     use super::*;
+
+    #[test]
+    fn released_stdio_workspace_display_orders_only_stock_ascii_aliases() {
+        let input = [
+            "alpha9", "Alpha-Z", ".prefix", "alpha_demo", "ALPHA",
+            "alpha-z", "Alpha.z", "alpha", "a2", "a10", "_prefix", "-prefix",
+        ];
+        let mut rows = input.map(|alias| json!({"alias":alias,"retained":alias}));
+        sort_release_stdio_workspace_rows(&mut rows);
+        let expected = [
+            "_prefix", "-prefix", ".prefix", "a10", "a2", "alpha", "ALPHA",
+            "alpha_demo", "alpha-z", "Alpha-Z", "Alpha.z", "alpha9",
+        ];
+        for (row, alias) in rows.iter().zip(expected) {
+            assert_eq!(*row, json!({"alias":alias,"retained":alias}));
+        }
+        let mut unsupported = [
+            json!({"alias":"a-b"}), json!({"alias":"a_b"}), json!({"alias":"a b"}),
+        ];
+        let before = unsupported.clone();
+        sort_release_stdio_workspace_rows(&mut unsupported);
+        assert_eq!(unsupported, before);
+    }
 
     #[test]
     fn released_metadata_adds_only_the_canonical_website() {

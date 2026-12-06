@@ -30,7 +30,7 @@ const OPTIONS: [(&str, usize, usize, usize); 7] = [
 
 pub(crate) fn tool(mut base: Value) -> Value {
     base["description"] = json!(
-        "Literal search of explicitly granted text. Compact mode retains its existing case-sensitive and bounded ASCII ignore-case behavior. Context mode is local stdio only: fixed:true, the exact ordinary file as glob in a sole-file grant, case-sensitive text, grouped ranges. Requires a stable UTF-8 file up to 16 KiB/2048 lines, LF/CRLF, bounded reply; unsupported data is withheld. Does not scan directories, run commands, or use an index."
+        "Literal search of explicitly granted text. Compact mode retains its existing case-sensitive and bounded ASCII ignore-case behavior. Context mode is local stdio only: fixed:true, the exact ordinary file as glob in a sole-file grant, case-sensitive text, grouped ranges. Requires a stable UTF-8 file up to 16 KiB/2048 lines, LF/CRLF, bounded reply; unsupported data is withheld. In explicit context only, ignoreCase:true compares ASCII case after checking that the entire sole ordinary file and literal are ASCII. Returned excerpts keep original case. Does not scan directories, run commands, or use an index."
     );
     let schema = &mut base["inputSchema"];
     let p = &mut schema["properties"];
@@ -41,7 +41,9 @@ pub(crate) fn tool(mut base: Value) -> Value {
     p["groupByFile"] = json!({"type":"boolean","const":true});
     p["mergeOverlaps"] = json!({"type":"boolean"});
     schema["if"] = json!({"properties":{"mode":{"const":"context"}}});
-    schema["then"] = json!({"required":["glob"],"properties":{"ignoreCase":{"const":false},"glob":{"maxLength":256}}});
+    schema["then"] = json!({"required":["glob"],"properties":{"ignoreCase":{
+        "type":"boolean","description":"Explicit sole-file context only: ignore ASCII case if the entire exact granted file and query are ASCII."},
+        "glob":{"maxLength":256}}});
     schema["else"] = json!({"not":{"anyOf":(["contextBefore","contextAfter","maxFiles","maxRangesPerFile","maxRangeLines","maxBytes","groupByFile","mergeOverlaps"].iter().map(|k|json!({"required":[k]})).collect::<Vec<_>>())}});
     base
 }
@@ -211,7 +213,7 @@ pub(crate) fn call_multiple(
         return Err(REFUSED);
     }
     let mut remaining = MAX_SCOPE_BYTES;
-    call_scoped(args, alias, &selection, automatic, false, |p| {
+    call_scoped(args, alias, &selection, automatic, false, false, |p| {
         let before = remaining;
         let bytes = read(p, &mut remaining)?;
         if before.checked_sub(remaining) != Some(bytes.len() as u64) {
@@ -300,10 +302,19 @@ pub(crate) fn call(
             .is_some_and(|limit| {
                 (MAX_FOCUSED_MATCHES as u64 + 1..=MAX_MODERATE_MATCHES as u64).contains(&limit)
             });
+    let ascii_fold = args.get("ignoreCase") == Some(&Value::Bool(true))
+        && args.get("mode").and_then(Value::as_str) == Some("context")
+        && single_auto_available(path);
     let mut read = Some(read);
-    call_scoped(args, alias, &[path], automatic, moderate_allowed, |_| {
-        read.take().expect("one admitted exact file")()
-    })
+    call_scoped(
+        args,
+        alias,
+        &[path],
+        automatic,
+        moderate_allowed,
+        ascii_fold,
+        |_| read.take().expect("one admitted exact file")(),
+    )
 }
 
 fn call_scoped(
@@ -312,6 +323,7 @@ fn call_scoped(
     paths: &[&str],
     automatic: bool,
     moderate_allowed: bool,
+    ascii_fold: bool,
     mut read: impl FnMut(&str) -> io::Result<Vec<u8>>,
 ) -> Result<Value, &'static str> {
     if args.get("workspace").and_then(Value::as_str) != Some(alias)
@@ -324,7 +336,7 @@ fn call_scoped(
             .is_some_and(|v| v.as_str() != Some("text"))
         || args
             .get("ignoreCase")
-            .is_some_and(|v| v != &Value::Bool(false))
+            .is_some_and(|v| v != &Value::Bool(false) && !(ascii_fold && v == &Value::Bool(true)))
         || args
             .get("groupByFile")
             .is_some_and(|v| v != &Value::Bool(true))
@@ -353,7 +365,7 @@ fn call_scoped(
                 .is_empty()
                 && !s.chars().any(char::is_control)
                 && s.encode_utf16().take(1001).count() <= 1000
-                && (!automatic || s.is_ascii())
+                && (!(automatic || ascii_fold) || s.is_ascii())
         })
         .ok_or(REFUSED)?;
     let mut limits = [0; 7];
@@ -398,6 +410,7 @@ fn call_scoped(
     let mut sources = Vec::with_capacity(paths.len());
     for (&path, data) in paths.iter().zip(&data) {
         if data.len() as u64 > MAX_FILE_BYTES
+            || (ascii_fold && !data.is_ascii())
             || data.iter().enumerate().any(|(i, &b)| {
                 b < 32
                     && !matches!(b, b'\t' | b'\n')
@@ -434,13 +447,16 @@ fn call_scoped(
     } else {
         max_results
     };
+    let folded = ascii_fold.then(|| pattern.to_ascii_lowercase());
     for (path, data, lines) in sources {
         let mut hits = Vec::new();
-        for (i, &line) in lines
-            .iter()
-            .enumerate()
-            .filter(|(_, l)| l.contains(pattern))
-        {
+        for (i, &line) in lines.iter().enumerate().filter(|(_, line)| {
+            if let Some(needle) = &folded {
+                line.to_ascii_lowercase().contains(needle)
+            } else {
+                line.contains(pattern)
+            }
+        }) {
             if matches.len() == hit_cap {
                 if automatic {
                     // Never infer an automatic tier from a partial population.
@@ -623,6 +639,35 @@ mod tests {
         req.as_object_mut().unwrap().remove("maxResults");
         assert_eq!(
             call(req.as_object().unwrap(), "w", "a.txt", || Ok(body)),
+            Err(REFUSED)
+        );
+    }
+
+    #[test]
+    fn sole_explicit_ascii_context_folds_matches_without_altering_the_source() {
+        let mut req = args();
+        req["ignoreCase"] = json!(true);
+        req["contextBefore"] = json!(0);
+        req["contextAfter"] = json!(0);
+        let out = call(req.as_object().unwrap(), "w", "a.txt", || {
+            Ok(b"NEEDLE Upper\r\nordinary\r\nNeedle Mixed".to_vec())
+        })
+        .unwrap();
+        let v = &out["structuredContent"];
+        assert_eq!(v["matchCount"], 2);
+        assert_eq!(v["matches"][0]["text"], "NEEDLE Upper");
+        assert_eq!(v["files"][0]["ranges"][1]["content"], "Needle Mixed");
+        assert_eq!(
+            call(req.as_object().unwrap(), "w", "a.txt", || Ok("NEEDLE\n雪"
+                .as_bytes()
+                .to_vec())),
+            Err(REFUSED)
+        );
+        req["mode"] = json!("auto");
+        assert_eq!(
+            call(req.as_object().unwrap(), "w", "a.txt", || panic!(
+                "ignore-case auto cannot read"
+            )),
             Err(REFUSED)
         );
     }

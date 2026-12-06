@@ -46,3 +46,7 @@ The additional file-resource smoke verifies metadata and exact contents
 from one synthetic local grant:
 `python3 rust-port/backend/tests/backend-artifact-smoke.py /path/to/relai-service`.
 See [P32 backend verification](../checkpoints/p32) for search and metadata scope.
+
+A standalone fixed-literal search smoke is also available:
+`python3 rust-port/backend/tests/backend-search-smoke.py /path/to/relai-service`.
+See [P33 backend verification](../checkpoints/p33) for the context search replay.
