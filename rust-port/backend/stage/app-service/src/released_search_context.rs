@@ -1,4 +1,4 @@
-//! Released grouped context and isolated focused automatic navigation for immutable exact file grants on local stdio.
+//! Released context and bounded automatic navigation for immutable exact file grants on local stdio.
 //! No process, graph, hidden workflow, scan or second path lookup.
 use crate::{
     released_search::REFUSED,
@@ -13,6 +13,7 @@ const MAX_CONTEXT_PATHS: usize = 8;
 const MAX_SCOPE_BYTES: u64 = MAX_FILE_BYTES * MAX_CONTEXT_PATHS as u64;
 const MAX_REPLY_BYTES: usize = 256 * 1024;
 const MAX_FOCUSED_MATCHES: usize = 20;
+const MAX_MODERATE_MATCHES: usize = 100;
 const GROUP_FLAGS: [&str; 2] = ["groupByFile", "mergeOverlaps"];
 const EMPTY_NEXT: &str =
     "No matches. Try a shorter pattern, ignoreCase:true, or relai_snapshot for the file list.";
@@ -82,7 +83,7 @@ pub(crate) fn single_auto_tool(mut base: Value) -> Value {
         "properties":props,"oneOf":[existing,automatic,inferred_context]});
     if let Some(description) = base["description"].as_str() {
         base["description"] = json!(format!(
-            "{description} On one ordinary local file, mode:auto (or omit mode and all context options) searches only the existing grant. Omit glob or use the exact granted label. It returns focused context for 1–20 fully observed printable-ASCII literal matches and compact output for no matches. Use explicit compact/context if results are broader or unsupported. If mode is omitted but context options are supplied, grouped context is selected only with the exact sole granted glob."
+            "{description} On one ordinary local file, mode:auto (or omit mode and all context options) searches only the existing grant. Omit glob or use the exact granted label. It returns focused context for 1–20 fully observed printable-ASCII literal matches and compact output for no matches. Use explicit compact/context if results are broader or unsupported. If mode is omitted but context options are supplied, grouped context is selected only with the exact sole granted glob. For 21–100 fully observed hits, use explicit mode:auto, the exact glob, and an integer maxResults from 21 through 100 for moderate context. Neither truncated nor broad populations are supported."
         ));
     }
     base
@@ -210,7 +211,7 @@ pub(crate) fn call_multiple(
         return Err(REFUSED);
     }
     let mut remaining = MAX_SCOPE_BYTES;
-    call_scoped(args, alias, &selection, automatic, |p| {
+    call_scoped(args, alias, &selection, automatic, false, |p| {
         let before = remaining;
         let bytes = read(p, &mut remaining)?;
         if before.checked_sub(remaining) != Some(bytes.len() as u64) {
@@ -291,8 +292,16 @@ pub(crate) fn call(
     {
         return Err(REFUSED);
     }
+    let moderate_allowed = args.get("mode").and_then(Value::as_str) == Some("auto")
+        && args.get("glob").and_then(Value::as_str) == Some(path)
+        && args
+            .get("maxResults")
+            .and_then(Value::as_u64)
+            .is_some_and(|limit| {
+                (MAX_FOCUSED_MATCHES as u64 + 1..=MAX_MODERATE_MATCHES as u64).contains(&limit)
+            });
     let mut read = Some(read);
-    call_scoped(args, alias, &[path], automatic, |_| {
+    call_scoped(args, alias, &[path], automatic, moderate_allowed, |_| {
         read.take().expect("one admitted exact file")()
     })
 }
@@ -302,6 +311,7 @@ fn call_scoped(
     alias: &str,
     paths: &[&str],
     automatic: bool,
+    moderate_allowed: bool,
     mut read: impl FnMut(&str) -> io::Result<Vec<u8>>,
 ) -> Result<Value, &'static str> {
     if args.get("workspace").and_then(Value::as_str) != Some(alias)
@@ -414,20 +424,12 @@ fn call_scoped(
         }
         sources.push((path, data, lines));
     }
-    let [
-        max_results,
-        before,
-        after,
-        max_files,
-        max_ranges,
-        max_range_lines,
-        max_bytes,
-    ] = limits;
+    let max_results = limits[0];
     let mut groups = Vec::new();
     let mut matches = Vec::new();
     let mut truncated = false;
     let mut visible = format!("Rel.AI operation succeeded.\nWorkspace: {alias}");
-    let hit_cap = if automatic {
+    let hit_cap = if automatic && !moderate_allowed {
         max_results.min(MAX_FOCUSED_MATCHES)
     } else {
         max_results
@@ -441,7 +443,7 @@ fn call_scoped(
         {
             if matches.len() == hit_cap {
                 if automatic {
-                    // Never infer a focused tier from a partial population.
+                    // Never infer an automatic tier from a partial population.
                     return Err(REFUSED);
                 }
                 truncated = true;
@@ -492,6 +494,26 @@ fn call_scoped(
             std::cmp::Reverse((rank(path, hits.len(), &tokens, &combined), hits.len()))
         });
     }
+    let moderate = automatic && matches.len() > MAX_FOCUSED_MATCHES;
+    if moderate {
+        // 1.3.0's moderate tier shares lengths/budget with focused, but
+        // changes the default file and range counts. Explicit limits win.
+        if !args.contains_key("maxFiles") {
+            limits[3] = 10;
+        }
+        if !args.contains_key("maxRangesPerFile") {
+            limits[4] = 8;
+        }
+    }
+    let [
+        _,
+        before,
+        after,
+        max_files,
+        max_ranges,
+        max_range_lines,
+        max_bytes,
+    ] = limits;
     let mut files = Vec::new();
     let selected_count = groups.len().min(max_files);
     let mut omitted_files = groups.len() - selected_count;
@@ -554,7 +576,7 @@ fn call_scoped(
     if automatic {
         result["mode"] = json!("auto");
         result["effectiveMode"] = json!("context");
-        result["autoTier"] = json!("focused");
+        result["autoTier"] = json!(if moderate { "moderate" } else { "focused" });
         result["selectionStrategy"] = json!("path-and-match-density");
     }
     let response = json!({"content":[{"type":"text","text":visible}],"structuredContent":result,"isError":false});
@@ -576,6 +598,33 @@ mod tests {
     fn multi_args() -> Value {
         json!({"workspace":"w","action":"text","mode":"context","fixed":true,"pattern":"mark",
             "contextBefore":1,"contextAfter":1})
+    }
+
+    #[test]
+    fn sole_moderate_context_requires_exact_explicit_scope_and_complete_hit_count() {
+        let mut req = args();
+        req["mode"] = json!("auto");
+        req["maxResults"] = json!(21);
+        req["mergeOverlaps"] = json!(false);
+        let body = b"needle here\r\n".repeat(21);
+        let ok = call(req.as_object().unwrap(), "w", "a.txt", || Ok(body.clone())).unwrap();
+        let sc = &ok["structuredContent"];
+        assert_eq!(sc["autoTier"], "moderate");
+        assert_eq!(sc["matchCount"], 21);
+        assert_eq!(sc["maxFiles"], 10);
+        assert_eq!(sc["maxRangesPerFile"], 8);
+        assert_eq!(sc["returnedRangeCount"], 8);
+        assert_eq!(sc["omittedRanges"], 13);
+        let extra = b"needle here\n".repeat(22);
+        assert_eq!(
+            call(req.as_object().unwrap(), "w", "a.txt", || Ok(extra)),
+            Err(REFUSED)
+        );
+        req.as_object_mut().unwrap().remove("maxResults");
+        assert_eq!(
+            call(req.as_object().unwrap(), "w", "a.txt", || Ok(body)),
+            Err(REFUSED)
+        );
     }
 
     #[test]

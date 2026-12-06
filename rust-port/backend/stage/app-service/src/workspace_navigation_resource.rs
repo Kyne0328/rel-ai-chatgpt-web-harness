@@ -66,8 +66,7 @@ impl Resource {
         };
         Some(
             json!({"uri":self.uri(alias),"name":format!("Workspace {alias} {label}"),
-            "description":description,"mimeType":"application/json",
-            "cacheHint":{"ttlMs":0,"cacheScope":"private"}}),
+            "description":description,"mimeType":"application/json"}),
         )
     }
 }
@@ -87,6 +86,8 @@ fn available(alias: &str, paths: &BTreeSet<String>) -> Vec<Resource> {
     modes
 }
 
+// Only descriptor fields used by the released resources/list wire. The
+// surrounding result still has the existing cache policy.
 pub(crate) fn catalog(alias: &str, paths: &BTreeSet<String>) -> Vec<Value> {
     available(alias, paths)
         .into_iter()
@@ -210,6 +211,29 @@ mod tests {
             "file:///etc/passwd",
         ] {
             assert!(read(alias, &paths, bad, |_| panic!("foreign URI was observed")).is_none());
+        }
+    }
+
+    #[test]
+    fn catalog_uses_the_released_descriptor_keys_for_each_scoped_row() {
+        let keys = ["description", "mimeType", "name", "uri"];
+        for (labels, count) in [
+            (&["package.json", "README.md"][..], 3),
+            (&["README.md"][..], 1),
+            (&[][..], 0),
+        ] {
+            let rows = catalog("alpha-demo", &fixture(labels));
+            assert_eq!(rows.len(), count);
+            for row in rows {
+                let names: Vec<_> = row
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .map(String::as_str)
+                    .collect();
+                assert_eq!(names, keys);
+                assert_eq!(row["mimeType"], "application/json");
+            }
         }
     }
 

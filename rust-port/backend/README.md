@@ -41,3 +41,8 @@ To run both local stdio smokes together, or add a public HTTP check when
 you already have matching renderer assets, use
 `python3 rust-port/backend/tests/backend-transport-smoke.py /path/to/relai-service`.
 See [P31 backend verification](../checkpoints/p31) for the optional assets flag.
+
+The additional file-resource smoke verifies metadata and exact contents
+from one synthetic local grant:
+`python3 rust-port/backend/tests/backend-artifact-smoke.py /path/to/relai-service`.
+See [P32 backend verification](../checkpoints/p32) for search and metadata scope.

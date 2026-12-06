@@ -237,15 +237,19 @@ pub(crate) fn call(
         "grantedFiles":paths.len(),"checkedFiles":checked_count,
         "additionalManifestsChecked":manifest_checked_outside_list,
         "unavailableFiles":unavailable,"omittedGrantedPaths":protected_count,
-        "skipped":skipped,"manifests":manifests,"hints":hints,
+        "manifests":manifests,"hints":hints,
         "notInspected":["workspaceTree","workspaceCollectionPolicy","workspaceSources",
             "git","commandDiscovery","manifestContents","instructions","skills","operationJournal"]
     });
     if local_stdio {
+        out["skipped"] = json!(skipped);
         if include_files {
             out["files"] = json!(files);
         }
     } else {
+        // The released connector compacts observed skips to a count. Keep
+        // it grant-scoped; unavailable and omitted labels stay distinct.
+        out["skippedCount"] = json!(skipped.len());
         // The released connector compact result omits empty manifest and
         // project hint arrays. Local stdio keeps those arrays.
         if manifests.is_empty() || hints.is_empty() {
@@ -385,9 +389,60 @@ mod tests {
         assert_eq!(value["fileCount"], 2);
         assert_eq!(value["unavailableFiles"], 1);
         assert_eq!(value["effectiveMaxEntries"], 1.5);
-        assert_eq!(value["skipped"][0]["path"], "a.dat");
+        assert_eq!(value["skippedCount"], 1);
+        assert!(value.get("skipped").is_none());
+        assert!(!value.to_string().contains("a.dat"));
         assert!(!value.to_string().contains("private detail"));
         assert!(!value.to_string().contains("b.py"));
+    }
+
+    #[test]
+    fn connector_reports_only_actual_observed_skips_without_labels() {
+        let granted = paths(&[
+            "a.archive",
+            "b.missing",
+            "c.notes",
+            "d.archive",
+            "e.omitted",
+        ]);
+        for local in [true, false] {
+            let query = json!({"workspace":"w","maxEntries":1});
+            let mut checked = vec![];
+            let result = call(
+                inner(&query),
+                "w",
+                &granted,
+                local,
+                |p| p != "e.omitted",
+                |p, capture| {
+                    checked.push(p.to_owned());
+                    assert!(!capture);
+                    match p {
+                        "a.archive" => text_prefix(&mut &b"\0"[..], 1, false),
+                        "b.missing" => Err(io::Error::other("ordinary unavailable")),
+                        "c.notes" => text_prefix(&mut &b"x"[..], 1, false),
+                        _ => panic!("unobserved or omitted label was read"),
+                    }
+                },
+            )
+            .unwrap();
+            assert_eq!(checked, ["a.archive", "b.missing", "c.notes"]);
+            let out = &result["structuredContent"];
+            assert_eq!(out["coverage"], "explicitFileGrant");
+            assert_eq!(out["unavailableFiles"], 1);
+            assert_eq!(out["omittedGrantedPaths"], 1);
+            if local {
+                assert_eq!(
+                    out["skipped"],
+                    json!([{"path":"a.archive","reason":"binary-looking file"}])
+                );
+                assert!(out.get("skippedCount").is_none());
+            } else {
+                assert_eq!(out["skippedCount"], 1);
+                assert!(out.get("skipped").is_none());
+                assert!(!out.to_string().contains("a.archive"));
+            }
+        }
     }
 
     #[test]

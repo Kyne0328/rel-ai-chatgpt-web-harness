@@ -36,7 +36,7 @@ pub(crate) fn tool(alias: &str, paths: &BTreeSet<String>) -> Option<Value> {
     Some(json!({
         "uri":uri(alias,paths)?,"name":format!("Workspace {alias} Profile"),
         "description":"Stack and package-manager hints from positively observed fixed manifest names in the explicit file grant. Not a full workspace inventory.",
-        "mimeType":"application/json","cacheHint":{"ttlMs":0,"cacheScope":"private"}
+        "mimeType":"application/json"
     }))
 }
 
