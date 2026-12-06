@@ -89,9 +89,11 @@ fn omit_empty_compact_read_skips(released: bool, message: &Value, response: &mut
     else {
         return;
     };
+    let Some(count @ (1 | 2)) = body.get("requestedCount").and_then(Value::as_u64) else {
+        return;
+    };
     if body.get("ok").and_then(Value::as_bool) != Some(true)
-        || body.get("requestedCount").and_then(Value::as_u64) != Some(1)
-        || body.get("returnedCount").and_then(Value::as_u64) != Some(1)
+        || body.get("returnedCount").and_then(Value::as_u64) != Some(count)
         || body.get("partial").is_some_and(|value| value != false)
         || body.get("truncated").is_some_and(|value| value != false)
         || !body
@@ -101,12 +103,15 @@ fn omit_empty_compact_read_skips(released: bool, message: &Value, response: &mut
     {
         return;
     }
-    let Some([item]) = body.get("items").and_then(Value::as_array).map(Vec::as_slice) else {
+    let Some(items) = body.get("items").and_then(Value::as_array) else {
         return;
     };
-    if item["type"] == "file"
-        && item["truncated"] == false
-        && item["content"].as_str().is_some_and(|text| !text.is_empty())
+    if items.len() as u64 == count
+        && items.iter().all(|item| {
+            item["type"] == "file"
+                && item["truncated"] == false
+                && item["content"].as_str().is_some_and(|text| !text.is_empty())
+        })
     {
         body.remove("skipped");
     }
@@ -699,6 +704,40 @@ mod local_read_tests {
             "arguments":{"guidanceMode":"compact"}}}), Some(full.clone()));
         unchanged(true, &json!({"method":"tools/call","params":{"name":"relai_read",
             "arguments":{}}}), Some(full.clone()));
+
+        let mut two = full.clone();
+        let body = &mut two["result"]["structuredContent"];
+        body["requestedCount"] = json!(2);
+        body["returnedCount"] = json!(2);
+        body["items"].as_array_mut().unwrap().push(
+            json!({"type":"file","content":"second scoped fixture","truncated":false})
+        );
+        let evidence = LocalReadEvidence::default();
+        let mut visible = Some(two.clone());
+        evidence.record(&call, visible.as_ref());
+        omit_empty_compact_read_skips(true, &call, &mut visible);
+        let mut expected = two.clone();
+        expected["result"]["structuredContent"].as_object_mut().unwrap().remove("skipped");
+        assert_eq!(visible, Some(expected));
+        assert!(evidence.observed());
+
+        for invalid_second in [
+            json!({"type":"file","content":"","truncated":false}),
+            json!({"type":"file","content":"second scoped fixture","truncated":true}),
+            json!({"type":"directory","content":"synthetic entry","truncated":false}),
+        ] {
+            let mut other = two.clone();
+            other["result"]["structuredContent"]["items"][1] = invalid_second;
+            unchanged(true, &call, Some(other));
+        }
+        let mut three = two.clone();
+        let body = &mut three["result"]["structuredContent"];
+        body["requestedCount"] = json!(3);
+        body["returnedCount"] = json!(3);
+        body["items"].as_array_mut().unwrap().push(
+            json!({"type":"file","content":"third scoped fixture","truncated":false})
+        );
+        unchanged(true, &call, Some(three));
 
         for (path, value) in [
             ("/result/isError", json!(true)),

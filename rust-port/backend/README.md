@@ -1,7 +1,7 @@
 # Rel.AI Rust backend (Linux development build)
 
-This source tree is the Rust backend from the P28 checkpoint, not a
-replacement for the released application. The root of the repository still
+This source tree is the evolving Rust backend on the `rust-port` branch.
+It is not yet a replacement for the released application. The repository root still
 contains the pinned Rel.AI MCP 1.3.0 JavaScript app. This subtree does not
 alter the default build, current release, or desktop installation.
 
@@ -11,15 +11,15 @@ dependency, build the Rust service from the repository root:
 ```sh
 cargo build --locked \
   --manifest-path rust-port/backend/stage/app-service/Cargo.toml \
-  --features extensions-installed-read-preview,released-rust-references \
-  --bin relai-service
+  --features extensions-installed-read-preview,released-rust-references,installed-config-doctor \
+  --bin relai-service --bin relai-mcp-config-doctor
 ```
 
 You can run the resulting `relai-service --help` without a profile or
 dashboard assets. The live dashboard also requires the matched renderer assets;
 this source import is not an installer. Use a disposable profile and fixtures
 for testing. The underlying MCP tool families and local-path permissions are
-not all ported. The P28 comparisons are in ../checkpoints/p28.
+not all ported. The initial [P28 comparisons](../checkpoints/p28) describe the starting baseline.
 
 The source includes sibling path dependencies required for this build.
 Binaries, local user profiles, caches, historic work logs and archived payloads
@@ -88,3 +88,6 @@ for the bounded action-by-action evidence inventory.
 
 The [P44 checks](../checkpoints/p44) include an asset-free overlapping-session
 smoke: `python3 rust-port/backend/tests/backend-parallel-sessions-smoke.py /path/to/relai-service`.
+
+The [P45 checks](../checkpoints/p45) cover plain crate-visible Rust trait
+locations, two-file compact HTTP ranges, and configured Projects metadata.

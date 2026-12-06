@@ -84,15 +84,34 @@ fn is_test_path(path: &str) -> bool {
 // This additional local navigation branch observes a declarative interface, not
 // trait resolution. Only one top-level item, no attributes/macros, implementations,
 // inherited/generic traits, or associated declarations other than simple methods.
-fn local_plain_trait(file: &syn::File, item: &syn::ItemTrait, name: &str, source: &str) -> bool {
-    use syn::{FnArg, ReceiverKind, ReturnType, Safety, TraitItem, Type, Visibility};
+fn local_plain_trait(
+    file: &syn::File,
+    item: &syn::ItemTrait,
+    name: &str,
+    source: &str,
+    visible_label: bool,
+) -> bool {
+    use syn::{
+        FnArg, ReceiverKind, ReturnType, Safety, TraitItem, Type, Visibility, spanned::Spanned,
+    };
+    // Keep the lexical spelling check separate from any meaning of visibility.
+    // The existing declaration visitor supplies its full original span.
+    let ordinary_visibility = match &item.vis {
+        Visibility::Inherited | Visibility::Public(_) => true,
+        Visibility::Restricted(visibility) if visible_label => {
+            visibility.in_token.is_none()
+                && visibility.path.is_ident("crate")
+                && source.get(visibility.span().byte_range()) == Some("pub(crate)")
+        }
+        _ => false,
+    };
     let no_generics =
         |g: &syn::Generics| g.lt_token.is_none() && g.params.is_empty() && g.where_clause.is_none();
     if file.items.len() != 1
         || file.shebang.is_some()
         || !file.attrs.is_empty()
         || !item.attrs.is_empty()
-        || !matches!(item.vis, Visibility::Inherited | Visibility::Public(_))
+        || !ordinary_visibility
         || source.get(item.ident.span().byte_range()) != Some(name)
         || item.modifiers.require_empty().is_err()
         || item.unsafety.is_some()
@@ -162,7 +181,7 @@ fn local_plain_trait(file: &syn::File, item: &syn::ItemTrait, name: &str, source
 pub(crate) fn local_trait_tool(mut tool: Value) -> Value {
     if let Some(description) = tool["description"].as_str() {
         tool["description"] = json!(format!(
-            "{description} Local symbol lookup also locates a plain Rust trait declared alone in the granted file. It may have required &self or &mut self methods with scalar or implicit unit returns. In a visible Rust file containing only one to eight distinct plain const or immutable static declarations, each with an explicit scalar type and simple literal initializer, lookup returns only the matching declaration location. No method bodies, initializer text or values, type resolution, or implementation lookup."
+            "{description} Local symbol lookup also locates a plain Rust trait declared alone in the granted file. In a visible file the precise pub(crate) spelling is also recognized. It may have required &self or &mut self methods with scalar or implicit unit returns. In a visible Rust file containing only one to eight distinct plain const or immutable static declarations, each with an explicit scalar type and simple literal initializer, lookup returns only the matching declaration location. No method bodies, initializer text or values, type resolution, or implementation lookup."
         ));
     }
     tool
@@ -303,7 +322,8 @@ fn top_level_kind(
             syn::Item::Struct(item) => (&item.ident, "struct"),
             syn::Item::Enum(item) => (&item.ident, "enum"),
             syn::Item::Trait(item)
-                if allow_local_declarations && local_plain_trait(&file, item, name, source) =>
+                if allow_local_declarations
+                    && local_plain_trait(&file, item, name, source, visible_label) =>
             {
                 (&item.ident, "trait")
             }
@@ -442,6 +462,67 @@ fn project_symbol(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crate_visible_plain_trait_keeps_the_exact_span_and_no_member_facts() {
+        let path = "tests/fixture.rs";
+        let source = "/* 🐝 */ pub(crate) trait Shown {\r\n    fn Hidden(&self) -> u64;\r\n}\r\n";
+        let granted = paths(&[path]);
+        let req = json!({"workspace":"fixture","action":"symbol","symbol":"Shown","maxResults":1});
+        let mut reads = 0;
+        let response = call_scoped(
+            req.as_object().unwrap(),
+            "fixture",
+            &granted,
+            |_| true,
+            |read| {
+                assert_eq!(read, path);
+                reads += 1;
+                Ok(source.as_bytes().to_vec())
+            },
+            true,
+        )
+        .unwrap();
+        assert_eq!(reads, 1);
+        let definitions = &response["structuredContent"]["definitions"];
+        assert_eq!(
+            definitions,
+            &json!([{
+                "name":"Shown","qualifiedName":"Shown","kind":"trait","path":path,"language":"rust","test":true,
+                "line":1,"column":10,"endLine":3,"endColumn":2,
+                "sourceSha256":format!("{:x}", Sha256::digest(source.as_bytes()))
+            }])
+        );
+        assert!(!response.to_string().contains("Hidden"));
+        assert!(!response.to_string().contains("🐝"));
+        for (paths, local) in [(granted, false), (paths(&["tests/.fixture.rs"]), true)] {
+            assert_eq!(
+                call_scoped(
+                    req.as_object().unwrap(),
+                    "fixture",
+                    &paths,
+                    |_| true,
+                    |_| Ok(source.as_bytes().to_vec()),
+                    local
+                ),
+                Err(REFUSED)
+            );
+        }
+        for unsupported in [
+            "pub(super) trait Shown {}",
+            "pub(self) trait Shown {}",
+            "pub(in crate) trait Shown {}",
+            "pub (crate) trait Shown {}",
+            "pub(crate) trait Shown { fn hidden(&self) {} }",
+            "pub(crate) trait Shown {} fn other() {}",
+        ] {
+            assert_eq!(
+                top_level_kind(unsupported, "Shown", true, true),
+                None,
+                "{unsupported}"
+            );
+        }
+    }
 
     #[test]
     fn local_const_and_static_publish_only_declaration_facts() {
