@@ -807,7 +807,9 @@ pub(crate) fn capped_ranges(
         let Item::File(lines) = item else {
             return None;
         };
-        let (start, end) = (lines.start?, lines.end?);
+        // The tagged bounded-range form defaults an omitted start line
+        // to line 1. An omitted end is still open-ended and ineligible.
+        let (start, end) = (lines.start.unwrap_or(1), lines.end?);
         if label != path || !seen.insert((start, end)) {
             return None;
         }

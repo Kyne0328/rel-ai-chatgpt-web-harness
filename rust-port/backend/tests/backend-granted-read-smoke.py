@@ -86,13 +86,32 @@ def run(service, expected_sha, helper):
               and row.get("lineRange") == {"startLine": 2, "endLine": 2, "totalLines": 4},
               "ordinary text bytes, immutable file identity or line range did not match")
         check(snapshot(root) == before, "the disposable config/workspace changed or new state appeared")
+        # Rewrite only our disposable fixture, before starting a fresh process.
+        prefix = "first large café line\r\n"
+        large = (prefix + "a" * (97 * 1024) + "\r\nthird line").encode("utf-8")
+        target.write_bytes(large)
+        large_before = snapshot(root)
+        response = exchange(service, config, root, env, [
+            ("tools/call", {"name": "relai_read", "arguments": {
+                "workspace": alias, "ranges": [{"path": FILE, "endLine": 1}],
+                "maxBytes": 1000, "guidanceMode": "none",
+            }}),
+        ])["tools/call"]
+        larger = response.get("structuredContent", {}).get("items", [])
+        check(response.get("isError") is False and len(larger) == 1
+              and larger[0].get("content") == prefix and larger[0].get("path") == FILE
+              and larger[0].get("lineRange") == {"startLine": 1, "endLine": 1, "totalLines": 3}
+              and larger[0].get("bytes") == len(large)
+              and larger[0].get("sha256") == hashlib.sha256(large).hexdigest(),
+              "large bounded prefix did not match exact UTF-8 bytes and identity")
+        check(snapshot(root) == large_before, "large bounded read changed its disposable fixture")
 
     check(digest(service) == binary_sha, "service changed during the smoke")
     return {
         "status": "pass", "service_sha256": binary_sha, "protocol": helper["PROTOCOL"],
         "grant_workspace_count": 1, "grant_path_count": 1, "ordinary_read": True,
         "matched_line_range": [2, 2], "matched_returned_utf8_bytes": len(LINE.encode("utf-8")),
-        "replies_before_stdin_close": 4, "clean_eof": True, "fixture_unchanged": True,
+        "bounded_large_prefix": True, "replies_before_stdin_close": 5, "clean_eof": True, "fixture_unchanged": True,
     }
 
 
