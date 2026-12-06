@@ -273,7 +273,7 @@ impl ReadGrant {
         } else if !connector && crate::released_search_batch::multi_available(&self.paths) {
             let compact = crate::released_search_batch::tool(base, true);
             if crate::released_search_context::multi_available(&self.paths) {
-                crate::released_search_context::multi_tool(compact)
+                crate::released_search_context::multi_tool(compact, self.paths.len() == 2)
             } else {
                 compact
             }
@@ -338,7 +338,8 @@ impl ReadGrant {
         if (explicit_context
             || (!connector
                 && context::inferred_context_request(args)
-                && self.single_context_path().is_some_and(context::single_auto_available))
+                && (self.single_context_path().is_some_and(context::single_auto_available)
+                    || context::multi_inferred(args, &self.paths)))
             || (!connector
                 && context::auto_request(args)
                 && (context::multi_available(&self.paths)

@@ -7,7 +7,7 @@ pub(crate) const ACTION: &str = "impact";
 pub(crate) const NAME: &str = "relai_inspect";
 pub(crate) const FILE_CAP: u64 = 16 * 1024;
 pub(crate) const PREFIX_CAP: usize = 512;
-const TS_REFUSED: &str = "Direct TypeScript import impact unavailable. Select one seed from a pregranted sibling .ts pair with one complete first-line literal named import.";
+const TS_REFUSED: &str = "Direct TypeScript import impact unavailable. Select one seed from a pregranted sibling .ts pair with one complete first-line literal named, default, or namespace import.";
 const REFUSED: &str = "Direct import impact unavailable. Select one seed from a pregranted sibling JavaScript pair with an evidenced first-line literal import.";
 
 pub(crate) fn names(path: &str) -> (&str, &str) {
@@ -89,7 +89,7 @@ pub(crate) fn tool(architecture: Option<Value>) -> Value {
 pub(crate) fn typescript_tool(architecture: Option<Value>) -> Value {
     impact_tool(
         architecture,
-        "impact: report one direct first-line named ESM import (one binding, optionally renamed with as) from the exact pregranted sibling .ts file. Require the literal .ts suffix, a terminating semicolon, one granted seed in paths and maxDepth:1. No type-only imports, module resolution, graph, execution, or source excerpts.",
+        "impact: report one direct first-line named ESM import (one binding, optionally renamed with as), default import, or namespace import from the exact pregranted sibling .ts file. Require the literal .ts suffix, a terminating semicolon, one granted seed in paths and maxDepth:1. No type-only imports, module resolution, graph, execution, or source excerpts.",
     )
 }
 
@@ -256,6 +256,24 @@ fn namespace_import_match(line: &[u8], target_leaf: &str) -> bool {
     identifier(binding) && literal_sibling_target(tail) == Some(target_leaf)
 }
 
+// Recognize only a complete static statement on line one. A default or
+// namespace import proves a file edge, not a binding or a namespace member.
+fn typescript_import_observation(line: &[u8], target_leaf: &str) -> Option<&'static str> {
+    let clause = keyword(trim(std::str::from_utf8(line).ok()?), "import")?;
+    if keyword(clause, "type").is_some() {
+        return None;
+    }
+    if typescript_named_import_match(line, target_leaf) {
+        Some("firstLineLiteralTypeScriptNamedImport")
+    } else if default_import_match(line, target_leaf) {
+        Some("firstLineLiteralTypeScriptDefaultImport")
+    } else if namespace_import_match(line, target_leaf) {
+        Some("firstLineLiteralTypeScriptNamespaceImport")
+    } else {
+        None
+    }
+}
+
 fn side_effect_import_match(line: &[u8], target_leaf: &str) -> bool {
     // Only the quoted sibling and explicit terminator are allowed after
     // `import`: this never loads or evaluates the imported module.
@@ -356,11 +374,9 @@ pub(crate) fn call(
     let header = first_line(importer).ok_or(refused)?;
     let leaf = names(seed).1;
     let (observation, test_basis, summary, next) = if typescript {
-        if !typescript_named_import_match(&header, leaf) {
-            return Err(refused);
-        }
+        let observation = typescript_import_observation(&header, leaf).ok_or(refused)?;
         (
-            "firstLineLiteralTypeScriptNamedImport",
+            observation,
             "importerFilenameOnly",
             "One direct literal TypeScript import in the exact granted file pair. Use this as a review hint, not full project impact.",
             "Review the direct file dependency. Type checking, module resolution, and runtime relationships were not performed.",
@@ -724,6 +740,53 @@ mod tests {
             assert!(
                 !typescript_named_import_match(header.as_bytes(), "palette.ts"),
                 "{header}"
+            );
+        }
+    }
+
+    #[test]
+    fn typescript_default_and_namespace_report_only_complete_static_file_edges() {
+        for (line, observation) in [
+            (
+                "import local from './palette.ts';",
+                "firstLineLiteralTypeScriptDefaultImport",
+            ),
+            (
+                "  import\t*\tas\tColors from \"./palette.ts\" ;",
+                "firstLineLiteralTypeScriptNamespaceImport",
+            ),
+            (
+                "import { pigment as local } from './palette.ts';",
+                "firstLineLiteralTypeScriptNamedImport",
+            ),
+        ] {
+            assert_eq!(
+                typescript_import_observation(line.as_bytes(), "palette.ts"),
+                Some(observation)
+            );
+            assert_eq!(
+                typescript_import_observation(line.as_bytes(), "other.ts"),
+                None
+            );
+        }
+        for invalid in [
+            "import type from './palette.ts';",
+            "import type Color from './palette.ts';",
+            "import type * as Colors from './palette.ts';",
+            "import Color, { pigment } from './palette.ts';",
+            "import Color, * as Colors from './palette.ts';",
+            "import Color = require('./palette.ts');",
+            "import * as Colors from './palette.ts'",
+            "import * as Colors from '../palette.ts';",
+            "import Color from './palette.js';",
+            "import * as Colors from './palette.ts' with {};",
+            "import './palette.ts';",
+            "export * from './palette.ts';",
+        ] {
+            assert_eq!(
+                typescript_import_observation(invalid.as_bytes(), "palette.ts"),
+                None,
+                "{invalid}"
             );
         }
     }

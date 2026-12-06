@@ -239,7 +239,16 @@ fn plan<'a>(
     let directory_limit = if has_directories {
         Some(directory::entry_limit(args.get("maxEntries")).ok_or(Fault::Refused)?)
     } else if args.contains_key("maxEntries") {
-        return Err(Fault::Refused);
+        // A two-file follow-up may retain the directory limit from its
+        // template. Stock does not apply that option to files; validate
+        // it anyway, and leave existing exact-file checks to the planner.
+        let pair = paths
+            .as_ref()
+            .is_some_and(|rows| matches!(rows.as_slice(), [a, b] if a != b));
+        if !pair || granted.len() != 2 || directory::entry_limit(args.get("maxEntries")).is_none() {
+            return Err(Fault::Refused);
+        }
+        None
     } else {
         None
     };

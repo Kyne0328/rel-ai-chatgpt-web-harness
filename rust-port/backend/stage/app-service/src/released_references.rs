@@ -983,7 +983,7 @@ pub(crate) fn augment_anchored_tool(mut tool: Value) -> Value {
     schema["properties"]["action"]["enum"] =
         json!(["symbol", ACTION, DEFINITION, HOVER, TRACE, IMPLEMENTATION]);
     schema["properties"]["action"]["description"] = json!(
-        "symbol: top-level declaration; references: single-file syntactic positions; definition: structural declaration at a verified single-file use; hover: normalized function signature at a verified single-file use; trace: bounded positive same-file direct call evidence; implementation: exact same-file impl for a unit struct, with no members or one matched empty &self method; structural fallback only."
+        "symbol: top-level declaration; references: single-file syntactic positions; definition: structural declaration at a verified single-file use; hover: normalized function signature at a verified single-file use; trace: bounded positive same-file direct call evidence; implementation: select one exact same-file unit-struct impl; up to two marker impls or one impl with a matched empty &self method; structural fallback only."
     );
     schema["properties"]["path"] = json!({"type":"string","minLength":1,"maxLength":240});
     schema["properties"]["line"] = json!({"type":"integer","minimum":1,"maximum":10000000});
@@ -1037,8 +1037,9 @@ fn provided_receiver_method(body: &str) -> Option<Option<&str>> {
         .then_some(Some(name))
 }
 
-// Observe only what is explicitly written in the one granted file:
-// a marker or a trait/impl pair with one matching, empty unit method.
+// Observe one or two explicit unit-struct impls in the one granted file.
+// Check the whole selected subset, but return only the anchored impl.
+// The two-impl shape is marker-only; the one-impl method form is unchanged.
 fn marker_implementation(
     workspace: &str,
     path: &str,
@@ -1050,19 +1051,25 @@ fn marker_implementation(
         return None;
     }
     let file = bounded_file(source).ok()?;
-    if file.shebang.is_some() || !file.attrs.is_empty() || file.items.len() != 3 {
+    if file.shebang.is_some() || !file.attrs.is_empty() {
         return None;
     }
+    let expected = match file.items.len() {
+        3 => 1,
+        5 => 2,
+        _ => return None,
+    };
     let pos = Source::new(source);
     let mut declaration = None;
-    let mut implementor = None;
-    let mut marker_impl = None;
+    let mut implementors = BTreeSet::new();
+    let mut implementations = BTreeSet::new();
+    let mut selected = None;
     let visibility = ["", "pub ", "pub(crate) "];
     for item in &file.items {
         let range = item.span().byte_range();
         let spelling = source.get(range.clone())?;
         match item {
-            Item::Trait(t) if t.ident == symbol && t.attrs.is_empty() => {
+            Item::Trait(t) if declaration.is_none() && t.ident == symbol && t.attrs.is_empty() => {
                 let body = visibility.iter().find_map(|prefix| {
                     implementation_block(spelling, &format!("{prefix}trait {symbol}"))
                 })?;
@@ -1079,30 +1086,39 @@ fn marker_implementation(
                 {
                     return None;
                 }
-                implementor = Some(name);
+                if !implementors.insert(name) {
+                    return None;
+                }
             }
             Item::Impl(i) if i.attrs.is_empty() => {
                 let (trait_path, _) = i.trait_.as_ref()?;
                 let target = simple_ident(trait_path)?;
                 let name = simple_type_ident(&i.self_ty)?.to_string();
-                if target != symbol || pos.point(pos.ident_offset(target)?)? != anchor {
+                if target != symbol {
                     return None;
                 }
                 let body = implementation_block(spelling, &format!("impl {symbol} for {name}"))?;
                 let provided = provided_receiver_method(body)?;
-                marker_impl = Some((
-                    name,
-                    pos.point(range.start)?,
-                    pos.point(range.end)?,
-                    provided,
-                ));
+                if (expected == 2 && provided.is_some()) || !implementations.insert(name.clone()) {
+                    return None;
+                }
+                if pos.point(pos.ident_offset(target)?)? == anchor {
+                    selected = Some((
+                        name,
+                        pos.point(range.start)?,
+                        pos.point(range.end)?,
+                        provided,
+                    ));
+                }
             }
             _ => return None,
         }
     }
-    let (name, start, end, provided) = marker_impl?;
+    let (name, start, end, provided) = selected?;
     let (a, b, required) = declaration?;
-    if name != implementor?
+    if implementors.len() != expected
+        || implementors != implementations
+        || (expected == 2 && required.is_some())
         || required != provided
         || required.is_some_and(|method| method == symbol || method == name)
     {

@@ -135,6 +135,10 @@ pub mod process_runtime;
 #[allow(dead_code)]
 mod process_list_projection;
 
+// Internal lifecycle fold only; no trusted event publisher is attached.
+#[allow(dead_code)]
+mod process_roster_lifecycle;
+
 #[cfg(unix)]
 pub mod history_upgrade;
 

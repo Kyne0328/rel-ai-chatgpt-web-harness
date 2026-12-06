@@ -123,7 +123,7 @@ pub(crate) fn single_context_omit_available(path: &str) -> bool {
 /// Compose a separate explicit context branch with the original compact
 /// schema unchanged. Compact-batch maxBytes and legacy text constraints retain
 /// their own meaning; a context call can never enter the compact queries lane.
-pub(crate) fn multi_tool(mut base: Value) -> Value {
+pub(crate) fn multi_tool(mut base: Value, exact_pair: bool) -> Value {
     let compact = base["inputSchema"].clone();
     let mut props = compact["properties"].clone();
     props
@@ -154,6 +154,26 @@ pub(crate) fn multi_tool(mut base: Value) -> Value {
         "then":{"not":{"anyOf": GROUP_FLAGS.iter().copied()
            .chain(OPTIONS.iter().skip(1).map(|(name, ..)|*name))
            .map(|name|json!({"required":[name]})).collect::<Vec<_>>()}}}]);
+    let mut branches = vec![compact.clone(), context.clone(), automatic];
+    if exact_pair {
+        let mut inferred = context;
+        inferred["required"] = json!(["workspace", "pattern", "fixed"]);
+        inferred["properties"]
+            .as_object_mut()
+            .expect("known grouped context properties")
+            .remove("mode");
+        inferred["properties"]["glob"]["description"] =
+            json!("Optional exact granted file label; omitted selects the same two files.");
+        inferred["anyOf"] = json!(
+            GROUP_FLAGS
+                .iter()
+                .copied()
+                .chain(OPTIONS.iter().skip(1).map(|(name, ..)| *name))
+                .map(|name| json!({"required":[name]}))
+                .collect::<Vec<_>>()
+        );
+        branches.push(inferred);
+    }
     let mut combined = compact["properties"].clone();
     for (k, v) in props.as_object().expect("known context properties") {
         if !combined
@@ -169,10 +189,15 @@ pub(crate) fn multi_tool(mut base: Value) -> Value {
         "Exact granted file. Only in multi-file grouped context, one literal directory prefix followed by /** can filter authorized labels."
     );
     base["inputSchema"] = json!({"type":"object","additionalProperties":false,"required":["workspace","fixed"],
-        "properties":combined,"oneOf":[compact,context,automatic]});
+        "properties":combined,"oneOf":branches});
     if let Some(description) = base["description"].as_str() {
         base["description"] = json!(format!(
             "{description} Explicit grouped context (mode:context, fixed:true, one case-sensitive pattern) can search the same 2–8 exact ordinary files. A glob can select one exact granted file or filter the stored labels to descendants of a literal prefix ending in /**. Matched windows, source hashes and output budgets come from those same bounded snapshots, never a repository scan. For one printable ASCII pattern, mode:auto (or omit mode and all context options) ranks grouped context from 1–20 fully observed case-sensitive hits in that same grant; zero hits stays compact. Above 20 or ambiguous results, choose explicit compact/context or narrow the search. Auto never uses a repository index or task ranking."
+        ));
+    }
+    if exact_pair && let Some(description) = base["description"].as_str() {
+        base["description"] = json!(format!(
+            "{description} With exactly two ordinary grants, omitting mode while giving a context option selects the same grouped context; omit glob or use one exact granted label."
         ));
     }
     base
@@ -221,6 +246,15 @@ fn select_labels<'a>(
         .collect())
 }
 
+pub(crate) fn multi_inferred(args: &Map<String, Value>, granted: &BTreeSet<String>) -> bool {
+    granted.len() == 2
+        && multi_available(granted)
+        && inferred_context_request(args)
+        && args
+            .get("glob")
+            .is_none_or(|v| v.as_str().is_some_and(|label| granted.contains(label)))
+}
+
 pub(crate) fn call_multiple(
     args: &Map<String, Value>,
     alias: &str,
@@ -232,7 +266,7 @@ pub(crate) fn call_multiple(
     }
     let selection = select_labels(granted, args.get("glob"))?;
     let automatic = auto_request(args);
-    if inferred_context_request(args) {
+    if inferred_context_request(args) && !multi_inferred(args, granted) {
         return Err(REFUSED);
     }
     let mut remaining = MAX_SCOPE_BYTES;
@@ -967,7 +1001,7 @@ mod tests {
     #[test]
     fn multi_catalog_adds_one_context_branch_leaving_compact_grammar_byte_equal() {
         let compact = crate::released_search_batch::tool(crate::released_search::tool(), true);
-        let actual = multi_tool(compact.clone());
+        let actual = multi_tool(compact.clone(), true);
         let schema = &actual["inputSchema"];
         assert_eq!(schema["oneOf"][0], compact["inputSchema"]);
         assert_eq!(schema["oneOf"][1]["properties"]["mode"]["const"], "context");
@@ -977,6 +1011,32 @@ mod tests {
             true
         );
         assert!(schema["oneOf"][1]["properties"].get("queries").is_none());
+    }
+
+    #[test]
+    fn exact_pair_infers_the_existing_context_transition_only() {
+        let pair = grant(&["a.txt", "b.txt"]);
+        let explicit = multi_args();
+        let mut inferred = explicit.clone();
+        inferred.as_object_mut().unwrap().remove("mode");
+        let read = |_: &str, left: &mut u64| {
+            let result = b"before\nmark\nafter".to_vec();
+            *left -= result.len() as u64;
+            Ok(result)
+        };
+        let reply = |args: &Value| call_multiple(args.as_object().unwrap(), "w", &pair, read);
+        assert_eq!(reply(&inferred).unwrap(), reply(&explicit).unwrap());
+        assert!(multi_inferred(inferred.as_object().unwrap(), &pair));
+        for glob in ["b.txt/**", "*", "c.txt", "B.TXT"] {
+            inferred["glob"] = json!(glob);
+            assert_eq!(
+                call_multiple(inferred.as_object().unwrap(), "w", &pair, |_, _| panic!(
+                    "unsupported inferred selector opened a file"
+                )),
+                Err(REFUSED)
+            );
+        }
+        assert!(!multi_inferred(explicit.as_object().unwrap(), &pair));
     }
 
     #[test]
