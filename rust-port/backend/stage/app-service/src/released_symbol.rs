@@ -212,7 +212,7 @@ fn local_plain_trait(
 pub(crate) fn local_trait_tool(mut tool: Value) -> Value {
     if let Some(description) = tool["description"].as_str() {
         tool["description"] = json!(format!(
-            "{description} Local symbol lookup also locates a plain Rust trait declared alone in the granted file. In a visible file the precise pub(crate) spelling is also recognized. It may have required &self or &mut self methods with scalar or implicit unit returns. In a visible Rust file containing only one to eight distinct plain const or immutable static declarations, each with an explicit scalar type and simple literal initializer, lookup returns only the matching declaration location. No method bodies, initializer text or values, type resolution, or implementation lookup."
+            "{description} Local symbol lookup also locates a plain Rust trait declared alone in the granted file. In a visible file the precise pub(crate) spelling is also recognized. It may have required &self or &mut self methods with scalar or implicit unit returns. In a visible Rust file containing only one to eight distinct plain const or immutable static declarations, each with an explicit scalar type and simple literal initializer, lookup returns only the matching declaration location. No method bodies, initializer text or values, type resolution, or implementation lookup. A sole otherwise-supported plain scalar const or immutable static in a visible file may also use the precise pub(crate) spelling."
         ));
     }
     tool
@@ -265,12 +265,22 @@ fn simple_scalar_literal(
     }
 }
 
-fn simple_scalar_item_kind(item: &syn::Item, source: &str, name: &str) -> Option<&'static str> {
-    let ordinary_visibility = |visibility: &syn::Visibility| {
-        matches!(
-            visibility,
-            syn::Visibility::Inherited | syn::Visibility::Public(_)
-        )
+fn simple_scalar_item_kind(
+    item: &syn::Item,
+    source: &str,
+    name: &str,
+    allow_exact_crate_visibility: bool,
+) -> Option<&'static str> {
+    use syn::{Visibility, spanned::Spanned};
+
+    let ordinary_visibility = |visibility: &Visibility| match visibility {
+        Visibility::Inherited | Visibility::Public(_) => true,
+        Visibility::Restricted(restricted) if allow_exact_crate_visibility => {
+            restricted.in_token.is_none()
+                && restricted.path.is_ident("crate")
+                && source.get(restricted.span().byte_range()) == Some("pub(crate)")
+        }
+        _ => false,
     };
     match item {
         syn::Item::Const(item)
@@ -303,7 +313,9 @@ fn scalar_only_group(file: &syn::File, source: &str, query: &str) -> Option<&'st
         return None;
     }
     if let [item] = file.items.as_slice() {
-        return simple_scalar_item_kind(item, source, query);
+        // This function is called only for a visible file on the ordinary
+        // local route. Restricted spelling still does not qualify in groups.
+        return simple_scalar_item_kind(item, source, query, true);
     }
     // Validate the entire small syntax group before returning even a positive
     // prefix. Do not infer unambiguous identity when an unsupported or repeated
@@ -322,7 +334,7 @@ fn scalar_only_group(file: &syn::File, source: &str, query: &str) -> Option<&'st
         if !labels.insert(label) {
             return None;
         }
-        let kind = simple_scalar_item_kind(item, source, label)?;
+        let kind = simple_scalar_item_kind(item, source, label, false)?;
         if label == query {
             found = Some(kind);
         }
@@ -655,6 +667,71 @@ mod tests {
     }
 
     #[test]
+    fn sole_crate_visible_scalars_keep_metadata_only_and_local_scope() {
+        let path = "tests/fixture.rs";
+        let grant = paths(&[path]);
+        let hidden = paths(&["tests/.fixture.rs"]);
+        for (source, name, kind, column, end_line, end_column) in [
+            (
+                "pub(crate) const COUNT: u16 = 4271u16;\n",
+                "COUNT",
+                "constant",
+                1,
+                1,
+                39,
+            ),
+            (
+                "/* inert fixture 🐝 */ pub(crate) static RATE: f64 =\r\n   0.25419f64;\r\n",
+                "RATE",
+                "variable",
+                24,
+                2,
+                15,
+            ),
+        ] {
+            let args = json!({"workspace":"fixture","action":"symbol","symbol":name});
+            let request = args.as_object().unwrap();
+            let mut opens = 0;
+            let response = call_scoped(
+                request,
+                "fixture",
+                &grant,
+                |_| true,
+                |label| {
+                    assert_eq!(label, path);
+                    opens += 1;
+                    Ok(source.as_bytes().to_vec())
+                },
+                true,
+            )
+            .unwrap();
+            assert_eq!(opens, 1);
+            assert_eq!(
+                response["structuredContent"]["definitions"],
+                json!([{"name":name,"qualifiedName":name,"kind":kind,"path":path,"language":"rust",
+                    "test":true,"line":1,"column":column,"endLine":end_line,"endColumn":end_column,
+                    "sourceSha256":format!("{:x}", Sha256::digest(source.as_bytes()))}]),
+            );
+            for marker in ["4271u16", "0.25419f64", "inert fixture", "🐝", "pub(crate)"] {
+                assert!(!response.to_string().contains(marker));
+            }
+            for (paths, local) in [(&grant, false), (&hidden, true)] {
+                assert_eq!(
+                    call_scoped(
+                        request,
+                        "fixture",
+                        paths,
+                        |_| true,
+                        |_| Ok(source.as_bytes().to_vec()),
+                        local,
+                    ),
+                    Err(REFUSED),
+                );
+            }
+        }
+    }
+
+    #[test]
     fn local_scalar_groups_return_only_the_requested_declaration() {
         let granted = paths(&["src/fixture.rs"]);
         let fixture = (0..MAX_SCALAR_DECLARATIONS)
@@ -737,7 +814,16 @@ mod tests {
             "const Key: u8 = x!();",
             "#[cfg(unavailable)] const Key: u8 = 1;",
             "#![allow(non_upper_case_globals)] const Key: u8 = 1;",
-            "pub(crate) const Key: u8 = 1;",
+            "pub(self) const Key: u8 = 1;",
+            "pub(super) static Key: u8 = 1;",
+            "pub(in crate) const Key: u8 = 1;",
+            "pub (crate) static Key: u8 = 1;",
+            "pub(crate ) const Key: u8 = 1;",
+            "pub(crate) static mut Key: u8 = 1;",
+            "pub(crate) const Key: u8 = 1; const SIDE: u8 = 2;",
+            "const Key: u8 = 1; pub(crate) static SIDE: u8 = 2;",
+            "pub(crate) const Key: u8 = 1; const Key: u8 = 2;",
+            "mod child { pub(crate) const Key: u8 = 1; }",
             "const Key: String = \"do not return this literal\";",
             "const Key: u8 = 1i8;",
             "const Key: char = 1;",
