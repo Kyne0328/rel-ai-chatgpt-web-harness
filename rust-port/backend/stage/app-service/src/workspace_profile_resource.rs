@@ -13,8 +13,14 @@ const MANIFESTS: &[&str] = &[
     "package-lock.json",
     "pyproject.toml",
     "requirements.txt",
+    "poetry.lock",
+    "Pipfile",
     "Cargo.toml",
     "go.mod",
+    "pom.xml",
+    "build.gradle",
+    "composer.json",
+    "Gemfile",
     "pubspec.yaml",
 ];
 
@@ -164,6 +170,51 @@ mod tests {
             assert!(b.get(key).is_none());
         }
     }
+    #[test]
+    fn additional_tagged_root_manifest_names_are_positive_metadata_only() {
+        let grant = paths(&[
+            "Gemfile",
+            "composer.json",
+            "pom.xml",
+            "build.gradle",
+            "Pipfile",
+            "poetry.lock",
+            "docs/package.json",
+            ".env.synthetic",
+        ]);
+        let mut checked = Vec::new();
+        let uri = uri("demo", &grant).unwrap();
+        let reply = profile("demo", &grant, &uri, |path| {
+            checked.push(path.to_owned());
+            path != "Gemfile"
+        })
+        .unwrap();
+        let body: Value =
+            serde_json::from_str(reply["contents"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            checked,
+            ["poetry.lock", "Pipfile", "pom.xml", "build.gradle", "composer.json", "Gemfile"]
+        );
+        assert_eq!(
+            body["manifests"],
+            json!(["poetry.lock", "Pipfile", "pom.xml", "build.gradle", "composer.json"])
+        );
+        assert_eq!(body["hints"], json!([]));
+        assert_eq!(body["completeWorkspaceProfile"], false);
+        assert!(body.get("manifestContents").is_none());
+        let singleton = paths(&["pom.xml"]);
+        assert!(tool("demo", &singleton).is_some());
+        let isolated = profile("demo", &singleton, &uri, |p| p == "pom.xml").unwrap();
+        let isolated: Value =
+            serde_json::from_str(isolated["contents"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(isolated["manifests"], json!(["pom.xml"]));
+        assert_eq!(isolated["hints"], json!([]));
+        assert!(profile("demo", &singleton, &uri, |_| false).is_none());
+        let nested = paths(&["docs/pom.xml"]);
+        assert!(tool("demo", &nested).is_none());
+        assert!(profile("demo", &nested, &uri, |_| panic!("nested manifest was observed")).is_none());
+    }
+
     #[test]
     fn foreign_uris_and_revoked_empty_observation_fail_closed() {
         let grant = paths(&["Cargo.toml"]);

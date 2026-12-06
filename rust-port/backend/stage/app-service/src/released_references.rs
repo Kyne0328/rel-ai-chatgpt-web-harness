@@ -295,6 +295,7 @@ struct Inspect<'a> {
     symbol: &'a str,
     mode: ObservationMode,
     selected_parameter: Option<SelectedParameter>,
+    saw_qualified: bool,
     items: Vec<Location>,
     remaining: usize,
 }
@@ -314,14 +315,14 @@ impl Inspect<'_> {
         Some(())
     }
 
-    // In an ordinary single-file Definition or Hover, `self::name` spells
+    // In ordinary single-file navigation, `self::name` spells
     // the current module, not another hierarchy to inspect. Admit only the
     // exact selected terminal token; reject every other qualified spelling.
     fn hit_path(&mut self, path: &syn::Path, role: Role) -> Option<()> {
         if let Some(ident) = simple_ident(path) {
             return self.hit(ident, role);
         }
-        if !matches!(self.mode, ObservationMode::LocalDefinition | ObservationMode::LocalHover)
+        if !matches!(self.mode, ObservationMode::LocalDefinition | ObservationMode::LocalHover | ObservationMode::LocalReferences)
             || self.selected_parameter.is_some()
             || path.leading_colon.is_some()
             || path.segments.len() != 2
@@ -343,7 +344,18 @@ impl Inspect<'_> {
         {
             return None;
         }
-        self.hit(&last.ident, role)
+        self.saw_qualified = true;
+        if self.mode == ObservationMode::LocalReferences && role == Role::Call {
+            // Tagged structural References records both the call across the
+            // qualified token and the separately visited terminal identifier.
+            self.items.push(Location {
+                role: Role::Call,
+                point: self.source.point(path.span().byte_range().start)?,
+            });
+            self.hit(&last.ident, Role::Usage)
+        } else {
+            self.hit(&last.ident, role)
+        }
     }
 
     fn expression(&mut self, expr: &Expr, depth: usize) -> Option<()> {
@@ -517,6 +529,7 @@ struct TracePeer {
 
 struct InspectedFile {
     declaration: Declaration,
+    saw_qualified: bool,
     locations: Vec<Location>,
     trace_peers: Vec<TracePeer>,
 }
@@ -547,6 +560,7 @@ fn supported_file(source: &str, symbol: &str, mode: ObservationMode) -> Option<I
         symbol,
         mode,
         selected_parameter,
+        saw_qualified: false,
         items: vec![],
         remaining: MAX_EXPR_NODES,
     };
@@ -640,6 +654,7 @@ fn supported_file(source: &str, symbol: &str, mode: ObservationMode) -> Option<I
     }
     Some(InspectedFile {
         declaration: definition?,
+        saw_qualified: inspection.saw_qualified,
         locations: inspection.items,
         trace_peers,
     })
@@ -711,6 +726,7 @@ fn project(
     };
     let InspectedFile {
         declaration,
+        saw_qualified,
         locations,
         ..
     } = supported_file(source, symbol, mode).ok_or(REFUSED)?;
@@ -729,9 +745,14 @@ fn project(
         })
         .collect();
     let definition = definition_row(path, symbol, source, declaration.start, declaration.end);
+    let text = if saw_qualified {
+        "Listed literal bare or current-module name occurrences in the explicitly granted Rust file. Call and usage labels are syntactic, not resolved references."
+    } else {
+        "Listed bare name occurrences in the explicitly granted Rust file. Call and usage labels are syntactic, not resolved references."
+    };
     Ok(json!({
         "isError":false,
-        "content":[{"type":"text","text":"Listed bare name occurrences in the explicitly granted Rust file. Call and usage labels are syntactic, not resolved references."}],
+        "content":[{"type":"text","text":text}],
         "structuredContent":{
             "ok":true,"workspace":workspace,"action":ACTION,"symbol":symbol,
             "definitions":[definition],"items":items,
@@ -1658,6 +1679,7 @@ fn trace_projection(
         declaration,
         locations,
         trace_peers,
+        ..
     } = supported_file(source, symbol, ObservationMode::Trace).ok_or(TRACE_REFUSED)?;
     let test = test_path(path);
     let mut selected = Vec::new();

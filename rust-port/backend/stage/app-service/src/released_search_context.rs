@@ -161,9 +161,11 @@ pub(crate) fn multi_tool(mut base: Value, exact_pair: bool) -> Value {
         folded["required"] = json!(["workspace", "pattern", "fixed", "mode", "ignoreCase"]);
         folded["properties"]["ignoreCase"] = json!({"type":"boolean","const":true});
         folded["properties"]["pattern"]["pattern"] = json!(r"^[ -~]+$");
-        folded["properties"]["glob"]["pattern"] = json!(r"^[A-Za-z0-9_. -]+(/[A-Za-z0-9_. -]+)*$");
-        folded["properties"]["glob"]["description"] =
-            json!("Optional exact granted file label; omitted selects the same two files.");
+        folded["properties"]["glob"]["pattern"] =
+            json!(r"^[A-Za-z0-9_. -]+(/[A-Za-z0-9_. -]+)*(/\*\*)?$");
+        folded["properties"]["glob"]["description"] = json!(
+            "Optional exact granted file label or literal directory prefix ending in /** that selects exactly one of the two stored labels; omitted selects both."
+        );
         branches.push(folded);
         let mut inferred = context;
         inferred["required"] = json!(["workspace", "pattern", "fixed"]);
@@ -208,7 +210,7 @@ pub(crate) fn multi_tool(mut base: Value, exact_pair: bool) -> Value {
     if exact_pair && let Some(description) = base["description"].as_str() {
         let description = description.replace("Above 20 or ambiguous results, choose explicit compact/context or narrow the search.", "Use explicit compact/context or narrow the search when automatic context is unsupported.");
         base["description"] = json!(format!(
-            "{description} With exactly two ordinary grants, omitting mode while giving a context option selects the same grouped context; omit glob, use one exact granted label, or use a literal directory prefix ending in /** that selects exactly one of the two stored labels. Explicit mode:context also supports ignoreCase:true when the fixed pattern is printable ASCII and every selected file is entirely ASCII. It preserves source case and permits only those same exact labels. With exactly two ordinary grants, explicit mode:auto without glob and an integer maxResults from 21 through 100 supports 21–100 fully observed matches in the moderate tier. Request an integer maxResults from 101 through 200 to additionally support up to 200 fully observed matches in the broad tier."
+            "{description} With exactly two ordinary grants, omitting mode while giving a context option selects the same grouped context; omit glob, use one exact granted label, or use a literal directory prefix ending in /** that selects exactly one of the two stored labels. Explicit mode:context also supports ignoreCase:true when the fixed pattern is printable ASCII and every selected file is entirely ASCII. It preserves source case and accepts the same strict prefix filter that selects exactly one stored label. With exactly two ordinary grants, explicit mode:auto without glob and an integer maxResults from 21 through 100 supports 21–100 fully observed matches in the moderate tier. Request an integer maxResults from 101 through 200 to additionally support up to 200 fully observed matches in the broad tier."
         ));
     }
     base
@@ -259,24 +261,27 @@ fn within_folder(label: &str, prefix: &str) -> bool {
         .is_some_and(|suffix| suffix.starts_with('/'))
 }
 
+fn selects_exact_or_narrow_folder(args: &Map<String, Value>, granted: &BTreeSet<String>) -> bool {
+    args.get("glob").is_none_or(|v| {
+        v.as_str().is_some_and(|selector| {
+            granted.contains(selector)
+                || folder_prefix(selector).is_some_and(|prefix| {
+                    // Narrow an already-held pair by labels only, never I/O.
+                    granted
+                        .iter()
+                        .filter(|path| within_folder(path, prefix))
+                        .count()
+                        == 1
+                })
+        })
+    })
+}
+
 pub(crate) fn multi_inferred(args: &Map<String, Value>, granted: &BTreeSet<String>) -> bool {
     granted.len() == 2
         && multi_available(granted)
         && inferred_context_request(args)
-        && args.get("glob").is_none_or(|v| {
-            v.as_str().is_some_and(|selector| {
-                granted.contains(selector)
-                    || folder_prefix(selector).is_some_and(|prefix| {
-                        // This inferred filter must strictly narrow an exact
-                        // pair; it never enumerates additional labels.
-                        granted
-                            .iter()
-                            .filter(|path| within_folder(path, prefix))
-                            .count()
-                            == 1
-                    })
-            })
-        })
+        && selects_exact_or_narrow_folder(args, granted)
 }
 
 pub(crate) fn multi_ascii_context(args: &Map<String, Value>, granted: &BTreeSet<String>) -> bool {
@@ -284,9 +289,7 @@ pub(crate) fn multi_ascii_context(args: &Map<String, Value>, granted: &BTreeSet<
         && multi_available(granted)
         && args.get("mode").and_then(Value::as_str) == Some("context")
         && args.get("ignoreCase") == Some(&Value::Bool(true))
-        && args
-            .get("glob")
-            .is_none_or(|v| v.as_str().is_some_and(|label| granted.contains(label)))
+        && selects_exact_or_narrow_folder(args, granted)
 }
 
 pub(crate) fn call_multiple(

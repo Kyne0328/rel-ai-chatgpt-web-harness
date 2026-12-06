@@ -89,7 +89,7 @@ pub(crate) fn tool(architecture: Option<Value>) -> Value {
 pub(crate) fn typescript_tool(architecture: Option<Value>) -> Value {
     impact_tool(
         architecture,
-        "impact: report one direct first-line named ESM import (one to four distinct value bindings, optionally renamed with as), default import, or namespace import from the exact pregranted sibling .ts file. Also recognizes a first-line side-effect import as a file dependency without executing it. A named re-export (one to four distinct value bindings, optionally renamed with as) or a plain or namespace star re-export reports only a direct file dependency, not exported members. Require the literal .ts suffix, a terminating semicolon, one granted seed in paths and maxDepth:1. No type-only imports or re-exports, module resolution, graph, execution, or source excerpts.",
+        "impact: report one direct first-line named ESM import (one to four distinct value bindings, optionally renamed with as), default import, or namespace import from the exact pregranted sibling .ts file. A mixed default-and-named import accepts one default and up to three distinct named value bindings. Also recognizes a first-line side-effect import as a file dependency without executing it. A named re-export (one to four distinct value bindings, optionally renamed with as) or a plain or namespace star re-export reports only a direct file dependency, not exported members. Require the literal .ts suffix, a terminating semicolon, one granted seed in paths and maxDepth:1. No type-only imports or re-exports, module resolution, graph, execution, or source excerpts.",
     )
 }
 
@@ -236,9 +236,15 @@ fn typescript_grouped_named_clause(line: &[u8], target_leaf: &str, statement: &s
     let Some(clause) = source_clause(line, target_leaf, statement) else {
         return false;
     };
+    typescript_named_value_list(clause, 2, None)
+}
+
+fn typescript_named_value_list(clause: &str, min_named: usize, default_local: Option<&str>) -> bool {
     let clause = clause.strip_suffix(',').unwrap_or(clause);
     let mut originals = BTreeSet::new();
     let mut locals = BTreeSet::new();
+    locals.extend(default_local);
+    let max_named = 4 - usize::from(default_local.is_some());
     for binding in clause.split(',') {
         let mut words = binding.split([' ', '\t']).filter(|word| !word.is_empty());
         let (original, local) = match (words.next(), words.next(), words.next(), words.next()) {
@@ -246,7 +252,7 @@ fn typescript_grouped_named_clause(line: &[u8], target_leaf: &str, statement: &s
             (Some(original), Some("as"), Some(local), None) => (original, local),
             _ => return false,
         };
-        if originals.len() == 4
+        if originals.len() == max_named
             || original == "type"
             || !identifier(original)
             || !identifier(local)
@@ -258,7 +264,27 @@ fn typescript_grouped_named_clause(line: &[u8], target_leaf: &str, statement: &s
     }
     // A list of bindings supplies just one file edge. Do not expose the
     // lexical names, resolve bindings, or change what Related can report.
-    originals.len() >= 2
+    originals.len() >= min_named
+}
+
+fn typescript_default_and_named_import(line: &[u8], target_leaf: &str) -> bool {
+    let Some((local, tail)) = std::str::from_utf8(line)
+        .ok()
+        .and_then(|line| keyword(trim(line), "import"))
+        .and_then(|clause| clause.split_once(','))
+    else {
+        return false;
+    };
+    let local = trim(local);
+    if local == "type" || !identifier(local) {
+        return false;
+    }
+    let Some((bindings, rest)) = trim(tail).strip_prefix('{').and_then(|tail| tail.split_once('}'))
+    else {
+        return false;
+    };
+    literal_sibling_target(rest) == Some(target_leaf)
+        && typescript_named_value_list(trim(bindings), 1, Some(local))
 }
 
 fn default_import_match(line: &[u8], target_leaf: &str) -> bool {
@@ -301,6 +327,8 @@ fn typescript_import_observation(line: &[u8], target_leaf: &str) -> Option<&'sta
         Some("firstLineLiteralTypeScriptNamedImport")
     } else if typescript_grouped_named_clause(line, target_leaf, "import") {
         Some("firstLineLiteralTypeScriptGroupedNamedImport")
+    } else if typescript_default_and_named_import(line, target_leaf) {
+        Some("firstLineLiteralTypeScriptDefaultAndNamedImport")
     } else if default_import_match(line, target_leaf) {
         Some("firstLineLiteralTypeScriptDefaultImport")
     } else if namespace_import_match(line, target_leaf) {
@@ -858,7 +886,7 @@ mod tests {
             "import type from './palette.ts';",
             "import type Color from './palette.ts';",
             "import type * as Colors from './palette.ts';",
-            "import Color, { pigment } from './palette.ts';",
+            "import Color, { type Pigment } from './palette.ts';",
             "import Color, * as Colors from './palette.ts';",
             "import Color = require('./palette.ts');",
             "import * as Colors from './palette.ts'",
@@ -917,6 +945,28 @@ mod tests {
             "export { pigment, shade } from '../palette.ts';",
         ] {
             assert!(!typescript_grouped_named_clause(header.as_bytes(), "palette.ts", "export"), "{header}");
+        }
+    }
+
+    #[test]
+    fn typescript_mixed_default_and_named_import_shares_one_four_binding_budget() {
+        for header in [
+            "import Color, { pigment } from './palette.ts';",
+            "import pigment, { color } from './palette.ts';",
+            "import palette, { pigment as hue, shade, tint, } from './palette.ts';",
+        ] {
+            assert!(typescript_default_and_named_import(header.as_bytes(), "palette.ts"));
+            assert!(!typescript_default_and_named_import(header.as_bytes(), "other.ts"));
+        }
+        for header in [
+            "import type palette, { pigment } from './palette.ts';",
+            "import palette, { type Pigment } from './palette.ts';",
+            "import palette, { pigment as palette } from './palette.ts';",
+            "import palette, { pigment, shade, tint, level } from './palette.ts';",
+            "import palette, * as shade from './palette.ts';",
+            "import palette, { pigment } from './palette.ts'",
+        ] {
+            assert!(!typescript_default_and_named_import(header.as_bytes(), "palette.ts"), "{header}");
         }
     }
 
