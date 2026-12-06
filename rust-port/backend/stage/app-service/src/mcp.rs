@@ -393,6 +393,12 @@ fn dispatch_with_mode(
                 }
                 #[cfg(any(feature = "inspect-preview", feature = "released-rust-symbol"))]
                 Some(crate::released_symbol::NAME)
+                    if !connector && g.local_typescript_symbol_available() =>
+                {
+                    g.local_typescript_symbol(args)
+                }
+                #[cfg(any(feature = "inspect-preview", feature = "released-rust-symbol"))]
+                Some(crate::released_symbol::NAME)
                     if g.released_tool_names()
                         .contains(&crate::released_symbol::NAME) =>
                 {

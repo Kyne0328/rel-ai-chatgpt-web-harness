@@ -592,6 +592,23 @@ fn project(text: &str) -> Result<(Vec<Value>, usize), &'static str> {
     Ok((rows, omitted))
 }
 
+// Select one closed top-level interface/type from existing declaration-only
+// facts. This pure helper does not know about grants, acquire descriptors,
+// reuse a preview credential, or return any sibling or source information.
+pub(crate) fn local_symbol_row(text: &str, symbol: &str) -> Option<Value> {
+    let (rows, omitted_signatures) = project(text).ok()?;
+    // No uniqueness claim when another declaration category was omitted.
+    if omitted_signatures != 0 {
+        return None;
+    }
+    let mut matches = rows.into_iter().filter(|row| row["name"] == symbol);
+    let hit = matches.next()?;
+    (matches.next().is_none()
+        && hit["qualifiedName"] == symbol
+        && matches!(hit["kind"].as_str(), Some("interface" | "type")))
+    .then_some(hit)
+}
+
 pub(crate) fn call(
     args: &Map<String, Value>,
     workspace: &str,

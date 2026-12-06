@@ -288,7 +288,15 @@ mod released_symbol_search;
 #[cfg(all(target_os = "linux", feature = "released-rust-references"))]
 mod released_related_export;
 
-#[cfg(all(target_os = "linux", feature = "typescript-declaration-preview"))]
+#[cfg(all(
+    target_os = "linux",
+    any(
+        feature = "typescript-declaration-preview",
+        feature = "inspect-preview",
+        feature = "released-rust-symbol"
+    )
+))]
+#[cfg_attr(not(feature = "typescript-declaration-preview"), allow(dead_code))]
 mod typescript_declaration_preview;
 
 #[cfg(unix)]

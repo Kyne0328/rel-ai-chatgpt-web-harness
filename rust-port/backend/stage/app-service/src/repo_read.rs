@@ -444,6 +444,27 @@ impl ReadGrant {
         crate::mcp::RELEASE_FILE_TOOL_NAMES
     }
 
+    #[cfg(all(
+        target_os = "linux",
+        any(feature = "inspect-preview", feature = "released-rust-symbol")
+    ))]
+    pub(crate) fn local_typescript_symbol_available(&self) -> bool {
+        crate::released_symbol::local_typescript_path(&self.paths).is_some()
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        any(feature = "inspect-preview", feature = "released-rust-symbol")
+    ))]
+    pub(crate) fn local_typescript_symbol(
+        &self,
+        args: &serde_json::Map<String, Value>,
+    ) -> Result<Value, &'static str> {
+        crate::released_symbol::call_local_typescript(args, &self.alias, &self.paths, |path| {
+            linux::read_bounded(&self.root, path, crate::released_symbol::MAX_FILE_BYTES)
+        })
+    }
+
     #[cfg(target_os = "linux")]
     pub(crate) fn released_tools(&self, connector: bool) -> Vec<Value> {
         let tools = vec![
@@ -451,6 +472,13 @@ impl ReadGrant {
             self.released_snapshot_tool(connector),
             self.released_search_tool(connector),
         ];
+        #[cfg(any(feature = "inspect-preview", feature = "released-rust-symbol"))]
+        if !connector && self.local_typescript_symbol_available() {
+            return tools
+                .into_iter()
+                .chain(std::iter::once(crate::released_symbol::local_typescript_tool()))
+                .collect();
+        }
         #[cfg(any(feature = "inspect-preview", feature = "released-rust-symbol"))]
         if crate::released_symbol::advertises(&self.paths, crate::released_read::ordinary) {
             let base = crate::released_symbol::tool();

@@ -38,6 +38,37 @@ pub(crate) fn tool() -> Value {
     tool
 }
 
+// Separate ordinary local route; never used by the Rust grant, connector,
+// Dashboard inventory, or preview capability checks.
+pub(crate) fn local_typescript_path(paths: &BTreeSet<String>) -> Option<&str> {
+    (paths.len() == 1)
+        .then(|| paths.first().map(String::as_str))
+        .flatten()
+        .filter(|path| {
+            path.len() <= MAX_PATH_BYTES
+                && path.is_ascii()
+                && crate::released_read::ordinary_navigation_label(path)
+                && !path.split('/').any(|part| part.starts_with('.'))
+                && path.rsplit('/').next().is_some_and(|leaf| {
+                    leaf.strip_suffix(".d.ts")
+                        .is_some_and(|stem| !stem.is_empty())
+                })
+        })
+}
+
+pub(crate) fn local_typescript_tool() -> Value {
+    json!({
+        "name":NAME,"title":"Inspect Code Relationships",
+        "description":"Locate one exact top-level interface or type alias in the sole explicitly granted visible TypeScript declaration file (.d.ts). A supported declaration-only file is required. Returns only declaration positions and file identity; no source, member or type data, language server, or other files.",
+        "inputSchema":{"type":"object","additionalProperties":false,
+            "required":["workspace","action","symbol"],
+            "properties":{"workspace":{"type":"string"},"action":{"type":"string","const":"symbol"},
+                "symbol":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[A-Za-z_][A-Za-z0-9_]*$"},
+                "maxResults":{"type":"number","minimum":1,"maximum":1000}}},
+        "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}
+    })
+}
+
 pub(crate) fn path_subject(
     paths: &BTreeSet<String>,
     eligible: impl Fn(&str) -> bool,
@@ -365,14 +396,10 @@ pub(crate) fn call(
     call_scoped(args, workspace, paths, eligible, read, false)
 }
 
-pub(crate) fn call_scoped(
-    args: &Map<String, Value>,
+fn symbol_request<'a>(
+    args: &'a Map<String, Value>,
     workspace: &str,
-    paths: &BTreeSet<String>,
-    eligible: impl Fn(&str) -> bool,
-    read: impl FnOnce(&str) -> io::Result<Vec<u8>>,
-    allow_local_declarations: bool,
-) -> Result<Value, &'static str> {
+) -> Result<&'a str, &'static str> {
     if args.keys().any(|key| {
         !matches!(
             key.as_str(),
@@ -386,11 +413,55 @@ pub(crate) fn call_scoped(
     {
         return Err(REFUSED);
     }
-    let symbol = args
-        .get("symbol")
+    args.get("symbol")
         .and_then(Value::as_str)
         .filter(|value| ordinary_identifier(value))
-        .ok_or(REFUSED)?;
+        .ok_or(REFUSED)
+}
+
+pub(crate) fn call_local_typescript(
+    args: &Map<String, Value>,
+    workspace: &str,
+    paths: &BTreeSet<String>,
+    read: impl FnOnce(&str) -> io::Result<Vec<u8>>,
+) -> Result<Value, &'static str> {
+    const DTS_REFUSED: &str = "Symbol unavailable in the sole granted TypeScript declaration file.";
+    let symbol = symbol_request(args, workspace).map_err(|_| DTS_REFUSED)?;
+    if symbol.len() > 64 {
+        return Err(DTS_REFUSED);
+    }
+    let path = local_typescript_path(paths).ok_or(DTS_REFUSED)?;
+    let bytes = read(path).map_err(|_| DTS_REFUSED)?;
+    if bytes.len() as u64 > MAX_FILE_BYTES || bytes.contains(&0) {
+        return Err(DTS_REFUSED);
+    }
+    let source = std::str::from_utf8(&bytes).map_err(|_| DTS_REFUSED)?;
+    let declaration = crate::typescript_declaration_preview::local_symbol_row(source, symbol)
+        .ok_or(DTS_REFUSED)?;
+    Ok(json!({
+        "isError":false,
+        "content":[{"type":"text","text":"Located one matching TypeScript declaration in the explicitly granted file. No source or type data is returned."}],
+        "structuredContent":{
+            "ok":true,"workspace":workspace,"action":"symbol","symbol":symbol,"definitionCount":1,
+            "definitions":[{"name":symbol,"qualifiedName":symbol,"kind":declaration["kind"],"path":path,
+                "language":"typescript","test":is_test_path(path),"line":declaration["startLine"],
+                "column":declaration["startColumn"],"endLine":declaration["endLine"],"endColumn":declaration["endColumn"],
+                "sourceSha256":format!("{:x}",Sha256::digest(&bytes))}],
+            "coverage":"explicitSingleTypeScriptDeclarationFileGrant","syntaxOnly":true,"completeRepositoryEvidence":false,
+            "notInspected":["repositoryIndex","references","calls","languageServers","sourceExcerpts","typeResolution","otherFiles"]
+        }
+    }))
+}
+
+pub(crate) fn call_scoped(
+    args: &Map<String, Value>,
+    workspace: &str,
+    paths: &BTreeSet<String>,
+    eligible: impl Fn(&str) -> bool,
+    read: impl FnOnce(&str) -> io::Result<Vec<u8>>,
+    allow_local_declarations: bool,
+) -> Result<Value, &'static str> {
+    let symbol = symbol_request(args, workspace)?;
     let path = path_subject(paths, eligible).ok_or(REFUSED)?;
     let bytes = read(path).map_err(|_| REFUSED)?;
     if bytes.len() as u64 > MAX_FILE_BYTES || bytes.contains(&0) {
