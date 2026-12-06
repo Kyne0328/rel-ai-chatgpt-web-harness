@@ -28,10 +28,17 @@ const OPTIONS: [(&str, usize, usize, usize); 7] = [
     ("maxBytes", 1000, 393216, 131072),
 ];
 
-pub(crate) fn tool(mut base: Value) -> Value {
+pub(crate) fn tool(mut base: Value, omit_exact_glob: bool) -> Value {
     base["description"] = json!(
         "Literal search of explicitly granted text. Compact mode retains its existing case-sensitive and bounded ASCII ignore-case behavior. Context mode is local stdio only: fixed:true, the exact ordinary file as glob in a sole-file grant, case-sensitive text, grouped ranges. Requires a stable UTF-8 file up to 16 KiB/2048 lines, LF/CRLF, bounded reply; unsupported data is withheld. In explicit context only, ignoreCase:true compares ASCII case after checking that the entire sole ordinary file and literal are ASCII. Returned excerpts keep original case. Does not scan directories, run commands, or use an index."
     );
+    if omit_exact_glob {
+        let description = base["description"].as_str().expect("known search description");
+        base["description"] = json!(description.replace(
+            "the exact ordinary file as glob in a sole-file grant, case-sensitive text, grouped ranges",
+            "one eligible ordinary sole-file grant, grouped ranges. For case-sensitive text, glob can be omitted or name the exact grant; ignoreCase:true requires that exact glob",
+        ));
+    }
     let schema = &mut base["inputSchema"];
     let p = &mut schema["properties"];
     p["mode"]["enum"] = json!(["compact", "context"]);
@@ -45,6 +52,16 @@ pub(crate) fn tool(mut base: Value) -> Value {
         "type":"boolean","description":"Explicit sole-file context only: ignore ASCII case if the entire exact granted file and query are ASCII."},
         "glob":{"maxLength":256}}});
     schema["else"] = json!({"not":{"anyOf":(["contextBefore","contextAfter","maxFiles","maxRangesPerFile","maxRangeLines","maxBytes","groupByFile","mergeOverlaps"].iter().map(|k|json!({"required":[k]})).collect::<Vec<_>>())}});
+    if omit_exact_glob {
+        schema["then"]
+            .as_object_mut()
+            .expect("known context schema")
+            .remove("required");
+        schema["then"]["allOf"] = json!([{
+            "if":{"required":["ignoreCase"],"properties":{"ignoreCase":{"const":true}}},
+            "then":{"required":["glob"]}
+        }]);
+    }
     base
 }
 
@@ -95,6 +112,10 @@ pub(crate) fn single_auto_available(path: &str) -> bool {
     path.len() <= 256
         && crate::released_search::literal_file_selector(path)
         && crate::released_read::ordinary_navigation_label(path)
+}
+
+pub(crate) fn single_context_omit_available(path: &str) -> bool {
+    single_auto_available(path) && crate::released_search_batch::portable(path)
 }
 
 /// Compose a separate explicit context branch with the original compact
@@ -289,10 +310,17 @@ pub(crate) fn call(
         {
             return Err(REFUSED);
         }
-    } else if args.get("glob").and_then(Value::as_str) != Some(path)
-        || (inferred_context_request(args) && !single_auto_available(path))
-    {
-        return Err(REFUSED);
+    } else {
+        let eligible = single_auto_available(path);
+        let omitted_exact = !args.contains_key("glob")
+            && single_context_omit_available(path)
+            && args.get("mode").and_then(Value::as_str) == Some("context")
+            && matches!(args.get("ignoreCase"), None | Some(Value::Bool(false)));
+        if !(omitted_exact || args.get("glob").and_then(Value::as_str) == Some(path))
+            || (inferred_context_request(args) && !eligible)
+        {
+            return Err(REFUSED);
+        }
     }
     let moderate_allowed = args.get("mode").and_then(Value::as_str) == Some("auto")
         && args.get("glob").and_then(Value::as_str) == Some(path)

@@ -29,7 +29,7 @@ pub(crate) fn multi_available(granted: &BTreeSet<String>) -> bool {
 
 // This route narrows an already eligible grant, never constructs a path from
 // a selector. Refuse cross-platform aliases rather than guessing a target.
-fn portable(path: &str) -> bool {
+pub(crate) fn portable(path: &str) -> bool {
     crate::released_read::ordinary_navigation_label(path)
         && path.split('/').all(|part| {
             let stem = part

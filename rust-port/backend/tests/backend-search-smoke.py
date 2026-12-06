@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Asset-free Linux smoke for one ordinary exact-file fixed-literal search."""
+"""Asset-free Linux smoke for compact and grouped fixed-literal search."""
 import argparse
 import json
 import os
@@ -78,6 +78,21 @@ def run(service, expected_sha, helper):
               and all(body.get(key) == 0 for key in
                       ("unavailableFiles", "omittedGrantedPaths", "unsearchedGrantedFiles")),
               "ordinary exact-file search coverage changed")
+        grouped = exchange(service, config, root, env, [
+            ("tools/call", {"name": "relai_search", "arguments": {
+                "workspace": alias, "pattern": PATTERN, "fixed": True, "mode": "context",
+                "contextBefore": 0, "contextAfter": 0, "mergeOverlaps": False,
+            }}),
+        ])["tools/call"]
+        context = grouped.get("structuredContent", {})
+        check(grouped.get("isError") is False and context.get("ok") is True
+              and context.get("mode") == "context" and context.get("groupByFile") is True
+              and "glob" not in context and context.get("matches") == expected,
+              "selector-free context did not match the one exact grant")
+        files = context.get("files", [])
+        check(len(files) == 1 and files[0].get("path") == PATH_LABEL
+              and [row.get("content") for row in files[0].get("ranges", [])] ==
+                  [LINES[1], LINES[4]], "grouped Unicode excerpts changed")
         check(snapshot(root) == before, "the disposable workspace or config changed")
 
     check(digest(service) == service_sha, "service changed during the smoke")
@@ -86,7 +101,7 @@ def run(service, expected_sha, helper):
         "search_case": "exact-file-compact-fixed-literal", "granted_regular_files": 1,
         "scanned_files": 1, "ordered_match_lines": [2, 5], "match_count": 2,
         "utf8_context_exact": True, "truncated": False,
-        "replies_before_stdin_close": 3, "clean_eof": True, "fixture_unchanged": True,
+        "grouped_context_without_selector": True, "replies_before_stdin_close": 4, "clean_eof": True, "fixture_unchanged": True,
     }
 
 

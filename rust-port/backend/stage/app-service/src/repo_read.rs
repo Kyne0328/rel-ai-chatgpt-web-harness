@@ -257,9 +257,15 @@ impl ReadGrant {
     pub(crate) fn released_search_tool(&self, connector: bool) -> Value {
         let base = crate::released_search::tool();
         let base = if let Some(path) = self.single_context_path().filter(|_| !connector) {
-            let scoped =
-                crate::released_search_batch::tool(crate::released_search_context::tool(base), false);
-            if crate::released_search_context::single_auto_available(path) {
+            let portable = crate::released_search_context::single_auto_available(path);
+            let scoped = crate::released_search_batch::tool(
+                crate::released_search_context::tool(
+                    base,
+                    crate::released_search_context::single_context_omit_available(path),
+                ),
+                false,
+            );
+            if portable {
                 crate::released_search_context::single_auto_tool(scoped)
             } else {
                 scoped

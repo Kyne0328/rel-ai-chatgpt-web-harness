@@ -50,3 +50,5 @@ See [P32 backend verification](../checkpoints/p32) for search and metadata scope
 A standalone fixed-literal search smoke is also available:
 `python3 rust-port/backend/tests/backend-search-smoke.py /path/to/relai-service`.
 See [P33 backend verification](../checkpoints/p33) for the context search replay.
+The same smoke now checks grouped case-sensitive context without a selector
+on the sole ordinary grant. See [P34 backend verification](../checkpoints/p34).
