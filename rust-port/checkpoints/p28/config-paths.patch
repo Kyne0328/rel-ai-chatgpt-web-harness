@@ -1,0 +1,99 @@
+--- a/src/config.rs
++++ b/src/config.rs
+@@ -164,7 +164,19 @@
+     match input {
+         "~" => home.into(),
+         _ if input.starts_with("~/") => {
+-            crate::lexical_absolute(&home.join(input[2..].trim_start_matches('/')))
++            let suffix = &input[2..];
++            let joined = crate::lexical_absolute(&home.join(suffix.trim_start_matches('/')));
++            // The release's POSIX path.join preserves a final slash. This
++            // distinction matters if the configured audit target is a file.
++            #[cfg(unix)]
++            if suffix.ends_with('/')
++                || (suffix.is_empty() && home.as_os_str().as_encoded_bytes().ends_with(b"/"))
++            {
++                let mut with_separator = joined;
++                with_separator.push("");
++                return with_separator;
++            }
++            joined
+         }
+         _ => PathBuf::from(input),
+     }
+@@ -196,16 +208,29 @@
+     }
+     let text = out.to_string_lossy();
+     let normalized = if text.is_empty() { "." } else { &text };
++    // The POSIX release strips trailing slashes and backslashes, but
++    // never the absolute root itself. On POSIX a backslash is otherwise
++    // literal text; keep the original configured path in the output.
+     let stripped = normalized.trim_end_matches(['/', '\\']);
++    #[cfg(unix)]
++    return if stripped.is_empty() && normalized.starts_with('/') {
++        "/".into()
++    } else {
++        stripped.into()
++    };
++    #[cfg(not(unix))]
+     let key = if stripped.is_empty() || out.parent().is_none() && out.has_root() {
+         normalized
+     } else {
+         stripped
+     };
+-    if cfg!(windows) {
+-        key.to_lowercase()
+-    } else {
+-        key.into()
++    #[cfg(not(unix))]
++    {
++        if cfg!(windows) {
++            key.to_lowercase()
++        } else {
++            key.into()
++        }
+     }
+ }
+ 
+@@ -305,6 +330,41 @@
+     }))
+ }
+ 
++#[cfg(all(test, unix))]
++mod posix_config_path_tests {
++    use super::*;
++
++    #[test]
++    fn home_join_keeps_the_users_explicit_directory_shape() {
++        let out = normalize(
++            &json!({"stateDir":"~/relay/","auditLogPath":"~/relay/audit.jsonl/"}),
++            Path::new("/home/example"),
++            Path::new("/cwd"),
++        )
++        .unwrap();
++        assert_eq!(out["stateDir"], "/home/example/relay/");
++        assert_eq!(out["auditLogPath"], "/home/example/relay/audit.jsonl/");
++        let stable = normalize(&out, Path::new("/home/example"), Path::new("/cwd")).unwrap();
++        assert_eq!(stable, out);
++    }
++
++    #[test]
++    fn workspace_dedup_preserves_only_the_first_stock_equivalent_spelling() {
++        let out = normalize(
++            &json!({"workspaces":{"example":{"path":"/base","sourcePaths":[
++                "/base/./","/\\","/","x\\","x","\\","\\\\","./","../files","other/../../files"
++            ]}}}),
++            Path::new("/home/example"),
++            Path::new("/cwd"),
++        )
++        .unwrap();
++        assert_eq!(
++            out["workspaces"]["example"]["sourcePaths"],
++            json!(["/base", "/\\", "x\\", "\\", "./", "../files"])
++        );
++    }
++}
++
+ #[cfg(unix)]
+ mod persisted {
+     use super::*;

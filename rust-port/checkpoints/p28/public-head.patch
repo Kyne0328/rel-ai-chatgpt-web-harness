@@ -1,0 +1,46 @@
+--- a/app-service/src/bin/relai-service.rs
++++ b/app-service/src/bin/relai-service.rs
+@@ -1170,12 +1170,29 @@
+                 .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+             return response;
+         }
+-        if req.method() != Method::GET {
++        if req.method() == Method::HEAD && public_head_target(req.uri()) {
++            // Preserve the tagged public GET's status and metadata without
++            // consuming dashboard setup or running a private GET handler.
++            let mut response = route(&app, req).await;
++            *response.body_mut() = axum::body::Body::empty();
++            response
++        } else if req.method() != Method::GET {
+             locked_response(StatusCode::METHOD_NOT_ALLOWED, "Method not available.")
+         } else {
+             route(&app, req).await
+         }
+     }
++}
++
++fn public_head_target(uri: &axum::http::Uri) -> bool {
++    let path = uri.path();
++    (path == "/health" && uri.query().is_none()) || public_asset_path(path).is_some()
++}
++
++fn public_asset_path(path: &str) -> Option<&str> {
++    path.strip_prefix("/public/")
++        .or_else(|| path.strip_prefix("/assets/").map(|_| &path[1..]))
++        .or((path == "/favicon.ico").then_some("assets/favicon.ico"))
+ }
+ 
+ async fn route(app: &Dashboard, req: Request) -> Response {
+@@ -1187,11 +1204,7 @@
+             .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+         return response;
+     }
+-    if let Some(asset) = path
+-        .strip_prefix("/public/")
+-        .or_else(|| path.strip_prefix("/assets/").map(|_| &path[1..]))
+-        .or((path == "/favicon.ico").then_some("assets/favicon.ico"))
+-    {
++    if let Some(asset) = public_asset_path(path) {
+         return asset_response(app, asset);
+     }
+ 

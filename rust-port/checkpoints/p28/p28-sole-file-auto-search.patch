@@ -1,0 +1,111 @@
+--- a/app-service/src/repo_read.rs
++++ b/app-service/src/repo_read.rs
+@@ -256,8 +256,14 @@
+     #[cfg(target_os = "linux")]
+     pub(crate) fn released_search_tool(&self, connector: bool) -> Value {
+         let base = crate::released_search::tool();
+-        let base = if !connector && self.single_context_path().is_some() {
+-            crate::released_search_batch::tool(crate::released_search_context::tool(base), false)
++        let base = if let Some(path) = self.single_context_path().filter(|_| !connector) {
++            let scoped =
++                crate::released_search_batch::tool(crate::released_search_context::tool(base), false);
++            if crate::released_search_context::single_auto_available(path) {
++                crate::released_search_context::single_auto_tool(scoped)
++            } else {
++                scoped
++            }
+         } else if !connector && crate::released_search_batch::multi_available(&self.paths) {
+             let compact = crate::released_search_batch::tool(base, true);
+             if crate::released_search_context::multi_available(&self.paths) {
+@@ -318,15 +324,19 @@
+                 })
+             });
+         }
++        use crate::released_search_context as context;
+         if (args.get("mode").and_then(Value::as_str) == Some("context")
+-            || (!connector && crate::released_search_context::multi_available(&self.paths)
+-                && crate::released_search_context::auto_request(args)))
++            || (!connector
++                && context::auto_request(args)
++                && (context::multi_available(&self.paths)
++                    || self
++                        .single_context_path()
++                        .is_some_and(context::single_auto_available))))
+             && args.get("ignoreCase") != Some(&Value::Bool(true))
+         {
+             if connector {
+                 return Err(released_search::REFUSED);
+             }
+-            use crate::released_search_context as context;
+             if context::multi_available(&self.paths) {
+                 return context::call_multiple(args, &self.alias, &self.paths, |path, remaining| {
+                     let ceiling = (*remaining).min(context::MAX_FILE_BYTES);
+--- a/app-service/src/released_search_context.rs
++++ b/app-service/src/released_search_context.rs
+@@ -45,6 +45,43 @@
+     base
+ }
+ 
++/// Add one auto branch without changing existing sole-file compact/batch or
++/// explicit-context requests. Omitted mode is auto only with no context options.
++pub(crate) fn single_auto_tool(mut base: Value) -> Value {
++    let existing = base["inputSchema"].clone();
++    let mut props = existing["properties"].clone();
++    props["mode"] = json!({"type":"string","enum":["compact","context","auto"]});
++    let mut auto_props = props.clone();
++    auto_props
++        .as_object_mut()
++        .expect("known search properties")
++        .remove("queries");
++    auto_props["mode"] = json!({"type":"string","const":"auto"});
++    auto_props["pattern"]["pattern"] = json!(r"^[ -~]+$");
++    auto_props["ignoreCase"] = json!({"type":"boolean","const":false});
++    auto_props["glob"]["maxLength"] = json!(256);
++    let automatic = json!({"type":"object","additionalProperties":false,
++        "required":["workspace","pattern","fixed"],"properties":auto_props,
++        "allOf":[{"if":{"not":{"required":["mode"]}},
++            "then":{"not":{"anyOf": GROUP_FLAGS.iter().copied()
++               .chain(OPTIONS.iter().skip(1).map(|(name, ..)|*name))
++               .map(|name|json!({"required":[name]})).collect::<Vec<_>>()}}}]});
++    base["inputSchema"] = json!({"type":"object","additionalProperties":false,
++        "properties":props,"oneOf":[existing,automatic]});
++    if let Some(description) = base["description"].as_str() {
++        base["description"] = json!(format!(
++            "{description} On one ordinary local file, mode:auto (or omit mode and all context options) searches only the existing grant. Omit glob or use the exact granted label. It returns focused context for 1–20 fully observed printable-ASCII literal matches and compact output for no matches. Use explicit compact/context if results are broader or unsupported."
++        ));
++    }
++    base
++}
++
++pub(crate) fn single_auto_available(path: &str) -> bool {
++    path.len() <= 256
++        && crate::released_search::literal_file_selector(path)
++        && crate::released_read::ordinary_navigation_label(path)
++}
++
+ /// Compose a separate explicit context branch with the original compact
+ /// schema unchanged. Compact-batch maxBytes and legacy text constraints retain
+ /// their own meaning; a context call can never enter the compact queries lane.
+@@ -221,11 +258,20 @@
+     path: &str,
+     read: impl FnOnce() -> io::Result<Vec<u8>>,
+ ) -> Result<Value, &'static str> {
+-    if args.get("glob").and_then(Value::as_str) != Some(path) {
++    let automatic = auto_request(args);
++    if automatic {
++        if !single_auto_available(path)
++            || args
++                .get("glob")
++                .is_some_and(|selector| selector.as_str() != Some(path))
++        {
++            return Err(REFUSED);
++        }
++    } else if args.get("glob").and_then(Value::as_str) != Some(path) {
+         return Err(REFUSED);
+     }
+     let mut read = Some(read);
+-    call_scoped(args, alias, &[path], false, |_| {
++    call_scoped(args, alias, &[path], automatic, |_| {
+         read.take().expect("one admitted exact file")()
+     })
+ }
