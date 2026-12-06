@@ -50,16 +50,21 @@ pub(crate) fn local_typescript_path(paths: &BTreeSet<String>) -> Option<&str> {
                 && crate::released_read::ordinary_navigation_label(path)
                 && !path.split('/').any(|part| part.starts_with('.'))
                 && path.rsplit('/').next().is_some_and(|leaf| {
-                    leaf.strip_suffix(".d.ts")
+                    leaf.strip_suffix(".ts")
                         .is_some_and(|stem| !stem.is_empty())
                 })
         })
 }
 
-pub(crate) fn local_typescript_tool() -> Value {
+pub(crate) fn local_typescript_tool(path: &str) -> Value {
+    let description = if path.ends_with(".d.ts") {
+        "Locate one exact top-level interface or type alias in the sole explicitly granted visible TypeScript declaration file (.d.ts). A supported declaration-only file is required. Returns only declaration positions and file identity; no source, member or type data, language server, or other files."
+    } else {
+        "Locate one exact top-level interface or type alias in the sole explicitly granted visible TypeScript .ts file. The entire file must use the supported interface and type alias syntax only; no imports or value declarations. Returns only declaration positions and file identity; no source, member or type data, language server, or other files."
+    };
     json!({
         "name":NAME,"title":"Inspect Code Relationships",
-        "description":"Locate one exact top-level interface or type alias in the sole explicitly granted visible TypeScript declaration file (.d.ts). A supported declaration-only file is required. Returns only declaration positions and file identity; no source, member or type data, language server, or other files.",
+        "description":description,
         "inputSchema":{"type":"object","additionalProperties":false,
             "required":["workspace","action","symbol"],
             "properties":{"workspace":{"type":"string"},"action":{"type":"string","const":"symbol"},
@@ -448,8 +453,12 @@ pub(crate) fn call_local_typescript(
         return Err(DTS_REFUSED);
     }
     let source = std::str::from_utf8(&bytes).map_err(|_| DTS_REFUSED)?;
-    let declaration = crate::typescript_declaration_preview::local_symbol_row(source, symbol)
-        .ok_or(DTS_REFUSED)?;
+    // Plain .ts does not admit even inert value declarations as siblings.
+    // The established .d.ts route keeps its original declaration dialect.
+    let types_only = !path.ends_with(".d.ts");
+    let declaration =
+        crate::typescript_declaration_preview::local_symbol_row(source, symbol, types_only)
+            .ok_or(DTS_REFUSED)?;
     Ok(json!({
         "isError":false,
         "content":[{"type":"text","text":"Located one matching TypeScript declaration in the explicitly granted file. No source or type data is returned."}],

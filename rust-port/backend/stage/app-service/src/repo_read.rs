@@ -473,10 +473,10 @@ impl ReadGrant {
             self.released_search_tool(connector),
         ];
         #[cfg(any(feature = "inspect-preview", feature = "released-rust-symbol"))]
-        if !connector && self.local_typescript_symbol_available() {
+        if !connector && let Some(path) = crate::released_symbol::local_typescript_path(&self.paths) {
             return tools
                 .into_iter()
-                .chain(std::iter::once(crate::released_symbol::local_typescript_tool()))
+                .chain(std::iter::once(crate::released_symbol::local_typescript_tool(path)))
                 .collect();
         }
         #[cfg(any(feature = "inspect-preview", feature = "released-rust-symbol"))]

@@ -58,6 +58,7 @@ pub(crate) fn tool(architecture: Option<Value>) -> Value {
         "impact: report one direct first-line named ESM import (one binding, optionally renamed with as) from the exact pregranted sibling JavaScript file. Supply one granted seed in paths and maxDepth:1. No transitive resolution, graph, execution, or source excerpts.",
         " Also recognizes one explicit first-line named re-export (one binding, optionally renamed with as) of the same exact pregranted sibling.",
         " Also recognizes a single first-line default import of the same exact pregranted sibling, with a terminating semicolon.",
+        " Also recognizes a single first-line namespace import of the same exact pregranted sibling, with a terminating semicolon.",
     );
     let base = architecture.is_some();
     let mut t = architecture.unwrap_or_else(|| json!({
@@ -196,6 +197,21 @@ fn default_import_match(line: &[u8], target_leaf: &str) -> bool {
     identifier(binding) && literal_sibling_target(tail) == Some(target_leaf)
 }
 
+fn namespace_import_match(line: &[u8], target_leaf: &str) -> bool {
+    let Some((binding, tail)) = std::str::from_utf8(line)
+        .ok()
+        .and_then(|line| keyword(trim(line), "import"))
+        .and_then(|clause| keyword(clause, "*"))
+        .and_then(|clause| keyword(clause, "as"))
+        .and_then(|clause| clause.split_once([' ', '\t']))
+    else {
+        return false;
+    };
+    // A lone namespace binding evidences only the same literal file edge.
+    // It does not resolve the namespace or any of its members.
+    identifier(binding) && literal_sibling_target(tail) == Some(target_leaf)
+}
+
 fn reexport_match(line: &[u8], target_leaf: &str) -> bool {
     source_clause(line, target_leaf, "export").is_some_and(single_named_binding)
 }
@@ -276,6 +292,13 @@ pub(crate) fn call(
             "importerFilenameOnly",
             "One direct literal default import in the exact granted file pair. Use this as a review hint, not full project impact.",
             "Review the shown direct default import. No other files or runtime relationships were inspected.",
+        )
+    } else if namespace_import_match(&header, leaf) {
+        (
+            "firstLineLiteralNamespaceImport",
+            "importerFilenameOnly",
+            "One direct literal namespace import in the exact granted file pair. Use this as a review hint, not full project impact.",
+            "Review the shown direct namespace import. No other files or runtime relationships were inspected.",
         )
     } else if reexport_match(&header, leaf) {
         (
@@ -381,6 +404,56 @@ mod tests {
         assert_eq!((seed_reads, prefix_reads), (1, 1));
         let data = &reply["structuredContent"];
         assert_eq!(data["observation"], "firstLineLiteralDefaultImport");
+        assert_eq!(data["sourceReturned"], false);
+        assert_eq!(
+            data["importEdges"],
+            json!([{"from":"src/view.test.js","to":"src/lib.js"}])
+        );
+    }
+
+    #[test]
+    fn terminated_namespace_import_is_impact_only_and_keeps_exact_held_paths() {
+        let header = b"import\t*\tas\tlocal\tfrom\t'./lib.js';";
+        assert!(namespace_import_match(header, "lib.js"));
+        assert!(!namespace_import_match(header, "other.js"));
+        assert!(named_literal(header, "lib.js").is_none());
+        assert!(!literal_match(header, "lib.js"));
+        assert!(!default_import_match(header, "lib.js"));
+        assert!(!reexport_match(header, "lib.js"));
+        for invalid in [
+            b"import * as local from './lib.js'".as_slice(),
+            b"import named, * as local from './lib.js';",
+            b"import * as local, { member } from './lib.js';",
+            b"import * from './lib.js';",
+            b"import * as return from './lib.js';",
+            b"import * as local from './lib';",
+            b"import * as local from './lib.js' with { type: 'json' };",
+        ] {
+            assert!(!namespace_import_match(invalid, "lib.js"));
+        }
+        let paths = BTreeSet::from(["src/lib.js".into(), "src/view.test.js".into()]);
+        let req = json!({"workspace":"w","action":ACTION,"paths":["src/lib.js"],"maxDepth":1});
+        let mut seed_reads = 0;
+        let mut prefix_reads = 0;
+        let reply = call(
+            req.as_object().unwrap(),
+            "w",
+            &paths,
+            |p| {
+                assert_eq!(p, "src/lib.js");
+                seed_reads += 1;
+                true
+            },
+            |p| {
+                assert_eq!(p, "src/view.test.js");
+                prefix_reads += 1;
+                Some(header.to_vec())
+            },
+        )
+        .unwrap();
+        assert_eq!((seed_reads, prefix_reads), (1, 1));
+        let data = &reply["structuredContent"];
+        assert_eq!(data["observation"], "firstLineLiteralNamespaceImport");
         assert_eq!(data["sourceReturned"], false);
         assert_eq!(
             data["importEdges"],

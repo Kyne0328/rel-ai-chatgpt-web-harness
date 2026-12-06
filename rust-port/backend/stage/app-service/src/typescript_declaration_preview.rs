@@ -595,18 +595,19 @@ fn project(text: &str) -> Result<(Vec<Value>, usize), &'static str> {
 // Select one closed top-level interface/type from existing declaration-only
 // facts. This pure helper does not know about grants, acquire descriptors,
 // reuse a preview credential, or return any sibling or source information.
-pub(crate) fn local_symbol_row(text: &str, symbol: &str) -> Option<Value> {
+pub(crate) fn local_symbol_row(text: &str, symbol: &str, types_only: bool) -> Option<Value> {
     let (rows, omitted_signatures) = project(text).ok()?;
+    let is_type_declaration =
+        |row: &Value| matches!(row["kind"].as_str(), Some("interface" | "type"));
     // No uniqueness claim when another declaration category was omitted.
-    if omitted_signatures != 0 {
+    // On plain .ts, require every parsed declaration to be type-only.
+    if omitted_signatures != 0 || (types_only && !rows.iter().all(is_type_declaration)) {
         return None;
     }
     let mut matches = rows.into_iter().filter(|row| row["name"] == symbol);
     let hit = matches.next()?;
-    (matches.next().is_none()
-        && hit["qualifiedName"] == symbol
-        && matches!(hit["kind"].as_str(), Some("interface" | "type")))
-    .then_some(hit)
+    (matches.next().is_none() && hit["qualifiedName"] == symbol && is_type_declaration(&hit))
+        .then_some(hit)
 }
 
 pub(crate) fn call(
