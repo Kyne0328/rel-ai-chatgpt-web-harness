@@ -89,7 +89,7 @@ pub(crate) fn tool(architecture: Option<Value>) -> Value {
 pub(crate) fn typescript_tool(architecture: Option<Value>) -> Value {
     impact_tool(
         architecture,
-        "impact: report one direct first-line named ESM import (one to four distinct value bindings, optionally renamed with as), default import, or namespace import from the exact pregranted sibling .ts file. Also recognizes a first-line side-effect import as a file dependency without executing it. A single named re-export (optionally renamed with as) or a plain or namespace star re-export reports only a direct file dependency, not exported members. Require the literal .ts suffix, a terminating semicolon, one granted seed in paths and maxDepth:1. No type-only imports or re-exports, module resolution, graph, execution, or source excerpts.",
+        "impact: report one direct first-line named ESM import (one to four distinct value bindings, optionally renamed with as), default import, or namespace import from the exact pregranted sibling .ts file. Also recognizes a first-line side-effect import as a file dependency without executing it. A named re-export (one to four distinct value bindings, optionally renamed with as) or a plain or namespace star re-export reports only a direct file dependency, not exported members. Require the literal .ts suffix, a terminating semicolon, one granted seed in paths and maxDepth:1. No type-only imports or re-exports, module resolution, graph, execution, or source excerpts.",
     )
 }
 
@@ -232,8 +232,8 @@ fn typescript_named_clause(line: &[u8], target_leaf: &str, statement: &str) -> b
     })
 }
 
-fn typescript_grouped_named_import(line: &[u8], target_leaf: &str) -> bool {
-    let Some(clause) = source_clause(line, target_leaf, "import") else {
+fn typescript_grouped_named_clause(line: &[u8], target_leaf: &str, statement: &str) -> bool {
+    let Some(clause) = source_clause(line, target_leaf, statement) else {
         return false;
     };
     let clause = clause.strip_suffix(',').unwrap_or(clause);
@@ -299,7 +299,7 @@ fn typescript_import_observation(line: &[u8], target_leaf: &str) -> Option<&'sta
     }
     if typescript_named_import_match(line, target_leaf) {
         Some("firstLineLiteralTypeScriptNamedImport")
-    } else if typescript_grouped_named_import(line, target_leaf) {
+    } else if typescript_grouped_named_clause(line, target_leaf, "import") {
         Some("firstLineLiteralTypeScriptGroupedNamedImport")
     } else if default_import_match(line, target_leaf) {
         Some("firstLineLiteralTypeScriptDefaultImport")
@@ -411,7 +411,14 @@ pub(crate) fn call(
     }
     let header = first_line(importer).ok_or(refused)?;
     let leaf = names(seed).1;
-    let (observation, test_basis, summary, next) = if typescript && typescript_named_clause(&header, leaf, "export") {
+    let (observation, test_basis, summary, next) = if typescript && typescript_grouped_named_clause(&header, leaf, "export") {
+        (
+            "firstLineLiteralTypeScriptGroupedNamedReexport",
+            "reexporterFilenameOnly",
+            "One direct literal TypeScript grouped named re-export in the exact granted file pair. Its exported bindings were not resolved.",
+            "Review the direct file dependency. No exported members or transitive relationships were resolved.",
+        )
+    } else if typescript && typescript_named_clause(&header, leaf, "export") {
         (
             "firstLineLiteralTypeScriptNamedReexport",
             "reexporterFilenameOnly",
@@ -875,8 +882,8 @@ mod tests {
             "import { pigment, shade } from './palette.ts';",
             "import { pigment as hue, shade, tint as tone, level, } from './palette.ts';",
         ] {
-            assert!(typescript_grouped_named_import(header.as_bytes(), "palette.ts"));
-            assert!(!typescript_grouped_named_import(header.as_bytes(), "other.ts"));
+            assert!(typescript_grouped_named_clause(header.as_bytes(), "palette.ts", "import"));
+            assert!(!typescript_grouped_named_clause(header.as_bytes(), "other.ts", "import"));
         }
         for header in [
             "import { pigment, } from './palette.ts';",
@@ -890,7 +897,26 @@ mod tests {
             "import { pigment, shade } from './palette.ts'",
             "export { pigment, shade } from './palette.ts';",
         ] {
-            assert!(!typescript_grouped_named_import(header.as_bytes(), "palette.ts"), "{header}");
+            assert!(!typescript_grouped_named_clause(header.as_bytes(), "palette.ts", "import"), "{header}");
+        }
+    }
+
+    #[test]
+    fn typescript_grouped_named_reexport_reuses_exact_value_list_boundaries() {
+        for header in [
+            "export { pigment, shade } from './palette.ts';",
+            "export { pigment as tone, shade as outline, level, tint, } from './palette.ts';",
+        ] {
+            assert!(typescript_grouped_named_clause(header.as_bytes(), "palette.ts", "export"));
+            assert!(!typescript_grouped_named_clause(header.as_bytes(), "other.ts", "export"));
+        }
+        for header in [
+            "export type { Pigment, Shade } from './palette.ts';",
+            "export { pigment, type Shade } from './palette.ts';",
+            "export { pigment as shadow, shade as shadow } from './palette.ts';",
+            "export { pigment, shade } from '../palette.ts';",
+        ] {
+            assert!(!typescript_grouped_named_clause(header.as_bytes(), "palette.ts", "export"), "{header}");
         }
     }
 

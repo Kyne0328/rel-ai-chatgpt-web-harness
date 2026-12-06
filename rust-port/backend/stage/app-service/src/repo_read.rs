@@ -272,6 +272,11 @@ impl ReadGrant {
             }
         } else if !connector && crate::released_search_batch::multi_available(&self.paths) {
             let compact = crate::released_search_batch::tool(base, true);
+            let compact = if self.paths.len() == 2 {
+                crate::released_search_batch::exact_pair_tool(compact)
+            } else {
+                compact
+            };
             if crate::released_search_context::multi_available(&self.paths) {
                 crate::released_search_context::multi_tool(compact, self.paths.len() == 2)
             } else {

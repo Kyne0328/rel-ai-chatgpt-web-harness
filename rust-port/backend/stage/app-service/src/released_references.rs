@@ -314,14 +314,14 @@ impl Inspect<'_> {
         Some(())
     }
 
-    // In an ordinary visible single-file Hover only, `self::name` spells
+    // In an ordinary single-file Definition or Hover, `self::name` spells
     // the current module, not another hierarchy to inspect. Admit only the
     // exact selected terminal token; reject every other qualified spelling.
     fn hit_path(&mut self, path: &syn::Path, role: Role) -> Option<()> {
         if let Some(ident) = simple_ident(path) {
             return self.hit(ident, role);
         }
-        if self.mode != ObservationMode::LocalHover
+        if !matches!(self.mode, ObservationMode::LocalDefinition | ObservationMode::LocalHover)
             || self.selected_parameter.is_some()
             || path.leading_colon.is_some()
             || path.segments.len() != 2
@@ -1424,9 +1424,23 @@ mod definition_tests {
         let qualified = crate_visible.replace("*/ chosen()", "*/ self::chosen()");
         let mut use_terminal = input.clone();
         use_terminal["column"] = json!(column + 6);
+        let selected = anchored_call(
+            use_terminal.as_object().unwrap(),
+            "owned",
+            &grant,
+            |_| true,
+            |_| Ok(qualified.as_bytes().to_vec()),
+        )
+        .unwrap();
+        assert_eq!(
+            selected["structuredContent"]["anchor"],
+            json!({"path":path,"line":2,"column":column + 6,"classification":"call"})
+        );
+        assert_eq!(selected["structuredContent"]["definitions"][0]["line"], 1);
+        assert!(selected["structuredContent"].get("structuralHover").is_none());
         assert_eq!(
             anchored_call(
-                use_terminal.as_object().unwrap(),
+                input.as_object().unwrap(),
                 "owned",
                 &grant,
                 |_| true,

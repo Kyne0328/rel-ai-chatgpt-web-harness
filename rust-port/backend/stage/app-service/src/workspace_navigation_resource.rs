@@ -76,16 +76,21 @@ impl Resource {
 // observed output labels. Keep the previous order for any other page.
 fn sort_release_tree_labels(files: &mut [&String]) {
     if !files.iter().all(|path| {
-        path.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte,b'_'|b'-'|b'.'|b'/'))
+        path.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b' ' | b'_' | b'-' | b'.' | b'/')
+        }) && path
+            .split('/')
+            .all(|part| !part.starts_with(' ') && !part.ends_with(' '))
     }) {
         return;
     }
 
     fn primary(byte: u8) -> u8 {
         match byte {
-            b'_' => 0,
-            b'-' => 1,
-            b'.' => 2,
+            b' ' => 0,
+            b'_' => 1,
+            b'-' => 2,
+            b'.' => 3,
             other => other.to_ascii_lowercase(),
         }
     }
@@ -382,9 +387,30 @@ mod tests {
         assert_eq!(inspect["tree"]["files"], expected);
         assert_eq!(tree["coverage"], "explicitFileGrantMetadata");
 
-        let fallback = labels.into_iter().chain(["notes with spaces.md".into()]).collect::<BTreeSet<_>>();
+        let fallback = labels.into_iter().chain(["notes café.md".into()]).collect::<BTreeSet<_>>();
         let tree = decode(&read("demo", &fallback, &Resource::Tree.uri("demo"), |_| Some(32)).unwrap());
         assert_eq!(tree["files"], json!(fallback.into_iter().collect::<Vec<_>>()));
+    }
+
+    #[test]
+    fn both_resources_order_interior_spaces_without_reobserving_labels() {
+        let alias = "demo";
+        let labels = fixture(&["Cargo.toml", "docs/a heading.md", "docs/B heading.md",
+            "docs/ref guide/a-1.md", "docs/ref guide/a_1.md", "docs/.env"]);
+        for mode in [Resource::Tree, Resource::Inspect] {
+            let mut observed = Vec::new();
+            let wire = read(alias, &labels, &mode.uri(alias), |path| {
+                observed.push(path.to_owned());
+                Some(32)
+            }).unwrap();
+            let outer = decode(&wire);
+            let tree = if mode == Resource::Tree { &outer } else { &outer["tree"] };
+            assert_eq!(tree["files"], json!(["Cargo.toml", "docs/a heading.md", "docs/B heading.md",
+                "docs/ref guide/a_1.md", "docs/ref guide/a-1.md"]));
+            assert_eq!(tree["complete"], false);
+            assert_eq!(observed, ["Cargo.toml", "docs/B heading.md", "docs/a heading.md",
+                "docs/ref guide/a-1.md", "docs/ref guide/a_1.md"]);
+        }
     }
 
     #[test]

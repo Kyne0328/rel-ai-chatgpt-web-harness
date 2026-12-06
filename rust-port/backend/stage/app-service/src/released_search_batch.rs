@@ -105,6 +105,33 @@ pub(crate) fn tool(mut base: Value, multiple: bool) -> Value {
     base
 }
 
+pub(crate) fn exact_pair_tool(mut base: Value) -> Value {
+    if let Some(description) = base["description"].as_str() {
+        base["description"] = json!(description.replace("No wildcard or directory selector.", "With exactly two portable grants, a literal directory prefix ending in /** may select exactly one of those stored labels. Other glob grammars are unsupported."));
+    }
+    base["inputSchema"]["allOf"][0]["then"]["properties"]["glob"]["pattern"] =
+        json!(r"^[A-Za-z0-9_. -]+(/[A-Za-z0-9_. -]+)*(/\*\*)?$");
+    base
+}
+
+fn select_folder<'a>(granted: &'a BTreeSet<String>, selector: &str) -> Option<&'a String> {
+    let prefix = selector.strip_suffix("/**")?;
+    if granted.len() != 2
+        || selector.len() > MAX_PATH_BYTES
+        || !crate::released_search::literal_file_selector(prefix)
+        || !portable(prefix)
+    {
+        return None;
+    }
+    let mut matching = granted.iter().filter(|label| {
+        label
+            .strip_prefix(prefix)
+            .is_some_and(|suffix| suffix.starts_with('/'))
+    });
+    let one = matching.next()?;
+    matching.next().is_none().then_some(one)
+}
+
 fn checked_pattern(v: &Value, fold: bool) -> Option<&str> {
     let s = v.as_str()?;
     (!s.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
@@ -157,7 +184,13 @@ pub(crate) fn call(
     }
     let paths = match args.get("glob") {
         Some(glob) => {
-            let path = granted.get(glob.as_str().ok_or(REFUSED)?).ok_or(REFUSED)?;
+            let selector = glob.as_str().ok_or(REFUSED)?;
+            // Selection only inspects already-held labels; the existing
+            // eligible member and stable-file checks still apply.
+            let path = granted
+                .get(selector)
+                .or_else(|| select_folder(granted, selector))
+                .ok_or(REFUSED)?;
             if !eligible(path) || (granted.len() != 1 && !eligible_exact_member(granted, path)) {
                 return Err(REFUSED);
             }
