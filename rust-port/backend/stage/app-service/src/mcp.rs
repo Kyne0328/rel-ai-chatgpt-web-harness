@@ -280,6 +280,22 @@ pub(crate) fn dispatch_release_http(
     dispatch_with_mode(message, cfg, id, grant, true, true)
 }
 
+// Match the tagged list order of the already-selected ordinary stdio tools.
+// Unknown future rows retain their original display order; this is not a catalog.
+#[cfg(target_os = "linux")]
+fn order_released_stdio_tools(tools: &mut [Value]) {
+    let rank = |item: &Value| match item["name"].as_str() {
+        Some("relai_snapshot") => Some(0),
+        Some("relai_read") => Some(1),
+        Some("relai_search") => Some(2),
+        Some("relai_inspect") => Some(3),
+        _ => None,
+    };
+    if tools.iter().all(|item| rank(item).is_some()) {
+        tools.sort_by_key(rank);
+    }
+}
+
 fn dispatch_with_mode(
     message: &Value,
     cfg: &Value,
@@ -316,7 +332,13 @@ fn dispatch_with_mode(
         }
         #[cfg(target_os = "linux")]
         "tools/list" if release => {
-            json!({"tools":grant.map(|g|g.released_tools(connector)).unwrap_or_default()})
+            let mut tools = grant
+                .map(|g| g.released_tools(connector))
+                .unwrap_or_default();
+            if !connector {
+                order_released_stdio_tools(&mut tools);
+            }
+            json!({"tools":tools})
         }
         #[cfg(target_os = "linux")]
         "tools/call" if release => {
@@ -533,6 +555,23 @@ mod identity_tests {
         );
         assert_eq!(local, dispatch(true, true));
         assert!(dispatch(false, false)["result"]["capabilities"].get("experimental").is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn released_ordinary_stdio_tool_order_only_reorders_selected_rows() {
+        let read = json!({"name":"relai_read","retained":"read"});
+        let snapshot = json!({"name":"relai_snapshot","retained":"snapshot"});
+        let search = json!({"name":"relai_search","retained":"search"});
+        let inspect = json!({"name":"relai_inspect","retained":"inspect"});
+        let mut tools = [read.clone(), snapshot.clone(), search.clone(), inspect.clone()];
+        order_released_stdio_tools(&mut tools);
+        assert_eq!(tools, [snapshot.clone(), read.clone(), search, inspect]);
+        let mut unrelated = [read, json!({"name":"future-kind"}), snapshot];
+        let original = unrelated.clone();
+        order_released_stdio_tools(&mut unrelated);
+        assert_eq!(unrelated, original);
+        order_released_stdio_tools(&mut []);
     }
 
     #[test]

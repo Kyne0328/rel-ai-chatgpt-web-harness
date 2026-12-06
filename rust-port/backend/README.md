@@ -64,3 +64,8 @@ See [P36 backend verification](../checkpoints/p36) and the
 The Inspect smoke checks one known top-level Rust declaration through
 ordinary stdio. The optional HTTP transport smoke checks the declared HEAD
 lengths of matching public assets. See [P37 verification](../checkpoints/p37).
+
+For an end-to-end stdio check, run
+`python3 rust-port/backend/tests/backend-workflow-smoke.py /path/to/relai-service`.
+The [P38 notes](../checkpoints/p38) also cover a clean profile restart and
+the read-only configuration Doctor.

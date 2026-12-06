@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""Compare positive display metadata for implemented read-only tool families."""
+import argparse,copy,hashlib,json,pathlib,subprocess,tempfile
+D=pathlib.Path(__file__).resolve().parent; P=D.parent; M=P.parent/'relai-rust-migration'
+parser=argparse.ArgumentParser(description=__doc__)
+for k in ('tag','stock','node','prior','candidate'):parser.add_argument('--'+k,type=pathlib.Path)
+parser.add_argument('--prior-sha256')
+parser.add_argument('--candidate-sha256')
+parser.add_argument('service',nargs='?',type=pathlib.Path,help='candidate (legacy local invocation)')
+parser.add_argument('sha256',nargs='?',help='candidate SHA-256 (legacy local invocation)')
+a=parser.parse_args()
+tag=(a.tag or M/'baseline-1.3.0').resolve(strict=True)
+stock=(a.stock or M/'baseline-run').resolve(strict=True)
+node=(a.node or M/'.toolchain/node-v26.8.2-linux-x64/bin/node').resolve(strict=True)
+prior=(a.prior or P/'p37-linked/relai-service').resolve(strict=True)
+assert not ((a.candidate or a.candidate_sha256) and (a.service or a.sha256))
+assert a.prior is None or a.prior_sha256
+pin=a.prior_sha256 or (P/'p37-linked/SERVICE.sha256').read_text().strip()
+selected=a.service or a.candidate
+expected=a.sha256 or a.candidate_sha256
+assert (selected is None)==(expected is None)
+candidate=selected.resolve(strict=True) if selected is not None else None
+commit='d3fe775b8f61d858c6e205fba970bc4a21f43376'
+assert subprocess.check_output(['/usr/bin/git','-C',tag,'rev-parse','HEAD'],text=True).strip()==commit
+assert subprocess.check_output([node,'--version'],text=True).strip()=='v26.8.2'
+for f in ['bin/rel-ai-mcp.js','src/server.ts','src/core/mcp-runtime.ts','src/mcpServer.ts','src/tools/schema.ts','src/mcp/transportFallback.ts','package-lock.json']:
+    assert subprocess.check_output(['/usr/bin/git','-C',tag,'show','HEAD:'+f])==(stock/f).read_bytes(),f
+PORTABLE=('relai_inspect','relai_read','relai_search','relai_snapshot')
+meta={'io.modelcontextprotocol/protocolVersion':'2026-07-28',
+      'io.modelcontextprotocol/clientInfo':{'name':'p38-readonly-metadata','version':'1'},
+      'io.modelcontextprotocol/clientCapabilities':{}}
+requests=[
+    {'jsonrpc':'2.0','id':'catalog','method':'tools/list','params':{'_meta':meta}},
+    {'jsonrpc':'2.0','id':'cursor','method':'tools/list','params':{'_meta':meta,'cursor':'synthetic-order-check'}},
+    {'jsonrpc':'2.0','id':'discovery','method':'server/discover','params':{'_meta':meta}},
+    {'jsonrpc':'2.0','id':'resources','method':'resources/list','params':{'_meta':meta}},
+]
+def sha(p):
+    with p.open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
+assert sha(prior)==pin
+if candidate:assert sha(candidate)==expected
+def run(binary,is_stock,grant):
+    with tempfile.TemporaryDirectory(prefix='relai-p38-readonly-catalog-') as raw:
+        home=pathlib.Path(raw); cfg=home/'config.json'; tree=home/'project'; tree.mkdir(mode=0o700)
+        (tree/'sample.txt').write_text('local fixture\n')
+        (tree/'lib.rs').write_text('pub fn fixture() {}\n')
+        (tree/'Cargo.toml').write_text('[package]\nname="fixture"\nversion="0.1.0"\n')
+        cfg.write_text(json.dumps({'stateDir':str(home/'state'),'workspaces':{'readonly':{'path':str(tree)}},
+            'telemetry':{'usageReportingEnabled':False,'diagnosticsEnabled':False,'endpoint':''}})+'\n')
+        cfg.chmod(0o600)
+        env=dict(PATH='/usr/bin:/bin',HOME=raw,XDG_CONFIG_HOME=raw,XDG_DATA_HOME=raw,XDG_STATE_HOME=raw,
+            REL_AI_MCP_STATE_DIR=str(home/'state'),REL_AI_MCP_CONFIG=str(cfg),REL_AI_OFFICIAL_BUILD='0',
+            REL_AI_MCP_ISOLATED='1',REL_AI_MCP_DISABLE_UPDATE_CHECK='1',LANG='C.UTF-8')
+        if not is_stock and grant:
+            env.update(REL_AI_MCP_READ_WORKSPACE='readonly',REL_AI_MCP_READ_PATHS=json.dumps(grant))
+        args=[node,stock/'bin/rel-ai-mcp.js'] if is_stock else [binary,'--stdio','--config',cfg]
+        done=subprocess.run(args,input=''.join(json.dumps(x)+'\n' for x in requests),
+            capture_output=True,text=True,env=env,cwd=home,timeout=35,check=True)
+        envelopes={r['id']:r for r in map(json.loads,done.stdout.splitlines())}
+        assert set(envelopes)=={x['id'] for x in requests}
+        if is_stock:
+            # Project only implemented names and their order from the stock catalog.
+            return {k:[r['name'] for r in envelopes[k]['result']['tools'] if r['name'] in PORTABLE]
+                    for k in ('catalog','cursor')}
+        return envelopes
+modes={'noGrant':None,'text':['sample.txt'],'rust':['lib.rs'],'mixed':['sample.txt','Cargo.toml']}
+left=run(node,True,None)
+assert all(v==['relai_snapshot','relai_read','relai_search','relai_inspect'] for v in left.values())
+old={m:run(prior,False,g) for m,g in modes.items()}
+assert sha(prior)==pin
+def ordered_tools(reply,id):
+    return [r['name'] for r in reply[id]['result']['tools']]
+prior_order={m:{k:ordered_tools(v,k) for k in ('catalog','cursor')} for m,v in old.items()}
+assert len(prior_order['noGrant']['catalog'])==0
+out={'tag':commit,'priorSha256':pin,'stockDisplayOrder':left,'priorDisplayOrder':prior_order}
+if candidate:
+    candidate_modes={m:run(candidate,False,g) for m,g in modes.items()}
+    corrected=0;observed=0;unchanged=0
+    for mode,replies in candidate_modes.items():
+        for k in ('discovery','resources'):
+            assert replies[k]==old[mode][k],(mode,k)
+            unchanged+=1
+        for k in ('catalog','cursor'):
+            prior_names=ordered_tools(old[mode],k)
+            candidate_names=ordered_tools(replies,k)
+            assert len(set(prior_names))==len(prior_names)
+            assert set(prior_names).issubset(PORTABLE)
+            assert candidate_names==[name for name in left[k] if name in prior_names],(mode,k,candidate_names)
+            got=copy.deepcopy(replies[k])
+            # Normalize only array order; schema, text, role/catalog scope,
+            # TTL, and every other typed field must equal the retained response.
+            wires={row['name']:row for row in got['result']['tools']}
+            assert set(wires)==set(prior_names)
+            if 'relai_inspect' in wires:
+                # Also require the exact, independently tested scalar-group
+                # wording. Normalize only that separate P38 change.
+                old_sentence = "A sole ordinary Rust const or immutable static with an explicit scalar type and simple literal initializer returns its declaration location only."
+                new_sentence = "In a visible Rust file containing only one to eight distinct plain const or immutable static declarations, each with an explicit scalar type and simple literal initializer, lookup returns only the matching declaration location."
+                old_description = next(row['description'] for row in old[mode][k]['result']['tools']
+                                       if row['name'] == 'relai_inspect')
+                assert old_description.count(old_sentence) == 1
+                assert wires['relai_inspect']['description'] == old_description.replace(old_sentence,new_sentence)
+                wires['relai_inspect']['description'] = old_description
+            got['result']['tools']=[wires[name] for name in prior_names]
+            assert got==old[mode][k],(mode,k)
+            observed+=1
+            corrected+=candidate_names!=prior_names
+    assert corrected==6 and observed==8 and unchanged==8
+    assert sha(candidate)==expected
+    out.update(candidateSha256=expected,correctedCatalogReplies=corrected,
+                checkedCatalogReplies=observed,unchangedNoncatalogReplies=unchanged)
+print(json.dumps(out,indent=2))

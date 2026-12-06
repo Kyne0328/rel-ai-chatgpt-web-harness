@@ -70,6 +70,26 @@ fn same_directory(left: &Metadata, right: &Metadata) -> bool {
         && left.mode() == right.mode()
 }
 
+fn finding_key(row: &Value) -> (u8, u64, &str) {
+    let severity = match row["severity"].as_str() {
+        Some("error") => 0,
+        Some("warning") => 1,
+        _ => 2,
+    };
+    (
+        severity,
+        row["workspaceIndex"].as_u64().unwrap_or(0),
+        row["code"].as_str().unwrap_or(""),
+    )
+}
+
+fn order_findings(findings: &mut [Value]) {
+    // Released Doctor reports errors first, then configuration before
+    // workspace findings. Keep sanitized workspace indices rather than
+    // exposing aliases, and only sort the facts already observed.
+    findings.sort_by(|left, right| finding_key(left).cmp(&finding_key(right)));
+}
+
 impl ConfigLocation {
     /// No legacy migration, backup sampling, repair, writer lock, config
     /// initialization, state scan, credential/runtime probe or file contents
@@ -161,6 +181,7 @@ impl ConfigLocation {
             (None, Err(e)) if e.kind() == io::ErrorKind::NotFound => {}
             _ => return Err(changed()),
         }
+        order_findings(&mut findings);
         Ok(json!({
             "ok": !findings.iter().any(|row| row["severity"] == "error"),
             "generatedAt": crate::onboarding::iso_now()?,
@@ -180,5 +201,21 @@ impl ConfigLocation {
             },
             "findings": findings,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn doctor_prioritizes_errors_without_rewriting_observations() {
+        let state = json!({"severity":"warning","code":"stateDir_not_found"});
+        let alpha = json!({"severity":"error","code":"workspace_unavailable","workspaceIndex":2});
+        let bravo = json!({"severity":"error","code":"workspace_unavailable","workspaceIndex":10});
+        let config = json!({"severity":"error","code":"config_missing"});
+        let mut actual = vec![state.clone(), bravo.clone(), config.clone(), alpha.clone()];
+        order_findings(&mut actual);
+        assert_eq!(actual, [config, alpha, bravo, state]);
     }
 }

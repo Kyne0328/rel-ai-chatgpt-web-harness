@@ -491,7 +491,11 @@ fn reply(payload: Value, failed: bool) -> Value {
         while !text.is_char_boundary(cut) {
             cut -= 1;
         }
-        text.truncate(cut);
+        // The tagged UTF-8 preview strips a trailing replacement-character
+        // run before its byte-limit marker. Only the human preview is clipped;
+        // structured file content remains exact.
+        let end = text[..cut].trim_end_matches('\u{fffd}').len();
+        text.truncate(end);
         text.push_str(marker);
     }
     json!({"content":[{"type":"text","text":text}],"structuredContent":payload,"isError":failed})

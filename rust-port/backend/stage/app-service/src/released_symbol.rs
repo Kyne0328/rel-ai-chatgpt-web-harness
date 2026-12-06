@@ -15,6 +15,7 @@ pub(crate) const NAME: &str = "relai_inspect";
 pub(crate) const MAX_FILE_BYTES: u64 = 8 * 1024;
 const MAX_PATH_BYTES: usize = 240;
 const MAX_SYMBOL_BYTES: usize = 128;
+const MAX_SCALAR_DECLARATIONS: usize = 8;
 const REFUSED: &str = "Symbol unavailable. One ordinary Rust file grant and an unambiguous supported top-level declaration are required.";
 
 pub(crate) fn tool() -> Value {
@@ -161,7 +162,7 @@ fn local_plain_trait(file: &syn::File, item: &syn::ItemTrait, name: &str, source
 pub(crate) fn local_trait_tool(mut tool: Value) -> Value {
     if let Some(description) = tool["description"].as_str() {
         tool["description"] = json!(format!(
-            "{description} Local symbol lookup also locates a plain Rust trait declared alone in the granted file. It may have required &self or &mut self methods with scalar or implicit unit returns. A sole ordinary Rust const or immutable static with an explicit scalar type and simple literal initializer returns its declaration location only. No method bodies, initializer text or values, type resolution, or implementation lookup."
+            "{description} Local symbol lookup also locates a plain Rust trait declared alone in the granted file. It may have required &self or &mut self methods with scalar or implicit unit returns. In a visible Rust file containing only one to eight distinct plain const or immutable static declarations, each with an explicit scalar type and simple literal initializer, lookup returns only the matching declaration location. No method bodies, initializer text or values, type resolution, or implementation lookup."
         ));
     }
     tool
@@ -214,6 +215,71 @@ fn simple_scalar_literal(
     }
 }
 
+fn simple_scalar_item_kind(item: &syn::Item, source: &str, name: &str) -> Option<&'static str> {
+    let ordinary_visibility = |visibility: &syn::Visibility| {
+        matches!(
+            visibility,
+            syn::Visibility::Inherited | syn::Visibility::Public(_)
+        )
+    };
+    match item {
+        syn::Item::Const(item)
+            if item.attrs.is_empty()
+                && ordinary_visibility(&item.vis)
+                && item.generics.lt_token.is_none()
+                && item.generics.params.is_empty()
+                && item.generics.where_clause.is_none()
+                && simple_scalar_literal(&item.ident, &item.ty, &item.expr, source, name) =>
+        {
+            Some("constant")
+        }
+        syn::Item::Static(item)
+            if item.attrs.is_empty()
+                && ordinary_visibility(&item.vis)
+                && matches!(item.mutability, syn::StaticMutability::None)
+                && simple_scalar_literal(&item.ident, &item.ty, &item.expr, source, name) =>
+        {
+            Some("variable")
+        }
+        _ => None,
+    }
+}
+
+fn scalar_only_group(file: &syn::File, source: &str, query: &str) -> Option<&'static str> {
+    if !(1..=MAX_SCALAR_DECLARATIONS).contains(&file.items.len())
+        || !file.attrs.is_empty()
+        || file.shebang.is_some()
+    {
+        return None;
+    }
+    if let [item] = file.items.as_slice() {
+        return simple_scalar_item_kind(item, source, query);
+    }
+    // Validate the entire small syntax group before returning even a positive
+    // prefix. Do not infer unambiguous identity when an unsupported or repeated
+    // sibling is present. No sibling names or values leave the reply.
+    let mut labels = BTreeSet::new();
+    let mut found = None;
+    for item in &file.items {
+        let ident = match item {
+            syn::Item::Const(item) => &item.ident,
+            syn::Item::Static(item) => &item.ident,
+            _ => return None,
+        };
+        let label = source
+            .get(ident.span().byte_range())
+            .filter(|label| *label != "_" && ordinary_identifier(label))?;
+        if !labels.insert(label) {
+            return None;
+        }
+        let kind = simple_scalar_item_kind(item, source, label)?;
+        if label == query {
+            found = Some(kind);
+        }
+    }
+    found
+}
+
 fn top_level_kind(
     source: &str,
     name: &str,
@@ -225,17 +291,12 @@ fn top_level_kind(
     // module declarations or methods in every case, so require a direct file
     // item on the same exact bytes before claiming any top-level declaration.
     let file = syn::parse_file(source).ok()?;
-    let sole_local_value = allow_local_declarations
+    if allow_local_declarations
         && visible_label
-        && file.items.len() == 1
-        && file.attrs.is_empty()
-        && file.shebang.is_none();
-    let ordinary_visibility = |visibility: &syn::Visibility| {
-        matches!(
-            visibility,
-            syn::Visibility::Inherited | syn::Visibility::Public(_)
-        )
-    };
+        && let Some(kind) = scalar_only_group(&file, source, name)
+    {
+        return Some(kind);
+    }
     let mut found = file.items.iter().filter_map(|item| {
         let (name_token, kind) = match item {
             syn::Item::Fn(item) => (&item.sig.ident, "function"),
@@ -245,26 +306,6 @@ fn top_level_kind(
                 if allow_local_declarations && local_plain_trait(&file, item, name, source) =>
             {
                 (&item.ident, "trait")
-            }
-            syn::Item::Const(item)
-                if sole_local_value
-                    && item.attrs.is_empty()
-                    && ordinary_visibility(&item.vis)
-                    && item.generics.lt_token.is_none()
-                    && item.generics.params.is_empty()
-                    && item.generics.where_clause.is_none()
-                    && simple_scalar_literal(&item.ident, &item.ty, &item.expr, source, name) =>
-            {
-                (&item.ident, "constant")
-            }
-            syn::Item::Static(item)
-                if sole_local_value
-                    && item.attrs.is_empty()
-                    && ordinary_visibility(&item.vis)
-                    && matches!(item.mutability, syn::StaticMutability::None)
-                    && simple_scalar_literal(&item.ident, &item.ty, &item.expr, source, name) =>
-            {
-                (&item.ident, "variable")
             }
             syn::Item::Type(item)
                 if item.ident == name
@@ -458,6 +499,64 @@ mod tests {
                 ),
                 Err(REFUSED),
             );
+        }
+    }
+
+    #[test]
+    fn local_scalar_groups_return_only_the_requested_declaration() {
+        let granted = paths(&["src/fixture.rs"]);
+        let fixture = (0..MAX_SCALAR_DECLARATIONS)
+            .map(|i| format!("pub const FIELD_{i}: usize = {i}usize;\r\n"))
+            .collect::<String>();
+        for (name, line) in [("FIELD_0", 1), ("FIELD_7", 8)] {
+            let args = json!({"workspace":"fixture","action":"symbol","symbol":name});
+            let mut reads = 0;
+            let answer = call_scoped(
+                args.as_object().unwrap(),
+                "fixture",
+                &granted,
+                |_| true,
+                |path| {
+                    assert_eq!(path, "src/fixture.rs");
+                    reads += 1;
+                    Ok(fixture.as_bytes().to_vec())
+                },
+                true,
+            )
+            .unwrap();
+            assert_eq!(reads, 1);
+            assert_eq!(answer["structuredContent"]["definitionCount"], 1);
+            let row = &answer["structuredContent"]["definitions"][0];
+            assert_eq!(row["name"], name);
+            assert_eq!(row["line"], line);
+            assert!(!answer.to_string().contains("FIELD_4"));
+            assert!(!answer.to_string().contains("4usize"));
+            assert_eq!(
+                call_scoped(
+                    args.as_object().unwrap(),
+                    "fixture",
+                    &granted,
+                    |_| true,
+                    |_| Ok(fixture.as_bytes().to_vec()),
+                    false
+                ),
+                Err(REFUSED)
+            );
+        }
+        for suffix in ["const FIELD_7: usize = 8;", "const NINTH: u8 = 1;"] {
+            let joined = fixture.clone() + suffix;
+            assert_eq!(top_level_kind(&joined, "FIELD_7", true, true), None);
+        }
+        for source in [
+            "const KEY: u8 = 1; const OTHER: bool = true; const OTHER: bool = false;",
+            "const KEY: u8 = 1; static mut SIDE: bool = true;",
+            "const KEY: u8 = 1; #[cfg(unavailable)] const OTHER: u8 = 2;",
+            "const KEY: u8 = 1; const OTHER: u8 = anyhow();",
+            "const KEY: u8 = 1; const _: u8 = 2;",
+            "const KEY: u8 = 1; mod adjacent;",
+            "const KEY: u8 = 1; use external::Type;",
+        ] {
+            assert_eq!(top_level_kind(source, "KEY", true, true), None, "{source}");
         }
     }
 
