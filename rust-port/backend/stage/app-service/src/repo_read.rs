@@ -397,6 +397,10 @@ impl ReadGrant {
                 Ok(bytes)
             })
         };
+        let allow_compact_tab = !connector
+            && self.paths.len() == 2
+            && crate::released_search_batch::multi_available(&self.paths)
+            && self.paths.iter().all(|path| crate::released_search_batch::portable(path));
         let perform = |request: &serde_json::Map<String, Value>, paths: &_| {
             if request.get("ignoreCase") == Some(&Value::Bool(true)) {
                 released_search_casefold::call(
@@ -405,6 +409,10 @@ impl ReadGrant {
                     paths,
                     crate::released_read::ordinary,
                     read,
+                )
+            } else if allow_compact_tab && request.get("pattern").and_then(Value::as_str).is_some_and(|term| term.contains('\t')) {
+                released_search::call_with_tabs(
+                    request, &self.alias, paths, crate::released_read::ordinary, read,
                 )
             } else {
                 released_search::call(

@@ -13,7 +13,7 @@ const REFUSED: &str = "Related export unavailable. One simple exact symbol and a
 pub(crate) fn tool(base: Value) -> Value {
     related_tool(
         base,
-        "related: find an exact named export function header (synchronous or async) and its literal named import (including a single as alias) in the two pregranted sibling JS files. No repository ranking, graph, body excerpts, or binding resolution.",
+        "related: find an exact named export function header (synchronous or async) and its literal named import (including a single as alias) in the two pregranted sibling JS files. A single exported scalar const and its matching import return locations only, without initializer or import text. No repository ranking, graph, body excerpts, or binding resolution.",
     )
 }
 
@@ -170,6 +170,33 @@ fn typescript_scalar_const_header(bytes: &[u8], name: &str) -> bool {
     }
 }
 
+fn javascript_scalar_const_header(bytes: &[u8], name: &str) -> bool {
+    let Some(value) = trimmed(bytes)
+        .and_then(|line| line.strip_prefix("export const "))
+        .and_then(|tail| tail.strip_prefix(name))
+        .and_then(|tail| tail.trim_start_matches([' ', '\t']).strip_prefix('='))
+        .and_then(|tail| tail.strip_suffix(';'))
+    else {
+        return false;
+    };
+    let value = value.trim_matches([' ', '\t']);
+    let digits = value.strip_prefix('-').unwrap_or(value);
+    if matches!(value, "true" | "false" | "null")
+        || ((1..=16).contains(&digits.len())
+            && (!digits.starts_with('0') || digits.len() == 1)
+            && digits.bytes().all(|byte| byte.is_ascii_digit()))
+    {
+        return true;
+    }
+    // This is a narrow lexical test only: no escaping, evaluation, or copying.
+    let Some(quote) = value.chars().next().filter(|q| matches!(q, '\'' | '"')) else {
+        return false;
+    };
+    value.strip_prefix(quote).and_then(|v| v.strip_suffix(quote)).is_some_and(|v| {
+        v.len() <= 128 && v.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b' ' | b'_' | b'-'))
+    })
+}
+
 fn typescript_declaration_header(bytes: &[u8], name: &str) -> bool {
     typescript_function_header(bytes, name).is_some()
         || typescript_scalar_const_header(bytes, name)
@@ -270,6 +297,40 @@ pub(crate) fn call(
             }
         }));
     }
+    let constant_pair = match (
+        javascript_scalar_const_header(&a_header, symbol)
+            && trimmed(&b_header)
+                .is_some_and(|line| matches_named_import(line, pair::names(a).1, symbol)),
+        javascript_scalar_const_header(&b_header, symbol)
+            && trimmed(&a_header)
+                .is_some_and(|line| matches_named_import(line, pair::names(b).1, symbol)),
+    ) {
+        (true, false) => Some((a, b)),
+        (false, true) => Some((b, a)),
+        _ => None,
+    };
+    if let Some((exporter, imported_by)) = constant_pair {
+        return Ok(json!({
+            "isError":false,
+            "content":[{"type":"text","text":"Exact named JavaScript constant and its importer. Only the two verified file and line locations are returned."}],
+            "structuredContent":{
+                "ok":true,"workspace":workspace,"action":ACTION,"query":symbol,
+                "strategy":"explicit-javascript-scalar-const-import-locations","coverage":"exactGrantedSiblingPair",
+                "files":[
+                    {"path":exporter,"language":"javascript","test":pair::test_name(exporter),"line":1,
+                        "reasons":[format!("exact-symbol:{symbol}")]},
+                    {"path":imported_by,"language":"javascript","test":pair::test_name(imported_by),"line":1,
+                        "reasons":[format!("direct-named-import:{symbol}")]}
+                ],
+                "relation":{"symbol":symbol,"exportedFrom":exporter,"importedBy":imported_by,
+                    "exportLine":1,"importLine":1,"observation":"lexicalJavaScriptConstLocations"},
+                "matchCount":2,"truncated":false,"rankingPerformed":false,
+                "semanticResolution":false,"completeRepositoryEvidence":false,
+                "sourceReturned":false,"sourceBodyReturned":false,
+                "next":"Use the two line locations for direct review. Initializer and import text were not returned."
+            }
+        }));
+    }
     // Both opens are from the immutable grant; neither request nor source
     // constructs an alternative filesystem path.
     let (exporter, imported_by, export, import_bytes) =
@@ -308,6 +369,33 @@ pub(crate) fn call(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn javascript_const_headers_admit_only_bounded_scalar_literal_declarations() {
+        for line in [
+            "export const pigment = 17;",
+            "export const pigment = null;",
+            "export const pigment = false;",
+            "export const pigment = 'example_value';",
+            "export const pigment = \"another example\";",
+        ] {
+            assert!(javascript_scalar_const_header(line.as_bytes(), "pigment"));
+            assert!(!javascript_scalar_const_header(line.as_bytes(), "pig"));
+        }
+        for line in [
+            "export const pigment = getValue();",
+            "export const pigment = 1 + 2;",
+            "export const pigment = 01;",
+            "export const pigment = false, other = true;",
+            "export const pigment = true",
+            "export const pigment = true; getValue();",
+            "export const pigment = `value`;",
+            "export const pigment = ['value'];",
+            "export const pigment = 'v'; // extra",
+        ] {
+            assert!(!javascript_scalar_const_header(line.as_bytes(), "pigment"), "{line}");
+        }
+    }
+
     #[test]
     fn typed_const_headers_match_only_exact_literal_declarations() {
         for header in [

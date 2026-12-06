@@ -1092,7 +1092,7 @@ pub(crate) fn augment_anchored_tool(mut tool: Value) -> Value {
     schema["properties"]["action"]["enum"] =
         json!(["symbol", ACTION, DEFINITION, HOVER, TRACE, IMPLEMENTATION]);
     schema["properties"]["action"]["description"] = json!(
-        "symbol: top-level declaration; references: single-file syntactic positions; definition: structural declaration at a verified single-file use; hover: normalized function signature at a verified single-file use; trace: bounded positive same-file direct call evidence; implementation: select one exact same-file impl; up to two unit marker impls, one marker impl for a struct with one or two private scalar fields or an enum with one to four unit variants, or one unit impl with a matched empty &self method; structural fallback only."
+        "symbol: top-level declaration; references: single-file syntactic positions; definition: structural declaration at a verified single-file use; hover: normalized function signature at a verified single-file use; trace: bounded positive same-file direct call evidence; implementation: select one exact same-file impl; up to two unit marker impls, one marker impl for a struct with one or two private scalar fields or an enum with one to four unit variants, or one unit-struct impl with a matching &self method that is empty or returns one plain bool or u8 literal; structural fallback only."
     );
     schema["properties"]["path"] = json!({"type":"string","minLength":1,"maxLength":240});
     schema["properties"]["line"] = json!({"type":"integer","minimum":1,"maximum":10000000});
@@ -1125,15 +1125,38 @@ fn implementation_block<'a>(spelling: &'a str, expected_header: &str) -> Option<
     Some(rest.strip_suffix('}')?.trim_matches(IMPLEMENTATION_LAYOUT))
 }
 
-fn required_receiver_method(body: &str) -> Option<Option<&str>> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReceiverReturn {
+    Unit,
+    Bool,
+    U8,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ReceiverMethod<'a> {
+    name: &'a str,
+    output: ReceiverReturn,
+}
+
+fn receiver_method_header(header: &str) -> Option<ReceiverMethod<'_>> {
+    let (name, output) = header.strip_prefix("fn ")?.split_once("(&self)")?;
+    let output = match output {
+        "" => ReceiverReturn::Unit,
+        " -> bool" => ReceiverReturn::Bool,
+        " -> u8" => ReceiverReturn::U8,
+        _ => return None,
+    };
+    (plain_query(name) && name != "gen").then_some(ReceiverMethod { name, output })
+}
+
+fn required_receiver_method(body: &str) -> Option<Option<ReceiverMethod<'_>>> {
     if body.is_empty() {
         return Some(None);
     }
-    let name = body.strip_prefix("fn ")?.strip_suffix("(&self);")?;
-    (plain_query(name) && name != "gen").then_some(Some(name))
+    receiver_method_header(body.strip_suffix(';')?).map(Some)
 }
 
-fn provided_receiver_method(body: &str) -> Option<Option<&str>> {
+fn provided_receiver_method(body: &str) -> Option<Option<ReceiverMethod<'_>>> {
     if body.is_empty() {
         return Some(None);
     }
@@ -1141,9 +1164,17 @@ fn provided_receiver_method(body: &str) -> Option<Option<&str>> {
         .split_once('{')?
         .0
         .trim_end_matches(IMPLEMENTATION_LAYOUT);
-    let name = header.strip_prefix("fn ")?.strip_suffix("(&self)")?;
-    (plain_query(name) && name != "gen" && implementation_block(body, header) == Some(""))
-        .then_some(Some(name))
+    let method = receiver_method_header(header)?;
+    let tail = implementation_block(body, header)?;
+    let valid = match method.output {
+        ReceiverReturn::Unit => tail.is_empty(),
+        ReceiverReturn::Bool => matches!(tail, "true" | "false"),
+        ReceiverReturn::U8 => {
+            // Check only written literal spelling and range; never evaluate a body.
+            tail.len() <= 3 && tail.parse::<u8>().is_ok_and(|n| n.to_string() == tail)
+        }
+    };
+    valid.then_some(Some(method))
 }
 
 // Accept at most two distinct private primitive fields. Check each spelling in
@@ -1322,7 +1353,7 @@ fn marker_implementation(
         || implementors != implementations
         || ((expected == 2 || has_marker_only_type) && required.is_some())
         || required != provided
-        || required.is_some_and(|method| method == symbol || method == name)
+        || required.is_some_and(|method| method.name == symbol || method.name == name)
     {
         return None;
     }

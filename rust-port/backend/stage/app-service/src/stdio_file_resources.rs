@@ -75,9 +75,7 @@ impl Ledger {
     }
 
     fn issue(&mut self, grant: &ReadGrant, args: &Map<String, Value>) -> Option<Value> {
-        if args
-            .keys()
-            .any(|key| !matches!(key.as_str(), "workspace" | "paths" | "asResource"))
+        if !valid_issue_arguments(args)
             || !args
                 .get("workspace")
                 .and_then(Value::as_str)
@@ -158,6 +156,14 @@ impl Ledger {
     }
 }
 
+fn valid_issue_arguments(args: &Map<String, Value>) -> bool {
+    args.keys().all(|key| {
+        matches!(key.as_str(), "workspace" | "paths" | "asResource" | "guidanceMode")
+    }) && args
+        .get("guidanceMode")
+        .is_none_or(|value| value.as_str() == Some("none"))
+}
+
 fn identity_matches(receipt: &Receipt, data: &[u8]) -> bool {
     if data.len() != receipt.size {
         return false;
@@ -209,7 +215,8 @@ fn postprocess_catalog(list: &mut Value, allows_png: bool) {
     let resource = json!({"type":"object","required":["workspace","paths","asResource"],"additionalProperties":false,
         "properties":{"workspace":fields["workspace"],"paths":{
             "type":"array","minItems":1,"maxItems":1,"items":fields["paths"]["items"]},
-            "asResource":{"type":"boolean","const":true}}});
+            "asResource":{"type":"boolean","const":true},
+            "guidanceMode":{"type":"string","const":"none"}}});
     read["inputSchema"] = json!({"type":"object","required":["workspace"],"additionalProperties":false,
         "properties":fields,"oneOf":[legacy,resource]});
     if let Some(description) = read["description"].as_str() {
@@ -223,7 +230,7 @@ fn postprocess_catalog(list: &mut Value, allows_png: bool) {
             "No binary, HTTP, persistent link, or line selection."
         };
         read["description"] = json!(format!(
-            "{description} Local stdio also supports asResource:true for one already-granted .txt/.md/.csv/.json file with valid NUL-free UTF-8 up to 96 KiB. Follow the returned private resource link during this same stdio process only. {scope}"
+            "{description} Local stdio also supports asResource:true for one already-granted .txt/.md/.csv/.json file with valid NUL-free UTF-8 up to 96 KiB. The inert guidanceMode:none option is accepted. Follow the returned private resource link during this same stdio process only. {scope}"
         ));
     }
 }
@@ -473,6 +480,20 @@ impl<'a> StdioFileResources<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_artifact_accepts_only_explicitly_disabled_or_omitted_guidance() {
+        assert!(valid_issue_arguments(json!({"workspace":"w","paths":["a.md"],"asResource":true}).as_object().unwrap()));
+        assert!(valid_issue_arguments(json!({"workspace":"w","paths":["a.md"],"asResource":true,"guidanceMode":"none"}).as_object().unwrap()));
+        for disallowed in [
+            json!({"guidanceMode":"compact"}), json!({"guidanceMode":"full"}),
+            json!({"guidanceMode":null}), json!({"guidanceMode":false}),
+            json!({"guidanceMode":"NONE"}), json!({"guidanceMode":"none","maxBytes":1000}),
+            json!({"guidanceMode":"none","startLine":1}), json!({"guidanceMode":"none","outputRef":"x"}),
+        ] {
+            assert!(!valid_issue_arguments(disallowed.as_object().unwrap()));
+        }
+    }
 
     #[test]
     fn admits_only_checked_png_or_text_labels_and_rejects_private_labels() {

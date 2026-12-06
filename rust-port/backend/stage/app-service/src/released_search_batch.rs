@@ -107,7 +107,7 @@ pub(crate) fn tool(mut base: Value, multiple: bool) -> Value {
 
 pub(crate) fn exact_pair_tool(mut base: Value) -> Value {
     if let Some(description) = base["description"].as_str() {
-        base["description"] = json!(description.replace("No wildcard or directory selector.", "With exactly two portable grants, a literal directory prefix ending in /** may select exactly one of those stored labels. Other glob grammars are unsupported. This exact-pair filter also applies to a single fixed compact pattern.").replace("wildcard patterns are not supported.", "other wildcard patterns are not supported."));
+        base["description"] = json!(description.replace("No wildcard or directory selector.", "With exactly two portable grants, a literal directory prefix ending in /** may select exactly one of those stored labels. Other glob grammars are unsupported. This exact-pair filter also applies to a single fixed compact pattern. A horizontal tab is literal in a nonblank single case-sensitive compact pattern within this exact pair.").replace("wildcard patterns are not supported.", "other wildcard patterns are not supported."));
     }
     base["inputSchema"]["allOf"][0]["then"]["properties"]["glob"]["pattern"] =
         json!(r"^[A-Za-z0-9_. -]+(/[A-Za-z0-9_. -]+)*(/\*\*)?$");

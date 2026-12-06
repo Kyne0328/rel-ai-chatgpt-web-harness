@@ -69,6 +69,27 @@ pub(crate) fn call(
     workspace: &str,
     paths: &BTreeSet<String>,
     eligible: impl Fn(&str) -> bool,
+    read: impl FnMut(&str, &mut u64) -> io::Result<Vec<u8>>,
+) -> Result<Value, &'static str> {
+    call_literal(args, workspace, paths, eligible, false, read)
+}
+
+pub(crate) fn call_with_tabs(
+    args: &Map<String, Value>,
+    workspace: &str,
+    paths: &BTreeSet<String>,
+    eligible: impl Fn(&str) -> bool,
+    read: impl FnMut(&str, &mut u64) -> io::Result<Vec<u8>>,
+) -> Result<Value, &'static str> {
+    call_literal(args, workspace, paths, eligible, true, read)
+}
+
+fn call_literal(
+    args: &Map<String, Value>,
+    workspace: &str,
+    paths: &BTreeSet<String>,
+    eligible: impl Fn(&str) -> bool,
+    allow_tab: bool,
     mut read: impl FnMut(&str, &mut u64) -> io::Result<Vec<u8>>,
 ) -> Result<Value, &'static str> {
     if args.keys().any(|field| {
@@ -98,7 +119,13 @@ pub(crate) fn call(
             // UTF-16 unit limit without changing file or response byte bounds.
             p.encode_utf16().take(MAX_PATTERN_UTF16_UNITS + 1).count() <= MAX_PATTERN_UTF16_UNITS
                 && !p.trim().is_empty()
-                && !p.chars().any(char::is_control)
+                && (!allow_tab
+                    || !p
+                        .trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
+                        .is_empty())
+                && !p
+                    .chars()
+                    .any(|c| c.is_control() && !(allow_tab && c == '\t'))
         })
         .ok_or(REFUSED)?;
     let limit = args
