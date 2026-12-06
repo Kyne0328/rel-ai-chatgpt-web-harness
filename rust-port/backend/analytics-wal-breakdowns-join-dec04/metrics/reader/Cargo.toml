@@ -1,0 +1,13 @@
+[package]
+name = "relai-analytics-summary"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[dependencies]
+rusqlite = { version = "=0.37.0", features = ["bundled", "serialize", "hooks", "limits"] }
+serde_json = "=1.0.154"
+sha2 = "=0.10.9"
+rustix = { version = "=1.1.6", features = ["fs", "process"] }
+

@@ -1,0 +1,813 @@
+//! Released grouped context and isolated focused automatic navigation for immutable exact file grants on local stdio.
+//! No process, graph, hidden workflow, scan or second path lookup.
+use crate::{
+    released_search::REFUSED,
+    search_context_ranges::{fit, windows},
+};
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+use std::{collections::BTreeSet, io};
+pub(crate) const MAX_FILE_BYTES: u64 = 16 * 1024;
+const MAX_LINES: usize = 2048;
+const MAX_CONTEXT_PATHS: usize = 8;
+const MAX_SCOPE_BYTES: u64 = MAX_FILE_BYTES * MAX_CONTEXT_PATHS as u64;
+const MAX_REPLY_BYTES: usize = 256 * 1024;
+const MAX_FOCUSED_MATCHES: usize = 20;
+const GROUP_FLAGS: [&str; 2] = ["groupByFile", "mergeOverlaps"];
+const EMPTY_NEXT: &str =
+    "No matches. Try a shorter pattern, ignoreCase:true, or relai_snapshot for the file list.";
+const AUTO_NEXT: &str = "Adaptive context is included for prioritized matches. Use relai_read only when a wider range or complete file is needed.";
+const OPTIONS: [(&str, usize, usize, usize); 7] = [
+    ("maxResults", 1, 1000, 200),
+    ("contextBefore", 0, 100, 3),
+    ("contextAfter", 0, 100, 3),
+    ("maxFiles", 1, 200, 20),
+    ("maxRangesPerFile", 1, 100, 20),
+    ("maxRangeLines", 1, 1000, 200),
+    ("maxBytes", 1000, 393216, 131072),
+];
+
+pub(crate) fn tool(mut base: Value) -> Value {
+    base["description"] = json!(
+        "Literal search of explicitly granted text. Compact mode retains its existing case-sensitive and bounded ASCII ignore-case behavior. Context mode is local stdio only: fixed:true, the exact ordinary file as glob in a sole-file grant, case-sensitive text, grouped ranges. Requires a stable UTF-8 file up to 16 KiB/2048 lines, LF/CRLF, bounded reply; unsupported data is withheld. Does not scan directories, run commands, or use an index."
+    );
+    let schema = &mut base["inputSchema"];
+    let p = &mut schema["properties"];
+    p["mode"]["enum"] = json!(["compact", "context"]);
+    for (name, min, max, _) in OPTIONS.into_iter().skip(1) {
+        p[name] = json!({"type":"number","minimum":min,"maximum":max});
+    }
+    p["groupByFile"] = json!({"type":"boolean","const":true});
+    p["mergeOverlaps"] = json!({"type":"boolean"});
+    schema["if"] = json!({"properties":{"mode":{"const":"context"}}});
+    schema["then"] = json!({"required":["glob"],"properties":{"ignoreCase":{"const":false},"glob":{"maxLength":256}}});
+    schema["else"] = json!({"not":{"anyOf":(["contextBefore","contextAfter","maxFiles","maxRangesPerFile","maxRangeLines","maxBytes","groupByFile","mergeOverlaps"].iter().map(|k|json!({"required":[k]})).collect::<Vec<_>>())}});
+    base
+}
+
+/// Add one auto branch without changing existing sole-file compact/batch or
+/// explicit-context requests. Omitted mode is auto only with no context options.
+pub(crate) fn single_auto_tool(mut base: Value) -> Value {
+    let existing = base["inputSchema"].clone();
+    let mut props = existing["properties"].clone();
+    props["mode"] = json!({"type":"string","enum":["compact","context","auto"]});
+    let mut auto_props = props.clone();
+    auto_props
+        .as_object_mut()
+        .expect("known search properties")
+        .remove("queries");
+    auto_props["mode"] = json!({"type":"string","const":"auto"});
+    auto_props["pattern"]["pattern"] = json!(r"^[ -~]+$");
+    auto_props["ignoreCase"] = json!({"type":"boolean","const":false});
+    auto_props["glob"]["maxLength"] = json!(256);
+    let automatic = json!({"type":"object","additionalProperties":false,
+        "required":["workspace","pattern","fixed"],"properties":auto_props,
+        "allOf":[{"if":{"not":{"required":["mode"]}},
+            "then":{"not":{"anyOf": GROUP_FLAGS.iter().copied()
+               .chain(OPTIONS.iter().skip(1).map(|(name, ..)|*name))
+               .map(|name|json!({"required":[name]})).collect::<Vec<_>>()}}}]});
+    base["inputSchema"] = json!({"type":"object","additionalProperties":false,
+        "properties":props,"oneOf":[existing,automatic]});
+    if let Some(description) = base["description"].as_str() {
+        base["description"] = json!(format!(
+            "{description} On one ordinary local file, mode:auto (or omit mode and all context options) searches only the existing grant. Omit glob or use the exact granted label. It returns focused context for 1–20 fully observed printable-ASCII literal matches and compact output for no matches. Use explicit compact/context if results are broader or unsupported."
+        ));
+    }
+    base
+}
+
+pub(crate) fn single_auto_available(path: &str) -> bool {
+    path.len() <= 256
+        && crate::released_search::literal_file_selector(path)
+        && crate::released_read::ordinary_navigation_label(path)
+}
+
+/// Compose a separate explicit context branch with the original compact
+/// schema unchanged. Compact-batch maxBytes and legacy text constraints retain
+/// their own meaning; a context call can never enter the compact queries lane.
+pub(crate) fn multi_tool(mut base: Value) -> Value {
+    let compact = base["inputSchema"].clone();
+    let mut props = compact["properties"].clone();
+    props
+        .as_object_mut()
+        .expect("known compact properties")
+        .remove("queries");
+    props["action"] = json!({"type":"string","enum":["text"]});
+    props["mode"] = json!({"type":"string","const":"context"});
+    props["ignoreCase"] = json!({"type":"boolean","const":false});
+    props["glob"]["maxLength"] = json!(256);
+    props["glob"]["description"] = json!(
+        "One exact granted file or a literal grant-relative directory prefix followed by /**, matched only against the stored grant labels."
+    );
+    for (name, min, max, _) in OPTIONS {
+        props[name] = json!({"type":"number","minimum":min,"maximum":max});
+    }
+    props["groupByFile"] = json!({"type":"boolean","const":true});
+    props["mergeOverlaps"] = json!({"type":"boolean"});
+    let context = json!({"type":"object","additionalProperties":false,
+        "required":["workspace","pattern","fixed","mode"],"properties":props});
+    let mut automatic = context.clone();
+    automatic["required"] = json!(["workspace", "pattern", "fixed"]);
+    automatic["properties"]["mode"] = json!({"type":"string","const":"auto"});
+    automatic["properties"]["pattern"]["pattern"] = json!(r"^[ -~]+$");
+    // In stock, omitting mode only selects auto when no context options are
+    // present. Do not silently make implicit context an auto request.
+    automatic["allOf"] = json!([{"if":{"not":{"required":["mode"]}},
+        "then":{"not":{"anyOf": GROUP_FLAGS.iter().copied()
+           .chain(OPTIONS.iter().skip(1).map(|(name, ..)|*name))
+           .map(|name|json!({"required":[name]})).collect::<Vec<_>>()}}}]);
+    let mut combined = compact["properties"].clone();
+    for (k, v) in props.as_object().expect("known context properties") {
+        if !combined
+            .as_object()
+            .expect("known compact properties")
+            .contains_key(k)
+        {
+            combined[k] = v.clone();
+        }
+    }
+    combined["mode"] = json!({"type":"string","enum":["compact","context","auto"]});
+    combined["glob"]["description"] = json!(
+        "Exact granted file. Only in multi-file grouped context, one literal directory prefix followed by /** can filter authorized labels."
+    );
+    base["inputSchema"] = json!({"type":"object","additionalProperties":false,"required":["workspace","fixed"],
+        "properties":combined,"oneOf":[compact,context,automatic]});
+    if let Some(description) = base["description"].as_str() {
+        base["description"] = json!(format!(
+            "{description} Explicit grouped context (mode:context, fixed:true, one case-sensitive pattern) can search the same 2–8 exact ordinary files. A glob can select one exact granted file or filter the stored labels to descendants of a literal prefix ending in /**. Matched windows, source hashes and output budgets come from those same bounded snapshots, never a repository scan. For one printable ASCII pattern, mode:auto (or omit mode and all context options) ranks grouped context from 1–20 fully observed case-sensitive hits in that same grant; zero hits stays compact. Above 20 or ambiguous results, choose explicit compact/context or narrow the search. Auto never uses a repository index or task ranking."
+        ));
+    }
+    base
+}
+
+pub(crate) fn multi_available(granted: &BTreeSet<String>) -> bool {
+    (2..=MAX_CONTEXT_PATHS).contains(&granted.len())
+        && granted.iter().all(|p| {
+            p.len() <= 256
+                && crate::released_search::literal_file_selector(p)
+                && crate::released_read::ordinary_navigation_label(p)
+        })
+}
+
+// This does not parse an OS pathspec. It matches the one released recursive
+// prefix spelling common to Git grep and the filesystem fallback. Its input is
+// only a selection key; no requested or derived pathname can enter the reader.
+fn folder_prefix(selector: &str) -> Option<&str> {
+    let prefix = selector.strip_suffix("/**")?;
+    (selector.len() <= 256
+        && crate::released_search::literal_file_selector(prefix)
+        && crate::released_read::ordinary_navigation_label(prefix))
+    .then_some(prefix)
+}
+
+fn select_labels<'a>(
+    granted: &'a BTreeSet<String>,
+    selector: Option<&Value>,
+) -> Result<Vec<&'a str>, &'static str> {
+    let Some(selector) = selector else {
+        return Ok(granted.iter().map(String::as_str).collect());
+    };
+    let selector = selector.as_str().ok_or(REFUSED)?;
+    if let Some(exact) = granted.get(selector) {
+        return Ok(vec![exact.as_str()]);
+    }
+    let prefix = folder_prefix(selector).ok_or(REFUSED)?;
+    Ok(granted
+        .iter()
+        .map(String::as_str)
+        .filter(|label| {
+            label
+                .strip_prefix(prefix)
+                .is_some_and(|suffix| suffix.starts_with('/'))
+        })
+        .collect())
+}
+
+pub(crate) fn call_multiple(
+    args: &Map<String, Value>,
+    alias: &str,
+    granted: &BTreeSet<String>,
+    mut read: impl FnMut(&str, &mut u64) -> io::Result<Vec<u8>>,
+) -> Result<Value, &'static str> {
+    if !multi_available(granted) {
+        return Err(REFUSED);
+    }
+    let selection = select_labels(granted, args.get("glob"))?;
+    let automatic = auto_request(args);
+    let mut remaining = MAX_SCOPE_BYTES;
+    call_scoped(args, alias, &selection, automatic, |p| {
+        let before = remaining;
+        let bytes = read(p, &mut remaining)?;
+        if before.checked_sub(remaining) != Some(bytes.len() as u64) {
+            return Err(io::Error::other("Invalid bounded read accounting."));
+        }
+        Ok(bytes)
+    })
+}
+
+pub(crate) fn auto_request(args: &Map<String, Value>) -> bool {
+    match args.get("mode") {
+        Some(mode) => mode.as_str() == Some("auto"),
+        None => {
+            !GROUP_FLAGS.iter().any(|key| args.contains_key(*key))
+                && !OPTIONS
+                    .iter()
+                    .skip(1)
+                    .any(|(key, ..)| args.contains_key(*key))
+        }
+    }
+}
+
+// Tagged searchPlanner pathSearchTokens for the mutually proven printable
+// ASCII subset: split at lower/digit-to-upper boundaries, then deduplicate in
+// query order. Path labels are already bounded ASCII grant values.
+fn rank_tokens(pattern: &str) -> Vec<String> {
+    let mut expanded = String::with_capacity(pattern.len());
+    let mut previous = b' ';
+    for c in pattern.bytes() {
+        if (previous.is_ascii_lowercase() || previous.is_ascii_digit()) && c.is_ascii_uppercase() {
+            expanded.push(' ');
+        }
+        expanded.push(char::from(c.to_ascii_lowercase()));
+        previous = c;
+    }
+    let mut unique = BTreeSet::new();
+    expanded
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|s| s.len() >= 2 && unique.insert(*s))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn rank(path: &str, hits: usize, tokens: &[String], combined: &str) -> i32 {
+    let path = path.to_ascii_lowercase();
+    let normalized: String = path.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    let exact = i32::from(!combined.is_empty() && normalized.contains(combined)) * 1000;
+    let token_hits = tokens.iter().filter(|t| path.contains(t.as_str())).count() as i32;
+    exact + token_hits * 100 + hits.min(20) as i32 * 10
+        - path.bytes().filter(|&c| c == b'/').count() as i32
+}
+
+fn type_error(field: &str, wanted: &str) -> Value {
+    json!({"isError":true,"content":[{"type":"text","text":format!("Input validation error: Invalid arguments for tool relai_search: data/{field} must be {wanted}")}]})
+}
+
+pub(crate) fn call(
+    args: &Map<String, Value>,
+    alias: &str,
+    path: &str,
+    read: impl FnOnce() -> io::Result<Vec<u8>>,
+) -> Result<Value, &'static str> {
+    let automatic = auto_request(args);
+    if automatic {
+        if !single_auto_available(path)
+            || args
+                .get("glob")
+                .is_some_and(|selector| selector.as_str() != Some(path))
+        {
+            return Err(REFUSED);
+        }
+    } else if args.get("glob").and_then(Value::as_str) != Some(path) {
+        return Err(REFUSED);
+    }
+    let mut read = Some(read);
+    call_scoped(args, alias, &[path], automatic, |_| {
+        read.take().expect("one admitted exact file")()
+    })
+}
+
+fn call_scoped(
+    args: &Map<String, Value>,
+    alias: &str,
+    paths: &[&str],
+    automatic: bool,
+    mut read: impl FnMut(&str) -> io::Result<Vec<u8>>,
+) -> Result<Value, &'static str> {
+    if args.get("workspace").and_then(Value::as_str) != Some(alias)
+        || args.get("fixed") != Some(&Value::Bool(true))
+        || (!automatic && args.get("mode").and_then(Value::as_str) != Some("context"))
+        || args
+            .get("action")
+            .is_some_and(|v| v.as_str() != Some("text"))
+        || args
+            .get("ignoreCase")
+            .is_some_and(|v| v != &Value::Bool(false))
+        || args
+            .get("groupByFile")
+            .is_some_and(|v| v != &Value::Bool(true))
+        || args.keys().any(|k| {
+            !matches!(
+                k.as_str(),
+                "workspace"
+                    | "glob"
+                    | "action"
+                    | "mode"
+                    | "pattern"
+                    | "fixed"
+                    | "ignoreCase"
+                    | "groupByFile"
+                    | "mergeOverlaps"
+            ) && !OPTIONS.iter().any(|(field, ..)| k == field)
+        })
+    {
+        return Err(REFUSED);
+    }
+    let pattern = args
+        .get("pattern")
+        .and_then(Value::as_str)
+        .filter(|s| {
+            !s.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
+                .is_empty()
+                && !s.chars().any(char::is_control)
+                && s.encode_utf16().take(1001).count() <= 1000
+                && (!automatic || s.is_ascii())
+        })
+        .ok_or(REFUSED)?;
+    let mut limits = [0; 7];
+    for (v, (name, min, max, default)) in limits.iter_mut().zip(OPTIONS) {
+        *v = if let Some(raw) = args.get(name) {
+            let Some(n) = raw.as_f64() else {
+                return Ok(type_error(name, "number"));
+            };
+            if n < min as f64 || n > max as f64 {
+                return Err(REFUSED);
+            }
+            if name == "maxResults" {
+                n.ceil() as usize
+            } else {
+                n.floor() as usize
+            }
+        } else if automatic {
+            match name {
+                "contextAfter" => 5,
+                "maxRangeLines" => 80,
+                "maxBytes" => 16 * 1024,
+                _ => default,
+            }
+        } else {
+            default
+        };
+    }
+    let merge = match args.get("mergeOverlaps") {
+        None => true,
+        Some(v) => match v.as_bool() {
+            Some(v) => v,
+            None => return Ok(type_error("mergeOverlaps", "boolean")),
+        },
+    };
+    // Capture and validate every selected descriptor before collecting hits.
+    // An unavailable or unsupported member cannot turn into a misleading
+    // complete-looking hit list. No file is reopened for range or hash output.
+    let data = paths
+        .iter()
+        .map(|&p| read(p).map_err(|_| REFUSED))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut sources = Vec::with_capacity(paths.len());
+    for (&path, data) in paths.iter().zip(&data) {
+        if data.len() as u64 > MAX_FILE_BYTES
+            || data.iter().enumerate().any(|(i, &b)| {
+                b < 32
+                    && !matches!(b, b'\t' | b'\n')
+                    && !(b == b'\r' && data.get(i + 1) == Some(&b'\n'))
+            })
+        {
+            return Err(REFUSED);
+        }
+        let text = std::str::from_utf8(data).map_err(|_| REFUSED)?;
+        // A real replacement character must not be confused with UTF-8 clipping.
+        if text.contains('\u{fffd}') {
+            return Err(REFUSED);
+        }
+        let lines = if text.is_empty() {
+            Vec::new()
+        } else {
+            text.split('\n')
+                .take(MAX_LINES + 1)
+                .map(|line| line.strip_suffix('\r').unwrap_or(line))
+                .collect::<Vec<_>>()
+        };
+        if lines.len() > MAX_LINES {
+            return Err(REFUSED);
+        }
+        sources.push((path, data, lines));
+    }
+    let [
+        max_results,
+        before,
+        after,
+        max_files,
+        max_ranges,
+        max_range_lines,
+        max_bytes,
+    ] = limits;
+    let mut groups = Vec::new();
+    let mut matches = Vec::new();
+    let mut truncated = false;
+    let mut visible = format!("Rel.AI operation succeeded.\nWorkspace: {alias}");
+    let hit_cap = if automatic {
+        max_results.min(MAX_FOCUSED_MATCHES)
+    } else {
+        max_results
+    };
+    for (path, data, lines) in sources {
+        let mut hits = Vec::new();
+        for (i, &line) in lines
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.contains(pattern))
+        {
+            if matches.len() == hit_cap {
+                if automatic {
+                    // Never infer a focused tier from a partial population.
+                    return Err(REFUSED);
+                }
+                truncated = true;
+                break;
+            }
+            let mut units = 0;
+            let mut clip = line.len();
+            for (pos, c) in line.char_indices() {
+                if units == 400 {
+                    clip = pos;
+                    break;
+                }
+                units += c.len_utf16();
+                if units > 400 {
+                    return Err(REFUSED);
+                }
+            }
+            let shown = &line[..clip];
+            if matches.len() < 5 {
+                visible.push_str(&format!("\nMatch {path}:{}: {shown}", i + 1));
+            }
+            hits.push(i);
+            matches.push(json!({"path":path,"line":i+1,"text":shown}));
+        }
+        if !hits.is_empty() {
+            groups.push((path, data, lines, hits));
+        }
+        if truncated {
+            break;
+        }
+    }
+    if automatic && matches.is_empty() {
+        let mut empty = json!({"ok":true,"workspace":alias,"pattern":pattern,
+            "matches":[],"matchCount":0,"truncated":false,"mode":"auto",
+            "effectiveMode":"compact","autoTier":"empty","next":EMPTY_NEXT});
+        if let Some(glob) = args.get("glob") {
+            empty["glob"] = glob.clone();
+        }
+        return Ok(json!({"content":[{"type":"text","text":visible}],
+            "structuredContent":empty,"isError":false}));
+    }
+    if automatic {
+        let tokens = rank_tokens(pattern);
+        let combined = tokens.join("");
+        // Stock's final tie break is acquisition order. Stable sort preserves
+        // the in-grant raw match order, which is not rewritten.
+        groups.sort_by_cached_key(|(path, _, _, hits)| {
+            std::cmp::Reverse((rank(path, hits.len(), &tokens, &combined), hits.len()))
+        });
+    }
+    let mut files = Vec::new();
+    let selected_count = groups.len().min(max_files);
+    let mut omitted_files = groups.len() - selected_count;
+    let mut returned_bytes = 0;
+    let mut returned_ranges = 0;
+    let mut context_matches = 0;
+    let mut omitted_ranges = 0;
+    let mut shortened = false;
+    for (i, (path, data, lines, hits)) in groups.into_iter().take(selected_count).enumerate() {
+        if returned_bytes == max_bytes {
+            omitted_files += selected_count - i;
+            break;
+        }
+        let all = windows(
+            &hits,
+            lines.len() - 1,
+            before,
+            after,
+            max_range_lines,
+            merge,
+        );
+        let mut rows = Vec::new();
+        let mut included = BTreeSet::new();
+        omitted_ranges += all.len().saturating_sub(max_ranges);
+        for w in all.iter().take(max_ranges) {
+            if returned_bytes == max_bytes {
+                omitted_ranges += 1;
+                continue;
+            }
+            let (row, size, selected, trimmed) = fit(&lines, w, max_bytes - returned_bytes);
+            rows.push(row);
+            returned_bytes += size;
+            included.extend(selected);
+            shortened |= trimmed;
+        }
+        returned_ranges += rows.len();
+        context_matches += included.len();
+        if !rows.is_empty() {
+            files.push(json!({"path":path,"sha256":format!("{:x}",Sha256::digest(data)),"bytes":data.len(),"lineCount":lines.len(),
+                "matchCount":hits.len(),"returnedMatchCount":included.len(),"ranges":rows}));
+        }
+    }
+    let next = if matches.is_empty() {
+        EMPTY_NEXT
+    } else if automatic {
+        AUTO_NEXT
+    } else {
+        "Context is included. Use relai_read only when a wider range or complete file is needed."
+    };
+    let mut result = json!({"ok":true,"workspace":alias,"pattern":pattern,"matches":matches,
+        "matchCount":matches.len()+usize::from(truncated),"truncated":truncated,
+        "mode":"context","contextBefore":before,"contextAfter":after,"groupByFile":true,
+        "mergeOverlaps":merge,"maxFiles":max_files,"maxRangesPerFile":max_ranges,"maxRangeLines":max_range_lines,
+        "returnedFileCount":files.len(),"returnedRangeCount":returned_ranges,"contextMatchCount":context_matches,
+        "returnedBytes":returned_bytes,"maxBytes":max_bytes,"omittedFiles":omitted_files,"omittedRanges":omitted_ranges,
+        "contextTruncated":shortened||omitted_files!=0||omitted_ranges!=0,"files":files,"next":next});
+    if let Some(glob) = args.get("glob") {
+        result["glob"] = glob.clone();
+    }
+    if automatic {
+        result["mode"] = json!("auto");
+        result["effectiveMode"] = json!("context");
+        result["autoTier"] = json!("focused");
+        result["selectionStrategy"] = json!("path-and-match-density");
+    }
+    let response = json!({"content":[{"type":"text","text":visible}],"structuredContent":result,"isError":false});
+    if serde_json::to_vec(&response).map_err(|_| REFUSED)?.len() > MAX_REPLY_BYTES {
+        return Err(REFUSED);
+    }
+    Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn args() -> Value {
+        json!({"action":"text","mode":"context","pattern":"needle","workspace":"w","fixed":true,"glob":"a.txt"})
+    }
+    fn grant(paths: &[&str]) -> BTreeSet<String> {
+        paths.iter().map(|p| (*p).to_owned()).collect()
+    }
+    fn multi_args() -> Value {
+        json!({"workspace":"w","action":"text","mode":"context","fixed":true,"pattern":"mark",
+            "contextBefore":1,"contextAfter":1})
+    }
+
+    #[test]
+    fn grouped_context_uses_one_snapshot_per_granted_file_and_global_order() {
+        let scope = grant(&["src/z.txt", "src/a.txt", "src/b.txt"]);
+        let mut opened = Vec::new();
+        let mut args = multi_args();
+        args["maxFiles"] = json!(2);
+        let out = call_multiple(args.as_object().unwrap(), "w", &scope, |path, left| {
+            opened.push(path.to_owned());
+            let source = match path {
+                "src/a.txt" => "before\nmark a1\ninside\nmark a2\nafter\n",
+                "src/b.txt" => "mark b1\nextra\n",
+                "src/z.txt" => "mark z1\n",
+                _ => panic!("ungranted path"),
+            };
+            *left -= source.len() as u64;
+            Ok(source.as_bytes().to_vec())
+        })
+        .unwrap();
+        assert_eq!(opened, ["src/a.txt", "src/b.txt", "src/z.txt"]);
+        let result = &out["structuredContent"];
+        assert!(result.get("glob").is_none());
+        assert_eq!(result["matchCount"], 4);
+        assert_eq!(result["truncated"], false);
+        assert_eq!(result["returnedFileCount"], 2);
+        assert_eq!(result["returnedRangeCount"], 2);
+        assert_eq!(result["contextMatchCount"], 3);
+        assert_eq!(result["omittedFiles"], 1);
+        assert_eq!(result["contextTruncated"], true);
+        assert_eq!(result["files"][0]["ranges"][0]["matchLines"], json!([2, 4]));
+        assert_eq!(
+            result["files"][0]["ranges"][0]["content"],
+            "before\nmark a1\ninside\nmark a2\nafter"
+        );
+        assert_eq!(result["files"][1]["path"], "src/b.txt");
+        assert_eq!(result["matches"][3]["path"], "src/z.txt");
+        assert!(!result.to_string().contains("contexts"));
+    }
+
+    #[test]
+    fn context_exhaustion_and_match_cap_are_distinct_and_shared() {
+        let scope = grant(&["a.txt", "b.txt", "c.txt"]);
+        let mut args = multi_args();
+        args["maxResults"] = json!(2);
+        args["maxBytes"] = json!(1000);
+        args["contextBefore"] = json!(0);
+        args["contextAfter"] = json!(0);
+        let out = call_multiple(args.as_object().unwrap(), "w", &scope, |_, left| {
+            let line = "mark".to_owned() + &"a".repeat(1200) + "\n";
+            *left -= line.len() as u64;
+            Ok(line.into_bytes())
+        })
+        .unwrap();
+        let result = &out["structuredContent"];
+        assert_eq!(result["matchCount"], 3);
+        assert_eq!(result["matches"].as_array().unwrap().len(), 2);
+        assert_eq!(result["truncated"], true);
+        assert_eq!(result["returnedBytes"], 1000);
+        assert_eq!(result["files"].as_array().unwrap().len(), 1);
+        assert_eq!(result["omittedFiles"], 1); // The capped third hit isn't a selected group.
+        assert_eq!(result["contextTruncated"], true);
+        assert_eq!(result["files"][0]["ranges"][0]["contentTruncated"], true);
+    }
+
+    #[test]
+    fn exact_selector_and_fail_closed_unsupported_scope() {
+        let scope = grant(&["a.txt", "b.txt"]);
+        let mut args = multi_args();
+        args["glob"] = json!("b.txt");
+        let success = call_multiple(args.as_object().unwrap(), "w", &scope, |path, left| {
+            assert_eq!(path, "b.txt");
+            *left -= 5;
+            Ok(b"mark\n".to_vec())
+        })
+        .unwrap();
+        assert_eq!(success["structuredContent"]["glob"], "b.txt");
+        assert_eq!(success["structuredContent"]["files"][0]["path"], "b.txt");
+        for invalid in [
+            ("glob", json!("*.txt")),
+            ("glob", json!("missing.txt")),
+            ("workspace", json!("other")),
+            ("ignoreCase", json!(true)),
+            ("groupByFile", json!(false)),
+            ("queries", json!(["mark"])),
+            ("maxBytes", json!(999)),
+            ("root", json!("/")),
+        ] {
+            let mut invalid_request = multi_args();
+            invalid_request[invalid.0] = invalid.1;
+            assert_eq!(
+                call_multiple(
+                    invalid_request.as_object().unwrap(),
+                    "w",
+                    &scope,
+                    |_, _| panic!("not admitted")
+                ),
+                Err(REFUSED)
+            );
+        }
+        assert!(!multi_available(&grant(&["a.txt", ".relai/private.txt"])));
+        let both = multi_args();
+        for bad in [b"wrong\0".as_slice(), b"bad\xff".as_slice()] {
+            assert_eq!(
+                call_multiple(both.as_object().unwrap(), "w", &scope, |path, left| {
+                    let data = if path == "a.txt" {
+                        b"mark\n".as_slice()
+                    } else {
+                        bad
+                    };
+                    *left -= data.len() as u64;
+                    Ok(data.to_vec())
+                }),
+                Err(REFUSED)
+            );
+        }
+        assert_eq!(
+            call_multiple(both.as_object().unwrap(), "w", &scope, |_, _| Ok(
+                b"mark\n".to_vec()
+            )),
+            Err(REFUSED)
+        );
+    }
+
+    #[test]
+    fn literal_folder_filter_reads_only_matching_stored_labels() {
+        let scope = grant(&[
+            "docs/other.txt",
+            "src/a.txt",
+            "src/nested/b.txt",
+            "src/nested2/c.txt",
+            "src-old/d.txt",
+        ]);
+        for (selector, expected) in [
+            (
+                "src/**",
+                vec!["src/a.txt", "src/nested/b.txt", "src/nested2/c.txt"],
+            ),
+            ("src/nested/**", vec!["src/nested/b.txt"]),
+            ("src/ungranted/**", Vec::new()),
+        ] {
+            let mut args = multi_args();
+            args["glob"] = json!(selector);
+            let mut opened = Vec::new();
+            let wire = call_multiple(args.as_object().unwrap(), "w", &scope, |p, remain| {
+                assert!(expected.contains(&p), "scope crossed: {p}");
+                opened.push(p.to_owned());
+                *remain -= 5;
+                Ok(b"mark\n".to_vec())
+            })
+            .unwrap();
+            let result = &wire["structuredContent"];
+            assert_eq!(result["glob"], selector);
+            assert_eq!(result["matchCount"], expected.len());
+            assert_eq!(result["returnedFileCount"], expected.len());
+            assert_eq!(opened, expected);
+            assert_eq!(result["truncated"], false);
+            assert_eq!(result["contextTruncated"], false);
+        }
+    }
+
+    #[test]
+    fn folder_selector_rejects_other_grammars_and_unsafe_components_before_reads() {
+        let scope = grant(&["src/a.txt", "src/b.txt"]);
+        let over = "x".repeat(254) + "/**";
+        for selector in [
+            "**",
+            "**/*.txt",
+            "src/*",
+            "src/**/tail.txt",
+            "src/**/",
+            "src//**",
+            "src/../**",
+            "./src/**",
+            "src\\**",
+            "/src/**",
+            "src /.relai/**",
+            ".relai/**",
+            "nested/.aws/**",
+            "src/?.txt/**",
+            ":(glob)src/**",
+            "src/**\n",
+            "src/\u{202e}/**",
+            over.as_str(),
+        ] {
+            let mut args = multi_args();
+            args["glob"] = json!(selector);
+            assert_eq!(
+                call_multiple(args.as_object().unwrap(), "w", &scope, |_, _| panic!(
+                    "selector invalid"
+                )),
+                Err(REFUSED),
+                "{selector}"
+            );
+        }
+    }
+
+    #[test]
+    fn multi_catalog_adds_one_context_branch_leaving_compact_grammar_byte_equal() {
+        let compact = crate::released_search_batch::tool(crate::released_search::tool(), true);
+        let actual = multi_tool(compact.clone());
+        let schema = &actual["inputSchema"];
+        assert_eq!(schema["oneOf"][0], compact["inputSchema"]);
+        assert_eq!(schema["oneOf"][1]["properties"]["mode"]["const"], "context");
+        assert_eq!(schema["oneOf"][1]["properties"]["fixed"]["const"], true);
+        assert_eq!(
+            schema["oneOf"][1]["properties"]["groupByFile"]["const"],
+            true
+        );
+        assert!(schema["oneOf"][1]["properties"].get("queries").is_none());
+    }
+
+    #[test]
+    fn one_owned_snapshot_feeds_match_and_excerpt() {
+        let v = call(args().as_object().unwrap(), "w", "a.txt", || {
+            Ok(b"first\r\nneedle!".to_vec())
+        })
+        .unwrap();
+        let x = &v["structuredContent"];
+        assert_eq!(
+            x["matches"][0],
+            json!({"path":"a.txt","line":2,"text":"needle!"})
+        );
+        assert_eq!(x["files"][0]["ranges"][0]["content"], "first\nneedle!");
+        assert_eq!(
+            x["files"][0]["sha256"],
+            format!("{:x}", Sha256::digest(b"first\r\nneedle!"))
+        );
+    }
+    #[test]
+    fn refuse_invalid_scope_or_pattern_before_read() {
+        for (key, value) in [
+            ("glob", json!("b.txt")),
+            ("ignoreCase", json!(true)),
+            ("workspace", json!("other")),
+            ("pattern", json!(" \u{feff} ")),
+            ("root", json!("/tmp")),
+            ("maxRangeLines", json!(1001)),
+        ] {
+            let mut a = args();
+            a[key] = value;
+            assert_eq!(
+                call(a.as_object().unwrap(), "w", "a.txt", || panic!(
+                    "invalid request read bytes"
+                )),
+                Err(REFUSED)
+            );
+        }
+        let mut a = args();
+        a["contextAfter"] = json!("3");
+        assert_eq!(
+            call(a.as_object().unwrap(), "w", "a.txt", || panic!(
+                "invalid type read bytes"
+            )),
+            Ok(type_error("contextAfter", "number"))
+        );
+    }
+}

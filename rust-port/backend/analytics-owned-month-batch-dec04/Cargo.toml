@@ -1,0 +1,16 @@
+[package]
+name = "relai-analytics-private-child"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+[dependencies]
+relai-analytics-summary = { path = "../analytics-wal-breakdowns-join-dec04/metrics/reader" }
+relai-analytics-closed-export = { path = "../analytics-wal-breakdowns-join-dec04" }
+serde_json = "=1.0.154"
+rustix = { version = "=1.1.6", features = ["fs", "process"] }
+libc = "=0.2.191"
+sha2 = "=0.10.9"
+[profile.dev]
+debug = 0
+incremental = false

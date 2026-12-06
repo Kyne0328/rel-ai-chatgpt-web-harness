@@ -1,0 +1,825 @@
+//! Rel.AI 1.3.0 `relai_read`: ordinary files and a scoped, label-only
+//! directory projection. Authority comes only from the startup workspace/file
+//! grant. Direct filesystem, artifact, skill and task output are not admitted.
+#[path = "released_read_directory.rs"]
+mod directory;
+pub(crate) use directory::eligible_label as ordinary_navigation_label;
+use serde_json::{Map, Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub(crate) const NAME: &str = "relai_read";
+const REFUSED: &str = "Read denied or file unavailable.";
+const RANGE_ORDER: &str = "relai_read endLine must be greater than or equal to startLine.";
+const RANGE_REQUIRED: &str = "Each relai_read ranges entry requires startLine or endLine.";
+const MAX_PATHS: usize = 100;
+const MAX_PATH_BYTES: usize = 1000;
+const MAX_ORDINARY_REQUEST_BYTES: u64 = 10 * 1024 * 1024;
+pub(crate) const MAX_TEXT_PER_CALL: usize = 96 * 1024;
+const MAX_STRUCTURED_RESPONSE: usize = 512 * 1024;
+
+pub(crate) fn tool(connector: bool) -> Value {
+    let path = json!({"type":"string","minLength":1,"maxLength":MAX_PATH_BYTES});
+    let line = json!({"type":"number","minimum":1,"maximum":10_000_000});
+    let mut tool = json!({
+        "name":NAME,"title":"Read Local Workspace",
+        "description":"Read exact granted text files in order, optionally with inclusive line windows. maxBytes is per file, within the shared read budget. Only the ordinary file form is available; no filesystem root, directory enumeration, artifact, output spill or skill reads.",
+        "inputSchema":{"type":"object","additionalProperties":false,"required":["workspace"],
+            "anyOf":[{"required":["paths"]},{"required":["ranges"]}],"properties":{
+                "workspace":{"type":"string"},
+                "paths":{"type":"array","items":path,"minItems":1,"maxItems":MAX_PATHS},
+                "ranges":{"type":"array","minItems":1,"maxItems":MAX_PATHS,"items":{
+                    "type":"object","required":["path"],"additionalProperties":false,
+                    "properties":{"path":path,"startLine":line,"endLine":line},
+                }},
+                "maxBytes":{"type":"number","minimum":1000,"maximum":MAX_ORDINARY_REQUEST_BYTES},
+                "startLine":line,"endLine":line,"guidanceMode":{"type":"string","enum":["full","compact","none"]},
+                "asResource":{"type":"boolean","const":false,"description":"Only false is supported for ordinary text reads. Resource links are unavailable."}
+            }},
+        "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}
+    });
+    if !connector {
+        tool["description"] = json!(
+            "Read exact granted text files in order, optionally with inclusive line windows. maxBytes is per file, within the shared read budget. Local paths can include exact files and named directories in request order. Directory items only show ordinary descendant labels from the explicit file grant (optional maxEntries per directory); they do not establish on-disk contents, file type, or readability. Line windows apply only to file items. Directory-only requests cannot use line options. The workspace root is not a directory selector. No direct filesystem, artifact, output spill or skill reads."
+        );
+        tool["inputSchema"]["properties"]["maxEntries"] = json!({"type":"number","minimum":1,"maximum":20_000,"description":"Only when paths includes a named directory. Limits returned grant labels per directory, not directory traversal."});
+    }
+    tool
+}
+
+fn unsafe_label(c: char) -> bool {
+    c.is_control()
+        || matches!(c,'\u{061c}'|'\u{200e}'|'\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+}
+
+pub(crate) fn ordinary(path: &str) -> bool {
+    if path.is_empty()
+        || path.len() > MAX_PATH_BYTES
+        || path.contains(['\\', ':'])
+        || path.chars().any(unsafe_label)
+    {
+        return false;
+    }
+    let lower = path.to_ascii_lowercase();
+    let leaf = lower.rsplit('/').next().unwrap_or_default();
+    // This file-only front door does not open a path classified as sensitive
+    // to determine whether its contents qualify for a released exception.
+    !lower.split('/').any(|part| {
+        matches!(
+            part,
+            "" | "."
+                | ".."
+                | ".git"
+                | ".ssh"
+                | ".aws"
+                | ".azure"
+                | ".kube"
+                | "secret"
+                | "secrets"
+                | "credential"
+                | "credentials"
+        )
+    }) && !lower.contains("gcloud/credentials")
+        && !matches!(
+            leaf,
+            ".env" | "id_rsa" | "id_ed25519" | ".npmrc" | ".pypirc" | ".netrc" | "kubeconfig"
+        )
+        && ![
+            ".env.",
+            ".env-",
+            "secret.",
+            "secrets.",
+            "credential.",
+            "credentials.",
+        ]
+        .iter()
+        .any(|prefix| leaf.starts_with(prefix))
+        && ![".pem", ".key", ".p12", ".pfx"]
+            .iter()
+            .any(|suffix| leaf.ends_with(suffix))
+        && !(leaf.ends_with(".json")
+            && (leaf.starts_with("firebase-adminsdk") || leaf.starts_with("service-account")))
+}
+
+#[derive(Clone, Copy, Default)]
+struct Lines {
+    start: Option<u64>,
+    end: Option<u64>,
+}
+
+#[derive(Clone, Copy)]
+enum Fault {
+    Refused,
+    Invalid(&'static str),
+}
+
+fn parse_lines(args: &Map<String, Value>) -> Result<Lines, Fault> {
+    fn line(args: &Map<String, Value>, name: &'static str) -> Result<Option<u64>, Fault> {
+        let Some(value) = args.get(name) else {
+            return Ok(None);
+        };
+        if !value.is_number() {
+            return Err(Fault::Refused);
+        }
+        let label = if name == "startLine" {
+            "relai_read startLine must be a positive integer no greater than 10000000."
+        } else {
+            "relai_read endLine must be a positive integer no greater than 10000000."
+        };
+        let n = value
+            .as_f64()
+            .filter(|v| (1.0..=10_000_000.0).contains(v) && v.fract() == 0.0)
+            .ok_or(Fault::Invalid(label))?;
+        Ok(Some(n as u64))
+    }
+    let start = line(args, "startLine")?;
+    let end = line(args, "endLine")?;
+    if matches!((start,end),(Some(s),Some(e)) if e<s) {
+        return Err(Fault::Invalid(RANGE_ORDER));
+    }
+    Ok(Lines { start, end })
+}
+
+#[derive(Clone, Copy)]
+enum Guidance {
+    Full,
+    Compact,
+    None,
+}
+
+enum Item {
+    File(Lines),
+    Directory(Value),
+}
+
+struct Planned<'a> {
+    requests: Vec<(&'a str, Item)>,
+    guidance: Guidance,
+    max_each: usize,
+}
+
+fn workspace_matches(args: &Map<String, Value>, workspace: &str) -> bool {
+    args.get("workspace").and_then(Value::as_str) == Some(workspace)
+        && !workspace.is_empty()
+        && workspace.len() <= MAX_PATH_BYTES
+        && !workspace.chars().any(unsafe_label)
+}
+
+fn plan<'a>(
+    args: &'a Map<String, Value>,
+    workspace: &str,
+    granted: &BTreeSet<String>,
+    connector: bool,
+) -> Result<Planned<'a>, Fault> {
+    if args.keys().any(|k| {
+        !matches!(
+            k.as_str(),
+            "workspace"
+                | "paths"
+                | "ranges"
+                | "maxBytes"
+                | "startLine"
+                | "endLine"
+                | "guidanceMode"
+                | "asResource"
+        ) && !(k == "maxEntries" && !connector)
+    }) || !matches!(args.get("asResource"), None | Some(Value::Bool(false)))
+        || !workspace_matches(args, workspace)
+    {
+        return Err(Fault::Refused);
+    }
+    let list = |key| {
+        args.get(key)
+            .map(|v| {
+                v.as_array()
+                    .filter(|rows| (1..=MAX_PATHS).contains(&rows.len()))
+                    .ok_or(Fault::Refused)
+            })
+            .transpose()
+    };
+    let source_paths = list("paths")?;
+    let source_ranges = list("ranges")?;
+    if source_paths.is_none() && source_ranges.is_none() {
+        return Err(Fault::Refused);
+    }
+    let paths = source_paths
+        .map(|rows| {
+            rows.iter()
+                .map(|v| v.as_str().ok_or(Fault::Refused))
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .transpose()?;
+    let has_directories = !connector
+        && paths
+            .as_ref()
+            .is_some_and(|rows| rows.iter().any(|p| !granted.contains(*p)));
+    let directory_limit = if has_directories {
+        Some(directory::entry_limit(args.get("maxEntries")).ok_or(Fault::Refused)?)
+    } else if args.contains_key("maxEntries") {
+        return Err(Fault::Refused);
+    } else {
+        None
+    };
+    let ordinary_file = |path: &str| {
+        granted.contains(path)
+            && ordinary(path)
+            && (!has_directories || directory::eligible_label(path))
+    };
+    let mut directories = BTreeMap::new();
+    if let Some(paths) = &paths {
+        let mut has_files = false;
+        let mut projected_bytes = 0usize;
+        for &path in paths {
+            if ordinary_file(path) {
+                has_files = true;
+            } else if let Some(limit) = directory_limit
+                && !granted.contains(path)
+            {
+                // Preflight all paths and the serialized label budget before
+                // opening any exact-file descriptor, including repeated items.
+                if !directories.contains_key(path) {
+                    let item =
+                        directory::project(granted, path, limit).map_err(|_| Fault::Refused)?;
+                    let bytes = serde_json::to_vec(&item).map_err(|_| Fault::Refused)?.len();
+                    directories.insert(path, (item, bytes));
+                }
+                projected_bytes += directories[path].1;
+                if projected_bytes > MAX_STRUCTURED_RESPONSE {
+                    return Err(Fault::Refused);
+                }
+            } else {
+                return Err(Fault::Refused);
+            }
+        }
+        if !has_files
+            && ["startLine", "endLine", "ranges"]
+                .iter()
+                .any(|key| args.contains_key(*key))
+        {
+            return Err(Fault::Refused);
+        }
+    }
+    let mut ranges = Vec::new();
+    if let Some(rows) = source_ranges {
+        for row in rows {
+            let fields = row.as_object().ok_or(Fault::Refused)?;
+            if fields
+                .keys()
+                .any(|k| !matches!(k.as_str(), "path" | "startLine" | "endLine"))
+            {
+                return Err(Fault::Refused);
+            }
+            let p = fields
+                .get("path")
+                .and_then(Value::as_str)
+                .filter(|p| ordinary_file(p))
+                .ok_or(Fault::Refused)?;
+            ranges.push((p, fields));
+        }
+    }
+    // The full batch is admitted before handling any semantic errors or
+    // asking the immutable-grant caller to open a descriptor.
+    let default_range = parse_lines(args)?;
+    let mut ordered = Vec::with_capacity(ranges.len());
+    for (p, fields) in ranges {
+        let lines = parse_lines(fields)?;
+        if lines.start.is_none() && lines.end.is_none() {
+            return Err(Fault::Invalid(RANGE_REQUIRED));
+        }
+        ordered.push((p, lines));
+    }
+    let requests: Vec<_> = match paths {
+        None => ordered
+            .into_iter()
+            .map(|(path, lines)| (path, Item::File(lines)))
+            .collect(),
+        Some(paths) => {
+            let overrides = ordered.into_iter().collect::<BTreeMap<_, _>>();
+            paths
+                .into_iter()
+                .map(|p| {
+                    let item = match directories.get(p) {
+                        Some((item, _)) => Item::Directory(item.clone()),
+                        None => Item::File(*overrides.get(p).unwrap_or(&default_range)),
+                    };
+                    (p, item)
+                })
+                .collect()
+        }
+    };
+    let guidance = match args.get("guidanceMode") {
+        None if connector => Guidance::Compact,
+        None => Guidance::Full,
+        Some(v) if v == "none" => Guidance::None,
+        Some(v) if v == "compact" => Guidance::Compact,
+        Some(v) if v == "full" => Guidance::Full,
+        Some(_) => return Err(Fault::Refused),
+    };
+    let max = match args.get("maxBytes") {
+        Some(v) => v
+            .as_f64()
+            .filter(|v| (1000.0..=MAX_ORDINARY_REQUEST_BYTES as f64).contains(v))
+            .ok_or(Fault::Refused)? as usize,
+        None => MAX_TEXT_PER_CALL,
+    };
+    // Release uses a uniform share of the response's total read budget rather
+    // than consuming the whole limit on the first path. The scoped transport's
+    // smaller fixed cap does not change that allocation order.
+    let max_each = max.min((MAX_TEXT_PER_CALL / requests.len()).max(1000));
+    Ok(Planned {
+        requests,
+        guidance,
+        max_each,
+    })
+}
+
+fn shape_marker_count(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    let mut count = 0;
+    while i + 1 < bytes.len() {
+        if matches!(&bytes[i..i + 2], b"\x24{" | b"{{") {
+            count += 1;
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    count
+}
+
+fn add_guidance(item: &mut Value, path: &str, text: &str, mode: Guidance) {
+    if matches!(mode, Guidance::None) {
+        return;
+    }
+    let leaf = path.rsplit('/').next().unwrap_or_default();
+    let ext = leaf
+        .rfind('.')
+        .filter(|&offset| offset > 0)
+        .map_or("", |i| &leaf[i..])
+        .to_lowercase();
+    let markers = shape_marker_count(text);
+    let lines = item["lineCount"].as_u64().unwrap_or(0);
+    let size = text.len();
+    let source_like = matches!(
+        ext.as_str(),
+        ".js"
+            | ".jsx"
+            | ".ts"
+            | ".tsx"
+            | ".mjs"
+            | ".cjs"
+            | ".dart"
+            | ".py"
+            | ".go"
+            | ".rs"
+            | ".java"
+            | ".kt"
+            | ".swift"
+            | ".cs"
+            | ".cpp"
+            | ".c"
+            | ".h"
+            | ".hpp"
+            | ".rb"
+            | ".php"
+            | ".css"
+            | ".scss"
+            | ".html"
+            | ".xml"
+            | ".yaml"
+            | ".yml"
+            | ".json"
+            | ".md"
+    );
+    let mut reasons = Vec::new();
+    if size >= 8000 {
+        reasons.push(format!("file is {size} bytes"));
+    }
+    if lines >= 180 {
+        reasons.push(format!("file has {lines} lines"));
+    }
+    if source_like && (markers >= 4 || (markers >= 1 && size >= 4000)) {
+        reasons.push(format!(
+            "source contains dense template/interpolation syntax ({markers} markers)"
+        ));
+    }
+    let affected = !reasons.is_empty();
+    if matches!(mode, Guidance::Compact) {
+        if affected {
+            item["writeHint"] = json!(
+                "Large or interpolation-heavy file — prefer relai_edit with oldText/newText over a full rewrite."
+            );
+        }
+        return;
+    }
+    let multi = json!({"recommendedMode":"apply-update","tool":"relai_edit",
+        "reason":"Use relai_edit with updateText (or edits: [...]) when the change spans multiple files."});
+    let shape =
+        json!({"bytes":size,"lineCount":lines,"extension":ext,"interpolationMarkers":markers});
+    // This static DTO mirrors the released advisory only. It never grants
+    // access to, calls, or advertises the operation named in the advice.
+    item["writeGuidance"] = if affected {
+        json!({"recommendedMode":"exact-replace","tool":"relai_edit","fallbackMode":"direct-write","fallbackTool":"relai_edit",
+            "alternatives":["direct-write","apply-update"],"fileShape":shape,"reasons":reasons,
+            "useWhen":"Use for localized edits inside this existing file.","wholeFileReplacement":{
+                "recommendedMode":"direct-write","tool":"relai_edit",
+                "reason":"Pass complete content in one request when the whole file genuinely needs replacement; Rel.AI stages large content internally."},
+            "multiFileChange":multi,
+            "next":"Use exact current text for localized changes, direct content for unavoidable whole-file replacement, or updateText/edits for coordinated changes. Use explicit staged mode only after a client payload limit blocks a one-call edit."})
+    } else {
+        json!({"recommendedMode":"direct-write","tool":"relai_edit","fallbackMode":"exact-replace","fallbackTool":"relai_edit",
+            "alternatives":["exact-replace","apply-update"],"fileShape":shape,"reasons":["normal-sized file"],
+            "useWhen":"Use for complete replacement of this small or normal-sized file.","localizedEdit":{
+                "recommendedMode":"exact-replace","tool":"relai_edit",
+                "reason":"Use oldText/newText or replacements when only a small block changes."},
+            "multiFileChange":multi,
+            "next":"Use relai_edit with content for full-file replacement, or exact replacement fields for localized edits."})
+    };
+}
+
+fn reply(payload: Value, failed: bool) -> Value {
+    let mut text = if failed {
+        "Rel.AI operation failed.".to_owned()
+    } else {
+        "Rel.AI operation succeeded.".to_owned()
+    };
+    if let Some(alias) = payload["workspace"].as_str() {
+        text.push_str(&format!("\nWorkspace: {alias}"));
+    }
+    if failed {
+        if let Some(why) = payload["error"].as_str() {
+            text.push_str(&format!("\nError: {why}"));
+        }
+    } else if let Some(items) = payload["items"].as_array() {
+        if let [item] = items.as_slice()
+            && item["type"] == "directory"
+            && payload["requestedCount"] == 1
+            && let (Some(count), Some(path)) = (item["fileCount"].as_u64(), item["path"].as_str())
+        {
+            return json!({"content":[{"type":"text","text":format!(
+                "Returned {count} explicitly granted descendant label(s) for {path}. No filesystem entries were checked; this is not a complete directory listing."
+            )}],"structuredContent":payload,"isError":false});
+        }
+        if items.iter().any(|item| item["type"] == "directory") {
+            text.push_str("\nDirectory summaries show only explicitly granted labels, not complete or live directory listings.");
+        }
+        for item in items.iter().take(2) {
+            if let (Some(path), Some(content)) = (item["path"].as_str(), item["content"].as_str())
+                && !content.is_empty()
+            {
+                let mut chars = 0;
+                let cut = content.char_indices().find_map(|(i, ch)| {
+                    chars += ch.len_utf16();
+                    (chars > 1200).then_some(i)
+                });
+                text.push_str(&format!(
+                    "\nRead {path}: {}",
+                    cut.map_or(content, |i| &content[..i])
+                ));
+                if cut.is_some() {
+                    text.push_str("\n[truncated]");
+                }
+            }
+        }
+    }
+    if text.len() > 8192 {
+        let marker = "\n[rel-ai-mcp text summary truncated]";
+        let mut cut = 8192 - marker.len();
+        while !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        text.truncate(cut);
+        text.push_str(marker);
+    }
+    json!({"content":[{"type":"text","text":text}],"structuredContent":payload,"isError":failed})
+}
+
+pub(crate) fn call(
+    args: &Map<String, Value>,
+    workspace: &str,
+    granted: &BTreeSet<String>,
+    connector: bool,
+    mut read: impl FnMut(&str) -> Result<Vec<u8>, &'static str>,
+) -> Result<Value, &'static str> {
+    let Planned {
+        requests,
+        guidance,
+        max_each,
+    } = match plan(args, workspace, granted, connector) {
+        Ok(p) => p,
+        Err(Fault::Invalid(msg)) => return Ok(reply(json!({"ok":false,"error":msg}), true)),
+        Err(Fault::Refused) => return Err(REFUSED),
+    };
+    let requested = requests.len();
+    let mut reads = BTreeMap::new();
+    let mut pending = BTreeMap::<&str, usize>::new();
+    for (p, item) in &requests {
+        if matches!(item, Item::File(_)) {
+            *pending.entry(p).or_default() += 1;
+        }
+    }
+    let mut items = Vec::new();
+    let mut skipped = Vec::new();
+    let mut truncated = false;
+    for (path, item) in requests {
+        let lines = match item {
+            Item::File(lines) => lines,
+            Item::Directory(item) => {
+                truncated |= item["truncated"] == true;
+                items.push(item);
+                continue;
+            }
+        };
+        *pending.get_mut(path).expect("validated request path") -= 1;
+        let bytes = reads.entry(path).or_insert_with(|| read(path));
+        let item=match bytes {
+            Ok(bytes) if bytes.len()>MAX_TEXT_PER_CALL=>Err("unavailable"),
+            Ok(bytes) if bytes.contains(&0)=>Err("binary-looking file"),
+            Ok(bytes)=> {
+                std::str::from_utf8(bytes).map_err(|_|"unavailable").and_then(|text|{
+                    let (mut item,_,clipped)=crate::repo_read::render_read_item(bytes,path,lines.start,lines.end,max_each)
+                        .map_err(|_|"unavailable")?;
+                    if clipped {
+                        let n=item["lineCount"].as_u64().ok_or("unavailable")?;
+                        item["hint"]=json!(format!("Content truncated. Re-call relai_read with startLine/endLine (file has {n} lines)."));
+                    }
+                    add_guidance(&mut item,path,text,guidance);
+                    Ok((item,clipped))
+                })
+            }
+            Err(_)=>Err("unavailable"),
+        };
+        match item {
+            Ok((item, clipped)) => {
+                items.push(item);
+                truncated |= clipped;
+            }
+            Err(reason) => skipped.push(json!({"path":path,"reason":reason})),
+        }
+        if pending[path] == 0 {
+            reads.remove(path);
+        }
+    }
+    let returned = items.len();
+    let ok = returned > 0;
+    let missing = skipped.len();
+    let mut payload = json!({"ok":ok,"workspace":workspace,"items":items,"skipped":skipped,
+        "requestedCount":requested,"returnedCount":returned});
+    if ok && missing > 0 {
+        payload["partial"] = json!(true);
+    }
+    if truncated {
+        payload["truncated"] = json!(true);
+    }
+    if !ok {
+        payload["error"] = json!(format!(
+            "None of the requested paths could be read. {missing} path(s) were skipped."
+        ));
+    }
+    if serde_json::to_vec(&payload).map_err(|_| REFUSED)?.len() > MAX_STRUCTURED_RESPONSE {
+        return Ok(reply(
+            json!({"ok":false,"workspace":workspace,
+            "error":"Read response exceeds the local byte limit. Use fewer paths or lower maxBytes."}),
+            true,
+        ));
+    }
+    Ok(reply(payload, !ok))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explicit_as_resource_false_is_only_an_ordinary_read() {
+        let grant = BTreeSet::from(["a.txt".into(), ".env".into()]);
+        let schema = tool(false);
+        let input = &schema["inputSchema"];
+        let resource = &input["properties"]["asResource"];
+        assert_eq!(resource["type"], "boolean");
+        assert_eq!(resource["const"], false);
+        assert_eq!(input["required"], json!(["workspace"]));
+        for connector in [false, true] {
+            for mut args in [
+                json!({"workspace":"w","paths":["a.txt"]}),
+                json!({"workspace":"w","ranges":[{"path":"a.txt","endLine":1}]}),
+            ] {
+                let mut reads = 0;
+                let mut read = |path: &str| {
+                    assert_eq!(path, "a.txt");
+                    reads += 1;
+                    Ok(b"first\r\nsecond\r\n".to_vec())
+                };
+                let expected =
+                    call(args.as_object().unwrap(), "w", &grant, connector, &mut read).unwrap();
+                args["asResource"] = json!(false);
+                let actual =
+                    call(args.as_object().unwrap(), "w", &grant, connector, &mut read).unwrap();
+                assert_eq!(expected, actual);
+                assert_eq!(actual["isError"], false);
+                assert_eq!(actual["content"][0]["type"], "text");
+                assert_eq!(reads, 2);
+            }
+            for invalid in [
+                json!({"workspace":"w","paths":["a.txt"],"asResource":true}),
+                json!({"workspace":"w","paths":["a.txt"],"asResource":null}),
+                json!({"workspace":"w","paths":["a.txt"],"asResource":"false"}),
+                json!({"workspace":"w","paths":["a.txt"],"asResource":0}),
+                json!({"workspace":"w","asResource":false}),
+                json!({"workspace":"other","paths":["a.txt"],"asResource":false}),
+                json!({"workspace":"w","paths":["a.txt",".env"],"asResource":false}),
+                json!({"workspace":"w","paths":["a.txt","other.txt"],"asResource":false}),
+                json!({"workspace":"w","paths":["a.txt"],"asResource":false,"outputRef":"spill_not_real"}),
+            ] {
+                assert_eq!(
+                    call(
+                        invalid.as_object().unwrap(),
+                        "w",
+                        &grant,
+                        connector,
+                        |_| panic!("refused before read")
+                    ),
+                    Err(REFUSED)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn directory_schema_is_local_stdio_only() {
+        let http = tool(true);
+        let mut local = tool(false);
+        let entries = local["inputSchema"]["properties"]
+            .as_object_mut()
+            .unwrap()
+            .remove("maxEntries")
+            .unwrap();
+        assert_eq!(entries["type"], "number");
+        assert_eq!(entries["minimum"], 1);
+        assert_eq!(entries["maximum"], 20_000);
+        assert!(
+            http["inputSchema"]["properties"]
+                .get("maxEntries")
+                .is_none()
+        );
+        assert!(
+            local["description"]
+                .as_str()
+                .unwrap()
+                .contains("named directories")
+        );
+        assert_eq!(
+            http["description"],
+            "Read exact granted text files in order, optionally with inclusive line windows. maxBytes is per file, within the shared read budget. Only the ordinary file form is available; no filesystem root, directory enumeration, artifact, output spill or skill reads."
+        );
+        local["description"] = http["description"].clone();
+        assert_eq!(local, http);
+    }
+
+    #[test]
+    fn all_ranges_and_requests_are_admitted_before_read() {
+        let scope = BTreeSet::from(["a.txt".into(), ".env".into()]);
+        for invalid in [
+            json!({"workspace":"w","paths":["a.txt",".env"]}),
+            json!({"workspace":"w","paths":["a.txt","other.txt"]}),
+            json!({"workspace":"w","paths":["a.txt"],"ranges":[{"path":"other.txt","endLine":1}]}),
+            json!({"workspace":"w","paths":["a.txt"],"root":"/tmp"}),
+        ] {
+            assert_eq!(
+                call(
+                    invalid.as_object().unwrap(),
+                    "w",
+                    &scope,
+                    false,
+                    |_| panic!("denied before read")
+                ),
+                Err(REFUSED)
+            );
+        }
+        let inverted = json!({"workspace":"w","paths":["a.txt"],"startLine":8,"endLine":3});
+        let e = call(inverted.as_object().unwrap(), "w", &scope, false, |_| {
+            panic!("invalid before read")
+        })
+        .unwrap();
+        assert_eq!(
+            e["structuredContent"],
+            json!({"ok":false,"error":RANGE_ORDER})
+        );
+    }
+
+    #[test]
+    fn repeats_one_snapshot_and_uses_last_override_for_explicit_paths() {
+        let grant = BTreeSet::from(["a.txt".into(), "b.txt".into()]);
+        let input = json!({"workspace":"w","paths":["a.txt","b.txt","a.txt"],"startLine":1,"endLine":1,
+            "ranges":[{"path":"a.txt","startLine":1},{"path":"a.txt","startLine":2,"endLine":2}],"guidanceMode":"none"});
+        let mut reads = 0;
+        let observed = call(input.as_object().unwrap(), "w", &grant, false, |p| {
+            reads += 1;
+            match p {
+                "a.txt" => Ok(b"old\r\nsecond\r\n".to_vec()),
+                "b.txt" => Err("parent path not disclosed"),
+                _ => panic!("scope"),
+            }
+        })
+        .unwrap();
+        assert_eq!(reads, 2);
+        let value = &observed["structuredContent"];
+        assert_eq!(value["partial"], true);
+        assert_eq!(value["items"][0], value["items"][1]);
+        assert_eq!(value["items"][1]["content"], "second\r\n");
+        assert_eq!(
+            value["skipped"],
+            json!([{"path":"b.txt","reason":"unavailable"}])
+        );
+        assert!(!observed.to_string().contains("parent path"));
+    }
+
+    #[test]
+    fn release_guidance_is_only_descriptive_and_transport_defaulted() {
+        let grant = BTreeSet::from(["a.ts".into()]);
+        let input = json!({"workspace":"w","paths":["a.ts"]});
+        let bytes = b"const a=\x60\x24{one}\x24{two}\x24{three}\x24{four}\x60;\n";
+        let local = call(input.as_object().unwrap(), "w", &grant, false, |_| {
+            Ok(bytes.to_vec())
+        })
+        .unwrap();
+        let connector = call(input.as_object().unwrap(), "w", &grant, true, |_| {
+            Ok(bytes.to_vec())
+        })
+        .unwrap();
+        assert_eq!(
+            local["structuredContent"]["items"][0]["writeGuidance"]["recommendedMode"],
+            "exact-replace"
+        );
+        assert!(
+            connector["structuredContent"]["items"][0]
+                .get("writeGuidance")
+                .is_none()
+        );
+        assert!(
+            connector["structuredContent"]["items"][0]
+                .get("writeHint")
+                .is_some()
+        );
+        assert_eq!(shape_marker_count("\x24{{ \x24{ {{"), 3);
+    }
+}
+
+pub(crate) const MAX_CAPPED_RANGE_FILE_BYTES: u64 = 256 * 1024;
+
+/// Only the already-admitted one-file ordinary request can get a streamed
+/// fallback. This runs only after the previous ordinary byte read refused.
+pub(crate) fn capped_range(
+    args: &Map<String, Value>,
+    workspace: &str,
+    granted: &BTreeSet<String>,
+    observe: impl FnOnce(
+        &str,
+        crate::large_range_scan::Window,
+    ) -> Option<crate::large_range_scan::Observation>,
+) -> Option<Value> {
+    if granted.len() != 1 || args.get("guidanceMode").and_then(Value::as_str) != Some("none") {
+        return None;
+    }
+    // Both released spellings may describe one window. Never combine selector forms
+    // in the large-file fallback or upgrade a list into a multi-window read.
+    match (args.get("paths"), args.get("ranges")) {
+        (Some(Value::Array(p)), None) if p.len() == 1 => {}
+        (None, Some(Value::Array(r)))
+            if r.len() == 1 && !args.contains_key("startLine") && !args.contains_key("endLine") => {}
+        _ => return None,
+    }
+    let planned = plan(args, workspace, granted, false).ok()?;
+    let [(path, Item::File(lines))] = planned.requests.as_slice() else {
+        return None;
+    };
+    let (start, end) = (lines.start?, lines.end?);
+    let bytes = args
+        .get("maxBytes")?
+        .as_f64()
+        .filter(|v| (1000.0..=16_384.0).contains(v))? as usize;
+    if end < start || end - start >= 256 {
+        return None;
+    }
+    let window = crate::large_range_scan::Window { start, end, bytes };
+    let observed = observe(path, window)?;
+    if !(MAX_TEXT_PER_CALL as u64 + 1..=MAX_CAPPED_RANGE_FILE_BYTES).contains(&observed.bytes) {
+        return None;
+    }
+    let end_line = end.min(observed.lines);
+    let mut item = json!({
+        "type":"file","path":path,"sha256":observed.sha,"bytes":observed.bytes,"returnedBytes":observed.selected.len(),
+        "lineCount":observed.lines,"truncated":observed.truncated,"content":observed.selected,
+        "lineRange":{"startLine":start,"endLine":if start<=end_line {end_line}else{start-1},"totalLines":observed.lines}
+    });
+    let mut payload = json!({"ok":true,"workspace":workspace,"items":[],"skipped":[],"requestedCount":1,"returnedCount":1});
+    if observed.truncated {
+        item["hint"] = json!(format!(
+            "Content truncated. Re-call relai_read with startLine/endLine (file has {} lines).",
+            observed.lines
+        ));
+        payload["truncated"] = json!(true);
+    }
+    payload["items"] = json!([item]);
+    Some(reply(payload, false))
+}

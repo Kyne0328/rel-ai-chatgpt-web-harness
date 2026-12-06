@@ -1,0 +1,326 @@
+//! The released Tree and Inspect resource names, scoped to immutable exact
+//! file-grant observations. No directory observations, source reads, or lookups.
+//! Profile retains its previous wire payload and its fixed-manifest authority.
+use super::{eligible_alias, profile, profile_payload, resource_body, tool};
+use crate::released_read::{MAX_TEXT_PER_CALL, ordinary_navigation_label};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+
+const MAX_GRANT: usize = 100;
+const EXACT_READ_CAP: u64 = MAX_TEXT_PER_CALL as u64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Resource {
+    Inspect,
+    Profile,
+    Tree,
+}
+
+impl Resource {
+    fn suffix(self) -> &'static str {
+        match self {
+            Self::Inspect => "inspect",
+            Self::Profile => "profile",
+            Self::Tree => "tree",
+        }
+    }
+
+    fn uri(self, alias: &str) -> String {
+        format!(
+            "relai://workspace/{}/{}",
+            alias.replace(' ', "%20"),
+            self.suffix()
+        )
+    }
+
+    pub(crate) fn unexpected_arguments(self) -> &'static str {
+        if self == Self::Profile {
+            "Unexpected workspace profile arguments."
+        } else {
+            "Unexpected workspace navigation resource arguments."
+        }
+    }
+
+    pub(crate) fn unavailable(self) -> &'static str {
+        if self == Self::Profile {
+            "Selected workspace manifest metadata unavailable."
+        } else {
+            "Selected workspace navigation metadata unavailable."
+        }
+    }
+
+    fn descriptor(self, alias: &str, paths: &BTreeSet<String>) -> Option<Value> {
+        if self == Self::Profile {
+            return tool(alias, paths);
+        }
+        let (label, description) = match self {
+            Self::Inspect => (
+                "Inspect",
+                "Combined granted manifest profile and stable ordinary file labels. Not a complete workspace inspection.",
+            ),
+            Self::Tree => (
+                "Tree",
+                "Stable ordinary file labels in the explicit grant only. No directory scan, source reads, or complete workspace inventory.",
+            ),
+            Self::Profile => unreachable!("uses existing profile descriptor"),
+        };
+        Some(
+            json!({"uri":self.uri(alias),"name":format!("Workspace {alias} {label}"),
+            "description":description,"mimeType":"application/json",
+            "cacheHint":{"ttlMs":0,"cacheScope":"private"}}),
+        )
+    }
+}
+
+// Catalog names and read admission share the exact same eligibility checks.
+fn available(alias: &str, paths: &BTreeSet<String>) -> Vec<Resource> {
+    if !eligible_alias(alias) || !(1..=MAX_GRANT).contains(&paths.len()) {
+        return Vec::new();
+    }
+    let mut modes = Vec::new();
+    if super::uri(alias, paths).is_some() {
+        modes.extend([Resource::Inspect, Resource::Profile]);
+    }
+    if paths.iter().any(|p| ordinary_navigation_label(p)) {
+        modes.push(Resource::Tree);
+    }
+    modes
+}
+
+pub(crate) fn catalog(alias: &str, paths: &BTreeSet<String>) -> Vec<Value> {
+    available(alias, paths)
+        .into_iter()
+        .filter_map(|mode| mode.descriptor(alias, paths))
+        .collect()
+}
+
+pub(crate) fn resource_for_uri(
+    alias: &str,
+    paths: &BTreeSet<String>,
+    requested: &str,
+) -> Option<Resource> {
+    available(alias, paths)
+        .into_iter()
+        .find(|mode| mode.uri(alias) == requested)
+}
+
+pub(crate) fn read(
+    alias: &str,
+    paths: &BTreeSet<String>,
+    requested: &str,
+    mut observe: impl FnMut(&str) -> Option<u64>,
+) -> Option<Value> {
+    let mode = resource_for_uri(alias, paths, requested)?;
+    if mode == Resource::Profile {
+        return profile(alias, paths, requested, |p| observe(p).is_some());
+    }
+    // In combined Inspect, each exact file descriptor is observed at most once.
+    // Memoization records absence, too; no raw errors, hashes or sizes are exposed.
+    let mut seen = BTreeMap::<String, Option<u64>>::new();
+    let mut stable_length = |p: &str| -> Option<u64> {
+        if !paths.contains(p) || !ordinary_navigation_label(p) {
+            return None;
+        }
+        *seen.entry(p.to_owned()).or_insert_with(|| observe(p))
+    };
+    let nested_profile = if mode == Resource::Inspect {
+        Some(profile_payload(alias, paths, |p| {
+            stable_length(p).is_some()
+        })?)
+    } else {
+        None
+    };
+    let mut unavailable = 0;
+    let mut files = Vec::new();
+    for path in paths.iter().filter(|p| ordinary_navigation_label(p)) {
+        match stable_length(path) {
+            Some(bytes) if bytes <= EXACT_READ_CAP => files.push(path),
+            _ => unavailable += 1,
+        }
+    }
+    // Tagged Tree uses an 800-entry request budget. The existing grant has
+    // at most 100 exact files, and no second source; the resource cannot reach
+    // the stock cap. Unknown or excluded rows are not truncation or completion.
+    let tree = json!({
+        "fileCount":files.len(),"files":files,"skipped":[],"truncated":false,
+        "unavailableFiles":unavailable,"coverage":"explicitFileGrantMetadata",
+        "complete":false,"notInspected":["directoryContents","fileContents","textEncoding","workspaceCollectionPolicy"],
+        "cache":{"ttlMs":0,"cacheScope":"private"}
+    });
+    let payload = match nested_profile {
+        Some(profile) => json!({"ok":true,"workspace":alias,"profile":profile,"tree":tree,
+            "coverage":"explicitFileGrantMetadata","complete":false,
+            "notInspected":["repositoryRoot","projectInstructions","requiredFlow","operationJournal","commandDiscovery"],
+            "cache":{"ttlMs":0,"cacheScope":"private"}}),
+        None => {
+            let mut tree = tree;
+            tree["workspace"] = json!(alias);
+            tree
+        }
+    };
+    resource_body(requested, payload)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture(values: &[&str]) -> BTreeSet<String> {
+        values.iter().map(|p| (*p).to_owned()).collect()
+    }
+    fn decode(reply: &Value) -> Value {
+        serde_json::from_str(reply["contents"][0]["text"].as_str().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn catalog_and_exact_uri_share_the_grant() {
+        let paths = fixture(&["Cargo.toml", "docs/readme.md", ".env", "src/.relai/private"]);
+        let alias = "Local Notes";
+        let catalog = catalog(alias, &paths);
+        let mut names = Vec::new();
+        for kind in [Resource::Inspect, Resource::Profile, Resource::Tree] {
+            let uri = kind.uri(alias);
+            names.push(uri.clone());
+            assert_eq!(resource_for_uri(alias, &paths, &uri), Some(kind));
+        }
+        assert_eq!(
+            names,
+            [
+                "relai://workspace/Local%20Notes/inspect",
+                "relai://workspace/Local%20Notes/profile",
+                "relai://workspace/Local%20Notes/tree"
+            ],
+        );
+        assert_eq!(
+            catalog
+                .iter()
+                .map(|v| v["uri"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            names
+        );
+        for bad in [
+            "relai://workspace/Other/tree",
+            "relai://workspace/%4cocal%20Notes/tree",
+            "relai://workspace/Local Notes/tree",
+            "relai://workspace/Local%20Notes//tree",
+            "relai://workspace/Local%20Notes/tree/",
+            "relai://workspace/Local%20Notes/tree?root=off",
+            "relai://workspace/Local%20Notes/tree#fragment",
+            "relai://workspace/Local%20Notes/%2etree",
+            "file:///etc/passwd",
+        ] {
+            assert!(read(alias, &paths, bad, |_| panic!("foreign URI was observed")).is_none());
+        }
+    }
+
+    #[test]
+    fn one_scoped_observation_per_eligible_member_and_matching_nested_views() {
+        let alias = "demo";
+        let paths = fixture(&[
+            "Cargo.toml",
+            "README.md",
+            "docs/missing.md",
+            "docs/large.md",
+            "docs/.codex/private.txt",
+            "docs/.aws/profile",
+            "src/.env",
+        ]);
+        let mut observed = Vec::new();
+        let mut confirm = |p: &str| {
+            observed.push(p.to_owned());
+            match p {
+                "Cargo.toml" | "README.md" => Some(64),
+                "docs/missing.md" => None,
+                "docs/large.md" => Some(EXACT_READ_CAP + 1),
+                _ => panic!("protected or ungranted label was observed"),
+            }
+        };
+        let tree = decode(&read(alias, &paths, &Resource::Tree.uri(alias), &mut confirm).unwrap());
+        let profile =
+            decode(&read(alias, &paths, &Resource::Profile.uri(alias), &mut confirm).unwrap());
+        observed.clear();
+        let mut confirm = |p: &str| {
+            observed.push(p.to_owned());
+            match p {
+                "Cargo.toml" | "README.md" => Some(64),
+                "docs/missing.md" => None,
+                "docs/large.md" => Some(EXACT_READ_CAP + 1),
+                _ => panic!("protected or ungranted label was observed"),
+            }
+        };
+        let inspect_uri = Resource::Inspect.uri(alias);
+        let wire = read(alias, &paths, &inspect_uri, &mut confirm).unwrap();
+        assert_eq!(
+            observed,
+            [
+                "Cargo.toml",
+                "README.md",
+                "docs/large.md",
+                "docs/missing.md"
+            ]
+        );
+        assert_eq!(wire["contents"][0]["uri"], inspect_uri);
+        assert_eq!(wire["contents"][0]["mimeType"], "application/json");
+        let inspect = decode(&wire);
+        let mut nested = inspect["tree"].clone();
+        nested["workspace"] = json!(alias);
+        assert_eq!(nested, tree);
+        assert_eq!(inspect["profile"], profile);
+        assert_eq!(inspect["tree"]["files"], json!(["Cargo.toml", "README.md"]));
+        assert_eq!(inspect["tree"]["unavailableFiles"], 2);
+        assert_eq!(inspect["tree"]["truncated"], false);
+        assert_eq!(inspect["tree"]["complete"], false);
+        assert_eq!(inspect["complete"], false);
+        assert_eq!(inspect["profile"]["hints"], json!(["Rust project"]));
+        for removed in [
+            "root",
+            "projectInstructions",
+            "requiredFlow",
+            "operationJournal",
+            "discoveredCommands",
+        ] {
+            assert!(inspect.get(removed).is_none());
+        }
+        for removed in [
+            "docs/.codex",
+            "docs/.aws",
+            "src/.env",
+            "docs/missing.md",
+            "docs/large.md",
+        ] {
+            assert!(!wire.to_string().contains(removed));
+        }
+    }
+
+    #[test]
+    fn only_tree_without_manifest_and_fail_closed_if_an_advertised_manifest_vanishes() {
+        let alias = "demo";
+        let paths = fixture(&["src/a.rs", "src/.agents/task.json"]);
+        assert_eq!(
+            catalog(alias, &paths),
+            [Resource::Tree.descriptor(alias, &paths).unwrap()]
+        );
+        assert!(
+            read(alias, &paths, &Resource::Inspect.uri(alias), |_| panic!(
+                "not advertised"
+            ))
+            .is_none()
+        );
+        let no_current_file =
+            decode(&read(alias, &paths, &Resource::Tree.uri(alias), |_| None).unwrap());
+        assert_eq!(no_current_file["fileCount"], 0);
+        assert_eq!(no_current_file["unavailableFiles"], 1);
+        assert_eq!(no_current_file["complete"], false);
+        assert!(catalog(alias, &fixture(&[".env", "nested/.relai/private.txt"])).is_empty());
+        let with_manifest = fixture(&["Cargo.toml", "src/a.rs"]);
+        assert!(
+            read(alias, &with_manifest, &Resource::Inspect.uri(alias), |p| {
+                assert_eq!(p, "Cargo.toml");
+                None
+            })
+            .is_none()
+        );
+        assert!(catalog("../demo", &with_manifest).is_empty());
+        assert!(catalog(alias, &BTreeSet::new()).is_empty());
+    }
+}

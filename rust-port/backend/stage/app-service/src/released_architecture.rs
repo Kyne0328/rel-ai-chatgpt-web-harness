@@ -1,0 +1,276 @@
+//! The tagged architecture bootstrap's filename-derived module and entry hints,
+//! limited to a small already-authorized ordinary file set. This is not a graph.
+use serde_json::{Map, Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub(crate) const ACTION: &str = "architecture";
+pub(crate) const NAME: &str = "relai_inspect";
+const MAX_FILES: usize = 12;
+const MAX_RESULTS: usize = 200;
+const MAX_PATH_BYTES: usize = 160;
+const REFUSED: &str = "Scoped architecture unavailable. A small exact ordinary source-file grant with a verifiable filename entry hint is required.";
+
+pub(crate) fn tool() -> Value {
+    json!({"name":NAME,"title":"Inspect Code Relationships",
+        "description":"architecture: list filename-based module groups and likely starting-file hints for the exact existing granted source files. Does not inspect source text, manifests, dependencies, commands, or runtime entry points.",
+        "inputSchema":{"type":"object","required":["workspace","action"],"additionalProperties":false,
+            "properties":{"workspace":{"type":"string"},"action":{"type":"string","enum":[ACTION]},
+                "maxResults":{"type":"number","minimum":1,"maximum":MAX_RESULTS}}},
+        "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}})
+}
+
+fn language(path: &str) -> Option<&'static str> {
+    Some(match path.rsplit_once('.')?.1 {
+        "rs" => "rust",
+        "py" | "pyi" => "python",
+        "go" => "go",
+        "js" | "jsx" | "mjs" | "cjs" => "javascript",
+        "ts" | "mts" | "cts" => "typescript",
+        "tsx" => "tsx",
+        _ => return None,
+    })
+}
+
+fn leaf(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or_default()
+}
+
+fn eligible_path(path: &str) -> bool {
+    path.len() <= MAX_PATH_BYTES
+        && crate::released_read::ordinary(path)
+        && path.split('/').all(|part| {
+            let lower = part.to_ascii_lowercase();
+            part.as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_alphanumeric)
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+                && !matches!(
+                    lower.as_str(),
+                    "node_modules" | "dist" | "target" | "vendor" | "coverage" | "build"
+                )
+                && !lower.split(['.', '_', '-']).any(|p| {
+                    matches!(
+                        p,
+                        "token"
+                            | "tokens"
+                            | "secret"
+                            | "secrets"
+                            | "credential"
+                            | "credentials"
+                            | "keychain"
+                    )
+                })
+        })
+        && language(leaf(path)).is_some()
+}
+
+pub(crate) fn advertises(paths: &BTreeSet<String>) -> bool {
+    (2..=MAX_FILES).contains(&paths.len())
+        && paths.iter().all(|path| eligible_path(path))
+        && paths.iter().any(|path| hint(path, test(path)).is_some())
+}
+
+fn test(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower
+        .split('/')
+        .any(|part| matches!(part, "test" | "tests" | "__tests__"))
+        || leaf(&lower)
+            .split(['.', '_', '-'])
+            .any(|word| matches!(word, "test" | "spec"))
+}
+
+// 1.3.0 src/repository/intelligence/architecture.js: moduleForPath.
+fn module_name(path: &str) -> String {
+    let mut parts = path.split('/');
+    let first = parts.next().unwrap_or_default();
+    let Some(second) = parts.next() else {
+        return "(root)".into();
+    };
+    if matches!(first, "packages" | "apps" | "services" | "modules" | "libs") {
+        return format!("{first}/{second}");
+    }
+    if first == "src"
+        && let Some(third) = parts.next()
+    {
+        return if second == "repository" {
+            format!("src/repository/{third}")
+        } else {
+            format!("src/{second}")
+        };
+    }
+    first.into()
+}
+
+// 1.3.0 rankEntryPoints static name/directory reasons only. Omitted manifest
+// and graph signals are not represented as zero incoming or outgoing edges.
+fn hint(path: &str, is_test: bool) -> Option<(i16, Vec<&'static str>)> {
+    let base = leaf(path).rsplit_once('.')?.0.to_ascii_lowercase();
+    let (mut score, reason) = match base.as_str() {
+        "main" => (8, Some("entry-name:main")),
+        "server" => (8, Some("entry-name:server")),
+        "cli" => (8, Some("entry-name:cli")),
+        "worker" => (8, Some("entry-name:worker")),
+        "bootstrap" => (8, Some("entry-name:bootstrap")),
+        "start" => (8, Some("entry-name:start")),
+        "app" => (5, Some("entry-name:app")),
+        "index" => (2, Some("entry-name:index")),
+        _ => (0, None),
+    };
+    let mut reasons = reason.into_iter().collect::<Vec<_>>();
+    match path.split_once('/') {
+        None => {
+            score += 3;
+            reasons.push("repository-root");
+        }
+        Some(("bin" | "cmd" | "script" | "scripts" | "electron", _)) => {
+            score += 2;
+            reasons.push("entry-directory");
+        }
+        _ => {}
+    }
+    if is_test {
+        score -= 12;
+    }
+    (score > 0).then_some((score, reasons))
+}
+
+#[derive(Default)]
+struct Group {
+    files: usize,
+    tests: usize,
+    languages: BTreeMap<&'static str, usize>,
+}
+
+pub(crate) fn call(
+    args: &Map<String, Value>,
+    workspace: &str,
+    paths: &BTreeSet<String>,
+    mut exists: impl FnMut(&str) -> bool,
+) -> Result<Value, &'static str> {
+    if args
+        .keys()
+        .any(|k| !matches!(k.as_str(), "workspace" | "action" | "maxResults"))
+        || args.get("workspace").and_then(Value::as_str) != Some(workspace)
+        || args.get("action").and_then(Value::as_str) != Some(ACTION)
+        || !advertises(paths)
+    {
+        return Err(REFUSED);
+    }
+    let max_results = match args.get("maxResults") {
+        None => MAX_RESULTS,
+        Some(value) => value
+            .as_f64()
+            .filter(|n| (1.0..=MAX_RESULTS as f64).contains(n))
+            .ok_or(REFUSED)?
+            .floor() as usize,
+    };
+    // Fully admit the shape before touching a descriptor; fail closed if any
+    // member is no longer a readable stable ordinary file. Read zero bytes.
+    if !paths.iter().all(|path| exists(path)) {
+        return Err(REFUSED);
+    }
+
+    let mut modules = BTreeMap::<String, Group>::new();
+    let mut hints = Vec::new();
+    for path in paths {
+        let lang = language(leaf(path)).ok_or(REFUSED)?;
+        let test = test(path);
+        let group = modules.entry(module_name(path)).or_default();
+        group.files += 1;
+        group.tests += usize::from(test);
+        *group.languages.entry(lang).or_default() += 1;
+        if let Some((score, reasons)) = hint(path, test) {
+            hints.push((score, path, lang, reasons));
+        }
+    }
+    let mut modules = modules.into_iter().collect::<Vec<_>>();
+    modules.sort_by(|(a_name, a), (b_name, b)| b.files.cmp(&a.files).then(a_name.cmp(b_name)));
+    hints.sort_by(|(a_score, a_path, _, _), (b_score, b_path, _, _)| {
+        b_score.cmp(a_score).then(a_path.cmp(b_path))
+    });
+    let scope_truncated = hints.len() > max_results || modules.len() > max_results;
+    let modules = modules.into_iter().take(max_results).map(|(name, group)| {
+        json!({"name":name,"fileCount":group.files,"testFileCount":group.tests,"languages":group.languages})
+    }).collect::<Vec<_>>();
+    let entry_points = hints.into_iter().take(max_results).map(|(score, path, language, reasons)| {
+        json!({"path":path,"language":language,"score":score,"reasons":reasons})
+    }).collect::<Vec<_>>();
+    Ok(json!({
+        "isError":false,
+        "content":[{"type":"text","text":"Filename-based starting points for the exact granted files only. No source bytes, manifests, or dependency graph were read."}],
+        "structuredContent":{
+            "ok":true,"workspace":workspace,"action":ACTION,
+            "architecture":{"strategy":"granted-filename-hints","coverage":"explicitFileGrant",
+                "verifiedFileCount":paths.len(),"sourceBytesRead":false,"manifestsInspected":false,
+                "graphAnalyzed":false,"runtimeEntryPointsVerified":false,"completeRepositoryEvidence":false,
+                "scopeResultsTruncated":scope_truncated},
+            "modules":modules,"entryPoints":entry_points,
+            "next":"Treat these as filename-based starting hints, not verified runtime entry points."
+        }
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn set(paths: &[&str]) -> BTreeSet<String> {
+        paths.iter().map(ToString::to_string).collect()
+    }
+    #[test]
+    fn reason_order_and_limits_apply_only_to_verified_members() {
+        let paths = set(&[
+            "lib.rs",
+            "src/main.rs",
+            "tests/worker.py",
+            "bin/cli.ts",
+            "packages/ui/index.js",
+        ]);
+        let req = json!({"action":ACTION,"workspace":"owned","maxResults":2.8});
+        let r = call(req.as_object().unwrap(), "owned", &paths, |_| true).unwrap();
+        let r = &r["structuredContent"];
+        assert_eq!(r["architecture"]["scopeResultsTruncated"], true);
+        assert_eq!(
+            r["entryPoints"],
+            json!([
+            {"path":"bin/cli.ts","language":"typescript","score":10,"reasons":["entry-name:cli","entry-directory"]},
+            {"path":"src/main.rs","language":"rust","score":8,"reasons":["entry-name:main"]}])
+        );
+        assert_eq!(r["modules"].as_array().unwrap().len(), 2);
+        assert!(r.get("relationshipTypes").is_none());
+    }
+
+    #[test]
+    fn scope_and_args_are_validated_before_metadata_and_missing_is_not_empty() {
+        let paths = set(&["src/main.rs", "src/helper.rs"]);
+        for req in [
+            json!({"action":ACTION,"workspace":"other"}),
+            json!({"action":ACTION,"workspace":"owned","path":"src/main.rs"}),
+            json!({"action":ACTION,"workspace":"owned","maxResults":0.9}),
+            json!({"action":ACTION,"workspace":"owned","maxResults":"2"}),
+        ] {
+            assert_eq!(
+                call(req.as_object().unwrap(), "owned", &paths, |_| panic!(
+                    "not admitted"
+                )),
+                Err(REFUSED)
+            );
+        }
+        let req = json!({"action":ACTION,"workspace":"owned"});
+        assert_eq!(
+            call(req.as_object().unwrap(), "owned", &paths, |p| p
+                == "src/main.rs"),
+            Err(REFUSED)
+        );
+        for inputs in [
+            set(&["main.rs"]),
+            set(&["main.rs", "package.json"]),
+            set(&["src/main.rs", "src/token.ts"]),
+            set(&["main.rs", "vendor/pkg/main.go"]),
+        ] {
+            assert!(!advertises(&inputs));
+        }
+    }
+}

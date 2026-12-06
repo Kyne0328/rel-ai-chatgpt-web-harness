@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Overview · Rel.AI MCP</title>
+<link rel="icon" href="/public/assets/favicon.ico" sizes="any">
+<link rel="icon" type="image/png" href="/public/assets/favicon.png">
+<link rel="apple-touch-icon" href="/public/assets/relai-logo-192.png">
+<link rel="preload" as="image" href="/public/assets/relai-logo.png" fetchpriority="high">
+<script nonce="{{REL_AI_NONCE}}">try {
+  const launchParams = new URLSearchParams(location.search);
+  const desktopSurface = launchParams.get('surface') === 'desktop';
+  const requestedTheme = desktopSurface ? launchParams.get('theme') : localStorage.getItem('relai_ui_theme');
+  const themePreference = ['system', 'dark', 'light'].includes(requestedTheme) ? requestedTheme : 'system';
+  const resolvedTheme = themePreference === 'system' ? (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark') : themePreference;
+  Object.assign(document.documentElement.dataset, {
+    themePreference,
+    theme: resolvedTheme,
+    sidebar: localStorage.getItem('relai_sidebar_collapsed') === '1' ? 'collapsed' : 'expanded',
+    surface: desktopSurface ? 'desktop' : 'browser',
+    windowChrome: desktopSurface && launchParams.get('chrome') === 'custom' ? 'custom' : 'native',
+    platform: launchParams.get('platform') || 'other'
+  });
+} catch {}</script>
+<link rel="stylesheet" href="/public/dashboard.css">
+</head>
+<body>
+<div id="dashboardRoot"></div>
+<script type="module" src="/public/dashboard-app.js"></script>
+</body>
+</html>

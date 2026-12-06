@@ -1,0 +1,82 @@
+[package]
+name = "relai-rust"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[features]
+installed-config-doctor = []
+extensions-installed-read-preview = []
+inspect-preview = ["dep:syn", "dep:proc-macro2"]
+released-rust-symbol = ["dep:syn", "dep:proc-macro2"]
+released-rust-references = ["released-rust-symbol"]
+search-context-preview = []
+large-range-preview = []
+edit-recovery-preview = []
+architecture-scope-preview = []
+typescript-declaration-preview = []
+
+[[bin]]
+name = "relai-inspect-preview"
+path = "src/bin/relai-inspect-preview.rs"
+required-features = ["inspect-preview"]
+
+# The release packager may install this exact artifact as relai-mcp-config.
+# Never install the developer target with init/show/workspace mutation commands.
+[[bin]]
+name = "relai-mcp-config-doctor"
+path = "src/bin/relai-mcp-config-doctor.rs"
+required-features = ["installed-config-doctor"]
+
+[dependencies]
+syn = { version = "=3.0.10", features = ["full", "visit"], optional = true }
+proc-macro2 = { version = "=1.0.107", features = ["span-locations"], optional = true }
+serde = "=1.0.229"
+serde_json = "1"
+relai-frontend = { path = "../frontend-rust" }
+futures-util = { version = "=0.3.34", default-features = false }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+tokio = { version = "1", features = ["macros", "net", "rt", "signal", "sync", "time"] }
+subtle = "2.6"
+rusqlite = { version = "0.37", features = ["bundled"] }
+base64 = "0.22"
+getrandom = "=0.4.3"
+sha2 = "0.10"
+regex = "1"
+url = "2"
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+
+[target.'cfg(target_os="linux")'.dependencies]
+rustix = { version = "=1.1.6", features = ["fs", "process"] }
+flate2 = { version = "=1.1.10", default-features = false, features = ["rust_backend"] }
+sha1_smol = "=1.0.1"
+relai-analytics-private-child = { path = "../../analytics-owned-month-batch-dec04" }
+relai-extensions-owned-read = { package = "relai-extensions-owned-managed-display", path = "../../extensions-owned-managed-display-dec04" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+tempfile = "3.27"
+
+[[test]]
+name = "owned_process"
+path = "tests/owned_process.rs"
+harness = false
+
+[[bin]]
+name = "relai-symbol-preview"
+path = "src/bin/relai-symbol-preview.rs"
+required-features = ["inspect-preview"]
+
+[[bin]]
+name = "relai-source-metadata-preview"
+path = "src/bin/relai-source-metadata-preview.rs"
+required-features = ["inspect-preview"]
+
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.relai-rust]
+opt-level = 2

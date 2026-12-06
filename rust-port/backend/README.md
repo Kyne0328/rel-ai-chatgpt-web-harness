@@ -1,0 +1,26 @@
+# Rel.AI Rust backend (Linux development build)
+
+This source tree is the Rust backend from the P28 checkpoint, not a
+replacement for the released application. The root of the repository still
+contains the pinned Rel.AI MCP 1.3.0 JavaScript app. This subtree does not
+alter the default build, current release, or desktop installation.
+
+On Linux x86_64 with Rust 1.95 and a C compiler for the bundled SQLite
+dependency, build the Rust service from the repository root:
+
+```sh
+cargo build --locked \
+  --manifest-path rust-port/backend/stage/app-service/Cargo.toml \
+  --features extensions-installed-read-preview,released-rust-references \
+  --bin relai-service
+```
+
+You can run the resulting `relai-service --help` without a profile or
+dashboard assets. The live dashboard also requires the matched renderer assets;
+this source import is not an installer. Use a disposable profile and fixtures
+for testing. The underlying MCP tool families and local-path permissions are
+not all ported. The P28 comparisons are in ../checkpoints/p28.
+
+The source includes sibling path dependencies required for this build.
+Binaries, local user profiles, caches, historic work logs and archived payloads
+are not part of this subtree. No Windows, macOS or desktop GUI parity claim.

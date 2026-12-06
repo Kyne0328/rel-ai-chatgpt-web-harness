@@ -1,0 +1,186 @@
+//! A positive fixed-manifest metadata projection for an already granted file set.
+//! No root, manifest contents, command discovery, config lookup, or whole workspace facts.
+#[path = "workspace_navigation_resource.rs"]
+mod navigation;
+pub(crate) use navigation::{Resource, catalog, read, resource_for_uri};
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+
+const MANIFESTS: &[&str] = &[
+    "package.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "package-lock.json",
+    "pyproject.toml",
+    "requirements.txt",
+    "Cargo.toml",
+    "go.mod",
+    "pubspec.yaml",
+];
+
+pub(super) fn eligible_alias(alias: &str) -> bool {
+    (1..=80).contains(&alias.len())
+        && alias == alias.trim()
+        && !matches!(alias, "." | "..")
+        && alias
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b" ._-".contains(&b))
+}
+
+pub(crate) fn uri(alias: &str, paths: &BTreeSet<String>) -> Option<String> {
+    (eligible_alias(alias) && MANIFESTS.iter().any(|name| paths.contains(*name)))
+        .then(|| format!("relai://workspace/{}/profile", alias.replace(' ', "%20")))
+}
+
+pub(crate) fn tool(alias: &str, paths: &BTreeSet<String>) -> Option<Value> {
+    Some(json!({
+        "uri":uri(alias,paths)?,"name":format!("Workspace {alias} Profile"),
+        "description":"Stack and package-manager hints from positively observed fixed manifest names in the explicit file grant. Not a full workspace inventory.",
+        "mimeType":"application/json","cacheHint":{"ttlMs":0,"cacheScope":"private"}
+    }))
+}
+
+pub(crate) fn profile(
+    alias: &str,
+    paths: &BTreeSet<String>,
+    requested: &str,
+    mut observed: impl FnMut(&str) -> bool,
+) -> Option<Value> {
+    // Exact server-derived URI equality, not caller-provided alias/path resolution.
+    if uri(alias, paths).as_deref() != Some(requested) {
+        return None;
+    }
+    let payload = profile_payload(alias, paths, &mut observed)?;
+    resource_body(requested, payload)
+}
+
+fn profile_payload(
+    alias: &str,
+    paths: &BTreeSet<String>,
+    mut observed: impl FnMut(&str) -> bool,
+) -> Option<Value> {
+    let manifests = MANIFESTS
+        .iter()
+        .copied()
+        .filter(|p| paths.contains(*p) && observed(p))
+        .collect::<Vec<_>>();
+    if manifests.is_empty() {
+        return None;
+    }
+    let mut hints = Vec::new();
+    let present = |name| manifests.contains(&name);
+    if present("package.json") {
+        hints.push("Node/JavaScript/TypeScript project");
+    }
+    if present("pnpm-lock.yaml") {
+        hints.push("Likely package manager: pnpm");
+    } else if present("yarn.lock") {
+        hints.push("Likely package manager: yarn");
+    } else if present("package-lock.json") {
+        hints.push("Likely package manager: npm");
+    }
+    if present("pyproject.toml") || present("requirements.txt") {
+        hints.push("Python project");
+    }
+    if present("Cargo.toml") {
+        hints.push("Rust project");
+    }
+    if present("go.mod") {
+        hints.push("Go project");
+    }
+    if present("pubspec.yaml") {
+        hints.push("Flutter/Dart project");
+    }
+    Some(json!({
+        "workspace":alias,"manifests":manifests,"hints":hints,
+        "coverage":"explicitFixedManifestGrant",
+        "completeWorkspaceProfile":false,
+        "hintScope":"observedGrantedManifestNames",
+        "notInspected":["workspaceTree","ungrantedFiles","manifestContents","commands","instructions"],
+        "cache":{"ttlMs":0,"cacheScope":"private"}
+    }))
+}
+
+fn resource_body(uri: &str, payload: Value) -> Option<Value> {
+    let mut text = serde_json::to_string_pretty(&payload).ok()?;
+    text.push('\n');
+    let resource = json!({"contents":[{"uri":uri,"mimeType":"application/json","text":text}]});
+    (serde_json::to_vec(&resource).ok()?.len() <= 256 * 1024).then_some(resource)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn paths(v: &[&str]) -> BTreeSet<String> {
+        v.iter().map(|s| (*s).into()).collect()
+    }
+    #[test]
+    fn only_positive_fixed_grants_contribute_ordered_released_hints() {
+        let grant = paths(&[
+            "package.json",
+            "pnpm-lock.yaml",
+            "yarn.lock",
+            "go.mod",
+            "docs/Cargo.toml",
+            "notes.txt",
+            "private/.env",
+        ]);
+        let mut reads = vec![];
+        let mut before = Vec::new();
+        let record = tool("Local Notes", &grant).unwrap();
+        assert_eq!(record["uri"], "relai://workspace/Local%20Notes/profile");
+        let r = profile(
+            "Local Notes",
+            &grant,
+            record["uri"].as_str().unwrap(),
+            |p| {
+                reads.push(p.to_owned());
+                p != "pnpm-lock.yaml"
+            },
+        )
+        .unwrap();
+        before.extend(["package.json", "pnpm-lock.yaml", "yarn.lock", "go.mod"]);
+        assert_eq!(reads, before);
+        let b: Value = serde_json::from_str(r["contents"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            b["manifests"],
+            json!(["package.json", "yarn.lock", "go.mod"])
+        );
+        assert_eq!(
+            b["hints"],
+            json!([
+                "Node/JavaScript/TypeScript project",
+                "Likely package manager: yarn",
+                "Go project"
+            ])
+        );
+        assert_eq!(b["completeWorkspaceProfile"], false);
+        for key in [
+            "root",
+            "manifestContents",
+            "discoveredCommands",
+            "projectInstructions",
+        ] {
+            assert!(b.get(key).is_none());
+        }
+    }
+    #[test]
+    fn foreign_uris_and_revoked_empty_observation_fail_closed() {
+        let grant = paths(&["Cargo.toml"]);
+        for uri in [
+            "relai://workspace/foreign/profile",
+            "relai://workspace/owned/profile/",
+            "relai://workspace/%6fwned/profile",
+        ] {
+            assert!(profile("owned", &grant, uri, |_| panic!("not admitted")).is_none());
+        }
+        assert!(tool("../owned", &grant).is_none());
+        assert!(tool("owned", &paths(&["nested/package.json"])).is_none());
+        assert!(
+            profile("owned", &grant, "relai://workspace/owned/profile", |_| {
+                false
+            })
+            .is_none()
+        );
+    }
+}

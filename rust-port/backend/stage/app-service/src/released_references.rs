@@ -1,0 +1,1219 @@
+//! Canonical 1.3.0 structural occurrence subset, for one existing exact Rust
+//! file grant only. This is not semantic navigation, a project index, or a tool
+//! entry point. The caller must supply the central ordinary-path predicate and
+//! the same stable, bounded descriptor reader used by canonical symbol.
+use crate::{
+    inspect_syntax::bounded_file,
+    released_symbol::{self, MAX_FILE_BYTES, inspect_owned_parse},
+};
+use proc_macro2::{Ident, Span};
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+use std::{collections::BTreeSet, io};
+use syn::{BinOp, Expr, Item, ItemFn, Lit, Pat, ReturnType, Safety, Stmt, Type, Visibility};
+
+pub(crate) const ACTION: &str = "references";
+const MAX_RESULTS: usize = 1_000;
+const DEFAULT_MAX_RESULTS: usize = 200;
+const MAX_SYMBOL_BYTES: usize = 128;
+const MAX_EXPR_NODES: usize = 256;
+const MAX_EXPR_DEPTH: usize = 24;
+const REFUSED: &str = "Structural references unavailable. An exact ordinary Rust file grant, a unique simple function, and supported bare name syntax are required.";
+
+pub(crate) fn augment_tool(mut tool: Value) -> Value {
+    tool["description"] = json!(
+        "Inspect one explicitly granted Rust file. symbol locates a unique top-level function, struct, enum, or plain scalar type alias by name (maxResults 1–1000); alias lookup does not resolve types or imports. references locates bare syntactic call/usage positions for a unique simple function (maxResults 1–1000, default 200) only if the entire file has supported simple function syntax. Counts apply only to that file. Unavailable is not zero references. No source excerpts, binding resolution, index, other files, language server, compiler, or command."
+    );
+    let schema = &mut tool["inputSchema"];
+    schema["properties"]["action"] = json!({
+        "type":"string", "enum":["symbol", ACTION],
+        "description":"symbol: top-level declaration; references: single-file syntactic positions, not resolved references."
+    });
+    // Keep the flat schema shape that 1.3.0 discovery clients can import.
+    schema["properties"]["maxResults"]["description"] = json!(
+        "Range 1–1000 for both actions. Omitted references cap: 200. Fractional references limits round down."
+    );
+    tool
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Role {
+    Call,
+    Usage,
+}
+
+impl Role {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Call => "call",
+            Self::Usage => "usage",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Point {
+    line: usize,
+    column: usize,
+}
+
+struct Location {
+    role: Role,
+    point: Point,
+}
+
+struct Source<'a> {
+    text: &'a str,
+    starts: Vec<usize>,
+}
+
+impl<'a> Source<'a> {
+    fn new(text: &'a str) -> Self {
+        let starts = std::iter::once(0)
+            .chain(text.match_indices('\n').map(|(offset, _)| offset + 1))
+            .collect();
+        Self { text, starts }
+    }
+
+    fn point(&self, offset: usize) -> Option<Point> {
+        let line = self.starts.partition_point(|start| *start <= offset);
+        let prefix = self.text.get(self.starts[line - 1]..offset)?;
+        Some(Point {
+            line,
+            column: prefix.encode_utf16().count() + 1,
+        })
+    }
+
+    fn ident_offset(&self, ident: &Ident) -> Option<usize> {
+        let bytes = ident.span().byte_range();
+        (*ident == self.text.get(bytes.clone())?).then_some(bytes.start)
+    }
+}
+
+fn plain_name(name: &str) -> bool {
+    name.len() <= MAX_SYMBOL_BYTES
+        && name
+            .as_bytes()
+            .first()
+            .is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_')
+        && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        && !matches!(name, "_" | "self" | "Self" | "super" | "crate")
+}
+
+// The bounded ASCII request identifier is checked without starting the
+// parser or touching its TLS on the dispatcher, before the one scoped read.
+// Non-identifiers match pinned Syn's reserved plain spelling table; raw
+// spellings never pass plain_name. The parsed file still has to prove a match.
+fn plain_query(name: &str) -> bool {
+    plain_name(name)
+        && !primitive(name)
+        && !matches!(
+            name,
+            "abstract"
+                | "as"
+                | "async"
+                | "await"
+                | "become"
+                | "box"
+                | "break"
+                | "const"
+                | "continue"
+                | "do"
+                | "dyn"
+                | "else"
+                | "enum"
+                | "extern"
+                | "false"
+                | "final"
+                | "fn"
+                | "for"
+                | "if"
+                | "impl"
+                | "in"
+                | "let"
+                | "loop"
+                | "macro"
+                | "match"
+                | "mod"
+                | "move"
+                | "mut"
+                | "override"
+                | "priv"
+                | "pub"
+                | "ref"
+                | "return"
+                | "static"
+                | "str"
+                | "struct"
+                | "trait"
+                | "true"
+                | "try"
+                | "type"
+                | "typeof"
+                | "unsafe"
+                | "unsized"
+                | "use"
+                | "virtual"
+                | "where"
+                | "while"
+                | "yield"
+        )
+}
+
+fn simple_ident(path: &syn::Path) -> Option<&Ident> {
+    if path.leading_colon.is_some() || path.segments.len() != 1 {
+        return None;
+    }
+    let segment = path.segments.first()?;
+    (segment.arguments.is_empty() && plain_name(&segment.ident.to_string()))
+        .then_some(&segment.ident)
+}
+
+fn primitive(name: &str) -> bool {
+    matches!(
+        name,
+        "u8" | "u16"
+            | "u32"
+            | "u64"
+            | "u128"
+            | "usize"
+            | "i8"
+            | "i16"
+            | "i32"
+            | "i64"
+            | "i128"
+            | "isize"
+            | "f32"
+            | "f64"
+            | "bool"
+            | "char"
+    )
+}
+
+fn simple_type_ident(ty: &Type) -> Option<&Ident> {
+    let Type::Path(ty) = ty else { return None };
+    if !ty.attrs.is_empty() || ty.qself.is_some() {
+        return None;
+    }
+    simple_ident(&ty.path)
+}
+
+// Return only already-admitted grammar facts, never stringified source.
+fn declared_return(output: &ReturnType, symbol: &str) -> Option<Option<String>> {
+    let ReturnType::Type(_, ty) = output else {
+        return Some(None);
+    };
+    let rendered = match ty.as_ref() {
+        Type::Path(_) => simple_type_ident(ty)
+            .filter(|found| *found != symbol)
+            .map(Ident::to_string)
+            .filter(|name| primitive(name))?,
+        Type::Tuple(unit) if unit.attrs.is_empty() && unit.elems.is_empty() => "()".into(),
+        Type::Reference(reference)
+            if reference.attrs.is_empty()
+                && reference.mutability.is_none()
+                && reference
+                    .lifetime
+                    .as_ref()
+                    .is_some_and(|lifetime| lifetime.ident == "static")
+                && !matches!(symbol, "static" | "str")
+                && simple_type_ident(&reference.elem).is_some_and(|found| found == "str") =>
+        {
+            "&'static str".into()
+        }
+        _ => return None,
+    };
+    Some(Some(rendered))
+}
+
+fn file_dialect(source: &str) -> bool {
+    !source.starts_with("#!")
+        && !source.chars().any(|c| {
+            c == '\u{feff}'
+                || ((c.is_whitespace() || c.is_control()) && !matches!(c, ' ' | '\t' | '\r' | '\n'))
+        })
+        && source
+            .match_indices('\r')
+            .all(|(offset, _)| source.as_bytes().get(offset + 1) == Some(&b'\n'))
+}
+
+struct Inspect<'a> {
+    source: Source<'a>,
+    symbol: &'a str,
+    items: Vec<Location>,
+    remaining: usize,
+}
+
+impl Inspect<'_> {
+    fn hit(&mut self, ident: &Ident, role: Role) -> Option<()> {
+        if !plain_name(&ident.to_string()) {
+            return None;
+        }
+        let offset = self.source.ident_offset(ident)?;
+        if ident == self.symbol {
+            self.items.push(Location {
+                role,
+                point: self.source.point(offset)?,
+            });
+        }
+        Some(())
+    }
+
+    fn expression(&mut self, expr: &Expr, depth: usize) -> Option<()> {
+        self.remaining = self.remaining.checked_sub(1)?;
+        if depth > MAX_EXPR_DEPTH {
+            return None;
+        }
+        match expr {
+            Expr::Path(bare) if bare.attrs.is_empty() && bare.qself.is_none() => {
+                self.hit(simple_ident(&bare.path)?, Role::Usage)?;
+            }
+            Expr::Call(call) if call.attrs.is_empty() && call.args.is_empty() => {
+                let Expr::Path(bare) = call.func.as_ref() else {
+                    return None;
+                };
+                if !bare.attrs.is_empty() || bare.qself.is_some() {
+                    return None;
+                }
+                self.hit(simple_ident(&bare.path)?, Role::Call)?;
+            }
+            Expr::Binary(binary)
+                if binary.attrs.is_empty()
+                    && matches!(binary.op, BinOp::Add(_) | BinOp::Sub(_) | BinOp::Mul(_)) =>
+            {
+                self.expression(&binary.left, depth + 1)?;
+                self.expression(&binary.right, depth + 1)?;
+            }
+            Expr::Lit(lit) if lit.attrs.is_empty() => match &lit.lit {
+                Lit::Int(value)
+                    if value.suffix().is_empty()
+                        && value
+                            .to_string()
+                            .bytes()
+                            .all(|b| b.is_ascii_digit() || b == b'_') => {}
+                Lit::Bool(_) => {}
+                Lit::Str(value) if value.suffix().is_empty() => {}
+                _ => return None,
+            },
+            _ => return None,
+        }
+        Some(())
+    }
+
+    fn body(&mut self, item: &ItemFn) -> Option<()> {
+        for statement in &item.block.stmts {
+            match statement {
+                Stmt::Expr(expr, _) => self.expression(expr, 0)?,
+                Stmt::Local(local)
+                    if local.attrs.is_empty() && local.modifiers.require_empty().is_ok() =>
+                {
+                    let Pat::Ident(binding) = &local.pat else {
+                        return None;
+                    };
+                    if !binding.attrs.is_empty()
+                        || binding.by_ref.is_some()
+                        || binding.mutability.is_some()
+                        || binding.subpat.is_some()
+                        || !plain_name(&binding.ident.to_string())
+                        || binding.ident == self.symbol
+                    {
+                        return None;
+                    }
+                    self.source.ident_offset(&binding.ident)?;
+                    let initializer = local.init.as_ref()?;
+                    if initializer.diverge.is_some() {
+                        return None;
+                    }
+                    self.expression(&initializer.expr, 0)?;
+                }
+                _ => return None,
+            }
+        }
+        Some(())
+    }
+
+    fn definition(&self, item: &ItemFn) -> Option<(Point, Point)> {
+        let start = match &item.vis {
+            Visibility::Inherited => item.sig.fn_token.span,
+            Visibility::Public(pub_token) => pub_token.span,
+            _ => return None,
+        };
+        self.span_points(start, item.block.brace_token.span.close())
+    }
+
+    fn span_points(&self, start: Span, end: Span) -> Option<(Point, Point)> {
+        let start_offset = start.byte_range().start;
+        let end_offset = end.byte_range().end;
+        if start_offset >= end_offset {
+            return None;
+        }
+        Some((
+            self.source.point(start_offset)?,
+            self.source.point(end_offset)?,
+        ))
+    }
+}
+
+struct Declaration {
+    start: Point,
+    end: Point,
+    is_public: bool,
+    explicit_return: Option<String>,
+}
+
+impl Declaration {
+    fn structural_signature(&self, name: &str) -> String {
+        let visibility = if self.is_public { "pub " } else { "" };
+        let suffix = self
+            .explicit_return
+            .as_ref()
+            .map_or_else(String::new, |ty| format!(" -> {ty}"));
+        format!("{visibility}fn {name}(){suffix}")
+    }
+}
+
+struct TracePeer {
+    name: String,
+    start: Point,
+    end: Point,
+}
+
+struct InspectedFile {
+    declaration: Declaration,
+    locations: Vec<Location>,
+    trace_peers: Vec<TracePeer>,
+}
+
+fn supported_file(source: &str, symbol: &str, collect_trace: bool) -> Option<InspectedFile> {
+    if !file_dialect(source) {
+        return None;
+    }
+    // One bounded native parse on the owned worker, with the same lexical,
+    // token, group and delimiter admission as the existing symbol route.
+    let file = bounded_file(source).ok()?;
+    if file.shebang.is_some() || !file.attrs.is_empty() {
+        return None;
+    }
+    let mut inspection = Inspect {
+        source: Source::new(source),
+        symbol,
+        items: vec![],
+        remaining: MAX_EXPR_NODES,
+    };
+    let mut names = BTreeSet::new();
+    let mut definition = None;
+    let mut trace_peers: Vec<TracePeer> = Vec::new();
+    for item in &file.items {
+        let Item::Fn(function) = item else {
+            return None;
+        };
+        let sig = &function.sig;
+        let name = sig.ident.to_string();
+        if !function.attrs.is_empty()
+            || function.modifiers.require_empty().is_err()
+            || !matches!(function.vis, Visibility::Inherited | Visibility::Public(_))
+            || !plain_name(&name)
+            || !names.insert(name)
+            || sig.constness.is_some()
+            || sig.asyncness.is_some()
+            || !matches!(sig.safety, Safety::Default)
+            || sig.abi.is_some()
+            || sig.variadic.is_some()
+            || sig.generics.lt_token.is_some()
+            || !sig.generics.params.is_empty()
+            || sig.generics.where_clause.is_some()
+            || !sig.inputs.is_empty()
+        {
+            return None;
+        }
+        let explicit_return = declared_return(&sig.output, symbol)?;
+        inspection.source.ident_offset(&sig.ident)?;
+        if collect_trace || sig.ident == symbol {
+            let (start, end) = inspection.definition(function)?;
+            if sig.ident == symbol {
+                definition = Some(Declaration {
+                    start,
+                    end,
+                    is_public: matches!(function.vis, Visibility::Public(_)),
+                    explicit_return,
+                });
+            }
+            // Released peer ordering is by start line. When two declarations
+            // share a line, no stable relative ordering is promised.
+            if collect_trace {
+                if trace_peers.last().is_some_and(|previous| {
+                    previous.start.line >= start.line || previous.end > start
+                }) {
+                    return None;
+                }
+                trace_peers.push(TracePeer {
+                    name: sig.ident.to_string(),
+                    start,
+                    end,
+                });
+            }
+        }
+        inspection.body(function)?;
+    }
+    // SQLite packages the release's occurrence-walk insertion order as the
+    // same-line tiebreak; call walk is forward, identifier walk is reverse.
+    inspection.items.sort_unstable_by(|left, right| {
+        (left.role, left.point.line)
+            .cmp(&(right.role, right.point.line))
+            .then_with(|| match left.role {
+                Role::Call => left.point.column.cmp(&right.point.column),
+                Role::Usage => right.point.column.cmp(&left.point.column),
+            })
+    });
+    if inspection
+        .items
+        .windows(2)
+        .any(|pair| pair[0].role == pair[1].role && pair[0].point == pair[1].point)
+    {
+        return None;
+    }
+    Some(InspectedFile {
+        declaration: definition?,
+        locations: inspection.items,
+        trace_peers,
+    })
+}
+
+fn test_path(path: &str) -> bool {
+    let folded = path.to_ascii_lowercase();
+    let mut parts = folded.rsplit('/');
+    parts
+        .next()
+        .unwrap_or_default()
+        .split(['.', '_', '-'])
+        .any(|word| matches!(word, "test" | "spec"))
+        || parts.any(|dir| matches!(dir, "test" | "tests" | "__tests__"))
+}
+
+pub(crate) fn call(
+    args: &Map<String, Value>,
+    workspace: &str,
+    paths: &BTreeSet<String>,
+    eligible: impl Fn(&str) -> bool,
+    read: impl FnOnce(&str) -> io::Result<Vec<u8>>,
+) -> Result<Value, &'static str> {
+    if args.keys().any(|key| {
+        !matches!(
+            key.as_str(),
+            "workspace" | "action" | "symbol" | "maxResults"
+        )
+    }) || args.get("workspace").and_then(Value::as_str) != Some(workspace)
+        || args.get("action").and_then(Value::as_str) != Some(ACTION)
+    {
+        return Err(REFUSED);
+    }
+    let symbol = args
+        .get("symbol")
+        .and_then(Value::as_str)
+        .filter(|name| plain_query(name))
+        .ok_or(REFUSED)?;
+    let limit = match args.get("maxResults") {
+        None => DEFAULT_MAX_RESULTS,
+        Some(value) => value
+            .as_f64()
+            .filter(|limit| (1.0..=MAX_RESULTS as f64).contains(limit))
+            .map(|limit| limit.floor() as usize)
+            .ok_or(REFUSED)?,
+    };
+    let path = released_symbol::path_subject(paths, eligible).ok_or(REFUSED)?;
+    let bytes = read(path).map_err(|_| REFUSED)?;
+    if bytes.len() as u64 > MAX_FILE_BYTES || bytes.contains(&0) {
+        return Err(REFUSED);
+    }
+    let source = std::str::from_utf8(&bytes).map_err(|_| REFUSED)?;
+    inspect_owned_parse::once(REFUSED, || project(workspace, path, symbol, source, limit))
+}
+
+fn project(
+    workspace: &str,
+    path: &str,
+    symbol: &str,
+    source: &str,
+    limit: usize,
+) -> Result<Value, &'static str> {
+    let InspectedFile {
+        declaration,
+        locations,
+        ..
+    } = supported_file(source, symbol, false).ok_or(REFUSED)?;
+    let test = test_path(path);
+    let reference_count = locations.len();
+    let call_count = locations
+        .iter()
+        .filter(|location| location.role == Role::Call)
+        .count();
+    let items: Vec<_> = locations
+        .iter()
+        .take(limit)
+        .map(|location| {
+            json!({"path":path,"line":location.point.line,"column":location.point.column,
+                "language":"rust","test":test,"classification":location.role.label()})
+        })
+        .collect();
+    let definition = definition_row(path, symbol, source, declaration.start, declaration.end);
+    Ok(json!({
+        "isError":false,
+        "content":[{"type":"text","text":"Listed bare name occurrences in the explicitly granted Rust file. Call and usage labels are syntactic, not resolved references."}],
+        "structuredContent":{
+            "ok":true,"workspace":workspace,"action":ACTION,"symbol":symbol,
+            "definitions":[definition],"items":items,
+            "matchCount":reference_count,"referenceCount":reference_count,
+            "callCount":call_count,"truncated":reference_count>limit,
+            "coverage":"explicitSingleRustFileGrant","syntaxOnly":true,
+            "semanticResolution":false,"completeRepositoryEvidence":false,
+            "notInspected":["otherFiles","repositoryIndex","languageServers","symbolBindings","sourceExcerpts"]
+        }
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    // Identical test input and exact position/type/counter projections from
+    // the pinned public wire in replay-released-references-evidence.mjs.
+    const SIMPLE: &str = concat!(
+        "// Inert Rust fixture 🦀\r\n",
+        "pub fn selected() -> u8 { 7 }\r\n",
+        "pub fn value() { let callback = selected; }\r\n",
+        "pub fn direct() -> u8 { selected() }\r\n",
+        "pub fn twice() -> u8 { /* 🐝 */ selected() + selected() }\r\n",
+        "pub fn standalone() {}\r\n",
+        "pub fn note() -> &'static str { \"selected()\" } // selected()\r\n",
+        "pub fn same_line_value() {}\r\n",
+        "pub fn visit_values() { let a = same_line_value; let b = same_line_value; }\r\n"
+    );
+    const SIMPLE_SHA: &str = "3255a165791faeecb66267b50fe62ef134b6fc42505586be15b4846b83475e6b";
+    const COMPLEX: &str = concat!(
+        "pub fn chosen() -> u8 { 7 }\r\n",
+        "pub fn direct() -> u8 { chosen() }\r\n",
+        "mod other { pub fn chosen() -> u8 { 8 } }\r\n",
+        "pub fn qualified() -> u8 { other::chosen() }\r\n",
+        "pub fn shadow() -> u8 { let chosen = || 9; chosen() }\r\n",
+        "struct Widget;\r\n",
+        "impl Widget { fn chosen(self) -> u8 { 0 } }\r\n",
+        "pub fn method() -> u8 { Widget.chosen() }\r\n",
+        "use other::chosen as imported;\r\n",
+        "pub fn forbidden_lookalikes() -> &'static str { \"chosen()\" } // chosen()\r\n",
+        "pub fn tokens() { let _ = stringify!(chosen); }\r\n"
+    );
+
+    fn paths(values: &[&str]) -> BTreeSet<String> {
+        values.iter().map(|value| value.to_string()).collect()
+    }
+
+    fn query(symbol: &str, cap: Option<Value>) -> Map<String, Value> {
+        let mut request =
+            json!({"workspace":"reference-fixture","action":"references","symbol":symbol})
+                .as_object()
+                .unwrap()
+                .clone();
+        if let Some(cap) = cap {
+            request.insert("maxResults".to_owned(), cap);
+        }
+        request
+    }
+
+    fn receipt(symbol: &str, cap: Option<Value>, source: &[u8]) -> Result<Value, &'static str> {
+        call(
+            &query(symbol, cap),
+            "reference-fixture",
+            &paths(&["src/lib.rs"]),
+            |path| path == "src/lib.rs",
+            |path| {
+                assert_eq!(path, "src/lib.rs");
+                Ok(source.to_vec())
+            },
+        )
+    }
+
+    fn item(line: usize, column: usize, role: &str) -> Value {
+        json!({"path":"src/lib.rs","line":line,"column":column,"classification":role,"language":"rust","test":false})
+    }
+
+    fn definition(name: &str, line: usize, end_column: usize) -> Value {
+        json!({"name":name,"qualifiedName":name,"kind":"function","path":"src/lib.rs","line":line,
+            "column":1,"endLine":line,"endColumn":end_column,"language":"rust","test":false,"sourceSha256":SIMPLE_SHA})
+    }
+
+    #[test]
+    fn pinned_call_and_value_projections_preserve_exact_order_caps_and_totals() {
+        let all = [
+            item(4, 25, "call"),
+            item(5, 33, "call"),
+            item(5, 46, "call"),
+            item(3, 33, "usage"),
+        ];
+        for (limit, length) in [(None, 4), (Some(json!(1)), 1), (Some(json!(2.8)), 2)] {
+            let reply = receipt("selected", limit, SIMPLE.as_bytes()).unwrap();
+            let facts = &reply["structuredContent"];
+            assert_eq!(facts["definitions"], json!([definition("selected", 2, 30)]));
+            assert_eq!(facts["items"], json!(&all[..length]));
+            assert_eq!(facts["matchCount"], 4);
+            assert_eq!(facts["referenceCount"], 4);
+            assert_eq!(facts["callCount"], 3);
+            assert_eq!(facts["truncated"], length < all.len());
+            assert_eq!(facts["coverage"], "explicitSingleRustFileGrant");
+            assert_eq!(facts["semanticResolution"], false);
+            assert_eq!(facts["completeRepositoryEvidence"], false);
+            assert!(facts.get("index").is_none());
+            assert!(!reply.to_string().contains("let callback"));
+            assert!(!reply.to_string().contains("🐝"));
+        }
+    }
+
+    #[test]
+    fn pinned_right_to_left_same_line_usages_and_supported_zero() {
+        let items = [item(9, 58, "usage"), item(9, 33, "usage")];
+        for cap in [1, 2] {
+            let reply = receipt("same_line_value", Some(json!(cap)), SIMPLE.as_bytes()).unwrap();
+            let facts = &reply["structuredContent"];
+            assert_eq!(
+                facts["definitions"],
+                json!([definition("same_line_value", 8, 28)])
+            );
+            assert_eq!(facts["items"], json!(&items[..cap]));
+            assert_eq!(facts["matchCount"], 2);
+            assert_eq!(facts["referenceCount"], 2);
+            assert_eq!(facts["callCount"], 0);
+            assert_eq!(facts["truncated"], cap == 1);
+        }
+        let found = receipt("standalone", None, SIMPLE.as_bytes()).unwrap();
+        let facts = &found["structuredContent"];
+        assert_eq!(
+            facts["definitions"],
+            json!([definition("standalone", 6, 23)])
+        );
+        assert_eq!(facts["items"], json!([]));
+        assert_eq!(facts["referenceCount"], 0);
+        assert_eq!(facts["truncated"], false);
+        assert!(receipt("unknown_symbol", None, SIMPLE.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn unsupported_items_bindings_and_hidden_shapes_never_produce_partial_counts() {
+        assert!(receipt("chosen", None, COMPLEX.as_bytes()).is_err());
+        for source in [
+            "fn selected(){} fn selected(){}",
+            "fn selected(){} fn other(){ let selected = 7; selected(); }",
+            "fn selected(){} fn other(){ let (a,b) = selected; }",
+            "fn selected(){} fn other(){ let b: u8 = selected; }",
+            "fn selected(){} fn other(){ let mut b = selected; }",
+            "fn selected(){} use some::source;",
+            "fn selected(){} mod latent { fn same(){} }",
+            "fn selected(){} fn other(){ Some.selected(); }",
+            "fn selected(){} fn other(){ module::selected(); }",
+            "fn selected(){} fn other(){ (selected)(); }",
+            "fn selected(){} fn other(){ f(selected); }",
+            "fn selected(){} fn other(){ quote!(selected); }",
+            "fn selected(){} #[cfg(a)] fn hidden(){}",
+            "fn selected(){} fn other(){ #[cfg(a)] let b = selected; }",
+            "fn selected(){} fn r#other(){}",
+            "fn selected(){} fn åselected(){}",
+            "fn selected(){} fn other(){ åselected(); }",
+            "fn selected(){} fn other(){ let _ = selected; }",
+            "fn selected(){} fn other(s: u8){}",
+            "fn selected(){} async fn other(){}",
+            "fn selected(){} fn other()-> (){} fn malformed(",
+            "fn selected(){}\rfn other(){ selected() }",
+            "\u{feff}fn selected(){}",
+            "fn selected(){}\0",
+        ] {
+            assert_eq!(
+                receipt("selected", None, source.as_bytes()),
+                Err(REFUSED),
+                "{source}"
+            );
+        }
+        assert!(receipt("selected", None, &[0xff]).is_err());
+        assert!(receipt("selected", None, &vec![b' '; MAX_FILE_BYTES as usize + 1]).is_err());
+        let excessive = format!(
+            "fn selected(){{}} fn other(){{ {} }}",
+            "selected + ".repeat(60) + "0"
+        );
+        assert!(receipt("selected", None, excessive.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn public_shape_scope_and_grant_are_checked_before_any_read() {
+        let place = paths(&["src/lib.rs"]);
+        let read = |_: &str| panic!("unauthorized call attempted a read");
+        let denied = |args, paths, eligible| {
+            call(&args, "reference-fixture", &paths, |_: &str| eligible, read)
+        };
+        let base = query("selected", None);
+        for (key, value) in [
+            ("action", json!("symbol")),
+            ("workspace", json!("other")),
+            ("workspace", Value::Null),
+            ("work_id", json!("synthetic-other-work")),
+            ("path", json!("src/lib.rs")),
+            ("line", json!(2)),
+            ("column", json!(2)),
+            ("paths", json!(["src/lib.rs"])),
+            ("source", json!("fn selected() {}")),
+            ("symbol", json!("other::selected")),
+            ("symbol", json!("r#selected")),
+            ("symbol", json!("選selected")),
+            ("symbol", json!("u8")),
+            ("symbol", json!("pub")),
+            ("symbol", json!("")),
+            ("maxResults", json!(0)),
+            ("maxResults", json!(1001)),
+            ("maxResults", json!("2")),
+            ("maxResults", Value::Null),
+        ] {
+            let mut invalid = base.clone();
+            invalid.insert(key.to_owned(), value);
+            assert_eq!(denied(invalid, place.clone(), true), Err(REFUSED));
+        }
+        assert_eq!(denied(base.clone(), place, false), Err(REFUSED));
+        for unapproved in [
+            paths(&[]),
+            paths(&[".rs"]),
+            paths(&["note.txt"]),
+            paths(&["a.rs", "b.rs"]),
+        ] {
+            assert_eq!(denied(base.clone(), unapproved, true), Err(REFUSED));
+        }
+    }
+
+    #[test]
+    fn fresh_digest_and_exact_read_receipt_remain_file_only_and_redacted() {
+        let selected = "src/tests/demo.rs";
+        let read_count = Cell::new(0);
+        let run = |source: &str| {
+            call(
+                &query("selected", None),
+                "reference-fixture",
+                &paths(&[selected]),
+                |path| path == selected,
+                |path| {
+                    assert_eq!(path, selected);
+                    read_count.set(read_count.get() + 1);
+                    Ok(source.as_bytes().to_vec())
+                },
+            )
+            .unwrap()
+        };
+        let initial = "fn selected() { selected() } // NEVER_RETURN_COMMENT";
+        let current = initial.replace("NEVER_RETURN_COMMENT", "NEVER_RETURN_ANOTHER");
+        for source in [initial, &current] {
+            let reply = run(source);
+            let facts = &reply["structuredContent"];
+            let def = &facts["definitions"][0];
+            let occurrence = &facts["items"][0];
+            assert_eq!(
+                def["sourceSha256"],
+                format!("{:x}", Sha256::digest(source.as_bytes()))
+            );
+            assert_eq!(def["test"], true);
+            assert_eq!(occurrence["test"], true);
+            assert_eq!(occurrence["path"], selected);
+            for row in [def, occurrence] {
+                for key in ["text", "provider", "confidence"] {
+                    assert!(row.get(key).is_none());
+                }
+            }
+            assert!(!reply.to_string().contains("NEVER_RETURN"));
+        }
+        assert_eq!(read_count.get(), 2);
+    }
+}
+
+pub(crate) const DEFINITION: &str = "definition";
+pub(crate) const HOVER: &str = "hover";
+pub(crate) const TRACE: &str = "trace";
+const DEFINITION_REFUSED: &str = "Structural definition unavailable. Select a bare function use by exact path, line, column and name in the sole granted Rust file.";
+
+const HOVER_REFUSED: &str = "Structural hover unavailable. Select a bare function use by exact path, line, column and name in the sole granted Rust file.";
+
+pub(crate) fn augment_anchored_tool(mut tool: Value) -> Value {
+    if let Some(desc) = tool["description"].as_str() {
+        tool["description"] = json!(format!(
+            "{desc} Local stdio definition and hover accept an exact file path, 1-based UTF-16 line/column and symbol for a matching simple in-file use. Hover adds a normalized declaration signature, not inferred types, source bodies, or documentation. Neither resolves bindings or invokes a language server. Local stdio trace returns positive bare call sites, enclosing functions, and same-file peers for a unique simple function when the earlier single-file Rust grant admits it. Does not traverse imports, tests, graph edges, or other files."
+        ));
+    }
+    let schema = &mut tool["inputSchema"];
+    schema["properties"]["action"]["enum"] = json!(["symbol", ACTION, DEFINITION, HOVER, TRACE]);
+    schema["properties"]["action"]["description"] = json!(
+        "symbol: top-level declaration; references: single-file syntactic positions; definition: structural declaration at a verified single-file use; hover: normalized function signature at a verified single-file use; trace: bounded positive same-file direct call evidence."
+    );
+    schema["properties"]["path"] = json!({"type":"string","minLength":1,"maxLength":240});
+    schema["properties"]["line"] = json!({"type":"integer","minimum":1,"maximum":10000000});
+    schema["properties"]["column"] = schema["properties"]["line"].clone();
+    schema["if"] = json!({"properties":{"action":{"enum":[DEFINITION,HOVER]}}});
+    schema["then"] = json!({"required":["path","line","column"],"not":{"required":["maxResults"]}});
+    schema["else"] = json!({"not":{"anyOf":[{"required":["path"]},{"required":["line"]},{"required":["column"]}]}});
+    schema["properties"]["maxDepth"] = json!({"type":"integer","const":1,"description":"Direct single-file trace only. No graph is traversed."});
+    schema["allOf"] = json!([{"if":{"not":{"properties":{"action":{"const":TRACE}}}}, "then":{"not":{"required":["maxDepth"]}}}]);
+    tool
+}
+
+fn definition_row(path: &str, symbol: &str, source: &str, start: Point, end: Point) -> Value {
+    json!({"name":symbol,"qualifiedName":symbol,"kind":"function",
+        "path":path,"line":start.line,"column":start.column,"endLine":end.line,
+        "endColumn":end.column,"language":"rust","test":test_path(path),
+        "sourceSha256":format!("{:x}", Sha256::digest(source.as_bytes()))})
+}
+
+pub(crate) fn anchored_call(
+    args: &Map<String, Value>,
+    workspace: &str,
+    paths: &BTreeSet<String>,
+    eligible: impl Fn(&str) -> bool,
+    read: impl FnOnce(&str) -> io::Result<Vec<u8>>,
+) -> Result<Value, &'static str> {
+    let (action, refused) = match args.get("action").and_then(Value::as_str) {
+        Some(DEFINITION) => (DEFINITION, DEFINITION_REFUSED),
+        Some(HOVER) => (HOVER, HOVER_REFUSED),
+        _ => return Err(DEFINITION_REFUSED),
+    };
+    if args.keys().any(|k| {
+        !matches!(
+            k.as_str(),
+            "workspace" | "action" | "symbol" | "path" | "line" | "column"
+        )
+    }) || args.get("workspace").and_then(Value::as_str) != Some(workspace)
+    {
+        return Err(refused);
+    }
+    let path = released_symbol::path_subject(paths, eligible)
+        .filter(|p| args.get("path").and_then(Value::as_str) == Some(*p))
+        .ok_or(refused)?;
+    let symbol = args
+        .get("symbol")
+        .and_then(Value::as_str)
+        .filter(|v| plain_query(v))
+        .ok_or(refused)?;
+    let coordinate = |name| {
+        args.get(name)
+            .and_then(Value::as_f64)
+            .filter(|n| n.fract() == 0.0 && (1.0..=10_000_000.0).contains(n))
+            .map(|n| n as usize)
+            .ok_or(refused)
+    };
+    let anchor = Point {
+        line: coordinate("line")?,
+        column: coordinate("column")?,
+    };
+    let bytes = read(path).map_err(|_| refused)?;
+    if bytes.len() as u64 > MAX_FILE_BYTES || bytes.contains(&0) {
+        return Err(refused);
+    }
+    let source = std::str::from_utf8(&bytes).map_err(|_| refused)?;
+    inspect_owned_parse::once(refused, || {
+        let InspectedFile {
+            declaration,
+            locations,
+            ..
+        } = supported_file(source, symbol, false).ok_or(refused)?;
+        let loc = locations
+            .iter()
+            .find(|loc| loc.point == anchor)
+            .ok_or(refused)?;
+        let mut response = json!({
+            "isError":false,
+            "content":[{"type":"text","text":"Located the structural definition for this bare in-file use. No language server or binding resolution was attempted."}],
+            "structuredContent":{
+                "ok":true,"workspace":workspace,"action":action,"symbol":symbol,
+                "definitions":[definition_row(path,symbol,source,declaration.start,declaration.end)],"definitionCount":1,
+                "fallbackResultKind":"symbol",
+                "anchor":{"path":path,"line":anchor.line,"column":anchor.column,"classification":loc.role.label()},
+                "coverage":"explicitSingleRustFileGrant","syntaxOnly":true,
+                "semanticResolution":false,"completeRepositoryEvidence":false,
+                "languageServerAttempted":false
+            }
+        });
+        if action == HOVER {
+            let signature = declaration.structural_signature(symbol);
+            response["content"][0]["text"] = json!(format!(
+                "{signature}
+Structural declaration only. No language server or binding resolution was attempted."
+            ));
+            // Release with no provider replies with symbol fallback facts;
+            // this is an explicitly named Rust projection, not an LSP hover.
+            response["structuredContent"]["structuralHover"] = json!({
+                "signature":signature,
+                "visibility": if declaration.is_public { "public" } else { "private" },
+                "explicitReturnType":declaration.explicit_return,
+                "parameterCount":0
+            });
+        }
+        Ok(response)
+    })
+}
+
+#[cfg(test)]
+mod definition_tests {
+    use super::*;
+
+    #[test]
+    fn anchor_must_be_the_exact_name_start_in_the_owned_file() {
+        let source = "pub fn chosen() {}\r\npub fn user() { /* 🦀 */ chosen() }\r\n";
+        let (path, symbol) = ("src/lib.rs", "chosen");
+        let grant = BTreeSet::from([path.to_owned()]);
+        let column = source
+            .lines()
+            .nth(1)
+            .unwrap()
+            .split("chosen")
+            .next()
+            .unwrap()
+            .encode_utf16()
+            .count()
+            + 1;
+        let mut input = json!({"workspace":"owned","action":DEFINITION,"path":path,"symbol":symbol,"line":2,"column":column});
+        let call = |v: &Value| {
+            anchored_call(
+                v.as_object().unwrap(),
+                "owned",
+                &grant,
+                |_| true,
+                |_| Ok(source.as_bytes().to_vec()),
+            )
+        };
+        let valid = call(&input).unwrap();
+        assert_eq!(
+            valid["structuredContent"]["anchor"]["classification"],
+            "call"
+        );
+        assert_eq!(valid["structuredContent"]["definitions"][0]["line"], 1);
+        input["column"] = json!(column + 1);
+        assert_eq!(call(&input), Err(DEFINITION_REFUSED));
+        input["path"] = json!("src/foreign.rs");
+        assert_eq!(
+            anchored_call(
+                input.as_object().unwrap(),
+                "owned",
+                &grant,
+                |_| true,
+                |_| panic!("off-scope request read bytes")
+            ),
+            Err(DEFINITION_REFUSED)
+        );
+    }
+}
+
+#[cfg(test)]
+mod hover_tests {
+    use super::*;
+
+    #[test]
+    fn hover_only_formats_the_checked_declaration_subset() {
+        for (input, expected, output) in [
+            (
+                "pub fn chosen() { }
+pub fn caller() { chosen() }",
+                "pub fn chosen()",
+                Value::Null,
+            ),
+            (
+                "fn chosen() -> () { }
+fn caller() { chosen() }",
+                "fn chosen() -> ()",
+                json!("()"),
+            ),
+            (
+                "fn chosen() -> &'static str { \"ONLY_BODY_CANARY\" }
+fn caller() { let value = chosen; }",
+                "fn chosen() -> &'static str",
+                json!("&'static str"),
+            ),
+        ] {
+            let p = "src/lib.rs";
+            let grant = BTreeSet::from([p.to_owned()]);
+            let column = input
+                .lines()
+                .nth(1)
+                .unwrap()
+                .split("chosen")
+                .next()
+                .unwrap()
+                .encode_utf16()
+                .count()
+                + 1;
+            let args = json!({"workspace":"w","action":HOVER,"symbol":"chosen","path":p,"line":2,"column":column});
+            let r = anchored_call(
+                args.as_object().unwrap(),
+                "w",
+                &grant,
+                |_| true,
+                |_| Ok(input.as_bytes().to_vec()),
+            )
+            .unwrap();
+            assert_eq!(
+                r["structuredContent"]["structuralHover"]["signature"],
+                expected
+            );
+            assert_eq!(
+                r["structuredContent"]["structuralHover"]["explicitReturnType"],
+                output
+            );
+            assert!(!r.to_string().contains("ONLY_BODY_CANARY"));
+            assert!(r["structuredContent"].get("hover").is_none());
+        }
+    }
+}
+
+const TRACE_REFUSED: &str = "Structural trace unavailable. One exact Rust file and a supported function with an evidenced bare call are required; other files and indirect relationships are not inspected.";
+const MAX_TRACE_BYTES: usize = 224 * 1024;
+
+pub(crate) fn trace_call(
+    args: &Map<String, Value>,
+    workspace: &str,
+    paths: &BTreeSet<String>,
+    eligible: impl Fn(&str) -> bool,
+    read: impl FnOnce(&str) -> io::Result<Vec<u8>>,
+) -> Result<Value, &'static str> {
+    if args.keys().any(|k| {
+        !matches!(
+            k.as_str(),
+            "workspace" | "action" | "symbol" | "maxResults" | "maxDepth"
+        )
+    }) || args.get("workspace").and_then(Value::as_str) != Some(workspace)
+        || args.get("action").and_then(Value::as_str) != Some(TRACE)
+        || args
+            .get("maxDepth")
+            .is_some_and(|v| v.as_f64() != Some(1.0))
+    {
+        return Err(TRACE_REFUSED);
+    }
+    let symbol = args
+        .get("symbol")
+        .and_then(Value::as_str)
+        .filter(|v| plain_query(v))
+        .ok_or(TRACE_REFUSED)?;
+    let path = released_symbol::path_subject(paths, eligible).ok_or(TRACE_REFUSED)?;
+    let limit = match args.get("maxResults") {
+        None => DEFAULT_MAX_RESULTS,
+        Some(v) => v
+            .as_f64()
+            .filter(|n| (1.0..=MAX_RESULTS as f64).contains(n))
+            .map(|n| n.floor() as usize)
+            .ok_or(TRACE_REFUSED)?,
+    };
+    let b = read(path).map_err(|_| TRACE_REFUSED)?;
+    if b.len() as u64 > MAX_FILE_BYTES || b.contains(&0) {
+        return Err(TRACE_REFUSED);
+    }
+    let source = std::str::from_utf8(&b).map_err(|_| TRACE_REFUSED)?;
+    inspect_owned_parse::once(TRACE_REFUSED, || {
+        trace_projection(workspace, path, symbol, source, limit)
+    })
+}
+
+fn trace_projection(
+    workspace: &str,
+    path: &str,
+    symbol: &str,
+    source: &str,
+    limit: usize,
+) -> Result<Value, &'static str> {
+    let InspectedFile {
+        declaration,
+        locations,
+        trace_peers,
+    } = supported_file(source, symbol, true).ok_or(TRACE_REFUSED)?;
+    let test = test_path(path);
+    let mut selected = Vec::new();
+    let mut direct = Vec::new();
+    let mut enclosing = Vec::new();
+    for observed in locations.iter().take(limit) {
+        let point = observed.point;
+        let item = json!({"path":path,"line":point.line,"column":point.column,"language":"rust","test":test,"classification":observed.role.label()});
+        if observed.role == Role::Call {
+            let previous = trace_peers
+                .partition_point(|p| p.start <= point)
+                .checked_sub(1)
+                .ok_or(TRACE_REFUSED)?;
+            let scope = &trace_peers[previous];
+            if scope.end <= point {
+                return Err(TRACE_REFUSED);
+            }
+            direct.push(item.clone());
+            enclosing.push(json!({"callLine":point.line,"callColumn":point.column,"function":scope.name,"functionLine":scope.start.line}));
+        }
+        selected.push(item);
+    }
+    if direct.is_empty() {
+        return Err(TRACE_REFUSED);
+    }
+    let related:Vec<_>=trace_peers.iter()
+        .filter(|peer|peer.name!=symbol).take(limit)
+        .map(|peer|json!({"path":path,"line":peer.start.line,"name":peer.name,"qualifiedName":peer.name,"kind":"function","reason":"same-definition-file"})).collect();
+    let answer = json!({
+        "isError":false,
+        "content":[{"type":"text","text":"Found direct bare call sites and their containing functions in the granted Rust file. No other files, indirect relationships, or semantic bindings were inspected."}],
+        "structuredContent":{
+            "ok":true,"workspace":workspace,"action":TRACE,"symbol":symbol,
+            "definitions":[definition_row(path,symbol,source,declaration.start,declaration.end)],
+            "definitionPaths":[path],"directCallers":direct,"references":selected,"relatedSymbols":related,
+            "sameFileCallerFunctions":enclosing,
+            "summary":{"definitions":1,"directCalls":direct.len()},
+            "recommendedReadOrder":[path],
+            "truncated":locations.len()>limit,
+            "relatedSymbolsTruncated":trace_peers.len()-1>limit,
+            "coverage":"explicitSingleRustFileGrant","syntaxOnly":true,
+            "semanticResolution":false,"completeRepositoryEvidence":false,"languageServerAttempted":false,
+            "notInspected":["importers","indirectImpact","affectedTests","uiSurfaces","registrationSurfaces","otherFiles"]
+        }
+    });
+    if serde_json::to_vec(&answer)
+        .map_err(|_| TRACE_REFUSED)?
+        .len()
+        > MAX_TRACE_BYTES
+    {
+        return Err(TRACE_REFUSED);
+    }
+    Ok(answer)
+}
+
+#[cfg(test)]
+mod trace_tests {
+    use super::*;
+    #[test]
+    fn traces_same_file_call_anchors_without_promising_uninspected_relationships() {
+        let s = concat!(
+            "fn target() {}\n",
+            "fn x() { target(); }\n",
+            "fn v() { let cb = target; }\n"
+        );
+        let r = trace_projection("owned", "src/lib.rs", "target", s, 1).unwrap();
+        let p = &r["structuredContent"];
+        assert_eq!(
+            p["sameFileCallerFunctions"][0],
+            json!({"callLine":2,"callColumn":10,"function":"x","functionLine":2})
+        );
+        assert_eq!(p["relatedSymbols"][0]["name"], "x");
+        assert_eq!(p["truncated"], true);
+        for omitted in [
+            "importers",
+            "affectedTests",
+            "indirectImpact",
+            "importEdges",
+        ] {
+            assert!(p.get(omitted).is_none());
+        }
+        assert_eq!(
+            trace_projection("owned", "src/lib.rs", "v", s, 200),
+            Err(TRACE_REFUSED)
+        );
+        assert_eq!(
+            trace_projection(
+                "owned",
+                "src/lib.rs",
+                "target",
+                "fn target(){} fn caller(){target();}",
+                200
+            ),
+            Err(TRACE_REFUSED)
+        );
+    }
+}

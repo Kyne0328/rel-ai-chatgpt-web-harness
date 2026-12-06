@@ -1,0 +1,265 @@
+//! The published semantic search's exact-symbol signal, limited to one
+//! explicitly selected already-granted Rust file. No search index or ranking.
+use crate::{released_read, released_search, released_symbol};
+use serde_json::{Map, Value, json};
+use std::{collections::BTreeSet, io};
+
+pub(crate) const ACTION: &str = "semantic";
+const MAX_QUERY: usize = 64;
+const MAX_HEADER: usize = 180;
+const MAX_BYTES: usize = 16 * 1024;
+const REFUSED: &str = "Exact-symbol search unavailable. Select the sole granted Rust file and one exact simple function with a bounded one-line declaration header.";
+
+fn approved(path: &str) -> bool {
+    released_read::ordinary(path)
+        && released_search::literal_file_selector(path)
+        && path.ends_with(".rs")
+        && !path.split('/').any(|piece| {
+            piece.starts_with('.')
+                || piece
+                    .to_ascii_lowercase()
+                    .split(['-', '_', '.'])
+                    .any(|word| {
+                        matches!(
+                            word,
+                            "token"
+                                | "tokens"
+                                | "secret"
+                                | "secrets"
+                                | "credential"
+                                | "credentials"
+                                | "keychain"
+                        )
+                    })
+        })
+}
+
+pub(crate) fn advertises(paths: &BTreeSet<String>) -> bool {
+    released_symbol::advertises(paths, approved)
+}
+
+pub(crate) fn tool(mut base: Value) -> Value {
+    let old = base["inputSchema"].clone();
+    let description = base["description"].as_str().unwrap_or_default().replace(
+        "regular expression, semantic search, command",
+        "regular expression, command",
+    );
+    base["description"] = json!(format!(
+        "{description} semantic is a local exact-symbol subset for the sole granted Rust file. Supply its exact pathPrefix, language rust, and one simple lowercase function name as query. Only the matched declaration header is returned; no body, fuzzy matching, index, providers, graph, or repository-wide ranking."
+    ));
+    let mut fields = old["properties"].clone();
+    fields["action"]["enum"] = json!(["text", ACTION]);
+    fields["query"] =
+        json!({"type":"string","minLength":3,"maxLength":MAX_QUERY,"pattern":"^[a-z][a-z0-9]*$"});
+    fields["pathPrefix"] = json!({"type":"string","minLength":1,"maxLength":240,"description":"Must be the exact sole granted file, not a directory prefix."});
+    fields["language"] = json!({"type":"string","const":"rust"});
+    let semantic_schema = json!({
+        "type":"object","additionalProperties":false,"required":["workspace","action","query","language","pathPrefix"],
+        "properties":{
+            "workspace":fields["workspace"],
+            "action":{"type":"string","const":ACTION},
+            "query":fields["query"],"pathPrefix":fields["pathPrefix"],"language":fields["language"],
+            "maxResults":{"type":"number","minimum":1,"maximum":100},
+            "maxBytes":{"type":"number","minimum":1000,"maximum":MAX_BYTES}
+        }
+    });
+    base["inputSchema"] = json!({
+        "type":"object","required":["workspace"],"properties":fields,"additionalProperties":false,
+        "allOf":[{"if":{"required":["action"],"properties":{"action":{"const":ACTION}}},
+                  "then":semantic_schema,"else":old}]
+    });
+    base
+}
+
+fn query(value: &str) -> bool {
+    (3..=MAX_QUERY).contains(&value.len())
+        && value.as_bytes()[0].is_ascii_lowercase()
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+}
+
+fn header<'a>(source: &'a str, line: usize, query: &str) -> Option<&'a str> {
+    let first = source.split('\n').nth(line.checked_sub(1)?)?;
+    let row = first
+        .strip_suffix('\r')
+        .unwrap_or(first)
+        .trim_matches([' ', '\t']);
+    let name = row
+        .strip_prefix("fn ")
+        .or_else(|| row.strip_prefix("pub fn "))?;
+    name.strip_prefix(query)?.strip_prefix('(')?;
+    let sig = row.strip_suffix('{')?;
+    (row.len() <= MAX_HEADER
+        && sig
+            .trim_end()
+            .ends_with(|c: char| c == ')' || c.is_ascii_alphanumeric() || c == '_')
+        && sig
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b" _\t(),:<>&[]-".contains(&b)))
+    .then_some(row)
+}
+
+pub(crate) fn call(
+    args: &Map<String, Value>,
+    workspace: &str,
+    paths: &BTreeSet<String>,
+    read: impl FnOnce(&str) -> io::Result<Vec<u8>>,
+) -> Result<Value, &'static str> {
+    if args.keys().any(|k| {
+        !matches!(
+            k.as_str(),
+            "workspace"
+                | "action"
+                | "query"
+                | "language"
+                | "pathPrefix"
+                | "maxResults"
+                | "maxBytes"
+        )
+    }) || args.get("workspace").and_then(Value::as_str) != Some(workspace)
+        || args.get("action").and_then(Value::as_str) != Some(ACTION)
+        || args.get("language").and_then(Value::as_str) != Some("rust")
+        || args
+            .get("maxResults")
+            .is_some_and(|v| !v.as_f64().is_some_and(|n| (1.0..=100.0).contains(&n)))
+    {
+        return Err(REFUSED);
+    }
+    let q = args
+        .get("query")
+        .and_then(Value::as_str)
+        .filter(|q| query(q))
+        .ok_or(REFUSED)?;
+    let path = released_symbol::path_subject(paths, approved).ok_or(REFUSED)?;
+    if args.get("pathPrefix").and_then(Value::as_str) != Some(path) {
+        return Err(REFUSED);
+    }
+    let budget = args
+        .get("maxBytes")
+        .map_or(Some(MAX_BYTES as f64), Value::as_f64)
+        .filter(|n| (1000.0..=MAX_BYTES as f64).contains(n))
+        .ok_or(REFUSED)?
+        .floor() as usize;
+    // Reuse the existing checked complete parser and top-level uniqueness gate.
+    // Both coordinates and preview come from one small stable file snapshot.
+    let mut snapshot = None;
+    let symbol_args = json!({"workspace":workspace,"action":"symbol","symbol":q});
+    let found = released_symbol::call(
+        symbol_args.as_object().ok_or(REFUSED)?,
+        workspace,
+        paths,
+        approved,
+        |p| {
+            let bytes = read(p)?;
+            if bytes.len() as u64 > released_symbol::MAX_FILE_BYTES {
+                return Err(io::Error::other("Oversize checked Rust source."));
+            }
+            snapshot = Some(bytes.clone());
+            Ok(bytes)
+        },
+    )
+    .map_err(|_| REFUSED)?;
+    let row = &found["structuredContent"]["definitions"][0];
+    if row["kind"].as_str() != Some("function") {
+        return Err(REFUSED);
+    }
+    let line = row["line"]
+        .as_u64()
+        .and_then(|v| usize::try_from(v).ok())
+        .ok_or(REFUSED)?;
+    let snapshot = snapshot.ok_or(REFUSED)?;
+    let source = std::str::from_utf8(&snapshot).map_err(|_| REFUSED)?;
+    let snippet = header(source, line, q).ok_or(REFUSED)?;
+    let results = json!([{
+        "path":path,"language":"rust","test":row["test"],
+        "reasons":[format!("exact-symbol:{q}")],
+        "snippets":[{"line":line,"text":snippet}],
+        "declaration":{"name":q,"kind":"function","line":line,"column":row["column"],"sourceSha256":row["sourceSha256"]}
+    }]);
+    if serde_json::to_vec(&results).map_err(|_| REFUSED)?.len() > budget {
+        return Err(REFUSED);
+    }
+    Ok(json!({
+        "isError":false,
+        "content":[{"type":"text","text":"Exact declaration header from the single granted Rust file. Only the declaration header is returned; no other files are read."}],
+        "structuredContent":{
+            "ok":true,"workspace":workspace,"action":ACTION,"query":q,
+            "strategy":"scoped-exact-symbol-syntax","neuralEmbeddings":false,
+            "coverage":"explicitSingleRustFileGrant","completeRepositoryEvidence":false,
+            "semanticResolution":false,"rankingPerformed":false,"sourceBodyReturned":false,
+            "resultCount":1,"truncated":false,"results":results,
+            "next":"Use the declaration location to review the already-granted file. No repository-wide ranking was performed."
+        }
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_supported_header_and_no_body_or_comments() {
+        let line = "pub fn calibrate(amount: u8) -> u8 {";
+        assert_eq!(header(line, 1, "calibrate"), Some(line));
+        assert_eq!(
+            header(&format!("  {line}\r\n    amount"), 1, "calibrate"),
+            Some(line)
+        );
+        for row in [
+            "fn calibrate() { secret() }",
+            "fn calibrate() { // comment",
+            "fn calibrate(txt: &'static str) {",
+            "fn calibrate() { fn body() {",
+            "pub fn calibrateother() {",
+            "// fn calibrate() {",
+            "fn calibrate() { }",
+        ] {
+            assert_eq!(header(row, 1, "calibrate"), None, "{row}");
+        }
+    }
+    #[test]
+    fn real_checked_parser_returns_header_and_ignores_lexical_decoy() {
+        let p = BTreeSet::from(["src/cal.rs".into()]);
+        let req = json!({"workspace":"w","action":ACTION,"query":"calibrate","language":"rust","pathPrefix":"src/cal.rs"});
+        let src = b"// calibrate lexical decoy
+pub fn calibrate(num: u8) -> u8 {
+    num
+}
+";
+        let r = call(req.as_object().unwrap(), "w", &p, |_| Ok(src.to_vec())).unwrap();
+        assert_eq!(
+            r["structuredContent"]["results"][0]["snippets"],
+            json!([{
+                "line":2, "text":"pub fn calibrate(num: u8) -> u8 {"
+            }])
+        );
+        let no_fn = b"// calibrate only a comment
+fn other() { }
+";
+        assert_eq!(
+            call(req.as_object().unwrap(), "w", &p, |_| Ok(no_fn.to_vec())),
+            Err(REFUSED)
+        );
+    }
+
+    #[test]
+    fn ordinary_query_and_malformed_scope_guards() {
+        for q in ["has_space", "Return", "hi", "or|else", "öther"] {
+            assert!(!query(q));
+        }
+        assert!(query("calibrate"));
+        let p = BTreeSet::from(["src/cal.rs".into()]);
+        for r in [
+            json!({"workspace":"other","action":ACTION,"query":"calibrate","language":"rust","pathPrefix":"src/cal.rs"}),
+            json!({"workspace":"w","action":ACTION,"query":"calibrate","language":"rust","pathPrefix":"src/"}),
+            json!({"workspace":"w","action":ACTION,"query":"calibrate","language":"rust","pathPrefix":"src/cal.rs","maxBytes":999}),
+        ] {
+            assert_eq!(
+                call(r.as_object().unwrap(), "w", &p, |_| panic!(
+                    "scope denied first"
+                )),
+                Err(REFUSED)
+            );
+        }
+    }
+}
