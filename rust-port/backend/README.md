@@ -85,3 +85,6 @@ file grants and feeds an observed Snapshot label into Read.
 The [P43 checks](../checkpoints/p43) cover exact Definition→Read and
 multi-file range workflows. See the dated [P42 coverage ledger](../checkpoints/p43/P42-COVERAGE.md)
 for the bounded action-by-action evidence inventory.
+
+The [P44 checks](../checkpoints/p44) include an asset-free overlapping-session
+smoke: `python3 rust-port/backend/tests/backend-parallel-sessions-smoke.py /path/to/relai-service`.

@@ -99,7 +99,7 @@ pub(crate) fn augment(base: Option<Value>, siblings: usize) -> Value {
         modes.push(old);
     }
     tool["description"] = json!(format!(
-        "{} Local stdio definition/references admit only an exact anchored crate::module::function call in a bounded Rust root and ordinary sibling file grant. Definition also recognizes spaces or tabs around the same-line separator tokens, not comments, line breaks, or different path forms. One exact private named use crate::module::function can also navigate from its import name or literal bare call, with no aliases, shadowing, mixed call forms, or retargeting. References also admit the exact declaration identifier to follow both verified call forms to the same function. Returns structural positions, not source, semantic/module resolution or full project references.",
+        "{} Local stdio definition/references admit only an exact anchored crate::module::function call in a bounded Rust root and ordinary sibling file grant. Definition and caller-anchored References also recognize spaces or tabs around the same-line separator tokens, not comments, line breaks, or different path forms. Declaration-anchored References and trace still require compact separators. One exact private named use crate::module::function can also navigate from its import name or literal bare call, with no aliases, shadowing, mixed call forms, or retargeting. References also admit the exact declaration identifier to follow both verified call forms to the same function. Returns structural positions, not source, semantic/module resolution or full project references.",
         tool["description"].as_str().unwrap_or_default()
     ));
     if siblings >= 3 {
@@ -157,9 +157,10 @@ struct NamedImport {
 }
 
 // The existing AST already verifies these exact three segments. Only
-// Definition can admit horizontal trivia adjacent to the same two literal
+// Definition and caller-anchored References can admit horizontal trivia
+// adjacent to the same two literal
 // separators. Do not remove internal whitespace, comments, or newlines.
-fn spaced_definition_path(spelling: &str, module: &str, symbol: &str) -> bool {
+fn horizontal_qualified_path(spelling: &str, module: &str, symbol: &str) -> bool {
     let mut parts = spelling.split("::");
     ["crate", module, symbol].into_iter().all(|label| {
         parts
@@ -171,7 +172,7 @@ fn spaced_definition_path(spelling: &str, module: &str, symbol: &str) -> bool {
 struct Scan<'s, 'a> {
     source: &'s Source<'a>,
     symbol: &'s str,
-    definition_spaces: bool,
+    horizontal_separators: bool,
     uses: Vec<Use>,
     trace_idents: Option<BTreeSet<Point>>,
     imported: Option<&'s NamedImport>,
@@ -252,8 +253,8 @@ impl<'ast> Visit<'ast> for Scan<'_, '_> {
                     return;
                 };
                 let supported_spelling = spelling == complete
-                    || (self.definition_spaces
-                        && spaced_definition_path(spelling, &module, self.symbol));
+                    || (self.horizontal_separators
+                        && horizontal_qualified_path(spelling, &module, self.symbol));
                 if !supported_spelling || lexeme != self.symbol || terminal.0 != call.0 {
                     self.invalid = true;
                     return;
@@ -313,7 +314,7 @@ fn named_import(
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ScanMode {
-    Positional,
+    CallerReferences,
     Definition,
     Trace,
     DeclarationReferences,
@@ -347,7 +348,8 @@ fn facts(text: &str, symbol: &str, root: bool, mode: ScanMode) -> Result<FileFac
     let mut scan = Scan {
         source: &source,
         symbol,
-        definition_spaces: mode == ScanMode::Definition,
+        horizontal_separators: mode == ScanMode::Definition
+            || (mode == ScanMode::CallerReferences && named.is_none()),
         uses: Vec::new(),
         trace_idents: strict.then(BTreeSet::new),
         imported: named.as_ref(),
@@ -532,7 +534,7 @@ pub(crate) fn call(
     let declaration_anchor = if let (REFERENCES, Some((path, anchor))) = (op, anchored) {
         let snapshot = snapshots.get(path).ok_or(REFUSED)?;
         let positional = inspect_owned_parse::once(REFUSED, || {
-            facts(snapshot, sym, path == root, ScanMode::Positional)
+            facts(snapshot, sym, path == root, ScanMode::CallerReferences)
         })?;
         let is_declaration = positional.declaration_ident == Some(anchor);
         if !is_declaration {
@@ -549,7 +551,7 @@ pub(crate) fn call(
     } else if op == DEFINITION {
         ScanMode::Definition
     } else {
-        ScanMode::Positional
+        ScanMode::CallerReferences
     };
     // Span-bearing parser state is created and retired separately per input.
     // Carry only owned confirmed points across the worker join.
@@ -1030,6 +1032,52 @@ mod tests {
                 );
                 assert!(!value.to_string().contains("body never returned"));
                 request["action"] = json!(REFERENCES);
+                let mut reference_reads = BTreeSet::new();
+                let references = call(request.as_object().unwrap(), "fixture", &grant(), |p| {
+                    assert!(
+                        reference_reads.insert(p.to_owned()),
+                        "no second read for {p}"
+                    );
+                    if p == ROOT {
+                        Some(source.as_bytes().to_vec())
+                    } else {
+                        data(p)
+                    }
+                })
+                .unwrap();
+                assert_eq!(reference_reads, grant());
+                let references = &references["structuredContent"];
+                assert_eq!(references["definitions"], expected);
+                assert_eq!(references["referenceCount"], 4);
+                assert_eq!(
+                    references["items"][if token == "crate" { 0 } else { 2 }]["column"],
+                    col
+                );
+                request["maxResults"] = json!(1);
+                let capped = call(request.as_object().unwrap(), "fixture", &grant(), |p| {
+                    if p == ROOT {
+                        Some(source.as_bytes().to_vec())
+                    } else {
+                        data(p)
+                    }
+                })
+                .unwrap();
+                assert_eq!(capped["structuredContent"]["truncated"], true);
+                assert_eq!(
+                    capped["structuredContent"]["items"]
+                        .as_array()
+                        .unwrap()
+                        .len(),
+                    1
+                );
+            }
+            // The stricter declaration/trace observers are intentionally
+            // unchanged. No exact qualified caller facts may be inferred here.
+            for request in [
+                json!({"workspace":"fixture","action":REFERENCES,"symbol":SYMBOL,
+                       "path":TARGET,"line":1,"column":8}),
+                json!({"workspace":"fixture","action":TRACE,"symbol":SYMBOL}),
+            ] {
                 assert_eq!(
                     call(request.as_object().unwrap(), "fixture", &grant(), |p| {
                         if p == ROOT {
@@ -1048,7 +1096,7 @@ mod tests {
             "crate :: other::quote",
             "crate::pricing::quote::more",
         ] {
-            assert!(!spaced_definition_path(rejected, "pricing", SYMBOL));
+            assert!(!horizontal_qualified_path(rejected, "pricing", SYMBOL));
         }
     }
 

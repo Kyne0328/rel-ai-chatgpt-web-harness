@@ -25,7 +25,7 @@ pub(crate) fn tool(mut base: Value) -> Value {
     });
     let text = base["description"].as_str().unwrap_or_default();
     base["description"] = json!(format!(
-        "{text} related: find an exact named export function header and its literal named import (including a single as alias) in the two pregranted sibling JS files. A named async export requires an unaliased named import. No repository ranking, graph, body excerpts, or binding resolution."
+        "{text} related: find an exact named export function header (synchronous or async) and its literal named import (including a single as alias) in the two pregranted sibling JS files. No repository ranking, graph, body excerpts, or binding resolution."
     ));
     base["inputSchema"] = json!({
         "type":"object","required":["workspace","action"],"properties":fields,"additionalProperties":false,
@@ -152,14 +152,7 @@ pub(crate) fn call(
             return Err(REFUSED);
         };
     let import = trimmed(import_bytes).ok_or(REFUSED)?;
-    let leaf = pair::names(exporter).1;
-    let matches_import = if export.starts_with(ASYNC_EXPORT_PREFIX) {
-        // Only the plain unchanged binding is proven for async headers.
-        pair::named_literal(import.as_bytes(), leaf) == Some(symbol)
-    } else {
-        matches_named_import(import, leaf, symbol)
-    };
-    if !matches_import {
+    if !matches_named_import(import, pair::names(exporter).1, symbol) {
         return Err(REFUSED);
     }
     Ok(json!({
@@ -225,7 +218,7 @@ mod tests {
     }
 
     #[test]
-    fn async_export_uses_the_same_exact_pair_and_unaliased_import() {
+    fn async_export_uses_the_same_exact_pair_and_original_imported_name() {
         let paths = BTreeSet::from(["src/base.js".into(), "src/peer.test.js".into()]);
         let args = json!({"workspace":"owned","action":ACTION,"symbol":"calibrate"});
         let export = b"export async function calibrate(amount, fee) {";
@@ -251,8 +244,13 @@ mod tests {
         );
         assert_eq!(result["relation"]["importLine"], 1);
         assert_eq!(result["sourceBodyReturned"], false);
+        let aliased = "import { calibrate as local } from './base.js';";
+        let reply = test(aliased.as_bytes()).unwrap();
+        let result = &reply["structuredContent"];
+        assert_eq!(result["relation"]["symbol"], "calibrate");
+        assert_eq!(result["files"][1]["snippets"][0]["text"], aliased);
         assert_eq!(
-            test(b"import { calibrate as local } from './base.js';"),
+            test(b"import { other as calibrate } from './base.js';"),
             Err(REFUSED)
         );
         assert_eq!(

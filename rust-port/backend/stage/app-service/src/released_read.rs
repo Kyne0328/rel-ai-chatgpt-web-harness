@@ -111,6 +111,29 @@ struct Lines {
 enum Fault {
     Refused,
     Invalid(String),
+    InvalidLineTypes(String),
+}
+
+// The tagged ordinary-stdio shape validator reports non-numeric endpoint
+// types before line semantics. Report only fixed field names and row indices,
+// never the supplied value or path.
+fn line_type_issues(
+    args: &Map<String, Value>,
+    ranges: &[(&str, &Map<String, Value>)],
+) -> Vec<String> {
+    let mut issues = Vec::new();
+    let mut add = |fields: &Map<String, Value>, prefix: &str| {
+        for field in ["startLine", "endLine"] {
+            if fields.get(field).is_some_and(|v| !v.is_number()) {
+                issues.push(format!("{prefix}/{field} must be number"));
+            }
+        }
+    };
+    add(args, "data");
+    for (index, (_, row)) in ranges.iter().enumerate() {
+        add(row, &format!("data/ranges/{index}"));
+    }
+    issues
 }
 
 fn parse_lines(args: &Map<String, Value>) -> Result<Lines, Fault> {
@@ -275,6 +298,27 @@ fn plan<'a>(
                 .filter(|p| ordinary_file(p))
                 .ok_or(Fault::Refused)?;
             ranges.push((p, fields));
+        }
+    }
+    if !connector
+        && !has_directories
+        && args
+            .get("guidanceMode")
+            .is_none_or(|v| matches!(v.as_str(), Some("none" | "compact" | "full")))
+        && args.get("maxBytes").is_none_or(|v| {
+            v.as_f64()
+                .is_some_and(|n| (1000.0..=MAX_ORDINARY_REQUEST_BYTES as f64).contains(&n))
+        })
+    {
+        let issues = line_type_issues(args, &ranges);
+        if !issues.is_empty() {
+            // Keep the existing scoped diagnostics for unrelated validation
+            // failures, and don't publish unsupported alternatives from the
+            // release's broader input schema.
+            return Err(Fault::InvalidLineTypes(format!(
+                "Input validation error: Invalid arguments for tool relai_read: {}",
+                issues.join(", ")
+            )));
         }
     }
     // The full batch is admitted before handling any semantic errors or
@@ -515,6 +559,9 @@ pub(crate) fn call(
     } = match plan(args, workspace, granted, connector) {
         Ok(p) => p,
         Err(Fault::Invalid(msg)) => return Ok(reply(json!({"ok":false,"error":msg}), true)),
+        Err(Fault::InvalidLineTypes(text)) => {
+            return Ok(json!({"isError":true,"content":[{"type":"text","text":text}]}));
+        }
         Err(Fault::Refused) => return Err(REFUSED),
     };
     let requested = requests.len();
@@ -711,6 +758,44 @@ mod tests {
         assert_eq!(
             e["structuredContent"],
             json!({"ok":false,"error":RANGE_ORDER})
+        );
+    }
+
+    #[test]
+    fn reports_endpoint_schema_types_only_after_exact_scope_preflight() {
+        let scope = BTreeSet::from(["a.txt".into(), "b.txt".into()]);
+        let mut args = json!({
+            "workspace":"w","startLine":null,
+            "ranges":[{"path":"a.txt","startLine":1.5},{"path":"b.txt","endLine":"2"}]
+        });
+        let got = call(args.as_object().unwrap(), "w", &scope, false, |_| {
+            panic!("typed validation failure must precede reads")
+        })
+        .unwrap();
+        assert_eq!(
+            got,
+            json!({
+                "isError":true,
+                "content":[{"type":"text","text":"Input validation error: Invalid arguments for tool relai_read: data/startLine must be number, data/ranges/1/endLine must be number"}]
+            })
+        );
+        args["ranges"][0]["path"] = json!("ungranted.txt");
+        assert_eq!(
+            call(args.as_object().unwrap(), "w", &scope, false, |_| {
+                panic!("scope failure must precede reads")
+            }),
+            Err(REFUSED)
+        );
+        // Unrelated invalid options must not activate the narrow line report.
+        args["ranges"][0]["path"] = json!("a.txt");
+        args["guidanceMode"] = json!("unsupported");
+        let other = call(args.as_object().unwrap(), "w", &scope, false, |_| {
+            panic!("invalid requests must not read")
+        })
+        .unwrap();
+        assert_eq!(
+            other["structuredContent"]["error"],
+            "relai_read startLine must be a positive integer no greater than 10000000."
         );
     }
 
