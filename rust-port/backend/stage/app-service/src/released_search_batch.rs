@@ -63,7 +63,7 @@ pub(crate) fn tool(mut base: Value, multiple: bool) -> Value {
         let scope = if multiple {
             "Omit glob to search the whole active grant of two to eight exact ordinary UTF-8 files, never the whole workspace. Or select one existing member using its exact portable label (ordinary non-hidden ASCII names without device names or case aliases). No wildcard or directory selector. Each selected file is read once (16 KiB/2048 lines per file, 128 KiB total); if any selected file is unavailable no hits are returned. Hits follow query order, then path order, then line order. The local encoded match-row budget is maxBytes or 112 KiB, whichever is lower. Compact returnedBytes still counts context bytes (zero). Use the returned path and line to request ordered relai_read ranges."
         } else {
-            "Supply the exact sole granted file as glob. Reads one snapshot. Compact returnedBytes stays zero as in 1.3.0; the encoded response has a separate 224 KiB cap."
+            "Use the exact sole granted file as glob, or omit glob when the sole grant label is ordinary and portable. Reads one snapshot of only that file. Compact returnedBytes stays zero as in 1.3.0; the encoded response has a separate 224 KiB cap."
         };
         base["description"] = json!(format!(
             "{d} Compact stdio batches use action:text and up to eight fixed literal queries. {scope} ignoreCase is ASCII-only."
@@ -85,7 +85,7 @@ pub(crate) fn tool(mut base: Value, multiple: bool) -> Value {
     } else {
         schema["allOf"] = json!([{
             "if":{"required":["queries"]},
-            "then":{"required":["action","glob"],"properties":{"mode":{"const":"compact"},"glob":{"maxLength":MAX_PATH_BYTES}},"not":{"required":["pattern"]}},
+            "then":{"required":["action"],"properties":{"mode":{"const":"compact"},"glob":{"maxLength":MAX_PATH_BYTES}},"not":{"required":["pattern"]}},
             "else":{"required":["pattern"]}
         }]);
         let legacy_else = schema["else"].take();
@@ -162,6 +162,12 @@ pub(crate) fn call(
             vec![path.as_str()]
         }
         None if multi_available(granted) => granted.iter().map(String::as_str).collect(),
+        // Read the one stored label, never the project root or an inferred path.
+        None if granted.len() == 1 => vec![granted
+            .first()
+            .filter(|path| eligible(path) && portable(path))
+            .map(String::as_str)
+            .ok_or(REFUSED)?],
         _ => return Err(REFUSED),
     };
     let multiple = paths.len() > 1;
@@ -282,8 +288,8 @@ pub(crate) fn call(
         let child_truncated = observed > per_query || trimmed_by_batch || child_byte_trimmed;
         truncated |= child_truncated;
         let mut child = json!({"pattern":pattern,"matches":matches,"matchCount":observed,"truncated":child_truncated});
-        if !multiple {
-            child["glob"] = json!(paths[0]);
+        if let Some(glob) = args.get("glob") {
+            child["glob"] = glob.clone();
         }
         if trimmed_by_batch {
             // Tagged compact batches retain these zero context counters when
@@ -351,6 +357,37 @@ mod tests {
 
     fn scoped_args() -> Value {
         json!({"workspace":"owned","action":"text","mode":"compact","fixed":true,"queries":["common","beta","common"]})
+    }
+
+    #[test]
+    fn omitted_glob_uses_the_only_portable_stored_label_and_does_not_invent_a_selector() {
+        let grant = BTreeSet::from(["docs/notes.txt".to_owned()]);
+        let mut opened = 0;
+        let r = call(
+            scoped_args().as_object().unwrap(),
+            "owned",
+            &grant,
+            |label, remaining| {
+                assert_eq!(label, "docs/notes.txt");
+                opened += 1;
+                let bytes = b"beta first\r\ncommon later\r\nbeta and common\r\n";
+                *remaining -= bytes.len() as u64;
+                Ok(bytes.to_vec())
+            },
+        )
+        .unwrap();
+        assert_eq!(opened, 1);
+        let sc = &r["structuredContent"];
+        assert_eq!(sc["queries"], json!(["common", "beta"]));
+        assert_eq!(sc["results"][0]["matches"][0]["line"], 2);
+        assert_eq!(sc["results"][1]["matches"][0]["line"], 1);
+        assert!(
+            sc["results"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|r| r.get("glob").is_none())
+        );
     }
 
     #[test]
@@ -533,7 +570,10 @@ mod tests {
         for g in [
             BTreeSet::from(["a.rs".into(), ".env".into()]),
             BTreeSet::from(["a.rs".into(), "*.rs".into()]),
-            BTreeSet::from(["a.rs".into()]),
+            BTreeSet::new(),
+            BTreeSet::from(["docs/.private.txt".into()]),
+            BTreeSet::from(["docs/NUL.txt".into()]),
+            BTreeSet::from(["docs/notes.txt.".into()]),
             (0..9).map(|n| format!("{n}.rs")).collect(),
         ] {
             assert!(!multi_available(&g));

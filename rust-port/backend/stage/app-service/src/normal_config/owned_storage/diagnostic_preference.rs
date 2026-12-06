@@ -53,7 +53,9 @@ fn value_end(raw: &[u8], mut i: usize) -> Option<usize> {
     }
     None
 }
-fn object_field(raw: &[u8], mut i: usize, key: &str) -> Option<Range<usize>> {
+// Outer None rejects an unproved shape (including duplicate target keys).
+// A proved absent field is Some(None), distinct from that rejection.
+fn object_field(raw: &[u8], mut i: usize, key: &str) -> Option<Option<Range<usize>>> {
     whitespace(raw, &mut i);
     if raw.get(i) != Some(&b'{') {
         return None;
@@ -63,7 +65,7 @@ fn object_field(raw: &[u8], mut i: usize, key: &str) -> Option<Range<usize>> {
     loop {
         whitespace(raw, &mut i);
         if raw.get(i) == Some(&b'}') {
-            return found;
+            return Some(found);
         }
         let end = string_end(raw, i)?;
         let field = serde_json::from_slice::<String>(&raw[i..end]).ok()?;
@@ -85,16 +87,32 @@ fn object_field(raw: &[u8], mut i: usize, key: &str) -> Option<Range<usize>> {
         whitespace(raw, &mut i);
         match raw.get(i) {
             Some(b',') => i += 1,
-            Some(b'}') => return found,
+            Some(b'}') => return Some(found),
             _ => return None,
         }
     }
 }
 
 fn edit(raw: &[u8]) -> Option<Range<usize>> {
-    let section = object_field(raw, 0, TELEMETRY)?;
-    let span = object_field(raw, section.start, ENABLED)?;
+    let section = object_field(raw, 0, TELEMETRY)??;
+    let span = object_field(raw, section.start, ENABLED)??;
     matches!(&raw[span.clone()], b"true" | b"false").then_some(span)
+}
+
+/// Only display the value already produced by the release normalizer. An owned
+/// old config's supported fallback need not be editable, but ambiguous fields
+/// still cannot supply a displayed consent preference.
+fn readable(raw: &[u8]) -> Option<()> {
+    let Some(section) = object_field(raw, 0, TELEMETRY)? else {
+        return Some(());
+    };
+    if raw.get(section.start) == Some(&b'{')
+        && object_field(raw, section.start, ENABLED)?.is_none()
+    {
+        // In the absence of the new key, this is the only legacy fallback.
+        object_field(raw, section.start, "enabled")?;
+    }
+    Some(())
 }
 
 impl OwnedDefaultStorage {
@@ -138,7 +156,7 @@ impl OwnedDefaultStorage {
     pub fn diagnostic_preference(&self) -> io::Result<DiagnosticPreference> {
         let dir = self.diagnostic_config_current()?;
         let (snapshot, preference) = self.diagnostic_snapshot(&dir, &self.location.name()?)?;
-        edit(&snapshot.bytes).ok_or_else(reject)?;
+        readable(&snapshot.bytes).ok_or_else(reject)?;
         Ok(preference)
     }
 

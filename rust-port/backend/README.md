@@ -24,3 +24,10 @@ not all ported. The P28 comparisons are in ../checkpoints/p28.
 The source includes sibling path dependencies required for this build.
 Binaries, local user profiles, caches, historic work logs and archived payloads
 are not part of this subtree. No Windows, macOS or desktop GUI parity claim.
+
+## Local smoke test
+
+After building, pass the service binary to
+`python3 rust-port/backend/tests/backend-smoke.py /path/to/relai-service`.
+The smoke uses disposable local stdio fixtures and does not need renderer
+assets or network access. See [P29 backend verification](../checkpoints/p29).

@@ -293,6 +293,26 @@ fn admitted_missing_envelope(message: &Value, admitted: bool) -> Option<Value> {
     Some(error(id, -32602, &reason, None))
 }
 
+// The tagged modern stdio dispatcher rejects these unsupported metadata methods
+// before reading per-call metadata on an already negotiated channel. Only
+// change the denial reply; never forward an unvalidated request to a handler.
+fn admitted_unsupported_metadata_method(message: &Value, admitted: bool) -> Option<Value> {
+    if !admitted || !matches!(message["method"].as_str(), Some("ping" | "prompts/list")) {
+        return None;
+    }
+    if message["params"]
+        .get("_meta")
+        .is_some_and(|meta| !meta.is_object())
+    {
+        return None;
+    }
+    let crate::protocol::Envelope::Request(id) = crate::protocol::validate_request(message).ok()?
+    else {
+        return None;
+    };
+    Some(error(id, -32601, "Method not found", None))
+}
+
 /// Kept by the normal stdio loop. The grant never changes and no ledger state
 /// belongs to the shared read grant, HTTP connector, or request client metadata.
 pub struct StdioFileResources<'a> {
@@ -315,7 +335,9 @@ impl<'a> StdioFileResources<'a> {
             Ok(Some(id)) => id,
             Ok(None) => return None,
             Err(response) => {
-                return admitted_missing_envelope(message, self.modern_admitted).or(Some(response));
+                return admitted_unsupported_metadata_method(message, self.modern_admitted)
+                    .or_else(|| admitted_missing_envelope(message, self.modern_admitted))
+                    .or(Some(response));
             }
         };
         if message["method"] != "server/discover" {
@@ -521,6 +543,54 @@ mod tests {
             )["error"]["code"],
             -32022
         );
+        assert_eq!(
+            call(&mut StdioFileResources::new(None), &bare)["error"]["code"],
+            -32022
+        );
+    }
+
+    #[test]
+    fn admitted_ping_and_prompts_list_only_change_static_denials() {
+        let mut session = StdioFileResources::new(None);
+        let cfg = json!({});
+        let create = |method: &str, id: Value, params: Value| {
+            json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
+        };
+        let meta = json!({super::super::VERSION_KEY:crate::protocol::VERSION,
+            super::super::INFO_KEY:{"name":"fixture","version":"1"},super::super::CAPS_KEY:{}});
+        let call = |s: &mut StdioFileResources<'_>, q: &Value| s.dispatch(q, &cfg).unwrap();
+        let bare = create("ping", json!("probe"), json!({}));
+        let new_modern = |method: &str| create(method, json!(1), json!({"_meta":meta}));
+        let not_found = |id: Value| error(&id, -32601, "Method not found", None);
+        assert_eq!(call(&mut session, &bare)["error"]["code"], -32022);
+        assert!(call(&mut session, &new_modern("server/discover"))["result"].is_object());
+        assert_eq!(call(&mut session, &bare)["error"]["code"], -32022);
+        assert_eq!(call(&mut session, &new_modern("prompts/list")), not_found(json!(1)));
+        assert_eq!(call(&mut session, &bare), not_found(json!("probe")));
+        for params in [
+            json!({}),
+            json!({"_meta":{"io.modelcontextprotocol/protocolVersion":"1999-03-03"}}),
+            json!({"_meta":{"io.modelcontextprotocol/clientCapabilities":[]}}),
+        ] {
+            let query = create("prompts/list", json!(2), params);
+            assert_eq!(call(&mut session, &query), not_found(json!(2)));
+        }
+        let notification = json!({"jsonrpc":"2.0","method":"ping"});
+        assert!(session.dispatch(&notification, &cfg).is_none());
+        assert_eq!(
+            call(&mut session, &create("ping", Value::Null, json!({})))["error"]["code"],
+            -32600
+        );
+        assert_eq!(
+            call(&mut session, &create("ping", json!(3), json!([])))["error"]["code"],
+            -32602
+        );
+        for method in ["tools/list", "resources/list", "resources/read"] {
+            let query = create(method, json!(4), json!({}));
+            assert_eq!(call(&mut session, &query)["error"]["code"], -32602);
+        }
+        let unsupported = create("unrecognized", json!(5), json!({}));
+        assert_eq!(call(&mut session, &unsupported)["error"]["code"], -32022);
         assert_eq!(
             call(&mut StdioFileResources::new(None), &bare)["error"]["code"],
             -32022
