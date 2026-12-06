@@ -103,6 +103,73 @@ fn workspace_lifecycle_clock(row: &Value) -> Option<i64> {
     Some(0)
 }
 
+/// Order existing Dashboard findings like the released health view for
+/// ordinary lowercase project names with at most one terminal decimal
+/// number. Retain the previous order for ambiguous or mixed legacy labels.
+fn sort_project_health_findings(findings: &mut [Value]) {
+    use std::cmp::Ordering;
+
+    fn workspace(row: &Value) -> &str {
+        row["workspace"].as_str().unwrap_or_default()
+    }
+    fn code(row: &Value) -> &str {
+        row["code"].as_str().unwrap_or_default()
+    }
+    fn admitted(label: &str) -> bool {
+        if label.is_empty() {
+            return true;
+        }
+        let b = label.as_bytes();
+        if b.len() > 80 || !b[0].is_ascii_lowercase() {
+            return false;
+        }
+        let i = b.iter().position(u8::is_ascii_digit).unwrap_or(b.len());
+        let (prefix, decimal) = b.split_at(i);
+        prefix.iter().all(|c| c.is_ascii_lowercase() || matches!(c, b'_' | b'-' | b'.'))
+            && decimal.iter().all(u8::is_ascii_digit)
+            && (decimal.len() <= 1 || decimal[0] != b'0')
+    }
+    fn ascii_rank(b: u8) -> u8 {
+        match b {
+            b'_' => 0,
+            b'-' => 1,
+            b'.' => 2,
+            other => other,
+        }
+    }
+    fn numeric_workspace(left: &str, right: &str) -> Ordering {
+        let (a, b) = (left.as_bytes(), right.as_bytes());
+        for (i, (&l, &r)) in a.iter().zip(b).enumerate() {
+            if l.is_ascii_digit() && r.is_ascii_digit() {
+                // The admitted suffix is entirely decimal without leading
+                // zeroes. Compare its digit count without integer overflow.
+                return (a.len() - i)
+                    .cmp(&(b.len() - i))
+                    .then_with(|| a[i..].cmp(&b[i..]));
+            }
+            let order = ascii_rank(l).cmp(&ascii_rank(r));
+            if order != Ordering::Equal {
+                return order;
+            }
+        }
+        a.len().cmp(&b.len())
+    }
+
+    let numeric = findings.iter().all(|v| admitted(workspace(v)));
+    findings.sort_by(|a, b| {
+        (a["severity"] != "error")
+            .cmp(&(b["severity"] != "error"))
+            .then_with(|| {
+                if numeric {
+                    numeric_workspace(workspace(a), workspace(b))
+                } else {
+                    workspace(a).to_ascii_lowercase().cmp(&workspace(b).to_ascii_lowercase())
+                }
+            })
+            .then_with(|| code(a).cmp(code(b)))
+    });
+}
+
 fn application_metadata() -> Value {
     let a = APPLICATION;
     json!({"name":a.name,"version":a.version,"developer":{
@@ -458,16 +525,7 @@ impl Overview {
             findings.push(json!({"severity":"warning","code":"audit_unavailable",
                 "message":"Persisted audit entries are not projected by this service."}));
         }
-        findings.sort_by_key(|v| {
-            (
-                v["severity"] != "error",
-                v["workspace"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_ascii_lowercase(),
-                v["code"].as_str().unwrap_or_default().to_owned(),
-            )
-        });
+        sort_project_health_findings(&mut findings);
         let product = project_config(
             &config,
             "productUx",

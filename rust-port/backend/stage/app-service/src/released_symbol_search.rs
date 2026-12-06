@@ -45,7 +45,7 @@ pub(crate) fn tool(mut base: Value) -> Value {
         "regular expression, command",
     );
     base["description"] = json!(format!(
-        "{description} semantic is a local exact-symbol subset for the sole granted Rust file. Supply its exact pathPrefix, language rust, and one simple lowercase function name as query. Only the matched declaration header is returned; no body, fuzzy matching, index, providers, graph, or repository-wide ranking."
+        "{description} semantic is a local exact-symbol subset for the sole granted Rust file. Supply its exact pathPrefix, language rust, and one simple lowercase function name as query. Only the bounded one-line fn, pub fn, or pub(crate) fn declaration header is returned; no body, fuzzy matching, index, providers, graph, or repository-wide ranking."
     ));
     let mut fields = old["properties"].clone();
     fields["action"]["enum"] = json!(["text", ACTION]);
@@ -87,7 +87,8 @@ fn header<'a>(source: &'a str, line: usize, query: &str) -> Option<&'a str> {
         .trim_matches([' ', '\t']);
     let name = row
         .strip_prefix("fn ")
-        .or_else(|| row.strip_prefix("pub fn "))?;
+        .or_else(|| row.strip_prefix("pub fn "))
+        .or_else(|| row.strip_prefix("pub(crate) fn "))?;
     name.strip_prefix(query)?.strip_prefix('(')?;
     let sig = row.strip_suffix('{')?;
     (row.len() <= MAX_HEADER
@@ -217,6 +218,44 @@ mod tests {
             assert_eq!(header(row, 1, "calibrate"), None, "{row}");
         }
     }
+    #[test]
+    fn crate_visible_header_uses_the_same_exact_snapshot_and_redaction() {
+        let label = "tests/scale.rs";
+        let paths = BTreeSet::from([label.into()]);
+        let req = json!({"workspace":"w","action":ACTION,"query":"calibrate",
+                         "language":"rust","pathPrefix":label,"maxResults":1,"maxBytes":1000});
+        let line = "pub(crate) fn calibrate(amount: u8) -> u8 {";
+        let source =
+            format!("// private comment 🦀\r\n  {line}\r\n    1 // private body\r\n}}\r\n");
+        let mut reads = 0;
+        let response = call(req.as_object().unwrap(), "w", &paths, |read| {
+            assert_eq!(read, label);
+            reads += 1;
+            Ok(source.as_bytes().to_vec())
+        })
+        .unwrap();
+        assert_eq!(reads, 1);
+        let data = &response["structuredContent"];
+        assert_eq!(data["sourceBodyReturned"], false);
+        let row = &data["results"][0];
+        assert_eq!(row["test"], true);
+        assert_eq!(row["path"], label);
+        assert_eq!(row["declaration"]["column"], 3);
+        assert_eq!(row["snippets"], json!([{"line": 2, "text":line}]));
+        assert!(!response.to_string().contains("private "));
+        for rejected in [
+            "pub(super) fn calibrate() {",
+            "pub(self) fn calibrate() {",
+            "pub(in crate::tool) fn calibrate() {",
+            "pub(crate) fn calibrate() { // private",
+            "pub(crate) fn calibrate() { body() }",
+            "pub(crate) fn calibrate() { other() {",
+            "pub(crate) fn calibrateother() {",
+        ] {
+            assert_eq!(header(rejected, 1, "calibrate"), None, "{rejected}");
+        }
+    }
+
     #[test]
     fn real_checked_parser_returns_header_and_ignores_lexical_decoy() {
         let p = BTreeSet::from(["src/cal.rs".into()]);

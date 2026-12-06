@@ -24,7 +24,7 @@ pub(crate) fn tool(mut base: Value) -> Value {
     });
     let text = base["description"].as_str().unwrap_or_default();
     base["description"] = json!(format!(
-        "{text} related: find an exact named export function header and its literal named import in the two pregranted sibling JS files. No repository ranking, graph, body excerpts, or binding resolution."
+        "{text} related: find an exact named export function header and its literal named import (including a single as alias) in the two pregranted sibling JS files. No repository ranking, graph, body excerpts, or binding resolution."
     ));
     base["inputSchema"] = json!({
         "type":"object","required":["workspace","action"],"properties":fields,"additionalProperties":false,
@@ -72,6 +72,38 @@ pub(crate) fn export_header<'a>(bytes: &'a [u8], name: &str) -> Option<&'a str> 
     Some(line)
 }
 
+fn matches_named_import(line: &str, target_leaf: &str, symbol: &str) -> bool {
+    if pair::named_literal(line.as_bytes(), target_leaf) == Some(symbol) {
+        return true;
+    }
+    let Some(after_import) = line
+        .strip_prefix("import")
+        .filter(|rest| rest.starts_with([' ', '\t']))
+    else {
+        return false;
+    };
+    let Some((clause, tail)) = after_import
+        .trim_start_matches([' ', '\t'])
+        .strip_prefix('{')
+        .and_then(|rest| rest.split_once('}'))
+    else {
+        return false;
+    };
+    let mut tokens = clause.split([' ', '\t']).filter(|token| !token.is_empty());
+    let (Some(original), Some("as"), Some(local), None) =
+        (tokens.next(), tokens.next(), tokens.next(), tokens.next())
+    else {
+        return false;
+    };
+    if original != symbol || !pair::identifier(local) {
+        return false;
+    }
+    // Reuse the exact literal-sibling matcher with the original export name.
+    // The unmodified first line is returned, and the alias is not resolved.
+    let simple = format!("import {{ {original} }}{tail}");
+    pair::named_literal(simple.as_bytes(), target_leaf) == Some(symbol)
+}
+
 pub(crate) fn call(
     args: &Map<String, Value>,
     workspace: &str,
@@ -110,7 +142,7 @@ pub(crate) fn call(
             return Err(REFUSED);
         };
     let import = trimmed(import_bytes).ok_or(REFUSED)?;
-    if pair::named_literal(import.as_bytes(), pair::names(exporter).1) != Some(symbol) {
+    if !matches_named_import(import, pair::names(exporter).1, symbol) {
         return Err(REFUSED);
     }
     Ok(json!({
@@ -154,6 +186,24 @@ mod tests {
             b"export function calibrate(n) { // private",
         ] {
             assert!(export_header(row, "calibrate").is_none());
+        }
+    }
+
+    #[test]
+    fn alias_only_matches_the_original_export_name_and_the_exact_sibling() {
+        let line = "import { calibrate \tas\tlocal } from './base.js';";
+        assert!(matches_named_import(line, "base.js", "calibrate"));
+        assert!(!matches_named_import(line, "base.js", "local"));
+        assert!(!matches_named_import(line, "other.js", "calibrate"));
+        for invalid in [
+            "import { calibrate as local, another } from './base.js';",
+            "import { calibrate as local, } from './base.js';",
+            "import { calibrate as return } from './base.js';",
+            "import { calibrate as local as other } from './base.js';",
+            "import { another as calibrate } from './base.js';",
+            "import { calibrate as local } from './base';",
+        ] {
+            assert!(!matches_named_import(invalid, "base.js", "calibrate"));
         }
     }
 
