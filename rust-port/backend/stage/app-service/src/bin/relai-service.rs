@@ -1624,6 +1624,11 @@ fn asset_response(app: &Dashboard, path: &str) -> Response {
         ],
         Body::from(bytes.clone()),
     ).into_response();
+    // HEAD discards the body after selecting this same asset. Declare GET's
+    // representation length before then, not the length of the empty wire body.
+    response
+        .headers_mut()
+        .insert(header::CONTENT_LENGTH, HeaderValue::from(bytes.len()));
     // Exact fixed graph asset only. Keep the Dashboard document CSP unchanged;
     // the Worker cannot fetch or evaluate dynamic JavaScript.
     if matches!(path, "dashboard-assets/activity-filter-worker-DJr3Sfu5.js" | "dashboard-assets/tasks-text-worker-DK_6GA_t.js" | "dashboard-assets/project-conflicts-worker-04Xe4uJp.js") {

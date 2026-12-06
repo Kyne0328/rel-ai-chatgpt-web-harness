@@ -33,7 +33,9 @@ pub(crate) fn tool(mut base: Value, omit_exact_glob: bool) -> Value {
         "Literal search of explicitly granted text. Compact mode retains its existing case-sensitive and bounded ASCII ignore-case behavior. Context mode is local stdio only: fixed:true, the exact ordinary file as glob in a sole-file grant, case-sensitive text, grouped ranges. Requires a stable UTF-8 file up to 16 KiB/2048 lines, LF/CRLF, bounded reply; unsupported data is withheld. In explicit context only, ignoreCase:true compares ASCII case after checking that the entire sole ordinary file and literal are ASCII. Returned excerpts keep original case. Does not scan directories, run commands, or use an index."
     );
     if omit_exact_glob {
-        let description = base["description"].as_str().expect("known search description");
+        let description = base["description"]
+            .as_str()
+            .expect("known search description");
         base["description"] = json!(description.replace(
             "the exact ordinary file as glob in a sole-file grant, case-sensitive text, grouped ranges",
             "one eligible ordinary sole-file grant, grouped ranges. For case-sensitive text, glob can be omitted or name the exact grant; ignoreCase:true requires that exact glob",
@@ -448,10 +450,7 @@ fn call_scoped(
             return Err(REFUSED);
         }
         let text = std::str::from_utf8(data).map_err(|_| REFUSED)?;
-        // A real replacement character must not be confused with UTF-8 clipping.
-        if text.contains('\u{fffd}') {
-            return Err(REFUSED);
-        }
+        // from_utf8 already distinguishes valid U+FFFD input from broken encoding.
         let lines = if text.is_empty() {
             Vec::new()
         } else {
@@ -587,7 +586,13 @@ fn call_scoped(
                 omitted_ranges += 1;
                 continue;
             }
-            let (row, size, selected, trimmed) = fit(&lines, w, max_bytes - returned_bytes);
+            let budget = max_bytes - returned_bytes;
+            let (mut row, size, selected, trimmed) = fit(&lines, w, budget);
+            let size = if trimmed {
+                restore_fitting_literal_suffix(&mut row, &lines, budget, size)
+            } else {
+                size
+            };
             rows.push(row);
             returned_bytes += size;
             included.extend(selected);
@@ -630,6 +635,35 @@ fn call_scoped(
     Ok(response)
 }
 
+/// If fitting collapsed a range to one matching line, stock only strips the
+/// U+FFFD suffix when that line itself needs a UTF-8 byte clip. Keep a literal
+/// suffix if the complete first line fits the original window budget.
+fn restore_fitting_literal_suffix(
+    row: &mut Value,
+    lines: &[&str],
+    budget: usize,
+    emitted: usize,
+) -> usize {
+    let Some(line) = row["startLine"]
+        .as_u64()
+        .filter(|&start| Some(start) == row["endLine"].as_u64())
+        .and_then(|n| n.checked_sub(1))
+        .and_then(|n| usize::try_from(n).ok())
+        .and_then(|index| lines.get(index).copied())
+    else {
+        return emitted;
+    };
+    if emitted < line.len()
+        && line.len() <= budget
+        && row["content"].as_str() == Some(line.trim_end_matches('\u{fffd}'))
+    {
+        row["content"] = json!(line);
+        row["returnedBytes"] = json!(line.len());
+        return line.len();
+    }
+    emitted
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -642,6 +676,41 @@ mod tests {
     fn multi_args() -> Value {
         json!({"workspace":"w","action":"text","mode":"context","fixed":true,"pattern":"mark",
             "contextBefore":1,"contextAfter":1})
+    }
+
+    #[test]
+    fn valid_replacement_suffix_obeys_real_byte_clipping_not_window_collapse() {
+        let mut req = args();
+        req["contextBefore"] = json!(0);
+        req["contextAfter"] = json!(0);
+        req["maxBytes"] = json!(1000);
+        let raw = format!("needle \u{fffd}\nneedle {}\n", "x".repeat(1500));
+        let result = call(req.as_object().unwrap(), "w", "a.txt", || {
+            Ok(raw.into_bytes())
+        })
+        .unwrap();
+        let window = &result["structuredContent"]["files"][0]["ranges"][0];
+        assert_eq!(window["content"], "needle \u{fffd}");
+        assert_eq!(window["returnedBytes"], 10);
+        assert_eq!(window["requestedEndLine"], 2);
+        assert_eq!(window["endLine"], 1);
+        assert_eq!(result["structuredContent"]["returnedBytes"], 10);
+
+        let prefix = format!("needle {}", "x".repeat(990));
+        let raw = format!("{prefix}\u{fffd}tail");
+        let result = call(req.as_object().unwrap(), "w", "a.txt", || {
+            Ok(raw.into_bytes())
+        })
+        .unwrap();
+        let window = &result["structuredContent"]["files"][0]["ranges"][0];
+        assert_eq!(window["content"], prefix);
+        assert_eq!(window["returnedBytes"], 997);
+        assert_eq!(window["contentTruncated"], true);
+
+        assert_eq!(
+            call(req.as_object().unwrap(), "w", "a.txt", || Ok(vec![0xff])),
+            Err(REFUSED)
+        );
     }
 
     #[test]

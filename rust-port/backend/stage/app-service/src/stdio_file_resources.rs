@@ -313,6 +313,47 @@ fn admitted_unsupported_metadata_method(message: &Value, admitted: bool) -> Opti
     Some(error(id, -32601, "Method not found", None))
 }
 
+// Mirror the stock opening diagnosis, not its negotiation behavior. Only an
+// already-refused ordinary discovery with a small date-shaped token gains
+// the typed field. This function cannot admit a request or alter the channel.
+fn annotate_refused_opening_discovery_version(
+    message: &Value,
+    admitted: bool,
+    response: &mut Value,
+) {
+    use super::{INFO_KEY, VERSION_KEY};
+    if admitted
+        || message["method"] != "server/discover"
+        || response["error"]["code"] != -32022
+    {
+        return;
+    }
+    let meta = &message["params"]["_meta"];
+    let Some(requested) = meta[VERSION_KEY].as_str() else {
+        return;
+    };
+    let [a, b, c, d, b'-', e, f, b'-', g, h] = requested.as_bytes() else {
+        return;
+    };
+    if ![a, b, c, d, e, f, g, h].into_iter().all(u8::is_ascii_digit)
+        || ["name", "version"].iter().any(|key| {
+            meta[INFO_KEY][*key]
+                .as_str()
+                .is_none_or(|name| name.trim().is_empty())
+        })
+    {
+        return;
+    }
+    if let Some(data) = response
+        .get_mut("error")
+        .and_then(|e| e.get_mut("data"))
+        .and_then(Value::as_object_mut)
+    {
+        data.entry("requested")
+            .or_insert_with(|| Value::String(requested.into()));
+    }
+}
+
 /// Kept by the normal stdio loop. The grant never changes and no ledger state
 /// belongs to the shared read grant, HTTP connector, or request client metadata.
 pub struct StdioFileResources<'a> {
@@ -334,10 +375,17 @@ impl<'a> StdioFileResources<'a> {
         let id = match validate_stdio(message) {
             Ok(Some(id)) => id,
             Ok(None) => return None,
-            Err(response) => {
+            Err(mut response) => {
                 return admitted_unsupported_metadata_method(message, self.modern_admitted)
                     .or_else(|| admitted_missing_envelope(message, self.modern_admitted))
-                    .or(Some(response));
+                    .or_else(|| {
+                        annotate_refused_opening_discovery_version(
+                            message,
+                            self.modern_admitted,
+                            &mut response,
+                        );
+                        Some(response)
+                    });
             }
         };
         if message["method"] != "server/discover" {
@@ -595,6 +643,52 @@ mod tests {
             call(&mut StdioFileResources::new(None), &bare)["error"]["code"],
             -32022
         );
+    }
+
+    #[test]
+    fn opening_version_diagnosis_changes_only_the_selected_refusal_data() {
+        use super::super::{CAPS_KEY, INFO_KEY, VERSION_KEY};
+        let cfg = json!({});
+        let mut stdio = StdioFileResources::new(None);
+        let mut request = json!({"jsonrpc":"2.0", "id":"opening", "method":"server/discover",
+            "params":{"_meta":{VERSION_KEY:"2025-11-25",CAPS_KEY:{},
+                INFO_KEY:{"name":"version-fixture","version":"1"}}}});
+        let plain = validate_stdio(&request).unwrap_err();
+        let mut expected = plain.clone();
+        expected["error"]["data"]["requested"] = json!("2025-11-25");
+        assert_eq!(stdio.dispatch(&request, &cfg), Some(expected));
+        assert!(!stdio.modern_admitted);
+        let prior = request.clone();
+        let mut no_data = error(&json!("opening"), -32022, "existing refusal", None);
+        let original = no_data.clone();
+        annotate_refused_opening_discovery_version(&prior, false, &mut no_data);
+        assert_eq!(no_data, original);
+        for invalid in [
+            json!(""),
+            json!("not a revision"),
+            json!("2025-1-25"),
+            json!("2025-11-25\n"),
+            json!("２０２５-11-25"),
+            json!("2".repeat(129)),
+            json!(20251125),
+            Value::Null,
+        ] {
+            request["params"]["_meta"][VERSION_KEY] = invalid;
+            let unaltered = validate_stdio(&request).unwrap_err();
+            assert_eq!(stdio.dispatch(&request, &cfg), Some(unaltered));
+        }
+        request = prior.clone();
+        request["params"]["_meta"][INFO_KEY]["name"] = json!("");
+        let unaltered = validate_stdio(&request).unwrap_err();
+        assert_eq!(stdio.dispatch(&request, &cfg), Some(unaltered));
+        request = prior.clone();
+        request["method"] = json!("resources/list");
+        let unaltered = validate_stdio(&request).unwrap_err();
+        assert_eq!(stdio.dispatch(&request, &cfg), Some(unaltered));
+        request["params"]["_meta"][VERSION_KEY] = json!(crate::protocol::VERSION);
+        assert!(stdio.dispatch(&request, &cfg).unwrap()["result"].is_object());
+        assert!(stdio.modern_admitted);
+        assert_eq!(stdio.dispatch(&prior, &cfg), Some(plain));
     }
 
     #[test]

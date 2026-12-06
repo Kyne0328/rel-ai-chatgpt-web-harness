@@ -4,7 +4,7 @@
 use super::{eligible_alias, profile, profile_payload, resource_body, tool};
 use crate::released_read::{MAX_TEXT_PER_CALL, ordinary_navigation_label};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{cmp::Ordering, collections::{BTreeMap, BTreeSet}};
 
 const MAX_GRANT: usize = 100;
 const EXACT_READ_CAP: u64 = MAX_TEXT_PER_CALL as u64;
@@ -69,6 +69,46 @@ impl Resource {
             "description":description,"mimeType":"application/json"}),
         )
     }
+}
+
+// The released Tree walks directory entries in default en-US name order,
+// depth-first. Match only its reviewed portable ASCII alphabet, on already
+// observed output labels. Keep the previous order for any other page.
+fn sort_release_tree_labels(files: &mut [&String]) {
+    if !files.iter().all(|path| {
+        path.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte,b'_'|b'-'|b'.'|b'/'))
+    }) {
+        return;
+    }
+
+    fn primary(byte: u8) -> u8 {
+        match byte {
+            b'_' => 0,
+            b'-' => 1,
+            b'.' => 2,
+            other => other.to_ascii_lowercase(),
+        }
+    }
+
+    files.sort_by(|left, right| {
+        let (mut left, mut right) = (left.split('/'), right.split('/'));
+        loop {
+            match (left.next(), right.next()) {
+                (Some(left), Some(right)) => {
+                    let order = left.bytes().map(primary).cmp(right.bytes().map(primary))
+                        // For case-only ties on one directory component the
+                        // stock walker traverses the lower-case entry first.
+                        .then_with(|| right.cmp(left));
+                    if order != Ordering::Equal {
+                        break order;
+                    }
+                }
+                (None, Some(_)) => break Ordering::Less,
+                (Some(_), None) => break Ordering::Greater,
+                (None, None) => break Ordering::Equal,
+            }
+        }
+    });
 }
 
 // Catalog names and read admission share the exact same eligibility checks.
@@ -139,6 +179,7 @@ pub(crate) fn read(
             _ => unavailable += 1,
         }
     }
+    sort_release_tree_labels(&mut files);
     // Tagged Tree uses an 800-entry request budget. The existing grant has
     // at most 100 exact files, and no second source; the resource cannot reach
     // the stock cap. Unknown or excluded rows are not truncation or completion.
@@ -314,6 +355,36 @@ mod tests {
         ] {
             assert!(!wire.to_string().contains(removed));
         }
+    }
+
+    #[test]
+    fn tree_and_inspect_sort_only_observed_labels_in_vetted_release_order() {
+        let labels = fixture(&[
+            "b-notes.md", "Alpha/Second.md", "a_1.md", "a-1.md", "a.1.md",
+            "A.md", "a.md", "a10.md", "a2.md", "B-notes.md", "Cargo.toml",
+            "Alpha/first.md", "alpha/First.md", "docs/part-2.md", "docs/Part-2.md",
+            "docs/part_1.md", "docs/part.1.md", "z.md",
+        ]);
+        let expected = json!([
+            "a_1.md", "a-1.md", "a.1.md", "a.md", "A.md", "a10.md", "a2.md",
+            "alpha/First.md", "Alpha/first.md", "Alpha/Second.md", "b-notes.md",
+            "B-notes.md", "Cargo.toml", "docs/part_1.md", "docs/part-2.md",
+            "docs/Part-2.md", "docs/part.1.md", "z.md",
+        ]);
+        let mut observations = Vec::new();
+        let tree = decode(&read("demo", &labels, &Resource::Tree.uri("demo"), |label| {
+            observations.push(label.to_owned());
+            Some(32)
+        }).unwrap());
+        assert_eq!(observations, labels.iter().cloned().collect::<Vec<_>>());
+        let inspect = decode(&read("demo", &labels, &Resource::Inspect.uri("demo"), |_| Some(32)).unwrap());
+        assert_eq!(tree["files"], expected);
+        assert_eq!(inspect["tree"]["files"], expected);
+        assert_eq!(tree["coverage"], "explicitFileGrantMetadata");
+
+        let fallback = labels.into_iter().chain(["notes with spaces.md".into()]).collect::<BTreeSet<_>>();
+        let tree = decode(&read("demo", &fallback, &Resource::Tree.uri("demo"), |_| Some(32)).unwrap());
+        assert_eq!(tree["files"], json!(fallback.into_iter().collect::<Vec<_>>()));
     }
 
     #[test]

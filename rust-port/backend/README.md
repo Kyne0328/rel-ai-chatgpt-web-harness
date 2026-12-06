@@ -60,3 +60,7 @@ The asset-free Snapshot smoke uses one disposable workspace with a few exact
 grants: `python3 rust-port/backend/tests/backend-snapshot-smoke.py /path/to/relai-service`.
 See [P36 backend verification](../checkpoints/p36) and the
 [P35 coverage ledger](../checkpoints/p36/P35-COVERAGE.md).
+
+The Inspect smoke checks one known top-level Rust declaration through
+ordinary stdio. The optional HTTP transport smoke checks the declared HEAD
+lengths of matching public assets. See [P37 verification](../checkpoints/p37).

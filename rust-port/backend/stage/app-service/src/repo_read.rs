@@ -181,7 +181,7 @@ impl ReadGrant {
             && let Some(description) = tool["description"].as_str()
         {
             tool["description"] = json!(format!(
-                "{description} Local stdio can also read up to eight distinct explicit windows from the sole granted text file up to 256 KiB in request order. Use paths with endLine for a single window, or ranges entries with endLine; an omitted startLine means line 1. Do not mix forms. Set guidanceMode:none and maxBytes of at least 1000 per window, with at most 16384 requested bytes and 256 requested lines across the request. No whole-file fallback."
+                "{description} Local stdio can also read up to eight distinct explicit windows from the sole granted text file up to 256 KiB in request order. Use paths with endLine for a single window, or ranges entries with endLine; an omitted startLine means line 1. Do not mix forms. Set guidanceMode:none or guidanceMode:compact, and maxBytes of at least 1000 per window. Compact adds advisory text only. Requests allow at most 16384 requested bytes and 256 requested lines across the request. No whole-file fallback."
             ));
         }
         tool

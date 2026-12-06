@@ -161,27 +161,110 @@ fn local_plain_trait(file: &syn::File, item: &syn::ItemTrait, name: &str, source
 pub(crate) fn local_trait_tool(mut tool: Value) -> Value {
     if let Some(description) = tool["description"].as_str() {
         tool["description"] = json!(format!(
-            "{description} Local symbol lookup also locates a plain Rust trait declared alone in the granted file. It may have required &self or &mut self methods with scalar or implicit unit returns. No method bodies, type resolution, or implementation lookup."
+            "{description} Local symbol lookup also locates a plain Rust trait declared alone in the granted file. It may have required &self or &mut self methods with scalar or implicit unit returns. A sole ordinary Rust const or immutable static with an explicit scalar type and simple literal initializer returns its declaration location only. No method bodies, initializer text or values, type resolution, or implementation lookup."
         ));
     }
     tool
 }
 
-fn top_level_kind(source: &str, name: &str, allow_local_trait: bool) -> Option<&'static str> {
+// Test only lexical spelling in the already parsed declaration. This does
+// not evaluate values, check overflow, resolve names, or invoke a compiler.
+fn simple_scalar_literal(
+    name: &syn::Ident,
+    ty: &syn::Type,
+    expr: &syn::Expr,
+    source: &str,
+    query: &str,
+) -> bool {
+    use syn::{Expr, Lit, Type};
+    let (Type::Path(ty), Expr::Lit(expr)) = (ty, expr) else {
+        return false;
+    };
+    if source.get(name.span().byte_range()) != Some(query)
+        || released_scalar_alias::scalar_spelling(query)
+        || ty.qself.is_some()
+        || ty.path.leading_colon.is_some()
+        || ty.path.segments.len() != 1
+        || !ty.attrs.is_empty()
+        || !expr.attrs.is_empty()
+    {
+        return false;
+    }
+    let Some(segment) = ty.path.segments.first() else {
+        return false;
+    };
+    if !segment.arguments.is_empty() {
+        return false;
+    }
+    let Some(scalar) = source
+        .get(segment.ident.span().byte_range())
+        .filter(|name| released_scalar_alias::scalar_spelling(name))
+    else {
+        return false;
+    };
+    match (scalar, &expr.lit) {
+        ("bool", Lit::Bool(_)) | ("char", Lit::Char(_)) => true,
+        ("f32" | "f64", Lit::Float(value)) => value.suffix().is_empty() || value.suffix() == scalar,
+        (
+            "u8" | "u16" | "u32" | "u64" | "u128" | "usize" | "i8" | "i16" | "i32" | "i64" | "i128"
+            | "isize",
+            Lit::Int(value),
+        ) => value.suffix().is_empty() || value.suffix() == scalar,
+        _ => false,
+    }
+}
+
+fn top_level_kind(
+    source: &str,
+    name: &str,
+    allow_local_declarations: bool,
+    visible_label: bool,
+) -> Option<&'static str> {
     // The existing outline has already checked complete syntax, file length,
     // token/group/delimiter budgets. Its preview visitor does not distinguish
     // module declarations or methods in every case, so require a direct file
     // item on the same exact bytes before claiming any top-level declaration.
     let file = syn::parse_file(source).ok()?;
+    let sole_local_value = allow_local_declarations
+        && visible_label
+        && file.items.len() == 1
+        && file.attrs.is_empty()
+        && file.shebang.is_none();
+    let ordinary_visibility = |visibility: &syn::Visibility| {
+        matches!(
+            visibility,
+            syn::Visibility::Inherited | syn::Visibility::Public(_)
+        )
+    };
     let mut found = file.items.iter().filter_map(|item| {
         let (name_token, kind) = match item {
             syn::Item::Fn(item) => (&item.sig.ident, "function"),
             syn::Item::Struct(item) => (&item.ident, "struct"),
             syn::Item::Enum(item) => (&item.ident, "enum"),
             syn::Item::Trait(item)
-                if allow_local_trait && local_plain_trait(&file, item, name, source) =>
+                if allow_local_declarations && local_plain_trait(&file, item, name, source) =>
             {
                 (&item.ident, "trait")
+            }
+            syn::Item::Const(item)
+                if sole_local_value
+                    && item.attrs.is_empty()
+                    && ordinary_visibility(&item.vis)
+                    && item.generics.lt_token.is_none()
+                    && item.generics.params.is_empty()
+                    && item.generics.where_clause.is_none()
+                    && simple_scalar_literal(&item.ident, &item.ty, &item.expr, source, name) =>
+            {
+                (&item.ident, "constant")
+            }
+            syn::Item::Static(item)
+                if sole_local_value
+                    && item.attrs.is_empty()
+                    && ordinary_visibility(&item.vis)
+                    && matches!(item.mutability, syn::StaticMutability::None)
+                    && simple_scalar_literal(&item.ident, &item.ty, &item.expr, source, name) =>
+            {
+                (&item.ident, "variable")
             }
             syn::Item::Type(item)
                 if item.ident == name
@@ -227,7 +310,7 @@ pub(crate) fn call_scoped(
     paths: &BTreeSet<String>,
     eligible: impl Fn(&str) -> bool,
     read: impl FnOnce(&str) -> io::Result<Vec<u8>>,
-    allow_local_trait: bool,
+    allow_local_declarations: bool,
 ) -> Result<Value, &'static str> {
     if args.keys().any(|key| {
         !matches!(
@@ -261,7 +344,7 @@ pub(crate) fn call_scoped(
             path,
             symbol,
             source,
-            allow_local_trait && crate::released_read::ordinary_navigation_label(path),
+            allow_local_declarations && crate::released_read::ordinary_navigation_label(path),
         )
     })
 }
@@ -271,10 +354,12 @@ fn project_symbol(
     path: &str,
     symbol: &str,
     source: &str,
-    allow_local_trait: bool,
+    allow_local_declarations: bool,
 ) -> Result<Value, &'static str> {
     let declarations = granted_declarations(source).map_err(|_| REFUSED)?;
-    let kind = top_level_kind(source, symbol, allow_local_trait).ok_or(REFUSED)?;
+    let visible_label = !path.split('/').any(|part| part.starts_with('.'));
+    let kind =
+        top_level_kind(source, symbol, allow_local_declarations, visible_label).ok_or(REFUSED)?;
     let mut candidates = declarations.iter().filter(|row| row["name"] == symbol);
     let hit = candidates.next().ok_or(REFUSED)?;
     if candidates.next().is_some() || hit["qualifiedName"] != symbol || hit["kind"] != kind {
@@ -316,6 +401,114 @@ fn project_symbol(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_const_and_static_publish_only_declaration_facts() {
+        let granted = paths(&["tests/fixture.rs"]);
+        for (source, name, kind) in [
+            (
+                "// private fixture 🦀\r\n  pub const Count: u16 = 42;\r\n",
+                "Count",
+                "constant",
+            ),
+            (
+                "/* private fixture 🐝 */ const Flag: bool = true;\n",
+                "Flag",
+                "constant",
+            ),
+            ("pub static Item: char = '雪';\n", "Item", "variable"),
+            ("static RATE: f64 =\n    0.25;\n", "RATE", "variable"),
+        ] {
+            let args = json!({"workspace":"fixture","action":"symbol","symbol":name});
+            let mut opens = 0;
+            let outcome = call_scoped(
+                args.as_object().unwrap(),
+                "fixture",
+                &granted,
+                |_| true,
+                |path| {
+                    assert_eq!(path, "tests/fixture.rs");
+                    opens += 1;
+                    Ok(source.as_bytes().to_vec())
+                },
+                true,
+            )
+            .unwrap();
+            assert_eq!(opens, 1);
+            let matched = &outcome["structuredContent"]["definitions"][0];
+            assert_eq!(matched["name"], name);
+            assert_eq!(matched["kind"], kind);
+            assert_eq!(matched["test"], true);
+            assert_eq!(
+                matched["sourceSha256"],
+                format!("{:x}", Sha256::digest(source.as_bytes()))
+            );
+            assert!(!outcome.to_string().contains("private fixture"));
+            assert!(!outcome.to_string().contains("雪"));
+            assert!(!matched.as_object().unwrap().contains_key("value"));
+            assert!(!matched.as_object().unwrap().contains_key("text"));
+            assert_eq!(
+                call_scoped(
+                    args.as_object().unwrap(),
+                    "fixture",
+                    &granted,
+                    |_| true,
+                    |_| Ok(source.as_bytes().to_vec()),
+                    false
+                ),
+                Err(REFUSED),
+            );
+        }
+    }
+
+    #[test]
+    fn ambiguous_complex_or_runtime_value_declarations_stay_out_of_scope() {
+        let granted = paths(&["src/fixture.rs"]);
+        let args = json!({"workspace":"fixture","action":"symbol","symbol":"Key"});
+        let hidden_grant = paths(&["src/.hidden.rs"]);
+        assert_eq!(
+            call_scoped(
+                args.as_object().unwrap(),
+                "fixture",
+                &hidden_grant,
+                |_| true,
+                |_| Ok(b"const Key: u8 = 1;".to_vec()),
+                true
+            ),
+            Err(REFUSED),
+        );
+        for source in [
+            "static mut Key: u8 = 1;",
+            "extern \"C\" { static Key: u8; }",
+            "const Key: u8 = 1 + 1;",
+            "const Key: i8 = -1;",
+            "const Key: u8 = other();",
+            "const Key: u8 = x!();",
+            "#[cfg(unavailable)] const Key: u8 = 1;",
+            "#![allow(non_upper_case_globals)] const Key: u8 = 1;",
+            "pub(crate) const Key: u8 = 1;",
+            "const Key: String = \"do not return this literal\";",
+            "const Key: u8 = 1i8;",
+            "const Key: char = 1;",
+            "const Key: u8 = 1; pub fn helper() {}",
+            "mod n { const Key: u8 = 1; }",
+            "const r#Key: u8 = 1;",
+            "const Key: u8 = ",
+        ] {
+            assert_eq!(
+                call_scoped(
+                    args.as_object().unwrap(),
+                    "fixture",
+                    &granted,
+                    |_| true,
+                    |_| Ok(source.as_bytes().to_vec()),
+                    true
+                ),
+                Err(REFUSED),
+                "{source}",
+            );
+        }
+    }
 
     fn paths(items: &[&str]) -> BTreeSet<String> {
         items.iter().map(|item| (*item).to_owned()).collect()

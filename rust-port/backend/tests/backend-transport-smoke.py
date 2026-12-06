@@ -141,6 +141,10 @@ def http_smoke(service, assets, helper):
                               and data.get("activeToolCount") == 0, "ordinary local health metadata changed")
                     else:
                         check(get_body == expected[asset], f"public GET bytes changed: {route}")
+                        length = [str(len(get_body))]
+                        check(get_headers.get("content-length") == length
+                              and head_headers.get("content-length") == length,
+                              f"public HEAD representation length disagrees with GET: {route}")
                     observed[route] = {"get": 200, "head": 200, "get_body_bytes": len(get_body), "head_wire_body_bytes": 0}
                     if asset is None:
                         # Treat bytes-on-wire and announced representation

@@ -15,6 +15,9 @@ const MAX_PATH_BYTES: usize = 1000;
 const MAX_ORDINARY_REQUEST_BYTES: u64 = 10 * 1024 * 1024;
 pub(crate) const MAX_TEXT_PER_CALL: usize = 96 * 1024;
 const MAX_STRUCTURED_RESPONSE: usize = 512 * 1024;
+const GUIDANCE_LARGE_FILE_BYTES: usize = 8000;
+const COMPACT_WRITE_HINT: &str =
+    "Large or interpolation-heavy file — prefer relai_edit with oldText/newText over a full rewrite.";
 
 pub(crate) fn tool(connector: bool) -> Value {
     let path = json!({"type":"string","minLength":1,"maxLength":MAX_PATH_BYTES});
@@ -394,7 +397,7 @@ fn add_guidance(item: &mut Value, path: &str, text: &str, mode: Guidance) {
             | ".md"
     );
     let mut reasons = Vec::new();
-    if size >= 8000 {
+    if size >= GUIDANCE_LARGE_FILE_BYTES {
         reasons.push(format!("file is {size} bytes"));
     }
     if lines >= 180 {
@@ -408,9 +411,7 @@ fn add_guidance(item: &mut Value, path: &str, text: &str, mode: Guidance) {
     let affected = !reasons.is_empty();
     if matches!(mode, Guidance::Compact) {
         if affected {
-            item["writeHint"] = json!(
-                "Large or interpolation-heavy file — prefer relai_edit with oldText/newText over a full rewrite."
-            );
+            item["writeHint"] = json!(COMPACT_WRITE_HINT);
         }
         return;
     }
@@ -781,7 +782,12 @@ pub(crate) fn capped_ranges(
     ) -> Option<crate::large_range_scan::BatchObservation>,
 ) -> Option<Value> {
     use crate::large_range_scan::{MAX_WINDOW_BATCH_BYTES, MAX_WINDOWS, Window};
-    if granted.len() != 1 || args.get("guidanceMode").and_then(Value::as_str) != Some("none") {
+    if granted.len() != 1
+        || !matches!(
+            args.get("guidanceMode").and_then(Value::as_str),
+            Some("none" | "compact")
+        )
+    {
         return None;
     }
     match (args.get("paths"), args.get("ranges")) {
@@ -793,6 +799,7 @@ pub(crate) fn capped_ranges(
         _ => return None,
     }
     let planned = plan(args, workspace, granted, false).ok()?;
+    let compact = matches!(planned.guidance, Guidance::Compact);
     let path = granted.first()?.as_str();
     let bytes = args
         .get("maxBytes")?
@@ -836,6 +843,11 @@ pub(crate) fn capped_ranges(
             "lineCount":observed.lines,"truncated":result.truncated,"content":result.selected,
             "lineRange":{"startLine":window.start,"endLine":if window.start<=end_line {end_line}else{window.start-1},"totalLines":observed.lines}
         });
+        // The tagged compact advisory follows from the already-verified
+        // whole-file size alone. No full text or interpolation scan is needed.
+        if compact && observed.bytes >= GUIDANCE_LARGE_FILE_BYTES as u64 {
+            item["writeHint"] = json!(COMPACT_WRITE_HINT);
+        }
         if result.truncated {
             item["hint"] = json!(format!(
                 "Content truncated. Re-call relai_read with startLine/endLine (file has {} lines).",
