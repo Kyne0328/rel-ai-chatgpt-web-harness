@@ -67,6 +67,51 @@ impl LocalReadEvidence {
     }
 }
 
+// This is an HTTP wire projection only. The internal explicit empty list
+// remains available to LocalReadEvidence before this adapter runs.
+fn omit_empty_compact_read_skips(released: bool, message: &Value, response: &mut Option<Value>) {
+    if !released
+        || message["method"] != "tools/call"
+        || message["params"]["name"] != "relai_read"
+        || message["params"]["arguments"]["guidanceMode"] != "compact"
+    {
+        return;
+    }
+    let Some(result) = response.as_mut().and_then(|frame| frame.get_mut("result")) else {
+        return;
+    };
+    if result["isError"] != false {
+        return;
+    }
+    let Some(body) = result
+        .get_mut("structuredContent")
+        .and_then(Value::as_object_mut)
+    else {
+        return;
+    };
+    if body.get("ok").and_then(Value::as_bool) != Some(true)
+        || body.get("requestedCount").and_then(Value::as_u64) != Some(1)
+        || body.get("returnedCount").and_then(Value::as_u64) != Some(1)
+        || body.get("partial").is_some_and(|value| value != false)
+        || body.get("truncated").is_some_and(|value| value != false)
+        || !body
+            .get("skipped")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+    {
+        return;
+    }
+    let Some([item]) = body.get("items").and_then(Value::as_array).map(Vec::as_slice) else {
+        return;
+    };
+    if item["type"] == "file"
+        && item["truncated"] == false
+        && item["content"].as_str().is_some_and(|text| !text.is_empty())
+    {
+        body.remove("skipped");
+    }
+}
+
 struct ScopedRead {
     token: String,
     grant: ReadGrant,
@@ -419,11 +464,12 @@ async fn handle_inner(app: Preview, request: Request) -> Response {
             // Keep potentially blocking file I/O off the async router. The permit stays
             // with the operation if the request/client goes away.
             match tokio::task::spawn_blocking(move || {
-                let response = dispatch(&app, &message, &id, Some(&permit.0.grant));
+                let mut response = dispatch(&app, &message, &id, Some(&permit.0.grant));
                 #[cfg(target_os = "linux")]
                 if let Some(evidence) = evidence {
                     evidence.record(&message, response.as_ref());
                 }
+                omit_empty_compact_read_skips(app.release, &message, &mut response);
                 drop(permit);
                 response
             })
@@ -614,6 +660,66 @@ fn check_headers(h: &HeaderMap, message: &Value) -> Result<(), HeaderFailure> {
 #[cfg(all(test, target_os = "linux"))]
 mod local_read_tests {
     use super::*;
+
+    #[test]
+    fn compact_read_omits_skips_on_wire_only_after_normal_evidence() {
+        let call = json!({
+            "method":"tools/call","params":{
+                "name":"relai_read","arguments":{"guidanceMode":"compact"}
+            }
+        });
+        let full = json!({
+            "jsonrpc":"2.0","id":"fixture","result":{"isError":false,"structuredContent":{
+                "ok":true,"requestedCount":1,"returnedCount":1,"skipped":[],
+                "items":[{"type":"file","content":"café fixture bytes","truncated":false}]
+            }}
+        });
+        let evidence = LocalReadEvidence::default();
+        let mut visible = Some(full.clone());
+        assert!(!evidence.observed());
+        evidence.record(&call, visible.as_ref());
+        omit_empty_compact_read_skips(true, &call, &mut visible);
+        let mut expected = full.clone();
+        expected["result"]["structuredContent"]
+            .as_object_mut()
+            .unwrap()
+            .remove("skipped");
+        assert_eq!(visible, Some(expected));
+        assert!(evidence.observed());
+
+        let unchanged = |released: bool, message: &Value, mut response: Option<Value>| {
+            let original = response.clone();
+            omit_empty_compact_read_skips(released, message, &mut response);
+            assert_eq!(response, original);
+        };
+        unchanged(false, &call, Some(full.clone()));
+        unchanged(true, &call, None);
+        unchanged(true, &json!({"method":"GET","path":"/public/dashboard.css"}), Some(full.clone()));
+        unchanged(true, &json!({"method":"tools/call","params":{"name":"relai_snapshot",
+            "arguments":{"guidanceMode":"compact"}}}), Some(full.clone()));
+        unchanged(true, &json!({"method":"tools/call","params":{"name":"relai_read",
+            "arguments":{}}}), Some(full.clone()));
+
+        for (path, value) in [
+            ("/result/isError", json!(true)),
+            ("/result/structuredContent/ok", json!(false)),
+            ("/result/structuredContent/skipped", json!([{"path":"fixture-only"}])),
+            ("/result/structuredContent/skipped", Value::Null),
+            ("/result/structuredContent/requestedCount", json!(2)),
+            ("/result/structuredContent/items/0/type", json!("directory")),
+            ("/result/structuredContent/items/0/content", json!("")),
+            ("/result/structuredContent/items/0/truncated", json!(true)),
+        ] {
+            let mut other = full.clone();
+            *other.pointer_mut(path).unwrap() = value;
+            unchanged(true, &call, Some(other));
+        }
+        for field in ["partial", "truncated"] {
+            let mut other = full.clone();
+            other["result"]["structuredContent"][field] = json!(true);
+            unchanged(true, &call, Some(other));
+        }
+    }
 
     #[test]
     fn evidence_requires_real_nonempty_unskipped_success_and_is_monotonic() {
