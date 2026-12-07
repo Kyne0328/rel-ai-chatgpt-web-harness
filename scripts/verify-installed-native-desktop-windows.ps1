@@ -77,7 +77,9 @@ function Test-VisibleName($Window, [string] $Label) {
 }
 
 Assert-CleanX64Binary
-$version = (Get-Content -LiteralPath (Join-Path $root 'crates/relai-desktop/tauri.conf.json') -Raw | ConvertFrom-Json).version
+$appConfig = Get-Content -LiteralPath (Join-Path $root 'crates/relai-desktop/tauri.conf.json') -Raw | ConvertFrom-Json
+$version = $appConfig.version
+if ($appConfig.identifier -ne 'com.relai.mcp') { throw 'Unexpected native app identifier.' }
 if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Unexpected native app package version.' }
 
 if ($Mode -eq 'Package') {
@@ -130,11 +132,15 @@ if ($recorded.Count -ne 2 -or $recorded[0] -ne (Get-Sha $Binary) -or $recorded[1
     throw 'Installer or input executable changed after package verification.'
 }
 Assert-Evergreen
-$install = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) $name
+$localAppData = [Environment]::GetFolderPath('LocalApplicationData')
+$install = Join-Path $localAppData $name
+# Tauri's normal Windows composition resolves Known Folder LocalAppData
+# plus the actual app identifier. Only the throwaway hosted runner's
+# previously absent profile may be used, and the runner disposes of it.
+$webview = Join-Path $localAppData $appConfig.identifier
 $link = Join-Path ([Environment]::GetFolderPath('Programs')) "$name.lnk"
 $exactExe = Join-Path $install 'relai-desktop.exe'
-foreach ($existing in @($install, $link, $key,
-    (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'com.relai.mcp'),
+foreach ($existing in @($install, $link, $key, $webview,
     (Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'com.relai.mcp'),
     (Join-Path ([Environment]::GetFolderPath('UserProfile')) '.rel-ai-mcp'))) {
     if (Test-Path -LiteralPath $existing) { throw 'Runner already has Rel.AI files or a candidate registration.' }
@@ -153,7 +159,6 @@ $homeDir = Join-Path $Work ('profile-' + [Guid]::NewGuid().ToString('N'))
 $state = Join-Path $homeDir 'state'
 $project = Join-Path $homeDir 'project'
 $config = Join-Path $state 'config.json'
-$webview = Join-Path $homeDir 'webview'
 New-Item -ItemType Directory -Path $homeDir | Out-Null
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 try {
@@ -211,9 +216,9 @@ try {
     }
     $launch.EnvironmentVariables['REL_AI_MCP_CONFIG'] = $config
     $launch.EnvironmentVariables['REL_AI_MCP_STATE_DIR'] = $state
-    $launch.EnvironmentVariables['HOME'] = $homeDir
-    $launch.EnvironmentVariables['USERPROFILE'] = $homeDir
-    $launch.EnvironmentVariables['WEBVIEW2_USER_DATA_FOLDER'] = $webview
+    if (Test-Path -LiteralPath $webview) {
+        throw 'Installed package created a WebView profile before the app was launched.'
+    }
     # COREWEBVIEW2_RELEASE_CHANNELS_STABLE excludes browser preview channels.
     $launch.EnvironmentVariables['WEBVIEW2_RELEASE_CHANNELS'] = '1'
     # Microsoft supports enabling accessibility directly when there is no
@@ -241,13 +246,21 @@ try {
             }
             if (-not $ready) { Start-Sleep -Milliseconds 250 }
         }
-        $profileFiles = @(Get-ChildItem -LiteralPath $webview -Force -ErrorAction SilentlyContinue)
-        if ($profileFiles.Count -eq 0) {
-            throw "The installed WebView2 did not populate its isolated profile (owned window observed: $observedWindow)."
+        $profile = Get-Item -LiteralPath $webview -Force -ErrorAction SilentlyContinue
+        $browserData = Join-Path $webview 'EBWebView'
+        $browserProfile = Get-Item -LiteralPath $browserData -Force -ErrorAction SilentlyContinue
+        if (-not $profile -or -not $profile.PSIsContainer -or
+            ($profile.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            -not $browserProfile -or -not $browserProfile.PSIsContainer -or
+            ($browserProfile.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            @(Get-ChildItem -LiteralPath $browserData -Force).Count -eq 0) {
+            throw "The installed WebView2 did not populate the clean runner's default app profile (owned window observed: $observedWindow; missing labels: $($missing -join ', '))."
         }
+        Write-Host 'RELAI_WINDOWS_FRESH_DEFAULT_WEBVIEW_PROFILE_VERIFIED'
         if (-not $ready) {
             throw "The installed WebView2 profile exists, but UI Automation did not see the expected labels (owned window observed: $observedWindow; missing: $($missing -join ', '))."
         }
+        Write-Host 'RELAI_WINDOWS_INSTALLED_UI_LABELS_VERIFIED=healthy projects=1'
         if (-not $process.CloseMainWindow() -or -not $process.WaitForExit(15000) -or $process.ExitCode -ne 0) {
             throw 'Installed app did not close normally through its Windows window.'
         }
