@@ -1,11 +1,12 @@
 //! Private inherited-descriptor helper for ordinary reads, saved-review replay,
-//! response receipts, and admitted process-list projections.
+//! response receipts, process-list projections, and compact Work summaries.
 //! It does not grant operations, select workspaces, open paths, or connect to services.
 
 mod inherited_data;
 mod probe_receipt;
 mod process_list;
 mod replay;
+mod work_summary;
 
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 compile_error!("relai-mcp-read is only built for Linux x86-64");
@@ -20,7 +21,7 @@ use std::{
 };
 
 const FD: i32 = 3;
-const VERSION: u8 = 5;
+const VERSION: u8 = 6;
 const REQUEST_CAP: usize = 256;
 const RESPONSE_CAP: usize = 128 * 1024;
 
@@ -32,6 +33,7 @@ enum Request {
     Replay(replay::Request),
     ProbeReceipt(probe_receipt::Request),
     ProcessList(process_list::Request),
+    WorkSummary(#[serde(deserialize_with = "work_summary::from_map")] work_summary::Request),
 }
 
 #[derive(Deserialize)]
@@ -79,6 +81,7 @@ fn request(input: impl Read) -> Option<Request> {
         Request::Replay(replay) => replay.version,
         Request::ProbeReceipt(probe_receipt) => probe_receipt.version,
         Request::ProcessList(process_list) => process_list.version,
+        Request::WorkSummary(control) => control.version,
     };
     (version == VERSION).then_some(request)
 }
@@ -126,6 +129,7 @@ fn response() -> Option<Vec<u8>> {
         Request::Replay(control) => return replay::response(control),
         Request::ProbeReceipt(control) => return probe_receipt::response(control),
         Request::ProcessList(control) => return process_list::response(control),
+        Request::WorkSummary(control) => return work_summary::response(control),
     };
     let mut json = serde_json::to_vec(&Response {
         version: VERSION,

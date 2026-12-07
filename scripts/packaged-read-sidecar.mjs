@@ -9,7 +9,7 @@ const TRIPLE = 'x86_64-unknown-linux-gnu';
 const DIRECTORY = path.join('bin', 'relai-native', 'linux-x64');
 const RECORD = 'manifest.json';
 // Version the private pipe contract independently of the archive manifest.
-const HELPER_PROTOCOL = 5;
+const HELPER_PROTOCOL = 6;
 const MAX_EXECUTABLE_BYTES = 32 * 1024 * 1024;
 const MAX_BUILD_LOG_BYTES = 4 * 1024 * 1024;
 

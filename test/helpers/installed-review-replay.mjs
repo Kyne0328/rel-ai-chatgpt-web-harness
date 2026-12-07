@@ -79,11 +79,25 @@ export async function installedReviewReplay({ packageRoot, project, state, rpc, 
 // a retried legacy verifier would look identical on the wire; use the ordinary build as a counter control.
 export function assertReplayVerifierCalls(coverage, serverPid, packageRoot, expected, legacyName='projectLegacyCheckpoint') {
   const url = pathToFileURL(path.join(packageRoot, 'src/reviewCheckpoints.js')).href;
-  const name = fs.readdirSync(coverage).filter(f => f.startsWith('coverage-' + serverPid + '-') && f.endsWith('.json'));
-  assert.equal(name.length, 1, 'expected coverage from this installed server process only');
-  const script = JSON.parse(fs.readFileSync(path.join(coverage, name[0]))).result.find(row => row.url === url);
-  assert(script, 'installed checkpoint module absent in coverage');
-  const matches = script.functions.filter(fn => fn.functionName === legacyName);
-  assert.equal(matches.length, 1, 'legacy verifier missing or ambiguous');
-  assert.equal(matches[0].ranges[0].count, expected, 'unexpected legacy replay fallback');
+  assert(Number.isSafeInteger(serverPid) && serverPid > 0);
+  // V8 writes coverage-<pid>-<timestamp>-<threadId>.json. Work Begin may
+  // start a storage worker under the server PID; do not attribute its hits
+  // to the main thread, or hide a legacy replay that ran in that worker.
+  const files = fs.readdirSync(coverage).filter(f => f.startsWith('coverage-' + serverPid + '-') && f.endsWith('.json'));
+  const pattern = new RegExp('^coverage-' + serverPid + '-[0-9]+-([0-9]+)\\.json$');
+  const ids = files.map(file => {
+    const id = pattern.exec(file);
+    assert(id, 'unrecognized coverage for installed server');
+    return id[1];
+  });
+  assert.equal(ids.filter(id => id === '0').length, 1, 'expected exactly one installed-server main thread');
+  for (const [i, file] of files.entries()) {
+    const main = ids[i] === '0';
+    const script = JSON.parse(fs.readFileSync(path.join(coverage, file))).result.find(row => row.url === url);
+    if (!main && !script) continue;
+    assert(script, 'installed checkpoint module absent in coverage');
+    const matches = script.functions.filter(fn => fn.functionName === legacyName);
+    assert.equal(matches.length, 1, 'legacy verifier missing or ambiguous');
+    assert.equal(matches[0].ranges[0].count, main ? expected : 0, 'unexpected legacy replay fallback');
+  }
 }

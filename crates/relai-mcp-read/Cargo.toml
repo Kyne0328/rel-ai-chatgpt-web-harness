@@ -16,5 +16,6 @@ relai-http-probe-receipt = { path = "../relai-http-probe-receipt" }
 relai-ordinary-read = { path = "../relai-ordinary-read" }
 relai-process-records = { path = "../relai-process-records" }
 relai-review-replay = { path = "../relai-review-replay" }
+relai-work-summary = { path = "../relai-work-summary" }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"

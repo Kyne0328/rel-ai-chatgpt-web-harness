@@ -105,6 +105,7 @@ dependencies = [
  "relai-ordinary-read",
  "relai-process-records",
  "relai-review-replay",
+ "relai-work-summary",
  "serde",
  "serde_json",
 ]
@@ -130,6 +131,14 @@ dependencies = [
  "serde_json",
  "sha2",
  "subtle",
+]
+
+[[package]]
+name = "relai-work-summary"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -9,7 +9,7 @@ import { classifySensitivePath } from './safety.js';
 import { principalKind } from './mcp/principal.ts';
 import { PRINCIPAL_KIND } from './mcp/contracts.ts';
 
-const VERSION = 5;
+const VERSION = 6;
 const MANIFEST_SCHEMA_VERSION = 1;
 const PROC_ROOT = '/proc/self/fd';
 const PROC_FDINFO = '/proc/self/fdinfo';
@@ -27,6 +27,8 @@ const MAX_REPLAY_BYTES = 120 * 1024;
 const MAX_REPLAY_METADATA = 1024;
 const MAX_HEALTH_BODY = 20 * 1024;
 const MAX_PROCESS_ROWS = 512;
+const MAX_WORK_SUMMARY_BYTES = 64 * 1024;
+const WORK_SUMMARY_KEYS = new Set(['goal', 'summary', 'changes', 'plan', 'validation', 'hostContextSummary', 'current', 'recentEvidence', 'status']);
 const PROCESS_PHASES = new Set(['starting', 'running', 'stopping', 'orphaned', 'exited', 'stopped', 'failed']);
 const PROCESS_ACTIVE_PHASES = new Set(['starting', 'running', 'stopping', 'orphaned']);
 const MAX_ACTIVE = 4;
@@ -555,6 +557,37 @@ async function projectNativeProcessList(rows, { status, limit }, config, context
   return receipt.positions;
 }
 
+// Work authorization, storage recovery and continuity stay in the host.
+// Only its bounded summary fields are sent, never a task row or raw output.
+function nativeWorkSummaryAvailable(config, context) {
+  return nativeReplayAvailable(config, context);
+}
+
+async function projectNativeWorkSummary(dtoBytes, config, context) {
+  const unavailable = () => Error('Native work summary unavailable.');
+  if (!nativeWorkSummaryAvailable(config, context) || active >= MAX_ACTIVE
+    || !Buffer.isBuffer(dtoBytes) || dtoBytes.length < 2 || dtoBytes.length > MAX_WORK_SUMMARY_BYTES) throw unavailable();
+  let helper, response;
+  active++;
+  try {
+    assertLive(context);
+    helper = await verifyPackagedHelper(config);
+    const control = { version: VERSION, mode: 'workSummary', bodyBytes: dtoBytes.length };
+    response = await runHelper(helper, null, control, context.signal, Number(context.deadlineAtMs) || 0, dtoBytes);
+    assertLive(context);
+  } catch {
+    throw unavailable();
+  } finally {
+    if (helper) await Promise.allSettled([helper.close()]);
+    active--;
+  }
+  const compact = response?.receipt;
+  if (!exactFields(response, ['version', 'mode', 'receipt']) || response.version !== VERSION
+    || response.mode !== 'workSummary' || !compact || typeof compact !== 'object' || Array.isArray(compact)
+    || !Object.keys(compact).every(key => WORK_SUMMARY_KEYS.has(key))) throw unavailable();
+  return compact;
+}
+
 export { mountIdentity, nativeHttpHealthAvailable, nativeProcessListAvailable, nativeReplayAvailable,
-  projectNativeHttpHealth, projectNativeProcessList, projectNativeReplay, readAdmittedNativeOrdinaryFile,
-  sameDirectory, sameFile };
+  nativeWorkSummaryAvailable, projectNativeHttpHealth, projectNativeProcessList, projectNativeReplay,
+  projectNativeWorkSummary, readAdmittedNativeOrdinaryFile, sameDirectory, sameFile };

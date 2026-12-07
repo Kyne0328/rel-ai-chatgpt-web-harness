@@ -11,6 +11,7 @@ import readline from 'node:readline';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { mcpBody } from './helpers/http-mcp.mjs';
+import { installedWorkSummary } from './helpers/installed-work-summary.mjs';
 import { installedHttpHealthProbe } from './helpers/installed-http-health-probe.mjs';
 import { installedProcessList, seedInstalledProcessList } from './helpers/installed-process-list.mjs';
 import { installedReviewReplay, assertReplayVerifierCalls } from './helpers/installed-review-replay.mjs';
@@ -49,7 +50,7 @@ if (noNative) {
   assert.equal(digest(fs.readFileSync(helper)), helperSha256, 'installed helper digest mismatch');
   assert.deepEqual(JSON.parse(fs.readFileSync(manifestPath)), {
     schemaVersion:1, platform:'linux', arch:'x64', binary:'relai-mcp-read',
-    protocol:5, sha256:helperSha256, size:Number(helperStat.size),
+    protocol:6, sha256:helperSha256, size:Number(helperStat.size),
   });
 }
 
@@ -59,7 +60,7 @@ try {
   const home = path.join(fixture, 'home'), project = path.join(fixture, 'project');
   const config = path.join(fixture, 'config.json'), state = path.join(fixture, 'state');
   const workspaces = { acceptance:project, 'process-other':path.join(fixture, 'process-other'),
-    'process-empty':path.join(fixture, 'process-empty') };
+    'process-empty':path.join(fixture, 'process-empty'), 'work-fixture':path.join(fixture, 'work-fixture') };
   for (const dir of [home, state, ...Object.values(workspaces)]) fs.mkdirSync(dir, { mode:0o700 });
   const processRecords = await seedInstalledProcessList({ packageRoot, state, workspaces });
   fs.writeFileSync(config, JSON.stringify({ version:7, stateDir:state,
@@ -80,12 +81,13 @@ try {
   }
   const coverage = process.env.REL_AI_ACCEPTANCE_REPLAY_COVERAGE === '1' ? path.join(fixture, 'coverage') : '';
   if (coverage) fs.mkdirSync(coverage, { mode:0o700 });
-  child = spawn(entry, [], { cwd:fixture, shell:false, stdio:['pipe','pipe','pipe'], env:{
+  const options = { cwd:fixture, shell:false, stdio:['pipe','pipe','pipe'], env:{
     ...(coverage ? { NODE_V8_COVERAGE:coverage } : {}),
     HOME:home, TMPDIR:fixture, LC_ALL:'C', PATH:path.dirname(process.execPath) + ':/usr/bin:/bin',
     REL_AI_MCP_CONFIG:config, REL_AI_MCP_STATE_DIR:state, REL_AI_MCP_ISOLATED:'1',
     REL_AI_MCP_DISABLE_UPDATE_CHECK:'1', REL_AI_REDUCED_BACKGROUND_WORK:'1', NODE_DEBUG:'child_process',
-  } });
+  } };
+  child = spawn(entry, [], options);
   timer = setTimeout(() => child.kill('SIGKILL'), 40000);
   closed = new Promise(resolve => {
     child.once('error', error => resolve(error.code));
@@ -98,7 +100,8 @@ try {
   diagnostics.on('line', line => {
     const match = launch.exec(line);
     if (!match) {
-      if (/^\s*file: '/.test(line)) otherLaunches.push(false);
+      const other = /^\s*file: '([^']+)',?$/.exec(line);
+      if (other) otherLaunches.push(other[1]);
       return;
     }
     if (noNative) { observations.push(false); return; }
@@ -112,18 +115,21 @@ try {
     } catch { observations.push(false); }
     finally { if (fd !== undefined) fs.closeSync(fd); }
   });
-  const lines = readline.createInterface({ input:child.stdout })[Symbol.asyncIterator]();
-  async function rpc(id, method, params = {}) {
-    child.stdin.write(mcpBody(id, method, params) + '\n');
-    for (;;) {
-      const { value, done } = await lines.next();
-      assert(!done, `installed stdio closed before ${method}`);
-      if (!value.trim()) continue;
-      assert(value.length <= 2*1024*1024,'oversized installed STDIO frame');
-      const message = JSON.parse(value);
-      if (message.id === id) return message;
-    }
+  function clientRpc(server) {
+    const lines = readline.createInterface({ input:server.stdout })[Symbol.asyncIterator]();
+    return async function rpc(id, method, params = {}) {
+      server.stdin.write(mcpBody(id, method, params) + '\n');
+      for (;;) {
+        const { value, done } = await lines.next();
+        assert(!done, `installed stdio closed before ${method}`);
+        if (!value.trim()) continue;
+        assert(value.length <= 2*1024*1024,'oversized installed STDIO frame');
+        const message = JSON.parse(value);
+        if (message.id === id) return message;
+      }
+    };
   }
+  const rpc = clientRpc(child);
   assert((await rpc(1, 'server/discover')).result?.capabilities?.tools);
   for (const [index, expected] of cases.entries()) {
     const reply = await rpc(index + 2, 'tools/call', { name:'relai_read', arguments:{
@@ -165,6 +171,27 @@ try {
   const processList = await installedProcessList({ rpc, native:!noNative, launches:() => observations,
     records:processRecords });
   assert.equal(otherLaunches.length, beforeProcessList, 'Process List spawned a non-helper executable');
+  const foreignStatus = async run => {
+    // A separate default launcher on the same private state creates a distinct stdio principal.
+    const peer = spawn(entry, [], options);
+    const exited = new Promise((resolve, reject) => { peer.once('error', reject); peer.once('close', resolve); });
+    const limit = setTimeout(() => peer.kill('SIGKILL'), 12000);
+    const spawns = [];
+    readline.createInterface({ input:peer.stderr }).on('line', line => { if (/^\s*file: '/.test(line)) spawns.push(line); });
+    peer.stdin.on('error', () => {});
+    try {
+      await run(clientRpc(peer));
+      peer.stdin.end();
+      assert.equal(await exited, 0);
+      assert.deepEqual(spawns, [], 'foreign-principal discovery or denial spawned a subprocess');
+    } finally {
+      clearTimeout(limit);
+      if (peer.exitCode === null && peer.signalCode === null) peer.kill('SIGKILL');
+      await exited;
+    }
+  };
+  const workSummary = await installedWorkSummary({ rpc, foreignStatus, state, native:!noNative,
+    launches:observations, otherLaunches });
   const beforeProbe = otherLaunches.length;
   const invalidateNative = noNative ? undefined : async run => {
     // This prefix belongs to the disposable npm-install test. Alter only
@@ -180,13 +207,13 @@ try {
   assert.equal(otherLaunches.length, beforeProbe, 'HTTP probe spawned a non-helper executable');
   child.stdin.end();
   assert.equal(await closed, 0, 'installed default did not shut down cleanly');
-  assert.deepEqual(observations, noNative ? [] : Array(cases.length + 7).fill(true), 'unexpected native spawn before EOF');
+  assert.deepEqual(observations, noNative ? [] : Array(cases.length + 8).fill(true), 'unexpected native spawn before EOF');
   if (coverage) assertReplayVerifierCalls(coverage, child.pid, packageRoot, noNative ? 2 : 0);
   for (const { file, text } of cases) assert.equal(fs.readFileSync(path.join(project, file), 'utf8'), text);
-  console.log(JSON.stringify({ status:'pass', scope:'local npm-installed bounded Read, workspace review replay, local HTTP health projection and scoped Process List', packageSha256,
+  console.log(JSON.stringify({ status:'pass', scope:'local npm-installed bounded Read, workspace review replay, local HTTP health projection, scoped Process List and owned Work status', packageSha256,
     helperSha256, compiledJavaScriptEntrypoint:true, nativeHelperPresent:!noNative,
     paths:cases.map(row => row.file), sameDefaultStdioProcess:true, liveRustDispatches:observations.length,
-    implicitWholeDefaultChecked:!noNative, reviewReplay:replay, httpHealthProbe, processList, legacyVerifierCallsChecked:Boolean(coverage) }));
+    implicitWholeDefaultChecked:!noNative, reviewReplay:replay, httpHealthProbe, processList, workSummary, legacyVerifierCallsChecked:Boolean(coverage) }));
 } finally {
   clearTimeout(timer);
   if (child && child.exitCode === null && child.signalCode === null) {
