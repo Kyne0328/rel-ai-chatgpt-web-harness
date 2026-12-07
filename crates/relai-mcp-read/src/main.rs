@@ -1,9 +1,10 @@
 //! Private inherited-descriptor helper for ordinary reads, saved-review replay,
-//! and response receipts.
+//! response receipts, and admitted process-list projections.
 //! It does not grant operations, select workspaces, open paths, or connect to services.
 
 mod inherited_data;
 mod probe_receipt;
+mod process_list;
 mod replay;
 
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
@@ -19,7 +20,7 @@ use std::{
 };
 
 const FD: i32 = 3;
-const VERSION: u8 = 4;
+const VERSION: u8 = 5;
 const REQUEST_CAP: usize = 256;
 const RESPONSE_CAP: usize = 128 * 1024;
 
@@ -30,6 +31,7 @@ enum Request {
     Whole(WholeRequest),
     Replay(replay::Request),
     ProbeReceipt(probe_receipt::Request),
+    ProcessList(process_list::Request),
 }
 
 #[derive(Deserialize)]
@@ -76,6 +78,7 @@ fn request(input: impl Read) -> Option<Request> {
         Request::Whole(whole) => whole.version,
         Request::Replay(replay) => replay.version,
         Request::ProbeReceipt(probe_receipt) => probe_receipt.version,
+        Request::ProcessList(process_list) => process_list.version,
     };
     (version == VERSION).then_some(request)
 }
@@ -122,6 +125,7 @@ fn response() -> Option<Vec<u8>> {
         }) => complete_file(&admitted_input()?, max_bytes)?,
         Request::Replay(control) => return replay::response(control),
         Request::ProbeReceipt(control) => return probe_receipt::response(control),
+        Request::ProcessList(control) => return process_list::response(control),
     };
     let mut json = serde_json::to_vec(&Response {
         version: VERSION,

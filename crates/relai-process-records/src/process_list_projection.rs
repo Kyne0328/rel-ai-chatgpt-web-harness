@@ -198,14 +198,39 @@ mod tests {
         ];
         let records = [
             row(a, Phase::Starting, 60, None),
-            row(b, Phase::Running, 80, None),
+            // Equal startedAt timestamps deliberately arrive in descending ID
+            // order. Stock stable sorting must never add an ID tie-breaker.
             row(c, Phase::Stopping, 80, None),
+            row(b, Phase::Running, 80, None),
             row(d, Phase::Orphaned, 70, None),
             row(e, Phase::Stopped, 1, Some(90)),
             row(f, Phase::Exited, 50, Some(60)),
             row(g, Phase::Failed, 61, None),
         ];
-        assert_eq!(rows(&records, Selection::default()), [b, c, d, a]);
+        assert_eq!(rows(&records, Selection::default()), [c, b, d, a]);
+        assert_eq!(
+            rows(
+                &records,
+                Selection {
+                    limit: Some(1),
+                    ..Selection::default()
+                }
+            ),
+            [c],
+            "limit applies after stable ordering"
+        );
+        assert_eq!(
+            rows(
+                &records,
+                Selection {
+                    phase: Some(Phase::Running),
+                    limit: Some(1),
+                    ..Selection::default()
+                }
+            ),
+            [b],
+            "active phase filter applies before the limit"
+        );
         assert_eq!(
             rows(
                 &records,
@@ -214,7 +239,7 @@ mod tests {
                     ..Selection::default()
                 }
             ),
-            [b, c, d, g, a, f, e]
+            [c, b, d, g, a, f, e]
         );
         assert_eq!(
             rows(
@@ -257,7 +282,8 @@ mod tests {
             .iter()
             .map(|id| row(id, Phase::Running, 50, None))
             .collect::<Vec<_>>();
-        assert_eq!(rows(&records, Selection::default()).len(), 100);
+        let expected = ids.iter().map(|id| id.as_str()).collect::<Vec<_>>();
+        assert_eq!(rows(&records, Selection::default()), expected[..100]);
         assert_eq!(
             rows(
                 &records,
@@ -265,9 +291,8 @@ mod tests {
                     limit: Some(usize::MAX),
                     ..Selection::default()
                 }
-            )
-            .len(),
-            500
+            ),
+            expected[..500]
         );
         assert_eq!(
             rows(

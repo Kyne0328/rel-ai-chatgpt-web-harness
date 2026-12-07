@@ -12,6 +12,7 @@ import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { mcpBody } from './helpers/http-mcp.mjs';
 import { installedHttpHealthProbe } from './helpers/installed-http-health-probe.mjs';
+import { installedProcessList, seedInstalledProcessList } from './helpers/installed-process-list.mjs';
 import { installedReviewReplay, assertReplayVerifierCalls } from './helpers/installed-review-replay.mjs';
 
 const [prefixArg, archive, packageSha256, helperProof, ...extra] = process.argv.slice(2);
@@ -48,7 +49,7 @@ if (noNative) {
   assert.equal(digest(fs.readFileSync(helper)), helperSha256, 'installed helper digest mismatch');
   assert.deepEqual(JSON.parse(fs.readFileSync(manifestPath)), {
     schemaVersion:1, platform:'linux', arch:'x64', binary:'relai-mcp-read',
-    protocol:4, sha256:helperSha256, size:Number(helperStat.size),
+    protocol:5, sha256:helperSha256, size:Number(helperStat.size),
   });
 }
 
@@ -57,10 +58,14 @@ let child, timer, closed;
 try {
   const home = path.join(fixture, 'home'), project = path.join(fixture, 'project');
   const config = path.join(fixture, 'config.json'), state = path.join(fixture, 'state');
-  for (const dir of [home, project, state]) fs.mkdirSync(dir, { mode:0o700 });
+  const workspaces = { acceptance:project, 'process-other':path.join(fixture, 'process-other'),
+    'process-empty':path.join(fixture, 'process-empty') };
+  for (const dir of [home, state, ...Object.values(workspaces)]) fs.mkdirSync(dir, { mode:0o700 });
+  const processRecords = await seedInstalledProcessList({ packageRoot, state, workspaces });
   fs.writeFileSync(config, JSON.stringify({ version:7, stateDir:state,
     telemetry:{ usageReportingEnabled:false, diagnosticsEnabled:false, endpoint:'' },
-    workspaces:{ acceptance:{ path:project, commands:{}, testCommands:{} } } }), { mode:0o600 });
+    workspaces:Object.fromEntries(Object.entries(workspaces).map(([alias, root]) =>
+      [alias, { path:root, commands:{}, testCommands:{} }])) }), { mode:0o600 });
   const cases = [
     { file:'notes.txt', lines:['first uninterpreted line', 'Installed fixture café 雪', 'last uninterpreted line'] },
     { file:'notes/guides/field/manual/chapter/appendix/examples/section.txt',
@@ -156,6 +161,10 @@ try {
   const replay = await installedReviewReplay({ packageRoot, project, state, rpc, native:!noNative,
     launches:() => observations });
   assert.equal(otherLaunches.length, otherBeforeReplay, 'replay spawned a non-helper executable');
+  const beforeProcessList = otherLaunches.length;
+  const processList = await installedProcessList({ rpc, native:!noNative, launches:() => observations,
+    records:processRecords });
+  assert.equal(otherLaunches.length, beforeProcessList, 'Process List spawned a non-helper executable');
   const beforeProbe = otherLaunches.length;
   const invalidateNative = noNative ? undefined : async run => {
     // This prefix belongs to the disposable npm-install test. Alter only
@@ -171,13 +180,13 @@ try {
   assert.equal(otherLaunches.length, beforeProbe, 'HTTP probe spawned a non-helper executable');
   child.stdin.end();
   assert.equal(await closed, 0, 'installed default did not shut down cleanly');
-  assert.deepEqual(observations, noNative ? [] : Array(cases.length + 3).fill(true), 'unexpected native spawn before EOF');
+  assert.deepEqual(observations, noNative ? [] : Array(cases.length + 7).fill(true), 'unexpected native spawn before EOF');
   if (coverage) assertReplayVerifierCalls(coverage, child.pid, packageRoot, noNative ? 2 : 0);
   for (const { file, text } of cases) assert.equal(fs.readFileSync(path.join(project, file), 'utf8'), text);
-  console.log(JSON.stringify({ status:'pass', scope:'local npm-installed bounded Read, workspace review replay and local HTTP health projection', packageSha256,
+  console.log(JSON.stringify({ status:'pass', scope:'local npm-installed bounded Read, workspace review replay, local HTTP health projection and scoped Process List', packageSha256,
     helperSha256, compiledJavaScriptEntrypoint:true, nativeHelperPresent:!noNative,
     paths:cases.map(row => row.file), sameDefaultStdioProcess:true, liveRustDispatches:observations.length,
-    implicitWholeDefaultChecked:!noNative, reviewReplay:replay, httpHealthProbe, legacyVerifierCallsChecked:Boolean(coverage) }));
+    implicitWholeDefaultChecked:!noNative, reviewReplay:replay, httpHealthProbe, processList, legacyVerifierCallsChecked:Boolean(coverage) }));
 } finally {
   clearTimeout(timer);
   if (child && child.exitCode === null && child.signalCode === null) {

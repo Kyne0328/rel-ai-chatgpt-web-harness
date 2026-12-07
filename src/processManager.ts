@@ -16,6 +16,7 @@ import { makeProcessEnvironment } from './processEnvironment.js';
 import { extensionCommandPathEntries } from './extensions/paths.js';
 import { createHttpPrincipal, principalFingerprint } from './mcp/principal.ts';
 import { getStateDir } from './statePaths.js';
+import { nativeProcessListAvailable, projectNativeProcessList } from './nativeOrdinaryRead.js';
 import { currentMutationBootIdentity } from './mutationBootIdentity.js';
 import { readTaskHistorySession } from './taskHistoryStore.ts';
 import { runSpan, addSpanEvent, traceContextEnvironment } from './telemetry.ts';
@@ -1295,19 +1296,27 @@ async function stopRecordWithEvidence(config: ManagedProcessConfig, record: Mana
   return processSnapshot(record);
 }
 
-function listManagedProcesses(config: ManagedProcessConfig, args: ManagedProcessArgs = {}, context: ManagedProcessContext = {}) {
+function admittedProcessListRecords(config: ManagedProcessConfig, args: ManagedProcessArgs, context: ManagedProcessContext) {
   hydrateProcessMetadata(config);
   pruneManagedProcesses(config);
   const requestedWorkspace = resolveCallerWorkspace(config, args, context);
   assertRequestedWorkspaceBoundary(config, args, context, requestedWorkspace);
+  return [...processes.values()]
+    .filter(item => canAccessProcess(config, item, args, context, { requireSession: false }))
+    .filter(item => !requestedWorkspace || workspaceMatches(item, requestedWorkspace));
+}
+
+function listManagedProcesses(config: ManagedProcessConfig, args: ManagedProcessArgs = {}, context: ManagedProcessContext = {}) {
+  return buildLegacyProcessList(admittedProcessListRecords(config, args, context), args);
+}
+
+function buildLegacyProcessList(records: ManagedProcessRecord[], args: ManagedProcessArgs) {
   const status = String(args.status || '').trim();
   const explicitTerminalStatus = TERMINAL_STATUSES.has(status);
   const terminalOnly = args.terminalOnly === true;
   const includeTerminal = args.includeTerminal === true || terminalOnly || explicitTerminalStatus;
   const activeOnly = !terminalOnly && args.activeOnly !== false && !includeTerminal;
-  const items = [...processes.values()]
-    .filter(item => canAccessProcess(config, item, args, context, { requireSession: false }))
-    .filter(item => !requestedWorkspace || workspaceMatches(item, requestedWorkspace))
+  const items = records
     .filter(item => !status || item.status === status)
     .filter(item => !activeOnly || ACTIVE_STATUSES.has(item.status) || item.status === 'orphaned')
     .filter(item => !terminalOnly || TERMINAL_STATUSES.has(item.status))
@@ -1324,6 +1333,70 @@ function listManagedProcesses(config: ManagedProcessConfig, args: ManagedProcess
         }
       : {}));
   return createManagedProcessList(items);
+}
+
+// Bound the complete admitted snapshot, never take a host-side first page.
+const NATIVE_PROCESS_LIST_MAX_ROWS = 512;
+const NATIVE_PROCESS_LIST_OPTIONS = new Set(['workspace', 'status', 'limit', 'activeOnly']);
+
+function nativeProcessListOptions(config: ManagedProcessConfig, args: ManagedProcessArgs, context: ManagedProcessContext) {
+  // Work-derived workspaces, dashboard internals, terminal views and log
+  // tails retain their original implementation.
+  if (context.internal || context.workspaceOverride || context.taskId || args.work_id || args.taskId
+    || typeof args.workspace !== 'string' || !Object.hasOwn(asRecord(config.workspaces), args.workspace)
+    || !Object.keys(args).every(key => NATIVE_PROCESS_LIST_OPTIONS.has(key))
+    || (args.activeOnly !== undefined && args.activeOnly !== true)) return null;
+  const status = normalizeProcessLifecycleStatus(args.status);
+  if (args.status !== undefined && (!status || status !== args.status || TERMINAL_STATUSES.has(status))) return null;
+  const limit = args.limit ?? 100;
+  if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1 || limit > 500) return null;
+  return { status: status || null, limit };
+}
+
+function nativeProcessTimestamp(value: string): number | null {
+  if (typeof value !== 'string' || value.length !== 24) return null;
+  const ms = Date.parse(value);
+  return Number.isSafeInteger(ms) && ms >= 0 && new Date(ms).toISOString() === value ? ms : null;
+}
+
+async function listManagedProcessesAsync(config: ManagedProcessConfig, args: ManagedProcessArgs = {}, context: ManagedProcessContext = {}) {
+  const records = admittedProcessListRecords(config, args, context);
+  const options = nativeProcessListOptions(config, args, context);
+  if (!options || records.length > NATIVE_PROCESS_LIST_MAX_ROWS || !nativeProcessListAvailable(config, context)) {
+    return buildLegacyProcessList(records, args);
+  }
+  const observedMs = Date.now();
+  const rows: { phase: ProcessState; startedMs: number; endedMs: number | null }[] = [];
+  for (const record of records) {
+    const startedMs = nativeProcessTimestamp(record.startedAt);
+    const endedMs = record.endedAt ? nativeProcessTimestamp(record.endedAt) : null;
+    if (!record.status || normalizeProcessLifecycleStatus(record.status) !== record.status
+      || startedMs === null || startedMs > observedMs || (record.endedAt && endedMs === null)
+      || (endedMs !== null && (!TERMINAL_STATUSES.has(record.status) || endedMs < startedMs || endedMs > observedMs))
+      || !record.environmentKeys.every(key => typeof key === 'string')) {
+      return buildLegacyProcessList(records, args);
+    }
+    rows.push({ phase: record.status, startedMs, endedMs });
+  }
+  // Capture every authorized DTO while the records are still synchronous.
+  // No PID, path, process name, principal, log, or caller input is a row field.
+  const snapshots = records.map(record => {
+    const item = processSnapshot(record);
+    item.environmentKeys = [...item.environmentKeys];
+    Object.freeze(item.environmentKeys);
+    return Object.freeze(item);
+  });
+  Object.freeze(snapshots);
+  const positions: unknown = await projectNativeProcessList(rows, options, config, context);
+  if (!Array.isArray(positions) || positions.length > options.limit || new Set(positions).size !== positions.length
+    || !positions.every(index => Number.isSafeInteger(index) && index >= 0 && index < snapshots.length)) {
+    throw new Error('Native process list unavailable.');
+  }
+  return createManagedProcessList(positions.map(index => {
+    const snapshot = snapshots[index];
+    if (!snapshot) throw new Error('Native process list unavailable.');
+    return snapshot;
+  }));
 }
 
 async function setManagedProcessRecoveryArchived(config: ManagedProcessConfig,
@@ -3195,6 +3268,7 @@ export {
   activeProcessesForWorkSession,
   cleanupTaskManagedProcesses,
   listManagedProcesses,
+  listManagedProcessesAsync,
   managedProcessStateRevision,
   onManagedProcessChange,
   pruneManagedProcesses,

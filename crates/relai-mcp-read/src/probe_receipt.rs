@@ -107,18 +107,30 @@ mod tests {
     fn reject_old_version_authority_fields_and_inexact_frames() {
         use crate::{Request as Control, request};
         assert!(matches!(
-            request(br#"{"version":4,"mode":"probeReceipt","bodyBytes":0}"#.as_slice()),
+            request(
+                format!(r#"{{"version":{VERSION},"mode":"probeReceipt","bodyBytes":0}}"#)
+                    .as_bytes()
+            ),
             Some(Control::ProbeReceipt(_))
         ));
         for frame in [
-            br#"{"version":3,"mode":"probeReceipt","bodyBytes":0}"#.as_slice(),
-            br#"{"version":4,"mode":"probeReceipt","bodyBytes":0,"url":"ignored"}"#,
-            br#"{"version":4,"mode":"probeReceipt","bodyBytes":0,"bodyBytes":0}"#,
-            br#"{"version":4,"mode":"probeReceipt","bodyBytes":-1}"#,
+            format!(
+                r#"{{"version":{},"mode":"probeReceipt","bodyBytes":0}}"#,
+                VERSION - 1
+            )
+            .as_bytes(),
+            format!(
+                r#"{{"version":{VERSION},"mode":"probeReceipt","bodyBytes":0,"url":"ignored"}}"#
+            )
+            .as_bytes(),
+            format!(r#"{{"version":{VERSION},"mode":"probeReceipt","bodyBytes":0,"bodyBytes":0}}"#)
+                .as_bytes(),
+            format!(r#"{{"version":{VERSION},"mode":"probeReceipt","bodyBytes":-1}}"#).as_bytes(),
         ] {
             assert!(request(frame).is_none());
         }
-        let mut padded = br#"{"version":4,"mode":"probeReceipt","bodyBytes":0}"#.to_vec();
+        let mut padded =
+            format!(r#"{{"version":{VERSION},"mode":"probeReceipt","bodyBytes":0}}"#).into_bytes();
         padded.resize(crate::REQUEST_CAP, b' ');
         assert!(request(padded.as_slice()).is_some());
         padded.push(b' ');

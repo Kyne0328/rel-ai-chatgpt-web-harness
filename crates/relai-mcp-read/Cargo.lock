@@ -103,6 +103,7 @@ dependencies = [
  "libc",
  "relai-http-probe-receipt",
  "relai-ordinary-read",
+ "relai-process-records",
  "relai-review-replay",
  "serde",
  "serde_json",
@@ -116,6 +117,10 @@ dependencies = [
  "serde",
  "sha2",
 ]
+
+[[package]]
+name = "relai-process-records"
+version = "0.1.0"
 
 [[package]]
 name = "relai-review-replay"
