@@ -9,10 +9,14 @@ on:
       - 'crates/relai-desktop/**'
       - 'crates/relai-config-domain/**'
       - 'crates/relai-mcp/**'
+      - 'crates/relai-work/**'
       - 'crates/relai-read-action/**'
       - 'crates/relai-ordinary-read/**'
       - 'rust-port/backend/tests/backend-smoke.py'
       - 'rust-port/backend/tests/backend-granted-read-smoke.py'
+      - 'rust-port/backend/tests/backend-work-status-smoke.py'
+      - 'rust-port/backend/stage/app-service/Cargo.*'
+      - 'rust-port/backend/stage/app-service/src/bin/relai-history-session-fixture.rs'
       - 'scripts/package-native-desktop-linux.py'
       - 'scripts/smoke-installed-native-desktop-linux.py'
       - 'scripts/verify-native-desktop-linux-runtime.sh'
@@ -67,6 +71,9 @@ jobs:
           cargo build --locked --release --manifest-path crates/relai-desktop/Cargo.toml \
             --no-default-features --features custom-protocol
           cargo build --locked --release --manifest-path crates/relai-mcp/Cargo.toml
+          # Build the synthetic fixture generator for CI only; the .deb does not include it.
+          cargo build --locked --manifest-path rust-port/backend/stage/app-service/Cargo.toml \
+            --bin relai-history-session-fixture
           printf 'NORMAL_MCP_SHA=%s\n' "$(sha256sum "$CARGO_TARGET_DIR/release/relai-mcp" | cut -d ' ' -f1)" >> "$GITHUB_ENV"
           printf 'NORMAL_BINARY_SHA=%s\n' "$(sha256sum "$CARGO_TARGET_DIR/release/relai-desktop" | cut -d ' ' -f1)" >> "$GITHUB_ENV"
       - name: Build, inspect and compare the Debian archive
@@ -98,3 +105,22 @@ jobs:
         run: |
           bash scripts/verify-native-desktop-linux-runtime.sh \
             "$RUNNER_TEMP/relai-native.deb" "$NORMAL_BINARY_SHA" "$NORMAL_MCP_SHA"
+      - name: Observe Work on the exact installed MCP with a closed synthetic fixture
+        run: |
+          # The fixture generator requires a private direct child of /tmp.
+          fixture=$(mktemp -d /tmp/relai-native-history-session-XXXXXXXX)
+          seeder="$RUNNER_TEMP/relai-native-package-target/debug/relai-history-session-fixture"
+          (cd "$fixture" && "$seeder" seed)
+          source="$fixture/source.sqlite"
+          test -f "$source"
+          test ! -L "$source"
+          test -O "$source"
+          test "$(stat -c '%a' "$source")" = 600
+          for sidecar in "$source-wal" "$source-shm" "$source-journal"; do
+            test ! -e "$sidecar"
+            test ! -L "$sidecar"
+          done
+          /usr/bin/python3 rust-port/backend/tests/backend-work-status-smoke.py \
+            /usr/libexec/relai-mcp-native-cutover/relai-mcp \
+            --source "$source" --sha256 "$NORMAL_MCP_SHA"
+          printf 'RELAI_INSTALLED_DEB_MCP_WORK=status+owner-isolation sha256=%s\n' "$NORMAL_MCP_SHA"
