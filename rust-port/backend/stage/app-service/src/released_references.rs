@@ -403,6 +403,27 @@ impl Inspect<'_> {
         }
     }
 
+    fn guard_condition(&mut self, condition: &Expr, depth: usize) -> Option<()> {
+        // This is a syntactic scan, not an inference about condition truth.
+        match condition {
+            Expr::Lit(literal) if matches!(literal.lit, Lit::Bool(_)) => {}
+            Expr::Call(call)
+                if call.args.is_empty()
+                    && matches!(call.func.as_ref(), Expr::Path(p)
+                        if p.qself.is_none() && simple_ident(&p.path).is_some()) => {}
+            _ => return None,
+        }
+        self.expression(condition, depth)
+    }
+
+    fn return_value(&mut self, returned: &syn::ExprReturn, depth: usize) -> Option<()> {
+        if !returned.attrs.is_empty() || depth >= MAX_EXPR_DEPTH {
+            return None;
+        }
+        self.remaining = self.remaining.checked_sub(1)?;
+        self.expression(returned.expr.as_ref()?, depth + 1)
+    }
+
     fn expression(&mut self, expr: &Expr, depth: usize) -> Option<()> {
         self.remaining = self.remaining.checked_sub(1)?;
         if depth > MAX_EXPR_DEPTH {
@@ -494,14 +515,6 @@ impl Inspect<'_> {
             {
                 // Observe both arms, irrespective of the condition. Admission
                 // recognizes only a written bool or a direct bare zero-arg call.
-                match branch.cond.as_ref() {
-                    Expr::Lit(literal) if matches!(literal.lit, Lit::Bool(_)) => {}
-                    Expr::Call(call)
-                        if call.args.is_empty()
-                            && matches!(call.func.as_ref(), Expr::Path(p)
-                                if p.qself.is_none() && simple_ident(&p.path).is_some()) => {}
-                    _ => return None,
-                }
                 let (_, otherwise) = branch.else_branch.as_ref()?;
                 let Expr::Block(otherwise) = otherwise.as_ref() else {
                     return None;
@@ -515,7 +528,7 @@ impl Inspect<'_> {
                 let [Stmt::Expr(no, _)] = otherwise.block.stmts.as_slice() else {
                     return None;
                 };
-                self.expression(&branch.cond, depth + 1)?;
+                self.guard_condition(&branch.cond, depth + 1)?;
                 self.expression(yes, depth + 1)?;
                 self.expression(no, depth + 1)?;
             }
@@ -543,8 +556,31 @@ impl Inspect<'_> {
     }
 
     fn body(&mut self, item: &ItemFn) -> Option<()> {
-        for statement in &item.block.stmts {
+        let statements = &item.block.stmts;
+        let local_navigation = matches!(self.mode, ObservationMode::LocalDefinition | ObservationMode::LocalReferences);
+        for (index, statement) in statements.iter().enumerate() {
             match statement {
+                Stmt::Expr(Expr::Return(returned), _)
+                    if local_navigation && index + 1 == statements.len() =>
+                {
+                    self.return_value(returned, 0)?;
+                }
+                Stmt::Expr(Expr::If(branch), _)
+                    if local_navigation
+                        && branch.attrs.is_empty()
+                        && branch.else_branch.is_none()
+                        && index + 2 == statements.len()
+                        && matches!(statements.last(), Some(Stmt::Expr(_, _))) =>
+                {
+                    // Admit a single explicit guard return with one written
+                    // final fallback. Scan both; do not follow control flow.
+                    let [Stmt::Expr(Expr::Return(returned), _)] = branch.then_branch.stmts.as_slice() else {
+                        return None;
+                    };
+                    self.remaining = self.remaining.checked_sub(1)?;
+                    self.guard_condition(&branch.cond, 1)?;
+                    self.return_value(returned, 1)?;
+                }
                 Stmt::Expr(expr, _) => self.expression(expr, 0)?,
                 Stmt::Local(local)
                     if local.attrs.is_empty() && local.modifiers.require_empty().is_ok() =>

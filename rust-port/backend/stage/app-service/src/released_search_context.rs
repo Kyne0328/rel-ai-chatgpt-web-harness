@@ -273,7 +273,7 @@ pub(crate) fn multi_tool(mut base: Value, exact_pair: bool) -> Value {
     if exact_pair && let Some(description) = base["description"].as_str() {
         let description = description.replace("Above 20 or ambiguous results, choose explicit compact/context or narrow the search.", "Use explicit compact/context or narrow the search when automatic context is unsupported.");
         base["description"] = json!(format!(
-            "{description} With exactly two ordinary grants, omitting mode while giving a context option selects the same grouped context; omit glob, use one exact granted label, or use a literal directory prefix ending in /** that selects exactly one of the two stored labels. Explicit mode:context also supports ignoreCase:true when the fixed pattern is printable ASCII and every selected file is entirely ASCII. It preserves source case and accepts the same strict prefix filter that selects exactly one stored label. With that strict folded folder filter, a nonblank literal may contain a horizontal tab. With a context option, an omitted mode can select ASCII case-insensitive grouped context across the exact pair, one exact member, or one member selected by a strict folder prefix. Inferred folded patterns must be printable ASCII. For one exact member label, explicit mode:auto and ignoreCase:true can also return focused context for up to 20 fully observed ASCII hits, or a compact no-hit response. With exactly two ordinary grants, explicit mode:auto without glob and an integer maxResults from 21 through 100 supports 21–100 fully observed matches in the moderate tier. Request an integer maxResults from 101 through 200 to additionally support up to 200 fully observed matches in the broad tier."
+            "{description} With exactly two ordinary grants, omitting mode while giving a context option selects the same grouped context; omit glob, use one exact granted label, or use a literal directory prefix ending in /** that selects exactly one of the two stored labels. Explicit mode:context also supports ignoreCase:true when the fixed pattern is printable ASCII and every selected file is entirely ASCII. A single exact member may also contain non-ASCII UTF-8 text whose case mappings stay non-ASCII. It preserves source case and accepts the same strict prefix filter that selects exactly one stored label. With that strict folded folder filter, a nonblank literal may contain a horizontal tab. With a context option, an omitted mode can select ASCII case-insensitive grouped context across the exact pair, one exact member, or one member selected by a strict folder prefix. Inferred folded patterns must be printable ASCII. For one exact member label, explicit mode:auto and ignoreCase:true can also return focused context for up to 20 fully observed ASCII hits, or a compact no-hit response. With exactly two ordinary grants, explicit mode:auto without glob and an integer maxResults from 21 through 100 supports 21–100 fully observed matches in the moderate tier. Request an integer maxResults from 101 through 200 to additionally support up to 200 fully observed matches in the broad tier."
         ));
     }
     base
@@ -388,6 +388,12 @@ pub(crate) fn call_multiple(
         && extended_auto_limit(args, MAX_BROAD_PAIR_MATCHES);
     let mut remaining = MAX_SCOPE_BYTES;
     let inferred_context = multi_inferred(args, granted);
+    let ascii_fold_in_utf8 = ascii_fold
+        && args.get("mode").and_then(Value::as_str) == Some("context")
+        && args
+            .get("glob")
+            .and_then(Value::as_str)
+            .is_some_and(|label| granted.contains(label));
     call_scoped(
         args,
         alias,
@@ -395,6 +401,7 @@ pub(crate) fn call_multiple(
         automatic,
         extended_auto_allowed,
         ascii_fold,
+        ascii_fold_in_utf8,
         inferred_context,
         |p| {
             let before = remaining;
@@ -499,6 +506,7 @@ pub(crate) fn call(
         automatic,
         extended_auto_allowed,
         ascii_fold,
+        false,
         inferred_context_request(args),
         |_| read.take().expect("one admitted exact file")(),
     )
@@ -647,6 +655,17 @@ fn extended_auto_limit(args: &Map<String, Value>, cap: usize) -> bool {
         .is_some_and(|limit| (MAX_FOCUSED_MATCHES as u64 + 1..=cap as u64).contains(&limit))
 }
 
+// An ASCII literal cannot match across one of these UTF-8 scalars after
+// either the Git or fallback case projection if both case mappings stay
+// non-ASCII. Reject crossover/expanders (e.g. Kelvin, long s, dotted I,
+// ligatures) instead of guessing Unicode folding or changing match offsets.
+fn ascii_fold_compatible(text: &str) -> bool {
+    text.chars().filter(|c| !c.is_ascii()).all(|c| {
+        c.to_lowercase().all(|mapped| !mapped.is_ascii())
+            && c.to_uppercase().all(|mapped| !mapped.is_ascii())
+    })
+}
+
 fn context_literal(s: &str, allow_tab: bool, require_ascii: bool) -> bool {
     !s.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
         .is_empty()
@@ -664,6 +683,7 @@ fn call_scoped(
     automatic: bool,
     extended_auto_allowed: bool,
     ascii_fold: bool,
+    ascii_fold_in_utf8: bool,
     inferred_context: bool,
     mut read: impl FnMut(&str) -> io::Result<Vec<u8>>,
 ) -> Result<Value, &'static str> {
@@ -759,7 +779,10 @@ fn call_scoped(
     let mut sources = Vec::with_capacity(paths.len());
     for (&path, data) in paths.iter().zip(&data) {
         if data.len() as u64 > MAX_FILE_BYTES
-            || (ascii_fold && !data.is_ascii())
+            || (ascii_fold
+                && !data.is_ascii()
+                && !(ascii_fold_in_utf8
+                    && std::str::from_utf8(data).is_ok_and(ascii_fold_compatible)))
             || data.iter().enumerate().any(|(i, &b)| {
                 b < 32
                     && !matches!(b, b'\t' | b'\n')

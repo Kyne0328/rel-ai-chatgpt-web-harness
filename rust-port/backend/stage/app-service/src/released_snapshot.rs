@@ -122,6 +122,25 @@ fn display_cmp(left: &str, right: &str, weight: fn(u8) -> u8) -> Ordering {
     }
 }
 
+fn with_local_read_flow(mut wire: Value, show_flow: bool) -> Value {
+    if show_flow {
+        wire["structuredContent"]["recommendedFlow"] = json!([
+            "Use the minimum tool calls needed",
+            "relai_search when the code location is unknown",
+            "relai_read only when a wider range or complete file is needed"
+        ]);
+        // Advice must never crowd out an already selected receipt or change
+        // whether an optional manifest body fits its existing limit.
+        if !serde_json::to_vec(&wire).is_ok_and(|bytes| bytes.len() <= MAX_RECEIPT_BYTES) {
+            wire["structuredContent"]
+                .as_object_mut()
+                .expect("Snapshot output object")
+                .remove("recommendedFlow");
+        }
+    }
+    wire
+}
+
 // The 1.3.0 connector serializes the longest prefix that fits the list
 // budget, including quotes, JSON escaping, commas and array brackets.
 // Truncating the response must not change which granted files were observed.
@@ -230,6 +249,7 @@ pub(crate) fn call(
     // Coverage qualifies all counts, whether or not includeFiles is set.
     // Do not output empty placeholders for unobserved global release facts.
     let count = files.len();
+    let show_flow = local_stdio && include_files && count != 0;
     let manifest_checked_outside_list = observed.len() - checked_count;
     let mut out = json!({
         "ok":true,"workspace":alias,"coverage":"explicitFileGrant",
@@ -349,14 +369,14 @@ pub(crate) fn call(
         ]);
         let expanded = wire(scoped);
         if fits(&expanded) {
-            return Ok(expanded);
+            return Ok(with_local_read_flow(expanded, show_flow));
         }
     }
     let wire = wire(out);
     if !fits(&wire) {
         return Err(REFUSED);
     }
-    Ok(wire)
+    Ok(with_local_read_flow(wire, show_flow))
 }
 
 #[cfg(test)]
@@ -369,6 +389,41 @@ mod tests {
     fn paths(names: &[&str]) -> BTreeSet<String> {
         names.iter().map(|s| (*s).to_owned()).collect()
     }
+    #[test]
+    fn read_flow_is_local_nonempty_and_discarded_before_original_receipt() {
+        let grants = paths(&["a.txt"]);
+        for (local, include, bytes, show) in [
+            (true, true, b"x", true),
+            (false, true, b"x", false),
+            (true, false, b"x", false),
+            (true, true, b"\0", false),
+        ] {
+            let value = call(
+                inner(&json!({"workspace":"w","includeFiles":include})),
+                "w",
+                &grants,
+                local,
+                |_| true,
+                |_, capture| {
+                    assert!(!capture);
+                    text_prefix(&mut &bytes[..], 1, false)
+                },
+            )
+            .unwrap();
+            let advice = value["structuredContent"].get("recommendedFlow");
+            assert_eq!(advice.is_some(), show);
+            if let Some(advice) = advice {
+                let items = advice.as_array().unwrap();
+                assert_eq!(items.len(), 3);
+                assert_eq!(items[1], "relai_search when the code location is unknown");
+                assert_eq!(items[2], "relai_read only when a wider range or complete file is needed");
+            }
+        }
+        let nearly_full = json!({"structuredContent":{"observation":"x".repeat(MAX_RECEIPT_BYTES - 64)}});
+        assert!(serde_json::to_vec(&nearly_full).unwrap().len() <= MAX_RECEIPT_BYTES);
+        assert_eq!(with_local_read_flow(nearly_full.clone(), true), nearly_full);
+    }
+
     #[test]
     fn limits_tree_without_widening_manifest_observations() {
         let granted = paths(&[

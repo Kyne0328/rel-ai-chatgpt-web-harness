@@ -21,7 +21,7 @@ pub(crate) fn tool(base: Value) -> Value {
 pub(crate) fn typescript_tool(base: Value) -> Value {
     related_tool(
         base,
-        "related: locate a plain exported function with explicit primitive TypeScript types in a first-line or bounded multiline header (async functions require a literal Promise of a primitive or void return annotation), a first-line const arrow function with the same explicit primitive types, an explicitly typed integer or boolean const, or a bounded plain enum, and its matching named import from the exact sibling .ts file, either on the first line or in one bounded multiline statement with at most four one-per-line value names. A first-line exported primitive type alias or a bounded plain interface with primitive fields also supports an exact first-line named type-only import. Conventional capitalized names are supported for this interface workflow. Returns only the two file and line locations, without signatures, snippets, module resolution, or execution.",
+        "related: locate a plain exported function with explicit primitive TypeScript types in a first-line or bounded multiline header (async functions require a literal Promise of a primitive or void return annotation), a first-line const arrow function with the same explicit primitive types, an explicitly typed integer or boolean const, or a bounded plain enum, and its matching named import from the exact sibling .ts file, either on the first line or in one bounded multiline statement with at most four one-per-line value names. A first-line exported primitive type alias or a bounded plain interface with primitive fields also supports an exact first-line named type-only import, including an explicitly type-only name in a list of up to four type or value bindings. Conventional capitalized names are supported for this interface workflow. Returns only the two file and line locations, without signatures, snippets, module resolution, or execution.",
         true,
     )
 }
@@ -487,14 +487,48 @@ fn typescript_named_type_import(importer: &[u8], target_leaf: &str, symbol: &str
     if !statement.starts_with([' ', '\t']) {
         return None;
     }
-    let statement = statement.trim_start_matches([' ', '\t']).strip_prefix("type")?;
-    if !statement.starts_with([' ', '\t']) {
+    let statement = statement.trim_start_matches([' ', '\t']);
+    if let Some(named) = statement.strip_prefix("type") {
+        if !named.starts_with([' ', '\t']) {
+            return None;
+        }
+        // Reuse the unchanged single named-binding and exact same-sibling
+        // literal test. This branch is not available for value declarations.
+        let named = format!("import{named}");
+        return matches_named_import(&named, target_leaf, symbol).then_some(1);
+    }
+    let (items, tail) = statement.strip_prefix('{')?.split_once('}')?;
+    // Validate the actual source clause, not an inferred or resolved path.
+    if pair::named_literal(format!("import {{ {symbol} }}{tail}").as_bytes(), target_leaf) != Some(symbol) {
         return None;
     }
-    // Reuse the unchanged single named-binding and exact same-sibling
-    // literal test. This branch is not available for value declarations.
-    let named = format!("import{statement}");
-    matches_named_import(&named, target_leaf, symbol).then_some(1)
+    let items = items.trim_matches([' ', '\t']);
+    let items = items.strip_suffix(',').unwrap_or(items);
+    let mut originals = BTreeSet::new();
+    let mut locals = BTreeSet::new();
+    let mut matched = false;
+    for item in items.split(',') {
+        let mut words = item.split([' ', '\t']).filter(|word| !word.is_empty());
+        let first = words.next()?;
+        let explicit_type = first == "type";
+        let original = if explicit_type { words.next()? } else { first };
+        let local = match (words.next(), words.next(), words.next()) {
+            (None, None, None) => original,
+            (Some("as"), Some(local), None) => local,
+            _ => return None,
+        };
+        if originals.len() == 4
+            || original == "type"
+            || !pair::identifier(original)
+            || !pair::identifier(local)
+            || !originals.insert(original)
+            || !locals.insert(local)
+        {
+            return None;
+        }
+        matched |= explicit_type && original == symbol;
+    }
+    matched.then_some(1)
 }
 
 fn typescript_primitive_interface(prefix: &[u8], symbol: &str) -> bool {
@@ -783,6 +817,27 @@ mod tests {
             "export async function pigment(\n  colour: number\n): Promise<Color> {",
         ] {
             assert!(!typescript_multiline_export(text.as_bytes(), "pigment"), "{text}");
+        }
+    }
+
+    #[test]
+    fn typescript_inline_type_named_import_proves_only_the_exact_type_binding() {
+        let import = b"import { makeColor, type Palette as Local, type Shade, } from './palette.ts';";
+        assert_eq!(typescript_named_type_import(import, "palette.ts", "Palette"), Some(1));
+        assert_eq!(typescript_named_type_import(import, "palette.ts", "Shade"), Some(1));
+        assert_eq!(typescript_named_type_import(import, "palette.ts", "Local"), None);
+        assert_eq!(typescript_named_type_import(import, "palette.ts", "makeColor"), None);
+        assert_eq!(typescript_named_type_import(import, "other.ts", "Palette"), None);
+        for line in [
+            "import { type Palette, makeColor as Palette } from './palette.ts';",
+            "import { Palette as value, type Palette as taste } from './palette.ts';",
+            "import { type as Palette } from './palette.ts';",
+            "import { type type as Palette } from './palette.ts';",
+            "import { type Palette, a, b, c, d } from './palette.ts';",
+            "import { type Palette } from './palette.ts'",
+            "import { type Palette } from '../palette.ts';",
+        ] {
+            assert_eq!(typescript_named_type_import(line.as_bytes(), "palette.ts", "Palette"), None, "{line}");
         }
     }
 

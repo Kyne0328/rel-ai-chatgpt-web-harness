@@ -1,0 +1,7 @@
+explicit-return-references
+explicit-return-definition
+capped-editor-line-separators
+typescript-inline-type-import-related
+folded-unicode-source
+navigation-exact-size-boundary
+snapshot-readonly-flow
