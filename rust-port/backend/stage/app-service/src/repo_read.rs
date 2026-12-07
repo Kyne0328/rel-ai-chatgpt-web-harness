@@ -65,39 +65,8 @@ impl ReadGrant {
     }
 
     #[cfg(target_os = "linux")]
-    pub(crate) fn has_stdio_file_resource_candidate(&self) -> bool {
-        crate::workspace_profile_resource::eligible_alias(self.0.alias())
-            && self.0.paths().iter().any(|path| crate::mcp::stdio_file_resources::mime(path).is_some())
-    }
-
-    #[cfg(target_os = "linux")]
-    pub(crate) fn has_stdio_png_resource_candidate(&self) -> bool {
-        use crate::mcp::stdio_file_resources::{MIME_PNG, mime};
-        crate::workspace_profile_resource::eligible_alias(self.0.alias())
-            && self.0.paths().iter().any(|path| mime(path) == Some(MIME_PNG))
-    }
-
-    /// Only an exact already-held safe file selector can be turned into bytes.
-    /// Return the immutable grant-owned label, not a reconstructed path.
-    #[cfg(target_os = "linux")]
-    pub(crate) fn stdio_file_resource_snapshot(&self, requested: &str) -> Option<(&str, &'static str, Vec<u8>)> {
-        let exact = self.0.paths().get(requested)?.as_str();
-        let mime = crate::mcp::stdio_file_resources::mime(exact)?;
-        let bytes = self.0.read(exact).ok()?;
-        if !crate::mcp::stdio_file_resources::valid_snapshot(mime, &bytes) {
-            return None;
-        }
-        Some((exact, mime, bytes))
-    }
-
-    #[cfg(target_os = "linux")]
-    pub(crate) fn add_stdio_project_skill(&self, descriptor: &mut Value) {
-        self.0.add_stdio_project_skill(descriptor)
-    }
-
-    #[cfg(target_os = "linux")]
-    pub(crate) fn stdio_project_skill(&self, args: &serde_json::Map<String, Value>) -> Option<Value> {
-        self.0.call(args, false).ok()
+    pub(crate) fn stdio_session(&self) -> relai_read_action::StdioReadSession<'_> {
+        relai_read_action::StdioReadSession::new(&self.0)
     }
 
     /// Catalog generation does not inspect descriptors or resolve paths.

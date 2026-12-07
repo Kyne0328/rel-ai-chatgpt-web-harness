@@ -5,7 +5,11 @@ use serde_json::{Value, json};
 use std::{collections::BTreeSet, path::Path};
 mod handler;
 mod project_skill;
+#[cfg(target_os = "linux")]
+mod stdio;
 pub use handler::{MAX_TEXT_PER_CALL, NAME, ordinary, ordinary_navigation_label};
+#[cfg(target_os = "linux")]
+pub use stdio::{ARTIFACT_PREFIX, ARTIFACT_UNAVAILABLE, StdioReadSession};
 #[cfg(feature = "single-window-scan")]
 pub mod large_range_scan;
 #[cfg(not(feature = "single-window-scan"))]

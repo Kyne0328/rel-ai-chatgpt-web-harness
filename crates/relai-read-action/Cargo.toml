@@ -15,6 +15,10 @@ relai-ordinary-read = { path = "../relai-ordinary-read" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
+base64 = "0.22"
+getrandom = "=0.4.3"
+subtle = "2.6"
+relai-config-domain = { path = "../relai-config-domain" }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 tempfile = "3.27"

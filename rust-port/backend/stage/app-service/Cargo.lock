@@ -723,10 +723,14 @@ version = "0.1.0"
 name = "relai-read-action"
 version = "0.1.0"
 dependencies = [
+ "base64",
+ "getrandom",
  "libc",
+ "relai-config-domain",
  "relai-ordinary-read",
  "serde_json",
  "sha2",
+ "subtle",
 ]
 
 [[package]]
