@@ -26,7 +26,7 @@ impl<'a> StdioFileResources<'a> {
 #[cfg(target_os = "linux")]
 pub const RELEASE_FILE_TOOL_NAMES: &[&str] = &[
     crate::released_read::NAME,
-    crate::released_snapshot::NAME,
+    relai_mcp::snapshot::NAME,
     crate::released_search::NAME,
 ];
 
@@ -36,7 +36,7 @@ pub const RELEASE_FILE_TOOL_NAMES: &[&str] = &[
 ))]
 pub(crate) const RELEASE_SYMBOL_TOOL_NAMES: &[&str] = &[
     crate::released_read::NAME,
-    crate::released_snapshot::NAME,
+    relai_mcp::snapshot::NAME,
     crate::released_search::NAME,
     crate::released_symbol::NAME,
 ];
@@ -163,7 +163,6 @@ fn order_released_stdio_tools(tools: &mut [Value]) {
 fn add_released_invocation_labels(tools: &mut [Value], connector: bool) {
     for tool in tools {
         let (invoking, invoked) = match tool["name"].as_str() {
-            Some("relai_snapshot") => ("Scanning repository…", "Repository scanned"),
             Some("relai_read") => ("Reading repository…", "Repository read"),
             Some("relai_search") => ("Searching repository…", "Repository searched"),
             Some("relai_inspect") if !connector => ("Inspecting code…", "Code inspected"),
@@ -232,7 +231,9 @@ fn dispatch_with_mode(
             }
             let answer = match message["params"]["name"].as_str() {
                 Some(crate::released_read::NAME) if connector => g.released_read(args, true),
-                Some(crate::released_snapshot::NAME) => g.released_snapshot(args, connector),
+                Some(relai_mcp::snapshot::NAME) if connector => {
+                    relai_mcp::snapshot::call(g.canonical(), args, true)
+                }
                 Some(crate::released_search::NAME) => g.released_search(args, connector),
                 #[cfg(feature = "released-rust-references")]
                 Some(crate::released_qualified_rust::NAME)

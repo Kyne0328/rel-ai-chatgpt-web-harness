@@ -8,6 +8,8 @@ pub mod frames;
 #[cfg(target_os = "linux")]
 pub mod owner;
 pub mod protocol;
+#[cfg(target_os = "linux")]
+pub mod snapshot;
 pub mod workspace;
 pub mod workspaces;
 #[cfg(target_os = "linux")]

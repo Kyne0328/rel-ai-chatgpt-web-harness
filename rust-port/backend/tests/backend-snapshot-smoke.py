@@ -21,7 +21,53 @@ NEIGHBORS = {
 TEXT = "SYNTHETIC_GRANTED_TEXT_BODY_NOT_IN_THE_LABEL_LIST\n"
 
 
-def run(service, expected_sha, helper):
+def verify_scope(service, config, root, env, helper):
+    check, frame = helper["check"], helper["frame"]
+    profile = json.loads(config.read_text())
+    secondary = root / "secondary"
+    secondary.mkdir(mode=0o700)
+    (secondary / "only.txt").write_text("Synthetic unlisted secondary data.\n")
+    project = profile["workspaces"][ALIAS]["path"]
+    profile["workspaces"][ALIAS]["sourcePaths"] = [project, str(secondary)]
+    config.write_text(json.dumps(profile) + "\n")
+    plain = {k: v for k, v in env.items() if not k.startswith("REL_AI_MCP_READ_")}
+    base = {**plain, "REL_AI_MCP_READ_WORKSPACE": ALIAS}
+    secondary_only = {**base, "REL_AI_MCP_READ_PATHS": json.dumps(["source:2/only.txt"])}
+    directory_only = {**base, "REL_AI_MCP_READ_DIRECTORIES": json.dumps(["notes"])}
+    read_catalog = ["relai_read"]
+    local_catalog = ["relai_snapshot", "relai_read"]
+    request = {"workspace": ALIAS, "includeFiles": True}
+    refused = "Snapshot denied or workspace unavailable."
+    cases = [
+        (plain, request, [], "No file read grant is configured."),
+        (secondary_only, request, read_catalog, "Unknown tool."),
+        (directory_only, request, read_catalog, "Unknown tool."),
+        (env, {**request, "workspace": "synthetic-other-workspace"}, local_catalog, refused),
+        (env, {**request, "workspace": project}, local_catalog, refused),
+        (env, {**request, "paths": ["package.json"]}, local_catalog, refused),
+        (env, {**request, "skill": "ungranted"}, local_catalog, refused),
+    ]
+    before = helper["snapshot"](root)
+    for scoped, payload, expected_catalog, reason in cases:
+        calls = frame(1, "tools/list", {}) + frame(2, "tools/call", {
+            "name": "relai_snapshot", "arguments": payload,
+        })
+        child = subprocess.run([service, "--stdio", "--config", config], input=calls,
+                               cwd=root, env=scoped, capture_output=True,
+                               timeout=helper["TIMEOUT_S"], check=False)
+        check(child.returncode == 0 and not child.stderr
+              and len(child.stdout) <= helper["OUTPUT_LIMIT"], "Snapshot boundary session failed")
+        frames = [json.loads(row) for row in child.stdout.splitlines()]
+        check(len(frames) == 2 and frames[0].get("id") == 1
+              and [row["name"] for row in frames[0]["result"]["tools"]] == expected_catalog,
+              "Snapshot catalog changed outside its primary exact grants")
+        check(frames[1] == {"jsonrpc": "2.0", "id": 2, "error": {"code": -32602, "message": reason}},
+              "Snapshot boundary did not produce the exact typed refusal")
+    check(helper["snapshot"](root) == before, "Snapshot refusal modified its fixture")
+    return len(cases)
+
+
+def run(service, expected_sha, helper, verify_canonical=False):
     check, digest, exchange, snapshot = (helper[key] for key in ("check", "digest", "exchange", "snapshot"))
     service_sha = digest(service)
     check(expected_sha is None or expected_sha == service_sha, "service SHA-256 mismatch")
@@ -112,6 +158,7 @@ def run(service, expected_sha, helper):
                 "replies_before_stdin_close": 3, "clean_eof": True,
             }
         check(snapshot(root) == before, "the disposable workspace or config changed")
+        scope_refusals = verify_scope(service, config, root, env, helper) if verify_canonical else 0
 
     check(digest(service) == service_sha, "service changed during the smoke")
     return {
@@ -119,6 +166,7 @@ def run(service, expected_sha, helper):
         "granted_regular_files": len(GRANTS), "coverage": "explicitFileGrant",
         "only_granted_labels_and_permitted_manifest_bytes_reported": True,
         "fixture_unchanged": True, "observations": observations,
+        **({"canonical_scope_refusals": scope_refusals} if verify_canonical else {}),
     }
 
 
@@ -126,6 +174,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("service", type=Path, help="path to the compiled Linux relai-service")
     parser.add_argument("--sha256", help="optional expected SHA-256 of the service")
+    parser.add_argument("--canonical-boundary", action="store_true",
+                        help="also prove absence of Snapshot outside primary exact grants on canonical stdio")
     args = parser.parse_args()
     try:
         if not sys.platform.startswith("linux"):
@@ -136,7 +186,7 @@ def main():
         if args.sha256 is not None and re.fullmatch(r"[a-f0-9]{64}", args.sha256) is None:
             raise ValueError("expected SHA-256 must be lowercase hex")
         helper = runpy.run_path(str(Path(__file__).resolve().with_name("backend-smoke.py")))
-        print(json.dumps(run(service, args.sha256, helper), sort_keys=True))
+        print(json.dumps(run(service, args.sha256, helper, args.canonical_boundary), sort_keys=True))
     except (ValueError, OSError, subprocess.SubprocessError, TypeError, AttributeError, KeyError) as exc:
         print(f"Linux backend snapshot smoke failed: {exc}", file=sys.stderr)
         return 1

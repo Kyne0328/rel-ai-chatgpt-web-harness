@@ -1,6 +1,7 @@
-//! Rel.AI 1.3.0 relai_snapshot granted-file inventory and bounded manifest observation.
+//! Canonical Snapshot projection over independently issued primary file grants.
 //! A file grant cannot establish repository-wide counts, policy or Git facts.
-//! Authorization, descriptor I/O and the grant itself stay outside this module.
+//! This module never creates or widens a grant.
+use relai_read_action::{ReadGrant, ordinary};
 use serde_json::{Map, Value, json};
 use std::{
     cmp::Ordering,
@@ -8,8 +9,8 @@ use std::{
     io::{self, Read},
 };
 
-pub(crate) const NAME: &str = "relai_snapshot";
-pub(crate) const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
+pub const NAME: &str = "relai_snapshot";
+const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const PROBE_BYTES: usize = 8_000;
 const DEFAULT_ENTRIES: f64 = 3_000.0;
 const MAX_ENTRIES: f64 = 20_000.0;
@@ -37,11 +38,45 @@ fn content_label(path: &str) -> bool {
     matches!(path, "Cargo.toml" | "go.mod")
 }
 
-pub(crate) fn manifest_contents_available(paths: &BTreeSet<String>) -> bool {
+fn manifest_contents_available(paths: &BTreeSet<String>) -> bool {
     paths.iter().any(|path| content_label(path))
 }
 
-pub(crate) fn tool(manifest_contents: bool) -> Value {
+/// No catalog row is available without an explicit primary file grant.
+/// Directory and secondary Read grants are not Snapshot subjects.
+pub fn tool(grant: &ReadGrant, connector: bool) -> Option<Value> {
+    let paths = grant.paths();
+    if paths.is_empty() {
+        return None;
+    }
+    let mut tool = tool_shape(!connector && manifest_contents_available(paths));
+    tool["_meta"]["openai/toolInvocation/invoking"] = json!("Scanning repository…");
+    tool["_meta"]["openai/toolInvocation/invoked"] = json!("Repository scanned");
+    Some(tool)
+}
+
+/// Project only the same stable primary-file descriptors already authorized
+/// by Read. The staged connector keeps its existing compact result variant.
+pub fn call(
+    grant: &ReadGrant,
+    args: &Map<String, Value>,
+    connector: bool,
+) -> Result<Value, &'static str> {
+    project(
+        args,
+        grant.alias(),
+        grant.paths(),
+        !connector,
+        ordinary,
+        |path, capture| {
+            grant.with_stable_read(path, MAX_FILE_BYTES, |reader, len| {
+                text_prefix(reader, len, capture)
+            })
+        },
+    )
+}
+
+fn tool_shape(manifest_contents: bool) -> Value {
     let mut tool = json!({
         "name":NAME,"title":"Workspace Snapshot",
         "description":"Read-only inventory of explicitly granted files, with available top-level manifest names and project hints. It does not scan the workspace or report Git status, command discovery, source bytes or repository-wide totals.",
@@ -61,7 +96,7 @@ pub(crate) fn tool(manifest_contents: bool) -> Value {
     tool
 }
 
-pub(crate) struct Probe {
+struct Probe {
     text: bool,
     contents: Option<String>,
 }
@@ -69,7 +104,7 @@ pub(crate) struct Probe {
 /// Use exactly the old probe budget. The already-read prefix becomes content
 /// only when it contains the whole selected ordinary text manifest. The
 /// caller still rejects link, descriptor or metadata instability.
-pub(crate) fn text_prefix(reader: &mut dyn Read, len: u64, capture: bool) -> io::Result<Probe> {
+fn text_prefix(reader: &mut dyn Read, len: u64, capture: bool) -> io::Result<Probe> {
     let lower = len.min(PROBE_BYTES as u64) as usize;
     let mut probe = [0; PROBE_BYTES];
     reader.read_exact(&mut probe[..lower])?;
@@ -174,7 +209,7 @@ fn connector_file_list_len(files: &[&str]) -> usize {
         .count()
 }
 
-pub(crate) fn call(
+fn project(
     args: &Map<String, Value>,
     alias: &str,
     paths: &BTreeSet<String>,
@@ -298,9 +333,9 @@ pub(crate) fn call(
                 b.is_ascii_alphanumeric()
                     || matches!(b, b'_' | b'-' | b'.' | b'/' | b' ')
                     || (local_stdio && matches!(b, b'\'' | b'(' | b')'))
-            })
-                && p.split('/')
-                    .all(|part| !part.starts_with(' ') && !part.ends_with(' '))
+            }) && p
+                .split('/')
+                .all(|part| !part.starts_with(' ') && !part.ends_with(' '))
         })
     {
         files.sort_unstable_by(|a, b| {
@@ -412,7 +447,7 @@ mod tests {
             (true, false, b"x", false),
             (true, true, b"\0", false),
         ] {
-            let value = call(
+            let value = project(
                 inner(&json!({"workspace":"w","includeFiles":include})),
                 "w",
                 &grants,
@@ -462,17 +497,20 @@ mod tests {
             budget_only["structuredContent"]["observation"],
             almost_full["structuredContent"]["observation"]
         );
-        let advice = with_local_reporting(empty.clone(), true, true)["structuredContent"]
-            ["recommendedFlow"]
-            .clone();
+        let advice =
+            with_local_reporting(empty.clone(), true, true)["structuredContent"]["recommendedFlow"]
+                .clone();
         let mut example = empty;
         example["structuredContent"]["recommendedFlow"] = advice.clone();
         let needed = serde_json::to_vec(&example).unwrap().len() - overhead;
         let just_fits_advice = padded(needed);
         let advice_only = with_local_reporting(just_fits_advice, true, true);
         assert_eq!(advice_only["structuredContent"]["recommendedFlow"], advice);
-        assert!(advice_only["structuredContent"].get("budgetMultiplied").is_none());
-
+        assert!(
+            advice_only["structuredContent"]
+                .get("budgetMultiplied")
+                .is_none()
+        );
     }
 
     #[test]
@@ -485,7 +523,7 @@ mod tests {
             ".env.hidden",
         ]);
         let mut checked = Vec::new();
-        let value = call(
+        let value = project(
             inner(&json!({"workspace":"w","includeFiles":true,"maxEntries":1})),
             "w",
             &granted,
@@ -524,7 +562,7 @@ mod tests {
             (true, 5, true, old[..3].to_vec()),
         ] {
             let mut seen = Vec::new();
-            let value = call(
+            let value = project(
                 inner(&json!({"workspace":"w","includeFiles":true,"maxEntries":cap})),
                 "w",
                 &granted,
@@ -548,7 +586,7 @@ mod tests {
     #[test]
     fn numeric_fraction_and_unavailable_are_not_claimed_as_files() {
         let granted = paths(&["a.dat", "b.py", "c.rs", "z.txt"]);
-        let value = call(
+        let value = project(
             inner(&json!({"workspace":"w","includeFiles":true,"maxEntries":1.5})),
             "w",
             &granted,
@@ -591,7 +629,7 @@ mod tests {
         for local in [true, false] {
             let query = json!({"workspace":"w","maxEntries":1});
             let mut checked = vec![];
-            let result = call(
+            let result = project(
                 inner(&query),
                 "w",
                 &granted,
@@ -645,7 +683,7 @@ mod tests {
             (true, 4, false, true, prior[..2].to_vec()),
         ] {
             let mut checked = Vec::new();
-            let value = call(
+            let value = project(
                 inner(&json!({"workspace":"w","includeFiles":true,"maxEntries":cap})),
                 "w",
                 &grants,
@@ -681,7 +719,10 @@ mod tests {
                 assert!(out.get("skipped").is_none());
                 assert!(!out.to_string().contains("a.dat"));
             } else {
-                assert_eq!(out["skipped"], json!([{"path":"a.dat","reason":"binary-looking file"}]));
+                assert_eq!(
+                    out["skipped"],
+                    json!([{"path":"a.dat","reason":"binary-looking file"}])
+                );
             }
         }
     }
@@ -721,7 +762,7 @@ mod tests {
             let mut grants = paths(&old);
             grants.extend(extra.map(str::to_owned));
             let mut checked = Vec::new();
-            let out = call(
+            let out = project(
                 inner(&json!({"workspace":"w","includeFiles":true,"maxEntries":cap})),
                 "w",
                 &grants,
@@ -742,8 +783,18 @@ mod tests {
 
     #[test]
     fn complete_stdio_punctuation_order_does_not_change_candidates_or_http() {
-        let raw = ["docs-ops/a.md", "docs_ops/a (draft).md", "docs_ops/a' notes.md", "docs_ops/a_1.md"];
-        let ordered = ["docs_ops/a (draft).md", "docs_ops/a_1.md", "docs_ops/a' notes.md", "docs-ops/a.md"];
+        let raw = [
+            "docs-ops/a.md",
+            "docs_ops/a (draft).md",
+            "docs_ops/a' notes.md",
+            "docs_ops/a_1.md",
+        ];
+        let ordered = [
+            "docs_ops/a (draft).md",
+            "docs_ops/a_1.md",
+            "docs_ops/a' notes.md",
+            "docs-ops/a.md",
+        ];
         let grants = paths(&raw);
         for (local, cap, actual, expected) in [
             (true, 8, &raw[..], &ordered[..]),
@@ -752,7 +803,7 @@ mod tests {
             (true, 1, &raw[..1], &raw[..1]),
         ] {
             let mut observed = Vec::new();
-            let response = call(
+            let response = project(
                 inner(&json!({"workspace":"w","includeFiles":true,"maxEntries":cap})),
                 "w",
                 &grants,
@@ -798,7 +849,7 @@ mod tests {
             .collect();
         let granted = names.iter().cloned().collect();
         let mut checked = Vec::new();
-        let value = call(
+        let value = project(
             inner(&json!({"workspace":"w","includeFiles":true})),
             "w",
             &granted,
@@ -832,7 +883,7 @@ mod tests {
         let query = json!({"workspace":"w","includeFiles":true});
         let run = |args: &Value, local| {
             let mut checked = vec![];
-            let value = call(
+            let value = project(
                 inner(args),
                 "w",
                 &granted,
@@ -878,7 +929,7 @@ mod tests {
         for (path, names) in [("note.txt", None), ("Makefile", Some(json!(["Makefile"])))] {
             for local in [false, true] {
                 let query = json!({"workspace":"w","includeFiles":false});
-                let result = call(
+                let result = project(
                     inner(&query),
                     "w",
                     &paths(&[path]),
@@ -911,7 +962,7 @@ mod tests {
             json!({"workspace":"w","includeFiles":1}),
         ] {
             assert!(
-                call(
+                project(
                     inner(&args),
                     "w",
                     &paths(&["a.txt"]),

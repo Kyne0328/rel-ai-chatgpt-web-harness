@@ -195,6 +195,22 @@ impl<'a> ReadConnection<'a> {
                     Err(problem) => return Some(error(id, -32602, problem, None)),
                 }
             }
+            #[cfg(target_os = "linux")]
+            Some("tools/call") if params["name"] == crate::snapshot::NAME => {
+                let Some(grant) = self.grant else {
+                    return Some(error(id, -32602, "No file read grant is configured.", None));
+                };
+                let Some(args) = params["arguments"].as_object() else {
+                    return Some(error(id, -32602, "Tool arguments must be an object.", None));
+                };
+                if grant.paths().is_empty() {
+                    return Some(error(id, -32602, "Unknown tool.", None));
+                }
+                match crate::snapshot::call(grant, args, false) {
+                    Ok(value) => Some(value),
+                    Err(problem) => return Some(error(id, -32602, problem, None)),
+                }
+            }
             Some("resources/read")
                 if params["uri"]
                     .as_str()
@@ -272,7 +288,11 @@ impl<'a> ReadConnection<'a> {
                         tool["_meta"]["openai/toolInvocation/invoking"] =
                             json!("Reading repository…");
                         tool["_meta"]["openai/toolInvocation/invoked"] = json!("Repository read");
-                        vec![tool]
+                        let mut rows = Vec::with_capacity(2);
+                        #[cfg(target_os = "linux")]
+                        rows.extend(crate::snapshot::tool(grant, false));
+                        rows.push(tool);
+                        rows
                     })
                     .unwrap_or_default();
                 json!({"tools":rows})

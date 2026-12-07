@@ -14,6 +14,8 @@ const MAX_COMPOSE_STEPS: usize = 4;
 const EDIT_PLAN: &str = "relai_preview_edit_plan";
 const SNAPSHOT: &str = "relai_preview_snapshot";
 const MAX_SNAPSHOT_ENTRIES: usize = 32;
+#[cfg(target_os = "linux")]
+const WORKSPACE_NAVIGATION_MAX_BYTES: u64 = 2 * 1024 * 1024;
 const SEARCH: &str = "relai_preview_search";
 const MAX_PATTERN: usize = 400;
 const MAX_MATCHES: usize = 50;
@@ -92,7 +94,7 @@ impl ReadGrant {
                 // Tree still enforces its independent exact-read label limit.
                 self.0.stable_manifest_length(path).ok()
             } else {
-                self.0.with_stable_read(path, crate::released_snapshot::MAX_FILE_BYTES,
+                self.0.with_stable_read(path, WORKSPACE_NAVIGATION_MAX_BYTES,
                     |_, bytes| Ok(bytes)).ok()
             }
         })
@@ -106,34 +108,6 @@ impl ReadGrant {
     #[cfg(target_os = "linux")]
     pub fn released_read(&self, args: &serde_json::Map<String, Value>, connector: bool) -> Result<Value, &'static str> {
         self.0.call_files(args, connector)
-    }
-
-    #[cfg(target_os = "linux")]
-    pub(crate) fn released_snapshot_tool(&self, connector: bool) -> Value {
-        crate::released_snapshot::tool(
-            !connector && crate::released_snapshot::manifest_contents_available(self.0.paths()),
-        )
-    }
-
-    #[cfg(target_os = "linux")]
-    pub(crate) fn released_snapshot(
-        &self,
-        args: &serde_json::Map<String, Value>,
-        connector: bool,
-    ) -> Result<Value, &'static str> {
-        use crate::released_snapshot::{self, MAX_FILE_BYTES, text_prefix};
-        released_snapshot::call(
-            args,
-            self.0.alias(),
-            self.0.paths(),
-            !connector,
-            crate::released_read::ordinary,
-            |path, capture| {
-                self.0.with_stable_read(path, MAX_FILE_BYTES, |reader, len| {
-                    text_prefix(reader, len, capture)
-                })
-            },
-        )
     }
 
     #[cfg(target_os = "linux")]
@@ -396,11 +370,9 @@ impl ReadGrant {
         if !self.has_primary_grants() {
             return if connector { vec![] } else { vec![self.released_read_tool(false)] };
         }
-        let tools = vec![
-            self.released_read_tool(connector),
-            self.released_snapshot_tool(connector),
-            self.released_search_tool(connector),
-        ];
+        let mut tools = vec![self.released_read_tool(connector)];
+        tools.extend(relai_mcp::snapshot::tool(&self.0, connector));
+        tools.push(self.released_search_tool(connector));
         #[cfg(any(feature = "inspect-preview", feature = "released-rust-symbol"))]
         if !connector && let Some(path) = crate::released_symbol::local_typescript_path(self.0.paths()) {
             return tools

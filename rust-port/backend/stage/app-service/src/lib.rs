@@ -222,9 +222,6 @@ pub mod release_work;
 use relai_read_action as released_read;
 
 #[cfg(target_os = "linux")]
-mod released_snapshot;
-
-#[cfg(target_os = "linux")]
 mod released_search;
 #[cfg(target_os = "linux")]
 mod released_search_batch;
