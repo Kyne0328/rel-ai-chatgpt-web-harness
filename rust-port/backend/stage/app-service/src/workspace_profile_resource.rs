@@ -27,6 +27,11 @@ const MANIFESTS: &[&str] = &[
     "pubspec.yaml",
 ];
 
+// Callers still check their held exact file grant and ordinary path policy.
+pub(crate) fn is_fixed_manifest(path: &str) -> bool {
+    MANIFESTS.contains(&path)
+}
+
 pub(super) fn eligible_alias(alias: &str) -> bool {
     (1..=80).contains(&alias.len())
         && alias == alias.trim()

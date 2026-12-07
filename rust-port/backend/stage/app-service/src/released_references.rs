@@ -593,7 +593,7 @@ fn supported_file(source: &str, symbol: &str, mode: ObservationMode) -> Option<I
         return None;
     }
     let selected_parameter = if matches!(
-        mode, ObservationMode::LocalDefinition | ObservationMode::LocalReferences | ObservationMode::LocalHover
+        mode, ObservationMode::LocalDefinition | ObservationMode::LocalReferences | ObservationMode::LocalHover | ObservationMode::LocalTrace
     ) {
         file.items.iter().find_map(|item| match item {
             Item::Fn(function) if function.sig.ident == symbol => scalar_parameter(function),
@@ -640,7 +640,8 @@ fn supported_file(source: &str, symbol: &str, mode: ObservationMode) -> Option<I
             Visibility::Public(token) => (DeclarationVisibility::Public, token.span),
             Visibility::Restricted(restricted)
                 if (matches!(mode, ObservationMode::LocalDefinition | ObservationMode::LocalHover)
-                    || (mode == ObservationMode::LocalReferences && selected_parameter.is_some())
+                    || (matches!(mode, ObservationMode::LocalReferences | ObservationMode::LocalTrace)
+                        && selected_parameter.is_some())
                     || local_const_context)
                     && name == symbol
                     && restricted.in_token.is_none()

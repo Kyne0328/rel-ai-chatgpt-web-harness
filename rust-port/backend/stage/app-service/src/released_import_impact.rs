@@ -89,7 +89,7 @@ pub(crate) fn tool(architecture: Option<Value>) -> Value {
 pub(crate) fn typescript_tool(architecture: Option<Value>) -> Value {
     impact_tool(
         architecture,
-        "impact: report one direct first-line named ESM import (one to four distinct value bindings, optionally renamed with as), default import, or namespace import from the exact pregranted sibling .ts file. A mixed default-and-named import accepts one default and up to three distinct named value bindings. A mixed default-and-namespace import accepts two distinct local bindings and reports no namespace members. Also recognizes a first-line side-effect import as a file dependency without executing it. A named re-export (one to four distinct value bindings, optionally renamed with as) or a plain or namespace star re-export reports only a direct file dependency, not exported members. Require the literal .ts suffix, a terminating semicolon, one granted seed in paths and maxDepth:1. No type-only imports or re-exports, module resolution, graph, execution, or source excerpts.",
+        "impact: report one direct first-line named ESM import (one to four distinct value bindings, optionally renamed with as), default import, or namespace import from the exact pregranted sibling .ts file. A mixed default-and-named import accepts one default and up to three distinct named value bindings. A mixed default-and-namespace import accepts two distinct local bindings and reports no namespace members. Also recognizes a first-line side-effect import as a file dependency without executing it. A named re-export (one to four distinct value bindings, optionally renamed with as) or a plain or namespace star re-export reports only a direct file dependency, not exported members. A named import may instead start with an opening brace on line one, one named value per following line, and the exact source clause on the closing line. Require the literal .ts suffix, a terminating semicolon, one granted seed in paths and maxDepth:1. No type-only imports or re-exports, module resolution, graph, execution, or source excerpts.",
     )
 }
 
@@ -423,12 +423,54 @@ pub(crate) fn test_name(path: &str) -> bool {
             .any(|x| matches!(x, "test" | "spec"))
 }
 
+fn static_first_line(prefix: &[u8]) -> &[u8] {
+    if let Some(index) = prefix.iter().position(|byte| *byte == b'\n') {
+        let line = &prefix[..index];
+        line.strip_suffix(b"\r").unwrap_or(line)
+    } else {
+        prefix
+    }
+}
+
+fn typescript_multiline_named_import(prefix: &[u8], target_leaf: &str) -> bool {
+    if prefix.len() > PREFIX_CAP {
+        return false;
+    }
+    let Ok(prefix) = std::str::from_utf8(prefix) else { return false; };
+    let mut lines = prefix.lines();
+    if lines.next().map(trim).and_then(|open| keyword(open, "import")) != Some("{") {
+        return false;
+    }
+    let mut names = String::new();
+    let mut count = 0;
+    let mut after_comma = false;
+    for raw in lines.take(5) {
+        let line = trim(raw);
+        if let Some(close) = line.strip_prefix('}') {
+            return count > 0
+                && literal_sibling_target(close) == Some(target_leaf)
+                && typescript_named_value_list(&names, 1, None);
+        }
+        let name = trim(line.strip_suffix(',').unwrap_or(line));
+        if count == 4 || (count != 0 && !after_comma) || name.is_empty() || name.contains(',') {
+            return false;
+        }
+        if count != 0 {
+            names.push(',');
+        }
+        names.push_str(name);
+        count += 1;
+        after_comma = line.ends_with(',');
+    }
+    false
+}
+
 pub(crate) fn call(
     args: &Map<String, Value>,
     workspace: &str,
     paths: &BTreeSet<String>,
     mut stable_seed: impl FnMut(&str) -> bool,
-    mut first_line: impl FnMut(&str) -> Option<Vec<u8>>,
+    mut static_prefix: impl FnMut(&str) -> Option<Vec<u8>>,
 ) -> Result<Value, &'static str> {
     let typescript = advertises_typescript(paths);
     let refused = if typescript { TS_REFUSED } else { REFUSED };
@@ -461,7 +503,8 @@ pub(crate) fn call(
     if !stable_seed(seed) {
         return Err(refused);
     }
-    let header = first_line(importer).ok_or(refused)?;
+    let prefix = static_prefix(importer).ok_or(refused)?;
+    let header = static_first_line(&prefix);
     let leaf = names(seed).1;
     let (observation, test_basis, summary, next) = if typescript && typescript_grouped_named_clause(&header, leaf, "export") {
         (
@@ -485,7 +528,10 @@ pub(crate) fn call(
             "Review the direct file dependency. No exported members or transitive relationships were resolved.",
         )
     } else if typescript {
-        let observation = typescript_import_observation(&header, leaf).ok_or(refused)?;
+        let observation = typescript_import_observation(header, leaf)
+            .or_else(|| typescript_multiline_named_import(&prefix, leaf)
+                .then_some("multilineLiteralTypeScriptNamedImport"))
+            .ok_or(refused)?;
         (
             observation,
             "importerFilenameOnly",
@@ -1013,6 +1059,28 @@ mod tests {
             "import palette, * as colors, tint from './palette.ts';",
         ] {
             assert!(!typescript_default_and_namespace_import(header.as_bytes(), "palette.ts"), "{header}");
+        }
+    }
+
+    #[test]
+    fn typescript_multiline_import_reports_one_bounded_exact_value_edge() {
+        for text in [
+            "import {\n  pigment\n} from './palette.ts';",
+            "import {\r\n  pigment as hue,\r\n  tint,\r\n} from './palette.ts';\r\n",
+        ] {
+            assert!(typescript_multiline_named_import(text.as_bytes(), "palette.ts"));
+            assert!(!typescript_multiline_named_import(text.as_bytes(), "other.ts"));
+        }
+        for text in [
+            "import { pigment,\n  tint } from './palette.ts';",
+            "import {\n  pigment, tint\n} from './palette.ts';",
+            "import {\n  pigment\n  tint\n} from './palette.ts';",
+            "import {\n  type Pigment\n} from './palette.ts';",
+            "import {\n  pigment as hue,\n  tint as hue\n} from './palette.ts';",
+            "import {\n  pigment\n} from './palette.ts'",
+            "import {\n  pigment\n} from '../palette.ts';",
+        ] {
+            assert!(!typescript_multiline_named_import(text.as_bytes(), "palette.ts"), "{text}");
         }
     }
 

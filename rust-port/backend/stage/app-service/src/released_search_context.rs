@@ -334,7 +334,7 @@ pub(crate) fn call_multiple(
         && !args.contains_key("glob")
         && extended_auto_limit(args, MAX_BROAD_PAIR_MATCHES);
     let mut remaining = MAX_SCOPE_BYTES;
-    let inferred_pair = multi_inferred(args, granted);
+    let inferred_context = multi_inferred(args, granted);
     call_scoped(
         args,
         alias,
@@ -342,7 +342,7 @@ pub(crate) fn call_multiple(
         automatic,
         extended_auto_allowed,
         ascii_fold,
-        inferred_pair,
+        inferred_context,
         |p| {
             let before = remaining;
             let bytes = read(p, &mut remaining)?;
@@ -446,7 +446,7 @@ pub(crate) fn call(
         automatic,
         extended_auto_allowed,
         ascii_fold,
-        false,
+        inferred_context_request(args),
         |_| read.take().expect("one admitted exact file")(),
     )
 }
@@ -474,7 +474,7 @@ fn call_scoped(
     automatic: bool,
     extended_auto_allowed: bool,
     ascii_fold: bool,
-    inferred_pair: bool,
+    inferred_context: bool,
     mut read: impl FnMut(&str) -> io::Result<Vec<u8>>,
 ) -> Result<Value, &'static str> {
     if args.get("workspace").and_then(Value::as_str) != Some(alias)
@@ -509,11 +509,11 @@ fn call_scoped(
         return Err(REFUSED);
     }
     // A horizontal tab is literal in fixed grouped context. Omitted mode
-    // is allowed here only when the caller validated an ordinary exact pair.
+    // is allowed here only after the caller validated the already-held labels.
     // Folded prefixes reach this branch only after strict exact-pair
     // selection; a folded sole-file request cannot supply a prefix.
     let folded_folder = ascii_fold
-        && !inferred_pair
+        && !inferred_context
         && paths.len() == 1
         && args
             .get("glob")
@@ -521,7 +521,7 @@ fn call_scoped(
             .and_then(folder_prefix)
             .is_some();
     let allow_tab = (!ascii_fold || folded_folder)
-        && (inferred_pair || args.get("mode").and_then(Value::as_str) == Some("context"));
+        && (inferred_context || args.get("mode").and_then(Value::as_str) == Some("context"));
     let pattern = args
         .get("pattern")
         .and_then(Value::as_str)

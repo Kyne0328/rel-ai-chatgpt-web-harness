@@ -162,8 +162,14 @@ impl ReadGrant {
         crate::workspace_profile_resource::read(&self.alias, &self.paths, uri, |path| {
             // Pinned directory descriptor, ordinary regular exact-grant file,
             // bounded metadata only. The observer is never given ungranted paths.
-            linux::with_stable_read(&self.root, path, crate::released_snapshot::MAX_FILE_BYTES,
-                |_, bytes| Ok(bytes)).ok()
+            if crate::workspace_profile_resource::is_fixed_manifest(path) {
+                // Profile reports the positively observed name, not its bytes.
+                // Tree still enforces its independent exact-read label limit.
+                linux::stable_manifest_length(&self.root, path).ok()
+            } else {
+                linux::with_stable_read(&self.root, path, crate::released_snapshot::MAX_FILE_BYTES,
+                    |_, bytes| Ok(bytes)).ok()
+            }
         })
     }
 
@@ -575,24 +581,21 @@ impl ReadGrant {
         use crate::released_import_impact as impact;
         impact::call(args, &self.alias, &self.paths,
             |p| linux::with_stable_read(&self.root, p, impact::FILE_CAP, |_, _| Ok(())).is_ok(),
-            |p| self.stable_import_header(p),
+            |p| self.stable_impact_prefix(p),
         )
     }
 
     #[cfg(all(target_os = "linux", feature = "released-rust-references"))]
-    fn stable_import_header(&self, path: &str) -> Option<Vec<u8>> {
+    fn stable_impact_prefix(&self, path: &str) -> Option<Vec<u8>> {
         use crate::released_import_impact as impact;
         linux::with_stable_read(&self.root, path, impact::FILE_CAP, |reader, size| {
             let n = (size as usize).min(impact::PREFIX_CAP);
             let mut buf = vec![0; n];
             reader.read_exact(&mut buf)?;
-            if let Some(lf) = buf.iter().position(|b| *b == b'\n') {
-                buf.truncate(lf);
-                if buf.last() == Some(&b'\r') {
-                    buf.pop();
-                }
-            } else if (n as u64) != size {
-                return Err(std::io::Error::other("Bounded first line unavailable."));
+            if (n as u64) != size {
+                let end = buf.iter().rposition(|b| *b == b'\n')
+                    .ok_or_else(|| std::io::Error::other("Bounded Impact header prefix unavailable."))?;
+                buf.truncate(end + 1);
             }
             Ok(buf)
         }).ok()
@@ -1728,6 +1731,26 @@ mod linux {
 
     fn unstable() -> io::Error {
         io::Error::other("not a stable regular file within the grant limits")
+    }
+
+    pub(super) fn stable_manifest_length(root: &File, path: &str) -> io::Result<u64> {
+        // Same exact path pin, regular file, single link and openability
+        // checks as with_stable_read, without a byte-consumption callback.
+        let fd = open_at(
+            root.as_raw_fd(),
+            path.as_bytes(),
+            libc::O_PATH | libc::O_CLOEXEC,
+            NO_XDEV | NO_SYMLINKS | BENEATH,
+        )?;
+        let before = fd.metadata()?;
+        if !before.is_file() || before.nlink() != 1 {
+            return Err(unstable());
+        }
+        let file = File::open(format!("/proc/self/fd/{}", fd.as_raw_fd()))?;
+        if stable(&before) != stable(&file.metadata()?) {
+            return Err(unstable());
+        }
+        Ok(before.len())
     }
 
     pub fn with_stable_read<T>(
