@@ -31,7 +31,7 @@ pub fn load_config_and_read_grant(
     let exact_dirs = labels("REL_AI_MCP_READ_DIRECTORIES")?;
     let grant = match (env::var("REL_AI_MCP_READ_WORKSPACE"), exact_files, exact_dirs) {
         (Ok(alias), files, dirs) if files.is_some() || dirs.is_some() => {
-            Some(ReadGrant::new_for_local_stdio(&cfg, &alias, files.unwrap_or_default(), dirs.unwrap_or_default())?)
+            Some(ReadGrant::new_for_local_mcp(&cfg, &alias, files.unwrap_or_default(), dirs.unwrap_or_default())?)
         }
         (Err(env::VarError::NotPresent), None, None) => None,
         _ => return Err("Provide an owner-selected workspace and exact Read file or directory labels, or neither.".into()),

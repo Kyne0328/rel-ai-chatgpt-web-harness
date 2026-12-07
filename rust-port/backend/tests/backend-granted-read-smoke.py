@@ -54,7 +54,7 @@ def run(service, expected_sha, helper):
             ("tools/list", {}),
             ("resources/read", {"uri": uri}),
             ("tools/call", {"name": "relai_read", "arguments": {
-                "workspace": alias, "paths": [FILE], "startLine": 2, "endLine": 2,
+                "workspace": str(project), "paths": [FILE], "startLine": 2, "endLine": 2,
                 "maxBytes": 1000, "guidanceMode": "none",
             }}),
         ])
@@ -116,7 +116,7 @@ def run(service, expected_sha, helper):
         skill_env = {**env, "REL_AI_MCP_READ_PATHS": json.dumps([skill])}
         observed = exchange(service, config, root, skill_env, [
             ("tools/list", {}),
-            ("tools/call", {"name": "relai_read", "arguments": {"workspace": alias, "skill": "example"}}),
+            ("tools/call", {"name": "relai_read", "arguments": {"workspace": str(project), "skill": "example"}}),
         ])
         read_tool = next(t for t in observed["tools/list"]["tools"] if t["name"] == "relai_read")
         check(read_tool["inputSchema"]["properties"]["skill"]["type"] == "string",
@@ -173,7 +173,7 @@ def run(service, expected_sha, helper):
         del dir_env["REL_AI_MCP_READ_PATHS"]
         result = exchange(service, config, root, dir_env, [
             ("tools/list", {}),
-            ("tools/call", {"name": "relai_read", "arguments": {"workspace": alias, "paths": ["docs"], "maxEntries": 3}}),
+            ("tools/call", {"name": "relai_read", "arguments": {"workspace": str(project), "paths": ["docs"], "maxEntries": 3}}),
         ])
         check([tool["name"] for tool in result["tools/list"]["tools"]] == ["relai_read"],
               "directory-only grant unexpectedly advertised a broader tool family")
@@ -198,7 +198,7 @@ def run(service, expected_sha, helper):
         "status": "pass", "service_sha256": binary_sha, "protocol": helper["PROTOCOL"],
         "grant_workspace_count": 1, "grant_path_count": 1, "ordinary_read": True,
         "matched_line_range": [2, 2], "matched_returned_utf8_bytes": len(LINE.encode("utf-8")),
-        "bounded_large_prefix": True, "granted_project_skill": True, "secondary_read_only": True, "exact_directory_grant": True, "replies_before_stdin_close": 5, "clean_eof": True, "fixture_unchanged": True,
+        "bounded_large_prefix": True, "granted_project_skill": True, "secondary_read_only": True, "exact_directory_grant": True, "authorized_configured_path": True, "replies_before_stdin_close": 5, "clean_eof": True, "fixture_unchanged": True,
     }
 
 

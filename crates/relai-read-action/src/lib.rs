@@ -10,6 +10,8 @@ mod project_skill;
 mod sources;
 #[cfg(target_os = "linux")]
 mod stdio;
+#[cfg(target_os = "linux")]
+mod workspace_selector;
 pub use handler::{MAX_TEXT_PER_CALL, NAME, ordinary, ordinary_navigation_label};
 #[cfg(target_os = "linux")]
 pub use stdio::{ARTIFACT_PREFIX, ARTIFACT_UNAVAILABLE, StdioReadSession};
@@ -78,6 +80,8 @@ pub struct ReadGrant {
     paths: BTreeSet<String>,
     #[cfg(target_os = "linux")]
     root: std::fs::File,
+    #[cfg(target_os = "linux")]
+    workspace_selectors: workspace_selector::OwnerWorkspaceSelectors,
     #[cfg(target_os = "linux")]
     secondary: Option<sources::Sources>,
     #[cfg(target_os = "linux")]
@@ -181,6 +185,7 @@ impl ReadGrant {
                     &set,
                     qualified,
                 )?,
+                workspace_selectors: workspace_selector::OwnerWorkspaceSelectors::default(),
                 directories: None,
                 paths: set,
                 root,
@@ -213,6 +218,23 @@ impl ReadGrant {
             return Ok(selected);
         }
         Ok((&self.root, self.exact(selector)?))
+    }
+
+    /// Accept these path spellings only as names for the already-issued scope.
+    /// The host must resolve configured workspace uniqueness before supplying
+    /// this trusted configuration, never forward a request's workspace field.
+    #[cfg(target_os = "linux")]
+    pub fn with_owned_workspace_spellings(mut self, spellings: [&str; 2]) -> Self {
+        self.workspace_selectors = workspace_selector::OwnerWorkspaceSelectors::new(spellings);
+        self
+    }
+
+    #[cfg(target_os = "linux")]
+    fn admit_workspace<'a>(
+        &self,
+        requested: &'a serde_json::Map<String, Value>,
+    ) -> Option<std::borrow::Cow<'a, serde_json::Map<String, Value>>> {
+        self.workspace_selectors.admit(&self.alias, requested)
     }
 
     pub fn alias(&self) -> &str {
@@ -319,7 +341,10 @@ impl ReadGrant {
             if connector || !eligible_resource_alias(&self.alias) {
                 return Err("Project skill unavailable.");
             }
-            return project_skill::call(args, &self.alias, &self.paths, |path, max| {
+            let args = self
+                .admit_workspace(args)
+                .ok_or("Project skill unavailable.")?;
+            return project_skill::call(&args, &self.alias, &self.paths, |path, max| {
                 self.read_bounded(path, max as u64).ok()
             })
             .ok_or("Project skill unavailable.");
@@ -335,10 +360,11 @@ impl ReadGrant {
         args: &serde_json::Map<String, Value>,
         connector: bool,
     ) -> Result<Value, &'static str> {
+        let args = self.admit_workspace(args).ok_or(REFUSED)?;
         let mut budget = directory_walk::Budget::default();
         let dirs = self.directories.as_ref().filter(|_| !connector);
         let ordinary = crate::handler::call_with_directories(
-            args,
+            &args,
             &self.alias,
             self.labels(connector),
             connector,
@@ -356,7 +382,7 @@ impl ReadGrant {
             && ordinary["isError"] == true
             && ordinary["structuredContent"]["skipped"][0]["reason"] == "unavailable"
             && let Some(result) = crate::handler::capped_ranges(
-                args,
+                &args,
                 &self.alias,
                 self.labels(false),
                 |path, windows| {

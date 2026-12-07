@@ -37,3 +37,10 @@ directory descriptors and safe labels, and refuses
 unavailable or oversize policy rather than silently returning wider results.
 It does not establish installed-path parity, non-English locale parity,
 arbitrary configured workspace or secondary directory traversal, or Windows.
+
+
+A normal host can explicitly bind the configured workspace's exact path
+spellings to the existing grant at startup. A Read request resolves them to
+the already authorized alias without looking up request paths. These spellings
+neither grant paths nor grant another workspace; ambiguous contexts still
+require the alias. Unsupported spellings get a generic refusal.

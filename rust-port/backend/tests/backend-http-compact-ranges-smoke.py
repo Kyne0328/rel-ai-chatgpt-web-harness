@@ -62,8 +62,9 @@ def run(service, assets, expected_sha, require_omission, helper, transport, http
             try:
                 port = transport["ready_port"](process.stdout)
                 for number, (form, expected) in enumerate(CASES, 1):
+                    selector = str(project) if number == 2 else alias
                     result, body = http["local_call"](port, token, number, "relai_read", {
-                        "workspace": alias, "maxBytes": 1000, "guidanceMode": "compact", **form,
+                        "workspace": selector, "maxBytes": 1000, "guidanceMode": "compact", **form,
                     }, helper)
                     records = body.get("items", [])
                     check(body.get("requestedCount") == body.get("returnedCount") == len(records) == 2
@@ -87,6 +88,13 @@ def run(service, assets, expected_sha, require_omission, helper, transport, http
                           "private output exposed an unselected or ungranted fixture value")
                     bytes_returned.append([item["returnedBytes"] for item in records])
                     empty_skipped_absent.append(omitted)
+                for number, selector in enumerate([str(root / "home"), str(root / "unconfigured")], 10):
+                    http["local_call"](port, token, number, "relai_read", {
+                        "workspace": selector, "paths": [SMALL]
+                    }, helper, expected_error=(-32602, "Read denied or file unavailable."))
+                http["local_call"](port, "a" * 64 if token != "a" * 64 else "b" * 64, 12, "relai_read", {
+                    "workspace": str(project), "paths": [SMALL],
+                }, helper, expected_error=(-32001, "Unauthorized"), expected_status=401)
                 process.stdin.close()
                 check(process.wait(timeout=TIMEOUT) == 0, "managed service did not exit cleanly at stdin EOF")
                 check(not process.stdout.read(1) and not process.stderr.read(1), "unexpected output after ready")
@@ -98,7 +106,7 @@ def run(service, assets, expected_sha, require_omission, helper, transport, http
     check(digest(service) == service_sha, "service changed during the smoke")
     return {
         "status": "pass", "service_sha256": service_sha, "protocol": helper["PROTOCOL"],
-        "positive_authorized_posts": 2, "response_drained_socket_eofs": 2, "granted_regular_files": 2,
+        "positive_authorized_posts": 2, "private_denied_posts": 3, "response_drained_socket_eofs": 5, "authorized_configured_path": True, "granted_regular_files": 2,
         "selected_crlf_utf8_bytes_in_request_order": bytes_returned, "line_start_defaults_verified": True,
         "compact_hint_only_on_large_file": True, "full_file_digests_matched": True,
         "empty_skipped_absent": empty_skipped_absent, "fixture_unchanged": True, "managed_clean_eof": True,

@@ -28,7 +28,7 @@ TIMEOUT = 8
 RESPONSE_LIMIT = 128 * 1024
 
 
-def local_call(port, bearer, number, tool, arguments, helper):
+def local_call(port, bearer, number, tool, arguments, helper, *, expected_error=None, expected_status=200):
     check = helper["check"]
     host = f"127.0.0.1:{port}"
     body = helper["frame"](number, "tools/call", {"name": tool, "arguments": arguments})
@@ -55,8 +55,8 @@ def local_call(port, bearer, number, tool, arguments, helper):
             check(len(data) <= RESPONSE_LIMIT, f"{tool} local response exceeded the fixture limit")
     headers, split, payload = bytes(data).partition(b"\r\n\r\n")
     metadata = headers.split(b"\r\n")
-    check(bool(split) and metadata[0].split(b" ", 2)[:2] == [b"HTTP/1.1", b"200"],
-          f"{tool} did not return ordinary HTTP 200")
+    check(bool(split) and metadata[0].split(b" ", 2)[:2] == [b"HTTP/1.1", str(expected_status).encode()],
+          f"{tool} did not return HTTP {expected_status}")
     fields = {}
     for row in metadata[1:]:
         key, colon, value = row.partition(b":")
@@ -71,6 +71,12 @@ def local_call(port, bearer, number, tool, arguments, helper):
         envelope = json.loads(payload)
     except (UnicodeError, ValueError):
         raise ValueError(f"{tool} returned malformed JSON") from None
+    if expected_error is not None:
+        expected_id = number if expected_status == 200 else None
+        check(envelope == {"jsonrpc": "2.0", "id": expected_id,
+                           "error": {"code": expected_error[0], "message": expected_error[1]}},
+              f"{tool} did not return a private generic authorization failure")
+        return envelope
     check(isinstance(envelope, dict) and envelope.get("jsonrpc") == "2.0"
           and type(envelope.get("id")) is int and envelope["id"] == number and "error" not in envelope
           and isinstance(envelope.get("result"), dict), f"{tool} did not return matching JSON-RPC success")

@@ -247,3 +247,58 @@ fn explicitly_granted_live_directory_obeys_policy_without_granting_file_bytes() 
         .is_err()
     );
 }
+
+#[test]
+fn owned_path_names_select_the_pinned_grant_and_never_widen_it() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("configured");
+    let unrelated = d.path().join("not granted");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(&unrelated).unwrap();
+    fs::write(root.join("note.txt"), "catalog entry").unwrap();
+    fs::write(root.join("sibling.txt"), "not granted").unwrap();
+    fs::write(unrelated.join("note.txt"), "unrelated file").unwrap();
+
+    let configured = root.to_str().unwrap();
+    let grant = ReadGrant::new("owned", &root, vec!["note.txt".into()])
+        .unwrap()
+        .with_owned_workspace_spellings([configured, ""]);
+    let admitted = json!({"workspace":configured,"paths":["note.txt"]});
+    for connector in [false, true] {
+        let response = grant
+            .call(admitted.as_object().unwrap(), connector)
+            .unwrap();
+        assert_eq!(response["structuredContent"]["workspace"], "owned");
+        assert_eq!(
+            response["structuredContent"]["items"][0]["content"],
+            "catalog entry"
+        );
+        assert!(!response.to_string().contains(configured));
+        let neighbor = json!({"workspace":configured,"paths":["sibling.txt"]});
+        assert!(
+            grant
+                .call(neighbor.as_object().unwrap(), connector)
+                .is_err()
+        );
+        for other in [unrelated.clone(), d.path().join("unavailable")] {
+            let denied = json!({"workspace":other,"paths":["note.txt"]});
+            assert_eq!(
+                grant.call(denied.as_object().unwrap(), connector),
+                Err("Read denied or file unavailable.")
+            );
+        }
+    }
+    let mut connection = relai_read_action::StdioReadSession::new(&grant);
+    let request = json!({"workspace":configured,"paths":["note.txt"],"asResource":true});
+    let result = connection.call(request.as_object().unwrap()).unwrap();
+    assert_eq!(result["structuredContent"]["workspace"], "owned");
+    let uri = result["structuredContent"]["resourceLink"]["uri"]
+        .as_str()
+        .unwrap();
+    assert!(connection.redeem(uri).is_ok());
+    let denied = json!({"workspace":unrelated,"paths":["note.txt"],"asResource":true});
+    assert_eq!(
+        connection.call(denied.as_object().unwrap()),
+        Err("File resource unavailable.")
+    );
+}

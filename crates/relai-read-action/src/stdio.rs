@@ -327,8 +327,12 @@ impl<'grant> StdioReadSession<'grant> {
     }
     pub fn call(&mut self, args: &Map<String, Value>) -> Result<Value, &'static str> {
         if !args.contains_key("skill") && args.get("asResource") == Some(&Value::Bool(true)) {
+            let args = self
+                .grant
+                .admit_workspace(args)
+                .ok_or(ARTIFACT_UNAVAILABLE)?;
             self.ledger
-                .issue(self.grant, args)
+                .issue(self.grant, &args)
                 .ok_or(ARTIFACT_UNAVAILABLE)
         } else {
             self.grant.call(args, false)
