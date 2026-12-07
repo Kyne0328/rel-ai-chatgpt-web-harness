@@ -11,6 +11,9 @@ import { PRINCIPAL_KIND } from './mcp/contracts.ts';
 
 const VERSION = 1;
 const PROC_ROOT = '/proc/self/fd';
+const PROC_FDINFO = '/proc/self/fdinfo';
+const MAX_DEPTH = 8;
+const MAX_PATH = 512;
 const BASE = fileURLToPath(new URL('../bin/relai-native/linux-x64/', import.meta.url));
 const BINARY = path.join(BASE, 'relai-mcp-read');
 const MANIFEST = path.join(BASE, 'manifest.json');
@@ -167,17 +170,23 @@ function boundedReadShape(workspace, args, request, context) {
     || args.byteOffset !== undefined || args.ranges !== undefined
     || !Array.isArray(args.paths) || args.paths.length !== 1
     || typeof args.paths[0] !== 'string') return null;
-  const leaf = args.paths[0];
-  // A root-level exact ordinary name needs no traversal and no sensitive-path
-  // exception on either side of the descriptor boundary.
-  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(leaf)
-    || classifySensitivePath(leaf).sensitive) return null;
+  const label = args.paths[0];
+  if (label.length > MAX_PATH) return null;
+  const parts = label.split('/');
+  if (parts.length > MAX_DEPTH || parts.some(part => !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(part))) return null;
+  // No lexical normalization, traversal, or sensitive-path exception is
+  // delegated. Each exact root-relative prefix must be ordinary as well.
+  let prefix = '';
+  for (const part of parts) {
+    prefix = prefix ? `${prefix}/${part}` : part;
+    if (classifySensitivePath(prefix).sensitive) return null;
+  }
   const { startLine, endLine, maxBytes } = args;
   if (![startLine, endLine, maxBytes].every(Number.isSafeInteger)
     || startLine < 1 || endLine < startLine || endLine > 10_000_000
     || endLine - startLine + 1 > 256 || maxBytes < 1000 || maxBytes > 16_384
     || request.maxBytes !== maxBytes) return null;
-  return { leaf, startLine, endLine, maxBytes };
+  return { label, parts, startLine, endLine, maxBytes };
 }
 
 function runHelper(helper, source, request, signal, deadline) {
@@ -238,11 +247,87 @@ function fileItem(parcel, shape, stat) {
     || r.lineRange.endLine !== (shape.startLine > r.lineCount ? shape.startLine - 1 : Math.min(shape.endLine, r.lineCount))
     || (shape.startLine > r.lineCount && (r.returnedBytes !== 0 || r.truncated))) throw generic();
   return {
-    type: 'file', path: shape.leaf, sha256: r.sha256, bytes: r.bytes, returnedBytes: r.returnedBytes,
+    type: 'file', path: shape.label, sha256: r.sha256, bytes: r.bytes, returnedBytes: r.returnedBytes,
     lineCount: r.lineCount, truncated: r.truncated,
     ...(r.truncated ? { hint: `Content truncated. Re-call relai_read with startLine/endLine (file has ${r.lineCount} lines).` } : {}),
     lineRange: r.lineRange, content: r.content
   };
+}
+
+function sameDirectory(a, b) {
+  return a.isDirectory() && b.isDirectory() && sameInode(a, b)
+    && a.mode === b.mode && a.uid === b.uid && a.gid === b.gid;
+}
+
+function assertLive(context) {
+  if (context.signal?.aborted || (context.deadlineAtMs > 0 && Date.now() >= context.deadlineAtMs)) throw generic();
+}
+
+async function mountIdentity(handle) {
+  // Linux dev/inode alone cannot detect a same-device bind mount. Only
+  // inspect kernel fd metadata for this held handle (never source bytes).
+  const info = await open(`${PROC_FDINFO}/${handle.fd}`, RO | O_NOFOLLOW);
+  try {
+    const buffer = Buffer.alloc(1024);
+    const { bytesRead } = await info.read(buffer, 0, buffer.length, 0);
+    const ids = buffer.subarray(0, bytesRead).toString('ascii').split('\n')
+      .filter(line => line.startsWith('mnt_id:')).map(line => line.slice(7).trim());
+    if (ids.length !== 1 || !/^[0-9]{1,20}$/.test(ids[0])) throw generic();
+    return ids[0];
+  } finally {
+    await info.close();
+  }
+}
+
+async function pinNestedParents(root, dirs, parts, rootBefore, mount, context) {
+  let parent = root;
+  for (const part of parts.slice(0, -1)) {
+    assertLive(context);
+    // A single previously checked component relative to a held dir fd.
+    const entry = `${PROC_ROOT}/${parent.fd}/${part}`;
+    const handle = await open(entry, PIN | O_DIRECTORY);
+    // Register the handle before awaiting validation so failure closes it.
+    const next = { entry, handle, observed: null };
+    dirs.push(next);
+    const mounted = await handle.stat(statOptions);
+    if (mounted.dev !== rootBefore.dev || !sameDirectory(mounted, await fs.promises.lstat(entry, statOptions))
+      || await mountIdentity(handle) !== mount) throw generic();
+    next.observed = mounted;
+    parent = handle;
+  }
+  return parent;
+}
+
+async function assertCurrentNamespace(workspace, canonicalRoot, rootBefore, root, dirs, entry, absolute, observed, mount, context) {
+  assertLive(context);
+  if (fs.realpathSync.native(workspace.path) !== canonicalRoot
+    || !sameDirectory(rootBefore, await root.stat(statOptions))
+    || !sameDirectory(rootBefore, await fs.promises.stat(canonicalRoot, statOptions))) throw generic();
+  for (const dir of dirs) {
+    assertLive(context);
+    // Check the current namespace for each held parent, including mounts
+    // which might have been attached while the Rust process was running.
+    const current = await open(dir.entry, PIN | O_DIRECTORY);
+    try {
+      if (!sameDirectory(dir.observed, await dir.handle.stat(statOptions))
+        || !sameDirectory(dir.observed, await current.stat(statOptions))
+        || await mountIdentity(current) !== mount) throw generic();
+    } finally {
+      await current.close();
+    }
+  }
+  if (!sameFile(observed, await fs.promises.lstat(entry, statOptions))
+    || !sameFile(observed, await fs.promises.lstat(absolute, statOptions))) throw generic();
+  if (mount !== null) {
+    const current = await open(entry, PIN);
+    try {
+      if (!sameFile(observed, await current.stat(statOptions))
+        || await mountIdentity(current) !== mount) throw generic();
+    } finally {
+      await current.close();
+    }
+  }
+  assertLive(context);
 }
 
 /** A null return means excluded before native admission, not native failure. */
@@ -251,50 +336,54 @@ async function readAdmittedNativeOrdinaryFile(workspace, config, args, request, 
   // The optional broad direct-filesystem write mode makes configured roots
   // insufficient to rule out package writes. Preserve the legacy reader.
   if (!shape || startupPackage.state === 'absent' || config?.projectAccess?.directFilesystem === true) return null;
-  const stats = { bigint: true };
   let root, pinned, source, helper;
+  const dirs = [];
   let ownsSlot = false;
   try {
-    if (startupPackage.state !== 'pinned' || context.signal?.aborted || active >= MAX_ACTIVE) throw generic();
+    if (startupPackage.state !== 'pinned' || active >= MAX_ACTIVE) throw generic();
+    assertLive(context);
     active++;
     ownsSlot = true;
 
-    // Re-run the original path/sensitive gate for exactly the one leaf.
-    // No user-based path transformation or native path reconstruction.
+    // Re-run the existing configured-source/path gate before handing a
+    // descriptor to Rust. Already-excluded legacy shapes are untouched.
     const canonicalRoot = fs.realpathSync.native(workspace.path);
-    const rootBefore = fs.statSync(canonicalRoot, stats);
-    const safe = resolveAdmittedPath(shape.leaf);
-    const absolute = path.join(canonicalRoot, shape.leaf);
-    if (!safe.primarySource || safe.sourceNumber !== 1 || safe.relativePath !== shape.leaf
+    const rootBefore = fs.statSync(canonicalRoot, statOptions);
+    const safe = resolveAdmittedPath(shape.label);
+    const absolute = path.join(canonicalRoot, ...shape.parts);
+    if (!safe.primarySource || safe.sourceNumber !== 1 || safe.relativePath !== shape.label
       || safe.absolutePath !== absolute || safe.realPath !== absolute) return null;
+    const expected = fs.lstatSync(absolute, statOptions);
+    if (expected.isSymbolicLink()) throw generic();
+    if (!regular(expected, MAX_FILE)) return null;
+
     root = await open(canonicalRoot, PIN | O_DIRECTORY);
-    if (!sameInode(rootBefore, await root.stat(stats))
-      || !sameInode(rootBefore, await fs.promises.stat(workspace.path, stats))) throw generic();
-    const entry = `${PROC_ROOT}/${root.fd}/${shape.leaf}`;
-    // Use O_PATH to inspect without opening a substituted FIFO or device
-    // for I/O. Reopening the pinned, validated regular fd cannot follow a
-    // caller path. The owner opens it once and never reads its data.
+    if (!sameDirectory(rootBefore, await root.stat(statOptions))
+      || !sameDirectory(rootBefore, await fs.promises.stat(workspace.path, statOptions))) throw generic();
+    const mount = shape.parts.length > 1 ? await mountIdentity(root) : null;
+    const parent = await pinNestedParents(root, dirs, shape.parts, rootBefore, mount, context);
+    const entry = `${PROC_ROOT}/${parent.fd}/${shape.parts.at(-1)}`;
+    // Validate the exact non-link inode without opening an unexpected device or
+    // FIFO. After admission, a path/identity change cannot go to the JS reader.
     pinned = await open(entry, PIN);
-    const observed = await pinned.stat(stats);
-    if (!regular(observed, MAX_FILE)) return null;
-    if (!sameFile(observed, await fs.promises.lstat(absolute, stats))) throw generic();
+    const observed = await pinned.stat(statOptions);
+    if (!sameFile(expected, observed)
+      || (mount !== null && (observed.dev !== rootBefore.dev || await mountIdentity(pinned) !== mount))) throw generic();
     source = await open(`${PROC_ROOT}/${pinned.fd}`, RO);
-    if (!sameFile(observed, await source.stat(stats))) throw generic();
+    if (!sameFile(observed, await source.stat(statOptions))
+      || (mount !== null && await mountIdentity(source) !== mount)) throw generic();
     helper = await verifyPackagedHelper(config);
+    await assertCurrentNamespace(workspace, canonicalRoot, rootBefore, root, dirs, entry, absolute, observed, mount, context);
     const { startLine, endLine, maxBytes } = shape;
     const parcel = await runHelper(helper, source, { version: VERSION, startLine, endLine, maxBytes },
       context.signal, Number(context.deadlineAtMs) || 0);
-    if (context.signal?.aborted || (context.deadlineAtMs > 0 && Date.now() >= context.deadlineAtMs)
-      || fs.realpathSync.native(workspace.path) !== canonicalRoot
-      || !sameInode(rootBefore, await fs.promises.stat(canonicalRoot, stats))
-      || !sameFile(observed, await source.stat(stats))
-      || !sameFile(observed, await fs.promises.lstat(entry, stats))
-      || !sameFile(observed, await fs.promises.lstat(absolute, stats))) throw generic();
+    if (!sameFile(observed, await source.stat(statOptions))) throw generic();
+    await assertCurrentNamespace(workspace, canonicalRoot, rootBefore, root, dirs, entry, absolute, observed, mount, context);
     return { item: fileItem(parcel, shape, observed) };
   } catch {
-    return { skipped: { path: shape.leaf, reason: generic().message } };
+    return { skipped: { path: shape.label, reason: generic().message } };
   } finally {
-    await Promise.allSettled([helper, source, pinned, root].filter(Boolean).map(handle => handle.close()));
+    await Promise.allSettled([helper, source, pinned, ...dirs.map(dir => dir.handle), root].filter(Boolean).map(handle => handle.close()));
     if (ownsSlot) active--;
   }
 }

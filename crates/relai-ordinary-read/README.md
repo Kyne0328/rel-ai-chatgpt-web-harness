@@ -6,9 +6,11 @@ Linux x64 npm candidate can also use the fixed `relai-mcp-read` helper:
 the existing local stdio host authorizes the workspace and passes one
 already-opened read-only descriptor. The helper accepts no file paths.
 
-The installed path applies only to one root-level ordinary file with an
+The installed path applies only to one ordinary file in the configured primary
+workspace, with at most eight portable relative path components and an
 explicit bounded line range and `guidanceMode: "none"`. The host does not
-retry a failed native read with JavaScript. Other forms, including HTTP,
+retry a failed native read with JavaScript. The host will not hand off
+files reached through symlinks or mount changes. Other forms, including HTTP,
 stay with their existing owner. This is not full `relai_read` migration.
 
 To build a local npm candidate from the repository root on Linux x64:

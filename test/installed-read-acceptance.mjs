@@ -1,0 +1,142 @@
+// Linux x64, from the repository root:
+//   npm install --offline --ignore-scripts --prefix "$THROWAWAY_PREFIX" "$TARBALL" [audited local dependencies]
+//   node test/installed-read-acceptance.mjs "$THROWAWAY_PREFIX" "$TARBALL" "$TARBALL_SHA256" "$HELPER_SHA256"
+// For the ordinary package built without a native helper, use --no-native in place of HELPER_SHA256.
+// This test only reads the installed package; it creates and owns its separate fixture profile.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import readline from 'node:readline';
+import { createHash } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { mcpBody } from './helpers/http-mcp.mjs';
+
+const [prefixArg, archive, packageSha256, helperProof, ...extra] = process.argv.slice(2);
+const noNative = helperProof === '--no-native';
+const helperSha256 = noNative ? null : helperProof;
+assert(!extra.length && [prefixArg, archive].every(value => value && path.isAbsolute(value)),
+  'supply absolute throwaway npm prefix and local tgz, then expected tgz and helper SHA-256');
+assert(/^[a-f0-9]{64}$/.test(packageSha256) && (noNative || /^[a-f0-9]{64}$/.test(helperSha256)));
+assert(process.platform === 'linux' && process.arch === 'x64', 'this native acceptance targets Linux x64');
+
+const prefix = fs.realpathSync(prefixArg);
+const modules = path.join(prefix, 'node_modules');
+const packageRoot = path.join(modules, 'rel-ai-mcp');
+const entry = path.join(modules, '.bin', 'rel-ai-mcp');
+const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+const sha256 = createHash('sha256'), sha512 = createHash('sha512');
+for await (const bytes of fs.createReadStream(archive)) { sha256.update(bytes); sha512.update(bytes); }
+assert.equal(sha256.digest('hex'), packageSha256, 'candidate tar digest mismatch');
+const lock = JSON.parse(fs.readFileSync(path.join(modules, '.package-lock.json')));
+const installed = lock.packages['node_modules/rel-ai-mcp'];
+assert(installed?.resolved?.startsWith('file:') && !installed.link, 'not a local archive npm install');
+assert.equal(installed.integrity, 'sha512-' + sha512.digest('base64'), 'npm installed archive integrity mismatch');
+assert(fs.lstatSync(entry).isSymbolicLink(), 'use the default npm launcher');
+assert.equal(fs.realpathSync(entry), path.join(packageRoot, 'bin', 'rel-ai-mcp.js'));
+const helper = path.join(packageRoot, 'bin', 'relai-native', 'linux-x64', 'relai-mcp-read');
+const manifestPath = path.join(path.dirname(helper), 'manifest.json');
+assert(fs.lstatSync(path.join(packageRoot, 'src', 'server.runtime.js')).isFile(), 'installed JavaScript server entry missing');
+assert(!fs.lstatSync(path.join(packageRoot, 'src', 'server.ts'), { throwIfNoEntry:false }), 'raw server.ts was packaged');
+const helperStat = fs.lstatSync(helper, { bigint:true, throwIfNoEntry:false });
+if (noNative) {
+  assert(!helperStat && !fs.lstatSync(manifestPath, { throwIfNoEntry:false }), 'ordinary build unexpectedly carries a native helper');
+} else {
+  assert(helperStat?.isFile() && (helperStat.mode & 0o111n) !== 0n);
+  assert.equal(digest(fs.readFileSync(helper)), helperSha256, 'installed helper digest mismatch');
+  assert.deepEqual(JSON.parse(fs.readFileSync(manifestPath)), {
+    schemaVersion:1, platform:'linux', arch:'x64', binary:'relai-mcp-read',
+    protocol:1, sha256:helperSha256, size:Number(helperStat.size),
+  });
+}
+
+const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-installed-read-'));
+let child, timer, closed;
+try {
+  const home = path.join(fixture, 'home'), project = path.join(fixture, 'project');
+  const config = path.join(fixture, 'config.json'), state = path.join(fixture, 'state');
+  for (const dir of [home, project, state]) fs.mkdirSync(dir, { mode:0o700 });
+  fs.writeFileSync(config, JSON.stringify({ version:7, stateDir:state,
+    telemetry:{ usageReportingEnabled:false, diagnosticsEnabled:false, endpoint:'' },
+    workspaces:{ acceptance:{ path:project, commands:{}, testCommands:{} } } }), { mode:0o600 });
+  const cases = [
+    { file:'notes.txt', lines:['first uninterpreted line', 'Installed fixture café 雪', 'last uninterpreted line'] },
+    { file:'notes/guides/field/manual/chapter/appendix/examples/section.txt',
+      lines:['unselected nested introduction', 'Nested fixture niño 山', 'unselected nested conclusion'] },
+  ].slice(0,noNative ? 1 : 2).map(({ file, lines }) => ({ file, text:lines.join('\r\n') + '\r\n', line:lines[1] + '\r\n' }));
+  for (const { file, text } of cases) {
+    const dest = path.join(project, file);
+    fs.mkdirSync(path.dirname(dest), { mode:0o700, recursive:true });
+    fs.writeFileSync(dest, text, { mode:0o600 });
+  }
+  child = spawn(entry, [], { cwd:fixture, shell:false, stdio:['pipe','pipe','pipe'], env:{
+    HOME:home, TMPDIR:fixture, LC_ALL:'C', PATH:path.dirname(process.execPath) + ':/usr/bin:/bin',
+    REL_AI_MCP_CONFIG:config, REL_AI_MCP_STATE_DIR:state, REL_AI_MCP_ISOLATED:'1',
+    REL_AI_MCP_DISABLE_UPDATE_CHECK:'1', REL_AI_REDUCED_BACKGROUND_WORK:'1', NODE_DEBUG:'child_process',
+  } });
+  timer = setTimeout(() => child.kill('SIGKILL'), 40000);
+  closed = new Promise(resolve => {
+    child.once('error', error => resolve(error.code));
+    child.once('close', status => resolve(status));
+  });
+  child.stdin.on('error', () => {});
+  const observations = [];
+  const launch = new RegExp(`^\\s*file: '(/proc/${child.pid}/fd/[0-9]+)',?$`);
+  const diagnostics = readline.createInterface({ input:child.stderr });
+  diagnostics.on('line', line => {
+    const match = launch.exec(line);
+    if (!match) return;
+    if (noNative) { observations.push(false); return; }
+    let fd;
+    try {
+      // Inspect only the held executable descriptor of our own installed child.
+      fd = fs.openSync(match[1], fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+      const st = fs.fstatSync(fd, { bigint:true });
+      observations.push(st.isFile() && st.ino === helperStat.ino && st.dev === helperStat.dev
+        && st.size === helperStat.size && digest(fs.readFileSync(fd)) === helperSha256);
+    } catch { observations.push(false); }
+    finally { if (fd !== undefined) fs.closeSync(fd); }
+  });
+  const lines = readline.createInterface({ input:child.stdout })[Symbol.asyncIterator]();
+  async function rpc(id, method, params = {}) {
+    child.stdin.write(mcpBody(id, method, params) + '\n');
+    for (;;) {
+      const { value, done } = await lines.next();
+      assert(!done, `installed stdio closed before ${method}`);
+      if (!value.trim()) continue;
+      assert(value.length <= 2*1024*1024,'oversized installed STDIO frame');
+      const message = JSON.parse(value);
+      if (message.id === id) return message;
+    }
+  }
+  assert((await rpc(1, 'server/discover')).result?.capabilities?.tools);
+  for (const [index, expected] of cases.entries()) {
+    const reply = await rpc(index + 2, 'tools/call', { name:'relai_read', arguments:{
+      workspace:'acceptance', paths:[expected.file], startLine:2, endLine:2, maxBytes:1000, guidanceMode:'none',
+    } });
+    assert(!reply.error && reply.result?.isError === false);
+    const result = reply.result.structuredContent;
+    assert.equal(result.ok, true);
+    assert.deepEqual([result.workspace, result.requestedCount, result.returnedCount, result.skipped], ['acceptance',1,1,[]]);
+    assert.deepEqual(result.items, [{
+      type:'file', path:expected.file, sha256:digest(expected.text), bytes:Buffer.byteLength(expected.text),
+      returnedBytes:Buffer.byteLength(expected.line), lineCount:4, truncated:false,
+      lineRange:{ startLine:2, endLine:2, totalLines:4 }, content:expected.line,
+    }]);
+    assert.deepEqual(observations, noNative ? [] : Array(index + 1).fill(true), 'exact installed Rust helper was not observed once for this call');
+  }
+  child.stdin.end();
+  assert.equal(await closed, 0, 'installed default did not shut down cleanly');
+  assert.deepEqual(observations, noNative ? [] : cases.map(() => true), 'unexpected native spawn before EOF');
+  for (const { file, text } of cases) assert.equal(fs.readFileSync(path.join(project, file), 'utf8'), text);
+  console.log(JSON.stringify({ status:'pass', scope:'local npm-installed bounded Read only', packageSha256,
+    helperSha256, compiledJavaScriptEntrypoint:true, nativeHelperPresent:!noNative,
+    paths:cases.map(row => row.file), sameDefaultStdioProcess:true, liveRustDispatches:observations.length }));
+} finally {
+  clearTimeout(timer);
+  if (child && child.exitCode === null && child.signalCode === null) {
+    child.kill('SIGKILL');
+    await closed;
+  }
+  fs.rmSync(fixture, { recursive:true, force:true });
+}
