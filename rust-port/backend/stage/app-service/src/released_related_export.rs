@@ -14,24 +14,27 @@ pub(crate) fn tool(base: Value) -> Value {
     related_tool(
         base,
         "related: find an exact named export function header (synchronous or async) and its literal named import (including a single as alias) in the two pregranted sibling JS files. A single exported scalar const, or a named function with a bounded multiline header or import, returns locations only without initializer, signature, or import text. No repository ranking, graph, body excerpts, or binding resolution.",
+        false,
     )
 }
 
 pub(crate) fn typescript_tool(base: Value) -> Value {
     related_tool(
         base,
-        "related: locate a plain exported function with explicit primitive TypeScript types in a first-line or bounded multiline header (async functions require a literal Promise of a primitive or void return annotation), a first-line const arrow function with the same explicit primitive types, an explicitly typed integer or boolean const, or a bounded plain enum, and its matching named import from the exact sibling .ts file, either on the first line or in one bounded multiline statement with at most four one-per-line value names. A first-line exported primitive type alias and an exact first-line named type-only import are also supported. Returns only the two file and line locations, without signatures, snippets, module resolution, or execution.",
+        "related: locate a plain exported function with explicit primitive TypeScript types in a first-line or bounded multiline header (async functions require a literal Promise of a primitive or void return annotation), a first-line const arrow function with the same explicit primitive types, an explicitly typed integer or boolean const, or a bounded plain enum, and its matching named import from the exact sibling .ts file, either on the first line or in one bounded multiline statement with at most four one-per-line value names. A first-line exported primitive type alias or a bounded plain interface with primitive fields also supports an exact first-line named type-only import. Conventional capitalized names are supported for this interface workflow. Returns only the two file and line locations, without signatures, snippets, module resolution, or execution.",
+        true,
     )
 }
 
-fn related_tool(mut base: Value, description: &str) -> Value {
+fn related_tool(mut base: Value, description: &str, typescript: bool) -> Value {
     let old = base["inputSchema"].clone();
     let mut fields = old["properties"].clone();
     if let Some(actions) = fields["action"]["enum"].as_array_mut() {
         actions.push(json!(ACTION));
     }
+    let symbol_pattern = if typescript { "^[A-Za-z][A-Za-z0-9]*$" } else { "^[a-z][a-z0-9]*$" };
     fields["symbol"] =
-        json!({"type":"string","minLength":3,"maxLength":64,"pattern":"^[a-z][a-z0-9]*$"});
+        json!({"type":"string","minLength":3,"maxLength":64,"pattern":symbol_pattern});
     let related_schema = json!({
         "type":"object","additionalProperties":false,"required":["workspace","action","symbol"],
         "properties":{"workspace":fields["workspace"],
@@ -55,6 +58,13 @@ fn query(name: &str) -> bool {
         && name
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+}
+
+fn typescript_interface_query(name: &str) -> bool {
+    (3..=64).contains(&name.len())
+        && pair::identifier(name)
+        && name.as_bytes()[0].is_ascii_alphabetic()
+        && name.bytes().all(|byte| byte.is_ascii_alphanumeric())
 }
 
 fn trimmed(bytes: &[u8]) -> Option<&str> {
@@ -469,6 +479,10 @@ fn typescript_primitive_alias_import_line(
     if !typescript_primitive_type_alias(declaration, symbol) {
         return None;
     }
+    typescript_named_type_import(importer, target_leaf, symbol)
+}
+
+fn typescript_named_type_import(importer: &[u8], target_leaf: &str, symbol: &str) -> Option<u32> {
     let statement = trimmed(importer)?.strip_prefix("import")?;
     if !statement.starts_with([' ', '\t']) {
         return None;
@@ -481,6 +495,61 @@ fn typescript_primitive_alias_import_line(
     // literal test. This branch is not available for value declarations.
     let named = format!("import{statement}");
     matches_named_import(&named, target_leaf, symbol).then_some(1)
+}
+
+fn typescript_primitive_interface(prefix: &[u8], symbol: &str) -> bool {
+    if prefix.len() > pair::PREFIX_CAP {
+        return false;
+    }
+    let Ok(prefix) = std::str::from_utf8(prefix) else { return false; };
+    let mut lines = prefix.lines();
+    let Some(open) = lines.next()
+        .map(|line| line.trim_matches([' ', '\t']))
+        .and_then(|line| line.strip_prefix("export interface "))
+        .and_then(|line| line.strip_prefix(symbol))
+        .and_then(|rest| rest.trim_start_matches([' ', '\t']).strip_prefix('{'))
+    else {
+        return false;
+    };
+    let mut fields = String::new();
+    for line in std::iter::once(open).chain(lines.take(5)) {
+        if let Some((inside, tail)) = line.split_once('}') {
+            if !matches!(tail.trim_matches([' ', '\t']), "" | ";") {
+                return false;
+            }
+            fields.push_str(inside);
+            let fields = fields.trim_matches([' ', '\t']);
+            let fields = fields.strip_suffix(';').unwrap_or(fields);
+            let mut seen = BTreeSet::new();
+            return fields.split(';').all(|field| {
+                let field = field.trim_matches([' ', '\t']);
+                let field = field.strip_prefix("readonly")
+                    .filter(|rest| rest.starts_with([' ', '\t']))
+                    .map(|rest| rest.trim_start_matches([' ', '\t']))
+                    .unwrap_or(field);
+                let Some((name, kind)) = field.split_once(':') else { return false; };
+                let name = name.trim_matches([' ', '\t']);
+                let name = name.strip_suffix('?').unwrap_or(name).trim_end_matches([' ', '\t']);
+                let kind = kind.trim_matches([' ', '\t']);
+                seen.len() < 4
+                    && pair::identifier(name)
+                    && seen.insert(name)
+                    && matches!(kind, "number" | "string" | "boolean" | "bigint" | "symbol")
+            });
+        }
+        fields.push_str(line);
+        fields.push(' ');
+    }
+    false
+}
+
+fn typescript_interface_import_line(
+    declaration: &[u8], importer: &[u8], target_leaf: &str, symbol: &str,
+) -> Option<u32> {
+    if !typescript_primitive_interface(declaration, symbol) {
+        return None;
+    }
+    typescript_named_type_import(importer, target_leaf, symbol)
 }
 
 fn typescript_import_line(prefix: &[u8], target_leaf: &str, symbol: &str) -> Option<u32> {
@@ -516,7 +585,7 @@ pub(crate) fn call(
     let symbol = args
         .get("symbol")
         .and_then(Value::as_str)
-        .filter(|s| query(s) && (!typescript || *s != "type"))
+        .filter(|s| if typescript { *s != "type" && (query(s) || typescript_interface_query(s)) } else { query(s) })
         .ok_or(refused)?;
     let a = paths.first().ok_or(refused)?;
     let b = paths.last().ok_or(refused)?;
@@ -526,14 +595,16 @@ pub(crate) fn call(
     let b_header = first_prefix_line(&b_prefix);
     if typescript {
         let (exporter, imported_by, import_line) = match (
-            (typescript_declaration_header(a_header, symbol) || typescript_multiline_export(&a_prefix, symbol)
-                || typescript_enum_declaration(&a_prefix, symbol))
+            (query(symbol) && (typescript_declaration_header(a_header, symbol) || typescript_multiline_export(&a_prefix, symbol)
+                || typescript_enum_declaration(&a_prefix, symbol)))
                 .then(|| typescript_import_line(&b_prefix, pair::names(a).1, symbol)).flatten()
-                .or_else(|| typescript_primitive_alias_import_line(a_header, b_header, pair::names(a).1, symbol)),
-            (typescript_declaration_header(b_header, symbol) || typescript_multiline_export(&b_prefix, symbol)
-                || typescript_enum_declaration(&b_prefix, symbol))
+                .or_else(|| query(symbol).then(|| typescript_primitive_alias_import_line(a_header, b_header, pair::names(a).1, symbol)).flatten())
+                .or_else(|| typescript_interface_import_line(&a_prefix, b_header, pair::names(a).1, symbol)),
+            (query(symbol) && (typescript_declaration_header(b_header, symbol) || typescript_multiline_export(&b_prefix, symbol)
+                || typescript_enum_declaration(&b_prefix, symbol)))
                 .then(|| typescript_import_line(&a_prefix, pair::names(b).1, symbol)).flatten()
-                .or_else(|| typescript_primitive_alias_import_line(b_header, a_header, pair::names(b).1, symbol)),
+                .or_else(|| query(symbol).then(|| typescript_primitive_alias_import_line(b_header, a_header, pair::names(b).1, symbol)).flatten())
+                .or_else(|| typescript_interface_import_line(&b_prefix, a_header, pair::names(b).1, symbol)),
         ) {
             (Some(line), None) => (a, b, line),
             (None, Some(line)) => (b, a, line),
@@ -712,6 +783,28 @@ mod tests {
             "export async function pigment(\n  colour: number\n): Promise<Color> {",
         ] {
             assert!(!typescript_multiline_export(text.as_bytes(), "pigment"), "{text}");
+        }
+    }
+
+    #[test]
+    fn typescript_interface_requires_a_closed_primitive_shape_and_exact_type_only_import() {
+        let declaration = b"export interface Palette {\r\n  readonly shade?: string;\r\n  count: number;\r\n}\r\n";
+        let import = b"import type { Palette as Local } from './palette.ts';";
+        assert_eq!(typescript_interface_import_line(declaration, import, "palette.ts", "Palette"), Some(1));
+        assert_eq!(typescript_interface_import_line(declaration, import, "other.ts", "Palette"), None);
+        assert_eq!(typescript_interface_import_line(declaration, import, "palette.ts", "palette"), None);
+        assert_eq!(typescript_interface_import_line(declaration, import, "palette.ts", "Local"), None);
+        assert_eq!(typescript_interface_import_line(declaration, b"import { Palette } from './palette.ts';", "palette.ts", "Palette"), None);
+        for text in [
+            "export interface Palette extends Base { shade: string; }",
+            "export interface Palette<T> { shade: string; }",
+            "export interface Palette { shade: Other; }",
+            "export interface Palette { shade: string; shade: number; }",
+            "export interface Palette { shade: string; call(): void; }",
+            "export interface Palette { shade: string; } call();",
+            "export interface Palette { shade: string;",
+        ] {
+            assert!(!typescript_primitive_interface(text.as_bytes(), "Palette"), "{text}");
         }
     }
 

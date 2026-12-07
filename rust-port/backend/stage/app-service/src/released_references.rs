@@ -462,6 +462,32 @@ impl Inspect<'_> {
                 }
                 self.hit_path(&bare.path, Role::Call)?;
             }
+            Expr::Reference(reference)
+                if matches!(self.mode, ObservationMode::LocalDefinition | ObservationMode::LocalReferences)
+                    && reference.attrs.is_empty()
+                    && reference.mutability.is_none() =>
+            {
+                // An immutable borrow adds no binding or call by itself. Only
+                // reuse the exact selected bare name or direct-call token.
+                let operand = reference.expr.as_ref();
+                let path = match operand {
+                    Expr::Path(path) => path,
+                    Expr::Call(call) => {
+                        let Expr::Path(path) = call.func.as_ref() else {
+                            return None;
+                        };
+                        path
+                    }
+                    _ => return None,
+                };
+                if path.qself.is_some()
+                    || !path.attrs.is_empty()
+                    || !simple_ident(&path.path).is_some_and(|name| name == self.symbol)
+                {
+                    return None;
+                }
+                self.expression(operand, depth + 1)?;
+            }
             Expr::If(branch)
                 if matches!(self.mode, ObservationMode::LocalDefinition | ObservationMode::LocalReferences)
                     && branch.attrs.is_empty() =>

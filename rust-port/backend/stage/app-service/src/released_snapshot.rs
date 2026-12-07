@@ -258,10 +258,13 @@ pub(crate) fn call(
         && count < limit
         && wire_count == count
         && files.iter().all(|p| {
-            // Interior ASCII spaces in existing eligible labels participate
-            // only in this presentation permutation on either transport.
-            p.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'/' | b' '))
+            // Use only reviewed ASCII marks on the existing display labels.
+            // Apostrophes/parentheses extend local stdio only, not HTTP.
+            p.bytes().all(|b| {
+                b.is_ascii_alphanumeric()
+                    || matches!(b, b'_' | b'-' | b'.' | b'/' | b' ')
+                    || (local_stdio && matches!(b, b'\'' | b'(' | b')'))
+            })
                 && p.split('/')
                     .all(|part| !part.starts_with(' ') && !part.ends_with(' '))
         })
@@ -272,6 +275,9 @@ pub(crate) fn call(
                 b'_' => 1,
                 b'-' => 2,
                 b'.' => 3,
+                b'\'' => 4,
+                b'(' => 5,
+                b')' => 6,
                 _ => byte.to_ascii_lowercase(),
             })
         });
@@ -625,6 +631,36 @@ mod tests {
             let checked_expected: Vec<_> = old.iter().copied().chain(extra).take(cap).collect();
             assert_eq!(checked, checked_expected);
             assert_eq!(out["structuredContent"]["files"], json!(expected));
+        }
+    }
+
+    #[test]
+    fn complete_stdio_punctuation_order_does_not_change_candidates_or_http() {
+        let raw = ["docs-ops/a.md", "docs_ops/a (draft).md", "docs_ops/a' notes.md", "docs_ops/a_1.md"];
+        let ordered = ["docs_ops/a (draft).md", "docs_ops/a_1.md", "docs_ops/a' notes.md", "docs-ops/a.md"];
+        let grants = paths(&raw);
+        for (local, cap, actual, expected) in [
+            (true, 8, &raw[..], &ordered[..]),
+            (false, 8, &raw[..], &raw[..]),
+            (true, 4, &raw[..], &raw[..]),
+            (true, 1, &raw[..1], &raw[..1]),
+        ] {
+            let mut observed = Vec::new();
+            let response = call(
+                inner(&json!({"workspace":"w","includeFiles":true,"maxEntries":cap})),
+                "w",
+                &grants,
+                local,
+                |_| true,
+                |p, capture| {
+                    assert!(!capture);
+                    observed.push(p.to_owned());
+                    text_prefix(&mut &b"x"[..], 1, false)
+                },
+            )
+            .unwrap();
+            assert_eq!(observed, actual);
+            assert_eq!(response["structuredContent"]["files"], json!(expected));
         }
     }
 

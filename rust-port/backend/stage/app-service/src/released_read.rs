@@ -1068,6 +1068,11 @@ pub(crate) fn capped_ranges(
     if bytes.checked_mul(count)? > MAX_WINDOW_BATCH_BYTES {
         return None;
     }
+    // Literal ranges retain caller positions, including two navigation hits
+    // that resolve to the same window. Echo/default forms remain distinct.
+    let allow_repeated = !args.contains_key("paths")
+        && !args.contains_key("startLine")
+        && !args.contains_key("endLine");
     let mut windows = Vec::with_capacity(count);
     let mut seen = BTreeSet::new();
     let mut lines_requested = 0;
@@ -1078,7 +1083,7 @@ pub(crate) fn capped_ranges(
         // The tagged bounded-range form defaults an omitted start line
         // to line 1. An omitted end is still open-ended and ineligible.
         let (start, end) = (lines.start.unwrap_or(1), lines.end?);
-        if label != path || !seen.insert((start, end)) {
+        if label != path || (!seen.insert((start, end)) && !allow_repeated) {
             return None;
         }
         lines_requested += end.checked_sub(start)? + 1;
