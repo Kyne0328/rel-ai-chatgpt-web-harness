@@ -122,23 +122,37 @@ fn display_cmp(left: &str, right: &str, weight: fn(u8) -> u8) -> Ordering {
     }
 }
 
-fn with_local_read_flow(mut wire: Value, show_flow: bool) -> Value {
-    if show_flow {
-        wire["structuredContent"]["recommendedFlow"] = json!([
-            "Use the minimum tool calls needed",
-            "relai_search when the code location is unknown",
-            "relai_read only when a wider range or complete file is needed"
-        ]);
-        // Advice must never crowd out an already selected receipt or change
-        // whether an optional manifest body fits its existing limit.
-        if !serde_json::to_vec(&wire).is_ok_and(|bytes| bytes.len() <= MAX_RECEIPT_BYTES) {
-            wire["structuredContent"]
-                .as_object_mut()
-                .expect("Snapshot output object")
-                .remove("recommendedFlow");
-        }
+fn with_local_reporting(mut wire: Value, local_stdio: bool, show_flow: bool) -> Value {
+    if !local_stdio {
+        return wire;
     }
+    if show_flow {
+        add_local_report(
+            &mut wire,
+            "recommendedFlow",
+            json!([
+                "Use the minimum tool calls needed",
+                "relai_search when the code location is unknown",
+                "relai_read only when a wider range or complete file is needed"
+            ]),
+        );
+    }
+    // Never displace previously fitting advice with the new metadata.
+    // The exact-grant budget is used directly, without a policy multiplier.
+    add_local_report(&mut wire, "budgetMultiplied", json!(false));
     wire
+}
+
+// Reporting must not crowd out a receipt, or change whether a manifest body
+// fits its existing bound.
+fn add_local_report(wire: &mut Value, key: &str, value: Value) {
+    wire["structuredContent"][key] = value;
+    if !serde_json::to_vec(wire).is_ok_and(|bytes| bytes.len() <= MAX_RECEIPT_BYTES) {
+        wire["structuredContent"]
+            .as_object_mut()
+            .expect("Snapshot output object")
+            .remove(key);
+    }
 }
 
 // The 1.3.0 connector serializes the longest prefix that fits the list
@@ -369,14 +383,14 @@ pub(crate) fn call(
         ]);
         let expanded = wire(scoped);
         if fits(&expanded) {
-            return Ok(with_local_read_flow(expanded, show_flow));
+            return Ok(with_local_reporting(expanded, local_stdio, show_flow));
         }
     }
     let wire = wire(out);
     if !fits(&wire) {
         return Err(REFUSED);
     }
-    Ok(with_local_read_flow(wire, show_flow))
+    Ok(with_local_reporting(wire, local_stdio, show_flow))
 }
 
 #[cfg(test)]
@@ -410,18 +424,55 @@ mod tests {
                 },
             )
             .unwrap();
-            let advice = value["structuredContent"].get("recommendedFlow");
+            let payload = &value["structuredContent"];
+            assert_eq!(
+                payload.get("budgetMultiplied"),
+                if local {
+                    Some(&Value::Bool(false))
+                } else {
+                    None
+                }
+            );
+            let advice = payload.get("recommendedFlow");
             assert_eq!(advice.is_some(), show);
             if let Some(advice) = advice {
                 let items = advice.as_array().unwrap();
                 assert_eq!(items.len(), 3);
                 assert_eq!(items[1], "relai_search when the code location is unknown");
-                assert_eq!(items[2], "relai_read only when a wider range or complete file is needed");
+                assert_eq!(
+                    items[2],
+                    "relai_read only when a wider range or complete file is needed"
+                );
             }
         }
-        let nearly_full = json!({"structuredContent":{"observation":"x".repeat(MAX_RECEIPT_BYTES - 64)}});
-        assert!(serde_json::to_vec(&nearly_full).unwrap().len() <= MAX_RECEIPT_BYTES);
-        assert_eq!(with_local_read_flow(nearly_full.clone(), true), nearly_full);
+        let empty = json!({"structuredContent":{"observation":""}});
+        let overhead = serde_json::to_vec(&empty).unwrap().len();
+        let padded = |room| json!({"structuredContent":{"observation":"x".repeat(MAX_RECEIPT_BYTES - overhead - room)}});
+        let full = padded(1);
+        assert_eq!(with_local_reporting(full.clone(), true, true), full);
+        let almost_full = padded(40);
+        let budget_only = with_local_reporting(almost_full.clone(), true, true);
+        assert_eq!(budget_only["structuredContent"]["budgetMultiplied"], false);
+        assert!(
+            budget_only["structuredContent"]
+                .get("recommendedFlow")
+                .is_none()
+        );
+        assert_eq!(
+            budget_only["structuredContent"]["observation"],
+            almost_full["structuredContent"]["observation"]
+        );
+        let advice = with_local_reporting(empty.clone(), true, true)["structuredContent"]
+            ["recommendedFlow"]
+            .clone();
+        let mut example = empty;
+        example["structuredContent"]["recommendedFlow"] = advice.clone();
+        let needed = serde_json::to_vec(&example).unwrap().len() - overhead;
+        let just_fits_advice = padded(needed);
+        let advice_only = with_local_reporting(just_fits_advice, true, true);
+        assert_eq!(advice_only["structuredContent"]["recommendedFlow"], advice);
+        assert!(advice_only["structuredContent"].get("budgetMultiplied").is_none());
+
     }
 
     #[test]

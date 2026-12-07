@@ -21,7 +21,7 @@ pub(crate) fn tool(base: Value) -> Value {
 pub(crate) fn typescript_tool(base: Value) -> Value {
     related_tool(
         base,
-        "related: locate a plain exported function with explicit primitive TypeScript types in a first-line or bounded multiline header (async functions require a literal Promise of a primitive or void return annotation), a first-line const arrow function with the same explicit primitive types, an explicitly typed integer or boolean const, or a bounded plain enum, and its matching named import from the exact sibling .ts file, either on the first line or in one bounded multiline statement with at most four one-per-line value names. A first-line named default function with the same explicit types and an exact same-name default import is also supported. For named value declarations, a first-line namespace import followed by one direct member reference in a const initializer reports the member reference location only. A first-line exported primitive type alias or a bounded plain interface with primitive fields also supports an exact first-line named type-only import, including an explicitly type-only name in a list of up to four type or value bindings. Conventional capitalized names are supported for this interface workflow. Returns only the two file and line locations, without signatures, snippets, module resolution, or execution.",
+        "related: locate a plain exported function with explicit primitive TypeScript types in a first-line or bounded multiline header (async functions require a literal Promise of a primitive or void return annotation), a first-line const arrow function with the same explicit primitive types, an explicitly typed integer or boolean const, or a bounded plain enum, and its matching named import from the exact sibling .ts file, either on the first line or in one bounded multiline statement with at most four one-per-line value names. A first-line named default function with the same explicit types and an exact same-name default import is also supported. For named value declarations, a first-line namespace import followed by one direct member reference in a const initializer reports the member reference location only. A first-line exported primitive type alias or a bounded plain interface with primitive fields also supports an exact first-line named type-only import, including an explicitly type-only name in a list of up to four type or value bindings. A first-line plain exported class and its exact named value import are also supported. Conventional capitalized names are supported for classes and interfaces. Returns only the two file and line locations, without signatures, snippets, module resolution, or execution.",
         true,
     )
 }
@@ -60,7 +60,7 @@ fn query(name: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
 }
 
-fn typescript_interface_query(name: &str) -> bool {
+fn typescript_capitalized_related_query(name: &str) -> bool {
     (3..=64).contains(&name.len())
         && pair::identifier(name)
         && name.as_bytes()[0].is_ascii_alphabetic()
@@ -474,6 +474,28 @@ fn typescript_default_function_import_line(
     (pair::named_literal(named.as_bytes(), target_leaf) == Some(symbol)).then_some(1)
 }
 
+fn typescript_plain_class_header(declaration: &[u8], symbol: &str) -> bool {
+    let Some(tail) = trimmed(declaration)
+        .and_then(|line| line.strip_prefix("export class "))
+        .and_then(|line| line.strip_prefix(symbol))
+        .and_then(|rest| rest.trim_start_matches([' ', '\t']).strip_prefix('{'))
+    else {
+        return false;
+    };
+    // A simple opening header or a completely empty single-line class is
+    // sufficient for lexical location evidence. Never parse class members.
+    matches!(tail.trim_matches([' ', '\t']), "" | "}" | "};")
+}
+
+fn typescript_class_import_line(
+    declaration: &[u8], importer: &[u8], target_leaf: &str, symbol: &str,
+) -> Option<u32> {
+    if !typescript_plain_class_header(declaration, symbol) {
+        return None;
+    }
+    typescript_named_value_import_line(importer, target_leaf, symbol)
+}
+
 fn typescript_primitive_type_alias(bytes: &[u8], symbol: &str) -> bool {
     let Some(types) = trimmed(bytes)
         .and_then(|line| line.strip_prefix("export type "))
@@ -642,15 +664,19 @@ fn typescript_namespace_reference_line(prefix: &[u8], target_leaf: &str, symbol:
     (owner == namespace && member == symbol).then_some(2)
 }
 
-fn typescript_import_line(prefix: &[u8], target_leaf: &str, symbol: &str) -> Option<u32> {
+fn typescript_named_value_import_line(prefix: &[u8], target_leaf: &str, symbol: &str) -> Option<u32> {
     if trimmed(first_prefix_line(prefix)).is_some_and(|line| matches_named_import(line, target_leaf, symbol)) {
         Some(1)
     } else if multiline_named_import(prefix, target_leaf, symbol) {
         Some(2)
     } else {
         pair::typescript_grouped_import_location(prefix, target_leaf, symbol)
-            .or_else(|| typescript_namespace_reference_line(prefix, target_leaf, symbol))
     }
+}
+
+fn typescript_import_line(prefix: &[u8], target_leaf: &str, symbol: &str) -> Option<u32> {
+    typescript_named_value_import_line(prefix, target_leaf, symbol)
+        .or_else(|| typescript_namespace_reference_line(prefix, target_leaf, symbol))
 }
 
 pub(crate) fn call(
@@ -676,7 +702,7 @@ pub(crate) fn call(
     let symbol = args
         .get("symbol")
         .and_then(Value::as_str)
-        .filter(|s| if typescript { *s != "type" && (query(s) || typescript_interface_query(s)) } else { query(s) })
+        .filter(|s| if typescript { *s != "type" && (query(s) || typescript_capitalized_related_query(s)) } else { query(s) })
         .ok_or(refused)?;
     let a = paths.first().ok_or(refused)?;
     let b = paths.last().ok_or(refused)?;
@@ -691,12 +717,14 @@ pub(crate) fn call(
                 .then(|| typescript_import_line(&b_prefix, pair::names(a).1, symbol)).flatten()
                 .or_else(|| query(symbol).then(|| typescript_default_function_import_line(a_header, b_header, pair::names(a).1, symbol)).flatten())
                 .or_else(|| query(symbol).then(|| typescript_primitive_alias_import_line(a_header, b_header, pair::names(a).1, symbol)).flatten())
+                .or_else(|| typescript_class_import_line(a_header, &b_prefix, pair::names(a).1, symbol))
                 .or_else(|| typescript_interface_import_line(&a_prefix, b_header, pair::names(a).1, symbol)),
             (query(symbol) && (typescript_declaration_header(b_header, symbol) || typescript_multiline_export(&b_prefix, symbol)
                 || typescript_enum_declaration(&b_prefix, symbol)))
                 .then(|| typescript_import_line(&a_prefix, pair::names(b).1, symbol)).flatten()
                 .or_else(|| query(symbol).then(|| typescript_default_function_import_line(b_header, a_header, pair::names(b).1, symbol)).flatten())
                 .or_else(|| query(symbol).then(|| typescript_primitive_alias_import_line(b_header, a_header, pair::names(b).1, symbol)).flatten())
+                .or_else(|| typescript_class_import_line(b_header, &a_prefix, pair::names(b).1, symbol))
                 .or_else(|| typescript_interface_import_line(&b_prefix, a_header, pair::names(b).1, symbol)),
         ) {
             (Some(line), None) => (a, b, line),
@@ -876,6 +904,29 @@ mod tests {
             "export async function pigment(\n  colour: number\n): Promise<Color> {",
         ] {
             assert!(!typescript_multiline_export(text.as_bytes(), "pigment"), "{text}");
+        }
+    }
+
+    #[test]
+    fn typescript_plain_class_requires_an_exact_name_and_exact_named_value_import() {
+        let header = b"export class Palette {";
+        let named = b"import { Palette as Local } from './palette.ts';";
+        assert_eq!(typescript_class_import_line(header, named, "palette.ts", "Palette"), Some(1));
+        assert_eq!(typescript_class_import_line(b"export class Palette {}", named, "palette.ts", "Palette"), Some(1));
+        assert_eq!(typescript_class_import_line(header, named, "palette.ts", "palette"), None);
+        assert_eq!(typescript_class_import_line(header, named, "palette.ts", "Local"), None);
+        assert_eq!(typescript_class_import_line(header, named, "other.ts", "Palette"), None);
+        assert_eq!(typescript_class_import_line(header, b"import type { Palette } from './palette.ts';", "palette.ts", "Palette"), None);
+        assert_eq!(typescript_class_import_line(header, b"import * as classes from './palette.ts';\nconst alias = classes.Palette;", "palette.ts", "Palette"), None);
+        for text in [
+            "export default class Palette {",
+            "export class Palette extends Other {",
+            "export class Palette implements Other {",
+            "export class Palette<T> {",
+            "export class Palette { shade = 3; }",
+            "export class PaletteOther {",
+        ] {
+            assert!(!typescript_plain_class_header(text.as_bytes(), "Palette"), "{text}");
         }
     }
 

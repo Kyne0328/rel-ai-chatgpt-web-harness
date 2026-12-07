@@ -1468,7 +1468,7 @@ pub(crate) fn augment_anchored_tool(mut tool: Value) -> Value {
     schema["properties"]["action"]["enum"] =
         json!(["symbol", ACTION, DEFINITION, HOVER, TRACE, IMPLEMENTATION]);
     schema["properties"]["action"]["description"] = json!(
-        "symbol: top-level declaration; references: single-file syntactic positions; definition: structural declaration at a verified single-file use; hover: normalized function signature at a verified single-file use; trace: bounded positive same-file direct call evidence; implementation: select one exact same-file impl; up to two unit marker impls, one marker impl for a struct with one or two private scalar fields or an enum with one to four unit variants, or one unit-struct impl with a matching &self method that is empty or returns one plain bool or u8 literal, or one named-struct impl with a matching &self method reading its own plain bool or u8 field; structural fallback only."
+        "symbol: top-level declaration; references: single-file syntactic positions; definition: structural declaration at a verified single-file use; hover: normalized function signature at a verified single-file use; trace: bounded positive same-file direct call evidence; implementation: select the trait in one exact same-file impl, or in its declaration when exactly one supported impl exists; up to two unit marker impls, one marker impl for a struct with one or two private scalar fields or an enum with one to four unit variants, or one unit-struct impl with a matching &self method that is empty or returns one plain bool or u8 literal, or one named-struct impl with a matching &self method reading its own plain bool or u8 field; structural fallback only."
     );
     schema["properties"]["path"] = json!({"type":"string","minLength":1,"maxLength":240});
     schema["properties"]["line"] = json!({"type":"integer","minimum":1,"maximum":10000000});
@@ -1685,7 +1685,8 @@ fn marker_implementation(
                     implementation_block(spelling, &format!("{prefix}trait {symbol}"))
                 })?;
                 let required = required_receiver_method(body)?;
-                declaration = Some((pos.point(range.start)?, pos.point(range.end)?, required));
+                let on_declaration = pos.point(pos.ident_offset(&t.ident)?)? == anchor;
+                declaration = Some((pos.point(range.start)?, pos.point(range.end)?, required, on_declaration));
             }
             Item::Struct(t) if t.attrs.is_empty() => {
                 let name = t.ident.to_string();
@@ -1728,20 +1729,25 @@ fn marker_implementation(
                 if (expected == 2 && provided.is_some()) || !implementations.insert(name.clone()) {
                     return None;
                 }
-                if pos.point(pos.ident_offset(target)?)? == anchor {
+                let on_impl = pos.point(pos.ident_offset(target)?)? == anchor;
+                if on_impl || expected == 1 {
                     selected = Some((
                         name,
                         pos.point(range.start)?,
                         pos.point(range.end)?,
                         provided,
+                        on_impl,
                     ));
                 }
             }
             _ => return None,
         }
     }
-    let (name, start, end, provided) = selected?;
-    let (a, b, required) = declaration?;
+    let (name, start, end, provided, on_impl) = selected?;
+    let (a, b, required, on_declaration) = declaration?;
+    if !(on_impl || (expected == 1 && on_declaration)) {
+        return None;
+    }
     let receiver_matches = match (required, provided) {
         (None, None) => true,
         (Some(required), Some((provided, field)))

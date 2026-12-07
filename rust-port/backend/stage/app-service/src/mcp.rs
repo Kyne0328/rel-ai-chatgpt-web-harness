@@ -66,12 +66,19 @@ pub fn error(id: &Value, code: i32, message: &str, data: Option<Value>) -> Value
 
 // Tagged discovery's static revision information, not its wider tool,
 // event, resource, deployment, or task claims.
-fn released_stdio_discovery_revision() -> Value {
-    json!({
+fn released_stdio_discovery_revision(no_file_grant: bool) -> Value {
+    let mut revision = json!({
         "targetProtocolVersion": protocol::VERSION,
         "supportedProtocolVersions": [protocol::VERSION],
         "compatibilityMode": "modern",
-    })
+    });
+    // The metadata-only connection accepts each stamped resource request
+    // independently. Do not make this claim for a file-granted process or
+    // copy the tagged task, tool, session or event metadata.
+    if no_file_grant {
+        revision["statelessRequestModel"] = json!(true);
+    }
+    revision
 }
 
 fn resource() -> Value {
@@ -343,7 +350,7 @@ fn dispatch_with_mode(
                 );
                 if !connector {
                     discovery["capabilities"]["experimental"] =
-                        json!({"relai": released_stdio_discovery_revision()});
+                        json!({"relai": released_stdio_discovery_revision(grant.is_none())});
                 }
             }
             discovery
@@ -568,7 +575,7 @@ mod identity_tests {
     #[test]
     fn released_ordinary_stdio_discovery_revision_is_metadata_only() {
         assert_eq!(
-            released_stdio_discovery_revision(),
+            released_stdio_discovery_revision(false),
             json!({
                 "targetProtocolVersion": protocol::VERSION,
                 "supportedProtocolVersions": [protocol::VERSION],
@@ -585,7 +592,7 @@ mod identity_tests {
         let features = local["result"]["capabilities"].as_object_mut().unwrap();
         assert_eq!(
             features.remove("experimental").unwrap(),
-            json!({"relai": released_stdio_discovery_revision()})
+            json!({"relai": released_stdio_discovery_revision(true)})
         );
         assert_eq!(local, dispatch(true, true));
         assert!(dispatch(false, false)["result"]["capabilities"].get("experimental").is_none());

@@ -331,7 +331,7 @@ impl ReadGrant {
                 return Err(released_search::REFUSED);
             }
             let mode = args.get("mode").and_then(Value::as_str);
-            if matches!(mode, Some("context" | "auto")) {
+            if !args.contains_key("mode") || matches!(mode, Some("context" | "auto")) {
                 use crate::released_search_context as context;
                 let path = self.single_context_path()
                     .or_else(|| if mode == Some("context") {

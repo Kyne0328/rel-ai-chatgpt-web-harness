@@ -108,6 +108,17 @@ pub(crate) fn single_auto_tool(mut base: Value, exact_context_batch: bool) -> Va
     if exact_context_batch {
         let fields = base["inputSchema"]["oneOf"][1]["properties"].clone();
         let batch_context = grouped_batch_schema(fields, false);
+        let mut batch_default = batch_context.clone();
+        batch_default["required"] = json!(["workspace", "action", "fixed", "queries"]);
+        batch_default["properties"]["ignoreCase"]["const"] = json!(false);
+        batch_default["properties"]
+            .as_object_mut()
+            .expect("known batch fields")
+            .remove("mode");
+        batch_default
+            .as_object_mut()
+            .expect("known batch branch")
+            .remove("allOf");
         let mut batch_auto = batch_context.clone();
         batch_auto["properties"]["mode"]["const"] = json!("auto");
         batch_auto["properties"]["ignoreCase"]["const"] = json!(false);
@@ -119,10 +130,10 @@ pub(crate) fn single_auto_tool(mut base: Value, exact_context_batch: bool) -> Va
         base["inputSchema"]["oneOf"]
             .as_array_mut()
             .expect("known schema branches")
-            .extend([batch_context, batch_auto]);
+            .extend([batch_context, batch_auto, batch_default]);
         if let Some(description) = base["description"].as_str() {
             base["description"] = json!(format!(
-                "{description} Explicit grouped context accepts one to eight fixed queries with the exact sole portable label. Duplicate literals retain their first occurrence. All queries share one held snapshot and the caller may set smaller shared result and context-byte limits. Explicit mode:auto also supports batches of printable ASCII literals on the exact sole file, using existing focused or moderate context or compact empty results per query."
+                "{description} Explicit grouped context accepts one to eight fixed queries with the exact sole portable label. Duplicate literals retain their first occurrence. All queries share one held snapshot and the caller may set smaller shared result and context-byte limits. Explicit mode:auto also supports batches of printable ASCII literals on the exact sole file, using existing focused or moderate context or compact empty results per query. With the sole portable grant and action:text, mode may be omitted for case-sensitive grouped queries; glob can be omitted or name that exact file."
             ));
         }
     }
@@ -562,10 +573,14 @@ pub(crate) fn call_two_query_context(
 ) -> Result<Value, &'static str> {
     let mode = args.get("mode").and_then(Value::as_str);
     let automatic = mode == Some("auto");
+    let default_context = !args.contains_key("mode");
+    let exact_or_default = args.get("glob").and_then(Value::as_str) == Some(path)
+        || (default_context && !args.contains_key("glob"));
+
     if !single_context_omit_available(path)
-        || args.get("glob").and_then(Value::as_str) != Some(path)
+        || !exact_or_default
         || args.get("action").and_then(Value::as_str) != Some("text")
-        || !matches!(mode, Some("context" | "auto"))
+        || (!default_context && !matches!(mode, Some("context" | "auto")))
         || args.contains_key("pattern")
     {
         return Err(REFUSED);
@@ -574,7 +589,7 @@ pub(crate) fn call_two_query_context(
         .get("ignoreCase")
         .map_or(Some(false), Value::as_bool)
         .ok_or(REFUSED)?;
-    if automatic && fold {
+    if (automatic || default_context) && fold {
         return Err(REFUSED);
     }
     let supplied = args
@@ -606,6 +621,12 @@ pub(crate) fn call_two_query_context(
     let (mut remaining_results, mut remaining_bytes) = (max_results, max_bytes);
     let mut child_args = args.clone();
     child_args.remove("queries");
+    // Tagged batch injects a context-byte option into each child, so omitted
+    // mode selects grouped context rather than the standalone automatic path.
+    if default_context {
+        child_args.insert("mode".into(), json!("context"));
+    }
+
     // Same maximum budgets as before, now split independently from smaller
     // request limits per distinct query. A rounded share can exceed the remainder, so the
     // resulting windows are stripped below when either shared budget runs out.
