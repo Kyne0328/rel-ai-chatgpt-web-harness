@@ -28,6 +28,19 @@ async function checkHistory(rpc, foreignStatus, withoutWasm) {
     assert.match(b.work_id,uuid); titles.set(b.work_id,title);
   }
   assert.equal(titles.size,4);
+  // Begin first persists a work.begin audit event. Its final relai_work receipt
+  // is written asynchronously and moves the task in history's last-update order.
+  // Wait for these four writes before testing pagination on an unchanging set.
+  const deadline = performance.now() + 5000;
+  for (;;) {
+    const activity = await good(rpc,{...args,kind:'activity'});
+    const ready = new Set(activity.entries.filter(e => titles.has(e.work_id)
+      && e.tool === 'relai_work' && e.status === 'succeeded'
+      && e.summary === 'Started logical task “'+titles.get(e.work_id)+'”.').map(e => e.work_id));
+    if (ready.size === titles.size) break;
+    assert(performance.now() < deadline, `Only ${ready.size}/${titles.size} final Begin receipts reached history`);
+    await new Promise(resolve => setTimeout(resolve,20));
+  }
   const full = await good(rpc,args);
   assert.equal(full.kind,'tasks'); assert.equal(full.workspace,workspace); assert.equal(full.hasMore,false);
   assert.deepEqual(new Set(full.tasks.map(row => row.work_id)),new Set(titles.keys()));
