@@ -1,4 +1,4 @@
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     use relai_mcp::{ReadConnection, frames, owner};
     use std::{env, io, path::Path};
@@ -37,7 +37,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn main() -> std::process::ExitCode {
-    #[cfg(any(target_os = "linux", windows))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     match run() {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(problem) => {
@@ -45,7 +45,7 @@ fn main() -> std::process::ExitCode {
             std::process::ExitCode::FAILURE
         }
     }
-    #[cfg(not(any(target_os = "linux", windows)))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         eprintln!("Rel.AI local MCP is unsupported on this platform.");
         std::process::ExitCode::from(69)

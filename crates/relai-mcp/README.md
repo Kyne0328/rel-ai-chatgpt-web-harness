@@ -33,6 +33,13 @@ exact configured alias and explicit ordinary files. It rejects reparse
 points, directory grants, path-style workspace selectors and resource
 requests, and reads at most 96 KiB per file before rendering text.
 
+On macOS, only exact ordinary files under one owner-controlled local APFS root
+are available. The gate requires at least macOS 15.4 (Darwin 24.4), refuses
+symlinks, nonlocal/cross-volume targets, and a replaced root, and reads no
+more than 96 KiB per file. Directory, resource, Search and Work routes are
+not available on macOS. Run `cargo test --locked --manifest-path
+crates/relai-mcp/Cargo.toml --test macos_stdio_read` on that platform.
+
 This executable isn't the installed Node launcher yet. It doesn't claim
 whole-action parity with the installed product or the
 other MCP families. Matching Linux smoke entry points are

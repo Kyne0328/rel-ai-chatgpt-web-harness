@@ -1,0 +1,32 @@
+name: Rust MCP macOS exact-file Read
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [rust-port]
+    paths:
+      - '.github/workflows/rust-native-mcp-macos.yml'
+      - 'crates/relai-mcp/**'
+      - 'crates/relai-read-action/**'
+      - 'crates/relai-ordinary-read/**'
+      - 'crates/relai-config-domain/**'
+
+permissions:
+  contents: read
+
+jobs:
+  exact-file-read:
+    if: github.ref == 'refs/heads/rust-port'
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Run the native macOS stdio proof against disposable fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.95.0 --profile minimal
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/relai-macos-mcp-target"
+          cargo +1.95.0 test --locked --manifest-path crates/relai-mcp/Cargo.toml --test macos_stdio_read

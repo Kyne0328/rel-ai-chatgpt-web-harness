@@ -21,6 +21,10 @@ pub mod large_range_scan;
 mod large_range_scan;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::{verify_local_macos_directory, with_resident_macos_io};
 #[cfg(target_os = "linux")]
 const MAX_BYTES: u64 = MAX_TEXT_PER_CALL as u64;
 const REFUSED: &str = "Read denied or file unavailable.";
@@ -82,6 +86,8 @@ pub struct ReadGrant {
     root: std::fs::File,
     #[cfg(windows)]
     windows_root: relai_config_domain::PinnedWindowsDirectory,
+    #[cfg(target_os = "macos")]
+    macos_root: macos::Root,
     #[cfg(target_os = "linux")]
     workspace_selectors: workspace_selector::OwnerWorkspaceSelectors,
     #[cfg(target_os = "linux")]
@@ -204,7 +210,27 @@ impl ReadGrant {
                 .map_err(|_| "Grant workspace unavailable.")?;
             Ok(Self { alias: alias.into(), paths: set, windows_root })
         }
-        #[cfg(not(any(target_os = "linux", windows)))]
+        #[cfg(target_os = "macos")]
+        {
+            if !configured_sources.is_empty()
+                || !qualified.is_empty()
+                || set.is_empty()
+                || !eligible_resource_alias(alias)
+                || !set.iter().all(|p| p.is_ascii() && handler::ordinary(p))
+            {
+                return Err(
+                    "macOS requires an exact workspace alias and explicitly granted ordinary files.",
+                );
+            }
+            let macos_root =
+                macos::Root::pin(configured_root).map_err(|_| "Grant workspace unavailable.")?;
+            Ok(Self {
+                alias: alias.into(),
+                paths: set,
+                macos_root,
+            })
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         {
             Err("The read grant is unsupported on this platform.")
         }
@@ -239,6 +265,24 @@ impl ReadGrant {
             .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::PermissionDenied, REFUSED))?;
         self.windows_root
             .read_snapshot_prefix(exact, file_limit, prefix_limit)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn macos_stdio_tool(&self) -> Value {
+        handler::tool(true)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn call_macos_stdio(
+        &self,
+        args: &serde_json::Map<String, Value>,
+    ) -> Result<Value, &'static str> {
+        handler::call(args, &self.alias, &self.paths, true, |path| {
+            let selected = self.paths.get(path).ok_or(REFUSED)?;
+            self.macos_root
+                .read(selected, MAX_TEXT_PER_CALL as u64)
+                .map_err(|_| REFUSED)
+        })
     }
 
     #[cfg(target_os = "linux")]

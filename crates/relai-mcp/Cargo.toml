@@ -9,12 +9,12 @@ publish = false
 relai-config-domain = { path = "../relai-config-domain" }
 serde_json = "1"
 
-[target.'cfg(any(target_os = "linux", windows))'.dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dependencies]
 relai-read-action = { path = "../relai-read-action" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 relai-work = { path = "../relai-work" }
 sha2 = "0.10"
 
-[target.'cfg(any(target_os = "linux", windows))'.dev-dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dev-dependencies]
 tempfile = "3.27"

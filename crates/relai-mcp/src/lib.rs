@@ -3,17 +3,17 @@
 //! never enters the ordinary MCP connection. Other families stay with the host.
 mod wire;
 pub use wire::*;
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod connection;
 pub mod frames;
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod owner;
 pub mod protocol;
 #[cfg(any(target_os = "linux", windows))]
 pub mod snapshot;
 pub mod workspace;
 pub mod workspaces;
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub use connection::ReadConnection;
 
 #[cfg(target_os = "linux")]

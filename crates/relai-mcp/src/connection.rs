@@ -175,7 +175,7 @@ impl<'a> ReadConnection<'a> {
         }
         let params = &message["params"];
         let result: Option<Value> = match message["method"].as_str() {
-            #[cfg(windows)]
+            #[cfg(any(target_os = "macos", windows))]
             Some("tools/call") if params["name"] == READ => {
                 let unavailable = "No exact file read grant is available.";
                 if !valid_params(params, &["name", "arguments"]) {
@@ -187,7 +187,11 @@ impl<'a> ReadConnection<'a> {
                 let Some(args) = params["arguments"].as_object() else {
                     return Some(error(id, -32602, "Tool arguments must be an object.", None));
                 };
-                return Some(match grant.call_windows_stdio(args) {
+                #[cfg(windows)]
+                let body = grant.call_windows_stdio(args);
+                #[cfg(target_os = "macos")]
+                let body = grant.call_macos_stdio(args);
+                return Some(match body {
                     Ok(body) => complete(id, body, true),
                     Err(problem) => error(id, -32602, problem, None),
                 });
@@ -321,18 +325,18 @@ impl<'a> ReadConnection<'a> {
             Some(value) => complete(id, value, true),
             #[cfg(target_os = "linux")]
             None => error(id, -32602, FAILURE, None),
-            #[cfg(windows)]
+            #[cfg(any(target_os = "macos", windows))]
             None => error(id, -32602, "Resource not found.", None),
         })
     }
     fn base(&self, message: &Value, cfg: &Value, id: &Value) -> Value {
-        #[cfg(windows)]
+        #[cfg(any(target_os = "macos", windows))]
         let _ = cfg;
         let body = match message["method"].as_str() {
             Some("server/discover") => {
                 let mut capabilities = json!({"resources":{"listChanged":false},
                     "experimental":{"relai":released_stdio_discovery_revision(self.grant.is_none())}});
-                #[cfg(windows)]
+                #[cfg(any(target_os = "macos", windows))]
                 capabilities
                     .as_object_mut()
                     .expect("capabilities object")
@@ -351,6 +355,8 @@ impl<'a> ReadConnection<'a> {
                         let mut tool = grant.file_tool(false);
                         #[cfg(windows)]
                         let mut tool = grant.windows_stdio_tool();
+                        #[cfg(target_os = "macos")]
+                        let mut tool = grant.macos_stdio_tool();
                         tool["_meta"]["openai/toolInvocation/invoking"] =
                             json!("Reading repository…");
                         tool["_meta"]["openai/toolInvocation/invoked"] = json!("Repository read");
@@ -372,9 +378,9 @@ impl<'a> ReadConnection<'a> {
                     .unwrap_or_default();
                 json!({"tools":rows})
             }
-            #[cfg(windows)]
+            #[cfg(any(target_os = "macos", windows))]
             Some("resources/list") => json!({"resources":[]}),
-            #[cfg(windows)]
+            #[cfg(any(target_os = "macos", windows))]
             Some("resources/read") => return error(id, -32602, "Resource not found.", None),
             #[cfg(target_os = "linux")]
             Some("resources/list") => json!({"resources":[workspaces::resource()]}),
