@@ -116,7 +116,7 @@ enum Fault {
 }
 
 // The tagged ordinary-stdio shape validator reports non-numeric byte budgets
-// and line endpoints before numeric schema bounds and per-range semantics.
+// line endpoints and guidance choices before numeric bounds and range semantics.
 // Report only fixed field names and row indices, never values or paths.
 fn read_type_issues(
     args: &Map<String, Value>,
@@ -136,6 +136,14 @@ fn read_type_issues(
     add(args, "data");
     for (index, (_, row)) in ranges.iter().enumerate() {
         add(row, &format!("data/ranges/{index}"));
+    }
+    if let Some(mode) = args.get("guidanceMode") {
+        if !mode.is_string() {
+            issues.push("data/guidanceMode must be string".to_owned());
+        }
+        if !matches!(mode.as_str(), Some("full" | "compact" | "none")) {
+            issues.push("data/guidanceMode must be equal to one of the allowed values".to_owned());
+        }
     }
     issues
 }
@@ -382,12 +390,7 @@ fn plan<'a>(
             ranges.push((p, fields));
         }
     }
-    if !connector
-        && !has_directories
-        && args
-            .get("guidanceMode")
-            .is_none_or(|v| matches!(v.as_str(), Some("none" | "compact" | "full")))
-    {
+    if !connector && !has_directories {
         let issues = read_type_issues(args, &ranges);
         if !issues.is_empty() {
             // Do not publish unsupported alternatives from the release's
@@ -873,17 +876,54 @@ mod tests {
             }),
             Err(REFUSED)
         );
-        // Unrelated invalid options must not activate the narrow line report.
+        // Typed output now includes the guidance enum, in tagged schema order.
         args["ranges"][0]["path"] = json!("a.txt");
-        args["guidanceMode"] = json!("unsupported");
+        args["guidanceMode"] = json!(null);
         let other = call(args.as_object().unwrap(), "w", &scope, false, |_| {
             panic!("invalid requests must not read")
         })
         .unwrap();
         assert_eq!(
-            other["structuredContent"]["error"],
-            "relai_read startLine must be a positive integer no greater than 10000000."
+            other,
+            json!({
+                "isError":true,
+                "content":[{"type":"text","text":concat!(
+                    "Input validation error: Invalid arguments for tool relai_read: ",
+                    "data/startLine must be number, data/ranges/1/endLine must be number, ",
+                    "data/guidanceMode must be string, data/guidanceMode must be equal to one of the allowed values"
+                )}]
+            })
         );
+    }
+
+    #[test]
+    fn guidance_typo_is_refused_before_read_and_does_not_widen_schema() {
+        let grant = BTreeSet::from(["notes/a.txt".into(), ".env.synthetic".into()]);
+        let invalid = |mut args: Value, connector| {
+            args["guidanceMode"] = json!("compact-typo");
+            call(args.as_object().unwrap(), "w", &grant, connector, |_| {
+                panic!("invalid guidance must not open a descriptor")
+            })
+        };
+        let response = invalid(json!({"workspace":"w","paths":["notes/a.txt"],"maxBytes":999}), false)
+            .unwrap();
+        assert_eq!(response, json!({
+            "isError":true,
+            "content":[{"type":"text","text":concat!(
+                "Input validation error: Invalid arguments for tool relai_read: ",
+                "data/guidanceMode must be equal to one of the allowed values"
+            )}]
+        }));
+        for (args, connector) in [
+            (json!({"workspace":"w","paths":["notes/a.txt"]}), true),
+            (json!({"workspace":"w","paths":["notes"]}), false),
+            (json!({"workspace":"w","paths":["notes/ungranted.txt"]}), false),
+            (json!({"workspace":"w","paths":["notes/a.txt",".env.synthetic"]}), false),
+            (json!({"workspace":"w","paths":["notes/a.txt"],"asResource":true}), false),
+            (json!({"workspace":"other","paths":["notes/a.txt"]}), false),
+        ] {
+            assert_eq!(invalid(args, connector), Err(REFUSED));
+        }
     }
 
     #[test]

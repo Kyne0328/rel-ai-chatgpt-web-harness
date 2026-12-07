@@ -139,6 +139,27 @@ fn hint(path: &str, is_test: bool) -> Option<(i16, Vec<&'static str>)> {
     (score > 0).then_some((score, reasons))
 }
 
+// Architecture's tagged tie breakers use localeCompare on the whole label,
+// not a depth-first directory traversal. This only compares already-admitted
+// ASCII labels (letters, digits, and _ - . /) plus the synthetic (root)
+// bucket; it does not normalize paths.
+fn display_order(left: &str, right: &str) -> std::cmp::Ordering {
+    fn primary(byte: u8) -> u8 {
+        match byte {
+            b'_' => 0,
+            b'-' => 1,
+            b'.' => 2,
+            b'(' => 3, // Beginning of the synthetic (root) bucket.
+            b'/' => 4,
+            other => other.to_ascii_lowercase(),
+        }
+    }
+    left.bytes()
+        .map(primary)
+        .cmp(right.bytes().map(primary))
+        .then_with(|| right.cmp(left))
+}
+
 #[derive(Default)]
 struct Group {
     files: usize,
@@ -189,9 +210,15 @@ pub(crate) fn call(
         }
     }
     let mut modules = modules.into_iter().collect::<Vec<_>>();
-    modules.sort_by(|(a_name, a), (b_name, b)| b.files.cmp(&a.files).then(a_name.cmp(b_name)));
+    modules.sort_by(|(a_name, a), (b_name, b)| {
+        b.files
+            .cmp(&a.files)
+            .then_with(|| display_order(a_name, b_name))
+    });
     hints.sort_by(|(a_score, a_path, _, _), (b_score, b_path, _, _)| {
-        b_score.cmp(a_score).then(a_path.cmp(b_path))
+        b_score
+            .cmp(a_score)
+            .then_with(|| display_order(a_path, b_path))
     });
     let scope_truncated = hints.len() > max_results || modules.len() > max_results;
     let modules = modules.into_iter().take(max_results).map(|(name, group)| {
@@ -303,6 +330,33 @@ mod tests {
     fn set(paths: &[&str]) -> BTreeSet<String> {
         paths.iter().map(ToString::to_string).collect()
     }
+    #[test]
+    fn display_ties_compare_the_whole_label_before_case() {
+        let mut labels = [
+            "apps/Beta/main.rs",
+            "apps/beta2/main.ts",
+            "apps/beta/main.rs",
+            "apps/beta-kit/main.py",
+            "apps/beta_kit/main.js",
+            "apps/beta.kit/main.go",
+            "(root)",
+        ];
+        labels.sort_by(|a, b| display_order(a, b));
+        assert_eq!(
+            labels,
+            [
+                "(root)",
+                "apps/beta_kit/main.js",
+                "apps/beta-kit/main.py",
+                "apps/beta.kit/main.go",
+                "apps/beta/main.rs",
+                "apps/Beta/main.rs",
+                "apps/beta2/main.ts"
+            ]
+        );
+        assert!(display_order("Apps/beta", "apps/zoo").is_lt());
+    }
+
     #[test]
     fn reason_order_and_limits_apply_only_to_verified_members() {
         let paths = set(&[

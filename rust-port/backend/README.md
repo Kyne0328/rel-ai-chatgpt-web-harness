@@ -27,9 +27,10 @@ are not part of this subtree. No Windows, macOS or desktop GUI parity claim.
 
 ## Current verified scope
 
-The [P62 coverage table](../checkpoints/p62/P62-COVERAGE.md) and its
-action-by-action ledger list what passed on the current Linux build.
-Those are bounded cases, not full release parity.
+The [P84 coverage table](../checkpoints/p84/P84-COVERAGE.md) and
+[action-by-action ledger](../checkpoints/p84/p84-binding-ledger.json) list
+what passed on the verified P84 Linux build. They cover bounded cases,
+not full release parity.
 
 ## Local smoke tests
 
@@ -93,6 +94,11 @@ For an end-to-end stdio check, run
 `python3 rust-port/backend/tests/backend-workflow-smoke.py /path/to/relai-service`.
 The [P38 notes](../checkpoints/p38) also cover a clean profile restart and
 the read-only configuration Doctor.
+
+The [P82 release comparison](../checkpoints/p82/README.md) follows grouped
+Search through Definition and exact Read in one connection. Unlike the
+portable smoke above, it requires a prepared 1.3.0 checkout, Node 26.8.2,
+and the SHA-256 of the Rust service being verified.
 
 The [P39 notes](../checkpoints/p39) cover two ordinary-session artifact
 smokes: UTF-8 artifacts across clean starts and exact checked PNG bytes.

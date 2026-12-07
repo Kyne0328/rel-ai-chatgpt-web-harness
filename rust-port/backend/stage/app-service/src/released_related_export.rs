@@ -13,8 +13,7 @@ const REFUSED: &str = "Related export unavailable. One simple exact symbol and a
 pub(crate) fn tool(base: Value) -> Value {
     related_tool(
         base,
-        "related: find an exact named export function header (synchronous or async) and its literal named import (including a single as alias) in the two pregranted sibling JS files. A single exported scalar const, or a named function with a bounded multiline header or import, or a first-line named function with a grouped named import of two to four distinct unaliased names, returns locations only without initializer, signature, or import text. No repository ranking, graph, body excerpts, or binding resolution.",
-        false,
+        "related: find an exact named export function header (synchronous or async) and its literal named import (including a single as alias) in the two pregranted sibling JS files. A single exported scalar const, or a named function with a bounded multiline header or import, or a first-line named function with a grouped named import of two to four distinct unaliased names, returns locations only without initializer, signature, or import text. A plain named default function (including async, camelCase and PascalCase, optionally after a single leading use client directive) and a first-line same-name default import return locations only. No repository ranking, graph, body excerpts, or binding resolution.",
     )
 }
 
@@ -22,17 +21,16 @@ pub(crate) fn typescript_tool(base: Value) -> Value {
     related_tool(
         base,
         "related: locate a plain exported function with explicit primitive TypeScript types in a first-line or bounded multiline header (async functions require a literal Promise of a primitive or void return annotation), a first-line const arrow function with the same explicit primitive types, an explicitly typed integer or boolean const, or a bounded plain enum, and its matching named import from the exact sibling .ts file, either on the first line or in one bounded multiline statement with at most four one-per-line value names. A first-line named default function with the same explicit types and an exact same-name default import is also supported. For named value declarations, a first-line namespace import followed by one direct member reference in a const initializer reports the member reference location only. A first-line exported primitive type alias or a bounded plain interface with primitive fields also supports an exact first-line named type-only import, including an explicitly type-only name in a list of up to four type or value bindings. A first-line explicitly typed function with a lower-camel-case name also supports its exact named value import. A first-line plain exported class and its exact named value import are also supported. Conventional capitalized names are supported for classes and interfaces. Returns only the two file and line locations, without signatures, snippets, module resolution, or execution.",
-        true,
     )
 }
 
-fn related_tool(mut base: Value, description: &str, typescript: bool) -> Value {
+fn related_tool(mut base: Value, description: &str) -> Value {
     let old = base["inputSchema"].clone();
     let mut fields = old["properties"].clone();
     if let Some(actions) = fields["action"]["enum"].as_array_mut() {
         actions.push(json!(ACTION));
     }
-    let symbol_pattern = if typescript { "^[A-Za-z][A-Za-z0-9]*$" } else { "^[a-z][a-z0-9]*$" };
+    let symbol_pattern = "^[A-Za-z][A-Za-z0-9]*$";
     fields["symbol"] =
         json!({"type":"string","minLength":3,"maxLength":64,"pattern":symbol_pattern});
     let related_schema = json!({
@@ -65,7 +63,7 @@ fn query(name: &str) -> bool {
 fn typescript_camel_function_import_line(
     declaration: &[u8], importer: &[u8], target_leaf: &str, symbol: &str,
 ) -> Option<u32> {
-    if !typescript_capitalized_related_query(symbol)
+    if !alphanumeric_related_query(symbol)
         || !symbol.as_bytes()[0].is_ascii_lowercase()
         || !symbol.bytes().any(|b| b.is_ascii_uppercase())
         || typescript_function_header(declaration, symbol).is_none()
@@ -75,7 +73,7 @@ fn typescript_camel_function_import_line(
     typescript_named_value_import_line(importer, target_leaf, symbol)
 }
 
-fn typescript_capitalized_related_query(name: &str) -> bool {
+fn alphanumeric_related_query(name: &str) -> bool {
     (3..=64).contains(&name.len())
         && pair::identifier(name)
         && name.as_bytes()[0].is_ascii_alphabetic()
@@ -499,6 +497,10 @@ fn typescript_default_function_import_line(
     let proof = format!("export {signature}");
     typescript_function_header(proof.as_bytes(), symbol)?;
 
+    literal_default_import(importer, target_leaf, symbol).map(|()| 1)
+}
+
+fn literal_default_import(importer: &[u8], target_leaf: &str, symbol: &str) -> Option<()> {
     let statement = trimmed(importer)?.strip_prefix("import")?;
     if !statement.starts_with([' ', '\t']) {
         return None;
@@ -510,7 +512,35 @@ fn typescript_default_function_import_line(
     // Only the exact default/local name is evidence here; never follow
     // aliases or derive a path, and do not copy any source into the result.
     let named = format!("import {{ {symbol} }}{tail}");
-    (pair::named_literal(named.as_bytes(), target_leaf) == Some(symbol)).then_some(1)
+    (pair::named_literal(named.as_bytes(), target_leaf) == Some(symbol)).then_some(())
+}
+
+fn javascript_default_function_location(
+    declaration: &[u8], importer: &[u8], target_leaf: &str, symbol: &str,
+) -> Option<u32> {
+    literal_default_import(importer, target_leaf, symbol)?;
+    let mut lines = declaration
+        .split(|&b| b == b'\n')
+        .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
+        .enumerate();
+    let (mut number, mut line) = lines.next()?;
+    // Framework client modules place this directive before any module code.
+    // Skip just this exact standalone statement and at most two blank lines.
+    // Never scan arbitrary code, strings, comments, or nested declarations.
+    if matches!(trimmed(line)?, "'use client';" | "\"use client\";") {
+        loop {
+            (number, line) = lines.next()?;
+            if number > 3 {
+                return None;
+            }
+            if !trimmed(line)?.is_empty() {
+                break;
+            }
+        }
+    }
+    named_function_header(line, symbol, "export default function ")
+        .or_else(|| named_function_header(line, symbol, "export default async function "))?;
+    Some(number as u32 + 1)
 }
 
 fn typescript_plain_class_header(declaration: &[u8], symbol: &str) -> bool {
@@ -741,7 +771,7 @@ pub(crate) fn call(
     let symbol = args
         .get("symbol")
         .and_then(Value::as_str)
-        .filter(|s| if typescript { *s != "type" && (query(s) || typescript_capitalized_related_query(s)) } else { query(s) })
+        .filter(|s| (!typescript || *s != "type") && alphanumeric_related_query(s))
         .ok_or(refused)?;
     let a = paths.first().ok_or(refused)?;
     let b = paths.last().ok_or(refused)?;
@@ -792,6 +822,40 @@ pub(crate) fn call(
                 "next":"Use the two line locations for direct review. Other files and module resolution were not inspected."
             }
         }));
+    }
+    let default_pair = match (
+        javascript_default_function_location(&a_prefix, b_header, pair::names(a).1, symbol),
+        javascript_default_function_location(&b_prefix, a_header, pair::names(b).1, symbol),
+    ) {
+        (Some(line), None) => Some((a, b, line)),
+        (None, Some(line)) => Some((b, a, line)),
+        _ => None,
+    };
+    if let Some((exporter, imported_by, line)) = default_pair {
+        return Ok(json!({
+            "isError":false,
+            "content":[{"type":"text","text":"Exact named default JavaScript function and its default importer. Only the two verified file and line locations are returned."}],
+            "structuredContent":{
+                "ok":true,"workspace":workspace,"action":ACTION,"query":symbol,
+                "strategy":"explicit-javascript-default-function-locations","coverage":"exactGrantedSiblingPair",
+                "files":[
+                    {"path":exporter,"language":"javascript","test":pair::test_name(exporter),"line":line,
+                        "reasons":[format!("exact-symbol:{symbol}")]},
+                    {"path":imported_by,"language":"javascript","test":pair::test_name(imported_by),"line":1,
+                        "reasons":[format!("direct-default-import:{symbol}")]}
+                ],
+                "relation":{"symbol":symbol,"exportedFrom":exporter,"importedBy":imported_by,
+                    "exportLine":line,"importLine":1,"observation":"lexicalJavaScriptDefaultFunctionLocations"},
+                "matchCount":2,"truncated":false,"rankingPerformed":false,
+                "semanticResolution":false,"completeRepositoryEvidence":false,
+                "sourceReturned":false,"sourceBodyReturned":false,
+                "next":"Review the two locations. No signature, source, or module resolution was returned."
+            }
+        }));
+    }
+    // Preserve the original query shape for all other JavaScript relations.
+    if !query(symbol) {
+        return Err(REFUSED);
     }
     let constant_pair = match (
         javascript_scalar_const_header(a_header, symbol)
@@ -933,6 +997,29 @@ pub(crate) fn call(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn exact_js_default_function_and_import_are_locations_only() {
+        let importer = b"import PalettePanel from './palette.js';";
+        let find = |d| javascript_default_function_location(d, importer, "palette.js", "PalettePanel");
+        assert_eq!(find(b"export default function PalettePanel(input) {"), Some(1));
+        assert_eq!(find(b"'use client';\r\n\t\r\n\r\nexport default async function PalettePanel() {"), Some(4));
+        for denied in [
+            b"'not a directive';\nexport default function PalettePanel() {".as_slice(),
+            b"'use client';\n\n\n\nexport default function PalettePanel() {",
+            b"/*\nexport default function PalettePanel() {",
+            b"export default function PalettePanel(a, a) {",
+            b"export default function PalettePanel(a = one()) {",
+            b"export default function PalettePanel() { one(); }",
+            b"export default function palettePanel() {",
+            b"export default PalettePanel;",
+        ] {
+            assert_eq!(find(denied), None, "{denied:?}");
+        }
+        assert_eq!(javascript_default_function_location(
+            b"export default function PalettePanel() {",
+            b"import PalettePanel from '../palette.js';", "palette.js", "PalettePanel",
+        ), None);
+    }
     #[test]
     fn js_grouped_import_matches_only_an_original_in_a_bounded_unique_literal_list() {
         let ok = |s| javascript_grouped_import(s, "palette.js", "format");
