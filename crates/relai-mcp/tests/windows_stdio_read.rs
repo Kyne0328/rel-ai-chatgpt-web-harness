@@ -161,14 +161,15 @@ fn windows_read_stdio_returns_only_explicit_files_under_the_pinned_configured_ro
         assert_eq!(row["id"], q["id"]);
     }
     let tools = rows[0]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 1);
-    assert_eq!(tools[0]["name"], "relai_read");
+    assert_eq!(tools.len(), 2);
+    assert_eq!(tools[0]["name"], "relai_snapshot");
+    assert_eq!(tools[1]["name"], "relai_read");
     assert_eq!(
-        tools[0]["inputSchema"]["properties"]["asResource"]["const"],
+        tools[1]["inputSchema"]["properties"]["asResource"]["const"],
         false
     );
     assert!(
-        tools[0]["inputSchema"]["properties"]
+        tools[1]["inputSchema"]["properties"]
             .get("maxEntries")
             .is_none()
     );
@@ -222,6 +223,200 @@ fn windows_read_stdio_returns_only_explicit_files_under_the_pinned_configured_ro
 }
 
 #[test]
+fn windows_snapshot_uses_only_bounded_pinned_primary_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let temp = temp.path().canonicalize().unwrap();
+    let project = temp.join("owned-snapshot");
+    let cwd = temp.join("unrelated-snapshot-cwd");
+    let other = temp.join("other-snapshot-root");
+    for dir in [&project, &cwd, &other] {
+        fs::create_dir(dir).unwrap();
+    }
+    let text = b"first\r\nonly exact Read returns this line\r\n";
+    let manifest = b"[package]\r\nname = \"synthetic-only\"\r\n";
+    fs::write(project.join("note.txt"), text).unwrap();
+    fs::write(project.join("Cargo.toml"), manifest).unwrap();
+    fs::write(project.join("binary.dat"), b"\0binary-body-never-returned").unwrap();
+    fs::write(project.join("long.txt"), vec![b'x'; 96 * 1024 + 1]).unwrap();
+    fs::write(
+        project.join("above-cap.txt"),
+        vec![b'x'; 2 * 1024 * 1024 + 1],
+    )
+    .unwrap();
+    fs::write(project.join("package.json"), b"ungranted-manifest-marker").unwrap();
+    fs::write(cwd.join("note.txt"), b"cwd-marker").unwrap();
+    fs::write(other.join("outside.txt"), b"outside-marker").unwrap();
+    symlink_dir(&other, project.join("redirected")).unwrap();
+
+    let config = temp.join("snapshot-config.json");
+    let saved = serde_json::to_vec(&json!({
+        "version":7, "workspaces":{"owner":{"path":project},"other":{"path":other}},
+    }))
+    .unwrap();
+    fs::write(&config, &saved).unwrap();
+    let snap = |id, args| {
+        ask(
+            id,
+            "tools/call",
+            json!({"name":"relai_snapshot","arguments":args}),
+        )
+    };
+    let frames = [
+        ask(1, "tools/list", json!({})),
+        snap(2, json!({"workspace":"owner","includeFiles":true})),
+        snap(3, json!({"workspace":"owner","includeFiles":false})),
+        snap(
+            4,
+            json!({"workspace":"owner","includeFiles":true,"maxEntries":1}),
+        ),
+        snap(5, json!({"workspace":"other","includeFiles":true})),
+        snap(6, json!({"workspace":project,"includeFiles":true})),
+        snap(7, json!({"workspace":"owner","root":other})),
+        snap(
+            8,
+            json!({"workspace":"owner","paths":["../other-snapshot-root/outside.txt"]}),
+        ),
+        read(
+            9,
+            json!({"workspace":"owner", "paths":["note.txt"],"startLine":2,"endLine":2}),
+        ),
+        read(10, json!({"workspace":"owner", "paths":["long.txt"]})),
+    ];
+    let scoped = exchange(
+        &config,
+        &cwd,
+        Some((
+            "owner",
+            &[
+                "note.txt",
+                "Cargo.toml",
+                "binary.dat",
+                "long.txt",
+                "above-cap.txt",
+                "redirected/outside.txt",
+            ],
+        )),
+        &frames,
+    );
+    assert!(scoped.status.success() && scoped.stderr.is_empty());
+    let transcript = String::from_utf8(scoped.stdout).unwrap();
+    assert!(transcript.len() < 32_768);
+    for never in [
+        "binary-body-never-returned",
+        "ungranted-manifest-marker",
+        "package.json",
+        "cwd-marker",
+        "outside-marker",
+        "redirected/outside.txt",
+        "above-cap.txt",
+        "relai_search",
+    ] {
+        assert!(
+            !transcript.contains(never),
+            "unexpected response marker: {never}"
+        );
+    }
+    let rows: Vec<Value> = transcript
+        .lines()
+        .map(|row| serde_json::from_str(row).unwrap())
+        .collect();
+    assert_eq!(rows.len(), frames.len());
+    for (row, request) in rows.iter().zip(&frames) {
+        assert_eq!(row["jsonrpc"], "2.0");
+        assert_eq!(row["id"], request["id"]);
+    }
+    let tools = rows[0]["result"]["tools"].as_array().unwrap();
+    assert_eq!(
+        tools
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["relai_snapshot", "relai_read"]
+    );
+    let result = &rows[1]["result"]["structuredContent"];
+    assert_eq!(result["coverage"], "explicitFileGrant");
+    assert_eq!(
+        result["files"],
+        json!(["Cargo.toml", "long.txt", "note.txt"])
+    );
+    assert_eq!(result["fileCount"], 3);
+    assert_eq!(result["grantedFiles"], 6);
+    assert_eq!(result["checkedFiles"], 6);
+    assert_eq!(result["unavailableFiles"], 2);
+    assert_eq!(
+        result["skipped"],
+        json!([{"path":"binary.dat","reason":"binary-looking file"}])
+    );
+    assert_eq!(result["manifests"], json!(["Cargo.toml"]));
+    assert_eq!(
+        result["manifestContents"],
+        json!({"Cargo.toml":std::str::from_utf8(manifest).unwrap()})
+    );
+    assert_eq!(result["manifestContentsComplete"], false);
+    assert!(result.get("recommendedFlow").is_none());
+    assert!(
+        result["notInspected"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("workspaceTree"))
+    );
+    assert!(
+        result["notInspected"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("git"))
+    );
+    let metadata = &rows[2]["result"]["structuredContent"];
+    assert!(metadata.get("files").is_none() && metadata.get("manifestContents").is_none());
+    let capped = &rows[3]["result"]["structuredContent"];
+    assert_eq!(capped["files"], json!(["Cargo.toml"]));
+    assert_eq!(capped["truncated"], true);
+    for denial in &rows[4..8] {
+        assert_eq!(denial["error"]["code"], -32602);
+        assert!(denial.get("result").is_none());
+    }
+    assert_eq!(
+        rows[8]["result"]["structuredContent"]["items"][0]["content"],
+        "only exact Read returns this line\r\n"
+    );
+    assert_refused(&rows[9]);
+
+    let unscoped = exchange(&config, &cwd, None, &frames[..2]);
+    assert!(unscoped.status.success() && unscoped.stderr.is_empty());
+    let rows: Vec<Value> = String::from_utf8(unscoped.stdout)
+        .unwrap()
+        .lines()
+        .map(|row| serde_json::from_str(row).unwrap())
+        .collect();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["result"]["tools"], json!([]));
+    assert_eq!(rows[1]["error"]["code"], -32602);
+    assert!(rows[1].get("result").is_none());
+    for unsafe_label in [
+        "../other-snapshot-root/outside.txt",
+        "C:/outside.txt",
+        ".env",
+    ] {
+        let output = exchange(&config, &cwd, Some(("owner", &[unsafe_label])), &[]);
+        assert!(!output.status.success() && output.stdout.is_empty());
+    }
+    assert_eq!(fs::read(&config).unwrap(), saved);
+    assert_eq!(fs::read(project.join("Cargo.toml")).unwrap(), manifest);
+    assert_eq!(fs::read(project.join("note.txt")).unwrap(), text);
+    assert_eq!(fs::read(cwd.join("note.txt")).unwrap(), b"cwd-marker");
+    assert_eq!(
+        fs::read(other.join("outside.txt")).unwrap(),
+        b"outside-marker"
+    );
+    assert!(
+        fs::symlink_metadata(project.join("redirected"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+}
+
+#[test]
 fn windows_file_grant_cannot_rebind_after_workspace_replacement() {
     let temp = tempfile::tempdir().unwrap();
     let temp = temp.path().canonicalize().unwrap();
@@ -240,6 +435,18 @@ fn windows_file_grant_cannot_rebind_after_workspace_replacement() {
         .unwrap();
     assert_eq!(result["isError"], true);
     assert!(!result.to_string().contains("replacement-marker"));
+    let snapshot = relai_mcp::snapshot::call(
+        &grant,
+        json!({"workspace":"owner","includeFiles":true})
+            .as_object()
+            .unwrap(),
+        false,
+    )
+    .unwrap();
+    let receipt = &snapshot["structuredContent"];
+    assert_eq!(receipt["files"], json!([]));
+    assert_eq!(receipt["unavailableFiles"], 1);
+    assert!(!snapshot.to_string().contains("replacement-marker"));
     assert_eq!(
         fs::read(retired.join("sample.txt")).unwrap(),
         b"original-owned-file"

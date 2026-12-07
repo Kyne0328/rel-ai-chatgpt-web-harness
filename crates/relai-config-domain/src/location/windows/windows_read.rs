@@ -13,6 +13,8 @@ use windows_sys::Win32::Storage::FileSystem::{
 
 const MAX_COMPONENTS: usize = 128;
 const MAX_READ_BYTES: u64 = 96 * 1024;
+const MAX_SNAPSHOT_FILE_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_SNAPSHOT_PREFIX_BYTES: usize = 8_000;
 
 pub struct PinnedWindowsDirectory {
     owner_path: PathBuf,
@@ -47,7 +49,46 @@ impl PinnedWindowsDirectory {
     /// Read only a caller-verified granted label. Never open absolute paths,
     /// names via the working directory, named streams or short-name aliases.
     pub fn read(&self, granted: &str, limit: u64) -> io::Result<Vec<u8>> {
-        if granted.len() > 4096 || !(1..=MAX_READ_BYTES).contains(&limit) {
+        if !(1..=MAX_READ_BYTES).contains(&limit) {
+            return Err(invalid_path());
+        }
+        self.with_stable_file(granted, limit, |file, len| {
+            let mut bytes = Vec::new();
+            file.take(limit + 1).read_to_end(&mut bytes)?;
+            if bytes.len() as u64 != len {
+                return Err(io::Error::other("File changed during Read."));
+            }
+            Ok(bytes)
+        })
+    }
+
+    /// Observe only the bounded snapshot prefix of an exact granted label.
+    /// The total stable file length is returned separately from its prefix.
+    pub fn read_snapshot_prefix(
+        &self,
+        granted: &str,
+        file_limit: u64,
+        prefix_limit: usize,
+    ) -> io::Result<(Vec<u8>, u64)> {
+        if !(1..=MAX_SNAPSHOT_FILE_BYTES).contains(&file_limit)
+            || !(1..=MAX_SNAPSHOT_PREFIX_BYTES).contains(&prefix_limit)
+        {
+            return Err(invalid_path());
+        }
+        self.with_stable_file(granted, file_limit, |file, len| {
+            let mut prefix = vec![0; len.min(prefix_limit as u64) as usize];
+            file.read_exact(&mut prefix)?;
+            Ok((prefix, len))
+        })
+    }
+
+    fn with_stable_file<T>(
+        &self,
+        granted: &str,
+        limit: u64,
+        consume: impl FnOnce(&mut File, u64) -> io::Result<T>,
+    ) -> io::Result<T> {
+        if granted.len() > 4096 {
             return Err(invalid_path());
         }
         let parts = granted
@@ -90,13 +131,8 @@ impl PinnedWindowsDirectory {
             return Err(io::Error::other("File exceeds the ordinary Read limit."));
         }
         let mut file = File::from(handle);
-        let mut bytes = Vec::new();
-        (&mut file).take(limit + 1).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > limit
-            || bytes.len() as i64 != expected.4
-            || stamp(&file)? != expected
-            || stamp(&open()?)? != expected
-        {
+        let result = consume(&mut file, expected.4 as u64)?;
+        if stamp(&file)? != expected || stamp(&open()?)? != expected {
             return Err(io::Error::other("File changed during Read."));
         }
         // Detect remapped drives and replacement of the original workspace path
@@ -104,7 +140,7 @@ impl PinnedWindowsDirectory {
         if Directory::open(&self.owner_path, false)?.identities()? != anchor.identities()? {
             return Err(invalid_path());
         }
-        Ok(bytes)
+        Ok(result)
     }
 }
 

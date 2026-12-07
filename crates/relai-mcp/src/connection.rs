@@ -218,8 +218,12 @@ impl<'a> ReadConnection<'a> {
                     Err(problem) => return Some(error(id, -32602, problem, None)),
                 }
             }
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             Some("tools/call") if params["name"] == crate::snapshot::NAME => {
+                #[cfg(windows)]
+                if !valid_params(params, &["name", "arguments"]) {
+                    return Some(error(id, -32602, "Invalid Snapshot parameters.", None));
+                }
                 let Some(grant) = self.grant else {
                     return Some(error(id, -32602, "No file read grant is configured.", None));
                 };
@@ -351,7 +355,7 @@ impl<'a> ReadConnection<'a> {
                             json!("Reading repository…");
                         tool["_meta"]["openai/toolInvocation/invoked"] = json!("Repository read");
                         let mut rows = Vec::with_capacity(2);
-                        #[cfg(target_os = "linux")]
+                        #[cfg(any(target_os = "linux", windows))]
                         rows.extend(crate::snapshot::tool(grant, false));
                         rows.push(tool);
                         #[cfg(target_os = "linux")]

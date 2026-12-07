@@ -224,6 +224,23 @@ impl ReadGrant {
             self.windows_root.read(selected, MAX_TEXT_PER_CALL as u64).map_err(|_| REFUSED)
         })
     }
+    /// Snapshot observes only this existing exact primary file grant. This
+    /// does not provide a directory descriptor or extend the normal Read cap.
+    #[cfg(windows)]
+    pub fn read_primary_snapshot_prefix(
+        &self,
+        path: &str,
+        file_limit: u64,
+        prefix_limit: usize,
+    ) -> std::io::Result<(Vec<u8>, u64)> {
+        let exact = self
+            .paths
+            .get(path)
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::PermissionDenied, REFUSED))?;
+        self.windows_root
+            .read_snapshot_prefix(exact, file_limit, prefix_limit)
+    }
+
     #[cfg(target_os = "linux")]
     fn labels(&self, connector: bool) -> &BTreeSet<String> {
         if !connector && let Some(secondary) = &self.secondary {

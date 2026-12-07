@@ -9,7 +9,7 @@ pub mod frames;
 #[cfg(any(target_os = "linux", windows))]
 pub mod owner;
 pub mod protocol;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub mod snapshot;
 pub mod workspace;
 pub mod workspaces;

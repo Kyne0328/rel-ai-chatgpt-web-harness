@@ -69,9 +69,18 @@ pub fn call(
         !connector,
         ordinary,
         |path, capture| {
-            grant.with_stable_read(path, MAX_FILE_BYTES, |reader, len| {
-                text_prefix(reader, len, capture)
-            })
+            #[cfg(target_os = "linux")]
+            {
+                grant.with_stable_read(path, MAX_FILE_BYTES, |reader, len| {
+                    text_prefix(reader, len, capture)
+                })
+            }
+            #[cfg(windows)]
+            {
+                let (prefix, len) =
+                    grant.read_primary_snapshot_prefix(path, MAX_FILE_BYTES, PROBE_BYTES)?;
+                text_prefix(&mut prefix.as_slice(), len, capture)
+            }
         },
     )
 }
@@ -298,7 +307,8 @@ fn project(
     // Coverage qualifies all counts, whether or not includeFiles is set.
     // Do not output empty placeholders for unobserved global release facts.
     let count = files.len();
-    let show_flow = local_stdio && include_files && count != 0;
+    // Search is not available on every platform which supports Snapshot.
+    let show_flow = cfg!(target_os = "linux") && local_stdio && include_files && count != 0;
     let manifest_checked_outside_list = observed.len() - checked_count;
     let mut out = json!({
         "ok":true,"workspace":alias,"coverage":"explicitFileGrant",
@@ -469,7 +479,7 @@ mod tests {
                 }
             );
             let advice = payload.get("recommendedFlow");
-            assert_eq!(advice.is_some(), show);
+            assert_eq!(advice.is_some(), cfg!(target_os = "linux") && show);
             if let Some(advice) = advice {
                 let items = advice.as_array().unwrap();
                 assert_eq!(items.len(), 3);

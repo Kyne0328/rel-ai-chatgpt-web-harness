@@ -100,27 +100,41 @@ function Assert-InstalledMcp([string] $Exe, [string] $Config, [string] $Director
     $wrong = New-McpMessage 4 'tools/call' @{
         name = 'relai_read'; arguments = @{ workspace = 'installed'; paths = @('ungranted.txt') }
     }
-    $control = @(Invoke-InstalledMcp $Exe $Config $Directory $false @($metadata, $tools, $read))
+    $snapshot = New-McpMessage 5 'tools/call' @{
+        name = 'relai_snapshot'; arguments = @{ workspace = 'installed'; includeFiles = $true }
+    }
+    $control = @(Invoke-InstalledMcp $Exe $Config $Directory $false @($metadata, $tools, $read, $snapshot))
     if ($control[0].result.supportedVersions -notcontains '2026-07-28' -or
         $control[0].result.cacheScope -cne 'private' -or $control[0].result.ttlMs -ne 0 -or
-        @($control[1].result.tools).Count -ne 0 -or $control[2].error.code -ne -32602) {
+        @($control[1].result.tools).Count -ne 0 -or $control[2].error.code -ne -32602 -or
+        $control[3].error.code -ne -32602) {
         throw 'Installed MCP did not support metadata-only stdio or refused to enforce the absent grant.'
     }
     $grantedHash = Get-Sha $GrantedFile
     $decoyHash = Get-Sha $DecoyFile
-    $scoped = @(Invoke-InstalledMcp $Exe $Config $Directory $true @($tools, $read, $wrong))
+    $scoped = @(Invoke-InstalledMcp $Exe $Config $Directory $true @($tools, $read, $wrong, $snapshot))
     $offered = @($scoped[0].result.tools)
     $items = @($scoped[1].result.structuredContent.items)
-    if ($offered.Count -ne 1 -or $offered[0].name -cne 'relai_read' -or
+    if ($offered.Count -ne 2 -or $offered[0].name -cne 'relai_snapshot' -or
+        $offered[1].name -cne 'relai_read' -or
         $items.Count -ne 1 -or $items[0].path -cne 'owned.txt' -or
         $items[0].content -cne "exact installed file line`r`n" -or $items[0].sha256 -cne $grantedHash -or
         $scoped[2].error.code -ne -32602) {
         throw 'Installed MCP did not return the exact granted line or did not refuse the ungranted file.'
     }
+    $inventory = $scoped[3].result.structuredContent
+    $files = @($inventory.files)
+    if ($scoped[3].result.isError -ne $false -or $inventory.coverage -cne 'explicitFileGrant' -or
+        $inventory.grantedFiles -ne 1 -or $inventory.checkedFiles -ne 1 -or
+        $inventory.fileCount -ne 1 -or $files.Count -ne 1 -or $files[0] -cne 'owned.txt' -or
+        $inventory.Contains('manifestContents') -or $inventory.Contains('recommendedFlow')) {
+        throw 'Installed MCP Snapshot did not return only the explicitly granted primary file.'
+    }
     if ((Get-Sha $GrantedFile) -ne $grantedHash -or (Get-Sha $DecoyFile) -ne $decoyHash) {
         throw 'Installed MCP changed a synthetic file.'
     }
     Write-Host 'RELAI_WINDOWS_INSTALLED_MCP_STDIO=metadata:ok no-grant:denied exact-file:ok ungranted:denied'
+    Write-Host 'RELAI_WINDOWS_INSTALLED_MCP_SNAPSHOT=explicit-file:ok no-grant:denied'
 }
 
 Assert-InstalledMcp $Exe $Config $Directory $GrantedFile $DecoyFile
