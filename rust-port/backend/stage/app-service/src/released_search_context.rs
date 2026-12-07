@@ -278,7 +278,13 @@ pub(crate) fn multi_tool(mut base: Value, exact_pair: bool) -> Value {
             .remove("allOf");
         branches.push(inferred_folded);
         branches.push(folded_auto);
+        let mut member_default = pair_batch["properties"].clone();
+        member_default.as_object_mut().expect("known exact member fields").remove("mode");
+        member_default["ignoreCase"]["const"] = json!(false);
+        member_default["queries"]["items"]["pattern"] = json!(r"^[ -~]+$");
         branches.push(pair_batch);
+        branches.push(json!({"type":"object","additionalProperties":false,
+            "required":["workspace","action","fixed","glob","queries"],"properties":member_default}));
     }
     let mut combined = compact["properties"].clone();
     for (k, v) in props.as_object().expect("known context properties") {
@@ -304,7 +310,7 @@ pub(crate) fn multi_tool(mut base: Value, exact_pair: bool) -> Value {
     if exact_pair && let Some(description) = base["description"].as_str() {
         let description = description.replace("Above 20 or ambiguous results, choose explicit compact/context or narrow the search.", "Use explicit compact/context or narrow the search when automatic context is unsupported.");
         base["description"] = json!(format!(
-            "{description} With exactly two ordinary grants, omitting mode while giving a context option selects the same grouped context; omit glob, use one exact granted label, or use a literal directory prefix ending in /** that selects exactly one of the two stored labels. Explicit mode:context also supports ignoreCase:true when the fixed pattern is printable ASCII and every selected file is entirely ASCII. A single exact member may also contain non-ASCII UTF-8 text whose case mappings stay non-ASCII. It preserves source case and accepts the same strict prefix filter that selects exactly one stored label. With that strict folded folder filter, a nonblank literal may contain a horizontal tab. With a context option, an omitted mode can select ASCII case-insensitive grouped context across the exact pair, one exact member, or one member selected by a strict folder prefix. Inferred folded patterns must be printable ASCII. For one exact member label, explicit mode:auto and ignoreCase:true can also return focused context for up to 20 fully observed ASCII hits, or a compact no-hit response. With exactly two ordinary grants, explicit mode:auto without glob and an integer maxResults from 21 through 100 supports 21–100 fully observed matches in the moderate tier. Request an integer maxResults from 101 through 200 to additionally support up to 200 fully observed matches in the broad tier. A fixed grouped query batch is available for one explicitly named portable member of the pair, using only that file."
+            "{description} With exactly two ordinary grants, omitting mode while giving a context option selects the same grouped context; omit glob, use one exact granted label, or use a literal directory prefix ending in /** that selects exactly one of the two stored labels. Explicit mode:context also supports ignoreCase:true when the fixed pattern is printable ASCII and every selected file is entirely ASCII. A single exact member may also contain non-ASCII UTF-8 text whose case mappings stay non-ASCII. It preserves source case and accepts the same strict prefix filter that selects exactly one stored label. With that strict folded folder filter, a nonblank literal may contain a horizontal tab. With a context option, an omitted mode can select ASCII case-insensitive grouped context across the exact pair, one exact member, or one member selected by a strict folder prefix. Inferred folded patterns must be printable ASCII. For one exact member label, explicit mode:auto and ignoreCase:true can also return focused context for up to 20 fully observed ASCII hits, or a compact no-hit response. With exactly two ordinary grants, explicit mode:auto without glob and an integer maxResults from 21 through 100 supports 21–100 fully observed matches in the moderate tier. Request an integer maxResults from 101 through 200 to additionally support up to 200 fully observed matches in the broad tier. A fixed grouped query batch is available for one explicitly named portable member of the pair, using only that file. For case-sensitive printable ASCII queries naming one exact member, omitting mode uses grouped context and does not read the sibling."
         ));
     }
     base
@@ -554,6 +560,13 @@ pub(crate) fn exact_pair_batch_path<'a>(
             .all(|path| crate::released_search_batch::portable(path))
     {
         return None;
+    }
+    if !args.contains_key("mode") {
+        let terms = args.get("queries")?.as_array()?;
+        if !(1..=MAX_CONTEXT_BATCH_TERMS).contains(&terms.len())
+            || !terms.iter().all(|q| q.as_str().is_some_and(|s| context_literal(s, false, true))) {
+            return None;
+        }
     }
     let selector = args.get("glob").and_then(Value::as_str)?;
     let member = granted.get(selector)?;

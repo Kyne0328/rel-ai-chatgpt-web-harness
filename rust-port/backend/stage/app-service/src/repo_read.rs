@@ -334,7 +334,7 @@ impl ReadGrant {
             if !args.contains_key("mode") || matches!(mode, Some("context" | "auto")) {
                 use crate::released_search_context as context;
                 let path = self.single_context_path()
-                    .or_else(|| if mode == Some("context") {
+                    .or_else(|| if !args.contains_key("mode") || mode == Some("context") {
                         context::exact_pair_batch_path(args, &self.paths)
                     } else {
                         None
@@ -565,12 +565,12 @@ impl ReadGrant {
             } else {
                 scoped
             };
+            let scoped = if self.released_diagnostics_available() {
+                Some(crate::released_architecture::augment_diagnostics_tool(scoped))
+            } else {
+                scoped
+            };
             if let Some(tool) = scoped {
-                let tool = if self.released_diagnostics_available() {
-                    crate::released_architecture::augment_diagnostics_tool(tool)
-                } else {
-                    tool
-                };
                 return tools.into_iter().chain(std::iter::once(tool)).collect();
             }
         }

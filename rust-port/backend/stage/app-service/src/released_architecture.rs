@@ -66,10 +66,12 @@ fn eligible_path(path: &str) -> bool {
         && language(leaf(path)).is_some()
 }
 
+fn eligible_inventory(paths: &BTreeSet<String>) -> bool {
+    (2..=MAX_FILES).contains(&paths.len()) && paths.iter().all(|path| eligible_path(path))
+}
+
 pub(crate) fn advertises(paths: &BTreeSet<String>) -> bool {
-    (2..=MAX_FILES).contains(&paths.len())
-        && paths.iter().all(|path| eligible_path(path))
-        && paths.iter().any(|path| hint(path, test(path)).is_some())
+    eligible_inventory(paths) && paths.iter().any(|path| hint(path, test(path)).is_some())
 }
 
 fn test(path: &str) -> bool {
@@ -216,7 +218,8 @@ pub(crate) fn call(
 pub(crate) const DIAGNOSTICS_ACTION: &str = "diagnostics";
 
 pub(crate) fn advertises_diagnostics(paths: &BTreeSet<String>) -> bool {
-    advertises(paths)
+    // An inventory does not require a filename that looks like an entry point.
+    eligible_inventory(paths)
         && paths
             .iter()
             .filter_map(|path| language(leaf(path)))
@@ -225,24 +228,32 @@ pub(crate) fn advertises_diagnostics(paths: &BTreeSet<String>) -> bool {
             >= 2
 }
 
-pub(crate) fn augment_diagnostics_tool(mut tool: Value) -> Value {
-    let base = tool["inputSchema"].clone();
-    let mut fields = base["properties"].clone();
-    if let Some(actions) = fields["action"]["enum"].as_array_mut() {
-        actions.push(json!(DIAGNOSTICS_ACTION));
-    }
+pub(crate) fn augment_diagnostics_tool(scoped: Option<Value>) -> Value {
+    const NOTE: &str = "Diagnostics: for an exact mixed-language source-file grant, report verified filename language counts only; manifests, command readiness and language servers are not probed.";
     let diagnostics = json!({
         "type":"object","additionalProperties":false,
         "required":["workspace","action"],
         "properties":{"workspace":{"type":"string"},
                       "action":{"type":"string","const":DIAGNOSTICS_ACTION}}
     });
+    let Some(mut tool) = scoped else {
+        let mut tool = tool();
+        tool["description"] = json!(NOTE);
+        tool["inputSchema"] = diagnostics;
+        tool["inputSchema"]["properties"]["action"]["enum"] = json!([DIAGNOSTICS_ACTION]);
+        return tool;
+    };
+    let base = tool["inputSchema"].clone();
+    let mut fields = base["properties"].clone();
+    if let Some(actions) = fields["action"]["enum"].as_array_mut() {
+        actions.push(json!(DIAGNOSTICS_ACTION));
+    }
     tool["inputSchema"] = json!({
         "type":"object","additionalProperties":false,"required":["workspace","action"],
         "properties":fields,"oneOf":[base,diagnostics]
     });
     tool["description"] = json!(format!(
-        "{} Diagnostics: for an exact mixed-language source-file grant, report verified filename language counts only; manifests, command readiness and language servers are not probed.",
+        "{} {NOTE}",
         tool["description"].as_str().unwrap_or_default()
     ));
     tool

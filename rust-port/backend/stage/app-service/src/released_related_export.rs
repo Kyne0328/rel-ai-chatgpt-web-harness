@@ -13,7 +13,7 @@ const REFUSED: &str = "Related export unavailable. One simple exact symbol and a
 pub(crate) fn tool(base: Value) -> Value {
     related_tool(
         base,
-        "related: find an exact named export function header (synchronous or async) and its literal named import (including a single as alias) in the two pregranted sibling JS files. A single exported scalar const, or a named function with a bounded multiline header or import, returns locations only without initializer, signature, or import text. No repository ranking, graph, body excerpts, or binding resolution.",
+        "related: find an exact named export function header (synchronous or async) and its literal named import (including a single as alias) in the two pregranted sibling JS files. A single exported scalar const, or a named function with a bounded multiline header or import, or a first-line named function with a grouped named import of two to four distinct unaliased names, returns locations only without initializer, signature, or import text. No repository ranking, graph, body excerpts, or binding resolution.",
         false,
     )
 }
@@ -291,6 +291,30 @@ fn matches_named_import(line: &str, target_leaf: &str, symbol: &str) -> bool {
     // The unmodified first line is returned, and the alias is not resolved.
     let simple = format!("import {{ {original} }}{tail}");
     pair::named_literal(simple.as_bytes(), target_leaf) == Some(symbol)
+}
+
+// Match only an original name explicitly present in one bounded first-line
+// group. Other names and the import text are not included in the response.
+fn javascript_grouped_import(line: &str, target_leaf: &str, symbol: &str) -> bool {
+    let Some((clause, tail)) = line
+        .strip_prefix("import")
+        .filter(|after| after.starts_with([' ', '\t']))
+        .and_then(|after| after.trim_start_matches([' ', '\t']).strip_prefix('{'))
+        .and_then(|after| after.split_once('}'))
+    else {
+        return false;
+    };
+    let mut names = BTreeSet::new();
+    for name in clause.split(',').map(|s| s.trim_matches([' ', '\t'])) {
+        if names.len() == 4 || !pair::identifier(name) || !names.insert(name) {
+            return false;
+        }
+    }
+    if names.len() < 2 || !names.contains(symbol) {
+        return false;
+    }
+    let original = format!("import {{ {symbol} }}{tail}");
+    pair::named_literal(original.as_bytes(), target_leaf) == Some(symbol)
 }
 
 fn first_prefix_line(prefix: &[u8]) -> &[u8] {
@@ -854,23 +878,30 @@ pub(crate) fn call(
     let import = trimmed(import_bytes).ok_or(REFUSED)?;
     if !matches_named_import(import, pair::names(exporter).1, symbol) {
         let importer_prefix = if imported_by == a { &a_prefix } else { &b_prefix };
-        if !multiline_named_import(importer_prefix, pair::names(exporter).1, symbol) {
+        let leaf = pair::names(exporter).1;
+        let (line, text, strategy, observation) = if javascript_grouped_import(import, leaf, symbol) {
+            (1, "Exact JavaScript function and its grouped named importer. Only the two verified file and line locations are returned.",
+                "explicit-javascript-grouped-import-locations", "lexicalJavaScriptGroupedImportLocations")
+        } else if multiline_named_import(importer_prefix, leaf, symbol) {
+            (2, "Exact JavaScript function and its multiline named importer. Only the two verified file and line locations are returned.",
+                "explicit-javascript-multiline-import-locations", "lexicalJavaScriptMultilineImportLocations")
+        } else {
             return Err(REFUSED);
-        }
+        };
         return Ok(json!({
             "isError":false,
-            "content":[{"type":"text","text":"Exact JavaScript function and its multiline named importer. Only the two verified file and line locations are returned."}],
+            "content":[{"type":"text","text":text}],
             "structuredContent":{
                 "ok":true,"workspace":workspace,"action":ACTION,"query":symbol,
-                "strategy":"explicit-javascript-multiline-import-locations","coverage":"exactGrantedSiblingPair",
+                "strategy":strategy,"coverage":"exactGrantedSiblingPair",
                 "files":[
                     {"path":exporter,"language":"javascript","test":pair::test_name(exporter),"line":1,
                         "reasons":[format!("exact-symbol:{symbol}")]},
-                    {"path":imported_by,"language":"javascript","test":pair::test_name(imported_by),"line":2,
+                    {"path":imported_by,"language":"javascript","test":pair::test_name(imported_by),"line":line,
                         "reasons":[format!("direct-named-import:{symbol}")]}
                 ],
                 "relation":{"symbol":symbol,"exportedFrom":exporter,"importedBy":imported_by,
-                    "exportLine":1,"importLine":2,"observation":"lexicalJavaScriptMultilineImportLocations"},
+                    "exportLine":1,"importLine":line,"observation":observation},
                 "matchCount":2,"truncated":false,"rankingPerformed":false,
                 "semanticResolution":false,"completeRepositoryEvidence":false,
                 "sourceReturned":false,"sourceBodyReturned":false,
@@ -902,6 +933,23 @@ pub(crate) fn call(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn js_grouped_import_matches_only_an_original_in_a_bounded_unique_literal_list() {
+        let ok = |s| javascript_grouped_import(s, "palette.js", "format");
+        assert!(ok("import { format, teal } from './palette.js';"));
+        assert!(ok("import\t{a,b,format,c} from \"./palette.js\";"));
+        for denied in [
+            "import { format } from './palette.js';",
+            "import { teal as format, tan } from './palette.js';",
+            "import { format, teal, teal } from './palette.js';",
+            "import { a, b, c, d, format } from './palette.js';",
+            "import { Format, teal } from './palette.js';",
+            "import { format, teal } from '../palette.js';",
+            "import { format, teal } from './palette.js'; extra();",
+        ] {
+            assert!(!ok(denied), "{denied}");
+        }
+    }
     #[test]
     fn typescript_multiline_export_reuses_strict_primitive_header_policy() {
         for bytes in [

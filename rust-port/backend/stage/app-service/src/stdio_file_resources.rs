@@ -443,6 +443,13 @@ impl<'a> StdioFileResources<'a> {
                 }
                 Some(artifact_template_page())
             }
+            // Ordinary clients independently enumerate fixed resources and
+            // templates. No eligible artifact grant means a successfully empty
+            // page, not an unsupported protocol method. No flags, files, or
+            // ledger entries are inspected by this branch.
+            Some("resources/templates/list") if valid_template_params(params) => {
+                Some(json!({"resourceTemplates":[]}))
+            }
             Some("tools/list") => {
                 let mut previous = dispatch_with_mode(message, cfg, id, self.grant, true, false)?;
                 if let Some(grant) = self
