@@ -10,6 +10,8 @@ use std::{collections::BTreeSet, io};
 pub(crate) const MAX_FILE_BYTES: u64 = 16 * 1024;
 const MAX_LINES: usize = 2048;
 const MAX_CONTEXT_PATHS: usize = 8;
+// Match the existing released compact query ceiling; the file/read cap stays fixed.
+const MAX_CONTEXT_BATCH_TERMS: usize = 8;
 const MAX_SCOPE_BYTES: u64 = MAX_FILE_BYTES * MAX_CONTEXT_PATHS as u64;
 const MAX_REPLY_BYTES: usize = 256 * 1024;
 const MAX_FOCUSED_MATCHES: usize = 20;
@@ -110,8 +112,8 @@ pub(crate) fn single_auto_tool(mut base: Value, exact_context_batch: bool) -> Va
             fields.remove(name);
         }
         batch["mode"] = json!({"type":"string","const":"context"});
-        batch["queries"] = json!({"type":"array","minItems":2,"maxItems":2,
-            "uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":1000}});
+        batch["queries"] = json!({"type":"array","minItems":1,"maxItems":MAX_CONTEXT_BATCH_TERMS,
+            "items":{"type":"string","minLength":1,"maxLength":1000}});
         batch["action"] = json!({"type":"string","const":"text"});
         batch["maxResults"] = json!({"type":"integer","minimum":1,"maximum":200});
         batch["maxBytes"] = json!({"type":"integer","minimum":1000,"maximum":393216});
@@ -126,7 +128,7 @@ pub(crate) fn single_auto_tool(mut base: Value, exact_context_batch: bool) -> Va
                     "then":{"properties":{"queries":{"items":{"pattern":r"^[ -~]+$"}}}}}]}));
         if let Some(description) = base["description"].as_str() {
             base["description"] = json!(format!(
-                "{description} Explicit grouped context accepts two distinct fixed queries with the exact sole portable label. Both queries share one held snapshot and the caller may set smaller shared result and context-byte limits."
+                "{description} Explicit grouped context accepts one to eight fixed queries with the exact sole portable label. Duplicate literals retain their first occurrence. All queries share one held snapshot and the caller may set smaller shared result and context-byte limits."
             ));
         }
     }
@@ -496,18 +498,21 @@ pub(crate) fn call_two_query_context(
         .get("ignoreCase")
         .map_or(Some(false), Value::as_bool)
         .ok_or(REFUSED)?;
-    let terms = args
+    let supplied = args
         .get("queries")
         .and_then(Value::as_array)
+        .filter(|terms| (1..=MAX_CONTEXT_BATCH_TERMS).contains(&terms.len()))
         .ok_or(REFUSED)?;
-    if terms.len() != 2
-        || terms[0] == terms[1]
-        || !terms.iter().all(|v| {
-            v.as_str()
-                .is_some_and(|term| context_literal(term, !fold, fold))
-        })
-    {
-        return Err(REFUSED);
+    let mut distinct = BTreeSet::new();
+    let mut terms = Vec::with_capacity(supplied.len());
+    for raw in supplied {
+        let term = raw
+            .as_str()
+            .filter(|term| context_literal(term, !fold, fold))
+            .ok_or(REFUSED)?;
+        if distinct.insert(term) {
+            terms.push(term);
+        }
     }
     let limit = |key: &str, min: usize, default: usize| {
         args.get(key)
@@ -523,21 +528,27 @@ pub(crate) fn call_two_query_context(
     let mut child_args = args.clone();
     child_args.remove("queries");
     // Same maximum budgets as before, now split independently from smaller
-    // request limits. A rounded share can exceed the remainder, so the
+    // request limits per distinct query. A rounded share can exceed the remainder, so the
     // resulting windows are stripped below when either shared budget runs out.
-    child_args.insert("maxResults".into(), json!(max_results.div_ceil(2)));
-    child_args.insert("maxBytes".into(), json!(max_bytes.div_ceil(2).max(1000)));
+    child_args.insert(
+        "maxResults".into(),
+        json!(max_results.div_ceil(terms.len())),
+    );
+    child_args.insert(
+        "maxBytes".into(),
+        json!(max_bytes.div_ceil(terms.len()).max(1000)),
+    );
     let mut snapshot: Option<Vec<u8>> = None;
     let mut read = Some(read);
-    let mut results = Vec::with_capacity(2);
+    let mut results = Vec::with_capacity(terms.len());
     let mut visible = format!(
         "Rel.AI operation succeeded.
 Workspace: {alias}"
     );
     let (mut match_count, mut result_count, mut bytes) = (0, 0, 0);
     let mut truncated = false;
-    for term in terms {
-        child_args.insert("pattern".into(), term.clone());
+    for &term in &terms {
+        child_args.insert("pattern".into(), json!(term));
         let result = call(&child_args, alias, path, || {
             if snapshot.is_none() {
                 snapshot = Some(read.take().expect("one existing stable source")()?);
@@ -595,7 +606,7 @@ Match {path}:{line}: {text}"
         results.push(sc);
     }
     let response = json!({"isError":false,"content":[{"type":"text","text":visible}],"structuredContent":{
-        "ok":true,"workspace":alias,"queries":terms,"queryCount":2,"maxBytes":max_bytes,
+        "ok":true,"workspace":alias,"queries":terms,"queryCount":terms.len(),"maxBytes":max_bytes,
         "results":results,"matchCount":match_count,"resultCount":result_count,"returnedBytes":bytes,
         "uniqueFileCount":usize::from(result_count != 0),"truncated":truncated,
         "next":"Batched search completed in one call. Read only the most relevant returned ranges or refine the smallest query that still needs more evidence."

@@ -249,13 +249,12 @@ pub(crate) fn call(
     } else {
         count
     };
-    // On HTTP, a known binary skip is not a missing observation. When the
-    // connector already checked every grant and no probe failed, reorder
-    // just the readable projection. Incomplete stdio and truncated pages keep their original order.
-    let complete_inventory =
-        count == paths.len() || (!local_stdio && checked_count == paths.len() && unavailable == 0);
+    // A known binary skip is not a missing observation. When every grant
+    // was checked and no probe failed, reorder just the readable projection.
+    // Incomplete and truncated pages keep their original selection and order.
+    let all_grants_observed = checked_count == paths.len() && unavailable == 0;
     if include_files
-        && complete_inventory
+        && all_grants_observed
         && count < limit
         && wire_count == count
         && files.iter().all(|p| {
@@ -518,16 +517,20 @@ mod tests {
     }
 
     #[test]
-    fn connector_reorders_complete_observations_after_known_binary_skips_only() {
+    fn both_transports_reorder_complete_observations_after_known_binary_skips_only() {
         let grants = paths(&["a.dat", "p-a.txt", "p_a.txt", "z.txt"]);
         let prior = ["p-a.txt", "p_a.txt", "z.txt"];
         for (local, cap, blocked, unavailable, expected) in [
             (false, 4, false, false, vec!["p_a.txt", "p-a.txt", "z.txt"]),
-            (true, 4, false, false, prior.to_vec()),
+            (true, 4, false, false, vec!["p_a.txt", "p-a.txt", "z.txt"]),
             (false, 3, false, false, prior.to_vec()),
+            (true, 3, false, false, prior.to_vec()),
             (false, 1, false, false, vec!["p-a.txt"]),
+            (true, 1, false, false, vec!["p-a.txt"]),
             (false, 4, true, false, prior[..2].to_vec()),
+            (true, 4, true, false, prior[..2].to_vec()),
             (false, 4, false, true, prior[..2].to_vec()),
+            (true, 4, false, true, prior[..2].to_vec()),
         ] {
             let mut checked = Vec::new();
             let value = call(
@@ -565,6 +568,8 @@ mod tests {
                 assert_eq!(out["skippedCount"], 1);
                 assert!(out.get("skipped").is_none());
                 assert!(!out.to_string().contains("a.dat"));
+            } else {
+                assert_eq!(out["skipped"], json!([{"path":"a.dat","reason":"binary-looking file"}]));
             }
         }
     }

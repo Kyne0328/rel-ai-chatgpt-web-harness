@@ -20,7 +20,7 @@ pub(crate) fn tool(base: Value) -> Value {
 pub(crate) fn typescript_tool(base: Value) -> Value {
     related_tool(
         base,
-        "related: locate a plain exported function with explicit primitive TypeScript types in a first-line or bounded multiline header (async functions require a literal Promise of a primitive or void return annotation), a first-line const arrow function with the same explicit primitive types, an explicitly typed integer or boolean const, or a bounded plain enum, and its matching named import from the exact sibling .ts file, either on the first line or in one bounded multiline statement with at most four one-per-line value names. Returns only the two file and line locations, without signatures, snippets, module resolution, or execution.",
+        "related: locate a plain exported function with explicit primitive TypeScript types in a first-line or bounded multiline header (async functions require a literal Promise of a primitive or void return annotation), a first-line const arrow function with the same explicit primitive types, an explicitly typed integer or boolean const, or a bounded plain enum, and its matching named import from the exact sibling .ts file, either on the first line or in one bounded multiline statement with at most four one-per-line value names. A first-line exported primitive type alias and an exact first-line named type-only import are also supported. Returns only the two file and line locations, without signatures, snippets, module resolution, or execution.",
     )
 }
 
@@ -440,6 +440,49 @@ fn typescript_enum_declaration(prefix: &[u8], symbol: &str) -> bool {
     false
 }
 
+fn typescript_primitive_type_alias(bytes: &[u8], symbol: &str) -> bool {
+    let Some(types) = trimmed(bytes)
+        .and_then(|line| line.strip_prefix("export type "))
+        .and_then(|line| line.strip_prefix(symbol))
+        .and_then(|rest| rest.trim_start_matches([' ', '\t']).strip_prefix('='))
+        .and_then(|rest| rest.strip_suffix(';'))
+    else {
+        return false;
+    };
+    let mut seen = BTreeSet::new();
+    // The supported right-hand side is a narrow lexical whitelist. It is
+    // never reported, resolved, evaluated, or used to derive another path.
+    types.split('|').all(|part| {
+        let name = part.trim_matches([' ', '\t']);
+        seen.len() < 4
+            && matches!(name, "number" | "string" | "boolean" | "bigint" | "symbol" | "undefined" | "null")
+            && seen.insert(name)
+    })
+}
+
+fn typescript_primitive_alias_import_line(
+    declaration: &[u8],
+    importer: &[u8],
+    target_leaf: &str,
+    symbol: &str,
+) -> Option<u32> {
+    if !typescript_primitive_type_alias(declaration, symbol) {
+        return None;
+    }
+    let statement = trimmed(importer)?.strip_prefix("import")?;
+    if !statement.starts_with([' ', '\t']) {
+        return None;
+    }
+    let statement = statement.trim_start_matches([' ', '\t']).strip_prefix("type")?;
+    if !statement.starts_with([' ', '\t']) {
+        return None;
+    }
+    // Reuse the unchanged single named-binding and exact same-sibling
+    // literal test. This branch is not available for value declarations.
+    let named = format!("import{statement}");
+    matches_named_import(&named, target_leaf, symbol).then_some(1)
+}
+
 fn typescript_import_line(prefix: &[u8], target_leaf: &str, symbol: &str) -> Option<u32> {
     if trimmed(first_prefix_line(prefix)).is_some_and(|line| matches_named_import(line, target_leaf, symbol)) {
         Some(1)
@@ -485,10 +528,12 @@ pub(crate) fn call(
         let (exporter, imported_by, import_line) = match (
             (typescript_declaration_header(a_header, symbol) || typescript_multiline_export(&a_prefix, symbol)
                 || typescript_enum_declaration(&a_prefix, symbol))
-                .then(|| typescript_import_line(&b_prefix, pair::names(a).1, symbol)).flatten(),
+                .then(|| typescript_import_line(&b_prefix, pair::names(a).1, symbol)).flatten()
+                .or_else(|| typescript_primitive_alias_import_line(a_header, b_header, pair::names(a).1, symbol)),
             (typescript_declaration_header(b_header, symbol) || typescript_multiline_export(&b_prefix, symbol)
                 || typescript_enum_declaration(&b_prefix, symbol))
-                .then(|| typescript_import_line(&a_prefix, pair::names(b).1, symbol)).flatten(),
+                .then(|| typescript_import_line(&a_prefix, pair::names(b).1, symbol)).flatten()
+                .or_else(|| typescript_primitive_alias_import_line(b_header, a_header, pair::names(b).1, symbol)),
         ) {
             (Some(line), None) => (a, b, line),
             (None, Some(line)) => (b, a, line),
@@ -667,6 +712,27 @@ mod tests {
             "export async function pigment(\n  colour: number\n): Promise<Color> {",
         ] {
             assert!(!typescript_multiline_export(text.as_bytes(), "pigment"), "{text}");
+        }
+    }
+
+    #[test]
+    fn typescript_alias_requires_a_bounded_primitive_and_exact_type_only_import() {
+        let declaration = b"export type pigment = string | number | null;";
+        let named = b"import type { pigment as Color } from './palette.ts';";
+        assert_eq!(typescript_primitive_alias_import_line(declaration, named, "palette.ts", "pigment"), Some(1));
+        assert_eq!(typescript_primitive_alias_import_line(declaration, named, "other.ts", "pigment"), None);
+        assert_eq!(typescript_primitive_alias_import_line(declaration, named, "palette.ts", "Color"), None);
+        assert_eq!(typescript_primitive_alias_import_line(declaration, b"import { pigment } from './palette.ts';", "palette.ts", "pigment"), None);
+        assert_eq!(typescript_primitive_alias_import_line(b"export const pigment: number = 42;", named, "palette.ts", "pigment"), None);
+        for text in [
+            "export type pigment = string | string;",
+            "export type pigment = number | string | boolean | bigint | null;",
+            "export type pigment = Other;",
+            "export type pigment = typeof value;",
+            "export type pigment = string |;",
+            "export type pigment = string;",
+        ] {
+            assert_eq!(typescript_primitive_type_alias(text.as_bytes(), "pigment"), text == "export type pigment = string;", "{text}");
         }
     }
 

@@ -291,11 +291,50 @@ fn scalar_parameter(function: &ItemFn) -> Option<SelectedParameter> {
     }
 }
 
+// Admit one literal local receiver for a bare function value. Record the
+// argument's own name token, not an inferred call through the receiver.
+fn literal_callback_receiver(function: &ItemFn, source: &str, selected: &str) -> Option<String> {
+    let sig = &function.sig;
+    let helper = sig.ident.to_string();
+    let syn::FnArg::Typed(parameter) = sig.inputs.first()? else {
+        return None;
+    };
+    let Pat::Ident(binding) = parameter.pat.as_ref() else {
+        return None;
+    };
+    let variable = binding.ident.to_string();
+    if !matches!(function.vis, Visibility::Inherited)
+        || !plain_query(&helper)
+        || !plain_query(&variable)
+        || helper == selected
+        || variable == selected
+        || variable == helper
+        || helper == "gen"
+        || variable == "gen"
+        || source.get(sig.span().byte_range())? != format!("fn {helper}({variable}: fn())")
+    {
+        return None;
+    }
+    let [Stmt::Expr(Expr::Call(call), _)] = function.block.stmts.as_slice() else {
+        return None;
+    };
+    let Expr::Path(callee) = call.func.as_ref() else {
+        return None;
+    };
+    (call.attrs.is_empty()
+        && call.args.is_empty()
+        && callee.attrs.is_empty()
+        && callee.qself.is_none()
+        && simple_ident(&callee.path).is_some_and(|name| name == &variable))
+        .then_some(helper)
+}
+
 struct Inspect<'a> {
     source: Source<'a>,
     symbol: &'a str,
     mode: ObservationMode,
     selected_parameter: Option<SelectedParameter>,
+    callback_receiver: Option<String>,
     saw_qualified: bool,
     items: Vec<Location>,
     remaining: usize,
@@ -397,14 +436,25 @@ impl Inspect<'_> {
                 } else {
                     None
                 };
+                let callback_receiver = self.callback_receiver.as_deref().is_some_and(|receiver| {
+                    simple_ident(&bare.path).is_some_and(|name| name == receiver)
+                });
                 match (parameter, call.args.first(), call.args.len()) {
-                    (None, None, 0) => {}
+                    (None, None, 0) if !callback_receiver => {}
                     (Some(parameter), Some(arg @ Expr::Lit(literal)), 1)
                         if matches!(
                             (parameter, &literal.lit),
                             (SelectedParameter::Integer(_), Lit::Int(_))
                                 | (SelectedParameter::Bool, Lit::Bool(_))
                         ) =>
+                    {
+                        self.expression(arg, depth + 1)?;
+                    }
+                    (None, Some(arg @ Expr::Path(value)), 1)
+                        if callback_receiver
+                            && value.attrs.is_empty()
+                            && value.qself.is_none()
+                            && simple_ident(&value.path).is_some_and(|name| name == self.symbol) =>
                     {
                         self.expression(arg, depth + 1)?;
                     }
@@ -482,6 +532,7 @@ impl Inspect<'_> {
                         || binding.subpat.is_some()
                         || !plain_name(&binding.ident.to_string())
                         || binding.ident == self.symbol
+                        || self.callback_receiver.as_deref().is_some_and(|name| binding.ident == name)
                     {
                         return None;
                     }
@@ -641,11 +692,24 @@ fn supported_file(source: &str, symbol: &str, mode: ObservationMode) -> Option<I
     } else {
         None
     };
+    let callback_receiver = if matches!(mode, ObservationMode::LocalDefinition | ObservationMode::LocalReferences)
+        && file.items.iter().any(|item| matches!(item, Item::Fn(function)
+            if function.sig.ident == symbol && function.sig.inputs.is_empty()
+                && matches!(declared_return(&function.sig.output, symbol), Some(None))))
+    {
+        file.items.iter().find_map(|item| match item {
+            Item::Fn(function) => literal_callback_receiver(function, source, symbol),
+            _ => None,
+        })
+    } else {
+        None
+    };
     let mut inspection = Inspect {
         source: Source::new(source),
         symbol,
         mode,
         selected_parameter,
+        callback_receiver,
         saw_qualified: false,
         items: vec![],
         remaining: MAX_EXPR_NODES,
@@ -703,7 +767,9 @@ fn supported_file(source: &str, symbol: &str, mode: ObservationMode) -> Option<I
             || sig.generics.lt_token.is_some()
             || !sig.generics.params.is_empty()
             || sig.generics.where_clause.is_some()
-            || !(sig.inputs.is_empty() || (sig.ident == symbol && selected_parameter.is_some()))
+            || !(sig.inputs.is_empty()
+                || (sig.ident == symbol && selected_parameter.is_some())
+                || inspection.callback_receiver.as_deref().is_some_and(|name| sig.ident == name))
         {
             return None;
         }

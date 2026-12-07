@@ -1045,25 +1045,12 @@ pub(crate) fn capped_ranges(
             if (1..=MAX_WINDOWS).contains(&r.len())
                 && !args.contains_key("startLine")
                 && !args.contains_key("endLine") => {}
-        // A ranges-only client may also preserve the same initial prefix
-        // at the top level. Admit just a line-one prefix with a finite end;
-        // later-line or divergent defaults remain outside this form.
-        (None, Some(Value::Array(r))) if r.len() == 1 => {
+        // A client narrowing a receipt can repeat the same finite window at
+        // the top level. For one or two ranges, accept only an exact echo of
+        // the first window; it never adds a selected range or a descriptor.
+        (None, Some(Value::Array(r))) if (1..=2).contains(&r.len()) => {
             let default = parse_lines(args).ok()?;
-            let explicit = parse_lines(r[0].as_object()?).ok()?;
-            if default.start.unwrap_or(1) != 1 || !same_bounded_window(default, explicit) {
-                return None;
-            }
-        }
-        // Some clients preserve the original fully bounded window as a
-        // top-level default when constructing a two-window continuation.
-        // With no paths list the ordered ranges are authoritative. Accept
-        // only an exact echo of the first explicit range, not a conflicting
-        // or open-ended third window.
-        (None, Some(Value::Array(r))) if r.len() == 2 => {
-            let first = r[0].as_object()?;
-            let default = parse_lines(args).ok()?;
-            let echoed = parse_lines(first).ok()?;
+            let echoed = parse_lines(r[0].as_object()?).ok()?;
             if !same_bounded_window(default, echoed) {
                 return None;
             }
