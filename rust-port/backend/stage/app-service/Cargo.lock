@@ -756,7 +756,10 @@ name = "relai-git-system-probe"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "relai-read-action",
  "serde_json",
+ "sha1_smol",
+ "sha2",
  "tempfile",
 ]
 

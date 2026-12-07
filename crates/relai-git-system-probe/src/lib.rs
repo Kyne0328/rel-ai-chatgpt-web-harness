@@ -5,6 +5,11 @@
 /// Descriptor-only Git layout and branch-label observations.
 pub mod worktree;
 
+/// Stable, exact index facts from a descriptor already held by the managed owner.
+/// Does not acquire a grant, open a path, run Git, or write an index.
+#[cfg(all(target_os = "linux", feature = "owned-index-observer"))]
+pub mod tracked_index;
+
 #[cfg(all(
     target_os = "linux",
     target_arch = "x86_64",

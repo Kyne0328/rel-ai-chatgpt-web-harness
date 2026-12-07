@@ -249,7 +249,7 @@ mod managed_edit_session;
 mod released_owned_exact_edit;
 
 #[cfg(target_os = "linux")]
-mod managed_tracked_index;
+use relai_git_system_probe::tracked_index as managed_tracked_index;
 
 #[cfg(target_os = "linux")]
 mod released_exact_edit_intake;

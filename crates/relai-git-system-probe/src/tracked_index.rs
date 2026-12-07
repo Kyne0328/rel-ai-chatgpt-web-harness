@@ -9,8 +9,8 @@ use sha1_smol::Sha1;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
-pub(crate) const MAX_INDEX_BYTES: usize = 128 * 1024;
-pub(crate) const MAX_BASELINE_BYTES: usize = 64 * 1024;
+const MAX_INDEX_BYTES: usize = 128 * 1024;
+pub const MAX_BASELINE_BYTES: usize = 64 * 1024;
 const MAX_ENTRIES: usize = 128;
 const MAX_LABEL_BYTES: usize = 256;
 const MAX_COMPONENT_BYTES: usize = 64;
@@ -23,7 +23,7 @@ const ORDINARY: u32 = 0o100644;
 const EXECUTABLE: u32 = 0o100755;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct Withheld;
+pub struct Withheld;
 
 type Result<T> = std::result::Result<T, Withheld>;
 
@@ -68,14 +68,14 @@ fn canonical_index_label(label: &[u8]) -> bool {
 fn eligible_target(label: &str) -> bool {
     canonical_index_label(label.as_bytes())
         && !label.split('/').any(|part| part.starts_with('.'))
-        && crate::released_read::ordinary(label)
+        && relai_read_action::ordinary(label)
 }
 
 /// This contains no potentially unrelated index labels, stat data or bytes.
 /// Index and record hashes bind the exact stored stream, including any cache
 /// sidecar and stat-cache values. The latter are not filesystem evidence.
 #[derive(Clone, Eq, PartialEq)]
-pub(crate) struct IndexBinding {
+pub struct IndexBinding {
     label: String,
     blob_sha1: [u8; 20],
     exact_entry_sha256: [u8; 32],
@@ -83,19 +83,19 @@ pub(crate) struct IndexBinding {
 }
 
 impl IndexBinding {
-    pub(crate) fn label(&self) -> &str {
+    pub fn label(&self) -> &str {
         &self.label
     }
 
-    pub(crate) fn blob_sha1(&self) -> [u8; 20] {
+    pub fn blob_sha1(&self) -> [u8; 20] {
         self.blob_sha1
     }
 
-    pub(crate) fn exact_entry_sha256(&self) -> [u8; 32] {
+    pub fn exact_entry_sha256(&self) -> [u8; 32] {
         self.exact_entry_sha256
     }
 
-    pub(crate) fn full_index_sha256(&self) -> [u8; 32] {
+    pub fn full_index_sha256(&self) -> [u8; 32] {
         self.full_index_sha256
     }
 
@@ -105,7 +105,7 @@ impl IndexBinding {
     /// dirty tree or learn a baseline by transforming the bytes. Before/after
     /// writing, the *index* should remain the same, while the intended edited
     /// file gets its own independently computed expected SHA-256.
-    pub(crate) fn verify_worktree_before(&self, body: &[u8]) -> Result<[u8; 32]> {
+    pub fn verify_worktree_before(&self, body: &[u8]) -> Result<[u8; 32]> {
         require(body.len() <= MAX_BASELINE_BYTES && !body.contains(&0))?;
         let text = std::str::from_utf8(body).map_err(|_| Withheld)?;
         require(!text.char_indices().any(|(i, c)| {
@@ -125,7 +125,7 @@ impl IndexBinding {
 /// before consuming record data, and require a canonical exact byte match.
 /// The externally established SHA-1 repository format is not inferred from a
 /// digest or file length, and the trailing checksum is not an authorization.
-pub(crate) fn parse_index_v2(input: &[u8], exact_owner_label: &str) -> Result<IndexBinding> {
+fn parse_index_v2(input: &[u8], exact_owner_label: &str) -> Result<IndexBinding> {
     require(eligible_target(exact_owner_label))?;
     require((INDEX_HEADER + INDEX_TRAILER..=MAX_INDEX_BYTES).contains(&input.len()))?;
     let (data, trailer) = input.split_at(input.len() - INDEX_TRAILER);
@@ -258,7 +258,7 @@ fn validate_cache_tree(mut data: &[u8], entries: usize) -> Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) use pinned_reader::{StableIndex, read_index_v2};
+pub use pinned_reader::{StableIndex, read_index_v2};
 
 #[cfg(target_os = "linux")]
 mod pinned_reader {
@@ -294,13 +294,13 @@ mod pinned_reader {
     /// addition to the owner's root/alias/leaf checks. A detached old fd on
     /// its own is never permission and can remain readable after a rename.
     #[derive(Clone, Eq, PartialEq)]
-    pub(crate) struct StableIndex {
+    pub struct StableIndex {
         file: IndexFileIdentity,
         binding: IndexBinding,
     }
 
     impl StableIndex {
-        pub(crate) fn binding(&self) -> &IndexBinding {
+        pub fn binding(&self) -> &IndexBinding {
             &self.binding
         }
     }
@@ -323,7 +323,7 @@ mod pinned_reader {
     /// the currently named index as an exact, private owner-approved file:
     /// no link, redirected Git dir, inherited config or racing writer. Offset
     /// reads do not alter the caller's cursor. Same bytes are witnessed twice.
-    pub(crate) fn read_index_v2(file: &File, exact_owner_label: &str) -> Result<StableIndex> {
+    pub fn read_index_v2(file: &File, exact_owner_label: &str) -> Result<StableIndex> {
         require(eligible_target(exact_owner_label))?;
         let before = observed(file)?;
         let mut raw = vec![0; before.length as usize];

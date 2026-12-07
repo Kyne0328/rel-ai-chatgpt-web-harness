@@ -8,9 +8,16 @@ publish = false
 [features]
 fixture-git = ["dep:tempfile"]
 staged-test-driver = ["dep:serde_json", "dep:tempfile"]
+owned-index-observer = ["dep:relai-read-action", "dep:sha1_smol", "dep:sha2"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "=0.2.191"
+relai-read-action = { path = "../relai-read-action", optional = true }
+sha1_smol = { version = "=1.0.1", optional = true }
+sha2 = { version = "0.10", optional = true }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+tempfile = "=3.27.0"
 
 [target.'cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))'.dependencies]
 serde_json = { version = "=1.0.154", optional = true }

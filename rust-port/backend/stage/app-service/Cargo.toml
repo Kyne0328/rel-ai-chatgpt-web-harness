@@ -49,7 +49,7 @@ relai-process-records = { path = "../../../../crates/relai-process-records" }
 tower = { version = "0.5", features = ["util"] }
 
 [target.'cfg(target_os="linux")'.dependencies]
-relai-git-system-probe = { path = "../../../../crates/relai-git-system-probe" }
+relai-git-system-probe = { path = "../../../../crates/relai-git-system-probe", features = ["owned-index-observer"] }
 relai-review-presentation = { path = "../../../../crates/relai-review-presentation" }
 relai-review-replay = { path = "../../../../crates/relai-review-replay" }
 rustix = { version = "=1.1.6", features = ["fs", "process"] }
