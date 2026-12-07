@@ -679,6 +679,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "relai-exact-replace"
+version = "0.1.0"
+
+[[package]]
 name = "relai-extensions-owned-managed-display"
 version = "0.1.0"
 dependencies = [
@@ -744,6 +748,7 @@ dependencies = [
  "relai-analytics-private-child",
  "relai-config-doctor",
  "relai-config-domain",
+ "relai-exact-replace",
  "relai-extensions-owned-managed-display",
  "relai-frontend",
  "relai-git-system-probe",

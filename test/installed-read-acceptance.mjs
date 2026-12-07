@@ -11,6 +11,7 @@ import readline from 'node:readline';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { mcpBody } from './helpers/http-mcp.mjs';
+import { installedExactReplace } from './helpers/installed-exact-replace.mjs';
 import { installedDiagnostics } from './helpers/installed-diagnostics.mjs';
 import { installedGitReview } from './helpers/installed-git-review.mjs';
 import { installedWorkHistory } from './helpers/installed-work-history.mjs';
@@ -63,7 +64,7 @@ try {
   const home = path.join(fixture, 'home'), project = path.join(fixture, 'project');
   const config = path.join(fixture, 'config.json'), state = path.join(fixture, 'state');
   const workspaces = { acceptance:project, 'process-other':path.join(fixture, 'process-other'),
-    'process-empty':path.join(fixture, 'process-empty'), 'diagnostics-fixture':path.join(fixture, 'diagnostics-fixture'), 'review-fixture':path.join(fixture, 'review-fixture'), 'history-fixture':path.join(fixture, 'history-fixture'), 'work-fixture':path.join(fixture, 'work-fixture') };
+    'process-empty':path.join(fixture, 'process-empty'), 'edit-fixture':path.join(fixture, 'edit-fixture'), 'diagnostics-fixture':path.join(fixture, 'diagnostics-fixture'), 'review-fixture':path.join(fixture, 'review-fixture'), 'history-fixture':path.join(fixture, 'history-fixture'), 'work-fixture':path.join(fixture, 'work-fixture') };
   for (const dir of [home, state, ...Object.values(workspaces)]) fs.mkdirSync(dir, { mode:0o700 });
   const processRecords = await seedInstalledProcessList({ packageRoot, state, workspaces });
   fs.writeFileSync(config, JSON.stringify({ version:7, stateDir:state,
@@ -202,6 +203,8 @@ try {
     otherLaunches, nativeLaunches:observations });
   const diagnosticsAggregation = await installedDiagnostics({ rpc, repo:workspaces['diagnostics-fixture'], home,
     otherLaunches, nativeLaunches:observations });
+  const exactReplace = await installedExactReplace({ rpc, repo:workspaces['edit-fixture'], other:workspaces['process-other'], home,
+    otherLaunches, nativeLaunches:observations });
   const beforeProbe = otherLaunches.length;
   const invalidateNative = noNative ? undefined : async run => {
     // This prefix belongs to the disposable npm-install test. Alter only
@@ -220,10 +223,10 @@ try {
   assert.deepEqual(observations, noNative ? [] : Array(cases.length + 8).fill(true), 'unexpected native spawn before EOF');
   if (coverage) assertReplayVerifierCalls(coverage, child.pid, packageRoot, noNative ? 2 : 0);
   for (const { file, text } of cases) assert.equal(fs.readFileSync(path.join(project, file), 'utf8'), text);
-  console.log(JSON.stringify({ status:'pass', scope:'local npm-installed bounded Read, workspace review replay, local HTTP health projection, scoped Process List, owned Work status, Work history, Git review, and diagnostics', packageSha256,
+  console.log(JSON.stringify({ status:'pass', scope:'local npm-installed bounded Read, workspace review replay, local HTTP health projection, scoped Process List, owned Work status, Work history, Git review, diagnostics, and exact Edit', packageSha256,
     helperSha256, compiledJavaScriptEntrypoint:true, nativeHelperPresent:!noNative,
     paths:cases.map(row => row.file), sameDefaultStdioProcess:true, liveRustDispatches:observations.length,
-    implicitWholeDefaultChecked:!noNative, reviewReplay:replay, httpHealthProbe, processList, workSummary, workHistory, gitReview, diagnosticsAggregation, legacyVerifierCallsChecked:Boolean(coverage) }));
+    implicitWholeDefaultChecked:!noNative, reviewReplay:replay, httpHealthProbe, processList, workSummary, workHistory, gitReview, diagnosticsAggregation, exactReplace, legacyVerifierCallsChecked:Boolean(coverage) }));
 } finally {
   clearTimeout(timer);
   if (child && child.exitCode === null && child.signalCode === null) {

@@ -69,13 +69,13 @@
     "relai_work:plan",
     "relai_work:status"
   ],
-  "candidateCommit": "37edb124d3618cc17cd5f103382666ca42a0740a",
+  "candidateCommit": "2249f62b9e311881bf9d14569f9b90c0b5c3c12c",
   "evidenceVersion": 1,
-  "linuxServiceSha256": "cf720c789c96efb235c304305beaf8bb5ec4c86c2abf375355518131d40ea96e",
+  "linuxServiceSha256": "d41c42132db5e1d9cd4e6a1fbabbd0d0ebe4bf55fce43fda1c34253f98924a5f",
   "sourceArtifactsSha256": {
-    "boundedLedger": "78413d73dc24dc12f263e16c90931e1c85ac45bf91cdc2b030354eb9062e712e",
-    "linkedVerification": "54a11aaf855e34fd4acafa94c9d646f550e1da1768b03618c2ecdf1ff8d49780"
+    "boundedLedger": "e5180a99b4854c73e7689fc4fa9628ac125ff97a746bc025ec9a08157154a02e",
+    "linkedVerification": "6d7a8d0d44a0f17ab97c8ed2bbbc7836deecdc797612ed600f0ba1f9470d8a19"
   },
   "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
-  "verifiedGateCount": 311
+  "verifiedGateCount": 21
 }

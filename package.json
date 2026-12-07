@@ -49,6 +49,7 @@
     "build:work-history": "node scripts/build-work-history-wasm.mjs",
     "build:review": "node scripts/build-work-history-wasm.mjs --asset review",
     "build:diagnostics": "node scripts/build-work-history-wasm.mjs --asset diagnostics",
+    "build:exact-replace": "node scripts/build-work-history-wasm.mjs --asset exact-replace",
     "test:security": "node test/security-process-boundaries-unit.mjs && node test/hard-boundary-unit.mjs && node test/project-instructions-unit.mjs && node test/mcp-task-scope-unit.mjs && node test/sensitive-authorization-unit.mjs && node test/dashboard-navigation-security-unit.mjs && node test/legal-surfaces-unit.mjs",
     "clean": "node scripts/clean.mjs",
     "clean:electron": "node scripts/clean.mjs --electron",

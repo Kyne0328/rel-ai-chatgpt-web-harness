@@ -19,6 +19,7 @@ import { clampNumber } from "./bridge/limits.js";
 import { relaiVerify } from "./bridge/validation.js";
 import { relaiHttpProbe } from "./bridge/httpProbe.js";
 import { relaiDiff } from "./bridge/review.js";
+import { matchExactUtf16 } from './bridge/exactReplaceProjection.js';
 import { relaiRestorePaths } from "./bridge/restore.js";
 import { workspaceTidyPlan, workspaceTidyRun as relaiWorkspaceTidyRun } from "./bridge/tidy.js";
 import { relaiApplyPatch, normalizeOpenAIPatchFormat } from "./bridge/patch.js";
@@ -709,32 +710,41 @@ function applyReplacements(replacements: BridgeRecord[], oldContent: string, rel
   for (let index = 0; index < replacements.length; index += 1) {
     const item = replacements[index]!;
     const before = nextContent;
-    const totalMatches = countStringOccurrences(before, item.oldText);
-    const recovery = replacementRecoveryDetails(before, item.oldText, totalMatches);
+    const hasExplicitOccurrence = item.occurrence != null;
+    const occurrence = hasExplicitOccurrence ? item.occurrence : 1;
+    const { count:totalMatches, firstStarts, selected } = matchExactUtf16(item.oldText, before, occurrence);
     if (totalMatches === 0) {
+      const recovery = replacementRecoveryDetails(before, item.oldText, totalMatches, firstStarts);
       throw exactReplacementError(
         `Exact replacement operation ${index + 1} found 0 matches in ${relativePath}.${formatRecoveryHint(recovery)}`,
         relativePath,
         recovery
       );
     }
-    const hasExplicitOccurrence = item.occurrence != null;
     if (!hasExplicitOccurrence && totalMatches !== 1) {
+      const recovery = replacementRecoveryDetails(before, item.oldText, totalMatches, firstStarts);
       throw exactReplacementError(
         `Exact replacement operation ${index + 1} found ${totalMatches} matches in ${relativePath}.${formatRecoveryHint(recovery)} Pass occurrence to replace exactly one match, or use a larger unique oldText block.`,
         relativePath,
         recovery
       );
     }
-    const occurrence = hasExplicitOccurrence ? item.occurrence : 1;
     if (occurrence > totalMatches) {
+      const recovery = replacementRecoveryDetails(before, item.oldText, totalMatches, firstStarts);
       throw exactReplacementError(
         `Exact replacement operation ${index + 1} requested occurrence ${occurrence}, but only ${totalMatches} matches exist in ${relativePath}.${formatRecoveryHint(recovery)}`,
         relativePath,
         recovery
       );
     }
-    nextContent = replaceNth(before, item.oldText, item.newText, occurrence);
+    // Check the selected literal at its reported UTF-16 offsets before the
+    // host constructs a write. A broken projection never falls back to a scan.
+    if (!selected || !Number.isInteger(selected.start) || !Number.isInteger(selected.end)
+      || selected.start < 0 || selected.end > before.length || selected.end - selected.start !== item.oldText.length
+      || !before.startsWith(item.oldText, selected.start)) {
+      throw Object.assign(new Error('Exact replacement projection is unavailable.'), { code:'EXACT_REPLACE_PROJECTION_UNAVAILABLE', retryable:false });
+    }
+    nextContent = before.slice(0, selected.start) + item.newText + before.slice(selected.end);
     results.push({ index: index + 1, matchesBefore: totalMatches, occurrence, oldBytes: Buffer.byteLength(item.oldText, "utf8"), newBytes: Buffer.byteLength(item.newText, "utf8"), changed: nextContent !== before });
   }
   return { nextContent, results };
@@ -759,8 +769,8 @@ function exactReplacementError(message: string, relativePath: string, recovery: 
   return error;
 }
 
-function replacementRecoveryDetails(content: string, oldText: string, matchCount: number): BridgeRecord {
-  const matchLines = exactMatchLines(content, oldText, 8);
+function replacementRecoveryDetails(content: string, oldText: string, matchCount: number, firstStarts: number[]): BridgeRecord {
+  const matchLines = matchStartLines(content, firstStarts);
   const candidateContexts = matchCount > 0
     ? matchLines.map(line => lineContext(content, line))
     : nearbyAnchorContexts(content, oldText, 5);
@@ -772,14 +782,16 @@ function replacementRecoveryDetails(content: string, oldText: string, matchCount
   };
 }
 
-function exactMatchLines(content: string, needle: string, limit: number): number[] {
-  const lines = [];
+function matchStartLines(content: string, firstStarts: number[]): number[] {
+  const lines: number[] = [];
+  let line = 1;
   let cursor = 0;
-  while (lines.length < limit) {
-    const found = content.indexOf(needle, cursor);
-    if (found === -1) break;
-    lines.push(1 + countStringOccurrences(content.slice(0, found), '\n'));
-    cursor = found + needle.length;
+  for (const start of firstStarts) {
+    while (cursor < start) {
+      if (content.charCodeAt(cursor) === 10) line += 1;
+      cursor += 1;
+    }
+    lines.push(line);
   }
   return lines;
 }
@@ -1256,31 +1268,6 @@ function normalizeExactReplacements(args: BridgeArgs): BridgeRecord[] {
     if (occurrence != null && (!Number.isInteger(occurrence) || occurrence < 1)) throw new Error(`Exact replacement operation ${index + 1} occurrence must be a positive integer.`);
     return { oldText, newText, occurrence };
   });
-}
-
-function countStringOccurrences(text: string, needle: string): number {
-  if (!needle) return 0;
-  let count = 0;
-  let index = 0;
-  while (true) {
-    const found = text.indexOf(needle, index);
-    if (found === -1) return count;
-    count += 1;
-    index = found + needle.length;
-  }
-}
-
-function replaceNth(text: string, oldText: string, newText: string, occurrence: number): string {
-  let cursor = 0;
-  for (let seen = 1; seen <= occurrence; seen += 1) {
-    const found = text.indexOf(oldText, cursor);
-    if (found === -1) return text;
-    if (seen === occurrence) {
-      return text.slice(0, found) + newText + text.slice(found + oldText.length);
-    }
-    cursor = found + oldText.length;
-  }
-  return text;
 }
 
 function countMatches(text: string, pattern: RegExp): number {

@@ -746,7 +746,7 @@
     "4": "Differential parity passes",
     "5": "Production-certified"
   },
-  "linuxServiceSha256": "cf720c789c96efb235c304305beaf8bb5ec4c86c2abf375355518131d40ea96e",
+  "linuxServiceSha256": "d41c42132db5e1d9cd4e6a1fbabbd0d0ebe4bf55fce43fda1c34253f98924a5f",
   "publicBindings": 101,
   "publicFamilies": 16,
   "schemaVersion": 1,
@@ -755,8 +755,8 @@
     "not_established": 75,
     "prior_only": 11
   },
-  "sourceCandidateCommit": "37edb124d3618cc17cd5f103382666ca42a0740a",
+  "sourceCandidateCommit": "2249f62b9e311881bf9d14569f9b90c0b5c3c12c",
   "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
   "unverifiedStageBindings": 86,
-  "verifiedBoundedGateCount": 311
+  "verifiedBoundedGateCount": 21
 }

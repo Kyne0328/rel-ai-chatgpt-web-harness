@@ -18,6 +18,7 @@ on:
       - 'test/installed-read-acceptance.mjs'
       - 'test/work-history-http-unit.mjs'
       - 'test/diagnostics-projection-unit.mjs'
+      - 'test/exact-replace-projection-unit.mjs'
       - 'test/desktop-git-version-probe-unit.mjs'
       - 'scripts/build-system-git-probe.mjs'
       - 'electron/service-process.js'
@@ -108,10 +109,12 @@ jobs:
           npm run build:work-history
           npm run build:review
           npm run build:diagnostics
+          npm run build:exact-replace
           node test/operation-receipts-history-unit.mjs
           node test/activity-ingestion-persistence-unit.mjs
           node test/work-history-http-unit.mjs
           node test/diagnostics-projection-unit.mjs
+          node test/exact-replace-projection-unit.mjs
 
   desktop-system-git:
     name: Authenticated Linux desktop Git probe

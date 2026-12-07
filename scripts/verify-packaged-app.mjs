@@ -15,7 +15,7 @@ import { assertPackagedSevenZipExecutable } from './packaged-seven-zip.mjs';
 import {
   buildSystemGitProbe, SYSTEM_GIT_PROBE_BINARY_PATH, SYSTEM_GIT_PROBE_MANIFEST_PATH, verifySystemGitProbe
 } from './build-system-git-probe.mjs';
-import { DIAGNOSTICS_WASM_PATH, WORK_HISTORY_WASM_PATH, WORK_REVIEW_WASM_PATH } from './build-work-history-wasm.mjs';
+import { DIAGNOSTICS_WASM_PATH, EXACT_REPLACE_WASM_PATH, WORK_HISTORY_WASM_PATH, WORK_REVIEW_WASM_PATH } from './build-work-history-wasm.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const argv = process.argv.slice(2);
@@ -104,6 +104,7 @@ const requiredFiles = [
   resourcePath(WORK_HISTORY_WASM_PATH),
   resourcePath(WORK_REVIEW_WASM_PATH),
   resourcePath(DIAGNOSTICS_WASM_PATH),
+  resourcePath(EXACT_REPLACE_WASM_PATH),
   ...(linuxRelease ? [
     resourcePath(SYSTEM_GIT_PROBE_BINARY_PATH), resourcePath(SYSTEM_GIT_PROBE_MANIFEST_PATH)
   ] : []),

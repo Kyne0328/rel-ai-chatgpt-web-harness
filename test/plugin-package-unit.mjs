@@ -41,7 +41,8 @@ try {
   const builtRoot = path.join(extractDir, 'package');
   const modules = [[metadata.workHistoryWasm, 'bin/relai-native/work-history/project.wasm'],
     [metadata.reviewPresentationWasm, 'bin/relai-native/git-review/project.wasm'],
-    [metadata.diagnosticsPresentationWasm, 'bin/relai-native/diagnostics/project.wasm']];
+    [metadata.diagnosticsPresentationWasm, 'bin/relai-native/diagnostics/project.wasm'],
+    [metadata.exactReplaceWasm, 'bin/relai-native/exact-replace/project.wasm']];
   for (const [receipt, assetPath] of modules) {
     const bytes = fs.readFileSync(path.join(builtRoot, assetPath));
     assert.equal(receipt.assetPath, assetPath);

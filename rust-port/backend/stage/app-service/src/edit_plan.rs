@@ -1,4 +1,5 @@
 //! Pure exact-text replacement planning. No paths, permissions, or filesystem writes.
+use relai_exact_replace::find_exact;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -66,21 +67,24 @@ pub fn plan(input: &Value) -> Result<(Value, String), &'static str> {
             ),
         };
         let selected = occurrence.unwrap_or(1);
-        let mut span = None;
-        let mut count = 0;
-        for (start, _) in next.match_indices(old) {
-            count += 1;
-            if count == selected {
-                span = Some(start..start + old.len());
-            }
-        }
+        let found = find_exact(old.as_bytes(), next.as_bytes(), selected as u64)
+            .map_err(|_| "Invalid replacement.")?;
+        let count = found.count;
         if count == 0 {
             return Err("No exact match.");
         }
         if occurrence.is_none() && count != 1 {
             return Err("More than one exact match. Specify occurrence.");
         }
-        let span = span.ok_or("Requested occurrence does not exist.")?;
+        let span = found
+            .selected
+            .ok_or("Requested occurrence does not exist.")?;
+        let start = usize::try_from(span.start).map_err(|_| "Invalid replacement.")?;
+        let end = usize::try_from(span.end).map_err(|_| "Invalid replacement.")?;
+        let span = start..end;
+        if next.get(span.clone()) != Some(old) {
+            return Err("Invalid replacement.");
+        }
         if next.len() - old.len() + replacement.len() > MAX_FILE_BYTES {
             return Err("Intermediate replacement exceeds the text size limit.");
         }

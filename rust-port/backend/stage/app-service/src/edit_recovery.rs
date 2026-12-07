@@ -1,5 +1,6 @@
 //! Opt-in, metadata-only recovery for a single exact edit preview. Scope and the
 //! stable file snapshot come from the existing startup read grant, never here.
+use relai_exact_replace::find_exact;
 use serde_json::{Value, json};
 
 const MAX_FILE_BYTES: usize = 96 * 1024;
@@ -130,7 +131,7 @@ impl<'a> RecoveryRequest<'a> {
                 | "More than one exact match. Specify occurrence."
                 | "Requested occurrence does not exist."),
             ) => {
-                let (count, locations) = match_locations(text, self.needle);
+                let (count, locations) = match_locations(text, self.needle).ok_or(error)?;
                 let (reason, guidance) = match (error, count, self.occurrence) {
                     ("No exact match.", 0, _) => (
                         "noExactMatch",
@@ -172,26 +173,26 @@ impl<'a> RecoveryRequest<'a> {
     }
 }
 
-fn match_locations(text: &str, needle: &str) -> (usize, Vec<usize>) {
-    let mut count = 0;
+fn match_locations(text: &str, needle: &str) -> Option<(usize, Vec<usize>)> {
+    let bytes = text.as_bytes();
+    let found = find_exact(needle.as_bytes(), bytes, 1).ok()?;
+    let count = usize::try_from(found.count).ok()?;
     let mut line = 1;
     let mut previous = 0;
     let mut locations = Vec::with_capacity(MAX_MATCH_LOCATIONS);
     // As in 1.3.0: non-overlapping occurrences, first eight in order,
     // counting LF as the line separator; same-line repeats are retained.
-    let bytes = text.as_bytes();
-    for (start, _) in text.match_indices(needle) {
-        count += 1;
-        if locations.len() < MAX_MATCH_LOCATIONS {
-            line += bytes[previous..start]
-                .iter()
-                .filter(|&&b| b == b'\n')
-                .count();
-            previous = start;
-            locations.push(line);
-        }
+    for span in found.first_matches().iter().take(MAX_MATCH_LOCATIONS) {
+        let start = usize::try_from(span.start).ok()?;
+        line += bytes
+            .get(previous..start)?
+            .iter()
+            .filter(|&&b| b == b'\n')
+            .count();
+        previous = start;
+        locations.push(line);
     }
-    (count, locations)
+    Some((count, locations))
 }
 
 #[cfg(test)]
@@ -230,14 +231,17 @@ mod tests {
     fn locations_preserve_order_duplicates_multiline_offsets_and_cap() {
         assert_eq!(
             match_locations("雪 aa aa\r\naa\raaaa\n", "aa"),
-            (5, vec![1, 1, 2, 2, 2])
+            Some((5, vec![1, 1, 2, 2, 2]))
         );
-        assert_eq!(match_locations("a\n a\n a\n", "a\n"), (3, vec![1, 2, 3]));
+        assert_eq!(
+            match_locations("a\n a\n a\n", "a\n"),
+            Some((3, vec![1, 2, 3]))
+        );
         assert_eq!(
             match_locations(&"aa\n".repeat(25), "aa"),
-            (25, (1..=8).collect())
+            Some((25, (1..=8).collect()))
         );
-        assert_eq!(match_locations("aaaaa", "aa"), (2, vec![1, 1]));
+        assert_eq!(match_locations("aaaaa", "aa"), Some((2, vec![1, 1])));
     }
 
     #[test]

@@ -11,9 +11,11 @@ const TARGET = 'wasm32-unknown-unknown';
 export const WORK_HISTORY_WASM_PATH = 'bin/relai-native/work-history/project.wasm';
 export const WORK_REVIEW_WASM_PATH = 'bin/relai-native/git-review/project.wasm';
 export const DIAGNOSTICS_WASM_PATH = 'bin/relai-native/diagnostics/project.wasm';
+export const EXACT_REPLACE_WASM_PATH = 'bin/relai-native/exact-replace/project.wasm';
 export const MAX_WORK_HISTORY_WASM_BYTES = 256 * 1024;
 export const MAX_REVIEW_PRESENTATION_WASM_BYTES = 256 * 1024;
 export const MAX_DIAGNOSTICS_PRESENTATION_WASM_BYTES = 256 * 1024;
+export const MAX_EXACT_REPLACE_WASM_BYTES = 256 * 1024;
 
 const WORK_HISTORY = {
   label:'Work History WASM', crate:'relai-work-history-wasm', assetPath:WORK_HISTORY_WASM_PATH,
@@ -35,6 +37,13 @@ const DIAGNOSTICS = {
     request_ptr:[24, 4], positions_ptr:[20000, 4] },
   functions:{ abi_version:0, begin:1, digest_ptr:0, offer:2, earlier_ptr:0, incoming_ptr:0,
     request_ptr:0, compare:1, finish:1, positions_ptr:0, truncated:0, reset:0 }
+};
+
+const EXACT_REPLACE = {
+  label:'Exact Replace WASM', crate:'relai-exact-replace-wasm', assetPath:EXACT_REPLACE_WASM_PATH,
+  maxBytes:MAX_EXACT_REPLACE_WASM_BYTES, maxMemory:8 * 1024 * 1024, exactMemoryPages:128,
+  buffers:{ needle_ptr:[100000, 2], chunk_ptr:[8192, 2], receipt_ptr:[160, 4] },
+  functions:{ abi_version:0, needle_ptr:0, chunk_ptr:0, receipt_ptr:0, begin:3, feed:2, finish:1, reset:0 }
 };
 
 function requireFact(condition, text) {
@@ -80,6 +89,10 @@ export function verifyReviewPresentationWasm(bytes) {
 
 export function verifyDiagnosticsPresentationWasm(bytes) {
   return verifyWasm(bytes, DIAGNOSTICS);
+}
+
+export function verifyExactReplaceWasm(bytes) {
+  return verifyWasm(bytes, EXACT_REPLACE);
 }
 
 function verifyWasm(bytes, spec) {
@@ -150,6 +163,10 @@ export function buildDiagnosticsPresentationWasm(options) {
   return buildWasm(DIAGNOSTICS, options);
 }
 
+export function buildExactReplaceWasm(options) {
+  return buildWasm(EXACT_REPLACE, options);
+}
+
 function buildWasm(spec, { rootDir = ROOT, outputRoot = rootDir, toolchainBin } = {}) {
   const root = fs.realpathSync(rootDir), output = fs.realpathSync(outputRoot);
   const { cargo, rustc, hosts } = hostToolchain(toolchainBin);
@@ -213,11 +230,12 @@ function buildWasm(spec, { rootDir = ROOT, outputRoot = rootDir, toolchainBin } 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const opts = {};
   const keys = new Map([['--output-root','outputRoot'], ['--toolchain-bin','toolchainBin'], ['--asset','asset']]);
-  const assetBuilders = new Map([['review', buildReviewPresentationWasm], ['diagnostics', buildDiagnosticsPresentationWasm]]);
+  const assetBuilders = new Map([['review', buildReviewPresentationWasm], ['diagnostics', buildDiagnosticsPresentationWasm],
+    ['exact-replace', buildExactReplaceWasm]]);
   for (let i=2; i<process.argv.length; i+=2) {
     const key = keys.get(process.argv[i]), value = process.argv[i+1];
     check(key && !Object.hasOwn(opts, key) && value && (key === 'asset' ? assetBuilders.has(value) : path.isAbsolute(value)),
-      'expected optional --output-root /directory, --toolchain-bin /directory, or --asset review|diagnostics');
+      'expected optional --output-root /directory, --toolchain-bin /directory, or --asset review|diagnostics|exact-replace');
     opts[key] = value;
   }
   const build = opts.asset === undefined ? buildWorkHistoryWasm : assetBuilders.get(opts.asset);

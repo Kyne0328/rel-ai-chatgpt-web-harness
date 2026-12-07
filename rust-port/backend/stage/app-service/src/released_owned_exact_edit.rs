@@ -4,6 +4,7 @@
 //! Only use in an exclusive managed worktree held by the trusted caller.
 #![cfg(target_os = "linux")]
 
+use relai_exact_replace::find_exact;
 use sha2::{Digest, Sha256};
 use std::{
     ffi::{CStr, CString},
@@ -280,11 +281,16 @@ fn plan(before: &[u8], old: &str, new: &str) -> Checked<Vec<u8>> {
     }
     text(old.as_bytes()).map_err(|_| EditFaultKind::InvalidInput)?;
     text(new.as_bytes()).map_err(|_| EditFaultKind::InvalidInput)?;
-    let current = text(before)?;
-    let mut matches = current.match_indices(old);
-    let (first, _) = matches.next().ok_or(EditFaultKind::NoExactMatch)?;
-    if matches.next().is_some() {
+    text(before)?;
+    let found = find_exact(old.as_bytes(), before, 1).map_err(|_| EditFaultKind::InvalidInput)?;
+    let span = found.selected.ok_or(EditFaultKind::NoExactMatch)?;
+    if found.count != 1 {
         return Err(EditFaultKind::AmbiguousMatch);
+    }
+    let first = usize::try_from(span.start).map_err(|_| EditFaultKind::InvalidInput)?;
+    let end = usize::try_from(span.end).map_err(|_| EditFaultKind::InvalidInput)?;
+    if before.get(first..end) != Some(old.as_bytes()) {
+        return Err(EditFaultKind::InvalidInput);
     }
     let len = before.len() - old.len() + new.len();
     if len > MAX_FILE {
@@ -293,7 +299,7 @@ fn plan(before: &[u8], old: &str, new: &str) -> Checked<Vec<u8>> {
     let mut result = Vec::with_capacity(len);
     result.extend_from_slice(&before[..first]);
     result.extend_from_slice(new.as_bytes());
-    result.extend_from_slice(&before[first + old.len()..]);
+    result.extend_from_slice(&before[end..]);
     Ok(result)
 }
 

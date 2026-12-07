@@ -6,9 +6,9 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { list } from 'tar';
 import {
-  buildDiagnosticsPresentationWasm, buildReviewPresentationWasm, buildWorkHistoryWasm, DIAGNOSTICS_WASM_PATH,
-  MAX_DIAGNOSTICS_PRESENTATION_WASM_BYTES, MAX_REVIEW_PRESENTATION_WASM_BYTES, MAX_WORK_HISTORY_WASM_BYTES,
-  WORK_HISTORY_WASM_PATH, WORK_REVIEW_WASM_PATH
+  buildDiagnosticsPresentationWasm, buildExactReplaceWasm, buildReviewPresentationWasm, buildWorkHistoryWasm,
+  DIAGNOSTICS_WASM_PATH, EXACT_REPLACE_WASM_PATH, MAX_DIAGNOSTICS_PRESENTATION_WASM_BYTES, MAX_EXACT_REPLACE_WASM_BYTES,
+  MAX_REVIEW_PRESENTATION_WASM_BYTES, MAX_WORK_HISTORY_WASM_BYTES, WORK_HISTORY_WASM_PATH, WORK_REVIEW_WASM_PATH
 } from './build-work-history-wasm.mjs';
 import { stagePackagedReadSidecar, verifyPackedReadSidecar } from './packaged-read-sidecar.mjs';
 import { compilePackagedRuntimeTypeScript } from './packaged-runtime-ts.mjs';
@@ -29,6 +29,7 @@ function packPlugin({ rootDir = repositoryRoot, destination = path.join(reposito
     const workHistoryWasm = buildWorkHistoryWasm(wasmOptions);
     const reviewPresentationWasm = buildReviewPresentationWasm(wasmOptions);
     const diagnosticsPresentationWasm = buildDiagnosticsPresentationWasm(wasmOptions);
+    const exactReplaceWasm = buildExactReplaceWasm(wasmOptions);
     const publishManifest = { ...manifest };
     delete publishManifest.overrides;
     const bundledRuntime = bundledRuntimeDependencies(root, manifest);
@@ -72,13 +73,14 @@ function packPlugin({ rootDir = repositoryRoot, destination = path.join(reposito
     verifyPackedWasm(stagedArtifact, [
       { ...workHistoryWasm, cap:MAX_WORK_HISTORY_WASM_BYTES, label:'Work History' },
       { ...reviewPresentationWasm, cap:MAX_REVIEW_PRESENTATION_WASM_BYTES, label:'Git Review' },
-      { ...diagnosticsPresentationWasm, cap:MAX_DIAGNOSTICS_PRESENTATION_WASM_BYTES, label:'Diagnostics' }
+      { ...diagnosticsPresentationWasm, cap:MAX_DIAGNOSTICS_PRESENTATION_WASM_BYTES, label:'Diagnostics' },
+      { ...exactReplaceWasm, cap:MAX_EXACT_REPLACE_WASM_BYTES, label:'Exact Replace' }
     ]);
     fs.mkdirSync(outputDirectory, { recursive: true });
     const artifactPath = path.join(outputDirectory, metadata.filename);
     fs.copyFileSync(stagedArtifact, artifactPath);
     return { ...metadata, artifactPath, packagedRuntime, workHistoryWasm, reviewPresentationWasm, diagnosticsPresentationWasm,
-      ...(nativeRead ? { nativeRead } : {}) };
+      exactReplaceWasm, ...(nativeRead ? { nativeRead } : {}) };
   } finally {
     fs.rmSync(stagingRoot, { recursive: true, force: true });
   }
@@ -88,7 +90,7 @@ function copyPackageEntry(root, stagingRoot, rawEntry) {
   const relative = String(rawEntry || '').replace(/[\\/]+$/, '');
   if (!relative) return;
   const source = path.join(root, relative);
-  const generated = [WORK_HISTORY_WASM_PATH, WORK_REVIEW_WASM_PATH, DIAGNOSTICS_WASM_PATH].map(asset => path.join(root, asset));
+  const generated = [WORK_HISTORY_WASM_PATH, WORK_REVIEW_WASM_PATH, DIAGNOSTICS_WASM_PATH, EXACT_REPLACE_WASM_PATH].map(asset => path.join(root, asset));
   // A developer checkout may contain a local build. Never admit it as a packaging input.
   const sourceInput = input => generated.every(file => path.relative(file, input) !== '');
   if (!sourceInput(source)) return;

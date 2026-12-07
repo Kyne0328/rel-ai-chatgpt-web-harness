@@ -24,6 +24,7 @@ required-features = ["inspect-preview"]
 
 [dependencies]
 relai-config-domain = { path = "../../../../crates/relai-config-domain" }
+relai-exact-replace = { path = "../../../../crates/relai-exact-replace" }
 syn = { version = "=3.0.10", features = ["full", "visit"], optional = true }
 proc-macro2 = { version = "=1.0.107", features = ["span-locations"], optional = true }
 serde = "=1.0.229"

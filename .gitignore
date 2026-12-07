@@ -29,3 +29,4 @@
 /bin/relai-native/work-history/project.wasm
 /bin/relai-native/git-review/project.wasm
 /bin/relai-native/diagnostics/project.wasm
+/bin/relai-native/exact-replace/project.wasm

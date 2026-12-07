@@ -5,8 +5,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  buildDiagnosticsPresentationWasm, buildReviewPresentationWasm, buildWorkHistoryWasm, DIAGNOSTICS_WASM_PATH,
-  MAX_WORK_HISTORY_WASM_BYTES, verifyDiagnosticsPresentationWasm, verifyReviewPresentationWasm, verifyWorkHistoryWasm,
+  buildDiagnosticsPresentationWasm, buildExactReplaceWasm, buildReviewPresentationWasm, buildWorkHistoryWasm,
+  DIAGNOSTICS_WASM_PATH, EXACT_REPLACE_WASM_PATH, MAX_WORK_HISTORY_WASM_BYTES,
+  verifyDiagnosticsPresentationWasm, verifyExactReplaceWasm, verifyReviewPresentationWasm, verifyWorkHistoryWasm,
   WORK_HISTORY_WASM_PATH, WORK_REVIEW_WASM_PATH
 } from '../scripts/build-work-history-wasm.mjs';
 
@@ -54,5 +55,17 @@ try {
   fs.writeFileSync(diagnosticsFile, sentinel);
   assert.throws(() => buildDiagnosticsPresentationWasm(options), /refusing to replace/);
   assert.deepEqual(fs.readFileSync(diagnosticsFile), sentinel);
-  console.log('Work History, Git Review and Diagnostics: locked offline build, artifact identity, ABI and destination checks passed.');
+  const exactReplace = buildExactReplaceWasm(options);
+  const exactReplaceFile = path.join(target, EXACT_REPLACE_WASM_PATH), exactReplaceBytes = fs.readFileSync(exactReplaceFile);
+  assert.deepEqual(exactReplace, { assetPath:EXACT_REPLACE_WASM_PATH, abiVersion:1,
+    sha256:createHash('sha256').update(exactReplaceBytes).digest('hex'), size:exactReplaceBytes.length });
+  assert.deepEqual(verifyExactReplaceWasm(exactReplaceBytes), exactReplace);
+  assert.deepEqual(buildExactReplaceWasm(options), exactReplace);
+  assert.deepEqual(fs.readdirSync(path.dirname(exactReplaceFile)), ['project.wasm']);
+  assert.throws(() => verifyExactReplaceWasm(diagnosticsBytes), /module exports/);
+  assert.throws(() => verifyWorkHistoryWasm(exactReplaceBytes), /module exports/);
+  fs.writeFileSync(exactReplaceFile, sentinel);
+  assert.throws(() => buildExactReplaceWasm(options), /refusing to replace/);
+  assert.deepEqual(fs.readFileSync(exactReplaceFile), sentinel);
+  console.log('All four WASM modules passed locked offline build, artifact identity, ABI and destination checks.');
 } finally { fs.rmSync(target, { recursive:true }); }

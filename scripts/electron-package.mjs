@@ -8,7 +8,7 @@ import { assertSafeControllerOperation } from './active-controller-guard.mjs';
 import { electronPlatformSpec, normalizeElectronArch, normalizeElectronPlatform } from './electron-platform.mjs';
 import { invalidateDerivedReleaseEvidence, releaseArtifactNames } from './release-artifacts.mjs';
 import { writeWindowsUpdaterConfig } from './electron-updater-config.mjs';
-import { buildDiagnosticsPresentationWasm, buildReviewPresentationWasm, buildWorkHistoryWasm } from './build-work-history-wasm.mjs';
+import { buildDiagnosticsPresentationWasm, buildExactReplaceWasm, buildReviewPresentationWasm, buildWorkHistoryWasm } from './build-work-history-wasm.mjs';
 import {
   buildSystemGitProbe, SYSTEM_GIT_PROBE_BINARY_PATH, SYSTEM_GIT_PROBE_MANIFEST_PATH, verifySystemGitProbe
 } from './build-system-git-probe.mjs';
@@ -55,7 +55,8 @@ runNode('Windows process-controller integrity', path.join(root, 'scripts', 'gene
 const builtWasmAssets = [
   buildWorkHistoryWasm({ rootDir: root }),
   buildReviewPresentationWasm({ rootDir: root }),
-  buildDiagnosticsPresentationWasm({ rootDir: root })
+  buildDiagnosticsPresentationWasm({ rootDir: root }),
+  buildExactReplaceWasm({ rootDir: root })
 ];
 
 if (mode === 'unpacked') {

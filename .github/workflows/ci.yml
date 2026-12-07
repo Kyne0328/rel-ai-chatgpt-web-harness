@@ -33,6 +33,7 @@ jobs:
           npm run build:work-history
           npm run build:review
           npm run build:diagnostics
+          npm run build:exact-replace
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm ci --no-audit --no-fund
         working-directory: electron
@@ -73,6 +74,7 @@ jobs:
           npm run build:work-history
           npm run build:review
           npm run build:diagnostics
+          npm run build:exact-replace
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Verify mutation termination and recovery boundaries
         shell: bash
@@ -104,6 +106,7 @@ jobs:
           npm run build:work-history
           npm run build:review
           npm run build:diagnostics
+          npm run build:exact-replace
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm ci --no-audit --no-fund
         working-directory: electron
@@ -190,6 +193,7 @@ jobs:
           npm run build:work-history
           npm run build:review
           npm run build:diagnostics
+          npm run build:exact-replace
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm ci --no-audit --no-fund
         working-directory: electron

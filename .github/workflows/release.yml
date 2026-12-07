@@ -145,6 +145,7 @@ jobs:
           npm run build:work-history
           npm run build:review
           npm run build:diagnostics
+          npm run build:exact-replace
       - name: Install project dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Install Electron dependencies
@@ -193,6 +194,7 @@ jobs:
           npm run build:work-history
           npm run build:review
           npm run build:diagnostics
+          npm run build:exact-replace
       - name: Install project dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Install Electron dependencies
@@ -302,6 +304,7 @@ jobs:
           npm run build:work-history
           npm run build:review
           npm run build:diagnostics
+          npm run build:exact-replace
       - name: Install project dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Install Electron dependencies
@@ -407,6 +410,7 @@ jobs:
           npm run build:work-history
           npm run build:review
           npm run build:diagnostics
+          npm run build:exact-replace
       - name: Install project dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Install Electron dependencies

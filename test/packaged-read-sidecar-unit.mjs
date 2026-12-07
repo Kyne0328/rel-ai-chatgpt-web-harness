@@ -27,7 +27,8 @@ try {
   // Even this synthetic package must compile the real, dependency-closed WASM modules.
   for (const crate of ['relai-work-history', 'relai-work-history-wasm',
     'relai-review-presentation', 'relai-review-presentation-wasm',
-    'relai-diagnostics-presentation', 'relai-diagnostics-presentation-wasm']) {
+    'relai-diagnostics-presentation', 'relai-diagnostics-presentation-wasm',
+    'relai-exact-replace', 'relai-exact-replace-wasm']) {
     const inputs = ['Cargo.toml', 'Cargo.lock', 'src', ...(crate.endsWith('-wasm') ? ['build.rs'] : [])];
     for (const input of inputs) fs.cpSync(new URL(`../crates/${crate}/${input}`, import.meta.url),
       path.join(source, 'crates', crate, input), { recursive: true });
@@ -36,9 +37,11 @@ try {
   put('bin/relai-native/work-history/project.wasm', 'not the compiled module');
   put('bin/relai-native/git-review/project.wasm', 'not the compiled review module');
   put('bin/relai-native/diagnostics/project.wasm', 'not the compiled diagnostics module');
+  put('bin/relai-native/exact-replace/project.wasm', 'not the compiled replace module');
   const ordinary = packPlugin({ rootDir: source, destination: path.join(temp, 'ordinary') });
   assert.equal(ordinary.nativeRead, undefined);
-  for (const receipt of [ordinary.workHistoryWasm, ordinary.reviewPresentationWasm, ordinary.diagnosticsPresentationWasm]) {
+  for (const receipt of [ordinary.workHistoryWasm, ordinary.reviewPresentationWasm, ordinary.diagnosticsPresentationWasm,
+    ordinary.exactReplaceWasm]) {
     assert.equal(receipt.abiVersion, 1);
     assert.match(receipt.sha256, /^[a-f0-9]{64}$/);
     assert.equal(ordinary.files.filter(f => f.path === receipt.assetPath && f.size === receipt.size).length, 1);
@@ -49,6 +52,7 @@ try {
   fs.unlinkSync(path.join(source, 'bin/relai-native/work-history/project.wasm'));
   fs.unlinkSync(path.join(source, 'bin/relai-native/git-review/project.wasm'));
   fs.unlinkSync(path.join(source, 'bin/relai-native/diagnostics/project.wasm'));
+  fs.unlinkSync(path.join(source, 'bin/relai-native/exact-replace/project.wasm'));
   const manifest = fs.readFileSync(path.join(source, 'package.json'), 'utf8');
   put('package.json', JSON.stringify({ ...JSON.parse(manifest), files: ['bin/rel-ai-mcp.js'] }));
   assert.throws(() => packPlugin({ rootDir: source, destination: path.join(temp, 'missing-work-history') }),
@@ -64,6 +68,12 @@ try {
   assert.throws(() => packPlugin({ rootDir: source, destination: path.join(temp, 'missing-diagnostics') }),
     /Required Diagnostics module missing from npm archive/);
   assert.equal(fs.existsSync(path.join(temp, 'missing-diagnostics')), false);
+  put('package.json', JSON.stringify({ ...JSON.parse(manifest),
+    files: ['bin/rel-ai-mcp.js', 'bin/relai-native/work-history/project.wasm', 'bin/relai-native/git-review/project.wasm',
+      'bin/relai-native/diagnostics/project.wasm'] }));
+  assert.throws(() => packPlugin({ rootDir: source, destination: path.join(temp, 'missing-exact-replace') }),
+    /Required Exact Replace module missing from npm archive/);
+  assert.equal(fs.existsSync(path.join(temp, 'missing-exact-replace')), false);
   put('package.json', manifest);
 
   put(`${archivedPath}/${name}`, 'not a trusted built native artifact');
