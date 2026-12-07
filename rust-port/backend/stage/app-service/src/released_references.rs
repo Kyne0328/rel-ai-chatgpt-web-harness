@@ -412,6 +412,37 @@ impl Inspect<'_> {
                 }
                 self.hit_path(&bare.path, Role::Call)?;
             }
+            Expr::If(branch)
+                if matches!(self.mode, ObservationMode::LocalDefinition | ObservationMode::LocalReferences)
+                    && branch.attrs.is_empty() =>
+            {
+                // Observe both arms, irrespective of the condition. Admission
+                // recognizes only a written bool or a direct bare zero-arg call.
+                match branch.cond.as_ref() {
+                    Expr::Lit(literal) if matches!(literal.lit, Lit::Bool(_)) => {}
+                    Expr::Call(call)
+                        if call.args.is_empty()
+                            && matches!(call.func.as_ref(), Expr::Path(p)
+                                if p.qself.is_none() && simple_ident(&p.path).is_some()) => {}
+                    _ => return None,
+                }
+                let (_, otherwise) = branch.else_branch.as_ref()?;
+                let Expr::Block(otherwise) = otherwise.as_ref() else {
+                    return None;
+                };
+                if !otherwise.attrs.is_empty() || otherwise.label.is_some() {
+                    return None;
+                }
+                let [Stmt::Expr(yes, _)] = branch.then_branch.stmts.as_slice() else {
+                    return None;
+                };
+                let [Stmt::Expr(no, _)] = otherwise.block.stmts.as_slice() else {
+                    return None;
+                };
+                self.expression(&branch.cond, depth + 1)?;
+                self.expression(yes, depth + 1)?;
+                self.expression(no, depth + 1)?;
+            }
             Expr::Binary(binary)
                 if binary.attrs.is_empty()
                     && matches!(binary.op, BinOp::Add(_) | BinOp::Sub(_) | BinOp::Mul(_)) =>

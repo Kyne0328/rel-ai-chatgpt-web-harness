@@ -78,7 +78,7 @@ fn sort_release_tree_labels(files: &mut [&String]) {
     if !files.iter().all(|path| {
         path.bytes().all(|byte| {
             byte.is_ascii_alphanumeric()
-                || matches!(byte, b' ' | b'_' | b'-' | b'.' | b'\'' | b'(' | b')' | b'/')
+                || matches!(byte, b' ' | b'_' | b'-' | b',' | b'.' | b'\'' | b'(' | b')' | b'&' | b'+' | b'/')
         }) && path
             .split('/')
             .all(|part| !part.starts_with(' ') && !part.ends_with(' '))
@@ -91,10 +91,13 @@ fn sort_release_tree_labels(files: &mut [&String]) {
             b' ' => 0,
             b'_' => 1,
             b'-' => 2,
-            b'.' => 3,
-            b'\'' => 4,
-            b'(' => 5,
-            b')' => 6,
+            b',' => 3,
+            b'.' => 4,
+            b'\'' => 5,
+            b'(' => 6,
+            b')' => 7,
+            b'&' => 8,
+            b'+' => 9,
             other => other.to_ascii_lowercase(),
         }
     }
@@ -443,6 +446,29 @@ mod tests {
         assert_eq!(tree["files"], json!(order));
         assert_eq!(observed, granted.into_iter().collect::<Vec<_>>());
         assert_eq!(tree["complete"], false);
+    }
+
+    #[test]
+    fn comma_ampersand_and_plus_affect_only_existing_display_order() {
+        let order = [
+            "docs/a-1.md", "docs/a,1.md", "docs/a.1.md", "docs/a)1.md",
+            "docs/a&1.md", "docs/a+1.md", "docs/a1.md",
+            "docs/c& guide/AA.md", "docs/C++ guide/aa.md", "pyproject.toml",
+        ];
+        let granted = fixture(&order);
+        for mode in [Resource::Tree, Resource::Inspect] {
+            let mut observed = Vec::new();
+            let wire = read("demo", &granted, &mode.uri("demo"), |path| {
+                observed.push(path.to_owned());
+                Some(32)
+            }).unwrap();
+            let view = decode(&wire);
+            let tree = if mode == Resource::Tree { &view } else { &view["tree"] };
+            assert_eq!(tree["files"], json!(order));
+            assert_eq!(tree["complete"], false);
+            assert_eq!(observed.len(), granted.len());
+            assert_eq!(observed.into_iter().collect::<BTreeSet<_>>(), granted);
+        }
     }
 
     #[test]

@@ -20,7 +20,7 @@ pub(crate) fn tool(base: Value) -> Value {
 pub(crate) fn typescript_tool(base: Value) -> Value {
     related_tool(
         base,
-        "related: locate a plain exported function with explicit primitive TypeScript types in a first-line or bounded multiline header (async functions require a literal Promise of a primitive or void return annotation), an explicitly typed integer or boolean const, or a bounded plain enum, and its matching named import from the exact sibling .ts file, either on the first line or in one bounded multiline statement with at most four one-per-line value names. Returns only the two file and line locations, without signatures, snippets, module resolution, or execution.",
+        "related: locate a plain exported function with explicit primitive TypeScript types in a first-line or bounded multiline header (async functions require a literal Promise of a primitive or void return annotation), a first-line const arrow function with the same explicit primitive types, an explicitly typed integer or boolean const, or a bounded plain enum, and its matching named import from the exact sibling .ts file, either on the first line or in one bounded multiline statement with at most four one-per-line value names. Returns only the two file and line locations, without signatures, snippets, module resolution, or execution.",
     )
 }
 
@@ -197,8 +197,42 @@ fn javascript_scalar_const_header(bytes: &[u8], name: &str) -> bool {
     })
 }
 
+fn typescript_arrow_header(bytes: &[u8], name: &str) -> bool {
+    let Some(rest) = trimmed(bytes)
+        .and_then(|line| line.strip_prefix("export const "))
+        .and_then(|line| line.strip_prefix(name))
+        .and_then(|tail| tail.trim_start_matches([' ', '\t']).strip_prefix('='))
+        .map(|tail| tail.trim_matches([' ', '\t']))
+    else {
+        return false;
+    };
+    let (rest, function) = if let Some(tail) = rest.strip_prefix("async") {
+        if !tail.starts_with([' ', '\t']) {
+            return false;
+        }
+        (tail.trim_start_matches([' ', '\t']), ASYNC_EXPORT_PREFIX)
+    } else {
+        (rest, "export function ")
+    };
+    let Some(signature) = rest.strip_suffix('{')
+        .map(|tail| tail.trim_end_matches([' ', '\t']))
+        .and_then(|tail| tail.strip_suffix("=>"))
+        .map(|tail| tail.trim_end_matches([' ', '\t']))
+    else {
+        return false;
+    };
+    if !signature.starts_with('(') {
+        return false;
+    }
+    // Validate only the equivalent bounded signature. Never inspect the
+    // body or execute/resolve the arrow, type annotation, or return value.
+    let header = format!("{function}{name}{signature} {{");
+    typescript_function_header(header.as_bytes(), name).is_some()
+}
+
 fn typescript_declaration_header(bytes: &[u8], name: &str) -> bool {
     typescript_function_header(bytes, name).is_some()
+        || typescript_arrow_header(bytes, name)
         || typescript_scalar_const_header(bytes, name)
 }
 
@@ -633,6 +667,31 @@ mod tests {
             "export async function pigment(\n  colour: number\n): Promise<Color> {",
         ] {
             assert!(!typescript_multiline_export(text.as_bytes(), "pigment"), "{text}");
+        }
+    }
+
+    #[test]
+    fn typescript_arrow_header_reuses_strict_typed_function_signature() {
+        for text in [
+            "export const pigment = (shade: number): number => {",
+            "export const pigment = async (shade: number): Promise<number> => {",
+            "  export const pigment = () : void => {",
+        ] {
+            assert!(typescript_arrow_header(text.as_bytes(), "pigment"));
+            assert!(!typescript_arrow_header(text.as_bytes(), "pig"));
+        }
+        for text in [
+            "export let pigment = (shade: number): number => {",
+            "export const pigment = shade => {",
+            "export const pigment = (shade: number) => {",
+            "export const pigment = (shade: number = 2): number => {",
+            "export const pigment = (shade: number): number => shade;",
+            "export const pigment = (shade: number): number => { return shade; }",
+            "export const pigment = async (shade: number): number => {",
+            "export const pigment = async (shade: number): Promise<Result> => {",
+            "export const pigment = (shade: number): number | string => {",
+        ] {
+            assert!(!typescript_arrow_header(text.as_bytes(), "pigment"), "{text}");
         }
     }
 

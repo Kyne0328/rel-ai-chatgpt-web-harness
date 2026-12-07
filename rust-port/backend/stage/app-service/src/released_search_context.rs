@@ -115,12 +115,15 @@ pub(crate) fn single_auto_tool(mut base: Value, exact_context_batch: bool) -> Va
         batch["action"] = json!({"type":"string","const":"text"});
         batch["maxResults"] = json!({"type":"integer","minimum":1,"maximum":200});
         batch["maxBytes"] = json!({"type":"integer","minimum":1000,"maximum":393216});
+        batch["ignoreCase"] = json!({"type":"boolean"});
         base["inputSchema"]["oneOf"]
             .as_array_mut()
             .expect("known schema branches")
             .push(json!({"type":"object","additionalProperties":false,
                 "required":["workspace","action","fixed","mode","glob","queries"],
-                "properties":batch}));
+                "properties":batch,
+                "allOf":[{"if":{"required":["ignoreCase"],"properties":{"ignoreCase":{"const":true}}},
+                    "then":{"properties":{"queries":{"items":{"pattern":r"^[ -~]+$"}}}}}]}));
         if let Some(description) = base["description"].as_str() {
             base["description"] = json!(format!(
                 "{description} Explicit grouped context accepts two distinct fixed queries with the exact sole portable label. Both queries share one held snapshot and the caller may set smaller shared result and context-byte limits."
@@ -485,11 +488,14 @@ pub(crate) fn call_two_query_context(
         || args.get("glob").and_then(Value::as_str) != Some(path)
         || args.get("action").and_then(Value::as_str) != Some("text")
         || args.get("mode").and_then(Value::as_str) != Some("context")
-        || !matches!(args.get("ignoreCase"), None | Some(Value::Bool(false)))
         || args.contains_key("pattern")
     {
         return Err(REFUSED);
     }
+    let fold = args
+        .get("ignoreCase")
+        .map_or(Some(false), Value::as_bool)
+        .ok_or(REFUSED)?;
     let terms = args
         .get("queries")
         .and_then(Value::as_array)
@@ -498,7 +504,7 @@ pub(crate) fn call_two_query_context(
         || terms[0] == terms[1]
         || !terms.iter().all(|v| {
             v.as_str()
-                .is_some_and(|term| context_literal(term, true, false))
+                .is_some_and(|term| context_literal(term, !fold, fold))
         })
     {
         return Err(REFUSED);

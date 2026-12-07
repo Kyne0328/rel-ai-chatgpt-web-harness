@@ -1,0 +1,480 @@
+{
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "linuxServiceSha256": "f84a0ded0ee45262177f8f607e94a376aa28e2f88c3b13936ff501ba360d5891",
+  "inventorySource": "../p74/p74-binding-ledger.json",
+  "fullBindingParityClaims": 0,
+  "publicFamilies": 16,
+  "publicBindings": 101,
+  "countsByStatus": {
+    "current_scoped_positive": 15,
+    "not_established": 75,
+    "prior_only_scoped_positive": 11
+  },
+  "qualification": "Each affirmative row covers a bounded fixture path, not full action parity. Negative tests and discovery cannot qualify.",
+  "bindings": {
+    "relai_compose": {
+      "default": {
+        "status": "not_established"
+      }
+    },
+    "relai_work": {
+      "begin": {
+        "status": "prior_only_scoped_positive",
+        "priorLedger": "../p36/p35-binding-ledger.json"
+      },
+      "context": {
+        "status": "prior_only_scoped_positive",
+        "priorLedger": "../p36/p35-binding-ledger.json"
+      },
+      "plan": {
+        "status": "prior_only_scoped_positive",
+        "priorLedger": "../p36/p35-binding-ledger.json"
+      },
+      "status": {
+        "status": "prior_only_scoped_positive",
+        "priorLedger": "../p36/p35-binding-ledger.json"
+      },
+      "result": {
+        "status": "not_established"
+      },
+      "history": {
+        "status": "not_established"
+      },
+      "stop": {
+        "status": "not_established"
+      },
+      "finish": {
+        "status": "prior_only_scoped_positive",
+        "priorLedger": "../p36/p35-binding-ledger.json"
+      },
+      "complete": {
+        "status": "prior_only_scoped_positive",
+        "priorLedger": "../p36/p35-binding-ledger.json"
+      },
+      "cancel": {
+        "status": "prior_only_scoped_positive",
+        "priorLedger": "../p36/p35-binding-ledger.json"
+      },
+      "goal_status": {
+        "status": "not_established"
+      },
+      "goal_stop": {
+        "status": "not_established"
+      },
+      "goal_pause": {
+        "status": "not_established"
+      },
+      "goal_resume": {
+        "status": "not_established"
+      },
+      "goal_update": {
+        "status": "not_established"
+      }
+    },
+    "relai_snapshot": {
+      "default": {
+        "status": "current_scoped_positive",
+        "witnessesAtP42": [
+          "snapshot",
+          "http-snapshot-workflow"
+        ],
+        "reverification": "Named bounded positive gates passed on the combined P75 binary",
+        "linkedWitnessGates": [
+          "snapshot",
+          "http-snapshot-workflow"
+        ]
+      }
+    },
+    "relai_read": {
+      "default": {
+        "status": "current_scoped_positive",
+        "witnessesAtP42": [
+          "bounded-prefix",
+          "two-file-read-receipts",
+          "http-read",
+          "http-snapshot-workflow",
+          "spaced-qualified-definition",
+          "references-workflow",
+          "js-workflow"
+        ],
+        "reverification": "Named bounded positive gates passed on the combined P75 binary",
+        "linkedWitnessGates": [
+          "bounded-prefix",
+          "two-file-read-receipts",
+          "http-read",
+          "http-snapshot-workflow",
+          "spaced-qualified-definition",
+          "references-workflow",
+          "js-workflow"
+        ]
+      }
+    },
+    "relai_search": {
+      "text": {
+        "status": "current_scoped_positive",
+        "witnessesAtP42": [
+          "batch-continuation",
+          "sole-context"
+        ],
+        "reverification": "Named bounded positive gates passed on the combined P75 binary",
+        "linkedWitnessGates": [
+          "batch-continuation",
+          "sole-context"
+        ]
+      },
+      "semantic": {
+        "status": "current_scoped_positive",
+        "witnessesAtP42": [
+          "crate-header-search"
+        ],
+        "reverification": "Named bounded positive gates passed on the combined P75 binary",
+        "linkedWitnessGates": [
+          "crate-header-search"
+        ]
+      }
+    },
+    "relai_inspect": {
+      "symbol": {
+        "status": "current_scoped_positive",
+        "witnessesAtP42": [
+          "scalar-group"
+        ],
+        "reverification": "Named bounded positive gates passed on the combined P75 binary",
+        "linkedWitnessGates": [
+          "scalar-group"
+        ]
+      },
+      "definition": {
+        "status": "current_scoped_positive",
+        "witnessesAtP42": [
+          "spaced-qualified-definition"
+        ],
+        "reverification": "Named bounded positive gates passed on the combined P75 binary",
+        "linkedWitnessGates": [
+          "spaced-qualified-definition"
+        ]
+      },
+      "references": {
+        "status": "current_scoped_positive",
+        "witnessesAtP42": [
+          "parenthesized-references",
+          "references-workflow"
+        ],
+        "reverification": "Named bounded positive gates passed on the combined P75 binary",
+        "linkedWitnessGates": [
+          "parenthesized-references",
+          "references-workflow"
+        ]
+      },
+      "hover": {
+        "status": "current_scoped_positive",
+        "witnessGate": "crate-visible-hover",
+        "linkedWitnessGates": [
+          "crate-visible-hover"
+        ],
+        "reverification": "Named bounded positive gates passed on the combined P75 binary"
+      },
+      "implementation": {
+        "status": "current_scoped_positive",
+        "witnessGate": "marker-implementation",
+        "scope": "Exact granted Rust file; one explicit marker-trait implementation for a unit struct. No LSP, provider, or resolution parity.",
+        "linkedWitnessGates": [
+          "marker-implementation"
+        ],
+        "reverification": "Named bounded positive gates passed on the combined P75 binary"
+      },
+      "related": {
+        "status": "current_scoped_positive",
+        "witnessesAtP42": [
+          "related-alias",
+          "js-workflow"
+        ],
+        "reverification": "Named bounded positive gates passed on the combined P75 binary",
+        "linkedWitnessGates": [
+          "related-alias",
+          "js-workflow"
+        ]
+      },
+      "impact": {
+        "status": "current_scoped_positive",
+        "witnessesAtP42": [
+          "aliased-direct-impact"
+        ],
+        "reverification": "Named bounded positive gates passed on the combined P75 binary",
+        "linkedWitnessGates": [
+          "aliased-direct-impact"
+        ]
+      },
+      "trace": {
+        "status": "current_scoped_positive",
+        "witnessGate": "rust-trace-to-read",
+        "linkedWitnessGates": [
+          "rust-trace-to-read"
+        ],
+        "reverification": "Named bounded positive gates passed on the combined P75 binary"
+      },
+      "diagnostics": {
+        "status": "current_scoped_positive",
+        "witnessGate": "inspect-diagnostics-language-count",
+        "scope": "No-target filename language counts for a bounded exact mixed-language source-file grant; no commands, language servers, source, manifests, or repository-wide readiness.",
+        "linkedWitnessGates": [
+          "inspect-diagnostics-language-count"
+        ],
+        "reverification": "Named bounded positive gates passed on the combined P75 binary"
+      },
+      "architecture": {
+        "status": "current_scoped_positive",
+        "witnessGate": "architecture",
+        "linkedWitnessGates": [
+          "architecture"
+        ],
+        "reverification": "Named bounded positive gates passed on the combined P75 binary"
+      },
+      "audit": {
+        "status": "current_scoped_positive",
+        "witnessesAtP42": [
+          "audit-display-order"
+        ],
+        "reverification": "Named bounded positive gates passed on the combined P75 binary",
+        "linkedWitnessGates": [
+          "audit-display-order"
+        ]
+      }
+    },
+    "relai_edit": {
+      "default": {
+        "status": "prior_only_scoped_positive",
+        "priorLedger": "../p36/p35-binding-ledger.json"
+      }
+    },
+    "relai_exec": {
+      "default": {
+        "status": "not_established"
+      }
+    },
+    "relai_process": {
+      "start": {
+        "status": "not_established"
+      },
+      "read": {
+        "status": "not_established"
+      },
+      "write": {
+        "status": "not_established"
+      },
+      "stop": {
+        "status": "not_established"
+      },
+      "list": {
+        "status": "not_established"
+      }
+    },
+    "relai_browser": {
+      "status": {
+        "status": "not_established"
+      },
+      "start": {
+        "status": "not_established"
+      },
+      "tabs": {
+        "status": "not_established"
+      },
+      "open_tab": {
+        "status": "not_established"
+      },
+      "close_tab": {
+        "status": "not_established"
+      },
+      "navigate": {
+        "status": "not_established"
+      },
+      "snapshot": {
+        "status": "not_established"
+      },
+      "interact": {
+        "status": "not_established"
+      },
+      "screenshot": {
+        "status": "not_established"
+      },
+      "upload": {
+        "status": "not_established"
+      },
+      "download": {
+        "status": "not_established"
+      },
+      "handoff": {
+        "status": "not_established"
+      },
+      "resume": {
+        "status": "not_established"
+      },
+      "stop": {
+        "status": "not_established"
+      }
+    },
+    "relai_ui": {
+      "start": {
+        "status": "not_established"
+      },
+      "navigate": {
+        "status": "not_established"
+      },
+      "snapshot": {
+        "status": "not_established"
+      },
+      "interact": {
+        "status": "not_established"
+      },
+      "screenshot": {
+        "status": "not_established"
+      },
+      "console": {
+        "status": "not_established"
+      },
+      "network": {
+        "status": "not_established"
+      },
+      "viewport": {
+        "status": "not_established"
+      },
+      "reload": {
+        "status": "not_established"
+      },
+      "stop": {
+        "status": "not_established"
+      }
+    },
+    "relai_desktop": {
+      "open_path": {
+        "status": "not_established"
+      },
+      "reveal_path": {
+        "status": "not_established"
+      },
+      "open_uri": {
+        "status": "not_established"
+      },
+      "launch_application": {
+        "status": "not_established"
+      },
+      "clipboard_read": {
+        "status": "not_established"
+      },
+      "clipboard_write": {
+        "status": "not_established"
+      }
+    },
+    "relai_computer": {
+      "status": {
+        "status": "not_established"
+      },
+      "displays": {
+        "status": "not_established"
+      },
+      "observe": {
+        "status": "not_established"
+      },
+      "activate": {
+        "status": "not_established"
+      },
+      "set_value": {
+        "status": "not_established"
+      },
+      "screenshot": {
+        "status": "not_established"
+      },
+      "wait_for_change": {
+        "status": "not_established"
+      },
+      "wait_for_stable": {
+        "status": "not_established"
+      },
+      "move": {
+        "status": "not_established"
+      },
+      "click": {
+        "status": "not_established"
+      },
+      "double_click": {
+        "status": "not_established"
+      },
+      "right_click": {
+        "status": "not_established"
+      },
+      "drag": {
+        "status": "not_established"
+      },
+      "scroll": {
+        "status": "not_established"
+      },
+      "type": {
+        "status": "not_established"
+      },
+      "key": {
+        "status": "not_established"
+      },
+      "hotkey": {
+        "status": "not_established"
+      },
+      "batch": {
+        "status": "not_established"
+      },
+      "stop": {
+        "status": "not_established"
+      },
+      "approve_app": {
+        "status": "not_established"
+      },
+      "revoke_app": {
+        "status": "not_established"
+      }
+    },
+    "relai_validate": {
+      "checks": {
+        "status": "not_established"
+      },
+      "diagnostics": {
+        "status": "not_established"
+      },
+      "http": {
+        "status": "not_established"
+      }
+    },
+    "relai_changes": {
+      "diff": {
+        "status": "prior_only_scoped_positive",
+        "priorLedger": "../p36/p35-binding-ledger.json"
+      },
+      "checkpoint": {
+        "status": "not_established"
+      },
+      "replay": {
+        "status": "prior_only_scoped_positive",
+        "priorLedger": "../p36/p35-binding-ledger.json"
+      },
+      "restore": {
+        "status": "prior_only_scoped_positive",
+        "priorLedger": "../p36/p35-binding-ledger.json"
+      },
+      "tidy_plan": {
+        "status": "not_established"
+      },
+      "tidy_run": {
+        "status": "not_established"
+      }
+    },
+    "relai_publish": {
+      "commit": {
+        "status": "not_established"
+      },
+      "push": {
+        "status": "not_established"
+      },
+      "draft_pr": {
+        "status": "not_established"
+      }
+    }
+  },
+  "requiredAndPassed": 251
+}

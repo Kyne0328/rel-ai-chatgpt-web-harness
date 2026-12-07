@@ -1045,6 +1045,16 @@ pub(crate) fn capped_ranges(
             if (1..=MAX_WINDOWS).contains(&r.len())
                 && !args.contains_key("startLine")
                 && !args.contains_key("endLine") => {}
+        // A ranges-only client may also preserve the same initial prefix
+        // at the top level. Admit just a line-one prefix with a finite end;
+        // later-line or divergent defaults remain outside this form.
+        (None, Some(Value::Array(r))) if r.len() == 1 => {
+            let default = parse_lines(args).ok()?;
+            let explicit = parse_lines(r[0].as_object()?).ok()?;
+            if default.start.unwrap_or(1) != 1 || !same_bounded_window(default, explicit) {
+                return None;
+            }
+        }
         // Some clients preserve the original fully bounded window as a
         // top-level default when constructing a two-window continuation.
         // With no paths list the ordered ranges are authoritative. Accept
