@@ -3,9 +3,9 @@ pub use relai_config_domain::{lexical_absolute, workspace_root};
 
 pub mod config;
 
-pub mod protocol;
+pub use relai_mcp::protocol;
 
-pub mod workspace;
+pub use relai_mcp::workspace;
 
 #[cfg(target_os = "linux")]
 mod workspace_profile_resource;

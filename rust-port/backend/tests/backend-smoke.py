@@ -143,7 +143,8 @@ def run(service, expected_sha):
         help_result = subprocess.run([service, "--help"], cwd=root, env=env, stdin=subprocess.DEVNULL,
                                      capture_output=True, timeout=TIMEOUT_S, check=False)
         check(help_result.returncode == 0 and not help_result.stderr
-              and b"relai-service --stdio --config <absolute-config>" in help_result.stdout,
+              and any(cli + b" --stdio --config <absolute-config>" in help_result.stdout
+                      for cli in (b"relai-service", b"relai-mcp")),
               "asset-free --help did not describe ordinary stdio")
         results = exchange(service, config, root, env, [
             ("server/discover", {}), ("tools/list", {}), ("resources/list", {}),

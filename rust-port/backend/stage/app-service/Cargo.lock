@@ -761,6 +761,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "relai-mcp"
+version = "0.1.0"
+dependencies = [
+ "relai-config-domain",
+ "relai-read-action",
+ "serde_json",
+]
+
+[[package]]
 name = "relai-ordinary-read"
 version = "0.1.0"
 dependencies = [
@@ -824,6 +833,7 @@ dependencies = [
  "relai-extensions-owned-managed-display",
  "relai-frontend",
  "relai-git-system-probe",
+ "relai-mcp",
  "relai-process-records",
  "relai-read-action",
  "relai-review-presentation",

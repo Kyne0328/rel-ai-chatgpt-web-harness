@@ -34,25 +34,6 @@ const MANIFESTS: &[&str] = &[
 ];
 const REFUSED: &str = "Read denied or file unavailable.";
 
-#[cfg(target_os = "linux")]
-fn configured_workspace_spellings<'a>(cfg: &'a Value, selected: &'a workspace::Workspace) -> [&'a str; 2] {
-    let Some(rows) = cfg["workspaces"].as_object().filter(|rows| rows.len() <= 100) else {
-        return ["", ""];
-    };
-    let Some(canonical) = selected.root.to_str() else { return ["", ""]; };
-    // Path-like config aliases have name precedence in the released resolver.
-    if rows.contains_key(canonical)
-        || !workspace::resolve(cfg, canonical).is_ok_and(|found| found.alias == selected.alias && found.root == selected.root)
-    {
-        return ["", ""];
-    }
-    let original = rows.get(&selected.alias)
-        .and_then(|entry| entry["path"].as_str())
-        .filter(|name| !rows.contains_key(*name))
-        .unwrap_or("");
-    [canonical, original]
-}
-
 impl ReadGrant {
     pub fn from_environment(cfg: &Value) -> Result<Option<Self>, Box<dyn std::error::Error>> {
         let alias = std::env::var("RELAI_PREVIEW_READ_WORKSPACE");
@@ -75,43 +56,16 @@ impl ReadGrant {
     }
 
     #[cfg(target_os = "linux")]
-    pub fn new_for_local_mcp(
-        cfg: &Value, alias: &str, paths: Vec<String>, directories: Vec<String>
-    ) -> Result<Self, &'static str> {
-        if cfg["workspaces"].get(alias).is_none() { return Err("Grant workspace unavailable."); }
-        let ws = workspace::resolve(cfg, alias).map_err(|_| "Grant workspace unavailable.")?;
-        let has_secondary = paths.iter().any(|p| p.starts_with("source:"));
-        let sources = if has_secondary {
-            ws.source_paths.as_array().ok_or("Invalid configured Read sources.")?.iter()
-                .map(|p| p.as_str().map(std::path::PathBuf::from).ok_or("Invalid configured Read sources."))
-                .collect::<Result<Vec<_>, _>>()?
-        } else { Vec::new() };
-        let exclusions = if directories.is_empty() {
-            Vec::new()
-        } else {
-            ws.context["excludePaths"].as_array().ok_or("Invalid configured Read exclusions.")?.iter()
-                .map(|p| p.as_str().map(str::to_owned).ok_or("Invalid configured Read exclusions."))
-                .collect::<Result<Vec<_>, _>>()?
-        };
-        let grant = relai_read_action::ReadGrant::new_local_stdio(alias, &ws.root, &sources, paths, directories, exclusions)?;
-        Ok(Self(grant.with_owned_workspace_spellings(configured_workspace_spellings(cfg, &ws))))
-    }
-
-    #[cfg(target_os = "linux")]
     pub(crate) fn has_primary_grants(&self) -> bool { !self.0.paths().is_empty() }
 
-    pub(crate) fn is_workspace(&self, alias: &str) -> bool {
-        self.0.alias() == alias
-    }
+    #[cfg(target_os = "linux")]
+    pub fn from_owner_grant(grant: relai_read_action::ReadGrant) -> Self { Self(grant) }
+
+    pub(crate) fn canonical(&self) -> &relai_read_action::ReadGrant { &self.0 }
 
     #[cfg(target_os = "linux")]
     pub(crate) fn released_workspace_alias(&self) -> &str {
         self.0.alias()
-    }
-
-    #[cfg(target_os = "linux")]
-    pub(crate) fn stdio_session(&self) -> relai_read_action::StdioReadSession<'_> {
-        relai_read_action::StdioReadSession::new(&self.0)
     }
 
     /// Catalog generation does not inspect descriptors or resolve paths.
@@ -1522,26 +1476,4 @@ fn bounded_integer(
                 .ok_or(REFUSED)
         })
         .transpose()
-}
-
-#[cfg(all(test, target_os = "linux"))]
-mod configured_read_workspace_tests {
-    use super::*;
-
-    #[test]
-    fn path_duplicates_disable_path_spelling_but_never_the_issued_alias() {
-        let folder = tempfile::tempdir().unwrap();
-        std::fs::write(folder.path().join("owned.txt"), "one configured workspace").unwrap();
-        let cfg = json!({"workspaces":{
-            "owner":{"path":folder.path()},
-            "alias-of-same-root":{"path":folder.path()}
-        }});
-        let grant = ReadGrant::new_for_local_mcp(&cfg,"owner",vec!["owned.txt".into()],vec![]).unwrap();
-        for workspace in [json!(folder.path()),json!("alias-of-same-root")] {
-            let request = json!({"workspace":workspace,"paths":["owned.txt"]});
-            assert!(grant.released_read(request.as_object().unwrap(), true).is_err());
-        }
-        let request = json!({"workspace":"owner","paths":["owned.txt"]});
-        assert_eq!(grant.released_read(request.as_object().unwrap(), true).unwrap()["structuredContent"]["workspace"], "owner");
-    }
 }

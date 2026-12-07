@@ -60,7 +60,7 @@ pub struct Workspace {
 pub use relai_config_domain::alias_sort;
 
 pub fn resolve(config: &Value, raw: &str) -> Result<Workspace, ResolveError> {
-    let input = crate::config::trim(raw);
+    let input = relai_config_domain::config::trim(raw);
     let workspaces = config["workspaces"].as_object();
     let mut aliases = workspaces
         .into_iter()
@@ -167,14 +167,14 @@ pub fn resolve(config: &Value, raw: &str) -> Result<Workspace, ResolveError> {
         };
     let item = entry(alias).expect("configured alias");
     let path = item["path"].as_str().unwrap_or_default();
-    crate::workspace_root(path, &format!("Workspace '{alias}' path"))
+    relai_config_domain::workspace_root(path, &format!("Workspace '{alias}' path"))
         .map_err(ResolveError::UnsafeOrUnavailable)?;
     let resolved = fs::canonicalize(path).map_err(|_| {
         ResolveError::UnsafeOrUnavailable(format!(
             "Workspace '{alias}' path does not exist: {path}"
         ))
     })?;
-    crate::workspace_root(
+    relai_config_domain::workspace_root(
         &resolved.to_string_lossy(),
         &format!("Workspace '{alias}' resolved path"),
     )

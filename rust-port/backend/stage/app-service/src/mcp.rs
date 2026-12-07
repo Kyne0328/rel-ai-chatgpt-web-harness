@@ -1,40 +1,25 @@
-use crate::{
-    protocol::{self, Envelope},
-    repo_read::ReadGrant,
-    workspace,
-};
+//! Staged application-only families and adapters. The canonical MCP crate
+//! owns ordinary local stdio framing, workspace metadata and Read dispatch.
+use crate::{protocol, repo_read::ReadGrant};
+use relai_mcp::{released_stdio_discovery_revision, server_metadata, workspaces};
+pub(crate) use relai_mcp::validate_stdio;
+pub use relai_mcp::{MAX_FRAME, VERSION_KEY, INFO_KEY, CAPS_KEY, error};
 use serde_json::{Value, json};
-#[cfg(target_os = "linux")]
-#[path = "stdio_file_resources.rs"]
-pub(crate) mod stdio_file_resources;
-#[cfg(target_os = "linux")]
-pub use stdio_file_resources::StdioFileResources;
 
-const WORKSPACES: &str = "relai://server/workspaces";
-pub const VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion";
-pub const INFO_KEY: &str = "io.modelcontextprotocol/clientInfo";
-pub const CAPS_KEY: &str = "io.modelcontextprotocol/clientCapabilities";
-const SERVER_INFO_KEY: &str = "io.modelcontextprotocol/serverInfo";
-pub const MAX_FRAME: u64 = 1024 * 1024;
+#[cfg(target_os = "linux")]
+pub struct StdioFileResources<'a> {
+    read: relai_mcp::ReadConnection<'a>,
+    application_grant: Option<&'a ReadGrant>,
+}
 
-// Canonical public connector identity from the tagged 1.3.0 package metadata.
-// Do not claim the full stock toolSurfaceVersion until its contracts match.
-fn server_metadata(release: bool) -> Value {
-    if release {
-        json!({
-            SERVER_INFO_KEY: {
-                "name": "rel-ai-mcp",
-                "version": "1.3.0",
-                "websiteUrl": "https://kyne0328.github.io/rel-ai-chatgpt-web-harness/",
-            },
-        })
-    } else {
-        json!({
-            SERVER_INFO_KEY: {
-                "name": "rel-ai-mcp-rust-preview",
-                "version": env!("CARGO_PKG_VERSION"),
-            },
-        })
+#[cfg(target_os = "linux")]
+impl<'a> StdioFileResources<'a> {
+    pub fn new(grant: Option<&'a ReadGrant>) -> Self {
+        Self { read: relai_mcp::ReadConnection::new(grant.map(ReadGrant::canonical)), application_grant: grant }
+    }
+    pub fn dispatch(&mut self, message: &Value, cfg: &Value) -> Option<Value> {
+        let grant = self.application_grant;
+        self.read.dispatch_with(message, cfg, |id| dispatch_with_mode(message, cfg, id, grant, true, false))
     }
 }
 
@@ -56,85 +41,8 @@ pub(crate) const RELEASE_SYMBOL_TOOL_NAMES: &[&str] = &[
     crate::released_symbol::NAME,
 ];
 
-pub fn error(id: &Value, code: i32, message: &str, data: Option<Value>) -> Value {
-    let mut body = json!({"code":code,"message":message});
-    if let Some(data) = data {
-        body["data"] = data;
-    }
-    json!({"jsonrpc":"2.0","id":id,"error":body})
-}
-
-// Tagged discovery's static revision information, not its wider tool,
-// event, resource, deployment, or task claims.
-fn released_stdio_discovery_revision(no_file_grant: bool) -> Value {
-    let mut revision = json!({
-        "targetProtocolVersion": protocol::VERSION,
-        "supportedProtocolVersions": [protocol::VERSION],
-        "compatibilityMode": "modern",
-    });
-    // The metadata-only connection accepts each stamped resource request
-    // independently. Do not make this claim for a file-granted process or
-    // copy the tagged task, tool, session or event metadata.
-    if no_file_grant {
-        revision["statelessRequestModel"] = json!(true);
-    }
-    revision
-}
-
-fn resource() -> Value {
-    json!({
-        "uri": WORKSPACES, "name": "Rel.AI MCP Workspaces",
-        "description": "Configured and managed workspace aliases with safe metadata.",
-        "mimeType": "application/json",
-    })
-}
-
-// Match the tagged default en-US collation for its configured ASCII alias
-// alphabet only. These keys sort display rows after resolution, never requests
-// or eligible aliases. Prior display order is retained outside that alphabet.
-fn sort_release_stdio_workspace_rows(rows: &mut [Value]) {
-    fn primary(byte: u8) -> u8 {
-        match byte {
-            b'_' => 0,
-            b'-' => 1,
-            b'.' => 2,
-            other => other.to_ascii_lowercase(),
-        }
-    }
-
-    if !rows.iter().all(|row| {
-        row["alias"].as_str().is_some_and(|alias| {
-            (1..=80).contains(&alias.len())
-                && alias
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
-        })
-    }) {
-        return;
-    }
-    rows.sort_by(|left, right| {
-        let l = left["alias"].as_str().expect("checked workspace alias");
-        let r = right["alias"].as_str().expect("checked workspace alias");
-        l.bytes()
-            .map(primary)
-            .cmp(r.bytes().map(primary))
-            // The lower-case form precedes the upper-case form at each first
-            // case-only difference, after the entire primary comparison.
-            .then_with(|| r.cmp(l))
-    });
-}
-
 pub fn dispatch_stdio(message: &Value, cfg: &Value, grant: Option<&ReadGrant>) -> Option<Value> {
     dispatch_stdio_mode(message, cfg, grant, false)
-}
-
-#[cfg(target_os = "linux")]
-pub fn dispatch_release_stdio(
-    message: &Value,
-    cfg: &Value,
-    grant: Option<&ReadGrant>,
-) -> Option<Value> {
-    dispatch_stdio_mode(message, cfg, grant, true)
 }
 
 fn dispatch_stdio_mode(
@@ -148,61 +56,6 @@ fn dispatch_stdio_mode(
         Ok(None) => None,
         Err(response) => Some(response),
     }
-}
-
-pub(crate) fn validate_stdio(message: &Value) -> Result<Option<&Value>, Value> {
-    let id = match protocol::validate_request(message) {
-        Ok(Envelope::Request(id)) => id,
-        Ok(Envelope::Notification) => return Ok(None),
-        Err(cause) => return Err(error(&Value::Null, cause.code, cause.message, None)),
-    };
-    let meta = &message["params"]["_meta"];
-    let has_envelope = [VERSION_KEY, CAPS_KEY, INFO_KEY]
-        .iter()
-        .any(|key| meta.get(*key).is_some());
-    if has_envelope {
-        for key in [CAPS_KEY, INFO_KEY] {
-            let problem = match meta.get(key) {
-                None => "missing",
-                Some(v) if !v.is_object() => "invalid",
-                _ => continue,
-            };
-            return Err(error(
-                id,
-                -32602,
-                &format!(
-                    "Invalid _meta envelope for protocol revision {}: {key}: {problem}",
-                    protocol::VERSION
-                ),
-                Some(json!({"envelope":{"key":key,"problem":problem}})),
-            ));
-        }
-    }
-    if meta[VERSION_KEY].as_str() != Some(protocol::VERSION) {
-        let named = meta[VERSION_KEY]
-            .as_str()
-            .unwrap_or("the request did not name a protocol version");
-        return Err(error(
-            id,
-            -32022,
-            &format!("Unsupported protocol version: {named}"),
-            Some(json!({"supported":[protocol::VERSION]})),
-        ));
-    }
-    for key in ["name", "version"] {
-        if meta[INFO_KEY][key]
-            .as_str()
-            .is_none_or(|s| s.trim().is_empty())
-        {
-            return Err(error(
-                id,
-                -32602,
-                "Invalid client identity in _meta envelope",
-                None,
-            ));
-        }
-    }
-    Ok(Some(id))
 }
 
 #[cfg(target_os = "linux")]
@@ -378,7 +231,7 @@ fn dispatch_with_mode(
                 return Some(error(id, -32602, "Unknown tool.", None));
             }
             let answer = match message["params"]["name"].as_str() {
-                Some(crate::released_read::NAME) => g.released_read(args, connector),
+                Some(crate::released_read::NAME) if connector => g.released_read(args, true),
                 Some(crate::released_snapshot::NAME) => g.released_snapshot(args, connector),
                 Some(crate::released_search::NAME) => g.released_search(args, connector),
                 #[cfg(feature = "released-rust-references")]
@@ -456,7 +309,7 @@ fn dispatch_with_mode(
             Err(message) => return Some(error(id, -32602, message, None)),
         },
         "resources/list" => {
-            let base = vec![resource()];
+            let base = vec![workspaces::resource()];
             #[cfg(target_os = "linux")]
             let base = if release && !connector {
                 base.into_iter()
@@ -471,7 +324,7 @@ fn dispatch_with_mode(
             let Some(uri) = message["params"]["uri"].as_str() else {
                 return Some(error(id, -32602, "Resource URI must be a string.", None));
             };
-            if uri != WORKSPACES {
+            if uri != workspaces::URI {
                 #[cfg(target_os = "linux")]
                 if release
                     && !connector
@@ -502,42 +355,10 @@ fn dispatch_with_mode(
                     Some(json!({"uri":uri})),
                 ));
             }
-            let mut aliases: Vec<_> = cfg["workspaces"]
-                .as_object()
-                .into_iter()
-                .flat_map(|w| w.keys().cloned())
-                .collect();
-            if let Some(g) = grant {
-                aliases.retain(|a| g.is_workspace(a));
+            match workspaces::read(cfg, grant.map(|granted| granted.canonical().alias()), release && !connector) {
+                Ok(body) => body,
+                Err(problem) => return Some(error(id, -32603, &problem, None)),
             }
-            workspace::alias_sort(&mut aliases);
-            let mut entries = Vec::with_capacity(aliases.len());
-            for alias in aliases {
-                let w = match workspace::resolve(cfg, &alias) {
-                    Ok(w) => w,
-                    Err(cause) => {
-                        let body = cause.as_json();
-                        return Some(error(
-                            id,
-                            -32603,
-                            body["message"]
-                                .as_str()
-                                .unwrap_or("Configured workspace unavailable"),
-                            None,
-                        ));
-                    }
-                };
-                entries.push(json!({"alias":w.alias,"path":w.root,"repoSlug":w.repo_slug,"context":w.context}));
-            }
-            if release && !connector && grant.is_none() {
-                sort_release_stdio_workspace_rows(&mut entries);
-            }
-            let mut text = serde_json::to_string_pretty(
-                &json!({"ok":true,"count":entries.len(),"workspaces":entries}),
-            )
-            .expect("valid JSON");
-            text.push('\n');
-            json!({"contents":[{"uri":WORKSPACES,"mimeType":"application/json","text":text}]})
         }
         _ => return Some(error(id, -32601, "Method not found", None)),
     };
@@ -559,7 +380,7 @@ mod identity_tests {
             "alpha-z", "Alpha.z", "alpha", "a2", "a10", "_prefix", "-prefix",
         ];
         let mut rows = input.map(|alias| json!({"alias":alias,"retained":alias}));
-        sort_release_stdio_workspace_rows(&mut rows);
+        workspaces::sort_release_stdio_workspace_rows(&mut rows);
         let expected = [
             "_prefix", "-prefix", ".prefix", "a10", "a2", "alpha", "ALPHA",
             "alpha_demo", "alpha-z", "Alpha-Z", "Alpha.z", "alpha9",

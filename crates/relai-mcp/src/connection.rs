@@ -1,7 +1,11 @@
-//! Validate the local stdio envelope; the selected Read grant and connection
-//! ledger are owned together by the canonical Rust Read session.
-use super::{ReadGrant, dispatch_with_mode, error, server_metadata, validate_stdio};
-use relai_read_action::{StdioReadSession, ARTIFACT_PREFIX as PREFIX, ARTIFACT_UNAVAILABLE as FAILURE, NAME as READ};
+//! The normal local Read MCP connection. Borrowed startup grants bind the
+//! artifact ledger for this connection's lifetime. An embedding host may
+//! dispatch only its separate non-Read families after this layer admits wire.
+use crate::{complete, error, released_stdio_discovery_revision, validate_stdio, workspaces};
+use relai_read_action::{
+    ARTIFACT_PREFIX as PREFIX, ARTIFACT_UNAVAILABLE as FAILURE, NAME as READ, ReadGrant,
+    StdioReadSession,
+};
 use serde_json::{Value, json};
 
 fn valid_template_params(params: &Value) -> bool {
@@ -22,8 +26,8 @@ fn valid_params(params: &Value, expected: &[&str]) -> bool {
 /// an opening protocol-negotiation error after a valid non-discovery request.
 /// This stronger refusal does not authorize the request, nor any future one.
 fn admitted_missing_envelope(message: &Value, admitted: bool) -> Option<Value> {
-    use super::{CAPS_KEY, INFO_KEY, VERSION_KEY};
     use crate::protocol::{VERSION, validate_request};
+    use crate::{CAPS_KEY, INFO_KEY, VERSION_KEY};
     if !admitted
         || !matches!(
             message["method"].as_str(),
@@ -86,11 +90,8 @@ fn annotate_refused_opening_discovery_version(
     admitted: bool,
     response: &mut Value,
 ) {
-    use super::{INFO_KEY, VERSION_KEY};
-    if admitted
-        || message["method"] != "server/discover"
-        || response["error"]["code"] != -32022
-    {
+    use crate::{INFO_KEY, VERSION_KEY};
+    if admitted || message["method"] != "server/discover" || response["error"]["code"] != -32022 {
         return;
     }
     let meta = &message["params"]["_meta"];
@@ -121,22 +122,33 @@ fn annotate_refused_opening_discovery_version(
 
 /// Kept by the normal stdio loop. The grant never changes and no ledger state
 /// belongs to the shared read grant, HTTP connector, or request client metadata.
-pub struct StdioFileResources<'a> {
+pub struct ReadConnection<'a> {
     grant: Option<&'a ReadGrant>,
     reads: Option<StdioReadSession<'a>>,
     modern_admitted: bool,
 }
 
-impl<'a> StdioFileResources<'a> {
+impl<'a> ReadConnection<'a> {
     pub fn new(grant: Option<&'a ReadGrant>) -> Self {
         Self {
             grant,
-            reads: grant.map(ReadGrant::stdio_session),
+            reads: grant.map(StdioReadSession::new),
             modern_admitted: false,
         }
     }
 
     pub fn dispatch(&mut self, message: &Value, cfg: &Value) -> Option<Value> {
+        self.dispatch_with(message, cfg, |_| None)
+    }
+
+    /// Non-Read extension dispatch stays behind this transport's unchanged
+    /// envelope checks. A callback supplies no authority to the Read runtime.
+    pub fn dispatch_with(
+        &mut self,
+        message: &Value,
+        cfg: &Value,
+        host: impl FnOnce(&Value) -> Option<Value>,
+    ) -> Option<Value> {
         let id = match validate_stdio(message) {
             Ok(Some(id)) => id,
             Ok(None) => return None,
@@ -162,8 +174,13 @@ impl<'a> StdioFileResources<'a> {
                 let args = params["arguments"].as_object();
                 let skill = args.is_some_and(|args| args.contains_key("skill"));
                 let file_link = params["arguments"]["asResource"] == true;
-                let unavailable = if skill { "Project skill unavailable." }
-                    else if file_link { FAILURE } else { "No file read grant is configured." };
+                let unavailable = if skill {
+                    "Project skill unavailable."
+                } else if file_link {
+                    FAILURE
+                } else {
+                    "No file read grant is configured."
+                };
                 if (skill || file_link) && !valid_params(params, &["name", "arguments"]) {
                     return Some(error(id, -32602, unavailable, None));
                 }
@@ -183,7 +200,11 @@ impl<'a> StdioFileResources<'a> {
                     .as_str()
                     .is_some_and(|uri| uri.starts_with(PREFIX)) =>
             {
-                let Some(reads) = self.reads.as_mut().filter(|_| valid_params(params, &["uri"])) else {
+                let Some(reads) = self
+                    .reads
+                    .as_mut()
+                    .filter(|_| valid_params(params, &["uri"]))
+                else {
                     return Some(error(id, -32602, FAILURE, None));
                 };
                 match reads.redeem(params["uri"].as_str()?) {
@@ -193,7 +214,8 @@ impl<'a> StdioFileResources<'a> {
             }
             Some("resources/templates/list")
                 if self
-                    .reads.as_ref()
+                    .reads
+                    .as_ref()
                     .is_some_and(StdioReadSession::has_artifacts) =>
             {
                 if !valid_template_params(params) {
@@ -214,25 +236,64 @@ impl<'a> StdioFileResources<'a> {
                 Some(json!({"resourceTemplates":[]}))
             }
             Some("tools/list") => {
-                let mut previous = dispatch_with_mode(message, cfg, id, self.grant, true, false)?;
+                let mut previous = host(id).unwrap_or_else(|| self.base(message, cfg, id));
                 if let Some(reads) = self.reads.as_ref()
-                    && let Some(tool) = previous["result"]["tools"].as_array_mut()
+                    && let Some(tool) = previous["result"]["tools"]
+                        .as_array_mut()
                         .and_then(|rows| rows.iter_mut().find(|t| t["name"] == READ))
-                { reads.decorate_file_tool(tool); }
+                {
+                    reads.decorate_file_tool(tool);
+                }
                 return Some(previous);
             }
-            _ => return dispatch_with_mode(message, cfg, id, self.grant, true, false),
+            _ => return Some(host(id).unwrap_or_else(|| self.base(message, cfg, id))),
         };
         Some(match result {
-            Some(mut value) => {
-                value["resultType"] = json!("complete");
-                value["ttlMs"] = json!(0);
-                value["cacheScope"] = json!("private");
-                value["_meta"] = server_metadata(true);
-                json!({"jsonrpc":"2.0","id":id,"result":value})
-            }
+            Some(value) => complete(id, value, true),
             None => error(id, -32602, FAILURE, None),
         })
+    }
+    fn base(&self, message: &Value, cfg: &Value, id: &Value) -> Value {
+        let body = match message["method"].as_str() {
+            Some("server/discover") => {
+                let mut capabilities = json!({"resources":{"listChanged":false},
+                    "experimental":{"relai":released_stdio_discovery_revision(self.grant.is_none())}});
+                if self.grant.is_some() {
+                    capabilities["tools"] = json!({"listChanged":false});
+                }
+                json!({"supportedVersions":[crate::protocol::VERSION],"capabilities":capabilities,
+                    "instructions":"Rel.AI MCP provides access to explicitly granted workspace files. Only tools listed by this server are available."})
+            }
+            Some("tools/list") => {
+                let rows = self
+                    .grant
+                    .map(|grant| {
+                        let mut tool = grant.file_tool(false);
+                        tool["_meta"]["openai/toolInvocation/invoking"] =
+                            json!("Reading repository…");
+                        tool["_meta"]["openai/toolInvocation/invoked"] = json!("Repository read");
+                        vec![tool]
+                    })
+                    .unwrap_or_default();
+                json!({"tools":rows})
+            }
+            Some("resources/list") => json!({"resources":[workspaces::resource()]}),
+            Some("resources/read") => {
+                let Some(uri) = message["params"]["uri"].as_str() else {
+                    return error(id, -32602, "Resource URI must be a string.", None);
+                };
+                if uri != workspaces::URI {
+                    return error(id, -32602, "Resource not found.", None);
+                }
+                match workspaces::read(cfg, self.grant.map(ReadGrant::alias), true) {
+                    Ok(body) => body,
+                    Err(problem) => return error(id, -32603, &problem, None),
+                }
+            }
+            Some("tools/call") => return error(id, -32602, "Unknown tool.", None),
+            _ => return error(id, -32601, "Method not found", None),
+        };
+        complete(id, body, true)
     }
 }
 
@@ -242,11 +303,11 @@ mod tests {
 
     #[test]
     fn missing_envelope_refusal_is_private_pinned_stdio_only() {
-        let meta = json!({super::super::VERSION_KEY:crate::protocol::VERSION,
-            super::super::INFO_KEY:{"name":"fixture","version":"1"},super::super::CAPS_KEY:{}});
-        let mut session = StdioFileResources::new(None);
+        let meta = json!({crate::VERSION_KEY:crate::protocol::VERSION,
+            crate::INFO_KEY:{"name":"fixture","version":"1"},crate::CAPS_KEY:{}});
+        let mut session = ReadConnection::new(None);
         let bare = json!({"jsonrpc":"2.0","id":"old","method":"tools/list"});
-        let call = |s: &mut StdioFileResources<'_>, q: &Value| s.dispatch(q, &json!({})).unwrap();
+        let call = |s: &mut ReadConnection<'_>, q: &Value| s.dispatch(q, &json!({})).unwrap();
         assert_eq!(call(&mut session, &bare)["error"]["code"], -32022);
         assert!(
             call(
@@ -258,7 +319,7 @@ mod tests {
         );
         assert_eq!(call(&mut session, &bare)["error"]["code"], -32022);
         let mut unknown = meta.clone();
-        unknown[super::super::VERSION_KEY] = json!("2099-01-01");
+        unknown[crate::VERSION_KEY] = json!("2099-01-01");
         assert_eq!(
             call(
                 &mut session,
@@ -286,28 +347,29 @@ mod tests {
             -32022
         );
         assert_eq!(
-            call(&mut StdioFileResources::new(None), &bare)["error"]["code"],
+            call(&mut ReadConnection::new(None), &bare)["error"]["code"],
             -32022
         );
     }
 
     #[test]
     fn admitted_ping_and_prompts_list_only_change_static_denials() {
-        let mut session = StdioFileResources::new(None);
+        let mut session = ReadConnection::new(None);
         let cfg = json!({});
-        let create = |method: &str, id: Value, params: Value| {
-            json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
-        };
-        let meta = json!({super::super::VERSION_KEY:crate::protocol::VERSION,
-            super::super::INFO_KEY:{"name":"fixture","version":"1"},super::super::CAPS_KEY:{}});
-        let call = |s: &mut StdioFileResources<'_>, q: &Value| s.dispatch(q, &cfg).unwrap();
+        let create = |method: &str, id: Value, params: Value| json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
+        let meta = json!({crate::VERSION_KEY:crate::protocol::VERSION,
+            crate::INFO_KEY:{"name":"fixture","version":"1"},crate::CAPS_KEY:{}});
+        let call = |s: &mut ReadConnection<'_>, q: &Value| s.dispatch(q, &cfg).unwrap();
         let bare = create("ping", json!("probe"), json!({}));
         let new_modern = |method: &str| create(method, json!(1), json!({"_meta":meta}));
         let not_found = |id: Value| error(&id, -32601, "Method not found", None);
         assert_eq!(call(&mut session, &bare)["error"]["code"], -32022);
         assert!(call(&mut session, &new_modern("server/discover"))["result"].is_object());
         assert_eq!(call(&mut session, &bare)["error"]["code"], -32022);
-        assert_eq!(call(&mut session, &new_modern("prompts/list")), not_found(json!(1)));
+        assert_eq!(
+            call(&mut session, &new_modern("prompts/list")),
+            not_found(json!(1))
+        );
         assert_eq!(call(&mut session, &bare), not_found(json!("probe")));
         for params in [
             json!({}),
@@ -334,16 +396,16 @@ mod tests {
         let unsupported = create("unrecognized", json!(5), json!({}));
         assert_eq!(call(&mut session, &unsupported)["error"]["code"], -32022);
         assert_eq!(
-            call(&mut StdioFileResources::new(None), &bare)["error"]["code"],
+            call(&mut ReadConnection::new(None), &bare)["error"]["code"],
             -32022
         );
     }
 
     #[test]
     fn opening_version_diagnosis_changes_only_the_selected_refusal_data() {
-        use super::super::{CAPS_KEY, INFO_KEY, VERSION_KEY};
+        use crate::{CAPS_KEY, INFO_KEY, VERSION_KEY};
         let cfg = json!({});
-        let mut stdio = StdioFileResources::new(None);
+        let mut stdio = ReadConnection::new(None);
         let mut request = json!({"jsonrpc":"2.0", "id":"opening", "method":"server/discover",
             "params":{"_meta":{VERSION_KEY:"2025-11-25",CAPS_KEY:{},
                 INFO_KEY:{"name":"version-fixture","version":"1"}}}});
@@ -406,9 +468,9 @@ mod tests {
     #[test]
     fn no_grant_never_returns_a_contents_block() {
         let workspace = json!({});
-        let mut session = StdioFileResources::new(None);
-        let meta = json!({super::super::VERSION_KEY:crate::protocol::VERSION,
-            super::super::INFO_KEY:{"name":"fixture","version":"1"},super::super::CAPS_KEY:{}});
+        let mut session = ReadConnection::new(None);
+        let meta = json!({crate::VERSION_KEY:crate::protocol::VERSION,
+            crate::INFO_KEY:{"name":"fixture","version":"1"},crate::CAPS_KEY:{}});
         for method in ["resources/read", "tools/call"] {
             let params = if method == "resources/read" {
                 json!({"uri":format!("{PREFIX}{}", "A".repeat(43)),"_meta":meta})
@@ -426,5 +488,4 @@ mod tests {
             assert!(!wire.to_string().contains(PREFIX));
         }
     }
-
 }

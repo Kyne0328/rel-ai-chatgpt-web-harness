@@ -32,7 +32,7 @@ pub fn validate_request(message: &Value) -> Result<Envelope<'_>, EnvelopeError> 
     if object
         .get("method")
         .and_then(Value::as_str)
-        .is_none_or(|method| crate::config::trim(method).is_empty())
+        .is_none_or(|method| relai_config_domain::config::trim(method).is_empty())
     {
         return Err(invalid(
             -32600,

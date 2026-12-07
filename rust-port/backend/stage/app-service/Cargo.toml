@@ -23,6 +23,7 @@ path = "src/bin/relai-inspect-preview.rs"
 required-features = ["inspect-preview"]
 
 [dependencies]
+relai-mcp = { path = "../../../../crates/relai-mcp" }
 relai-read-action = { path = "../../../../crates/relai-read-action" }
 relai-config-domain = { path = "../../../../crates/relai-config-domain" }
 relai-exact-replace = { path = "../../../../crates/relai-exact-replace" }
