@@ -333,8 +333,8 @@ fn plan<'a>(
     };
     let ordinary_file = |path: &str| {
         granted.contains(path)
-            && ordinary(path)
-            && (!has_directories || directory::eligible_label(path))
+            && ((ordinary(path) && (!has_directories || directory::eligible_label(path)))
+                || (!connector && crate::sources::qualified(path).is_some()))
     };
     let mut directories = BTreeMap::new();
     if let Some(paths) = &paths {
@@ -479,6 +479,10 @@ fn shape_marker_count(text: &str) -> usize {
 
 fn add_guidance(item: &mut Value, path: &str, text: &str, mode: Guidance) {
     if matches!(mode, Guidance::None) {
+        return;
+    }
+    if crate::sources::qualified(path).is_some() {
+        item["writeHint"] = json!(crate::sources::READ_ONLY);
         return;
     }
     let leaf = path.rsplit('/').next().unwrap_or_default();
@@ -1181,7 +1185,9 @@ pub(crate) fn capped_ranges(
         });
         // The tagged compact advisory follows from the already-verified
         // whole-file size alone. No full text or interpolation scan is needed.
-        if compact && observed.bytes >= GUIDANCE_LARGE_FILE_BYTES as u64 {
+        if compact && crate::sources::qualified(path).is_some() {
+            item["writeHint"] = json!(crate::sources::READ_ONLY);
+        } else if compact && observed.bytes >= GUIDANCE_LARGE_FILE_BYTES as u64 {
             item["writeHint"] = json!(COMPACT_WRITE_HINT);
         }
         if result.truncated {

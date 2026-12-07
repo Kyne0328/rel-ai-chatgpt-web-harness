@@ -130,12 +130,34 @@ def run(service, expected_sha, helper):
               "named project skill did not return exact inert authored text and source")
         check(snapshot(root) == skill_before, "skill read changed its disposable fixture")
 
+        # Configure a distinct read-only secondary source, with a same-named
+        # primary file to prove that the selector resolves to the intended root.
+        second = root / "secondary"
+        second.mkdir()
+        (second / "same.txt").write_text("secondary\n", encoding="utf-8")
+        (project / "same.txt").write_text("primary\n", encoding="utf-8")
+        profile = json.loads(config.read_text(encoding="utf-8"))
+        profile["workspaces"][alias]["sourcePaths"] = [str(project), str(second)]
+        config.write_text(json.dumps(profile) + "\n", encoding="utf-8")
+        src_before = snapshot(root)
+        src_env = {**env, "REL_AI_MCP_READ_PATHS": json.dumps(["source:2/same.txt"])}
+        observed = exchange(service, config, root, src_env, [
+            ("tools/list", {}),
+            ("tools/call", {"name": "relai_read", "arguments": {"workspace": alias, "paths": ["source:2/same.txt"]}}),
+        ])
+        check([tool["name"] for tool in observed["tools/list"]["tools"]] == ["relai_read"],
+              "a secondary-only grant unexpectedly advertised another tool family")
+        row = observed["tools/call"]["structuredContent"]["items"][0]
+        check(row["path"] == "source:2/same.txt" and row["content"] == "secondary\n"
+              and "read-only context" in row["writeHint"], "secondary source was not read through the configured grant")
+        check(snapshot(root) == src_before, "secondary read changed its disposable fixture")
+
     check(digest(service) == binary_sha, "service changed during the smoke")
     return {
         "status": "pass", "service_sha256": binary_sha, "protocol": helper["PROTOCOL"],
         "grant_workspace_count": 1, "grant_path_count": 1, "ordinary_read": True,
         "matched_line_range": [2, 2], "matched_returned_utf8_bytes": len(LINE.encode("utf-8")),
-        "bounded_large_prefix": True, "granted_project_skill": True, "replies_before_stdin_close": 5, "clean_eof": True, "fixture_unchanged": True,
+        "bounded_large_prefix": True, "granted_project_skill": True, "secondary_read_only": True, "replies_before_stdin_close": 5, "clean_eof": True, "fixture_unchanged": True,
     }
 
 

@@ -374,6 +374,9 @@ fn dispatch_with_mode(
             let Some(args) = message["params"]["arguments"].as_object() else {
                 return Some(error(id, -32602, "Tool arguments must be an object.", None));
             };
+            if !g.has_primary_grants() && (connector || message["params"]["name"] != crate::released_read::NAME) {
+                return Some(error(id, -32602, "Unknown tool.", None));
+            }
             let answer = match message["params"]["name"].as_str() {
                 Some(crate::released_read::NAME) => g.released_read(args, connector),
                 Some(crate::released_snapshot::NAME) => g.released_snapshot(args, connector),

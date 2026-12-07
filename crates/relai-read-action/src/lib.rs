@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use std::{collections::BTreeSet, path::Path};
 mod handler;
 mod project_skill;
+mod sources;
 #[cfg(target_os = "linux")]
 mod stdio;
 pub use handler::{MAX_TEXT_PER_CALL, NAME, ordinary, ordinary_navigation_label};
@@ -75,12 +76,27 @@ pub struct ReadGrant {
     paths: BTreeSet<String>,
     #[cfg(target_os = "linux")]
     root: std::fs::File,
+    #[cfg(target_os = "linux")]
+    secondary: Option<sources::Sources>,
 }
 impl ReadGrant {
     /// The host, not the MCP request, must authorize this root and each grant.
     pub fn new(
         alias: &str,
         configured_root: &Path,
+        paths: Vec<String>,
+    ) -> Result<Self, &'static str> {
+        Self::new_with_sources(alias, configured_root, &[], paths)
+    }
+
+    /// `configured_sources` is the normalized, ordered config vector (primary
+    /// first), not a request argument. Only explicitly granted source:N files
+    /// select secondary descriptors. Other tools see only `paths()`, the
+    /// primary grant, and cannot open secondary paths through raw observers.
+    pub fn new_with_sources(
+        alias: &str,
+        configured_root: &Path,
+        configured_sources: &[std::path::PathBuf],
         paths: Vec<String>,
     ) -> Result<Self, &'static str> {
         if alias.is_empty()
@@ -91,7 +107,17 @@ impl ReadGrant {
             return Err("Grant requires one configured alias and 1 to 100 exact paths.");
         }
         let mut set = std::collections::BTreeSet::new();
+        let mut qualified = BTreeSet::new();
         for path in paths {
+            if path.starts_with("source:") {
+                if configured_sources.is_empty()
+                    || sources::qualified(&path).is_none()
+                    || !qualified.insert(path)
+                {
+                    return Err("Invalid or duplicate secondary Read grant.");
+                }
+                continue;
+            }
             if path.len() > 4096
                 || path.contains(['\\', ':'])
                 || path.chars().any(char::is_control)
@@ -111,6 +137,12 @@ impl ReadGrant {
             let root = linux::pin(configured_root).map_err(|_| "Grant workspace unavailable.")?;
             Ok(Self {
                 alias: alias.into(),
+                secondary: sources::Sources::pin(
+                    configured_root,
+                    configured_sources,
+                    &set,
+                    qualified,
+                )?,
                 paths: set,
                 root,
             })
@@ -120,6 +152,30 @@ impl ReadGrant {
             Err("The read grant is only supported on Linux.")
         }
     }
+    #[cfg(target_os = "linux")]
+    fn labels(&self, connector: bool) -> &BTreeSet<String> {
+        if !connector && let Some(secondary) = &self.secondary {
+            &secondary.all
+        } else {
+            &self.paths
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn selected_file<'a>(
+        &'a self,
+        selector: &str,
+        connector: bool,
+    ) -> std::io::Result<(&'a std::fs::File, &'a str)> {
+        if !connector
+            && let Some(secondary) = &self.secondary
+            && let Some(selected) = secondary.file(selector)
+        {
+            return Ok(selected);
+        }
+        Ok((&self.root, self.exact(selector)?))
+    }
+
     pub fn alias(&self) -> &str {
         &self.alias
     }
@@ -171,15 +227,23 @@ impl ReadGrant {
     pub fn file_tool(&self, connector: bool) -> Value {
         let mut tool = crate::handler::tool(connector);
         if !connector
-            && self.paths.len() == 1
+            && self.labels(false).len() == 1
             && self
-                .paths
+                .labels(false)
                 .first()
-                .is_some_and(|p| crate::handler::ordinary(p))
+                .is_some_and(|p| crate::handler::ordinary(p) || sources::qualified(p).is_some())
             && let Some(description) = tool["description"].as_str()
         {
             tool["description"] = json!(format!(
                 "{description} Local stdio can also read up to eight explicit windows from the sole granted text file up to 256 KiB in request order. Repeats are allowed only in ranges-only requests without top-level line endpoints and count against the same limits. Use paths with endLine for a single window, or ranges entries with endLine; an omitted startLine means line 1. Do not mix forms unless paths names the sole granted file and ranges contains exactly one window for that same file, with either no top-level line endpoints or a top-level range describing the same bounded window (an omitted startLine means line 1). Set guidanceMode:none or guidanceMode:compact, and maxBytes of at least 1000 per window. Compact adds advisory text only. Requests allow at most 16384 requested bytes and 256 requested lines across the request. No whole-file fallback."
+            ));
+        }
+        if !connector
+            && self.secondary.is_some()
+            && let Some(description) = tool["description"].as_str()
+        {
+            tool["description"] = json!(format!(
+                "{description} Use source:N/relative/path for exact files individually granted from configured secondary source folders. These files are read-only; no secondary enumeration, skills or resources."
             ));
         }
         tool
@@ -224,16 +288,28 @@ impl ReadGrant {
         args: &serde_json::Map<String, Value>,
         connector: bool,
     ) -> Result<Value, &'static str> {
-        let ordinary = crate::handler::call(args, &self.alias, &self.paths, connector, |path| {
-            self.read(path).map_err(|_| REFUSED)
-        })?;
+        let ordinary = crate::handler::call(
+            args,
+            &self.alias,
+            self.labels(connector),
+            connector,
+            |path| {
+                let (root, relative) = self.selected_file(path, connector).map_err(|_| REFUSED)?;
+                linux::read(root, relative).map_err(|_| REFUSED)
+            },
+        )?;
         if !connector
             && ordinary["isError"] == true
             && ordinary["structuredContent"]["skipped"][0]["reason"] == "unavailable"
-            && let Some(result) =
-                crate::handler::capped_ranges(args, &self.alias, &self.paths, |path, windows| {
-                    self.with_stable_read(
-                        path,
+            && let Some(result) = crate::handler::capped_ranges(
+                args,
+                &self.alias,
+                self.labels(false),
+                |path, windows| {
+                    let (root, relative) = self.selected_file(path, false).ok()?;
+                    linux::with_stable_read(
+                        root,
+                        relative,
                         crate::handler::MAX_CAPPED_RANGE_FILE_BYTES,
                         |reader, len| {
                             crate::large_range_scan::scan_many(reader, len, windows)
@@ -241,7 +317,8 @@ impl ReadGrant {
                         },
                     )
                     .ok()
-                })
+                },
+            )
         {
             return Ok(result);
         }

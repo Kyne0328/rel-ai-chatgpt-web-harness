@@ -3,6 +3,9 @@
 The Rust MCP service calls `ReadGrant::call` for ordinary files, ordered
 line ranges, bounded large-file windows, local directory **grant labels**,
 and named project skills from explicitly granted project skill files on stdio.
+For ordinary local file reads, `new_with_sources` binds canonical `source:N/path`
+labels to exact files under the configured secondary root. Secondary descriptors
+are never exposed to other tool families, resource links, or connector reads.
 A local stdio host constructs one `StdioReadSession` per connection; it
 issues and redeems bounded, opaque links for eligible exact-granted text and
 checked PNGs. Its receipts cannot be transferred to another connection and

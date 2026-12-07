@@ -25,7 +25,7 @@ pub fn load_config_and_read_grant(
         env::var("REL_AI_MCP_READ_PATHS"),
     ) {
         (Ok(alias), Ok(paths)) if paths.len() <= 200_000 => {
-            Some(ReadGrant::new(&cfg, &alias, serde_json::from_str(&paths)?)?)
+            Some(ReadGrant::new_for_local_stdio(&cfg, &alias, serde_json::from_str(&paths)?)?)
         }
         (Err(env::VarError::NotPresent), Err(env::VarError::NotPresent)) => None,
         _ => {

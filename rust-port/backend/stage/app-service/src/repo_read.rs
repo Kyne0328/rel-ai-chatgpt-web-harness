@@ -55,6 +55,22 @@ impl ReadGrant {
         relai_read_action::ReadGrant::new(alias, &ws.root, paths).map(Self)
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn new_for_local_stdio(cfg: &Value, alias: &str, paths: Vec<String>) -> Result<Self, &'static str> {
+        if !paths.iter().any(|p| p.starts_with("source:")) {
+            return Self::new(cfg, alias, paths);
+        }
+        if cfg["workspaces"].get(alias).is_none() { return Err("Grant workspace unavailable."); }
+        let ws = workspace::resolve(cfg, alias).map_err(|_| "Grant workspace unavailable.")?;
+        let sources = ws.source_paths.as_array().ok_or("Invalid configured Read sources.")?.iter()
+            .map(|p| p.as_str().map(std::path::PathBuf::from).ok_or("Invalid configured Read sources."))
+            .collect::<Result<Vec<_>,_>>()?;
+        relai_read_action::ReadGrant::new_with_sources(alias, &ws.root, &sources, paths).map(Self)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn has_primary_grants(&self) -> bool { !self.0.paths().is_empty() }
+
     pub(crate) fn is_workspace(&self, alias: &str) -> bool {
         self.0.alias() == alias
     }
@@ -394,6 +410,9 @@ impl ReadGrant {
 
     #[cfg(target_os = "linux")]
     pub(crate) fn released_tools(&self, connector: bool) -> Vec<Value> {
+        if !self.has_primary_grants() {
+            return if connector { vec![] } else { vec![self.released_read_tool(false)] };
+        }
         let tools = vec![
             self.released_read_tool(connector),
             self.released_snapshot_tool(connector),

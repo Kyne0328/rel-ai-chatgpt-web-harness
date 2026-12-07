@@ -98,3 +98,55 @@ fn project_skill_requires_a_preselected_local_manifest_and_never_runs_it() {
             .is_none()
     );
 }
+
+#[test]
+fn secondary_labels_are_local_read_only_and_never_primary_paths() {
+    let temp = tempfile::tempdir().unwrap();
+    let primary = temp.path().join("primary");
+    let second = temp.path().join("second");
+    std::fs::create_dir(&primary).unwrap();
+    std::fs::create_dir(&second).unwrap();
+    std::fs::write(primary.join("same.txt"), "first data").unwrap();
+    std::fs::write(second.join("same.txt"), "second data").unwrap();
+    std::fs::write(second.join("other.txt"), "not granted").unwrap();
+    let sources = vec![primary.clone(), second.clone()];
+    let labels = vec!["source:2/same.txt".into(), "same.txt".into()];
+    let grant = ReadGrant::new_with_sources("w", &primary, &sources, labels).unwrap();
+    let req = json!({"workspace":"w","paths":["source:2/same.txt","same.txt"]});
+    let result = grant.call(req.as_object().unwrap(), false).unwrap();
+    let rows = result["structuredContent"]["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["content"], "second data");
+    assert_eq!(rows[0]["path"], "source:2/same.txt");
+    assert!(
+        rows[0]["writeHint"]
+            .as_str()
+            .unwrap()
+            .contains("read-only context")
+    );
+    assert_eq!(rows[1]["content"], "first data");
+    assert!(!grant.paths().contains("source:2/same.txt"));
+    assert!(grant.read("source:2/same.txt").is_err());
+    assert!(grant.call(req.as_object().unwrap(), true).is_err());
+    for input in ["source:2/other.txt", "source:3/same.txt", "source:2"] {
+        let req = json!({"workspace":"w","paths":[input]});
+        assert!(grant.call(req.as_object().unwrap(), false).is_err());
+    }
+    let mut session = relai_read_action::StdioReadSession::new(&grant);
+    assert!(
+        session
+            .call(
+                json!({"workspace":"w","paths":["source:2/same.txt"],"asResource":true})
+                    .as_object()
+                    .unwrap()
+            )
+            .is_err()
+    );
+    assert!(
+        ReadGrant::new_with_sources("w", &primary, &sources, vec!["source:2/.env".into()]).is_err()
+    );
+    assert!(
+        ReadGrant::new_with_sources("w", &primary, &sources, vec!["source:3/same.txt".into()])
+            .is_err()
+    );
+}
