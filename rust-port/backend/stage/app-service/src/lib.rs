@@ -237,12 +237,6 @@ mod released_references;
 mod released_task_files;
 
 #[cfg(target_os = "linux")]
-mod owner_intake;
-
-#[cfg(target_os = "linux")]
-mod managed_edit_scope;
-
-#[cfg(target_os = "linux")]
 mod managed_edit_session;
 
 #[cfg(target_os = "linux")]

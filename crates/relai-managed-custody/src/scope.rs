@@ -1,9 +1,9 @@
-//! Held directory and Git-index custody for the private managed edit lane.
+//! Held directory and Git-index custody for existing private managed operations.
 //! Valid only for one cooperating, isolated standalone SHA-1 worktree.
 //! Do not call from requests or a configured/read-only project root.
 #![cfg(target_os = "linux")]
 
-use crate::managed_tracked_index::{StableIndex, read_index_v2};
+use relai_git_system_probe::tracked_index::{StableIndex, read_index_v2};
 use rustix::fs::{Mode, OFlags, openat};
 use std::fs::{File, Metadata};
 
@@ -14,7 +14,7 @@ const MAX_FILE: u64 = 96 * 1024;
 const MAX_CONFIG: u64 = 16 * 1024;
 
 #[derive(Clone, Copy)]
-pub(crate) struct ScopeWithheld;
+pub struct ScopeWithheld;
 type Result<T> = std::result::Result<T, ScopeWithheld>;
 
 fn yes(condition: bool) -> Result<()> {
@@ -123,7 +123,7 @@ fn absent(base: &File, name: &str) -> bool {
 /// Owns a lock on the exact preadmitted root directory handle, honourable
 /// only by this lane's cooperating owners. Never represents a same-UID
 /// sandbox or proof that unrelated programs cannot mutate the repo.
-pub(crate) struct ManagedScope {
+pub struct ManagedScope {
     root: File,
     git_id: (u64, u64),
     config_file: File,
@@ -138,8 +138,8 @@ impl ManagedScope {
     /// Must receive its root as a local owner-admitted inherited directory
     /// descriptor, not a string opened by this function. At startup verify
     /// the approved tracked SHA and index bytes; the lane never stages them.
-    pub(crate) fn hold(root: File, label: &str, index: [u8; 32], blob: [u8; 20]) -> Result<Self> {
-        yes(crate::released_read::ordinary(label)
+    pub fn hold(root: File, label: &str, index: [u8; 32], blob: [u8; 20]) -> Result<Self> {
+        yes(relai_read_action::ordinary(label)
             && !label.starts_with('.')
             && !label.contains('/'))?;
         let parent = md(&root)?;
@@ -187,7 +187,7 @@ impl ManagedScope {
     /// Check still-named metadata/index against held originals. Do not use
     /// old file identity here: after a publish only the writer can verify the
     /// new inode current slot. No root discovery or authority refresh.
-    pub(crate) fn current_scope(&self) -> bool {
+    pub fn current_scope(&self) -> bool {
         self.check_scope().is_ok()
     }
 
@@ -221,7 +221,7 @@ impl ManagedScope {
     /// A separate read-only review session still has to present its own
     /// approved scope. These exact handles do not read the current leaf or
     /// grant permission to review arbitrary files.
-    pub(crate) fn held_review_mount(&self) -> Result<(File, File, &StableIndex)> {
+    pub fn held_review_mount(&self) -> Result<(File, File, &StableIndex)> {
         self.check_scope()?;
         let git = entry(&self.root, ".git", true)?;
         let objects = entry(&git, "objects", true)?;
@@ -232,19 +232,19 @@ impl ManagedScope {
         Ok((git, objects, &self.stable_index))
     }
 
-    pub(crate) fn root(&self) -> &File {
+    pub fn root(&self) -> &File {
         &self.root
     }
-    pub(crate) fn approved_leaf(&self) -> &File {
+    pub fn approved_leaf(&self) -> &File {
         &self.pinned_leaf
     }
-    pub(crate) fn approved_label(&self) -> &str {
+    pub fn approved_label(&self) -> &str {
         &self.label
     }
-    pub(crate) fn held_bytes(&self) -> Result<Vec<u8>> {
+    pub fn held_bytes(&self) -> Result<Vec<u8>> {
         file_bytes(&self.pinned_leaf, MAX_FILE)
     }
-    pub(crate) fn verify_tracked_base(&self, bytes: &[u8]) -> Result<[u8; 32]> {
+    pub fn verify_tracked_base(&self, bytes: &[u8]) -> Result<[u8; 32]> {
         self.stable_index
             .binding()
             .verify_worktree_before(bytes)

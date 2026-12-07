@@ -2,7 +2,7 @@
 //! Separate private startup-domain from edit, diff, and ordinary MCP reads.
 #![cfg(target_os = "linux")]
 
-use crate::owner_intake;
+use relai_managed_custody::offer;
 use serde_json::{Value, json};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
@@ -139,7 +139,7 @@ pub(crate) fn adopt(peer: UnixStream) -> R<RestoreConnection> {
     if holder <= 1 {
         return Err(Denied);
     }
-    let claim = parse(&owner_intake::consume_verified_owner_envelope(peer).map_err(|_| Denied)?)?;
+    let claim = parse(offer::consume_verified_owner_envelope(peer).map_err(|_| Denied)?.as_bytes())?;
     if parent() != holder {
         return Err(Denied);
     }

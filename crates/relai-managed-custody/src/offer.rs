@@ -42,15 +42,53 @@ pub enum Direction {
 /// verify current root/parent/file/index, a private isolated worktree, and the
 /// approved digest set before building any writer target. No path is opened here.
 pub struct IssuedEdit {
-    pub direction: Direction,
-    pub workspace: String,
-    pub rel_path: String,
-    pub index_sha256: String,
-    pub tracked_blob_sha1: String,
-    pub before_sha256: String,
-    pub after_sha256: String,
-    pub old_text_sha256: String,
-    pub new_text_sha256: String,
+    direction: Direction,
+    workspace: String,
+    rel_path: String,
+    index_sha256: String,
+    tracked_blob_sha1: String,
+    before_sha256: String,
+    after_sha256: String,
+    old_text_sha256: String,
+    new_text_sha256: String,
+}
+
+impl IssuedEdit {
+    pub fn direction(&self) -> Direction {
+        self.direction
+    }
+
+    pub fn workspace(&self) -> &str {
+        &self.workspace
+    }
+
+    pub fn rel_path(&self) -> &str {
+        &self.rel_path
+    }
+
+    pub fn index_sha256(&self) -> &str {
+        &self.index_sha256
+    }
+
+    pub fn tracked_blob_sha1(&self) -> &str {
+        &self.tracked_blob_sha1
+    }
+
+    pub fn before_sha256(&self) -> &str {
+        &self.before_sha256
+    }
+
+    pub fn after_sha256(&self) -> &str {
+        &self.after_sha256
+    }
+
+    pub fn old_text_sha256(&self) -> &str {
+        &self.old_text_sha256
+    }
+
+    pub fn new_text_sha256(&self) -> &str {
+        &self.new_text_sha256
+    }
 }
 
 fn verify_parent(fd: BorrowedFd<'_>) -> Result<(), OwnerIntakeFault> {
@@ -167,9 +205,21 @@ fn parse_payload(data: &[u8]) -> Result<IssuedEdit, OwnerIntakeFault> {
     Ok(claim)
 }
 
-/// Read one compact canonical envelope followed by actual peer write-close.
+/// A bounded parent-authenticated frame. Each existing role must separately
+/// parse its canonical schema, pin its descriptors and enforce its lease.
+pub struct VerifiedOwnerEnvelope(Vec<u8>);
+
+impl VerifiedOwnerEnvelope {
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+/// Read one bounded envelope followed by actual peer write-close.
 /// No stdio frames are consumed and no aliases, text, paths or digests are logged.
-pub(crate) fn consume_verified_owner_envelope(mut peer: UnixStream) -> Result<Vec<u8>, OwnerIntakeFault> {
+pub fn consume_verified_owner_envelope(
+    mut peer: UnixStream,
+) -> Result<VerifiedOwnerEnvelope, OwnerIntakeFault> {
     use std::os::fd::AsFd;
     close_on_exec(peer.as_fd())?;
     verify_parent(peer.as_fd())?;
@@ -191,11 +241,11 @@ pub(crate) fn consume_verified_owner_envelope(mut peer: UnixStream) -> Result<Ve
         }
     }
     verify_parent(peer.as_fd())?;
-    Ok(result)
+    Ok(VerifiedOwnerEnvelope(result))
 }
 
 pub fn consume_one(peer: UnixStream) -> Result<IssuedEdit, OwnerIntakeFault> {
-    parse_payload(&consume_verified_owner_envelope(peer)?)
+    parse_payload(consume_verified_owner_envelope(peer)?.as_bytes())
 }
 
 /// Closed on timeout or after the first admitted Apply attempt. The stdio

@@ -3,7 +3,7 @@
 #![cfg(target_os = "linux")]
 
 use crate::managed_edit_session::ManagedEditSession;
-use crate::owner_intake;
+use relai_managed_custody::offer;
 use crate::{mcp, protocol};
 use serde_json::{Value, json};
 use std::{
@@ -45,7 +45,7 @@ pub unsafe fn run_inherited() -> io::Result<()> {
     let offer = UnixStream::from(unsafe { OwnedFd::from_raw_fd(OFFER) });
     let root = File::from(unsafe { OwnedFd::from_raw_fd(ROOT) });
     let receipts = File::from(unsafe { OwnedFd::from_raw_fd(RECEIPTS) });
-    let claim = owner_intake::consume_one(offer).map_err(|_| unavailable())?;
+    let claim = offer::consume_one(offer).map_err(|_| unavailable())?;
     let mut scope = ManagedEditSession::attach(root, receipts, claim).ok_or_else(unavailable)?;
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();

@@ -2,7 +2,7 @@
 #![cfg(target_os = "linux")]
 
 use crate::default_loose_abbrev::default_prefixes;
-use crate::managed_edit_scope::ManagedScope;
+use relai_managed_custody::scope::ManagedScope;
 use crate::managed_live_tracked_blob::{
     ExpectedContents, ExpectedHead, ExpectedStaged, GitSha1, HeldReview, RawSha256,
     capture_staged_review, read_pair,

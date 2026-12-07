@@ -1,7 +1,7 @@
 //! Explicit INDEX -> worktree restore for one independently approved existing leaf.
 #![cfg(target_os = "linux")]
 
-use crate::managed_edit_scope::ManagedScope;
+use relai_managed_custody::scope::ManagedScope;
 use crate::managed_live_tracked_blob::{HeldReview, RawSha256, capture_indexed_restore};
 use crate::owned_index_restore_stdio::RestoreMount;
 use crate::owned_review_session::attributes_clear;

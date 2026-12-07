@@ -1,7 +1,7 @@
 //! P22 owner-local, one approved current Git review, separate from Write/Read.
 #![cfg(target_os = "linux")]
 
-use crate::owner_intake;
+use relai_managed_custody::offer;
 use serde_json::{Value, json};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
@@ -177,11 +177,11 @@ pub(crate) fn from_owner(peer: UnixStream) -> Result<ReviewConnection, Unavailab
     if parent <= 1 {
         return Err(Unavailable);
     }
-    let b = owner_intake::consume_verified_owner_envelope(peer).map_err(|_| Unavailable)?;
+    let b = offer::consume_verified_owner_envelope(peer).map_err(|_| Unavailable)?;
     if current_parent() != parent {
         return Err(Unavailable);
     }
-    let claim = parse_owner(&b)?;
+    let claim = parse_owner(b.as_bytes())?;
     Ok(ReviewConnection {
         claim,
         spent: false,

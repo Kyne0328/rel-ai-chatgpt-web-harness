@@ -2,9 +2,9 @@
 //! Only an exact normal-service owned launch may construct and drive this lane.
 #![cfg(target_os = "linux")]
 
-use crate::managed_edit_scope::ManagedScope;
+use relai_managed_custody::scope::ManagedScope;
 use relai_owned_edit::journal::{ApplyRecord, ReceiptSink};
-use crate::owner_intake::{Direction, IssuedEdit, OwnerEditConnection};
+use relai_managed_custody::offer::{Direction, IssuedEdit, OwnerEditConnection};
 use relai_owned_edit::intake::{
     self as intake, EditUnavailable, FileOutcome, ObservedLeaf, TrustedOneLeaf,
 };
@@ -68,16 +68,16 @@ impl ManagedEditSession {
     pub(crate) fn attach(root: File, receipts: File, claim: IssuedEdit) -> Option<Self> {
         let scope = ManagedScope::hold(
             root,
-            &claim.rel_path,
-            decode(&claim.index_sha256)?,
-            decode(&claim.tracked_blob_sha1)?,
+            claim.rel_path(),
+            decode(claim.index_sha256())?,
+            decode(claim.tracked_blob_sha1())?,
         )
         .ok()?;
         let receipts = ReceiptSink::bind(receipts, scope.root()).ok()?;
         let raw = scope.held_bytes().ok()?;
-        let expected = decode::<32>(&claim.before_sha256)?;
+        let expected = decode::<32>(claim.before_sha256())?;
         if digest(&raw) != expected
-            || (claim.direction == Direction::Forward
+            || (claim.direction() == Direction::Forward
                 && scope.verify_tracked_base(&raw).ok() != Some(expected))
         {
             return None;
@@ -96,11 +96,11 @@ impl ManagedEditSession {
     pub(crate) fn tool(&self) -> Option<Value> {
         let claim = self.owner.claim_for_request()?;
         intake::tool(Some(&TrustedOneLeaf {
-            workspace: &claim.workspace,
-            path: &claim.rel_path,
-            expected_sha256: decode(&claim.before_sha256)?,
-            approved_old_text_sha256: decode(&claim.old_text_sha256)?,
-            approved_new_text_sha256: decode(&claim.new_text_sha256)?,
+            workspace: claim.workspace(),
+            path: claim.rel_path(),
+            expected_sha256: decode(claim.before_sha256())?,
+            approved_old_text_sha256: decode(claim.old_text_sha256())?,
+            approved_new_text_sha256: decode(claim.new_text_sha256())?,
             allow_apply: self.owner.allows_apply(),
         }))
     }
@@ -115,11 +115,11 @@ impl ManagedEditSession {
         let (expected, old, new, after, direction) = {
             let c = self.owner.claim_for_request()?;
             (
-                decode(&c.before_sha256)?,
-                decode(&c.old_text_sha256)?,
-                decode(&c.new_text_sha256)?,
-                decode(&c.after_sha256)?,
-                c.direction,
+                decode(c.before_sha256())?,
+                decode(c.old_text_sha256())?,
+                decode(c.new_text_sha256())?,
+                decode(c.after_sha256())?,
+                c.direction(),
             )
         };
         if !self.scope.current_scope() {
@@ -130,7 +130,7 @@ impl ManagedEditSession {
         // references into the approved request or the copied exact claim.
         let (workspace, path) = {
             let c = self.owner.claim_for_request()?;
-            (c.workspace.clone(), c.rel_path.clone())
+            (c.workspace().to_owned(), c.rel_path().to_owned())
         };
         let trusted = TrustedOneLeaf {
             workspace: &workspace,

@@ -2,7 +2,7 @@
 //! receive permission from protocol documents, or mutate a historical record.
 #![cfg(target_os = "linux")]
 
-use crate::owner_intake::consume_verified_owner_envelope;
+use relai_managed_custody::offer::consume_verified_owner_envelope;
 use crate::released_owned_review_replay::{ReviewReplayPin, verify_review_checkpoint};
 use crate::{mcp, protocol};
 use serde_json::{Value, json};
@@ -150,7 +150,7 @@ pub unsafe fn run_inherited() -> io::Result<()> {
         )
     };
     let raw = consume_verified_owner_envelope(peer).map_err(|_| refused())?;
-    let claim = Claim::parse(&raw)?;
+    let claim = Claim::parse(raw.as_bytes())?;
     let deadline = Instant::now() + Duration::from_secs(90);
     let live = || parent() == expected_parent && Instant::now() < deadline;
     let custody = ClosedReview::from_owner(

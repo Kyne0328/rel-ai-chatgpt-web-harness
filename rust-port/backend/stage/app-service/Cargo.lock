@@ -766,6 +766,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "relai-managed-custody"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "relai-git-system-probe",
+ "relai-read-action",
+ "rustix",
+ "serde_json",
+]
+
+[[package]]
 name = "relai-mcp"
 version = "0.1.0"
 dependencies = [
@@ -852,6 +863,7 @@ dependencies = [
  "relai-extensions-owned-managed-display",
  "relai-frontend",
  "relai-git-system-probe",
+ "relai-managed-custody",
  "relai-mcp",
  "relai-owned-edit",
  "relai-process-records",
