@@ -15,6 +15,7 @@ on:
       - 'rust-port/backend/tests/backend-granted-read-smoke.py'
       - 'scripts/package-native-desktop-linux.py'
       - 'scripts/smoke-installed-native-desktop-linux.py'
+      - 'scripts/verify-native-desktop-linux-runtime.sh'
       - 'scripts/prepare-native-dashboard.mjs'
       - 'scripts/dashboard-*.mjs'
       - 'scripts/generate-color-tokens.mjs'
@@ -34,7 +35,7 @@ jobs:
   debian-candidate:
     if: github.ref == 'refs/heads/rust-port'
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 50
     defaults:
       run:
         shell: bash
@@ -93,3 +94,7 @@ jobs:
           GSETTINGS_BACKEND=memory dbus-run-session -- xvfb-run --auto-servernum \
             --server-args='-screen 0 1280x900x24 -nolisten tcp' \
             /usr/bin/python3 scripts/smoke-installed-native-desktop-linux.py "$NORMAL_BINARY_SHA"
+      - name: Verify exact Debian candidate on a clean Ubuntu runtime without the SDK
+        run: |
+          bash scripts/verify-native-desktop-linux-runtime.sh \
+            "$RUNNER_TEMP/relai-native.deb" "$NORMAL_BINARY_SHA" "$NORMAL_MCP_SHA"

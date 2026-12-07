@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+# CI-only: qualify the exact already-built candidate in a fresh runtime root.
+set -euo pipefail
+
+if [[ ${GITHUB_ACTIONS:-} != true || ${RUNNER_ENVIRONMENT:-} != github-hosted ||
+      ${GITHUB_REF:-} != refs/heads/rust-port ]]; then
+  echo 'The clean .deb gate runs only on the disposable rust-port hosted runner.' >&2
+  exit 1
+fi
+if [[ $# != 3 || ! -f $1 || -L $1 || ! $2 =~ ^[a-f0-9]{64}$ || ! $3 =~ ^[a-f0-9]{64}$ ]]; then
+  echo 'Expected the exact candidate .deb, desktop SHA-256, and MCP SHA-256.' >&2
+  exit 2
+fi
+
+archive_sha=$(sha256sum "$1" | cut -d ' ' -f1)
+desktop_sha=$2
+mcp_sha=$3
+work=$(mktemp -d "${RUNNER_TEMP:?}/relai-runtime.XXXXXXXX")
+image="relai-native-runtime:${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}"
+cleanup() {
+  docker image rm "$image" >/dev/null 2>&1 || true
+  rm -rf -- "$work"
+}
+trap cleanup EXIT
+install -Dm644 "$1" "$work/build/relai-native.deb"
+# Trust comes from Canonical's signed archive keyrings in the base root. The
+# public CA bundle is needed for HTTPS transport from the minimal image only.
+install -Dm644 /etc/ssl/certs/ca-certificates.crt "$work/build/archive-ca.pem"
+install -Dm644 rust-port/backend/tests/backend-smoke.py "$work/smoke/backend-smoke.py"
+install -Dm644 rust-port/backend/tests/backend-granted-read-smoke.py "$work/smoke/backend-granted-read-smoke.py"
+install -Dm644 scripts/smoke-installed-native-desktop-linux.py "$work/smoke/desktop-smoke.py"
+# The only image build inputs are these two verified package/bootstrap files.
+# The bind-mounted archive and CA never enter the image filesystem layers.
+DOCKER_BUILDKIT=1 docker build --platform linux/amd64 --no-cache --tag "$image" \
+  --build-arg "ARCHIVE_SHA=$archive_sha" \
+  --build-arg "DESKTOP_SHA=$desktop_sha" --build-arg "MCP_SHA=$mcp_sha" \
+  -f - "$work/build" <<'DOCKERFILE'
+# Docker Official Image ubuntu:noble-20261120.1, the exact Linux amd64 manifest.
+FROM docker.io/library/ubuntu@sha256:b7521181b30c566b297c6b60a0a59124213353c05552c67c76285ffef2866486
+ARG ARCHIVE_SHA
+ARG DESKTOP_SHA
+ARG MCP_SHA
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+RUN --mount=type=bind,source=relai-native.deb,target=/tmp/relai-native.deb,readonly \
+    --mount=type=bind,source=archive-ca.pem,target=/tmp/archive-ca.pem,readonly \
+    export DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8; \
+    snapshot=20261205T000000Z; \
+    origin="https://snapshot.ubuntu.com/ubuntu/$snapshot/"; \
+    printf '%s\n' "Types: deb" "URIs: $origin" "Suites: noble noble-updates noble-security" \
+        "Components: main universe" "Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg" \
+        "Snapshot: no" > /etc/apt/sources.list.d/ubuntu.sources; \
+    apt=(apt-get -o Acquire::https::CaInfo=/tmp/archive-ca.pem); \
+    package=relai-mcp-native-cutover; \
+    desktop=/usr/bin/relai-desktop; \
+    mcp=/usr/libexec/relai-mcp-native-cutover/relai-mcp; \
+    absent() { [[ "$(dpkg-query -W -f='${db:Status-Status}' "$1" 2>/dev/null || true)" != installed ]]; }; \
+    no_sdk() { \
+        installed=$(dpkg-query -W -f='${db:Status-Status} ${Package}\n'); \
+        if grep -Eq '^installed (.*-dev(-bin)?|(gcc|g\+\+|clang)(-[0-9]+)?|binutils(-.*)?|build-essential|pkg-config|pkgconf(-.*)?|rustc|cargo|nodejs|electron)$' <<<"$installed"; then \
+            echo 'Unexpected SDK, build tool or JavaScript runtime in the runtime-only root.' >&2; return 1; \
+        fi; \
+    }; \
+    no_sdk; \
+    for p in rel-ai-mcp-launcher "$package" libwebkit2gtk-4.1-0 xvfb python3-gi; do absent "$p"; done; \
+    printf '%s  %s\n' "$ARCHIVE_SHA" /tmp/relai-native.deb | sha256sum --check; \
+    test "$(dpkg-deb -f /tmp/relai-native.deb Package)" = "$package"; \
+    test "$(dpkg-deb -f /tmp/relai-native.deb Architecture)" = amd64; \
+    plan=$("${apt[@]}" --print-uris update); \
+    test "$(grep -Fc "$origin" <<<"$plan")" = "$(wc -l <<<"$plan")"; \
+    "${apt[@]}" -o APT::Update::Error-Mode=any update; \
+    metadata="/var/lib/apt/lists/snapshot.ubuntu.com_ubuntu_${snapshot}_dists"; \
+    printf '%s  %s\n' \
+        cdb2f31d809f589719a53c6ad15f255b27569c4059542ada282aaa21b8e164b0 "${metadata}_noble_InRelease" \
+        b0ae47091527db697b68d30f8cb95fec49bd2d0e8db39543ef206a3394aaae47 "${metadata}_noble-updates_InRelease" \
+        58485edbf4b1f531eda35ab6533a1bab5d2425bd0bf9661bb58b35d4faccb281 "${metadata}_noble-security_InRelease" \
+        | sha256sum --check; \
+    "${apt[@]}" install --yes --no-install-recommends /tmp/relai-native.deb; \
+    test "$(dpkg-query -W -f='${db:Status-Status}' "$package")" = installed; \
+    test -z "$(dpkg --audit)"; \
+    no_sdk; \
+    for executable in "$desktop" "$mcp"; do \
+        linked=$(ldd "$executable"); test -n "$linked"; \
+        if grep -Fq 'not found' <<<"$linked"; then echo "$linked" >&2; exit 1; fi; \
+    done; \
+    printf '%s  %s\n%s  %s\n' "$DESKTOP_SHA" "$desktop" "$MCP_SHA" "$mcp" | sha256sum --check; \
+    printf 'RELAI_DEB_DECLARED_RUNTIME_ONLY archive=%s ubuntu=24.04 snapshot=%s\n' "$ARCHIVE_SHA" "$snapshot"; \
+    dpkg-query -W -f='${binary:Package}=${Version}\n' "$package" libwebkit2gtk-4.1-0; \
+    "${apt[@]}" install --yes --no-install-recommends \
+        xvfb xauth dbus-x11 at-spi2-core gir1.2-atspi-2.0 libglib2.0-bin python3-gi openbox wmctrl; \
+    no_sdk; \
+    groupadd --gid 10001 relai-ci; \
+    useradd --uid 10001 --gid 10001 --home-dir /home/relai-ci --create-home relai-ci; \
+    install -d -m 1777 /tmp/.X11-unix
+DOCKERFILE
+
+# No access to the hosted runner's profile, X11 socket, checkout, or network.
+# Run the same normal installed executable and existing behavioral checks.
+docker run --rm --platform linux/amd64 --network none --cap-drop ALL \
+  --security-opt no-new-privileges --shm-size 256m --user 10001:10001 \
+  --mount "type=bind,source=$work/build/relai-native.deb,target=/inputs/relai-native.deb,readonly" \
+  --mount "type=bind,source=$work/smoke,target=/proof,readonly" \
+  --env GITHUB_ACTIONS=true --env RUNNER_ENVIRONMENT=github-hosted --env GITHUB_REF=refs/heads/rust-port \
+  --env HOME=/home/relai-ci --env LC_ALL=C.UTF-8 \
+  "$image" /bin/bash -euo pipefail -c '
+    archive_sha=$1
+    desktop_sha=$2
+    mcp_sha=$3
+    printf "%s  %s\n" "$archive_sha" /inputs/relai-native.deb | sha256sum --check
+    mcp=/usr/libexec/relai-mcp-native-cutover/relai-mcp
+    /usr/bin/python3 /proof/backend-smoke.py "$mcp" --sha256 "$mcp_sha" --expect-no-read-grant
+    /usr/bin/python3 /proof/backend-granted-read-smoke.py "$mcp" --sha256 "$mcp_sha"
+    GSETTINGS_BACKEND=memory dbus-run-session -- xvfb-run --auto-servernum \
+      --server-args="-screen 0 1280x900x24 -nolisten tcp" \
+      /usr/bin/python3 /proof/desktop-smoke.py "$desktop_sha"
+    printf "RELAI_DEB_CLEAN_RUNTIME=metadata-only+explicit-read,healthy-project,normal-close,owned-drain archive=%s\n" "$archive_sha"
+  ' _ "$archive_sha" "$desktop_sha" "$mcp_sha"
