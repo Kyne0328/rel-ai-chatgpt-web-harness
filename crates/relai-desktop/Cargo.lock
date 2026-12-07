@@ -2666,6 +2666,7 @@ dependencies = [
 name = "relai-desktop"
 version = "1.3.0"
 dependencies = [
+ "glib",
  "relai-config-domain",
  "serde",
  "serde_json",

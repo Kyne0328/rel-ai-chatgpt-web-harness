@@ -23,6 +23,10 @@ tauri = { version = "=2.13.0", default-features = false, features = ["wry", "com
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]
 tauri-plugin-single-instance = { version = "=2.5.5", default-features = false }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Use the same main-context scheduler as the pinned GTK/Tao runtime.
+glib = { version = "=0.22.11", default-features = false }
+
 [build-dependencies]
 tauri-build = "=2.8.0"
 

@@ -33,10 +33,10 @@ try {
   }));
   Object.assign(env, isolated);
 
-  const primary = launch([], root, env, hidden);
+  const primary = launch("primary", [], root, env, hidden);
   await primary.ready;
   assert.equal(primary.child.exitCode, null, 'the primary must remain open while hidden');
-  const secondary = launch(['--open', 'https://example.invalid/ignore-second-launch'], secondCwd, env);
+  const secondary = launch("duplicate", ['--open', 'https://example.invalid/ignore-second-launch'], secondCwd, env);
   // If duplicate startup reaches setup or shows a renderer, the shared fixture
   // cannot be initialized twice and the process will fail rather than qualify.
   const expectedExit = { code: 0, signal: null };
@@ -53,7 +53,7 @@ try {
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
 }
 
-function launch(args, cwd, env, marker) {
+function launch(role, args, cwd, env, marker) {
   const child = spawn(binary, args, { cwd, env, shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
   children.push(child);
   let out = '';
@@ -67,20 +67,33 @@ function launch(args, cwd, env, marker) {
     if (marker && lines().includes(marker)) resolveReady();
   });
   child.stderr.setEncoding('utf8').on('data', chunk => { err = append(err, chunk); });
-  const deadline = setTimeout(() => child.kill('SIGKILL'), 45000);
+  let timedOut = false;
+  const deadline = setTimeout(() => {
+    timedOut = true;
+    child.kill('SIGKILL');
+  }, 45000);
+  const stage = () => {
+    if (role === "duplicate") return "forwarding activation and exiting without creating a window";
+    if (!lines().includes(hidden)) return "rendering the genuine dashboard and observing it hidden";
+    if (!lines().includes(restored)) return "activating the original dashboard and observing it restored";
+    return "closing the restored dashboard normally";
+  };
   const finished = new Promise((resolve, reject) => {
     child.once('error', error => { clearTimeout(deadline); reject(error); });
     child.once('close', (code, signal) => {
       clearTimeout(deadline);
       if (code !== 0 || signal !== null) {
-        reject(new Error('native launch failed: ' + err.slice(-2500)));
+        const outcome = timedOut ? "timed out" : "failed";
+        reject(new Error("native " + role + " " + outcome + " while " + stage() +
+          " (exit=" + (code ?? "none") + ", signal=" + (signal ?? "none") + ")\n" + err.slice(-2500)));
       } else resolve({ code, signal });
     });
   });
   return {
     child, lines, finished,
     ready: marker ? Promise.race([ready, finished.then(() => {
-      throw new Error('the primary exited before the genuine hidden dashboard was observed');
+      throw new Error("the primary exited before the genuine dashboard was hidden" +
+        (err ? "\n" + err.slice(-2500) : ""));
     })]) : undefined
   };
 }
