@@ -3,11 +3,9 @@
 use std::process::ExitCode;
 
 #[cfg(unix)]
-#[path = "support/config_doctor.rs"]
 mod config_doctor;
 
 #[cfg(unix)]
-#[path = "support/installed_config_doctor_args.rs"]
 mod installed_config_doctor_args;
 
 #[cfg(unix)]

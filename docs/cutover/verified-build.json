@@ -1,0 +1,81 @@
+{
+  "boundedCurrentRustWitnesses": {
+    "relai_inspect:architecture": [
+      "architecture"
+    ],
+    "relai_inspect:audit": [
+      "audit-display-order"
+    ],
+    "relai_inspect:definition": [
+      "spaced-qualified-definition"
+    ],
+    "relai_inspect:diagnostics": [
+      "inspect-diagnostics-language-count"
+    ],
+    "relai_inspect:hover": [
+      "crate-visible-hover"
+    ],
+    "relai_inspect:impact": [
+      "aliased-direct-impact"
+    ],
+    "relai_inspect:implementation": [
+      "marker-implementation"
+    ],
+    "relai_inspect:references": [
+      "parenthesized-references",
+      "references-workflow"
+    ],
+    "relai_inspect:related": [
+      "js-workflow",
+      "related-alias"
+    ],
+    "relai_inspect:symbol": [
+      "scalar-group"
+    ],
+    "relai_inspect:trace": [
+      "rust-trace-to-read"
+    ],
+    "relai_read:default": [
+      "bounded-prefix",
+      "http-read",
+      "http-snapshot-workflow",
+      "js-workflow",
+      "references-workflow",
+      "spaced-qualified-definition",
+      "two-file-read-receipts"
+    ],
+    "relai_search:semantic": [
+      "crate-header-search"
+    ],
+    "relai_search:text": [
+      "batch-continuation",
+      "sole-context"
+    ],
+    "relai_snapshot:default": [
+      "http-snapshot-workflow",
+      "snapshot"
+    ]
+  },
+  "boundedPriorOnlyWitnesses": [
+    "relai_changes:diff",
+    "relai_changes:replay",
+    "relai_changes:restore",
+    "relai_edit:default",
+    "relai_work:begin",
+    "relai_work:cancel",
+    "relai_work:complete",
+    "relai_work:context",
+    "relai_work:finish",
+    "relai_work:plan",
+    "relai_work:status"
+  ],
+  "candidateCommit": "37edb124d3618cc17cd5f103382666ca42a0740a",
+  "evidenceVersion": 1,
+  "linuxServiceSha256": "cf720c789c96efb235c304305beaf8bb5ec4c86c2abf375355518131d40ea96e",
+  "sourceArtifactsSha256": {
+    "boundedLedger": "78413d73dc24dc12f263e16c90931e1c85ac45bf91cdc2b030354eb9062e712e",
+    "linkedVerification": "54a11aaf855e34fd4acafa94c9d646f550e1da1768b03618c2ecdf1ff8d49780"
+  },
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "verifiedGateCount": 311
+}

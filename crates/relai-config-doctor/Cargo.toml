@@ -1,0 +1,18 @@
+[package]
+name = "relai-config-doctor"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+autobins = false
+
+# The release packager may install this read-only artifact as relai-mcp-config.
+# Do not substitute the developer CLI, which also exposes mutations.
+[[bin]]
+name = "relai-mcp-config-doctor"
+path = "src/main.rs"
+
+[target.'cfg(unix)'.dependencies]
+# Keep the existing normal-config implementation until its own cutover.
+relai-rust = { path = "../../rust-port/backend/stage/app-service" }
+serde_json = "1"

@@ -1,6 +1,6 @@
 use std::process::ExitCode;
 #[cfg(unix)]
-#[path = "support/config_doctor.rs"]
+#[path = "../../../../../../crates/relai-config-doctor/src/config_doctor.rs"]
 mod config_doctor;
 
 #[cfg(unix)]

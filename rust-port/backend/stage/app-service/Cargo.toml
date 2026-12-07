@@ -6,7 +6,6 @@ rust-version = "1.95"
 publish = false
 
 [features]
-installed-config-doctor = []
 extensions-installed-read-preview = []
 inspect-preview = ["dep:syn", "dep:proc-macro2"]
 released-rust-symbol = ["dep:syn", "dep:proc-macro2"]
@@ -21,13 +20,6 @@ typescript-declaration-preview = []
 name = "relai-inspect-preview"
 path = "src/bin/relai-inspect-preview.rs"
 required-features = ["inspect-preview"]
-
-# The release packager may install this exact artifact as relai-mcp-config.
-# Never install the developer target with init/show/workspace mutation commands.
-[[bin]]
-name = "relai-mcp-config-doctor"
-path = "src/bin/relai-mcp-config-doctor.rs"
-required-features = ["installed-config-doctor"]
 
 [dependencies]
 syn = { version = "=3.0.10", features = ["full", "visit"], optional = true }

@@ -1,9 +1,11 @@
 # Rel.AI Rust backend (Linux development build)
 
-This source tree is the evolving Rust backend on the `rust-port` branch.
-It is not yet a replacement for the released application. The repository root still
-contains the pinned Rel.AI MCP 1.3.0 JavaScript app. This subtree does not
-alter the default build, current release, or desktop installation.
+This directory holds the Rust MCP service that has not yet moved to
+canonical production paths. The branch is the migration boundary. The
+[read-only native Config Doctor](../../crates/relai-config-doctor) now
+builds from the canonical crate at the repository root. The npm CLI and
+MCP service entry points still use JavaScript; the standalone Rust
+Doctor does not replace the broader JavaScript configuration command.
 
 On Linux x86_64 with Rust 1.95 and a C compiler for the bundled SQLite
 dependency, build the Rust service from the repository root:
@@ -11,8 +13,8 @@ dependency, build the Rust service from the repository root:
 ```sh
 cargo build --locked \
   --manifest-path rust-port/backend/stage/app-service/Cargo.toml \
-  --features extensions-installed-read-preview,released-rust-references,installed-config-doctor \
-  --bin relai-service --bin relai-mcp-config-doctor
+  --features extensions-installed-read-preview,released-rust-references \
+  --bin relai-service
 ```
 
 You can run the resulting `relai-service --help` without a profile or
@@ -25,11 +27,11 @@ The source includes sibling path dependencies required for this build.
 Binaries, local user profiles, caches, historic work logs and archived payloads
 are not part of this subtree. No Windows, macOS or desktop GUI parity claim.
 
-## Current verified scope
+## Verified MCP baseline
 
 The [P85 coverage table](../checkpoints/p85/P85-COVERAGE.md) and
 [action-by-action ledger](../checkpoints/p85/p85-binding-ledger.json) list
-what passed on the verified P85 Linux build. They cover bounded cases,
+what passed on the P85 Linux MCP baseline. They cover bounded cases,
 not full release parity.
 
 ## Local smoke tests

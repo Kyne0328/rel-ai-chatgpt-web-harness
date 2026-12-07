@@ -1,0 +1,762 @@
+{
+  "bindings": {
+    "relai_browser:close_tab": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_browser:download": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_browser:handoff": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_browser:interact": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_browser:navigate": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_browser:open_tab": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_browser:resume": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_browser:screenshot": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_browser:snapshot": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_browser:start": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_browser:status": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_browser:stop": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_browser:tabs": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_browser:upload": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_changes:checkpoint": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_changes:diff": {
+      "milestones": {},
+      "scopedEvidence": "prior_only",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_changes:replay": {
+      "milestones": {},
+      "scopedEvidence": "prior_only",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_changes:restore": {
+      "milestones": {},
+      "scopedEvidence": "prior_only",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_changes:tidy_plan": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_changes:tidy_run": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_compose:default": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_computer:activate": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_computer:approve_app": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_computer:batch": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_computer:click": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_computer:displays": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_computer:double_click": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_computer:drag": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_computer:hotkey": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_computer:key": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_computer:move": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_computer:observe": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_computer:revoke_app": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_computer:right_click": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_computer:screenshot": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_computer:scroll": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_computer:set_value": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_computer:status": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_computer:stop": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_computer:type": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_computer:wait_for_change": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_computer:wait_for_stable": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_desktop:clipboard_read": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_desktop:clipboard_write": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_desktop:launch_application": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_desktop:open_path": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_desktop:open_uri": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_desktop:reveal_path": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_edit:default": {
+      "milestones": {},
+      "scopedEvidence": "prior_only",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_exec:default": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_inspect:architecture": {
+      "milestones": {
+        "1": {
+          "gates": [
+            "architecture"
+          ],
+          "kind": "bounded-linked-rust-implementation"
+        }
+      },
+      "scopedEvidence": "current",
+      "stage": 1,
+      "state": "Rust implementation exists"
+    },
+    "relai_inspect:audit": {
+      "milestones": {
+        "1": {
+          "gates": [
+            "audit-display-order"
+          ],
+          "kind": "bounded-linked-rust-implementation"
+        }
+      },
+      "scopedEvidence": "current",
+      "stage": 1,
+      "state": "Rust implementation exists"
+    },
+    "relai_inspect:definition": {
+      "milestones": {
+        "1": {
+          "gates": [
+            "spaced-qualified-definition"
+          ],
+          "kind": "bounded-linked-rust-implementation"
+        }
+      },
+      "scopedEvidence": "current",
+      "stage": 1,
+      "state": "Rust implementation exists"
+    },
+    "relai_inspect:diagnostics": {
+      "milestones": {
+        "1": {
+          "gates": [
+            "inspect-diagnostics-language-count"
+          ],
+          "kind": "bounded-linked-rust-implementation"
+        }
+      },
+      "scopedEvidence": "current",
+      "stage": 1,
+      "state": "Rust implementation exists"
+    },
+    "relai_inspect:hover": {
+      "milestones": {
+        "1": {
+          "gates": [
+            "crate-visible-hover"
+          ],
+          "kind": "bounded-linked-rust-implementation"
+        }
+      },
+      "scopedEvidence": "current",
+      "stage": 1,
+      "state": "Rust implementation exists"
+    },
+    "relai_inspect:impact": {
+      "milestones": {
+        "1": {
+          "gates": [
+            "aliased-direct-impact"
+          ],
+          "kind": "bounded-linked-rust-implementation"
+        }
+      },
+      "scopedEvidence": "current",
+      "stage": 1,
+      "state": "Rust implementation exists"
+    },
+    "relai_inspect:implementation": {
+      "milestones": {
+        "1": {
+          "gates": [
+            "marker-implementation"
+          ],
+          "kind": "bounded-linked-rust-implementation"
+        }
+      },
+      "scopedEvidence": "current",
+      "stage": 1,
+      "state": "Rust implementation exists"
+    },
+    "relai_inspect:references": {
+      "milestones": {
+        "1": {
+          "gates": [
+            "parenthesized-references",
+            "references-workflow"
+          ],
+          "kind": "bounded-linked-rust-implementation"
+        }
+      },
+      "scopedEvidence": "current",
+      "stage": 1,
+      "state": "Rust implementation exists"
+    },
+    "relai_inspect:related": {
+      "milestones": {
+        "1": {
+          "gates": [
+            "js-workflow",
+            "related-alias"
+          ],
+          "kind": "bounded-linked-rust-implementation"
+        }
+      },
+      "scopedEvidence": "current",
+      "stage": 1,
+      "state": "Rust implementation exists"
+    },
+    "relai_inspect:symbol": {
+      "milestones": {
+        "1": {
+          "gates": [
+            "scalar-group"
+          ],
+          "kind": "bounded-linked-rust-implementation"
+        }
+      },
+      "scopedEvidence": "current",
+      "stage": 1,
+      "state": "Rust implementation exists"
+    },
+    "relai_inspect:trace": {
+      "milestones": {
+        "1": {
+          "gates": [
+            "rust-trace-to-read"
+          ],
+          "kind": "bounded-linked-rust-implementation"
+        }
+      },
+      "scopedEvidence": "current",
+      "stage": 1,
+      "state": "Rust implementation exists"
+    },
+    "relai_process:list": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_process:read": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_process:start": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_process:stop": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_process:write": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_publish:commit": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_publish:draft_pr": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_publish:push": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_read:default": {
+      "milestones": {
+        "1": {
+          "gates": [
+            "bounded-prefix",
+            "http-read",
+            "http-snapshot-workflow",
+            "js-workflow",
+            "references-workflow",
+            "spaced-qualified-definition",
+            "two-file-read-receipts"
+          ],
+          "kind": "bounded-linked-rust-implementation"
+        }
+      },
+      "scopedEvidence": "current",
+      "stage": 1,
+      "state": "Rust implementation exists"
+    },
+    "relai_search:semantic": {
+      "milestones": {
+        "1": {
+          "gates": [
+            "crate-header-search"
+          ],
+          "kind": "bounded-linked-rust-implementation"
+        }
+      },
+      "scopedEvidence": "current",
+      "stage": 1,
+      "state": "Rust implementation exists"
+    },
+    "relai_search:text": {
+      "milestones": {
+        "1": {
+          "gates": [
+            "batch-continuation",
+            "sole-context"
+          ],
+          "kind": "bounded-linked-rust-implementation"
+        }
+      },
+      "scopedEvidence": "current",
+      "stage": 1,
+      "state": "Rust implementation exists"
+    },
+    "relai_snapshot:default": {
+      "milestones": {
+        "1": {
+          "gates": [
+            "http-snapshot-workflow",
+            "snapshot"
+          ],
+          "kind": "bounded-linked-rust-implementation"
+        }
+      },
+      "scopedEvidence": "current",
+      "stage": 1,
+      "state": "Rust implementation exists"
+    },
+    "relai_ui:console": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_ui:interact": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_ui:navigate": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_ui:network": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_ui:reload": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_ui:screenshot": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_ui:snapshot": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_ui:start": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_ui:stop": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_ui:viewport": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_validate:checks": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_validate:diagnostics": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_validate:http": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_work:begin": {
+      "milestones": {},
+      "scopedEvidence": "prior_only",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_work:cancel": {
+      "milestones": {},
+      "scopedEvidence": "prior_only",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_work:complete": {
+      "milestones": {},
+      "scopedEvidence": "prior_only",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_work:context": {
+      "milestones": {},
+      "scopedEvidence": "prior_only",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_work:finish": {
+      "milestones": {},
+      "scopedEvidence": "prior_only",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_work:goal_pause": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_work:goal_resume": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_work:goal_status": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_work:goal_stop": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_work:goal_update": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_work:history": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_work:plan": {
+      "milestones": {},
+      "scopedEvidence": "prior_only",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_work:result": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_work:status": {
+      "milestones": {},
+      "scopedEvidence": "prior_only",
+      "stage": null,
+      "state": "unverified"
+    },
+    "relai_work:stop": {
+      "milestones": {},
+      "scopedEvidence": "not_established",
+      "stage": null,
+      "state": "unverified"
+    }
+  },
+  "cumulativeConfirmedAtLeast": {
+    "0": 15,
+    "1": 15,
+    "2": 0,
+    "3": 0,
+    "4": 0,
+    "5": 0
+  },
+  "exactlyAtStage": {
+    "0": 0,
+    "1": 15,
+    "2": 0,
+    "3": 0,
+    "4": 0,
+    "5": 0
+  },
+  "levels": {
+    "0": "Unimplemented",
+    "1": "Rust implementation exists",
+    "2": "Production route uses Rust",
+    "3": "Positive production-shaped smoke passes",
+    "4": "Differential parity passes",
+    "5": "Production-certified"
+  },
+  "linuxServiceSha256": "cf720c789c96efb235c304305beaf8bb5ec4c86c2abf375355518131d40ea96e",
+  "publicBindings": 101,
+  "publicFamilies": 16,
+  "schemaVersion": 1,
+  "scopedEvidenceCounts": {
+    "current": 15,
+    "not_established": 75,
+    "prior_only": 11
+  },
+  "sourceCandidateCommit": "37edb124d3618cc17cd5f103382666ca42a0740a",
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "unverifiedStageBindings": 86,
+  "verifiedBoundedGateCount": 311
+}
