@@ -216,11 +216,16 @@ try {
     $launch.EnvironmentVariables['WEBVIEW2_USER_DATA_FOLDER'] = $webview
     # COREWEBVIEW2_RELEASE_CHANNELS_STABLE excludes browser preview channels.
     $launch.EnvironmentVariables['WEBVIEW2_RELEASE_CHANNELS'] = '1'
+    # Microsoft supports enabling accessibility directly when there is no
+    # screen reader in the hosted session. This is a test-process-only flag.
+    $launch.EnvironmentVariables['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = '--force-renderer-accessibility'
     $process = [Diagnostics.Process]::Start($launch)
     try {
         $labels = @('Projects', 'Configuration is healthy.', '1 configured project')
         $deadline = [Diagnostics.Stopwatch]::StartNew()
         $ready = $false
+        $observedWindow = $false
+        $missing = $labels
         while (-not $ready -and $deadline.Elapsed.TotalSeconds -lt 45) {
             $process.Refresh()
             if ($process.HasExited) { throw "Installed desktop exited before render: $($process.ExitCode)." }
@@ -228,15 +233,20 @@ try {
                 try {
                     $window = [System.Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle)
                     if ($window -and $window.Current.ProcessId -eq $process.Id) {
-                        $ready = @($labels | Where-Object { -not (Test-VisibleName $window $_) }).Count -eq 0
+                        $observedWindow = $true
+                        $missing = @($labels | Where-Object { -not (Test-VisibleName $window $_) })
+                        $ready = $missing.Count -eq 0
                     }
                 } catch [System.Windows.Automation.ElementNotAvailableException] { }
             }
             if (-not $ready) { Start-Sleep -Milliseconds 250 }
         }
         $profileFiles = @(Get-ChildItem -LiteralPath $webview -Force -ErrorAction SilentlyContinue)
-        if (-not $ready -or $profileFiles.Count -eq 0) {
-            throw 'The installed production app did not render the expected dashboard with its private system WebView profile.'
+        if ($profileFiles.Count -eq 0) {
+            throw "The installed WebView2 did not populate its isolated profile (owned window observed: $observedWindow)."
+        }
+        if (-not $ready) {
+            throw "The installed WebView2 profile exists, but UI Automation did not see the expected labels (owned window observed: $observedWindow; missing: $($missing -join ', '))."
         }
         if (-not $process.CloseMainWindow() -or -not $process.WaitForExit(15000) -or $process.ExitCode -ne 0) {
             throw 'Installed app did not close normally through its Windows window.'
