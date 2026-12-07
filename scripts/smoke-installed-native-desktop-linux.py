@@ -63,8 +63,12 @@ def visible_texts(app):
             seen.update(match_ui(name))
             text = node.get_text_iface()
             if text is not None:
-                content = text.get_text(0, min(text.get_character_count(), 4096)) or ""
-                seen.update(match_ui(content))
+                # PyGI returns an Accessible wrapper here; its get_text() is
+                # an interface accessor, not the Text method that reads a range.
+                length = Atspi.Text.get_character_count(text)
+                if length > 0:
+                    content = Atspi.Text.get_text(text, 0, min(length, 4096)) or ""
+                    seen.update(match_ui(content))
         if seen == EXPECTED_TEXT:
             break
         pending.extend(node.get_child_at_index(i) for i in range(min(node.get_child_count(), 64)))
