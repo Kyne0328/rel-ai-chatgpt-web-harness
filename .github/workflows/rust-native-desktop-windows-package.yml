@@ -8,6 +8,9 @@ on:
       - '.github/workflows/rust-native-desktop-windows-package.yml'
       - 'crates/relai-desktop/**'
       - 'crates/relai-config-domain/**'
+      - 'crates/relai-mcp/**'
+      - 'crates/relai-read-action/**'
+      - 'crates/relai-ordinary-read/**'
       - 'scripts/verify-installed-native-desktop-windows.ps1'
       - 'scripts/prepare-native-dashboard.mjs'
       - 'scripts/dashboard-*.mjs'
@@ -55,16 +58,20 @@ jobs:
           export CARGO_TARGET_DIR="$RUNNER_TEMP/relai-native-windows-package-target"
           cargo +1.95.0 build --locked --release --manifest-path crates/relai-desktop/Cargo.toml \
             --no-default-features --features custom-protocol
+          cargo +1.95.0 build --locked --release --target x86_64-pc-windows-msvc \
+            --manifest-path crates/relai-mcp/Cargo.toml
       - name: Inspect NSIS contents and verify original payload hashes
         shell: powershell
         run: |
           $binary = Join-Path $env:RUNNER_TEMP 'relai-native-windows-package-target/release/relai-desktop.exe'
+          $mcp = Join-Path $env:RUNNER_TEMP 'relai-native-windows-package-target/x86_64-pc-windows-msvc/release/relai-mcp.exe'
           $work = Join-Path $env:RUNNER_TEMP 'relai-native-windows-installation'
-          & scripts/verify-installed-native-desktop-windows.ps1 -Mode Package -Binary $binary -Work $work
-      - name: Install on the disposable runner, render, close and uninstall
+          & scripts/verify-installed-native-desktop-windows.ps1 -Mode Package -Binary $binary -McpBinary $mcp -Work $work
+      - name: Install on the disposable runner, verify MCP and UI, then uninstall
         timeout-minutes: 5
         shell: powershell
         run: |
           $binary = Join-Path $env:RUNNER_TEMP 'relai-native-windows-package-target/release/relai-desktop.exe'
+          $mcp = Join-Path $env:RUNNER_TEMP 'relai-native-windows-package-target/x86_64-pc-windows-msvc/release/relai-mcp.exe'
           $work = Join-Path $env:RUNNER_TEMP 'relai-native-windows-installation'
-          & scripts/verify-installed-native-desktop-windows.ps1 -Mode InstalledSmoke -Binary $binary -Work $work
+          & scripts/verify-installed-native-desktop-windows.ps1 -Mode InstalledSmoke -Binary $binary -McpBinary $mcp -Work $work

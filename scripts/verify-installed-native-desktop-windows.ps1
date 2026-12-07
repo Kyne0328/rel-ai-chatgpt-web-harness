@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory = $true)][ValidateSet('Package', 'InstalledSmoke')][string] $Mode,
     [Parameter(Mandatory = $true)][string] $Binary,
+    [Parameter(Mandatory = $true)][string] $McpBinary,
     [Parameter(Mandatory = $true)][string] $Work
 )
 Set-StrictMode -Version Latest
@@ -11,6 +12,7 @@ $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\RelAIMcpNative
 $assets = Join-Path $root 'public/assets'
 $paths = @{
     'relai-desktop.exe' = $Binary
+    'mcp\relai-mcp.exe' = $McpBinary
     'LICENSE' = (Join-Path $root 'LICENSE')
     'NOTICE' = (Join-Path $root 'NOTICE')
     'geist-LICENSE.txt' = (Join-Path $assets 'geist-LICENSE.txt')
@@ -22,8 +24,8 @@ function Get-Sha([string] $Path) {
     (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
 }
 
-function Assert-CleanX64Binary {
-    $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($Binary))
+function Assert-CleanX64Binary([string] $Path) {
+    $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($Path))
     try {
         if ($reader.ReadUInt16() -ne 0x5A4D) { throw 'Not a Windows PE executable.' }
         $reader.BaseStream.Position = 0x3c
@@ -34,7 +36,7 @@ function Assert-CleanX64Binary {
             throw 'Not a native Windows x64 executable.'
         }
     } finally { $reader.Dispose() }
-    $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($Binary))
+    $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($Path))
     if ($text -match 'REL_AI_DESKTOP_SMOKE_HOME|RELAI_NATIVE_DESKTOP_SMOKE_READY|relai-native-smoke:') {
         throw 'Refusing to package an instrumented smoke executable.'
     }
@@ -54,13 +56,15 @@ function Assert-Evergreen {
     throw 'The hosted runner does not have the required system Evergreen WebView2 Runtime.'
 }
 
-function Invoke-InstallerProcess([string] $File) {
-    $options = [Diagnostics.ProcessStartInfo]::new($File, '/S')
+function Invoke-InstallerProcess([string] $File, [int] $ExpectedExit = 0, [string] $Arguments = '/S') {
+    $options = [Diagnostics.ProcessStartInfo]::new($File, $Arguments)
     $options.UseShellExecute = $false
     $proc = [Diagnostics.Process]::Start($options)
     try {
         if (-not $proc.WaitForExit(45000)) { throw 'Installer process timed out.' }
-        if ($proc.ExitCode -ne 0) { throw "Installer or uninstaller exited $($proc.ExitCode)." }
+        if ($proc.ExitCode -ne $ExpectedExit) {
+            throw "Installer or uninstaller exited $($proc.ExitCode); expected $ExpectedExit."
+        }
     } finally {
         if (-not $proc.HasExited) { $proc.Kill(); $proc.WaitForExit() }
         $proc.Dispose()
@@ -76,7 +80,146 @@ function Test-VisibleName($Window, [string] $Label) {
     return $false
 }
 
-Assert-CleanX64Binary
+function Invoke-InstalledMcp([string] $Exe, [string] $Config, [string] $Directory, [bool] $Grant, [object[]] $Messages) {
+    $start = [Diagnostics.ProcessStartInfo]::new($Exe, ('--stdio --config "' + $Config + '"'))
+    $start.WorkingDirectory = $Directory
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardInput = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $utf8 = [Text.UTF8Encoding]::new($false)
+    $start.StandardOutputEncoding = $utf8
+    $start.StandardErrorEncoding = $utf8
+    $start.EnvironmentVariables.Clear()
+    $start.EnvironmentVariables['SystemRoot'] = $env:SystemRoot
+    $start.EnvironmentVariables['USERPROFILE'] = $Directory
+    $start.EnvironmentVariables['TEMP'] = $Directory
+    $start.EnvironmentVariables['TMP'] = $Directory
+    if ($Grant) {
+        $start.EnvironmentVariables['REL_AI_MCP_READ_WORKSPACE'] = 'installed'
+        $start.EnvironmentVariables['REL_AI_MCP_READ_PATHS'] = '["owned.txt"]'
+    }
+    $child = [Diagnostics.Process]::Start($start)
+    try {
+        $stdout = $child.StandardOutput.ReadToEndAsync()
+        $stderr = $child.StandardError.ReadToEndAsync()
+        $lines = @($Messages | ForEach-Object { $_ | ConvertTo-Json -Depth 12 -Compress })
+        $bytes = $utf8.GetBytes(($lines -join "`n") + "`n")
+        $inputStream = $child.StandardInput.BaseStream
+        $inputStream.Write($bytes, 0, $bytes.Length)
+        $inputStream.Close()
+        if (-not $child.WaitForExit(15000)) { throw 'Installed MCP did not exit after stdio EOF.' }
+        if (-not $stdout.Wait(3000) -or -not $stderr.Wait(3000)) { throw 'Installed MCP did not close its stdio streams.' }
+        if ($child.ExitCode -ne 0 -or $stderr.Result.Length -ne 0 -or $stdout.Result.Length -gt 32768) {
+            throw "Installed MCP produced an unexpected stdio result (exit $($child.ExitCode))."
+        }
+        $rows = @($stdout.Result -split '\r?\n' | Where-Object { $_ -ne '' } | ForEach-Object { ConvertFrom-Json -InputObject $_ })
+        if ($rows.Count -ne $Messages.Count) { throw 'Installed MCP returned the wrong number of frames.' }
+        for ($i = 0; $i -lt $rows.Count; $i++) {
+            if ($rows[$i].jsonrpc -cne '2.0' -or $rows[$i].id -ne $Messages[$i].id) {
+                throw 'Installed MCP did not return the matching JSON-RPC response.'
+            }
+        }
+        $rows
+    } finally {
+        if (-not $child.HasExited) { $child.Kill(); $child.WaitForExit() }
+        $child.Dispose()
+    }
+}
+
+function New-McpMessage([int] $Id, [string] $Method, [hashtable] $Params) {
+    $Params['_meta'] = @{
+        'io.modelcontextprotocol/protocolVersion' = '2026-07-28'
+        'io.modelcontextprotocol/clientInfo' = @{ name = 'installed-windows-mcp-fixture'; version = '1' }
+        'io.modelcontextprotocol/clientCapabilities' = @{}
+    }
+    @{ jsonrpc = '2.0'; id = $Id; method = $Method; params = $Params }
+}
+
+function Assert-InstalledMcp([string] $Exe, [string] $Config, [string] $Directory, [string] $GrantedFile, [string] $DecoyFile) {
+    $metadata = New-McpMessage 1 'server/discover' @{}
+    $tools = New-McpMessage 2 'tools/list' @{}
+    $read = New-McpMessage 3 'tools/call' @{
+        name = 'relai_read'; arguments = @{ workspace = 'installed'; paths = @('owned.txt'); startLine = 2; endLine = 2 }
+    }
+    $wrong = New-McpMessage 4 'tools/call' @{
+        name = 'relai_read'; arguments = @{ workspace = 'installed'; paths = @('ungranted.txt') }
+    }
+    $control = @(Invoke-InstalledMcp $Exe $Config $Directory $false @($metadata, $tools, $read))
+    if ($control[0].result.supportedVersions -notcontains '2026-07-28' -or
+        @($control[1].result.tools).Count -ne 0 -or $control[2].error.code -ne -32602) {
+        throw 'Installed MCP did not support metadata-only stdio or refused to enforce the absent grant.'
+    }
+    $grantedHash = Get-Sha $GrantedFile
+    $decoyHash = Get-Sha $DecoyFile
+    $scoped = @(Invoke-InstalledMcp $Exe $Config $Directory $true @($tools, $read, $wrong))
+    $offered = @($scoped[0].result.tools)
+    $items = @($scoped[1].result.structuredContent.items)
+    if ($offered.Count -ne 1 -or $offered[0].name -cne 'relai_read' -or
+        $items.Count -ne 1 -or $items[0].path -cne 'owned.txt' -or
+        $items[0].content -cne "exact installed file line`r`n" -or $items[0].sha256 -cne $grantedHash -or
+        $scoped[2].error.code -ne -32602) {
+        throw 'Installed MCP did not return the exact granted line or did not refuse the ungranted file.'
+    }
+    if ((Get-Sha $GrantedFile) -ne $grantedHash -or (Get-Sha $DecoyFile) -ne $decoyHash) {
+        throw 'Installed MCP changed a synthetic file.'
+    }
+    Write-Host 'RELAI_WINDOWS_INSTALLED_MCP_STDIO=metadata:ok no-grant:denied exact-file:ok ungranted:denied'
+}
+
+function Assert-UninstallerRefusesJunction([string] $Install, [string] $Fixture) {
+    $owned = Join-Path $Install 'mcp'
+    $moved = Join-Path $Install 'mcp-test-held'
+    $outside = Join-Path $Fixture 'uninstall-boundary'
+    [IO.Directory]::CreateDirectory($outside) | Out-Null
+    $sentinel = Join-Path $outside 'relai-mcp.exe'
+    [IO.File]::WriteAllText($sentinel, 'synthetic outside payload must survive')
+    $hash = Get-Sha $sentinel
+    [IO.Directory]::Move($owned, $moved)
+    try {
+        New-Item -ItemType Junction -Path $owned -Value $outside | Out-Null
+        if (-not ((Get-Item -LiteralPath $owned -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'The uninstall guard fixture is not a junction.'
+        }
+        # NSIS _?= is deliberately last and unquoted. The direct process
+        # exposes .onInit's refusal rather than the normal relaunch stub.
+        Invoke-InstallerProcess (Join-Path $Install 'Uninstall.exe') 7 ('/S _?=' + $Install)
+        if ((Get-Sha $sentinel) -ne $hash -or -not (Test-Path -LiteralPath $key)) {
+            throw 'Candidate uninstaller crossed the synthetic junction boundary.'
+        }
+        Write-Host 'RELAI_WINDOWS_CANDIDATE_UNINSTALL_JUNCTION_REFUSED'
+    } finally {
+        $linkItem = Get-Item -LiteralPath $owned -Force -ErrorAction SilentlyContinue
+        if ($linkItem -and ($linkItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            # Delete the test link itself, never the pointed-to directory.
+            [IO.Directory]::Delete($owned, $false)
+        }
+        [IO.Directory]::Move($moved, $owned)
+    }
+}
+
+function Get-RegistrationState {
+    $paths = @(
+        'HKCU:\Environment',
+        'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment'
+    )
+    $settings = @($paths | ForEach-Object {
+        [string](Get-ItemPropertyValue -LiteralPath $_ -Name 'Path' -ErrorAction SilentlyContinue)
+    })
+    $aliases = @(
+        'HKCU:\Software\Microsoft\Windows\CurrentVersion\App Paths\relai-mcp.exe',
+        'HKLM:\Software\Microsoft\Windows\CurrentVersion\App Paths\relai-mcp.exe',
+        'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\relai-mcp.exe'
+    )
+    foreach ($alias in $aliases) {
+        if (Test-Path -LiteralPath $alias) { throw 'The candidate sidecar has an unexpected global launcher registration.' }
+    }
+    $settings | ConvertTo-Json -Compress
+}
+
+Assert-CleanX64Binary $Binary
+Assert-CleanX64Binary $McpBinary
 $appConfig = Get-Content -LiteralPath (Join-Path $root 'crates/relai-desktop/tauri.conf.json') -Raw | ConvertFrom-Json
 $version = $appConfig.version
 if ($appConfig.identifier -ne 'com.relai.mcp') { throw 'Unexpected native app identifier.' }
@@ -87,7 +230,9 @@ if ($Mode -eq 'Package') {
     $payload = Join-Path $Work 'payload'
     [IO.Directory]::CreateDirectory($payload) | Out-Null
     foreach ($entry in $paths.GetEnumerator()) {
-        Copy-Item -LiteralPath $entry.Value -Destination (Join-Path $payload $entry.Key)
+        $destination = Join-Path $payload $entry.Key
+        [IO.Directory]::CreateDirectory((Split-Path $destination -Parent)) | Out-Null
+        Copy-Item -LiteralPath $entry.Value -Destination $destination
     }
     Copy-Item -LiteralPath (Join-Path $assets 'favicon.ico') -Destination $payload
     $nsis = Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'NSIS/makensis.exe'
@@ -102,23 +247,45 @@ if ($Mode -eq 'Package') {
         throw 'Could not inspect the native installer.'
     }
     $archivePaths = @($listing | Where-Object { $_ -like 'Path = *' } | Select-Object -Skip 1 |
-        ForEach-Object { ($_ -replace '^Path = ', '') -replace '^\$INSTDIR[\\/]', '' })
+        ForEach-Object { (($_ -replace '^Path = ', '') -replace '^\$INSTDIR[\\/]', '') -replace '/', '\' })
     # Extractors may or may not list the NSIS-generated uninstaller. It is
     # independently required and exercised from the actual installed payload.
     $archivePaths = @($archivePaths | Where-Object { $_ -ne 'Uninstall.exe' })
-    if (Compare-Object ($paths.Keys | Sort-Object) ($archivePaths | Sort-Object)) {
+    # Only the checksum-pinned NSIS compiler's own temporary guard DLL is
+    # accepted as an engine member. It is not an installed payload.
+    $engineMember = '$PLUGINSDIR\System.dll'
+    $engineCompilerFile = Join-Path (Split-Path $nsis -Parent) 'Plugins/x86-unicode/System.dll'
+    $archiveAllowlist = @($paths.Keys) + $engineMember
+    if (Compare-Object -CaseSensitive ($archiveAllowlist | Sort-Object) ($archivePaths | Sort-Object)) {
         throw "Unexpected archive payload: $($archivePaths -join ', ')."
     }
     $exploded = Join-Path $Work 'archive-inspection'
     & $zip 'x' '-y' "-o$exploded" '--' $installer | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Could not extract the NSIS payload for byte verification.' }
+    $basePath = (Get-Item -LiteralPath $exploded).FullName
+    $expanded = @{}
+    foreach ($file in @(Get-ChildItem -LiteralPath $exploded -Recurse -File -Force)) {
+        $relative = $file.FullName.Substring($basePath.Length).TrimStart([char[]]'\/') -replace '^\$INSTDIR[\\/]', ''
+        if ($relative -eq 'Uninstall.exe') { continue }
+        if ($expanded.ContainsKey($relative) -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'Unexpected duplicate or redirected installer archive member.'
+        }
+        $expanded[$relative] = $file.FullName
+    }
     foreach ($entry in $paths.GetEnumerator()) {
-        $found = @(Get-ChildItem -LiteralPath $exploded -Recurse -File | Where-Object { $_.Name -eq $entry.Key })
-        if ($found.Count -ne 1 -or (Get-Sha $found[0].FullName) -ne (Get-Sha $entry.Value)) {
+        if (-not $expanded.ContainsKey($entry.Key) -or (Get-Sha $expanded[$entry.Key]) -ne (Get-Sha $entry.Value)) {
             throw "Installer archive bytes did not match: $($entry.Key)."
         }
     }
-    [IO.File]::WriteAllLines((Join-Path $Work 'sha256.txt'), @((Get-Sha $Binary), (Get-Sha $installer)))
+    if (Compare-Object -CaseSensitive ($archiveAllowlist | Sort-Object) ($expanded.Keys | Sort-Object)) {
+        throw 'Extracted installer archive differs from the exact allowlist.'
+    }
+    $engineHash = Get-Sha $engineCompilerFile
+    if ((Get-Sha $expanded[$engineMember]) -ne $engineHash) {
+        throw 'Temporary NSIS guard plugin differs from the pinned compiler input.'
+    }
+    Write-Host "RELAI_WINDOWS_ARCHIVE_COMPILER_ONLY_SYSTEM_DLL_SHA256=$engineHash"
+    [IO.File]::WriteAllLines((Join-Path $Work 'sha256.txt'), @((Get-Sha $Binary), (Get-Sha $McpBinary), (Get-Sha $installer)))
     Write-Host "RELAI_WINDOWS_INSTALLER_ARCHIVE_VERIFIED=$((Get-Sha $installer))"
     return
 }
@@ -128,7 +295,8 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
     throw 'Installed UI testing requires the disposable interactive hosted Windows runner.'
 }
 $recorded = @(Get-Content -LiteralPath (Join-Path $Work 'sha256.txt'))
-if ($recorded.Count -ne 2 -or $recorded[0] -ne (Get-Sha $Binary) -or $recorded[1] -ne (Get-Sha $installer)) {
+if ($recorded.Count -ne 3 -or $recorded[0] -ne (Get-Sha $Binary) -or
+    $recorded[1] -ne (Get-Sha $McpBinary) -or $recorded[2] -ne (Get-Sha $installer)) {
     throw 'Installer or input executable changed after package verification.'
 }
 Assert-Evergreen
@@ -140,6 +308,8 @@ $install = Join-Path $localAppData $name
 $webview = Join-Path $localAppData $appConfig.identifier
 $link = Join-Path ([Environment]::GetFolderPath('Programs')) "$name.lnk"
 $exactExe = Join-Path $install 'relai-desktop.exe'
+$exactMcp = Join-Path $install 'mcp/relai-mcp.exe'
+$registrationBefore = Get-RegistrationState
 foreach ($existing in @($install, $link, $key, $webview,
     (Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'com.relai.mcp'),
     (Join-Path ([Environment]::GetFolderPath('UserProfile')) '.rel-ai-mcp'))) {
@@ -179,17 +349,36 @@ try {
     }
 } finally { $identity.Dispose() }
 $configHash = Get-Sha $config
+$mcpCwd = Join-Path $homeDir 'mcp-cwd'
+$grantedFile = Join-Path $project 'owned.txt'
+$decoyFile = Join-Path $mcpCwd 'owned.txt'
+[IO.Directory]::CreateDirectory($mcpCwd) | Out-Null
+$utf8 = [Text.UTF8Encoding]::new($false)
+[IO.File]::WriteAllText($grantedFile, "header`r`nexact installed file line`r`n", $utf8)
+[IO.File]::WriteAllText((Join-Path $project 'ungranted.txt'), 'synthetic and not granted', $utf8)
+[IO.File]::WriteAllText($decoyFile, 'unrelated cwd decoy', $utf8)
 
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 Invoke-InstallerProcess $installer
+$verificationFailure = $null
 try {
     $installedNames = @(Get-ChildItem -LiteralPath $install -Force | ForEach-Object {
-        if ($_.PSIsContainer -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-            throw 'Unexpected directory or reparse point in installed package.'
+        if ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw 'Unexpected reparse point in installed package.'
         }
-        $_.Name
+        if ($_.PSIsContainer) {
+            if ($_.Name -cne 'mcp') { throw 'Unexpected directory in installed package.' }
+            Get-ChildItem -LiteralPath $_.FullName -Force | ForEach-Object {
+                if ($_.PSIsContainer -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                    throw 'Unexpected nested directory or reparse point in the installed MCP payload.'
+                }
+                'mcp\' + $_.Name
+            }
+        } else {
+            $_.Name
+        }
     })
-    if (Compare-Object ($installedNames | Sort-Object) ((@($paths.Keys) + 'Uninstall.exe') | Sort-Object)) {
+    if (Compare-Object -CaseSensitive ($installedNames | Sort-Object) ((@($paths.Keys) + 'Uninstall.exe') | Sort-Object)) {
         throw 'Installed Windows payload contains unexpected files.'
     }
     foreach ($entry in $paths.GetEnumerator()) {
@@ -207,6 +396,16 @@ try {
         throw 'Wrong isolated Windows installer registration.'
     }
     Write-Host "RELAI_WINDOWS_INSTALLED_PAYLOAD_VERIFIED=$((Get-Sha $exactExe))"
+    Write-Host "RELAI_WINDOWS_INSTALLED_MCP_PAYLOAD_VERIFIED=$((Get-Sha $exactMcp))"
+    if ((Get-RegistrationState) -cne $registrationBefore) { throw 'Installation changed PATH.' }
+    $mcpFailure = $null
+    try {
+        Assert-InstalledMcp $exactMcp $config $mcpCwd $grantedFile $decoyFile
+    } catch {
+        # A failed sidecar assertion must not hide the independent installed UI result.
+        $mcpFailure = $_
+        Write-Warning "Installed MCP verification failed: $($_.Exception.Message)"
+    }
 
     $launch = [Diagnostics.ProcessStartInfo]::new($exactExe)
     $launch.WorkingDirectory = $homeDir
@@ -271,6 +470,12 @@ try {
         if (-not $process.HasExited) { $process.Kill(); $process.WaitForExit() }
         $process.Dispose()
     }
+    Assert-UninstallerRefusesJunction $install $homeDir
+    if ($null -ne $mcpFailure) { throw $mcpFailure }
+} catch {
+    # Still prove normal cleanup; any prior installed check stays a CI failure.
+    $verificationFailure = $_
+    Write-Warning "Installed candidate verification failed: $($_.Exception.Message)"
 } finally {
     Invoke-InstallerProcess (Join-Path $install 'Uninstall.exe')
 }
@@ -280,4 +485,6 @@ foreach ($removed in @($install, $link, $key)) {
     if (Test-Path -LiteralPath $removed) { throw 'Candidate uninstaller left package-owned files or registration.' }
 }
 if ((Get-Sha $config) -ne $configHash) { throw 'Candidate uninstaller changed the synthetic configuration.' }
+if ((Get-RegistrationState) -cne $registrationBefore) { throw 'Uninstallation changed PATH.' }
 Write-Host 'RELAI_WINDOWS_CANDIDATE_UNINSTALL_VERIFIED'
+if ($null -ne $verificationFailure) { throw $verificationFailure }
