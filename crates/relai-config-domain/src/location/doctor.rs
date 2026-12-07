@@ -104,6 +104,14 @@ pub struct ConfiguredProjectNames {
     pub omitted_count: usize,
 }
 
+/// Saved policy choices, not evidence that a runtime feature is active.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PrivacyPreferences {
+    pub direct_filesystem: Option<bool>,
+    pub computer_control: Option<bool>,
+    pub diagnostic_telemetry: Option<bool>,
+}
+
 fn supports_project_display(name: &str) -> bool {
     // Match the existing Add Project display-name grammar. Imported aliases
     // can contain arbitrary paths or control characters; don't display them.
@@ -114,6 +122,29 @@ fn supports_project_display(name: &str) -> bool {
 }
 
 impl ConfigLocation {
+    /// Read only the explicit typed policy choices in a verified primary config.
+    /// A missing primary is different from a saved false value.
+    pub fn configured_privacy_preferences(&self) -> io::Result<Option<PrivacyPreferences>> {
+        let snapshot = Observation::read(self)?;
+        let result = if let Some(raw) = snapshot.raw()? {
+            Some(PrivacyPreferences {
+                direct_filesystem: raw
+                    .pointer("/projectAccess/directFilesystem")
+                    .and_then(Value::as_bool),
+                computer_control: raw
+                    .pointer("/computerControl/enabled")
+                    .and_then(Value::as_bool),
+                diagnostic_telemetry: raw
+                    .pointer("/telemetry/diagnosticsEnabled")
+                    .and_then(Value::as_bool),
+            })
+        } else {
+            None
+        };
+        snapshot.verify(self)?;
+        Ok(result)
+    }
+
     /// Reads the same owner-checked, stable primary file as Doctor. Unlike
     /// Doctor this local view returns names, but does not probe project roots
     /// or state paths, fall back to a backup, or create or repair anything.

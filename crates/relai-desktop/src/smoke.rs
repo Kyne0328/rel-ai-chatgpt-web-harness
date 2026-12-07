@@ -22,7 +22,13 @@ pub(super) fn fixture_source() -> io::Result<(ConfigSource, PathBuf)> {
         let project = home.join("project");
         fs::create_dir(&state)?;
         fs::create_dir(&project)?;
-        let config = serde_json::json!({"version": 7, "workspaces": {"smoke": {"path": project}}});
+        let config = serde_json::json!({
+            "version": 7,
+            "workspaces": {"smoke": {"path": project}},
+            "projectAccess": {"directFilesystem": true},
+            "computerControl": {"enabled": false},
+            "telemetry": {"diagnosticsEnabled": false}
+        });
         fs::write(state.join("config.json"), serde_json::to_vec(&config)?)?;
     }
     Ok((ConfigSource::fixture(&home), home))

@@ -15,7 +15,7 @@ pub use time::iso_now;
 #[cfg(any(unix, windows))]
 mod location;
 #[cfg(any(unix, windows))]
-pub use location::{ConfigLocation, ConfiguredProjectNames, legacy_version};
+pub use location::{ConfigLocation, ConfiguredProjectNames, PrivacyPreferences, legacy_version};
 #[cfg(windows)]
 pub use location::PinnedWindowsDirectory;
 

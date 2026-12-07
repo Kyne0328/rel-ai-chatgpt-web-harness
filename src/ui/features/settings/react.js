@@ -15,6 +15,7 @@ import { readDeveloperOptionsUnlocked, unlockDeveloperOptions } from '../../deve
 import { chatGptFirstPrompt, chatGptGuideSteps, CHATGPT_CONNECTOR_CREATE_URL } from './connection-guidance.js';
 import { restartConnection } from './connection-recovery.js';
 import { supportPolicyView } from './desktop-update-policy.js';
+import { NativePrivacyStatus } from './privacy-read-only.js';
 import { clearDashboardAnalytics } from '../usage/data.js';
 
 const h = React.createElement;
@@ -45,15 +46,25 @@ const NOTIFICATION_CATEGORIES = Object.freeze([
 const SETTINGS_STORE_KEYS = Object.freeze(['config', 'connection', 'connectionState', 'mcpConnection', 'desktopStatus', 'application', 'runtime', 'repositoryRuntime', 'runtimeCompatibility']);
 
 export function createSettingsRoute(useDashboardSlices) {
-  return function SettingsRoute() {
-    return h(SettingsView, { data: useDashboardSlices(SETTINGS_STORE_KEYS) });
+  return function SettingsRoute({ nativeReadOnly = false } = {}) {
+    return h(SettingsView, { data: useDashboardSlices(SETTINGS_STORE_KEYS), nativeReadOnly });
   };
 }
 
-export function SettingsView({ data = {}, subPage = '' }) {
+export function SettingsView({ data = {}, subPage = '', nativeReadOnly = false }) {
   const path = subPage ? `settings/${subPage}` : currentRoutePath();
   const page = path === 'settings' ? 'preferences' : path.split('/')[1] || 'preferences';
-  const content = {
+  const content = nativeReadOnly ? page === 'privacy'
+    ? h(React.Fragment, null,
+      h(SettingsHeader, { title: 'Privacy & data' }),
+      h(Card, { title: 'Saved privacy settings' }, h(NativePrivacyStatus))
+    )
+    : h(React.Fragment, null,
+      h(SettingsHeader, { title: 'Settings' }),
+      h('p', { className: 'settings-help' }, 'This page is not connected to the native backend yet.'),
+      h('a', { className: 'buttonlike secondary compact-button', href: '#settings/privacy' }, 'View privacy settings')
+    )
+    : {
     connection: h(ConnectionPage, { data }),
     preferences: h(PreferencesPage),
     privacy: h(PrivacyDataPage, { computerControl: data.config?.computerControl, projectAccess: data.config?.projectAccess }),

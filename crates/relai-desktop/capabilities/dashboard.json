@@ -1,7 +1,7 @@
 {
   "identifier": "dashboard",
-  "description": "Only the locally embedded Rel.AI dashboard can read redacted configuration health and display configured project names.",
+  "description": "Only the locally embedded Rel.AI dashboard can read redacted configuration health, configured project names and saved privacy choices.",
   "local": true,
   "windows": ["dashboard"],
-  "permissions": ["allow-desktop-config-health", "allow-desktop-list-projects"]
+  "permissions": ["allow-desktop-config-health", "allow-desktop-list-projects", "allow-desktop-privacy-status"]
 }

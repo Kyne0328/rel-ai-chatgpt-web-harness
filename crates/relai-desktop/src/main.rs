@@ -4,6 +4,7 @@
 )]
 
 mod config_health;
+mod privacy_status;
 #[cfg(any(windows, target_os = "linux"))]
 mod single_instance;
 #[cfg(all(feature = "desktop-lifecycle-smoke", any(windows, target_os = "linux")))]
@@ -12,6 +13,7 @@ mod single_instance_smoke;
 mod smoke;
 
 use config_health::{ConfigHealth, ConfigSource, ProjectList};
+use privacy_status::PrivacyStatus;
 use std::sync::{Arc, Mutex};
 use tauri::webview::{NewWindowResponse, PermissionResponse};
 use tauri::{Manager, State, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
@@ -73,6 +75,24 @@ async fn desktop_list_projects(
     .map_err(|_| ())?
 }
 
+#[tauri::command]
+async fn desktop_privacy_status(
+    window: WebviewWindow,
+    backend: State<'_, Backend>,
+) -> Result<PrivacyStatus, ()> {
+    if window.label() != DASHBOARD || !window.url().is_ok_and(|u| dashboard_document(&u)) {
+        return Err(());
+    }
+    let source = Arc::clone(&backend.source);
+    let busy = Arc::clone(&backend.reading);
+    tauri::async_runtime::spawn_blocking(move || {
+        let _reading = busy.try_lock().map_err(|_| ())?;
+        Ok(source.privacy_status())
+    })
+    .await
+    .map_err(|_| ())?
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let builder = tauri::Builder::default();
     #[cfg(any(windows, target_os = "linux"))]
@@ -87,7 +107,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     builder
         .invoke_handler(tauri::generate_handler![
             desktop_config_health,
-            desktop_list_projects
+            desktop_list_projects,
+            desktop_privacy_status
         ])
         .setup(|app| {
             // Plugins initialize before setup. A duplicate launch must not
