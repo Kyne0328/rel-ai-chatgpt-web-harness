@@ -160,7 +160,11 @@ pub(crate) fn multi_tool(mut base: Value, exact_pair: bool) -> Value {
         let mut folded = context.clone();
         folded["required"] = json!(["workspace", "pattern", "fixed", "mode", "ignoreCase"]);
         folded["properties"]["ignoreCase"] = json!({"type":"boolean","const":true});
-        folded["properties"]["pattern"]["pattern"] = json!(r"^[ -~]+$");
+        folded["properties"]["pattern"]["pattern"] = json!(r"^[\t -~]+$");
+        folded["allOf"] = json!([{
+            "if":{"properties":{"pattern":{"pattern":r"\t"}}},
+            "then":{"required":["glob"],"properties":{"glob":{"pattern":r"^[A-Za-z0-9_. -]+(/[A-Za-z0-9_. -]+)*/\*\*$"}}}
+        }]);
         folded["properties"]["glob"]["pattern"] =
             json!(r"^[A-Za-z0-9_. -]+(/[A-Za-z0-9_. -]+)*(/\*\*)?$");
         folded["properties"]["glob"]["description"] = json!(
@@ -210,7 +214,7 @@ pub(crate) fn multi_tool(mut base: Value, exact_pair: bool) -> Value {
     if exact_pair && let Some(description) = base["description"].as_str() {
         let description = description.replace("Above 20 or ambiguous results, choose explicit compact/context or narrow the search.", "Use explicit compact/context or narrow the search when automatic context is unsupported.");
         base["description"] = json!(format!(
-            "{description} With exactly two ordinary grants, omitting mode while giving a context option selects the same grouped context; omit glob, use one exact granted label, or use a literal directory prefix ending in /** that selects exactly one of the two stored labels. Explicit mode:context also supports ignoreCase:true when the fixed pattern is printable ASCII and every selected file is entirely ASCII. It preserves source case and accepts the same strict prefix filter that selects exactly one stored label. With exactly two ordinary grants, explicit mode:auto without glob and an integer maxResults from 21 through 100 supports 21–100 fully observed matches in the moderate tier. Request an integer maxResults from 101 through 200 to additionally support up to 200 fully observed matches in the broad tier."
+            "{description} With exactly two ordinary grants, omitting mode while giving a context option selects the same grouped context; omit glob, use one exact granted label, or use a literal directory prefix ending in /** that selects exactly one of the two stored labels. Explicit mode:context also supports ignoreCase:true when the fixed pattern is printable ASCII and every selected file is entirely ASCII. It preserves source case and accepts the same strict prefix filter that selects exactly one stored label. With that strict folded folder filter, a nonblank literal may contain a horizontal tab. With exactly two ordinary grants, explicit mode:auto without glob and an integer maxResults from 21 through 100 supports 21–100 fully observed matches in the moderate tier. Request an integer maxResults from 101 through 200 to additionally support up to 200 fully observed matches in the broad tier."
         ));
     }
     base
@@ -493,7 +497,16 @@ fn call_scoped(
     }
     // A horizontal tab is literal in fixed grouped context. Omitted mode
     // is allowed here only when the caller validated an ordinary exact pair.
-    let allow_tab = !ascii_fold
+    // Folded prefixes reach this branch only after strict exact-pair
+    // selection; a folded sole-file request cannot supply a prefix.
+    let folded_folder = ascii_fold
+        && paths.len() == 1
+        && args
+            .get("glob")
+            .and_then(Value::as_str)
+            .and_then(folder_prefix)
+            .is_some();
+    let allow_tab = (!ascii_fold || folded_folder)
         && (inferred_pair || args.get("mode").and_then(Value::as_str) == Some("context"));
     let pattern = args
         .get("pattern")

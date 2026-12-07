@@ -617,7 +617,8 @@ fn supported_file(source: &str, symbol: &str, mode: ObservationMode) -> Option<I
     for item in &file.items {
         let function = match item {
             Item::Fn(function) => function,
-            Item::Const(constant) if mode == ObservationMode::LocalDefinition && !has_companion_const => {
+            Item::Const(constant) if matches!(mode, ObservationMode::LocalDefinition | ObservationMode::LocalHover)
+                    && !has_companion_const => {
                 let name = definition_companion_const(constant, source)?;
                 if name == symbol || !names.insert(name) {
                     return None;

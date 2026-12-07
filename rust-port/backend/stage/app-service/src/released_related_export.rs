@@ -13,7 +13,7 @@ const REFUSED: &str = "Related export unavailable. One simple exact symbol and a
 pub(crate) fn tool(base: Value) -> Value {
     related_tool(
         base,
-        "related: find an exact named export function header (synchronous or async) and its literal named import (including a single as alias) in the two pregranted sibling JS files. A single exported scalar const, or a bounded three-line named import of a first-line function, returns locations only without initializer, signature, or import text. No repository ranking, graph, body excerpts, or binding resolution.",
+        "related: find an exact named export function header (synchronous or async) and its literal named import (including a single as alias) in the two pregranted sibling JS files. A single exported scalar const, or a named function with a bounded multiline header or import, returns locations only without initializer, signature, or import text. No repository ranking, graph, body excerpts, or binding resolution.",
     )
 }
 
@@ -243,6 +243,45 @@ fn first_prefix_line(prefix: &[u8]) -> &[u8] {
     }
 }
 
+fn multiline_function_export(prefix: &[u8], symbol: &str) -> bool {
+    if prefix.len() > pair::PREFIX_CAP {
+        return false;
+    }
+    let mut lines = prefix.split(|byte| *byte == b'\n');
+    let Some(first) = lines.next().and_then(|line| trimmed(line.strip_suffix(b"\r").unwrap_or(line))) else {
+        return false;
+    };
+    let rest = if let Some(value) = first.strip_prefix("export function ") {
+        value
+    } else if let Some(value) = first.strip_prefix(ASYNC_EXPORT_PREFIX) {
+        value
+    } else {
+        return false;
+    };
+    if rest.strip_suffix('(') != Some(symbol) {
+        return false;
+    }
+    let mut seen = BTreeSet::new();
+    let mut needs_parameter = false;
+    for line in lines.take(5) {
+        let Some(line) = trimmed(line.strip_suffix(b"\r").unwrap_or(line)) else {
+            return false;
+        };
+        if line == ") {" {
+            return !needs_parameter;
+        }
+        if seen.len() == 4 || (!seen.is_empty() && !needs_parameter) {
+            return false;
+        }
+        let name = line.strip_suffix(',').unwrap_or(line).trim_end_matches([' ', '\t']);
+        if !pair::identifier(name) || !seen.insert(name) {
+            return false;
+        }
+        needs_parameter = line.ends_with(',');
+    }
+    false
+}
+
 fn multiline_named_import(prefix: &[u8], target_leaf: &str, symbol: &str) -> bool {
     if prefix.len() > pair::PREFIX_CAP {
         return false;
@@ -367,6 +406,44 @@ pub(crate) fn call(
             }
         }));
     }
+    let multiline_exporter = match (
+        multiline_function_export(&a_prefix, symbol),
+        multiline_function_export(&b_prefix, symbol),
+    ) {
+        (true, false) => Some((a,b,b_header,&b_prefix)),
+        (false, true) => Some((b,a,a_header,&a_prefix)),
+        _ => None,
+    };
+    if let Some((exporter, imported_by, importer_line, importer_prefix)) = multiline_exporter {
+        let leaf = pair::names(exporter).1;
+        let line = if trimmed(importer_line).is_some_and(|header| matches_named_import(header, leaf, symbol)) {
+            1
+        } else if multiline_named_import(importer_prefix, leaf, symbol) {
+            2
+        } else {
+            return Err(REFUSED);
+        };
+        return Ok(json!({
+            "isError":false,
+            "content":[{"type":"text","text":"Exact multiline JavaScript function and its named importer. Only the two verified file and line locations are returned."}],
+            "structuredContent":{
+                "ok":true,"workspace":workspace,"action":ACTION,"query":symbol,
+                "strategy":"explicit-javascript-multiline-export-locations","coverage":"exactGrantedSiblingPair",
+                "files":[
+                    {"path":exporter,"language":"javascript","test":pair::test_name(exporter),"line":1,
+                        "reasons":[format!("exact-symbol:{symbol}")]},
+                    {"path":imported_by,"language":"javascript","test":pair::test_name(imported_by),"line":line,
+                        "reasons":[format!("direct-named-import:{symbol}")]}
+                ],
+                "relation":{"symbol":symbol,"exportedFrom":exporter,"importedBy":imported_by,
+                    "exportLine":1,"importLine":line,"observation":"lexicalJavaScriptMultilineExportLocations"},
+                "matchCount":2,"truncated":false,"rankingPerformed":false,
+                "semanticResolution":false,"completeRepositoryEvidence":false,
+                "sourceReturned":false,"sourceBodyReturned":false,
+                "next":"Review the two verified locations. No source text or module resolution was returned."
+            }
+        }));
+    }
     // Both opens are from the immutable grant; neither request nor source
     // constructs an alternative filesystem path.
     let (exporter, imported_by, export, import_bytes) =
@@ -428,6 +505,22 @@ pub(crate) fn call(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn multiline_export_requires_one_plain_complete_parameter_list() {
+        assert!(multiline_function_export(b"export function adjust(\n  good,\n  other\n) {\n", "adjust"));
+        assert!(multiline_function_export(b"export async function adjust(\r\n  good\r\n) {\r\n", "adjust"));
+        for header in [
+            "export function adjust(\n x = 1\n) {",
+            "export function adjust(\n x,\n x\n) {",
+            "export function adjust(\n x\n y\n) {",
+            "export function adjust(\n x,\n) {",
+            "export function adjust(\n x\n) { return x; }",
+            "export function adjust(\n x\n",
+        ] {
+            assert!(!multiline_function_export(header.as_bytes(), "adjust"), "{header}");
+        }
+    }
+
     #[test]
     fn bounded_multiline_import_requires_exact_literal_and_single_original_binding() {
         for source in [
