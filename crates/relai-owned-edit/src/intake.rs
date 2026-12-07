@@ -3,8 +3,8 @@
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
-pub(crate) type Sha256Bytes = [u8; 32];
-pub(crate) const NAME: &str = "relai_edit";
+pub type Sha256Bytes = [u8; 32];
+const NAME: &str = "relai_edit";
 const MAX_PATH_BYTES: usize = 512;
 const MAX_FILE_BYTES: usize = 512 * 1024;
 const MAX_TEXT_BYTES: usize = 50_000;
@@ -12,7 +12,7 @@ const PLANNER_REASON: &str =
     "exact replacement input provided without content — routing to deterministic text replacement";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Phase {
+pub enum Phase {
     Preview,
     Apply,
 }
@@ -20,7 +20,7 @@ pub(crate) enum Phase {
 /// Server-owned claims supplied only after the launch writer authenticated
 /// explicit consent, target/parent/index custody and freshness. Not serde,
 /// not constructible from the MCP request, and not itself a filesystem grant.
-pub(crate) struct TrustedOneLeaf<'a> {
+pub struct TrustedOneLeaf<'a> {
     pub workspace: &'a str,
     pub path: &'a str,
     pub expected_sha256: Sha256Bytes,
@@ -33,7 +33,7 @@ pub(crate) struct TrustedOneLeaf<'a> {
 
 /// Once validated, the writer can take these exact references; it still
 /// independently rechecks the owning lease and returns the actual outcome.
-pub(crate) struct Admitted<'a> {
+pub struct Admitted<'a> {
     workspace: &'a str,
     path: &'a str,
     phase: Phase,
@@ -43,14 +43,14 @@ pub(crate) struct Admitted<'a> {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct EditUnavailable;
+pub struct EditUnavailable;
 
 impl EditUnavailable {
-    pub(crate) fn message(self) -> &'static str {
+    fn message(self) -> &'static str {
         "Exact edit unavailable."
     }
 
-    pub(crate) fn payload(self) -> Value {
+    pub fn payload(self) -> Value {
         json!({"ok":false,"mutationEffect":"none","changedFiles":[],"error":self.message()})
     }
 }
@@ -70,15 +70,15 @@ fn hex(bytes: Sha256Bytes) -> String {
 }
 
 fn valid_owner_binding(owner: &TrustedOneLeaf<'_>) -> bool {
-    crate::workspace_profile_resource::eligible_alias(owner.workspace)
+    relai_read_action::eligible_resource_alias(owner.workspace)
         && owner.path.len() <= MAX_PATH_BYTES
-        && crate::released_read::ordinary_navigation_label(owner.path)
+        && relai_read_action::ordinary_navigation_label(owner.path)
         && owner.path.split('/').all(|part| !part.starts_with('.'))
 }
 
 /// Release accepts omitted dryRun as Apply in its broad grammar; the caller
 /// must still supply a presently applicable owner, including for Preview.
-pub(crate) fn admit<'a>(
+pub fn admit<'a>(
     args: &'a Value,
     owner: Option<&TrustedOneLeaf<'a>>,
 ) -> Result<Admitted<'a>, EditUnavailable> {
@@ -135,13 +135,13 @@ pub(crate) fn admit<'a>(
 /// In-memory projection of a trusted pinned leaf snapshot, not an I/O
 /// abstraction. The existing writer must independently verify the handle,
 /// current identity, kernel mode, byte stability and protected content.
-pub(crate) struct ObservedLeaf<'a> {
+pub struct ObservedLeaf<'a> {
     pub bytes: &'a [u8],
     pub mode: u32,
     pub nlink: u64,
 }
 
-pub(crate) struct Planned<'a> {
+pub struct Planned<'a> {
     admitted: Admitted<'a>,
     after_sha256: Sha256Bytes,
     after_bytes: usize,
@@ -150,14 +150,14 @@ pub(crate) struct Planned<'a> {
 }
 
 impl<'a> Admitted<'a> {
-    pub(crate) fn workspace(&self) -> &'a str { self.workspace }
-    pub(crate) fn path(&self) -> &'a str { self.path }
-    pub(crate) fn phase(&self) -> Phase { self.phase }
-    pub(crate) fn expected_sha256(&self) -> Sha256Bytes { self.expected_sha256 }
-    pub(crate) fn old_text(&self) -> &'a str { self.old_text }
-    pub(crate) fn new_text(&self) -> &'a str { self.new_text }
+    pub fn workspace(&self) -> &'a str { self.workspace }
+    pub fn path(&self) -> &'a str { self.path }
+    pub fn phase(&self) -> Phase { self.phase }
+    pub fn expected_sha256(&self) -> Sha256Bytes { self.expected_sha256 }
+    pub fn old_text(&self) -> &'a str { self.old_text }
+    pub fn new_text(&self) -> &'a str { self.new_text }
 
-    pub(crate) fn prepare(self, leaf: ObservedLeaf<'_>) -> Result<Planned<'a>, EditUnavailable> {
+    pub fn prepare(self, leaf: ObservedLeaf<'_>) -> Result<Planned<'a>, EditUnavailable> {
         if leaf.mode & 0o170000 != 0o100000
             || leaf.mode & 0o7111 != 0
             || leaf.nlink != 1
@@ -177,7 +177,7 @@ impl<'a> Admitted<'a> {
         }
         // Never pass occurrence to the planner, so even explicit 1 cannot
         // select a winner from multiple matches.
-        let (receipt, next) = crate::edit_plan::plan(&json!({
+        let (receipt, next) = crate::plan::plan(&json!({
             "content": initial,
             "expectedSha256": hex(self.expected_sha256),
             "replacements":[{"oldText":self.old_text,"newText":self.new_text}]
@@ -202,7 +202,7 @@ impl<'a> Admitted<'a> {
 /// Passed only by the real writer after effect/current-slot reconciliation.
 /// This type deliberately has no Journaled or stock successful Apply arm.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum FileOutcome {
+pub enum FileOutcome {
     RejectedBeforeAttempt,
     NoWrite { current_sha256: Sha256Bytes, current_bytes: usize },
     VerifiedFileOnly { current_sha256: Sha256Bytes, current_bytes: usize },
@@ -210,15 +210,15 @@ pub(crate) enum FileOutcome {
 }
 
 impl<'a> Planned<'a> {
-    pub(crate) fn request(&self) -> &Admitted<'a> { &self.admitted }
-    pub(crate) fn after_sha256(&self) -> Sha256Bytes { self.after_sha256 }
-    pub(crate) fn after_bytes(&self) -> usize { self.after_bytes }
-    pub(crate) fn changed(&self) -> bool { self.changed }
+    pub fn request(&self) -> &Admitted<'a> { &self.admitted }
+    pub fn after_sha256(&self) -> Sha256Bytes { self.after_sha256 }
+    pub fn after_bytes(&self) -> usize { self.after_bytes }
+    pub fn changed(&self) -> bool { self.changed }
 
     /// A dry run never needed a journal at this tagged shape. The passed ID
     /// is a real server-generated request correlation, not a user argument or
     /// approval token. No proposal bytes, match positions, or content returned.
-    pub(crate) fn preview(&self, operation_id: &str) -> Result<Value, EditUnavailable> {
+    pub fn preview(&self, operation_id: &str) -> Result<Value, EditUnavailable> {
         if self.admitted.phase != Phase::Preview || !valid_operation_id(operation_id) {
             return Err(EditUnavailable);
         }
@@ -234,10 +234,11 @@ impl<'a> Planned<'a> {
     /// Successful Apply only from the private verified journal path. Its stock
     /// edit fields reflect actual bytes; additional receipt is not a stock
     /// persisted task, restart decision, or Git/recovery capability.
-    pub(crate) fn journaled_apply(&self, id:&str, actual_old:Sha256Bytes,
-         actual_new:Sha256Bytes, actual_bytes:usize, receipt:crate::managed_edit_receipt::DurableApply)->Value {
+    pub fn journaled_apply(&self, id:&str, actual_old:Sha256Bytes,
+         actual_new:Sha256Bytes, actual_bytes:usize, receipt:crate::journal::DurableApply)->Value {
         if self.admitted.phase != Phase::Apply || !valid_operation_id(id) || !self.changed
-           || actual_old!=self.admitted.expected_sha256 || actual_new!=self.after_sha256 || actual_bytes!=self.after_bytes {
+           || actual_old!=self.admitted.expected_sha256 || actual_new!=self.after_sha256 || actual_bytes!=self.after_bytes
+           || !receipt.confirms(id, self.admitted.workspace, self.admitted.path, actual_old, actual_new, actual_bytes) {
             return self.apply_effect(FileOutcome::UnknownAfterAttempt);
         }
         json!({
@@ -253,7 +254,7 @@ impl<'a> Planned<'a> {
     /// Publish no stock success until a genuine durable journal exists.
     /// Report only a confirmed file-only effect, confirmed no-write, or
     /// uncertainty. A generic pre-attempt refusal contains no target data.
-    pub(crate) fn apply_effect(&self, outcome: FileOutcome) -> Value {
+    pub fn apply_effect(&self, outcome: FileOutcome) -> Value {
         if self.admitted.phase != Phase::Apply {
             return EditUnavailable.payload();
         }
@@ -304,7 +305,7 @@ fn valid_operation_id(value: &str) -> bool {
 
 /// Bounded schema for an already authenticated owner. Do not register this
 /// on an ordinary read or Work scope. Presence alone never grants permission.
-pub(crate) fn tool(owner: Option<&TrustedOneLeaf<'_>>) -> Option<Value> {
+pub fn tool(owner: Option<&TrustedOneLeaf<'_>>) -> Option<Value> {
     let _ = owner.filter(|scope| valid_owner_binding(scope))?;
     Some(json!({
         "name":NAME,"title":"Edit Local Workspace",
@@ -326,5 +327,4 @@ pub(crate) fn tool(owner: Option<&TrustedOneLeaf<'_>>) -> Option<Value> {
 }
 
 #[cfg(test)]
-#[path = "released_exact_edit_intake_tests.rs"]
 mod tests;

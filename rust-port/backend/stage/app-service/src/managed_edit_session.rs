@@ -3,9 +3,9 @@
 #![cfg(target_os = "linux")]
 
 use crate::managed_edit_scope::ManagedScope;
-use crate::managed_edit_receipt::{ApplyRecord, ReceiptSink};
+use relai_owned_edit::journal::{ApplyRecord, ReceiptSink};
 use crate::owner_intake::{Direction, IssuedEdit, OwnerEditConnection};
-use crate::released_exact_edit_intake::{
+use relai_owned_edit::intake::{
     self as intake, EditUnavailable, FileOutcome, ObservedLeaf, TrustedOneLeaf,
 };
 use crate::released_owned_exact_edit::{

@@ -784,6 +784,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "relai-owned-edit"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "relai-exact-replace",
+ "relai-read-action",
+ "rustix",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "relai-process-records"
 version = "0.1.0"
 
@@ -839,6 +851,7 @@ dependencies = [
  "relai-frontend",
  "relai-git-system-probe",
  "relai-mcp",
+ "relai-owned-edit",
  "relai-process-records",
  "relai-read-action",
  "relai-review-presentation",

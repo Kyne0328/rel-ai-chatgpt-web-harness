@@ -44,29 +44,49 @@ fn hex(src: &[u8]) -> String {
     out
 }
 
-pub(crate) struct ReceiptSink {
+pub struct ReceiptSink {
     dir: File,
     pin: (u64, u64),
     sibling_parent: (u64, u64),
     approved_root: (u64, u64),
 }
 
-pub(crate) struct ApplyRecord<'a> {
-    pub(crate) op: &'a str,
-    pub(crate) workspace: &'a str,
-    pub(crate) leaf: &'a str,
-    pub(crate) direction: &'a str,
-    pub(crate) old: [u8; 32],
-    pub(crate) new: [u8; 32],
-    pub(crate) bytes: usize,
+pub struct ApplyRecord<'a> {
+    pub op: &'a str,
+    pub workspace: &'a str,
+    pub leaf: &'a str,
+    pub direction: &'a str,
+    pub old: [u8; 32],
+    pub new: [u8; 32],
+    pub bytes: usize,
 }
 
-pub(crate) struct DurableApply {
+pub struct DurableApply {
     pub(crate) sha256: String,
+    op: String,
+    workspace: String,
+    leaf: String,
+    old: [u8; 32],
+    new: [u8; 32],
+    bytes: usize,
+}
+
+impl DurableApply {
+    /// A successful receipt cannot be reused to confirm another request.
+    pub(crate) fn confirms(
+        &self, op: &str, workspace: &str, leaf: &str, old: [u8; 32], new: [u8; 32], bytes: usize,
+    ) -> bool {
+        self.op == op
+            && self.workspace == workspace
+            && self.leaf == leaf
+            && self.old == old
+            && self.new == new
+            && self.bytes == bytes
+    }
 }
 
 impl ReceiptSink {
-    pub(crate) fn bind(dir: File, root: &File) -> R<Self> {
+    pub fn bind(dir: File, root: &File) -> R<Self> {
         let dm = meta(&dir)?;
         let rm = meta(root)?;
         let parent_d = parent(&dir)?;
@@ -107,7 +127,7 @@ impl ReceiptSink {
         }
     }
 
-    pub(crate) fn record(&self, root: &File, a: ApplyRecord<'_>) -> R<DurableApply> {
+    pub fn record(&self, root: &File, a: ApplyRecord<'_>) -> R<DurableApply> {
         self.check(root)?;
         let tail = a.op.strip_prefix("op_").ok_or(())?;
         if !(14..=29).contains(&tail.len())
@@ -178,6 +198,43 @@ impl ReceiptSink {
         self.dir.sync_all().map_err(|_| ())?;
         self.check(root)?;
         let receipt_sha: [u8; 32] = Sha256::digest(&actual).into();
-        Ok(DurableApply { sha256: hex(&receipt_sha) })
+        Ok(DurableApply {
+            sha256: hex(&receipt_sha),
+            op: a.op.to_owned(),
+            workspace: a.workspace.to_owned(),
+            leaf: a.leaf.to_owned(),
+            old: a.old,
+            new: a.new,
+            bytes: a.bytes,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DurableApply;
+
+    #[test]
+    fn a_durable_proof_confirms_only_its_exact_result() {
+        let receipt = DurableApply {
+            sha256: "fixture-receipt".into(),
+            op: "op_fixture_0123456789ab".into(),
+            workspace: "fixture".into(),
+            leaf: "note.txt".into(),
+            old: [1; 32],
+            new: [2; 32],
+            bytes: 42,
+        };
+        let binds = |op, workspace, leaf, old, new, bytes| {
+            receipt.confirms(op, workspace, leaf, old, new, bytes)
+        };
+        let op = "op_fixture_0123456789ab";
+        assert!(binds(op, "fixture", "note.txt", [1; 32], [2; 32], 42));
+        assert!(!binds("op_other_0123456789ab", "fixture", "note.txt", [1; 32], [2; 32], 42));
+        assert!(!binds(op, "other", "note.txt", [1; 32], [2; 32], 42));
+        assert!(!binds(op, "fixture", "other.txt", [1; 32], [2; 32], 42));
+        assert!(!binds(op, "fixture", "note.txt", [2; 32], [2; 32], 42));
+        assert!(!binds(op, "fixture", "note.txt", [1; 32], [1; 32], 42));
+        assert!(!binds(op, "fixture", "note.txt", [1; 32], [2; 32], 41));
     }
 }

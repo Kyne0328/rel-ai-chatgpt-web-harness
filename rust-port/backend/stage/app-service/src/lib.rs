@@ -67,7 +67,7 @@ pub mod setup_http;
 #[cfg(unix)]
 pub mod history_retention;
 
-pub mod edit_plan;
+pub use relai_owned_edit::plan as edit_plan;
 
 #[cfg(unix)]
 pub mod history_report;
@@ -252,13 +252,7 @@ mod released_owned_exact_edit;
 use relai_git_system_probe::tracked_index as managed_tracked_index;
 
 #[cfg(target_os = "linux")]
-mod released_exact_edit_intake;
-
-#[cfg(target_os = "linux")]
 pub mod owned_edit_stdio;
-
-#[cfg(target_os = "linux")]
-mod managed_edit_receipt;
 
 #[cfg(target_os = "linux")]
 mod owner_review_admission;
