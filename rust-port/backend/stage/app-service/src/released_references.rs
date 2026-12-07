@@ -329,6 +329,61 @@ fn literal_callback_receiver(function: &ItemFn, source: &str, selected: &str) ->
         .then_some(helper)
 }
 
+// Admit one plainly spelled local enum dispatcher, not general pattern or
+// name resolution. Every arm must select a distinct explicitly listed unit variant.
+struct EnumDispatch {
+    enum_name: String,
+    function: String,
+    input: String,
+    variants: BTreeSet<String>,
+}
+
+fn enum_dispatch(file: &syn::File, source: &str, selected: &str) -> Option<EnumDispatch> {
+    let mut declarations = file.items.iter().filter_map(|item| match item {
+        Item::Enum(item) => Some(item),
+        _ => None,
+    });
+    let item = declarations.next()?;
+    let enum_name = item.ident.to_string();
+    if declarations.next().is_some()
+        || !item.attrs.is_empty()
+        || !plain_query(&enum_name)
+        || enum_name == selected
+        || item.variants.len() < 2
+        || !unit_variant_enum(item, source.get(item.span().byte_range())?, &["", "pub ", "pub(crate) "])
+    {
+        return None;
+    }
+    let mut dispatchers = file.items.iter().filter_map(|item| {
+        let Item::Fn(function) = item else { return None };
+        let name = function.sig.ident.to_string();
+        if name == selected || name == enum_name || function.sig.inputs.len() != 1
+            || !matches!(function.block.stmts.as_slice(), [Stmt::Expr(Expr::Match(_), _)])
+        {
+            return None;
+        }
+        let syn::FnArg::Typed(arg) = function.sig.inputs.first()? else { return None };
+        let Pat::Ident(bind) = arg.pat.as_ref() else { return None };
+        let input = bind.ident.to_string();
+        (plain_query(&input)
+            && input != selected
+            && input != name
+            && input != enum_name
+            && source.get(arg.span().byte_range())? == format!("{input}: {enum_name}"))
+            .then_some((name, input))
+    });
+    let (function, input) = dispatchers.next()?;
+    if dispatchers.next().is_some() {
+        return None;
+    }
+    Some(EnumDispatch {
+        enum_name,
+        function,
+        input,
+        variants: item.variants.iter().map(|v| v.ident.to_string()).collect(),
+    })
+}
+
 struct Inspect<'a> {
     source: Source<'a>,
     symbol: &'a str,
@@ -555,6 +610,47 @@ impl Inspect<'_> {
         Some(())
     }
 
+    fn dispatch_body(&mut self, item: &ItemFn, dispatch: &EnumDispatch) -> Option<()> {
+        let [Stmt::Expr(Expr::Match(branches), _)] = item.block.stmts.as_slice() else { return None };
+        let Expr::Path(input) = branches.expr.as_ref() else { return None };
+        if !branches.attrs.is_empty()
+            || !input.attrs.is_empty()
+            || input.qself.is_some()
+            || !simple_ident(&input.path).is_some_and(|name| name == &dispatch.input)
+            || branches.arms.len() != dispatch.variants.len()
+        {
+            return None;
+        }
+        self.remaining = self.remaining.checked_sub(2)?;
+        let mut seen = BTreeSet::new();
+        for arm in &branches.arms {
+            // Pinned Syn represents guard syntax as Pat::Guard, not Pat::Path.
+            let Pat::Path(pattern) = &arm.pat else { return None };
+            let path = self.source.text.get(pattern.path.span().byte_range())?;
+            let (owner, variant) = path.split_once("::")?;
+            if !arm.attrs.is_empty()
+                || !pattern.attrs.is_empty()
+                || pattern.qself.is_some()
+                || owner != dispatch.enum_name
+                || !dispatch.variants.contains(variant)
+                || !seen.insert(variant)
+            {
+                return None;
+            }
+            self.remaining = self.remaining.checked_sub(1)?;
+            let expression = match arm.body.as_ref() {
+                Expr::Block(block) if block.attrs.is_empty() && block.label.is_none() =>
+                    match block.block.stmts.as_slice() {
+                        [Stmt::Expr(expression, _)] => expression,
+                        _ => return None,
+                    },
+                other => other,
+            };
+            self.expression(expression, 1)?;
+        }
+        Some(())
+    }
+
     fn body(&mut self, item: &ItemFn) -> Option<()> {
         let statements = &item.block.stmts;
         let local_navigation = matches!(self.mode, ObservationMode::LocalDefinition | ObservationMode::LocalReferences);
@@ -766,6 +862,9 @@ fn supported_file(source: &str, symbol: &str, mode: ObservationMode) -> Option<I
     } else {
         None
     };
+    let dispatch = matches!(mode, ObservationMode::LocalDefinition | ObservationMode::LocalReferences)
+        .then(|| enum_dispatch(&file, source, symbol))
+        .flatten();
     let mut inspection = Inspect {
         source: Source::new(source),
         symbol,
@@ -787,6 +886,12 @@ fn supported_file(source: &str, symbol: &str, mode: ObservationMode) -> Option<I
     for item in &file.items {
         let function = match item {
             Item::Fn(function) => function,
+            Item::Enum(item) if dispatch.is_some() => {
+                if !names.insert(item.ident.to_string()) {
+                    return None;
+                }
+                continue;
+            }
             Item::Const(constant) if matches!(mode, ObservationMode::LocalDefinition | ObservationMode::LocalHover | ObservationMode::LocalReferences | ObservationMode::LocalTrace)
                     && !has_companion_const => {
                 let name = literal_companion_const(constant, source)?;
@@ -831,7 +936,8 @@ fn supported_file(source: &str, symbol: &str, mode: ObservationMode) -> Option<I
             || sig.generics.where_clause.is_some()
             || !(sig.inputs.is_empty()
                 || (sig.ident == symbol && selected_parameter.is_some())
-                || inspection.callback_receiver.as_deref().is_some_and(|name| sig.ident == name))
+                || inspection.callback_receiver.as_deref().is_some_and(|name| sig.ident == name)
+                || dispatch.as_ref().is_some_and(|shape| sig.ident == shape.function))
         {
             return None;
         }
@@ -864,7 +970,11 @@ fn supported_file(source: &str, symbol: &str, mode: ObservationMode) -> Option<I
                 });
             }
         }
-        inspection.body(function)?;
+        if let Some(shape) = dispatch.as_ref().filter(|shape| sig.ident == shape.function) {
+            inspection.dispatch_body(function, shape)?;
+        } else {
+            inspection.body(function)?;
+        }
     }
     // SQLite packages the release's occurrence-walk insertion order as the
     // same-line tiebreak; call walk is forward, identifier walk is reverse.

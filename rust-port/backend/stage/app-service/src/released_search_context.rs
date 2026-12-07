@@ -106,26 +106,11 @@ pub(crate) fn single_auto_tool(mut base: Value, exact_context_batch: bool) -> Va
     base["inputSchema"] = json!({"type":"object","additionalProperties":false,
         "properties":props,"oneOf":[existing,automatic,inferred_context]});
     if exact_context_batch {
-        let mut batch = base["inputSchema"]["oneOf"][1]["properties"].clone();
-        let fields = batch.as_object_mut().expect("known sole search fields");
-        for name in ["pattern"] {
-            fields.remove(name);
-        }
-        batch["mode"] = json!({"type":"string","const":"context"});
-        batch["queries"] = json!({"type":"array","minItems":1,"maxItems":MAX_CONTEXT_BATCH_TERMS,
-            "items":{"type":"string","minLength":1,"maxLength":1000}});
-        batch["action"] = json!({"type":"string","const":"text"});
-        batch["maxResults"] = json!({"type":"integer","minimum":1,"maximum":200});
-        batch["maxBytes"] = json!({"type":"integer","minimum":1000,"maximum":393216});
-        batch["ignoreCase"] = json!({"type":"boolean"});
+        let fields = base["inputSchema"]["oneOf"][1]["properties"].clone();
         base["inputSchema"]["oneOf"]
             .as_array_mut()
             .expect("known schema branches")
-            .push(json!({"type":"object","additionalProperties":false,
-                "required":["workspace","action","fixed","mode","glob","queries"],
-                "properties":batch,
-                "allOf":[{"if":{"required":["ignoreCase"],"properties":{"ignoreCase":{"const":true}}},
-                    "then":{"properties":{"queries":{"items":{"pattern":r"^[ -~]+$"}}}}}]}));
+            .push(grouped_batch_schema(fields, false));
         if let Some(description) = base["description"].as_str() {
             base["description"] = json!(format!(
                 "{description} Explicit grouped context accepts one to eight fixed queries with the exact sole portable label. Duplicate literals retain their first occurrence. All queries share one held snapshot and the caller may set smaller shared result and context-byte limits."
@@ -138,6 +123,30 @@ pub(crate) fn single_auto_tool(mut base: Value, exact_context_batch: bool) -> Va
         ));
     }
     base
+}
+
+fn grouped_batch_schema(mut fields: Value, pair: bool) -> Value {
+    fields
+        .as_object_mut()
+        .expect("known search fields")
+        .remove("pattern");
+    fields["mode"] = json!({"type":"string","const":"context"});
+    fields["queries"] = json!({"type":"array","minItems":1,"maxItems":MAX_CONTEXT_BATCH_TERMS,
+        "items":{"type":"string","minLength":1,"maxLength":1000}});
+    fields["action"] = json!({"type":"string","const":"text"});
+    fields["maxResults"] = json!({"type":"integer","minimum":1,"maximum":200});
+    fields["maxBytes"] = json!({"type":"integer","minimum":1000,"maximum":393216});
+    fields["ignoreCase"] = json!({"type":"boolean"});
+    if pair {
+        fields["glob"]["pattern"] = json!(r"^[A-Za-z0-9_. -]+(/[A-Za-z0-9_. -]+)*$");
+        fields["glob"]["description"] =
+            json!("The exact portable label of one member of the two-file grant.");
+    }
+    json!({"type":"object","additionalProperties":false,
+        "required":["workspace","action","fixed","mode","glob","queries"],
+        "properties":fields,
+        "allOf":[{"if":{"required":["ignoreCase"],"properties":{"ignoreCase":{"const":true}}},
+            "then":{"properties":{"queries":{"items":{"pattern":r"^[ -~]+$"}}}}}]})
 }
 
 pub(crate) fn single_auto_available(path: &str) -> bool {
@@ -200,6 +209,7 @@ pub(crate) fn multi_tool(mut base: Value, exact_pair: bool) -> Value {
             "Optional exact granted file label or literal directory prefix ending in /** that selects exactly one of the two stored labels; omitted selects both."
         );
         branches.push(folded);
+        let pair_batch = grouped_batch_schema(context["properties"].clone(), true);
         let mut inferred = context;
         inferred["required"] = json!(["workspace", "pattern", "fixed"]);
         inferred["properties"]
@@ -248,6 +258,7 @@ pub(crate) fn multi_tool(mut base: Value, exact_pair: bool) -> Value {
             .remove("allOf");
         branches.push(inferred_folded);
         branches.push(folded_auto);
+        branches.push(pair_batch);
     }
     let mut combined = compact["properties"].clone();
     for (k, v) in props.as_object().expect("known context properties") {
@@ -273,7 +284,7 @@ pub(crate) fn multi_tool(mut base: Value, exact_pair: bool) -> Value {
     if exact_pair && let Some(description) = base["description"].as_str() {
         let description = description.replace("Above 20 or ambiguous results, choose explicit compact/context or narrow the search.", "Use explicit compact/context or narrow the search when automatic context is unsupported.");
         base["description"] = json!(format!(
-            "{description} With exactly two ordinary grants, omitting mode while giving a context option selects the same grouped context; omit glob, use one exact granted label, or use a literal directory prefix ending in /** that selects exactly one of the two stored labels. Explicit mode:context also supports ignoreCase:true when the fixed pattern is printable ASCII and every selected file is entirely ASCII. A single exact member may also contain non-ASCII UTF-8 text whose case mappings stay non-ASCII. It preserves source case and accepts the same strict prefix filter that selects exactly one stored label. With that strict folded folder filter, a nonblank literal may contain a horizontal tab. With a context option, an omitted mode can select ASCII case-insensitive grouped context across the exact pair, one exact member, or one member selected by a strict folder prefix. Inferred folded patterns must be printable ASCII. For one exact member label, explicit mode:auto and ignoreCase:true can also return focused context for up to 20 fully observed ASCII hits, or a compact no-hit response. With exactly two ordinary grants, explicit mode:auto without glob and an integer maxResults from 21 through 100 supports 21–100 fully observed matches in the moderate tier. Request an integer maxResults from 101 through 200 to additionally support up to 200 fully observed matches in the broad tier."
+            "{description} With exactly two ordinary grants, omitting mode while giving a context option selects the same grouped context; omit glob, use one exact granted label, or use a literal directory prefix ending in /** that selects exactly one of the two stored labels. Explicit mode:context also supports ignoreCase:true when the fixed pattern is printable ASCII and every selected file is entirely ASCII. A single exact member may also contain non-ASCII UTF-8 text whose case mappings stay non-ASCII. It preserves source case and accepts the same strict prefix filter that selects exactly one stored label. With that strict folded folder filter, a nonblank literal may contain a horizontal tab. With a context option, an omitted mode can select ASCII case-insensitive grouped context across the exact pair, one exact member, or one member selected by a strict folder prefix. Inferred folded patterns must be printable ASCII. For one exact member label, explicit mode:auto and ignoreCase:true can also return focused context for up to 20 fully observed ASCII hits, or a compact no-hit response. With exactly two ordinary grants, explicit mode:auto without glob and an integer maxResults from 21 through 100 supports 21–100 fully observed matches in the moderate tier. Request an integer maxResults from 101 through 200 to additionally support up to 200 fully observed matches in the broad tier. A fixed grouped query batch is available for one explicitly named portable member of the pair, using only that file."
         ));
     }
     base
@@ -510,6 +521,28 @@ pub(crate) fn call(
         inferred_context_request(args),
         |_| read.take().expect("one admitted exact file")(),
     )
+}
+
+pub(crate) fn exact_pair_batch_path<'a>(
+    args: &Map<String, Value>,
+    granted: &'a BTreeSet<String>,
+) -> Option<&'a str> {
+    if granted.len() != 2
+        || !multi_available(granted)
+        || !granted
+            .iter()
+            .all(|path| crate::released_search_batch::portable(path))
+    {
+        return None;
+    }
+    let selector = args.get("glob").and_then(Value::as_str)?;
+    let member = granted.get(selector)?;
+    (granted
+        .iter()
+        .filter(|path| path.eq_ignore_ascii_case(selector))
+        .count()
+        == 1)
+        .then_some(member.as_str())
 }
 
 pub(crate) fn call_two_query_context(

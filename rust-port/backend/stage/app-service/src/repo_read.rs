@@ -332,7 +332,9 @@ impl ReadGrant {
             }
             if args.get("mode").and_then(Value::as_str) == Some("context") {
                 use crate::released_search_context as context;
-                let path = self.single_context_path().ok_or(released_search::REFUSED)?;
+                let path = self.single_context_path()
+                    .or_else(|| context::exact_pair_batch_path(args, &self.paths))
+                    .ok_or(released_search::REFUSED)?;
                 return context::call_two_query_context(args, &self.alias, path, || {
                     linux::with_stable_read(&self.root, path, context::MAX_FILE_BYTES, |reader, len| {
                         let mut bytes = vec![0; len as usize];

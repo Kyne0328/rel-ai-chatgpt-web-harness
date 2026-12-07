@@ -21,7 +21,7 @@ pub(crate) fn tool(base: Value) -> Value {
 pub(crate) fn typescript_tool(base: Value) -> Value {
     related_tool(
         base,
-        "related: locate a plain exported function with explicit primitive TypeScript types in a first-line or bounded multiline header (async functions require a literal Promise of a primitive or void return annotation), a first-line const arrow function with the same explicit primitive types, an explicitly typed integer or boolean const, or a bounded plain enum, and its matching named import from the exact sibling .ts file, either on the first line or in one bounded multiline statement with at most four one-per-line value names. A first-line exported primitive type alias or a bounded plain interface with primitive fields also supports an exact first-line named type-only import, including an explicitly type-only name in a list of up to four type or value bindings. Conventional capitalized names are supported for this interface workflow. Returns only the two file and line locations, without signatures, snippets, module resolution, or execution.",
+        "related: locate a plain exported function with explicit primitive TypeScript types in a first-line or bounded multiline header (async functions require a literal Promise of a primitive or void return annotation), a first-line const arrow function with the same explicit primitive types, an explicitly typed integer or boolean const, or a bounded plain enum, and its matching named import from the exact sibling .ts file, either on the first line or in one bounded multiline statement with at most four one-per-line value names. A first-line named default function with the same explicit types and an exact same-name default import is also supported. A first-line exported primitive type alias or a bounded plain interface with primitive fields also supports an exact first-line named type-only import, including an explicitly type-only name in a list of up to four type or value bindings. Conventional capitalized names are supported for this interface workflow. Returns only the two file and line locations, without signatures, snippets, module resolution, or execution.",
         true,
     )
 }
@@ -450,6 +450,30 @@ fn typescript_enum_declaration(prefix: &[u8], symbol: &str) -> bool {
     false
 }
 
+fn typescript_default_function_import_line(
+    declaration: &[u8],
+    importer: &[u8],
+    target_leaf: &str,
+    symbol: &str,
+) -> Option<u32> {
+    let signature = trimmed(declaration)?.strip_prefix("export default ")?;
+    let proof = format!("export {signature}");
+    typescript_function_header(proof.as_bytes(), symbol)?;
+
+    let statement = trimmed(importer)?.strip_prefix("import")?;
+    if !statement.starts_with([' ', '\t']) {
+        return None;
+    }
+    let tail = statement.trim_start_matches([' ', '\t']).strip_prefix(symbol)?;
+    if !tail.starts_with([' ', '\t']) {
+        return None;
+    }
+    // Only the exact default/local name is evidence here; never follow
+    // aliases or derive a path, and do not copy any source into the result.
+    let named = format!("import {{ {symbol} }}{tail}");
+    (pair::named_literal(named.as_bytes(), target_leaf) == Some(symbol)).then_some(1)
+}
+
 fn typescript_primitive_type_alias(bytes: &[u8], symbol: &str) -> bool {
     let Some(types) = trimmed(bytes)
         .and_then(|line| line.strip_prefix("export type "))
@@ -632,11 +656,13 @@ pub(crate) fn call(
             (query(symbol) && (typescript_declaration_header(a_header, symbol) || typescript_multiline_export(&a_prefix, symbol)
                 || typescript_enum_declaration(&a_prefix, symbol)))
                 .then(|| typescript_import_line(&b_prefix, pair::names(a).1, symbol)).flatten()
+                .or_else(|| query(symbol).then(|| typescript_default_function_import_line(a_header, b_header, pair::names(a).1, symbol)).flatten())
                 .or_else(|| query(symbol).then(|| typescript_primitive_alias_import_line(a_header, b_header, pair::names(a).1, symbol)).flatten())
                 .or_else(|| typescript_interface_import_line(&a_prefix, b_header, pair::names(a).1, symbol)),
             (query(symbol) && (typescript_declaration_header(b_header, symbol) || typescript_multiline_export(&b_prefix, symbol)
                 || typescript_enum_declaration(&b_prefix, symbol)))
                 .then(|| typescript_import_line(&a_prefix, pair::names(b).1, symbol)).flatten()
+                .or_else(|| query(symbol).then(|| typescript_default_function_import_line(b_header, a_header, pair::names(b).1, symbol)).flatten())
                 .or_else(|| query(symbol).then(|| typescript_primitive_alias_import_line(b_header, a_header, pair::names(b).1, symbol)).flatten())
                 .or_else(|| typescript_interface_import_line(&b_prefix, a_header, pair::names(b).1, symbol)),
         ) {
@@ -817,6 +843,35 @@ mod tests {
             "export async function pigment(\n  colour: number\n): Promise<Color> {",
         ] {
             assert!(!typescript_multiline_export(text.as_bytes(), "pigment"), "{text}");
+        }
+    }
+
+    #[test]
+    fn typescript_default_related_requires_same_named_default_and_exact_literal() {
+        let sync = b"export default function pigment(shade: number): number {";
+        let asynchronous = b"export default async function pigment(): Promise<void> {";
+        let named = b"import pigment from './palette.ts';";
+        assert_eq!(typescript_default_function_import_line(sync, named, "palette.ts", "pigment"), Some(1));
+        assert_eq!(typescript_default_function_import_line(asynchronous, named, "palette.ts", "pigment"), Some(1));
+        for import in [
+            "import shade from './palette.ts';",
+            "import pigment2 from './palette.ts';",
+            "import type pigment from './palette.ts';",
+            "import { pigment } from './palette.ts';",
+            "import pigment, { shade } from './palette.ts';",
+            "import pigment from './other.ts';",
+            "import pigment from './palette.ts'",
+        ] {
+            assert_eq!(typescript_default_function_import_line(sync, import.as_bytes(), "palette.ts", "pigment"), None, "{import}");
+        }
+        for export in [
+            "export function pigment(shade: number): number {",
+            "export default function (shade: number): number {",
+            "export default function pigment(shade: number): number { return shade; }",
+            "export default async function pigment(): number {",
+            "export default function pigment(shade: Other): number {",
+        ] {
+            assert_eq!(typescript_default_function_import_line(export.as_bytes(), named, "palette.ts", "pigment"), None, "{export}");
         }
     }
 
