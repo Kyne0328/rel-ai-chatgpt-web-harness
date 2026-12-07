@@ -4,7 +4,7 @@ use relai_mcp::{CAPS_KEY, INFO_KEY, VERSION_KEY, protocol};
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     os::unix::{
         fs::{PermissionsExt, symlink},
         net::UnixListener,
@@ -53,11 +53,22 @@ fn spawn(config: &Path, home: &Path, grant: Option<(&str, &[&str])>) -> Child {
 fn ask(child: &mut Child, output: &mut impl BufRead, message: Value) -> Value {
     writeln!(child.stdin.as_mut().unwrap(), "{message}").unwrap();
     let mut line = String::new();
-    assert_ne!(
-        output.read_line(&mut line).unwrap(),
-        0,
-        "stdio closed before reply"
-    );
+    if output.read_line(&mut line).unwrap() == 0 {
+        // The application only sees disposable config, paths and stdin in
+        // this test. Report its bounded diagnostic, not the environment.
+        child.stdin.take();
+        let mut stderr = Vec::new();
+        if let Some(pipe) = child.stderr.take() {
+            let _ = pipe.take(1024).read_to_end(&mut stderr);
+        }
+        let status = child.wait().unwrap();
+        panic!(
+            "native macOS fixture closed before reply: id={} method={}, status={status}, stderr={}",
+            message["id"],
+            message["method"],
+            String::from_utf8_lossy(&stderr).trim()
+        );
+    }
     let reply: Value = serde_json::from_str(&line).unwrap();
     assert_eq!(reply["id"], message["id"]);
     reply

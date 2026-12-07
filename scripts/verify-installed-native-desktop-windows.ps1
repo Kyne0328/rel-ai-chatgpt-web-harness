@@ -270,7 +270,109 @@ $utf8 = [Text.UTF8Encoding]::new($false)
 [IO.File]::WriteAllText((Join-Path $project 'ungranted.txt'), 'synthetic and not granted', $utf8)
 [IO.File]::WriteAllText($decoyFile, 'unrelated cwd decoy', $utf8)
 
+function Assert-InstalledDuplicateActivation($Primary, $Launch, $Root, $Labels) {
+    $Primary.Refresh()
+    $handle = $Primary.MainWindowHandle
+    if ($Primary.HasExited -or $handle -eq [IntPtr]::Zero -or
+        [RelaiInstalledWindow]::SingleVisibleWindow($Primary.Id) -ne $handle -or
+        [RelaiInstalledWindow]::IsIconic($handle) -or
+        -not [RelaiInstalledWindow]::ShowWindowAsync($handle, 6)) { # SW_MINIMIZE
+        throw 'Could not minimize the exact installed dashboard window.'
+    }
+    $deadline = [Diagnostics.Stopwatch]::StartNew()
+    while (-not [RelaiInstalledWindow]::IsIconic($handle) -or
+        [RelaiInstalledWindow]::GetForegroundWindow() -eq $handle) {
+        if ($Primary.HasExited -or $deadline.Elapsed.TotalSeconds -ge 3) {
+            throw 'The installed dashboard did not minimize and lose native focus.'
+        }
+        Start-Sleep -Milliseconds 50
+    }
+
+    # The documented WebView2 override is a second-process-only tripwire.
+    # The original process retains its verified default Known Folder profile.
+    $sentinel = Join-Path $Root 'unopened-duplicate-webview'
+    if (Test-Path -LiteralPath $sentinel) { throw 'Duplicate profile sentinel already exists.' }
+    $Launch.EnvironmentVariables['WEBVIEW2_USER_DATA_FOLDER'] = $sentinel
+    try { $duplicate = [Diagnostics.Process]::Start($Launch) }
+    finally { [void]$Launch.EnvironmentVariables.Remove('WEBVIEW2_USER_DATA_FOLDER') }
+    try {
+        $restored = $false
+        $deadline.Restart()
+        while ($deadline.Elapsed.TotalSeconds -lt 8) {
+            if ($Primary.HasExited -or [RelaiInstalledWindow]::SingleVisibleWindow($Primary.Id) -ne $handle -or
+                (-not $duplicate.HasExited -and
+                 [RelaiInstalledWindow]::SingleVisibleWindow($duplicate.Id) -ne [IntPtr]::Zero)) {
+                throw 'Duplicate launch replaced or added an installed dashboard window.'
+            }
+            if (Test-Path -LiteralPath $sentinel) { throw 'Duplicate launch initialized a second WebView profile.' }
+            if ($duplicate.HasExited -and $duplicate.ExitCode -ne 0) { throw 'Duplicate installed executable did not exit normally.' }
+            if ($duplicate.HasExited -and -not [RelaiInstalledWindow]::IsIconic($handle) -and
+                [RelaiInstalledWindow]::GetForegroundWindow() -eq $handle) {
+                $restored = $true
+                break
+            }
+            Start-Sleep -Milliseconds 50
+        }
+        if (-not $restored) { throw 'The duplicate did not exit and focus the same restored installed window.' }
+        $window = [System.Windows.Automation.AutomationElement]::FromHandle($handle)
+        if (-not $window -or $window.Current.ProcessId -ne $Primary.Id -or
+            @($Labels | Where-Object { -not (Test-VisibleName $window $_) }).Count -ne 0) {
+            throw 'The restored installed window lost its verified dashboard content.'
+        }
+        Write-Host 'RELAI_WINDOWS_INSTALLED_DUPLICATE=exit0 same-window focused no-second-profile'
+    } finally {
+        if (-not $duplicate.HasExited) { $duplicate.Kill(); [void]$duplicate.WaitForExit(5000) }
+        $duplicate.Dispose()
+    }
+}
+
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+public static class RelaiInstalledWindow {
+    private delegate bool WindowCallback(IntPtr window, IntPtr unused);
+
+    [DllImport("user32.dll")]
+    private static extern bool EnumWindows(WindowCallback callback, IntPtr unused);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr window);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr window, out uint owner);
+
+    [DllImport("user32.dll")]
+    public static extern bool ShowWindowAsync(IntPtr window, int command);
+
+    [DllImport("user32.dll")]
+    public static extern bool IsIconic(IntPtr window);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetForegroundWindow();
+
+    public static IntPtr SingleVisibleWindow(uint processId) {
+        IntPtr window = IntPtr.Zero;
+        bool complete = EnumWindows(delegate (IntPtr current, IntPtr unused) {
+            uint owner;
+            GetWindowThreadProcessId(current, out owner);
+            if (owner == processId && IsWindowVisible(current)) {
+                if (window != IntPtr.Zero) {
+                    window = new IntPtr(-1);
+                    return false;
+                }
+                window = current;
+            }
+            return true;
+        }, IntPtr.Zero);
+        if (!complete && window != new IntPtr(-1)) {
+            throw new InvalidOperationException("Could not enumerate test-owned windows.");
+        }
+        return window;
+    }
+}
+'@
 Invoke-InstallerProcess $installer
 $verificationFailure = $null
 try {
@@ -379,6 +481,7 @@ try {
             throw "The installed WebView2 profile exists, but UI Automation did not see the expected labels (owned window observed: $observedWindow; missing: $($missing -join ', '))."
         }
         Write-Host 'RELAI_WINDOWS_INSTALLED_UI_LABELS_VERIFIED=healthy projects=1'
+        Assert-InstalledDuplicateActivation $process $launch $homeDir $labels
         if (-not $process.CloseMainWindow() -or -not $process.WaitForExit(15000) -or $process.ExitCode -ne 0) {
             throw 'Installed app did not close normally through its Windows window.'
         }

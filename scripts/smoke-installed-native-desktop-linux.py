@@ -156,17 +156,114 @@ def wait_for_ui(pid, pidfd):
     raise RuntimeError("The installed WebView did not show the expected native configuration and project count.")
 
 
-def request_normal_close(pid, pidfd, env):
+def managed_windows(env):
+    rows = subprocess.check_output(["wmctrl", "-lp"], env=env, text=True, timeout=5).splitlines()
+    return [(int(parts[0], 16), int(parts[2])) for row in rows if (parts := row.split(maxsplit=4))
+            and len(parts) >= 4 and re.fullmatch(r"0x[0-9a-fA-F]+", parts[0]) and parts[2].isdigit()]
+
+
+def prove_duplicate_activation(pid, pidfd, env, home):
+    # Observe only the private Xvfb server already owned by this test. The
+    # server's ICCCM iconify and EWMH properties are independent of the app.
+    x11 = ctypes.CDLL("libX11.so.6")
+    p, u, i = ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int
+    for name, result, args in (
+        ("XOpenDisplay", p, [ctypes.c_char_p]),
+        ("XCloseDisplay", i, [p]),
+        ("XDefaultScreen", i, [p]),
+        ("XRootWindow", u, [p, i]),
+        ("XInternAtom", u, [p, ctypes.c_char_p, i]),
+        ("XIconifyWindow", i, [p, u, i]),
+        ("XFlush", i, [p]),
+        ("XFree", i, [p]),
+        ("XGetWindowProperty", i, [p, u, u, ctypes.c_long, ctypes.c_long, i, u,
+                                   ctypes.POINTER(u), ctypes.POINTER(i), ctypes.POINTER(u),
+                                   ctypes.POINTER(u), ctypes.POINTER(p)]),
+    ):
+        getattr(x11, name).restype = result
+        getattr(x11, name).argtypes = args
+    display = x11.XOpenDisplay(os.fsencode(env["DISPLAY"]))
+    require(display, "Could not observe the disposable X11 server.")
+    try:
+        windows = managed_windows(env)
+        require(len(windows) == 1 and windows[0][1] == pid and app_is_alive(pidfd),
+                "Expected exactly one test-owned window before the duplicate launch.")
+        original = windows[0][0]
+        screen = x11.XDefaultScreen(display)
+        root = x11.XRootWindow(display, screen)
+
+        def atom(name):
+            return x11.XInternAtom(display, name, 0)
+
+        active_atom, state_atom, hidden = map(atom, (b"_NET_ACTIVE_WINDOW", b"_NET_WM_STATE",
+                                                     b"_NET_WM_STATE_HIDDEN"))
+
+        def property32(window, name, expected_type):
+            actual, fmt, count, remaining, data = u(), i(), u(), u(), p()
+            status = x11.XGetWindowProperty(display, window, name, 0, 64, 0, expected_type,
+                                           ctypes.byref(actual), ctypes.byref(fmt), ctypes.byref(count),
+                                           ctypes.byref(remaining), ctypes.byref(data))
+            try:
+                require(status == 0 and remaining.value == 0
+                        and (actual.value == 0 or (actual.value == expected_type and fmt.value == 32)),
+                        "Unexpected X11 window-state property.")
+                return tuple(ctypes.cast(data, ctypes.POINTER(u))[0:count.value]) if count.value else ()
+            finally:
+                if data.value:
+                    x11.XFree(data)
+
+        def is_hidden():
+            return hidden in property32(original, state_atom, 4)  # XA_ATOM
+
+        def is_active():
+            return property32(root, active_atom, 33) == (original,)  # XA_WINDOW
+
+        require(not is_hidden() and x11.XIconifyWindow(display, original, screen),
+                "Could not request normal minimization on the test window.")
+        x11.XFlush(display)
+        deadline = time.monotonic() + 3
+        while not is_hidden() or is_active():
+            require(app_is_alive(pidfd) and time.monotonic() < deadline,
+                    "The original window did not minimize and lose native focus.")
+            time.sleep(0.05)
+
+        duplicate_profile = home / "unopened-duplicate-profile"
+        duplicate_profile.mkdir(mode=0o700)
+        duplicate_env = dict(env, HOME=str(duplicate_profile))
+        for key in ("CONFIG", "DATA", "STATE", "CACHE"):
+            duplicate_env[f"XDG_{key}_HOME"] = str(duplicate_profile / key.lower())
+        # Keep the same explicitly scoped D-Bus/display. Different profile
+        # roots are only sentinels: they must remain empty on a duplicate.
+        duplicate = subprocess.Popen([BINARY], env=duplicate_env, cwd=home,
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL)
+        try:
+            deadline = time.monotonic() + 8
+            while True:
+                require(app_is_alive(pidfd) and managed_windows(env) == [(original, pid)],
+                        "Duplicate launch replaced or added an installed window.")
+                status = duplicate.poll()
+                require(status in (None, 0), "Duplicate installed executable did not exit normally.")
+                require(not any(duplicate_profile.iterdir()), "Duplicate launch wrote a second profile.")
+                if status == 0 and not is_hidden() and is_active():
+                    return original
+                require(time.monotonic() < deadline,
+                        "The duplicate did not exit and focus the same restored installed window.")
+                time.sleep(0.05)
+        finally:
+            terminate(duplicate)
+    finally:
+        x11.XCloseDisplay(display)
+
+
+def request_normal_close(pid, pidfd, env, expected_window):
     # The X11 window manager delivers its normal WM_DELETE_WINDOW path.
     # A forced kill or disconnected X server cannot satisfy the test.
-    windows = subprocess.check_output(["wmctrl", "-lp"], env=env, text=True, timeout=5).splitlines()
-    ids = [parts[0] for row in windows if (parts := row.split(maxsplit=4))
-           and len(parts) == 5 and parts[2] == str(pid)]
-    require(len(ids) == 1 and re.fullmatch(r"0x[0-9a-fA-F]+", ids[0]),
-            "Expected one managed window owned by the installed executable.")
+    require(managed_windows(env) == [(expected_window, pid)],
+            "Expected the original installed window before the close.")
     require(app_is_alive(pidfd), "The observed window lost its owner before the close request.")
     requested_at = time.monotonic()
-    subprocess.run(["wmctrl", "-ic", ids[0]], env=env, check=True, timeout=5)
+    subprocess.run(["wmctrl", "-ic", hex(expected_window)], env=env, check=True, timeout=5)
     return requested_at
 
 
@@ -243,7 +340,10 @@ def main():
                         require(process_identity(pid) == (supervisor.pid, start_ticks) and app_is_alive(pidfd),
                                 "The installed process identity changed before observation.")
                         wait_for_ui(pid, pidfd)
-                        requested_at = request_normal_close(pid, pidfd, env)
+                        restored = prove_duplicate_activation(pid, pidfd, env, home)
+                        wait_for_ui(pid, pidfd)
+                        print("RELAI_INSTALLED_DEB_DUPLICATE=exit0 same-window focused no-second-profile", flush=True)
+                        requested_at = request_normal_close(pid, pidfd, env, restored)
                         result = supervisor.wait(timeout=CLOSE_TIMEOUT_S + DRAIN_TIMEOUT_S + 1)
                         require(result == 0, "Owned process drain failed; see its bounded diagnostic.")
                         receipt = json.loads(supervisor.stdout.read(2048))
