@@ -2,6 +2,7 @@ import React, { Suspense, lazy, memo, useCallback, useEffect, useLayoutEffect, u
 import './styles.css';
 import { Icon } from '../../components/icons.js';
 import { StatusPill } from '../../components/pill.js';
+import { readNativeConfigHealth } from '../../native-config-health.js';
 import { toast } from '../../components/toast.js';
 import { postJson, requestDashboardRefresh } from '../../api.js';
 import { getRouteParams, getWorkspaceFilter, replaceRouteParams, routeHref } from '../../router.js';
@@ -22,9 +23,46 @@ const SparkChart = lazy(() => import('../../components/sparkline.js').then(modul
 const WORKSPACE_STORE_KEYS = Object.freeze(['config', 'health']);
 
 export function createWorkspacesRoute(useDashboardSlices) {
-  return function WorkspacesRoute() {
-    return h(WorkspacesView, { data: useDashboardSlices(WORKSPACE_STORE_KEYS) });
+  return function WorkspacesRoute({ nativeReadOnly = false } = {}) {
+    const data = useDashboardSlices(WORKSPACE_STORE_KEYS);
+    return nativeReadOnly ? h(NativeProjectSummary) : h(WorkspacesView, { data });
   };
+}
+
+const NATIVE_CONFIG_LABELS = {
+  healthy: 'Configuration is healthy.',
+  attention: 'Configuration needs attention.',
+  unavailable: 'Configuration could not be read.',
+  unsupported: 'Configuration checks are not supported on this platform yet.'
+};
+
+function NativeProjectSummary() {
+  const [result, setResult] = useState(null);
+  const [failed, setFailed] = useState(false);
+  const [generation, setGeneration] = useState(0);
+  useEffect(() => {
+    let active = true;
+    readNativeConfigHealth(window.relaiNative).then(value => {
+      if (active) setResult(value);
+    }).catch(() => { if (active) setFailed(true); });
+    return () => { active = false; };
+  }, [generation]);
+  const pending = !result && !failed;
+  return h('div', { className: 'section', 'data-workspaces-react': '' },
+    h('section', { className: 'workspace-direct-access', 'aria-label': 'Project configuration' },
+      h('div', { className: 'workspace-direct-access-copy', 'aria-live': 'polite' },
+        h('strong', null, 'Project configuration'),
+        h('p', { 'data-relai-config-health': result?.state }, result
+          ? NATIVE_CONFIG_LABELS[result.state]
+          : failed ? 'The native configuration check did not respond.' : 'Checking configuration…'),
+        result?.workspaceCount != null ? h('p', null,
+          `${result.workspaceCount} configured project${result.workspaceCount === 1 ? '' : 's'}`) : null
+      ),
+      h('button', { type: 'button', className: 'secondary compact-button', disabled: pending,
+        onClick: () => { setResult(null); setFailed(false); setGeneration(value => value + 1); } }, 'Check again')
+    ),
+    h('p', { className: 'empty' }, 'This check is read-only. Adding and editing projects are not available here yet.')
+  );
 }
 
 function WorkspacesView({ data = {} }) {

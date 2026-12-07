@@ -1,0 +1,27 @@
+[package]
+name = "relai-desktop"
+version = "1.3.0"
+edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0"
+publish = false
+description = "Rel.AI MCP native desktop application"
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+# Dedicated CI build. Refuses to launch without an explicit isolated fixture.
+desktop-smoke = ["dep:serde_json"]
+
+[dependencies]
+serde_json = { version = "1", optional = true }
+relai-config-domain = { path = "../relai-config-domain" }
+serde = { version = "1", features = ["derive"] }
+tauri = { version = "=2.13.0", default-features = false, features = ["wry", "compression", "common-controls-v6", "x11"] }
+
+[build-dependencies]
+tauri-build = "=2.8.0"
+
+[dev-dependencies]
+serde_json = "1"
+tempfile = "3.27"

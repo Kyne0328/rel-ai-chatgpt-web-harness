@@ -12,7 +12,9 @@ import { syncDesktopSetupState } from './ui/features/onboarding/index.js';
 initUiPreferences();
 
 const launchParams = new URLSearchParams(location.search);
-const surface = launchParams.get('surface') === 'desktop' ? 'desktop' : 'browser';
+// This marker belongs to the bundled native document, not to a URL parameter.
+const nativeReadOnly = document.documentElement.dataset.runtime === 'native';
+const surface = nativeReadOnly || launchParams.get('surface') === 'desktop' ? 'desktop' : 'browser';
 const requestedChrome = surface === 'desktop' && launchParams.get('chrome') === 'custom' ? 'custom' : 'native';
 const requestedPlatform = ['win32', 'darwin', 'linux', 'other'].includes(launchParams.get('platform')) ? launchParams.get('platform') : 'other';
 document.documentElement.dataset.surface = surface;
@@ -67,6 +69,15 @@ function ensureDashboardRoot() {
 }
 
 async function boot() {
+  if (nativeReadOnly) {
+    // The native host has no HTTP service, Electron preload or event stream.
+    // Never fall through to the web bootstrap, even if the native bridge fails.
+    if (!location.hash) history.replaceState(null, '', location.pathname + location.search + '#workspaces');
+    initStore({});
+    setShellConnectionOverride({ label: 'Read-only', tone: 'neutral' });
+    mountReactFoundation(ensureDashboardRoot(), { getSnapshot: getStore, subscribe: subscribeStore }, { nativeReadOnly });
+    return;
+  }
   _dashboardClock = createDashboardClock({
     onTick: currentTime => {
       window.dispatchEvent(new CustomEvent('relai:clock-tick', { detail: { now: currentTime } }));

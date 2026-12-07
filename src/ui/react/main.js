@@ -146,8 +146,8 @@ function createLazyRoute(load, factoryName, storeHook, section) {
     if (typeof factory !== 'function') throw new Error(`React route factory ${factoryName} is unavailable.`);
     return { default: storeHook ? factory(storeHook) : factory() };
   });
-  return function LazyRoute() {
-    return h(LazyComponent);
+  return function LazyRoute(props) {
+    return h(LazyComponent, props);
   };
 }
 
@@ -289,7 +289,7 @@ function useRoutePresentation() {
   }, [routeSnapshot]);
 }
 
-function DashboardShell({ desktop = null, onAddWorkspace = null } = {}) {
+function DashboardShell({ desktop = null, onAddWorkspace = null, nativeReadOnly = false } = {}) {
   const data = useDashboardSlices(SHELL_STORE_KEYS);
   const ui = useSyncExternalStore(subscribeUi, () => uiSnapshot, () => uiSnapshot);
   const overlays = useSyncExternalStore(subscribeOverlay, getOverlaySnapshot, getOverlaySnapshot);
@@ -435,7 +435,7 @@ function DashboardShell({ desktop = null, onAddWorkspace = null } = {}) {
           )
         ),
         h(RecoveryNotice, { recovery: ui.recovery }),
-        h(RouteOutlet, { route, routeState: ui.routeState })
+        h(RouteOutlet, { route, routeState: ui.routeState, nativeReadOnly })
       )
     ),
     h(CommandPalette, {
@@ -680,7 +680,13 @@ function runWindowAction(action, setState) {
   }).catch(debugError);
 }
 
-const RouteOutlet = memo(function RouteOutlet({ route, routeState }) {
+const RouteOutlet = memo(function RouteOutlet({ route, routeState, nativeReadOnly }) {
+  if (nativeReadOnly && route.path !== 'workspaces') {
+    return h('section', { id: 'routeRoot', className: 'route-root', 'aria-label': route.title },
+      h('p', { className: 'empty' }, 'This page is not connected to the native backend yet.'),
+      h('a', { className: 'buttonlike secondary', href: '#workspaces' }, 'View project configuration')
+    );
+  }
   if (routeState) {
     return h('div', { id: 'routeRoot', className: 'route-root' }, h(DashboardState, routeState));
   }
@@ -694,7 +700,7 @@ const RouteOutlet = memo(function RouteOutlet({ route, routeState }) {
           title: `Loading ${route.title}…`,
           description: 'Preparing this page.'
         })
-      }, Component ? h(React.Fragment, null, h(RouteReadyTiming, { section: route.section }), h(Component)) : null)
+      }, Component ? h(React.Fragment, null, h(RouteReadyTiming, { section: route.section }), h(Component, { nativeReadOnly })) : null)
     )
   );
 });

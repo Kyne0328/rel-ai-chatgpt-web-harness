@@ -1,0 +1,29 @@
+(() => {
+  if (window !== window.top || !window.relaiNative) return;
+  const visible = el => el && el.getClientRects().length > 0 &&
+    getComputedStyle(el).visibility === 'visible';
+  const rendered = () => {
+    const app = document.querySelector('[data-react-dashboard-ready="true"]');
+    const el = app?.querySelector('[data-relai-config-health]');
+    if (!visible(el) || !el.textContent.trim()) return null;
+    const value = el.getAttribute('data-relai-config-health');
+    const count = el.nextElementSibling;
+    if (value === 'healthy') {
+      if (!visible(count) || count.textContent.trim() !== '1 configured project') return null;
+    } else if (value !== 'unsupported' || count) return null;
+    return value;
+  };
+  let waiting = false;
+  const observer = new MutationObserver(() => {
+    if (waiting || !rendered()) return;
+    waiting = true;
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      waiting = false;
+      const value = rendered();
+      if (!value || document.visibilityState !== 'visible') return;
+      observer.disconnect();
+      document.title = 'relai-native-smoke:' + value;
+    }));
+  });
+  observer.observe(document, { childList: true, attributes: true, subtree: true, characterData: true });
+})();

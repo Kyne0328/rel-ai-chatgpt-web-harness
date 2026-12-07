@@ -1,0 +1,14 @@
+(() => {
+  if (window !== window.top) return;
+  const { protocol, hostname, port, username, password, pathname } = location;
+  if (!((protocol === 'tauri:' && hostname === 'localhost') ||
+        (protocol === 'http:' && hostname === 'tauri.localhost')) ||
+      port || username || password || !['/', '/index.html'].includes(pathname)) return;
+  Object.defineProperty(window, 'relaiNative', {
+    value: Object.freeze({
+      readConfigHealth() { return window.__TAURI_INTERNALS__.invoke('desktop_config_health'); }
+    }),
+    writable: false,
+    configurable: false
+  });
+})();

@@ -1,0 +1,7 @@
+{
+  "identifier": "dashboard",
+  "description": "Only the locally embedded Rel.AI dashboard can read redacted configuration health.",
+  "local": true,
+  "windows": ["dashboard"],
+  "permissions": ["allow-desktop-config-health"]
+}

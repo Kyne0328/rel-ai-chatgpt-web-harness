@@ -1,0 +1,8 @@
+// App commands are permissioned explicitly; no Tauri core/plugin API grants.
+fn main() {
+    tauri_build::try_build(
+        tauri_build::Attributes::new()
+            .app_manifest(tauri_build::AppManifest::new().commands(&["desktop_config_health"])),
+    )
+    .expect("could not build native Rel.AI dashboard");
+}

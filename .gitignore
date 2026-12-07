@@ -30,3 +30,7 @@
 /bin/relai-native/git-review/project.wasm
 /bin/relai-native/diagnostics/project.wasm
 /bin/relai-native/exact-replace/project.wasm
+
+# Embedded frontend staging for the native desktop build.
+/target/native-dashboard/
+/target/.native-dashboard-*/
