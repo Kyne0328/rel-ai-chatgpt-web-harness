@@ -219,8 +219,9 @@ try {
     if (Test-Path -LiteralPath $webview) {
         throw 'Installed package created a WebView profile before the app was launched.'
     }
-    # COREWEBVIEW2_RELEASE_CHANNELS_STABLE excludes browser preview channels.
-    $launch.EnvironmentVariables['WEBVIEW2_RELEASE_CHANNELS'] = '1'
+    # The WebView2 environment override accepts channel ordinals, not API
+    # bitmask values: 0 = Stable Evergreen, 1 = Beta, 2 = Dev, 3 = Canary.
+    $launch.EnvironmentVariables['WEBVIEW2_RELEASE_CHANNELS'] = '0'
     # Microsoft supports enabling accessibility directly when there is no
     # screen reader in the hosted session. This is a test-process-only flag.
     $launch.EnvironmentVariables['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = '--force-renderer-accessibility'
