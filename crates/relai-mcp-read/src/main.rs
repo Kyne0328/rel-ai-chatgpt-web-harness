@@ -1,5 +1,7 @@
-//! Private inherited-descriptor Read sidecar. It does not admit operations,
-//! select workspaces, open paths, start processes or connect to a service.
+//! Private inherited-descriptor helper for ordinary reads and saved-review replay.
+//! It does not grant operations, select workspaces, open paths, or connect to services.
+
+mod replay;
 
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 compile_error!("relai-mcp-read is only built for Linux x86-64");
@@ -14,7 +16,7 @@ use std::{
 };
 
 const FD: i32 = 3;
-const VERSION: u8 = 2;
+const VERSION: u8 = 3;
 const REQUEST_CAP: usize = 256;
 const RESPONSE_CAP: usize = 128 * 1024;
 
@@ -23,6 +25,7 @@ const RESPONSE_CAP: usize = 128 * 1024;
 enum Request {
     Window(WindowRequest),
     Whole(WholeRequest),
+    Replay(replay::Request),
 }
 
 #[derive(Deserialize)]
@@ -68,6 +71,7 @@ fn request() -> Option<Request> {
     let version = match &request {
         Request::Window(window) => window.version,
         Request::Whole(whole) => whole.version,
+        Request::Replay(replay) => replay.version,
     };
     (version == VERSION).then_some(request)
 }
@@ -99,16 +103,20 @@ fn response() -> Option<Vec<u8>> {
         return None;
     }
     let request = request()?;
-    let file = admitted_input()?;
     let receipt = match request {
-        Request::Window(window) => {
-            read_window(&file, window.start_line, window.end_line, window.max_bytes).ok()?
-        }
+        Request::Window(window) => read_window(
+            &admitted_input()?,
+            window.start_line,
+            window.end_line,
+            window.max_bytes,
+        )
+        .ok()?,
         Request::Whole(WholeRequest {
             mode: WholeMode::Whole,
             max_bytes,
             ..
-        }) => complete_file(&file, max_bytes)?,
+        }) => complete_file(&admitted_input()?, max_bytes)?,
+        Request::Replay(control) => return replay::response(control),
     };
     let mut json = serde_json::to_vec(&Response {
         version: VERSION,

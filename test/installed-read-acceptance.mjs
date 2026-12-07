@@ -11,6 +11,7 @@ import readline from 'node:readline';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { mcpBody } from './helpers/http-mcp.mjs';
+import { installedReviewReplay, assertReplayVerifierCalls } from './helpers/installed-review-replay.mjs';
 
 const [prefixArg, archive, packageSha256, helperProof, ...extra] = process.argv.slice(2);
 const noNative = helperProof === '--no-native';
@@ -46,7 +47,7 @@ if (noNative) {
   assert.equal(digest(fs.readFileSync(helper)), helperSha256, 'installed helper digest mismatch');
   assert.deepEqual(JSON.parse(fs.readFileSync(manifestPath)), {
     schemaVersion:1, platform:'linux', arch:'x64', binary:'relai-mcp-read',
-    protocol:2, sha256:helperSha256, size:Number(helperStat.size),
+    protocol:3, sha256:helperSha256, size:Number(helperStat.size),
   });
 }
 
@@ -71,7 +72,10 @@ try {
     fs.mkdirSync(path.dirname(dest), { mode:0o700, recursive:true });
     fs.writeFileSync(dest, text, { mode:0o600 });
   }
+  const coverage = process.env.REL_AI_ACCEPTANCE_REPLAY_COVERAGE === '1' ? path.join(fixture, 'coverage') : '';
+  if (coverage) fs.mkdirSync(coverage, { mode:0o700 });
   child = spawn(entry, [], { cwd:fixture, shell:false, stdio:['pipe','pipe','pipe'], env:{
+    ...(coverage ? { NODE_V8_COVERAGE:coverage } : {}),
     HOME:home, TMPDIR:fixture, LC_ALL:'C', PATH:path.dirname(process.execPath) + ':/usr/bin:/bin',
     REL_AI_MCP_CONFIG:config, REL_AI_MCP_STATE_DIR:state, REL_AI_MCP_ISOLATED:'1',
     REL_AI_MCP_DISABLE_UPDATE_CHECK:'1', REL_AI_REDUCED_BACKGROUND_WORK:'1', NODE_DEBUG:'child_process',
@@ -82,12 +86,15 @@ try {
     child.once('close', status => resolve(status));
   });
   child.stdin.on('error', () => {});
-  const observations = [];
+  const observations = [], otherLaunches = [];
   const launch = new RegExp(`^\\s*file: '(/proc/${child.pid}/fd/[0-9]+)',?$`);
   const diagnostics = readline.createInterface({ input:child.stderr });
   diagnostics.on('line', line => {
     const match = launch.exec(line);
-    if (!match) return;
+    if (!match) {
+      if (/^\s*file: '/.test(line)) otherLaunches.push(false);
+      return;
+    }
     if (noNative) { observations.push(false); return; }
     let fd;
     try {
@@ -144,14 +151,19 @@ try {
     }]);
     assert.deepEqual(observations, noNative ? [] : Array(index + 1).fill(true), 'exact installed Rust helper was not observed once for this call');
   }
+  const otherBeforeReplay = otherLaunches.length;
+  const replay = await installedReviewReplay({ packageRoot, project, state, rpc, native:!noNative,
+    launches:() => observations });
+  assert.equal(otherLaunches.length, otherBeforeReplay, 'replay spawned a non-helper executable');
   child.stdin.end();
   assert.equal(await closed, 0, 'installed default did not shut down cleanly');
-  assert.deepEqual(observations, noNative ? [] : cases.map(() => true), 'unexpected native spawn before EOF');
+  assert.deepEqual(observations, noNative ? [] : Array(cases.length + 2).fill(true), 'unexpected native spawn before EOF');
+  if (coverage) assertReplayVerifierCalls(coverage, child.pid, packageRoot, noNative ? 2 : 0);
   for (const { file, text } of cases) assert.equal(fs.readFileSync(path.join(project, file), 'utf8'), text);
-  console.log(JSON.stringify({ status:'pass', scope:'local npm-installed bounded Read only', packageSha256,
+  console.log(JSON.stringify({ status:'pass', scope:'local npm-installed bounded Read and workspace review replay', packageSha256,
     helperSha256, compiledJavaScriptEntrypoint:true, nativeHelperPresent:!noNative,
     paths:cases.map(row => row.file), sameDefaultStdioProcess:true, liveRustDispatches:observations.length,
-    implicitWholeDefaultChecked:!noNative }));
+    implicitWholeDefaultChecked:!noNative, reviewReplay:replay, legacyVerifierCallsChecked:Boolean(coverage) }));
 } finally {
   clearTimeout(timer);
   if (child && child.exitCode === null && child.signalCode === null) {

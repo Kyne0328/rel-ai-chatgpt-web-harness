@@ -34,7 +34,7 @@ import { selectRelevantSkills } from '../skillDiscovery.js';
 import { buildTaskContinuity, rankBootstrapGroups } from '../context/taskContinuity.js';
 import { knowledgeSettings } from '../knowledgeStore.js';
 import { discoverRepositoryTopology, packageForPath } from '../workflow/topology.js';
-import { createReviewCheckpoint, replayReviewCheckpoint } from '../reviewCheckpoints.js';
+import { createReviewCheckpoint, replayReviewCheckpointAsync } from '../reviewCheckpoints.js';
 import { compactSessionSummary } from '../context/session-compactor.js';
 import { compactActiveRelatedWork } from '../context/activeRelatedWork.js';
 import { getToolActivity, getCurrentTaskAbortSignal, taskError } from '../toolActivity.js';
@@ -262,7 +262,7 @@ const HANDLERS = Object.freeze({
     const review = await relaiDiff(workspace, config, reviewArgs);
     return createReviewCheckpoint(workspace, config, review);
   }),
-  reviewReplay: inWorkspace((workspace, config, args) => replayReviewCheckpoint(workspace, config, args.checkpointId)),
+  reviewReplay: inWorkspace((workspace, config, args, context) => replayReviewCheckpointAsync(workspace, config, args.checkpointId, context)),
   restorePaths: inWorkspace((workspace, config, args, context) => relaiRestorePaths(workspace, config, args, context)),
   status: relaiStatus,
   operationResult: (config, args, context) => relaiStatus(config, { ...args, includeResult: true }, {

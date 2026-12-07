@@ -9,7 +9,7 @@ import { classifySensitivePath } from './safety.js';
 import { principalKind } from './mcp/principal.ts';
 import { PRINCIPAL_KIND } from './mcp/contracts.ts';
 
-const VERSION = 2;
+const VERSION = 3;
 const MANIFEST_SCHEMA_VERSION = 1;
 const PROC_ROOT = '/proc/self/fd';
 const PROC_FDINFO = '/proc/self/fdinfo';
@@ -23,6 +23,8 @@ const MAX_FILE = 96 * 1024;
 const MAX_WHOLE_BYTES = 16 * 1024;
 const MAX_OUTPUT = 128 * 1024;
 const MAX_MANIFEST = 4096;
+const MAX_REPLAY_BYTES = 120 * 1024;
+const MAX_REPLAY_METADATA = 1024;
 const MAX_ACTIVE = 4;
 const MAX_MS = 3000;
 // Node does not expose O_PATH. This branch is Linux x64 only.
@@ -199,7 +201,7 @@ function boundedReadShape(workspace, args, request, context) {
   return { label, parts, whole: false, startLine, endLine, maxBytes };
 }
 
-function runHelper(helper, source, request, signal, deadline) {
+function runHelper(helper, source, request, signal, deadline, replayData = null) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(generic());
     const timeout = deadline > 0 ? Math.min(MAX_MS, deadline - Date.now()) : MAX_MS;
@@ -208,7 +210,7 @@ function runHelper(helper, source, request, signal, deadline) {
     // the admitted file is explicitly inherited, at its agreed fd 3.
     const exec = `/proc/${process.pid}/fd/${helper.fd}`;
     const child = spawn(exec, [], {
-      cwd: '/', env: {}, shell: false, stdio: ['pipe', 'pipe', 'pipe', source.fd]
+      cwd: '/', env: {}, shell: false, stdio: ['pipe', 'pipe', 'pipe', replayData ? 'pipe' : source.fd]
     });
     let failed = false, stdoutBytes = 0;
     const chunks = [];
@@ -238,6 +240,10 @@ function runHelper(helper, source, request, signal, deadline) {
         resolve(JSON.parse(text));
       } catch { reject(generic()); }
     });
+    if (replayData) {
+      child.stdio[3].on('error', stop);
+      child.stdio[3].end(replayData);
+    }
     child.stdin.end(JSON.stringify(request) + '\n');
   });
 }
@@ -411,4 +417,51 @@ async function readAdmittedNativeOrdinaryFile(workspace, config, args, request, 
   }
 }
 
-export { readAdmittedNativeOrdinaryFile };
+// Callers select from the admitted private checkpoint store. This adapter
+// never opens checkpoint paths and a stored digest is not authorization.
+function nativeReplayAvailable(config, context) {
+  return platformSupported && startupPackage.state !== 'absent'
+    && context?.connector === false && context.transportType === 'stdio'
+    && principalKind(context.principal) === PRINCIPAL_KIND.STDIO_SESSION
+    && !context.workspaceOverride && config?.projectAccess?.directFilesystem !== true;
+}
+
+async function projectNativeReplay(record, config, context) {
+  const unavailable = () => Error('Native review checkpoint replay unavailable.');
+  const { payloadBytes, expectedSha256, requestedId, createdAt, workspaceKey, recordWorkspaceKey } = record;
+  if (!nativeReplayAvailable(config, context) || active >= MAX_ACTIVE
+    || !Buffer.isBuffer(payloadBytes) || payloadBytes.length < 2 || payloadBytes.length > MAX_REPLAY_BYTES
+    || typeof expectedSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(expectedSha256)
+    || typeof requestedId !== 'string' || !/^review_[A-Za-z0-9_-]{24,160}$/.test(requestedId)
+    || typeof createdAt !== 'string' || Buffer.byteLength(createdAt) > 64
+    || typeof workspaceKey !== 'string' || !/^[a-f0-9]{32}$/.test(workspaceKey)
+    || workspaceKey !== recordWorkspaceKey) throw unavailable();
+  const metadata = Buffer.from(JSON.stringify({ expectedSha256, requestedId, createdAt, workspaceKey, recordWorkspaceKey }));
+  if (metadata.length === 0 || metadata.length > MAX_REPLAY_METADATA) throw unavailable();
+  let helper, response;
+  active++;
+  try {
+    assertLive(context);
+    helper = await verifyPackagedHelper(config);
+    const control = { version: VERSION, mode: 'replay', metadataBytes: metadata.length, payloadBytes: payloadBytes.length };
+    response = await runHelper(helper, null, control, context.signal, Number(context.deadlineAtMs) || 0,
+      Buffer.concat([metadata, payloadBytes]));
+    assertLive(context);
+  } catch {
+    throw unavailable();
+  } finally {
+    if (helper) await Promise.allSettled([helper.close()]);
+    active--;
+  }
+  if (response?.version !== VERSION || response.mode !== 'replay') throw unavailable();
+  if (exactFields(response, ['version', 'mode', 'error']) && response.error === 'integrityMismatch') {
+    throw Error(`Review checkpoint ${requestedId} failed its integrity check.`);
+  }
+  const projected = response.receipt;
+  if (!exactFields(response, ['version', 'mode', 'receipt']) || !projected || typeof projected !== 'object'
+    || Array.isArray(projected) || projected.checkpointId !== requestedId || projected.createdAt !== createdAt
+    || projected.payloadSha256 !== expectedSha256 || projected.replayed !== true) throw unavailable();
+  return projected;
+}
+
+export { mountIdentity, nativeReplayAvailable, projectNativeReplay, readAdmittedNativeOrdinaryFile, sameDirectory, sameFile };

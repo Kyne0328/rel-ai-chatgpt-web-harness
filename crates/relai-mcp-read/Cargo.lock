@@ -98,6 +98,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "relai-ordinary-read",
+ "relai-review-replay",
  "serde",
  "serde_json",
 ]
@@ -109,6 +110,16 @@ dependencies = [
  "libc",
  "serde",
  "sha2",
+]
+
+[[package]]
+name = "relai-review-replay"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
 ]
 
 [[package]]
@@ -164,6 +175,12 @@ dependencies = [
  "cpufeatures",
  "digest",
 ]
+
+[[package]]
+name = "subtle"
+version = "2.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "syn"

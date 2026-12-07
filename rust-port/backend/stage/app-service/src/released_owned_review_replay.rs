@@ -206,14 +206,14 @@ impl<'a> StockJson<'a> {
         self.consume(b']')
     }
 
-    fn parse(mut self) -> Checked<(Value, [u8; 32])> {
+    fn parse(mut self) -> Checked<(Value, Vec<u8>)> {
         require(self.peek() == Some(b'{'))?;
         self.value(0)?;
         self.pretty.push(b'\n');
         require(self.pretty.as_slice() == self.raw)?;
-        let digest = Sha256::digest(&self.compact[self.payload.ok_or(InvalidReviewCheckpoint)?]).into();
+        let payload = self.compact[self.payload.ok_or(InvalidReviewCheckpoint)?].to_vec();
         let value = serde_json::from_slice(&self.compact).map_err(|_| InvalidReviewCheckpoint)?;
-        Ok((value, digest))
+        Ok((value, payload))
     }
 }
 
@@ -408,33 +408,30 @@ pub(crate) fn verify_review_checkpoint(raw: &[u8], pin: &ReviewReplayPin<'_>) ->
     require(suffix.len() == 32 && suffix.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
         && name(pin.workspace_alias, 64) && hex_lower(pin.workspace_key, 32))?;
     require(digest_eq(&Sha256::digest(raw).into(), &pin.raw_sha256))?;
-    let (record, actual_payload) = StockJson::new(raw).parse()?;
+    let (record, payload_bytes) = StockJson::new(raw).parse()?;
     let mut record = match record { Value::Object(m) => m, _ => return Err(InvalidReviewCheckpoint) };
     let checkpoint_id = string_field(&record, "checkpointId")?.to_owned();
     let created_at = string_field(&record, "createdAt")?.to_owned();
     let digest = string_field(&record, "payloadSha256")?.to_owned();
-    let actual_text = digest_hex(&actual_payload);
     require(record.get("schemaVersion").and_then(Value::as_u64) == Some(1)
         && checkpoint_id == pin.checkpoint_id
         && string_field(&record, "workspace")? == pin.workspace_alias
         && string_field(&record, "workspaceKey")? == pin.workspace_key
         && plausible_created_at(&created_at)
-        && digest_eq(&actual_payload, &pin.payload_sha256)
-        && digest == actual_text)?;
-    let mut payload = match record.remove("payload") {
+        && digest == digest_hex(&pin.payload_sha256))?;
+    let payload = match record.remove("payload") {
         Some(Value::Object(m)) => m,
         _ => return Err(InvalidReviewCheckpoint),
     };
     validate_payload(&payload, pin.workspace_alias)?;
-    for (key, value) in [
-        ("checkpointId", Value::String(checkpoint_id)),
-        ("payloadSha256", Value::String(digest)),
-        ("createdAt", Value::String(created_at)),
-        ("replayed", Value::Bool(true)),
-    ] {
-        require(payload.insert(key.to_owned(), value).is_none())?;
-    }
-    Ok(Value::Object(payload))
+    require(["checkpointId", "payloadSha256", "createdAt", "replayed"]
+        .iter().all(|name| !payload.contains_key(*name)))?;
+    // The staged caller still supplies both independent digests; the
+    // canonical producer only verifies and projects the exact compact bytes.
+    let projected =
+        relai_review_replay::verify_and_project(&payload_bytes, &digest, &checkpoint_id, &created_at)
+            .map_err(|_| InvalidReviewCheckpoint)?;
+    serde_json::from_slice(&projected).map_err(|_| InvalidReviewCheckpoint)
 }
 
 #[cfg(test)]
