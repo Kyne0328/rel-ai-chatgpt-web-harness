@@ -1,0 +1,76 @@
+name: Linux Rust stdio artifact
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - rust-port
+    paths:
+      - '.github/workflows/rust-stdio-artifact.yml'
+      - 'bin/**'
+      - 'crates/**'
+      - 'src/**'
+      - 'scripts/pack-*.mjs'
+      - 'scripts/packaged-*.mjs'
+      - 'test/linux-stdio-release-acceptance.mjs'
+      - 'test/installed-read-acceptance.mjs'
+      - 'test/helpers/installed-*.mjs'
+      - '.node-version'
+      - 'package*.json'
+
+permissions:
+  contents: read
+
+jobs:
+  installed-default:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      npm_config_update_notifier: 'false'
+      npm_config_audit: 'false'
+      npm_config_fund: 'false'
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - name: Prepare locked dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/ensure-package-manager.mjs
+          npm ci --ignore-scripts --no-audit --no-fund --cache "$RUNNER_TEMP/relai-npm-cache"
+          rustup toolchain install 1.95.0 --profile minimal
+          cargo +1.95.0 fetch --locked --manifest-path crates/relai-mcp-read/Cargo.toml
+      - name: Build and test the installed default launcher
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$(mktemp -d "$RUNNER_TEMP/relai-linux-stdio.XXXXXXXX")"
+          npm_cli="$(realpath "$(command -v npm)")"
+          npm_cache="$RUNNER_TEMP/relai-npm-cache"
+          rust_bin="$(dirname "$(rustup which --toolchain 1.95.0 cargo)")"
+          node test/pack-linux-stdio-release-unit.mjs "$rust_bin"
+          node scripts/pack-linux-stdio-release.mjs --destination "$out" --native-read-toolchain-bin "$rust_bin" > "$out/package.json"
+          mapfile -t pins < <(node --input-type=module - "$out/package.json" <<'JS'
+          import fs from 'node:fs';
+          const receipt = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+          console.log(receipt.artifactPath);
+          console.log(receipt.sha256);
+          console.log(receipt.nativeRead.sha256);
+          JS
+          )
+          test "${#pins[@]}" -eq 3
+          REL_AI_ACCEPTANCE_REPLAY_COVERAGE=1 node test/linux-stdio-release-acceptance.mjs "${pins[@]}" "$npm_cli" "$npm_cache" > "$out/acceptance.json"
+          mkdir "$RUNNER_TEMP/verified-linux-stdio"
+          cp -- "${pins[0]}" "$out/package.json" "$out/acceptance.json" "$RUNNER_TEMP/verified-linux-stdio/"
+      - name: Retain verified branch artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: linux-x64-rust-stdio
+          path: ${{ runner.temp }}/verified-linux-stdio/
+          if-no-files-found: error
+          retention-days: 7

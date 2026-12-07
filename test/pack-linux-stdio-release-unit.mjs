@@ -1,0 +1,87 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { packLinuxStdioRelease } from '../scripts/pack-linux-stdio-release.mjs';
+import { verifyPackedReadSidecar } from '../scripts/packaged-read-sidecar.mjs';
+
+const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-linux-stdio-release-unit-'));
+const rootDir = path.join(temp, 'source');
+const destination = path.join(temp, 'output');
+const entry = fileURLToPath(new URL('../scripts/pack-linux-stdio-release.mjs', import.meta.url));
+const toolchain = process.argv[2];
+const options = { rootDir, destination, nativeReadToolchainBin: toolchain ?? '/no-rust/bin' };
+
+function put(relative, body) {
+  const file = path.join(rootDir, relative);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, body);
+}
+
+try {
+  fs.mkdirSync(destination);
+  const host = Object.getOwnPropertyDescriptor(process, 'arch');
+  Object.defineProperty(process, 'arch', { ...host, value: 'arm64' });
+  try {
+    await assert.rejects(packLinuxStdioRelease(options), /requires a native Linux x64 host/);
+  } finally {
+    Object.defineProperty(process, 'arch', host);
+  }
+
+  const badCli = spawnSync(process.execPath, [entry, '--destination', destination, '--destination', destination],
+    { encoding: 'utf8', timeout: 10_000 });
+  assert.equal(badCli.status, 1);
+  assert.equal(badCli.stdout, '');
+  assert.match(badCli.stderr, /once, each with an absolute directory/);
+
+  if (process.platform === 'linux' && process.arch === 'x64') {
+    await assert.rejects(packLinuxStdioRelease({ rootDir, destination }), /absolute Rust 1\.95\.0/);
+    await assert.rejects(packLinuxStdioRelease({ ...options, destination: path.join(temp, 'missing') }),
+      /destination must be an existing directory/);
+    const symlink = path.join(temp, 'output-link');
+    fs.symlinkSync(destination, symlink);
+    await assert.rejects(packLinuxStdioRelease({ ...options, destination: symlink }), /no symlink components/);
+
+    const version = '0.0.0-test';
+    const finalPath = path.join(destination, `rel-ai-mcp-${version}-linux-x64.tgz`);
+    put('package.json', JSON.stringify({ name: 'rel-ai-mcp', version, private: true,
+      bin: { 'rel-ai-mcp': 'bin/rel-ai-mcp.js' }, files: ['bin/'] }));
+    put('package-lock.json', JSON.stringify({ lockfileVersion: 3, packages: {} }));
+    put('bin/rel-ai-mcp.js', '#!/usr/bin/env node\nthrow Error("synthetic CLI must not execute");\n');
+    fs.mkdirSync(path.join(rootDir, 'node_modules'));
+
+    fs.writeFileSync(finalPath, 'existing output');
+    await assert.rejects(packLinuxStdioRelease(options), /output already exists/);
+    assert.equal(fs.readFileSync(finalPath, 'utf8'), 'existing output');
+    fs.unlinkSync(finalPath);
+
+    if (toolchain) {
+      // Use only an inert std-only fixture; this does not install or launch the Rust artifact.
+      await assert.rejects(packLinuxStdioRelease(options), /Cargo.toml|ENOENT/);
+      assert.deepEqual(fs.readdirSync(destination), []);
+      put('crates/relai-mcp-read/Cargo.toml',
+        '[package]\nname = "relai-mcp-read"\nversion = "0.0.0"\nedition = "2024"\n');
+      put('crates/relai-mcp-read/Cargo.lock', 'version = 4\n[[package]]\nname = "relai-mcp-read"\nversion = "0.0.0"\n');
+      put('crates/relai-mcp-read/src/main.rs', 'fn main() {}\n');
+      const receipt = await packLinuxStdioRelease(options);
+      assert.equal(receipt.artifactPath, finalPath);
+      assert.equal(receipt.filename, path.basename(finalPath));
+      assert.equal(receipt.version, version);
+      const bytes = fs.readFileSync(finalPath);
+      assert.equal(receipt.size, bytes.length);
+      assert.equal(receipt.sha256, createHash('sha256').update(bytes).digest('hex'));
+      assert.equal(receipt.nativeRead.platform, 'linux');
+      assert.equal(receipt.nativeRead.arch, 'x64');
+      assert.match(receipt.nativeRead.sha256, /^[a-f0-9]{64}$/);
+      verifyPackedReadSidecar(finalPath, receipt.nativeRead);
+      assert.deepEqual(fs.readdirSync(destination), [receipt.filename], 'no ordinary or temporary artifact should remain');
+      console.log('Linux stdio release synthetic native archive and receipt verified.');
+    }
+  }
+  console.log('Linux stdio release host, arguments and no-overwrite guards verified.');
+} finally {
+  fs.rmSync(temp, { recursive: true });
+}
