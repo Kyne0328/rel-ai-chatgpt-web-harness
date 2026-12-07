@@ -766,6 +766,7 @@ version = "0.1.0"
 dependencies = [
  "relai-config-domain",
  "relai-read-action",
+ "relai-work",
  "serde_json",
  "sha2",
 ]
@@ -862,7 +863,6 @@ dependencies = [
  "libc",
  "regex",
  "relai-config-domain",
- "relai-mcp",
  "rusqlite",
  "serde_json",
  "sha2",

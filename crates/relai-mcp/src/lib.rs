@@ -1,5 +1,6 @@
 //! Canonical local MCP service. Read runs against independently issued exact
-//! grants. Other families stay with their existing host owners during migration.
+//! grants. Projectless Work requires its own explicit closed-state copy and
+//! never enters the ordinary MCP connection. Other families stay with the host.
 mod wire;
 pub use wire::*;
 #[cfg(any(target_os = "linux", windows))]
@@ -27,3 +28,6 @@ mod released_search_context;
 pub mod search;
 #[cfg(target_os = "linux")]
 pub mod search_context_ranges;
+
+#[cfg(target_os = "linux")]
+pub mod work;

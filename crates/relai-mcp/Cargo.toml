@@ -13,6 +13,7 @@ serde_json = "1"
 relai-read-action = { path = "../relai-read-action" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+relai-work = { path = "../relai-work" }
 sha2 = "0.10"
 
 [target.'cfg(any(target_os = "linux", windows))'.dev-dependencies]

@@ -14,31 +14,15 @@ pub fn run(
     path: &Path,
     work_paths: Option<(&Path, &Path)>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    if let Some((source, copy)) = work_paths {
+        return relai_mcp::work::serve_stdio(path, source, copy);
+    }
     let (cfg, grant) = load_config_and_read_grant(path)?;
-    let mut work = if let Some((source, destination)) = work_paths {
-        if grant.is_some() {
-            return Err("Work-only stdio cannot use a file read grant.".into());
-        }
-        let copy = relai_work::session::OwnedWorkCopy::create_from_closed(
-            source,
-            destination,
-        )
-        .map_err(|fault| fault.code())?;
-        Some(
-            relai_work::session::StdioWork::attach(&copy)
-                .map_err(|fault| fault.code())?,
-        )
-    } else {
-        None
-    };
-    // Coincident transport metadata cannot grant this capability: it lives
-    // only on the owner-selected file-grant stdio loop, never an HTTP grant.
-    let mut file_resources = mcp::StdioFileResources::new(grant.as_ref());
-    let mut input = io::stdin().lock();
-    let mut output = io::stdout().lock();
-    let ordinary = work.is_none();
-    relai_mcp::frames::serve_json(&mut input, &mut output, ordinary, |message| match &mut work {
-        Some(work) => relai_work::wire::dispatch_stdio(message, work),
-        None => file_resources.dispatch(message, &cfg),
-    })
+    let mut files = mcp::StdioFileResources::new(grant.as_ref());
+    relai_mcp::frames::serve_json(
+        &mut io::stdin().lock(),
+        &mut io::stdout().lock(),
+        true,
+        |message| files.dispatch(message, &cfg),
+    )
 }

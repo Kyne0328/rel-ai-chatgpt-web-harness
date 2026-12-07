@@ -16,5 +16,4 @@ url = "2"
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
 relai-config-domain = { path = "../relai-config-domain" }
-relai-mcp = { path = "../relai-mcp" }
 subtle = "2.6"

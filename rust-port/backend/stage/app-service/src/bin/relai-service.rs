@@ -293,7 +293,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         && mode == "--stdio"
         && key == "--config"
     {
-        let (work, extra) = take_work_flags(flags)?;
+        let (work, extra) = relai_mcp::work::take_work_flags(flags)?;
         if !extra.is_empty() {
             return Err("Unexpected stdio startup arguments.".into());
         }
@@ -353,7 +353,7 @@ async fn run_service(
     };
     #[cfg(target_os = "linux")]
     let work = {
-        let (selection, extra) = take_work_flags(rest)?;
+        let (selection, extra) = relai_mcp::work::take_work_flags(rest)?;
         rest = extra;
         if let Some((source, destination)) = selection {
             let (_, mcp_token) = mcp
@@ -742,30 +742,6 @@ async fn run_service(
         server.await?;
     }
     Ok(())
-}
-
-#[cfg(target_os = "linux")]
-type WorkSelection<'a> = (Option<(&'a Path, &'a Path)>, &'a [std::ffi::OsString]);
-
-#[cfg(target_os = "linux")]
-fn take_work_flags(args: &[std::ffi::OsString]) -> Result<WorkSelection<'_>, &'static str> {
-    if !args
-        .first()
-        .is_some_and(|a| a == "--work-source" || a == "--work-copy")
-    {
-        return Ok((None, args));
-    }
-    let [source_flag, source, copy_flag, copy, rest @ ..] = args else {
-        return Err("Supply both Work source and fresh copy paths.");
-    };
-    if source_flag != "--work-source"
-        || copy_flag != "--work-copy"
-        || !Path::new(source).is_absolute()
-        || !Path::new(copy).is_absolute()
-    {
-        return Err("Work paths must be explicit and absolute.");
-    }
-    Ok((Some((Path::new(source), Path::new(copy))), rest))
 }
 
 #[cfg(unix)]

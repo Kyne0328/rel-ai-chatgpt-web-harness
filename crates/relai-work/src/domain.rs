@@ -27,8 +27,16 @@ mod context;
 #[cfg(target_os = "linux")]
 pub(crate) use context::context_owned;
 mod status_budget;
+/// Apply the existing byte receipt to a successful MCP status result.
 #[cfg(target_os = "linux")]
-pub(crate) use status_budget::{returned_status_budget, status_budget_field};
+pub fn add_wire_status_budget(args: &Value, result: &mut Value) {
+    if args["action"] == "status"
+        && result["isError"] == false
+        && let Ok(Some(max_bytes)) = status_budget::status_budget_field(args)
+    {
+        status_budget::returned_status_budget(result, max_bytes);
+    }
+}
 #[cfg(target_os = "linux")]
 pub(crate) mod dashboard_projection;
 

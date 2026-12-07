@@ -540,7 +540,7 @@ async fn dispatch_owned_work(
     let error_id = id.clone();
     let output = tokio::task::spawn_blocking(move || {
         let result =
-            relai_work::wire::dispatch_loopback(&message, &id, &permit.0.session, &credential);
+            relai_mcp::work::dispatch_loopback(&message, &id, &permit.0.session, &credential);
         drop(permit);
         result
     })

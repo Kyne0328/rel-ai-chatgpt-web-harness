@@ -73,11 +73,37 @@ def run(service, source, expected):
         env = {"PATH": os.defpath, "HOME": str(empty), "TMPDIR": str(empty),
                **{f"XDG_{key}_HOME": str(empty / key.lower())
                   for key in ("CONFIG", "CACHE", "STATE", "DATA")}}
+        project = root / "project"
+        project.mkdir(mode=0o700)
+        (project / "note.txt").write_text("Harmless independently granted fixture.\n")
         config = root / "config.json"
-        config.write_text(json.dumps({"version": 7, "stateDir": str(empty), "workspaces": {}}))
+        config.write_text(json.dumps({"version": 7, "stateDir": str(empty),
+                                      "workspaces": {"fixture": {"path": str(project)}}}))
         config.chmod(0o600)
+
+        def refused_start(source_path, destination, launch_env, expected_error):
+            args = [service, "--stdio", "--config", config, "--work-source", source_path,
+                    "--work-copy", destination]
+            failed = subprocess.run(args, cwd=root, env=launch_env, stdin=subprocess.DEVNULL,
+                                    capture_output=True, timeout=TIMEOUT, check=False)
+            check(failed.returncode != 0 and not failed.stdout
+                  and expected_error.encode() in failed.stderr and not destination.exists(),
+                  "invalid Work startup entered stdio or reserved a destination")
+
+        refused_start(Path("relative-source"), root / "relative-denied", env,
+                      "Work paths must be explicit and absolute.")
+        refused_start(source, root / "mixed-denied",
+                      {**env, "REL_AI_MCP_READ_WORKSPACE": "fixture",
+                       "REL_AI_MCP_READ_PATHS": '["note.txt"]'},
+                      "Work-only stdio cannot use a file read grant.")
         initial = root / "first"
         initial_db = initial / "durable-state.sqlite"
+
+        def outside_copies():
+            return {name: sig for name, sig in common["snapshot"](root).items()
+                    if name.split("/", 1)[0] not in {"first", "second"}}
+
+        before_work = outside_copies()
         budget = 8192
 
         def invoke(send, **args):
@@ -96,6 +122,10 @@ def run(service, source, expected):
         with work(service, config, source, initial, root, env) as first:
             catalog = first("tools/list", {})["result"]["tools"]
             check([row["name"] for row in catalog] == ["relai_work"], "Work host advertised other tools")
+            denied_read = first("tools/call", {"name": "relai_read",
+                                               "arguments": {"workspace": "fixture", "paths": ["note.txt"]}})
+            check(denied_read.get("error") == {"code": -32602, "message": "Only authorized relai_work is available."},
+                  "Work accepted an ordinary file Read call")
             label = "Review inert snapshot"
             first_id = begin(first, label)
             before_status = stamp(initial_db)
@@ -121,6 +151,7 @@ def run(service, source, expected):
                   "second session lost its own status")
         check(stamp(initial_db) == before_status and stamp(source) == original,
               "a status or second attachment modified a closed source")
+        check(outside_copies() == before_work, "Work changed files outside its private copies")
     print(f"Work status, byte budget, immutable copies and two-session isolation passed; SHA256 {binary}")
 
 

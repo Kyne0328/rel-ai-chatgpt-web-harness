@@ -35,7 +35,7 @@ def verify_scope(service, config, root, env, helper):
     secondary_only = {**base, "REL_AI_MCP_READ_PATHS": json.dumps(["source:2/only.txt"])}
     directory_only = {**base, "REL_AI_MCP_READ_DIRECTORIES": json.dumps(["notes"])}
     read_catalog = ["relai_read"]
-    local_catalog = ["relai_snapshot", "relai_read"]
+    local_catalog = ["relai_snapshot", "relai_read", "relai_search"]
     request = {"workspace": ALIAS, "includeFiles": True}
     refused = "Snapshot denied or workspace unavailable."
     cases = [

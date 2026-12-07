@@ -608,7 +608,8 @@ impl StdioWork {
         self.call_scoped(args, None, false)
     }
 
-    pub(crate) fn call_wire(&mut self, args: &Value, hint: Option<&str>) -> Result<Value> {
+    /// Equivalent scoped MCP call, tracking only events produced by this attachment.
+    pub fn call_wire(&mut self, args: &Value, hint: Option<&str>) -> Result<Value> {
         self.call_scoped(args, hint, true)
     }
 
@@ -696,7 +697,8 @@ impl LoopbackWork {
         self.call_scoped(presented_work_bearer, args, None, false)
     }
 
-    pub(crate) fn call_wire(
+    /// Equivalent scoped MCP call with its independent bearer and event tracking.
+    pub fn call_wire(
         &self,
         presented_work_bearer: &str,
         args: &Value,

@@ -5,7 +5,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     if matches!(args.as_slice(), [flag] if flag == "--help") {
         println!("relai-mcp --stdio --config <absolute-config>");
+        #[cfg(target_os = "linux")]
+        println!("For owner-copied projectless Work, add --work-source <absolute-closed-db> --work-copy <absolute-new-private-dir>.");
         return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    if let [mode, flag, file, flags @ ..] = args.as_slice()
+        && mode == "--stdio"
+        && flag == "--config"
+        && !flags.is_empty()
+    {
+        let (work, remaining) = relai_mcp::work::take_work_flags(flags)?;
+        if let (Some((source, copy)), []) = (work, remaining) {
+            return relai_mcp::work::serve_stdio(Path::new(file), source, copy);
+        }
     }
     let [mode, flag, file] = args.as_slice() else {
         return Err("Usage: relai-mcp --stdio --config <absolute-config>".into());
