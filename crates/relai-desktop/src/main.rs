@@ -4,13 +4,17 @@
 )]
 
 mod config_health;
+#[cfg(any(windows, target_os = "linux"))]
+mod single_instance;
+#[cfg(all(feature = "desktop-lifecycle-smoke", any(windows, target_os = "linux")))]
+mod single_instance_smoke;
 #[cfg(feature = "desktop-smoke")]
 mod smoke;
 
 use config_health::{ConfigHealth, ConfigSource};
 use std::sync::{Arc, Mutex};
 use tauri::webview::{NewWindowResponse, PermissionResponse};
-use tauri::{State, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use tauri::{Manager, State, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
 const DASHBOARD: &str = "dashboard";
 
@@ -52,18 +56,30 @@ async fn desktop_config_health(
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    #[cfg(feature = "desktop-smoke")]
-    let (source, _smoke_home) = smoke::fixture_source()?;
-    #[cfg(not(feature = "desktop-smoke"))]
-    let source = ConfigSource::current();
+    let builder = tauri::Builder::default();
+    #[cfg(any(windows, target_os = "linux"))]
+    let builder = builder.plugin(single_instance::plugin());
 
-    tauri::Builder::default()
-        .manage(Backend {
-            source: Arc::new(source),
-            reading: Arc::default(),
-        })
+    let context = tauri::generate_context!();
+    // Both smoke binaries use a distinct single-instance identity, so running
+    // a test never focuses or suppresses a normal installed application.
+    #[cfg(all(feature = "desktop-smoke", any(windows, target_os = "linux")))]
+    let context = single_instance::smoke_context(context);
+
+    builder
         .invoke_handler(tauri::generate_handler![desktop_config_health])
-        .setup(move |app| {
+        .setup(|app| {
+            // Plugins initialize before setup. A duplicate launch must not
+            // create a WebView/user profile or inspect/initialize configuration.
+            #[cfg(feature = "desktop-smoke")]
+            let (source, _smoke_home) = smoke::fixture_source()?;
+            #[cfg(not(feature = "desktop-smoke"))]
+            let source = ConfigSource::current();
+
+            app.manage(Backend {
+                source: Arc::new(source),
+                reading: Arc::default(),
+            });
             let window = WebviewWindowBuilder::new(
                 app,
                 DASHBOARD,
@@ -93,14 +109,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let window = window.build()?;
             let app_handle = app.handle().clone();
             window.on_window_event(move |event| {
-                // No hidden server, native child, listener or tray process owns the app.
+                // No tray or service keeps this candidate alive after the window closes.
                 if matches!(event, WindowEvent::Destroyed) {
                     app_handle.exit(0);
                 }
             });
             Ok(())
         })
-        .run(tauri::generate_context!())?;
+        .run(context)?;
     Ok(())
 }
 

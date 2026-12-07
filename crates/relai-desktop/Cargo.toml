@@ -12,12 +12,16 @@ default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
 # Dedicated CI build. Refuses to launch without an explicit isolated fixture.
 desktop-smoke = ["dep:serde_json"]
+desktop-lifecycle-smoke = ["desktop-smoke"]
 
 [dependencies]
 serde_json = { version = "1", optional = true }
 relai-config-domain = { path = "../relai-config-domain" }
 serde = { version = "1", features = ["derive"] }
 tauri = { version = "=2.13.0", default-features = false, features = ["wry", "compression", "common-controls-v6", "x11"] }
+
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+tauri-plugin-single-instance = { version = "=2.5.5", default-features = false }
 
 [build-dependencies]
 tauri-build = "=2.8.0"
