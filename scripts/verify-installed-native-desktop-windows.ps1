@@ -275,8 +275,11 @@ function Assert-InstalledDuplicateActivation($Primary, [IntPtr]$Handle, $Launch,
         -not [RelaiInstalledWindow]::IsOwnedVisibleWindow($handle, $Primary.Id)) {
         throw 'The verified installed dashboard window lost its owner or visibility.'
     }
-    if ([RelaiInstalledWindow]::SingleVisibleWindow($Primary.Id) -ne $handle) {
-        throw 'Expected exactly one visible unowned dashboard for the installed process.'
+    # WebView/runtime infrastructure may already expose other top-level
+    # handles. Keep a baseline of them; the second launch must add none.
+    $baselineWindows = @([RelaiInstalledWindow]::VisibleUnownedWindows($Primary.Id))
+    if ($handle -notin $baselineWindows) {
+        throw 'The verified dashboard was absent from the installed window baseline.'
     }
     if ([RelaiInstalledWindow]::IsIconic($handle)) {
         throw 'The verified installed dashboard was already minimized.'
@@ -304,14 +307,19 @@ function Assert-InstalledDuplicateActivation($Primary, [IntPtr]$Handle, $Launch,
         $restored = $false
         $deadline.Restart()
         while ($deadline.Elapsed.TotalSeconds -lt 8) {
-            if ($Primary.HasExited -or [RelaiInstalledWindow]::SingleVisibleWindow($Primary.Id) -ne $handle -or
+            if ($Primary.HasExited -or -not [RelaiInstalledWindow]::IsOwnedWindow($handle, $Primary.Id)) {
+                throw 'Duplicate launch replaced the installed dashboard window.'
+            }
+            $currentWindows = @([RelaiInstalledWindow]::VisibleUnownedWindows($Primary.Id))
+            if (@($currentWindows | Where-Object { $_ -notin $baselineWindows }).Count -ne 0 -or
                 (-not $duplicate.HasExited -and
-                 [RelaiInstalledWindow]::SingleVisibleWindow($duplicate.Id) -ne [IntPtr]::Zero)) {
-                throw 'Duplicate launch replaced or added an installed dashboard window.'
+                 [RelaiInstalledWindow]::VisibleUnownedWindows($duplicate.Id).Length -ne 0)) {
+                throw 'Duplicate launch created a new installed top-level window.'
             }
             if (Test-Path -LiteralPath $sentinel) { throw 'Duplicate launch initialized a second WebView profile.' }
             if ($duplicate.HasExited -and $duplicate.ExitCode -ne 0) { throw 'Duplicate installed executable did not exit normally.' }
             if ($duplicate.HasExited -and -not [RelaiInstalledWindow]::IsIconic($handle) -and
+                [RelaiInstalledWindow]::IsOwnedVisibleWindow($handle, $Primary.Id) -and
                 [RelaiInstalledWindow]::GetForegroundWindow() -eq $handle) {
                 $restored = $true
                 break
@@ -353,11 +361,14 @@ public static class RelaiInstalledWindow {
 
     // Same top-level window criteria as Process.MainWindowHandle. Owned
     // auxiliary WebView/tool windows are not independent dashboard windows.
-    public static bool IsOwnedVisibleWindow(IntPtr window, uint processId) {
+    public static bool IsOwnedWindow(IntPtr window, uint processId) {
         uint owner;
-        uint thread = GetWindowThreadProcessId(window, out owner);
+        return GetWindowThreadProcessId(window, out owner) != 0 && owner == processId;
+    }
+
+    public static bool IsOwnedVisibleWindow(IntPtr window, uint processId) {
         const uint GW_OWNER = 4;
-        return thread != 0 && owner == processId && IsWindowVisible(window)
+        return IsOwnedWindow(window, processId) && IsWindowVisible(window)
             && GetWindow(window, GW_OWNER) == IntPtr.Zero;
     }
 
@@ -370,22 +381,18 @@ public static class RelaiInstalledWindow {
     [DllImport("user32.dll")]
     public static extern IntPtr GetForegroundWindow();
 
-    public static IntPtr SingleVisibleWindow(uint processId) {
-        IntPtr window = IntPtr.Zero;
+    public static IntPtr[] VisibleUnownedWindows(uint processId) {
+        var windows = new System.Collections.Generic.List<IntPtr>();
         bool complete = EnumWindows(delegate (IntPtr current, IntPtr unused) {
             if (IsOwnedVisibleWindow(current, processId)) {
-                if (window != IntPtr.Zero) {
-                    window = new IntPtr(-1);
-                    return false;
-                }
-                window = current;
+                windows.Add(current);
             }
             return true;
         }, IntPtr.Zero);
-        if (!complete && window != new IntPtr(-1)) {
+        if (!complete) {
             throw new InvalidOperationException("Could not enumerate test-owned windows.");
         }
-        return window;
+        return windows.ToArray();
     }
 }
 '@
