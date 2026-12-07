@@ -1,5 +1,5 @@
 //! The released named project-skill form, over ordinary exact file grants only.
-use crate::released_read::{MAX_TEXT_PER_CALL, ordinary};
+use crate::{MAX_TEXT_PER_CALL, ordinary};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 

@@ -1,0 +1,15 @@
+# Exact-grant Read action
+
+The Rust MCP service calls `ReadGrant::call` for ordinary files, ordered
+line ranges, bounded large-file windows, local directory **grant labels**,
+and named project skills from explicitly granted project skill files on stdio.
+A host constructs the grant from an independently authorized, configured
+workspace root and exact paths. Never grant paths supplied by a tool call.
+The Linux reader pins the root, checks file identity before and after reading,
+and never exposes a writable handle. Other platforms cannot create a grant.
+
+This scope does not replace the entire 1.3.0 `relai_read:default` binding:
+user/extension skill lookup, private resources, and output spills still have
+separate owners. Directory
+labels are not a full filesystem walk. Production callers must not silently
+retry a denied request under wider authority.

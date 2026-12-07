@@ -2,7 +2,7 @@
 //! No file selection, path access, filesystem discovery, or MCP transport belongs here.
 use sha2::{Digest, Sha256};
 use std::io::Read;
-pub(crate) const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
+pub const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 pub(crate) const MAX_WINDOWS: usize = 8;
 pub(crate) const MAX_WINDOW_BATCH_BYTES: usize = 16 * 1024;
 const LEGACY_MAX_BYTES: u64 = 96 * 1024;
@@ -10,30 +10,30 @@ const RELEASE_STREAM_THRESHOLD: u64 = 512 * 1024;
 const CHUNK_BYTES: usize = 16 * 1024;
 const REFUSED: &str = "Large range denied or stable granted text unavailable.";
 #[derive(Clone, Copy)]
-pub(crate) struct Window {
-    pub(crate) start: u64,
-    pub(crate) end: u64,
-    pub(crate) bytes: usize,
+pub struct Window {
+    pub start: u64,
+    pub end: u64,
+    pub bytes: usize,
 }
 
-#[cfg(feature = "large-range-preview")]
-pub(crate) struct Observation {
-    pub(crate) bytes: u64,
-    pub(crate) sha: String,
-    pub(crate) lines: u64,
-    pub(crate) selected: String,
-    pub(crate) truncated: bool,
+#[cfg(feature = "single-window-scan")]
+pub struct Observation {
+    pub bytes: u64,
+    pub sha: String,
+    pub lines: u64,
+    pub selected: String,
+    pub truncated: bool,
 }
 
 pub(crate) struct WindowObservation {
-    pub(crate) selected: String,
-    pub(crate) truncated: bool,
+    pub selected: String,
+    pub truncated: bool,
 }
 
 pub(crate) struct BatchObservation {
-    pub(crate) bytes: u64,
-    pub(crate) sha: String,
-    pub(crate) lines: u64,
+    pub bytes: u64,
+    pub sha: String,
+    pub lines: u64,
     pub(crate) windows: Vec<WindowObservation>,
 }
 
@@ -50,8 +50,8 @@ impl Window {
 
 /// Consume one stream of exactly its pre-checked descriptor length, carry at
 /// most three bytes across UTF-8 chunk boundaries, and never keep the full file.
-#[cfg(feature = "large-range-preview")]
-pub(crate) fn scan(
+#[cfg(feature = "single-window-scan")]
+pub fn scan(
     input: &mut dyn Read,
     expected_bytes: u64,
     window: Window,
@@ -79,6 +79,9 @@ pub(crate) fn scan_many(
 ) -> Result<BatchObservation, &'static str> {
     if !(LEGACY_MAX_BYTES + 1..=MAX_FILE_BYTES).contains(&expected_bytes)
         || !(1..=MAX_WINDOWS).contains(&windows.len())
+        || windows
+            .iter()
+            .any(|w| w.start == 0 || w.end < w.start || w.bytes > MAX_WINDOW_BATCH_BYTES)
         || (windows.len() > 1
             && windows
                 .iter()
@@ -223,7 +226,7 @@ mod tests {
         assert_eq!(result.sha, format!("{:x}", Sha256::digest(bytes)));
         assert_eq!(result.lines, 3);
         assert_eq!(result.bytes, bytes.len() as u64);
-        #[cfg(feature = "large-range-preview")]
+        #[cfg(feature = "single-window-scan")]
         {
             let single = scan(&mut raw.as_bytes(), bytes.len() as u64, windows[2]).unwrap();
             assert_eq!(single.sha, result.sha);

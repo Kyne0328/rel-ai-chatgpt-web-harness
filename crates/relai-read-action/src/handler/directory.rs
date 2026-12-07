@@ -6,7 +6,7 @@ use super::{MAX_PATHS, REFUSED, ordinary};
 use serde_json::{Value, json};
 use std::{cmp::Ordering, collections::BTreeSet};
 
-pub(crate) fn eligible_label(path: &str) -> bool {
+pub fn eligible_label(path: &str) -> bool {
     ordinary(path)
         && path.split('/').all(|part| {
             // The release walker tests sensitive directory names as well as
@@ -56,7 +56,9 @@ fn portable_components(label: &str) -> bool {
             // other labels keep their existing ordering.
             .all(|part| {
                 !part.is_empty()
-                    && part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+                    && part
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
             })
     })
 }
@@ -133,7 +135,7 @@ pub(super) fn project(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::released_read::call;
+    use crate::handler::call;
 
     fn fixture() -> BTreeSet<String> {
         [

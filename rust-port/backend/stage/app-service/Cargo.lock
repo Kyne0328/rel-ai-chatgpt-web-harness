@@ -720,6 +720,16 @@ name = "relai-process-records"
 version = "0.1.0"
 
 [[package]]
+name = "relai-read-action"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "relai-ordinary-read",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "relai-review-presentation"
 version = "0.1.0"
 
@@ -752,8 +762,8 @@ dependencies = [
  "relai-extensions-owned-managed-display",
  "relai-frontend",
  "relai-git-system-probe",
- "relai-ordinary-read",
  "relai-process-records",
+ "relai-read-action",
  "relai-review-presentation",
  "relai-review-replay",
  "rusqlite",

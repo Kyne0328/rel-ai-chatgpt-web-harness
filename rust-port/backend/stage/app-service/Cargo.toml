@@ -12,7 +12,7 @@ inspect-preview = ["dep:syn", "dep:proc-macro2"]
 released-rust-symbol = ["dep:syn", "dep:proc-macro2"]
 released-rust-references = ["released-rust-symbol"]
 search-context-preview = []
-large-range-preview = []
+large-range-preview = ["relai-read-action/single-window-scan"]
 edit-recovery-preview = []
 architecture-scope-preview = []
 typescript-declaration-preview = []
@@ -23,6 +23,7 @@ path = "src/bin/relai-inspect-preview.rs"
 required-features = ["inspect-preview"]
 
 [dependencies]
+relai-read-action = { path = "../../../../crates/relai-read-action" }
 relai-config-domain = { path = "../../../../crates/relai-config-domain" }
 relai-exact-replace = { path = "../../../../crates/relai-exact-replace" }
 syn = { version = "=3.0.10", features = ["full", "visit"], optional = true }
@@ -47,7 +48,6 @@ tower = { version = "0.5", features = ["util"] }
 
 [target.'cfg(target_os="linux")'.dependencies]
 relai-git-system-probe = { path = "../../../../crates/relai-git-system-probe" }
-relai-ordinary-read = { path = "../../../../crates/relai-ordinary-read" }
 relai-review-presentation = { path = "../../../../crates/relai-review-presentation" }
 relai-review-replay = { path = "../../../../crates/relai-review-replay" }
 rustix = { version = "=1.1.6", features = ["fs", "process"] }

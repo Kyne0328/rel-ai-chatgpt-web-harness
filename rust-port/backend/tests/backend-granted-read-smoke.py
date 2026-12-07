@@ -106,12 +106,36 @@ def run(service, expected_sha, helper):
               "large bounded prefix did not match exact UTF-8 bytes and identity")
         check(snapshot(root) == large_before, "large bounded read changed its disposable fixture")
 
+        # Separate local stdio grant for one authored project skill. No directory
+        # discovery, user-skill lookup, execution or live profile is involved.
+        skill = ".agents/skills/fixture/SKILL.md"
+        note = "---\nname: example\ndescription: Fixture note\n---\nInert text.\n"
+        (project / skill).parent.mkdir(parents=True)
+        (project / skill).write_text(note, encoding="utf-8")
+        skill_before = snapshot(root)
+        skill_env = {**env, "REL_AI_MCP_READ_PATHS": json.dumps([skill])}
+        observed = exchange(service, config, root, skill_env, [
+            ("tools/list", {}),
+            ("tools/call", {"name": "relai_read", "arguments": {"workspace": alias, "skill": "example"}}),
+        ])
+        read_tool = next(t for t in observed["tools/list"]["tools"] if t["name"] == "relai_read")
+        check(read_tool["inputSchema"]["properties"]["skill"]["type"] == "string",
+              "named project skill missing from explicit-grant stdio catalog")
+        result = observed["tools/call"]
+        row = result["structuredContent"]["items"][0]
+        check(result["isError"] is False and row.get("type") == "skill" and row.get("name") == "example"
+              and row.get("source") == "project" and row.get("path") == skill
+              and row.get("content") == note and row.get("bytes") == len(note.encode("utf-8"))
+              and row.get("truncated") is False and isinstance(row.get("securityBoundary"), str),
+              "named project skill did not return exact inert authored text and source")
+        check(snapshot(root) == skill_before, "skill read changed its disposable fixture")
+
     check(digest(service) == binary_sha, "service changed during the smoke")
     return {
         "status": "pass", "service_sha256": binary_sha, "protocol": helper["PROTOCOL"],
         "grant_workspace_count": 1, "grant_path_count": 1, "ordinary_read": True,
         "matched_line_range": [2, 2], "matched_returned_utf8_bytes": len(LINE.encode("utf-8")),
-        "bounded_large_prefix": True, "replies_before_stdin_close": 5, "clean_eof": True, "fixture_unchanged": True,
+        "bounded_large_prefix": True, "granted_project_skill": True, "replies_before_stdin_close": 5, "clean_eof": True, "fixture_unchanged": True,
     }
 
 

@@ -1,0 +1,246 @@
+//! Canonical exact-grant Rust Read handler. The caller supplies independently authorized
+//! startup configuration, never request-selected roots or grants. Ordinary files and
+//! label-only directories are supported. This is not the full released JS Read contract.
+use serde_json::{Value, json};
+use std::{collections::BTreeSet, path::Path};
+mod handler;
+mod project_skill;
+pub use handler::{MAX_TEXT_PER_CALL, NAME, ordinary, ordinary_navigation_label};
+#[cfg(feature = "single-window-scan")]
+pub mod large_range_scan;
+#[cfg(not(feature = "single-window-scan"))]
+mod large_range_scan;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+const MAX_BYTES: u64 = MAX_TEXT_PER_CALL as u64;
+const REFUSED: &str = "Read denied or file unavailable.";
+
+#[derive(Clone, Copy)]
+pub enum ReadHint {
+    Public,
+    Preview,
+}
+impl ReadHint {
+    fn tool(self) -> &'static str {
+        match self {
+            Self::Public => NAME,
+            Self::Preview => "relai_preview_read",
+        }
+    }
+}
+
+pub fn render_read_item(
+    bytes: &[u8],
+    path: &str,
+    start: Option<u64>,
+    end: Option<u64>,
+    max: usize,
+    guidance: ReadHint,
+) -> Result<(Value, usize, bool), &'static str> {
+    let receipt = relai_ordinary_read::render_bytes(bytes, start, end, max).map_err(|_| REFUSED)?;
+    let truncated = receipt.truncated;
+    let returned = receipt.returned_bytes;
+    let line_count = receipt.line_count;
+    let mut item = serde_json::to_value(receipt).map_err(|_| REFUSED)?;
+    item["type"] = json!("file");
+    item["path"] = json!(path);
+    if truncated {
+        item["hint"] = json!(format!(
+            "Content truncated. Re-call {} with startLine/endLine (file has {line_count} lines).",
+            guidance.tool()
+        ));
+    }
+    Ok((item, returned, truncated))
+}
+
+/// Same bounded, display-safe alias grammar for private stdio resources and project skills.
+pub fn eligible_resource_alias(alias: &str) -> bool {
+    (1..=80).contains(&alias.len())
+        && alias == alias.trim()
+        && !matches!(alias, "." | "..")
+        && alias
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b" ._-".contains(&b))
+}
+
+/// Read-only authority over a pinned workspace and a finite set of exact paths.
+/// No public method exposes the underlying directory descriptor.
+pub struct ReadGrant {
+    alias: String,
+    paths: BTreeSet<String>,
+    #[cfg(target_os = "linux")]
+    root: std::fs::File,
+}
+impl ReadGrant {
+    /// The host, not the MCP request, must authorize this root and each grant.
+    pub fn new(
+        alias: &str,
+        configured_root: &Path,
+        paths: Vec<String>,
+    ) -> Result<Self, &'static str> {
+        if alias.is_empty()
+            || !configured_root.is_absolute()
+            || paths.is_empty()
+            || paths.len() > 100
+        {
+            return Err("Grant requires one configured alias and 1 to 100 exact paths.");
+        }
+        let mut set = std::collections::BTreeSet::new();
+        for path in paths {
+            if path.len() > 4096
+                || path.contains(['\\', ':'])
+                || path.chars().any(char::is_control)
+                || path.split('/').any(|part| {
+                    part.is_empty()
+                        || part == "."
+                        || part == ".."
+                        || part.eq_ignore_ascii_case(".git")
+                })
+                || !set.insert(path)
+            {
+                return Err("Invalid or duplicate grant path.");
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let root = linux::pin(configured_root).map_err(|_| "Grant workspace unavailable.")?;
+            Ok(Self {
+                alias: alias.into(),
+                paths: set,
+                root,
+            })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Err("The read grant is only supported on Linux.")
+        }
+    }
+    pub fn alias(&self) -> &str {
+        &self.alias
+    }
+    pub fn paths(&self) -> &BTreeSet<String> {
+        &self.paths
+    }
+    #[cfg(target_os = "linux")]
+    fn exact<'a>(&'a self, requested: &str) -> std::io::Result<&'a str> {
+        self.paths
+            .get(requested)
+            .map(String::as_str)
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::PermissionDenied, REFUSED))
+    }
+    #[cfg(target_os = "linux")]
+    pub fn read(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        linux::read(&self.root, self.exact(path)?)
+    }
+    #[cfg(target_os = "linux")]
+    pub fn read_bounded(&self, path: &str, max: u64) -> std::io::Result<Vec<u8>> {
+        linux::read_bounded(&self.root, self.exact(path)?, max)
+    }
+    #[cfg(target_os = "linux")]
+    pub fn stable_manifest_length(&self, path: &str) -> std::io::Result<u64> {
+        linux::stable_manifest_length(&self.root, self.exact(path)?)
+    }
+    #[cfg(target_os = "linux")]
+    pub fn with_stable_read<T>(
+        &self,
+        path: &str,
+        limit: u64,
+        consume: impl FnOnce(&mut dyn std::io::Read, u64) -> std::io::Result<T>,
+    ) -> std::io::Result<T> {
+        linux::with_stable_read(&self.root, self.exact(path)?, limit, consume)
+    }
+    /// Released ordinary file form; only the normal product dispatcher should
+    /// advertise this contract. A preview still uses its existing tool list.
+    #[cfg(target_os = "linux")]
+    pub fn tool(&self, connector: bool) -> Value {
+        let mut tool = self.file_tool(connector);
+        if !connector {
+            self.add_stdio_project_skill(&mut tool);
+        }
+        tool
+    }
+
+    /// File-only descriptor for hosts that append connection-bound resource modes
+    /// before calling `add_stdio_project_skill` on their final local descriptor.
+    #[cfg(target_os = "linux")]
+    pub fn file_tool(&self, connector: bool) -> Value {
+        let mut tool = crate::handler::tool(connector);
+        if !connector
+            && self.paths.len() == 1
+            && self
+                .paths
+                .first()
+                .is_some_and(|p| crate::handler::ordinary(p))
+            && let Some(description) = tool["description"].as_str()
+        {
+            tool["description"] = json!(format!(
+                "{description} Local stdio can also read up to eight explicit windows from the sole granted text file up to 256 KiB in request order. Repeats are allowed only in ranges-only requests without top-level line endpoints and count against the same limits. Use paths with endLine for a single window, or ranges entries with endLine; an omitted startLine means line 1. Do not mix forms unless paths names the sole granted file and ranges contains exactly one window for that same file, with either no top-level line endpoints or a top-level range describing the same bounded window (an omitted startLine means line 1). Set guidanceMode:none or guidanceMode:compact, and maxBytes of at least 1000 per window. Compact adds advisory text only. Requests allow at most 16384 requested bytes and 256 requested lines across the request. No whole-file fallback."
+            ));
+        }
+        tool
+    }
+
+    /// Applies only to a host-selected local stdio grant. Does not open files.
+    #[cfg(target_os = "linux")]
+    pub fn add_stdio_project_skill(&self, tool: &mut Value) {
+        if tool["name"] == NAME
+            && eligible_resource_alias(&self.alias)
+            && project_skill::available(&self.paths)
+        {
+            project_skill::advertise(tool);
+        }
+    }
+
+    /// Keep the grant's pinned root and raw bytes private even for a canonical
+    /// product route. No directory, direct path or task authority is added.
+    #[cfg(target_os = "linux")]
+    pub fn call(
+        &self,
+        args: &serde_json::Map<String, Value>,
+        connector: bool,
+    ) -> Result<Value, &'static str> {
+        if args.contains_key("skill") {
+            if connector || !eligible_resource_alias(&self.alias) {
+                return Err("Project skill unavailable.");
+            }
+            return project_skill::call(args, &self.alias, &self.paths, |path, max| {
+                self.read_bounded(path, max as u64).ok()
+            })
+            .ok_or("Project skill unavailable.");
+        }
+        self.call_files(args, connector)
+    }
+
+    /// Only the ordinary file/directory/ranges path. A transport that independently
+    /// admits named skills calls `call` only after the appropriate envelope check.
+    #[cfg(target_os = "linux")]
+    pub fn call_files(
+        &self,
+        args: &serde_json::Map<String, Value>,
+        connector: bool,
+    ) -> Result<Value, &'static str> {
+        let ordinary = crate::handler::call(args, &self.alias, &self.paths, connector, |path| {
+            self.read(path).map_err(|_| REFUSED)
+        })?;
+        if !connector
+            && ordinary["isError"] == true
+            && ordinary["structuredContent"]["skipped"][0]["reason"] == "unavailable"
+            && let Some(result) =
+                crate::handler::capped_ranges(args, &self.alias, &self.paths, |path, windows| {
+                    self.with_stable_read(
+                        path,
+                        crate::handler::MAX_CAPPED_RANGE_FILE_BYTES,
+                        |reader, len| {
+                            crate::large_range_scan::scan_many(reader, len, windows)
+                                .map_err(std::io::Error::other)
+                        },
+                    )
+                    .ok()
+                })
+        {
+            return Ok(result);
+        }
+        Ok(ordinary)
+    }
+}

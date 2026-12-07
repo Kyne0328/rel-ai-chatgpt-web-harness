@@ -1,23 +1,21 @@
 //! Rel.AI 1.3.0 `relai_read`: ordinary files and a scoped, label-only
 //! directory projection. Authority comes only from the startup workspace/file
 //! grant. Direct filesystem, artifact, skill and task output are not admitted.
-#[path = "released_read_directory.rs"]
 mod directory;
-pub(crate) use directory::eligible_label as ordinary_navigation_label;
+pub use directory::eligible_label as ordinary_navigation_label;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(crate) const NAME: &str = "relai_read";
+pub const NAME: &str = "relai_read";
 const REFUSED: &str = "Read denied or file unavailable.";
 const RANGE_ORDER: &str = "relai_read endLine must be greater than or equal to startLine.";
 const MAX_PATHS: usize = 100;
 const MAX_PATH_BYTES: usize = 1000;
 const MAX_ORDINARY_REQUEST_BYTES: u64 = 10 * 1024 * 1024;
-pub(crate) const MAX_TEXT_PER_CALL: usize = 96 * 1024;
+pub const MAX_TEXT_PER_CALL: usize = 96 * 1024;
 const MAX_STRUCTURED_RESPONSE: usize = 512 * 1024;
 const GUIDANCE_LARGE_FILE_BYTES: usize = 8000;
-const COMPACT_WRITE_HINT: &str =
-    "Large or interpolation-heavy file — prefer relai_edit with oldText/newText over a full rewrite.";
+const COMPACT_WRITE_HINT: &str = "Large or interpolation-heavy file — prefer relai_edit with oldText/newText over a full rewrite.";
 
 pub(crate) fn tool(connector: bool) -> Value {
     let path = json!({"type":"string","minLength":1,"maxLength":MAX_PATH_BYTES});
@@ -53,7 +51,7 @@ fn unsafe_label(c: char) -> bool {
         || matches!(c,'\u{061c}'|'\u{200e}'|'\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
 }
 
-pub(crate) fn ordinary(path: &str) -> bool {
+pub fn ordinary(path: &str) -> bool {
     if path.is_empty()
         || path.len() > MAX_PATH_BYTES
         || path.contains(['\\', ':'])
@@ -676,22 +674,25 @@ pub(crate) fn call(
         };
         *pending.get_mut(path).expect("validated request path") -= 1;
         let bytes = reads.entry(path).or_insert_with(|| read(path));
-        let item=match bytes {
-            Ok(bytes) if bytes.len()>MAX_TEXT_PER_CALL=>Err("unavailable"),
-            Ok(bytes) if bytes.contains(&0)=>Err("binary-looking file"),
-            Ok(bytes)=> {
-                std::str::from_utf8(bytes).map_err(|_|"unavailable").and_then(|text|{
-                    let (mut item,_,clipped)=crate::repo_read::render_read_item(bytes,path,lines.start,lines.end,max_each)
-                        .map_err(|_|"unavailable")?;
-                    if clipped {
-                        let n=item["lineCount"].as_u64().ok_or("unavailable")?;
-                        item["hint"]=json!(format!("Content truncated. Re-call relai_read with startLine/endLine (file has {n} lines)."));
-                    }
-                    add_guidance(&mut item,path,text,guidance);
-                    Ok((item,clipped))
-                })
-            }
-            Err(_)=>Err("unavailable"),
+        let item = match bytes {
+            Ok(bytes) if bytes.len() > MAX_TEXT_PER_CALL => Err("unavailable"),
+            Ok(bytes) if bytes.contains(&0) => Err("binary-looking file"),
+            Ok(bytes) => std::str::from_utf8(bytes)
+                .map_err(|_| "unavailable")
+                .and_then(|text| {
+                    let (mut item, _, clipped) = super::render_read_item(
+                        bytes,
+                        path,
+                        lines.start,
+                        lines.end,
+                        max_each,
+                        super::ReadHint::Public,
+                    )
+                    .map_err(|_| "unavailable")?;
+                    add_guidance(&mut item, path, text, guidance);
+                    Ok((item, clipped))
+                }),
+            Err(_) => Err("unavailable"),
         };
         match item {
             Ok((item, clipped)) => {
@@ -905,21 +906,36 @@ mod tests {
                 panic!("invalid guidance must not open a descriptor")
             })
         };
-        let response = invalid(json!({"workspace":"w","paths":["notes/a.txt"],"maxBytes":999}), false)
-            .unwrap();
-        assert_eq!(response, json!({
-            "isError":true,
-            "content":[{"type":"text","text":concat!(
-                "Input validation error: Invalid arguments for tool relai_read: ",
-                "data/guidanceMode must be equal to one of the allowed values"
-            )}]
-        }));
+        let response = invalid(
+            json!({"workspace":"w","paths":["notes/a.txt"],"maxBytes":999}),
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            response,
+            json!({
+                "isError":true,
+                "content":[{"type":"text","text":concat!(
+                    "Input validation error: Invalid arguments for tool relai_read: ",
+                    "data/guidanceMode must be equal to one of the allowed values"
+                )}]
+            })
+        );
         for (args, connector) in [
             (json!({"workspace":"w","paths":["notes/a.txt"]}), true),
             (json!({"workspace":"w","paths":["notes"]}), false),
-            (json!({"workspace":"w","paths":["notes/ungranted.txt"]}), false),
-            (json!({"workspace":"w","paths":["notes/a.txt",".env.synthetic"]}), false),
-            (json!({"workspace":"w","paths":["notes/a.txt"],"asResource":true}), false),
+            (
+                json!({"workspace":"w","paths":["notes/ungranted.txt"]}),
+                false,
+            ),
+            (
+                json!({"workspace":"w","paths":["notes/a.txt",".env.synthetic"]}),
+                false,
+            ),
+            (
+                json!({"workspace":"w","paths":["notes/a.txt"],"asResource":true}),
+                false,
+            ),
             (json!({"workspace":"other","paths":["notes/a.txt"]}), false),
         ] {
             assert_eq!(invalid(args, connector), Err(REFUSED));
@@ -955,21 +971,37 @@ mod tests {
         let grant = BTreeSet::from(["a.txt".into(), "b.txt".into()]);
         let bad = json!({"workspace":"w","paths":["a.txt","b.txt"],"startLine":0,
             "ranges":[{"path":"b.txt","endLine":10000001}]});
-        let no_read = |_: &str| -> Result<Vec<u8>, &'static str> { panic!("validation must precede file I/O") };
+        let no_read = |_: &str| -> Result<Vec<u8>, &'static str> {
+            panic!("validation must precede file I/O")
+        };
         let response = call(bad.as_object().unwrap(), "w", &grant, false, no_read).unwrap();
         let receipt = &response["structuredContent"];
         assert_eq!(receipt["errorCode"], "INVALID_TOOL_ARGUMENTS");
-        assert_eq!(receipt["validation"]["issues"][0], json!({
-            "field":"startLine","action":"default",
-            "message":"data/startLine must be >= 1, data/ranges/0/endLine must be <= 10000000"
-        }));
-        assert!(receipt["validation"]["allowedFields"].as_array().unwrap().iter().all(|field|
-            !matches!(field.as_str(), Some("root" | "skill" | "outputRef" | "work_id"))));
+        assert_eq!(
+            receipt["validation"]["issues"][0],
+            json!({
+                "field":"startLine","action":"default",
+                "message":"data/startLine must be >= 1, data/ranges/0/endLine must be <= 10000000"
+            })
+        );
+        assert!(
+            receipt["validation"]["allowedFields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|field| !matches!(
+                    field.as_str(),
+                    Some("root" | "skill" | "outputRef" | "work_id")
+                ))
+        );
         let connector = call(bad.as_object().unwrap(), "w", &grant, true, no_read).unwrap();
         assert!(connector["structuredContent"]["validation"].is_null());
         let mut outside = bad;
         outside["ranges"][0]["path"] = json!("outside.txt");
-        assert_eq!(call(outside.as_object().unwrap(), "w", &grant, false, no_read), Err(REFUSED));
+        assert_eq!(
+            call(outside.as_object().unwrap(), "w", &grant, false, no_read),
+            Err(REFUSED)
+        );
     }
 
     #[test]

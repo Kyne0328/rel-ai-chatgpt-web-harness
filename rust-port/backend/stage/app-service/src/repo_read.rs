@@ -2,12 +2,7 @@
 use crate::workspace;
 use serde_json::{Value, json};
 
-pub struct ReadGrant {
-    alias: String,
-    #[cfg(target_os = "linux")]
-    root: std::fs::File,
-    paths: std::collections::BTreeSet<String>,
-}
+pub struct ReadGrant(relai_read_action::ReadGrant);
 
 const NAME: &str = "relai_preview_read";
 const BATCH: &str = "relai_preview_read_batch";
@@ -56,68 +51,39 @@ impl ReadGrant {
         if cfg["workspaces"].get(alias).is_none() || paths.is_empty() || paths.len() > 100 {
             return Err("Grant requires one configured alias and 1 to 100 exact paths.");
         }
-        let mut set = std::collections::BTreeSet::new();
-        for path in paths {
-            if path.len() > 4096
-                || path.contains(['\\', ':'])
-                || path.chars().any(char::is_control)
-                || path.split('/').any(|part| {
-                    part.is_empty()
-                        || part == "."
-                        || part == ".."
-                        || part.eq_ignore_ascii_case(".git")
-                })
-                || !set.insert(path)
-            {
-                return Err("Invalid or duplicate grant path.");
-            }
-        }
         let ws = workspace::resolve(cfg, alias).map_err(|_| "Grant workspace unavailable.")?;
-        #[cfg(target_os = "linux")]
-        {
-            let root = linux::pin(&ws.root).map_err(|_| "Grant workspace unavailable.")?;
-            Ok(Self {
-                alias: alias.into(),
-                root,
-                paths: set,
-            })
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = ws;
-            Err("The read grant is only supported on Linux.")
-        }
+        relai_read_action::ReadGrant::new(alias, &ws.root, paths).map(Self)
     }
 
     pub(crate) fn is_workspace(&self, alias: &str) -> bool {
-        self.alias == alias
+        self.0.alias() == alias
     }
 
     #[cfg(target_os = "linux")]
     pub(crate) fn released_workspace_alias(&self) -> &str {
-        &self.alias
+        self.0.alias()
     }
 
     #[cfg(target_os = "linux")]
     pub(crate) fn has_stdio_file_resource_candidate(&self) -> bool {
-        crate::workspace_profile_resource::eligible_alias(&self.alias)
-            && self.paths.iter().any(|path| crate::mcp::stdio_file_resources::mime(path).is_some())
+        crate::workspace_profile_resource::eligible_alias(self.0.alias())
+            && self.0.paths().iter().any(|path| crate::mcp::stdio_file_resources::mime(path).is_some())
     }
 
     #[cfg(target_os = "linux")]
     pub(crate) fn has_stdio_png_resource_candidate(&self) -> bool {
         use crate::mcp::stdio_file_resources::{MIME_PNG, mime};
-        crate::workspace_profile_resource::eligible_alias(&self.alias)
-            && self.paths.iter().any(|path| mime(path) == Some(MIME_PNG))
+        crate::workspace_profile_resource::eligible_alias(self.0.alias())
+            && self.0.paths().iter().any(|path| mime(path) == Some(MIME_PNG))
     }
 
     /// Only an exact already-held safe file selector can be turned into bytes.
     /// Return the immutable grant-owned label, not a reconstructed path.
     #[cfg(target_os = "linux")]
     pub(crate) fn stdio_file_resource_snapshot(&self, requested: &str) -> Option<(&str, &'static str, Vec<u8>)> {
-        let exact = self.paths.get(requested)?.as_str();
+        let exact = self.0.paths().get(requested)?.as_str();
         let mime = crate::mcp::stdio_file_resources::mime(exact)?;
-        let bytes = linux::read(&self.root, exact).ok()?;
+        let bytes = self.0.read(exact).ok()?;
         if !crate::mcp::stdio_file_resources::valid_snapshot(mime, &bytes) {
             return None;
         }
@@ -125,28 +91,19 @@ impl ReadGrant {
     }
 
     #[cfg(target_os = "linux")]
-    pub(crate) fn has_stdio_project_skill_candidate(&self) -> bool {
-        crate::workspace_profile_resource::eligible_alias(&self.alias)
-            && crate::mcp::stdio_file_resources::project_skill::available(&self.paths)
+    pub(crate) fn add_stdio_project_skill(&self, descriptor: &mut Value) {
+        self.0.add_stdio_project_skill(descriptor)
     }
 
     #[cfg(target_os = "linux")]
     pub(crate) fn stdio_project_skill(&self, args: &serde_json::Map<String, Value>) -> Option<Value> {
-        if !self.has_stdio_project_skill_candidate() {
-            return None;
-        }
-        crate::mcp::stdio_file_resources::project_skill::call(
-            args,
-            &self.alias,
-            &self.paths,
-            |path, remaining| linux::read_bounded(&self.root, path, remaining as u64).ok(),
-        )
+        self.0.call(args, false).ok()
     }
 
     /// Catalog generation does not inspect descriptors or resolve paths.
     #[cfg(target_os = "linux")]
     pub(crate) fn workspace_navigation_catalog(&self) -> Vec<Value> {
-        crate::workspace_profile_resource::catalog(&self.alias, &self.paths)
+        crate::workspace_profile_resource::catalog(self.0.alias(), self.0.paths())
     }
 
     #[cfg(target_os = "linux")]
@@ -154,87 +111,39 @@ impl ReadGrant {
         &self,
         uri: &str,
     ) -> Option<crate::workspace_profile_resource::Resource> {
-        crate::workspace_profile_resource::resource_for_uri(&self.alias, &self.paths, uri)
+        crate::workspace_profile_resource::resource_for_uri(self.0.alias(), self.0.paths(), uri)
     }
 
     #[cfg(target_os = "linux")]
     pub(crate) fn workspace_navigation_resource(&self, uri: &str) -> Option<Value> {
-        crate::workspace_profile_resource::read(&self.alias, &self.paths, uri, |path| {
+        crate::workspace_profile_resource::read(self.0.alias(), self.0.paths(), uri, |path| {
             // Pinned directory descriptor, ordinary regular exact-grant file,
             // bounded metadata only. The observer is never given ungranted paths.
             if crate::workspace_profile_resource::is_fixed_manifest(path) {
                 // Profile reports the positively observed name, not its bytes.
                 // Tree still enforces its independent exact-read label limit.
-                linux::stable_manifest_length(&self.root, path).ok()
+                self.0.stable_manifest_length(path).ok()
             } else {
-                linux::with_stable_read(&self.root, path, crate::released_snapshot::MAX_FILE_BYTES,
+                self.0.with_stable_read(path, crate::released_snapshot::MAX_FILE_BYTES,
                     |_, bytes| Ok(bytes)).ok()
             }
         })
     }
 
-    /// Released ordinary file form; only the normal product dispatcher should
-    /// advertise this contract. A preview still uses its existing tool list.
     #[cfg(target_os = "linux")]
     pub fn released_read_tool(&self, connector: bool) -> Value {
-        let mut tool = crate::released_read::tool(connector);
-        if !connector
-            && self.paths.len() == 1
-            && self
-                .paths
-                .first()
-                .is_some_and(|p| crate::released_read::ordinary(p))
-            && let Some(description) = tool["description"].as_str()
-        {
-            tool["description"] = json!(format!(
-                "{description} Local stdio can also read up to eight explicit windows from the sole granted text file up to 256 KiB in request order. Repeats are allowed only in ranges-only requests without top-level line endpoints and count against the same limits. Use paths with endLine for a single window, or ranges entries with endLine; an omitted startLine means line 1. Do not mix forms unless paths names the sole granted file and ranges contains exactly one window for that same file, with either no top-level line endpoints or a top-level range describing the same bounded window (an omitted startLine means line 1). Set guidanceMode:none or guidanceMode:compact, and maxBytes of at least 1000 per window. Compact adds advisory text only. Requests allow at most 16384 requested bytes and 256 requested lines across the request. No whole-file fallback."
-            ));
-        }
-        tool
+        self.0.file_tool(connector)
     }
 
-    /// Keep the grant's pinned root and raw bytes private even for a canonical
-    /// product route. No directory, direct path or task authority is added.
     #[cfg(target_os = "linux")]
-    pub fn released_read(
-        &self,
-        args: &serde_json::Map<String, Value>,
-        connector: bool,
-    ) -> Result<Value, &'static str> {
-        let ordinary =
-            crate::released_read::call(args, &self.alias, &self.paths, connector, |path| {
-                linux::read(&self.root, path).map_err(|_| REFUSED)
-            })?;
-        if !connector
-            && ordinary["isError"] == true
-            && ordinary["structuredContent"]["skipped"][0]["reason"] == "unavailable"
-            && let Some(result) = crate::released_read::capped_ranges(
-                args,
-                &self.alias,
-                &self.paths,
-                |path, windows| {
-                    linux::with_stable_read(
-                        &self.root,
-                        path,
-                        crate::released_read::MAX_CAPPED_RANGE_FILE_BYTES,
-                        |reader, len| {
-                            crate::large_range_scan::scan_many(reader, len, windows)
-                                .map_err(std::io::Error::other)
-                        },
-                    )
-                    .ok()
-                },
-            )
-        {
-            return Ok(result);
-        }
-        Ok(ordinary)
+    pub fn released_read(&self, args: &serde_json::Map<String, Value>, connector: bool) -> Result<Value, &'static str> {
+        self.0.call_files(args, connector)
     }
 
     #[cfg(target_os = "linux")]
     pub(crate) fn released_snapshot_tool(&self, connector: bool) -> Value {
         crate::released_snapshot::tool(
-            !connector && crate::released_snapshot::manifest_contents_available(&self.paths),
+            !connector && crate::released_snapshot::manifest_contents_available(self.0.paths()),
         )
     }
 
@@ -247,12 +156,12 @@ impl ReadGrant {
         use crate::released_snapshot::{self, MAX_FILE_BYTES, text_prefix};
         released_snapshot::call(
             args,
-            &self.alias,
-            &self.paths,
+            self.0.alias(),
+            self.0.paths(),
             !connector,
             crate::released_read::ordinary,
             |path, capture| {
-                linux::with_stable_read(&self.root, path, MAX_FILE_BYTES, |reader, len| {
+                self.0.with_stable_read(path, MAX_FILE_BYTES, |reader, len| {
                     text_prefix(reader, len, capture)
                 })
             },
@@ -278,15 +187,15 @@ impl ReadGrant {
             } else {
                 scoped
             }
-        } else if !connector && crate::released_search_batch::multi_available(&self.paths) {
+        } else if !connector && crate::released_search_batch::multi_available(self.0.paths()) {
             let compact = crate::released_search_batch::tool(base, true);
-            let compact = if self.paths.len() == 2 {
+            let compact = if self.0.paths().len() == 2 {
                 crate::released_search_batch::exact_pair_tool(compact)
             } else {
                 compact
             };
-            if crate::released_search_context::multi_available(&self.paths) {
-                crate::released_search_context::multi_tool(compact, self.paths.len() == 2)
+            if crate::released_search_context::multi_available(self.0.paths()) {
+                crate::released_search_context::multi_tool(compact, self.0.paths().len() == 2)
             } else {
                 compact
             }
@@ -294,7 +203,7 @@ impl ReadGrant {
             base
         };
         #[cfg(feature = "released-rust-references")]
-        if !connector && crate::released_symbol_search::advertises(&self.paths) {
+        if !connector && crate::released_symbol_search::advertises(self.0.paths()) {
             return crate::released_symbol_search::tool(base);
         }
         base
@@ -302,8 +211,8 @@ impl ReadGrant {
 
     #[cfg(target_os = "linux")]
     fn single_context_path(&self) -> Option<&str> {
-        let path = self.paths.first()?;
-        (self.paths.len() == 1
+        let path = self.0.paths().first()?;
+        (self.0.paths().len() == 1
             && path.len() <= 256
             && crate::released_search::literal_file_selector(path)
             && crate::released_read::ordinary(path))
@@ -322,8 +231,8 @@ impl ReadGrant {
             && args.get("action").and_then(Value::as_str)
                 == Some(crate::released_symbol_search::ACTION)
         {
-            return crate::released_symbol_search::call(args, &self.alias, &self.paths, |path| {
-                linux::read_bounded(&self.root, path, crate::released_symbol::MAX_FILE_BYTES)
+            return crate::released_symbol_search::call(args, self.0.alias(), self.0.paths(), |path| {
+                self.0.read_bounded(path, crate::released_symbol::MAX_FILE_BYTES)
             });
         }
         if args.contains_key("queries") {
@@ -335,13 +244,13 @@ impl ReadGrant {
                 use crate::released_search_context as context;
                 let path = self.single_context_path()
                     .or_else(|| if !args.contains_key("mode") || mode == Some("context") {
-                        context::exact_pair_batch_path(args, &self.paths)
+                        context::exact_pair_batch_path(args, self.0.paths())
                     } else {
                         None
                     })
                     .ok_or(released_search::REFUSED)?;
-                return context::call_two_query_context(args, &self.alias, path, || {
-                    linux::with_stable_read(&self.root, path, context::MAX_FILE_BYTES, |reader, len| {
+                return context::call_two_query_context(args, self.0.alias(), path, || {
+                    self.0.with_stable_read(path, context::MAX_FILE_BYTES, |reader, len| {
                         let mut bytes = vec![0; len as usize];
                         reader.read_exact(&mut bytes)?;
                         Ok(bytes)
@@ -349,9 +258,9 @@ impl ReadGrant {
                 });
             }
             use crate::released_search_batch as batch;
-            return batch::call(args, &self.alias, &self.paths, |path, remaining| {
+            return batch::call(args, self.0.alias(), self.0.paths(), |path, remaining| {
                 let ceiling = (*remaining).min(batch::MAX_FILE_BYTES);
-                linux::with_stable_read(&self.root, path, ceiling, |reader, len| {
+                self.0.with_stable_read(path, ceiling, |reader, len| {
                     *remaining = remaining.checked_sub(len).ok_or_else(|| {
                         std::io::Error::other("Granted batch search budget exceeded")
                     })?;
@@ -365,15 +274,15 @@ impl ReadGrant {
         let explicit_context = args.get("mode").and_then(Value::as_str) == Some("context");
         let exact_ascii_context = !connector
             && ((explicit_context && self.single_context_path().is_some_and(context::single_auto_available))
-                || context::multi_ascii_context(args, &self.paths));
+                || context::multi_ascii_context(args, self.0.paths()));
         if (explicit_context
             || (!connector
                 && context::inferred_context_request(args)
                 && (self.single_context_path().is_some_and(context::single_auto_available)
-                    || context::multi_inferred(args, &self.paths)))
+                    || context::multi_inferred(args, self.0.paths())))
             || (!connector
                 && context::auto_request(args)
-                && (context::multi_available(&self.paths)
+                && (context::multi_available(self.0.paths())
                     || self
                         .single_context_path()
                         .is_some_and(context::single_auto_available))))
@@ -382,10 +291,10 @@ impl ReadGrant {
             if connector {
                 return Err(released_search::REFUSED);
             }
-            if context::multi_available(&self.paths) {
-                return context::call_multiple(args, &self.alias, &self.paths, |path, remaining| {
+            if context::multi_available(self.0.paths()) {
+                return context::call_multiple(args, self.0.alias(), self.0.paths(), |path, remaining| {
                     let ceiling = (*remaining).min(context::MAX_FILE_BYTES);
-                    linux::with_stable_read(&self.root, path, ceiling, |reader,len| {
+                    self.0.with_stable_read(path, ceiling, |reader,len| {
                         *remaining = remaining.checked_sub(len).ok_or_else(|| {
                             std::io::Error::other("Granted context search budget exceeded")
                         })?;
@@ -396,10 +305,8 @@ impl ReadGrant {
                 });
             }
             let path = self.single_context_path().ok_or(released_search::REFUSED)?;
-            return crate::released_search_context::call(args, &self.alias, path, || {
-                linux::with_stable_read(
-                    &self.root,
-                    path,
+            return crate::released_search_context::call(args, self.0.alias(), path, || {
+                self.0.with_stable_read(path,
                     crate::released_search_context::MAX_FILE_BYTES,
                     |reader, len| {
                         let mut bytes = vec![0; len as usize];
@@ -413,7 +320,7 @@ impl ReadGrant {
             assert!(released_search::MAX_FILE_BYTES == released_search_casefold::MAX_FILE_BYTES);
         let read = |path: &str, remaining: &mut u64| {
             let ceiling = (*remaining).min(released_search::MAX_FILE_BYTES);
-            linux::with_stable_read(&self.root, path, ceiling, |reader, len| {
+            self.0.with_stable_read(path, ceiling, |reader, len| {
                 *remaining = remaining
                     .checked_sub(len)
                     .ok_or_else(|| std::io::Error::other("Granted search budget exceeded"))?;
@@ -423,30 +330,30 @@ impl ReadGrant {
             })
         };
         let allow_compact_tab = !connector
-            && self.paths.len() == 2
-            && crate::released_search_batch::multi_available(&self.paths)
-            && self.paths.iter().all(|path| crate::released_search_batch::portable(path));
+            && self.0.paths().len() == 2
+            && crate::released_search_batch::multi_available(self.0.paths())
+            && self.0.paths().iter().all(|path| crate::released_search_batch::portable(path));
         let perform = |request: &serde_json::Map<String, Value>, paths: &_| {
             let literal_tab = allow_compact_tab
                 && request.get("pattern").and_then(Value::as_str).is_some_and(|term| term.contains('\t'));
             if request.get("ignoreCase") == Some(&Value::Bool(true)) {
                 if literal_tab {
                     released_search_casefold::call_with_tabs(
-                        request, &self.alias, paths, crate::released_read::ordinary, read,
+                        request, self.0.alias(), paths, crate::released_read::ordinary, read,
                     )
                 } else {
                     released_search_casefold::call(
-                        request, &self.alias, paths, crate::released_read::ordinary, read,
+                        request, self.0.alias(), paths, crate::released_read::ordinary, read,
                     )
                 }
             } else if literal_tab {
                 released_search::call_with_tabs(
-                    request, &self.alias, paths, crate::released_read::ordinary, read,
+                    request, self.0.alias(), paths, crate::released_read::ordinary, read,
                 )
             } else {
                 released_search::call(
                     request,
-                    &self.alias,
+                    self.0.alias(),
                     paths,
                     crate::released_read::ordinary,
                     read,
@@ -454,22 +361,22 @@ impl ReadGrant {
             }
         };
         let Some(selector) = args.get("glob") else {
-            return perform(args, &self.paths);
+            return perform(args, self.0.paths());
         };
         // Narrow the original grant only. No returned or filesystem-derived
         // names are used to resolve the request; the existing held root and
         // stable descriptor reader remain its only authority.
         let selector = selector
             .as_str()
-            .filter(|_| args.get("workspace").and_then(Value::as_str) == Some(self.alias.as_str()))
+            .filter(|_| args.get("workspace").and_then(Value::as_str) == Some(self.0.alias()))
             .ok_or(released_search::REFUSED)?;
         let path = if released_search::literal_file_selector(selector)
-            && self.paths.contains(selector)
+            && self.0.paths().contains(selector)
             && crate::released_read::ordinary(selector)
         {
             selector
         } else if !connector && args.get("mode").and_then(Value::as_str) == Some("compact") {
-            crate::released_search_batch::select_folder(&self.paths, selector)
+            crate::released_search_batch::select_folder(self.0.paths(), selector)
                 .map(String::as_str)
                 .ok_or(released_search::REFUSED)?
         } else {
@@ -489,7 +396,7 @@ impl ReadGrant {
     #[cfg(target_os = "linux")]
     pub fn released_tool_names(&self) -> &'static [&'static str] {
         #[cfg(any(feature = "inspect-preview", feature = "released-rust-symbol"))]
-        if crate::released_symbol::advertises(&self.paths, crate::released_read::ordinary) {
+        if crate::released_symbol::advertises(self.0.paths(), crate::released_read::ordinary) {
             return crate::mcp::RELEASE_SYMBOL_TOOL_NAMES;
         }
         crate::mcp::RELEASE_FILE_TOOL_NAMES
@@ -500,7 +407,7 @@ impl ReadGrant {
         any(feature = "inspect-preview", feature = "released-rust-symbol")
     ))]
     pub(crate) fn local_typescript_symbol_available(&self) -> bool {
-        crate::released_symbol::local_typescript_path(&self.paths).is_some()
+        crate::released_symbol::local_typescript_path(self.0.paths()).is_some()
     }
 
     #[cfg(all(
@@ -511,8 +418,8 @@ impl ReadGrant {
         &self,
         args: &serde_json::Map<String, Value>,
     ) -> Result<Value, &'static str> {
-        crate::released_symbol::call_local_typescript(args, &self.alias, &self.paths, |path| {
-            linux::read_bounded(&self.root, path, crate::released_symbol::MAX_FILE_BYTES)
+        crate::released_symbol::call_local_typescript(args, self.0.alias(), self.0.paths(), |path| {
+            self.0.read_bounded(path, crate::released_symbol::MAX_FILE_BYTES)
         })
     }
 
@@ -524,14 +431,14 @@ impl ReadGrant {
             self.released_search_tool(connector),
         ];
         #[cfg(any(feature = "inspect-preview", feature = "released-rust-symbol"))]
-        if !connector && let Some(path) = crate::released_symbol::local_typescript_path(&self.paths) {
+        if !connector && let Some(path) = crate::released_symbol::local_typescript_path(self.0.paths()) {
             return tools
                 .into_iter()
                 .chain(std::iter::once(crate::released_symbol::local_typescript_tool(path)))
                 .collect();
         }
         #[cfg(any(feature = "inspect-preview", feature = "released-rust-symbol"))]
-        if crate::released_symbol::advertises(&self.paths, crate::released_read::ordinary) {
+        if crate::released_symbol::advertises(self.0.paths(), crate::released_read::ordinary) {
             let base = crate::released_symbol::tool();
             #[cfg(feature = "released-rust-references")]
             let base = if connector {
@@ -546,22 +453,22 @@ impl ReadGrant {
         if !connector {
             let architecture = self.released_architecture_available().then(crate::released_architecture::tool);
             use crate::released_import_impact as impact;
-            let scoped = if impact::advertises(&self.paths) {
+            let scoped = if impact::advertises(self.0.paths()) {
                 Some(crate::released_related_export::tool(impact::tool(architecture)))
-            } else if impact::advertises_typescript(&self.paths) {
+            } else if impact::advertises_typescript(self.0.paths()) {
                 Some(crate::released_related_export::typescript_tool(
                     impact::typescript_tool(architecture),
                 ))
             } else {
                 architecture
             };
-            let scoped = if crate::released_grant_review::available(&self.paths) {
-                Some(crate::released_grant_review::augment(scoped, self.paths.len() > 2))
+            let scoped = if crate::released_grant_review::available(self.0.paths()) {
+                Some(crate::released_grant_review::augment(scoped, self.0.paths().len() > 2))
             } else {
                 scoped
             };
-            let scoped = if crate::released_qualified_rust::available(&self.paths) {
-                Some(crate::released_qualified_rust::augment(scoped, self.paths.len()))
+            let scoped = if crate::released_qualified_rust::available(self.0.paths()) {
+                Some(crate::released_qualified_rust::augment(scoped, self.0.paths().len()))
             } else {
                 scoped
             };
@@ -579,7 +486,7 @@ impl ReadGrant {
 
     #[cfg(all(target_os = "linux", feature = "released-rust-references"))]
     pub(crate) fn released_architecture_available(&self) -> bool {
-        crate::released_architecture::advertises(&self.paths)
+        crate::released_architecture::advertises(self.0.paths())
     }
 
     #[cfg(all(target_os = "linux", feature = "released-rust-references"))]
@@ -587,14 +494,14 @@ impl ReadGrant {
         &self,
         args: &serde_json::Map<String, Value>,
     ) -> Result<Value, &'static str> {
-        crate::released_architecture::call(args, &self.alias, &self.paths, |path| {
-            linux::with_stable_read(&self.root, path, 256 * 1024, |_, _| Ok(())).is_ok()
+        crate::released_architecture::call(args, self.0.alias(), self.0.paths(), |path| {
+            self.0.with_stable_read(path, 256 * 1024, |_, _| Ok(())).is_ok()
         })
     }
 
     #[cfg(all(target_os = "linux", feature = "released-rust-references"))]
     pub(crate) fn released_diagnostics_available(&self) -> bool {
-        crate::released_architecture::advertises_diagnostics(&self.paths)
+        crate::released_architecture::advertises_diagnostics(self.0.paths())
     }
 
     #[cfg(all(target_os = "linux", feature = "released-rust-references"))]
@@ -602,15 +509,15 @@ impl ReadGrant {
         &self,
         args: &serde_json::Map<String, Value>,
     ) -> Result<Value, &'static str> {
-        crate::released_architecture::diagnostics(args, &self.alias, &self.paths, |path| {
-            linux::with_stable_read(&self.root, path, 256 * 1024, |_, _| Ok(())).is_ok()
+        crate::released_architecture::diagnostics(args, self.0.alias(), self.0.paths(), |path| {
+            self.0.with_stable_read(path, 256 * 1024, |_, _| Ok(())).is_ok()
         })
     }
 
     #[cfg(all(target_os = "linux", feature = "released-rust-references"))]
     pub(crate) fn released_import_impact_available(&self) -> bool {
         use crate::released_import_impact as impact;
-        impact::advertises(&self.paths) || impact::advertises_typescript(&self.paths)
+        impact::advertises(self.0.paths()) || impact::advertises_typescript(self.0.paths())
     }
 
     #[cfg(all(target_os = "linux", feature = "released-rust-references"))]
@@ -619,8 +526,8 @@ impl ReadGrant {
         args: &serde_json::Map<String, Value>,
     ) -> Result<Value, &'static str> {
         use crate::released_import_impact as impact;
-        impact::call(args, &self.alias, &self.paths,
-            |p| linux::with_stable_read(&self.root, p, impact::FILE_CAP, |_, _| Ok(())).is_ok(),
+        impact::call(args, self.0.alias(), self.0.paths(),
+            |p| self.0.with_stable_read(p, impact::FILE_CAP, |_, _| Ok(())).is_ok(),
             |p| self.stable_impact_prefix(p),
         )
     }
@@ -628,7 +535,7 @@ impl ReadGrant {
     #[cfg(all(target_os = "linux", feature = "released-rust-references"))]
     fn stable_impact_prefix(&self, path: &str) -> Option<Vec<u8>> {
         use crate::released_import_impact as impact;
-        linux::with_stable_read(&self.root, path, impact::FILE_CAP, |reader, size| {
+        self.0.with_stable_read(path, impact::FILE_CAP, |reader, size| {
             let n = (size as usize).min(impact::PREFIX_CAP);
             let mut buf = vec![0; n];
             reader.read_exact(&mut buf)?;
@@ -647,8 +554,8 @@ impl ReadGrant {
         args: &serde_json::Map<String, Value>,
     ) -> Result<Value, &'static str> {
         use crate::released_import_impact as impact;
-        crate::released_related_export::call(args, &self.alias, &self.paths, |path| {
-            linux::with_stable_read(&self.root, path, impact::FILE_CAP, |reader, size| {
+        crate::released_related_export::call(args, self.0.alias(), self.0.paths(), |path| {
+            self.0.with_stable_read(path, impact::FILE_CAP, |reader, size| {
                 let count = (size as usize).min(impact::PREFIX_CAP);
                 let mut prefix = vec![0; count];
                 reader.read_exact(&mut prefix)?;
@@ -668,7 +575,7 @@ impl ReadGrant {
         &self,
         args: &serde_json::Map<String, Value>,
     ) -> bool {
-        crate::released_grant_review::handles(&self.paths, args)
+        crate::released_grant_review::handles(self.0.paths(), args)
     }
 
     #[cfg(all(target_os = "linux", feature = "released-rust-references"))]
@@ -677,8 +584,8 @@ impl ReadGrant {
         args: &serde_json::Map<String, Value>,
     ) -> Result<Value, &'static str> {
         use crate::released_grant_review as review;
-        review::call(args, &self.alias, &self.paths, |path| {
-            linux::read_bounded(&self.root, path, review::FILE_CAP).ok()
+        review::call(args, self.0.alias(), self.0.paths(), |path| {
+            self.0.read_bounded(path, review::FILE_CAP).ok()
         })
     }
 
@@ -687,7 +594,7 @@ impl ReadGrant {
         &self,
         args: &serde_json::Map<String, Value>,
     ) -> bool {
-        crate::released_qualified_rust::handles(&self.paths, args)
+        crate::released_qualified_rust::handles(self.0.paths(), args)
     }
 
     #[cfg(all(target_os = "linux", feature = "released-rust-references"))]
@@ -701,8 +608,8 @@ impl ReadGrant {
         } else {
             navigation::MAX_BYTES
         };
-        navigation::call(args, &self.alias, &self.paths, |path| {
-            linux::read_bounded(&self.root, path, limit).ok()
+        navigation::call(args, self.0.alias(), self.0.paths(), |path| {
+            self.0.read_bounded(path, limit).ok()
         })
     }
 
@@ -744,11 +651,11 @@ impl ReadGrant {
         connector: bool,
     ) -> Result<Value, &'static str> {
         let read = |path: &str| {
-            linux::read_bounded(&self.root, path, crate::released_symbol::MAX_FILE_BYTES)
+            self.0.read_bounded(path, crate::released_symbol::MAX_FILE_BYTES)
         };
         if !connector && args.get("action").and_then(Value::as_str) == Some("symbol") {
             return crate::released_symbol::call_scoped(
-                args, &self.alias, &self.paths, crate::released_read::ordinary, read, true,
+                args, self.0.alias(), self.0.paths(), crate::released_read::ordinary, read, true,
             );
         }
         #[cfg(feature = "released-rust-references")]
@@ -757,8 +664,8 @@ impl ReadGrant {
         {
             return crate::released_references::trace_call(
                 args,
-                &self.alias,
-                &self.paths,
+                self.0.alias(),
+                self.0.paths(),
                 crate::released_read::ordinary,
                 read,
             );
@@ -772,16 +679,16 @@ impl ReadGrant {
         {
             return crate::released_references::anchored_call(
                 args,
-                &self.alias,
-                &self.paths,
+                self.0.alias(),
+                self.0.paths(),
                 crate::released_read::ordinary,
                 read,
             );
         }
         crate::released_symbol::dispatch(
             args,
-            &self.alias,
-            &self.paths,
+            self.0.alias(),
+            self.0.paths(),
             crate::released_read::ordinary,
             read,
         )
@@ -966,8 +873,8 @@ impl ReadGrant {
         }
         #[cfg(target_os = "linux")]
         if params["name"] == crate::validation_read::NAME {
-            return crate::validation_read::call(args, &self.alias, &self.paths, |path| {
-                linux::read(&self.root, path).map_err(|_| REFUSED)
+            return crate::validation_read::call(args, self.0.alias(), self.0.paths(), |path| {
+                self.0.read(path).map_err(|_| REFUSED)
             });
         }
         #[cfg(target_os = "linux")]
@@ -976,8 +883,8 @@ impl ReadGrant {
         }
         #[cfg(all(target_os = "linux", feature = "inspect-preview"))]
         if params["name"] == crate::inspect_read::NAME {
-            return crate::inspect_read::call(args, &self.alias, &self.paths, |path| {
-                linux::read(&self.root, path).map_err(|_| REFUSED)
+            return crate::inspect_read::call(args, self.0.alias(), self.0.paths(), |path| {
+                self.0.read(path).map_err(|_| REFUSED)
             });
         }
         if params["name"].as_str() == Some(GRANT_TREE) {
@@ -985,30 +892,28 @@ impl ReadGrant {
         }
         #[cfg(all(target_os = "linux", feature = "inspect-preview"))]
         if params["name"] == crate::symbol_read::NAME {
-            return crate::symbol_read::call(args, &self.alias, &self.paths, |path| {
-                linux::read(&self.root, path).map_err(|_| REFUSED)
+            return crate::symbol_read::call(args, self.0.alias(), self.0.paths(), |path| {
+                self.0.read(path).map_err(|_| REFUSED)
             });
         }
         #[cfg(all(target_os = "linux", feature = "inspect-preview"))]
         if params["name"] == crate::source_metadata_read::NAME {
-            return crate::source_metadata_read::call(args, &self.alias, &self.paths);
+            return crate::source_metadata_read::call(args, self.0.alias(), self.0.paths());
         }
         #[cfg(all(target_os = "linux", feature = "search-context-preview"))]
         if params["name"] == crate::search_context_read::NAME {
-            return crate::search_context_read::call(args, &self.alias, &self.paths, |path| {
-                linux::read_bounded(&self.root, path, 16 * 1024).map_err(|_| REFUSED)
+            return crate::search_context_read::call(args, self.0.alias(), self.0.paths(), |path| {
+                self.0.read_bounded(path, 16 * 1024).map_err(|_| REFUSED)
             });
         }
         #[cfg(all(target_os = "linux", feature = "large-range-preview"))]
         if params["name"] == crate::large_range_read::NAME {
             return crate::large_range_read::call(
                 args,
-                &self.alias,
-                &self.paths,
+                self.0.alias(),
+                self.0.paths(),
                 |path, window| {
-                    linux::with_stable_read(
-                        &self.root,
-                        path,
+                    self.0.with_stable_read(path,
                         crate::large_range_read::MAX_FILE_BYTES,
                         |reader, len| {
                             crate::large_range_read::scan(reader, len, window)
@@ -1021,10 +926,8 @@ impl ReadGrant {
         }
         #[cfg(all(target_os = "linux", feature = "architecture-scope-preview"))]
         if params["name"] == crate::architecture_scope::NAME {
-            return crate::architecture_scope::call(args, &self.alias, &self.paths, |path| {
-                linux::read_bounded(
-                    &self.root,
-                    path,
+            return crate::architecture_scope::call(args, self.0.alias(), self.0.paths(), |path| {
+                self.0.read_bounded(path,
                     crate::architecture_scope::MAX_MANIFEST_BYTES,
                 )
                 .map_err(|_| REFUSED)
@@ -1034,12 +937,10 @@ impl ReadGrant {
         if params["name"] == crate::typescript_declaration_preview::NAME {
             return crate::typescript_declaration_preview::call(
                 args,
-                &self.alias,
-                &self.paths,
+                self.0.alias(),
+                self.0.paths(),
                 |path| {
-                    linux::read_bounded(
-                        &self.root,
-                        path,
+                    self.0.read_bounded(path,
                         crate::typescript_declaration_preview::MAX_FILE_BYTES,
                     )
                     .map_err(|_| REFUSED)
@@ -1057,7 +958,7 @@ impl ReadGrant {
                     key.as_str(),
                     "workspace" | "startLine" | "endLine" | "maxBytes"
                 )
-        }) || args.get("workspace").and_then(Value::as_str) != Some(self.alias.as_str())
+        }) || args.get("workspace").and_then(Value::as_str) != Some(self.0.alias())
         {
             return Err(REFUSED);
         }
@@ -1078,7 +979,7 @@ impl ReadGrant {
         // Validate the complete batch before accessing any paths on disk.
         if paths
             .iter()
-            .any(|path| !self.paths.contains(*path) || !seen.insert(*path))
+            .any(|path| !self.0.paths().contains(*path) || !seen.insert(*path))
         {
             return Err(REFUSED);
         }
@@ -1158,7 +1059,7 @@ impl ReadGrant {
         let valid_keys = args
             .keys()
             .all(|key| matches!(key.as_str(), "workspace" | "prefix"));
-        if !valid_keys || args.get("workspace").and_then(Value::as_str) != Some(self.alias.as_str())
+        if !valid_keys || args.get("workspace").and_then(Value::as_str) != Some(self.0.alias())
         {
             return Err(REFUSED);
         }
@@ -1172,7 +1073,7 @@ impl ReadGrant {
             format!("{prefix}/")
         };
         let mut children = std::collections::BTreeMap::new();
-        for path in &self.paths {
+        for path in self.0.paths() {
             let Some(rest) = path.strip_prefix(&exact) else {
                 continue;
             };
@@ -1197,7 +1098,7 @@ impl ReadGrant {
         let count = entries.len();
         Ok(json!({
             "content":[{"type":"text","text":format!("{count} direct entries in the granted path list. No directory was opened.")}],
-            "isError":false,"structuredContent":{"workspace":&self.alias,"prefix":prefix,"entries":entries,"count":count,"total":total,"truncated":count<total,"enumeratedFilesystem":false}
+            "isError":false,"structuredContent":{"workspace":self.0.alias(),"prefix":prefix,"entries":entries,"count":count,"total":total,"truncated":count<total,"enumeratedFilesystem":false}
         }))
     }
 
@@ -1207,7 +1108,7 @@ impl ReadGrant {
         if args
             .keys()
             .any(|key| !matches!(key.as_str(), "workspace" | "ranges" | "maxBytes"))
-            || args.get("workspace").and_then(Value::as_str) != Some(self.alias.as_str())
+            || args.get("workspace").and_then(Value::as_str) != Some(self.0.alias())
         {
             return Err(REFUSED);
         }
@@ -1229,7 +1130,7 @@ impl ReadGrant {
             let path = request
                 .get("path")
                 .and_then(Value::as_str)
-                .filter(|p| self.paths.contains(*p))
+                .filter(|p| self.0.paths().contains(*p))
                 .ok_or(REFUSED)?;
             let start = bounded_integer(request, "startLine", 1, 10_000_000)?;
             let end = bounded_integer(request, "endLine", 1, 10_000_000)?;
@@ -1255,11 +1156,11 @@ impl ReadGrant {
             // The map caches failures as well as successful reads for consistent same-call ranges.
             let bytes = cache
                 .entry(path)
-                .or_insert_with(|| linux::read(&self.root, path).map_err(|_| REFUSED));
+                .or_insert_with(|| self.0.read(path).map_err(|_| REFUSED));
             match bytes
                 .as_ref()
                 .map_err(|_| REFUSED)
-                .and_then(|bytes| render_read_item(bytes, path, start, end, remaining))
+                .and_then(|bytes| relai_read_action::render_read_item(bytes, path, start, end, remaining, relai_read_action::ReadHint::Preview))
             {
                 Ok((mut item, size, clipped)) => {
                     remaining -= size;
@@ -1275,7 +1176,7 @@ impl ReadGrant {
         let ok = !items.is_empty();
         let count = items.len();
         let mut result = json!({
-            "ok":ok,"workspace":&self.alias,"items":items,"skipped":skipped,
+            "ok":ok,"workspace":self.0.alias(),"items":items,"skipped":skipped,
             "requestedCount":ranges.len(),"returnedCount":count,"returnedBytes":max-remaining,"truncated":truncated
         });
         if ok {
@@ -1294,7 +1195,7 @@ impl ReadGrant {
         if args
             .keys()
             .any(|key| !matches!(key.as_str(), "workspace" | "steps"))
-            || args.get("workspace").and_then(Value::as_str) != Some(self.alias.as_str())
+            || args.get("workspace").and_then(Value::as_str) != Some(self.0.alias())
         {
             return Err(REFUSED);
         }
@@ -1319,7 +1220,7 @@ impl ReadGrant {
             if arguments.contains_key("workspace") {
                 return Err(REFUSED);
             }
-            let explicitly_granted = |p: &Value| p.as_str().is_some_and(|p| self.paths.contains(p));
+            let explicitly_granted = |p: &Value| p.as_str().is_some_and(|p| self.0.paths().contains(p));
             match name {
                 NAME if !arguments.get("path").is_some_and(explicitly_granted) => {
                     return Err(REFUSED);
@@ -1336,7 +1237,7 @@ impl ReadGrant {
                 }
                 _ => {}
             }
-            arguments.insert("workspace".into(), json!(&self.alias));
+            arguments.insert("workspace".into(), json!(self.0.alias()));
             requests.push((name, json!({"name":name,"arguments":arguments})));
         }
         let mut results = Vec::with_capacity(requests.len());
@@ -1372,7 +1273,7 @@ impl ReadGrant {
         }
         Ok(json!({
             "content":[{"type":"text","text":format!("Completed {succeeded} of {} scoped read steps.",requests.len())}],"isError":succeeded==0,
-            "structuredContent":{"workspace":&self.alias,"completed":succeeded,"requested":requests.len(),"partial":succeeded!=requests.len(),"resultBudgetExhausted":limit_hit,"steps":results}
+            "structuredContent":{"workspace":self.0.alias(),"completed":succeeded,"requested":requests.len(),"partial":succeeded!=requests.len(),"resultBudgetExhausted":limit_hit,"steps":results}
         }))
     }
 
@@ -1383,14 +1284,14 @@ impl ReadGrant {
                 key.as_str(),
                 "workspace" | "path" | "expectedSha256" | "replacements"
             ) || (cfg!(feature = "edit-recovery-preview") && key == "includeRecovery"))
-        }) || args.get("workspace").and_then(Value::as_str) != Some(self.alias.as_str())
+        }) || args.get("workspace").and_then(Value::as_str) != Some(self.0.alias())
         {
             return Err(REFUSED);
         }
         let path = args
             .get("path")
             .and_then(Value::as_str)
-            .filter(|p| self.paths.contains(*p))
+            .filter(|p| self.0.paths().contains(*p))
             .ok_or(REFUSED)?;
         let wanted = args
             .get("expectedSha256")
@@ -1414,16 +1315,16 @@ impl ReadGrant {
             ),
             Some(_) => return Err(REFUSED),
         };
-        let bytes = linux::read(&self.root, path).map_err(|_| REFUSED)?;
+        let bytes = self.0.read(path).map_err(|_| REFUSED)?;
         let text = std::str::from_utf8(&bytes).map_err(|_| REFUSED)?;
         #[cfg(feature = "edit-recovery-preview")]
         if let Some(recovery) = recovery {
-            return recovery.complete(text, wanted, &self.alias, path);
+            return recovery.complete(text, wanted, self.0.alias(), path);
         }
         let plan = json!({"content":text,"expectedSha256":wanted,"replacements":operations});
         let (mut receipt, _) = crate::edit_plan::plan(&plan)?;
         receipt["path"] = json!(path);
-        receipt["workspace"] = json!(&self.alias);
+        receipt["workspace"] = json!(self.0.alias());
         Ok(
             json!({"content":[{"type":"text","text":"Replacement preview only. No file changed."}],"structuredContent":receipt,"isError":false}),
         )
@@ -1434,7 +1335,7 @@ impl ReadGrant {
         if args
             .keys()
             .any(|key| !matches!(key.as_str(), "workspace" | "includeFiles" | "maxEntries"))
-            || args.get("workspace").and_then(Value::as_str) != Some(self.alias.as_str())
+            || args.get("workspace").and_then(Value::as_str) != Some(self.0.alias())
         {
             return Err(REFUSED);
         }
@@ -1453,9 +1354,9 @@ impl ReadGrant {
         let mut skipped = 0;
         let mut files = Vec::new();
         let mut manifests = Vec::new();
-        for path in self.paths.iter().take(limit) {
+        for path in self.0.paths().iter().take(limit) {
             checked += 1;
-            let Ok(bytes) = linux::read(&self.root, path) else {
+            let Ok(bytes) = self.0.read(path) else {
                 skipped += 1;
                 continue;
             };
@@ -1481,9 +1382,9 @@ impl ReadGrant {
         .collect();
         let count = files.len();
         let mut result = json!({
-            "ok":true,"workspace":&self.alias,"coverage":"explicitFileGrant",
+            "ok":true,"workspace":self.0.alias(),"coverage":"explicitFileGrant",
             "fileCount":count,"checkedCount":checked,"unavailableFiles":skipped,
-            "grantedFiles":self.paths.len(),"effectiveMaxEntries":limit,"truncated":checked<self.paths.len(),
+            "grantedFiles":self.0.paths().len(),"effectiveMaxEntries":limit,"truncated":checked<self.0.paths().len(),
             "manifests":manifests,"hints":hints
         });
         if include_files {
@@ -1499,7 +1400,7 @@ impl ReadGrant {
         if args
             .keys()
             .any(|key| !matches!(key.as_str(), "workspace" | "pattern" | "maxResults"))
-            || args.get("workspace").and_then(Value::as_str) != Some(self.alias.as_str())
+            || args.get("workspace").and_then(Value::as_str) != Some(self.0.alias())
         {
             return Err(REFUSED);
         }
@@ -1521,8 +1422,8 @@ impl ReadGrant {
         let mut unavailable = 0;
         let mut scanned = 0;
         let mut limit_hit = false;
-        'files: for path in &self.paths {
-            let Ok(bytes) = linux::read(&self.root, path) else {
+        'files: for path in self.0.paths() {
+            let Ok(bytes) = self.0.read(path) else {
                 unavailable += 1;
                 continue;
             };
@@ -1558,11 +1459,11 @@ impl ReadGrant {
         let ok = scanned != 0;
         let count = matches.len();
         let mut result = json!({
-            "ok":ok,"workspace":&self.alias,"matches":matches,
+            "ok":ok,"workspace":self.0.alias(),"matches":matches,
             "matchCount":count+usize::from(limit_hit),
             "truncated":limit_hit || unavailable != 0,
             "limitReached":limit_hit,
-            "scannedFiles":scanned,"unavailableFiles":unavailable,"grantedFiles":self.paths.len()
+            "scannedFiles":scanned,"unavailableFiles":unavailable,"grantedFiles":self.0.paths().len()
         });
         let summary = if ok {
             format!("Found {count} matching lines. See structured results and coverage.")
@@ -1584,8 +1485,8 @@ impl ReadGrant {
         end: Option<u64>,
         max: usize,
     ) -> Result<(Value, usize, bool), &'static str> {
-        let bytes = linux::read(&self.root, path).map_err(|_| REFUSED)?;
-        render_read_item(&bytes, path, start, end, max)
+        let bytes = self.0.read(path).map_err(|_| REFUSED)?;
+        relai_read_action::render_read_item(&bytes, path, start, end, max, relai_read_action::ReadHint::Preview)
     }
 }
 
@@ -1604,172 +1505,4 @@ fn bounded_integer(
                 .ok_or(REFUSED)
         })
         .transpose()
-}
-
-#[cfg(target_os = "linux")]
-pub(crate) fn render_read_item(
-    bytes: &[u8],
-    path: &str,
-    start: Option<u64>,
-    end: Option<u64>,
-    max: usize,
-) -> Result<(Value, usize, bool), &'static str> {
-    let receipt = relai_ordinary_read::render_bytes(bytes, start, end, max).map_err(|_| REFUSED)?;
-    let truncated = receipt.truncated;
-    let returned = receipt.returned_bytes;
-    let line_count = receipt.line_count;
-    let mut item = serde_json::to_value(receipt).map_err(|_| REFUSED)?;
-    item["type"] = json!("file");
-    item["path"] = json!(path);
-    if truncated {
-        item["hint"] = json!(format!(
-            "Content truncated. Re-call relai_preview_read with startLine/endLine (file has {line_count} lines)."
-        ));
-    }
-    Ok((item, returned, truncated))
-}
-
-#[cfg(target_os = "linux")]
-mod linux {
-    use super::MAX_BYTES;
-    use std::{
-        ffi::CString,
-        fs::{self, File},
-        io::{self, Read},
-        os::{
-            fd::{AsRawFd, FromRawFd},
-            unix::{ffi::OsStrExt, fs::MetadataExt},
-        },
-        path::Path,
-    };
-
-    #[repr(C)]
-    struct OpenHow {
-        flags: u64,
-        mode: u64,
-        resolve: u64,
-    }
-    const NO_XDEV: u64 = 0x01;
-    const NO_SYMLINKS: u64 = 0x04;
-    const BENEATH: u64 = 0x08;
-
-    fn open_at(
-        dir: libc::c_int,
-        path: &[u8],
-        flags: libc::c_int,
-        resolve: u64,
-    ) -> io::Result<File> {
-        let path = CString::new(path)?;
-        let how = OpenHow {
-            flags: flags as u64,
-            mode: 0,
-            resolve,
-        };
-        // Linux returns a fresh, owned fd on success. No weak fallback if openat2 is unavailable.
-        let fd = unsafe {
-            libc::syscall(
-                libc::SYS_openat2,
-                dir,
-                path.as_ptr(),
-                &how,
-                std::mem::size_of::<OpenHow>(),
-            )
-        };
-        if fd < 0 {
-            Err(io::Error::last_os_error())
-        } else {
-            Ok(unsafe { File::from_raw_fd(fd as libc::c_int) })
-        }
-    }
-
-    pub fn pin(root: &Path) -> io::Result<File> {
-        open_at(
-            libc::AT_FDCWD,
-            root.as_os_str().as_bytes(),
-            libc::O_PATH | libc::O_CLOEXEC | libc::O_DIRECTORY,
-            NO_SYMLINKS,
-        )
-    }
-
-    fn stable(m: &fs::Metadata) -> (u64, u64, u64, u64, i64, i64, i64, i64) {
-        (
-            m.dev(),
-            m.ino(),
-            m.nlink(),
-            m.len(),
-            m.mtime(),
-            m.mtime_nsec(),
-            m.ctime(),
-            m.ctime_nsec(),
-        )
-    }
-
-    pub fn read(root: &File, path: &str) -> io::Result<Vec<u8>> {
-        read_bounded(root, path, MAX_BYTES)
-    }
-
-    pub fn read_bounded(root: &File, path: &str, limit: u64) -> io::Result<Vec<u8>> {
-        let limit = limit.min(MAX_BYTES);
-        with_stable_read(root, path, limit, |reader, len| {
-            let mut out = Vec::with_capacity(len as usize);
-            reader.read_to_end(&mut out)?;
-            if out.len() as u64 != len {
-                return Err(unstable());
-            }
-            Ok(out)
-        })
-    }
-
-    fn unstable() -> io::Error {
-        io::Error::other("not a stable regular file within the grant limits")
-    }
-
-    pub(super) fn stable_manifest_length(root: &File, path: &str) -> io::Result<u64> {
-        // Same exact path pin, regular file, single link and openability
-        // checks as with_stable_read, without a byte-consumption callback.
-        let fd = open_at(
-            root.as_raw_fd(),
-            path.as_bytes(),
-            libc::O_PATH | libc::O_CLOEXEC,
-            NO_XDEV | NO_SYMLINKS | BENEATH,
-        )?;
-        let before = fd.metadata()?;
-        if !before.is_file() || before.nlink() != 1 {
-            return Err(unstable());
-        }
-        let file = File::open(format!("/proc/self/fd/{}", fd.as_raw_fd()))?;
-        if stable(&before) != stable(&file.metadata()?) {
-            return Err(unstable());
-        }
-        Ok(before.len())
-    }
-
-    pub fn with_stable_read<T>(
-        root: &File,
-        path: &str,
-        limit: u64,
-        consume: impl FnOnce(&mut dyn Read, u64) -> io::Result<T>,
-    ) -> io::Result<T> {
-        let limit = limit.min(2 * 1024 * 1024);
-        // Inspect without opening the underlying device, FIFO or socket for I/O.
-        let fd = open_at(
-            root.as_raw_fd(),
-            path.as_bytes(),
-            libc::O_PATH | libc::O_CLOEXEC,
-            NO_XDEV | NO_SYMLINKS | BENEATH,
-        )?;
-        let before = fd.metadata()?;
-        if !before.is_file() || before.nlink() != 1 || before.len() > limit {
-            return Err(unstable());
-        }
-        let file = File::open(format!("/proc/self/fd/{}", fd.as_raw_fd()))?;
-        if stable(&before) != stable(&file.metadata()?) {
-            return Err(unstable());
-        }
-        let out = consume(&mut (&file).take(limit + 1), before.len())?;
-        if stable(&before) != stable(&file.metadata()?) {
-            return Err(unstable());
-        }
-        Ok(out)
-    }
 }

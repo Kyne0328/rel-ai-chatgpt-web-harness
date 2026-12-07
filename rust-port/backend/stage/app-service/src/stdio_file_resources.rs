@@ -2,8 +2,6 @@
 //! process. No connector, template enumeration, persisted key/state or body cache.
 #[path = "stdio_png_container.rs"]
 mod png_container;
-#[path = "stdio_project_skill.rs"]
-pub(crate) mod project_skill;
 use super::{ReadGrant, dispatch_with_mode, error, server_metadata, validate_stdio};
 use base64::{
     Engine,
@@ -473,14 +471,12 @@ impl<'a> StdioFileResources<'a> {
                 {
                     postprocess_catalog(&mut previous, grant.has_stdio_png_resource_candidate());
                 }
-                if self
-                    .grant
-                    .is_some_and(ReadGrant::has_stdio_project_skill_candidate)
+                if let Some(grant) = self.grant
                     && let Some(read_tool) = previous["result"]["tools"]
                         .as_array_mut()
                         .and_then(|tools| tools.iter_mut().find(|tool| tool["name"] == READ))
                 {
-                    project_skill::advertise(read_tool);
+                    grant.add_stdio_project_skill(read_tool);
                 }
                 return Some(previous);
             }

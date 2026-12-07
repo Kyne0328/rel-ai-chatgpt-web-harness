@@ -80,26 +80,24 @@ fn ordinary_path(path: &str) -> bool {
             && (leaf.starts_with("firebase-adminsdk") || leaf.starts_with("service-account")))
 }
 
-impl Window {
-    fn from_args(args: &Map<String, Value>) -> Option<Self> {
-        let position = |name| {
-            args.get(name)?
-                .as_u64()
-                .filter(|n| (1..=MAX_LINE_INDEX).contains(n))
-        };
-        let start = position("startLine")?;
-        let end = position("endLine")?;
-        if end < start || end - start >= MAX_WINDOW_LINES {
-            return None;
-        }
-        let bytes = match args.get("maxBytes") {
-            None => 8192,
-            Some(value) => usize::try_from(value.as_u64()?)
-                .ok()
-                .filter(|n| (1000..=MAX_RETURN_BYTES).contains(n))?,
-        };
-        Some(Self { start, end, bytes })
+fn window_from_args(args: &Map<String, Value>) -> Option<Window> {
+    let position = |name| {
+        args.get(name)?
+            .as_u64()
+            .filter(|n| (1..=MAX_LINE_INDEX).contains(n))
+    };
+    let start = position("startLine")?;
+    let end = position("endLine")?;
+    if end < start || end - start >= MAX_WINDOW_LINES {
+        return None;
     }
+    let bytes = match args.get("maxBytes") {
+        None => 8192,
+        Some(value) => usize::try_from(value.as_u64()?)
+            .ok()
+            .filter(|n| (1000..=MAX_RETURN_BYTES).contains(n))?,
+    };
+    Some(Window { start, end, bytes })
 }
 
 pub(crate) fn call(
@@ -118,7 +116,7 @@ pub(crate) fn call(
     {
         return Err(REFUSED);
     }
-    let window = Window::from_args(args).ok_or(REFUSED)?;
+    let window = window_from_args(args).ok_or(REFUSED)?;
     let path = args
         .get("path")
         .and_then(Value::as_str)

@@ -172,8 +172,8 @@ mod search_context_read;
 #[cfg(all(target_os = "linux", feature = "large-range-preview"))]
 mod large_range_read;
 
-#[cfg(target_os = "linux")]
-mod large_range_scan;
+#[cfg(all(target_os = "linux", feature = "large-range-preview"))]
+use relai_read_action::large_range_scan;
 
 #[cfg(all(target_os = "linux", feature = "edit-recovery-preview"))]
 mod edit_recovery;
@@ -219,7 +219,7 @@ pub mod dashboard_history;
 pub mod release_work;
 
 #[cfg(target_os = "linux")]
-mod released_read;
+use relai_read_action as released_read;
 
 #[cfg(target_os = "linux")]
 mod released_snapshot;

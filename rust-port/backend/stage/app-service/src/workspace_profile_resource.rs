@@ -32,14 +32,7 @@ pub(crate) fn is_fixed_manifest(path: &str) -> bool {
     MANIFESTS.contains(&path)
 }
 
-pub(super) fn eligible_alias(alias: &str) -> bool {
-    (1..=80).contains(&alias.len())
-        && alias == alias.trim()
-        && !matches!(alias, "." | "..")
-        && alias
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b" ._-".contains(&b))
-}
+pub(super) use relai_read_action::eligible_resource_alias as eligible_alias;
 
 pub(crate) fn uri(alias: &str, paths: &BTreeSet<String>) -> Option<String> {
     (eligible_alias(alias) && MANIFESTS.iter().any(|name| paths.contains(*name)))
