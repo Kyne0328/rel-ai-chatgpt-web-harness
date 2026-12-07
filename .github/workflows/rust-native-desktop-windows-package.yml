@@ -12,6 +12,7 @@ on:
       - 'crates/relai-read-action/**'
       - 'crates/relai-ordinary-read/**'
       - 'scripts/verify-installed-native-desktop-windows.ps1'
+      - 'scripts/verify-installed-native-mcp-windows.ps1'
       - 'scripts/prepare-native-dashboard.mjs'
       - 'scripts/dashboard-*.mjs'
       - 'scripts/generate-color-tokens.mjs'

@@ -80,94 +80,6 @@ function Test-VisibleName($Window, [string] $Label) {
     return $false
 }
 
-function Invoke-InstalledMcp([string] $Exe, [string] $Config, [string] $Directory, [bool] $Grant, [object[]] $Messages) {
-    $start = [Diagnostics.ProcessStartInfo]::new($Exe, ('--stdio --config "' + $Config + '"'))
-    $start.WorkingDirectory = $Directory
-    $start.UseShellExecute = $false
-    $start.CreateNoWindow = $true
-    $start.RedirectStandardInput = $true
-    $start.RedirectStandardOutput = $true
-    $start.RedirectStandardError = $true
-    $utf8 = [Text.UTF8Encoding]::new($false)
-    $start.StandardOutputEncoding = $utf8
-    $start.StandardErrorEncoding = $utf8
-    $start.EnvironmentVariables.Clear()
-    $start.EnvironmentVariables['SystemRoot'] = $env:SystemRoot
-    $start.EnvironmentVariables['USERPROFILE'] = $Directory
-    $start.EnvironmentVariables['TEMP'] = $Directory
-    $start.EnvironmentVariables['TMP'] = $Directory
-    if ($Grant) {
-        $start.EnvironmentVariables['REL_AI_MCP_READ_WORKSPACE'] = 'installed'
-        $start.EnvironmentVariables['REL_AI_MCP_READ_PATHS'] = '["owned.txt"]'
-    }
-    $child = [Diagnostics.Process]::Start($start)
-    try {
-        $stdout = $child.StandardOutput.ReadToEndAsync()
-        $stderr = $child.StandardError.ReadToEndAsync()
-        $lines = @($Messages | ForEach-Object { $_ | ConvertTo-Json -Depth 12 -Compress })
-        $bytes = $utf8.GetBytes(($lines -join "`n") + "`n")
-        $inputStream = $child.StandardInput.BaseStream
-        $inputStream.Write($bytes, 0, $bytes.Length)
-        $inputStream.Close()
-        if (-not $child.WaitForExit(15000)) { throw 'Installed MCP did not exit after stdio EOF.' }
-        if (-not $stdout.Wait(3000) -or -not $stderr.Wait(3000)) { throw 'Installed MCP did not close its stdio streams.' }
-        if ($child.ExitCode -ne 0 -or $stderr.Result.Length -ne 0 -or $stdout.Result.Length -gt 32768) {
-            throw "Installed MCP produced an unexpected stdio result (exit $($child.ExitCode))."
-        }
-        $rows = @($stdout.Result -split '\r?\n' | Where-Object { $_ -ne '' } | ForEach-Object { ConvertFrom-Json -InputObject $_ })
-        if ($rows.Count -ne $Messages.Count) { throw 'Installed MCP returned the wrong number of frames.' }
-        for ($i = 0; $i -lt $rows.Count; $i++) {
-            if ($rows[$i].jsonrpc -cne '2.0' -or $rows[$i].id -ne $Messages[$i].id) {
-                throw 'Installed MCP did not return the matching JSON-RPC response.'
-            }
-        }
-        $rows
-    } finally {
-        if (-not $child.HasExited) { $child.Kill(); $child.WaitForExit() }
-        $child.Dispose()
-    }
-}
-
-function New-McpMessage([int] $Id, [string] $Method, [hashtable] $Params) {
-    $Params['_meta'] = @{
-        'io.modelcontextprotocol/protocolVersion' = '2026-07-28'
-        'io.modelcontextprotocol/clientInfo' = @{ name = 'installed-windows-mcp-fixture'; version = '1' }
-        'io.modelcontextprotocol/clientCapabilities' = @{}
-    }
-    @{ jsonrpc = '2.0'; id = $Id; method = $Method; params = $Params }
-}
-
-function Assert-InstalledMcp([string] $Exe, [string] $Config, [string] $Directory, [string] $GrantedFile, [string] $DecoyFile) {
-    $metadata = New-McpMessage 1 'server/discover' @{}
-    $tools = New-McpMessage 2 'tools/list' @{}
-    $read = New-McpMessage 3 'tools/call' @{
-        name = 'relai_read'; arguments = @{ workspace = 'installed'; paths = @('owned.txt'); startLine = 2; endLine = 2 }
-    }
-    $wrong = New-McpMessage 4 'tools/call' @{
-        name = 'relai_read'; arguments = @{ workspace = 'installed'; paths = @('ungranted.txt') }
-    }
-    $control = @(Invoke-InstalledMcp $Exe $Config $Directory $false @($metadata, $tools, $read))
-    if ($control[0].result.supportedVersions -notcontains '2026-07-28' -or
-        @($control[1].result.tools).Count -ne 0 -or $control[2].error.code -ne -32602) {
-        throw 'Installed MCP did not support metadata-only stdio or refused to enforce the absent grant.'
-    }
-    $grantedHash = Get-Sha $GrantedFile
-    $decoyHash = Get-Sha $DecoyFile
-    $scoped = @(Invoke-InstalledMcp $Exe $Config $Directory $true @($tools, $read, $wrong))
-    $offered = @($scoped[0].result.tools)
-    $items = @($scoped[1].result.structuredContent.items)
-    if ($offered.Count -ne 1 -or $offered[0].name -cne 'relai_read' -or
-        $items.Count -ne 1 -or $items[0].path -cne 'owned.txt' -or
-        $items[0].content -cne "exact installed file line`r`n" -or $items[0].sha256 -cne $grantedHash -or
-        $scoped[2].error.code -ne -32602) {
-        throw 'Installed MCP did not return the exact granted line or did not refuse the ungranted file.'
-    }
-    if ((Get-Sha $GrantedFile) -ne $grantedHash -or (Get-Sha $DecoyFile) -ne $decoyHash) {
-        throw 'Installed MCP changed a synthetic file.'
-    }
-    Write-Host 'RELAI_WINDOWS_INSTALLED_MCP_STDIO=metadata:ok no-grant:denied exact-file:ok ungranted:denied'
-}
-
 function Assert-UninstallerRefusesJunction([string] $Install, [string] $Fixture) {
     $owned = Join-Path $Install 'mcp'
     $moved = Join-Path $Install 'mcp-test-held'
@@ -400,7 +312,13 @@ try {
     if ((Get-RegistrationState) -cne $registrationBefore) { throw 'Installation changed PATH.' }
     $mcpFailure = $null
     try {
-        Assert-InstalledMcp $exactMcp $config $mcpCwd $grantedFile $decoyFile
+        # The installed MCP transport uses explicit stdin encoding in modern
+        # .NET; keep Windows PowerShell for the independent UI Automation.
+        $pwsh = Join-Path $env:ProgramFiles 'PowerShell/7/pwsh.exe'
+        $mcpSmoke = Join-Path $PSScriptRoot 'verify-installed-native-mcp-windows.ps1'
+        & $pwsh -NoLogo -NoProfile -NonInteractive -File $mcpSmoke -Exe $exactMcp -Config $config `
+            -Directory $mcpCwd -GrantedFile $grantedFile -DecoyFile $decoyFile
+        if ($LASTEXITCODE -ne 0) { throw "Installed MCP pipe check exited $LASTEXITCODE." }
     } catch {
         # A failed sidecar assertion must not hide the independent installed UI result.
         $mcpFailure = $_
