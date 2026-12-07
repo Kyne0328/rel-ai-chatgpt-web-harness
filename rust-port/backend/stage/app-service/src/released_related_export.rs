@@ -20,7 +20,7 @@ pub(crate) fn tool(base: Value) -> Value {
 pub(crate) fn typescript_tool(base: Value) -> Value {
     related_tool(
         base,
-        "related: locate a plain exported function with explicit primitive TypeScript types in a first-line or bounded multiline header (async functions require a literal Promise of a primitive or void return annotation), or an explicitly typed integer or boolean const, and its matching named import from the exact sibling .ts file, either on the first line or in one bounded multiline statement with at most four one-per-line value names. Returns only the two file and line locations, without signatures, snippets, module resolution, or execution.",
+        "related: locate a plain exported function with explicit primitive TypeScript types in a first-line or bounded multiline header (async functions require a literal Promise of a primitive or void return annotation), an explicitly typed integer or boolean const, or a bounded plain enum, and its matching named import from the exact sibling .ts file, either on the first line or in one bounded multiline statement with at most four one-per-line value names. Returns only the two file and line locations, without signatures, snippets, module resolution, or execution.",
     )
 }
 
@@ -350,6 +350,62 @@ fn typescript_multiline_export(prefix: &[u8], symbol: &str) -> bool {
     false
 }
 
+fn typescript_enum_declaration(prefix: &[u8], symbol: &str) -> bool {
+    if prefix.len() > pair::PREFIX_CAP {
+        return false;
+    }
+    let Ok(prefix) = std::str::from_utf8(prefix) else { return false; };
+    fn trim_horizontal(text: &str) -> &str { text.trim_matches([' ', '\t']) }
+    let mut lines = prefix.lines();
+    let Some(first) = lines.next()
+        .map(|line| line.trim_matches([' ', '\t']))
+        .and_then(|line| line.strip_prefix("export enum "))
+        .and_then(|line| line.strip_prefix(symbol))
+        .and_then(|tail| tail.trim_start_matches([' ', '\t']).strip_prefix('{'))
+    else {
+        return false;
+    };
+    let mut members = String::new();
+    // Exact closed span at the top of the granted file. Remaining lines
+    // cannot affect or be included in this metadata-only declaration.
+    for piece in std::iter::once(first).chain(lines.take(5)) {
+        if let Some((body, tail)) = piece.split_once('}') {
+            if !matches!(trim_horizontal(tail), "" | ";") {
+                return false;
+            }
+            members.push_str(body);
+            let members = trim_horizontal(&members);
+            let members = members.strip_suffix(',').unwrap_or(members);
+            let mut seen = BTreeSet::new();
+            return members.split(',').all(|entry| {
+                let entry = trim_horizontal(entry);
+                if seen.len() == 4 {
+                    return false;
+                }
+                let label = if let Some((label, value)) = entry.split_once('=') {
+                    let value = trim_horizontal(value);
+                    let digits = value.strip_prefix('-').unwrap_or(value);
+                    if !(1..=16).contains(&digits.len())
+                        || (digits.starts_with('0') && digits.len() != 1)
+                        || !digits.bytes().all(|byte| byte.is_ascii_digit())
+                    {
+                        return false;
+                    }
+                    trim_horizontal(label)
+                } else {
+                    entry
+                };
+                pair::identifier(label) && seen.insert(label)
+            });
+        }
+        members.push_str(piece);
+        // Preserve newline separation so two words on successive lines
+        // cannot be combined into a single valid identifier.
+        members.push(' ');
+    }
+    false
+}
+
 fn typescript_import_line(prefix: &[u8], target_leaf: &str, symbol: &str) -> Option<u32> {
     if trimmed(first_prefix_line(prefix)).is_some_and(|line| matches_named_import(line, target_leaf, symbol)) {
         Some(1)
@@ -393,9 +449,11 @@ pub(crate) fn call(
     let b_header = first_prefix_line(&b_prefix);
     if typescript {
         let (exporter, imported_by, import_line) = match (
-            (typescript_declaration_header(a_header, symbol) || typescript_multiline_export(&a_prefix, symbol))
+            (typescript_declaration_header(a_header, symbol) || typescript_multiline_export(&a_prefix, symbol)
+                || typescript_enum_declaration(&a_prefix, symbol))
                 .then(|| typescript_import_line(&b_prefix, pair::names(a).1, symbol)).flatten(),
-            (typescript_declaration_header(b_header, symbol) || typescript_multiline_export(&b_prefix, symbol))
+            (typescript_declaration_header(b_header, symbol) || typescript_multiline_export(&b_prefix, symbol)
+                || typescript_enum_declaration(&b_prefix, symbol))
                 .then(|| typescript_import_line(&a_prefix, pair::names(b).1, symbol)).flatten(),
         ) {
             (Some(line), None) => (a, b, line),
@@ -575,6 +633,30 @@ mod tests {
             "export async function pigment(\n  colour: number\n): Promise<Color> {",
         ] {
             assert!(!typescript_multiline_export(text.as_bytes(), "pigment"), "{text}");
+        }
+    }
+
+    #[test]
+    fn typescript_enum_locations_require_one_closed_bounded_plain_declaration() {
+        for text in [
+            "export enum pigment { Dark, Light }",
+            "export enum pigment {\r\n Dark = -2,\r\n Light = 1,\r\n};\r\n",
+        ] {
+            assert!(typescript_enum_declaration(text.as_bytes(), "pigment"));
+            assert!(!typescript_enum_declaration(text.as_bytes(), "pig"));
+        }
+        for text in [
+            "export enum pigment { Dark = call() }",
+            "export enum pigment { Dark = 'x' }",
+            "export enum pigment { Dark = 01 }",
+            "export enum pigment { Dark, Dark }",
+            "export enum pigment { Dark Light }",
+            "export enum pigment { Dark, Light",
+            "export enum pigment { Dark } call();",
+            "export enum pigment { A, B, C, D, E }",
+            "export const enum pigment { Dark }",
+        ] {
+            assert!(!typescript_enum_declaration(text.as_bytes(), "pigment"), "{text}");
         }
     }
 

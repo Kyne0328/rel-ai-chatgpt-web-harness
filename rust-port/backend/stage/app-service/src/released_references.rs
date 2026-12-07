@@ -319,12 +319,9 @@ impl Inspect<'_> {
     // In ordinary single-file navigation, `self::name` spells
     // the current module, not another hierarchy to inspect. Admit only the
     // exact selected terminal token; reject every other qualified spelling.
-    fn hit_path(&mut self, path: &syn::Path, role: Role) -> Option<()> {
-        if let Some(ident) = simple_ident(path) {
-            return self.hit(ident, role);
-        }
+    fn current_module_terminal<'p>(&self, path: &'p syn::Path) -> Option<&'p Ident> {
         if !matches!(self.mode, ObservationMode::LocalDefinition | ObservationMode::LocalHover | ObservationMode::LocalReferences)
-            || self.selected_parameter.is_some()
+            || (self.selected_parameter.is_some() && self.mode != ObservationMode::LocalDefinition)
             || path.leading_colon.is_some()
             || path.segments.len() != 2
         {
@@ -345,6 +342,14 @@ impl Inspect<'_> {
         {
             return None;
         }
+        Some(&last.ident)
+    }
+
+    fn hit_path(&mut self, path: &syn::Path, role: Role) -> Option<()> {
+        if let Some(ident) = simple_ident(path) {
+            return self.hit(ident, role);
+        }
+        let terminal = self.current_module_terminal(path)?;
         self.saw_qualified = true;
         if self.mode == ObservationMode::LocalReferences && role == Role::Call {
             // Tagged structural References records both the call across the
@@ -353,9 +358,9 @@ impl Inspect<'_> {
                 role: Role::Call,
                 point: self.source.point(path.span().byte_range().start)?,
             });
-            self.hit(&last.ident, Role::Usage)
+            self.hit(terminal, Role::Usage)
         } else {
-            self.hit(&last.ident, role)
+            self.hit(terminal, role)
         }
     }
 
@@ -384,7 +389,10 @@ impl Inspect<'_> {
                 if !bare.attrs.is_empty() || bare.qself.is_some() {
                     return None;
                 }
-                let parameter = if simple_ident(&bare.path).is_some_and(|ident| ident == self.symbol) {
+                let parameter = if simple_ident(&bare.path).is_some_and(|ident| ident == self.symbol)
+                    || (self.mode == ObservationMode::LocalDefinition
+                        && self.current_module_terminal(&bare.path).is_some())
+                {
                     self.selected_parameter
                 } else {
                     None

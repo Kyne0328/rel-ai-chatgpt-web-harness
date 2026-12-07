@@ -106,13 +106,15 @@ pub(crate) fn single_auto_tool(mut base: Value, exact_context_batch: bool) -> Va
     if exact_context_batch {
         let mut batch = base["inputSchema"]["oneOf"][1]["properties"].clone();
         let fields = batch.as_object_mut().expect("known sole search fields");
-        for name in ["pattern", "maxBytes", "maxResults"] {
+        for name in ["pattern"] {
             fields.remove(name);
         }
         batch["mode"] = json!({"type":"string","const":"context"});
         batch["queries"] = json!({"type":"array","minItems":2,"maxItems":2,
             "uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":1000}});
         batch["action"] = json!({"type":"string","const":"text"});
+        batch["maxResults"] = json!({"type":"integer","minimum":1,"maximum":200});
+        batch["maxBytes"] = json!({"type":"integer","minimum":1000,"maximum":393216});
         base["inputSchema"]["oneOf"]
             .as_array_mut()
             .expect("known schema branches")
@@ -121,7 +123,7 @@ pub(crate) fn single_auto_tool(mut base: Value, exact_context_batch: bool) -> Va
                 "properties":batch}));
         if let Some(description) = base["description"].as_str() {
             base["description"] = json!(format!(
-                "{description} Explicit grouped context accepts two distinct fixed queries with the exact sole portable label and default budgets; both queries share one held snapshot."
+                "{description} Explicit grouped context accepts two distinct fixed queries with the exact sole portable label. Both queries share one held snapshot and the caller may set smaller shared result and context-byte limits."
             ));
         }
     }
@@ -484,9 +486,7 @@ pub(crate) fn call_two_query_context(
         || args.get("action").and_then(Value::as_str) != Some("text")
         || args.get("mode").and_then(Value::as_str) != Some("context")
         || !matches!(args.get("ignoreCase"), None | Some(Value::Bool(false)))
-        || ["pattern", "maxResults", "maxBytes"]
-            .iter()
-            .any(|key| args.contains_key(*key))
+        || args.contains_key("pattern")
     {
         return Err(REFUSED);
     }
@@ -503,11 +503,24 @@ pub(crate) fn call_two_query_context(
     {
         return Err(REFUSED);
     }
+    let limit = |key: &str, min: usize, default: usize| {
+        args.get(key)
+            .map_or(Some(default), |v| {
+                let actual = usize::try_from(v.as_u64()?).ok()?;
+                (min..=default).contains(&actual).then_some(actual)
+            })
+            .ok_or(REFUSED)
+    };
+    let max_results = limit("maxResults", 1, 200)?;
+    let max_bytes = limit("maxBytes", 1000, 393_216)?;
+    let (mut remaining_results, mut remaining_bytes) = (max_results, max_bytes);
     let mut child_args = args.clone();
     child_args.remove("queries");
-    // Tagged default shared budgets split evenly between two distinct terms.
-    child_args.insert("maxResults".into(), json!(100));
-    child_args.insert("maxBytes".into(), json!(196_608));
+    // Same maximum budgets as before, now split independently from smaller
+    // request limits. A rounded share can exceed the remainder, so the
+    // resulting windows are stripped below when either shared budget runs out.
+    child_args.insert("maxResults".into(), json!(max_results.div_ceil(2)));
+    child_args.insert("maxBytes".into(), json!(max_bytes.div_ceil(2).max(1000)));
     let mut snapshot: Option<Vec<u8>> = None;
     let mut read = Some(read);
     let mut results = Vec::with_capacity(2);
@@ -529,8 +542,35 @@ Workspace: {alias}"
             .as_object()
             .ok_or(REFUSED)?
             .clone();
+        let child_matches = sc
+            .get_mut("matches")
+            .and_then(Value::as_array_mut)
+            .ok_or(REFUSED)?;
+        let available = remaining_results.min(child_matches.len());
+        let trimmed = child_matches.len() > available;
+        child_matches.truncate(available);
+        remaining_results -= available;
+        if trimmed {
+            sc.insert("truncated".into(), json!(true));
+        }
+        let context_bytes =
+            usize::try_from(sc["returnedBytes"].as_u64().ok_or(REFUSED)?).map_err(|_| REFUSED)?;
+        if trimmed || context_bytes > remaining_bytes {
+            sc.insert("files".into(), json!([]));
+            for key in [
+                "returnedBytes",
+                "returnedFileCount",
+                "returnedRangeCount",
+                "contextMatchCount",
+            ] {
+                sc.insert(key.into(), json!(0));
+            }
+            sc.insert("contextTruncated".into(), json!(true));
+        } else {
+            remaining_bytes -= context_bytes;
+            bytes += context_bytes;
+        }
         match_count += sc["matchCount"].as_u64().ok_or(REFUSED)?;
-        bytes += sc["returnedBytes"].as_u64().ok_or(REFUSED)?;
         truncated |= sc["truncated"] == true || sc["contextTruncated"] == true;
         for hit in sc["matches"].as_array().ok_or(REFUSED)? {
             if result_count < 5 {
@@ -549,7 +589,7 @@ Match {path}:{line}: {text}"
         results.push(sc);
     }
     let response = json!({"isError":false,"content":[{"type":"text","text":visible}],"structuredContent":{
-        "ok":true,"workspace":alias,"queries":terms,"queryCount":2,"maxBytes":393_216,
+        "ok":true,"workspace":alias,"queries":terms,"queryCount":2,"maxBytes":max_bytes,
         "results":results,"matchCount":match_count,"resultCount":result_count,"returnedBytes":bytes,
         "uniqueFileCount":usize::from(result_count != 0),"truncated":truncated,
         "next":"Batched search completed in one call. Read only the most relevant returned ranges or refine the smallest query that still needs more evidence."
