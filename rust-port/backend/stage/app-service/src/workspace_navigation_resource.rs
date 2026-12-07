@@ -77,7 +77,8 @@ impl Resource {
 fn sort_release_tree_labels(files: &mut [&String]) {
     if !files.iter().all(|path| {
         path.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric() || matches!(byte, b' ' | b'_' | b'-' | b'.' | b'/')
+            byte.is_ascii_alphanumeric()
+                || matches!(byte, b' ' | b'_' | b'-' | b'.' | b'\'' | b'(' | b')' | b'/')
         }) && path
             .split('/')
             .all(|part| !part.starts_with(' ') && !part.ends_with(' '))
@@ -91,6 +92,9 @@ fn sort_release_tree_labels(files: &mut [&String]) {
             b'_' => 1,
             b'-' => 2,
             b'.' => 3,
+            b'\'' => 4,
+            b'(' => 5,
+            b')' => 6,
             other => other.to_ascii_lowercase(),
         }
     }
@@ -411,6 +415,25 @@ mod tests {
             assert_eq!(observed, ["Cargo.toml", "docs/B heading.md", "docs/a heading.md",
                 "docs/ref guide/a-1.md", "docs/ref guide/a_1.md"]);
         }
+    }
+
+    #[test]
+    fn apostrophes_and_parentheses_sort_only_after_existing_observation() {
+        let order = [
+            "docs/a 1.md", "docs/a_1.md", "docs/a-1.md", "docs/a.1.md",
+            "docs/a'1.md", "docs/a(1).md", "docs/a)1.md", "docs/a1.md",
+        ];
+        let granted = fixture(&order);
+        let mut observed = Vec::new();
+        let wire = read("demo", &granted, &Resource::Tree.uri("demo"), |path| {
+            observed.push(path.to_owned());
+            Some(32)
+        })
+        .unwrap();
+        let tree = decode(&wire);
+        assert_eq!(tree["files"], json!(order));
+        assert_eq!(observed, granted.into_iter().collect::<Vec<_>>());
+        assert_eq!(tree["complete"], false);
     }
 
     #[test]

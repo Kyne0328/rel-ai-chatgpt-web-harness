@@ -189,14 +189,13 @@ pub(crate) fn multi_tool(mut base: Value, exact_pair: bool) -> Value {
                 .collect::<Vec<_>>()
         );
         let mut inferred_folded = inferred.clone();
-        inferred_folded["required"] =
-            json!(["workspace", "pattern", "fixed", "glob", "ignoreCase"]);
+        inferred_folded["required"] = json!(["workspace", "pattern", "fixed", "ignoreCase"]);
         inferred_folded["properties"]["ignoreCase"] = json!({"type":"boolean","const":true});
         inferred_folded["properties"]["pattern"]["pattern"] = json!(r"^[ -~]+$");
         inferred_folded["properties"]["glob"]["pattern"] =
-            json!(r"^[A-Za-z0-9_. -]+(/[A-Za-z0-9_. -]+)*$");
+            json!(r"^[A-Za-z0-9_. -]+(/[A-Za-z0-9_. -]+)*(/\*\*)?$");
         inferred_folded["properties"]["glob"]["description"] = json!(
-            "One exact member label is required for omitted-mode ASCII case-insensitive context."
+            "Optional exact member or strict literal /** folder prefix choosing one held label; omitted selects the exact pair."
         );
         branches.push(inferred);
         branches.push(inferred_folded);
@@ -225,7 +224,7 @@ pub(crate) fn multi_tool(mut base: Value, exact_pair: bool) -> Value {
     if exact_pair && let Some(description) = base["description"].as_str() {
         let description = description.replace("Above 20 or ambiguous results, choose explicit compact/context or narrow the search.", "Use explicit compact/context or narrow the search when automatic context is unsupported.");
         base["description"] = json!(format!(
-            "{description} With exactly two ordinary grants, omitting mode while giving a context option selects the same grouped context; omit glob, use one exact granted label, or use a literal directory prefix ending in /** that selects exactly one of the two stored labels. Explicit mode:context also supports ignoreCase:true when the fixed pattern is printable ASCII and every selected file is entirely ASCII. It preserves source case and accepts the same strict prefix filter that selects exactly one stored label. With that strict folded folder filter, a nonblank literal may contain a horizontal tab. For a single exact member label and a context option, an omitted mode can also select ASCII case-insensitive grouped context. With exactly two ordinary grants, explicit mode:auto without glob and an integer maxResults from 21 through 100 supports 21–100 fully observed matches in the moderate tier. Request an integer maxResults from 101 through 200 to additionally support up to 200 fully observed matches in the broad tier."
+            "{description} With exactly two ordinary grants, omitting mode while giving a context option selects the same grouped context; omit glob, use one exact granted label, or use a literal directory prefix ending in /** that selects exactly one of the two stored labels. Explicit mode:context also supports ignoreCase:true when the fixed pattern is printable ASCII and every selected file is entirely ASCII. It preserves source case and accepts the same strict prefix filter that selects exactly one stored label. With that strict folded folder filter, a nonblank literal may contain a horizontal tab. With a context option, an omitted mode can select ASCII case-insensitive grouped context across the exact pair, one exact member, or one member selected by a strict folder prefix. Inferred folded patterns must be printable ASCII. With exactly two ordinary grants, explicit mode:auto without glob and an integer maxResults from 21 through 100 supports 21–100 fully observed matches in the moderate tier. Request an integer maxResults from 101 through 200 to additionally support up to 200 fully observed matches in the broad tier."
         ));
     }
     base
@@ -305,10 +304,7 @@ pub(crate) fn multi_ascii_context(args: &Map<String, Value>, granted: &BTreeSet<
         && args.get("ignoreCase") == Some(&Value::Bool(true))
         && (match args.get("mode").and_then(Value::as_str) {
             Some("context") => selects_exact_or_narrow_folder(args, granted),
-            None if inferred_context_request(args) => args
-                .get("glob")
-                .and_then(Value::as_str)
-                .is_some_and(|label| granted.contains(label)),
+            None if inferred_context_request(args) => selects_exact_or_narrow_folder(args, granted),
             _ => false,
         })
 }
@@ -517,6 +513,7 @@ fn call_scoped(
     // Folded prefixes reach this branch only after strict exact-pair
     // selection; a folded sole-file request cannot supply a prefix.
     let folded_folder = ascii_fold
+        && !inferred_pair
         && paths.len() == 1
         && args
             .get("glob")

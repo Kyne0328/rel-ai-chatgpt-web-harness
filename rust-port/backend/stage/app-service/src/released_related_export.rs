@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 pub(crate) const NAME: &str = "relai_inspect";
 pub(crate) const ACTION: &str = "related";
 const ASYNC_EXPORT_PREFIX: &str = "export async function ";
-const TS_REFUSED: &str = "Related TypeScript export unavailable. One simple exact name and matching first-line typed declaration and named import in the two granted sibling .ts files are required.";
+const TS_REFUSED: &str = "Related TypeScript export unavailable. Use one simple exact name with a supported bounded typed declaration and matching named import in the two granted sibling .ts files.";
 const REFUSED: &str = "Related export unavailable. One simple exact symbol and a matching explicit export/import in the two granted JavaScript files are required.";
 
 pub(crate) fn tool(base: Value) -> Value {
@@ -20,7 +20,7 @@ pub(crate) fn tool(base: Value) -> Value {
 pub(crate) fn typescript_tool(base: Value) -> Value {
     related_tool(
         base,
-        "related: locate a first-line plain exported function with explicit primitive TypeScript types (including an async function with a literal Promise of a primitive or void return annotation), or an explicitly typed integer or boolean const, and its matching named import from the exact sibling .ts file, either on the first line or in one bounded three-line statement. Returns only the two file and line locations, without signatures, snippets, module resolution, or execution.",
+        "related: locate a plain exported function with explicit primitive TypeScript types in a first-line or bounded multiline header (async functions require a literal Promise of a primitive or void return annotation), or an explicitly typed integer or boolean const, and its matching named import from the exact sibling .ts file, either on the first line or in one bounded three-line statement. Returns only the two file and line locations, without signatures, snippets, module resolution, or execution.",
     )
 }
 
@@ -307,6 +307,49 @@ fn multiline_named_import(prefix: &[u8], target_leaf: &str, symbol: &str) -> boo
     matches_named_import(&format!("import {{ {binding} {close}"), target_leaf, symbol)
 }
 
+fn typescript_multiline_export(prefix: &[u8], symbol: &str) -> bool {
+    if prefix.len() > pair::PREFIX_CAP {
+        return false;
+    }
+    let mut lines = prefix.split(|byte| *byte == b'\n');
+    let Some(first) = lines.next().and_then(|line| trimmed(line.strip_suffix(b"\r").unwrap_or(line))) else {
+        return false;
+    };
+    if first.strip_prefix("export function ")
+        .or_else(|| first.strip_prefix(ASYNC_EXPORT_PREFIX))
+        .and_then(|tail| tail.strip_suffix('(')) != Some(symbol)
+    {
+        return false;
+    }
+    let mut joined = String::from(first);
+    let mut parameters = 0;
+    let mut need_parameter = false;
+    for line in lines.take(5) {
+        let Some(line) = trimmed(line.strip_suffix(b"\r").unwrap_or(line)) else {
+            return false;
+        };
+        if line.starts_with(')') {
+            if need_parameter {
+                return false;
+            }
+            joined.push_str(line);
+            return typescript_function_header(joined.as_bytes(), symbol).is_some();
+        }
+        // Do not let multiple parameters share a line or an empty/cut line
+        // silently reassemble into a valid-looking signature.
+        let parameter = line.strip_suffix(',').unwrap_or(line);
+        if parameters == 4 || (parameters != 0 && !need_parameter)
+            || parameter.is_empty() || parameter.contains([',', '(', ')', '{', '}'])
+        {
+            return false;
+        }
+        joined.push_str(line);
+        parameters += 1;
+        need_parameter = line.ends_with(',');
+    }
+    false
+}
+
 fn typescript_import_line(prefix: &[u8], target_leaf: &str, symbol: &str) -> Option<u32> {
     if trimmed(first_prefix_line(prefix)).is_some_and(|line| matches_named_import(line, target_leaf, symbol)) {
         Some(1)
@@ -350,9 +393,9 @@ pub(crate) fn call(
     let b_header = first_prefix_line(&b_prefix);
     if typescript {
         let (exporter, imported_by, import_line) = match (
-            typescript_declaration_header(a_header, symbol)
+            (typescript_declaration_header(a_header, symbol) || typescript_multiline_export(&a_prefix, symbol))
                 .then(|| typescript_import_line(&b_prefix, pair::names(a).1, symbol)).flatten(),
-            typescript_declaration_header(b_header, symbol)
+            (typescript_declaration_header(b_header, symbol) || typescript_multiline_export(&b_prefix, symbol))
                 .then(|| typescript_import_line(&a_prefix, pair::names(b).1, symbol)).flatten(),
         ) {
             (Some(line), None) => (a, b, line),
@@ -513,6 +556,28 @@ pub(crate) fn call(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn typescript_multiline_export_reuses_strict_primitive_header_policy() {
+        for bytes in [
+            b"export function pigment(\n  colour: number,\n  tint: string\n): number {".as_slice(),
+            b"export async function pigment(\r\n  active: boolean\r\n): Promise<boolean> {\r\n",
+        ] {
+            assert!(typescript_multiline_export(bytes, "pigment"));
+            assert!(!typescript_multiline_export(bytes, "other"));
+        }
+        for text in [
+            "export function pigment(\n  colour: number = 4\n): number {",
+            "export function pigment(\n  colour: Color\n): number {",
+            "export function pigment(\n  colour: number\n  tint: string\n): number {",
+            "export function pigment(\n  colour: number, tint: string\n): number {",
+            "export function pigment(\n  colour: number,\n): number {",
+            "export function pigment(\n  colour: number\n): number { return 2; }",
+            "export async function pigment(\n  colour: number\n): Promise<Color> {",
+        ] {
+            assert!(!typescript_multiline_export(text.as_bytes(), "pigment"), "{text}");
+        }
+    }
+
     #[test]
     fn typescript_multiline_import_reports_original_binding_line_without_loosening_target() {
         let prefix = b"import {\r\n  pigment as color\r\n} from './palette.ts';\r\n";

@@ -992,6 +992,12 @@ mod tests {
 
 pub(crate) const MAX_CAPPED_RANGE_FILE_BYTES: u64 = 256 * 1024;
 
+fn same_bounded_window(default: Lines, explicit: Lines) -> bool {
+    default.end.is_some()
+        && default.start.unwrap_or(1) == explicit.start.unwrap_or(1)
+        && default.end == explicit.end
+}
+
 /// Applies only after the ordinary smaller-file read was unavailable. Accept
 /// explicit line windows of one pre-granted file and preserve caller order.
 pub(crate) fn capped_ranges(
@@ -1030,10 +1036,7 @@ pub(crate) fn capped_ranges(
             if args.contains_key("startLine") || args.contains_key("endLine") {
                 let default = parse_lines(args).ok()?;
                 let explicit = parse_lines(r[0].as_object()?).ok()?;
-                if default.end.is_none()
-                    || default.start.unwrap_or(1) != explicit.start.unwrap_or(1)
-                    || default.end != explicit.end
-                {
+                if !same_bounded_window(default, explicit) {
                     return None;
                 }
             }
@@ -1051,11 +1054,7 @@ pub(crate) fn capped_ranges(
             let first = r[0].as_object()?;
             let default = parse_lines(args).ok()?;
             let echoed = parse_lines(first).ok()?;
-            if default.start.is_none()
-                || default.end.is_none()
-                || default.start != echoed.start
-                || default.end != echoed.end
-            {
+            if !same_bounded_window(default, echoed) {
                 return None;
             }
         }

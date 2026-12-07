@@ -250,6 +250,7 @@ enum ObservationMode {
     LocalDefinition,
     LocalHover,
     Trace,
+    LocalTrace,
 }
 
 // The one-parameter navigation subset checks written syntax only.
@@ -581,7 +582,7 @@ fn literal_companion_const(item: &syn::ItemConst, source: &str) -> Option<String
 }
 
 fn supported_file(source: &str, symbol: &str, mode: ObservationMode) -> Option<InspectedFile> {
-    let collect_trace = mode == ObservationMode::Trace;
+    let collect_trace = matches!(mode, ObservationMode::Trace | ObservationMode::LocalTrace);
     if !file_dialect(source) {
         return None;
     }
@@ -614,14 +615,14 @@ fn supported_file(source: &str, symbol: &str, mode: ObservationMode) -> Option<I
     let mut definition = None;
     // Presence alone is not admission: the whole loop must still validate
     // one exact literal constant or discard every positional fact.
-    let references_const_context = mode == ObservationMode::LocalReferences
+    let local_const_context = matches!(mode, ObservationMode::LocalReferences | ObservationMode::LocalTrace)
         && file.items.iter().any(|item| matches!(item, Item::Const(_)));
     let mut has_companion_const = false;
     let mut trace_peers: Vec<TracePeer> = Vec::new();
     for item in &file.items {
         let function = match item {
             Item::Fn(function) => function,
-            Item::Const(constant) if matches!(mode, ObservationMode::LocalDefinition | ObservationMode::LocalHover | ObservationMode::LocalReferences)
+            Item::Const(constant) if matches!(mode, ObservationMode::LocalDefinition | ObservationMode::LocalHover | ObservationMode::LocalReferences | ObservationMode::LocalTrace)
                     && !has_companion_const => {
                 let name = literal_companion_const(constant, source)?;
                 if name == symbol || !names.insert(name) {
@@ -639,7 +640,8 @@ fn supported_file(source: &str, symbol: &str, mode: ObservationMode) -> Option<I
             Visibility::Public(token) => (DeclarationVisibility::Public, token.span),
             Visibility::Restricted(restricted)
                 if (matches!(mode, ObservationMode::LocalDefinition | ObservationMode::LocalHover)
-                    || (mode == ObservationMode::LocalReferences && (selected_parameter.is_some() || references_const_context)))
+                    || (mode == ObservationMode::LocalReferences && selected_parameter.is_some())
+                    || local_const_context)
                     && name == symbol
                     && restricted.in_token.is_none()
                     && restricted.path.is_ident("crate")
@@ -1815,12 +1817,19 @@ fn trace_projection(
     source: &str,
     limit: usize,
 ) -> Result<Value, &'static str> {
+    let mode = if crate::released_read::ordinary_navigation_label(path)
+        && !path.split('/').any(|part| part.starts_with('.'))
+    {
+        ObservationMode::LocalTrace
+    } else {
+        ObservationMode::Trace
+    };
     let InspectedFile {
         declaration,
         locations,
         trace_peers,
         ..
-    } = supported_file(source, symbol, ObservationMode::Trace).ok_or(TRACE_REFUSED)?;
+    } = supported_file(source, symbol, mode).ok_or(TRACE_REFUSED)?;
     let test = test_path(path);
     let mut selected = Vec::new();
     let mut direct = Vec::new();
