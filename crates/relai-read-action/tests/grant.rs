@@ -150,3 +150,100 @@ fn secondary_labels_are_local_read_only_and_never_primary_paths() {
             .is_err()
     );
 }
+
+#[test]
+fn explicitly_granted_live_directory_obeys_policy_without_granting_file_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let docs = dir.path().join("docs");
+    fs::create_dir(&docs).unwrap();
+    for folder in ["nested", "node_modules", ".codex"] {
+        fs::create_dir(docs.join(folder)).unwrap();
+        fs::write(docs.join(folder).join("item.txt"), "ordinary").unwrap();
+    }
+    fs::create_dir_all(docs.join(".yarn/cache")).unwrap();
+    fs::write(docs.join(".yarn/cache/package.txt"), "generated").unwrap();
+    for (label, bytes) in [
+        (".relaiignore", &b"/ignored.txt\r\n*.tmp # comment\n"[..]),
+        (".env", &b"inert protected label"[..]),
+        ("ignored.txt", &b"ignored"[..]),
+        ("junk.tmp", &b"ignored"[..]),
+        ("excluded.txt", &b"excluded"[..]),
+        ("ä.txt", &b"umlaut"[..]),
+        ("zeta.txt", &b"text"[..]),
+        ("index", &b"text"[..]),
+        ("blob", &b"\0\x00"[..]),
+    ] {
+        fs::write(docs.join(label), bytes).unwrap();
+    }
+    let grant = ReadGrant::new_local_stdio(
+        "demo",
+        dir.path(),
+        &[],
+        vec![],
+        vec!["docs".into()],
+        vec!["excluded.txt".into()],
+    )
+    .unwrap();
+    let list = json!({"workspace":"demo","paths":["docs"]});
+    let body = grant.call(list.as_object().unwrap(), false).unwrap();
+    let row = &body["structuredContent"]["items"][0];
+    assert_eq!(
+        row["files"],
+        json!([
+            "docs/.relaiignore",
+            "docs/ä.txt",
+            "docs/index",
+            "docs/nested/item.txt",
+            "docs/zeta.txt"
+        ])
+    );
+    assert_eq!(row["fileCount"], 5);
+    assert_eq!(row["truncated"], false);
+    assert_eq!(
+        row["skipped"],
+        json!([
+            {"path":"docs/.codex","reason":"excluded by context policy"},
+        {"path":"docs/.env","reason":"blocked sensitive path"},
+        {"path":"docs/.yarn/cache","reason":"excluded generated/cache folder"},
+            {"path":"docs/blob","reason":"binary-looking file"},
+            {"path":"docs/excluded.txt","reason":"excluded by context policy"},
+            {"path":"docs/ignored.txt","reason":"excluded by context policy"},
+            {"path":"docs/junk.tmp","reason":"excluded by context policy"},
+            {"path":"docs/node_modules","reason":"excluded generated/cache folder"}
+        ])
+    );
+    assert!(grant.call(list.as_object().unwrap(), true).is_err());
+    for path in [".", "docs/nested", "docs/index"] {
+        let request = json!({"workspace":"demo","paths":[path]});
+        assert!(grant.call(request.as_object().unwrap(), false).is_err());
+    }
+    let mut session = relai_read_action::StdioReadSession::new(&grant);
+    assert!(!session.has_artifacts());
+    let limited = json!({"workspace":"demo","paths":["docs"],"maxEntries":2});
+    let small = session.call(limited.as_object().unwrap()).unwrap();
+    assert_eq!(
+        small["structuredContent"]["items"][0]["files"],
+        json!(["docs/.relaiignore", "docs/ä.txt"])
+    );
+    assert_eq!(small["structuredContent"]["truncated"], true);
+    fs::remove_file(docs.join(".relaiignore")).unwrap();
+    fs::write(docs.join(".relaiignore"), vec![b'x'; 65_537]).unwrap();
+    let skipped = session.call(list.as_object().unwrap()).unwrap();
+    assert_eq!(skipped["isError"], true);
+    assert_eq!(skipped["structuredContent"]["items"], json!([]));
+    assert!(
+        ReadGrant::new_local_stdio("demo", dir.path(), &[], vec![], vec![".".into()], vec![])
+            .is_err()
+    );
+    assert!(
+        ReadGrant::new_local_stdio(
+            "demo",
+            dir.path(),
+            &[],
+            vec!["docs".into()],
+            vec!["docs".into()],
+            vec![]
+        )
+        .is_err()
+    );
+}

@@ -56,16 +56,26 @@ impl ReadGrant {
     }
 
     #[cfg(target_os = "linux")]
-    pub fn new_for_local_stdio(cfg: &Value, alias: &str, paths: Vec<String>) -> Result<Self, &'static str> {
-        if !paths.iter().any(|p| p.starts_with("source:")) {
+    pub fn new_for_local_stdio(
+        cfg: &Value, alias: &str, paths: Vec<String>, directories: Vec<String>
+    ) -> Result<Self, &'static str> {
+        let has_secondary = paths.iter().any(|p| p.starts_with("source:"));
+        if directories.is_empty() && !has_secondary {
             return Self::new(cfg, alias, paths);
         }
         if cfg["workspaces"].get(alias).is_none() { return Err("Grant workspace unavailable."); }
         let ws = workspace::resolve(cfg, alias).map_err(|_| "Grant workspace unavailable.")?;
         let sources = ws.source_paths.as_array().ok_or("Invalid configured Read sources.")?.iter()
             .map(|p| p.as_str().map(std::path::PathBuf::from).ok_or("Invalid configured Read sources."))
-            .collect::<Result<Vec<_>,_>>()?;
-        relai_read_action::ReadGrant::new_with_sources(alias, &ws.root, &sources, paths).map(Self)
+            .collect::<Result<Vec<_>, _>>()?;
+        let exclusions = if directories.is_empty() {
+            Vec::new()
+        } else {
+            ws.context["excludePaths"].as_array().ok_or("Invalid configured Read exclusions.")?.iter()
+                .map(|p| p.as_str().map(str::to_owned).ok_or("Invalid configured Read exclusions."))
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        relai_read_action::ReadGrant::new_local_stdio(alias, &ws.root, &sources, paths, directories, exclusions).map(Self)
     }
 
     #[cfg(target_os = "linux")]

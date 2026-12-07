@@ -20,3 +20,20 @@ user/extension skills, broader artifact transports and output spills still have
 separate owners. Directory
 labels are not a full filesystem walk. Production callers must not silently
 retry a denied request under wider authority.
+
+
+Explicit Linux directory metadata grants use the stdio startup variable
+`REL_AI_MCP_READ_DIRECTORIES` (a JSON array of exact non-root primary labels)
+beside `REL_AI_MCP_READ_WORKSPACE`. It can coexist with exact file grants but
+does not authorize reading the contents of a descendant or enumerating its
+parent. An ordinary request without this authority still sees only its
+existing exact-file-label projections. Connector and other tools cannot use
+the directory grants. The live listing reads the selected directory's
+`.relaiignore` (not `.gitignore`); it uses the workspace's configured
+exclusions, generated-directory and sensitive-label rules, and fixed caps.
+The current bounded local implementation sorts with English ICU collation,
+keeps private agent metadata directories excluded, requires supported Linux
+directory descriptors and safe labels, and refuses
+unavailable or oversize policy rather than silently returning wider results.
+It does not establish installed-path parity, non-English locale parity,
+arbitrary configured workspace or secondary directory traversal, or Windows.

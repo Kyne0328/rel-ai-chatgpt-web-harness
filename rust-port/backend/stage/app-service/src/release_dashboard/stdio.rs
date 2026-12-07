@@ -20,20 +20,21 @@ pub fn load_config_and_read_grant(
         &env::home_dir().ok_or("Home directory unavailable")?,
         &env::current_dir()?,
     )?;
-    let grant = match (
-        env::var("REL_AI_MCP_READ_WORKSPACE"),
-        env::var("REL_AI_MCP_READ_PATHS"),
-    ) {
-        (Ok(alias), Ok(paths)) if paths.len() <= 200_000 => {
-            Some(ReadGrant::new_for_local_stdio(&cfg, &alias, serde_json::from_str(&paths)?)?)
+    let labels = |name| -> Result<Option<Vec<String>>, Box<dyn std::error::Error>> {
+        match env::var(name) {
+            Ok(value) if value.len() <= 200_000 => Ok(Some(serde_json::from_str(&value)?)),
+            Err(env::VarError::NotPresent) => Ok(None),
+            _ => Err("Invalid explicit Read grant parameter.".into()),
         }
-        (Err(env::VarError::NotPresent), Err(env::VarError::NotPresent)) => None,
-        _ => {
-            return Err(
-                "Provide both owner-selected complementary read grant parameters, or neither."
-                    .into(),
-            );
+    };
+    let exact_files = labels("REL_AI_MCP_READ_PATHS")?;
+    let exact_dirs = labels("REL_AI_MCP_READ_DIRECTORIES")?;
+    let grant = match (env::var("REL_AI_MCP_READ_WORKSPACE"), exact_files, exact_dirs) {
+        (Ok(alias), files, dirs) if files.is_some() || dirs.is_some() => {
+            Some(ReadGrant::new_for_local_stdio(&cfg, &alias, files.unwrap_or_default(), dirs.unwrap_or_default())?)
         }
+        (Err(env::VarError::NotPresent), None, None) => None,
+        _ => return Err("Provide an owner-selected workspace and exact Read file or directory labels, or neither.".into()),
     };
     Ok((cfg, grant))
 }

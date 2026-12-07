@@ -134,3 +134,39 @@ pub fn with_stable_read<T>(
     }
     Ok(out)
 }
+
+pub(crate) fn open_directory(root: &File, path: &str) -> io::Result<File> {
+    open_at(
+        root.as_raw_fd(),
+        path.as_bytes(),
+        libc::O_RDONLY | libc::O_CLOEXEC | libc::O_DIRECTORY,
+        NO_XDEV | NO_SYMLINKS | BENEATH,
+    )
+}
+
+pub(crate) fn directory_stamp(dir: &File) -> io::Result<impl Eq + use<>> {
+    Ok(stable(&dir.metadata()?))
+}
+
+pub(crate) fn probe_regular(root: &File, path: &str, sniff: bool) -> io::Result<bool> {
+    let fd = open_at(
+        root.as_raw_fd(),
+        path.as_bytes(),
+        libc::O_PATH | libc::O_CLOEXEC,
+        NO_XDEV | NO_SYMLINKS | BENEATH,
+    )?;
+    let before = fd.metadata()?;
+    if !before.is_file() || before.nlink() != 1 {
+        return Err(unstable());
+    }
+    if !sniff {
+        return Ok(false);
+    }
+    let file = File::open(format!("/proc/self/fd/{}", fd.as_raw_fd()))?;
+    let mut chunk = Vec::with_capacity(8000);
+    (&file).take(8000).read_to_end(&mut chunk)?;
+    if stable(&before) != stable(&file.metadata()?) {
+        return Err(unstable());
+    }
+    Ok(chunk.contains(&0))
+}

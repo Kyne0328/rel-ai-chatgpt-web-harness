@@ -3,6 +3,8 @@
 //! label-only directories are supported. This is not the full released JS Read contract.
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, path::Path};
+#[cfg(target_os = "linux")]
+mod directory_walk;
 mod handler;
 mod project_skill;
 mod sources;
@@ -78,6 +80,8 @@ pub struct ReadGrant {
     root: std::fs::File,
     #[cfg(target_os = "linux")]
     secondary: Option<sources::Sources>,
+    #[cfg(target_os = "linux")]
+    directories: Option<directory_walk::Grants>,
 }
 impl ReadGrant {
     /// The host, not the MCP request, must authorize this root and each grant.
@@ -99,11 +103,45 @@ impl ReadGrant {
         configured_sources: &[std::path::PathBuf],
         paths: Vec<String>,
     ) -> Result<Self, &'static str> {
-        if alias.is_empty()
-            || !configured_root.is_absolute()
-            || paths.is_empty()
-            || paths.len() > 100
-        {
+        if paths.is_empty() {
+            return Err("Grant requires one configured alias and 1 to 100 exact paths.");
+        }
+        Self::build(alias, configured_root, configured_sources, paths)
+    }
+
+    /// Also allow exact primary directory prompts to enumerate their metadata.
+    /// Descendant paths still need separate exact file grants for content.
+    #[cfg(target_os = "linux")]
+    pub fn new_local_stdio(
+        alias: &str,
+        configured_root: &Path,
+        configured_sources: &[std::path::PathBuf],
+        files: Vec<String>,
+        directories: Vec<String>,
+        exclusions: Vec<String>,
+    ) -> Result<Self, &'static str> {
+        if directories.is_empty() {
+            return Self::new_with_sources(alias, configured_root, configured_sources, files);
+        }
+        if directories.len() > 16 || directories.len() + files.len() > 100 {
+            return Err("Too many explicit directory Read grants.");
+        }
+        let mut grant = Self::build(alias, configured_root, configured_sources, files)?;
+        let directories = directory_walk::Grants::new(directories, exclusions)?;
+        if !grant.paths.is_disjoint(&directories.paths) {
+            return Err("One label cannot grant both a file and a directory.");
+        }
+        grant.directories = Some(directories);
+        Ok(grant)
+    }
+
+    fn build(
+        alias: &str,
+        configured_root: &Path,
+        configured_sources: &[std::path::PathBuf],
+        paths: Vec<String>,
+    ) -> Result<Self, &'static str> {
+        if alias.is_empty() || !configured_root.is_absolute() || paths.len() > 100 {
             return Err("Grant requires one configured alias and 1 to 100 exact paths.");
         }
         let mut set = std::collections::BTreeSet::new();
@@ -143,6 +181,7 @@ impl ReadGrant {
                     &set,
                     qualified,
                 )?,
+                directories: None,
                 paths: set,
                 root,
             })
@@ -246,6 +285,14 @@ impl ReadGrant {
                 "{description} Use source:N/relative/path for exact files individually granted from configured secondary source folders. These files are read-only; no secondary enumeration, skills or resources."
             ));
         }
+        if !connector
+            && self.directories.is_some()
+            && let Some(description) = tool["description"].as_str()
+        {
+            tool["description"] = json!(format!(
+                "{description} A separately granted exact directory also supports live text-file listing under its scoped collection policy. Listing does not grant descendant content access."
+            ));
+        }
         tool
     }
 
@@ -288,7 +335,9 @@ impl ReadGrant {
         args: &serde_json::Map<String, Value>,
         connector: bool,
     ) -> Result<Value, &'static str> {
-        let ordinary = crate::handler::call(
+        let mut budget = directory_walk::Budget::default();
+        let dirs = self.directories.as_ref().filter(|_| !connector);
+        let ordinary = crate::handler::call_with_directories(
             args,
             &self.alias,
             self.labels(connector),
@@ -296,6 +345,11 @@ impl ReadGrant {
             |path| {
                 let (root, relative) = self.selected_file(path, connector).map_err(|_| REFUSED)?;
                 linux::read(root, relative).map_err(|_| REFUSED)
+            },
+            dirs.map(|grant| &grant.paths),
+            |path, limit| {
+                dirs.ok_or(REFUSED)?
+                    .list(&self.root, path, limit, &mut budget)
             },
         )?;
         if !connector

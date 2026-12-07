@@ -152,12 +152,53 @@ def run(service, expected_sha, helper):
               and "read-only context" in row["writeHint"], "secondary source was not read through the configured grant")
         check(snapshot(root) == src_before, "secondary read changed its disposable fixture")
 
+        # The live listing requires distinct exact owner startup authority.
+        # The nearby legacy file grant on its own still uses label projection.
+        docs = project / "docs"
+        docs.mkdir()
+        for label, text in [
+            (".relaiignore", "/ignored.txt\n*.tmp # comment\n"), (".env", "inert fixture"),
+            ("ignored.txt", "ignored"), ("junk.tmp", "ignored"), ("excluded.txt", "configured exclusion"),
+            ("ä.txt", "unicode"), ("zeta.txt", "ordinary"),
+        ]:
+            (docs / label).write_text(text, encoding="utf-8")
+        (docs / "blob").write_bytes(b"prototype\x00")
+        (docs / "node_modules").mkdir()
+        (docs / "node_modules" / "item.txt").write_text("generated")
+        (docs / "ordinary-link").symlink_to("zeta.txt")
+        profile["workspaces"][alias]["context"] = {"excludePaths": ["excluded.txt"]}
+        config.write_text(json.dumps(profile) + "\n", encoding="utf-8")
+        dir_before = snapshot(root)
+        dir_env = {**env, "REL_AI_MCP_READ_DIRECTORIES": json.dumps(["docs"])}
+        del dir_env["REL_AI_MCP_READ_PATHS"]
+        result = exchange(service, config, root, dir_env, [
+            ("tools/list", {}),
+            ("tools/call", {"name": "relai_read", "arguments": {"workspace": alias, "paths": ["docs"], "maxEntries": 3}}),
+        ])
+        check([tool["name"] for tool in result["tools/list"]["tools"]] == ["relai_read"],
+              "directory-only grant unexpectedly advertised a broader tool family")
+        listing = result["tools/call"]["structuredContent"]["items"][0]
+        check(listing == {
+            "type": "directory", "path": "docs", "files": ["docs/.relaiignore", "docs/ä.txt", "docs/zeta.txt"],
+            "fileCount": 3, "truncated": True,
+            "skipped": [
+                {"path": "docs/.env", "reason": "blocked sensitive path"},
+                {"path": "docs/blob", "reason": "binary-looking file"},
+                {"path": "docs/excluded.txt", "reason": "excluded by context policy"},
+                {"path": "docs/ignored.txt", "reason": "excluded by context policy"},
+                {"path": "docs/junk.tmp", "reason": "excluded by context policy"},
+                {"path": "docs/node_modules", "reason": "excluded generated/cache folder"},
+                {"path": "docs/ordinary-link", "reason": "symlink skipped"},
+            ],
+        }, "live listing did not apply scoped ignores, sensitive/type policy, Unicode order and exact cap")
+        check(snapshot(root) == dir_before, "directory listing changed its disposable fixture")
+
     check(digest(service) == binary_sha, "service changed during the smoke")
     return {
         "status": "pass", "service_sha256": binary_sha, "protocol": helper["PROTOCOL"],
         "grant_workspace_count": 1, "grant_path_count": 1, "ordinary_read": True,
         "matched_line_range": [2, 2], "matched_returned_utf8_bytes": len(LINE.encode("utf-8")),
-        "bounded_large_prefix": True, "granted_project_skill": True, "secondary_read_only": True, "replies_before_stdin_close": 5, "clean_eof": True, "fixture_unchanged": True,
+        "bounded_large_prefix": True, "granted_project_skill": True, "secondary_read_only": True, "exact_directory_grant": True, "replies_before_stdin_close": 5, "clean_eof": True, "fixture_unchanged": True,
     }
 
 

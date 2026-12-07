@@ -15,6 +15,10 @@ relai-ordinary-read = { path = "../relai-ordinary-read" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
+icu_collator = "=2.4.0"
+icu_locale_core = "=2.4.0"
+regex = "=1.13.1"
+rustix = { version = "=1.1.6", features = ["fs"] }
 base64 = "0.22"
 getrandom = "=0.4.3"
 subtle = "2.6"

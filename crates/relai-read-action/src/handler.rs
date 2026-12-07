@@ -250,6 +250,7 @@ enum Guidance {
 enum Item {
     File(Lines),
     Directory(Value),
+    LiveDirectory(usize),
 }
 
 struct Planned<'a> {
@@ -270,6 +271,7 @@ fn plan<'a>(
     workspace: &str,
     granted: &BTreeSet<String>,
     connector: bool,
+    live_dirs: Option<&BTreeSet<String>>,
 ) -> Result<Planned<'a>, Fault> {
     if args.keys().any(|k| {
         !matches!(
@@ -348,6 +350,9 @@ fn plan<'a>(
             {
                 // Preflight all paths and the serialized label budget before
                 // opening any exact-file descriptor, including repeated items.
+                if live_dirs.is_some_and(|dirs| dirs.contains(path)) {
+                    continue;
+                }
                 if !directories.contains_key(path) {
                     let item =
                         directory::project(granted, path, limit).map_err(|_| Fault::Refused)?;
@@ -429,6 +434,11 @@ fn plan<'a>(
                 .map(|p| {
                     let item = match directories.get(p) {
                         Some((item, _)) => Item::Directory(item.clone()),
+                        None if !connector && live_dirs.is_some_and(|dirs| dirs.contains(p)) => {
+                            Item::LiveDirectory(
+                                directory_limit.expect("validated directory options"),
+                            )
+                        }
                         None => Item::File(*overrides.get(p).unwrap_or(&default_range)),
                     };
                     (p, item)
@@ -590,7 +600,7 @@ fn reply(payload: Value, failed: bool) -> Value {
         }
     } else if let Some(items) = payload["items"].as_array() {
         if let [item] = items.as_slice()
-            && item["type"] == "directory"
+            && item["coverage"] == "explicitFileGrantLabels"
             && payload["requestedCount"] == 1
             && let (Some(count), Some(path)) = (item["fileCount"].as_u64(), item["path"].as_str())
         {
@@ -598,7 +608,10 @@ fn reply(payload: Value, failed: bool) -> Value {
                 "Returned {count} explicitly granted descendant label(s) for {path}. No filesystem entries were checked; this is not a complete directory listing."
             )}],"structuredContent":payload,"isError":false});
         }
-        if items.iter().any(|item| item["type"] == "directory") {
+        if items
+            .iter()
+            .any(|item| item["coverage"] == "explicitFileGrantLabels")
+        {
             text.push_str("\nDirectory summaries show only explicitly granted labels, not complete or live directory listings.");
         }
         for item in items.iter().take(2) {
@@ -636,18 +649,33 @@ fn reply(payload: Value, failed: bool) -> Value {
     json!({"content":[{"type":"text","text":text}],"structuredContent":payload,"isError":failed})
 }
 
+#[cfg(test)]
 pub(crate) fn call(
     args: &Map<String, Value>,
     workspace: &str,
     granted: &BTreeSet<String>,
     connector: bool,
+    read: impl FnMut(&str) -> Result<Vec<u8>, &'static str>,
+) -> Result<Value, &'static str> {
+    call_with_directories(args, workspace, granted, connector, read, None, |_, _| {
+        Err(REFUSED)
+    })
+}
+
+pub(crate) fn call_with_directories(
+    args: &Map<String, Value>,
+    workspace: &str,
+    granted: &BTreeSet<String>,
+    connector: bool,
     mut read: impl FnMut(&str) -> Result<Vec<u8>, &'static str>,
+    live_dirs: Option<&BTreeSet<String>>,
+    mut list: impl FnMut(&str, usize) -> Result<Value, &'static str>,
 ) -> Result<Value, &'static str> {
     let Planned {
         requests,
         guidance,
         max_each,
-    } = match plan(args, workspace, granted, connector) {
+    } = match plan(args, workspace, granted, connector, live_dirs) {
         Ok(p) => p,
         Err(Fault::Invalid(msg)) => return Ok(reply(json!({"ok":false,"error":msg}), true)),
         Err(Fault::InvalidReadTypes(text)) => {
@@ -665,11 +693,31 @@ pub(crate) fn call(
         }
     }
     let mut items = Vec::new();
+    let mut listed = BTreeMap::new();
+    let mut directory_bytes = 0usize;
     let mut skipped = Vec::new();
     let mut truncated = false;
     for (path, item) in requests {
         let lines = match item {
             Item::File(lines) => lines,
+            Item::LiveDirectory(limit) => {
+                match listed.entry(path).or_insert_with(|| list(path, limit)) {
+                    Ok(item) => {
+                        directory_bytes += serde_json::to_vec(item).map_err(|_| REFUSED)?.len();
+                        if directory_bytes > MAX_STRUCTURED_RESPONSE {
+                            return Ok(reply(
+                                json!({"ok":false,"workspace":workspace,
+                                "error":"Read response exceeds the local byte limit. Use fewer paths or lower maxEntries."}),
+                                true,
+                            ));
+                        }
+                        truncated |= item["truncated"] == true;
+                        items.push(item.clone());
+                    }
+                    Err(reason) => skipped.push(json!({"path":path,"reason":reason})),
+                }
+                continue;
+            }
             Item::Directory(item) => {
                 truncated |= item["truncated"] == true;
                 items.push(item);
@@ -1133,7 +1181,7 @@ pub(crate) fn capped_ranges(
         }
         _ => return None,
     }
-    let planned = plan(args, workspace, granted, false).ok()?;
+    let planned = plan(args, workspace, granted, false, None).ok()?;
     let compact = matches!(planned.guidance, Guidance::Compact);
     let path = granted.first()?.as_str();
     let bytes = args
