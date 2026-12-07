@@ -6,7 +6,8 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { list } from 'tar';
 import {
-  buildReviewPresentationWasm, buildWorkHistoryWasm, MAX_REVIEW_PRESENTATION_WASM_BYTES, MAX_WORK_HISTORY_WASM_BYTES,
+  buildDiagnosticsPresentationWasm, buildReviewPresentationWasm, buildWorkHistoryWasm, DIAGNOSTICS_WASM_PATH,
+  MAX_DIAGNOSTICS_PRESENTATION_WASM_BYTES, MAX_REVIEW_PRESENTATION_WASM_BYTES, MAX_WORK_HISTORY_WASM_BYTES,
   WORK_HISTORY_WASM_PATH, WORK_REVIEW_WASM_PATH
 } from './build-work-history-wasm.mjs';
 import { stagePackagedReadSidecar, verifyPackedReadSidecar } from './packaged-read-sidecar.mjs';
@@ -27,6 +28,7 @@ function packPlugin({ rootDir = repositoryRoot, destination = path.join(reposito
     const wasmOptions = { rootDir: root, outputRoot: stagingRoot, toolchainBin: nativeReadToolchainBin };
     const workHistoryWasm = buildWorkHistoryWasm(wasmOptions);
     const reviewPresentationWasm = buildReviewPresentationWasm(wasmOptions);
+    const diagnosticsPresentationWasm = buildDiagnosticsPresentationWasm(wasmOptions);
     const publishManifest = { ...manifest };
     delete publishManifest.overrides;
     const bundledRuntime = bundledRuntimeDependencies(root, manifest);
@@ -69,12 +71,14 @@ function packPlugin({ rootDir = repositoryRoot, destination = path.join(reposito
     verifyPackedReadSidecar(stagedArtifact, nativeRead);
     verifyPackedWasm(stagedArtifact, [
       { ...workHistoryWasm, cap:MAX_WORK_HISTORY_WASM_BYTES, label:'Work History' },
-      { ...reviewPresentationWasm, cap:MAX_REVIEW_PRESENTATION_WASM_BYTES, label:'Git Review' }
+      { ...reviewPresentationWasm, cap:MAX_REVIEW_PRESENTATION_WASM_BYTES, label:'Git Review' },
+      { ...diagnosticsPresentationWasm, cap:MAX_DIAGNOSTICS_PRESENTATION_WASM_BYTES, label:'Diagnostics' }
     ]);
     fs.mkdirSync(outputDirectory, { recursive: true });
     const artifactPath = path.join(outputDirectory, metadata.filename);
     fs.copyFileSync(stagedArtifact, artifactPath);
-    return { ...metadata, artifactPath, packagedRuntime, workHistoryWasm, reviewPresentationWasm, ...(nativeRead ? { nativeRead } : {}) };
+    return { ...metadata, artifactPath, packagedRuntime, workHistoryWasm, reviewPresentationWasm, diagnosticsPresentationWasm,
+      ...(nativeRead ? { nativeRead } : {}) };
   } finally {
     fs.rmSync(stagingRoot, { recursive: true, force: true });
   }
@@ -84,7 +88,7 @@ function copyPackageEntry(root, stagingRoot, rawEntry) {
   const relative = String(rawEntry || '').replace(/[\\/]+$/, '');
   if (!relative) return;
   const source = path.join(root, relative);
-  const generated = [WORK_HISTORY_WASM_PATH, WORK_REVIEW_WASM_PATH].map(asset => path.join(root, asset));
+  const generated = [WORK_HISTORY_WASM_PATH, WORK_REVIEW_WASM_PATH, DIAGNOSTICS_WASM_PATH].map(asset => path.join(root, asset));
   // A developer checkout may contain a local build. Never admit it as a packaging input.
   const sourceInput = input => generated.every(file => path.relative(file, input) !== '');
   if (!sourceInput(source)) return;
@@ -94,7 +98,7 @@ function copyPackageEntry(root, stagingRoot, rawEntry) {
   fs.cpSync(source, target, { recursive: true, force: true, verbatimSymlinks: true, filter: sourceInput });
 }
 
-// Both import-free modules were verified before packing. Bind their exact
+// Import-free modules were verified before packing. Bind their exact
 // archive members to those receipts without executing archive-supplied code.
 function verifyPackedWasm(archive, receipts) {
   const assets = new Map(receipts.map(receipt => {

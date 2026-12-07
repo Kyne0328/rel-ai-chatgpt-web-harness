@@ -10,20 +10,31 @@ const RUST = '1.95.0';
 const TARGET = 'wasm32-unknown-unknown';
 export const WORK_HISTORY_WASM_PATH = 'bin/relai-native/work-history/project.wasm';
 export const WORK_REVIEW_WASM_PATH = 'bin/relai-native/git-review/project.wasm';
+export const DIAGNOSTICS_WASM_PATH = 'bin/relai-native/diagnostics/project.wasm';
 export const MAX_WORK_HISTORY_WASM_BYTES = 256 * 1024;
 export const MAX_REVIEW_PRESENTATION_WASM_BYTES = 256 * 1024;
+export const MAX_DIAGNOSTICS_PRESENTATION_WASM_BYTES = 256 * 1024;
 
 const WORK_HISTORY = {
   label:'Work History WASM', crate:'relai-work-history-wasm', assetPath:WORK_HISTORY_WASM_PATH,
   maxBytes:MAX_WORK_HISTORY_WASM_BYTES, maxMemory:2 * 1024 * 1024,
-  inputBytes:2048 * 2, outputBytes:2048 * 2, alignment:2,
+  buffers:{ input_ptr:[2048 * 2, 2], output_ptr:[2048 * 2, 2] },
   functions:{ abi_version:0, input_ptr:0, output_ptr:0, project:2 }
 };
 const REVIEW = {
   label:'Git Review WASM', crate:'relai-review-presentation-wasm', assetPath:WORK_REVIEW_WASM_PATH,
   maxBytes:MAX_REVIEW_PRESENTATION_WASM_BYTES, maxMemory:32 * 1024 * 1024,
-  inputBytes:5 * 1024 * 1024 + 24, outputBytes:5 * 1024 * 1024 + 128, alignment:1,
+  buffers:{ input_ptr:[5 * 1024 * 1024 + 24, 1], output_ptr:[5 * 1024 * 1024 + 128, 1] },
   functions:{ abi_version:0, input_ptr:0, output_ptr:0, result_flags:0, run:5 }
+};
+
+const DIAGNOSTICS = {
+  label:'Diagnostics WASM', crate:'relai-diagnostics-presentation-wasm', assetPath:DIAGNOSTICS_WASM_PATH,
+  maxBytes:MAX_DIAGNOSTICS_PRESENTATION_WASM_BYTES, maxMemory:8 * 1024 * 1024, exactMemoryPages:128,
+  buffers:{ digest_ptr:[32, 1], earlier_ptr:[4096, 2], incoming_ptr:[4096, 2],
+    request_ptr:[24, 4], positions_ptr:[20000, 4] },
+  functions:{ abi_version:0, begin:1, digest_ptr:0, offer:2, earlier_ptr:0, incoming_ptr:0,
+    request_ptr:0, compare:1, finish:1, positions_ptr:0, truncated:0, reset:0 }
 };
 
 function requireFact(condition, text) {
@@ -67,6 +78,10 @@ export function verifyReviewPresentationWasm(bytes) {
   return verifyWasm(bytes, REVIEW);
 }
 
+export function verifyDiagnosticsPresentationWasm(bytes) {
+  return verifyWasm(bytes, DIAGNOSTICS);
+}
+
 function verifyWasm(bytes, spec) {
   const check = (condition, text) => requireFact(condition, spec.label + ': ' + text);
   check(bytes instanceof Uint8Array && bytes.length > 8 && bytes.length <= spec.maxBytes, 'invalid module size');
@@ -95,7 +110,8 @@ function verifyWasm(bytes, spec) {
       check(u32() === 1 && u32() === 1, 'expected one non-shared memory with a maximum');
       initialPages = u32();
       const maxPages = u32();
-      check(initialPages > 0 && initialPages <= maxPages && maxPages * 65536 <= spec.maxMemory && i === end, 'memory is not bounded');
+      check(initialPages > 0 && initialPages <= maxPages && maxPages * 65536 <= spec.maxMemory
+        && (spec.exactMemoryPages === undefined || maxPages === spec.exactMemoryPages) && i === end, 'memory is not bounded');
     }
     i = end;
   }
@@ -110,11 +126,15 @@ function verifyWasm(bytes, spec) {
   }
   check(Object.entries(spec.functions).every(([name, arity]) => e[name].length === arity)
     && e.abi_version() === 1, 'incompatible ABI');
-  const a = e.input_ptr(), b = e.output_ptr(), limit = initialPages * 65536;
-  const inside = (offset, size) => Number.isInteger(offset) && offset >= 0 && offset % spec.alignment === 0
-    && offset + size <= limit;
-  check(e.memory.buffer.byteLength === limit && inside(a, spec.inputBytes) && inside(b, spec.outputBytes)
-    && (a + spec.inputBytes <= b || b + spec.outputBytes <= a), 'incompatible ABI buffers');
+  const limit = initialPages * 65536;
+  const buffers = Object.entries(spec.buffers).map(([accessor, [size, alignment]]) => {
+    const offset = e[accessor]();
+    check(Number.isInteger(offset) && offset >= 0 && offset % alignment === 0
+      && offset + size <= limit, 'incompatible ABI buffers');
+    return [offset, offset + size];
+  }).sort(([left], [right]) => left - right);
+  check(e.memory.buffer.byteLength === limit && buffers.every(([offset], index) => !index
+    || offset >= buffers[index - 1][1]), 'incompatible ABI buffers');
   return { assetPath:spec.assetPath, sha256:createHash('sha256').update(bytes).digest('hex'), size:bytes.length, abiVersion:1 };
 }
 
@@ -124,6 +144,10 @@ export function buildWorkHistoryWasm(options) {
 
 export function buildReviewPresentationWasm(options) {
   return buildWasm(REVIEW, options);
+}
+
+export function buildDiagnosticsPresentationWasm(options) {
+  return buildWasm(DIAGNOSTICS, options);
 }
 
 function buildWasm(spec, { rootDir = ROOT, outputRoot = rootDir, toolchainBin } = {}) {
@@ -189,12 +213,13 @@ function buildWasm(spec, { rootDir = ROOT, outputRoot = rootDir, toolchainBin } 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const opts = {};
   const keys = new Map([['--output-root','outputRoot'], ['--toolchain-bin','toolchainBin'], ['--asset','asset']]);
+  const assetBuilders = new Map([['review', buildReviewPresentationWasm], ['diagnostics', buildDiagnosticsPresentationWasm]]);
   for (let i=2; i<process.argv.length; i+=2) {
     const key = keys.get(process.argv[i]), value = process.argv[i+1];
-    check(key && !Object.hasOwn(opts, key) && value && (key === 'asset' ? value === 'review' : path.isAbsolute(value)),
-      'expected optional --output-root /directory, --toolchain-bin /directory, or --asset review');
+    check(key && !Object.hasOwn(opts, key) && value && (key === 'asset' ? assetBuilders.has(value) : path.isAbsolute(value)),
+      'expected optional --output-root /directory, --toolchain-bin /directory, or --asset review|diagnostics');
     opts[key] = value;
   }
-  const build = opts.asset === 'review' ? buildReviewPresentationWasm : buildWorkHistoryWasm;
+  const build = opts.asset === undefined ? buildWorkHistoryWasm : assetBuilders.get(opts.asset);
   console.log(JSON.stringify(build(opts)));
 }

@@ -15,6 +15,7 @@ import { recordExecutionPlanMetrics } from '../executionObservability.js';
 import { buildCheckExecutionStages } from '../workflow/checkExecution.js';
 import { buildCheckCatalog } from '../workflow/checkCatalog.js';
 import { discoverRepositoryTopology } from '../workflow/topology.js';
+import { projectDiagnostics } from './diagnosticProjection.js';
 async function relaiDiagnosticsRun(workspace, config, args = {}, context = {}) {
   const commands = selectDiagnosticCommands(workspace, args);
   if (!commands.length) {
@@ -92,7 +93,7 @@ async function relaiDiagnosticsRun(workspace, config, args = {}, context = {}) {
   recordExecutionPlanMetrics('diagnostics', execution.metrics);
   const results = visibleResults();
   const diagnostics = diagnosticsByIndex.filter(Boolean).flat();
-  const unique = deduplicateDiagnostics(diagnostics).slice(0, clampNumber(args.maxResults, 1, 5000, 500));
+  const projection = projectDiagnostics(diagnostics, Math.floor(clampNumber(args.maxResults, 1, 5000, 500)));
   const timedOut = isTimeoutAbort(signal) || results.some(item => item.timedOut === true);
   const cancelled = (signal?.aborted === true && !isTimeoutAbort(signal)) || results.some(item => item.cancelled === true);
   const ok = !cancelled && !timedOut && results.length === commands.length && results.every(item => item.ok);
@@ -102,14 +103,14 @@ async function relaiDiagnosticsRun(workspace, config, args = {}, context = {}) {
     workspace: workspace.alias,
     commands,
     results,
-    diagnostics: unique,
+    diagnostics: projection.diagnostics,
     diagnosticCount: diagnostics.length,
     completedUnits: results.filter(item => item.cancelled !== true).length,
     totalUnits: commands.length,
     execution: execution.metrics,
     cancelled,
     timedOut,
-    truncated: diagnostics.length > unique.length
+    truncated: projection.truncated
   };
 }
 
@@ -239,14 +240,4 @@ function diagnosticSource(command) {
   return 'command';
 }
 
-function deduplicateDiagnostics(items) {
-  const seen = new Set();
-  return items.filter(item => {
-    const key = `${item.path}:${item.line}:${item.column}:${item.code}:${item.message}`;
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
-}
-
-export { relaiDiagnosticsRun,    };
+export { relaiDiagnosticsRun };

@@ -5,8 +5,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  buildReviewPresentationWasm, buildWorkHistoryWasm, MAX_WORK_HISTORY_WASM_BYTES,
-  verifyReviewPresentationWasm, verifyWorkHistoryWasm, WORK_HISTORY_WASM_PATH, WORK_REVIEW_WASM_PATH
+  buildDiagnosticsPresentationWasm, buildReviewPresentationWasm, buildWorkHistoryWasm, DIAGNOSTICS_WASM_PATH,
+  MAX_WORK_HISTORY_WASM_BYTES, verifyDiagnosticsPresentationWasm, verifyReviewPresentationWasm, verifyWorkHistoryWasm,
+  WORK_HISTORY_WASM_PATH, WORK_REVIEW_WASM_PATH
 } from '../scripts/build-work-history-wasm.mjs';
 
 const target = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-work-history-package-test-'));
@@ -41,5 +42,17 @@ try {
   fs.writeFileSync(reviewFile, sentinel);
   assert.throws(() => buildReviewPresentationWasm(options), /refusing to replace/);
   assert.deepEqual(fs.readFileSync(reviewFile), sentinel);
-  console.log('Work History and Git Review: locked offline build, exact artifact identity, ABI and destination checks passed.');
+  const diagnostics = buildDiagnosticsPresentationWasm(options);
+  const diagnosticsFile = path.join(target, DIAGNOSTICS_WASM_PATH), diagnosticsBytes = fs.readFileSync(diagnosticsFile);
+  assert.deepEqual(diagnostics, { assetPath:DIAGNOSTICS_WASM_PATH, abiVersion:1,
+    sha256:createHash('sha256').update(diagnosticsBytes).digest('hex'), size:diagnosticsBytes.length });
+  assert.deepEqual(verifyDiagnosticsPresentationWasm(diagnosticsBytes), diagnostics);
+  assert.deepEqual(buildDiagnosticsPresentationWasm(options), diagnostics);
+  assert.deepEqual(fs.readdirSync(path.dirname(diagnosticsFile)), ['project.wasm']);
+  assert.throws(() => verifyDiagnosticsPresentationWasm(reviewBytes), /module exports/);
+  assert.throws(() => verifyWorkHistoryWasm(diagnosticsBytes), /module exports/);
+  fs.writeFileSync(diagnosticsFile, sentinel);
+  assert.throws(() => buildDiagnosticsPresentationWasm(options), /refusing to replace/);
+  assert.deepEqual(fs.readFileSync(diagnosticsFile), sentinel);
+  console.log('Work History, Git Review and Diagnostics: locked offline build, artifact identity, ABI and destination checks passed.');
 } finally { fs.rmSync(target, { recursive:true }); }
