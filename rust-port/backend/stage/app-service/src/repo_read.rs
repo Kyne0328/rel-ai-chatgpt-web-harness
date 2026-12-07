@@ -112,38 +112,7 @@ impl ReadGrant {
 
     #[cfg(target_os = "linux")]
     pub(crate) fn released_search_tool(&self, connector: bool) -> Value {
-        let base = crate::released_search::tool();
-        let base = if let Some(path) = self.single_context_path().filter(|_| !connector) {
-            let portable = crate::released_search_context::single_auto_available(path);
-            let scoped = crate::released_search_batch::tool(
-                crate::released_search_context::tool(
-                    base,
-                    crate::released_search_context::single_context_omit_available(path),
-                ),
-                false,
-            );
-            if portable {
-                crate::released_search_context::single_auto_tool(
-                    scoped, crate::released_search_context::single_context_omit_available(path),
-                )
-            } else {
-                scoped
-            }
-        } else if !connector && crate::released_search_batch::multi_available(self.0.paths()) {
-            let compact = crate::released_search_batch::tool(base, true);
-            let compact = if self.0.paths().len() == 2 {
-                crate::released_search_batch::exact_pair_tool(compact)
-            } else {
-                compact
-            };
-            if crate::released_search_context::multi_available(self.0.paths()) {
-                crate::released_search_context::multi_tool(compact, self.0.paths().len() == 2)
-            } else {
-                compact
-            }
-        } else {
-            base
-        };
+        let base = relai_mcp::search::tool(&self.0, connector);
         #[cfg(feature = "released-rust-references")]
         if !connector && crate::released_symbol_search::advertises(self.0.paths()) {
             return crate::released_symbol_search::tool(base);
@@ -152,187 +121,18 @@ impl ReadGrant {
     }
 
     #[cfg(target_os = "linux")]
-    fn single_context_path(&self) -> Option<&str> {
-        let path = self.0.paths().first()?;
-        (self.0.paths().len() == 1
-            && path.len() <= 256
-            && crate::released_search::literal_file_selector(path)
-            && crate::released_read::ordinary(path))
-        .then_some(path)
-    }
-
-    #[cfg(target_os = "linux")]
     pub(crate) fn released_search(
-        &self,
-        args: &serde_json::Map<String, Value>,
-        connector: bool,
+        &self, args: &serde_json::Map<String, Value>, connector: bool,
     ) -> Result<Value, &'static str> {
-        use crate::{released_search, released_search_casefold};
         #[cfg(feature = "released-rust-references")]
-        if !connector
-            && args.get("action").and_then(Value::as_str)
-                == Some(crate::released_symbol_search::ACTION)
+        if !connector && args.get("action").and_then(Value::as_str)
+            == Some(relai_mcp::search::SYMBOL_EXTENSION_ACTION)
         {
             return crate::released_symbol_search::call(args, self.0.alias(), self.0.paths(), |path| {
                 self.0.read_bounded(path, crate::released_symbol::MAX_FILE_BYTES)
             });
         }
-        if args.contains_key("queries") {
-            if connector {
-                return Err(released_search::REFUSED);
-            }
-            let mode = args.get("mode").and_then(Value::as_str);
-            if !args.contains_key("mode") || matches!(mode, Some("context" | "auto")) {
-                use crate::released_search_context as context;
-                let path = self.single_context_path()
-                    .or_else(|| if !args.contains_key("mode") || mode == Some("context") {
-                        context::exact_pair_batch_path(args, self.0.paths())
-                    } else {
-                        None
-                    })
-                    .ok_or(released_search::REFUSED)?;
-                return context::call_two_query_context(args, self.0.alias(), path, || {
-                    self.0.with_stable_read(path, context::MAX_FILE_BYTES, |reader, len| {
-                        let mut bytes = vec![0; len as usize];
-                        reader.read_exact(&mut bytes)?;
-                        Ok(bytes)
-                    })
-                });
-            }
-            use crate::released_search_batch as batch;
-            return batch::call(args, self.0.alias(), self.0.paths(), |path, remaining| {
-                let ceiling = (*remaining).min(batch::MAX_FILE_BYTES);
-                self.0.with_stable_read(path, ceiling, |reader, len| {
-                    *remaining = remaining.checked_sub(len).ok_or_else(|| {
-                        std::io::Error::other("Granted batch search budget exceeded")
-                    })?;
-                    let mut bytes = vec![0; len as usize];
-                    reader.read_exact(&mut bytes)?;
-                    Ok(bytes)
-                })
-            });
-        }
-        use crate::released_search_context as context;
-        let explicit_context = args.get("mode").and_then(Value::as_str) == Some("context");
-        let exact_ascii_context = !connector
-            && ((explicit_context && self.single_context_path().is_some_and(context::single_auto_available))
-                || context::multi_ascii_context(args, self.0.paths()));
-        if (explicit_context
-            || (!connector
-                && context::inferred_context_request(args)
-                && (self.single_context_path().is_some_and(context::single_auto_available)
-                    || context::multi_inferred(args, self.0.paths())))
-            || (!connector
-                && context::auto_request(args)
-                && (context::multi_available(self.0.paths())
-                    || self
-                        .single_context_path()
-                        .is_some_and(context::single_auto_available))))
-            && (args.get("ignoreCase") != Some(&Value::Bool(true)) || exact_ascii_context)
-        {
-            if connector {
-                return Err(released_search::REFUSED);
-            }
-            if context::multi_available(self.0.paths()) {
-                return context::call_multiple(args, self.0.alias(), self.0.paths(), |path, remaining| {
-                    let ceiling = (*remaining).min(context::MAX_FILE_BYTES);
-                    self.0.with_stable_read(path, ceiling, |reader,len| {
-                        *remaining = remaining.checked_sub(len).ok_or_else(|| {
-                            std::io::Error::other("Granted context search budget exceeded")
-                        })?;
-                        let mut bytes = vec![0; len as usize];
-                        reader.read_exact(&mut bytes)?;
-                        Ok(bytes)
-                    })
-                });
-            }
-            let path = self.single_context_path().ok_or(released_search::REFUSED)?;
-            return crate::released_search_context::call(args, self.0.alias(), path, || {
-                self.0.with_stable_read(path,
-                    crate::released_search_context::MAX_FILE_BYTES,
-                    |reader, len| {
-                        let mut bytes = vec![0; len as usize];
-                        reader.read_exact(&mut bytes)?;
-                        Ok(bytes)
-                    },
-                )
-            });
-        }
-        const _: () =
-            assert!(released_search::MAX_FILE_BYTES == released_search_casefold::MAX_FILE_BYTES);
-        let read = |path: &str, remaining: &mut u64| {
-            let ceiling = (*remaining).min(released_search::MAX_FILE_BYTES);
-            self.0.with_stable_read(path, ceiling, |reader, len| {
-                *remaining = remaining
-                    .checked_sub(len)
-                    .ok_or_else(|| std::io::Error::other("Granted search budget exceeded"))?;
-                let mut bytes = vec![0; len as usize];
-                reader.read_exact(&mut bytes)?;
-                Ok(bytes)
-            })
-        };
-        let allow_compact_tab = !connector
-            && self.0.paths().len() == 2
-            && crate::released_search_batch::multi_available(self.0.paths())
-            && self.0.paths().iter().all(|path| crate::released_search_batch::portable(path));
-        let perform = |request: &serde_json::Map<String, Value>, paths: &_| {
-            let literal_tab = allow_compact_tab
-                && request.get("pattern").and_then(Value::as_str).is_some_and(|term| term.contains('\t'));
-            if request.get("ignoreCase") == Some(&Value::Bool(true)) {
-                if literal_tab {
-                    released_search_casefold::call_with_tabs(
-                        request, self.0.alias(), paths, crate::released_read::ordinary, read,
-                    )
-                } else {
-                    released_search_casefold::call(
-                        request, self.0.alias(), paths, crate::released_read::ordinary, read,
-                    )
-                }
-            } else if literal_tab {
-                released_search::call_with_tabs(
-                    request, self.0.alias(), paths, crate::released_read::ordinary, read,
-                )
-            } else {
-                released_search::call(
-                    request,
-                    self.0.alias(),
-                    paths,
-                    crate::released_read::ordinary,
-                    read,
-                )
-            }
-        };
-        let Some(selector) = args.get("glob") else {
-            return perform(args, self.0.paths());
-        };
-        // Narrow the original grant only. No returned or filesystem-derived
-        // names are used to resolve the request; the existing held root and
-        // stable descriptor reader remain its only authority.
-        let selector = selector
-            .as_str()
-            .filter(|_| args.get("workspace").and_then(Value::as_str) == Some(self.0.alias()))
-            .ok_or(released_search::REFUSED)?;
-        let path = if released_search::literal_file_selector(selector)
-            && self.0.paths().contains(selector)
-            && crate::released_read::ordinary(selector)
-        {
-            selector
-        } else if !connector && args.get("mode").and_then(Value::as_str) == Some("compact") {
-            crate::released_search_batch::select_folder(self.0.paths(), selector)
-                .map(String::as_str)
-                .ok_or(released_search::REFUSED)?
-        } else {
-            return Err(released_search::REFUSED);
-        };
-        let singleton = std::collections::BTreeSet::from([path.to_owned()]);
-        let mut request = args.clone();
-        request.remove("glob");
-        let mut result = perform(&request, &singleton)?;
-        if result.get("isError") != Some(&Value::Bool(false)) {
-            return Err(released_search::REFUSED);
-        }
-        result["structuredContent"]["glob"] = json!(selector);
-        Ok(result)
+        relai_mcp::search::call(&self.0, args, connector)
     }
 
     #[cfg(target_os = "linux")]

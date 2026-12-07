@@ -3,7 +3,7 @@
 use serde_json::{Map, Value, json};
 use std::{collections::BTreeSet, io};
 
-pub(crate) const NAME: &str = "relai_search";
+pub const NAME: &str = "relai_search";
 pub(crate) const MAX_FILE_BYTES: u64 = 96 * 1024;
 const MAX_SCAN_BYTES: u64 = 512 * 1024;
 const MAX_MATCH_BYTES: usize = 48 * 1024;
@@ -12,7 +12,7 @@ const MAX_PATTERN_UTF16_UNITS: usize = 1000;
 const MAX_LINE_UNITS: usize = 400;
 const DEFAULT_RESULTS: f64 = 200.0;
 const MAX_RESULTS: f64 = 1000.0;
-pub(crate) const REFUSED: &str = "Search denied or fixed compact search arguments are invalid.";
+pub const REFUSED: &str = "Search denied or fixed compact search arguments are invalid.";
 
 pub(crate) fn tool() -> Value {
     json!({
@@ -36,7 +36,7 @@ pub(crate) fn tool() -> Value {
 
 /// Recognize only the literal subset shared by released Git and filesystem search.
 /// This does not check authority or existence; the pinned grant does both.
-pub(crate) fn literal_file_selector(path: &str) -> bool {
+pub fn literal_file_selector(path: &str) -> bool {
     !path.is_empty()
         && path.len() <= 4096
         && path == path.trim()

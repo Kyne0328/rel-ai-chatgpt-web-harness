@@ -365,6 +365,7 @@ dependencies = [
  "relai-config-domain",
  "relai-read-action",
  "serde_json",
+ "sha2",
  "tempfile",
 ]
 

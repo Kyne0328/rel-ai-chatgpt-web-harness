@@ -12,5 +12,8 @@ serde_json = "1"
 [target.'cfg(any(target_os = "linux", windows))'.dependencies]
 relai-read-action = { path = "../relai-read-action" }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+sha2 = "0.10"
+
 [target.'cfg(any(target_os = "linux", windows))'.dev-dependencies]
 tempfile = "3.27"

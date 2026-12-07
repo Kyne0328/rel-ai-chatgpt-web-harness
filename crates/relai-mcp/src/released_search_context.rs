@@ -178,7 +178,7 @@ fn grouped_batch_schema(mut fields: Value, pair: bool) -> Value {
 pub(crate) fn single_auto_available(path: &str) -> bool {
     path.len() <= 256
         && crate::released_search::literal_file_selector(path)
-        && crate::released_read::ordinary_navigation_label(path)
+        && relai_read_action::ordinary_navigation_label(path)
 }
 
 pub(crate) fn single_context_omit_available(path: &str) -> bool {
@@ -285,7 +285,10 @@ pub(crate) fn multi_tool(mut base: Value, exact_pair: bool) -> Value {
         branches.push(inferred_folded);
         branches.push(folded_auto);
         let mut member_default = pair_batch["properties"].clone();
-        member_default.as_object_mut().expect("known exact member fields").remove("mode");
+        member_default
+            .as_object_mut()
+            .expect("known exact member fields")
+            .remove("mode");
         member_default["ignoreCase"]["const"] = json!(false);
         member_default["queries"]["items"]["pattern"] = json!(r"^[ -~]+$");
         branches.push(pair_batch);
@@ -327,7 +330,7 @@ pub(crate) fn multi_available(granted: &BTreeSet<String>) -> bool {
         && granted.iter().all(|p| {
             p.len() <= 256
                 && crate::released_search::literal_file_selector(p)
-                && crate::released_read::ordinary_navigation_label(p)
+                && relai_read_action::ordinary_navigation_label(p)
         })
 }
 
@@ -338,7 +341,7 @@ fn folder_prefix(selector: &str) -> Option<&str> {
     let prefix = selector.strip_suffix("/**")?;
     (selector.len() <= 256
         && crate::released_search::literal_file_selector(prefix)
-        && crate::released_read::ordinary_navigation_label(prefix))
+        && relai_read_action::ordinary_navigation_label(prefix))
     .then_some(prefix)
 }
 
@@ -580,7 +583,10 @@ pub(crate) fn exact_pair_batch_path<'a>(
     if !args.contains_key("mode") {
         let terms = args.get("queries")?.as_array()?;
         if !(1..=MAX_CONTEXT_BATCH_TERMS).contains(&terms.len())
-            || !terms.iter().all(|q| q.as_str().is_some_and(|s| context_literal(s, false, true))) {
+            || !terms
+                .iter()
+                .all(|q| q.as_str().is_some_and(|s| context_literal(s, false, true)))
+        {
             return None;
         }
     }
@@ -1246,8 +1252,12 @@ mod tests {
         assert_eq!(v["files"][0]["ranges"][1]["content"], "Needle Mixed");
         let utf8 = call(req.as_object().unwrap(), "w", "a.txt", || {
             Ok("NEEDLE 雪 café".as_bytes().to_vec())
-        }).unwrap();
-        assert_eq!(utf8["structuredContent"]["matches"][0]["text"], "NEEDLE 雪 café");
+        })
+        .unwrap();
+        assert_eq!(
+            utf8["structuredContent"]["matches"][0]["text"],
+            "NEEDLE 雪 café"
+        );
         assert_eq!(
             call(req.as_object().unwrap(), "w", "a.txt", || {
                 Ok("NEEDLE 雪 K".as_bytes().to_vec())

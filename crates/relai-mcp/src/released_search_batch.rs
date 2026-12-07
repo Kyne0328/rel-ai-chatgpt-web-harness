@@ -22,7 +22,7 @@ const MAX_BYTES: usize = 393_216;
 fn eligible(path: &str) -> bool {
     path.len() <= MAX_PATH_BYTES
         && crate::released_search::literal_file_selector(path)
-        && crate::released_read::ordinary(path)
+        && relai_read_action::ordinary(path)
 }
 
 pub(crate) fn multi_available(granted: &BTreeSet<String>) -> bool {
@@ -32,7 +32,7 @@ pub(crate) fn multi_available(granted: &BTreeSet<String>) -> bool {
 // This route narrows an already eligible grant, never constructs a path from
 // a selector. Refuse cross-platform aliases rather than guessing a target.
 pub(crate) fn portable(path: &str) -> bool {
-    crate::released_read::ordinary_navigation_label(path)
+    relai_read_action::ordinary_navigation_label(path)
         && path.split('/').all(|part| {
             let stem = part
                 .split('.')
@@ -463,28 +463,28 @@ mod tests {
         write("a.rs", "common alpha\nnot a hit\ncommon at three\n");
         write("b.rs", "beta here\ncommon at two\n");
         write("outside.rs", "common must not appear\n");
-        let cfg = json!({"workspaces":{"owned":{"path":tmp.path()}}});
-        let grant =
-            crate::repo_read::ReadGrant::new(&cfg, "owned", vec!["b.rs".into(), "a.rs".into()])
-                .unwrap();
-        let schema = grant.released_search_tool(false);
+        let grant = relai_read_action::ReadGrant::new(
+            "owned",
+            tmp.path(),
+            vec!["b.rs".into(), "a.rs".into()],
+        )
+        .unwrap();
+        let schema = crate::search::tool(&grant, false);
         assert_eq!(schema["inputSchema"]["properties"]["paths"], Value::Null);
         assert_eq!(
             schema["inputSchema"]["properties"]["queries"]["maxItems"],
             8
         );
         assert_eq!(
-            grant.released_search_tool(true),
+            crate::search::tool(&grant, true),
             crate::released_search::tool()
         );
         let request = scoped_args();
         assert_eq!(
-            grant.released_search(request.as_object().unwrap(), true),
+            crate::search::call(&grant, request.as_object().unwrap(), true),
             Err(REFUSED)
         );
-        let reply = grant
-            .released_search(request.as_object().unwrap(), false)
-            .unwrap();
+        let reply = crate::search::call(&grant, request.as_object().unwrap(), false).unwrap();
         let hits = &reply["structuredContent"]["results"];
         assert_eq!(
             reply["structuredContent"]["queries"],
@@ -518,7 +518,7 @@ mod tests {
         let read_args =
             json!({"workspace":"owned","ranges":ranges,"maxBytes":1000,"guidanceMode":"none"});
         let read = grant
-            .released_read(read_args.as_object().unwrap(), false)
+            .call_files(read_args.as_object().unwrap(), false)
             .unwrap();
         let items = &read["structuredContent"]["items"];
         assert_eq!(items.as_array().unwrap().len(), 3);
@@ -541,7 +541,7 @@ mod tests {
         std::fs::remove_file(tmp.path().join("b.rs")).unwrap();
         std::os::unix::fs::symlink("outside.rs", tmp.path().join("b.rs")).unwrap();
         assert_eq!(
-            grant.released_search(request.as_object().unwrap(), false),
+            crate::search::call(&grant, request.as_object().unwrap(), false),
             Err(REFUSED)
         );
     }

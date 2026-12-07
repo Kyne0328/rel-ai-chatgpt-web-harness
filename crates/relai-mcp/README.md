@@ -40,3 +40,12 @@ other MCP families. Matching Linux smoke entry points are
 `rust-port/backend/tests/backend-granted-read-smoke.py` (give either the
 path to the built service). The Linux Snapshot gate is
 `rust-port/backend/tests/backend-snapshot-smoke.py --canonical-boundary`.
+
+
+On Linux the same exact primary file grant also supplies Snapshot and
+bounded text Search (compact, ASCII case-fold, local batch/context/auto).
+Search shares the pinned Read I/O and never scans directories, hidden
+neighbors, secondary roots, or an index. The embedded host retains its
+separately implemented, explicit semantic/Inspect extension; this standalone
+binary does not advertise it. The Windows catalog is unchanged and remains
+limited to already-granted exact ordinary file Read.

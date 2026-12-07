@@ -43,6 +43,9 @@ def run(service, expected_sha, helper):
         source.parent.mkdir(mode=0o700)
         source.write_bytes(("\r\n".join(LINES) + "\r\n").encode("utf-8"))
         source.chmod(0o600)
+        neighbor = source.parent / "ungranted.txt"
+        neighbor.write_text(f"{PATTERN} must not be searched", encoding="utf-8")
+        neighbor.chmod(0o600)
         config = root / "config.json"
         config.write_text(json.dumps({
             "version": 7, "stateDir": str(root / "private-service-state"),
@@ -93,6 +96,20 @@ def run(service, expected_sha, helper):
         check(len(files) == 1 and files[0].get("path") == PATH_LABEL
               and [row.get("content") for row in files[0].get("ranges", [])] ==
                   [LINES[1], LINES[4]], "grouped Unicode excerpts changed")
+        # Use the same real wire with an existing but ungranted label. It
+        # must fail before a search or context fallback can inspect that file.
+        request = {"name": "relai_search", "arguments": {
+            "workspace": alias, "pattern": PATTERN, "fixed": True, "mode": "compact",
+            "glob": neighbor.relative_to(project).as_posix(),
+        }}
+        denied = subprocess.run(
+            [service, "--stdio", "--config", config], cwd=root, env=env,
+            input=helper["frame"](7, "tools/call", request), capture_output=True, timeout=5,
+        )
+        check(denied.returncode == 0 and not denied.stderr and json.loads(denied.stdout) == {
+            "jsonrpc": "2.0", "id": 7,
+            "error": {"code": -32602, "message": "Search denied or fixed compact search arguments are invalid."},
+        }, "an existing ungranted file received anything but the fixed scope refusal")
         check(snapshot(root) == before, "the disposable workspace or config changed")
 
     check(digest(service) == service_sha, "service changed during the smoke")
@@ -100,7 +117,7 @@ def run(service, expected_sha, helper):
         "status": "pass", "service_sha256": service_sha, "protocol": helper["PROTOCOL"],
         "search_case": "exact-file-compact-fixed-literal", "granted_regular_files": 1,
         "scanned_files": 1, "ordered_match_lines": [2, 5], "match_count": 2,
-        "utf8_context_exact": True, "truncated": False,
+        "utf8_context_exact": True, "existing_ungranted_file_refused": True, "truncated": False,
         "grouped_context_without_selector": True, "replies_before_stdin_close": 4, "clean_eof": True, "fixture_unchanged": True,
     }
 

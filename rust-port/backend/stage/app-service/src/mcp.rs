@@ -234,7 +234,10 @@ fn dispatch_with_mode(
                 Some(relai_mcp::snapshot::NAME) if connector => {
                     relai_mcp::snapshot::call(g.canonical(), args, true)
                 }
-                Some(crate::released_search::NAME) => g.released_search(args, connector),
+                Some(crate::released_search::NAME)
+                    if connector || args.get("action").and_then(Value::as_str)
+                        == Some(relai_mcp::search::SYMBOL_EXTENSION_ACTION) =>
+                    g.released_search(args, connector),
                 #[cfg(feature = "released-rust-references")]
                 Some(crate::released_qualified_rust::NAME)
                     if !connector && g.released_qualified_rust_handles(args) =>

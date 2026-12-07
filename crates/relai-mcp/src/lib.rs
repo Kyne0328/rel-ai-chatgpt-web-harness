@@ -14,3 +14,16 @@ pub mod workspace;
 pub mod workspaces;
 #[cfg(any(target_os = "linux", windows))]
 pub use connection::ReadConnection;
+
+#[cfg(target_os = "linux")]
+mod released_search;
+#[cfg(target_os = "linux")]
+mod released_search_batch;
+#[cfg(target_os = "linux")]
+mod released_search_casefold;
+#[cfg(target_os = "linux")]
+mod released_search_context;
+#[cfg(target_os = "linux")]
+pub mod search;
+#[cfg(target_os = "linux")]
+pub mod search_context_ranges;

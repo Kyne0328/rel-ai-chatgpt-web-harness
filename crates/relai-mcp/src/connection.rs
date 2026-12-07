@@ -1,14 +1,14 @@
 //! The normal local Read MCP connection. Borrowed startup grants bind the
 //! artifact ledger for this connection's lifetime. An embedding host may
 //! dispatch only its separate non-Read families after this layer admits wire.
-use crate::{complete, error, released_stdio_discovery_revision, validate_stdio};
 #[cfg(target_os = "linux")]
 use crate::workspaces;
-use relai_read_action::{NAME as READ, ReadGrant};
+use crate::{complete, error, released_stdio_discovery_revision, validate_stdio};
 #[cfg(target_os = "linux")]
 use relai_read_action::{
     ARTIFACT_PREFIX as PREFIX, ARTIFACT_UNAVAILABLE as FAILURE, StdioReadSession,
 };
+use relai_read_action::{NAME as READ, ReadGrant};
 use serde_json::{Value, json};
 
 fn valid_template_params(params: &Value) -> bool {
@@ -235,6 +235,29 @@ impl<'a> ReadConnection<'a> {
                 }
             }
             #[cfg(target_os = "linux")]
+            Some("tools/call") if params["name"] == crate::search::NAME => {
+                let Some(grant) = self.grant else {
+                    return Some(error(id, -32602, "No file read grant is configured.", None));
+                };
+                let Some(args) = params["arguments"].as_object() else {
+                    return Some(error(id, -32602, "Tool arguments must be an object.", None));
+                };
+                if grant.paths().is_empty() {
+                    return Some(error(id, -32602, "Unknown tool.", None));
+                }
+                if args.get("action").and_then(Value::as_str)
+                    == Some(crate::search::SYMBOL_EXTENSION_ACTION)
+                {
+                    return Some(
+                        host(id).unwrap_or_else(|| error(id, -32602, crate::search::REFUSED, None)),
+                    );
+                }
+                match crate::search::call(grant, args, false) {
+                    Ok(value) => Some(value),
+                    Err(problem) => return Some(error(id, -32602, problem, None)),
+                }
+            }
+            #[cfg(target_os = "linux")]
             Some("resources/read")
                 if params["uri"]
                     .as_str()
@@ -306,7 +329,10 @@ impl<'a> ReadConnection<'a> {
                 let mut capabilities = json!({"resources":{"listChanged":false},
                     "experimental":{"relai":released_stdio_discovery_revision(self.grant.is_none())}});
                 #[cfg(windows)]
-                capabilities.as_object_mut().expect("capabilities object").remove("resources");
+                capabilities
+                    .as_object_mut()
+                    .expect("capabilities object")
+                    .remove("resources");
                 if self.grant.is_some() {
                     capabilities["tools"] = json!({"listChanged":false});
                 }
@@ -328,6 +354,15 @@ impl<'a> ReadConnection<'a> {
                         #[cfg(target_os = "linux")]
                         rows.extend(crate::snapshot::tool(grant, false));
                         rows.push(tool);
+                        #[cfg(target_os = "linux")]
+                        if !grant.paths().is_empty() {
+                            let mut search = crate::search::tool(grant, false);
+                            search["_meta"]["openai/toolInvocation/invoking"] =
+                                json!("Searching repository…");
+                            search["_meta"]["openai/toolInvocation/invoked"] =
+                                json!("Repository searched");
+                            rows.push(search);
+                        }
                         rows
                     })
                     .unwrap_or_default();

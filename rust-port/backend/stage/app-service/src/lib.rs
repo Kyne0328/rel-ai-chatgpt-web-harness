@@ -222,16 +222,9 @@ pub mod release_work;
 use relai_read_action as released_read;
 
 #[cfg(target_os = "linux")]
-mod released_search;
-#[cfg(target_os = "linux")]
-mod released_search_batch;
-#[cfg(target_os = "linux")]
-mod released_search_context;
-#[cfg(target_os = "linux")]
-mod search_context_ranges;
-
-#[cfg(target_os = "linux")]
-mod released_search_casefold;
+use relai_mcp::search as released_search;
+#[cfg(all(target_os = "linux", feature = "search-context-preview"))]
+use relai_mcp::search_context_ranges;
 
 #[cfg(all(
     target_os = "linux",

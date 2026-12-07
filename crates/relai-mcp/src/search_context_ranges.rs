@@ -2,12 +2,12 @@
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 #[derive(Debug)]
-pub(crate) struct Window {
+pub struct Window {
     start: usize,
     end: usize,
     hits: Vec<usize>,
 }
-pub(crate) fn windows(
+pub fn windows(
     hits: &[usize],
     last: usize,
     before: usize,
@@ -42,7 +42,7 @@ pub(crate) fn windows(
     out
 }
 
-pub(crate) fn fit(
+pub fn fit(
     lines: &[&str],
     window: &Window,
     budget: usize,
