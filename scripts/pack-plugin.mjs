@@ -3,10 +3,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { stagePackagedReadSidecar, verifyPackedReadSidecar } from './packaged-read-sidecar.mjs';
+import { compilePackagedRuntimeTypeScript } from './packaged-runtime-ts.mjs';
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-function packPlugin({ rootDir = repositoryRoot, destination = path.join(repositoryRoot, 'dist') } = {}) {
+function packPlugin({ rootDir = repositoryRoot, destination = path.join(repositoryRoot, 'dist'), nativeReadToolchainBin } = {}) {
   const root = path.resolve(rootDir);
   const outputDirectory = path.resolve(destination);
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
@@ -14,6 +16,8 @@ function packPlugin({ rootDir = repositoryRoot, destination = path.join(reposito
 
   try {
     for (const entry of manifest.files || []) copyPackageEntry(root, stagingRoot, entry);
+    const packagedRuntime = compilePackagedRuntimeTypeScript(stagingRoot);
+    const nativeRead = stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin });
     const publishManifest = { ...manifest };
     delete publishManifest.overrides;
     const bundledRuntime = bundledRuntimeDependencies(root, manifest);
@@ -22,7 +26,8 @@ function packPlugin({ rootDir = repositoryRoot, destination = path.join(reposito
     fs.writeFileSync(path.join(stagingRoot, 'package.json'), `${JSON.stringify(publishManifest, null, 2)}\n`);
 
     stageBundledDependencies(root, stagingRoot, bundledRuntime);
-    fs.mkdirSync(outputDirectory, { recursive: true });
+    const artifactStage = path.join(stagingRoot, '.npm-artifact');
+    fs.mkdirSync(artifactStage);
 
     const npmCli = resolveNpmCli();
     if (!npmCli) throw new Error('Could not locate the npm CLI required for plugin packaging.');
@@ -31,7 +36,8 @@ function packPlugin({ rootDir = repositoryRoot, destination = path.join(reposito
       'pack',
       '--json',
       '--ignore-scripts',
-      '--pack-destination', outputDirectory
+      '--offline',
+      '--pack-destination', artifactStage
     ], {
       cwd: stagingRoot,
       encoding: 'utf8',
@@ -47,7 +53,15 @@ function packPlugin({ rootDir = repositoryRoot, destination = path.join(reposito
     const parsed = JSON.parse(result.stdout || '[]');
     const metadata = Array.isArray(parsed) ? parsed[0] : Object.values(parsed)[0];
     if (!metadata?.filename) throw new Error(`npm pack returned no artifact metadata: ${result.stdout || ''}`);
-    return { ...metadata, artifactPath: path.join(outputDirectory, metadata.filename) };
+    if (path.basename(metadata.filename) !== metadata.filename || !metadata.filename.endsWith('.tgz')) {
+      throw new Error('npm pack returned an invalid artifact filename.');
+    }
+    const stagedArtifact = path.join(artifactStage, metadata.filename);
+    verifyPackedReadSidecar(stagedArtifact, nativeRead);
+    fs.mkdirSync(outputDirectory, { recursive: true });
+    const artifactPath = path.join(outputDirectory, metadata.filename);
+    fs.copyFileSync(stagedArtifact, artifactPath);
+    return { ...metadata, artifactPath, packagedRuntime, ...(nativeRead ? { nativeRead } : {}) };
   } finally {
     fs.rmSync(stagingRoot, { recursive: true, force: true });
   }
@@ -152,7 +166,9 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   try {
     const destinationIndex = process.argv.indexOf('--destination');
     const destination = destinationIndex >= 0 ? process.argv[destinationIndex + 1] : path.join(repositoryRoot, 'dist');
-    const metadata = packPlugin({ destination });
+    const nativeReadIndex = process.argv.indexOf('--native-read-toolchain-bin');
+    const nativeReadToolchainBin = nativeReadIndex >= 0 ? (process.argv[nativeReadIndex + 1] ?? '') : undefined;
+    const metadata = packPlugin({ destination, nativeReadToolchainBin });
     console.log(JSON.stringify(metadata, null, 2));
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));

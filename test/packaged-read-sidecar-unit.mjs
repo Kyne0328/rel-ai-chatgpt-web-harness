@@ -1,0 +1,65 @@
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { packPlugin } from '../scripts/pack-plugin.mjs';
+import { verifyPackedReadSidecar } from '../scripts/packaged-read-sidecar.mjs';
+
+const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-package-native-read-unit-'));
+const source = path.join(temp, 'source');
+const toolchainBin = process.argv[2];
+const archivedPath = 'bin/relai-native/linux-x64';
+const name = 'relai-mcp-read';
+
+function put(relative, body) {
+  const file = path.join(source, relative);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, body);
+}
+
+try {
+  put('package.json', JSON.stringify({ name: 'relai-package-native-read-unit', version: '0.0.0',
+    private: true, bin: { 'rel-ai-mcp': 'bin/rel-ai-mcp.js' }, files: ['bin/'], bundleDependencies: [] }));
+  put('package-lock.json', JSON.stringify({ lockfileVersion: 3, packages: {} }));
+  put('bin/rel-ai-mcp.js', '#!/usr/bin/env node\nthrow Error("test never runs the installed CLI");\n');
+  fs.mkdirSync(path.join(source, 'node_modules'));
+  const ordinary = packPlugin({ rootDir: source, destination: path.join(temp, 'ordinary') });
+  assert.equal(ordinary.nativeRead, undefined);
+  assert.equal(ordinary.files.filter(entry => entry.path.startsWith(archivedPath)).length, 0);
+  verifyPackedReadSidecar(ordinary.artifactPath, null);
+
+  put(`${archivedPath}/${name}`, 'not a trusted built native artifact');
+  assert.throws(() => packPlugin({ rootDir: source, destination: path.join(temp, 'rogue') }),
+    /refusing a sidecar copied from the source tree/);
+  assert.equal(fs.existsSync(path.join(temp, 'rogue')), false);
+  fs.rmSync(path.join(source, 'bin', 'relai-native'), { recursive: true });
+
+  if (toolchainBin) {
+    // The packaging layer is checked with an inert synthetic crate; this test
+    // never executes the binary or claims it is the product Read sidecar.
+    put(`crates/${name}/Cargo.toml`, '[package]\nname = "relai-mcp-read"\nversion = "0.0.0"\nedition = "2024"\n');
+    put(`crates/${name}/Cargo.lock`, 'version = 4\n\n[[package]]\nname = "relai-mcp-read"\nversion = "0.0.0"\n');
+    put(`crates/${name}/src/main.rs`, 'fn main() {}\n');
+    const candidate = packPlugin({ rootDir: source, destination: path.join(temp, 'native'), nativeReadToolchainBin: toolchainBin });
+    assert.deepEqual(Object.keys(candidate.nativeRead).sort(),
+      ['arch', 'binary', 'platform', 'protocol', 'schemaVersion', 'sha256', 'size']);
+    assert.equal(candidate.nativeRead.binary, name);
+    assert.match(candidate.nativeRead.sha256, /^[0-9a-f]{64}$/);
+    assert.deepEqual(candidate.files.filter(entry => entry.path.startsWith(archivedPath)).map(entry => entry.path).sort(),
+      [`${archivedPath}/manifest.json`, `${archivedPath}/${name}`]);
+    assert.equal(candidate.files.some(entry => entry.path.includes('.native-read-target')), false);
+    verifyPackedReadSidecar(candidate.artifactPath, candidate.nativeRead);
+    assert.throws(() => verifyPackedReadSidecar(candidate.artifactPath, null), /unexpected native Read/);
+    assert.throws(() => verifyPackedReadSidecar(candidate.artifactPath,
+      { ...candidate.nativeRead, sha256: '0'.repeat(64) }), /SHA-256 mismatch/);
+    console.log(JSON.stringify({ nativePack: true, ordinaryPack: true, rejectedSourceArtifact: true,
+      tamperRejected: true, archivedSidecar: candidate.nativeRead,
+      artifactSha256: crypto.createHash('sha256').update(fs.readFileSync(candidate.artifactPath)).digest('hex'),
+      installed: false, executedSidecar: false }));
+  } else {
+    console.log(JSON.stringify({ nativePack: false, ordinaryPack: true, rejectedSourceArtifact: true, installed: false }));
+  }
+} finally {
+  fs.rmSync(temp, { recursive: true, force: true });
+}

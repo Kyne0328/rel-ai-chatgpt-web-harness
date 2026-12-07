@@ -28,6 +28,7 @@ import { discoverRepositoryTopology } from "./workflow/topology.js";
 import { STAGED_WRITE_BYTE_THRESHOLD, STAGED_WRITE_LINE_THRESHOLD, workspaceWriteGuidance, analyzeFileShape, fileWriteGuidance } from "./bridge/writeGuidance.js";
 import { outputSpillOwner, readOutputSpill } from './outputSpill.js';
 import { createArtifactResourceLink } from './artifactResources.js';
+import { readAdmittedNativeOrdinaryFile } from './nativeOrdinaryRead.js';
 
 type BridgeRecord = Record<string, any>;
 type BridgeConfig = BridgeRecord;
@@ -142,6 +143,9 @@ async function relaiReadAsync(workspace: BridgeWorkspace, config: BridgeConfig, 
     };
   }
   const request = prepareReadRequest(workspace, config, args, context);
+  const native = await readAdmittedNativeOrdinaryFile(workspace, config, args, request, context,
+    (leaf: string) => resolveWorkspaceSourcePath(workspace, leaf, { operation: 'read' }));
+  if (native) return collectReadResults(workspace, [native]);
   const results = await mapWithConcurrency(request.paths, READ_IO_CONCURRENCY, (requested, index) => readSingleItemAsync(
     workspace,
     config,

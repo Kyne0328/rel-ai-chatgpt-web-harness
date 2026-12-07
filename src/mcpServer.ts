@@ -1,3 +1,5 @@
+// Pin the optional installed local Read helper before public request handling.
+import './nativeOrdinaryRead.js';
 import { McpServer, ResourceTemplate, fromJsonSchema } from '@modelcontextprotocol/server';
 import { readConfig } from './config.js';
 import { SERVER_INSTANCE_ID, toolContext } from './mcp/context.js';

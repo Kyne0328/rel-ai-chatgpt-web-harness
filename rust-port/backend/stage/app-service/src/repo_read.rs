@@ -1614,68 +1614,19 @@ pub(crate) fn render_read_item(
     end: Option<u64>,
     max: usize,
 ) -> Result<(Value, usize, bool), &'static str> {
-    use sha2::{Digest, Sha256};
-    let content = std::str::from_utf8(bytes).map_err(|_| REFUSED)?;
-    if content.contains('\0') {
-        return Err(REFUSED);
-    }
-    let (selected, range, line_count) = select_lines(content, start, end);
-    let truncated = selected.len() > max;
-    let selected = if truncated {
-        // A partial multibyte code point does not become an invented replacement byte.
-        let mut cutoff = max;
-        while !selected.is_char_boundary(cutoff) {
-            cutoff -= 1;
-        }
-        selected[..cutoff].trim_end_matches('\u{fffd}')
-    } else {
-        selected
-    };
-    let mut item = json!({"type":"file","path":path,"sha256":format!("{:x}",Sha256::digest(bytes)),"bytes":bytes.len(),"returnedBytes":selected.len(),"lineCount":line_count,"truncated":truncated,"content":selected});
-    if let Some(range) = range {
-        item["lineRange"] = range;
-    }
+    let receipt = relai_ordinary_read::render_bytes(bytes, start, end, max).map_err(|_| REFUSED)?;
+    let truncated = receipt.truncated;
+    let returned = receipt.returned_bytes;
+    let line_count = receipt.line_count;
+    let mut item = serde_json::to_value(receipt).map_err(|_| REFUSED)?;
+    item["type"] = json!("file");
+    item["path"] = json!(path);
     if truncated {
         item["hint"] = json!(format!(
             "Content truncated. Re-call relai_preview_read with startLine/endLine (file has {line_count} lines)."
         ));
     }
-    Ok((item, selected.len(), truncated))
-}
-
-#[cfg(target_os = "linux")]
-fn select_lines(text: &str, start: Option<u64>, end: Option<u64>) -> (&str, Option<Value>, u64) {
-    let requested = start.is_some() || end.is_some();
-    let start_line = start.unwrap_or(1);
-    let mut line_count = u64::from(!text.is_empty());
-    let mut start_offset = 0;
-    let mut end_offset = text.len();
-    for (offset, byte) in text.bytes().enumerate() {
-        if byte != b'\n' {
-            continue;
-        }
-        line_count += 1;
-        if start_line == line_count {
-            start_offset = offset + 1;
-        }
-        if end.is_some_and(|end_line| end_line + 1 == line_count) {
-            end_offset = offset + 1;
-        }
-    }
-    if !requested {
-        return (text, None, line_count);
-    }
-    let actual_end = end.unwrap_or(line_count).min(line_count);
-    let (slice, displayed_end) = if start_line <= actual_end {
-        (&text[start_offset..end_offset], actual_end)
-    } else {
-        ("", start_line - 1)
-    };
-    (
-        slice,
-        Some(json!({"startLine":start_line,"endLine":displayed_end,"totalLines":line_count})),
-        line_count,
-    )
+    Ok((item, returned, truncated))
 }
 
 #[cfg(target_os = "linux")]

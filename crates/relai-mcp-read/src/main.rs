@@ -1,0 +1,87 @@
+//! Private inherited-descriptor Read sidecar. It does not admit operations,
+//! select workspaces, open paths, start processes or connect to a service.
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+compile_error!("relai-mcp-read is only built for Linux x86-64");
+
+use relai_ordinary_read::{Receipt, read_window};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::File,
+    io::{self, Read, Write},
+    os::{fd::FromRawFd, unix::fs::MetadataExt},
+    process::ExitCode,
+};
+
+const FD: i32 = 3;
+const VERSION: u8 = 1;
+const REQUEST_CAP: usize = 256;
+const RESPONSE_CAP: usize = 128 * 1024;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Request {
+    version: u8,
+    start_line: u64,
+    end_line: u64,
+    max_bytes: usize,
+}
+
+#[derive(Serialize)]
+struct Response {
+    version: u8,
+    receipt: Receipt,
+}
+
+fn request() -> Option<Request> {
+    let mut input = Vec::new();
+    io::stdin()
+        .lock()
+        .take((REQUEST_CAP + 1) as u64)
+        .read_to_end(&mut input)
+        .ok()?;
+    if input.len() > REQUEST_CAP {
+        return None;
+    }
+    let request: Request = serde_json::from_slice(&input).ok()?;
+    (request.version == VERSION).then_some(request)
+}
+
+fn admitted_input() -> Option<File> {
+    // SAFETY: F_GETFL only observes the designated inherited descriptor.
+    let flags = unsafe { libc::fcntl(FD, libc::F_GETFL) };
+    if flags < 0 || flags & libc::O_ACCMODE != libc::O_RDONLY || flags & libc::O_PATH != 0 {
+        return None;
+    }
+    // SAFETY: F_GETFL proved this descriptor is open; this single-threaded
+    // process takes ownership once and neither opens files nor reassigns FDs.
+    let file = unsafe { File::from_raw_fd(FD) };
+    let observed = file.metadata().ok()?;
+    (observed.is_file() && observed.nlink() != 0).then_some(file)
+}
+
+fn response() -> Option<Vec<u8>> {
+    if std::env::args_os().nth(1).is_some() {
+        return None;
+    }
+    let request = request()?;
+    let file = admitted_input()?;
+    let receipt = read_window(&file, request.start_line, request.end_line, request.max_bytes).ok()?;
+    let mut json = serde_json::to_vec(&Response {
+        version: VERSION,
+        receipt,
+    })
+    .ok()?;
+    if json.len() >= RESPONSE_CAP {
+        return None;
+    }
+    json.push(b'\n');
+    Some(json)
+}
+
+fn main() -> ExitCode {
+    match response() {
+        Some(bytes) if io::stdout().lock().write_all(&bytes).is_ok() => ExitCode::SUCCESS,
+        _ => ExitCode::FAILURE,
+    }
+}
