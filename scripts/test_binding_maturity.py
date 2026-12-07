@@ -51,7 +51,7 @@ class BindingMaturityTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "do not match"):
             module.report(self.registry, self.build)
 
-    def make_index(self, d, key, stages):
+    def make_index(self, d, key, stages, mutate_receipt=lambda _: None):
         folder = d / "receipts"
         folder.mkdir(exist_ok=True)
         metadata = {f: self.build[f] for f in ("stockTagCommit", "candidateCommit", "linuxServiceSha256")}
@@ -60,7 +60,15 @@ class BindingMaturityTest(unittest.TestCase):
             item = {"binding": key, "stage": stage, "kind": module.MILESTONE_KINDS[stage],
                     "gate": f"ci-sample-stage-{stage}"}
             path = folder / "pending.json"
-            module.save(path, {**metadata, **item, "passed": True})
+            receipt = {**metadata, **item, "passed": True}
+            if stage == 2:
+                receipt["productionDispatch"] = {
+                    "entrypoint": "installed-production-default", "method": "tools/call", "transport": "stdio",
+                    "routedBinding": key, "handler": "rust", "serviceSha256": metadata["linuxServiceSha256"],
+                    "usedLegacyFallback": False, "releaseArtifactSha256": "a" * 64,
+                }
+                mutate_receipt(receipt)
+            module.save(path, receipt)
             pin = module.digest(path)
             path.rename(folder / (pin + ".json"))
             milestones.append({**item, "receiptSha256": pin})
@@ -93,6 +101,33 @@ class BindingMaturityTest(unittest.TestCase):
             (directory / "receipts" / (row["receiptSha256"] + ".json")).write_text("{}")
             with self.assertRaisesRegex(ValueError, "changed milestone receipt"):
                 module.report(self.registry, self.build, index)
+
+    def test_layout_or_direct_smoke_is_not_a_production_dispatch(self):
+        with tempfile.TemporaryDirectory() as t:
+            directory = Path(t)
+            index = self.make_index(directory, self.key, [2], lambda r: r.pop("productionDispatch"))
+            with self.assertRaisesRegex(ValueError, "observed installed MCP dispatch"):
+                module.report(self.registry, self.build, index)
+            controls = {
+                "entrypoint": "direct-developer-service",
+                "method": "tools/list",
+                "transport": "internal",
+                "routedBinding": self.unknown,
+                "handler": "node",
+                "serviceSha256": "b" * 64,
+                "usedLegacyFallback": True,
+                "releaseArtifactSha256": "",
+            }
+            for field, outside_production in controls.items():
+                with self.subTest(field=field):
+                    index = self.make_index(directory, self.key, [2],
+                        lambda r: r["productionDispatch"].update({field: outside_production}))
+                    with self.assertRaisesRegex(ValueError, "through the installed production default"):
+                        module.report(self.registry, self.build, index)
+            index = self.make_index(directory, self.key, [2])
+            row = module.report(self.registry, self.build, index)["bindings"][self.key]
+            self.assertEqual(row["stage"], 2)
+            self.assertEqual(row["milestones"][2]["productionDispatch"]["routedBinding"], self.key)
 
     def test_other_candidates_do_not_promote_current(self):
         with tempfile.TemporaryDirectory() as t:

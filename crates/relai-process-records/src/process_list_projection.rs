@@ -3,52 +3,14 @@
 //! Neither equality nor a constructed `Scope` establishes authority. The caller
 //! must already have the independently admitted scope and obtain its snapshot
 //! from the lifecycle owner. This module does not wire a producer or MCP tool.
-use std::{cmp::Reverse, collections::BTreeSet};
+use crate::evidence::{MAX_SNAPSHOT_ROWS, Phase, Record, Row, Scope, valid_record_id};
+use alloc::{collections::BTreeSet, vec::Vec};
+use core::cmp::Reverse;
 
 const DEFAULT_LIMIT: usize = 100;
 const MAX_LIMIT: usize = 500;
-const MAX_SNAPSHOT_ROWS: usize = 4096;
-
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub(crate) struct Scope {
-    pub(crate) owner_key: [u8; 32],
-    pub(crate) workspace_key: [u8; 32],
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Phase {
-    Starting,
-    Running,
-    Stopping,
-    Orphaned,
-    Stopped,
-    Exited,
-    Failed,
-}
-
-impl Phase {
-    fn terminal(self) -> bool {
-        matches!(self, Self::Stopped | Self::Exited | Self::Failed)
-    }
-}
-
 #[derive(Clone, Copy)]
-pub(crate) struct Record<'a> {
-    pub(crate) scope: Scope,
-    pub(crate) row: Row<'a>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct Row<'a> {
-    // A managed record ID, not a host PID, handle, command or authorization.
-    pub(crate) id: &'a str,
-    pub(crate) phase: Phase,
-    pub(crate) started_ms: u64,
-    pub(crate) ended_ms: Option<u64>,
-}
-
-#[derive(Clone, Copy)]
-pub(crate) enum Snapshot<'a> {
+pub enum Snapshot<'a> {
     Unavailable,
     Observed {
         scope: Scope,
@@ -59,16 +21,16 @@ pub(crate) enum Snapshot<'a> {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Selection {
-    pub(crate) phase: Option<Phase>,
-    pub(crate) include_terminal: bool,
+pub struct Selection {
+    pub phase: Option<Phase>,
+    pub include_terminal: bool,
     // Internal selector only; not a claim that terminalOnly is a public argument.
-    pub(crate) terminal_only: bool,
-    pub(crate) limit: Option<usize>,
+    pub terminal_only: bool,
+    pub limit: Option<usize>,
 }
 
 #[derive(Debug, Eq, PartialEq)]
-pub(crate) enum Projection<'a> {
+pub enum Projection<'a> {
     Unavailable,
     Stale,
     Observed {
@@ -77,19 +39,10 @@ pub(crate) enum Projection<'a> {
     },
 }
 
-fn valid_id(id: &str) -> bool {
-    id.strip_prefix("proc_").is_some_and(|opaque| {
-        (20..=160).contains(&opaque.len())
-            && opaque
-                .bytes()
-                .all(|x| x.is_ascii_alphanumeric() || matches!(x, b'_' | b'-'))
-    })
-}
-
 // 'activeOnly: false' on the stock path does not independently admit
 // terminal rows. In the seven allowed phases, every non-terminal row is
 // active or orphaned, so an active-only option would be a no-op here.
-pub(crate) fn project<'a>(
+pub fn project<'a>(
     admitted: Scope,
     snapshot: Snapshot<'a>,
     now_ms: u64,
@@ -117,10 +70,10 @@ pub(crate) fn project<'a>(
         let row = record.row;
         record.scope == admitted
             && row.started_ms <= observed_ms
-            && row
-                .ended_ms
-                .is_none_or(|end| (row.started_ms..=observed_ms).contains(&end))
-            && valid_id(row.id)
+            && row.ended_ms.is_none_or(|end| {
+                row.phase.terminal() && (row.started_ms..=observed_ms).contains(&end)
+            })
+            && valid_record_id(row.id)
             && ids.insert(row.id)
     }) {
         return Projection::Unavailable;
@@ -154,6 +107,8 @@ pub(crate) fn project<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::{format, vec};
+    use std::println;
     const SCOPE: Scope = Scope {
         owner_key: [1; 32],
         workspace_key: [2; 32],
@@ -335,6 +290,34 @@ mod tests {
                 project(SCOPE, fixture(&invalid), 90, Selection::default()),
                 Projection::Unavailable
             );
+        }
+    }
+
+    #[test]
+    fn an_end_stamp_cannot_turn_active_or_orphaned_status_into_exit_evidence() {
+        let good = row("proc_verified_terminal_001", Phase::Exited, 10, Some(18));
+        let missing = row("proc_unknown_end_stamp_002", Phase::Failed, 13, None);
+        let select = Selection {
+            include_terminal: true,
+            ..Selection::default()
+        };
+        assert!(matches!(
+            project(SCOPE, fixture(&[good, missing]), 90, select),
+            Projection::Observed { rows, .. } if rows.len() == 2
+        ));
+        for phase in [
+            Phase::Starting,
+            Phase::Running,
+            Phase::Stopping,
+            Phase::Orphaned,
+        ] {
+            let contradictory = row("proc_conflicting_stamp_003", phase, 15, Some(19));
+            for now in [90, 100] {
+                assert_eq!(
+                    project(SCOPE, fixture(&[good, contradictory]), now, select),
+                    Projection::Unavailable
+                );
+            }
         }
     }
 

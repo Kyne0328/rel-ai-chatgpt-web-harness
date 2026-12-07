@@ -1,0 +1,9 @@
+[package]
+name = "relai-process-records"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+autobins = false
+autoexamples = false
+autobenches = false

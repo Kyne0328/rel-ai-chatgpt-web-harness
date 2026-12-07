@@ -39,6 +39,7 @@ regex = "1"
 url = "2"
 
 [dev-dependencies]
+relai-process-records = { path = "../../../../crates/relai-process-records" }
 tower = { version = "0.5", features = ["util"] }
 
 [target.'cfg(target_os="linux")'.dependencies]

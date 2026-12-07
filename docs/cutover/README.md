@@ -50,3 +50,12 @@ An entry names the `binding`, numeric `stage`, stage `kind` from the script,
 stage, kind and gate, with `passed: true`. The generator validates receipt
 digests and continuity of evidence. CI must still establish that each receipt
 came from an approved check of its claimed milestone.
+
+Stage 2 also requires a measured `productionDispatch` object in the receipt:
+`entrypoint: "installed-production-default"`, `method: "tools/call"`,
+`transport` ("stdio" or "streamable-http"), the observed `routedBinding`,
+`handler: "rust"`, the measured `serviceSha256`, `usedLegacyFallback: false`,
+and the measured `releaseArtifactSha256`. Record these from a CI run that calls
+the installed release through its default entrypoint. Moving a source or
+process-record file, inspecting a catalog, invoking an internal helper, or
+running the service directly does not prove production routing.

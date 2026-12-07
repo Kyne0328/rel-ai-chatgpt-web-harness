@@ -131,14 +131,6 @@ pub mod repo_read;
 ))]
 pub mod process_runtime;
 
-// Internal projection only. There is no configured owner or runtime caller.
-#[allow(dead_code)]
-mod process_list_projection;
-
-// Internal lifecycle fold only; no trusted event publisher is attached.
-#[allow(dead_code)]
-mod process_roster_lifecycle;
-
 // Pure scoped projection; neither an owner custodian nor an MCP route.
 mod owned_tidy_projection;
 

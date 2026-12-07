@@ -143,6 +143,23 @@ def archive(scoped_path, verification_path, binary, candidate):
             "boundedCurrentRustWitnesses": current, "boundedPriorOnlyWitnesses": sorted(historical)}
 
 
+def production_dispatch(receipt, binding, service_sha):
+    dispatch = receipt.get("productionDispatch")
+    require(isinstance(dispatch, dict), "stage 2 requires an observed installed MCP dispatch")
+    require(dispatch.get("entrypoint") == "installed-production-default"
+            and dispatch.get("method") == "tools/call"
+            and dispatch.get("transport") in ("stdio", "streamable-http")
+            and dispatch.get("routedBinding") == binding
+            and dispatch.get("handler") == "rust"
+            and dispatch.get("serviceSha256") == service_sha
+            and dispatch.get("usedLegacyFallback") is False
+            and isinstance(dispatch.get("releaseArtifactSha256"), str)
+            and SHA.fullmatch(dispatch["releaseArtifactSha256"]),
+            f"stage 2 requires the exact binding to reach Rust without fallback through the installed production default: {binding}")
+    return {field: dispatch[field] for field in ("entrypoint", "method", "transport", "routedBinding", "handler",
+                                                 "serviceSha256", "usedLegacyFallback", "releaseArtifactSha256")}
+
+
 def load_milestones(index, inventory, build):
     if index is None:
         return {}
@@ -169,6 +186,8 @@ def load_milestones(index, inventory, build):
         require(stage not in per_binding and item["gate"] not in {w["gate"] for w in per_binding.values()},
                 f"duplicate milestone proof: {key}")
         per_binding[stage] = {field: item[field] for field in ("kind", "gate", "receiptSha256")}
+        if stage == 2:
+            per_binding[stage]["productionDispatch"] = production_dispatch(receipt, key, build["linuxServiceSha256"])
     return proof
 
 

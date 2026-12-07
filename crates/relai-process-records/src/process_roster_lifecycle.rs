@@ -4,57 +4,58 @@
 //! authoritative latest generation/revision, ownership, or source completeness;
 //! it only checks that a redacted event stream agrees with those supplied facts.
 //! It is not a process manager, persistence format, permission check, or MCP tool.
-use crate::process_list_projection::{Phase, Record, Row, Scope, Snapshot};
-use std::{collections::BTreeMap, num::NonZeroU64};
+use crate::evidence::{MAX_SNAPSHOT_ROWS, Phase, Record, Row, Scope, valid_record_id};
+use crate::process_list_projection::Snapshot;
+use alloc::{collections::BTreeMap, vec::Vec};
+use core::num::NonZeroU64;
 
-const MAX_RECORDS: usize = 4096;
 const MAX_EVENTS: usize = 16_384;
 
 #[derive(Clone, Copy)]
-pub(crate) struct Fence {
-    pub(crate) scope: Scope,
+pub struct Fence {
+    pub scope: Scope,
     // This must be an owner-attested, monotonically ordered generation number.
-    pub(crate) generation: NonZeroU64,
-    pub(crate) revision: u64,
+    pub generation: NonZeroU64,
+    pub revision: u64,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-pub(crate) enum Completeness {
+pub enum Completeness {
     // Every event since creation of this generation is present.
     FromGenesis,
     // Neither a valid prefix nor a truncated history is a roster.
     PrefixOnly,
 }
 
-pub(crate) struct Batch<'a> {
-    pub(crate) fence: Fence,
-    pub(crate) completeness: Completeness,
-    pub(crate) observed_ms: u64,
-    pub(crate) expires_ms: u64,
-    pub(crate) events: &'a [Event<'a>],
+pub struct Batch<'a> {
+    pub fence: Fence,
+    pub completeness: Completeness,
+    pub observed_ms: u64,
+    pub expires_ms: u64,
+    pub events: &'a [Event<'a>],
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct Event<'a> {
-    pub(crate) fence: Fence,
-    pub(crate) id: &'a str,
-    pub(crate) at_ms: u64,
-    pub(crate) change: Change,
+pub struct Event<'a> {
+    pub fence: Fence,
+    pub id: &'a str,
+    pub at_ms: u64,
+    pub change: Change,
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum Change {
+pub enum Change {
     Register,
     Advance(Phase),
 }
 
-pub(crate) enum Fold<'a> {
+pub enum Fold<'a> {
     Unavailable,
     Stale,
     Observed(Roster<'a>),
 }
 
-pub(crate) struct Roster<'a> {
+pub struct Roster<'a> {
     fence: Fence,
     observed_ms: u64,
     expires_ms: u64,
@@ -62,7 +63,7 @@ pub(crate) struct Roster<'a> {
 }
 
 impl Roster<'_> {
-    pub(crate) fn snapshot(&self) -> Snapshot<'_> {
+    pub fn snapshot(&self) -> Snapshot<'_> {
         Snapshot::Observed {
             scope: self.fence.scope,
             observed_ms: self.observed_ms,
@@ -72,27 +73,14 @@ impl Roster<'_> {
     }
 }
 
-fn id_admitted(id: &str) -> bool {
-    id.strip_prefix("proc_").is_some_and(|opaque| {
-        (20..=160).contains(&opaque.len())
-            && opaque
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
-    })
-}
-
-fn terminal(phase: Phase) -> bool {
-    matches!(phase, Phase::Stopped | Phase::Exited | Phase::Failed)
-}
-
 // This is a conservative history contract, not the stock controller's full
 // set of OS recovery paths. Resolving an orphan to a terminal outcome needs
 // a future authoritative publisher; the fold never guesses it nor reopens it.
 fn allowed(from: Phase, to: Phase) -> bool {
     use Phase::*;
     from != to
-        && !terminal(from)
-        && (terminal(to)
+        && !from.terminal()
+        && (to.terminal()
             || matches!(
                 (from, to),
                 (Starting, Running | Stopping | Orphaned)
@@ -101,7 +89,7 @@ fn allowed(from: Phase, to: Phase) -> bool {
             ))
 }
 
-pub(crate) fn fold<'a>(admitted: Fence, now_ms: u64, batch: Batch<'a>) -> Fold<'a> {
+pub fn fold<'a>(admitted: Fence, now_ms: u64, batch: Batch<'a>) -> Fold<'a> {
     let Batch {
         fence,
         completeness,
@@ -126,13 +114,13 @@ pub(crate) fn fold<'a>(admitted: Fence, now_ms: u64, batch: Batch<'a>) -> Fold<'
             || event.fence.generation != fence.generation
             || event.fence.revision != offset as u64 + 1
             || event.at_ms > observed_ms
-            || !id_admitted(event.id)
+            || !valid_record_id(event.id)
         {
             return Fold::Unavailable;
         }
         match event.change {
             Change::Register => {
-                if by_id.contains_key(event.id) || records.len() == MAX_RECORDS {
+                if by_id.contains_key(event.id) || records.len() == MAX_SNAPSHOT_ROWS {
                     return Fold::Unavailable;
                 }
                 by_id.insert(event.id, (records.len(), event.at_ms));
@@ -155,7 +143,7 @@ pub(crate) fn fold<'a>(admitted: Fence, now_ms: u64, batch: Batch<'a>) -> Fold<'
                     return Fold::Unavailable;
                 }
                 row.phase = phase;
-                row.ended_ms = terminal(phase).then_some(event.at_ms);
+                row.ended_ms = phase.terminal().then_some(event.at_ms);
                 *last_ms = event.at_ms;
             }
         }
@@ -184,6 +172,7 @@ pub(crate) fn fold<'a>(admitted: Fence, now_ms: u64, batch: Batch<'a>) -> Fold<'
 mod tests {
     use super::*;
     use crate::process_list_projection::{Projection, Selection, project};
+    use alloc::{format, vec};
 
     const A: &str = "proc_aaaaaaaaaaaaaaaaaaaa";
     const B: &str = "proc_bbbbbbbbbbbbbbbbbbbb";
@@ -378,13 +367,57 @@ mod tests {
     }
 
     #[test]
+    fn the_same_opaque_id_boundary_feeds_fold_and_projection() {
+        for (id, admit) in [
+            (format!("proc_{}", "a".repeat(19)), false),
+            (format!("proc_{}", "a".repeat(20)), true),
+            (format!("proc_{}", "-".repeat(160)), true),
+            (format!("proc_{}", "b".repeat(161)), false),
+            (format!("proc_{}é", "a".repeat(20)), false),
+            (format!("proc_{}/", "a".repeat(20)), false),
+            (alloc::string::String::from("12345"), false),
+        ] {
+            let one = [event(1, &id, 10, Change::Register)];
+            let replay = fold(fence(1), 90, batch(&one));
+            let snapshot_rows = [Record {
+                scope: SCOPE,
+                row: Row {
+                    id: &id,
+                    phase: Phase::Starting,
+                    started_ms: 10,
+                    ended_ms: None,
+                },
+            }];
+            let projection = project(
+                SCOPE,
+                Snapshot::Observed {
+                    scope: SCOPE,
+                    observed_ms: 90,
+                    expires_ms: 100,
+                    records: &snapshot_rows,
+                },
+                90,
+                Selection::default(),
+            );
+            match (replay, projection, admit) {
+                (Fold::Observed(roster), Projection::Observed { rows, .. }, true) => {
+                    assert_eq!(returned(&roster, Selection::default()), rows);
+                    assert_eq!(rows[0].id, id.as_str());
+                }
+                (Fold::Unavailable, Projection::Unavailable, false) => {}
+                _ => panic!("inconsistent ID boundary for {id:?}"),
+            }
+        }
+    }
+
+    #[test]
     fn invalid_ids_and_capacity_excess_fail_without_partial_rows() {
         let giant = vec![event(1, A, 1, Change::Register); MAX_EVENTS + 1];
         assert!(matches!(
             fold(fence(giant.len() as u64), 90, batch(&giant)),
             Fold::Unavailable
         ));
-        let ids = (0..=MAX_RECORDS)
+        let ids = (0..=MAX_SNAPSHOT_ROWS)
             .map(|i| format!("proc_{i:020}"))
             .collect::<Vec<_>>();
         let many = ids

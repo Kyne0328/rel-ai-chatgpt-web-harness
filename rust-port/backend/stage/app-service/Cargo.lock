@@ -678,6 +678,10 @@ name = "relai-frontend"
 version = "1.3.0"
 
 [[package]]
+name = "relai-process-records"
+version = "0.1.0"
+
+[[package]]
 name = "relai-rust"
 version = "0.1.0"
 dependencies = [
@@ -692,6 +696,7 @@ dependencies = [
  "relai-analytics-private-child",
  "relai-extensions-owned-managed-display",
  "relai-frontend",
+ "relai-process-records",
  "rusqlite",
  "rustix",
  "serde",
