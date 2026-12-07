@@ -140,8 +140,10 @@ jobs:
       - name: Use declared npm
         run: node scripts/ensure-package-manager.mjs
       - uses: ./.github/actions/work-history-toolchain
-      - name: Build source Work History module
-        run: npm run build:work-history
+      - name: Build source Rust projections
+        run: |
+          npm run build:work-history
+          npm run build:review
       - name: Install project dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Install Electron dependencies
@@ -185,8 +187,10 @@ jobs:
       - name: Use declared npm
         run: node scripts/ensure-package-manager.mjs
       - uses: ./.github/actions/work-history-toolchain
-      - name: Build source Work History module
-        run: npm run build:work-history
+      - name: Build source Rust projections
+        run: |
+          npm run build:work-history
+          npm run build:review
       - name: Install project dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Install Electron dependencies
@@ -291,8 +295,10 @@ jobs:
       - name: Use declared npm
         run: node scripts/ensure-package-manager.mjs
       - uses: ./.github/actions/work-history-toolchain
-      - name: Build source Work History module
-        run: npm run build:work-history
+      - name: Build source Rust projections
+        run: |
+          npm run build:work-history
+          npm run build:review
       - name: Install project dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Install Electron dependencies
@@ -391,8 +397,10 @@ jobs:
       - name: Use declared npm
         run: node scripts/ensure-package-manager.mjs
       - uses: ./.github/actions/work-history-toolchain
-      - name: Build source Work History module
-        run: npm run build:work-history
+      - name: Build source Rust projections
+        run: |
+          npm run build:work-history
+          npm run build:review
       - name: Install project dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Install Electron dependencies

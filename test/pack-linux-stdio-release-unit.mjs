@@ -52,8 +52,9 @@ try {
     put('package-lock.json', JSON.stringify({ lockfileVersion: 3, packages: {} }));
     put('bin/rel-ai-mcp.js', '#!/usr/bin/env node\nthrow Error("synthetic CLI must not execute");\n');
     fs.mkdirSync(path.join(rootDir, 'node_modules'));
-    // All product archives carry the real Work History module, including this synthetic package.
-    for (const crate of ['relai-work-history', 'relai-work-history-wasm']) {
+    // Even this synthetic package must compile the real, dependency-closed WASM modules.
+    for (const crate of ['relai-work-history', 'relai-work-history-wasm',
+      'relai-review-presentation', 'relai-review-presentation-wasm']) {
       const inputs = ['Cargo.toml', 'Cargo.lock', 'src', ...(crate.endsWith('-wasm') ? ['build.rs'] : [])];
       for (const input of inputs) fs.cpSync(new URL(`../crates/${crate}/${input}`, import.meta.url),
         path.join(rootDir, 'crates', crate, input), { recursive: true });

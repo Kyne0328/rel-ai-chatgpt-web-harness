@@ -5,7 +5,10 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { list } from 'tar';
-import { buildWorkHistoryWasm, MAX_WORK_HISTORY_WASM_BYTES, WORK_HISTORY_WASM_PATH } from './build-work-history-wasm.mjs';
+import {
+  buildReviewPresentationWasm, buildWorkHistoryWasm, MAX_REVIEW_PRESENTATION_WASM_BYTES, MAX_WORK_HISTORY_WASM_BYTES,
+  WORK_HISTORY_WASM_PATH, WORK_REVIEW_WASM_PATH
+} from './build-work-history-wasm.mjs';
 import { stagePackagedReadSidecar, verifyPackedReadSidecar } from './packaged-read-sidecar.mjs';
 import { compilePackagedRuntimeTypeScript } from './packaged-runtime-ts.mjs';
 
@@ -21,7 +24,9 @@ function packPlugin({ rootDir = repositoryRoot, destination = path.join(reposito
     for (const entry of manifest.files || []) copyPackageEntry(root, stagingRoot, entry);
     const packagedRuntime = compilePackagedRuntimeTypeScript(stagingRoot);
     const nativeRead = stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin });
-    const workHistoryWasm = buildWorkHistoryWasm({ rootDir: root, outputRoot: stagingRoot, toolchainBin: nativeReadToolchainBin });
+    const wasmOptions = { rootDir: root, outputRoot: stagingRoot, toolchainBin: nativeReadToolchainBin };
+    const workHistoryWasm = buildWorkHistoryWasm(wasmOptions);
+    const reviewPresentationWasm = buildReviewPresentationWasm(wasmOptions);
     const publishManifest = { ...manifest };
     delete publishManifest.overrides;
     const bundledRuntime = bundledRuntimeDependencies(root, manifest);
@@ -62,11 +67,14 @@ function packPlugin({ rootDir = repositoryRoot, destination = path.join(reposito
     }
     const stagedArtifact = path.join(artifactStage, metadata.filename);
     verifyPackedReadSidecar(stagedArtifact, nativeRead);
-    verifyPackedWorkHistory(stagedArtifact, workHistoryWasm);
+    verifyPackedWasm(stagedArtifact, [
+      { ...workHistoryWasm, cap:MAX_WORK_HISTORY_WASM_BYTES, label:'Work History' },
+      { ...reviewPresentationWasm, cap:MAX_REVIEW_PRESENTATION_WASM_BYTES, label:'Git Review' }
+    ]);
     fs.mkdirSync(outputDirectory, { recursive: true });
     const artifactPath = path.join(outputDirectory, metadata.filename);
     fs.copyFileSync(stagedArtifact, artifactPath);
-    return { ...metadata, artifactPath, packagedRuntime, workHistoryWasm, ...(nativeRead ? { nativeRead } : {}) };
+    return { ...metadata, artifactPath, packagedRuntime, workHistoryWasm, reviewPresentationWasm, ...(nativeRead ? { nativeRead } : {}) };
   } finally {
     fs.rmSync(stagingRoot, { recursive: true, force: true });
   }
@@ -76,39 +84,51 @@ function copyPackageEntry(root, stagingRoot, rawEntry) {
   const relative = String(rawEntry || '').replace(/[\\/]+$/, '');
   if (!relative) return;
   const source = path.join(root, relative);
+  const generated = [WORK_HISTORY_WASM_PATH, WORK_REVIEW_WASM_PATH].map(asset => path.join(root, asset));
+  // A developer checkout may contain a local build. Never admit it as a packaging input.
+  const sourceInput = input => generated.every(file => path.relative(file, input) !== '');
+  if (!sourceInput(source)) return;
   if (!fs.existsSync(source)) throw new Error(`Plugin package source is missing: ${relative}`);
   const target = path.join(stagingRoot, relative);
   fs.mkdirSync(path.dirname(target), { recursive: true });
-  const generated = path.join(root, WORK_HISTORY_WASM_PATH);
-  // A developer checkout may contain a local build. Never admit it as a packaging input.
-  fs.cpSync(source, target, { recursive: true, force: true, verbatimSymlinks: true,
-    filter: input => path.relative(generated, input) !== '' });
+  fs.cpSync(source, target, { recursive: true, force: true, verbatimSymlinks: true, filter: sourceInput });
 }
 
-function verifyPackedWorkHistory(archive, expected) {
-  const modulePath = 'package/' + WORK_HISTORY_WASM_PATH;
-  const directory = path.posix.dirname(modulePath);
-  const hash = createHash('sha256');
-  let found = false, bytes = 0;
+// Both import-free modules were verified before packing. Bind their exact
+// archive members to those receipts without executing archive-supplied code.
+function verifyPackedWasm(archive, receipts) {
+  const assets = new Map(receipts.map(receipt => {
+    const file = 'package/' + receipt.assetPath;
+    return [path.posix.dirname(file), { ...receipt, file, hash:createHash('sha256'), found:false, bytes:0 }];
+  }));
+  function assetFor(name) {
+    for (const [directory, asset] of assets) {
+      if (name === directory || name.startsWith(directory + '/')) return asset;
+    }
+    return undefined;
+  }
   list({
     file: archive, sync: true, strict: true,
-    filter: name => name === directory || name.startsWith(directory + '/'),
+    filter: name => Boolean(assetFor(name)),
     onReadEntry(entry) {
-      if ((entry.path === directory || entry.path === directory + '/') && entry.type === 'Directory') return;
-      if (found || entry.path !== modulePath || entry.type !== 'File' ||
-          !Number.isSafeInteger(entry.size) || entry.size <= 0 || entry.size > MAX_WORK_HISTORY_WASM_BYTES ||
-          entry.size !== expected.size) throw new Error('Unexpected Work History module in npm archive.');
-      found = true;
+      const asset = assetFor(entry.path);
+      if (entry.type === 'Directory' && entry.path.replace(/\/$/u, '') === path.posix.dirname(asset.file)) return;
+      if (asset.found || entry.path !== asset.file || entry.type !== 'File' ||
+          !Number.isSafeInteger(entry.size) || entry.size <= 0 || entry.size > asset.cap ||
+          entry.size !== asset.size) throw new Error('Unexpected ' + asset.label + ' module in npm archive.');
+      asset.found = true;
       entry.on('data', chunk => {
-        bytes += chunk.length;
-        if (bytes > expected.size) throw new Error('Oversized archived Work History module.');
-        hash.update(chunk);
+        asset.bytes += chunk.length;
+        if (asset.bytes > asset.size) throw new Error('Oversized archived ' + asset.label + ' module.');
+        asset.hash.update(chunk);
       });
     }
   });
-  if (!found) throw new Error('Required Work History module missing from npm archive.');
-  if (bytes !== expected.size || hash.digest('hex') !== expected.sha256) {
-    throw new Error('Archived Work History module did not match the canonical build.');
+  for (const asset of assets.values()) {
+    if (!asset.found) throw new Error('Required ' + asset.label + ' module missing from npm archive.');
+    if (asset.bytes !== asset.size || asset.hash.digest('hex') !== asset.sha256) {
+      throw new Error('Archived ' + asset.label + ' module did not match the canonical build.');
+    }
   }
 }
 

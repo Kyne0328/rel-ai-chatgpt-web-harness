@@ -39,10 +39,15 @@ try {
   const tar = spawnSync('tar', ['-xzf', artifact, '-C', extractDir], { encoding: 'utf8', timeout: 120_000 });
   assert.equal(tar.status, 0, tar.stderr || tar.stdout);
   const builtRoot = path.join(extractDir, 'package');
-  const workHistory = fs.readFileSync(path.join(builtRoot, 'bin/relai-native/work-history/project.wasm'));
-  assert.equal(metadata.workHistoryWasm.abiVersion, 1);
-  assert.equal(workHistory.length, metadata.workHistoryWasm.size);
-  assert.equal(createHash('sha256').update(workHistory).digest('hex'), metadata.workHistoryWasm.sha256);
+  const modules = [[metadata.workHistoryWasm, 'bin/relai-native/work-history/project.wasm'],
+    [metadata.reviewPresentationWasm, 'bin/relai-native/git-review/project.wasm']];
+  for (const [receipt, assetPath] of modules) {
+    const bytes = fs.readFileSync(path.join(builtRoot, assetPath));
+    assert.equal(receipt.assetPath, assetPath);
+    assert.equal(receipt.abiVersion, 1);
+    assert.equal(bytes.length, receipt.size);
+    assert.equal(createHash('sha256').update(bytes).digest('hex'), receipt.sha256);
+  }
   const builtValidation = validatePlugin(builtRoot);
   assert.deepEqual(builtValidation.skills, expectedSkills);
   const builtPackage = JSON.parse(fs.readFileSync(path.join(builtRoot, 'package.json'), 'utf8'));

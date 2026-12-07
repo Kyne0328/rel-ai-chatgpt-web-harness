@@ -707,6 +707,10 @@ name = "relai-process-records"
 version = "0.1.0"
 
 [[package]]
+name = "relai-review-presentation"
+version = "0.1.0"
+
+[[package]]
 name = "relai-review-replay"
 version = "0.1.0"
 dependencies = [
@@ -735,6 +739,7 @@ dependencies = [
  "relai-frontend",
  "relai-ordinary-read",
  "relai-process-records",
+ "relai-review-presentation",
  "relai-review-replay",
  "rusqlite",
  "rustix",

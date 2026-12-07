@@ -28,8 +28,10 @@ jobs:
       - name: Use declared npm
         run: node scripts/ensure-package-manager.mjs
       - uses: ./.github/actions/work-history-toolchain
-      - name: Build source Work History module
-        run: npm run build:work-history
+      - name: Build source Rust projections
+        run: |
+          npm run build:work-history
+          npm run build:review
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm ci --no-audit --no-fund
         working-directory: electron
@@ -65,8 +67,10 @@ jobs:
       - name: Use declared npm
         run: node scripts/ensure-package-manager.mjs
       - uses: ./.github/actions/work-history-toolchain
-      - name: Build source Work History module
-        run: npm run build:work-history
+      - name: Build source Rust projections
+        run: |
+          npm run build:work-history
+          npm run build:review
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Verify mutation termination and recovery boundaries
         shell: bash
@@ -93,8 +97,10 @@ jobs:
       - name: Use declared npm
         run: node scripts/ensure-package-manager.mjs
       - uses: ./.github/actions/work-history-toolchain
-      - name: Build source Work History module
-        run: npm run build:work-history
+      - name: Build source Rust projections
+        run: |
+          npm run build:work-history
+          npm run build:review
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm ci --no-audit --no-fund
         working-directory: electron
@@ -176,8 +182,10 @@ jobs:
       - name: Use declared npm
         run: node scripts/ensure-package-manager.mjs
       - uses: ./.github/actions/work-history-toolchain
-      - name: Build source Work History module
-        run: npm run build:work-history
+      - name: Build source Rust projections
+        run: |
+          npm run build:work-history
+          npm run build:review
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm ci --no-audit --no-fund
         working-directory: electron

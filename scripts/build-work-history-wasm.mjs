@@ -8,14 +8,29 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(import.meta.dirname, '..');
 const RUST = '1.95.0';
 const TARGET = 'wasm32-unknown-unknown';
-const CRATE = 'relai-work-history-wasm';
 export const WORK_HISTORY_WASM_PATH = 'bin/relai-native/work-history/project.wasm';
+export const WORK_REVIEW_WASM_PATH = 'bin/relai-native/git-review/project.wasm';
 export const MAX_WORK_HISTORY_WASM_BYTES = 256 * 1024;
-const MAX_MEMORY = 2 * 1024 * 1024;
-const FRAME_BYTES = 2048 * 2;
+export const MAX_REVIEW_PRESENTATION_WASM_BYTES = 256 * 1024;
 
+const WORK_HISTORY = {
+  label:'Work History WASM', crate:'relai-work-history-wasm', assetPath:WORK_HISTORY_WASM_PATH,
+  maxBytes:MAX_WORK_HISTORY_WASM_BYTES, maxMemory:2 * 1024 * 1024,
+  inputBytes:2048 * 2, outputBytes:2048 * 2, alignment:2,
+  functions:{ abi_version:0, input_ptr:0, output_ptr:0, project:2 }
+};
+const REVIEW = {
+  label:'Git Review WASM', crate:'relai-review-presentation-wasm', assetPath:WORK_REVIEW_WASM_PATH,
+  maxBytes:MAX_REVIEW_PRESENTATION_WASM_BYTES, maxMemory:32 * 1024 * 1024,
+  inputBytes:5 * 1024 * 1024 + 24, outputBytes:5 * 1024 * 1024 + 128, alignment:1,
+  functions:{ abi_version:0, input_ptr:0, output_ptr:0, result_flags:0, run:5 }
+};
+
+function requireFact(condition, text) {
+  if (!condition) throw new Error(text);
+}
 function check(condition, text) {
-  if (!condition) throw new Error('Work History WASM: ' + text);
+  requireFact(condition, 'Packaged Rust WASM: ' + text);
 }
 function regular(file) {
   check(fs.lstatSync(file, { throwIfNoEntry:false })?.isFile() && fs.realpathSync(file) === file,
@@ -45,11 +60,21 @@ function hostToolchain(bin) {
 // Validate the import-free build output, never a downloaded or caller-supplied module.
 // A package verifier can check the verified receipt against its own archive bytes.
 export function verifyWorkHistoryWasm(bytes) {
-  check(bytes instanceof Uint8Array && bytes.length > 8 && bytes.length <= MAX_WORK_HISTORY_WASM_BYTES, 'invalid module size');
+  return verifyWasm(bytes, WORK_HISTORY);
+}
+
+export function verifyReviewPresentationWasm(bytes) {
+  return verifyWasm(bytes, REVIEW);
+}
+
+function verifyWasm(bytes, spec) {
+  const check = (condition, text) => requireFact(condition, spec.label + ': ' + text);
+  check(bytes instanceof Uint8Array && bytes.length > 8 && bytes.length <= spec.maxBytes, 'invalid module size');
   const module = new WebAssembly.Module(bytes);
   check(WebAssembly.Module.imports(module).length === 0, 'module cannot import host functionality');
   const exports = WebAssembly.Module.exports(module).map(({ name, kind }) => name + ':' + kind).sort();
-  const expected = ['__data_end:global', '__heap_base:global', 'abi_version:function', 'input_ptr:function', 'memory:memory', 'output_ptr:function', 'project:function'];
+  const expected = ['__data_end:global', '__heap_base:global', 'memory:memory',
+    ...Object.keys(spec.functions).map(name => name + ':function')];
   check(exports.join('|') === expected.sort().join('|'), 'unexpected module exports');
   // The module has one bounded private memory and no start function. Inspect these
   // declarations before instantiation, so oversized initial memory cannot allocate.
@@ -61,7 +86,7 @@ export function verifyWorkHistoryWasm(bytes) {
       result += (byte & 127) * 2 ** shift;
       if (byte < 128) return result;
     }
-    throw Error('Work History WASM: invalid section length');
+    throw new Error(spec.label + ': invalid section length');
   }
   while (i < bytes.length) {
     const id = bytes[i++], n = u32(), end = i + n;
@@ -70,7 +95,7 @@ export function verifyWorkHistoryWasm(bytes) {
       check(u32() === 1 && u32() === 1, 'expected one non-shared memory with a maximum');
       initialPages = u32();
       const maxPages = u32();
-      check(initialPages > 0 && initialPages <= maxPages && maxPages * 65536 <= MAX_MEMORY && i === end, 'memory is not bounded');
+      check(initialPages > 0 && initialPages <= maxPages && maxPages * 65536 <= spec.maxMemory && i === end, 'memory is not bounded');
     }
     i = end;
   }
@@ -83,19 +108,30 @@ export function verifyWorkHistoryWasm(bytes) {
     try { symbol.value = value; } catch (err) { immutable = err instanceof TypeError; }
     check(immutable, 'mutable linker export');
   }
-  check(e.abi_version.length === 0 && e.abi_version() === 1 && e.project.length === 2 && e.input_ptr.length === 0 && e.output_ptr.length === 0, 'incompatible ABI');
+  check(Object.entries(spec.functions).every(([name, arity]) => e[name].length === arity)
+    && e.abi_version() === 1, 'incompatible ABI');
   const a = e.input_ptr(), b = e.output_ptr(), limit = initialPages * 65536;
-  check(e.memory.buffer.byteLength === limit && [a,b].every(v => Number.isInteger(v) && v >= 0 && v % 2 === 0 && v + FRAME_BYTES <= limit)
-    && Math.abs(a-b) >= FRAME_BYTES, 'incompatible ABI buffers');
-  return { assetPath:WORK_HISTORY_WASM_PATH, sha256:createHash('sha256').update(bytes).digest('hex'), size:bytes.length, abiVersion:1 };
+  const inside = (offset, size) => Number.isInteger(offset) && offset >= 0 && offset % spec.alignment === 0
+    && offset + size <= limit;
+  check(e.memory.buffer.byteLength === limit && inside(a, spec.inputBytes) && inside(b, spec.outputBytes)
+    && (a + spec.inputBytes <= b || b + spec.outputBytes <= a), 'incompatible ABI buffers');
+  return { assetPath:spec.assetPath, sha256:createHash('sha256').update(bytes).digest('hex'), size:bytes.length, abiVersion:1 };
 }
 
-export function buildWorkHistoryWasm({ rootDir = ROOT, outputRoot = rootDir, toolchainBin } = {}) {
+export function buildWorkHistoryWasm(options) {
+  return buildWasm(WORK_HISTORY, options);
+}
+
+export function buildReviewPresentationWasm(options) {
+  return buildWasm(REVIEW, options);
+}
+
+function buildWasm(spec, { rootDir = ROOT, outputRoot = rootDir, toolchainBin } = {}) {
   const root = fs.realpathSync(rootDir), output = fs.realpathSync(outputRoot);
   const { cargo, rustc, hosts } = hostToolchain(toolchainBin);
-  const crate = path.join(root, 'crates', CRATE), manifest = path.join(crate, 'Cargo.toml');
+  const crate = path.join(root, 'crates', spec.crate), manifest = path.join(crate, 'Cargo.toml');
   regular(manifest); regular(path.join(crate, 'Cargo.lock'));
-  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-work-history-build-'));
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-wasm-build-'));
   try {
     const env = { RUSTC:rustc, CARGO_NET_OFFLINE:'true', CARGO_INCREMENTAL:'0', CARGO_BUILD_JOBS:'1', LC_ALL:'C' };
     // Cargo must link build.rs for the build HOST before producing wasm32.
@@ -119,12 +155,12 @@ export function buildWorkHistoryWasm({ rootDir = ROOT, outputRoot = rootDir, too
     check(run(cargo, ['--version'], 15000).startsWith('cargo ' + RUST + ' '), 'expected Cargo ' + RUST);
     run(cargo, ['build', '--manifest-path', manifest, '--lib', '--locked', '--offline', '--target', TARGET,
       '--target-dir', work, '--release'], 180000);
-    const built = path.join(work, TARGET, 'release', 'relai_work_history_wasm.wasm');
+    const built = path.join(work, TARGET, 'release', spec.crate.replaceAll('-', '_') + '.wasm');
     regular(built);
-    check(fs.statSync(built).size <= MAX_WORK_HISTORY_WASM_BYTES, 'build output exceeds its limit');
-    const bytes = fs.readFileSync(built), receipt = verifyWorkHistoryWasm(bytes);
+    check(fs.statSync(built).size <= spec.maxBytes, 'build output exceeds its limit');
+    const bytes = fs.readFileSync(built), receipt = verifyWasm(bytes, spec);
     let dir = output;
-    for (const part of WORK_HISTORY_WASM_PATH.split('/').slice(0, -1)) {
+    for (const part of spec.assetPath.split('/').slice(0, -1)) {
       dir = path.join(dir, part);
       fs.mkdirSync(dir, { recursive:true });
       check(fs.lstatSync(dir).isDirectory() && dir === fs.realpathSync(dir), 'output directory crosses symlink');
@@ -133,14 +169,14 @@ export function buildWorkHistoryWasm({ rootDir = ROOT, outputRoot = rootDir, too
     const existing = fs.lstatSync(target, { throwIfNoEntry:false });
     if (existing) {
       check(existing.isFile() && existing.nlink === 1 && target === fs.realpathSync(target), 'output is not an ordinary generated asset');
-      check(existing.size > 8 && existing.size <= MAX_WORK_HISTORY_WASM_BYTES, 'refusing to replace an unrelated file');
+      check(existing.size > 8 && existing.size <= spec.maxBytes, 'refusing to replace an unrelated file');
       const prior = fs.readFileSync(target);
       if (prior.equals(bytes)) return receipt;
       check(prior.readUInt32BE(0) === 0x0061736d && prior.readUInt32LE(4) === 1, 'refusing to replace a non-WASM file');
     }
     // Publish an entire verified artifact or none. Stage on the same volume
     // for atomic replacement under Windows/POSIX; never write through a link.
-    const tmp = fs.mkdtempSync(path.join(dir, '.work-history-'));
+    const tmp = fs.mkdtempSync(path.join(dir, '.relai-wasm-'));
     try {
       const leaf = path.join(tmp, 'project.wasm');
       fs.writeFileSync(leaf, bytes, { flag:'wx', mode:0o644 });
@@ -152,11 +188,13 @@ export function buildWorkHistoryWasm({ rootDir = ROOT, outputRoot = rootDir, too
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const opts = {};
-  const keys = new Map([['--output-root','outputRoot'], ['--toolchain-bin','toolchainBin']]);
+  const keys = new Map([['--output-root','outputRoot'], ['--toolchain-bin','toolchainBin'], ['--asset','asset']]);
   for (let i=2; i<process.argv.length; i+=2) {
     const key = keys.get(process.argv[i]), value = process.argv[i+1];
-    check(key && !Object.hasOwn(opts, key) && value && path.isAbsolute(value), 'expected optional --output-root /directory and --toolchain-bin /directory');
+    check(key && !Object.hasOwn(opts, key) && value && (key === 'asset' ? value === 'review' : path.isAbsolute(value)),
+      'expected optional --output-root /directory, --toolchain-bin /directory, or --asset review');
     opts[key] = value;
   }
-  console.log(JSON.stringify(buildWorkHistoryWasm(opts)));
+  const build = opts.asset === 'review' ? buildReviewPresentationWasm : buildWorkHistoryWasm;
+  console.log(JSON.stringify(build(opts)));
 }

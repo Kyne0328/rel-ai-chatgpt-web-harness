@@ -4,7 +4,10 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { buildWorkHistoryWasm, MAX_WORK_HISTORY_WASM_BYTES, verifyWorkHistoryWasm, WORK_HISTORY_WASM_PATH } from '../scripts/build-work-history-wasm.mjs';
+import {
+  buildReviewPresentationWasm, buildWorkHistoryWasm, MAX_WORK_HISTORY_WASM_BYTES,
+  verifyReviewPresentationWasm, verifyWorkHistoryWasm, WORK_HISTORY_WASM_PATH, WORK_REVIEW_WASM_PATH
+} from '../scripts/build-work-history-wasm.mjs';
 
 const target = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-work-history-package-test-'));
 try {
@@ -26,5 +29,17 @@ try {
   fs.writeFileSync(file, sentinel);
   assert.throws(() => buildWorkHistoryWasm(options), /refusing to replace/);
   assert.deepEqual(fs.readFileSync(file), sentinel);
-  console.log('Work History: locked offline build, exact artifact identity, ABI and destination checks passed.');
+  const review = buildReviewPresentationWasm(options);
+  const reviewFile = path.join(target, WORK_REVIEW_WASM_PATH), reviewBytes = fs.readFileSync(reviewFile);
+  assert.deepEqual(review, { assetPath:WORK_REVIEW_WASM_PATH, abiVersion:1,
+    sha256:createHash('sha256').update(reviewBytes).digest('hex'), size:reviewBytes.length });
+  assert.deepEqual(verifyReviewPresentationWasm(reviewBytes), review);
+  assert.deepEqual(buildReviewPresentationWasm(options), review);
+  assert.deepEqual(fs.readdirSync(path.dirname(reviewFile)), ['project.wasm']);
+  assert.throws(() => verifyReviewPresentationWasm(bytes), /module exports/);
+  assert.throws(() => verifyWorkHistoryWasm(reviewBytes), /module exports/);
+  fs.writeFileSync(reviewFile, sentinel);
+  assert.throws(() => buildReviewPresentationWasm(options), /refusing to replace/);
+  assert.deepEqual(fs.readFileSync(reviewFile), sentinel);
+  console.log('Work History and Git Review: locked offline build, exact artifact identity, ABI and destination checks passed.');
 } finally { fs.rmSync(target, { recursive:true }); }

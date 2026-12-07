@@ -8,6 +8,10 @@ use crate::{
         Completed, Failure, run_git_review_fixture_diff, run_git_review_fixture_status,
     },
 };
+use relai_review_presentation::{
+    BUDGET_EXHAUSTED, DisplayLabel, ReviewLimit, Untracked, UntrackedStep, clip_text,
+    next_untracked,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -184,17 +188,6 @@ fn trim_js(value: &str) -> &str {
     value.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
 }
 
-fn truncate(text: &str, max: usize) -> String {
-    if text.len() <= max {
-        return text.into();
-    }
-    let prefix = String::from_utf8_lossy(&text.as_bytes()[..max]);
-    format!(
-        "{}\n[rel-ai-mcp diff truncated at {max} bytes]",
-        prefix.trim_end_matches('\u{fffd}')
-    )
-}
-
 fn append_untracked(
     root: &FixtureRoot,
     untracked: impl IntoIterator<Item = ReviewFile>,
@@ -208,72 +201,52 @@ fn append_untracked(
     for file in untracked {
         let _ = remaining(deadline, cancel, "untracked")?;
         let allowance = max_display.saturating_sub(diff.len());
-        if allowance < 256 {
-            diff.push_str("\n[rel-ai-mcp untracked diff truncated: output budget exhausted]\n");
-            truncated = true;
-            break;
-        }
-        let result = preview(root, file, allowance);
-        let (section, partial) = match result {
-            Ok(pair) => pair,
-            Err(_) => {
-                omitted = true;
-                (
-                    "\n[rel-ai-mcp: untracked file content unavailable]\n".into(),
-                    false,
-                )
+        let budget = match next_untracked(allowance).ok_or(ReviewError::Incomplete("untracked"))? {
+            UntrackedStep::Exhausted => {
+                diff.push_str(BUDGET_EXHAUSTED);
+                truncated = true;
+                break;
             }
+            UntrackedStep::Read(budget) => budget,
         };
-        let bounded = truncate(&section, allowance);
-        truncated |= partial || section != bounded;
-        diff.push_str(&bounded);
+        let label = DisplayLabel::new(file.path()).ok_or(ReviewError::Incomplete("untracked"))?;
+        let captured = read_preview(root, file, budget.prefix_ceiling(label));
+        let source = match &captured {
+            Ok((bytes, incomplete)) => Untracked::Captured {
+                label,
+                bytes,
+                incomplete: *incomplete,
+            },
+            Err(_) => Untracked::Unavailable,
+        };
+        let rendered = budget
+            .render(source, |text| diff.push_str(text))
+            .ok_or(ReviewError::Incomplete("untracked"))?;
+        truncated |= rendered.truncated;
+        omitted |= rendered.read_omitted;
     }
     Ok((truncated, omitted))
 }
 
-fn preview(root: &FixtureRoot, file: ReviewFile, allowance: usize) -> io::Result<(String, bool)> {
-    let name = file.path();
+fn read_preview(
+    root: &FixtureRoot,
+    file: ReviewFile,
+    max_read: usize,
+) -> io::Result<(Vec<u8>, bool)> {
     let descriptor = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(root.path().join(name))?;
+        .open(root.path().join(file.path()))?;
     let stat = descriptor.metadata()?;
     if !stat.is_file() || stat.nlink() != 1 {
         return Err(io::Error::other("Expected a private regular fixture file."));
     }
-    let mut text = format!("\ndiff --git a/{name} b/{name}\nnew file mode 100644\n");
-    let max_read = allowance.saturating_sub(text.len() + 256) / 2;
     let mut bytes = Vec::new();
     descriptor
         .take((max_read as u64).min(stat.len()))
         .read_to_end(&mut bytes)?;
-    if bytes.iter().take(8000).any(|b| *b == 0) {
-        text.push_str(&format!("Binary files /dev/null and b/{name} differ\n"));
-    } else {
-        let normalized = String::from_utf8_lossy(&bytes)
-            .trim_end_matches('\u{fffd}')
-            .replace("\r\n", "\n");
-        let trimmed = normalized.strip_suffix('\n').unwrap_or(&normalized);
-        let lines: Vec<_> = if normalized.is_empty() {
-            vec![]
-        } else {
-            trimmed.split('\n').collect()
-        };
-        text.push_str(&format!(
-            "--- /dev/null\n+++ b/{name}\n@@ -0,0 +1,{} @@\n",
-            lines.len()
-        ));
-        for line in lines {
-            text.push('+');
-            text.push_str(line);
-            text.push('\n');
-        }
-    }
     let partial = (bytes.len() as u64) < stat.len();
-    if partial {
-        text.push_str("[rel-ai-mcp untracked diff truncated: bounded file prefix only]\n");
-    }
-    Ok((text, partial))
+    Ok((bytes, partial))
 }
 
 fn remaining(
@@ -449,13 +422,15 @@ fn review(root: &FixtureRoot, case: ReviewCase, cancel: &AtomicBool) -> Result<V
         append_untracked(root, untracked, &mut diff, max_display, deadline, cancel)?
     };
     let _ = remaining(deadline, cancel, "result")?;
+    let display_limit =
+        ReviewLimit::integer(max_display).ok_or(ReviewError::Incomplete("result"))?;
     Ok(receipt(
         &scoped,
         &scope,
         staged,
         excluded,
         diff,
-        max_display,
+        display_limit,
         short_preview,
         omitted,
     ))
@@ -468,7 +443,7 @@ fn receipt(
     staged: bool,
     excluded: Option<Vec<String>>,
     diff: String,
-    max_display: usize,
+    display_limit: ReviewLimit<'_>,
     short_preview: bool,
     omitted: bool,
 ) -> Value {
@@ -480,7 +455,12 @@ fn receipt(
         .collect();
     reviewed.sort_unstable();
     reviewed.dedup();
-    let bounded = truncate(&diff, max_display);
+    let clipped = clip_text(&diff, display_limit);
+    let diff_truncated = short_preview || clipped.marker.is_some();
+    let bounded = match clipped.marker {
+        Some(marker) => format!("{}{marker}", clipped.prefix),
+        None => clipped.prefix.into(),
+    };
     let mut hash = Sha256::new();
     hash.update(diff.as_bytes());
     hash.update(b"[]"); // No sensitive values or separate redaction report.
@@ -491,7 +471,7 @@ fn receipt(
         "status":status["status"], "branch":status["branch"], "aheadBehind":status["aheadBehind"],
         "statusEntries":status["statusEntries"], "sessionChangedFiles":[], "baselineChangedFiles":[],
         "untrackedSessionFiles":[], "untrackedBaselineFiles":[],
-        "diff":bounded, "diffTruncated":short_preview || bounded != diff, "untrackedReadOmitted":omitted,
+        "diff":bounded, "diffTruncated":diff_truncated, "untrackedReadOmitted":omitted,
         "sensitiveReview":[], "sensitiveValuesReturned":false, "exitCode":0,
     });
     if let Some(excluded) = excluded {

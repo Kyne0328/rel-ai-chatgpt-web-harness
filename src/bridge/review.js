@@ -6,7 +6,8 @@ import { classifyStatusOwnership } from "../repo/gitOps.js";
 import { formatGitStatus } from "../repo/gitStatus.js";
 import { clampNumber } from "./limits.js";
 import { buildSensitiveReview } from "./sensitiveReview.js";
-import { buildUntrackedDiff, normalizePaths, truncateDiff } from './reviewDiff.js';
+import { buildUntrackedDiff, normalizePaths } from './reviewDiff.js';
+import { boundReviewDiff } from './gitReviewProjection.js';
 
 const DEFAULT_MAX_DIFF_BYTES = 1024 * 1024;
 
@@ -83,7 +84,8 @@ async function relaiDiff(workspace, config, args = {}, context = {}) {
   const reviewedFiles = normalizePaths(changedPaths);
   const mixedOwnershipPaths = normalizePaths(args._mixedOwnershipPaths || []).filter(file => reviewedFiles.includes(file));
   const scopedOwnership = scopeOwnership(ownership, new Set(reviewedFiles));
-  const boundedDiff = truncateDiff(diffText, maxBytes);
+  // The receipt still hashes the full accumulated diff, not the display cap.
+  const boundedDiff = boundReviewDiff(diffText, maxBytes);
   const reviewHash = crypto.createHash("sha256").update(diffText).update(JSON.stringify(sensitiveReview)).digest("hex");
   return {
     ok: stat.exitCode === 0 && diff.exitCode === 0 && sensitiveReview.every(entry => entry.availability !== 'unavailable'),

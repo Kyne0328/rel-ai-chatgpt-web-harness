@@ -102,6 +102,7 @@ jobs:
       - name: Build the production projection and exercise scoped Work History
         run: |
           npm run build:work-history
+          npm run build:review
           node test/operation-receipts-history-unit.mjs
           node test/activity-ingestion-persistence-unit.mjs
           node test/work-history-http-unit.mjs

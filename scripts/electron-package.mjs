@@ -8,7 +8,7 @@ import { assertSafeControllerOperation } from './active-controller-guard.mjs';
 import { electronPlatformSpec, normalizeElectronArch, normalizeElectronPlatform } from './electron-platform.mjs';
 import { invalidateDerivedReleaseEvidence, releaseArtifactNames } from './release-artifacts.mjs';
 import { writeWindowsUpdaterConfig } from './electron-updater-config.mjs';
-import { buildWorkHistoryWasm, WORK_HISTORY_WASM_PATH } from './build-work-history-wasm.mjs';
+import { buildReviewPresentationWasm, buildWorkHistoryWasm } from './build-work-history-wasm.mjs';
 import { assertInstalledElectronDependencies } from './electron-package-dependencies.mjs';
 import { buildIdFromFingerprint, createBuildProvenance, readRepositoryBuildState } from '../src/buildProvenance.js';
 
@@ -46,8 +46,11 @@ const platformEnvironment = { ...process.env, REL_AI_TARGET_PLATFORM: platform, 
 // Verify source-built native assets before any output cleanup or package generation.
 runNode('Windows process-controller integrity', path.join(root, 'scripts', 'generate-windows-process-job-native.mjs'), ['--check']);
 
-// This generated file is part of the common bin/ resource tree on every target.
-const workHistoryWasm = buildWorkHistoryWasm({ rootDir: root });
+// Both generated modules are part of the common bin/ resource tree on every target.
+const builtWasmAssets = [
+  buildWorkHistoryWasm({ rootDir: root }),
+  buildReviewPresentationWasm({ rootDir: root })
+];
 
 if (mode === 'unpacked') {
   runNode('unpacked output cleanup', path.join(root, 'scripts', 'clean.mjs'), ['--electron']);
@@ -514,11 +517,13 @@ function assertPrepackagedApp(directory, spec) {
   if (!fs.existsSync(resources) || !fs.statSync(resources).isDirectory()) {
     throw new Error(`Release staging did not produce ${resources}.`);
   }
-  const wasm = path.join(resources, WORK_HISTORY_WASM_PATH);
-  const stat = fs.lstatSync(wasm, { throwIfNoEntry: false });
-  if (!stat?.isFile() || stat.size !== workHistoryWasm.size
-    || crypto.createHash('sha256').update(fs.readFileSync(wasm)).digest('hex') !== workHistoryWasm.sha256) {
-    throw new Error('Packaged Work History module differs from the canonical Rust build.');
+  for (const { assetPath, size, sha256 } of builtWasmAssets) {
+    const wasm = path.join(resources, assetPath);
+    const stat = fs.lstatSync(wasm, { throwIfNoEntry: false });
+    if (!stat?.isFile() || stat.size !== size
+      || crypto.createHash('sha256').update(fs.readFileSync(wasm)).digest('hex') !== sha256) {
+      throw new Error(`Packaged WASM module differs from the canonical Rust build: ${assetPath}`);
+    }
   }
 }
 
