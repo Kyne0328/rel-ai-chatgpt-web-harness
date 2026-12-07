@@ -6,6 +6,7 @@ rust-version = "1.95"
 publish = false
 
 [features]
+synthetic-git-fixtures = ["relai-git-system-probe/fixture-git"]
 extensions-installed-read-preview = []
 inspect-preview = ["dep:syn", "dep:proc-macro2"]
 released-rust-symbol = ["dep:syn", "dep:proc-macro2"]
@@ -44,6 +45,7 @@ relai-process-records = { path = "../../../../crates/relai-process-records" }
 tower = { version = "0.5", features = ["util"] }
 
 [target.'cfg(target_os="linux")'.dependencies]
+relai-git-system-probe = { path = "../../../../crates/relai-git-system-probe" }
 relai-ordinary-read = { path = "../../../../crates/relai-ordinary-read" }
 relai-review-presentation = { path = "../../../../crates/relai-review-presentation" }
 relai-review-replay = { path = "../../../../crates/relai-review-replay" }
@@ -57,6 +59,24 @@ relai-extensions-owned-read = { package = "relai-extensions-owned-managed-displa
 relai-config-doctor = { path = "../../../../crates/relai-config-doctor" }
 libc = "0.2"
 tempfile = "3.27"
+
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))'.dev-dependencies]
+relai-git-system-probe = { path = "../../../../crates/relai-git-system-probe", features = ["fixture-git", "staged-test-driver"] }
+
+[[bin]]
+name = "relai-git-fixture"
+path = "src/bin/relai-git-fixture.rs"
+required-features = ["synthetic-git-fixtures"]
+
+[[bin]]
+name = "relai-git-review-fixture"
+path = "src/bin/relai-git-review-fixture.rs"
+required-features = ["synthetic-git-fixtures"]
+
+[[bin]]
+name = "relai-repository-review-preview"
+path = "src/bin/relai-repository-review-preview.rs"
+required-features = ["synthetic-git-fixtures"]
 
 [[test]]
 name = "owned_process"

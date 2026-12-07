@@ -24,6 +24,7 @@ export interface DiagnosticsRuntimeOptions {
   port?: number;
   token?: string;
   getDesktopStatus?: () => Record<string, unknown>;
+  probeDesktopSystemGitVersion?: (selectedGit: string) => Promise<string | null>;
   getTaskActivity?: () => Record<string, unknown>;
   getRuntimeLogs?: (options?: { limit?: number }) => Record<string, unknown>;
   resetTaskActivity?: () => Record<string, unknown>;
@@ -51,8 +52,15 @@ export type DiagnosticResetOutcome = DiagnosticResetFailure | DiagnosticResetSuc
 const execFileAsync = promisify(execFile);
 interface RuntimeCheck { id: string; title: string; status: string; detail: string; }
 const runtimeCheckCache = new Map<string, { at: number; pending: Promise<RuntimeCheck[]> }>();
-function runtimeChecks(workspacePath = ''): Promise<RuntimeCheck[]> {
-  const previous = runtimeCheckCache.get(workspacePath);
+type DesktopGitVersionProbe = NonNullable<DiagnosticsRuntimeOptions['probeDesktopSystemGitVersion']>;
+const desktopRuntimeCheckCaches = new WeakMap<DesktopGitVersionProbe, typeof runtimeCheckCache>();
+function runtimeChecks(workspacePath = '', versionProbe?: DesktopGitVersionProbe): Promise<RuntimeCheck[]> {
+  let cache = runtimeCheckCache;
+  if (versionProbe) {
+    cache = desktopRuntimeCheckCaches.get(versionProbe) || new Map();
+    desktopRuntimeCheckCaches.set(versionProbe, cache);
+  }
+  const previous = cache.get(workspacePath);
   if (previous && Date.now() - previous.at < 30000) return previous.pending;
   const pending = (async () => {
     const pty = await probeManagedPtyRuntime();
@@ -62,8 +70,11 @@ function runtimeChecks(workspacePath = ''): Promise<RuntimeCheck[]> {
       const git = resolveGitExecutable();
       if (!git) throw new Error('Git executable could not be found.');
       const options = { encoding: 'utf8' as const, windowsHide: true, timeout: 3000, maxBuffer: 4096, env: makeProcessEnvironment({}) };
-      const { stdout } = await execFileAsync(git, ['--version'], options);
-      checks.push({ id: 'git-cli', title: 'Git CLI', status: 'Passed', detail: stdout.trim() });
+      // A null result means the private desktop probe did not select this
+      // resolver path. An attempted native failure never retries in JS.
+      const systemVersion = versionProbe ? await versionProbe(git) : null;
+      const detail = systemVersion ?? (await execFileAsync(git, ['--version'], options)).stdout.trim();
+      checks.push({ id: 'git-cli', title: 'Git CLI', status: 'Passed', detail });
       if (workspacePath) {
         try {
           const result = await execFileAsync(git, ['-C', workspacePath, 'rev-parse', '--is-inside-work-tree'], options);
@@ -75,8 +86,8 @@ function runtimeChecks(workspacePath = ''): Promise<RuntimeCheck[]> {
     }
     return checks;
   })();
-  if (runtimeCheckCache.size >= 100) runtimeCheckCache.clear();
-  runtimeCheckCache.set(workspacePath, { at: Date.now(), pending });
+  if (cache.size >= 100) cache.clear();
+  cache.set(workspacePath, { at: Date.now(), pending });
   return pending;
 }
 
@@ -133,7 +144,7 @@ export async function getDiagnosticsReport(
     ? options.getRuntimeLogs({ limit: 100 })
     : { available: false, count: 0, entries: [] };
   const auditLogs = readAudit(config, { limit: 200, ...(workspace ? { workspace } : {}) });
-  const checks = includeDesktopChecks ? await runtimeChecks(workspace ? config.workspaces?.[workspace]?.path || '' : '') : [];
+  const checks = includeDesktopChecks ? await runtimeChecks(workspace ? config.workspaces?.[workspace]?.path || '' : '', options.probeDesktopSystemGitVersion) : [];
   const tunnelChecks = includeDesktopChecks && desktopStatus ? [tunnelCheck(desktopStatus.tunnelId, desktopStatus.tunnelStatus),
     ...(Array.isArray(desktopStatus.additionalTunnelStatuses) ? desktopStatus.additionalTunnelStatuses.map((value: unknown) => {
       const peer = value && typeof value === 'object' ? value as Record<string, unknown> : {};

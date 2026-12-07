@@ -1,6 +1,8 @@
 //! A fixed, synthetic review of one private worktree. Only statically known
 //! ordinary leaves can reach Git's diff command or the untracked preview.
-use super::{Case, FixtureRoot, create, decoded, parse_complete, review_scope::ReviewScope};
+use super::{
+    Case, FixtureRoot, ReviewFile, create, decoded, parse_complete, review_scope::ReviewScope,
+};
 use crate::{
     git_observation::status_without_session,
     git_status::GitStatus,
@@ -57,40 +59,6 @@ impl ReviewCase {
             "inventory-limit" => Self::InventoryLimit,
             _ => return None,
         })
-    }
-}
-
-// Not a parser for arbitrary path strings: this list is the full ordinary
-// read allowlist in the generated worktree and cannot be augmented via CLI.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum ReviewFile {
-    Brackets,
-    Binary,
-    Empty,
-    Note,
-    Rename,
-}
-
-impl ReviewFile {
-    pub(crate) fn path(self) -> &'static str {
-        match self {
-            Self::Brackets => "a[b] 雪.txt",
-            Self::Binary => "binary.dat",
-            Self::Empty => "empty.txt",
-            Self::Note => "note.txt",
-            Self::Rename => "renamed snow.txt",
-        }
-    }
-    fn from_path(path: &str) -> Option<Self> {
-        [
-            Self::Brackets,
-            Self::Binary,
-            Self::Empty,
-            Self::Note,
-            Self::Rename,
-        ]
-        .into_iter()
-        .find(|file| file.path() == path)
     }
 }
 

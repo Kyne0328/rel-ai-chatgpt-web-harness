@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { SYSTEM_GIT_PROBE_BINARY_PATH, SYSTEM_GIT_PROBE_MANIFEST_PATH } from './build-system-git-probe.mjs';
 
 // These package roots are authoring/type surfaces, not Electron runtime trees.
 const NON_ELECTRON_ROOTS = new Set(['examples', 'types']);
@@ -115,8 +116,12 @@ function digest(file) {
 }
 
 function assertPackagedRuntimeParity(options) {
-  const { sourceRoot, resourcesRoot } = options;
+  const { sourceRoot, resourcesRoot, systemGitProbeSource } = options;
   const mappings = assertRuntimeResourceMappings(options);
+  if (systemGitProbeSource !== undefined) {
+    assert.ok(options.platform === 'linux' && path.isAbsolute(systemGitProbeSource)
+      && mappings.some(mapping => mapping.relative === 'bin'), 'System Git probe parity requires an isolated Linux bin resource tree.');
+  }
   const results = [];
   for (const mapping of mappings) {
     const expected = new Map();
@@ -131,6 +136,16 @@ function assertPackagedRuntimeParity(options) {
     addTree(mapping.relative, '', mapping.filter);
     for (const addition of mapping.additions) {
       addTree(addition.relative, addition.resource.to.slice(`${mapping.relative}/`.length), addition.filter);
+    }
+    if (systemGitProbeSource !== undefined && mapping.relative === 'bin') {
+      const directory = containedDirectory(systemGitProbeSource, path.posix.dirname(SYSTEM_GIT_PROBE_BINARY_PATH));
+      for (const asset of [SYSTEM_GIT_PROBE_BINARY_PATH, SYSTEM_GIT_PROBE_MANIFEST_PATH]) {
+        const relative = path.posix.relative('bin', asset);
+        const source = path.join(directory, path.posix.basename(asset));
+        assert.ok(fs.lstatSync(source).isFile() && !expected.has(relative),
+          `Invalid or colliding Linux system Git reference: ${asset}`);
+        expected.set(relative, source);
+      }
     }
     const packagedRoot = containedDirectory(resourcesRoot, mapping.relative);
     const actual = collectTree(packagedRoot);

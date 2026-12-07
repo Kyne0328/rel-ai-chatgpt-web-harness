@@ -32,9 +32,10 @@ pub mod repo_read;
 #[cfg(all(
     target_os = "linux",
     target_arch = "x86_64",
-    target_pointer_width = "64"
+    target_pointer_width = "64",
+    any(test, feature = "synthetic-git-fixtures")
 ))]
-pub mod process_runtime;
+mod process_runtime;
 
 // Pure scoped projection; neither an owner custodian nor an MCP route.
 mod owned_tidy_projection;
@@ -45,14 +46,16 @@ pub mod history_upgrade;
 #[cfg(all(
     target_os = "linux",
     target_arch = "x86_64",
-    target_pointer_width = "64"
+    target_pointer_width = "64",
+    any(test, feature = "synthetic-git-fixtures")
 ))]
 pub mod git_fixture;
 
 #[cfg(all(
     target_os = "linux",
     target_arch = "x86_64",
-    target_pointer_width = "64"
+    target_pointer_width = "64",
+    any(test, feature = "synthetic-git-fixtures")
 ))]
 pub mod repository_review_preview;
 

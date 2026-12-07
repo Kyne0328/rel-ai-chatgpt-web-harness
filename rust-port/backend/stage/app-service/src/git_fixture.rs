@@ -3,7 +3,7 @@
 //! executable, Git config, revision, ref, path, environment or command.
 mod review;
 mod review_scope;
-pub(crate) use review::ReviewFile;
+pub(crate) use relai_git_system_probe::synthetic_git::ReviewFile;
 pub use review::{ReviewCase, observe_review};
 
 use crate::{
@@ -13,7 +13,9 @@ use crate::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::Value;
-use std::{fs, io, os::unix::fs::PermissionsExt, path::Path};
+use std::{fs, io};
+#[cfg(test)]
+use std::{os::unix::fs::PermissionsExt, path::Path};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Case {
@@ -124,10 +126,10 @@ const RENAME_INDEX: &str = "RElSQwAAAAIAAAACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACB
 
 /// Sealed witness: code outside this module can borrow but cannot construct
 /// one from an existing directory or inspect/select the temporary parent.
-pub(crate) struct FixtureRoot(tempfile::TempDir);
+pub(crate) struct FixtureRoot(pub(crate) relai_git_system_probe::synthetic_git::FixtureRoot);
 
 impl FixtureRoot {
-    pub(crate) fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &std::path::Path {
         self.0.path()
     }
 }
@@ -138,11 +140,7 @@ fn decoded(s: &str) -> io::Result<Vec<u8>> {
 
 fn create(case: Case) -> io::Result<FixtureRoot> {
     let case = case.worktree();
-    // Do not honor TMPDIR (it may name a user-selected workspace).
-    let temp = tempfile::Builder::new()
-        .prefix("relai-owned-git-")
-        .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir_in("/tmp")?;
+    let temp = relai_git_system_probe::synthetic_git::FixtureRoot::create()?;
     let root = temp.path();
     let dot = root.join(".git");
     fs::create_dir_all(dot.join("objects"))?;

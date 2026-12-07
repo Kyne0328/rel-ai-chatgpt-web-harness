@@ -1,21 +1,9 @@
-//! Fixed, local Git version receipt for ordinary desktop diagnostics.
-//! Call on a blocking worker, not on an async I/O thread. This function does
-//! not accept request data, paths, environment overrides or subcommands.
-//! The owner decides when to sample and how to cache a completed receipt.
+//! The fixed system receipt has no request inputs or repository scope.
+use crate::linux::{Authority, Limits, ProcessSpec, run_with_authority};
+use std::{ffi::OsString, path::Path, sync::atomic::AtomicBool, time::Duration};
 
-#[cfg(all(
-    target_os = "linux",
-    target_arch = "x86_64",
-    target_pointer_width = "64"
-))]
-pub(super) fn probe() -> Option<String> {
-    use relai_rust::process_runtime::{Limits, ProcessSpec, run_single_process};
-    use std::{ffi::OsString, path::Path, sync::atomic::AtomicBool, time::Duration};
-
-    // Use the trusted system installation only. The local-process runtime pins
-    // the regular ELF and cwd by descriptor, clears the environment, disallows
-    // children/threads, drains both streams within bounds, and reaps on exit.
-    let completed = run_single_process(
+pub(crate) fn probe() -> Option<String> {
+    let completed = run_with_authority(
         &ProcessSpec {
             executable: Path::new("/usr/bin/git"),
             cwd: Path::new("/"),
@@ -27,6 +15,7 @@ pub(super) fn probe() -> Option<String> {
             max_stderr: 4096,
         },
         &AtomicBool::new(false),
+        Authority::SystemGit,
     )
     .ok()?;
     version_receipt(
@@ -37,24 +26,6 @@ pub(super) fn probe() -> Option<String> {
     .map(str::to_owned)
 }
 
-#[cfg(not(all(
-    target_os = "linux",
-    target_arch = "x86_64",
-    target_pointer_width = "64"
-)))]
-pub(super) fn probe() -> Option<String> {
-    // No shell/PATH fallback on hosts lacking the verified runtime.
-    None
-}
-
-#[cfg(any(
-    test,
-    all(
-        target_os = "linux",
-        target_arch = "x86_64",
-        target_pointer_width = "64"
-    )
-))]
 fn version_receipt<'a>(success: bool, out: &'a [u8], err: &[u8]) -> Option<&'a str> {
     if !success || !err.is_empty() {
         return None;
@@ -74,10 +45,10 @@ fn version_receipt<'a>(success: bool, out: &'a [u8], err: &[u8]) -> Option<&'a s
             return None;
         }
     }
-    if let Some(suffix) = parts.next() {
-        if !numeric(suffix.strip_prefix("rc").unwrap_or(suffix)) || parts.next().is_some() {
-            return None;
-        }
+    if let Some(suffix) = parts.next()
+        && (!numeric(suffix.strip_prefix("rc").unwrap_or(suffix)) || parts.next().is_some())
+    {
+        return None;
     }
     Some(line)
 }

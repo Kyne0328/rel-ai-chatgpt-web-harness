@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { listPackage } from '@electron/asar';
@@ -11,6 +12,9 @@ import { assertElectronRuntimeCoverage, assertPackagedRuntimeParity } from './pa
 import { BUNDLE_INVENTORY_NAME, verifyBundleInventory } from './dashboard-bundle-inventory.mjs';
 import { buildIdFromFingerprint, normalizeBuildProvenance } from '../src/buildProvenance.js';
 import { assertPackagedSevenZipExecutable } from './packaged-seven-zip.mjs';
+import {
+  buildSystemGitProbe, SYSTEM_GIT_PROBE_BINARY_PATH, SYSTEM_GIT_PROBE_MANIFEST_PATH, verifySystemGitProbe
+} from './build-system-git-probe.mjs';
 import { DIAGNOSTICS_WASM_PATH, WORK_HISTORY_WASM_PATH, WORK_REVIEW_WASM_PATH } from './build-work-history-wasm.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -18,6 +22,11 @@ const argv = process.argv.slice(2);
 const platform = normalizeElectronPlatform(valueAfter(argv, '--platform', process.platform));
 const targetArch = normalizeElectronArch(process.env.REL_AI_TARGET_ARCH || process.arch);
 const spec = electronPlatformSpec(platform, targetArch);
+const linuxReleaseFlags = argv.filter(arg => arg === '--linux-release');
+const linuxRelease = linuxReleaseFlags.length > 0;
+assert.ok(linuxReleaseFlags.length < 2 && (!linuxRelease
+  || (platform === 'linux' && targetArch === 'x64' && process.platform === 'linux' && process.arch === 'x64')),
+'--linux-release requires verification on a native Linux x64 host.');
 const packageDirectory = resolvePackagedDirectory(root, argv, { platform });
 const resourcesDirectory = String(spec.resourcesDirectory || 'resources').replaceAll('\\', '/');
 const resourcePath = (...parts) => path.posix.join(resourcesDirectory, ...parts);
@@ -95,6 +104,9 @@ const requiredFiles = [
   resourcePath(WORK_HISTORY_WASM_PATH),
   resourcePath(WORK_REVIEW_WASM_PATH),
   resourcePath(DIAGNOSTICS_WASM_PATH),
+  ...(linuxRelease ? [
+    resourcePath(SYSTEM_GIT_PROBE_BINARY_PATH), resourcePath(SYSTEM_GIT_PROBE_MANIFEST_PATH)
+  ] : []),
   resourcePath('bin', 'rel-ai-mcp-http.js'),
   resourcePath('bin', 'relai-extension.js'),
   resourcePath('public', 'dashboard.js'),
@@ -142,7 +154,11 @@ for (const relativePath of ['preload.cjs', 'chatgpt-goal-helper.js', 'startup-ba
 }
 
 const rootPackage = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
-const runtimeParity = assertPackagedRuntimeParity({ sourceRoot: root, resourcesRoot, rootPackage, electronPackage, platform });
+const parityOptions = { sourceRoot: root, resourcesRoot, rootPackage, electronPackage, platform };
+const systemGitProbeDirectory = path.posix.dirname(SYSTEM_GIT_PROBE_BINARY_PATH);
+assert.ok(!fs.lstatSync(path.join(root, systemGitProbeDirectory), { throwIfNoEntry: false }),
+  'The source bin tree must not contain generated Linux native resources.');
+const runtimeParity = linuxRelease ? verifyLinuxReleaseRuntimeParity() : assertPackagedRuntimeParity(parityOptions);
 verifyBundleInventory(path.join(resourcesRoot, 'public'), JSON.parse(fs.readFileSync(path.join(resourcesRoot, 'public', BUNDLE_INVENTORY_NAME), 'utf8')));
 const packagedPackage = JSON.parse(fs.readFileSync(path.join(resourcesRoot, 'package.json'), 'utf8')); 
 assert.equal(packagedPackage.name, rootPackage.name, 'Packaged package metadata has the wrong product name.');
@@ -230,6 +246,18 @@ for (const sensitiveName of ['privateJwk', 'recoverySecret']) {
   assert.equal(packagedFiles.some(file => file.toLowerCase().includes(sensitiveName.toLowerCase())), false, `Packaged desktop must not contain secret-state file names matching ${sensitiveName}.`);
 }
 assert.equal(fs.existsSync(path.join(resourcesRoot, '.env')), false, 'Runtime credentials must not be materialized in the packaged application.');
+
+function verifyLinuxReleaseRuntimeParity() {
+  // Rebuild from the same checkout with the pinned offline toolchain; never trust the packaged manifest alone.
+  const systemGitProbeSource = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-verify-system-git-'));
+  try {
+    const receipt = buildSystemGitProbe({ rootDir: root, outputRoot: systemGitProbeSource });
+    verifySystemGitProbe(resourcesRoot, receipt);
+    return assertPackagedRuntimeParity({ ...parityOptions, systemGitProbeSource });
+  } finally {
+    fs.rmSync(systemGitProbeSource, { recursive: true, force: true });
+  }
+}
 
 function collectFiles(directory) {
   const files = [];

@@ -1,5 +1,6 @@
 import { closeHttpServer } from './shutdown-coordinator.js';
-import { importResourceModule } from './resource-path.js';
+import path from 'node:path';
+import { importResourceModule, resolveResourcePath } from './resource-path.js';
 import { applyRuntimeLogChange } from './runtime-log-snapshot.js';
 import { projectServiceActivityEvent, projectServiceActivitySnapshot } from './service-activity-projection.js';
 
@@ -114,6 +115,12 @@ async function startService(payload = {}) {
       loadDesktopManager(),
       loadBrowserBridge()
     ]);
+    const packagedLinux = process.platform === 'linux' && process.arch === 'x64'
+      && typeof process.resourcesPath === 'string'
+      && resolveResourcePath('src/httpServer.ts') === path.join(process.resourcesPath,'src','httpServer.ts');
+    const probeDesktopSystemGitVersion = packagedLinux
+      ? (await importResourceModule('src/core/desktopGitVersionProbe.js')).createDesktopGitVersionProbe()
+      : undefined;
     server = httpModule.startHttpServer({
       host,
       port,
@@ -127,6 +134,7 @@ async function startService(payload = {}) {
       getBrowserPreview: () => callNative('browserPreview'),
       getTaskActivity: () => toolActivity.getToolActivity(),
       getDesktopStatus: () => desktopContext.status,
+      ...(probeDesktopSystemGitVersion ? { probeDesktopSystemGitVersion } : {}),
       onDesktopStatusChange: listener => {
         if (typeof listener !== 'function') return () => {};
         desktopStatusListeners.add(listener);

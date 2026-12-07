@@ -18,6 +18,9 @@ on:
       - 'test/installed-read-acceptance.mjs'
       - 'test/work-history-http-unit.mjs'
       - 'test/diagnostics-projection-unit.mjs'
+      - 'test/desktop-git-version-probe-unit.mjs'
+      - 'scripts/build-system-git-probe.mjs'
+      - 'electron/service-process.js'
       - 'test/helpers/installed-*.mjs'
       - '.node-version'
       - 'package*.json'
@@ -109,3 +112,35 @@ jobs:
           node test/activity-ingestion-persistence-unit.mjs
           node test/work-history-http-unit.mjs
           node test/diagnostics-projection-unit.mjs
+
+  desktop-system-git:
+    name: Authenticated Linux desktop Git probe
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - uses: ./.github/actions/work-history-toolchain
+      - name: Prepare locked Node and Rust sources
+        run: |
+          node scripts/ensure-package-manager.mjs
+          npm ci --ignore-scripts --no-audit --no-fund
+          cargo +1.95.0 fetch --locked --manifest-path crates/relai-git-system-probe/Cargo.toml
+      - name: Exercise the fixed probe through authenticated diagnostics
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$(mktemp -d "$RUNNER_TEMP/relai-git-system-probe.XXXXXXXX")"
+          node_exe="$(command -v node)"
+          manifest_dir="$root/bin/relai-native/linux-x64"
+          node scripts/build-system-git-probe.mjs --output-root "$root"
+          mkdir -p "$root/src/core"
+          cp src/core/desktopGitVersionProbe.js "$root/src/core/"
+          # Only this disposable release-layout witness becomes root-owned.
+          sudo chown root:root "$manifest_dir" "$manifest_dir/relai-git-system-probe" "$manifest_dir/git-system-probe.json"
+          PATH="/usr/bin:/bin:$PATH" "$node_exe" test/desktop-git-version-probe-unit.mjs "$root/src/core/desktopGitVersionProbe.js"

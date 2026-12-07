@@ -9,11 +9,15 @@ import { electronPlatformSpec, normalizeElectronArch, normalizeElectronPlatform 
 import { invalidateDerivedReleaseEvidence, releaseArtifactNames } from './release-artifacts.mjs';
 import { writeWindowsUpdaterConfig } from './electron-updater-config.mjs';
 import { buildDiagnosticsPresentationWasm, buildReviewPresentationWasm, buildWorkHistoryWasm } from './build-work-history-wasm.mjs';
+import {
+  buildSystemGitProbe, SYSTEM_GIT_PROBE_BINARY_PATH, SYSTEM_GIT_PROBE_MANIFEST_PATH, verifySystemGitProbe
+} from './build-system-git-probe.mjs';
 import { assertInstalledElectronDependencies } from './electron-package-dependencies.mjs';
 import { buildIdFromFingerprint, createBuildProvenance, readRepositoryBuildState } from '../src/buildProvenance.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const electronRoot = path.join(root, 'electron');
+const systemGitProbeAssets = [SYSTEM_GIT_PROBE_BINARY_PATH, SYSTEM_GIT_PROBE_MANIFEST_PATH];
 const electronManifest = JSON.parse(fs.readFileSync(path.join(electronRoot, 'package.json'), 'utf8'));
 const electronLockfile = JSON.parse(fs.readFileSync(path.join(electronRoot, 'package-lock.json'), 'utf8'));
 assertInstalledElectronDependencies({ electronRoot, manifest: electronManifest, lockfile: electronLockfile });
@@ -32,6 +36,7 @@ const target = mode === 'release' ? path.join(root, 'dist') : path.join(root, 'd
 const safetyTargets = mode === 'release' ? releaseOutputSafetyTargets(target, platformSpec) : [target];
 assertSafeControllerOperation({ operation: 'package', targetPaths: safetyTargets });
 assertSafeBuilderArgs(options.builderArgs);
+assertSystemGitProbeAbsent(root);
 
 const generateColorTokens = path.join(root, 'scripts', 'generate-color-tokens.mjs');
 const generateUiContracts = path.join(root, 'scripts', 'generate-ui-contracts.mjs');
@@ -200,6 +205,10 @@ async function packageLinuxRelease(electronBuilder, builderArgs, spec) {
   };
   let completed = false;
   try {
+    // Linux release alone gets the fixed-argv helper; never write a native probe to the checkout's bin/.
+    const probeRoot = path.join(stagingRoot, '.system-git-probe');
+    fs.mkdirSync(probeRoot);
+    const systemGitProbe = buildSystemGitProbe({ rootDir: root, outputRoot: probeRoot });
     const stagingStartedAt = Date.now();
     runNode('Electron Linux release staging', electronBuilder, [
       spec.builderFlag,
@@ -210,6 +219,9 @@ async function packageLinuxRelease(electronBuilder, builderArgs, spec) {
       ...builderArgs
     ], { cwd: electronRoot, env: environment });
     assertPrepackagedApp(prepackaged, spec);
+    const resources = path.join(prepackaged, spec.resourcesDirectory);
+    copySystemGitProbeResources(probeRoot, resources);
+    assertPrepackagedApp(prepackaged, spec, systemGitProbe);
     console.log(`[electron-package] Shared Linux unpacked application prepared in ${formatDuration(Date.now() - stagingStartedAt)}.`);
 
     const artifactStartedAt = Date.now();
@@ -233,7 +245,8 @@ async function packageLinuxRelease(electronBuilder, builderArgs, spec) {
       stagingRoot,
       destinationRoot: path.join(root, 'dist'),
       spec,
-      requiredArtifacts
+      requiredArtifacts,
+      systemGitProbe
     });
     console.log(`Current Linux unpacked application: ${path.relative(root, promoted.unpackedPath)}`);
     console.log(`[electron-package] Linux release packaging completed in ${formatDuration(Date.now() - releaseStartedAt)}.`);
@@ -342,10 +355,10 @@ function releaseOutputSafetyTargets(destinationRoot, spec) {
   return [...targets];
 }
 
-async function promoteReleaseOutput({ stagingRoot, destinationRoot, spec, requiredArtifacts }) {
+async function promoteReleaseOutput({ stagingRoot, destinationRoot, spec, requiredArtifacts, systemGitProbe }) {
   await assertBuildSourceUnchanged(buildProvenance);
   const prepackaged = path.join(stagingRoot, spec.unpackedDirectory);
-  assertPrepackagedApp(prepackaged, spec);
+  assertPrepackagedApp(prepackaged, spec, systemGitProbe);
   const stagingFileEntries = fs.readdirSync(stagingRoot, { withFileTypes: true })
     .filter(entry => entry.isFile());
   const ignoredDiagnostics = stagingFileEntries
@@ -399,6 +412,8 @@ async function promoteReleaseOutput({ stagingRoot, destinationRoot, spec, requir
     force: true,
     verbatimSymlinks: spec.platform === 'darwin'
   });
+
+  if (systemGitProbe) assertPrepackagedApp(unpackedPath, spec, systemGitProbe);
 
   const marker = {
     schemaVersion: 2,
@@ -506,7 +521,30 @@ function assertSupportedBuildHost(spec, architecture) {
   }
 }
 
-function assertPrepackagedApp(directory, spec) {
+function assertSystemGitProbeAbsent(directory) {
+  const native = path.join(directory, path.posix.dirname(SYSTEM_GIT_PROBE_BINARY_PATH));
+  if (fs.lstatSync(native, { throwIfNoEntry: false })) {
+    throw new Error('Unreviewed Linux native resources found outside the private release staging directory.');
+  }
+}
+
+function copySystemGitProbeResources(probeRoot, resources) {
+  let directory = resources;
+  const components = path.posix.dirname(SYSTEM_GIT_PROBE_BINARY_PATH).split('/');
+  const leaf = components.pop();
+  for (const component of ['', ...components]) {
+    directory = path.join(directory, component);
+    if (!fs.lstatSync(directory, { throwIfNoEntry: false })) fs.mkdirSync(directory);
+    if (!fs.lstatSync(directory).isDirectory()) throw new Error('Linux system Git resource crosses a non-directory or symlink.');
+  }
+  // Exclusive directory creation as well as exclusive leaf copies; accept no stale extra entries.
+  fs.mkdirSync(path.join(directory, leaf));
+  for (const asset of systemGitProbeAssets) {
+    fs.copyFileSync(path.join(probeRoot, asset), path.join(resources, asset), fs.constants.COPYFILE_EXCL);
+  }
+}
+
+function assertPrepackagedApp(directory, spec, systemGitProbe) {
   const executable = path.join(directory, spec.executableName);
   const resources = path.join(directory, spec.resourcesDirectory || 'resources');
   if (!fs.existsSync(executable) || !fs.statSync(executable).isFile()) {
@@ -517,6 +555,16 @@ function assertPrepackagedApp(directory, spec) {
   }
   if (!fs.existsSync(resources) || !fs.statSync(resources).isDirectory()) {
     throw new Error(`Release staging did not produce ${resources}.`);
+  }
+  if (systemGitProbe) {
+    if (spec.platform !== 'linux' || targetArch !== 'x64') throw new Error('Linux system Git resources require Linux x64 release packaging.');
+    verifySystemGitProbe(resources, systemGitProbe);
+    const directory = path.join(resources, path.posix.dirname(SYSTEM_GIT_PROBE_BINARY_PATH));
+    if (fs.readdirSync(directory).sort().join('\n') !== systemGitProbeAssets.map(asset => path.posix.basename(asset)).sort().join('\n')) {
+      throw new Error('Unexpected file in packaged Linux system Git resources.');
+    }
+  } else {
+    assertSystemGitProbeAbsent(resources);
   }
   for (const { assetPath, size, sha256 } of builtWasmAssets) {
     const wasm = path.join(resources, assetPath);

@@ -4,9 +4,6 @@
 use super::build_identity::LocalBuild;
 use super::health::LocalHealth;
 #[cfg(target_os = "linux")]
-#[path = "diagnostics_git_version.rs"]
-mod diagnostics_git_version;
-#[cfg(target_os = "linux")]
 #[path = "diagnostics_terminal.rs"]
 mod diagnostics_terminal;
 #[cfg(target_os = "linux")]
@@ -55,7 +52,7 @@ fn runtime_probe(
     tokio::task::spawn_blocking(move || {
         let result = RuntimeObservations {
             terminal: diagnostics_terminal::probe(),
-            git_version: diagnostics_git_version::probe(),
+            git_version: relai_git_system_probe::probe_system_git_version(),
         };
         sender.send_replace(Some(Arc::new(result)));
     });
@@ -252,7 +249,11 @@ impl Diagnostics {
         // used for the credential finding, not the listener check.
         let mounted = health.mounted();
         let mut findings = Vec::new();
-        for (name, path) in self.workspaces.iter().filter(|(name, _)| !selected || **name == alias) {
+        for (name, path) in self
+            .workspaces
+            .iter()
+            .filter(|(name, _)| !selected || **name == alias)
+        {
             // Check one filesystem fact only for the existing startup path.
             let available = path.is_absolute() && path.metadata().is_ok_and(|m| m.is_dir());
             if !available {
@@ -562,15 +563,19 @@ mod tests {
     fn diagnostic_listener_status_is_independent_of_mcp_mount() {
         for tools in [None, Some(0)] {
             let health = LocalHealth::new(3333, tools);
-            let (status, report) = Diagnostics::default().get(
-                health,
-                None,
-                "2026-12-05T00:00:00.000Z",
-                |_| BTreeMap::new(),
-            );
+            let (status, report) =
+                Diagnostics::default().get(health, None, "2026-12-05T00:00:00.000Z", |_| {
+                    BTreeMap::new()
+                });
             assert_eq!(status, 200);
-            assert_eq!(report["connectionState"]["localService"]["status"], "running");
-            assert_eq!(report["connectionState"]["publicEndpoint"]["status"], "disabled");
+            assert_eq!(
+                report["connectionState"]["localService"]["status"],
+                "running"
+            );
+            assert_eq!(
+                report["connectionState"]["publicEndpoint"]["status"],
+                "disabled"
+            );
             assert!(report["tunnelHealth"].is_null());
             assert_eq!(
                 report["findings"].as_array().unwrap().iter().any(|f| {

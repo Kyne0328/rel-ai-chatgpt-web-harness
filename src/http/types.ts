@@ -27,6 +27,7 @@ export interface HttpServerOptions {
   getBrowserPreview?: () => JsonRecord | Promise<JsonRecord>;
   getTaskActivity?: () => JsonRecord;
   getDesktopStatus?: () => JsonRecord;
+  probeDesktopSystemGitVersion?: (selectedGit: string) => Promise<string | null>;
   onDesktopStatusChange?: (listener: (status: JsonRecord) => void) => Unsubscribe;
   getRuntimeAccess?: () => RuntimeAccessState;
   resetTaskActivity?: () => JsonRecord;

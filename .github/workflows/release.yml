@@ -321,6 +321,8 @@ jobs:
           node test/current-unpacked-unit.mjs
           node test/app-updater-unit.mjs
           node test/installer-test-entrypoints-unit.mjs
+      - name: Prepare locked system Git probe sources
+        run: cargo +1.95.0 fetch --locked --manifest-path crates/relai-git-system-probe/Cargo.toml
       - name: Build Linux release
         run: npm run electron:dist:linux
       - name: Resolve Linux release artifact paths
@@ -353,7 +355,7 @@ jobs:
       - name: Verify hardened Electron fuses
         run: npm run verify:fuses -- --platform linux
       - name: Verify packaged application layout
-        run: npm run verify:packaged -- --platform linux --dir '${{ steps.unpacked.outputs.path }}'
+        run: npm run verify:packaged -- --platform linux --linux-release --dir '${{ steps.unpacked.outputs.path }}'
       - name: Verify packaged computer runtime
         run: xvfb-run --auto-servernum node scripts/verify-packaged-computer-runtime.mjs --platform linux --dir '${{ steps.unpacked.outputs.path }}'
       - name: Verify packaged bearer-authenticated MCP flow

@@ -199,6 +199,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends x11-xserver-utils
+      - name: Prepare locked system Git probe sources
+        run: cargo +1.95.0 fetch --locked --manifest-path crates/relai-git-system-probe/Cargo.toml
       - name: Build Linux release artifacts
         run: npm run electron:dist:linux
       - name: Resolve current unpacked application
@@ -210,7 +212,7 @@ jobs:
           test -n "$package_directory" && test -d "$package_directory"
           echo "path=$package_directory" >> "$GITHUB_OUTPUT"
       - name: Verify packaged application layout
-        run: npm run verify:packaged -- --platform linux --dir '${{ steps.unpacked.outputs.path }}'
+        run: npm run verify:packaged -- --platform linux --linux-release --dir '${{ steps.unpacked.outputs.path }}'
       - name: Check Linux package size
         run: npm run electron:size:linux
       - name: Verify packaged computer runtime
