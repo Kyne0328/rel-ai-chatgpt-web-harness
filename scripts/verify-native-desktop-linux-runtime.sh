@@ -41,6 +41,7 @@ ARG ARCHIVE_SHA
 ARG DESKTOP_SHA
 ARG MCP_SHA
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+# Reject SDKs, not the pinned systemd-dev dependency (D-Bus and unit metadata only).
 RUN --mount=type=bind,source=relai-native.deb,target=/tmp/relai-native.deb,readonly \
     --mount=type=bind,source=archive-ca.pem,target=/tmp/archive-ca.pem,readonly \
     export DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8; \
@@ -55,9 +56,10 @@ RUN --mount=type=bind,source=relai-native.deb,target=/tmp/relai-native.deb,reado
     mcp=/usr/libexec/relai-mcp-native-cutover/relai-mcp; \
     absent() { [[ "$(dpkg-query -W -f='${db:Status-Status}' "$1" 2>/dev/null || true)" != installed ]]; }; \
     no_sdk() { \
-        installed=$(dpkg-query -W -f='${db:Status-Status} ${Package}\n'); \
-        if grep -Eq '^installed (.*-dev(-bin)?|(gcc|g\+\+|clang)(-[0-9]+)?|binutils(-.*)?|build-essential|pkg-config|pkgconf(-.*)?|rustc|cargo|nodejs|electron)$' <<<"$installed"; then \
-            echo 'Unexpected SDK, build tool or JavaScript runtime in the runtime-only root.' >&2; return 1; \
+        installed=$(dpkg-query -W -f='${db:Status-Status} ${Package} ${Version}\n' \
+            | sed '/^installed systemd-dev 255\.4-1ubuntu8\.19$/d'); \
+        if unexpected=$(grep -E '^installed (.*-dev(-bin)?|(gcc|g\+\+|clang)(-[0-9]+)?|binutils(-.*)?|build-essential|pkg-config|pkgconf(-.*)?|rustc|cargo|nodejs|electron) [^[:space:]]+$' <<<"$installed"); then \
+            printf '%s\n' 'Unexpected SDK, build tool or JavaScript runtime:' "$unexpected" >&2; return 1; \
         fi; \
     }; \
     no_sdk; \
