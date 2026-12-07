@@ -1,0 +1,83 @@
+name: Rust native desktop Debian candidate
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [rust-port]
+    paths:
+      - '.github/workflows/rust-native-desktop-package.yml'
+      - 'crates/relai-desktop/**'
+      - 'crates/relai-config-domain/**'
+      - 'scripts/package-native-desktop-linux.py'
+      - 'scripts/smoke-installed-native-desktop-linux.py'
+      - 'scripts/prepare-native-dashboard.mjs'
+      - 'scripts/dashboard-*.mjs'
+      - 'scripts/generate-color-tokens.mjs'
+      - 'scripts/generate-ui-contracts.mjs'
+      - 'src/ui/**'
+      - 'public/**'
+      - 'vite.config.mjs'
+      - 'package*.json'
+      - '.node-version'
+      - 'LICENSE'
+      - 'NOTICE'
+
+permissions:
+  contents: read
+
+jobs:
+  debian-candidate:
+    if: github.ref == 'refs/heads/rust-port'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    env:
+      RUSTUP_TOOLCHAIN: '1.95.0'
+      npm_config_update_notifier: 'false'
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - name: Build requirements and disposable native display
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            libwebkit2gtk-4.1-dev desktop-file-utils \
+            xvfb xauth dbus-x11 at-spi2-core gir1.2-atspi-2.0 python3-gi openbox wmctrl
+      - name: Build the existing renderer and uninstrumented Rust binary
+        run: |
+          node scripts/ensure-package-manager.mjs
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build:frontend
+          node scripts/prepare-native-dashboard.mjs
+          RUSTUP_TOOLCHAIN=stable rustup toolchain install 1.95.0 --profile minimal
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/relai-native-package-target"
+          cargo build --locked --release --manifest-path crates/relai-desktop/Cargo.toml \
+            --no-default-features --features custom-protocol
+          printf 'NORMAL_BINARY_SHA=%s\n' "$(sha256sum "$CARGO_TARGET_DIR/release/relai-desktop" | cut -d ' ' -f1)" >> "$GITHUB_ENV"
+      - name: Build, inspect and compare the Debian archive
+        run: |
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          binary="$RUNNER_TEMP/relai-native-package-target/release/relai-desktop"
+          /usr/bin/python3 scripts/package-native-desktop-linux.py "$binary" "$RUNNER_TEMP/relai-native.deb"
+          /usr/bin/python3 scripts/package-native-desktop-linux.py "$binary" "$RUNNER_TEMP/relai-native-repeat.deb"
+          cmp "$RUNNER_TEMP/relai-native.deb" "$RUNNER_TEMP/relai-native-repeat.deb"
+          dpkg-deb --contents "$RUNNER_TEMP/relai-native.deb"
+      - name: Install only in the clean hosted runner and observe the real dashboard
+        run: |
+          for package in rel-ai-mcp-launcher relai-mcp-native-cutover; do
+            if dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null | grep -qx installed; then
+              echo "Refusing to install over $package" >&2
+              exit 1
+            fi
+          done
+          sudo apt-get install --yes --no-install-recommends "$RUNNER_TEMP/relai-native.deb"
+          GSETTINGS_BACKEND=memory dbus-run-session -- xvfb-run --auto-servernum \
+            --server-args='-screen 0 1280x900x24 -nolisten tcp' \
+            /usr/bin/python3 scripts/smoke-installed-native-desktop-linux.py "$NORMAL_BINARY_SHA"

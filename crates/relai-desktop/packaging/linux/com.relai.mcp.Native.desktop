@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Rel.AI MCP (Native)
+Comment=Open the native Rel.AI MCP dashboard
+Exec=/usr/bin/relai-desktop
+Icon=com.relai.mcp.Native
+Terminal=false
+Categories=Development;Utility;
