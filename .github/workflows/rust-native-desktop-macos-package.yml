@@ -8,6 +8,10 @@ on:
       - '.github/workflows/rust-native-desktop-macos-package.yml'
       - 'crates/relai-desktop/**'
       - 'crates/relai-config-domain/**'
+      - 'crates/relai-mcp/**'
+      - 'crates/relai-read-action/**'
+      - 'crates/relai-ordinary-read/**'
+      - 'rust-port/backend/tests/backend-smoke.py'
       - 'scripts/verify-installed-native-desktop-macos.py'
       - 'scripts/prepare-native-dashboard.mjs'
       - 'scripts/dashboard-*.mjs'
@@ -79,18 +83,21 @@ jobs:
           export CARGO_TARGET_DIR="$RUNNER_TEMP/relai-native-macos-package-target"
           cargo "+$toolchain" build --locked --release --manifest-path crates/relai-desktop/Cargo.toml \
             --no-default-features --features custom-protocol
+          cargo "+$toolchain" build --locked --release --manifest-path crates/relai-mcp/Cargo.toml
       - name: Inspect exact production Mach-O and validate the local disk image
         shell: bash
         run: |
           set -euo pipefail
           work=$(mktemp -d "$RUNNER_TEMP/relai-macos-candidate.XXXXXX")
           printf 'RELAI_MACOS_CANDIDATE_WORK=%s\n' "$work" >> "$GITHUB_ENV"
+          built="$RUNNER_TEMP/relai-native-macos-package-target/release"
           python3 scripts/verify-installed-native-desktop-macos.py package "$work" \
-            "$RUNNER_TEMP/relai-native-macos-package-target/release/relai-desktop"
+            "$built/relai-desktop" --mcp-binary "$built/relai-mcp"
       - name: Copy to a disposable profile, prove installed WKWebView, and close normally
         timeout-minutes: 5
         shell: bash
         run: |
           set -euo pipefail
+          built="$RUNNER_TEMP/relai-native-macos-package-target/release"
           python3 scripts/verify-installed-native-desktop-macos.py installed-smoke "$RELAI_MACOS_CANDIDATE_WORK" \
-            "$RUNNER_TEMP/relai-native-macos-package-target/release/relai-desktop"
+            "$built/relai-desktop" --mcp-binary "$built/relai-mcp"

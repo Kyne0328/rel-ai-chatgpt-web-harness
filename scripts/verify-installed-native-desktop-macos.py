@@ -7,16 +7,19 @@ import os
 from pathlib import Path
 import platform
 import plistlib
+import runpy
 import shutil
 import subprocess
 import sys
+import tempfile
 
 REPO = Path(__file__).resolve().parents[1]
 PACKAGING = REPO / "crates/relai-desktop/packaging/macos"
 APP_BINARY = Path("Contents/MacOS/relai-desktop")
+MCP_BINARY = Path("Contents/Helpers/relai-mcp")
 ICON = Path("Contents/Resources/RelAI.icns")
 LEGAL = ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md")
-EXPECTED_FILES = {APP_BINARY, ICON, Path("Contents/Info.plist")} | {
+EXPECTED_FILES = {APP_BINARY, MCP_BINARY, ICON, Path("Contents/Info.plist")} | {
     Path("Contents/Resources") / item for item in LEGAL
 }
 DMG = "RelAI-Native-macOS-Candidate.dmg"
@@ -41,7 +44,7 @@ def sha(path):
         return hashlib.file_digest(file, "sha256").hexdigest()
 
 
-def inspect_binary(path):
+def inspect_binary(path, *, desktop=True):
     data = path.read_bytes()
     require(not any(marker in data for marker in (
         b"RELAI_NATIVE_DESKTOP_SMOKE_READY", b"RELAI_NATIVE_SINGLE_INSTANCE_RESTORED",
@@ -51,8 +54,15 @@ def inspect_binary(path):
             "Packaged executable is not a Mach-O for this runner's architecture.")
     links = run("/usr/bin/otool", "-L", path, capture=True).stdout.splitlines()[1:]
     paths = [line.strip().partition(" (")[0] for line in links if line.strip()]
-    require(any(dep.startswith("/System/Library/Frameworks/WebKit.framework/") for dep in paths),
-            "Packaged application has no system WKWebView linkage.")
+    webview = any(dep.startswith("/System/Library/Frameworks/WebKit.framework/") for dep in paths)
+    if desktop:
+        require(webview, "Packaged application has no system WKWebView linkage.")
+    else:
+        require(not webview and not any(
+            dep.startswith(("/System/Library/Frameworks/AppKit.framework/",
+                            "/System/Library/Frameworks/Cocoa.framework/",
+                            "/System/Library/Frameworks/SwiftUI.framework/")) for dep in paths
+        ), "Packaged stdio MCP is not headless.")
     require(all(dep.startswith(("/usr/lib/", "/System/Library/")) for dep in paths),
             "Packaged application links a non-system dependency.")
     require(not any(any(name in dep.lower() for name in ("electron", "chromium", "libnode")) for dep in paths),
@@ -61,7 +71,7 @@ def inspect_binary(path):
         print("Mach-O linked:", dep, flush=True)
 
 
-def inspect_app(app, expected_sha, expected_plist=None):
+def inspect_app(app, expected_sha, expected_plist=None, *, mcp_sha):
     require(app.is_dir() and not app.is_symlink(), "Missing expected app bundle.")
     all_paths = list(app.rglob("*"))
     require(not any(p.is_symlink() or not (p.is_file() or p.is_dir()) for p in all_paths),
@@ -71,6 +81,9 @@ def inspect_app(app, expected_sha, expected_plist=None):
     executable = app / APP_BINARY
     require(os.access(executable, os.X_OK) and sha(executable) == expected_sha,
             "Exact production Mach-O was not preserved.")
+    mcp = app / MCP_BINARY
+    require(os.access(mcp, os.X_OK) and sha(mcp) == mcp_sha,
+            "Exact canonical stdio MCP Mach-O was not preserved.")
     info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
     require(info["CFBundlePackageType"] == "APPL" and
             info["CFBundleExecutable"] == APP_BINARY.name and info["CFBundleIconFile"] == ICON.name and
@@ -117,15 +130,19 @@ def mounted(work):
         mount.rmdir()
 
 
-def package(work, exact_binary):
+def package(work, exact_binary, exact_mcp):
     inspect_binary(exact_binary)
     expected_sha = sha(exact_binary)
+    inspect_binary(exact_mcp, desktop=False)
+    mcp_sha = sha(exact_mcp)
     name, info = app_info()
     staging = work / "image"
     app = staging / name
     (app / APP_BINARY).parent.mkdir(parents=True, exist_ok=False)
     (app / ICON).parent.mkdir()
     shutil.copy2(exact_binary, app / APP_BINARY)
+    (app / MCP_BINARY).parent.mkdir()
+    shutil.copy2(exact_mcp, app / MCP_BINARY)
     (app / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
     run("/usr/bin/plutil", "-lint", app / "Contents/Info.plist")
     for item in LEGAL:
@@ -139,17 +156,18 @@ def package(work, exact_binary):
                 REPO / "public/assets/favicon.png", "--out",
                 iconset / f"icon_{size}x{size}{suffix}.png", capture=True)
     run("/usr/bin/iconutil", "-c", "icns", iconset, "-o", app / ICON)
-    inspect_app(app, expected_sha, info)
+    inspect_app(app, expected_sha, info, mcp_sha=mcp_sha)
     run("/usr/bin/hdiutil", "create", "-srcfolder", staging, "-format", "UDZO",
         "-volname", "Rel.AI MCP Native Candidate", work / DMG)
     run("/usr/bin/hdiutil", "verify", work / DMG)
     with mounted(work) as mount:
-        inspect_app(mount / name, expected_sha, info)
+        inspect_app(mount / name, expected_sha, info, mcp_sha=mcp_sha)
     print(f"RELAI_MACOS_CANDIDATE_PACKAGE_VERIFIED binarySha256={expected_sha} "
           f"dmgSha256={sha(work / DMG)}", flush=True)
+    print(f"RELAI_MACOS_CANDIDATE_MCP_PAYLOAD_VERIFIED arch={platform.machine()} sha256={mcp_sha}", flush=True)
 
 
-def installed_smoke(work, exact_binary):
+def installed_smoke(work, exact_binary, exact_mcp):
     probe = ("/usr/bin/osascript", "-l", "JavaScript", PACKAGING / "installed-dashboard-ax.js")
     # This preflight must not request permission or change settings. Package
     # inspection already succeeded in its own step; do not credit blocked GUI.
@@ -162,13 +180,15 @@ def installed_smoke(work, exact_binary):
         raise SystemExit("Installed WKWebView proof blocked: hosted Accessibility preflight failed.") from None
     name, info = app_info()
     expected_sha = sha(exact_binary)
+    mcp_sha = sha(exact_mcp)
     home = work / "fixture-profile"
     applications = home / "Applications"
     applications.mkdir(parents=True, exist_ok=False)
     with mounted(work) as mount:
-        inspect_app(mount / name, expected_sha, info)
+        inspect_app(mount / name, expected_sha, info, mcp_sha=mcp_sha)
         run("/usr/bin/ditto", mount / name, applications / name)
-    executable = inspect_app(applications / name, expected_sha, info)
+    copied_app = applications / name
+    executable = inspect_app(copied_app, expected_sha, info, mcp_sha=mcp_sha)
     state, project, tmp = home / ".rel-ai-mcp", home / "project", home / "tmp"
     for directory in (state, project, tmp):
         directory.mkdir(mode=0o700)
@@ -202,6 +222,68 @@ def installed_smoke(work, exact_binary):
                 child.kill()
                 child.wait(timeout=5)
     print("RELAI_MACOS_INSTALLED_NATIVE_UI=healthy projects=1 exit=0", flush=True)
+    verify_installed_mcp(work, copied_app / MCP_BINARY, mcp_sha)
+
+
+def verify_installed_mcp(work, mcp, expected_sha):
+    require(sha(mcp) == expected_sha, "Installed MCP executable changed before wire verification.")
+    # Reuse the bounded, pipe-only JSON-RPC exchange (not the Linux fixture).
+    wire = runpy.run_path(str(REPO / "rust-port/backend/tests/backend-smoke.py"))
+    exchange, snapshot = wire["exchange"], wire["snapshot"]
+    with tempfile.TemporaryDirectory(prefix="installed-mcp-", dir=work) as directory:
+        root = Path(directory).resolve(strict=True)
+        project, cwd = root / "project", root / "cwd"
+        for path in (project / "docs", cwd / "docs"):
+            path.mkdir(parents=True)
+        owned = project / "docs/owned.txt"
+        owned.write_bytes(b"header\r\nexact installed macOS file\r\n")
+        (project / "ungranted.txt").write_bytes(b"ungranted-sentinel\n")
+        (cwd / "docs/owned.txt").write_bytes(b"cwd-decoy\n")
+        config = root / "config.json"
+        alias = "installed"
+        config.write_text(json.dumps({"version": 7, "workspaces": {alias: {"path": str(project)}}}))
+        config.chmod(0o600)
+        before = snapshot(root)
+
+        def read(label):
+            return ("tools/call", {"name": "relai_read", "arguments": {
+                "workspace": alias, "paths": [label], "startLine": 2, "endLine": 2,
+                "maxBytes": 1000, "guidanceMode": "none",
+            }})
+
+        # Do not inherit any user profile, token, grant, network client or shell.
+        env = {"HOME": str(root)}
+        lists = [("tools/list", {}), ("resources/list", {})]
+        label = "docs/owned.txt"
+        try:
+            empty = exchange(mcp, config, cwd, env, [*lists, read(label)], {
+                "tools/call": {"code": -32602, "message": "No exact file read grant is available."},
+            })
+            require(empty["tools/list"]["tools"] == [] and empty["resources/list"]["resources"] == [],
+                    "Installed no-grant MCP advertised unexpected authority.")
+            grant = {**env, "REL_AI_MCP_READ_WORKSPACE": alias,
+                     "REL_AI_MCP_READ_PATHS": json.dumps([label])}
+            result = exchange(mcp, config, cwd, grant, [*lists, read(label)])
+            require([row["name"] for row in result["tools/list"]["tools"]] == ["relai_read"]
+                    and result["resources/list"]["resources"] == [],
+                    "Installed exact grant announced an unexpected tool or resource.")
+            reply = result["tools/call"]
+            items = reply.get("structuredContent", {}).get("items", [])
+            require(reply.get("isError") is False and len(items) == 1
+                    and items[0].get("path") == label
+                    and items[0].get("content") == "exact installed macOS file\r\n"
+                    and items[0].get("sha256") == sha(owned)
+                    and items[0].get("lineRange") == {"startLine": 2, "endLine": 2, "totalLines": 3},
+                    "Installed MCP did not return the exact owner-granted file line.")
+            exchange(mcp, config, cwd, grant, [read("ungranted.txt")], {
+                "tools/call": {"code": -32602, "message": "Read denied or file unavailable."},
+            })
+        except (KeyError, ValueError, TypeError, OSError, subprocess.SubprocessError):
+            raise SystemExit("Installed macOS MCP did not verify the scoped pipe exchange.") from None
+        require(snapshot(root) == before, "Installed MCP modified the isolated read-only fixture.")
+    require(sha(mcp) == expected_sha, "Installed MCP executable changed during wire verification.")
+    print("RELAI_MACOS_INSTALLED_MCP_STDIO=metadata:ok no-grant:denied "
+          f"exact-file:ok ungranted:denied arch={platform.machine()} mcpSha256={expected_sha}", flush=True)
 
 
 
@@ -217,6 +299,7 @@ def main():
     parser.add_argument("mode", choices=("package", "installed-smoke"))
     parser.add_argument("work", type=Path)
     parser.add_argument("binary", type=Path)
+    parser.add_argument("--mcp-binary", type=Path, required=True)
     args = parser.parse_args()
     require(sys.platform == "darwin" and os.environ.get("GITHUB_ACTIONS") == "true" and
             os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and
@@ -229,9 +312,13 @@ def main():
     require(work.is_dir() and work.stat().st_uid == os.getuid() and work.stat().st_mode & 0o077 == 0,
             "Candidate work directory must be private and owned by the runner.")
     require(binary.is_file(), "Missing the Cargo-built production binary.")
+    mcp = args.mcp_binary.resolve(strict=True)
+    require(platform.machine() in ("arm64", "x86_64") and mcp.is_relative_to(temp) and mcp.is_file()
+            and mcp.name == "relai-mcp" and not mcp.samefile(binary),
+            "Use the separate native Cargo MCP binary inside the hosted temporary directory.")
     os.umask(0o077)
     try:
-        (package if args.mode == "package" else installed_smoke)(work, binary)
+        (package if args.mode == "package" else installed_smoke)(work, binary, mcp)
     except subprocess.CalledProcessError as error:
         tool = Path(error.cmd[0]).name
         raise SystemExit(f"macOS candidate tool {tool} failed (exit {error.returncode}).") from None
