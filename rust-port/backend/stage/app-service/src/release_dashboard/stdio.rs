@@ -87,6 +87,12 @@ fn serve_stdio_frames(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut frame = Vec::new();
     while read_stdio_frame(input, &mut frame, ordinary)? {
+        // Ordinary NDJSON clients may separate messages with blank LF/CRLF
+        // lines. The tagged stdio transport emits no JSON-RPC reply to those.
+        // read_stdio_frame has already checked the maximum frame length.
+        if ordinary && frame.iter().all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n')) {
+            continue;
+        }
         if let Some(reply) = dispatch(&frame)
             && !write_stdio_reply(output, &reply, ordinary)?
         {
@@ -277,6 +283,40 @@ mod frame_tests {
             error.downcast::<io::Error>().unwrap().kind(),
             io::ErrorKind::BrokenPipe
         );
+    }
+
+    #[test]
+    fn only_ordinary_blank_json_whitespace_is_skipped_after_the_frame_bound() {
+        for ordinary in [true, false] {
+            let mut received = Vec::new();
+            let mut replies = Vec::new();
+            serve_stdio_frames(
+                &mut Cursor::new(b"\n \t\r\n{bad}\n\x0b\n{}\n"),
+                &mut replies,
+                ordinary,
+                |frame| {
+                    received.push(frame.to_vec());
+                    Some(Value::Null)
+                },
+            )
+            .unwrap();
+            let mut expected: Vec<Vec<u8>> = vec![];
+            if !ordinary {
+                expected.extend([b"\n".to_vec(), b" \t\r\n".to_vec()]);
+            }
+            expected.extend([b"{bad}\n".to_vec(), b"\x0b\n".to_vec(), b"{}\n".to_vec()]);
+            assert_eq!(received, expected);
+            assert_eq!(replies, b"null\n".repeat(expected.len()));
+        }
+        let mut oversized_blank = vec![b' '; mcp::MAX_FRAME as usize];
+        oversized_blank.push(b'\n');
+        let error = serve_stdio_frames(
+            &mut Cursor::new(oversized_blank), &mut Vec::new(), true, |_| {
+                panic!("oversized whitespace must not dispatch")
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.downcast::<io::Error>().unwrap().kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]

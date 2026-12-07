@@ -71,36 +71,36 @@ impl Resource {
     }
 }
 
-// The released Tree walks directory entries in default en-US name order,
-// depth-first. Match only its reviewed portable ASCII alphabet, on already
-// observed output labels. Keep the previous order for any other page.
+// The release walks sorted siblings depth-first with its default en-US
+// collator. Sorting is display-only, after observing each eligible exact
+// label; never use these ranks to grant, locate or open files.
 fn sort_release_tree_labels(files: &mut [&String]) {
     if !files.iter().all(|path| {
-        path.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric()
-                || matches!(byte, b' ' | b'_' | b'-' | b',' | b'.' | b'\'' | b'(' | b')' | b'&' | b'+' | b'/')
-        }) && path
-            .split('/')
-            .all(|part| !part.starts_with(' ') && !part.ends_with(' '))
+        path.bytes().all(|byte| byte == b' ' || byte.is_ascii_graphic())
+            && path.split('/').all(|part| !part.starts_with(' ') && !part.ends_with(' '))
     }) {
         return;
     }
 
-    fn primary(byte: u8) -> u8 {
-        match byte {
-            b' ' => 0,
-            b'_' => 1,
-            b'-' => 2,
-            b',' => 3,
-            b'.' => 4,
-            b'\'' => 5,
-            b'(' => 6,
-            b')' => 7,
-            b'&' => 8,
-            b'+' => 9,
-            other => other.to_ascii_lowercase(),
+    // Pinned release English primary weights on printable ASCII. Punctuation
+    // is significant and precedes digits/letters. Some bytes in the table
+    // cannot be admitted by the existing label policy; this does not change it.
+    const RANK: [u8; 128] = {
+        let mut ranks = [0; 128];
+        let mut byte = 0;
+        while byte < ranks.len() {
+            ranks[byte] = (byte as u8).to_ascii_lowercase();
+            byte += 1;
         }
-    }
+        let punctuation = br###" _-,;:!?.'"()[]{}@*/\&#%`^+<=>|~$"###;
+        let mut index = 0;
+        while index < punctuation.len() {
+            ranks[punctuation[index] as usize] = index as u8;
+            index += 1;
+        }
+        ranks
+    };
+    let primary = |byte: u8| RANK[byte as usize];
 
     files.sort_by(|left, right| {
         let (mut left, mut right) = (left.split('/'), right.split('/'));
@@ -468,6 +468,31 @@ mod tests {
             assert_eq!(tree["complete"], false);
             assert_eq!(observed.len(), granted.len());
             assert_eq!(observed.into_iter().collect::<BTreeSet<_>>(), granted);
+        }
+    }
+
+    #[test]
+    fn scoped_packages_and_ascii_symbols_do_not_disable_order_for_unrelated_rows() {
+        let paths = fixture(&[
+            "@scope/UI/reference.md", "@scope/ui/API.md", "Docs/0.md", "docs/1.md",
+            "guide/C# notes.md", "guide/a!b.md", "guide/a_b.md", "guide/a~b.md",
+            "guide/.env.synthetic", "pyproject.toml",
+        ]);
+        let expected = json!([
+            "@scope/ui/API.md", "@scope/UI/reference.md", "docs/1.md", "Docs/0.md",
+            "guide/a_b.md", "guide/a!b.md", "guide/a~b.md", "guide/C# notes.md", "pyproject.toml"
+        ]);
+        for mode in [Resource::Tree, Resource::Inspect] {
+            let mut observed = BTreeSet::new();
+            let wire = read("demo", &paths, &mode.uri("demo"), |path| {
+                assert_eq!(observed.insert(path.to_owned()), true);
+                assert_ne!(path, "guide/.env.synthetic");
+                Some(12)
+            }).unwrap();
+            let view = decode(&wire);
+            let tree = if mode == Resource::Tree { &view } else { &view["tree"] };
+            assert_eq!(tree["files"], expected);
+            assert_eq!(tree["complete"], false);
         }
     }
 

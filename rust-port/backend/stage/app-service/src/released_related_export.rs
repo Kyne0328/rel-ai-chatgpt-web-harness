@@ -21,7 +21,7 @@ pub(crate) fn tool(base: Value) -> Value {
 pub(crate) fn typescript_tool(base: Value) -> Value {
     related_tool(
         base,
-        "related: locate a plain exported function with explicit primitive TypeScript types in a first-line or bounded multiline header (async functions require a literal Promise of a primitive or void return annotation), a first-line const arrow function with the same explicit primitive types, an explicitly typed integer or boolean const, or a bounded plain enum, and its matching named import from the exact sibling .ts file, either on the first line or in one bounded multiline statement with at most four one-per-line value names. A first-line named default function with the same explicit types and an exact same-name default import is also supported. For named value declarations, a first-line namespace import followed by one direct member reference in a const initializer reports the member reference location only. A first-line exported primitive type alias or a bounded plain interface with primitive fields also supports an exact first-line named type-only import, including an explicitly type-only name in a list of up to four type or value bindings. A first-line plain exported class and its exact named value import are also supported. Conventional capitalized names are supported for classes and interfaces. Returns only the two file and line locations, without signatures, snippets, module resolution, or execution.",
+        "related: locate a plain exported function with explicit primitive TypeScript types in a first-line or bounded multiline header (async functions require a literal Promise of a primitive or void return annotation), a first-line const arrow function with the same explicit primitive types, an explicitly typed integer or boolean const, or a bounded plain enum, and its matching named import from the exact sibling .ts file, either on the first line or in one bounded multiline statement with at most four one-per-line value names. A first-line named default function with the same explicit types and an exact same-name default import is also supported. For named value declarations, a first-line namespace import followed by one direct member reference in a const initializer reports the member reference location only. A first-line exported primitive type alias or a bounded plain interface with primitive fields also supports an exact first-line named type-only import, including an explicitly type-only name in a list of up to four type or value bindings. A first-line explicitly typed function with a lower-camel-case name also supports its exact named value import. A first-line plain exported class and its exact named value import are also supported. Conventional capitalized names are supported for classes and interfaces. Returns only the two file and line locations, without signatures, snippets, module resolution, or execution.",
         true,
     )
 }
@@ -58,6 +58,21 @@ fn query(name: &str) -> bool {
         && name
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+}
+
+// Lower-camel-case exported functions use the same exact, bounded typed
+// header and named value import checks. This does not admit indirect names.
+fn typescript_camel_function_import_line(
+    declaration: &[u8], importer: &[u8], target_leaf: &str, symbol: &str,
+) -> Option<u32> {
+    if !typescript_capitalized_related_query(symbol)
+        || !symbol.as_bytes()[0].is_ascii_lowercase()
+        || !symbol.bytes().any(|b| b.is_ascii_uppercase())
+        || typescript_function_header(declaration, symbol).is_none()
+    {
+        return None;
+    }
+    typescript_named_value_import_line(importer, target_leaf, symbol)
 }
 
 fn typescript_capitalized_related_query(name: &str) -> bool {
@@ -717,6 +732,7 @@ pub(crate) fn call(
                 .then(|| typescript_import_line(&b_prefix, pair::names(a).1, symbol)).flatten()
                 .or_else(|| query(symbol).then(|| typescript_default_function_import_line(a_header, b_header, pair::names(a).1, symbol)).flatten())
                 .or_else(|| query(symbol).then(|| typescript_primitive_alias_import_line(a_header, b_header, pair::names(a).1, symbol)).flatten())
+                .or_else(|| typescript_camel_function_import_line(a_header, &b_prefix, pair::names(a).1, symbol))
                 .or_else(|| typescript_class_import_line(a_header, &b_prefix, pair::names(a).1, symbol))
                 .or_else(|| typescript_interface_import_line(&a_prefix, b_header, pair::names(a).1, symbol)),
             (query(symbol) && (typescript_declaration_header(b_header, symbol) || typescript_multiline_export(&b_prefix, symbol)
@@ -724,6 +740,7 @@ pub(crate) fn call(
                 .then(|| typescript_import_line(&a_prefix, pair::names(b).1, symbol)).flatten()
                 .or_else(|| query(symbol).then(|| typescript_default_function_import_line(b_header, a_header, pair::names(b).1, symbol)).flatten())
                 .or_else(|| query(symbol).then(|| typescript_primitive_alias_import_line(b_header, a_header, pair::names(b).1, symbol)).flatten())
+                .or_else(|| typescript_camel_function_import_line(b_header, &a_prefix, pair::names(b).1, symbol))
                 .or_else(|| typescript_class_import_line(b_header, &a_prefix, pair::names(b).1, symbol))
                 .or_else(|| typescript_interface_import_line(&b_prefix, a_header, pair::names(b).1, symbol)),
         ) {
@@ -904,6 +921,29 @@ mod tests {
             "export async function pigment(\n  colour: number\n): Promise<Color> {",
         ] {
             assert!(!typescript_multiline_export(text.as_bytes(), "pigment"), "{text}");
+        }
+    }
+
+    #[test]
+    fn ts_camel_function_is_exact_static_named_value_only() {
+        let name = "formatColor";
+        let header = b"export function formatColor(shade: number): string {";
+        let other = b"import { formatColor as draw } from './palette.ts';";
+        assert_eq!(typescript_camel_function_import_line(header,other,"palette.ts",name),Some(1));
+        for bad in ["draw","formatcolor","FormatColor","format_Color"] {
+            assert_eq!(typescript_camel_function_import_line(header,other,"palette.ts",bad),None);
+        }
+        for bad in [
+            &b"import { formatColor } from './other.ts';"[..],
+            b"import type { formatColor } from './palette.ts';",
+            b"import * as Palette from './palette.ts';\nconst local = Palette.formatColor;",
+            b"import formatColor from './palette.ts';",
+        ] {
+            assert_eq!(typescript_camel_function_import_line(header,bad,"palette.ts",name),None);
+        }
+        for bad in [&b"export const formatColor = 3;"[..], b"export function formatColor<T>(x: T): T {",
+                    b"function formatColor(n: number): number {",b"export function formatColor(n) {"] {
+            assert_eq!(typescript_camel_function_import_line(bad,other,"palette.ts",name),None);
         }
     }
 

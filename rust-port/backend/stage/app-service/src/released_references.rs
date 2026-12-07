@@ -565,6 +565,31 @@ impl Inspect<'_> {
                 }
                 self.expression(operand, depth + 1)?;
             }
+            // Trace observes each written call site once, regardless of whether
+            // a loop ever executes. Do not resolve predicates or follow flow.
+            Expr::While(loop_expr) if self.mode == ObservationMode::LocalTrace
+                && self.selected_parameter.is_none()
+                && loop_expr.attrs.is_empty()
+                && loop_expr.label.is_none() =>
+            {
+                let is_plain_call = |expr: &Expr| matches!(expr, Expr::Call(call)
+                    if call.attrs.is_empty() && call.args.is_empty()
+                        && matches!(call.func.as_ref(), Expr::Path(p) if p.attrs.is_empty()
+                            && p.qself.is_none() && simple_ident(&p.path).is_some()));
+                if !is_plain_call(&loop_expr.cond)
+                    || !(1..=4).contains(&loop_expr.body.stmts.len())
+                {
+                    return None;
+                }
+                self.expression(&loop_expr.cond, depth + 1)?;
+                for stmt in &loop_expr.body.stmts {
+                    let Stmt::Expr(expr, Some(_)) = stmt else { return None };
+                    if !is_plain_call(expr) {
+                        return None;
+                    }
+                    self.expression(expr, depth + 1)?;
+                }
+            }
             Expr::If(branch)
                 if matches!(self.mode, ObservationMode::LocalDefinition | ObservationMode::LocalReferences)
                     && branch.attrs.is_empty() =>
