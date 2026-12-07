@@ -28,12 +28,36 @@ permissions:
 
 jobs:
   macos-disk-image-candidate:
+    name: macOS disk image (${{ matrix.machine }})
     if: github.ref == 'refs/heads/rust-port'
-    runs-on: macos-15
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            machine: arm64
+            rust_host: aarch64-apple-darwin
+          - runner: macos-15-intel
+            machine: x86_64
+            rust_host: x86_64-apple-darwin
     env:
       npm_config_update_notifier: 'false'
+      EXPECTED_MACHINE: ${{ matrix.machine }}
+      RUST_HOST: ${{ matrix.rust_host }}
     steps:
+      - name: Confirm the native macOS runner architecture
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual=$(/usr/bin/uname -m)
+          translated=$(/usr/sbin/sysctl -n sysctl.proc_translated 2>/dev/null || true)
+          if [[ "$actual" != "$EXPECTED_MACHINE" || "$translated" == 1 ]]; then
+            printf 'Expected native %s runner, got %s (translated=%s).\n' \
+              "$EXPECTED_MACHINE" "$actual" "${translated:-no}" >&2
+            exit 1
+          fi
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
@@ -49,9 +73,11 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
           npm run build:frontend
           node scripts/prepare-native-dashboard.mjs
-          rustup toolchain install 1.95.0 --profile minimal
+          toolchain="1.95.0-$RUST_HOST"
+          rustup toolchain install "$toolchain" --profile minimal
+          rustc "+$toolchain" -vV | grep -Fx "host: $RUST_HOST"
           export CARGO_TARGET_DIR="$RUNNER_TEMP/relai-native-macos-package-target"
-          cargo +1.95.0 build --locked --release --manifest-path crates/relai-desktop/Cargo.toml \
+          cargo "+$toolchain" build --locked --release --manifest-path crates/relai-desktop/Cargo.toml \
             --no-default-features --features custom-protocol
       - name: Inspect exact production Mach-O and validate the local disk image
         shell: bash
