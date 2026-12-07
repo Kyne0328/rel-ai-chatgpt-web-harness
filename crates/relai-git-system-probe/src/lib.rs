@@ -1,6 +1,9 @@
-//! Fixed, machine-local Git version observation. Neither the executable nor
-//! arguments, environment, workspace and cwd are caller-controlled.
-//! Run on a blocking worker. No process is started on unsupported platforms.
+//! Machine-local Git observations. The fixed version check accepts no caller
+//! inputs; the worktree metadata observer instead requires an independently
+//! authorized project root and never starts a process.
+
+/// Descriptor-only Git layout and branch-label observations.
+pub mod worktree;
 
 #[cfg(all(
     target_os = "linux",

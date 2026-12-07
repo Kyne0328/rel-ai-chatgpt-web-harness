@@ -308,7 +308,10 @@ impl Overview {
                     remaining_heads -= 1;
                     // Pass the configured spelling, not the canonicalized
                     // target: an aliased/symlink root must remain unverified.
-                    super::diagnostics_worktree::display_branch(path)
+                    #[cfg(target_os = "linux")]
+                    { relai_git_system_probe::worktree::display_branch(path) }
+                    #[cfg(not(target_os = "linux"))]
+                    { None }
                 } else {
                     None
                 };

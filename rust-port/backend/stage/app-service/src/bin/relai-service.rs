@@ -99,10 +99,6 @@ mod rfm1;
 #[path = "../release_dashboard/rotating_browse.rs"]
 mod rotating_browse;
 
-#[cfg(unix)]
-#[path = "../release_dashboard/diagnostics_worktree.rs"]
-mod diagnostics_worktree;
-
 #[cfg(target_os = "linux")]
 #[path = "../release_dashboard/project_preflight.rs"]
 mod project_preflight;

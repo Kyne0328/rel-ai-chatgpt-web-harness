@@ -7,7 +7,7 @@ use super::health::LocalHealth;
 #[path = "diagnostics_terminal.rs"]
 mod diagnostics_terminal;
 #[cfg(target_os = "linux")]
-use super::diagnostics_worktree;
+use relai_git_system_probe::worktree as diagnostics_worktree;
 #[cfg(target_os = "linux")]
 static WORKTREE_CHECKS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 use serde_json::{Value, json};

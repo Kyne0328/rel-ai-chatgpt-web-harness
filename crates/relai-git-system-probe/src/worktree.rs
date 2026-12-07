@@ -2,7 +2,7 @@
 //! Caller must already have authorized this exact root. False means inconclusive.
 //! No Git process, discovery, hooks, ref resolution, or repository-supplied paths.
 #[cfg(target_os = "linux")]
-pub(super) fn probe(root: &std::path::Path) -> bool {
+pub fn probe(root: &std::path::Path) -> bool {
     #[cfg(target_os = "linux")]
     {
         linux::verify(root).unwrap_or(false)
@@ -17,7 +17,7 @@ pub(super) fn probe(root: &std::path::Path) -> bool {
 /// The stock Projects view may show a bounded branch label for an already
 /// configured exact root. This does not read a ref, config, index, worktree
 /// file or dirty state, or confer any repository action.
-pub(super) fn display_branch(root: &std::path::Path) -> Option<String> {
+pub fn display_branch(root: &std::path::Path) -> Option<String> {
     #[cfg(target_os = "linux")]
     {
         linux::display_branch(root)
