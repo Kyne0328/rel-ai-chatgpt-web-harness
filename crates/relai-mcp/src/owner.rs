@@ -1,9 +1,13 @@
 //! Owner-provided startup config and finite grants. Nothing here sees a
 //! request; configured workspace membership alone grants no read authority.
-use crate::{MAX_FRAME, workspace};
+use crate::MAX_FRAME;
+#[cfg(target_os = "linux")]
+use crate::workspace;
 use relai_read_action::ReadGrant;
 use serde_json::Value;
-use std::{env, io::Read, path::Path};
+use std::{env, path::Path};
+#[cfg(target_os = "linux")]
+use std::io::Read;
 
 pub fn load_config_and_read_grant(
     path: &Path,
@@ -11,8 +15,15 @@ pub fn load_config_and_read_grant(
     if !path.is_absolute() {
         return Err("The explicit configuration path must be absolute".into());
     }
-    let file = std::fs::File::open(path)?;
-    let data: Value = serde_json::from_reader(file.take(MAX_FRAME))?;
+    #[cfg(target_os = "linux")]
+    let data: Value = serde_json::from_reader(std::fs::File::open(path)?.take(MAX_FRAME))?;
+    #[cfg(windows)]
+    let data = relai_config_domain::ConfigLocation::from_parts(
+        env::home_dir().ok_or("Home directory unavailable")?,
+        env::current_dir()?,
+        Some(path.as_os_str().to_owned()),
+        None,
+    )?.read_owned_windows_primary(MAX_FRAME)?;
     let cfg = relai_config_domain::config::normalize(
         &data,
         &env::home_dir().ok_or("Home directory unavailable")?,
@@ -37,6 +48,7 @@ pub fn load_config_and_read_grant(
     Ok((cfg, grant))
 }
 
+#[cfg(target_os = "linux")]
 fn configured_workspace_spellings<'a>(
     cfg: &'a Value,
     selected: &'a workspace::Workspace,
@@ -65,6 +77,7 @@ fn configured_workspace_spellings<'a>(
     [canonical, original]
 }
 
+#[cfg(target_os = "linux")]
 pub fn configured_grant(
     cfg: &Value,
     alias: &str,
@@ -113,6 +126,28 @@ pub fn configured_grant(
         exclusions,
     )?;
     Ok(grant.with_owned_workspace_spellings(configured_workspace_spellings(cfg, &ws)))
+}
+
+#[cfg(windows)]
+pub fn configured_grant(
+    cfg: &Value,
+    alias: &str,
+    paths: Vec<String>,
+    directories: Vec<String>,
+) -> Result<ReadGrant, &'static str> {
+    if !directories.is_empty() {
+        return Err("Windows local Read supports only exact file grants.");
+    }
+    let raw = cfg["workspaces"].get(alias).and_then(|item| item["path"].as_str())
+        .ok_or("Grant workspace unavailable.")?;
+    if Path::new(raw).components().any(|part| part == std::path::Component::ParentDir) {
+        return Err("Grant workspace unavailable.");
+    }
+    // Do not canonicalize the configured spelling: the pinned tree rejects
+    // reparse points itself instead of letting a resolver follow them first.
+    let root = relai_config_domain::workspace_root(raw, "Configured project")
+        .map_err(|_| "Grant workspace unavailable.")?;
+    ReadGrant::new(alias, &root, paths)
 }
 
 #[cfg(all(test, target_os = "linux"))]

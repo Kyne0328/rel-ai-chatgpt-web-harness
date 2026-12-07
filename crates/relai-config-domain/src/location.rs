@@ -20,6 +20,8 @@ mod doctor;
 pub use doctor::ConfiguredProjectNames;
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+pub use windows::PinnedWindowsDirectory;
 
 #[derive(Clone)]
 pub struct ConfigLocation {

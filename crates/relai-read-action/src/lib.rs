@@ -80,6 +80,8 @@ pub struct ReadGrant {
     paths: BTreeSet<String>,
     #[cfg(target_os = "linux")]
     root: std::fs::File,
+    #[cfg(windows)]
+    windows_root: relai_config_domain::PinnedWindowsDirectory,
     #[cfg(target_os = "linux")]
     workspace_selectors: workspace_selector::OwnerWorkspaceSelectors,
     #[cfg(target_os = "linux")]
@@ -191,10 +193,36 @@ impl ReadGrant {
                 root,
             })
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
         {
-            Err("The read grant is only supported on Linux.")
+            if !configured_sources.is_empty() || !qualified.is_empty() || set.is_empty()
+                || !eligible_resource_alias(alias) || !set.iter().all(|p| handler::ordinary(p))
+            {
+                return Err("Windows requires an exact workspace alias and explicitly granted ordinary files.");
+            }
+            let windows_root = relai_config_domain::PinnedWindowsDirectory::pin(configured_root)
+                .map_err(|_| "Grant workspace unavailable.")?;
+            Ok(Self { alias: alias.into(), paths: set, windows_root })
         }
+        #[cfg(not(any(target_os = "linux", windows)))]
+        {
+            Err("The read grant is unsupported on this platform.")
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn windows_stdio_tool(&self) -> Value {
+        // The common parser's file-only shape has no directory, resource or
+        // spill fields. This is local stdio and does not invoke a connector.
+        handler::tool(true)
+    }
+
+    #[cfg(windows)]
+    pub fn call_windows_stdio(&self, args: &serde_json::Map<String, Value>) -> Result<Value, &'static str> {
+        handler::call(args, &self.alias, &self.paths, true, |path| {
+            let selected = self.paths.get(path).ok_or(REFUSED)?;
+            self.windows_root.read(selected, MAX_TEXT_PER_CALL as u64).map_err(|_| REFUSED)
+        })
     }
     #[cfg(target_os = "linux")]
     fn labels(&self, connector: bool) -> &BTreeSet<String> {

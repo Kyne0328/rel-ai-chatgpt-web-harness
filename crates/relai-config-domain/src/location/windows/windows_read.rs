@@ -1,0 +1,129 @@
+//! Shared bounded file reads over the same anchored NTFS handles as Doctor.
+use super::{Directory, component, identity, invalid_path, nt_open, nt_open_with_sharing, stamp};
+use std::{
+    ffi::OsStr,
+    fs::File,
+    io::{self, Read},
+    os::windows::io::{AsRawHandle, OwnedHandle},
+    path::{Path, PathBuf},
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_READ_DATA, FILE_TRAVERSE, GetFinalPathNameByHandleW, VOLUME_NAME_NT,
+};
+
+const MAX_COMPONENTS: usize = 128;
+const MAX_READ_BYTES: u64 = 96 * 1024;
+
+pub struct PinnedWindowsDirectory {
+    owner_path: PathBuf,
+    root: OwnedHandle,
+}
+
+impl PinnedWindowsDirectory {
+    /// Pin an already-selected local workspace; this does not grant names.
+    pub fn pin(configured: &Path) -> io::Result<Self> {
+        if !configured.is_absolute() {
+            return Err(invalid_path());
+        }
+        // Inspect the owner-provided path directly, without canonicalizing
+        // away a junction. The short-lived traverse pins directory names.
+        let checked = Directory::open(configured, false)?;
+        let leaf = configured.file_name().ok_or_else(invalid_path)?;
+        let dir = checked
+            .0
+            .get(checked.0.len().checked_sub(2).ok_or_else(invalid_path)?)
+            .ok_or_else(invalid_path)?;
+        let units = component(leaf)?;
+        let root = nt_open_with_sharing(Some(dir), units.clone(), true, FILE_TRAVERSE, true)?;
+        if identity(checked.leaf())? != identity(&root)? || !named_as(&root, &units)? {
+            return Err(invalid_path());
+        }
+        Ok(Self {
+            owner_path: configured.to_owned(),
+            root,
+        })
+    }
+
+    /// Read only a caller-verified granted label. Never open absolute paths,
+    /// names via the working directory, named streams or short-name aliases.
+    pub fn read(&self, granted: &str, limit: u64) -> io::Result<Vec<u8>> {
+        if granted.len() > 4096 || !(1..=MAX_READ_BYTES).contains(&limit) {
+            return Err(invalid_path());
+        }
+        let parts = granted
+            .split('/')
+            .map(|name| {
+                if matches!(name, "." | "..") {
+                    return Err(invalid_path());
+                }
+                component(OsStr::new(name))
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        if !(1..=MAX_COMPONENTS).contains(&parts.len()) {
+            return Err(invalid_path());
+        }
+        let anchor = Directory::open(&self.owner_path, false)?;
+        if identity(anchor.leaf())? != identity(&self.root)? {
+            return Err(invalid_path());
+        }
+        let mut pins = Vec::new();
+        for dir in &parts[..parts.len() - 1] {
+            let parent = pins.last().unwrap_or_else(|| anchor.leaf());
+            let opened = nt_open(Some(parent), dir.clone(), true, FILE_TRAVERSE)?;
+            if !named_as(&opened, dir)? {
+                return Err(invalid_path());
+            }
+            pins.push(opened);
+        }
+        let parent = pins.last().unwrap_or_else(|| anchor.leaf());
+        let leaf = parts.last().expect("nonempty checked");
+        let open = || -> io::Result<OwnedHandle> {
+            let file = nt_open(Some(parent), leaf.clone(), false, FILE_READ_DATA)?;
+            if !named_as(&file, leaf)? {
+                return Err(invalid_path());
+            }
+            Ok(file)
+        };
+        let handle = open()?;
+        let expected = stamp(&handle)?;
+        if expected.4 as u64 > limit {
+            return Err(io::Error::other("File exceeds the ordinary Read limit."));
+        }
+        let mut file = File::from(handle);
+        let mut bytes = Vec::new();
+        (&mut file).take(limit + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > limit
+            || bytes.len() as i64 != expected.4
+            || stamp(&file)? != expected
+            || stamp(&open()?)? != expected
+        {
+            return Err(io::Error::other("File changed during Read."));
+        }
+        // Detect remapped drives and replacement of the original workspace path
+        // before returning bytes. The request never controls this path.
+        if Directory::open(&self.owner_path, false)?.identities()? != anchor.identities()? {
+            return Err(invalid_path());
+        }
+        Ok(bytes)
+    }
+}
+
+fn named_as(handle: &OwnedHandle, expected: &[u16]) -> io::Result<bool> {
+    // The labels and traversal depth are already bounded; never allocate an OS
+    // requested arbitrary length or accept a short-name alias on truncation.
+    let mut buf = vec![0_u16; 32768];
+    // SAFETY: live file handle, fixed writable buffer and standard NT normalized
+    // name output. This obtains metadata; it does not reopen the written name.
+    let len = unsafe {
+        GetFinalPathNameByHandleW(
+            handle.as_raw_handle(),
+            buf.as_mut_ptr(),
+            buf.len() as u32,
+            VOLUME_NAME_NT,
+        )
+    } as usize;
+    if len == 0 || len >= buf.len() {
+        return Err(invalid_path());
+    }
+    Ok(buf[..len].rsplit(|unit| *unit == 92).next() == Some(expected))
+}

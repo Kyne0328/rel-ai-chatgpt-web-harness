@@ -649,7 +649,7 @@ fn reply(payload: Value, failed: bool) -> Value {
     json!({"content":[{"type":"text","text":text}],"structuredContent":payload,"isError":failed})
 }
 
-#[cfg(test)]
+#[cfg(any(test, windows))]
 pub(crate) fn call(
     args: &Map<String, Value>,
     workspace: &str,

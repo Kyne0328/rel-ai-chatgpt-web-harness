@@ -6,14 +6,15 @@ connection dispatcher, and checked framing. Read and bounded Snapshot are
 ownership slices of this standalone service. Its remaining MCP families use
 their existing application implementations.
 
-Build and run on Linux with the repository Rust toolchain:
+Build with the repository Rust toolchain. Run the executable as shown (use the
+`relai-mcp.exe` suffix on Windows):
 
 ```sh
 cargo build --locked --release --manifest-path crates/relai-mcp/Cargo.toml
 crates/relai-mcp/target/release/relai-mcp --stdio --config <absolute-config-path>
 ```
 
-Without grants this process offers workspace metadata only. An owner can
+Without grants this process offers no file access (Linux can still show workspace metadata). An owner can
 select one configured workspace with `REL_AI_MCP_READ_WORKSPACE` and supply
 an exact JSON list of permitted paths with `REL_AI_MCP_READ_PATHS`, a separate
 exact directory list with `REL_AI_MCP_READ_DIRECTORIES`, or both. Neither
@@ -21,16 +22,21 @@ configuration membership nor an MCP request grants access. There is no SQL
 task attachment, network listener, connector, write, shell, or fallback.
 The process owns bounded ordinary file reads and directory listings, named
 granted project skills, and per-connection exact resources through the
-canonical `relai-read-action` crate. Snapshot inventories only the same
+canonical `relai-read-action` crate. On Linux, Snapshot inventories only the same
 explicit primary file grants. It does not scan paths, resolve skills,
 use secondary/directory grants, or inspect Git. A local call can include
 only the previously supported exact granted top-level Cargo.toml/go.mod
 contents. Snapshot does not create any grant.
 
+On Windows, this route uses only owner-controlled local NTFS setup with an
+exact configured alias and explicit ordinary files. It rejects reparse
+points, directory grants, path-style workspace selectors and resource
+requests, and reads at most 96 KiB per file before rendering text.
+
 This executable isn't the installed Node launcher yet. It doesn't claim
-whole-action parity with the installed product, Windows support, or the
+whole-action parity with the installed product or the
 other MCP families. Matching Linux smoke entry points are
 `rust-port/backend/tests/backend-smoke.py` and
 `rust-port/backend/tests/backend-granted-read-smoke.py` (give either the
-path to the built service). `rust-port/backend/tests/backend-snapshot-smoke.py
---canonical-boundary` verifies Snapshot and its exact-grant refusals.
+path to the built service). The Linux Snapshot gate is
+`rust-port/backend/tests/backend-snapshot-smoke.py --canonical-boundary`.

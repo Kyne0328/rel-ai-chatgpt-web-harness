@@ -1,10 +1,13 @@
 //! The normal local Read MCP connection. Borrowed startup grants bind the
 //! artifact ledger for this connection's lifetime. An embedding host may
 //! dispatch only its separate non-Read families after this layer admits wire.
-use crate::{complete, error, released_stdio_discovery_revision, validate_stdio, workspaces};
+use crate::{complete, error, released_stdio_discovery_revision, validate_stdio};
+#[cfg(target_os = "linux")]
+use crate::workspaces;
+use relai_read_action::{NAME as READ, ReadGrant};
+#[cfg(target_os = "linux")]
 use relai_read_action::{
-    ARTIFACT_PREFIX as PREFIX, ARTIFACT_UNAVAILABLE as FAILURE, NAME as READ, ReadGrant,
-    StdioReadSession,
+    ARTIFACT_PREFIX as PREFIX, ARTIFACT_UNAVAILABLE as FAILURE, StdioReadSession,
 };
 use serde_json::{Value, json};
 
@@ -124,6 +127,7 @@ fn annotate_refused_opening_discovery_version(
 /// belongs to the shared read grant, HTTP connector, or request client metadata.
 pub struct ReadConnection<'a> {
     grant: Option<&'a ReadGrant>,
+    #[cfg(target_os = "linux")]
     reads: Option<StdioReadSession<'a>>,
     modern_admitted: bool,
 }
@@ -132,6 +136,7 @@ impl<'a> ReadConnection<'a> {
     pub fn new(grant: Option<&'a ReadGrant>) -> Self {
         Self {
             grant,
+            #[cfg(target_os = "linux")]
             reads: grant.map(StdioReadSession::new),
             modern_admitted: false,
         }
@@ -169,7 +174,25 @@ impl<'a> ReadConnection<'a> {
             self.modern_admitted = true;
         }
         let params = &message["params"];
-        let result = match message["method"].as_str() {
+        let result: Option<Value> = match message["method"].as_str() {
+            #[cfg(windows)]
+            Some("tools/call") if params["name"] == READ => {
+                let unavailable = "No exact file read grant is available.";
+                if !valid_params(params, &["name", "arguments"]) {
+                    return Some(error(id, -32602, unavailable, None));
+                }
+                let Some(grant) = self.grant else {
+                    return Some(error(id, -32602, unavailable, None));
+                };
+                let Some(args) = params["arguments"].as_object() else {
+                    return Some(error(id, -32602, "Tool arguments must be an object.", None));
+                };
+                return Some(match grant.call_windows_stdio(args) {
+                    Ok(body) => complete(id, body, true),
+                    Err(problem) => error(id, -32602, problem, None),
+                });
+            }
+            #[cfg(target_os = "linux")]
             Some("tools/call") if params["name"] == READ => {
                 let args = params["arguments"].as_object();
                 let skill = args.is_some_and(|args| args.contains_key("skill"));
@@ -211,6 +234,7 @@ impl<'a> ReadConnection<'a> {
                     Err(problem) => return Some(error(id, -32602, problem, None)),
                 }
             }
+            #[cfg(target_os = "linux")]
             Some("resources/read")
                 if params["uri"]
                     .as_str()
@@ -228,6 +252,7 @@ impl<'a> ReadConnection<'a> {
                     Err(problem) => return Some(error(id, -32602, problem, None)),
                 }
             }
+            #[cfg(target_os = "linux")]
             Some("resources/templates/list")
                 if self
                     .reads
@@ -251,6 +276,7 @@ impl<'a> ReadConnection<'a> {
             Some("resources/templates/list") if valid_template_params(params) => {
                 Some(json!({"resourceTemplates":[]}))
             }
+            #[cfg(target_os = "linux")]
             Some("tools/list") => {
                 let mut previous = host(id).unwrap_or_else(|| self.base(message, cfg, id));
                 if let Some(reads) = self.reads.as_ref()
@@ -266,14 +292,21 @@ impl<'a> ReadConnection<'a> {
         };
         Some(match result {
             Some(value) => complete(id, value, true),
+            #[cfg(target_os = "linux")]
             None => error(id, -32602, FAILURE, None),
+            #[cfg(windows)]
+            None => error(id, -32602, "Resource not found.", None),
         })
     }
     fn base(&self, message: &Value, cfg: &Value, id: &Value) -> Value {
+        #[cfg(windows)]
+        let _ = cfg;
         let body = match message["method"].as_str() {
             Some("server/discover") => {
                 let mut capabilities = json!({"resources":{"listChanged":false},
                     "experimental":{"relai":released_stdio_discovery_revision(self.grant.is_none())}});
+                #[cfg(windows)]
+                capabilities.as_object_mut().expect("capabilities object").remove("resources");
                 if self.grant.is_some() {
                     capabilities["tools"] = json!({"listChanged":false});
                 }
@@ -284,7 +317,10 @@ impl<'a> ReadConnection<'a> {
                 let rows = self
                     .grant
                     .map(|grant| {
+                        #[cfg(target_os = "linux")]
                         let mut tool = grant.file_tool(false);
+                        #[cfg(windows)]
+                        let mut tool = grant.windows_stdio_tool();
                         tool["_meta"]["openai/toolInvocation/invoking"] =
                             json!("Reading repository…");
                         tool["_meta"]["openai/toolInvocation/invoked"] = json!("Repository read");
@@ -297,7 +333,13 @@ impl<'a> ReadConnection<'a> {
                     .unwrap_or_default();
                 json!({"tools":rows})
             }
+            #[cfg(windows)]
+            Some("resources/list") => json!({"resources":[]}),
+            #[cfg(windows)]
+            Some("resources/read") => return error(id, -32602, "Resource not found.", None),
+            #[cfg(target_os = "linux")]
             Some("resources/list") => json!({"resources":[workspaces::resource()]}),
+            #[cfg(target_os = "linux")]
             Some("resources/read") => {
                 let Some(uri) = message["params"]["uri"].as_str() else {
                     return error(id, -32602, "Resource URI must be a string.", None);
@@ -485,6 +527,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn no_grant_never_returns_a_contents_block() {
         let workspace = json!({});

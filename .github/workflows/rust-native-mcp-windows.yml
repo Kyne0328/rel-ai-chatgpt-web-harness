@@ -1,0 +1,33 @@
+name: Rust MCP Windows exact-file Read
+
+on:
+  push:
+    branches:
+      - rust-port
+    paths:
+      - '.github/workflows/rust-native-mcp-windows.yml'
+      - 'crates/relai-mcp/**'
+      - 'crates/relai-read-action/**'
+      - 'crates/relai-ordinary-read/**'
+      - 'crates/relai-config-domain/**'
+      - 'scripts/with-windows-fixture-owner.ps1'
+
+permissions:
+  contents: read
+
+jobs:
+  exact-file-read:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Run the Windows synthetic MCP stdio file roundtrip
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'relai-windows-mcp-target'
+          pwsh -NoLogo -NoProfile -NonInteractive -File scripts/with-windows-fixture-owner.ps1 cargo +1.95.0 test --locked --manifest-path crates/relai-mcp/Cargo.toml --test windows_stdio_read
+          exit $LASTEXITCODE

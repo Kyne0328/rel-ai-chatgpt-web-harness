@@ -1,6 +1,8 @@
 //! Read only the configured local NTFS primary. Do not follow reparse points,
 //! use named streams, open remote paths, or fall back to backups or credentials.
 use super::{ConfigLocation, doctor::DirectoryStatus};
+mod windows_read;
+pub use windows_read::PinnedWindowsDirectory;
 use crate::CONFIG_LIMIT;
 use serde_json::Value;
 use std::{
@@ -118,9 +120,19 @@ fn component(name: &OsStr) -> io::Result<Vec<u16>> {
 
 fn nt_open(
     root: Option<&OwnedHandle>,
+    name: Vec<u16>,
+    directory: bool,
+    access: u32,
+) -> io::Result<OwnedHandle> {
+    nt_open_with_sharing(root, name, directory, access, !directory)
+}
+
+fn nt_open_with_sharing(
+    root: Option<&OwnedHandle>,
     mut name: Vec<u16>,
     directory: bool,
     access: u32,
+    share_delete: bool,
 ) -> io::Result<OwnedHandle> {
     let size = u16::try_from(name.len() * 2).map_err(|_| invalid_path())?;
     let name = UNICODE_STRING {
@@ -139,9 +151,9 @@ fn nt_open(
     let mut h: HANDLE = null_mut();
     let mut status = IO_STATUS_BLOCK::default();
     let mut share = FILE_SHARE_READ | FILE_SHARE_WRITE;
-    if !directory {
-        // Let the existing application's atomic replace proceed; verify that the
-        // path still names this file after the observation.
+    if share_delete {
+        // File readers recheck the path after observing data. A persisted
+        // directory witness must not prevent unrelated workspace renames.
         share |= FILE_SHARE_DELETE;
     }
     // SAFETY: pointers refer to live storage, and the only disposition is
@@ -497,6 +509,11 @@ fn existing(
 
 impl Observation {
     pub(super) fn read(location: &ConfigLocation) -> io::Result<Self> {
+        Self::read_bounded(location, CONFIG_LIMIT)
+    }
+
+    fn read_bounded(location: &ConfigLocation, limit: u64) -> io::Result<Self> {
+        let limit = limit.min(CONFIG_LIMIT);
         let path = location.absolute_path();
         // A malformed leaf is not an innocent missing config, even when its
         // parent doesn't exist.
@@ -505,13 +522,13 @@ impl Observation {
         let mut slot = None;
         if let Some(dir) = &directory {
             if let Some((handle, expected)) = existing(location, dir)? {
-                if expected.4 as u64 > CONFIG_LIMIT {
+                if expected.4 as u64 > limit {
                     return Err(io::Error::other("Configuration is too large."));
                 }
                 let mut file = File::from(handle);
                 let mut bytes = Vec::new();
-                (&mut file).take(CONFIG_LIMIT + 1).read_to_end(&mut bytes)?;
-                if bytes.len() as u64 > CONFIG_LIMIT
+                (&mut file).take(limit + 1).read_to_end(&mut bytes)?;
+                if bytes.len() as u64 > limit
                     || bytes.len() as i64 != expected.4
                     || stamp(&file)? != expected
                 {
@@ -547,6 +564,17 @@ impl Observation {
             }
             _ => Err(changed()),
         }
+    }
+}
+
+impl ConfigLocation {
+    /// Read the explicitly configured Windows primary only after the same
+    /// owner, ACL, reparse, and stable-identity checks used by Doctor.
+    pub fn read_owned_windows_primary(&self, limit: u64) -> io::Result<Value> {
+        let observed = Observation::read_bounded(self, limit)?;
+        observed.verify(self)?;
+        observed.slot.map(|slot| slot.raw)
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
     }
 }
 
