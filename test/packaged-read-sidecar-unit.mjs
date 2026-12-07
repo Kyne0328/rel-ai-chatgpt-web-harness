@@ -45,6 +45,8 @@ try {
     assert.deepEqual(Object.keys(candidate.nativeRead).sort(),
       ['arch', 'binary', 'platform', 'protocol', 'schemaVersion', 'sha256', 'size']);
     assert.equal(candidate.nativeRead.binary, name);
+    assert.equal(candidate.nativeRead.schemaVersion, 1);
+    assert.equal(candidate.nativeRead.protocol, 2);
     assert.match(candidate.nativeRead.sha256, /^[0-9a-f]{64}$/);
     assert.deepEqual(candidate.files.filter(entry => entry.path.startsWith(archivedPath)).map(entry => entry.path).sort(),
       [`${archivedPath}/manifest.json`, `${archivedPath}/${name}`]);
@@ -53,8 +55,10 @@ try {
     assert.throws(() => verifyPackedReadSidecar(candidate.artifactPath, null), /unexpected native Read/);
     assert.throws(() => verifyPackedReadSidecar(candidate.artifactPath,
       { ...candidate.nativeRead, sha256: '0'.repeat(64) }), /SHA-256 mismatch/);
+    assert.throws(() => verifyPackedReadSidecar(candidate.artifactPath,
+      { ...candidate.nativeRead, protocol: 1 }), /manifest did not match/);
     console.log(JSON.stringify({ nativePack: true, ordinaryPack: true, rejectedSourceArtifact: true,
-      tamperRejected: true, archivedSidecar: candidate.nativeRead,
+      tamperRejected: true, wrongProtocolRejected: true, archivedSidecar: candidate.nativeRead,
       artifactSha256: crypto.createHash('sha256').update(fs.readFileSync(candidate.artifactPath)).digest('hex'),
       installed: false, executedSidecar: false }));
   } else {

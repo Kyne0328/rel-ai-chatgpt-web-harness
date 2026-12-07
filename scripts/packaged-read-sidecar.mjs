@@ -8,6 +8,8 @@ const BINARY = 'relai-mcp-read';
 const TRIPLE = 'x86_64-unknown-linux-gnu';
 const DIRECTORY = path.join('bin', 'relai-native', 'linux-x64');
 const RECORD = 'manifest.json';
+// Version the private pipe contract independently of the archive manifest.
+const HELPER_PROTOCOL = 2;
 const MAX_EXECUTABLE_BYTES = 32 * 1024 * 1024;
 const MAX_BUILD_LOG_BYTES = 4 * 1024 * 1024;
 
@@ -114,7 +116,7 @@ function stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin })
   fs.writeFileSync(path.join(output, BINARY), bytes, { flag: 'wx', mode: 0o755 });
   fs.chmodSync(path.join(output, BINARY), 0o755);
   const record = { schemaVersion: 1, platform: 'linux', arch: 'x64', binary: BINARY,
-    protocol: 1, sha256: sha256(bytes), size: bytes.length };
+    protocol: HELPER_PROTOCOL, sha256: sha256(bytes), size: bytes.length };
   fs.writeFileSync(path.join(output, RECORD), `${JSON.stringify(record)}\n`, { flag: 'wx', mode: 0o644 });
   // npm pack's files allowlist controls package content. Still remove the
   // build output now so nothing can accidentally publish a second copy.

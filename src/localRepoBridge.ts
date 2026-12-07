@@ -144,7 +144,8 @@ async function relaiReadAsync(workspace: BridgeWorkspace, config: BridgeConfig, 
   }
   const request = prepareReadRequest(workspace, config, args, context);
   const native = await readAdmittedNativeOrdinaryFile(workspace, config, args, request, context,
-    (leaf: string) => resolveWorkspaceSourcePath(workspace, leaf, { operation: 'read' }));
+    (file: string) => resolveWorkspaceSourcePath(workspace, file, { operation: 'read' }),
+    (file: string, text: string) => readGuidanceFields(request.guidanceMode, file, text));
   if (native) return collectReadResults(workspace, [native]);
   const results = await mapWithConcurrency(request.paths, READ_IO_CONCURRENCY, (requested, index) => readSingleItemAsync(
     workspace,

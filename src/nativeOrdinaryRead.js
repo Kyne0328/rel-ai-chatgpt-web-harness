@@ -9,7 +9,8 @@ import { classifySensitivePath } from './safety.js';
 import { principalKind } from './mcp/principal.ts';
 import { PRINCIPAL_KIND } from './mcp/contracts.ts';
 
-const VERSION = 1;
+const VERSION = 2;
+const MANIFEST_SCHEMA_VERSION = 1;
 const PROC_ROOT = '/proc/self/fd';
 const PROC_FDINFO = '/proc/self/fdinfo';
 const MAX_DEPTH = 8;
@@ -19,6 +20,7 @@ const BINARY = path.join(BASE, 'relai-mcp-read');
 const MANIFEST = path.join(BASE, 'manifest.json');
 const MAX_BINARY = 32 * 1024 * 1024;
 const MAX_FILE = 96 * 1024;
+const MAX_WHOLE_BYTES = 16 * 1024;
 const MAX_OUTPUT = 128 * 1024;
 const MAX_MANIFEST = 4096;
 const MAX_ACTIVE = 4;
@@ -90,7 +92,7 @@ function pinPackageAtStartup() {
       || !sameFile(manifest, fs.lstatSync(MANIFEST, statOptions))) throw generic();
     const record = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(buf.subarray(0, size)));
     const fields = ['schemaVersion', 'platform', 'arch', 'binary', 'protocol', 'sha256', 'size'];
-    if (!exactFields(record, fields) || record.schemaVersion !== VERSION || record.protocol !== VERSION
+    if (!exactFields(record, fields) || record.schemaVersion !== MANIFEST_SCHEMA_VERSION || record.protocol !== VERSION
       || record.platform !== 'linux' || record.arch !== 'x64' || record.binary !== 'relai-mcp-read'
       || !Number.isSafeInteger(record.size) || record.size !== Number(binary.size)
       || typeof record.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(record.sha256)) throw generic();
@@ -165,7 +167,6 @@ function boundedReadShape(workspace, args, request, context) {
     || context.connector !== false || context.transportType !== 'stdio'
     || principalKind(context.principal) !== PRINCIPAL_KIND.STDIO_SESSION
     || workspace.directFilesystem || context.workspaceOverride || request.sessionActive
-    || request.guidanceMode !== 'none' || args.guidanceMode !== 'none'
     || args.asResource !== undefined || args.outputRef !== undefined || args.skill !== undefined
     || args.byteOffset !== undefined || args.ranges !== undefined
     || !Array.isArray(args.paths) || args.paths.length !== 1
@@ -182,11 +183,20 @@ function boundedReadShape(workspace, args, request, context) {
     if (classifySensitivePath(prefix).sensitive) return null;
   }
   const { startLine, endLine, maxBytes } = args;
-  if (![startLine, endLine, maxBytes].every(Number.isSafeInteger)
+  if (startLine === undefined && endLine === undefined) {
+    // A whole-file request keeps the original budget and guidance policy.
+    // The native lane owns only complete small text; a larger body is
+    // excluded before the file descriptor is admitted.
+    if (!Number.isFinite(request.maxBytes) || request.maxBytes < 1000
+      || !['none', 'compact', 'full'].includes(request.guidanceMode)) return null;
+    return { label, parts, whole: true, maxBytes: Math.min(MAX_WHOLE_BYTES, Math.floor(request.maxBytes)) };
+  }
+  if (request.guidanceMode !== 'none' || args.guidanceMode !== 'none'
+    || ![startLine, endLine, maxBytes].every(Number.isSafeInteger)
     || startLine < 1 || endLine < startLine || endLine > 10_000_000
     || endLine - startLine + 1 > 256 || maxBytes < 1000 || maxBytes > 16_384
     || request.maxBytes !== maxBytes) return null;
-  return { label, parts, startLine, endLine, maxBytes };
+  return { label, parts, whole: false, startLine, endLine, maxBytes };
 }
 
 function runHelper(helper, source, request, signal, deadline) {
@@ -232,23 +242,35 @@ function runHelper(helper, source, request, signal, deadline) {
   });
 }
 
-function fileItem(parcel, shape, stat) {
+function fileItem(parcel, shape, stat, readGuidance) {
   if (!exactFields(parcel, ['version', 'receipt']) || parcel.version !== VERSION) throw generic();
   const r = parcel.receipt;
-  if (!exactFields(r, ['sha256','bytes','returnedBytes','lineCount','truncated','lineRange','content'])
+  const fields = ['sha256','bytes','returnedBytes','lineCount','truncated','content'];
+  if (!shape.whole) fields.push('lineRange');
+  if (!exactFields(r, fields)
     || typeof r.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(r.sha256)
     || r.bytes !== Number(stat.size) || !Number.isSafeInteger(r.lineCount) || r.lineCount < 0
     || r.lineCount > r.bytes + 1 || (r.bytes === 0) !== (r.lineCount === 0)
     || !Number.isSafeInteger(r.returnedBytes) || r.returnedBytes < 0 || r.returnedBytes > shape.maxBytes
     || typeof r.truncated !== 'boolean' || typeof r.content !== 'string'
-    || Buffer.byteLength(r.content, 'utf8') !== r.returnedBytes || r.content.includes('\0')
-    || !exactFields(r.lineRange, ['startLine','endLine','totalLines'])
+    || Buffer.byteLength(r.content, 'utf8') !== r.returnedBytes || r.content.includes('\0')) throw generic();
+
+  const common = {
+    type: 'file', path: shape.label, sha256: r.sha256, bytes: r.bytes, returnedBytes: r.returnedBytes,
+    lineCount: r.lineCount, truncated: r.truncated
+  };
+  if (shape.whole) {
+    if (r.truncated || r.returnedBytes !== r.bytes) throw generic();
+    // Only pure legacy presentation runs in JavaScript, over the whole
+    // already returned text. Neither guidance nor validation reopens it.
+    return { ...common, ...readGuidance(shape.label, r.content), content: r.content };
+  }
+  if (!exactFields(r.lineRange, ['startLine','endLine','totalLines'])
     || r.lineRange.startLine !== shape.startLine || r.lineRange.totalLines !== r.lineCount
     || r.lineRange.endLine !== (shape.startLine > r.lineCount ? shape.startLine - 1 : Math.min(shape.endLine, r.lineCount))
     || (shape.startLine > r.lineCount && (r.returnedBytes !== 0 || r.truncated))) throw generic();
   return {
-    type: 'file', path: shape.label, sha256: r.sha256, bytes: r.bytes, returnedBytes: r.returnedBytes,
-    lineCount: r.lineCount, truncated: r.truncated,
+    ...common,
     ...(r.truncated ? { hint: `Content truncated. Re-call relai_read with startLine/endLine (file has ${r.lineCount} lines).` } : {}),
     lineRange: r.lineRange, content: r.content
   };
@@ -331,7 +353,7 @@ async function assertCurrentNamespace(workspace, canonicalRoot, rootBefore, root
 }
 
 /** A null return means excluded before native admission, not native failure. */
-async function readAdmittedNativeOrdinaryFile(workspace, config, args, request, context, resolveAdmittedPath) {
+async function readAdmittedNativeOrdinaryFile(workspace, config, args, request, context, resolveAdmittedPath, readGuidance) {
   const shape = boundedReadShape(workspace, args, request, context);
   // The optional broad direct-filesystem write mode makes configured roots
   // insufficient to rule out package writes. Preserve the legacy reader.
@@ -355,7 +377,7 @@ async function readAdmittedNativeOrdinaryFile(workspace, config, args, request, 
       || safe.absolutePath !== absolute || safe.realPath !== absolute) return null;
     const expected = fs.lstatSync(absolute, statOptions);
     if (expected.isSymbolicLink()) throw generic();
-    if (!regular(expected, MAX_FILE)) return null;
+    if (!regular(expected, shape.whole ? shape.maxBytes : MAX_FILE)) return null;
 
     root = await open(canonicalRoot, PIN | O_DIRECTORY);
     if (!sameDirectory(rootBefore, await root.stat(statOptions))
@@ -375,11 +397,12 @@ async function readAdmittedNativeOrdinaryFile(workspace, config, args, request, 
     helper = await verifyPackagedHelper(config);
     await assertCurrentNamespace(workspace, canonicalRoot, rootBefore, root, dirs, entry, absolute, observed, mount, context);
     const { startLine, endLine, maxBytes } = shape;
-    const parcel = await runHelper(helper, source, { version: VERSION, startLine, endLine, maxBytes },
-      context.signal, Number(context.deadlineAtMs) || 0);
+    const requestFrame = shape.whole ? { version: VERSION, mode: 'whole', maxBytes }
+      : { version: VERSION, startLine, endLine, maxBytes };
+    const parcel = await runHelper(helper, source, requestFrame, context.signal, Number(context.deadlineAtMs) || 0);
     if (!sameFile(observed, await source.stat(statOptions))) throw generic();
     await assertCurrentNamespace(workspace, canonicalRoot, rootBefore, root, dirs, entry, absolute, observed, mount, context);
-    return { item: fileItem(parcel, shape, observed) };
+    return { item: fileItem(parcel, shape, observed, readGuidance) };
   } catch {
     return { skipped: { path: shape.label, reason: generic().message } };
   } finally {

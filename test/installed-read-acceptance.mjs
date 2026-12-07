@@ -46,7 +46,7 @@ if (noNative) {
   assert.equal(digest(fs.readFileSync(helper)), helperSha256, 'installed helper digest mismatch');
   assert.deepEqual(JSON.parse(fs.readFileSync(manifestPath)), {
     schemaVersion:1, platform:'linux', arch:'x64', binary:'relai-mcp-read',
-    protocol:1, sha256:helperSha256, size:Number(helperStat.size),
+    protocol:2, sha256:helperSha256, size:Number(helperStat.size),
   });
 }
 
@@ -63,7 +63,9 @@ try {
     { file:'notes.txt', lines:['first uninterpreted line', 'Installed fixture café 雪', 'last uninterpreted line'] },
     { file:'notes/guides/field/manual/chapter/appendix/examples/section.txt',
       lines:['unselected nested introduction', 'Nested fixture niño 山', 'unselected nested conclusion'] },
-  ].slice(0,noNative ? 1 : 2).map(({ file, lines }) => ({ file, text:lines.join('\r\n') + '\r\n', line:lines[1] + '\r\n' }));
+    { file:'notes/guides/section.txt', lines:['Whole file café 雪', 'Give this note a second line.'], whole:true },
+  ].slice(0,noNative ? 1 : 3).map(({ file, lines, whole }) =>
+    ({ file, text:lines.join('\r\n') + '\r\n', line:lines[1] + '\r\n', whole }));
   for (const { file, text } of cases) {
     const dest = path.join(project, file);
     fs.mkdirSync(path.dirname(dest), { mode:0o700, recursive:true });
@@ -112,16 +114,33 @@ try {
   assert((await rpc(1, 'server/discover')).result?.capabilities?.tools);
   for (const [index, expected] of cases.entries()) {
     const reply = await rpc(index + 2, 'tools/call', { name:'relai_read', arguments:{
-      workspace:'acceptance', paths:[expected.file], startLine:2, endLine:2, maxBytes:1000, guidanceMode:'none',
+      workspace:'acceptance', paths:[expected.file],
+      ...(expected.whole ? {} : { startLine:2, endLine:2, maxBytes:1000, guidanceMode:'none' }),
     } });
     assert(!reply.error && reply.result?.isError === false);
     const result = reply.result.structuredContent;
     assert.equal(result.ok, true);
     assert.deepEqual([result.workspace, result.requestedCount, result.returnedCount, result.skipped], ['acceptance',1,1,[]]);
+    const content = expected.whole ? expected.text : expected.line;
+    const bytes = Buffer.byteLength(expected.text);
+    const wholeReceipt = {
+      lineCount:3,
+      // Golden output from the ordinary local v1.3.0 small-file read.
+      writeGuidance:{
+        recommendedMode:'direct-write', tool:'relai_edit', fallbackMode:'exact-replace', fallbackTool:'relai_edit',
+        alternatives:['exact-replace','apply-update'], fileShape:{ bytes, lineCount:3, extension:'.txt', interpolationMarkers:0 },
+        reasons:['normal-sized file'], useWhen:'Use for complete replacement of this small or normal-sized file.',
+        localizedEdit:{ recommendedMode:'exact-replace', tool:'relai_edit',
+          reason:'Use oldText/newText or replacements when only a small block changes.' },
+        multiFileChange:{ recommendedMode:'apply-update', tool:'relai_edit',
+          reason:'Use relai_edit with updateText (or edits: [...]) when the change spans multiple files.' },
+        next:'Use relai_edit with content for full-file replacement, or exact replacement fields for localized edits.',
+      },
+    };
     assert.deepEqual(result.items, [{
-      type:'file', path:expected.file, sha256:digest(expected.text), bytes:Buffer.byteLength(expected.text),
-      returnedBytes:Buffer.byteLength(expected.line), lineCount:4, truncated:false,
-      lineRange:{ startLine:2, endLine:2, totalLines:4 }, content:expected.line,
+      type:'file', path:expected.file, sha256:digest(expected.text), bytes,
+      returnedBytes:Buffer.byteLength(content), truncated:false, content,
+      ...(expected.whole ? wholeReceipt : { lineCount:4, lineRange:{ startLine:2, endLine:2, totalLines:4 } }),
     }]);
     assert.deepEqual(observations, noNative ? [] : Array(index + 1).fill(true), 'exact installed Rust helper was not observed once for this call');
   }
@@ -131,7 +150,8 @@ try {
   for (const { file, text } of cases) assert.equal(fs.readFileSync(path.join(project, file), 'utf8'), text);
   console.log(JSON.stringify({ status:'pass', scope:'local npm-installed bounded Read only', packageSha256,
     helperSha256, compiledJavaScriptEntrypoint:true, nativeHelperPresent:!noNative,
-    paths:cases.map(row => row.file), sameDefaultStdioProcess:true, liveRustDispatches:observations.length }));
+    paths:cases.map(row => row.file), sameDefaultStdioProcess:true, liveRustDispatches:observations.length,
+    implicitWholeDefaultChecked:!noNative }));
 } finally {
   clearTimeout(timer);
   if (child && child.exitCode === null && child.signalCode === null) {
