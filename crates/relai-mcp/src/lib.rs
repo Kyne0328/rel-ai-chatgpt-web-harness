@@ -6,6 +6,7 @@ pub use wire::*;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod connection;
 pub mod frames;
+pub mod http_auth;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod owner;
 pub mod protocol;

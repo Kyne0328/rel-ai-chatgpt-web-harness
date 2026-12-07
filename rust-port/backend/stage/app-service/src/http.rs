@@ -8,21 +8,19 @@ use axum::{
     http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     response::{IntoResponse, Response},
 };
+use relai_mcp::http_auth::{LocalScope, LoopbackAuth, bearer_candidate};
 use serde_json::{Value, json};
 use std::{
-    net::{Ipv4Addr, SocketAddrV4},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
 };
-use subtle::ConstantTimeEq;
 
 #[derive(Clone)]
 struct Preview {
     cfg: Arc<Value>,
-    token: Arc<str>,
-    host: Arc<str>,
+    auth: Arc<LoopbackAuth>,
     read: Option<Arc<ScopedRead>>,
     release: bool,
     #[cfg(target_os = "linux")]
@@ -118,7 +116,6 @@ fn omit_empty_compact_read_skips(released: bool, message: &Value, response: &mut
 }
 
 struct ScopedRead {
-    token: String,
     grant: ReadGrant,
     occupied: Arc<AtomicBool>,
 }
@@ -148,34 +145,17 @@ pub fn preview_router(
     port: u16,
     scoped_read: Option<(String, ReadGrant)>,
 ) -> Result<Router, &'static str> {
-    let valid_token = |token: &str| {
-        (32..=256).contains(&token.len()) && token.bytes().all(|b| b.is_ascii_graphic())
-    };
-    if !valid_token(&token) {
-        return Err("HTTP preview requires a 32–256 character visible ASCII bearer token.");
-    }
-    let read = scoped_read
-        .map(|(read_token, grant)| {
-            if !valid_token(&read_token)
-                || bool::from(read_token.as_bytes().ct_eq(token.as_bytes()))
-            {
-                return Err("Scoped HTTP read requires a distinct valid bearer token.");
-            }
-            Ok(Arc::new(ScopedRead {
-                token: read_token,
-                grant,
-                occupied: Arc::new(AtomicBool::new(false)),
-            }))
-        })
-        .transpose()?;
-    let host = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port).to_string();
+    let auth = LoopbackAuth::preview(port, &token, scoped_read.as_ref().map(|(credential, _)| credential.as_str()))?;
+    let read = scoped_read.map(|(_, grant)| Arc::new(ScopedRead {
+        grant,
+        occupied: Arc::new(AtomicBool::new(false)),
+    }));
     Ok(Router::new()
         .route("/mcp", axum::routing::any(handle))
         .route("/health", axum::routing::any(health))
         .with_state(Preview {
             cfg: Arc::new(config),
-            token: token.into(),
-            host: host.into(),
+            auth: Arc::new(auth),
             read,
             release: false,
             #[cfg(target_os = "linux")]
@@ -194,9 +174,7 @@ pub fn release_router(
     work: Option<relai_work::session::LoopbackWork>,
     local_read_evidence: Option<LocalReadEvidence>,
 ) -> Result<(Router, Option<crate::repository_lane::RepositoryLane>), &'static str> {
-    if !(32..=256).contains(&token.len()) || !token.bytes().all(|b| b.is_ascii_graphic()) {
-        return Err("The normal local MCP listener requires a strong visible ASCII bearer token.");
-    }
+    let auth = LoopbackAuth::normal(port, &token, granted.is_some())?;
     if work
         .as_ref()
         .is_some_and(|session| session.authorizes(&token))
@@ -211,7 +189,6 @@ pub fn release_router(
     });
     let read = granted.map(|grant| {
         Arc::new(ScopedRead {
-            token: token.clone(),
             grant,
             occupied: Arc::new(AtomicBool::new(false)),
         })
@@ -225,11 +202,8 @@ pub fn release_router(
     let router = Router::new()
         .route("/mcp", axum::routing::any(handle))
         .with_state(Preview {
-            host: SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)
-                .to_string()
-                .into(),
             cfg: Arc::new(config),
-            token: token.into(),
+            auth: Arc::new(auth),
             read,
             release: true,
             work,
@@ -283,7 +257,7 @@ fn no_store(mut response: Response) -> Response {
 async fn health(State(app): State<Preview>, request: Request) -> Response {
     let headers = request.headers();
     let null = &Value::Null;
-    let response = if one(headers, "host") != Some(&app.host)
+    let response = if one(headers, "host") != Some(app.auth.host())
         || [
             "origin",
             "cookie",
@@ -336,20 +310,12 @@ async fn handle_inner(app: Preview, request: Request) -> Response {
     use StatusCode as S;
     let headers = request.headers();
     let null = &Value::Null;
-    if one(headers, "host") != Some(&app.host)
-        || present(headers, "origin")
-        || (app.release
-            && (request.uri().query().is_some()
-                || [
-                    "cookie",
-                    "forwarded",
-                    "x-forwarded-host",
-                    "x-forwarded-for",
-                    "x-forwarded-proto",
-                ]
-                .iter()
-                .any(|key| present(headers, key))))
-    {
+    let Some(admitted) = app.auth.admit(
+        one(headers, "host"),
+        request.uri().query().is_some(),
+        |key| present(headers, key),
+        one(headers, "authorization"),
+    ) else {
         return failure(
             S::FORBIDDEN,
             null,
@@ -357,25 +323,17 @@ async fn handle_inner(app: Preview, request: Request) -> Response {
             "Only native loopback requests are accepted.",
             None,
         );
-    }
-    let candidate = one(headers, "authorization")
-        .and_then(|value| value.strip_prefix("Bearer "))
-        .unwrap_or_default();
-    let scope = if (!app.release || app.read.is_none())
-        && bool::from(candidate.as_bytes().ct_eq(app.token.as_bytes()))
-    {
-        Some(Scope::Metadata)
-    } else {
-        app.read
-            .as_deref()
-            .filter(|read| bool::from(candidate.as_bytes().ct_eq(read.token.as_bytes())))
-            .map(Scope::Read)
+    };
+    let scope = match admitted.scope {
+        Some(LocalScope::Metadata) => Some(Scope::Metadata),
+        Some(LocalScope::GrantedRead) => app.read.as_deref().map(Scope::Read),
+        None => None,
     };
     #[cfg(target_os = "linux")]
     let scope = scope.or_else(|| {
         app.work
             .as_ref()
-            .filter(|work| work.session.authorizes(candidate))
+            .filter(|work| work.session.authorizes(admitted.credential))
             .map(|_| Scope::Work)
     });
     let Some(scope) = scope else {
@@ -438,9 +396,7 @@ async fn handle_inner(app: Preview, request: Request) -> Response {
     let result = if let Some(id) = id {
         #[cfg(target_os = "linux")]
         if let Scope::Work = scope {
-            let credential = one(&parts.headers, "authorization")
-                .and_then(|v| v.strip_prefix("Bearer "))
-                .unwrap_or_default();
+            let credential = bearer_candidate(one(&parts.headers, "authorization"));
             return dispatch_owned_work(app, message.clone(), id.clone(), credential.to_owned())
                 .await;
         }

@@ -472,6 +472,7 @@ dependencies = [
  "relai-work",
  "serde_json",
  "sha2",
+ "subtle",
  "tempfile",
 ]
 
