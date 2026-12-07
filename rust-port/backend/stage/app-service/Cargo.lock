@@ -839,6 +839,7 @@ dependencies = [
  "relai-read-action",
  "relai-review-presentation",
  "relai-review-replay",
+ "relai-work",
  "rusqlite",
  "rustix",
  "serde",
@@ -850,6 +851,22 @@ dependencies = [
  "tempfile",
  "tokio",
  "tower",
+ "url",
+]
+
+[[package]]
+name = "relai-work"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "libc",
+ "regex",
+ "relai-config-domain",
+ "relai-mcp",
+ "rusqlite",
+ "serde_json",
+ "sha2",
+ "subtle",
  "url",
 ]
 

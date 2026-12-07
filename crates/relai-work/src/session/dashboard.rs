@@ -1,7 +1,7 @@
 //! Read-only Dashboard capability for the exact selected local HTTP Work.
 //! The router, not this module, must enforce the normal Dashboard cookie.
 use super::{LoopbackWork, Pinned, Result, WorkFault, admitted, fingerprint};
-use crate::release_work::{
+use crate::domain::{
     Fault, OwnedPlanEventSnapshot, Scope, dashboard_projection, read_owned_plan_events,
     read_owned_terminal_events,
 };

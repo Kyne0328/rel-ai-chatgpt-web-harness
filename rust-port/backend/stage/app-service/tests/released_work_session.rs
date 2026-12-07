@@ -1,14 +1,6 @@
-//! Independent compilation of the unwired attachment against real copied state.
+//! Existing scoped attachment replay against the canonical Work owner.
 #![cfg(target_os = "linux")]
-// Compile the exact current backend without registering it in a shared router.
-mod manual_task {
-    pub use relai_rust::manual_task::redact_label;
-}
-#[path = "../src/released_work_session.rs"]
-mod adapter;
-#[path = "../src/release_work.rs"]
-mod release_work;
-
+use relai_work::{domain as release_work, session as adapter};
 use adapter::{LoopbackWork, OwnedWorkCopy, StdioWork, WorkFault};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
@@ -73,12 +65,13 @@ fn tool_limits_are_the_existing_release_subset() {
         .collect::<Vec<_>>();
     assert_eq!(
         actions,
-        ["begin", "status", "plan", "finish", "complete", "cancel"]
+        ["begin", "context", "status", "plan", "finish", "complete", "cancel"]
     );
     assert!(branches[0]["properties"].get("work_id").is_none());
-    assert_eq!(branches[2]["properties"]["steps"]["maxItems"], 50);
+    assert_eq!(branches[1]["properties"]["bootstrap"]["const"], "none");
+    assert_eq!(branches[3]["properties"]["steps"]["maxItems"], 50);
     assert_eq!(
-        branches[1]["properties"]["detail"]["enum"],
+        branches[2]["properties"]["detail"]["enum"],
         json!(["compact"])
     );
     assert!(branches.iter().all(|a| a["additionalProperties"] == false));

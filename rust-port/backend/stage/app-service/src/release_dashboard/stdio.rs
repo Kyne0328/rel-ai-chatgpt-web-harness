@@ -19,13 +19,13 @@ pub fn run(
         if grant.is_some() {
             return Err("Work-only stdio cannot use a file read grant.".into());
         }
-        let copy = relai_rust::released_work_session::OwnedWorkCopy::create_from_closed(
+        let copy = relai_work::session::OwnedWorkCopy::create_from_closed(
             source,
             destination,
         )
         .map_err(|fault| fault.code())?;
         Some(
-            relai_rust::released_work_session::StdioWork::attach(&copy)
+            relai_work::session::StdioWork::attach(&copy)
                 .map_err(|fault| fault.code())?,
         )
     } else {
@@ -38,7 +38,7 @@ pub fn run(
     let mut output = io::stdout().lock();
     let ordinary = work.is_none();
     relai_mcp::frames::serve_json(&mut input, &mut output, ordinary, |message| match &mut work {
-        Some(work) => mcp::dispatch_work_stdio(message, work),
+        Some(work) => relai_work::wire::dispatch_stdio(message, work),
         None => file_resources.dispatch(message, &cfg),
     })
 }

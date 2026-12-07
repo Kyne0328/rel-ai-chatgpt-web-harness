@@ -5,11 +5,8 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode},
 };
-use relai_rust::{
-    http,
-    released_work_session::{LoopbackWork, OwnedWorkCopy},
-    repo_read::ReadGrant,
-};
+use relai_rust::{http, repo_read::ReadGrant};
+use relai_work::session::{LoopbackWork, OwnedWorkCopy};
 use serde_json::{Value, json};
 use std::{
     fs,

@@ -212,7 +212,7 @@ struct Dashboard {
     #[cfg(unix)]
     workspace_writes: Option<workspace_write::WorkspaceWrites>,
     #[cfg(target_os = "linux")]
-    dashboard_work: Option<relai_rust::released_work_session::DashboardWorkReader>,
+    dashboard_work: Option<relai_work::session::DashboardWorkReader>,
     #[cfg(target_os="linux")]
     owned_setup: Option<Arc<owned_setup::Store>>,
     #[cfg(target_os = "linux")]
@@ -369,13 +369,13 @@ async fn run_service(
                         .into(),
                 );
             }
-            let copy = relai_rust::released_work_session::OwnedWorkCopy::create_from_closed(
+            let copy = relai_work::session::OwnedWorkCopy::create_from_closed(
                 source,
                 destination,
             )
             .map_err(|fault| fault.code())?;
             Some(
-                relai_rust::released_work_session::LoopbackWork::attach(
+                relai_work::session::LoopbackWork::attach(
                     &copy,
                     &credential,
                     Some(mcp_token),

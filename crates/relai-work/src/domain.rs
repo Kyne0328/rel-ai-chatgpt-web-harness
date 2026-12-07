@@ -5,22 +5,17 @@
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::{Value, json};
-#[path = "release_work_begin.rs"]
 mod work_begin;
 pub use work_begin::begin;
 pub(crate) use work_begin::{OwnedBeginLabels, begin_owned, begin_owned_next, recover_owned_begin};
-#[path = "release_work_close.rs"]
 mod work_close;
 pub use work_close::close;
 pub(crate) use work_close::close_owned;
-#[path = "release_work_operation_page.rs"]
 mod operation_page;
 pub(crate) use operation_page::WorkChannel;
-#[path = "release_work_plan_feedback.rs"]
 mod plan_feedback;
 pub(crate) use plan_feedback::{ConfirmedClose, PlanFeedback};
 #[cfg(target_os = "linux")]
-#[path = "release_work_plan_event.rs"]
 mod plan_event;
 #[cfg(target_os = "linux")]
 pub(crate) use plan_event::{
@@ -28,16 +23,13 @@ pub(crate) use plan_event::{
     read_owned_plan_events, read_owned_terminal_events,
 };
 #[cfg(target_os = "linux")]
-#[path = "release_work_context.rs"]
 mod context;
 #[cfg(target_os = "linux")]
 pub(crate) use context::context_owned;
-#[path = "release_work_status_budget.rs"]
 mod status_budget;
 #[cfg(target_os = "linux")]
 pub(crate) use status_budget::{returned_status_budget, status_budget_field};
 #[cfg(target_os = "linux")]
-#[path = "release_work_dashboard_projection.rs"]
 pub(crate) mod dashboard_projection;
 
 const MAX_ROW: i64 = 1_048_576;
@@ -198,7 +190,7 @@ fn retained(tx: &Connection, scope: &Scope) -> Result<Retained> {
 }
 
 fn safe_text(raw: &str, limit: usize) -> String {
-    let clean = crate::manual_task::redact_label(raw)
+    let clean = crate::redact_display_text(raw)
         .split(|c: char| c.is_ascii_control() || c.is_whitespace() || c == '\u{feff}')
         .filter(|v| !v.is_empty())
         .collect::<Vec<_>>()

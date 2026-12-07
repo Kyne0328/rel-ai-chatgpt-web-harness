@@ -1,7 +1,7 @@
 //! Narrow owner-authorized manual Work for trusted local transport startup.
 //! No listener, path input on the wire, file-grant, Dashboard cookie or Goal authority.
-use crate::release_work::{
-    self, ConfirmedClose, OwnedBeginLabels, OwnedWorkInvocation, PlanEventFence, PlanFeedback,
+use crate::domain::{
+    self as release_work, ConfirmedClose, OwnedBeginLabels, OwnedWorkInvocation, PlanEventFence, PlanFeedback,
     Scope, TerminalActivityFence, WorkChannel,
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -18,7 +18,6 @@ use std::{
 };
 use subtle::ConstantTimeEq;
 
-#[path = "released_work_dashboard.rs"]
 mod dashboard;
 pub use dashboard::DashboardWorkReader;
 
@@ -348,7 +347,7 @@ impl BeginKey {
         {
             return None;
         }
-        let hint = hint.map(crate::config::trim).filter(|s| {
+        let hint = hint.map(relai_config_domain::config::trim).filter(|s| {
             (1..=200).contains(&s.len())
                 && s.bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))

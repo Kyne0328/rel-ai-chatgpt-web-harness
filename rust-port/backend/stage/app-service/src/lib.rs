@@ -216,8 +216,6 @@ pub mod normal_config;
 #[cfg(unix)]
 pub mod dashboard_history;
 
-pub mod release_work;
-
 #[cfg(target_os = "linux")]
 use relai_read_action as released_read;
 
@@ -234,9 +232,6 @@ mod released_symbol;
 
 #[cfg(all(target_os = "linux", feature = "released-rust-references"))]
 mod released_references;
-
-#[cfg(target_os = "linux")]
-pub mod released_work_session;
 
 #[cfg(unix)]
 mod released_task_files;

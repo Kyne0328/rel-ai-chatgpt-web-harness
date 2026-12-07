@@ -58,69 +58,6 @@ fn dispatch_stdio_mode(
     }
 }
 
-#[cfg(target_os = "linux")]
-pub fn dispatch_work_stdio(
-    message: &Value,
-    work: &mut crate::released_work_session::StdioWork,
-) -> Option<Value> {
-    match validate_stdio(message) {
-        Ok(Some(id)) => Some(dispatch_work(message, id, |args, hint| work.call_wire(args, hint))),
-        Ok(None) => None,
-        Err(response) => Some(response),
-    }
-}
-
-#[cfg(target_os = "linux")]
-pub(crate) fn dispatch_work(
-    message: &Value,
-    id: &Value,
-    invoke: impl FnOnce(&Value, Option<&str>) -> Result<Value, crate::released_work_session::WorkFault>,
-) -> Value {
-    let mut result = match message["method"].as_str().unwrap_or_default() {
-        "server/discover" => json!({"supportedVersions":[protocol::VERSION],
-            "capabilities":{"tools":{"listChanged":false}},
-            "instructions":"Use manually authorized projectless Work tracking. This attachment cannot access files, operate processes, or activate Goals."}),
-        "tools/list" => json!({"tools":[crate::released_work_session::tool()]}),
-        "tools/call"
-            if message["params"]["name"] == "relai_work"
-                && message["params"]["arguments"].is_object() =>
-        {
-            let args = &message["params"]["arguments"];
-            // No generic MCP context or authority injection: this single
-            // hint is forwarded only on the already admitted Work Begin.
-            let hint = (args["action"] == "begin").then(|| {
-                message["params"]["_meta"]["openai/session"].as_str()
-            }).flatten();
-            match invoke(args, hint) {
-                Ok(payload) => {
-                    let success = payload["ok"].as_bool().unwrap_or(false);
-                    json!({"content":[{"type":"text","text":if success {"Rel.AI operation succeeded."} else {"Rel.AI operation failed."}}],
-                        "structuredContent":payload,"isError":!success})
-                }
-                Err(fault) => {
-                    json!({"content":[{"type":"text","text":"Rel.AI Work operation failed."}],
-                    "structuredContent":{"ok":false,"errorCode":fault.code()},"isError":true})
-                }
-            }
-        }
-        "tools/call" => return error(id, -32602, "Only authorized relai_work is available.", None),
-        _ => return error(id, -32601, "Method not found", None),
-    };
-    result["resultType"] = json!("complete");
-    result["ttlMs"] = json!(0);
-    result["cacheScope"] = json!("private");
-    result["_meta"] = server_metadata(true);
-    let args = &message["params"]["arguments"];
-    if message["method"] == "tools/call"
-        && args["action"] == "status"
-        && result["isError"] == false
-        && let Ok(Some(max_bytes)) = crate::release_work::status_budget_field(args)
-    {
-        crate::release_work::returned_status_budget(&mut result, max_bytes);
-    }
-    json!({"jsonrpc":"2.0","id":id,"result":result})
-}
-
 pub(crate) fn dispatch_with_grant(
     message: &Value,
     cfg: &Value,
@@ -376,6 +313,7 @@ fn dispatch_with_mode(
 #[cfg(test)]
 mod identity_tests {
     use super::*;
+    const SERVER_INFO_KEY: &str = "io.modelcontextprotocol/serverInfo";
 
     #[test]
     fn released_stdio_workspace_display_orders_only_stock_ascii_aliases() {
@@ -396,7 +334,7 @@ mod identity_tests {
             json!({"alias":"a-b"}), json!({"alias":"a_b"}), json!({"alias":"a b"}),
         ];
         let before = unsupported.clone();
-        sort_release_stdio_workspace_rows(&mut unsupported);
+        workspaces::sort_release_stdio_workspace_rows(&mut unsupported);
         assert_eq!(unsupported, before);
     }
 

@@ -33,7 +33,7 @@ struct Preview {
 
 #[cfg(target_os = "linux")]
 struct ScopedWork {
-    session: crate::released_work_session::LoopbackWork,
+    session: relai_work::session::LoopbackWork,
     occupied: AtomicBool,
 }
 
@@ -191,7 +191,7 @@ pub fn release_router(
     token: String,
     port: u16,
     granted: Option<ReadGrant>,
-    work: Option<crate::released_work_session::LoopbackWork>,
+    work: Option<relai_work::session::LoopbackWork>,
     local_read_evidence: Option<LocalReadEvidence>,
 ) -> Result<(Router, Option<crate::repository_lane::RepositoryLane>), &'static str> {
     if !(32..=256).contains(&token.len()) || !token.bytes().all(|b| b.is_ascii_graphic()) {
@@ -539,9 +539,8 @@ async fn dispatch_owned_work(
     let permit = Permit(work);
     let error_id = id.clone();
     let output = tokio::task::spawn_blocking(move || {
-        let result = mcp::dispatch_work(&message, &id, |args, hint| {
-            permit.0.session.call_wire(&credential, args, hint)
-        });
+        let result =
+            relai_work::wire::dispatch_loopback(&message, &id, &permit.0.session, &credential);
         drop(permit);
         result
     })
