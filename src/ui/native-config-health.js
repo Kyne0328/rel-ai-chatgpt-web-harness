@@ -12,3 +12,21 @@ export async function readNativeConfigHealth(bridge) {
   }
   return { state: result.state, workspaceCount: result.workspaceCount };
 }
+
+const PROJECT_STATES = new Set(['ready', 'missing', 'unavailable', 'unsupported']);
+
+/** @typedef {{state:'ready'|'missing'|'unavailable'|'unsupported', names:string[], omittedCount:number}} ProjectList */
+/** @param {{listProjects():Promise<ProjectList>}|undefined} bridge @returns {Promise<ProjectList>} */
+export async function listNativeProjects(bridge) {
+  if (typeof bridge?.listProjects !== 'function') throw new Error('Native project list unavailable.');
+  const result = await bridge.listProjects();
+  if (!PROJECT_STATES.has(result?.state)
+      || !Array.isArray(result.names) || result.names.length > 64
+      || result.names.some(name => typeof name !== 'string' || !name.length || name.length > 80 || /[^A-Za-z0-9._-]/.test(name))
+      || new Set(result.names).size !== result.names.length
+      || !Number.isSafeInteger(result.omittedCount) || result.omittedCount < 0
+      || (result.state !== 'ready' && (result.names.length || result.omittedCount))) {
+    throw new Error('Invalid native project list.');
+  }
+  return { state: result.state, names: result.names.slice(), omittedCount: result.omittedCount };
+}

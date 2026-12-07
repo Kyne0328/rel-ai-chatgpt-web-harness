@@ -2,7 +2,7 @@ import React, { Suspense, lazy, memo, useCallback, useEffect, useLayoutEffect, u
 import './styles.css';
 import { Icon } from '../../components/icons.js';
 import { StatusPill } from '../../components/pill.js';
-import { readNativeConfigHealth } from '../../native-config-health.js';
+import { listNativeProjects, readNativeConfigHealth } from '../../native-config-health.js';
 import { toast } from '../../components/toast.js';
 import { postJson, requestDashboardRefresh } from '../../api.js';
 import { getRouteParams, getWorkspaceFilter, replaceRouteParams, routeHref } from '../../router.js';
@@ -38,30 +38,58 @@ const NATIVE_CONFIG_LABELS = {
 
 function NativeProjectSummary() {
   const [result, setResult] = useState(null);
-  const [failed, setFailed] = useState(false);
+  const [projects, setProjects] = useState(null);
   const [generation, setGeneration] = useState(0);
   useEffect(() => {
     let active = true;
-    readNativeConfigHealth(window.relaiNative).then(value => {
-      if (active) setResult(value);
-    }).catch(() => { if (active) setFailed(true); });
+    async function load() {
+      const health = await readNativeConfigHealth(window.relaiNative).catch(() => false);
+      if (!active) return;
+      setResult(health);
+      // Both commands share a bounded native reader; issue them in order.
+      const list = await listNativeProjects(window.relaiNative).catch(() => false);
+      if (active) setProjects(list);
+    }
+    void load();
     return () => { active = false; };
   }, [generation]);
-  const pending = !result && !failed;
   return h('div', { className: 'section', 'data-workspaces-react': '' },
     h('section', { className: 'workspace-direct-access', 'aria-label': 'Project configuration' },
       h('div', { className: 'workspace-direct-access-copy', 'aria-live': 'polite' },
         h('strong', null, 'Project configuration'),
         h('p', { 'data-relai-config-health': result?.state }, result
           ? NATIVE_CONFIG_LABELS[result.state]
-          : failed ? 'The native configuration check did not respond.' : 'Checking configuration…'),
+          : result === false ? 'The native configuration check did not respond.' : 'Checking configuration…'),
         result?.workspaceCount != null ? h('p', null,
           `${result.workspaceCount} configured project${result.workspaceCount === 1 ? '' : 's'}`) : null
       ),
-      h('button', { type: 'button', className: 'secondary compact-button', disabled: pending,
-        onClick: () => { setResult(null); setFailed(false); setGeneration(value => value + 1); } }, 'Check again')
+      h('button', { type: 'button', className: 'secondary compact-button', disabled: projects === null,
+        onClick: () => { setResult(null); setProjects(null); setGeneration(value => value + 1); } }, 'Check again')
     ),
-    h('p', { className: 'empty' }, 'This check is read-only. Adding and editing projects are not available here yet.')
+    h(NativeConfiguredProjects, { projects }),
+    h('p', { className: 'empty' }, 'This view is read-only. Adding and editing projects are not available here yet.')
+  );
+}
+
+function NativeConfiguredProjects({ projects }) {
+  if (projects?.state !== 'ready') {
+    const message = projects === null ? 'Loading configured projects…'
+      : projects?.state === 'missing' ? 'No primary project configuration was found.'
+      : projects?.state === 'unsupported' ? 'Configured projects cannot be read on this platform yet.'
+      : 'Configured projects could not be read.';
+    return h('p', { role: 'status', className: 'empty' }, message);
+  }
+  const names = [...projects.names].sort((a, b) => a.localeCompare(b));
+  return h(React.Fragment, null,
+    names.length ? h('ul', { className: 'workspace-grid workspace-grid-detailed', 'aria-label': 'Configured projects' },
+      names.map(name => h('li', { key: name, className: 'workspace-card workspace-card-detailed' },
+        h('div', { className: 'workspace-card-head' },
+          h('strong', { className: 'workspace-identity', 'data-relai-project-name': '' }, name)
+        )
+      ))
+    ) : !projects.omittedCount ? h('p', { role: 'status', className: 'empty' }, 'No projects are configured.') : null,
+    projects.omittedCount ? h('p', { role: 'status', className: 'empty' },
+      `${projects.omittedCount} configured project${projects.omittedCount === 1 ? ' name is' : ' names are'} not shown.`) : null
   );
 }
 

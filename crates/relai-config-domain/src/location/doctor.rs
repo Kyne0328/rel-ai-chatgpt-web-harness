@@ -97,7 +97,51 @@ fn order_findings(findings: &mut [Value]) {
     findings.sort_by(|left, right| finding_key(left).cmp(&finding_key(right)));
 }
 
+/// A bounded, display-only collection for the authorized local Projects page.
+/// It deliberately has no path, project grants, or readiness fields.
+pub struct ConfiguredProjectNames {
+    pub names: Vec<String>,
+    pub omitted_count: usize,
+}
+
+fn supports_project_display(name: &str) -> bool {
+    // Match the existing Add Project display-name grammar. Imported aliases
+    // can contain arbitrary paths or control characters; don't display them.
+    (1..=80).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
 impl ConfigLocation {
+    /// Reads the same owner-checked, stable primary file as Doctor. Unlike
+    /// Doctor this local view returns names, but does not probe project roots
+    /// or state paths, fall back to a backup, or create or repair anything.
+    pub fn configured_project_names(&self) -> io::Result<Option<ConfiguredProjectNames>> {
+        let observed = Observation::read(self)?;
+        let result = if let Some(raw) = observed.raw()? {
+            let config = self.normalize(raw)?;
+            let configured = config["workspaces"]
+                .as_object()
+                .expect("normalized workspace map");
+            let mut names = configured
+                .keys()
+                .filter(|name| supports_project_display(name))
+                .cloned()
+                .collect::<Vec<_>>();
+            crate::alias_sort(&mut names);
+            names.truncate(MAX_WORKSPACES);
+            Some(ConfiguredProjectNames {
+                omitted_count: configured.len() - names.len(),
+                names,
+            })
+        } else {
+            None
+        };
+        observed.verify(self)?;
+        Ok(result)
+    }
+
     /// No legacy migration, backup sampling, repair, writer lock, config
     /// initialization, state scan, credential/runtime probe or file contents
     /// in the output. Caller installs no new scope by invoking this.

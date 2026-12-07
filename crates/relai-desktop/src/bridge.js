@@ -6,7 +6,8 @@
       port || username || password || !['/', '/index.html'].includes(pathname)) return;
   Object.defineProperty(window, 'relaiNative', {
     value: Object.freeze({
-      readConfigHealth() { return window.__TAURI_INTERNALS__.invoke('desktop_config_health'); }
+      readConfigHealth() { return window.__TAURI_INTERNALS__.invoke('desktop_config_health'); },
+      listProjects() { return window.__TAURI_INTERNALS__.invoke('desktop_list_projects'); }
     }),
     writable: false,
     configurable: false

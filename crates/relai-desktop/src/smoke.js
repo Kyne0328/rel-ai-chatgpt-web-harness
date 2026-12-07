@@ -8,8 +8,10 @@
     if (!visible(el) || !el.textContent.trim()) return null;
     const value = el.getAttribute('data-relai-config-health');
     const count = el.nextElementSibling;
+    const project = app?.querySelector('[data-relai-project-name]');
     if (value !== 'healthy' || !visible(count) ||
-        count.textContent.trim() !== '1 configured project') return null;
+        count.textContent.trim() !== '1 configured project' ||
+        !visible(project) || project.textContent.trim() !== 'smoke') return null;
     return 'healthy:1';
   };
   let waiting = false;
