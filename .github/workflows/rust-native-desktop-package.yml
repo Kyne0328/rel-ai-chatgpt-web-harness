@@ -8,6 +8,11 @@ on:
       - '.github/workflows/rust-native-desktop-package.yml'
       - 'crates/relai-desktop/**'
       - 'crates/relai-config-domain/**'
+      - 'crates/relai-mcp/**'
+      - 'crates/relai-read-action/**'
+      - 'crates/relai-ordinary-read/**'
+      - 'rust-port/backend/tests/backend-smoke.py'
+      - 'rust-port/backend/tests/backend-granted-read-smoke.py'
       - 'scripts/package-native-desktop-linux.py'
       - 'scripts/smoke-installed-native-desktop-linux.py'
       - 'scripts/prepare-native-dashboard.mjs'
@@ -50,7 +55,7 @@ jobs:
           sudo apt-get install --yes --no-install-recommends \
             libwebkit2gtk-4.1-dev desktop-file-utils \
             xvfb xauth dbus-x11 at-spi2-core gir1.2-atspi-2.0 python3-gi openbox wmctrl
-      - name: Build the existing renderer and uninstrumented Rust binary
+      - name: Build the renderer, native desktop and canonical stdio MCP
         run: |
           node scripts/ensure-package-manager.mjs
           npm ci --ignore-scripts --no-audit --no-fund
@@ -60,16 +65,19 @@ jobs:
           export CARGO_TARGET_DIR="$RUNNER_TEMP/relai-native-package-target"
           cargo build --locked --release --manifest-path crates/relai-desktop/Cargo.toml \
             --no-default-features --features custom-protocol
+          cargo build --locked --release --manifest-path crates/relai-mcp/Cargo.toml
+          printf 'NORMAL_MCP_SHA=%s\n' "$(sha256sum "$CARGO_TARGET_DIR/release/relai-mcp" | cut -d ' ' -f1)" >> "$GITHUB_ENV"
           printf 'NORMAL_BINARY_SHA=%s\n' "$(sha256sum "$CARGO_TARGET_DIR/release/relai-desktop" | cut -d ' ' -f1)" >> "$GITHUB_ENV"
       - name: Build, inspect and compare the Debian archive
         run: |
           export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
           binary="$RUNNER_TEMP/relai-native-package-target/release/relai-desktop"
-          /usr/bin/python3 scripts/package-native-desktop-linux.py "$binary" "$RUNNER_TEMP/relai-native.deb"
-          /usr/bin/python3 scripts/package-native-desktop-linux.py "$binary" "$RUNNER_TEMP/relai-native-repeat.deb"
+          mcp="$RUNNER_TEMP/relai-native-package-target/release/relai-mcp"
+          /usr/bin/python3 scripts/package-native-desktop-linux.py "$binary" "$mcp" "$RUNNER_TEMP/relai-native.deb"
+          /usr/bin/python3 scripts/package-native-desktop-linux.py "$binary" "$mcp" "$RUNNER_TEMP/relai-native-repeat.deb"
           cmp "$RUNNER_TEMP/relai-native.deb" "$RUNNER_TEMP/relai-native-repeat.deb"
           dpkg-deb --contents "$RUNNER_TEMP/relai-native.deb"
-      - name: Install only in the clean hosted runner and observe the real dashboard
+      - name: Install, verify local MCP stdio, and observe the real dashboard
         run: |
           for package in rel-ai-mcp-launcher relai-mcp-native-cutover; do
             if dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null | grep -qx installed; then
@@ -78,6 +86,10 @@ jobs:
             fi
           done
           sudo apt-get install --yes --no-install-recommends "$RUNNER_TEMP/relai-native.deb"
+          mcp=/usr/libexec/relai-mcp-native-cutover/relai-mcp
+          /usr/bin/python3 rust-port/backend/tests/backend-smoke.py "$mcp" --sha256 "$NORMAL_MCP_SHA" --expect-no-read-grant
+          /usr/bin/python3 rust-port/backend/tests/backend-granted-read-smoke.py "$mcp" --sha256 "$NORMAL_MCP_SHA"
+          printf 'RELAI_INSTALLED_DEB_MCP_STDIO=metadata-only+explicit-read sha256=%s\n' "$NORMAL_MCP_SHA"
           GSETTINGS_BACKEND=memory dbus-run-session -- xvfb-run --auto-servernum \
             --server-args='-screen 0 1280x900x24 -nolisten tcp' \
             /usr/bin/python3 scripts/smoke-installed-native-desktop-linux.py "$NORMAL_BINARY_SHA"

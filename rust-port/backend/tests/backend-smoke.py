@@ -52,7 +52,7 @@ def frame(index, method, args):
     ).encode("utf-8")
 
 
-def exchange(service, config, root, env, calls):
+def exchange(service, config, root, env, calls, expected_errors=None):
     process = subprocess.Popen(
         [service, "--stdio", "--config", config], cwd=root, env=env,
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -90,9 +90,16 @@ def exchange(service, config, root, env, calls):
                 reply = json.loads(stdout[:newline])
                 del stdout[:newline + 1]
                 check(isinstance(reply, dict) and reply.get("jsonrpc") == "2.0"
-                      and type(reply.get("id")) is int and reply["id"] == index
-                      and "error" not in reply and isinstance(reply.get("result"), dict),
-                      f"{method} did not return a matching successful JSON-RPC reply")
+                      and type(reply.get("id")) is int and reply["id"] == index,
+                      f"{method} did not return a correlated JSON-RPC reply")
+                if expected_errors and method in expected_errors:
+                    check(set(reply) == {"id", "jsonrpc", "error"}
+                          and reply["error"] == expected_errors[method],
+                          f"{method} did not produce the expected private refusal")
+                    results[method] = reply["error"]
+                    continue
+                check("error" not in reply and isinstance(reply.get("result"), dict),
+                      f"{method} did not return a successful JSON-RPC result")
                 body = reply["result"]
                 check(body.get("_meta", {}).get(SERVER) == {
                     "name": "rel-ai-mcp", "version": "1.3.0",
@@ -106,7 +113,7 @@ def exchange(service, config, root, env, calls):
             while selector.get_map():
                 pump()
             check(process.wait(timeout=TIMEOUT_S) == 0, "stdio did not exit successfully at EOF")
-            check(not buffers["stdout"], "unexpected data after the four reply frames")
+            check(not buffers["stdout"], "unexpected data after the expected reply frames")
             check(not buffers["stderr"], "service wrote unexpected stderr")
             return results
         finally:
@@ -115,7 +122,7 @@ def exchange(service, config, root, env, calls):
                 process.wait(timeout=TIMEOUT_S)
 
 
-def run(service, expected_sha):
+def run(service, expected_sha, expect_no_read_grant=False):
     binary_sha = digest(service)
     check(expected_sha is None or binary_sha == expected_sha, "service SHA-256 mismatch")
     with tempfile.TemporaryDirectory(prefix="relai-backend-smoke-") as directory:
@@ -146,10 +153,17 @@ def run(service, expected_sha):
               and any(cli + b" --stdio --config <absolute-config>" in help_result.stdout
                       for cli in (b"relai-service", b"relai-mcp")),
               "asset-free --help did not describe ordinary stdio")
-        results = exchange(service, config, root, env, [
+        calls = [
             ("server/discover", {}), ("tools/list", {}), ("resources/list", {}),
             ("resources/read", {"uri": URI}),
-        ])
+        ]
+        refusals = {}
+        if expect_no_read_grant:
+            calls.append(("tools/call", {"name": "relai_read", "arguments": {
+                "workspace": ALIAS, "paths": ["note.txt"],
+            }}))
+            refusals["tools/call"] = {"code": -32602, "message": "No file read grant is configured."}
+        results = exchange(service, config, root, env, calls, refusals)
         discover = results["server/discover"]
         check(PROTOCOL in discover.get("supportedVersions", [])
               and discover.get("capabilities", {}).get("resources", {}).get("listChanged") is False,
@@ -169,17 +183,22 @@ def run(service, expected_sha):
               and workspace.get("repoSlug") == SLUG, "workspace metadata did not match the generated config")
         check(snapshot(root) == before, "the disposable config/workspace changed or new state appeared")
     check(digest(service) == binary_sha, "service changed during the smoke")
-    return {
+    receipt = {
         "status": "pass", "service_sha256": binary_sha, "help_without_assets": True,
         "protocol": PROTOCOL, "discovery": True, "tool_count": 0, "workspace_metadata_count": 1,
-        "replies_before_stdin_close": 4, "clean_eof": True, "fixture_unchanged": True,
+        "replies_before_stdin_close": len(calls), "clean_eof": True, "fixture_unchanged": True,
     }
+    if expect_no_read_grant:
+        receipt["ungranted_read_refused"] = True
+    return receipt
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("service", type=Path, help="path to the compiled Linux relai-service")
     parser.add_argument("--sha256", help="optional expected SHA-256 of the service")
+    parser.add_argument("--expect-no-read-grant", action="store_true",
+                        help="also verify that an explicit Read cannot bypass the empty grant")
     args = parser.parse_args()
     try:
         check(sys.platform.startswith("linux"), "this smoke targets Linux")
@@ -188,7 +207,7 @@ def main():
         if args.sha256 is not None:
             check(len(args.sha256) == 64 and all(c in "0123456789abcdef" for c in args.sha256),
                   "expected SHA-256 must contain 64 lowercase hexadecimal characters")
-        print(json.dumps(run(service, args.sha256), sort_keys=True))
+        print(json.dumps(run(service, args.sha256, args.expect_no_read_grant), sort_keys=True))
     except (ValueError, OSError, TimeoutError, subprocess.SubprocessError, KeyError, TypeError, AttributeError) as exc:
         print(f"Linux backend smoke failed: {exc}", file=sys.stderr)
         return 1

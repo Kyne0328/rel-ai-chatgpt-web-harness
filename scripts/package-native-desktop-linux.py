@@ -18,6 +18,11 @@ PACKAGE = "relai-mcp-native-cutover"
 APP_ID = "com.relai.mcp"
 LAUNCHER = f"{APP_ID}.Native"
 BINARY = "usr/bin/relai-desktop"
+MCP_BINARY = f"usr/libexec/{PACKAGE}/relai-mcp"
+HEADLESS_LIBS = {
+    "ld-linux-x86-64.so.2", "libc.so.6", "libm.so.6", "libpthread.so.0",
+    "libdl.so.2", "librt.so.1", "libgcc_s.so.1",
+}
 DOC = f"usr/share/doc/{PACKAGE}"
 
 # Named runtime packages available on the explicitly supported Ubuntu 24.04
@@ -57,7 +62,7 @@ def sha256(file):
         return hashlib.file_digest(body, "sha256").hexdigest()
 
 
-def dependencies(binary):
+def dependencies(binary, *, desktop):
     header = run("readelf", "-hW", binary)
     require("Advanced Micro Devices X86-64" in header and "ELF64" in header,
             "Linux package expects the native x86-64 ELF executable.")
@@ -67,7 +72,10 @@ def dependencies(binary):
     required = set(re.findall(r"Shared library: \[([^]]+)\]", dynamic))
     unknown = required - SYSTEM_LIBS.keys()
     require(not unknown, f"Unmapped Linux runtime dependencies: {sorted(unknown)}.")
-    require("libwebkit2gtk-4.1.so.0" in required, "Package must use the system WebKitGTK.")
+    if desktop:
+        require("libwebkit2gtk-4.1.so.0" in required, "Desktop must use the system WebKitGTK.")
+    else:
+        require(required <= HEADLESS_LIBS, "The canonical stdio executable must not link a GUI runtime.")
     # Absence of the separate feature-gated smoke entry, in addition to the
     # workflow building from scratch with only custom-protocol enabled.
     data = binary.read_bytes()
@@ -78,15 +86,18 @@ def dependencies(binary):
     require(versions, "Could not determine the minimum glibc version.")
     glibc = max(versions, key=lambda v: tuple(map(int, v.split("."))))
     packages = {SYSTEM_LIBS[lib] for lib in required} - {"libc6"}
-    return ", ".join([f"libc6 (>= {glibc})", *sorted(packages)])
+    return glibc, packages
 
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("binary", type=Path, help="optimized executable built without desktop-smoke")
+    cli.add_argument("mcp", type=Path, help="optimized canonical relai-mcp executable")
     cli.add_argument("output", type=Path, help="new .deb filename in an existing output directory")
     args = cli.parse_args()
     require(args.binary.is_file() and not args.binary.is_symlink(), "Supply the real Rust binary.")
+    require(args.mcp.is_file() and not args.mcp.is_symlink() and args.mcp.name == "relai-mcp"
+            and not args.mcp.samefile(args.binary), "Supply the separate canonical Rust MCP executable.")
     require(args.output.name.endswith(".deb") and not args.output.exists()
             and not args.output.is_symlink(), "Output must be a new .deb file.")
     epoch = os.environ.get("SOURCE_DATE_EPOCH", "")
@@ -98,6 +109,7 @@ def main():
     artwork = ROOT / "public/assets"
     sources = {
         BINARY: args.binary,
+        MCP_BINARY: args.mcp,
         f"usr/share/applications/{LAUNCHER}.desktop": APP / "packaging/linux" / f"{LAUNCHER}.desktop",
         f"usr/share/icons/hicolor/192x192/apps/{LAUNCHER}.png": artwork / "relai-logo-192.png",
         f"{DOC}/copyright": ROOT / "LICENSE",
@@ -105,15 +117,19 @@ def main():
         f"{DOC}/geist-LICENSE.txt": artwork / "geist-LICENSE.txt",
         f"{DOC}/geist-mono-LICENSE.txt": artwork / "geist-mono-LICENSE.txt",
     }
-    depends = dependencies(args.binary)
+    desktop_glibc, desktop_deps = dependencies(args.binary, desktop=True)
+    mcp_glibc, mcp_deps = dependencies(args.mcp, desktop=False)
+    glibc = max((desktop_glibc, mcp_glibc), key=lambda v: tuple(map(int, v.split("."))))
+    depends = ", ".join([f"libc6 (>= {glibc})", *sorted(desktop_deps | mcp_deps)])
+    executables = {BINARY, MCP_BINARY}
     installed_size = math.ceil(sum(file.stat().st_size for file in sources.values()) / 1024)
     control = (
-        f"Package: {PACKAGE}\nVersion: {version}~native1\nArchitecture: amd64\n"
+        f"Package: {PACKAGE}\nVersion: {version}~native2\nArchitecture: amd64\n"
         "Section: devel\nPriority: optional\n"
         "Maintainer: Kyne <Kyne0328@users.noreply.github.com>\n"
         f"Depends: {depends}\nInstalled-Size: {installed_size}\n"
         "Description: Rel.AI MCP native desktop development candidate\n"
-        " A read-only dashboard using the system WebKitGTK.\n"
+        " A read-only WebKitGTK dashboard and an opt-in scoped stdio MCP executable.\n"
         " This is a branch test artifact, not a replacement for a released installation.\n"
     )
     with tempfile.TemporaryDirectory(prefix=".relai-native-deb-", dir=args.output.parent) as tmp:
@@ -123,7 +139,7 @@ def main():
             destination = stage / relative
             destination.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
             shutil.copyfile(source, destination)
-            destination.chmod(0o755 if relative == BINARY else 0o644)
+            destination.chmod(0o755 if relative in executables else 0o644)
         (stage / "DEBIAN").mkdir()
         (stage / "DEBIAN/control").write_text(control)
         for file in stage.rglob("*"):
@@ -145,16 +161,17 @@ def main():
             else:
                 require(file.is_dir(), f"Archive contains an unsupported file: {file.name}")
         require(all_files.keys() == sources.keys() | {"DEBIAN/control"},
-                "Package contains something besides the native binary, branding, and notices.")
+                "Package contains something besides the two native binaries, branding, and notices.")
         require(all_files.pop("DEBIAN/control").read_text() == control,
                 "Extracted package metadata does not match the verified inputs.")
         for relative, source in sources.items():
             file = all_files[relative]
             require(sha256(file) == sha256(source), f"Archive changed {relative}.")
-            require(stat.S_IMODE(file.stat().st_mode) == (0o755 if relative == BINARY else 0o644),
+            require(stat.S_IMODE(file.stat().st_mode) == (0o755 if relative in executables else 0o644),
                     f"Wrong package permissions: {relative}.")
         os.link(candidate, args.output)  # atomic and never replaces an existing artifact
     print(f"SHA256 {sha256(args.binary)}  ./{BINARY}")
+    print(f"SHA256 {sha256(args.mcp)}  ./{MCP_BINARY}")
     print(f"SHA256 {sha256(args.output)}  {args.output.name}")
     print(f"Verified native-only payload and explicit system dependencies: {depends}")
 
