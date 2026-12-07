@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -49,7 +50,6 @@ def capture(command, *, env=None, cwd=None):
 
 
 def smoke(executable, root):
-    root.mkdir(mode=0o700)
     env = {"PATH": "", "LC_ALL": "C"}
     # Windows's native loader can need SystemRoot; no profile, app, or
     # connector environment is inherited.
@@ -88,7 +88,9 @@ def smoke(executable, root):
 
     def health_case(label, args, expected_exit, codes):
         answer = observe(args)
-        require(answer.returncode == expected_exit and not answer.stderr, f"unexpected exit: {label}")
+        require(answer.returncode == expected_exit and not answer.stderr,
+                f"{label}: expected exit {expected_exit} without stderr; "
+                f"got {answer.returncode}, stderr present={bool(answer.stderr)}")
         report = json.loads(answer.stdout.decode("utf-8"))
         require(report["scope"] == "local_configuration_and_directory_metadata_only", "Doctor scope changed")
         require(report["ok"] is (expected_exit == 0), f"unexpected health result: {label}")
@@ -163,7 +165,19 @@ def main():
             before = sha(executable)
             if args.sha256:
                 require(before == args.sha256, "expected Doctor SHA-256 does not match")
-            cases = smoke(executable, root / "fixture")
+            if sys.platform == "win32":
+                # CPython uses a protected OWNER RIGHTS ACL for 0o700 and for
+                # TemporaryDirectory. Create the saved profile separately as a
+                # fresh sibling so it inherits the test runner's explicit user ACL.
+                fixture = root.with_name(f"{root.name}-fixture")
+                fixture.mkdir()
+            else:
+                fixture = root / "fixture"
+                fixture.mkdir(mode=0o700)
+            try:
+                cases = smoke(executable, fixture)
+            finally:
+                shutil.rmtree(fixture)
             require(sha(executable) == before, "Doctor executable changed")
             print(json.dumps({"platform": sys.platform, **inputs, "binarySha256": before,
                               "buildVerified": not bool(args.binary), "cases": cases,

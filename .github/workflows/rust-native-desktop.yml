@@ -65,6 +65,7 @@ jobs:
           npm run build:frontend
           node scripts/prepare-native-dashboard.mjs
       - name: Build the Rust desktop with embedded assets
+        id: desktop_build
         shell: bash
         run: |
           set -euo pipefail
@@ -73,7 +74,6 @@ jobs:
             ps=(pwsh -NoLogo -NoProfile -NonInteractive -File scripts/with-windows-fixture-owner.ps1)
             "${ps[@]}" cargo +1.95.0 test --locked --release --manifest-path crates/relai-config-domain/Cargo.toml
             "${ps[@]}" cargo +1.95.0 test --locked --release --manifest-path crates/relai-desktop/Cargo.toml
-            RUSTUP_TOOLCHAIN=1.95.0 "${ps[@]}" python scripts/check-config-doctor-platform.py --expect win32
           else
             cargo +1.95.0 test --locked --release --manifest-path crates/relai-desktop/Cargo.toml
           fi
@@ -90,3 +90,11 @@ jobs:
             pwsh -NoLogo -NoProfile -NonInteractive -File scripts/with-windows-fixture-owner.ps1 \
               node scripts/smoke-native-desktop.mjs "$CARGO_TARGET_DIR/release/relai-desktop.exe"
           fi
+      - name: Check the standalone Windows Config Doctor
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.desktop_build.outcome == 'success' }}
+        shell: pwsh
+        env:
+          RUSTUP_TOOLCHAIN: '1.95.0'
+        run: |
+          pwsh -NoLogo -NoProfile -NonInteractive -File scripts/with-windows-fixture-owner.ps1 python scripts/check-config-doctor-platform.py --expect win32
+          exit $LASTEXITCODE
