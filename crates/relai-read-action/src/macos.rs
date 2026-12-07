@@ -69,12 +69,10 @@ pub fn with_resident_macos_io<T>(read: impl FnOnce() -> io::Result<T>) -> io::Re
     result
 }
 
-const SAFE_FLAGS: libc::c_int = libc::O_RDONLY
-    | libc::O_CLOEXEC
-    | libc::O_NOFOLLOW
-    | libc::O_NOFOLLOW_ANY
-    | libc::O_NONBLOCK
-    | libc::O_NOCTTY;
+// Darwin rejects O_NOFOLLOW_ANY combined with O_NOFOLLOW (XNU vn_open_auth).
+// O_NOFOLLOW_ANY alone rejects symlinks in every component, including the leaf.
+const SAFE_FLAGS: libc::c_int =
+    libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW_ANY | libc::O_NONBLOCK | libc::O_NOCTTY;
 
 pub(crate) struct Root {
     path: PathBuf,
