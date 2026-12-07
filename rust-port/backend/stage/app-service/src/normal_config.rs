@@ -1,29 +1,34 @@
 //! Normal Rel.AI 1.3.0 configuration location and durable local publication.
 //! It never follows workspace, audit, or runtime state paths in the document.
-use crate::{config, lexical_absolute, onboarding::epoch_millis};
+use crate::lexical_absolute;
+use relai_config_domain::{
+    ConfigLocation as ReadLocation, epoch_millis, legacy_version,
+    storage::{
+        CONFIG_LIMIT, Slot, Snapshot, c_name, check_directory_owner, existing, open_directory,
+        read_slot, state_too_large, verify_snapshot,
+    },
+};
+#[cfg(target_os = "linux")]
+use relai_config_domain::storage::{owner, stamp};
+#[cfg(test)]
+use std::ffi::OsString;
 use serde_json::{Value, json};
 use std::{
     borrow::Cow,
-    env,
-    ffi::{CStr, CString, OsStr, OsString},
+    ffi::{CStr, CString},
     fs::{self, File},
-    io::{self, Read, Write},
+    io::{self, Write},
     os::{
         fd::{AsRawFd, FromRawFd},
-        unix::{
-            ffi::OsStrExt,
-            fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
-        },
+        unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     },
     path::{Component, Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
 
-const CONFIG_LIMIT: u64 = 16 * 1024 * 1024;
 static DRAFT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 pub mod dashboard_workspace;
-mod doctor;
 #[cfg(target_os = "linux")]
 pub mod picked_directory;
 
@@ -65,81 +70,58 @@ pub use owned_storage::{DiagnosticPreference, OwnedDefaultStorage};
 
 #[derive(Clone)]
 pub struct ConfigLocation {
-    selected: PathBuf,
-    absolute: PathBuf,
-    home: PathBuf,
-    cwd: PathBuf,
-    state_override: Option<PathBuf>,
+    location: ReadLocation,
 }
 
 impl ConfigLocation {
     pub fn from_process() -> io::Result<Self> {
-        let home =
-            env::home_dir().ok_or_else(|| io::Error::other("Cannot determine home directory."))?;
-        let cwd = env::current_dir()?;
-        let config = env::var_os("REL_AI_MCP_CONFIG");
-        let state = env::var_os("REL_AI_MCP_STATE_DIR");
-        Self::from_parts(home, cwd, config, state)
+        Ok(Self { location: ReadLocation::from_process()? })
     }
 
+    #[cfg(test)]
     fn from_parts(
         home: PathBuf,
         cwd: PathBuf,
         config: Option<OsString>,
         state: Option<OsString>,
     ) -> io::Result<Self> {
-        let home = if home.is_absolute() {
-            home
-        } else {
-            cwd.join(home)
-        };
-        let home = lexical_absolute(&home);
-        let selected = config
-            .filter(|raw| !raw.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".rel-ai-mcp/config.json"));
-        // Override paths are literal, including a leading tilde. Relative
-        // overrides are relative to the real current directory, not home.
-        let absolute = if selected.is_absolute() {
-            lexical_absolute(&selected)
-        } else {
-            lexical_absolute(&cwd.join(&selected))
-        };
-        if absolute.file_name().is_none() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "Invalid config path.",
-            ));
-        }
-        Ok(Self {
-            selected,
-            absolute,
-            home,
-            cwd,
-            state_override: state.filter(|raw| !raw.is_empty()).map(PathBuf::from),
-        })
+        Ok(Self { location: ReadLocation::from_parts(home, cwd, config, state)? })
     }
 
     pub fn config_path(&self) -> &Path {
-        &self.selected
+        self.location.config_path()
     }
 
-    /// Mirrors stateLayout's separate state selection; this function does not
-    /// open or create it. REL_AI_MCP_STATE_DIR never selects config.json.
+    fn absolute_path(&self) -> &Path {
+        self.location.absolute_path()
+    }
+
+    fn home(&self) -> &Path {
+        self.location.home()
+    }
+
+    fn cwd(&self) -> &Path {
+        self.location.cwd()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn has_state_override(&self) -> bool {
+        self.location.state_override().is_some()
+    }
+
     pub fn state_dir(&self, config: &Value) -> PathBuf {
-        self.state_override.clone().unwrap_or_else(|| {
-            config["stateDir"]
-                .as_str()
-                .filter(|raw| !raw.is_empty())
-                .map_or_else(|| self.home.join(".rel-ai-mcp"), PathBuf::from)
-        })
+        self.location.state_dir(config)
+    }
+
+    pub fn doctor(&self) -> io::Result<Value> {
+        self.location.doctor()
     }
 
     /// No create/recovery. Only normal managed Linux Dashboard startup uses
     /// this once with the already admitted config; other contexts stay unarmed.
     #[cfg(target_os = "linux")]
     pub fn setup_status_directory(&self, state_dir: &Path) -> Option<SetupStatusDirectory> {
-        let path = self.absolute.parent()?;
+        let path = self.absolute_path().parent()?;
         let state = if state_dir.is_absolute() {
             lexical_absolute(state_dir)
         } else {
@@ -167,7 +149,7 @@ impl ConfigLocation {
             if error.kind() == io::ErrorKind::AlreadyExists {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
-                    format!("Config already exists: {}", self.selected.display()),
+                    format!("Config already exists: {}", self.config_path().display()),
                 ));
             }
             return Err(error);
@@ -266,7 +248,7 @@ impl ConfigLocation {
                 let previous = if legacy_version(value) {
                     Cow::Owned(encode(&normalized)?)
                 } else {
-                    Cow::Borrowed(original.bytes.as_slice())
+                    Cow::Borrowed(original.bytes())
                 };
                 (normalized, Some(previous))
             }
@@ -310,7 +292,7 @@ impl ConfigLocation {
         if recovered.is_some() {
             let suffix = format!(".invalid-{}", epoch_millis()?);
             let archive = initial_suffix(&name, suffix.as_bytes());
-            dir.publish_checked(&archive, &original.bytes, false, check_source)?;
+            dir.publish_checked(&archive, original.bytes(), false, check_source)?;
         }
         // Serialize cooperating Rust updaters for the entire read/edit/commit
         // and recheck after fsync, immediately before publishing. An unrelated
@@ -337,19 +319,18 @@ impl ConfigLocation {
     }
 
     fn name(&self) -> io::Result<CString> {
-        c_name(self.absolute.file_name().expect("checked config leaf"))
+        c_name(self.absolute_path().file_name().expect("checked config leaf"))
     }
 
     fn directory(&self, create: bool) -> io::Result<Directory> {
         Directory::open(
-            self.absolute.parent().expect("checked config parent"),
+            self.absolute_path().parent().expect("checked config parent"),
             create,
         )
     }
 
     fn normalize(&self, input: &Value) -> io::Result<Value> {
-        config::normalize(input, &self.home, &self.cwd)
-            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
+        self.location.normalize(input)
     }
 
     fn missing(&self) -> io::Error {
@@ -357,7 +338,7 @@ impl ConfigLocation {
             io::ErrorKind::NotFound,
             format!(
                 "Rel.AI MCP config not found: {}. Run: npm run init-config",
-                self.selected.display()
+                self.config_path().display()
             ),
         )
     }
@@ -367,7 +348,7 @@ impl ConfigLocation {
             io::ErrorKind::InvalidData,
             format!(
                 "Config file is corrupted or empty: {}. Fix or re-run: npm run init-config",
-                self.selected.display()
+                self.config_path().display()
             ),
         )
     }
@@ -409,7 +390,7 @@ impl ConfigLocation {
                 if legacy_version(&original) {
                     let payload = encode(&value)?;
                     dir.validate_regular_if_exists(&backup)?;
-                    dir.publish(&backup, &snapshot.bytes, true)?;
+                    dir.publish(&backup, snapshot.bytes(), true)?;
                     dir.check(&name, &snapshot)?;
                     dir.publish(&name, &payload, true)?;
                 }
@@ -430,48 +411,12 @@ impl ConfigLocation {
                 dir.check(&name, &origin)?;
                 // Preserve exact damaged bytes, never replacing an archive or
                 // rotating damage into the last known readable backup.
-                dir.publish(&archive, &origin.bytes, false)?;
+                dir.publish(&archive, origin.bytes(), false)?;
                 dir.check(&name, &origin)?;
                 dir.publish(&name, &payload, true)?;
                 Ok(value)
             }
         }
-    }
-}
-
-fn legacy_version(value: &Value) -> bool {
-    let Some(version) = value.get("version").filter(|v| config::truthy(v)) else {
-        return true;
-    };
-    match version {
-        Value::Number(n) => n.as_f64().is_some_and(|v| v < 7.),
-        Value::Bool(true) => true,
-        Value::String(_) | Value::Array(_) => {
-            let text = config::string(version);
-            let text = config::trim(&text);
-            if text.is_empty() || text == "-Infinity" {
-                return true;
-            }
-            let radix = match text.get(..2) {
-                Some("0x" | "0X") => 16,
-                Some("0o" | "0O") => 8,
-                Some("0b" | "0B") => 2,
-                _ => 0,
-            };
-            if radix != 0 {
-                let digits = &text[2..];
-                return !digits.is_empty()
-                    && digits
-                        .chars()
-                        .try_fold(0., |n, v| {
-                            v.to_digit(radix)
-                                .map(|part| n * f64::from(radix) + f64::from(part))
-                        })
-                        .is_some_and(|n| n < 7.);
-            }
-            text.parse::<f64>().is_ok_and(|v| v.is_finite() && v < 7.)
-        }
-        _ => false,
     }
 }
 
@@ -482,15 +427,6 @@ fn encode(value: &Value) -> io::Result<Vec<u8>> {
         return Err(state_too_large());
     }
     Ok(bytes)
-}
-
-fn state_too_large() -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, "Configuration is too large.")
-}
-
-fn c_name(name: &OsStr) -> io::Result<CString> {
-    CString::new(name.as_bytes())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "Invalid config path."))
 }
 
 fn initial_suffix(name: &CStr, suffix: &[u8]) -> CString {
@@ -518,49 +454,12 @@ fn flag_open(parent: &File, name: &CStr, flags: libc::c_int) -> io::Result<File>
     }
 }
 
-fn owner() -> u32 {
-    // SAFETY: geteuid takes no arguments and has no pointer preconditions.
-    unsafe { libc::geteuid() }
-}
-
-fn own_regular(file: &File) -> io::Result<fs::Metadata> {
-    let m = file.metadata()?;
-    if m.is_file() && m.uid() == owner() && m.mode() & 0o022 == 0 && m.nlink() == 1 {
-        Ok(m)
-    } else {
-        Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "Expected an owner-controlled, singly linked config file.",
-        ))
-    }
-}
-
-fn stamp(m: &fs::Metadata) -> (u64, u64, u64, i64, i64, i64, i64) {
-    (
-        m.dev(),
-        m.ino(),
-        m.len(),
-        m.mtime(),
-        m.mtime_nsec(),
-        m.ctime(),
-        m.ctime_nsec(),
-    )
-}
-
-struct Snapshot {
-    metadata: fs::Metadata,
-    bytes: Vec<u8>,
-}
-
-enum Slot {
-    Missing,
-    Invalid(Snapshot),
-    Valid(Snapshot, Value),
-}
-
 struct Directory(File);
 impl Directory {
     fn open(path: &Path, create: bool) -> io::Result<Self> {
+        if !create {
+            return open_directory(path).map(Self);
+        }
         let flags = libc::O_RDONLY | libc::O_DIRECTORY;
         let mut dir = fs::OpenOptions::new()
             .read(true)
@@ -573,7 +472,7 @@ impl Directory {
             };
             let name = c_name(part)?;
             dir = match flag_open(&dir, &name, flags) {
-                Err(e) if create && e.kind() == io::ErrorKind::NotFound => {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
                     // SAFETY: this creates only one component under our open
                     // parent; opening it below still refuses redirects.
                     let result = unsafe { libc::mkdirat(dir.as_raw_fd(), name.as_ptr(), 0o700) };
@@ -588,25 +487,12 @@ impl Directory {
                 opened => opened?,
             };
         }
-        let m = dir.metadata()?;
-        if m.uid() != owner() || m.mode() & 0o022 != 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "Config directory is not owner-controlled.",
-            ));
-        }
+        check_directory_owner(&dir)?;
         Ok(Self(dir))
     }
 
     fn existing(&self, name: &CStr) -> io::Result<Option<(File, fs::Metadata)>> {
-        match flag_open(&self.0, name, libc::O_RDONLY) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Ok(file) => {
-                let m = own_regular(&file)?;
-                Ok(Some((file, m)))
-            }
-            Err(e) => Err(e),
-        }
+        existing(&self.0, name)
     }
 
     fn validate_regular_if_exists(&self, name: &CStr) -> io::Result<()> {
@@ -614,38 +500,11 @@ impl Directory {
     }
 
     fn read(&self, name: &CStr) -> io::Result<Slot> {
-        let Some((mut file, metadata)) = self.existing(name)? else {
-            return Ok(Slot::Missing);
-        };
-        if metadata.len() > CONFIG_LIMIT {
-            return Err(state_too_large());
-        }
-        let mut bytes = Vec::new();
-        (&mut file).take(CONFIG_LIMIT + 1).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > CONFIG_LIMIT {
-            return Err(state_too_large());
-        }
-        let snapshot = Snapshot { metadata, bytes };
-        if snapshot.metadata.len() != snapshot.bytes.len() as u64
-            || stamp(&snapshot.metadata) != stamp(&own_regular(&file)?)
-        {
-            return Err(changed());
-        }
-        self.check(name, &snapshot)?;
-        match serde_json::from_slice::<Value>(&snapshot.bytes) {
-            Ok(value) if value.is_object() => Ok(Slot::Valid(snapshot, value)),
-            _ => Ok(Slot::Invalid(snapshot)),
-        }
+        read_slot(&self.0, name)
     }
 
     fn check(&self, name: &CStr, expected: &Snapshot) -> io::Result<()> {
-        let Some((_, found)) = self.existing(name)? else {
-            return Err(changed());
-        };
-        if stamp(&found) != stamp(&expected.metadata) {
-            return Err(changed());
-        }
-        Ok(())
+        verify_snapshot(&self.0, name, expected)
     }
 
     fn publish(&self, name: &CStr, bytes: &[u8], replace: bool) -> io::Result<()> {
@@ -715,10 +574,6 @@ impl Directory {
         }
         self.0.sync_all()
     }
-}
-
-fn changed() -> io::Error {
-    io::Error::other("Configuration changed while it was being read.")
 }
 
 struct Lock<'a>(&'a File);

@@ -1,6 +1,7 @@
 //! Read-only primary configuration and root-directory health for the local CLI.
 //! Do not share the mutating recovery path used by normal load/ensure.
-use super::{ConfigLocation, Slot, changed, flag_open, legacy_version};
+use super::{ConfigLocation, legacy_version};
+use crate::storage::{Slot, c_name, changed, open_child_directory};
 use serde_json::{Value, json};
 use std::{
     fs::{File, Metadata, OpenOptions},
@@ -46,7 +47,7 @@ fn directory_status(path: &Path) -> DirectoryStatus {
         for component in path.components() {
             match component {
                 Component::RootDir => {}
-                Component::Normal(part) => fd = flag_open(&fd, &super::c_name(part)?, flags)?,
+                Component::Normal(part) => fd = open_child_directory(&fd, &c_name(part)?, flags)?,
                 _ => return Err(io::Error::other("Invalid directory observation.")),
             }
         }
@@ -96,7 +97,7 @@ impl ConfigLocation {
     /// in the output. Caller installs no new scope by invoking this.
     pub fn doctor(&self) -> io::Result<Value> {
         let name = self.name()?;
-        let directory = match self.directory(false) {
+        let directory = match self.directory() {
             Ok(dir) => Some(dir),
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => return Err(e),
@@ -143,7 +144,7 @@ impl ConfigLocation {
         let within_limit = configured.len() <= MAX_WORKSPACES;
         if within_limit {
             let mut aliases = configured.keys().cloned().collect::<Vec<_>>();
-            crate::workspace::alias_sort(&mut aliases);
+            crate::alias_sort(&mut aliases);
             for (index, key) in aliases.iter().enumerate() {
                 let index = index + 1;
                 let root = configured[key]["path"]
@@ -168,7 +169,7 @@ impl ConfigLocation {
 
         // Confirm the absolute selection still identifies the same primary scope.
         // An unrelated concurrent replacement must not receive our report.
-        match (&directory, self.directory(false)) {
+        match (&directory, self.directory()) {
             (Some(old), Ok(current))
                 if same_directory(&old.0.metadata()?, &current.0.metadata()?) =>
             {
@@ -184,7 +185,7 @@ impl ConfigLocation {
         order_findings(&mut findings);
         Ok(json!({
             "ok": !findings.iter().any(|row| row["severity"] == "error"),
-            "generatedAt": crate::onboarding::iso_now()?,
+            "generatedAt": crate::iso_now()?,
             "scope": "local_configuration_and_directory_metadata_only",
             "checks": {
                 "config": if primary_missing {"missing"} else if legacy {"legacy"} else {"readable"},

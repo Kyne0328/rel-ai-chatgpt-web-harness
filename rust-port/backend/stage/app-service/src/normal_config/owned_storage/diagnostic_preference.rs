@@ -135,11 +135,11 @@ impl OwnedDefaultStorage {
         let Slot::Valid(snapshot, doc) = dir.read(name)? else {
             return Err(reject());
         };
-        if doc["version"].as_u64() != Some(7) || snapshot.metadata.mode() & 0o7777 != 0o600 {
+        if doc["version"].as_u64() != Some(7) || snapshot.metadata().mode() & 0o7777 != 0o600 {
             return Err(reject());
         }
         let normalized = self.location.normalize(&doc)?;
-        check_layout(&self.location.home, &normalized)?;
+        check_layout(self.location.home(), &normalized)?;
         let telemetry = &normalized[TELEMETRY];
         let preference = DiagnosticPreference {
             enabled: telemetry[ENABLED].as_bool().ok_or_else(reject)?,
@@ -156,7 +156,7 @@ impl OwnedDefaultStorage {
     pub fn diagnostic_preference(&self) -> io::Result<DiagnosticPreference> {
         let dir = self.diagnostic_config_current()?;
         let (snapshot, preference) = self.diagnostic_snapshot(&dir, &self.location.name()?)?;
-        readable(&snapshot.bytes).ok_or_else(reject)?;
+        readable(snapshot.bytes()).ok_or_else(reject)?;
         Ok(preference)
     }
 
@@ -173,7 +173,7 @@ impl OwnedDefaultStorage {
         let _lock = Lock::take(&dir)?;
         let name = self.location.name()?;
         let (original, existing) = self.diagnostic_snapshot(&dir, &name)?;
-        let editor = edit(&original.bytes).ok_or_else(reject)?;
+        let editor = edit(original.bytes()).ok_or_else(reject)?;
         let locked = || {
             self.diagnostic_config_current()?;
             dir.check(&name, &original)?;
@@ -187,9 +187,9 @@ impl OwnedDefaultStorage {
         }
         let chosen: &[u8] = if enabled { b"true" } else { b"false" };
         let payload = [
-            &original.bytes[..editor.start],
+            &original.bytes()[..editor.start],
             chosen,
-            &original.bytes[editor.end..],
+            &original.bytes()[editor.end..],
         ]
         .concat();
         if payload.len() as u64 > CONFIG_LIMIT {
@@ -197,7 +197,7 @@ impl OwnedDefaultStorage {
         }
         dir.publish_checked_observing(&name, &payload, true, locked, published)?;
         let (saved, preference) = self.diagnostic_snapshot(&dir, &name)?;
-        if saved.bytes != payload || preference.enabled != enabled {
+        if saved.bytes() != payload || preference.enabled != enabled {
             return Err(reject());
         }
         still_owned()?;

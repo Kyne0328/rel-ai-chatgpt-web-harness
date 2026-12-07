@@ -1,13 +1,13 @@
 //! Shared owner-operated read-only configuration Doctor command.
 use std::{ffi::OsString, io::Write, process::ExitCode};
 
-#[path = "config_doctor_args.rs"]
-mod args;
+use crate::config_doctor_args as args;
 
 const USAGE: &str = "Usage: relai-mcp-config doctor [workspace-path]";
 
-pub(super) fn run(arguments: &[OsString]) -> ExitCode {
-    use relai_rust::normal_config::ConfigLocation;
+/// Render the existing read-only Doctor check or help without changing configuration.
+pub fn run(arguments: &[OsString]) -> ExitCode {
+    use relai_config_domain::ConfigLocation;
     match args::doctor(arguments) {
         args::Doctor::Help => {
             println!(

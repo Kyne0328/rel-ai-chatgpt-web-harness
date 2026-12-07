@@ -13,6 +13,6 @@ name = "relai-mcp-config-doctor"
 path = "src/main.rs"
 
 [target.'cfg(unix)'.dependencies]
-# Keep the existing normal-config implementation until its own cutover.
-relai-rust = { path = "../../rust-port/backend/stage/app-service" }
+# Keep the owner-operated adapter independent of the app and service crates.
+relai-config-domain = { path = "../relai-config-domain" }
 serde_json = "1"

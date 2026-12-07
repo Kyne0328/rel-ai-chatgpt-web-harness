@@ -663,6 +663,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "relai-config-doctor"
+version = "0.1.0"
+dependencies = [
+ "relai-config-domain",
+ "serde_json",
+]
+
+[[package]]
+name = "relai-config-domain"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde_json",
+]
+
+[[package]]
 name = "relai-extensions-owned-managed-display"
 version = "0.1.0"
 dependencies = [
@@ -694,6 +710,8 @@ dependencies = [
  "proc-macro2",
  "regex",
  "relai-analytics-private-child",
+ "relai-config-doctor",
+ "relai-config-domain",
  "relai-extensions-owned-managed-display",
  "relai-frontend",
  "relai-process-records",

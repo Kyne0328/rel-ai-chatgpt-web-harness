@@ -2,7 +2,9 @@
 
 The denominator is **101 tagged public tool/action bindings in 16 families**. Each
 binding is counted once at its highest verified stage. These stages are cumulative:
-higher stages require evidence for every earlier positive stage.
+higher stages require evidence for every earlier positive stage. These counts apply
+only to the last fully verified candidate and binary pinned in
+`binding-maturity.json`, not automatically to the current Git HEAD.
 
 | Stage | Requirement | Exactly at stage | Confirmed at this stage or above |
 | --- | --- | ---: | ---: |
@@ -32,6 +34,13 @@ python3 -B scripts/binding-maturity.py report \
 python3 -B scripts/test_binding_maturity.py
 ```
 
+To compare the current checkout with the evidence, add `--head .` to the report
+command and write to a temporary output instead of the committed report. This
+read-only Git check adds the exact HEAD, separately names the last verified
+candidate, and labels a different HEAD **not reverified**. Counts still apply to
+the pinned candidate. It checks the commit ref, not worktree edits; it is not
+an attestation contained in the commit that it describes.
+
 `inventory <stock-tag-checkout> <output>` extracts only public binding names
 from the pinned v1.3.0 Git object, including the dynamically exposed Inspect
 bindings. It does not run the stock service. `archive-linked <bounded-ledger>
@@ -59,3 +68,13 @@ and the measured `releaseArtifactSha256`. Record these from a CI run that calls
 the installed release through its default entrypoint. Moving a source or
 process-record file, inspecting a catalog, invoking an internal helper, or
 running the service directly does not prove production routing.
+
+Stage 2 and every higher stage require the exact installed dispatch to name its
+canonical `implementationCrate` (at `crates/<name>`). The Stage 2 receipt pins
+the guard output as `canonicalClosureSha256`; store that JSON alongside other
+receipts at `receipts/<sha256>.json`. Regeneration replays
+`scripts/check-canonical-rust-closure.py` in the exact verified candidate checkout
+(`--closure-checkout <checkout>`, defaulting to `--head <checkout>`), checks the
+observed input hashes against that Git commit, and requires the same passing
+receipt. A direct or transitive staging dependency or a cross-source import
+blocks promotion even if the crate builds or the installed call succeeds.

@@ -249,9 +249,9 @@ fn policy(
     let state = loc.state_dir(&n);
     let configured = Path::new(n["stateDir"].as_str()?);
     let audit = Path::new(n["auditLogPath"].as_str()?);
-    if loc.home.starts_with(root)
+    if loc.home().starts_with(root)
         || audit.starts_with(root)
-        || [loc.absolute.parent()?, configured, &state]
+        || [loc.absolute_path().parent()?, configured, &state]
             .iter()
             .any(|p| {
                 !p.is_absolute()
@@ -311,7 +311,7 @@ struct ConfigSlot {
 impl ConfigSlot {
     fn capture(loc: &ConfigLocation) -> Option<Self> {
         let dir = loc.directory(false).ok()?;
-        let path = loc.absolute.parent()?.to_owned();
+        let path = loc.absolute_path().parent()?.to_owned();
         let dir_meta = dir.0.metadata().ok()?;
         if !private_dir(&dir_meta) {
             return None;

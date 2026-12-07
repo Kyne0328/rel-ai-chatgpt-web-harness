@@ -3,9 +3,6 @@
 use std::process::ExitCode;
 
 #[cfg(unix)]
-mod config_doctor;
-
-#[cfg(unix)]
 mod installed_config_doctor_args;
 
 #[cfg(unix)]
@@ -20,7 +17,7 @@ fn main() -> ExitCode {
             );
             ExitCode::SUCCESS
         }
-        Command::Doctor(rest) => config_doctor::run(rest),
+        Command::Doctor(rest) => relai_config_doctor::run_doctor(rest),
         Command::Invalid => {
             eprintln!("{USAGE}");
             ExitCode::FAILURE

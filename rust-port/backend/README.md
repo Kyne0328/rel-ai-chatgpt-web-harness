@@ -3,7 +3,11 @@
 This directory holds the Rust MCP service that has not yet moved to
 canonical production paths. The branch is the migration boundary. The
 [read-only native Config Doctor](../../crates/relai-config-doctor) now
-builds from the canonical crate at the repository root. The npm CLI and
+builds from the canonical crate at the repository root. Doctor, the developer
+configuration CLI, and this service share configuration normalization, path
+checks, and bounded read-only configuration access through
+[`relai-config-domain`](../../crates/relai-config-domain). Configuration
+mutation and service admission still belong to the application. The npm CLI and
 MCP service entry points still use JavaScript; the standalone Rust
 Doctor does not replace the broader JavaScript configuration command.
 

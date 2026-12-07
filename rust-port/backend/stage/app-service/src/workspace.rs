@@ -57,15 +57,7 @@ pub struct Workspace {
     pub validation_rules: Value,
 }
 
-// The fixture lane verifies the Linux baseline. Locale-sensitive ordering and Windows
-// drive, UNC and extended-path canonical forms require native OS-specific checks.
-pub fn alias_sort(list: &mut [String]) {
-    list.sort_by(|l, r| {
-        l.to_lowercase()
-            .cmp(&r.to_lowercase())
-            .then_with(|| r.cmp(l))
-    });
-}
+pub use relai_config_domain::alias_sort;
 
 pub fn resolve(config: &Value, raw: &str) -> Result<Workspace, ResolveError> {
     let input = crate::config::trim(raw);

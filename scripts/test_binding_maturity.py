@@ -2,8 +2,10 @@
 from copy import deepcopy
 import importlib.util
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("binding_maturity", ROOT / "scripts" / "binding-maturity.py")
@@ -51,7 +53,7 @@ class BindingMaturityTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "do not match"):
             module.report(self.registry, self.build)
 
-    def make_index(self, d, key, stages, mutate_receipt=lambda _: None):
+    def make_index(self, d, key, stages, mutate_receipt=lambda _: None, mutate_closure=lambda _: None):
         folder = d / "receipts"
         folder.mkdir(exist_ok=True)
         metadata = {f: self.build[f] for f in ("stockTagCommit", "candidateCommit", "linuxServiceSha256")}
@@ -66,7 +68,18 @@ class BindingMaturityTest(unittest.TestCase):
                     "entrypoint": "installed-production-default", "method": "tools/call", "transport": "stdio",
                     "routedBinding": key, "handler": "rust", "serviceSha256": metadata["linuxServiceSha256"],
                     "usedLegacyFallback": False, "releaseArtifactSha256": "a" * 64,
+                    "implementationCrate": "crates/relai-test-service",
                 }
+                closure = {"schemaVersion": 1, "guard": "canonical-rust-dependency-closure", "passed": True,
+                           "checkedCanonicalCrates": ["crates/relai-test-service"],
+                           "inputsSha256": {"crates/relai-test-service/Cargo.toml": "f" * 64},
+                           "violations": []}
+                mutate_closure(closure)
+                module.save(path, closure)
+                closure_pin = module.digest(path)
+                path.rename(folder / (closure_pin + ".json"))
+                receipt["canonicalClosureSha256"] = closure_pin
+                self.closure_receipt = closure
                 mutate_receipt(receipt)
             module.save(path, receipt)
             pin = module.digest(path)
@@ -94,7 +107,9 @@ class BindingMaturityTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "prerequisite"):
                 module.report(self.registry, self.build, index)
             index = self.make_index(directory, self.key, [2, 3, 4, 5])
-            result = module.report(self.registry, self.build, index)
+            with patch.object(module, "replay_closure", return_value=self.closure_receipt) as guard:
+                result = module.report(self.registry, self.build, index, directory)
+                guard.assert_called_once_with(directory, self.build["candidateCommit"])
             self.assertEqual(result["bindings"][self.key]["stage"], 5)
             self.assertEqual([result["cumulativeConfirmedAtLeast"][i] for i in range(1, 6)], [15, 1, 1, 1, 1])
             row = module.load(index)["bindingMilestones"][0]
@@ -125,9 +140,53 @@ class BindingMaturityTest(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "through the installed production default"):
                         module.report(self.registry, self.build, index)
             index = self.make_index(directory, self.key, [2])
-            row = module.report(self.registry, self.build, index)["bindings"][self.key]
+            with patch.object(module, "replay_closure", return_value=self.closure_receipt):
+                row = module.report(self.registry, self.build, index, directory)["bindings"][self.key]
             self.assertEqual(row["stage"], 2)
+            self.assertEqual(row["milestones"][2]["canonicalClosure"]["implementationCrate"],
+                             "crates/relai-test-service")
             self.assertEqual(row["milestones"][2]["productionDispatch"]["routedBinding"], self.key)
+
+    def test_stage_two_rejects_missing_noncanonical_or_nonmatching_closure(self):
+        with tempfile.TemporaryDirectory() as t:
+            directory = Path(t)
+            for mutate in (
+                lambda r: r.pop("canonicalClosureSha256"),
+                lambda r: r["productionDispatch"].update(implementationCrate="rust-port/stage/relai-service"),
+            ):
+                index = self.make_index(directory, self.key, [2], mutate_receipt=mutate)
+                with self.assertRaisesRegex(ValueError, "canonical dependency closure"):
+                    module.report(self.registry, self.build, index, directory)
+            for violation in ("legacy-path-dependency", "cross-crate-path-import"):
+                index = self.make_index(directory, self.key, [2], mutate_closure=lambda rec:
+                    rec.update(passed=False, violations=[{"kind": violation}]))
+                with self.assertRaisesRegex(ValueError, "does not pass"):
+                    module.report(self.registry, self.build, index, directory)
+            index = self.make_index(directory, self.key, [2])
+            with self.assertRaisesRegex(ValueError, "requires a checkout"):
+                module.report(self.registry, self.build, index)
+            with patch.object(module, "replay_closure", return_value={}):
+                with self.assertRaisesRegex(ValueError, "does not match replay"):
+                    module.report(self.registry, self.build, index, directory)
+
+    def test_live_git_head_is_independent_of_pinned_counts(self):
+        with tempfile.TemporaryDirectory() as t:
+            repo = Path(t)
+            subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+            def commit(label):
+                subprocess.run(["git", "-C", str(repo), "-c", "user.name=Ledger test",
+                    "-c", "user.email=ledger@example.invalid", "-c", "commit.gpgsign=false",
+                    "commit", "-q", "--allow-empty", "-m", label], check=True)
+            commit("verified candidate")
+            verified = module.git_output(repo, "rev-parse", "HEAD").decode().strip()
+            matching = module.head_verification(repo, verified)
+            self.assertEqual(matching["status"], "current_head_matches_verified_candidate")
+            commit("unverified current")
+            stale = module.head_verification(repo, verified)
+            self.assertEqual(stale["status"], "current_head_not_reverified")
+            self.assertNotEqual(stale["currentHeadCommit"], verified)
+            self.assertEqual(stale["latestVerifiedCandidateCommit"], verified)
+            self.assertEqual(stale["maturityCountsApplyToCommit"], verified)
 
     def test_other_candidates_do_not_promote_current(self):
         with tempfile.TemporaryDirectory() as t:

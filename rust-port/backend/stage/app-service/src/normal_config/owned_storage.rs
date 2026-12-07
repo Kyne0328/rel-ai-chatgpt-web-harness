@@ -2,6 +2,7 @@
 //! never creates, migrates, repairs or opens a backup.
 use super::*;
 use sha2::{Digest, Sha256};
+use std::env;
 
 mod diagnostic_preference;
 pub use diagnostic_preference::DiagnosticPreference;
@@ -23,14 +24,14 @@ fn reject() -> io::Error {
 
 impl OwnedDefaultStorage {
     pub fn admit(location: &ConfigLocation, admitted: &Value) -> io::Result<Self> {
-        let home = location.home.clone();
+        let home = location.home().to_owned();
         let root = home.join(".rel-ai-mcp");
         // Release reader uses normalized config.stateDir and auditLogPath;
         // release connectionProfile.stateDir uses the effective process
         // override/default separately. Require that all three agree safely.
-        if location.selected != root.join("config.json")
-            || location.absolute != location.selected
-            || location.state_override.is_some()
+        if location.config_path() != root.join("config.json")
+            || location.absolute_path() != location.config_path()
+            || location.has_state_override()
             || env::var_os("XDG_CONFIG_HOME")
                 .filter(|v| !v.is_empty())
                 .is_some_and(|v| Path::new(&v) != home.join(".config"))
@@ -133,7 +134,7 @@ impl OwnedDefaultStorage {
             return Err(reject());
         }
         let normalized = self.location.normalize(&value)?;
-        check_layout(&self.location.home, &normalized)?;
+        check_layout(self.location.home(), &normalized)?;
         dir.check(&name, &snap)?;
         if id(&self.location.directory(false)?.0)? != self.identity {
             return Err(reject());
@@ -141,10 +142,10 @@ impl OwnedDefaultStorage {
         let mut digest = Sha256::new();
         // Private only. Incorporate both bytes and current publication
         // incarnation so an identical replacement also withholds mid-scan.
-        digest.update(snap.metadata.ino().to_le_bytes());
-        digest.update(snap.metadata.ctime().to_le_bytes());
-        digest.update(snap.metadata.ctime_nsec().to_le_bytes());
-        digest.update(&snap.bytes);
+        digest.update(snap.metadata().ino().to_le_bytes());
+        digest.update(snap.metadata().ctime().to_le_bytes());
+        digest.update(snap.metadata().ctime_nsec().to_le_bytes());
+        digest.update(snap.bytes());
         Ok(StorageObservation {
             state_dev: self.identity.0,
             state_ino: self.identity.1,

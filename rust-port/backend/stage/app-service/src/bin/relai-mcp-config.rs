@@ -1,7 +1,4 @@
 use std::process::ExitCode;
-#[cfg(unix)]
-#[path = "../../../../../../crates/relai-config-doctor/src/config_doctor.rs"]
-mod config_doctor;
 
 #[cfg(unix)]
 fn run(args: &[std::ffi::OsString]) -> std::io::Result<()> {
@@ -78,7 +75,7 @@ fn main() -> ExitCode {
     if let [action, rest @ ..] = args.as_slice()
         && action == "doctor"
     {
-        return config_doctor::run(rest);
+        return relai_config_doctor::run_doctor(rest);
     }
     match run(&args) {
         Ok(()) => ExitCode::SUCCESS,

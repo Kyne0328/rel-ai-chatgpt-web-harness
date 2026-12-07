@@ -4,9 +4,11 @@ import argparse
 from collections import Counter
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 
 TAG = "d3fe775b8f61d858c6e205fba970bc4a21f43376"
 REGISTRY_PATH = "src/tools/actionRegistry.js"
@@ -35,6 +37,7 @@ KEY = re.compile(r"relai_[a-z_]+:[a-z_]+")
 GATE = re.compile(r"[a-z0-9][a-z0-9._-]*")
 SHA = re.compile(r"[0-9a-f]{64}")
 COMMIT = re.compile(r"[0-9a-f]{40}")
+CANONICAL_CRATE = re.compile(r"crates/[a-z0-9][a-z0-9_-]*")
 
 
 def require(condition, message):
@@ -143,6 +146,45 @@ def archive(scoped_path, verification_path, binary, candidate):
             "boundedCurrentRustWitnesses": current, "boundedPriorOnlyWitnesses": sorted(historical)}
 
 
+def git_output(repo, *args):
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    return subprocess.check_output(
+        ["git", "--no-optional-locks", "--no-replace-objects", "-C", str(repo), *args], env=env,
+    )
+
+
+def replay_closure(checkout, candidate):
+    require(checkout is not None, "stage 2 requires a checkout of the verified candidate to replay dependency closure")
+    require(head_verification(checkout, candidate)["currentHeadMatchesVerifiedCandidate"],
+            "canonical closure checkout HEAD differs from the verified candidate")
+    require(not git_output(checkout, "diff", "--no-ext-diff", "--no-textconv", "--name-only", candidate, "--", "crates/"),
+            "canonical closure checkout has modified tracked crate files")
+    guard = Path(__file__).with_name("check-canonical-rust-closure.py")
+    output = subprocess.check_output([sys.executable, "-B", str(guard), "--root", str(checkout)])
+    replay = json.loads(output, object_pairs_hook=unique)
+    for name, pin in replay["inputsSha256"].items():
+        require(sha256(git_output(checkout, "show", f"{candidate}:{name}")).hexdigest() == pin,
+                f"canonical closure input differs from the verified commit: {name}")
+    return replay
+
+
+def canonical_closure(receipt, directory, dispatch, replay):
+    pin = receipt.get("canonicalClosureSha256")
+    crate = dispatch.get("implementationCrate")
+    require(isinstance(pin, str) and SHA.fullmatch(pin) and isinstance(crate, str) and CANONICAL_CRATE.fullmatch(crate),
+            "stage 2 requires a passing canonical dependency closure and a canonical implementation crate")
+    path = directory / (pin + ".json")
+    require(path.is_file() and digest(path) == pin, "missing or changed canonical dependency closure receipt")
+    proof = load(path)
+    require(proof.get("schemaVersion") == 1 and proof.get("guard") == "canonical-rust-dependency-closure"
+            and proof.get("passed") is True and proof.get("violations") == []
+            and crate in proof.get("checkedCanonicalCrates", [])
+            and crate + "/Cargo.toml" in proof.get("inputsSha256", {}),
+            f"canonical dependency closure does not pass for the installed binding implementation: {crate}")
+    require(proof == replay(), "canonical dependency closure receipt does not match replay on the verified candidate")
+    return {"implementationCrate": crate, "canonicalClosureSha256": pin}
+
+
 def production_dispatch(receipt, binding, service_sha):
     dispatch = receipt.get("productionDispatch")
     require(isinstance(dispatch, dict), "stage 2 requires an observed installed MCP dispatch")
@@ -157,10 +199,11 @@ def production_dispatch(receipt, binding, service_sha):
             and SHA.fullmatch(dispatch["releaseArtifactSha256"]),
             f"stage 2 requires the exact binding to reach Rust without fallback through the installed production default: {binding}")
     return {field: dispatch[field] for field in ("entrypoint", "method", "transport", "routedBinding", "handler",
-                                                 "serviceSha256", "usedLegacyFallback", "releaseArtifactSha256")}
+                                                 "serviceSha256", "usedLegacyFallback", "releaseArtifactSha256",
+                                                 "implementationCrate") if field in dispatch}
 
 
-def load_milestones(index, inventory, build):
+def load_milestones(index, inventory, build, closure_checkout):
     if index is None:
         return {}
     data = load(index)
@@ -168,6 +211,14 @@ def load_milestones(index, inventory, build):
     require((data["stockTagCommit"], data["candidateCommit"], data["linuxServiceSha256"]) ==
             (TAG, build["candidateCommit"], build["linuxServiceSha256"]), "milestones are from a different candidate")
     proof = {}
+    closure_replay = None
+
+    def guard_result():
+        nonlocal closure_replay
+        if closure_replay is None:
+            closure_replay = replay_closure(closure_checkout, build["candidateCommit"])
+        return closure_replay
+
     for item in data["bindingMilestones"]:
         key, stage = item["binding"], item["stage"]
         require(key in inventory and type(stage) is int and stage in MILESTONE_KINDS, "unknown binding or stage")
@@ -187,11 +238,13 @@ def load_milestones(index, inventory, build):
                 f"duplicate milestone proof: {key}")
         per_binding[stage] = {field: item[field] for field in ("kind", "gate", "receiptSha256")}
         if stage == 2:
-            per_binding[stage]["productionDispatch"] = production_dispatch(receipt, key, build["linuxServiceSha256"])
+            dispatch = production_dispatch(receipt, key, build["linuxServiceSha256"])
+            per_binding[stage]["canonicalClosure"] = canonical_closure(receipt, index.parent / "receipts", dispatch, guard_result)
+            per_binding[stage]["productionDispatch"] = dispatch
     return proof
 
 
-def report(inventory, build, milestone_receipts=None):
+def report(inventory, build, milestone_receipts=None, closure_checkout=None):
     validate_inventory(inventory)
     require(build["evidenceVersion"] == 1 and build["stockTagCommit"] == TAG
             and bool(COMMIT.fullmatch(build["candidateCommit"]))
@@ -206,7 +259,7 @@ def report(inventory, build, milestone_receipts=None):
             and not set(current) & set(historical), "scoped receipts do not match the tagged inventory")
     require(all(gates and gates == sorted(set(gates)) and all(GATE.fullmatch(g) for g in gates)
                 for gates in current.values()), "invalid linked Rust witness names")
-    proof = load_milestones(milestone_receipts, keys, build)
+    proof = load_milestones(milestone_receipts, keys, build, closure_checkout)
     rows = {}
     for key in sorted(keys):
         witnesses = dict(proof.get(key, {}))
@@ -232,6 +285,22 @@ def report(inventory, build, milestone_receipts=None):
             "bindings": rows}
 
 
+def head_verification(repo, verified):
+    # This reads the selected checkout's commit ref, not caller-provided
+    # commit text, another repository named in the environment, or worktree edits.
+    head = git_output(repo, "rev-parse", "--verify", "HEAD^{commit}").decode("ascii").strip()
+    require(bool(COMMIT.fullmatch(head)), "current Git HEAD is not an exact commit")
+    matches = head == verified
+    return {
+        "currentHeadCommit": head,
+        "latestVerifiedCandidateCommit": verified,
+        "maturityCountsApplyToCommit": verified,
+        "currentHeadMatchesVerifiedCandidate": matches,
+        "status": "current_head_matches_verified_candidate" if matches else "current_head_not_reverified",
+        "scope": "Git commit only; does not assess uncommitted changes",
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -249,13 +318,19 @@ def main():
     p.add_argument("archive", type=Path)
     p.add_argument("output", type=Path)
     p.add_argument("--milestone-index", type=Path, help="digest-verified CI milestone evidence index")
+    p.add_argument("--closure-checkout", type=Path, metavar="CHECKOUT",
+                   help="replay any Stage 2 closure receipts at the exact verified candidate (defaults to --head)")
+    p.add_argument("--head", type=Path, metavar="CHECKOUT",
+                   help="distinguish the live Git HEAD from the pinned verified candidate")
     args = parser.parse_args()
     if args.command == "inventory":
         result = stock_inventory(args.tag_checkout)
     elif args.command == "archive-linked":
         result = archive(args.scoped_ledger, args.verification, args.rust_binary, args.candidate_commit)
     else:
-        result = report(load(args.inventory), load(args.archive), args.milestone_index)
+        result = report(load(args.inventory), load(args.archive), args.milestone_index, args.closure_checkout or args.head)
+        if args.head is not None:
+            result["headVerification"] = head_verification(args.head, result["sourceCandidateCommit"])
     save(args.output, result)
 
 

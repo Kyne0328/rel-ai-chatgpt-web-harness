@@ -462,7 +462,7 @@ impl ConfigLocation {
     ) -> Result<DashboardWorkspaceSaved, DashboardWorkspaceError> {
         let alias = request.alias.as_str();
         if request.mode == Mode::Create {
-            let incoming = request.proposed_paths(&[], &self.cwd);
+            let incoming = request.proposed_paths(&[], self.cwd());
             require_sources(&incoming)?;
             if request
                 .requested_spellings()
@@ -483,7 +483,7 @@ impl ConfigLocation {
                     return Err(conflict(format!("Workspace '{alias}' is not configured.")));
                 }
                 let previous = current.map_or_else(Vec::new, source_list);
-                let sources = request.proposed_paths(&previous, &self.cwd);
+                let sources = request.proposed_paths(&previous, self.cwd());
                 require_sources(&sources)?;
                 if request.mode == Mode::Update
                     && (sources.first() != previous.first()
@@ -495,7 +495,7 @@ impl ConfigLocation {
                 }
                 let keys = sources
                     .iter()
-                    .map(|path| source_key(path, &self.cwd))
+                    .map(|path| source_key(path, self.cwd()))
                     .collect::<Vec<_>>();
                 let mut clashes = HashMap::<&str, &str>::new();
                 for (other, value) in workspaces
@@ -503,7 +503,7 @@ impl ConfigLocation {
                     .filter(|(other, _)| other.as_str() != alias)
                 {
                     for path in persisted_paths(value) {
-                        let key = source_key(path, &self.cwd);
+                        let key = source_key(path, self.cwd());
                         if let Some(requested) = keys.iter().find(|request| **request == key) {
                             clashes.entry(requested).or_insert(other);
                         }
