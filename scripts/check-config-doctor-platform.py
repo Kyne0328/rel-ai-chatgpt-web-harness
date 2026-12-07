@@ -76,18 +76,9 @@ def smoke(executable, root):
         before = snapshot(root)
         answer = capture([str(executable), *args], env=env, cwd=root)
         require(snapshot(root) == before, "Doctor modified an isolated fixture")
-        require(os.fsencode(root) not in answer.stdout + answer.stderr and
+        require(os.fsencode(root.parent.name) not in answer.stdout + answer.stderr and
                 b"Synthetic Notes" not in answer.stdout + answer.stderr, "Doctor disclosed fixture identity")
         return answer
-
-    if sys.platform == "win32":
-        for args in (["doctor", "--help"], ["doctor"]):
-            answer = observe(args)
-            require(answer.returncode == 69 and not answer.stdout
-                    and answer.stderr.strip() == b"This Rust configuration Doctor requires Unix.",
-                    "Windows Doctor availability changed; review actual read-only support")
-            cases.append({"case": "unsupported-help" if len(args) == 2 else "unsupported-check", "exit": 69})
-        return cases
 
     for label, args in (("usage", ["--help"]), ("doctor-help", ["doctor", "--help"])):
         answer = observe(args)
@@ -101,6 +92,8 @@ def smoke(executable, root):
         report = json.loads(answer.stdout.decode("utf-8"))
         require(report["scope"] == "local_configuration_and_directory_metadata_only", "Doctor scope changed")
         require(report["ok"] is (expected_exit == 0), f"unexpected health result: {label}")
+        workspaces = [{"workspaceIndex": 1, "ok": True}] if expected_exit == 0 else []
+        require(report["workspaces"] == workspaces, f"configured project metadata mismatch: {label}")
         require([row["code"] for row in report["findings"]] == codes, f"unexpected findings: {label}")
         require(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z", report["generatedAt"]) is not None,
                 "invalid health report clock")
@@ -174,8 +167,8 @@ def main():
             require(sha(executable) == before, "Doctor executable changed")
             print(json.dumps({"platform": sys.platform, **inputs, "binarySha256": before,
                               "buildVerified": not bool(args.binary), "cases": cases,
-                              "readOnlyDiagnosticRan": sys.platform == "linux",
-                              "windowsParity": False, "syntheticFixturesUnchanged": True,
+                              "readOnlyDiagnosticRan": True,
+                              "windowsFunctional": sys.platform == "win32", "windowsParity": False, "syntheticFixturesUnchanged": True,
                               "installerOrReleaseRan": False}, sort_keys=True))
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
         print(f"Config Doctor platform gate failed: {error}", file=sys.stderr)

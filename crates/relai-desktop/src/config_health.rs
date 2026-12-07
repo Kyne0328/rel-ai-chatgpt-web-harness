@@ -5,13 +5,13 @@ use serde::Serialize;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum HealthState {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     Healthy,
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     Attention,
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     Unavailable,
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     Unsupported,
 }
 
@@ -23,7 +23,7 @@ pub(crate) struct ConfigHealth {
 }
 
 pub(crate) struct ConfigSource {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     location: Option<relai_config_domain::ConfigLocation>,
 }
 
@@ -31,17 +31,17 @@ impl ConfigSource {
     #[cfg(not(feature = "desktop-smoke"))]
     pub(crate) fn current() -> Self {
         Self {
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             location: relai_config_domain::ConfigLocation::from_process().ok(),
         }
     }
 
     #[cfg(any(test, feature = "desktop-smoke"))]
     pub(crate) fn fixture(home: &std::path::Path) -> Self {
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         let _ = home;
         Self {
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             location: relai_config_domain::ConfigLocation::from_parts(
                 home.into(),
                 home.into(),
@@ -53,7 +53,7 @@ impl ConfigSource {
     }
 
     pub(crate) fn read(&self) -> ConfigHealth {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         {
             if let Some((ok, n, findings)) = self
                 .location
@@ -81,7 +81,7 @@ impl ConfigSource {
                 workspace_count: None,
             }
         }
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         {
             ConfigHealth {
                 state: HealthState::Unsupported,
@@ -95,7 +95,7 @@ impl ConfigSource {
 mod tests {
     use super::*;
     use serde_json::json;
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn observes_canonical_config_without_creating_or_leaking_it() {
         use std::fs;
@@ -124,7 +124,7 @@ mod tests {
         );
         assert_eq!(fs::read_to_string(&path).unwrap(), "{");
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     #[test]
     fn reports_unsupported_instead_of_inventing_health() {
         assert_eq!(

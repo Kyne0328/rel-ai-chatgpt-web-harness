@@ -8,10 +8,9 @@
     if (!visible(el) || !el.textContent.trim()) return null;
     const value = el.getAttribute('data-relai-config-health');
     const count = el.nextElementSibling;
-    if (value === 'healthy') {
-      if (!visible(count) || count.textContent.trim() !== '1 configured project') return null;
-    } else if (value !== 'unsupported' || count) return null;
-    return value;
+    if (value !== 'healthy' || !visible(count) ||
+        count.textContent.trim() !== '1 configured project') return null;
+    return 'healthy:1';
   };
   let waiting = false;
   const observer = new MutationObserver(() => {

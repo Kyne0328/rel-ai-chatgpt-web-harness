@@ -16,6 +16,8 @@ pub(super) fn fixture_source() -> io::Result<(ConfigSource, PathBuf)> {
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&home, fs::Permissions::from_mode(0o700))?;
+    }
+    {
         let state = home.join(".rel-ai-mcp");
         let project = home.join("project");
         fs::create_dir(&state)?;
@@ -27,11 +29,10 @@ pub(super) fn fixture_source() -> io::Result<(ConfigSource, PathBuf)> {
 }
 
 pub(super) fn on_title(window: WebviewWindow, title: String) {
-    let expected = if cfg!(unix) { "healthy" } else { "unsupported" };
-    if title == format!("relai-native-smoke:{expected}")
+    if title == "relai-native-smoke:healthy:1"
         && window.url().is_ok_and(|url| dashboard_document(&url))
     {
-        println!("RELAI_NATIVE_DESKTOP_SMOKE_READY state={expected}");
+        println!("RELAI_NATIVE_DESKTOP_SMOKE_READY state=healthy workspaceCount=1");
         if window.close().is_err() {
             eprintln!("failed to close native dashboard");
         }

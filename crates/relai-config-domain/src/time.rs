@@ -32,3 +32,15 @@ pub fn iso_now() -> io::Result<String> {
         millis % 1000
     ))
 }
+
+#[cfg(windows)]
+pub fn iso_now() -> io::Result<String> {
+    use windows_sys::Win32::{Foundation::SYSTEMTIME, System::SystemInformation::GetSystemTime};
+    let mut now = SYSTEMTIME::default();
+    // GetSystemTime fills the provided structure with the current UTC time.
+    unsafe { GetSystemTime(&mut now) };
+    Ok(format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
+        now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond, now.wMilliseconds
+    ))
+}

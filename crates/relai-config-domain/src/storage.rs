@@ -15,7 +15,7 @@ use std::{
     path::{Component, Path},
 };
 
-pub const CONFIG_LIMIT: u64 = 16 * 1024 * 1024;
+pub use crate::CONFIG_LIMIT;
 
 pub fn state_too_large() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "Configuration is too large.")

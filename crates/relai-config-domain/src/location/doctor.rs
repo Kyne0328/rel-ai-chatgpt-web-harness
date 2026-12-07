@@ -1,11 +1,15 @@
 //! Read-only primary configuration and root-directory health for the local CLI.
 //! Do not share the mutating recovery path used by normal load/ensure.
+#[cfg(windows)]
+use super::windows::{Observation, directory_status};
 use super::{ConfigLocation, legacy_version};
+#[cfg(unix)]
 use crate::storage::{Slot, c_name, changed, open_child_directory};
 use serde_json::{Value, json};
+use std::io;
+#[cfg(unix)]
 use std::{
     fs::{File, Metadata, OpenOptions},
-    io,
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Component, Path},
 };
@@ -13,7 +17,7 @@ use std::{
 const MAX_WORKSPACES: usize = 64;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum DirectoryStatus {
+pub(super) enum DirectoryStatus {
     Present,
     Missing,
     NotDirectory,
@@ -33,6 +37,7 @@ impl DirectoryStatus {
 
 // Check directory identity/type only. Do not enumerate entries, follow symlink
 // components, read contained files, or infer writability/mutation authority.
+#[cfg(unix)]
 fn directory_status(path: &Path) -> DirectoryStatus {
     let check = || -> io::Result<()> {
         #[cfg(target_os = "linux")]
@@ -64,6 +69,7 @@ fn directory_status(path: &Path) -> DirectoryStatus {
     }
 }
 
+#[cfg(unix)]
 fn same_directory(left: &Metadata, right: &Metadata) -> bool {
     left.dev() == right.dev()
         && left.ino() == right.ino()
@@ -96,20 +102,11 @@ impl ConfigLocation {
     /// initialization, state scan, credential/runtime probe or file contents
     /// in the output. Caller installs no new scope by invoking this.
     pub fn doctor(&self) -> io::Result<Value> {
-        let name = self.name()?;
-        let directory = match self.directory() {
-            Ok(dir) => Some(dir),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e),
-        };
-        let slot = match &directory {
-            Some(dir) => dir.read(&name)?,
-            None => Slot::Missing,
-        };
-        let (config, legacy) = match &slot {
-            Slot::Valid(_, raw) => (self.normalize(raw)?, legacy_version(raw)),
-            Slot::Missing => (self.normalize(&json!({}))?, false),
-            Slot::Invalid(_) => return Err(io::Error::other("Invalid primary configuration.")),
+        let observed = Observation::read(self)?;
+        let raw = observed.raw()?;
+        let (config, legacy) = match raw {
+            Some(raw) => (self.normalize(raw)?, legacy_version(raw)),
+            None => (self.normalize(&json!({}))?, false),
         };
 
         let mut findings = Vec::new();
@@ -128,7 +125,7 @@ impl ConfigLocation {
             DirectoryStatus::Unavailable => findings.push(json!({"severity": "error",
                 "code": "stateDir_stat_failed", "message": "The configured state directory could not be checked."})),
         }
-        let primary_missing = matches!(slot, Slot::Missing);
+        let primary_missing = raw.is_none();
         if primary_missing {
             findings.push(json!({"severity": "error", "code": "config_missing",
                 "message": "The primary configuration file was not found."}));
@@ -169,19 +166,7 @@ impl ConfigLocation {
 
         // Confirm the absolute selection still identifies the same primary scope.
         // An unrelated concurrent replacement must not receive our report.
-        match (&directory, self.directory()) {
-            (Some(old), Ok(current))
-                if same_directory(&old.0.metadata()?, &current.0.metadata()?) =>
-            {
-                match &slot {
-                    Slot::Missing if current.existing(&name)?.is_none() => {}
-                    Slot::Valid(snapshot, _) => current.check(&name, snapshot)?,
-                    _ => return Err(changed()),
-                }
-            }
-            (None, Err(e)) if e.kind() == io::ErrorKind::NotFound => {}
-            _ => return Err(changed()),
-        }
+        observed.verify(self)?;
         order_findings(&mut findings);
         Ok(json!({
             "ok": !findings.iter().any(|row| row["severity"] == "error"),
@@ -202,6 +187,53 @@ impl ConfigLocation {
             },
             "findings": findings,
         }))
+    }
+}
+
+#[cfg(unix)]
+struct Observation {
+    directory: Option<super::Directory>,
+    slot: Slot,
+}
+
+#[cfg(unix)]
+impl Observation {
+    fn read(location: &ConfigLocation) -> io::Result<Self> {
+        let directory = match location.directory() {
+            Ok(dir) => Some(dir),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        let slot = match &directory {
+            Some(dir) => dir.read(&location.name()?)?,
+            None => Slot::Missing,
+        };
+        Ok(Self { directory, slot })
+    }
+
+    fn raw(&self) -> io::Result<Option<&Value>> {
+        match &self.slot {
+            Slot::Valid(_, raw) => Ok(Some(raw)),
+            Slot::Missing => Ok(None),
+            Slot::Invalid(_) => Err(io::Error::other("Invalid primary configuration.")),
+        }
+    }
+
+    fn verify(&self, location: &ConfigLocation) -> io::Result<()> {
+        let name = location.name()?;
+        match (&self.directory, location.directory()) {
+            (Some(old), Ok(current))
+                if same_directory(&old.0.metadata()?, &current.0.metadata()?) =>
+            {
+                match &self.slot {
+                    Slot::Missing if current.existing(&name)?.is_none() => Ok(()),
+                    Slot::Valid(snapshot, _) => current.check(&name, snapshot),
+                    _ => Err(changed()),
+                }
+            }
+            (None, Err(e)) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            _ => Err(changed()),
+        }
     }
 }
 

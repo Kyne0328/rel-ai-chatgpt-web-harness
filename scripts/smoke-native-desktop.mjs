@@ -13,16 +13,21 @@ assert(fs.lstatSync(binary).isFile());
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-native-desktop-smoke-'));
 const runtime = path.join(root, 'runtime');
 fs.mkdirSync(runtime, { mode: 0o700 });
-const expectedState = process.platform === 'win32' ? 'unsupported' : 'healthy';
-const marker = `RELAI_NATIVE_DESKTOP_SMOKE_READY state=${expectedState}`;
+const marker = 'RELAI_NATIVE_DESKTOP_SMOKE_READY state=healthy workspaceCount=1';
 let child;
 try {
-  const env = { ...process.env, HOME:root,USERPROFILE:root,XDG_CONFIG_HOME:root,
-    XDG_CACHE_HOME:root,XDG_DATA_HOME:root,XDG_STATE_HOME:root,XDG_RUNTIME_DIR:runtime,
-    REL_AI_DESKTOP_SMOKE_HOME:root };
-  for (const key of ['NODE_OPTIONS','NODE_PATH','REL_AI_MCP_TOKEN','REL_AI_MCP_TUNNEL_ID',
-    'REL_AI_MCP_ALLOW_NO_AUTH','REL_AI_MCP_URL','REL_AI_OFFICIAL_BUILD',
-    'REL_AI_MCP_CONFIG','REL_AI_MCP_STATE_DIR']) delete env[key];
+  const isolated = {
+    HOME: root, USERPROFILE: root, APPDATA: root, LOCALAPPDATA: root,
+    TEMP: root, TMP: root, TMPDIR: root, XDG_CONFIG_HOME: root, XDG_CACHE_HOME: root,
+    XDG_DATA_HOME: root, XDG_STATE_HOME: root, XDG_RUNTIME_DIR: runtime,
+    REL_AI_DESKTOP_SMOKE_HOME: root
+  };
+  const excluded = new Set([...Object.keys(isolated), 'NODE_OPTIONS', 'NODE_PATH']);
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => {
+    const name = key.toUpperCase();
+    return !excluded.has(name) && !name.startsWith('REL_AI_') && !name.startsWith('WEBVIEW2_');
+  }));
+  Object.assign(env, isolated);
   child = spawn(binary, [], { cwd:root,env,shell:false,stdio:['ignore','pipe','pipe'] });
   let out = '', err = '';
   const safeAppend = (acc, chunk) => (acc + chunk.toString('utf8')).slice(-65536);

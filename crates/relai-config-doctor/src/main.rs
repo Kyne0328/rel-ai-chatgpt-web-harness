@@ -2,10 +2,10 @@
 //! standalone developer configuration-management binary.
 use std::process::ExitCode;
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod installed_config_doctor_args;
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn main() -> ExitCode {
     use installed_config_doctor_args::Command;
     const USAGE: &str = "Usage: relai-mcp-config doctor [workspace-path]";
@@ -25,8 +25,8 @@ fn main() -> ExitCode {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn main() -> ExitCode {
-    eprintln!("This Rust configuration Doctor requires Unix.");
+    eprintln!("This Rust configuration Doctor is unavailable on this platform.");
     ExitCode::from(69)
 }

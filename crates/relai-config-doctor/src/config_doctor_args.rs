@@ -1,5 +1,5 @@
 //! No config, environment, descriptor or application access at argument dispatch.
-use std::{ffi::OsString, os::unix::ffi::OsStrExt};
+use std::ffi::OsString;
 
 #[derive(Debug, Eq, PartialEq)]
 pub(super) enum Doctor {
@@ -13,7 +13,7 @@ pub(super) fn doctor(args: &[OsString]) -> Doctor {
     let mut literal = false;
     let mut positional = false;
     for arg in args {
-        match (literal, arg.as_bytes()) {
+        match (literal, arg.as_encoded_bytes()) {
             (false, b"-h" | b"--help") => return Doctor::Help,
             (false, b"--") => literal = true,
             (false, b"--fix") => return Doctor::FixRefused,

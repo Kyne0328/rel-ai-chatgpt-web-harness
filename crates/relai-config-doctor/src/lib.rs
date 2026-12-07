@@ -1,10 +1,10 @@
 //! Terminal adapter shared by the two owner-operated configuration CLIs.
 //! Configuration observation remains in the canonical config domain.
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod config_doctor;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod config_doctor_args;
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub use config_doctor::run as run_doctor;

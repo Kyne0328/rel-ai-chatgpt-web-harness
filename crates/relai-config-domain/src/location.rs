@@ -1,15 +1,24 @@
 //! Configuration selection and primary-only read observation.
-use crate::{config, lexical_absolute, storage::*};
+#[cfg(unix)]
+use crate::storage::*;
+use crate::{config, lexical_absolute};
 use serde_json::Value;
 use std::{
     env,
-    ffi::{CStr, CString, OsString},
-    fs::{self, File},
+    ffi::OsString,
     io,
     path::{Path, PathBuf},
 };
 
+#[cfg(unix)]
+use std::{
+    ffi::{CStr, CString},
+    fs::{self, File},
+};
+
 mod doctor;
+#[cfg(windows)]
+mod windows;
 
 #[derive(Clone)]
 pub struct ConfigLocation {
@@ -48,6 +57,8 @@ impl ConfigLocation {
             .unwrap_or_else(|| home.join(".rel-ai-mcp/config.json"));
         // Override paths are literal, including a leading tilde. Relative
         // overrides are relative to the real current directory, not home.
+        #[cfg(windows)]
+        windows::validate_selection(&selected)?;
         let absolute = if selected.is_absolute() {
             lexical_absolute(&selected)
         } else {
@@ -99,10 +110,12 @@ impl ConfigLocation {
         self.state_override.as_deref()
     }
 
+    #[cfg(unix)]
     fn name(&self) -> io::Result<CString> {
         c_name(self.absolute.file_name().expect("checked config leaf"))
     }
 
+    #[cfg(unix)]
     fn directory(&self) -> io::Result<Directory> {
         open_directory(self.absolute.parent().expect("checked config parent")).map(Directory)
     }
@@ -113,8 +126,10 @@ impl ConfigLocation {
     }
 }
 
+#[cfg(unix)]
 struct Directory(File);
 
+#[cfg(unix)]
 impl Directory {
     fn existing(&self, name: &CStr) -> io::Result<Option<(File, fs::Metadata)>> {
         existing(&self.0, name)

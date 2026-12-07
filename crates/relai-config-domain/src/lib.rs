@@ -1,4 +1,4 @@
-//! Rel.AI configuration normalization, local path rules and Unix read-only Doctor.
+//! Rel.AI configuration normalization, local path rules and read-only Doctor.
 //! No service, runtime, workspace mutation or backup-recovery dependency.
 pub mod config;
 mod paths;
@@ -6,12 +6,15 @@ mod time;
 pub use paths::{alias_sort, lexical_absolute, workspace_root};
 pub use time::epoch_millis;
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
+pub const CONFIG_LIMIT: u64 = 16 * 1024 * 1024;
+
+#[cfg(any(unix, windows))]
 pub use time::iso_now;
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod location;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub use location::{ConfigLocation, legacy_version};
 
 #[cfg(unix)]

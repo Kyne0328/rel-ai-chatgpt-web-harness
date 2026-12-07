@@ -67,11 +67,10 @@ pub fn workspace_root(raw: &str, label: &str) -> Result<PathBuf, String> {
     Ok(resolved)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn lexical_normalization_and_protected_roots() {
         assert_eq!(
