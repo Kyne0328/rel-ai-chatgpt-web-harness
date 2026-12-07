@@ -21,7 +21,7 @@ pub(crate) fn tool(base: Value) -> Value {
 pub(crate) fn typescript_tool(base: Value) -> Value {
     related_tool(
         base,
-        "related: locate a plain exported function with explicit primitive TypeScript types in a first-line or bounded multiline header (async functions require a literal Promise of a primitive or void return annotation), a first-line const arrow function with the same explicit primitive types, an explicitly typed integer or boolean const, or a bounded plain enum, and its matching named import from the exact sibling .ts file, either on the first line or in one bounded multiline statement with at most four one-per-line value names. A first-line named default function with the same explicit types and an exact same-name default import is also supported. A first-line exported primitive type alias or a bounded plain interface with primitive fields also supports an exact first-line named type-only import, including an explicitly type-only name in a list of up to four type or value bindings. Conventional capitalized names are supported for this interface workflow. Returns only the two file and line locations, without signatures, snippets, module resolution, or execution.",
+        "related: locate a plain exported function with explicit primitive TypeScript types in a first-line or bounded multiline header (async functions require a literal Promise of a primitive or void return annotation), a first-line const arrow function with the same explicit primitive types, an explicitly typed integer or boolean const, or a bounded plain enum, and its matching named import from the exact sibling .ts file, either on the first line or in one bounded multiline statement with at most four one-per-line value names. A first-line named default function with the same explicit types and an exact same-name default import is also supported. For named value declarations, a first-line namespace import followed by one direct member reference in a const initializer reports the member reference location only. A first-line exported primitive type alias or a bounded plain interface with primitive fields also supports an exact first-line named type-only import, including an explicitly type-only name in a list of up to four type or value bindings. Conventional capitalized names are supported for this interface workflow. Returns only the two file and line locations, without signatures, snippets, module resolution, or execution.",
         true,
     )
 }
@@ -610,6 +610,38 @@ fn typescript_interface_import_line(
     typescript_named_type_import(importer, target_leaf, symbol)
 }
 
+fn typescript_namespace_reference_line(prefix: &[u8], target_leaf: &str, symbol: &str) -> Option<u32> {
+    if prefix.len() > pair::PREFIX_CAP {
+        return None;
+    }
+    fn keyword<'a>(line: &'a str, word: &str) -> Option<&'a str> {
+        let tail = line.strip_prefix(word)?;
+        tail.starts_with([' ', '\t']).then(|| tail.trim_start_matches([' ', '\t']))
+    }
+    let mut lines = std::str::from_utf8(prefix).ok()?.lines();
+    let import = lines.next()?.trim_matches([' ', '\t']);
+    let (namespace, tail) = keyword(keyword(keyword(import, "import")?, "*")?, "as")?
+        .split_once([' ', '\t'])?;
+    if !pair::identifier(namespace) {
+        return None;
+    }
+    let named = format!("import {{ {symbol} }}{tail}");
+    if pair::named_literal(named.as_bytes(), target_leaf) != Some(symbol) {
+        return None;
+    }
+    let line = lines.next()?.trim_matches([' ', '\t']);
+    let line = if let Some(line) = keyword(line, "export") { line } else { line };
+    let (binding, reference) = keyword(line, "const")?.strip_suffix(';')?.split_once('=')?;
+    let binding = binding.trim_matches([' ', '\t']);
+    if binding == namespace || !pair::identifier(binding) {
+        return None;
+    }
+    // The only admitted expression is the explicit namespace and original
+    // member. No call, indirect alias, computed access or evaluation.
+    let (owner, member) = reference.trim_matches([' ', '\t']).split_once('.')?;
+    (owner == namespace && member == symbol).then_some(2)
+}
+
 fn typescript_import_line(prefix: &[u8], target_leaf: &str, symbol: &str) -> Option<u32> {
     if trimmed(first_prefix_line(prefix)).is_some_and(|line| matches_named_import(line, target_leaf, symbol)) {
         Some(1)
@@ -617,6 +649,7 @@ fn typescript_import_line(prefix: &[u8], target_leaf: &str, symbol: &str) -> Opt
         Some(2)
     } else {
         pair::typescript_grouped_import_location(prefix, target_leaf, symbol)
+            .or_else(|| typescript_namespace_reference_line(prefix, target_leaf, symbol))
     }
 }
 
@@ -843,6 +876,27 @@ mod tests {
             "export async function pigment(\n  colour: number\n): Promise<Color> {",
         ] {
             assert!(!typescript_multiline_export(text.as_bytes(), "pigment"), "{text}");
+        }
+    }
+
+    #[test]
+    fn typescript_namespace_relation_requires_one_explicit_bound_member_reference() {
+        let good = b"import * as Palette from './palette.ts';\nexport const preview = Palette.pigment;";
+        assert_eq!(typescript_namespace_reference_line(good, "palette.ts", "pigment"), Some(2));
+        assert_eq!(typescript_namespace_reference_line(good, "other.ts", "pigment"), None);
+        assert_eq!(typescript_namespace_reference_line(good, "palette.ts", "Palette"), None);
+        for input in [
+            "import * as Palette from './palette.ts';",
+            "import * as Palette from './palette.ts';\nconst preview = Palette.other;",
+            "import * as Palette from './palette.ts';\nconst preview = Palette['pigment'];",
+            "import * as Palette from './palette.ts';\nconst preview = Palette?.pigment;",
+            "import * as Palette from './palette.ts';\nconst preview = Palette.pigment();",
+            "import * as Palette from './palette.ts';\nconst preview = Other.pigment;",
+            "import type * as Palette from './palette.ts';\nconst preview = Palette.pigment;",
+            "import * as Palette from './palette.ts';\nconst Palette = Palette.pigment;",
+            "import * as Palette from './palette.ts';\nconst preview = Palette.pigment",
+        ] {
+            assert_eq!(typescript_namespace_reference_line(input.as_bytes(), "palette.ts", "pigment"), None, "{input}");
         }
     }
 

@@ -1,0 +1,7 @@
+snapshot-to-capped-exact-read
+catalog-cached-uri-reconnect
+typed-local-references
+typed-local-definition
+grouped-auto
+snapshot-startup-catalog
+typescript-namespace-reference-related

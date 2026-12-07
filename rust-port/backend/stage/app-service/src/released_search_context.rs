@@ -107,13 +107,22 @@ pub(crate) fn single_auto_tool(mut base: Value, exact_context_batch: bool) -> Va
         "properties":props,"oneOf":[existing,automatic,inferred_context]});
     if exact_context_batch {
         let fields = base["inputSchema"]["oneOf"][1]["properties"].clone();
+        let batch_context = grouped_batch_schema(fields, false);
+        let mut batch_auto = batch_context.clone();
+        batch_auto["properties"]["mode"]["const"] = json!("auto");
+        batch_auto["properties"]["ignoreCase"]["const"] = json!(false);
+        batch_auto["properties"]["queries"]["items"]["pattern"] = json!(r"^[ -~]+$");
+        batch_auto
+            .as_object_mut()
+            .expect("known batch branch")
+            .remove("allOf");
         base["inputSchema"]["oneOf"]
             .as_array_mut()
             .expect("known schema branches")
-            .push(grouped_batch_schema(fields, false));
+            .extend([batch_context, batch_auto]);
         if let Some(description) = base["description"].as_str() {
             base["description"] = json!(format!(
-                "{description} Explicit grouped context accepts one to eight fixed queries with the exact sole portable label. Duplicate literals retain their first occurrence. All queries share one held snapshot and the caller may set smaller shared result and context-byte limits."
+                "{description} Explicit grouped context accepts one to eight fixed queries with the exact sole portable label. Duplicate literals retain their first occurrence. All queries share one held snapshot and the caller may set smaller shared result and context-byte limits. Explicit mode:auto also supports batches of printable ASCII literals on the exact sole file, using existing focused or moderate context or compact empty results per query."
             ));
         }
     }
@@ -551,10 +560,12 @@ pub(crate) fn call_two_query_context(
     path: &str,
     read: impl FnOnce() -> io::Result<Vec<u8>>,
 ) -> Result<Value, &'static str> {
+    let mode = args.get("mode").and_then(Value::as_str);
+    let automatic = mode == Some("auto");
     if !single_context_omit_available(path)
         || args.get("glob").and_then(Value::as_str) != Some(path)
         || args.get("action").and_then(Value::as_str) != Some("text")
-        || args.get("mode").and_then(Value::as_str) != Some("context")
+        || !matches!(mode, Some("context" | "auto"))
         || args.contains_key("pattern")
     {
         return Err(REFUSED);
@@ -563,6 +574,9 @@ pub(crate) fn call_two_query_context(
         .get("ignoreCase")
         .map_or(Some(false), Value::as_bool)
         .ok_or(REFUSED)?;
+    if automatic && fold {
+        return Err(REFUSED);
+    }
     let supplied = args
         .get("queries")
         .and_then(Value::as_array)
@@ -573,7 +587,7 @@ pub(crate) fn call_two_query_context(
     for raw in supplied {
         let term = raw
             .as_str()
-            .filter(|term| context_literal(term, !fold, fold))
+            .filter(|term| context_literal(term, !fold && !automatic, fold || automatic))
             .ok_or(REFUSED)?;
         if distinct.insert(term) {
             terms.push(term);
@@ -635,8 +649,17 @@ Workspace: {alias}"
         if trimmed {
             sc.insert("truncated".into(), json!(true));
         }
-        let context_bytes =
-            usize::try_from(sc["returnedBytes"].as_u64().ok_or(REFUSED)?).map_err(|_| REFUSED)?;
+        let context_bytes = match sc.get("returnedBytes") {
+            Some(value) => usize::try_from(value.as_u64().ok_or(REFUSED)?).map_err(|_| REFUSED)?,
+            None if automatic
+                && sc["effectiveMode"] == "compact"
+                && sc["autoTier"] == "empty"
+                && sc["matchCount"] == 0 =>
+            {
+                0
+            }
+            None => return Err(REFUSED),
+        };
         if trimmed || context_bytes > remaining_bytes {
             sc.insert("files".into(), json!([]));
             for key in [
@@ -653,7 +676,8 @@ Workspace: {alias}"
             bytes += context_bytes;
         }
         match_count += sc["matchCount"].as_u64().ok_or(REFUSED)?;
-        truncated |= sc["truncated"] == true || sc["contextTruncated"] == true;
+        truncated |= sc.get("truncated") == Some(&Value::Bool(true))
+            || sc.get("contextTruncated") == Some(&Value::Bool(true));
         for hit in sc["matches"].as_array().ok_or(REFUSED)? {
             if result_count < 5 {
                 let line = hit["line"].as_u64().ok_or(REFUSED)?;

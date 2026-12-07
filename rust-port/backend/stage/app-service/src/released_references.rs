@@ -390,6 +390,7 @@ struct Inspect<'a> {
     mode: ObservationMode,
     selected_parameter: Option<SelectedParameter>,
     callback_receiver: Option<String>,
+    selected_unit_value: bool,
     saw_qualified: bool,
     items: Vec<Location>,
     remaining: usize,
@@ -681,8 +682,20 @@ impl Inspect<'_> {
                 Stmt::Local(local)
                     if local.attrs.is_empty() && local.modifiers.require_empty().is_ok() =>
                 {
-                    let Pat::Ident(binding) = &local.pat else {
-                        return None;
+                    let (binding, annotation) = match &local.pat {
+                        Pat::Ident(binding) => (binding, None),
+                        Pat::Type(typed) if local_navigation && typed.attrs.is_empty() => {
+                            let Pat::Ident(binding) = typed.pat.as_ref() else { return None };
+                            let pointer = matches!(typed.ty.as_ref(), Type::FnPtr(_))
+                                && self.source.text.get(typed.ty.span().byte_range())? == "fn()";
+                            if !pointer
+                                && !simple_type_ident(&typed.ty).is_some_and(|ty| primitive(&ty.to_string()))
+                            {
+                                return None;
+                            }
+                            (binding, Some(pointer))
+                        }
+                        _ => return None,
                     };
                     if !binding.attrs.is_empty()
                         || binding.by_ref.is_some()
@@ -699,6 +712,27 @@ impl Inspect<'_> {
                     if initializer.diverge.is_some() {
                         return None;
                     }
+                    if annotation == Some(true) {
+                        let Expr::Path(value) = initializer.expr.as_ref() else { return None };
+                        if !self.selected_unit_value
+                            || !value.attrs.is_empty()
+                            || value.qself.is_some()
+                            || !simple_ident(&value.path).is_some_and(|name| name == self.symbol)
+                        {
+                            return None;
+                        }
+                    } else if annotation == Some(false)
+                        && !matches!(
+                            initializer.expr.as_ref(),
+                            Expr::Call(_) | Expr::Binary(_) | Expr::If(_) | Expr::Lit(_)
+                        )
+                    {
+                        // A bare function value is not an admitted scalar
+                        // initializer. Do not reinterpret it as a call.
+                        return None;
+                    }
+                    // Follow the written initializer only; a later local
+                    // pointer call never counts as a call to the selected function.
                     self.expression(&initializer.expr, 0)?;
                 }
                 _ => return None,
@@ -850,11 +884,11 @@ fn supported_file(source: &str, symbol: &str, mode: ObservationMode) -> Option<I
     } else {
         None
     };
-    let callback_receiver = if matches!(mode, ObservationMode::LocalDefinition | ObservationMode::LocalReferences)
+    let selected_unit_value = matches!(mode, ObservationMode::LocalDefinition | ObservationMode::LocalReferences)
         && file.items.iter().any(|item| matches!(item, Item::Fn(function)
             if function.sig.ident == symbol && function.sig.inputs.is_empty()
-                && matches!(declared_return(&function.sig.output, symbol), Some(None))))
-    {
+                && matches!(declared_return(&function.sig.output, symbol), Some(None))));
+    let callback_receiver = if selected_unit_value {
         file.items.iter().find_map(|item| match item {
             Item::Fn(function) => literal_callback_receiver(function, source, symbol),
             _ => None,
@@ -871,6 +905,7 @@ fn supported_file(source: &str, symbol: &str, mode: ObservationMode) -> Option<I
         mode,
         selected_parameter,
         callback_receiver,
+        selected_unit_value,
         saw_qualified: false,
         items: vec![],
         remaining: MAX_EXPR_NODES,

@@ -330,10 +330,15 @@ impl ReadGrant {
             if connector {
                 return Err(released_search::REFUSED);
             }
-            if args.get("mode").and_then(Value::as_str) == Some("context") {
+            let mode = args.get("mode").and_then(Value::as_str);
+            if matches!(mode, Some("context" | "auto")) {
                 use crate::released_search_context as context;
                 let path = self.single_context_path()
-                    .or_else(|| context::exact_pair_batch_path(args, &self.paths))
+                    .or_else(|| if mode == Some("context") {
+                        context::exact_pair_batch_path(args, &self.paths)
+                    } else {
+                        None
+                    })
                     .ok_or(released_search::REFUSED)?;
                 return context::call_two_query_context(args, &self.alias, path, || {
                     linux::with_stable_read(&self.root, path, context::MAX_FILE_BYTES, |reader, len| {
