@@ -20,6 +20,7 @@ use subtle::ConstantTimeEq;
 const PREFIX: &str = "relai://artifact/";
 const READ: &str = crate::released_read::NAME;
 const FAILURE: &str = "File resource unavailable.";
+const CHANGED: &str = "File resource changed. Request a fresh relai_read asResource link.";
 const MAX_ISSUED: usize = 8;
 pub(crate) const MIME_PNG: &str = "image/png";
 pub(crate) const MAX_BYTES: usize = crate::released_read::MAX_TEXT_PER_CALL;
@@ -135,24 +136,34 @@ impl Ledger {
         Some(result)
     }
 
-    fn redeem(&mut self, grant: &ReadGrant, uri: &str) -> Option<Value> {
-        let token = uri.strip_prefix(PREFIX)?;
+    fn redeem(&mut self, grant: &ReadGrant, uri: &str) -> Result<Value, &'static str> {
+        let token = uri.strip_prefix(PREFIX).ok_or(FAILURE)?;
         if token.len() != 43
             || !token
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
         {
-            return None;
+            return Err(FAILURE);
         }
         self.prune(Instant::now());
-        let receipt = self.by_token.get(token)?;
-        let (path, mime, bytes) = grant.stdio_file_resource_snapshot(&receipt.path)?;
-        if path != receipt.path || mime != receipt.mime || !identity_matches(receipt, &bytes) {
-            return None;
+        let receipt = self.by_token.get(token).ok_or(FAILURE)?;
+        let (path, mime, bytes) = grant
+            .stdio_file_resource_snapshot(&receipt.path)
+            .ok_or(FAILURE)?;
+        if path != receipt.path || mime != receipt.mime {
+            return Err(FAILURE);
+        }
+        if !identity_matches(receipt, &bytes) {
+            // Only a live receipt whose exact text snapshot is still safe
+            // can carry a recovery hint. Retain the existing binary refusal
+            // and never return either version's data here.
+            return Err(if mime == MIME_PNG { FAILURE } else { CHANGED });
         }
         let blob = STANDARD.encode(&bytes);
         let response = json!({"contents":[{"uri":uri,"mimeType":mime,"blob":blob}]});
-        (serde_json::to_vec(&response).ok()?.len() <= RESPONSE_BYTES).then_some(response)
+        (serde_json::to_vec(&response).map_err(|_| FAILURE)?.len() <= RESPONSE_BYTES)
+            .then_some(response)
+            .ok_or(FAILURE)
     }
 }
 
@@ -424,9 +435,13 @@ impl<'a> StdioFileResources<'a> {
                     .as_str()
                     .is_some_and(|uri| uri.starts_with(PREFIX)) =>
             {
-                self.grant
-                    .filter(|_| valid_params(params, &["uri"]))
-                    .and_then(|grant| self.ledger.redeem(grant, params["uri"].as_str()?))
+                let Some(grant) = self.grant.filter(|_| valid_params(params, &["uri"])) else {
+                    return Some(error(id, -32602, FAILURE, None));
+                };
+                match self.ledger.redeem(grant, params["uri"].as_str()?) {
+                    Ok(value) => Some(value),
+                    Err(problem) => return Some(error(id, -32602, problem, None)),
+                }
             }
             Some("resources/templates/list")
                 if self
@@ -557,7 +572,7 @@ mod tests {
         );
         assert!(!issued.to_string().contains("exact data"));
         let other = &mut Ledger::default();
-        assert!(other.redeem(&grant, uri).is_none());
+        assert_eq!(other.redeem(&grant, uri), Err(FAILURE));
         let body = ledger.redeem(&grant, uri).unwrap();
         let decoded = STANDARD
             .decode(body["contents"][0]["blob"].as_str().unwrap())
@@ -569,9 +584,9 @@ mod tests {
         }
         assert_eq!(ledger.by_token.len(), MAX_ISSUED);
         assert!(ledger.issue(&grant, args.as_object().unwrap()).is_none());
-        assert!(ledger.redeem(&grant, &format!("{uri}?")).is_none());
+        assert_eq!(ledger.redeem(&grant, &format!("{uri}?")), Err(FAILURE));
         std::fs::write(&file, b"other data").unwrap(); // Equal byte length, unequal digest.
-        assert!(ledger.redeem(&grant, uri).is_none());
+        assert_eq!(ledger.redeem(&grant, uri), Err(CHANGED));
     }
 
     #[test]

@@ -42,6 +42,9 @@ pub(crate) fn tool(mut base: Value, omit_exact_glob: bool) -> Value {
         base["description"] = json!(description.replace(
             "the exact ordinary file as glob in a sole-file grant, case-sensitive text, grouped ranges",
             "one eligible ordinary sole-file grant, grouped ranges. For case-sensitive text, glob can be omitted or name the exact grant; ignoreCase:true requires that exact glob",
+        ).replace(
+            "checking that the entire sole ordinary file and literal are ASCII",
+            "checking the ASCII literal and the entire exact file. A single pattern on the exact portable grant accepts UTF-8 if its non-ASCII characters remain non-ASCII under lower- and upper-case conversion; folded batches still require an entirely ASCII file",
         ));
     }
     let schema = &mut base["inputSchema"];
@@ -58,6 +61,9 @@ pub(crate) fn tool(mut base: Value, omit_exact_glob: bool) -> Value {
         "glob":{"maxLength":256}}});
     schema["else"] = json!({"not":{"anyOf":(["contextBefore","contextAfter","maxFiles","maxRangesPerFile","maxRangeLines","maxBytes","groupByFile","mergeOverlaps"].iter().map(|k|json!({"required":[k]})).collect::<Vec<_>>())}});
     if omit_exact_glob {
+        schema["then"]["properties"]["ignoreCase"]["description"] = json!(
+            "Explicit sole-file context only: an ASCII query can ignore ASCII case. A single pattern on the exact portable grant permits UTF-8 if its non-ASCII characters remain non-ASCII under case conversion."
+        );
         schema["then"]
             .as_object_mut()
             .expect("known context schema")
@@ -508,6 +514,16 @@ pub(crate) fn call(
     path: &str,
     read: impl FnOnce() -> io::Result<Vec<u8>>,
 ) -> Result<Value, &'static str> {
+    call_one(args, alias, path, single_context_omit_available(path), read)
+}
+
+fn call_one(
+    args: &Map<String, Value>,
+    alias: &str,
+    path: &str,
+    utf8_single_pattern: bool,
+    read: impl FnOnce() -> io::Result<Vec<u8>>,
+) -> Result<Value, &'static str> {
     let automatic = auto_request(args);
     if automatic {
         if !single_auto_available(path)
@@ -543,7 +559,7 @@ pub(crate) fn call(
         automatic,
         extended_auto_allowed,
         ascii_fold,
-        false,
+        ascii_fold && utf8_single_pattern,
         inferred_context_request(args),
         |_| read.take().expect("one admitted exact file")(),
     )
@@ -662,7 +678,7 @@ Workspace: {alias}"
     let mut truncated = false;
     for &term in &terms {
         child_args.insert("pattern".into(), json!(term));
-        let result = call(&child_args, alias, path, || {
+        let result = call_one(&child_args, alias, path, false, || {
             if snapshot.is_none() {
                 snapshot = Some(read.take().expect("one existing stable source")()?);
             }
@@ -1228,10 +1244,14 @@ mod tests {
         assert_eq!(v["matchCount"], 2);
         assert_eq!(v["matches"][0]["text"], "NEEDLE Upper");
         assert_eq!(v["files"][0]["ranges"][1]["content"], "Needle Mixed");
+        let utf8 = call(req.as_object().unwrap(), "w", "a.txt", || {
+            Ok("NEEDLE 雪 café".as_bytes().to_vec())
+        }).unwrap();
+        assert_eq!(utf8["structuredContent"]["matches"][0]["text"], "NEEDLE 雪 café");
         assert_eq!(
-            call(req.as_object().unwrap(), "w", "a.txt", || Ok("NEEDLE\n雪"
-                .as_bytes()
-                .to_vec())),
+            call(req.as_object().unwrap(), "w", "a.txt", || {
+                Ok("NEEDLE 雪 K".as_bytes().to_vec())
+            }),
             Err(REFUSED)
         );
         req["mode"] = json!("auto");

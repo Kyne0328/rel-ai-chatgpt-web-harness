@@ -1,5 +1,6 @@
 //! Restricted, source-only counterpart to tagged structural cross-file
-//! definition/references and direct cross-file trace. Scope comes only from the existing immutable file grant.
+//! definition/references, structural hover fallback and direct cross-file trace.
+//! Scope comes only from the existing immutable file grant.
 use crate::{inspect_syntax::bounded_file, released_symbol::inspect_owned_parse};
 use proc_macro2::Span;
 use serde_json::{Map, Value, json};
@@ -10,6 +11,7 @@ use syn::{Expr, ExprCall, Item, PathArguments, Visibility, spanned::Spanned, vis
 pub(crate) const NAME: &str = "relai_inspect";
 pub(crate) const MAX_BYTES: u64 = crate::released_symbol::MAX_FILE_BYTES;
 pub(crate) const DEFINITION: &str = "definition";
+const HOVER: &str = "hover";
 pub(crate) const REFERENCES: &str = "references";
 pub(crate) const TRACE: &str = "trace";
 pub(crate) const MAX_TRACE_FILE_BYTES: u64 = MAX_BYTES;
@@ -54,7 +56,7 @@ pub(crate) fn available(paths: &BTreeSet<String>) -> bool {
 pub(crate) fn handles(paths: &BTreeSet<String>, args: &Map<String, Value>) -> bool {
     available(paths)
         && match args.get("action").and_then(Value::as_str) {
-            Some(DEFINITION | REFERENCES) => true,
+            Some(DEFINITION | REFERENCES | HOVER) => true,
             Some(TRACE) => paths.len() >= 3,
             _ => false,
         }
@@ -70,13 +72,13 @@ pub(crate) fn augment(base: Option<Value>, siblings: usize) -> Value {
         .as_array()
         .cloned()
         .unwrap_or_default();
-    actions.extend([json!(DEFINITION), json!(REFERENCES)]);
+    actions.extend([json!(DEFINITION), json!(REFERENCES), json!(HOVER)]);
     if siblings >= 3 {
         actions.push(json!(TRACE));
     }
     let mut fields = old["properties"].as_object().cloned().unwrap_or_default();
     let coordinate = json!({"type":"integer","minimum":1,"maximum":10000000});
-    let branch_props = json!({"workspace":{"type":"string"},"action":{"enum":[DEFINITION,REFERENCES]},
+    let branch_props = json!({"workspace":{"type":"string"},"action":{"enum":[DEFINITION,REFERENCES,HOVER]},
         "symbol":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[a-z][a-z0-9_]*$"},
         "path":{"type":"string","minLength":1,"maxLength":80},"line":coordinate,"column":coordinate,
         "maxResults":{"type":"number","minimum":1,"maximum":1000}});
@@ -86,7 +88,7 @@ pub(crate) fn augment(base: Option<Value>, siblings: usize) -> Value {
     fields.insert("action".into(), json!({"type":"string","enum":actions}));
     let branch = json!({"type":"object","additionalProperties":false,
         "required":["workspace","action","symbol","path","line","column"],"properties":branch_props,
-        "if":{"properties":{"action":{"const":DEFINITION}}},"then":{"not":{"required":["maxResults"]}}});
+        "if":{"properties":{"action":{"enum":[DEFINITION,HOVER]}}},"then":{"not":{"required":["maxResults"]}}});
     let mut modes = vec![branch];
     if siblings >= 3 {
         modes.push(json!({"type":"object","additionalProperties":false,
@@ -99,7 +101,7 @@ pub(crate) fn augment(base: Option<Value>, siblings: usize) -> Value {
         modes.push(old);
     }
     tool["description"] = json!(format!(
-        "{} Local stdio definition/references admit only an exact anchored crate::module::function call in a bounded Rust root and ordinary sibling file grant. Definition and caller-anchored References also recognize spaces or tabs around the same-line separator tokens, not comments, line breaks, or different path forms. Declaration-anchored References and trace still require compact separators. One exact private named use crate::module::function can also navigate from its import name or literal bare call, with no aliases, shadowing, mixed call forms, or retargeting. References also admit the exact declaration identifier to follow both verified call forms to the same function. Returns structural positions, not source, semantic/module resolution or full project references.",
+        "{} Local stdio definition/references admit only an exact anchored crate::module::function call in a bounded Rust root and ordinary sibling file grant. Definition and caller-anchored References also recognize spaces or tabs around the same-line separator tokens, not comments, line breaks, or different path forms. Declaration-anchored References and trace still require compact separators. One exact private named use crate::module::function can also navigate from its import name or literal bare call, with no aliases, shadowing, mixed call forms, or retargeting. References also admit the exact declaration identifier to follow both verified call forms to the same function. Returns structural positions, not source, semantic/module resolution or full project references. Hover returns only the declaration location from an exact qualified call or the declaration's own name when the approved files prove a direct qualified caller. It does not return an inferred type, signature, or language-server result.",
         tool["description"].as_str().unwrap_or_default()
     ));
     if siblings >= 3 {
@@ -463,7 +465,9 @@ pub(crate) fn call(
     let op = args
         .get("action")
         .and_then(Value::as_str)
-        .filter(|s| matches!(*s, DEFINITION | REFERENCES) || (*s == TRACE && paths.len() >= 3))
+        .filter(|s| {
+            matches!(*s, DEFINITION | REFERENCES | HOVER) || (*s == TRACE && paths.len() >= 3)
+        })
         .ok_or(REFUSED)?;
     let trace = op == TRACE;
     if trace
@@ -531,7 +535,7 @@ pub(crate) fn call(
     // positional result; the declaration anchor alone needs a second pass over
     // the same owned bytes. No second read or new file is opened.
     let mut observations = BTreeMap::new();
-    let declaration_anchor = if let (REFERENCES, Some((path, anchor))) = (op, anchored) {
+    let declaration_anchor = if let (REFERENCES | HOVER, Some((path, anchor))) = (op, anchored) {
         let snapshot = snapshots.get(path).ok_or(REFUSED)?;
         let positional = inspect_owned_parse::once(REFUSED, || {
             facts(snapshot, sym, path == root, ScanMode::CallerReferences)
@@ -576,8 +580,9 @@ pub(crate) fn call(
     }
     let (anchored, anchor) = anchored.ok_or(REFUSED)?;
     if declaration_anchor {
-        return declaration_references(
+        return declaration_navigation(
             alias,
+            op,
             sym,
             budget,
             anchored,
@@ -588,6 +593,9 @@ pub(crate) fn call(
         );
     }
     if observations.values().any(|row| row.named.is_some()) {
+        if op == HOVER {
+            return Err(REFUSED);
+        }
         return named_navigation(
             alias,
             op,
@@ -628,7 +636,7 @@ pub(crate) fn call(
         "coverage":"explicitQualifiedRustSiblingFileGrant","syntaxOnly":true,
         "semanticResolution":false,"completeRepositoryEvidence":false,
         "languageServerAttempted":false});
-    if op == DEFINITION {
+    if matches!(op, DEFINITION | HOVER) {
         payload["definitionCount"] = json!(1);
         payload["fallbackResultKind"] = json!("symbol");
     } else {
@@ -670,8 +678,9 @@ pub(crate) fn call(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn declaration_references(
+fn declaration_navigation(
     alias: &str,
+    op: &str,
     sym: &str,
     budget: usize,
     target: &str,
@@ -697,10 +706,11 @@ fn declaration_references(
     let mut usages = Vec::new();
     let mut call_lines = BTreeSet::new();
     for (&path, row) in observations {
-        if row
-            .named
-            .as_ref()
-            .is_some_and(|import| import.module != *module)
+        if (op == HOVER && row.named.is_some())
+            || row
+                .named
+                .as_ref()
+                .is_some_and(|import| import.module != *module)
             || (path == target && (!row.uses.is_empty() || row.named.is_some()))
         {
             return Err(REFUSED);
@@ -722,6 +732,19 @@ fn declaration_references(
     }
     if calls.is_empty() {
         return Err(REFUSED);
+    }
+    if op == HOVER {
+        return Ok(json!({"isError":false,"content":[{"type":"text",
+            "text":"Located the exact Rust declaration in the granted files. Structural fallback only; no language server, source excerpt, or inferred type."}],
+            "structuredContent":{
+                "ok":true,"workspace":alias,"action":HOVER,"symbol":sym,
+                "definitions":[descriptor(target,sym,coordinates,&snapshots[target])],
+                "definitionCount":1,"fallbackResultKind":"symbol",
+                "anchor":{"path":target,"line":anchor.0,"column":anchor.1,"classification":"declaration"},
+                "coverage":"explicitQualifiedRustSiblingFileGrant","syntaxOnly":true,
+                "completeRepositoryEvidence":false,"semanticResolution":false,"languageServerAttempted":false
+            }
+        }));
     }
     calls.sort_unstable();
     usages.sort_unstable();

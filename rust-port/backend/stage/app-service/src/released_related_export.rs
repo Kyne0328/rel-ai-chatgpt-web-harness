@@ -13,14 +13,14 @@ const REFUSED: &str = "Related export unavailable. One simple exact symbol and a
 pub(crate) fn tool(base: Value) -> Value {
     related_tool(
         base,
-        "related: find an exact named export function header (synchronous or async) and its literal named import (including a single as alias) in the two pregranted sibling JS files. A single exported scalar const, or a named function with a bounded multiline header or import, or a first-line named function with a grouped named import of two to four distinct unaliased names, returns locations only without initializer, signature, or import text. A plain named default function (including async, camelCase and PascalCase, optionally after a single leading use client directive) and a first-line same-name default import return locations only. No repository ranking, graph, body excerpts, or binding resolution.",
+        "related: find an exact named export function header (synchronous or async) and its literal named import (including a single as alias) in the two pregranted sibling JS files. A single exported scalar const, or a named function with a bounded multiline header or import, or a first-line named function with a grouped named import of two to four distinct unaliased names, returns locations only without initializer, signature, or import text. A plain named default function (including async, camelCase and PascalCase, optionally after a single leading use client directive) and a first-line same-name default import return locations only. A first-line named function and its exact named import after a contiguous bounded static import prelude return locations only. No repository ranking, graph, body excerpts, or binding resolution.",
     )
 }
 
 pub(crate) fn typescript_tool(base: Value) -> Value {
     related_tool(
         base,
-        "related: locate a plain exported function with explicit primitive TypeScript types in a first-line or bounded multiline header (async functions require a literal Promise of a primitive or void return annotation), a first-line const arrow function with the same explicit primitive types, an explicitly typed integer or boolean const, or a bounded plain enum, and its matching named import from the exact sibling .ts file, either on the first line or in one bounded multiline statement with at most four one-per-line value names. A first-line named default function with the same explicit types and an exact same-name default import is also supported. For named value declarations, a first-line namespace import followed by one direct member reference in a const initializer reports the member reference location only. A first-line exported primitive type alias or a bounded plain interface with primitive fields also supports an exact first-line named type-only import, including an explicitly type-only name in a list of up to four type or value bindings. A first-line explicitly typed function with a lower-camel-case name also supports its exact named value import. A first-line plain exported class and its exact named value import are also supported. Conventional capitalized names are supported for classes and interfaces. Returns only the two file and line locations, without signatures, snippets, module resolution, or execution.",
+        "related: locate a plain exported function with explicit primitive TypeScript types in a first-line or bounded multiline header (async functions require a literal Promise of a primitive or void return annotation), a first-line const arrow function with the same explicit primitive types, an explicitly typed integer or boolean const, or a bounded plain enum, and its matching named import from the exact sibling .ts file, either on the first line or in one bounded multiline statement with at most four one-per-line value names. A first-line named default function with the same explicit types and an exact same-name default import is also supported. For named value declarations, a first-line namespace import followed by one direct member reference in a const initializer reports the member reference location only. A first-line exported primitive type alias or a bounded plain interface with primitive fields also supports an exact first-line named type-only import, including an explicitly type-only name in a list of up to four type or value bindings. A first-line explicitly typed function with a lower-camel-case name also supports its exact named value import. A first-line plain exported class and its exact named value import are also supported. Conventional capitalized names are supported for classes and interfaces. For a first-line named function, its exact named import may also follow a contiguous bounded static import prelude. Returns only the two file and line locations, without signatures, snippets, module resolution, or execution.",
     )
 }
 
@@ -313,6 +313,77 @@ fn javascript_grouped_import(line: &str, target_leaf: &str, symbol: &str) -> boo
     }
     let original = format!("import {{ {symbol} }}{tail}");
     pair::named_literal(original.as_bytes(), target_leaf) == Some(symbol)
+}
+
+// Recognize only complete ordinary one-line import statements as lexical
+// prelude. Their targets are never opened, returned, or used to resolve names.
+fn simple_import_prelude(line: &str) -> Option<Option<&str>> {
+    fn horizontal(s: &str) -> &str { s.trim_matches([' ', '\t']) }
+    let statement = line.strip_prefix("import")?;
+    if !statement.starts_with([' ', '\t']) {
+        return None;
+    }
+    let statement = horizontal(horizontal(statement).strip_suffix(';')?);
+    let quote_start = statement.find(['\'', '"'])?;
+    let (head, tail) = statement.split_at(quote_start);
+    let quote = tail.chars().next()?;
+    let specifier = tail.strip_prefix(quote)?.strip_suffix(quote)?.strip_prefix("./")?;
+    let stem = specifier.strip_suffix(".js").or_else(|| specifier.strip_suffix(".ts"))?;
+    if stem.len() > 64 || !stem.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+        || !stem.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return None;
+    }
+    if head.is_empty() {
+        return Some(None);
+    }
+    let left = horizontal(head).strip_suffix("from")?;
+    if !left.ends_with([' ', '\t']) {
+        return None;
+    }
+    let binding = horizontal(left);
+    let binding = if let Some(after) = binding.strip_prefix('{') {
+        horizontal(after.strip_suffix('}')?)
+    } else {
+        binding
+    };
+    pair::identifier(binding).then_some(Some(binding))
+}
+
+fn named_import_after_prelude(prefix: &[u8], target_leaf: &str, symbol: &str) -> Option<u32> {
+    if prefix.len() > pair::PREFIX_CAP {
+        return None;
+    }
+    let mut saw_import = false;
+    let mut bindings = BTreeSet::new();
+    for (index, raw) in prefix.split(|&b| b == b'\n').take(5).enumerate() {
+        let line = trimmed(raw.strip_suffix(b"\r").unwrap_or(raw))?;
+        if line.is_empty() {
+            continue;
+        }
+        if pair::named_literal(line.as_bytes(), target_leaf) == Some(symbol) {
+            return saw_import.then_some(index as u32 + 1);
+        }
+        if let Some(binding) = simple_import_prelude(line)? {
+            // Do not describe a relation in the presence of a duplicate
+            // local binding in the observed prelude.
+            if binding == symbol || !bindings.insert(binding) {
+                return None;
+            }
+        }
+        saw_import = true;
+    }
+    None
+}
+
+fn typescript_function_import_after_prelude(
+    declaration: &[u8], importer: &[u8], target_leaf: &str, symbol: &str,
+) -> Option<u32> {
+    if !symbol.as_bytes()[0].is_ascii_lowercase() {
+        return None;
+    }
+    typescript_function_header(declaration, symbol)?;
+    named_import_after_prelude(importer, target_leaf, symbol)
 }
 
 fn first_prefix_line(prefix: &[u8]) -> &[u8] {
@@ -788,7 +859,8 @@ pub(crate) fn call(
                 .or_else(|| query(symbol).then(|| typescript_primitive_alias_import_line(a_header, b_header, pair::names(a).1, symbol)).flatten())
                 .or_else(|| typescript_camel_function_import_line(a_header, &b_prefix, pair::names(a).1, symbol))
                 .or_else(|| typescript_class_import_line(a_header, &b_prefix, pair::names(a).1, symbol))
-                .or_else(|| typescript_interface_import_line(&a_prefix, b_header, pair::names(a).1, symbol)),
+                .or_else(|| typescript_interface_import_line(&a_prefix, b_header, pair::names(a).1, symbol))
+                .or_else(|| typescript_function_import_after_prelude(a_header, &b_prefix, pair::names(a).1, symbol)),
             (query(symbol) && (typescript_declaration_header(b_header, symbol) || typescript_multiline_export(&b_prefix, symbol)
                 || typescript_enum_declaration(&b_prefix, symbol)))
                 .then(|| typescript_import_line(&a_prefix, pair::names(b).1, symbol)).flatten()
@@ -796,7 +868,8 @@ pub(crate) fn call(
                 .or_else(|| query(symbol).then(|| typescript_primitive_alias_import_line(b_header, a_header, pair::names(b).1, symbol)).flatten())
                 .or_else(|| typescript_camel_function_import_line(b_header, &a_prefix, pair::names(b).1, symbol))
                 .or_else(|| typescript_class_import_line(b_header, &a_prefix, pair::names(b).1, symbol))
-                .or_else(|| typescript_interface_import_line(&b_prefix, a_header, pair::names(b).1, symbol)),
+                .or_else(|| typescript_interface_import_line(&b_prefix, a_header, pair::names(b).1, symbol))
+                .or_else(|| typescript_function_import_after_prelude(b_header, &a_prefix, pair::names(b).1, symbol)),
         ) {
             (Some(line), None) => (a, b, line),
             (None, Some(line)) => (b, a, line),
@@ -949,6 +1022,9 @@ pub(crate) fn call(
         } else if multiline_named_import(importer_prefix, leaf, symbol) {
             (2, "Exact JavaScript function and its multiline named importer. Only the two verified file and line locations are returned.",
                 "explicit-javascript-multiline-import-locations", "lexicalJavaScriptMultilineImportLocations")
+        } else if let Some(line) = named_import_after_prelude(importer_prefix, leaf, symbol) {
+            (line, "Exact JavaScript function and its named import after the static import prelude. Only the two verified file and line locations are returned.",
+                "explicit-javascript-named-import-prelude-locations", "lexicalJavaScriptImportPreludeLocations")
         } else {
             return Err(REFUSED);
         };
@@ -997,6 +1073,25 @@ pub(crate) fn call(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn named_import_prelude_stops_at_non_import_or_ambiguous_binding() {
+        let find = |s| named_import_after_prelude(s, "palette.js", "format");
+        assert_eq!(find(b"import './before.js';\r\n\r\nimport {format} from './palette.js';"), Some(3));
+        assert_eq!(find(b"import p from './p.js';\nimport {q} from './q.js';\nimport {format} from './palette.js';"), Some(3));
+        for denied in [
+            b"\nimport {format} from './palette.js';".as_slice(),
+            b"import /* unsupported */ p from './before.js';\nimport {format} from './palette.js';",
+            b"import format from './before.js';\nimport {format} from './palette.js';",
+            b"import p from './before.js';\nimport {p} from './before.js';\nimport {format} from './palette.js';",
+            b"import p from './before.js';\nimport {format} from './palette.js'; extra();",
+            b"import('./before.js');\nimport {format} from './palette.js';",
+            b"import '../before.js';\nimport {format} from './palette.js';",
+            b"import './before.js';\n\n\n\n\nimport {format} from './palette.js';",
+            b"import './before.js';\nlet value = 'other';\nimport {format} from './palette.js';",
+        ] {
+            assert_eq!(find(denied), None, "{denied:?}");
+        }
+    }
     #[test]
     fn exact_js_default_function_and_import_are_locations_only() {
         let importer = b"import PalettePanel from './palette.js';";

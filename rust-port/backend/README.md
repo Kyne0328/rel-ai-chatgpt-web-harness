@@ -27,9 +27,9 @@ are not part of this subtree. No Windows, macOS or desktop GUI parity claim.
 
 ## Current verified scope
 
-The [P84 coverage table](../checkpoints/p84/P84-COVERAGE.md) and
-[action-by-action ledger](../checkpoints/p84/p84-binding-ledger.json) list
-what passed on the verified P84 Linux build. They cover bounded cases,
+The [P85 coverage table](../checkpoints/p85/P85-COVERAGE.md) and
+[action-by-action ledger](../checkpoints/p85/p85-binding-ledger.json) list
+what passed on the verified P85 Linux build. They cover bounded cases,
 not full release parity.
 
 ## Local smoke tests
