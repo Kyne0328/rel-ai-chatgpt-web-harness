@@ -8,7 +8,8 @@
     value: Object.freeze({
       readConfigHealth() { return window.__TAURI_INTERNALS__.invoke('desktop_config_health'); },
       listProjects() { return window.__TAURI_INTERNALS__.invoke('desktop_list_projects'); },
-      readPrivacyStatus() { return window.__TAURI_INTERNALS__.invoke('desktop_privacy_status'); }
+      readPrivacyStatus() { return window.__TAURI_INTERNALS__.invoke('desktop_privacy_status'); },
+      readGitStatus() { return window.__TAURI_INTERNALS__.invoke('desktop_git_status'); }
     }),
     writable: false,
     configurable: false

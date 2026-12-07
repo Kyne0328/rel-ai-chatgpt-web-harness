@@ -9,16 +9,27 @@ import { getRouteSnapshot, subscribeRoute } from '../../router.js';
 
 import { restartConnection } from './connection-recovery.js';
 import { ResourceDiagnostics } from './resource-diagnostics.js';
+import { NativeGitStatus } from './native-git-status.js';
 
 const h = React.createElement;
 const DEFAULT_FILTERS = Object.freeze({ search: '', scope: 'all', severity: 'all', source: 'all' });
 
 export function createDiagnosticsRoute() {
-  return function DiagnosticsRoute() {
+  return function DiagnosticsRoute({ nativeReadOnly = false } = {}) {
     const route = useSyncExternalStore(subscribeRoute, getRouteSnapshot, getRouteSnapshot);
+    if (nativeReadOnly) return h(NativeTroubleshooting);
     const workspace = new URLSearchParams(route.search).get('workspace') || '';
     return h(DiagnosticsView, { workspace });
   };
+}
+
+function NativeTroubleshooting() {
+  return h('div', { className: 'settings-content system-content' },
+    h('div', { className: 'diagnostic-page', 'data-diagnostics-react': '' },
+      h(NativeGitStatus, { Grid: SystemCheckGrid }),
+      h('p', { className: 'settings-help' }, 'Other troubleshooting checks are not connected to the native backend yet.')
+    )
+  );
 }
 
 function DiagnosticsView({ workspace = '' }) {
@@ -375,22 +386,25 @@ function DiagnosticMetrics({ findings, snapshotTime = '' }) {
 function Metric({ label, count, severity }) { return h('div', { className: `diagnostic-metric ${severity}` }, h('span', null, label), h('strong', null, count)); }
 
 
-function SystemCheckGrid({ report = {} }) {
+export function SystemCheckGrid({ report = {}, observedChecks = null }) {
   const local = report.connectionState?.localService?.status;
-  const checks = [{ id: 'local-service', title: 'Local service',
+  const checks = observedChecks ?? [{ id: 'local-service', title: 'Local service',
     status: local === 'running' ? 'Passed' : local === 'starting' ? 'Checking' : local === 'failed' ? 'Failed' : 'Unavailable',
     detail: local ? 'Recorded service state: ' + local : 'Local service status is unavailable.' },
     ...(Array.isArray(report.checks) ? report.checks : [])];
   const passed = checks.filter(check => check.status === 'Passed').length;
   const requiresAttention = checks.some(check => check.status === 'Failed' || check.status === 'Unavailable');
-  return h('details', { className: 'diagnostic-technical-checks', 'data-diagnostic-region': 'checks', open: requiresAttention },
+  return h('details', { className: 'diagnostic-technical-checks', 'data-diagnostic-region': 'checks', open: !!observedChecks || requiresAttention },
     h('summary', null, h('span', null, 'Technical connection checks'),
       h('span', { className: 'settings-help' }, `${passed} of ${checks.length} passed`)),
     h('div', { className: 'system-check-grid' }, checks.map(check => {
       const tone = check.status === 'Passed' ? 'ok' : check.status === 'Failed' ? 'bad' : check.status === 'Checking' ? 'working' : 'warn';
       const tunnelParts = String(check.title || '').startsWith('Secure MCP Tunnel · ')
         ? check.title.split(' · ') : null;
-      return h('div', { className: 'system-check-card ' + tone, key: check.id },
+      return h('div', { className: 'system-check-card ' + tone, key: check.id,
+        'data-relai-native-check': observedChecks ? check.id : undefined,
+        'data-relai-native-check-status': observedChecks ? check.status : undefined
+      },
         h('div', { className: 'system-check-card-head' }, h('strong', { className: 'system-check-title' }, tunnelParts ? tunnelParts[0] : check.title), h(StatusPill, { label: check.status, tone })),
         tunnelParts ? h('code', { className: 'system-check-id' }, tunnelParts.slice(1).join(' · ')) : null,
         h('p', { className: 'system-check-detail' }, check.detail));

@@ -5,6 +5,7 @@ fn main() {
             "desktop_config_health",
             "desktop_list_projects",
             "desktop_privacy_status",
+            "desktop_git_status",
         ]),
     ))
     .expect("could not build native Rel.AI dashboard");

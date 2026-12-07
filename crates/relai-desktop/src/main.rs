@@ -4,6 +4,7 @@
 )]
 
 mod config_health;
+mod git_status;
 mod privacy_status;
 #[cfg(any(windows, target_os = "linux"))]
 mod single_instance;
@@ -13,6 +14,7 @@ mod single_instance_smoke;
 mod smoke;
 
 use config_health::{ConfigHealth, ConfigSource, ProjectList};
+use git_status::GitStatus;
 use privacy_status::PrivacyStatus;
 use std::sync::{Arc, Mutex};
 use tauri::webview::{NewWindowResponse, PermissionResponse};
@@ -93,6 +95,18 @@ async fn desktop_privacy_status(
     .map_err(|_| ())?
 }
 
+#[tauri::command]
+async fn desktop_git_status(window: WebviewWindow) -> Result<GitStatus, ()> {
+    if window.label() != DASHBOARD || !window.url().is_ok_and(|u| dashboard_document(&u)) {
+        return Err(());
+    }
+    // The canonical probe owns both the process slot and closed execution
+    // policy. Neither this boundary nor the renderer supplies any inputs.
+    tauri::async_runtime::spawn_blocking(GitStatus::read)
+        .await
+        .map_err(|_| ())
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let builder = tauri::Builder::default();
     #[cfg(any(windows, target_os = "linux"))]
@@ -108,7 +122,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .invoke_handler(tauri::generate_handler![
             desktop_config_health,
             desktop_list_projects,
-            desktop_privacy_status
+            desktop_privacy_status,
+            desktop_git_status
         ])
         .setup(|app| {
             // Plugins initialize before setup. A duplicate launch must not

@@ -35,9 +35,20 @@ pub(super) fn fixture_source() -> io::Result<(ConfigSource, PathBuf)> {
 }
 
 pub(super) fn on_title(window: WebviewWindow, title: String) {
-    if title == "relai-native-smoke:healthy:1"
-        && window.url().is_ok_and(|url| dashboard_document(&url))
-    {
+    let (receipt, git) = if cfg!(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    )) {
+        ("relai-native-smoke:healthy:1:git=passed", "passed")
+    } else {
+        (
+            "relai-native-smoke:healthy:1:git=unsupported",
+            "unsupported",
+        )
+    };
+    if title == receipt && window.url().is_ok_and(|url| dashboard_document(&url)) {
+        println!("RELAI_NATIVE_SYSTEM_GIT_RENDERED state={git}");
         #[cfg(all(feature = "desktop-lifecycle-smoke", any(windows, target_os = "linux")))]
         crate::single_instance_smoke::wait_for_second_launch(window);
         #[cfg(not(all(feature = "desktop-lifecycle-smoke", any(windows, target_os = "linux"))))]

@@ -23,6 +23,9 @@ tauri = { version = "=2.13.0", default-features = false, features = ["wry", "com
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]
 tauri-plugin-single-instance = { version = "=2.5.5", default-features = false }
 
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))'.dependencies]
+relai-git-system-probe = { path = "../relai-git-system-probe" }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 # Use the same main-context scheduler as the pinned GTK/Tao runtime.
 glib = { version = "=0.22.11", default-features = false }

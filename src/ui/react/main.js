@@ -681,7 +681,7 @@ function runWindowAction(action, setState) {
 }
 
 const RouteOutlet = memo(function RouteOutlet({ route, routeState, nativeReadOnly }) {
-  if (nativeReadOnly && route.path !== 'workspaces' && route.section !== 'settings') {
+  if (nativeReadOnly && route.path !== 'workspaces' && !['settings', 'diagnostics'].includes(route.section)) {
     return h('section', { id: 'routeRoot', className: 'route-root', 'aria-label': route.title },
       h('p', { className: 'empty' }, 'This page is not connected to the native backend yet.'),
       h('a', { className: 'buttonlike secondary', href: '#workspaces' }, 'View project configuration')

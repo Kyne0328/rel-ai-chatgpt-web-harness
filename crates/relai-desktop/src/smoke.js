@@ -26,9 +26,18 @@
       return visible(item) && item.textContent.trim() === value;
     });
   };
-  let checkingPrivacy = false;
+  const systemGitReady = () => {
+    const card = document.querySelector('[data-diagnostics-react] [data-relai-native-check="git-cli"]');
+    const detail = card?.querySelector('.system-check-detail');
+    if (!visible(card) || !visible(detail)) return null;
+    const state = card.getAttribute('data-relai-native-check-status');
+    if (state === 'Passed' && /^git version [0-9]+\.[0-9]+\.[0-9]+(?:\.(?:rc)?[0-9]+)?$/.test(detail.textContent.trim())) return 'passed';
+    if (state === 'Unsupported' && detail.textContent.includes('not supported')) return 'unsupported';
+    return null;
+  };
+  let phase = 'projects';
   let waiting = false;
-  const rendered = () => checkingPrivacy ? privacyReady() : projectsReady();
+  const rendered = () => phase === 'projects' ? projectsReady() : phase === 'privacy' ? privacyReady() : systemGitReady();
   const observer = new MutationObserver(() => {
     if (waiting || !rendered()) return;
     waiting = true;
@@ -36,13 +45,18 @@
       waiting = false;
       const value = rendered();
       if (!value || document.visibilityState !== 'visible') return;
-      if (!checkingPrivacy) {
-        checkingPrivacy = true;
+      if (phase === 'projects') {
+        phase = 'privacy';
         location.hash = '#settings/privacy';
         return;
       }
+      if (phase === 'privacy') {
+        phase = 'git';
+        location.hash = '#diagnostics';
+        return;
+      }
       observer.disconnect();
-      document.title = 'relai-native-smoke:healthy:1';
+      document.title = 'relai-native-smoke:healthy:1:git=' + value;
     }));
   });
   observer.observe(document, { childList: true, attributes: true, subtree: true, characterData: true });
