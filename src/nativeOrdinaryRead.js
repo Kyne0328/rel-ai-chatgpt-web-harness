@@ -9,7 +9,7 @@ import { classifySensitivePath } from './safety.js';
 import { principalKind } from './mcp/principal.ts';
 import { PRINCIPAL_KIND } from './mcp/contracts.ts';
 
-const VERSION = 3;
+const VERSION = 4;
 const MANIFEST_SCHEMA_VERSION = 1;
 const PROC_ROOT = '/proc/self/fd';
 const PROC_FDINFO = '/proc/self/fdinfo';
@@ -25,6 +25,7 @@ const MAX_OUTPUT = 128 * 1024;
 const MAX_MANIFEST = 4096;
 const MAX_REPLAY_BYTES = 120 * 1024;
 const MAX_REPLAY_METADATA = 1024;
+const MAX_HEALTH_BODY = 20 * 1024;
 const MAX_ACTIVE = 4;
 const MAX_MS = 3000;
 // Node does not expose O_PATH. This branch is Linux x64 only.
@@ -464,4 +465,36 @@ async function projectNativeReplay(record, config, context) {
   return projected;
 }
 
-export { mountIdentity, nativeReplayAvailable, projectNativeReplay, readAdmittedNativeOrdinaryFile, sameDirectory, sameFile };
+// The HTTP caller owns target permission, request, redirects and cancellation.
+// The helper sees only an already-received, complete bounded response body.
+function nativeHttpHealthAvailable(config, context) {
+  return nativeReplayAvailable(config, context);
+}
+
+async function projectNativeHttpHealth(bodyBytes, config, context) {
+  const unavailable = () => Error('Native local health response unavailable.');
+  if (!nativeHttpHealthAvailable(config, context) || active >= MAX_ACTIVE
+    || !Buffer.isBuffer(bodyBytes) || bodyBytes.length === 0 || bodyBytes.length > MAX_HEALTH_BODY) throw unavailable();
+  let helper, response;
+  active++;
+  try {
+    assertLive(context);
+    helper = await verifyPackagedHelper(config);
+    const control = { version: VERSION, mode: 'probeReceipt', bodyBytes: bodyBytes.length };
+    response = await runHelper(helper, null, control, context.signal, Number(context.deadlineAtMs) || 0, bodyBytes);
+    assertLive(context);
+  } catch {
+    throw unavailable();
+  } finally {
+    if (helper) await Promise.allSettled([helper.close()]);
+    active--;
+  }
+  if (!exactFields(response, ['version', 'mode', 'receipt'])
+    || response.version !== VERSION || response.mode !== 'probeReceipt'
+    || !exactFields(response.receipt, ['responseBytes', 'title'])
+    || response.receipt.responseBytes !== bodyBytes.length || typeof response.receipt.title !== 'string') throw unavailable();
+  return response.receipt;
+}
+
+export { mountIdentity, nativeHttpHealthAvailable, nativeReplayAvailable, projectNativeHttpHealth,
+  projectNativeReplay, readAdmittedNativeOrdinaryFile, sameDirectory, sameFile };

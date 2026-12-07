@@ -93,10 +93,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "relai-http-probe-receipt"
+version = "0.1.0"
+
+[[package]]
 name = "relai-mcp-read"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "relai-http-probe-receipt",
  "relai-ordinary-read",
  "relai-review-replay",
  "serde",

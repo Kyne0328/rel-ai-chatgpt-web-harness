@@ -1,16 +1,12 @@
 //! The host admits workspace, checkpoint and package before starting this helper.
 //! The replay data channel is an anonymous local socketpair, never a file path.
-use super::{FD, RESPONSE_CAP, VERSION};
+use super::{
+    RESPONSE_CAP, VERSION,
+    inherited_data::{admitted_stream, read_exact_end},
+};
 use relai_review_replay::{ReplayError, verify_and_project};
 use serde::Deserialize;
-use std::{
-    io::Read,
-    mem::size_of,
-    os::{
-        fd::{FromRawFd, RawFd},
-        unix::net::UnixStream,
-    },
-};
+use std::io::Read;
 
 const METADATA_CAP: usize = 1024;
 const PAYLOAD_CAP: usize = 120 * 1024;
@@ -40,39 +36,6 @@ struct Metadata {
     record_workspace_key: String,
 }
 
-// Do not wrap the inherited descriptor as a UnixStream until its domain and type
-// are known. In particular, a connected Internet socket, a Unix datagram, and an
-// ordinary read descriptor are not valid replay input channels.
-fn socket_option(fd: RawFd, option: libc::c_int) -> Option<libc::c_int> {
-    let mut value: libc::c_int = 0;
-    let size = size_of::<libc::c_int>() as libc::socklen_t;
-    let mut len = size;
-    // SAFETY: both output pointers refer to live values of the specified sizes.
-    let rc = unsafe {
-        libc::getsockopt(
-            fd,
-            libc::SOL_SOCKET,
-            option,
-            (&raw mut value).cast(),
-            &raw mut len,
-        )
-    };
-    (rc == 0 && len == size).then_some(value)
-}
-
-fn admitted_stream() -> Option<UnixStream> {
-    if socket_option(FD, libc::SO_DOMAIN) != Some(libc::AF_UNIX)
-        || socket_option(FD, libc::SO_TYPE) != Some(libc::SOCK_STREAM)
-    {
-        return None;
-    }
-    // SAFETY: descriptor 3 is an open Unix stream socket, inherited by this
-    // single-threaded process. Only this branch takes ownership; no open/connect.
-    let stream = unsafe { UnixStream::from_raw_fd(FD) };
-    (stream.local_addr().ok()?.is_unnamed() && stream.peer_addr().ok()?.is_unnamed())
-        .then_some(stream)
-}
-
 fn valid_workspace_key(key: &str) -> bool {
     key.len() == 32
         && key
@@ -85,13 +48,7 @@ fn project(input: impl Read, m: usize, n: usize) -> Option<Vec<u8>> {
         return None;
     }
     let total = m.checked_add(n)?;
-    let mut bytes = vec![0; total];
-    let mut input = input;
-    input.read_exact(&mut bytes).ok()?;
-    // Require write-side EOF; trailing data is neither accepted nor drained.
-    if input.read(&mut [0; 1]).ok()? != 0 {
-        return None;
-    }
+    let bytes = read_exact_end(input, total)?;
     let (header, payload) = bytes.split_at(m);
     let meta: Metadata = serde_json::from_slice(header).ok()?;
     // Consistency only. Equal opaque keys do not authenticate an artifact or grant access.
@@ -140,7 +97,6 @@ pub(super) fn response(control: Request) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::os::fd::AsRawFd;
     const PAYLOAD: &[u8] = br#"{"ok":true}"#;
     const HASH: &str = "4062edaf750fb8074e7e83e0c9028c94e32468a8b6f1614774328ef045150f93";
     fn metadata() -> serde_json::Value {
@@ -199,26 +155,5 @@ mod tests {
         meta["path"] = json!("unused");
         let (b, m) = body(&meta);
         assert!(project(&b[..], m, PAYLOAD.len()).is_none());
-    }
-
-    #[test]
-    fn socketpair_matches_node_channel_kind_and_datagram_is_distinct() {
-        let (input, _other) = UnixStream::pair().unwrap();
-        assert_eq!(
-            socket_option(input.as_raw_fd(), libc::SO_DOMAIN),
-            Some(libc::AF_UNIX)
-        );
-        assert_eq!(
-            socket_option(input.as_raw_fd(), libc::SO_TYPE),
-            Some(libc::SOCK_STREAM)
-        );
-        assert!(
-            input.local_addr().unwrap().is_unnamed() && input.peer_addr().unwrap().is_unnamed()
-        );
-        let (dg, _other_dg) = std::os::unix::net::UnixDatagram::pair().unwrap();
-        assert_ne!(
-            socket_option(dg.as_raw_fd(), libc::SO_TYPE),
-            Some(libc::SOCK_STREAM)
-        );
     }
 }

@@ -1,6 +1,9 @@
-//! Private inherited-descriptor helper for ordinary reads and saved-review replay.
+//! Private inherited-descriptor helper for ordinary reads, saved-review replay,
+//! and response receipts.
 //! It does not grant operations, select workspaces, open paths, or connect to services.
 
+mod inherited_data;
+mod probe_receipt;
 mod replay;
 
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
@@ -16,7 +19,7 @@ use std::{
 };
 
 const FD: i32 = 3;
-const VERSION: u8 = 3;
+const VERSION: u8 = 4;
 const REQUEST_CAP: usize = 256;
 const RESPONSE_CAP: usize = 128 * 1024;
 
@@ -26,6 +29,7 @@ enum Request {
     Window(WindowRequest),
     Whole(WholeRequest),
     Replay(replay::Request),
+    ProbeReceipt(probe_receipt::Request),
 }
 
 #[derive(Deserialize)]
@@ -57,21 +61,21 @@ struct Response {
     receipt: Receipt,
 }
 
-fn request() -> Option<Request> {
-    let mut input = Vec::new();
-    io::stdin()
-        .lock()
+fn request(input: impl Read) -> Option<Request> {
+    let mut bytes = Vec::new();
+    input
         .take((REQUEST_CAP + 1) as u64)
-        .read_to_end(&mut input)
+        .read_to_end(&mut bytes)
         .ok()?;
-    if input.len() > REQUEST_CAP {
+    if bytes.len() > REQUEST_CAP {
         return None;
     }
-    let request: Request = serde_json::from_slice(&input).ok()?;
+    let request: Request = serde_json::from_slice(&bytes).ok()?;
     let version = match &request {
         Request::Window(window) => window.version,
         Request::Whole(whole) => whole.version,
         Request::Replay(replay) => replay.version,
+        Request::ProbeReceipt(probe_receipt) => probe_receipt.version,
     };
     (version == VERSION).then_some(request)
 }
@@ -102,7 +106,7 @@ fn response() -> Option<Vec<u8>> {
     if std::env::args_os().nth(1).is_some() {
         return None;
     }
-    let request = request()?;
+    let request = request(io::stdin().lock())?;
     let receipt = match request {
         Request::Window(window) => read_window(
             &admitted_input()?,
@@ -117,6 +121,7 @@ fn response() -> Option<Vec<u8>> {
             ..
         }) => complete_file(&admitted_input()?, max_bytes)?,
         Request::Replay(control) => return replay::response(control),
+        Request::ProbeReceipt(control) => return probe_receipt::response(control),
     };
     let mut json = serde_json::to_vec(&Response {
         version: VERSION,

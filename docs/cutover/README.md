@@ -78,3 +78,18 @@ receipts at `receipts/<sha256>.json`. Regeneration replays
 observed input hashes against that Git commit, and requires the same passing
 receipt. A direct or transitive staging dependency or a cross-source import
 blocks promotion even if the crate builds or the installed call succeeds.
+
+### Separately verified local npm candidate
+
+Commit `51ad43f57dbf9d0a2cd55ae489ea0cee152d18a9` has a bounded
+`relai_changes:replay` implementation in the optional Linux x64 stdio
+package. The actual npm-installed default CLI matched the stock receipt
+for an issuer-created saved review, rejected a changed digest, and denied
+a malformed ID and an unconfigured workspace. Two calls reached the
+pinned Rust helper, with zero calls to the JS verifier; the standard
+package made zero helper calls and two JS verifier calls. The Rust helper
+SHA-256 was `288c0fa5644c0c3feb792d8058f090b1a4cf71a23738949f479ff768ab7c0f3c`.
+
+This is evidence for that exact candidate and optional local route, not
+for the entire Changes binding, a shipped installer, or a higher stage
+in the generated report above.
