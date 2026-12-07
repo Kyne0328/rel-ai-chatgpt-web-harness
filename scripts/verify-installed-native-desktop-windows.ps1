@@ -270,14 +270,19 @@ $utf8 = [Text.UTF8Encoding]::new($false)
 [IO.File]::WriteAllText((Join-Path $project 'ungranted.txt'), 'synthetic and not granted', $utf8)
 [IO.File]::WriteAllText($decoyFile, 'unrelated cwd decoy', $utf8)
 
-function Assert-InstalledDuplicateActivation($Primary, $Launch, $Root, $Labels) {
-    $Primary.Refresh()
-    $handle = $Primary.MainWindowHandle
+function Assert-InstalledDuplicateActivation($Primary, [IntPtr]$Handle, $Launch, $Root, $Labels) {
     if ($Primary.HasExited -or $handle -eq [IntPtr]::Zero -or
-        [RelaiInstalledWindow]::SingleVisibleWindow($Primary.Id) -ne $handle -or
-        [RelaiInstalledWindow]::IsIconic($handle) -or
-        -not [RelaiInstalledWindow]::ShowWindowAsync($handle, 6)) { # SW_MINIMIZE
-        throw 'Could not minimize the exact installed dashboard window.'
+        -not [RelaiInstalledWindow]::IsOwnedVisibleWindow($handle, $Primary.Id)) {
+        throw 'The verified installed dashboard window lost its owner or visibility.'
+    }
+    if ([RelaiInstalledWindow]::SingleVisibleWindow($Primary.Id) -ne $handle) {
+        throw 'Expected exactly one visible unowned dashboard for the installed process.'
+    }
+    if ([RelaiInstalledWindow]::IsIconic($handle)) {
+        throw 'The verified installed dashboard was already minimized.'
+    }
+    if (-not [RelaiInstalledWindow]::ShowWindowAsync($handle, 6)) { # SW_MINIMIZE
+        throw 'Windows did not accept the minimize request for the verified dashboard.'
     }
     $deadline = [Diagnostics.Stopwatch]::StartNew()
     while (-not [RelaiInstalledWindow]::IsIconic($handle) -or
@@ -344,6 +349,19 @@ public static class RelaiInstalledWindow {
     private static extern uint GetWindowThreadProcessId(IntPtr window, out uint owner);
 
     [DllImport("user32.dll")]
+    private static extern IntPtr GetWindow(IntPtr window, uint command);
+
+    // Same top-level window criteria as Process.MainWindowHandle. Owned
+    // auxiliary WebView/tool windows are not independent dashboard windows.
+    public static bool IsOwnedVisibleWindow(IntPtr window, uint processId) {
+        uint owner;
+        uint thread = GetWindowThreadProcessId(window, out owner);
+        const uint GW_OWNER = 4;
+        return thread != 0 && owner == processId && IsWindowVisible(window)
+            && GetWindow(window, GW_OWNER) == IntPtr.Zero;
+    }
+
+    [DllImport("user32.dll")]
     public static extern bool ShowWindowAsync(IntPtr window, int command);
 
     [DllImport("user32.dll")]
@@ -355,9 +373,7 @@ public static class RelaiInstalledWindow {
     public static IntPtr SingleVisibleWindow(uint processId) {
         IntPtr window = IntPtr.Zero;
         bool complete = EnumWindows(delegate (IntPtr current, IntPtr unused) {
-            uint owner;
-            GetWindowThreadProcessId(current, out owner);
-            if (owner == processId && IsWindowVisible(current)) {
+            if (IsOwnedVisibleWindow(current, processId)) {
                 if (window != IntPtr.Zero) {
                     window = new IntPtr(-1);
                     return false;
@@ -450,17 +466,20 @@ try {
         $deadline = [Diagnostics.Stopwatch]::StartNew()
         $ready = $false
         $observedWindow = $false
+        $verifiedHandle = [IntPtr]::Zero
         $missing = $labels
         while (-not $ready -and $deadline.Elapsed.TotalSeconds -lt 45) {
             $process.Refresh()
             if ($process.HasExited) { throw "Installed desktop exited before render: $($process.ExitCode)." }
-            if ($process.MainWindowHandle -ne [IntPtr]::Zero) {
+            $observedHandle = $process.MainWindowHandle
+            if ($observedHandle -ne [IntPtr]::Zero) {
                 try {
-                    $window = [System.Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle)
+                    $window = [System.Windows.Automation.AutomationElement]::FromHandle($observedHandle)
                     if ($window -and $window.Current.ProcessId -eq $process.Id) {
                         $observedWindow = $true
                         $missing = @($labels | Where-Object { -not (Test-VisibleName $window $_) })
                         $ready = $missing.Count -eq 0
+                        if ($ready) { $verifiedHandle = $observedHandle }
                     }
                 } catch [System.Windows.Automation.ElementNotAvailableException] { }
             }
@@ -481,7 +500,7 @@ try {
             throw "The installed WebView2 profile exists, but UI Automation did not see the expected labels (owned window observed: $observedWindow; missing: $($missing -join ', '))."
         }
         Write-Host 'RELAI_WINDOWS_INSTALLED_UI_LABELS_VERIFIED=healthy projects=1'
-        Assert-InstalledDuplicateActivation $process $launch $homeDir $labels
+        Assert-InstalledDuplicateActivation $process $verifiedHandle $launch $homeDir $labels
         if (-not $process.CloseMainWindow() -or -not $process.WaitForExit(15000) -or $process.ExitCode -ne 0) {
             throw 'Installed app did not close normally through its Windows window.'
         }

@@ -16,9 +16,23 @@ permissions:
 
 jobs:
   exact-file-read:
+    name: Exact-file Read (${{ matrix.machine }})
     if: github.ref == 'refs/heads/rust-port'
-    runs-on: macos-15
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            machine: arm64
+            rust_host: aarch64-apple-darwin
+          - runner: macos-15-intel
+            machine: x86_64
+            rust_host: x86_64-apple-darwin
+    env:
+      EXPECTED_MACHINE: ${{ matrix.machine }}
+      RUST_HOST: ${{ matrix.rust_host }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -27,6 +41,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          rustup toolchain install 1.95.0 --profile minimal
+          actual=$(/usr/bin/uname -m)
+          translated=$(/usr/sbin/sysctl -n sysctl.proc_translated 2>/dev/null || true)
+          if [[ "$actual" != "$EXPECTED_MACHINE" || "$translated" == 1 ]]; then
+            printf 'Expected native %s, got %s (translated=%s).\n' \
+              "$EXPECTED_MACHINE" "$actual" "${translated:-no}" >&2
+            exit 1
+          fi
+          printf 'Native macOS machine: %s.\n' "$actual"
+          toolchain="1.95.0-$RUST_HOST"
+          rustup toolchain install "$toolchain" --profile minimal
+          rustc "+$toolchain" -vV | grep -Fx "host: $RUST_HOST"
           export CARGO_TARGET_DIR="$RUNNER_TEMP/relai-macos-mcp-target"
-          cargo +1.95.0 test --locked --manifest-path crates/relai-mcp/Cargo.toml --test macos_stdio_read
+          cargo "+$toolchain" test --locked --target "$RUST_HOST" \
+            --manifest-path crates/relai-mcp/Cargo.toml --test macos_stdio_read
