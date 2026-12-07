@@ -404,6 +404,15 @@ fn dispatch_with_mode(
                 #[cfg(feature = "released-rust-references")]
                 Some(crate::released_architecture::NAME)
                     if !connector
+                        && g.released_diagnostics_available()
+                        && args.get("action").and_then(Value::as_str)
+                            == Some(crate::released_architecture::DIAGNOSTICS_ACTION) =>
+                {
+                    g.released_diagnostics(args)
+                }
+                #[cfg(feature = "released-rust-references")]
+                Some(crate::released_architecture::NAME)
+                    if !connector
                         && g.released_architecture_available()
                         && args.get("action").and_then(Value::as_str)
                             == Some(crate::released_architecture::ACTION) =>

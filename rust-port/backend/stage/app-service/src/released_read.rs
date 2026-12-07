@@ -310,13 +310,13 @@ fn plan<'a>(
     let directory_limit = if has_directories {
         Some(directory::entry_limit(args.get("maxEntries")).ok_or(Fault::Refused)?)
     } else if args.contains_key("maxEntries") {
-        // An explicit file follow-up may retain the directory limit from its
-        // template. Stock does not apply that option to files. Validate it and
-        // allow only the sole-file form or the existing exact two-file pair.
-        let exact = paths.as_ref().is_some_and(|rows| match rows.as_slice() {
-            [_] => granted.len() == 1,
-            [a, b] => granted.len() == 2 && a != b,
-            _ => false,
+        // Stock ignores a directory limit for file items. Keep the option
+        // inert only when the explicit paths name the entire existing grant
+        // exactly once. The earlier path cap and later ordinary-file preflight
+        // still apply; no directory or extra file can become a result here.
+        let exact = paths.as_ref().is_some_and(|rows| {
+            rows.len() == granted.len()
+                && rows.iter().copied().collect::<BTreeSet<_>>().len() == rows.len()
         });
         if !exact || directory::entry_limit(args.get("maxEntries")).is_none() {
             return Err(Fault::Refused);

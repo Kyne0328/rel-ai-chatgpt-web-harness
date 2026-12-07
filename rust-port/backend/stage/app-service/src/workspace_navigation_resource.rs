@@ -174,9 +174,7 @@ pub(crate) fn read(
         *seen.entry(p.to_owned()).or_insert_with(|| observe(p))
     };
     let nested_profile = if mode == Resource::Inspect {
-        Some(profile_payload(alias, paths, |p| {
-            stable_length(p).is_some()
-        })?)
+        profile_payload(alias, paths, |p| stable_length(p).is_some())
     } else {
         None
     };
@@ -198,16 +196,27 @@ pub(crate) fn read(
         "complete":false,"notInspected":["directoryContents","fileContents","textEncoding","workspaceCollectionPolicy"],
         "cache":{"ttlMs":0,"cacheScope":"private"}
     });
-    let payload = match nested_profile {
-        Some(profile) => json!({"ok":true,"workspace":alias,"profile":profile,"tree":tree,
+    let payload = if mode == Resource::Inspect {
+        if nested_profile.is_none() && files.is_empty() {
+            return None;
+        }
+        // A stale manifest cannot withhold already-observed Tree labels.
+        // Preserve the partial profile shape without asserting absence.
+        let profile = nested_profile.unwrap_or_else(|| json!({
+            "workspace":alias,"manifests":[],"hints":[],
+            "availability":"unavailable","coverage":"explicitFixedManifestGrant",
+            "completeWorkspaceProfile":false,"hintScope":"observedGrantedManifestNames",
+            "notInspected":["workspaceTree","ungrantedFiles","manifestContents","commands","instructions"],
+            "cache":{"ttlMs":0,"cacheScope":"private"}
+        }));
+        json!({"ok":true,"workspace":alias,"profile":profile,"tree":tree,
             "coverage":"explicitFileGrantMetadata","complete":false,
             "notInspected":["repositoryRoot","projectInstructions","requiredFlow","operationJournal","commandDiscovery"],
-            "cache":{"ttlMs":0,"cacheScope":"private"}}),
-        None => {
-            let mut tree = tree;
-            tree["workspace"] = json!(alias);
-            tree
-        }
+            "cache":{"ttlMs":0,"cacheScope":"private"}})
+    } else {
+        let mut tree = tree;
+        tree["workspace"] = json!(alias);
+        tree
     };
     resource_body(requested, payload)
 }
@@ -437,6 +446,31 @@ mod tests {
     }
 
     #[test]
+    fn inspect_recovers_verified_tree_without_asserting_a_missing_profile() {
+        let alias = "demo";
+        let paths = fixture(&["Cargo.toml", "docs/guide.md", ".env.synthetic"]);
+        let mut observed = Vec::new();
+        let output = read(alias, &paths, &Resource::Inspect.uri(alias), |p| {
+            observed.push(p.to_owned());
+            match p {
+                "Cargo.toml" => None,
+                "docs/guide.md" => Some(32),
+                _ => panic!("not an ordinary exact grant"),
+            }
+        })
+        .unwrap();
+        assert_eq!(observed, ["Cargo.toml", "docs/guide.md"]);
+        let body = decode(&output);
+        assert_eq!(body["profile"]["availability"], "unavailable");
+        assert_eq!(body["profile"]["manifests"], json!([]));
+        assert_eq!(body["profile"]["completeWorkspaceProfile"], false);
+        assert_eq!(body["tree"]["files"], json!(["docs/guide.md"]));
+        assert_eq!(body["tree"]["unavailableFiles"], 1);
+        assert_eq!(body["complete"], false);
+        assert!(read(alias, &paths, &Resource::Profile.uri(alias), |_| None).is_none());
+    }
+
+    #[test]
     fn only_tree_without_manifest_and_fail_closed_if_an_advertised_manifest_vanishes() {
         let alias = "demo";
         let paths = fixture(&["src/a.rs", "src/.agents/task.json"]);
@@ -458,11 +492,7 @@ mod tests {
         assert!(catalog(alias, &fixture(&[".env", "nested/.relai/private.txt"])).is_empty());
         let with_manifest = fixture(&["Cargo.toml", "src/a.rs"]);
         assert!(
-            read(alias, &with_manifest, &Resource::Inspect.uri(alias), |p| {
-                assert_eq!(p, "Cargo.toml");
-                None
-            })
-            .is_none()
+            read(alias, &with_manifest, &Resource::Inspect.uri(alias), |_| None).is_none()
         );
         assert!(catalog("../demo", &with_manifest).is_empty());
         assert!(catalog(alias, &BTreeSet::new()).is_empty());

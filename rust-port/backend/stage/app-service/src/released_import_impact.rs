@@ -465,6 +465,32 @@ fn typescript_multiline_named_import(prefix: &[u8], target_leaf: &str) -> bool {
     false
 }
 
+pub(crate) fn typescript_grouped_import_location(
+    prefix: &[u8],
+    target_leaf: &str,
+    symbol: &str,
+) -> Option<u32> {
+    let original = |entry: &str| trim(entry).split([' ', '\t']).next() == Some(symbol);
+    if let Some(clause) = source_clause(static_first_line(prefix), target_leaf, "import")
+        .filter(|clause| typescript_named_value_list(clause, 2, None))
+    {
+        return clause.split(',').any(original).then_some(1);
+    }
+    if !typescript_multiline_named_import(prefix, target_leaf) {
+        return None;
+    }
+    // The complete bounded statement and literal target were checked above.
+    // Only surface the original name's line; tolerate no alias substitution.
+    let prefix = std::str::from_utf8(prefix).ok()?;
+    let mut entries = prefix.lines().enumerate().skip(1)
+        .take_while(|(_, line)| !trim(line).starts_with('}'));
+    if entries.clone().take(2).count() < 2 {
+        return None;
+    }
+    entries.find(|(_, line)| original(trim(line).strip_suffix(',').unwrap_or(trim(line))))
+        .map(|(index, _)| (index + 1) as u32)
+}
+
 pub(crate) fn call(
     args: &Map<String, Value>,
     workspace: &str,

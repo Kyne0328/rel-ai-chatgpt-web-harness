@@ -20,7 +20,7 @@ pub(crate) fn tool(base: Value) -> Value {
 pub(crate) fn typescript_tool(base: Value) -> Value {
     related_tool(
         base,
-        "related: locate a plain exported function with explicit primitive TypeScript types in a first-line or bounded multiline header (async functions require a literal Promise of a primitive or void return annotation), or an explicitly typed integer or boolean const, and its matching named import from the exact sibling .ts file, either on the first line or in one bounded three-line statement. Returns only the two file and line locations, without signatures, snippets, module resolution, or execution.",
+        "related: locate a plain exported function with explicit primitive TypeScript types in a first-line or bounded multiline header (async functions require a literal Promise of a primitive or void return annotation), or an explicitly typed integer or boolean const, and its matching named import from the exact sibling .ts file, either on the first line or in one bounded multiline statement with at most four one-per-line value names. Returns only the two file and line locations, without signatures, snippets, module resolution, or execution.",
     )
 }
 
@@ -356,7 +356,7 @@ fn typescript_import_line(prefix: &[u8], target_leaf: &str, symbol: &str) -> Opt
     } else if multiline_named_import(prefix, target_leaf, symbol) {
         Some(2)
     } else {
-        None
+        pair::typescript_grouped_import_location(prefix, target_leaf, symbol)
     }
 }
 
@@ -576,6 +576,18 @@ mod tests {
         ] {
             assert!(!typescript_multiline_export(text.as_bytes(), "pigment"), "{text}");
         }
+    }
+
+    #[test]
+    fn typescript_grouped_import_reports_only_requested_original_line() {
+        let inline = b"import { other, pigment as color } from './palette.ts';";
+        let broken = b"import {\r\n  other,\r\n  pigment as color,\r\n  shade\r\n} from './palette.ts';\r\n";
+        assert_eq!(typescript_import_line(inline, "palette.ts", "pigment"), Some(1));
+        assert_eq!(typescript_import_line(broken, "palette.ts", "pigment"), Some(3));
+        assert_eq!(typescript_import_line(broken, "palette.ts", "color"), None);
+        assert_eq!(typescript_import_line(broken, "other.ts", "pigment"), None);
+        let duplicate = b"import {\n  pigment as hue,\n  other as hue\n} from './palette.ts';";
+        assert_eq!(typescript_import_line(duplicate, "palette.ts", "pigment"), None);
     }
 
     #[test]

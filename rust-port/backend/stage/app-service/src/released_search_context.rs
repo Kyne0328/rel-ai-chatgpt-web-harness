@@ -70,7 +70,7 @@ pub(crate) fn tool(mut base: Value, omit_exact_glob: bool) -> Value {
 
 /// Match the tagged automatic and context-mode inference on the sole eligible
 /// grant without changing its explicit compact/batch or context contracts.
-pub(crate) fn single_auto_tool(mut base: Value) -> Value {
+pub(crate) fn single_auto_tool(mut base: Value, exact_context_batch: bool) -> Value {
     let existing = base["inputSchema"].clone();
     let mut props = existing["properties"].clone();
     props["mode"] = json!({"type":"string","enum":["compact","context","auto"]});
@@ -103,6 +103,28 @@ pub(crate) fn single_auto_tool(mut base: Value) -> Value {
             .map(|name|json!({"required":[name]})).collect::<Vec<_>>()});
     base["inputSchema"] = json!({"type":"object","additionalProperties":false,
         "properties":props,"oneOf":[existing,automatic,inferred_context]});
+    if exact_context_batch {
+        let mut batch = base["inputSchema"]["oneOf"][1]["properties"].clone();
+        let fields = batch.as_object_mut().expect("known sole search fields");
+        for name in ["pattern", "maxBytes", "maxResults"] {
+            fields.remove(name);
+        }
+        batch["mode"] = json!({"type":"string","const":"context"});
+        batch["queries"] = json!({"type":"array","minItems":2,"maxItems":2,
+            "uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":1000}});
+        batch["action"] = json!({"type":"string","const":"text"});
+        base["inputSchema"]["oneOf"]
+            .as_array_mut()
+            .expect("known schema branches")
+            .push(json!({"type":"object","additionalProperties":false,
+                "required":["workspace","action","fixed","mode","glob","queries"],
+                "properties":batch}));
+        if let Some(description) = base["description"].as_str() {
+            base["description"] = json!(format!(
+                "{description} Explicit grouped context accepts two distinct fixed queries with the exact sole portable label and default budgets; both queries share one held snapshot."
+            ));
+        }
+    }
     if let Some(description) = base["description"].as_str() {
         base["description"] = json!(format!(
             "{description} On one ordinary local file, mode:auto (or omit mode and all context options) searches only the existing grant. Omit glob or use the exact granted label. It returns focused context for 1–20 fully observed printable-ASCII literal matches and compact output for no matches. Use explicit compact/context if results are broader or unsupported. If mode is omitted but context options are supplied, grouped context is selected only with the exact sole granted glob. For 21–100 fully observed hits, use explicit mode:auto, the exact glob, and an integer maxResults from 21 through 100 for moderate context. Neither truncated nor broad populations are supported."
@@ -451,6 +473,93 @@ pub(crate) fn call(
     )
 }
 
+pub(crate) fn call_two_query_context(
+    args: &Map<String, Value>,
+    alias: &str,
+    path: &str,
+    read: impl FnOnce() -> io::Result<Vec<u8>>,
+) -> Result<Value, &'static str> {
+    if !single_context_omit_available(path)
+        || args.get("glob").and_then(Value::as_str) != Some(path)
+        || args.get("action").and_then(Value::as_str) != Some("text")
+        || args.get("mode").and_then(Value::as_str) != Some("context")
+        || !matches!(args.get("ignoreCase"), None | Some(Value::Bool(false)))
+        || ["pattern", "maxResults", "maxBytes"]
+            .iter()
+            .any(|key| args.contains_key(*key))
+    {
+        return Err(REFUSED);
+    }
+    let terms = args
+        .get("queries")
+        .and_then(Value::as_array)
+        .ok_or(REFUSED)?;
+    if terms.len() != 2
+        || terms[0] == terms[1]
+        || !terms.iter().all(|v| {
+            v.as_str()
+                .is_some_and(|term| context_literal(term, true, false))
+        })
+    {
+        return Err(REFUSED);
+    }
+    let mut child_args = args.clone();
+    child_args.remove("queries");
+    // Tagged default shared budgets split evenly between two distinct terms.
+    child_args.insert("maxResults".into(), json!(100));
+    child_args.insert("maxBytes".into(), json!(196_608));
+    let mut snapshot: Option<Vec<u8>> = None;
+    let mut read = Some(read);
+    let mut results = Vec::with_capacity(2);
+    let mut visible = format!(
+        "Rel.AI operation succeeded.
+Workspace: {alias}"
+    );
+    let (mut match_count, mut result_count, mut bytes) = (0, 0, 0);
+    let mut truncated = false;
+    for term in terms {
+        child_args.insert("pattern".into(), term.clone());
+        let result = call(&child_args, alias, path, || {
+            if snapshot.is_none() {
+                snapshot = Some(read.take().expect("one existing stable source")()?);
+            }
+            Ok(snapshot.as_ref().expect("snapshot captured").clone())
+        })?;
+        let mut sc = result["structuredContent"]
+            .as_object()
+            .ok_or(REFUSED)?
+            .clone();
+        match_count += sc["matchCount"].as_u64().ok_or(REFUSED)?;
+        bytes += sc["returnedBytes"].as_u64().ok_or(REFUSED)?;
+        truncated |= sc["truncated"] == true || sc["contextTruncated"] == true;
+        for hit in sc["matches"].as_array().ok_or(REFUSED)? {
+            if result_count < 5 {
+                let line = hit["line"].as_u64().ok_or(REFUSED)?;
+                let text = hit["text"].as_str().ok_or(REFUSED)?;
+                visible.push_str(&format!(
+                    "
+Match {path}:{line}: {text}"
+                ));
+            }
+            result_count += 1;
+        }
+        for removed in ["ok", "workspace", "next"] {
+            sc.remove(removed);
+        }
+        results.push(sc);
+    }
+    let response = json!({"isError":false,"content":[{"type":"text","text":visible}],"structuredContent":{
+        "ok":true,"workspace":alias,"queries":terms,"queryCount":2,"maxBytes":393_216,
+        "results":results,"matchCount":match_count,"resultCount":result_count,"returnedBytes":bytes,
+        "uniqueFileCount":usize::from(result_count != 0),"truncated":truncated,
+        "next":"Batched search completed in one call. Read only the most relevant returned ranges or refine the smallest query that still needs more evidence."
+    }});
+    if serde_json::to_vec(&response).map_err(|_| REFUSED)?.len() > MAX_REPLY_BYTES {
+        return Err(REFUSED);
+    }
+    Ok(response)
+}
+
 fn extended_auto_limit(args: &Map<String, Value>, cap: usize) -> bool {
     args.get("maxResults")
         .and_then(Value::as_u64)
@@ -597,7 +706,10 @@ fn call_scoped(
     let mut groups = Vec::new();
     let mut matches = Vec::new();
     let mut truncated = false;
-    let mut visible = format!("Rel.AI operation succeeded.\nWorkspace: {alias}");
+    let mut visible = format!(
+        "Rel.AI operation succeeded.
+Workspace: {alias}"
+    );
     let hit_cap = if automatic && !extended_auto_allowed {
         max_results.min(MAX_FOCUSED_MATCHES)
     } else {
@@ -635,7 +747,11 @@ fn call_scoped(
             }
             let shown = &line[..clip];
             if matches.len() < 5 {
-                visible.push_str(&format!("\nMatch {path}:{}: {shown}", i + 1));
+                visible.push_str(&format!(
+                    "
+Match {path}:{}: {shown}",
+                    i + 1
+                ));
             }
             hits.push(i);
             matches.push(json!({"path":path,"line":i+1,"text":shown}));

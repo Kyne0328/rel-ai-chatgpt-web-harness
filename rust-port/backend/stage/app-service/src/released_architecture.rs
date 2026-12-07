@@ -213,6 +213,79 @@ pub(crate) fn call(
     }))
 }
 
+pub(crate) const DIAGNOSTICS_ACTION: &str = "diagnostics";
+
+pub(crate) fn advertises_diagnostics(paths: &BTreeSet<String>) -> bool {
+    advertises(paths)
+        && paths
+            .iter()
+            .filter_map(|path| language(leaf(path)))
+            .collect::<BTreeSet<_>>()
+            .len()
+            >= 2
+}
+
+pub(crate) fn augment_diagnostics_tool(mut tool: Value) -> Value {
+    let base = tool["inputSchema"].clone();
+    let mut fields = base["properties"].clone();
+    if let Some(actions) = fields["action"]["enum"].as_array_mut() {
+        actions.push(json!(DIAGNOSTICS_ACTION));
+    }
+    let diagnostics = json!({
+        "type":"object","additionalProperties":false,
+        "required":["workspace","action"],
+        "properties":{"workspace":{"type":"string"},
+                      "action":{"type":"string","const":DIAGNOSTICS_ACTION}}
+    });
+    tool["inputSchema"] = json!({
+        "type":"object","additionalProperties":false,"required":["workspace","action"],
+        "properties":fields,"oneOf":[base,diagnostics]
+    });
+    tool["description"] = json!(format!(
+        "{} Diagnostics: for an exact mixed-language source-file grant, report verified filename language counts only; manifests, command readiness and language servers are not probed.",
+        tool["description"].as_str().unwrap_or_default()
+    ));
+    tool
+}
+
+pub(crate) fn diagnostics(
+    args: &Map<String, Value>,
+    workspace: &str,
+    paths: &BTreeSet<String>,
+    mut exists: impl FnMut(&str) -> bool,
+) -> Result<Value, &'static str> {
+    const NOT_AVAILABLE: &str = "Scoped diagnostics only report a language inventory for the current exact ordinary source-file grant.";
+    if args.len() != 2
+        || args.get("workspace").and_then(Value::as_str) != Some(workspace)
+        || args.get("action").and_then(Value::as_str) != Some(DIAGNOSTICS_ACTION)
+        || !advertises_diagnostics(paths)
+    {
+        return Err(NOT_AVAILABLE);
+    }
+    let mut languages = BTreeMap::<&'static str, usize>::new();
+    for path in paths {
+        if !exists(path) {
+            return Err(NOT_AVAILABLE);
+        }
+        let lang = language(leaf(path)).ok_or(NOT_AVAILABLE)?;
+        *languages.entry(lang).or_default() += 1;
+    }
+    let explanation = "Languages are inferred from the exact granted file names. Diagnostic commands and language servers were not checked or run.";
+    Ok(json!({
+        "isError":false,
+        "content":[{"type":"text","text":explanation}],
+        "structuredContent":{
+            "ok":true,"workspace":workspace,"action":DIAGNOSTICS_ACTION,
+            "languages":languages,"diagnosticsExecuted":false,
+            "readiness":{"coverage":"explicitFileGrant","verifiedFileCount":paths.len(),
+                "sourceBytesRead":false,"manifestsInspected":false,
+                "diagnosticCommandsInspected":false,"languageServersProbed":false,
+                "completeRepositoryEvidence":false},
+            "next":explanation
+        }
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -272,5 +345,62 @@ mod tests {
         ] {
             assert!(!advertises(&inputs));
         }
+    }
+
+    #[test]
+    fn diagnostics_report_held_language_counts_and_unknown_command_readiness() {
+        let paths = set(&[
+            "src/main.rs",
+            "src/util.rs",
+            "scripts/cli.py",
+            "ui/index.ts",
+        ]);
+        let args = json!({"workspace":"owned","action":DIAGNOSTICS_ACTION});
+        let mut observed = BTreeSet::new();
+        let result = diagnostics(args.as_object().unwrap(), "owned", &paths, |p| {
+            observed.insert(p.to_owned())
+        })
+        .unwrap();
+        assert_eq!(observed, paths);
+        let r = &result["structuredContent"];
+        assert_eq!(r["languages"], json!({"python":1,"rust":2,"typescript":1}));
+        assert_eq!(r["diagnosticsExecuted"], false);
+        assert_eq!(r["readiness"]["completeRepositoryEvidence"], false);
+        for field in [
+            "diagnosticCommands",
+            "diagnostics",
+            "validationCommands",
+            "languageServers",
+        ] {
+            assert!(r.get(field).is_none());
+        }
+    }
+
+    #[test]
+    fn diagnostics_refuse_targeted_controls_and_incomplete_observation() {
+        let paths = set(&["src/main.rs", "src/util.py"]);
+        let args = json!({"workspace":"owned","action":DIAGNOSTICS_ACTION});
+        for extra in ["path", "refresh", "command", "work_id"] {
+            let mut invalid = args.clone();
+            invalid[extra] = json!(true);
+            assert!(
+                diagnostics(invalid.as_object().unwrap(), "owned", &paths, |_| panic!(
+                    "unadmitted request must not inspect label"
+                ))
+                .is_err()
+            );
+        }
+        assert!(
+            diagnostics(args.as_object().unwrap(), "owned", &paths, |path| path
+                == "src/main.rs")
+            .is_err()
+        );
+        let mixed = set(&["src/main.rs", "package.json"]);
+        assert!(
+            diagnostics(args.as_object().unwrap(), "owned", &mixed, |_| panic!(
+                "mixed"
+            ))
+            .is_err()
+        );
     }
 }

@@ -272,7 +272,9 @@ impl ReadGrant {
                 false,
             );
             if portable {
-                crate::released_search_context::single_auto_tool(scoped)
+                crate::released_search_context::single_auto_tool(
+                    scoped, crate::released_search_context::single_context_omit_available(path),
+                )
             } else {
                 scoped
             }
@@ -327,6 +329,17 @@ impl ReadGrant {
         if args.contains_key("queries") {
             if connector {
                 return Err(released_search::REFUSED);
+            }
+            if args.get("mode").and_then(Value::as_str) == Some("context") {
+                use crate::released_search_context as context;
+                let path = self.single_context_path().ok_or(released_search::REFUSED)?;
+                return context::call_two_query_context(args, &self.alias, path, || {
+                    linux::with_stable_read(&self.root, path, context::MAX_FILE_BYTES, |reader, len| {
+                        let mut bytes = vec![0; len as usize];
+                        reader.read_exact(&mut bytes)?;
+                        Ok(bytes)
+                    })
+                });
             }
             use crate::released_search_batch as batch;
             return batch::call(args, &self.alias, &self.paths, |path, remaining| {
@@ -546,6 +559,11 @@ impl ReadGrant {
                 scoped
             };
             if let Some(tool) = scoped {
+                let tool = if self.released_diagnostics_available() {
+                    crate::released_architecture::augment_diagnostics_tool(tool)
+                } else {
+                    tool
+                };
                 return tools.into_iter().chain(std::iter::once(tool)).collect();
             }
         }
@@ -563,6 +581,21 @@ impl ReadGrant {
         args: &serde_json::Map<String, Value>,
     ) -> Result<Value, &'static str> {
         crate::released_architecture::call(args, &self.alias, &self.paths, |path| {
+            linux::with_stable_read(&self.root, path, 256 * 1024, |_, _| Ok(())).is_ok()
+        })
+    }
+
+    #[cfg(all(target_os = "linux", feature = "released-rust-references"))]
+    pub(crate) fn released_diagnostics_available(&self) -> bool {
+        crate::released_architecture::advertises_diagnostics(&self.paths)
+    }
+
+    #[cfg(all(target_os = "linux", feature = "released-rust-references"))]
+    pub(crate) fn released_diagnostics(
+        &self,
+        args: &serde_json::Map<String, Value>,
+    ) -> Result<Value, &'static str> {
+        crate::released_architecture::diagnostics(args, &self.alias, &self.paths, |path| {
             linux::with_stable_read(&self.root, path, 256 * 1024, |_, _| Ok(())).is_ok()
         })
     }

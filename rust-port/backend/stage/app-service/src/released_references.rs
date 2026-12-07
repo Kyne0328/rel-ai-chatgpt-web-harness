@@ -1156,7 +1156,7 @@ pub(crate) fn augment_anchored_tool(mut tool: Value) -> Value {
     schema["properties"]["action"]["enum"] =
         json!(["symbol", ACTION, DEFINITION, HOVER, TRACE, IMPLEMENTATION]);
     schema["properties"]["action"]["description"] = json!(
-        "symbol: top-level declaration; references: single-file syntactic positions; definition: structural declaration at a verified single-file use; hover: normalized function signature at a verified single-file use; trace: bounded positive same-file direct call evidence; implementation: select one exact same-file impl; up to two unit marker impls, one marker impl for a struct with one or two private scalar fields or an enum with one to four unit variants, or one unit-struct impl with a matching &self method that is empty or returns one plain bool or u8 literal; structural fallback only."
+        "symbol: top-level declaration; references: single-file syntactic positions; definition: structural declaration at a verified single-file use; hover: normalized function signature at a verified single-file use; trace: bounded positive same-file direct call evidence; implementation: select one exact same-file impl; up to two unit marker impls, one marker impl for a struct with one or two private scalar fields or an enum with one to four unit variants, or one unit-struct impl with a matching &self method that is empty or returns one plain bool or u8 literal, or one named-struct impl with a matching &self method reading its own plain bool or u8 field; structural fallback only."
     );
     schema["properties"]["path"] = json!({"type":"string","minLength":1,"maxLength":240});
     schema["properties"]["line"] = json!({"type":"integer","minimum":1,"maximum":10000000});
@@ -1220,7 +1220,7 @@ fn required_receiver_method(body: &str) -> Option<Option<ReceiverMethod<'_>>> {
     receiver_method_header(body.strip_suffix(';')?).map(Some)
 }
 
-fn provided_receiver_method(body: &str) -> Option<Option<ReceiverMethod<'_>>> {
+fn provided_receiver_method(body: &str) -> Option<Option<(ReceiverMethod<'_>, Option<&str>)>> {
     if body.is_empty() {
         return Some(None);
     }
@@ -1230,6 +1230,9 @@ fn provided_receiver_method(body: &str) -> Option<Option<ReceiverMethod<'_>>> {
         .trim_end_matches(IMPLEMENTATION_LAYOUT);
     let method = receiver_method_header(header)?;
     let tail = implementation_block(body, header)?;
+    if let Some(field) = tail.strip_prefix("self.").filter(|name| plain_query(name) && *name != "gen") {
+        return Some(Some((method, Some(field))));
+    }
     let valid = match method.output {
         ReceiverReturn::Unit => tail.is_empty(),
         ReceiverReturn::Bool => matches!(tail, "true" | "false"),
@@ -1238,30 +1241,35 @@ fn provided_receiver_method(body: &str) -> Option<Option<ReceiverMethod<'_>>> {
             plain_decimal_u8(tail)
         }
     };
-    valid.then_some(Some(method))
+    valid.then_some(Some((method, None)))
 }
 
 // Accept at most two distinct private primitive fields. Check each spelling in
 // source order: comments, attributes and compound types are not layout.
-fn scalar_marker_struct(item: &syn::ItemStruct, spelling: &str, visibility: &[&str]) -> bool {
+fn scalar_marker_struct_fields(
+    item: &syn::ItemStruct,
+    spelling: &str,
+    visibility: &[&str],
+) -> Option<Vec<(String, ReceiverReturn)>> {
     let syn::Fields::Named(fields) = &item.fields else {
-        return false;
+        return None;
     };
     if !(1..=2).contains(&fields.named.len()) {
-        return false;
+        return None;
     }
     let Some(body) = visibility.iter().find_map(|prefix| {
         implementation_block(spelling, &format!("{prefix}struct {}", item.ident))
     }) else {
-        return false;
+        return None;
     };
     let mut members = body.strip_suffix(',').unwrap_or(body).split(',');
     let mut previous = None;
+    let mut receiver_fields = Vec::new();
     for (index, field) in fields.named.iter().enumerate() {
         let (Some(name), Some(scalar), Some(spelling)) =
             (&field.ident, simple_type_ident(&field.ty), members.next())
         else {
-            return false;
+            return None;
         };
         if !field.attrs.is_empty()
             || !matches!(field.vis, Visibility::Inherited)
@@ -1270,15 +1278,23 @@ fn scalar_marker_struct(item: &syn::ItemStruct, spelling: &str, visibility: &[&s
             || previous == Some(name)
             || !primitive(&scalar.to_string())
         {
-            return false;
+            return None;
         }
         let spelling = if index == 0 { spelling } else { spelling.trim_start_matches(IMPLEMENTATION_LAYOUT) };
         if spelling != format!("{name}: {scalar}") {
-            return false;
+            return None;
+        }
+        let output = match scalar.to_string().as_str() {
+            "bool" => Some(ReceiverReturn::Bool),
+            "u8" => Some(ReceiverReturn::U8),
+            _ => None,
+        };
+        if let Some(output) = output {
+            receiver_fields.push((name.to_string(), output));
         }
         previous = Some(name);
     }
-    members.next().is_none()
+    members.next().is_none().then_some(receiver_fields)
 }
 
 // A closed enum can implement the same local marker without resolving any
@@ -1346,6 +1362,7 @@ fn marker_implementation(
     let mut implementations = BTreeSet::new();
     let mut selected = None;
     let mut has_marker_only_type = false;
+    let mut scalar_fields = None;
     let visibility = ["", "pub ", "pub(crate) "];
     for item in &file.items {
         let range = item.span().byte_range();
@@ -1367,10 +1384,10 @@ fn marker_implementation(
                     .iter()
                     .any(|prefix| spelling == format!("{prefix}struct {name};"))
                 {
-                    if expected != 1 || !scalar_marker_struct(t, spelling, &visibility) {
+                    if expected != 1 {
                         return None;
                     }
-                    has_marker_only_type = true;
+                    scalar_fields = Some(scalar_marker_struct_fields(t, spelling, &visibility)?);
                 }
                 if !implementors.insert(name) {
                     return None;
@@ -1413,10 +1430,25 @@ fn marker_implementation(
     }
     let (name, start, end, provided) = selected?;
     let (a, b, required) = declaration?;
+    let receiver_matches = match (required, provided) {
+        (None, None) => true,
+        (Some(required), Some((provided, field)))
+            if required == provided && expected == 1 && !has_marker_only_type =>
+        {
+            match (scalar_fields.as_ref(), field) {
+                (None, None) => true,
+                (Some(fields), Some(field)) => fields.iter().any(|(name, ty)| {
+                    name == field && *ty == required.output
+                }),
+                _ => false,
+            }
+        }
+        _ => false,
+    };
+
     if implementors.len() != expected
         || implementors != implementations
-        || ((expected == 2 || has_marker_only_type) && required.is_some())
-        || required != provided
+        || !receiver_matches
         || required.is_some_and(|method| method.name == symbol || method.name == name)
     {
         return None;
