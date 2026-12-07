@@ -13,7 +13,7 @@ const REFUSED: &str = "Related export unavailable. One simple exact symbol and a
 pub(crate) fn tool(base: Value) -> Value {
     related_tool(
         base,
-        "related: find an exact named export function header (synchronous or async) and its literal named import (including a single as alias) in the two pregranted sibling JS files. A single exported scalar const and its matching import return locations only, without initializer or import text. No repository ranking, graph, body excerpts, or binding resolution.",
+        "related: find an exact named export function header (synchronous or async) and its literal named import (including a single as alias) in the two pregranted sibling JS files. A single exported scalar const, or a bounded three-line named import of a first-line function, returns locations only without initializer, signature, or import text. No repository ranking, graph, body excerpts, or binding resolution.",
     )
 }
 
@@ -234,11 +234,45 @@ fn matches_named_import(line: &str, target_leaf: &str, symbol: &str) -> bool {
     pair::named_literal(simple.as_bytes(), target_leaf) == Some(symbol)
 }
 
+fn first_prefix_line(prefix: &[u8]) -> &[u8] {
+    if let Some(index) = prefix.iter().position(|byte| *byte == b'\n') {
+        let line = &prefix[..index];
+        line.strip_suffix(b"\r").unwrap_or(line)
+    } else {
+        prefix
+    }
+}
+
+fn multiline_named_import(prefix: &[u8], target_leaf: &str, symbol: &str) -> bool {
+    if prefix.len() > pair::PREFIX_CAP {
+        return false;
+    }
+    let mut lines = prefix.split(|byte| *byte == b'\n');
+    let mut next = || {
+        let line = lines.next()?;
+        // Only these three bounded lines enter the matcher; no body is parsed.
+        trimmed(line.strip_suffix(b"\r").unwrap_or(line))
+    };
+    let (Some(open), Some(binding), Some(close)) = (next(), next(), next()) else {
+        return false;
+    };
+    // A deliberately closed three-line shape. Existing named/alias and
+    // literal-sibling validation provides the remaining syntax checks.
+    if !matches!(open, "import {" | "import\t{")
+        || binding.is_empty()
+        || !binding.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$' | b' ' | b'\t'))
+        || !close.starts_with('}')
+    {
+        return false;
+    }
+    matches_named_import(&format!("import {{ {binding} {close}"), target_leaf, symbol)
+}
+
 pub(crate) fn call(
     args: &Map<String, Value>,
     workspace: &str,
     paths: &BTreeSet<String>,
-    mut first_line: impl FnMut(&str) -> Option<Vec<u8>>,
+    mut prefix: impl FnMut(&str) -> Option<Vec<u8>>,
 ) -> Result<Value, &'static str> {
     let typescript = pair::advertises_typescript(paths);
     let refused = if typescript { TS_REFUSED } else { REFUSED };
@@ -261,15 +295,17 @@ pub(crate) fn call(
         .ok_or(refused)?;
     let a = paths.first().ok_or(refused)?;
     let b = paths.last().ok_or(refused)?;
-    let a_header = first_line(a).ok_or(refused)?;
-    let b_header = first_line(b).ok_or(refused)?;
+    let a_prefix = prefix(a).ok_or(refused)?;
+    let b_prefix = prefix(b).ok_or(refused)?;
+    let a_header = first_prefix_line(&a_prefix);
+    let b_header = first_prefix_line(&b_prefix);
     if typescript {
         let (exporter, imported_by) = match (
-            typescript_declaration_header(&a_header, symbol)
-                && trimmed(&b_header)
+            typescript_declaration_header(a_header, symbol)
+                && trimmed(b_header)
                     .is_some_and(|line| matches_named_import(line, pair::names(a).1, symbol)),
-            typescript_declaration_header(&b_header, symbol)
-                && trimmed(&a_header)
+            typescript_declaration_header(b_header, symbol)
+                && trimmed(a_header)
                     .is_some_and(|line| matches_named_import(line, pair::names(b).1, symbol)),
         ) {
             (true, false) => (a, b),
@@ -298,11 +334,11 @@ pub(crate) fn call(
         }));
     }
     let constant_pair = match (
-        javascript_scalar_const_header(&a_header, symbol)
-            && trimmed(&b_header)
+        javascript_scalar_const_header(a_header, symbol)
+            && trimmed(b_header)
                 .is_some_and(|line| matches_named_import(line, pair::names(a).1, symbol)),
-        javascript_scalar_const_header(&b_header, symbol)
-            && trimmed(&a_header)
+        javascript_scalar_const_header(b_header, symbol)
+            && trimmed(a_header)
                 .is_some_and(|line| matches_named_import(line, pair::names(b).1, symbol)),
     ) {
         (true, false) => Some((a, b)),
@@ -334,16 +370,39 @@ pub(crate) fn call(
     // Both opens are from the immutable grant; neither request nor source
     // constructs an alternative filesystem path.
     let (exporter, imported_by, export, import_bytes) =
-        if let Some(export) = related_export_header(&a_header, symbol) {
-            (a, b, export, &b_header)
-        } else if let Some(export) = related_export_header(&b_header, symbol) {
-            (b, a, export, &a_header)
+        if let Some(export) = related_export_header(a_header, symbol) {
+            (a, b, export, b_header)
+        } else if let Some(export) = related_export_header(b_header, symbol) {
+            (b, a, export, a_header)
         } else {
             return Err(REFUSED);
         };
     let import = trimmed(import_bytes).ok_or(REFUSED)?;
     if !matches_named_import(import, pair::names(exporter).1, symbol) {
-        return Err(REFUSED);
+        let importer_prefix = if imported_by == a { &a_prefix } else { &b_prefix };
+        if !multiline_named_import(importer_prefix, pair::names(exporter).1, symbol) {
+            return Err(REFUSED);
+        }
+        return Ok(json!({
+            "isError":false,
+            "content":[{"type":"text","text":"Exact JavaScript function and its multiline named importer. Only the two verified file and line locations are returned."}],
+            "structuredContent":{
+                "ok":true,"workspace":workspace,"action":ACTION,"query":symbol,
+                "strategy":"explicit-javascript-multiline-import-locations","coverage":"exactGrantedSiblingPair",
+                "files":[
+                    {"path":exporter,"language":"javascript","test":pair::test_name(exporter),"line":1,
+                        "reasons":[format!("exact-symbol:{symbol}")]},
+                    {"path":imported_by,"language":"javascript","test":pair::test_name(imported_by),"line":2,
+                        "reasons":[format!("direct-named-import:{symbol}")]}
+                ],
+                "relation":{"symbol":symbol,"exportedFrom":exporter,"importedBy":imported_by,
+                    "exportLine":1,"importLine":2,"observation":"lexicalJavaScriptMultilineImportLocations"},
+                "matchCount":2,"truncated":false,"rankingPerformed":false,
+                "semanticResolution":false,"completeRepositoryEvidence":false,
+                "sourceReturned":false,"sourceBodyReturned":false,
+                "next":"Review the two line locations. No source text, other files, or module resolution were returned."
+            }
+        }));
     }
     Ok(json!({
         "isError":false,
@@ -369,6 +428,28 @@ pub(crate) fn call(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bounded_multiline_import_requires_exact_literal_and_single_original_binding() {
+        for source in [
+            b"import {\n  adjust as localAdjust\n} from './zpalette.js';".as_slice(),
+            b"import {\r\n  adjust\r\n} from './zpalette.js';\r\n",
+        ] {
+            assert!(multiline_named_import(source, "zpalette.js", "adjust"));
+            assert!(!multiline_named_import(source, "other.js", "adjust"));
+            assert!(!multiline_named_import(source, "zpalette.js", "localAdjust"));
+        }
+        for source in [
+            "import {\n  adjust, extra\n} from './zpalette.js';",
+            "import {\n  adjust // extra\n} from './zpalette.js';",
+            "import {\n  adjust\n} from './zpalette.js'",
+            "import {\n  adjust\n} from '../zpalette.js';",
+            "import {\n  adjust\n} from './zpalette.js'; tracking();",
+            "import {\n\n  adjust\n} from './zpalette.js';",
+        ] {
+            assert!(!multiline_named_import(source.as_bytes(), "zpalette.js", "adjust"), "{source}");
+        }
+    }
+
     #[test]
     fn javascript_const_headers_admit_only_bounded_scalar_literal_declarations() {
         for line in [

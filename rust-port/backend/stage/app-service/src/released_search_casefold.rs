@@ -19,11 +19,13 @@ const BAD_ARGUMENTS: &str =
     "Case-insensitive compact search requires one fixed ASCII literal and an explicit file grant.";
 const UNAVAILABLE: &str = "Case-insensitive search unavailable. Every eligible granted file must be readable in full as bounded, NUL-free ASCII text with LF or CRLF line endings.";
 
-fn literal(value: &str) -> bool {
+fn literal(value: &str, allow_tab: bool) -> bool {
     value.len() <= MAX_PATTERN_BYTES
         && value.is_ascii()
         && !value.trim().is_empty()
-        && !value.bytes().any(|c| c.is_ascii_control())
+        && !value
+            .bytes()
+            .any(|c| c.is_ascii_control() && !(allow_tab && c == b'\t'))
 }
 
 fn ascii_text(bytes: &[u8]) -> Result<&str, &'static str> {
@@ -79,6 +81,27 @@ pub(crate) fn call(
     workspace: &str,
     paths: &BTreeSet<String>,
     eligible: impl Fn(&str) -> bool,
+    read: impl FnMut(&str, &mut u64) -> io::Result<Vec<u8>>,
+) -> Result<Value, &'static str> {
+    call_literal(args, workspace, paths, eligible, false, read)
+}
+
+pub(crate) fn call_with_tabs(
+    args: &Map<String, Value>,
+    workspace: &str,
+    paths: &BTreeSet<String>,
+    eligible: impl Fn(&str) -> bool,
+    read: impl FnMut(&str, &mut u64) -> io::Result<Vec<u8>>,
+) -> Result<Value, &'static str> {
+    call_literal(args, workspace, paths, eligible, true, read)
+}
+
+fn call_literal(
+    args: &Map<String, Value>,
+    workspace: &str,
+    paths: &BTreeSet<String>,
+    eligible: impl Fn(&str) -> bool,
+    allow_tab: bool,
     mut read: impl FnMut(&str, &mut u64) -> io::Result<Vec<u8>>,
 ) -> Result<Value, &'static str> {
     if args.keys().any(|field| {
@@ -101,7 +124,7 @@ pub(crate) fn call(
     let pattern = args
         .get("pattern")
         .and_then(Value::as_str)
-        .filter(|value| literal(value))
+        .filter(|value| literal(value, allow_tab))
         .ok_or(BAD_ARGUMENTS)?;
     let folded_pattern = pattern.to_ascii_lowercase();
     let limit = args

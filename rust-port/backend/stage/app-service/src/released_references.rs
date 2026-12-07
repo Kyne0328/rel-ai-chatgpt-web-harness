@@ -534,6 +534,52 @@ struct InspectedFile {
     trace_peers: Vec<TracePeer>,
 }
 
+fn plain_decimal_u8(spelling: &str) -> bool {
+    spelling.len() <= 3 && spelling.parse::<u8>().is_ok_and(|n| n.to_string() == spelling)
+}
+
+// A single inert literal constant can share the known file; it is not the
+// selected definition and neither its value nor any binding is reported.
+fn definition_companion_const(item: &syn::ItemConst, source: &str) -> Option<String> {
+    let name = item.ident.to_string();
+    if !item.attrs.is_empty()
+        || !plain_query(&name)
+        || name == "gen"
+        || item.generics.lt_token.is_some()
+        || !item.generics.params.is_empty()
+        || item.generics.where_clause.is_some()
+    {
+        return None;
+    }
+    let ty = simple_type_ident(&item.ty)?.to_string();
+    let Expr::Lit(literal) = item.expr.as_ref() else {
+        return None;
+    };
+    if !literal.attrs.is_empty() {
+        return None;
+    }
+    let value = source.get(literal.span().byte_range())?;
+    match (ty.as_str(), &literal.lit) {
+        ("bool", Lit::Bool(_)) if matches!(value, "true" | "false") => {}
+        ("u8", Lit::Int(_)) if plain_decimal_u8(value) => {}
+        _ => return None,
+    }
+    let prefix = match &item.vis {
+        Visibility::Inherited => "",
+        Visibility::Public(_) => "pub ",
+        Visibility::Restricted(vis)
+            if vis.in_token.is_none()
+                && vis.path.is_ident("crate")
+                && source.get(vis.span().byte_range()) == Some("pub(crate)") =>
+        {
+            "pub(crate) "
+        }
+        _ => return None,
+    };
+    (source.get(item.span().byte_range())? == format!("{prefix}const {name}: {ty} = {value};"))
+        .then_some(name)
+}
+
 fn supported_file(source: &str, symbol: &str, mode: ObservationMode) -> Option<InspectedFile> {
     let collect_trace = mode == ObservationMode::Trace;
     if !file_dialect(source) {
@@ -566,10 +612,20 @@ fn supported_file(source: &str, symbol: &str, mode: ObservationMode) -> Option<I
     };
     let mut names = BTreeSet::new();
     let mut definition = None;
+    let mut has_companion_const = false;
     let mut trace_peers: Vec<TracePeer> = Vec::new();
     for item in &file.items {
-        let Item::Fn(function) = item else {
-            return None;
+        let function = match item {
+            Item::Fn(function) => function,
+            Item::Const(constant) if mode == ObservationMode::LocalDefinition && !has_companion_const => {
+                let name = definition_companion_const(constant, source)?;
+                if name == symbol || !names.insert(name) {
+                    return None;
+                }
+                has_companion_const = true;
+                continue;
+            }
+            _ => return None,
         };
         let sig = &function.sig;
         let name = sig.ident.to_string();
@@ -1171,7 +1227,7 @@ fn provided_receiver_method(body: &str) -> Option<Option<ReceiverMethod<'_>>> {
         ReceiverReturn::Bool => matches!(tail, "true" | "false"),
         ReceiverReturn::U8 => {
             // Check only written literal spelling and range; never evaluate a body.
-            tail.len() <= 3 && tail.parse::<u8>().is_ok_and(|n| n.to_string() == tail)
+            plain_decimal_u8(tail)
         }
     };
     valid.then_some(Some(method))

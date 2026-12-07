@@ -402,15 +402,19 @@ impl ReadGrant {
             && crate::released_search_batch::multi_available(&self.paths)
             && self.paths.iter().all(|path| crate::released_search_batch::portable(path));
         let perform = |request: &serde_json::Map<String, Value>, paths: &_| {
+            let literal_tab = allow_compact_tab
+                && request.get("pattern").and_then(Value::as_str).is_some_and(|term| term.contains('\t'));
             if request.get("ignoreCase") == Some(&Value::Bool(true)) {
-                released_search_casefold::call(
-                    request,
-                    &self.alias,
-                    paths,
-                    crate::released_read::ordinary,
-                    read,
-                )
-            } else if allow_compact_tab && request.get("pattern").and_then(Value::as_str).is_some_and(|term| term.contains('\t')) {
+                if literal_tab {
+                    released_search_casefold::call_with_tabs(
+                        request, &self.alias, paths, crate::released_read::ordinary, read,
+                    )
+                } else {
+                    released_search_casefold::call(
+                        request, &self.alias, paths, crate::released_read::ordinary, read,
+                    )
+                }
+            } else if literal_tab {
                 released_search::call_with_tabs(
                     request, &self.alias, paths, crate::released_read::ordinary, read,
                 )
@@ -600,8 +604,20 @@ impl ReadGrant {
         &self,
         args: &serde_json::Map<String, Value>,
     ) -> Result<Value, &'static str> {
+        use crate::released_import_impact as impact;
         crate::released_related_export::call(args, &self.alias, &self.paths, |path| {
-            self.stable_import_header(path)
+            linux::with_stable_read(&self.root, path, impact::FILE_CAP, |reader, size| {
+                let count = (size as usize).min(impact::PREFIX_CAP);
+                let mut prefix = vec![0; count];
+                reader.read_exact(&mut prefix)?;
+                // Never accept a final candidate line cut at the read boundary.
+                if count as u64 != size {
+                    let end = prefix.iter().rposition(|b| *b == b'\n')
+                        .ok_or_else(|| std::io::Error::other("Bounded header prefix unavailable."))?;
+                    prefix.truncate(end + 1);
+                }
+                Ok(prefix)
+            }).ok()
         })
     }
 
