@@ -11,6 +11,7 @@ import readline from 'node:readline';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { mcpBody } from './helpers/http-mcp.mjs';
+import { installedWorkHistory } from './helpers/installed-work-history.mjs';
 import { installedWorkSummary } from './helpers/installed-work-summary.mjs';
 import { installedHttpHealthProbe } from './helpers/installed-http-health-probe.mjs';
 import { installedProcessList, seedInstalledProcessList } from './helpers/installed-process-list.mjs';
@@ -60,7 +61,7 @@ try {
   const home = path.join(fixture, 'home'), project = path.join(fixture, 'project');
   const config = path.join(fixture, 'config.json'), state = path.join(fixture, 'state');
   const workspaces = { acceptance:project, 'process-other':path.join(fixture, 'process-other'),
-    'process-empty':path.join(fixture, 'process-empty'), 'work-fixture':path.join(fixture, 'work-fixture') };
+    'process-empty':path.join(fixture, 'process-empty'), 'history-fixture':path.join(fixture, 'history-fixture'), 'work-fixture':path.join(fixture, 'work-fixture') };
   for (const dir of [home, state, ...Object.values(workspaces)]) fs.mkdirSync(dir, { mode:0o700 });
   const processRecords = await seedInstalledProcessList({ packageRoot, state, workspaces });
   fs.writeFileSync(config, JSON.stringify({ version:7, stateDir:state,
@@ -192,6 +193,9 @@ try {
   };
   const workSummary = await installedWorkSummary({ rpc, foreignStatus, state, native:!noNative,
     launches:observations, otherLaunches });
+  const beforeHistory = [observations.length, otherLaunches.length];
+  const workHistory = await installedWorkHistory({ rpc, foreignStatus, packageRoot, archive });
+  assert.deepEqual([observations.length, otherLaunches.length],beforeHistory,'Work History spawned a subprocess');
   const beforeProbe = otherLaunches.length;
   const invalidateNative = noNative ? undefined : async run => {
     // This prefix belongs to the disposable npm-install test. Alter only
@@ -210,10 +214,10 @@ try {
   assert.deepEqual(observations, noNative ? [] : Array(cases.length + 8).fill(true), 'unexpected native spawn before EOF');
   if (coverage) assertReplayVerifierCalls(coverage, child.pid, packageRoot, noNative ? 2 : 0);
   for (const { file, text } of cases) assert.equal(fs.readFileSync(path.join(project, file), 'utf8'), text);
-  console.log(JSON.stringify({ status:'pass', scope:'local npm-installed bounded Read, workspace review replay, local HTTP health projection, scoped Process List and owned Work status', packageSha256,
+  console.log(JSON.stringify({ status:'pass', scope:'local npm-installed bounded Read, workspace review replay, local HTTP health projection, scoped Process List, owned Work status and Work history', packageSha256,
     helperSha256, compiledJavaScriptEntrypoint:true, nativeHelperPresent:!noNative,
     paths:cases.map(row => row.file), sameDefaultStdioProcess:true, liveRustDispatches:observations.length,
-    implicitWholeDefaultChecked:!noNative, reviewReplay:replay, httpHealthProbe, processList, workSummary, legacyVerifierCallsChecked:Boolean(coverage) }));
+    implicitWholeDefaultChecked:!noNative, reviewReplay:replay, httpHealthProbe, processList, workSummary, workHistory, legacyVerifierCallsChecked:Boolean(coverage) }));
 } finally {
   clearTimeout(timer);
   if (child && child.exitCode === null && child.signalCode === null) {

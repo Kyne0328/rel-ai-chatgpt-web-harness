@@ -11,9 +11,12 @@ on:
       - 'crates/**'
       - 'src/**'
       - 'scripts/pack-*.mjs'
+      - 'scripts/build-work-history-wasm.mjs'
+      - '.github/actions/work-history-toolchain/action.yml'
       - 'scripts/packaged-*.mjs'
       - 'test/linux-stdio-release-acceptance.mjs'
       - 'test/installed-read-acceptance.mjs'
+      - 'test/work-history-http-unit.mjs'
       - 'test/helpers/installed-*.mjs'
       - '.node-version'
       - 'package*.json'
@@ -37,13 +40,13 @@ jobs:
         with:
           node-version-file: .node-version
           cache: npm
+      - uses: ./.github/actions/work-history-toolchain
       - name: Prepare locked dependencies
         shell: bash
         run: |
           set -euo pipefail
           node scripts/ensure-package-manager.mjs
           npm ci --ignore-scripts --no-audit --no-fund --cache "$RUNNER_TEMP/relai-npm-cache"
-          rustup toolchain install 1.95.0 --profile minimal
           cargo +1.95.0 fetch --locked --manifest-path crates/relai-mcp-read/Cargo.toml
       - name: Build and test the installed default launcher
         shell: bash
@@ -74,3 +77,31 @@ jobs:
           path: ${{ runner.temp }}/verified-linux-stdio/
           if-no-files-found: error
           retention-days: 7
+
+  portable-work-history:
+    name: Work History on ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - uses: ./.github/actions/work-history-toolchain
+      - name: Install locked Node dependencies
+        run: |
+          node scripts/ensure-package-manager.mjs
+          npm ci --ignore-scripts --no-audit --no-fund
+      - name: Build the production projection and exercise scoped Work History
+        run: |
+          npm run build:work-history
+          node test/operation-receipts-history-unit.mjs
+          node test/activity-ingestion-persistence-unit.mjs
+          node test/work-history-http-unit.mjs

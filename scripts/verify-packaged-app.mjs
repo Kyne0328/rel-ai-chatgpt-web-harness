@@ -11,6 +11,7 @@ import { assertElectronRuntimeCoverage, assertPackagedRuntimeParity } from './pa
 import { BUNDLE_INVENTORY_NAME, verifyBundleInventory } from './dashboard-bundle-inventory.mjs';
 import { buildIdFromFingerprint, normalizeBuildProvenance } from '../src/buildProvenance.js';
 import { assertPackagedSevenZipExecutable } from './packaged-seven-zip.mjs';
+import { WORK_HISTORY_WASM_PATH } from './build-work-history-wasm.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const argv = process.argv.slice(2);
@@ -90,6 +91,8 @@ const requiredFiles = [
   resourcePath('node_modules', 'web-tree-sitter', 'web-tree-sitter.js'),
   resourcePath('node_modules', 'web-tree-sitter', 'web-tree-sitter.wasm'),
   resourcePath('vendor', 'tree-sitter', 'manifest.json'),
+  // Required even if missing from the source tree; full runtime parity below verifies its SHA-256.
+  resourcePath(WORK_HISTORY_WASM_PATH),
   resourcePath('bin', 'rel-ai-mcp-http.js'),
   resourcePath('bin', 'relai-extension.js'),
   resourcePath('public', 'dashboard.js'),

@@ -24,3 +24,6 @@
 /vendor/zoekt/win32/zoekt-index.exe
 /vendor/zoekt/linux/zoekt
 /vendor/zoekt/linux/zoekt-index
+
+# Built from canonical Rust for the source launcher and desktop package.
+/bin/relai-native/work-history/project.wasm

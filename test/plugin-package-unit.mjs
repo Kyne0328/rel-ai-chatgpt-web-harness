@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -38,6 +39,10 @@ try {
   const tar = spawnSync('tar', ['-xzf', artifact, '-C', extractDir], { encoding: 'utf8', timeout: 120_000 });
   assert.equal(tar.status, 0, tar.stderr || tar.stdout);
   const builtRoot = path.join(extractDir, 'package');
+  const workHistory = fs.readFileSync(path.join(builtRoot, 'bin/relai-native/work-history/project.wasm'));
+  assert.equal(metadata.workHistoryWasm.abiVersion, 1);
+  assert.equal(workHistory.length, metadata.workHistoryWasm.size);
+  assert.equal(createHash('sha256').update(workHistory).digest('hex'), metadata.workHistoryWasm.sha256);
   const builtValidation = validatePlugin(builtRoot);
   assert.deepEqual(builtValidation.skills, expectedSkills);
   const builtPackage = JSON.parse(fs.readFileSync(path.join(builtRoot, 'package.json'), 'utf8'));
@@ -111,8 +116,14 @@ try {
     assert.equal(processes.ok, true, 'consolidated process listing must receive work_id in the extracted artifact');
     assert.equal(processes.count, 0);
 
-    client.call(7, 'relai_work', { action: 'cancel', work_id: started.work_id, reason: 'Package runtime parity test completed.' });
-    const cancelled = structuredContentOf(await client.waitFor(7));
+    client.call(7, 'relai_work', { action: 'history', workspace: 'repo', kind: 'tasks', limit: 10 });
+    const history = structuredContentOf(await client.waitFor(7));
+    assert.equal(history.ok, true);
+    assert(history.tasks.some(task => task.work_id === started.work_id && task.workspace === 'repo'),
+      'ordinary packaged Work History must return its own persisted Begin');
+
+    client.call(8, 'relai_work', { action: 'cancel', work_id: started.work_id, reason: 'Package runtime parity test completed.' });
+    const cancelled = structuredContentOf(await client.waitFor(8));
     assert.equal(cancelled.work_id, started.work_id);
   } finally {
     await client.close();

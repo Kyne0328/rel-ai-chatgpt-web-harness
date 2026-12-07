@@ -46,6 +46,7 @@
   },
   "scripts": {
     "start": "node bin/rel-ai-mcp.js",
+    "build:work-history": "node scripts/build-work-history-wasm.mjs",
     "test:security": "node test/security-process-boundaries-unit.mjs && node test/hard-boundary-unit.mjs && node test/project-instructions-unit.mjs && node test/mcp-task-scope-unit.mjs && node test/sensitive-authorization-unit.mjs && node test/dashboard-navigation-security-unit.mjs && node test/legal-surfaces-unit.mjs",
     "clean": "node scripts/clean.mjs",
     "clean:electron": "node scripts/clean.mjs --electron",

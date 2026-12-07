@@ -1,0 +1,8 @@
+name: Prepare Work History Rust toolchain
+description: Install the pinned Rust toolchain with the portable Work History target.
+runs:
+  using: composite
+  steps:
+    - name: Install pinned Rust target
+      shell: bash
+      run: rustup toolchain install 1.95.0 --profile minimal --target wasm32-unknown-unknown

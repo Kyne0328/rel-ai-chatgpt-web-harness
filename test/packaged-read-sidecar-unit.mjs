@@ -24,10 +24,29 @@ try {
   put('package-lock.json', JSON.stringify({ lockfileVersion: 3, packages: {} }));
   put('bin/rel-ai-mcp.js', '#!/usr/bin/env node\nthrow Error("test never runs the installed CLI");\n');
   fs.mkdirSync(path.join(source, 'node_modules'));
+  // All product archives carry the real Work History module, including this synthetic package.
+  for (const crate of ['relai-work-history', 'relai-work-history-wasm']) {
+    const inputs = ['Cargo.toml', 'Cargo.lock', 'src', ...(crate.endsWith('-wasm') ? ['build.rs'] : [])];
+    for (const input of inputs) fs.cpSync(new URL(`../crates/${crate}/${input}`, import.meta.url),
+      path.join(source, 'crates', crate, input), { recursive: true });
+  }
+  // A stale checkout artifact must be ignored; the archive must contain only the rebuilt bytes.
+  put('bin/relai-native/work-history/project.wasm', 'not the compiled module');
   const ordinary = packPlugin({ rootDir: source, destination: path.join(temp, 'ordinary') });
   assert.equal(ordinary.nativeRead, undefined);
+  assert.equal(ordinary.workHistoryWasm.abiVersion, 1);
+  assert.match(ordinary.workHistoryWasm.sha256, /^[a-f0-9]{64}$/);
+  assert(ordinary.files.some(f => f.path === 'bin/relai-native/work-history/project.wasm'
+    && f.size === ordinary.workHistoryWasm.size));
   assert.equal(ordinary.files.filter(entry => entry.path.startsWith(archivedPath)).length, 0);
   verifyPackedReadSidecar(ordinary.artifactPath, null);
+
+  const manifest = fs.readFileSync(path.join(source, 'package.json'), 'utf8');
+  put('package.json', JSON.stringify({ ...JSON.parse(manifest), files: ['bin/rel-ai-mcp.js'] }));
+  assert.throws(() => packPlugin({ rootDir: source, destination: path.join(temp, 'missing-work-history') }),
+    /Required Work History module missing from npm archive/);
+  assert.equal(fs.existsSync(path.join(temp, 'missing-work-history')), false);
+  put('package.json', manifest);
 
   put(`${archivedPath}/${name}`, 'not a trusted built native artifact');
   assert.throws(() => packPlugin({ rootDir: source, destination: path.join(temp, 'rogue') }),
