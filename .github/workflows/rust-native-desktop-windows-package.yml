@@ -1,0 +1,70 @@
+name: Rust native desktop Windows installer candidate
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [rust-port]
+    paths:
+      - '.github/workflows/rust-native-desktop-windows-package.yml'
+      - 'crates/relai-desktop/**'
+      - 'crates/relai-config-domain/**'
+      - 'scripts/verify-installed-native-desktop-windows.ps1'
+      - 'scripts/prepare-native-dashboard.mjs'
+      - 'scripts/dashboard-*.mjs'
+      - 'scripts/generate-color-tokens.mjs'
+      - 'scripts/generate-ui-contracts.mjs'
+      - 'src/ui/**'
+      - 'public/**'
+      - 'vite.config.mjs'
+      - 'package*.json'
+      - '.node-version'
+      - 'LICENSE'
+      - 'NOTICE'
+
+permissions:
+  contents: read
+
+jobs:
+  windows-installer-candidate:
+    if: github.ref == 'refs/heads/rust-port'
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      npm_config_update_notifier: 'false'
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - name: Install the pinned NSIS build tool
+        shell: pwsh
+        run: |
+          choco install nsis --version=3.13.0 --yes --no-progress --require-checksums
+          if ($LASTEXITCODE -ne 0) { throw 'Could not install the pinned NSIS compiler.' }
+      - name: Build the real renderer and production Rust executable
+        shell: bash
+        run: |
+          node scripts/ensure-package-manager.mjs
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build:frontend
+          node scripts/prepare-native-dashboard.mjs
+          rustup toolchain install 1.95.0 --profile minimal
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/relai-native-windows-package-target"
+          cargo +1.95.0 build --locked --release --manifest-path crates/relai-desktop/Cargo.toml \
+            --no-default-features --features custom-protocol
+      - name: Inspect NSIS contents and verify original payload hashes
+        shell: powershell
+        run: |
+          $binary = Join-Path $env:RUNNER_TEMP 'relai-native-windows-package-target/release/relai-desktop.exe'
+          $work = Join-Path $env:RUNNER_TEMP 'relai-native-windows-installation'
+          & scripts/verify-installed-native-desktop-windows.ps1 -Mode Package -Binary $binary -Work $work
+      - name: Install on the disposable runner, render, close and uninstall
+        timeout-minutes: 5
+        shell: powershell
+        run: |
+          $binary = Join-Path $env:RUNNER_TEMP 'relai-native-windows-package-target/release/relai-desktop.exe'
+          $work = Join-Path $env:RUNNER_TEMP 'relai-native-windows-installation'
+          & scripts/verify-installed-native-desktop-windows.ps1 -Mode InstalledSmoke -Binary $binary -Work $work
