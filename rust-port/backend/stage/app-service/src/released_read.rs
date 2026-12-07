@@ -1024,15 +1024,14 @@ pub(crate) fn capped_ranges(
                 && p[0].as_str().is_some()
                 && p[0].as_str() == r[0].get("path").and_then(Value::as_str) =>
         {
-            // A client may copy the selected window into the request defaults
-            // as well as the explicit override. Permit only an exact echo:
-            // conflicting or partial defaults still refuse the bounded scan.
+            // Permit only one completely bounded effective window. A missing
+            // start means line one, whether written in the default or override;
+            // a missing end still does not bound the default.
             if args.contains_key("startLine") || args.contains_key("endLine") {
                 let default = parse_lines(args).ok()?;
                 let explicit = parse_lines(r[0].as_object()?).ok()?;
-                if default.start.is_none()
-                    || default.end.is_none()
-                    || default.start != explicit.start
+                if default.end.is_none()
+                    || default.start.unwrap_or(1) != explicit.start.unwrap_or(1)
                     || default.end != explicit.end
                 {
                     return None;

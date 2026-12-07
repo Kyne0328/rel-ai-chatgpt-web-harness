@@ -20,7 +20,7 @@ pub(crate) fn tool(base: Value) -> Value {
 pub(crate) fn typescript_tool(base: Value) -> Value {
     related_tool(
         base,
-        "related: locate a first-line plain exported function with explicit primitive TypeScript types (including an async function with a literal Promise of a primitive or void return annotation), or an explicitly typed integer or boolean const, and its matching first-line named import from the exact sibling .ts file. Returns only the two file and line locations, without signatures, snippets, module resolution, or execution.",
+        "related: locate a first-line plain exported function with explicit primitive TypeScript types (including an async function with a literal Promise of a primitive or void return annotation), or an explicitly typed integer or boolean const, and its matching named import from the exact sibling .ts file, either on the first line or in one bounded three-line statement. Returns only the two file and line locations, without signatures, snippets, module resolution, or execution.",
     )
 }
 
@@ -307,6 +307,16 @@ fn multiline_named_import(prefix: &[u8], target_leaf: &str, symbol: &str) -> boo
     matches_named_import(&format!("import {{ {binding} {close}"), target_leaf, symbol)
 }
 
+fn typescript_import_line(prefix: &[u8], target_leaf: &str, symbol: &str) -> Option<u32> {
+    if trimmed(first_prefix_line(prefix)).is_some_and(|line| matches_named_import(line, target_leaf, symbol)) {
+        Some(1)
+    } else if multiline_named_import(prefix, target_leaf, symbol) {
+        Some(2)
+    } else {
+        None
+    }
+}
+
 pub(crate) fn call(
     args: &Map<String, Value>,
     workspace: &str,
@@ -339,16 +349,14 @@ pub(crate) fn call(
     let a_header = first_prefix_line(&a_prefix);
     let b_header = first_prefix_line(&b_prefix);
     if typescript {
-        let (exporter, imported_by) = match (
+        let (exporter, imported_by, import_line) = match (
             typescript_declaration_header(a_header, symbol)
-                && trimmed(b_header)
-                    .is_some_and(|line| matches_named_import(line, pair::names(a).1, symbol)),
+                .then(|| typescript_import_line(&b_prefix, pair::names(a).1, symbol)).flatten(),
             typescript_declaration_header(b_header, symbol)
-                && trimmed(a_header)
-                    .is_some_and(|line| matches_named_import(line, pair::names(b).1, symbol)),
+                .then(|| typescript_import_line(&a_prefix, pair::names(b).1, symbol)).flatten(),
         ) {
-            (true, false) => (a, b),
-            (false, true) => (b, a),
+            (Some(line), None) => (a, b, line),
+            (None, Some(line)) => (b, a, line),
             _ => return Err(refused),
         };
         return Ok(json!({
@@ -360,11 +368,11 @@ pub(crate) fn call(
                 "files":[
                     {"path":exporter,"language":"typescript","test":pair::test_name(exporter),"line":1,
                         "reasons":[format!("exact-symbol:{symbol}")]},
-                    {"path":imported_by,"language":"typescript","test":pair::test_name(imported_by),"line":1,
+                    {"path":imported_by,"language":"typescript","test":pair::test_name(imported_by),"line":import_line,
                         "reasons":[format!("direct-named-import:{symbol}")]}
                 ],
                 "relation":{"symbol":symbol,"exportedFrom":exporter,"importedBy":imported_by,
-                    "exportLine":1,"importLine":1,"observation":"lexicalTypeScriptLocations"},
+                    "exportLine":1,"importLine":import_line,"observation":"lexicalTypeScriptLocations"},
                 "matchCount":2,"truncated":false,"rankingPerformed":false,
                 "semanticResolution":false,"completeRepositoryEvidence":false,
                 "sourceReturned":false,"sourceBodyReturned":false,
@@ -505,6 +513,15 @@ pub(crate) fn call(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn typescript_multiline_import_reports_original_binding_line_without_loosening_target() {
+        let prefix = b"import {\r\n  pigment as color\r\n} from './palette.ts';\r\n";
+        assert_eq!(typescript_import_line(prefix, "palette.ts", "pigment"), Some(2));
+        assert_eq!(typescript_import_line(prefix, "palette.ts", "color"), None);
+        assert_eq!(typescript_import_line(prefix, "other.ts", "pigment"), None);
+        assert_eq!(typescript_import_line(b"import { pigment } from './palette.ts';", "palette.ts", "pigment"), Some(1));
+    }
+
     #[test]
     fn multiline_export_requires_one_plain_complete_parameter_list() {
         assert!(multiline_function_export(b"export function adjust(\n  good,\n  other\n) {\n", "adjust"));

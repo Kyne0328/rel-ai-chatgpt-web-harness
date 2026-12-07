@@ -540,7 +540,7 @@ fn plain_decimal_u8(spelling: &str) -> bool {
 
 // A single inert literal constant can share the known file; it is not the
 // selected definition and neither its value nor any binding is reported.
-fn definition_companion_const(item: &syn::ItemConst, source: &str) -> Option<String> {
+fn literal_companion_const(item: &syn::ItemConst, source: &str) -> Option<String> {
     let name = item.ident.to_string();
     if !item.attrs.is_empty()
         || !plain_query(&name)
@@ -612,14 +612,18 @@ fn supported_file(source: &str, symbol: &str, mode: ObservationMode) -> Option<I
     };
     let mut names = BTreeSet::new();
     let mut definition = None;
+    // Presence alone is not admission: the whole loop must still validate
+    // one exact literal constant or discard every positional fact.
+    let references_const_context = mode == ObservationMode::LocalReferences
+        && file.items.iter().any(|item| matches!(item, Item::Const(_)));
     let mut has_companion_const = false;
     let mut trace_peers: Vec<TracePeer> = Vec::new();
     for item in &file.items {
         let function = match item {
             Item::Fn(function) => function,
-            Item::Const(constant) if matches!(mode, ObservationMode::LocalDefinition | ObservationMode::LocalHover)
+            Item::Const(constant) if matches!(mode, ObservationMode::LocalDefinition | ObservationMode::LocalHover | ObservationMode::LocalReferences)
                     && !has_companion_const => {
-                let name = definition_companion_const(constant, source)?;
+                let name = literal_companion_const(constant, source)?;
                 if name == symbol || !names.insert(name) {
                     return None;
                 }
@@ -635,7 +639,7 @@ fn supported_file(source: &str, symbol: &str, mode: ObservationMode) -> Option<I
             Visibility::Public(token) => (DeclarationVisibility::Public, token.span),
             Visibility::Restricted(restricted)
                 if (matches!(mode, ObservationMode::LocalDefinition | ObservationMode::LocalHover)
-                    || (mode == ObservationMode::LocalReferences && selected_parameter.is_some()))
+                    || (mode == ObservationMode::LocalReferences && (selected_parameter.is_some() || references_const_context)))
                     && name == symbol
                     && restricted.in_token.is_none()
                     && restricted.path.is_ident("crate")

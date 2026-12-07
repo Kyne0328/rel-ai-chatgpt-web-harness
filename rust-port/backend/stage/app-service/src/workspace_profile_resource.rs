@@ -23,6 +23,7 @@ const MANIFESTS: &[&str] = &[
     "gradlew",
     "composer.json",
     "Gemfile",
+    ".csproj",
     "pubspec.yaml",
 ];
 
@@ -241,6 +242,26 @@ mod tests {
             assert!(profile("demo", &granted, &uri, |_| false).is_none());
         }
         assert!(uri("demo", &paths(&["nested/bun.lockb", "nested/gradlew"])).is_none());
+    }
+
+    #[test]
+    fn csproj_is_the_literal_tagged_root_name_not_an_extension_match() {
+        let grant = paths(&[".csproj", "Example.csproj", "nested/.csproj", ".env"]);
+        let resource = uri("demo", &grant).unwrap();
+        let mut seen = Vec::new();
+        let wire = profile("demo", &grant, &resource, |p| {
+            seen.push(p.to_owned());
+            true
+        })
+        .unwrap();
+        let body: Value =
+            serde_json::from_str(wire["contents"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(seen, [".csproj"]);
+        assert_eq!(body["manifests"], json!([".csproj"]));
+        assert_eq!(body["hints"], json!([]));
+        assert!(body.get("manifestContents").is_none());
+        assert!(uri("demo", &paths(&["Example.csproj", "nested/.csproj"])).is_none());
+        assert!(profile("demo", &grant, &resource, |_| false).is_none());
     }
 
     #[test]
