@@ -1,0 +1,70 @@
+name: Rust native desktop macOS disk image candidate
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [rust-port]
+    paths:
+      - '.github/workflows/rust-native-desktop-macos-package.yml'
+      - 'crates/relai-desktop/**'
+      - 'crates/relai-config-domain/**'
+      - 'scripts/verify-installed-native-desktop-macos.py'
+      - 'scripts/prepare-native-dashboard.mjs'
+      - 'scripts/dashboard-*.mjs'
+      - 'scripts/generate-color-tokens.mjs'
+      - 'scripts/generate-ui-contracts.mjs'
+      - 'src/ui/**'
+      - 'src/http/dashboardShell*'
+      - 'public/**'
+      - 'vite.config.mjs'
+      - 'package*.json'
+      - '.node-version'
+      - 'LICENSE'
+      - 'NOTICE'
+      - 'THIRD_PARTY_NOTICES.md'
+
+permissions:
+  contents: read
+
+jobs:
+  macos-disk-image-candidate:
+    if: github.ref == 'refs/heads/rust-port'
+    runs-on: macos-15
+    timeout-minutes: 40
+    env:
+      npm_config_update_notifier: 'false'
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - name: Build the existing renderer and production Rust executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/ensure-package-manager.mjs
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build:frontend
+          node scripts/prepare-native-dashboard.mjs
+          rustup toolchain install 1.95.0 --profile minimal
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/relai-native-macos-package-target"
+          cargo +1.95.0 build --locked --release --manifest-path crates/relai-desktop/Cargo.toml \
+            --no-default-features --features custom-protocol
+      - name: Inspect exact production Mach-O and validate the local disk image
+        shell: bash
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d "$RUNNER_TEMP/relai-macos-candidate.XXXXXX")
+          printf 'RELAI_MACOS_CANDIDATE_WORK=%s\n' "$work" >> "$GITHUB_ENV"
+          python3 scripts/verify-installed-native-desktop-macos.py package "$work" \
+            "$RUNNER_TEMP/relai-native-macos-package-target/release/relai-desktop"
+      - name: Copy to a disposable profile, prove installed WKWebView, and close normally
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/verify-installed-native-desktop-macos.py installed-smoke "$RELAI_MACOS_CANDIDATE_WORK" \
+            "$RUNNER_TEMP/relai-native-macos-package-target/release/relai-desktop"
