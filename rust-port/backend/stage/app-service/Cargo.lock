@@ -755,8 +755,10 @@ version = "1.3.0"
 name = "relai-git-system-probe"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "libc",
  "relai-read-action",
+ "rustix",
  "serde_json",
  "sha1_smol",
  "sha2",

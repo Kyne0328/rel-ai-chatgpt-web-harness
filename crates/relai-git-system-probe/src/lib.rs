@@ -10,6 +10,11 @@ pub mod worktree;
 #[cfg(all(target_os = "linux", feature = "owned-index-observer"))]
 pub mod tracked_index;
 
+/// Exact live loose object/worktree facts, underneath independently held
+/// managed authority. Carries only read evidence, never a writer or grant.
+#[cfg(all(target_os = "linux", feature = "owned-index-observer"))]
+pub mod tracked_blob;
+
 #[cfg(all(
     target_os = "linux",
     target_arch = "x86_64",

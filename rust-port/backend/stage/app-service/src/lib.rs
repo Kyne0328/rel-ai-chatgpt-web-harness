@@ -264,7 +264,7 @@ mod default_loose_abbrev;
 mod owned_review_session;
 
 #[cfg(target_os = "linux")]
-mod managed_live_tracked_blob;
+use relai_git_system_probe::tracked_blob as managed_live_tracked_blob;
 
 #[cfg(target_os = "linux")]
 mod released_owned_exact_diff;

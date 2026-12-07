@@ -1,9 +1,9 @@
 //! Read evidence only, underneath an independently admitted managed owner.
 //! No tool request, ambient Git, previous writer fd, ref enumeration, pack
-//! fallback, tree traversal or object discovery. See INTEGRATION.md.
+//! fallback, tree traversal or object discovery.
 #![cfg(target_os = "linux")]
 
-use crate::managed_tracked_index::{MAX_BASELINE_BYTES, StableIndex, read_index_v2};
+use crate::tracked_index::{MAX_BASELINE_BYTES, StableIndex, read_index_v2};
 use flate2::{Decompress, FlushDecompress, Status};
 use rustix::fs::{AtFlags, Mode, OFlags, ResolveFlags, openat2, statat};
 use sha1_smol::Sha1;
@@ -18,7 +18,7 @@ const MAX_COMMIT: usize = 4096;
 const MAX_MARKER: usize = 96;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct Withheld;
+pub struct Withheld;
 type Result<T> = std::result::Result<T, Withheld>;
 
 fn require(ok: bool) -> Result<()> {
@@ -26,10 +26,10 @@ fn require(ok: bool) -> Result<()> {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct GitSha1(pub(crate) [u8; 20]);
+pub struct GitSha1(pub [u8; 20]);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct RawSha256(pub(crate) [u8; 32]);
+pub struct RawSha256(pub [u8; 32]);
 
 fn sha1(bytes: &[u8]) -> GitSha1 {
     let mut h = Sha1::new();
@@ -139,15 +139,15 @@ fn blob_id(raw: &[u8]) -> GitSha1 {
     GitSha1(h.digest().bytes())
 }
 
-pub(crate) struct IndexedBlob {
-    pub(crate) bytes: Vec<u8>,
-    pub(crate) sha1: GitSha1,
-    pub(crate) sha256: RawSha256,
+pub struct IndexedBlob {
+    pub bytes: Vec<u8>,
+    pub sha1: GitSha1,
+    pub sha256: RawSha256,
 }
 
 /// Pure, indexed content only. Expected digests come from trusted inputs,
 /// not preview caches, the object header, or an MCP-supplied hash.
-pub(crate) fn decode_indexed_blob(stored: &[u8], expected: GitSha1, owner_sha256: RawSha256)
+pub fn decode_indexed_blob(stored: &[u8], expected: GitSha1, owner_sha256: RawSha256)
     -> Result<IndexedBlob> {
     let bytes = unpack(stored, expected, Kind::Blob)?;
     utf8_text(&bytes, MAX_BASELINE_BYTES)?;
@@ -155,36 +155,36 @@ pub(crate) fn decode_indexed_blob(stored: &[u8], expected: GitSha1, owner_sha256
     Ok(IndexedBlob { bytes, sha1: expected, sha256: owner_sha256 })
 }
 
-pub(crate) struct CurrentLeaf {
-    pub(crate) bytes: Vec<u8>,
-    pub(crate) sha1: GitSha1,
-    pub(crate) sha256: RawSha256,
+pub struct CurrentLeaf {
+    pub bytes: Vec<u8>,
+    pub sha1: GitSha1,
+    pub sha256: RawSha256,
 }
 
-pub(crate) struct ExpectedContents {
-    pub(crate) indexed_sha256: RawSha256,
-    pub(crate) working_sha256: RawSha256,
+pub struct ExpectedContents {
+    pub indexed_sha256: RawSha256,
+    pub working_sha256: RawSha256,
 }
 
 /// A separately owner-selected optional root-commit fact; no inferred or
 /// arbitrary ref names or new commit/tree lookup from returned data.
-pub(crate) struct ExpectedHead<'a> {
-    pub(crate) branch: &'a str,
-    pub(crate) commit: GitSha1,
-    pub(crate) tree: GitSha1,
+pub struct ExpectedHead<'a> {
+    pub branch: &'a str,
+    pub commit: GitSha1,
+    pub tree: GitSha1,
 }
 
-pub(crate) struct SelectedHead {
-    pub(crate) branch: String,
-    pub(crate) commit: GitSha1,
-    pub(crate) tree: GitSha1,
+pub struct SelectedHead {
+    pub branch: String,
+    pub commit: GitSha1,
+    pub tree: GitSha1,
 }
 
-pub(crate) struct TrackedPair {
-    pub(crate) label: String,
-    pub(crate) baseline: IndexedBlob,
-    pub(crate) current: CurrentLeaf,
-    pub(crate) selected_head: Option<SelectedHead>,
+pub struct TrackedPair {
+    pub label: String,
+    pub baseline: IndexedBlob,
+    pub current: CurrentLeaf,
+    pub selected_head: Option<SelectedHead>,
 }
 
 fn path_component(name: &str, allow_hidden: bool) -> bool {
@@ -194,7 +194,7 @@ fn path_component(name: &str, allow_hidden: bool) -> bool {
 }
 
 fn approved_label(label: &str) -> bool {
-    path_component(label, false) && crate::released_read::ordinary(label)
+    path_component(label, false) && relai_read_action::ordinary(label)
 }
 
 fn branch_label(label: &str) -> bool {
@@ -341,12 +341,12 @@ impl LooseSlot {
 /// scope. No argument from the tools/HTTP/renderer may construct this value.
 /// Scope witness must keep the exact held generation, private ownership,
 /// config/SHA-1 proof, and cooperating-root exclusion alive throughout.
-pub(crate) struct HeldReview<'a> {
-    pub(crate) root: &'a File,
-    pub(crate) git: &'a File,
-    pub(crate) objects: &'a File,
-    pub(crate) index: &'a StableIndex,
-    pub(crate) current_owner: &'a dyn Fn() -> bool,
+pub struct HeldReview<'a> {
+    pub root: &'a File,
+    pub git: &'a File,
+    pub objects: &'a File,
+    pub index: &'a StableIndex,
+    pub current_owner: &'a dyn Fn() -> bool,
 }
 
 struct Fence {
@@ -391,7 +391,7 @@ impl Fence {
 /// supplied current content hash, baseline and independently held scope may
 /// not change during capture. An optional requested HEAD proof cannot fall
 /// back to less evidence or fabricate a successfully resolved branch.
-pub(crate) fn read_pair(held: &HeldReview<'_>, expected: ExpectedContents, head: Option<ExpectedHead<'_>>)
+pub fn read_pair(held: &HeldReview<'_>, expected: ExpectedContents, head: Option<ExpectedHead<'_>>)
     -> Result<TrackedPair> {
     let label = held.index.binding().label();
     require(approved_label(label))?;
@@ -432,7 +432,7 @@ pub(crate) fn read_pair(held: &HeldReview<'_>, expected: ExpectedContents, head:
 /// owner predicate must revalidate the same private managed generation,
 /// config, cooperating-root exclusion and named metadata/index. It must not
 /// depend on the old worktree inode, bytes, or pre-publication directory times.
-pub(crate) struct RestoreCapture<'a> {
+pub struct RestoreCapture<'a> {
     held: HeldReview<'a>,
     initial: Fence,
     label: String,
@@ -442,11 +442,11 @@ pub(crate) struct RestoreCapture<'a> {
 }
 
 impl RestoreCapture<'_> {
-    pub(crate) fn label(&self) -> &str {
+    pub fn label(&self) -> &str {
         &self.label
     }
 
-    pub(crate) fn baseline(&self) -> &IndexedBlob {
+    pub fn baseline(&self) -> &IndexedBlob {
         &self.baseline
     }
 
@@ -454,7 +454,7 @@ impl RestoreCapture<'_> {
     /// full stamps *within* each fresh fence, but permit the approved regular
     /// leaf and sibling temp name to update the root's times and size between
     /// fences. All Git metadata identities and the object slot remain pinned.
-    pub(crate) fn recheck(&self) -> Result<()> {
+    pub fn recheck(&self) -> Result<()> {
         let now = Fence::bind(&self.held)?;
         let a = &self.initial.root;
         let b = &now.root;
@@ -481,7 +481,7 @@ impl RestoreCapture<'_> {
 /// index and independently approved raw SHA-256. No HEAD condition: staged
 /// bytes may legitimately differ from HEAD. This is raw content custody,
 /// never general Git checkout/conversion/filter behavior.
-pub(crate) fn capture_indexed_restore<'a>(
+pub fn capture_indexed_restore<'a>(
     held: HeldReview<'a>,
     expected_indexed_sha256: RawSha256,
 ) -> Result<RestoreCapture<'a>> {
@@ -550,19 +550,19 @@ impl HeadWitness {
 /// One independently authorized HEAD version and stage-zero version of a
 /// single exact ordinary leaf. The held index supplies the latter OID, not
 /// the request. The managed owner also supplies both raw content SHA-256s.
-pub(crate) struct ExpectedStaged<'a> {
-    pub(crate) head: ExpectedHead<'a>,
-    pub(crate) head_blob_sha1: GitSha1,
-    pub(crate) head_sha256: RawSha256,
-    pub(crate) indexed_sha256: RawSha256,
+pub struct ExpectedStaged<'a> {
+    pub head: ExpectedHead<'a>,
+    pub head_blob_sha1: GitSha1,
+    pub head_sha256: RawSha256,
+    pub indexed_sha256: RawSha256,
 }
 
 /// A distinct read-only fact, never accepted where a restore expects a
 /// stage-zero IndexedBlob.
-pub(crate) struct HeadBlob {
-    pub(crate) bytes: Vec<u8>,
-    pub(crate) sha1: GitSha1,
-    pub(crate) sha256: RawSha256,
+pub struct HeadBlob {
+    pub bytes: Vec<u8>,
+    pub sha1: GitSha1,
+    pub sha256: RawSha256,
 }
 
 struct StagedLoose {
@@ -593,7 +593,7 @@ impl StagedLoose {
 /// A selected staged modification only: HEAD A differs from index B and
 /// the currently named ordinary worktree leaf is exactly B. Retain its
 /// slot and both historic object slots through the caller's projection.
-pub(crate) struct StagedCapture<'a> {
+pub struct StagedCapture<'a> {
     held: HeldReview<'a>,
     fence: Fence,
     label: String,
@@ -606,26 +606,26 @@ pub(crate) struct StagedCapture<'a> {
 }
 
 impl StagedCapture<'_> {
-    pub(crate) fn label(&self) -> &str {
+    pub fn label(&self) -> &str {
         &self.label
     }
 
-    pub(crate) fn selected_head(&self) -> &SelectedHead {
+    pub fn selected_head(&self) -> &SelectedHead {
         &self.head.fact
     }
 
-    pub(crate) fn head_blob(&self) -> &HeadBlob {
+    pub fn head_blob(&self) -> &HeadBlob {
         &self.committed
     }
 
-    pub(crate) fn indexed_blob(&self) -> &IndexedBlob {
+    pub fn indexed_blob(&self) -> &IndexedBlob {
         &self.staged
     }
 
     /// No old worktree fd, HEAD mutation, arbitrary history lookup or
     /// workspace inventory. The existing owner callback must continue to
     /// prove exact managed owner/config and no attribute transforms.
-    pub(crate) fn recheck(&self) -> Result<()> {
+    pub fn recheck(&self) -> Result<()> {
         let held = &self.held;
         self.fence.check(held)?;
         let head = &self.head;
@@ -657,7 +657,7 @@ impl StagedCapture<'_> {
 /// when the same live selected worktree bytes are B. Reject staged-clean,
 /// mixed worktree edits, mis-pinned refs/tree paths or other formats rather
 /// than emitting an empty or mislabeled stock review. No Git is invoked.
-pub(crate) fn capture_staged_review<'a>(
+pub fn capture_staged_review<'a>(
     held: HeldReview<'a>,
     expected: ExpectedStaged<'_>,
 ) -> Result<StagedCapture<'a>> {
