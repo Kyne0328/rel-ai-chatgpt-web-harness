@@ -1,22 +1,24 @@
 #!/usr/bin/env python3
 """Observe the installed production binary using X11 and AT-SPI, not app test hooks."""
 import argparse
+import ctypes
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import select
 import subprocess
+import sys
 import tempfile
 import time
-
-import gi
-gi.require_version("Atspi", "2.0")
-from gi.repository import Atspi, GLib
 
 BINARY = Path("/usr/bin/relai-desktop")
 LAUNCHER = Path("/usr/share/applications/com.relai.mcp.Native.desktop")
 PACKAGE = "relai-mcp-native-cutover"
+DRAIN_TIMEOUT_S = 8
+CLOSE_TIMEOUT_S = 15
+PR_SET_CHILD_SUBREAPER = 36
 EXPECTED_TEXT = {"Configuration is healthy.", "1 configured project"}
 
 
@@ -30,6 +32,66 @@ def match_ui(content):
 def require(condition, message):
     if not condition:
         raise RuntimeError(message)
+
+
+def require_disposable_ci():
+    require(os.environ.get("GITHUB_ACTIONS") == "true"
+            and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and os.geteuid() != 0
+            and os.environ.get("DISPLAY") and os.environ.get("DBUS_SESSION_BUS_ADDRESS")
+            and os.environ.get("GSETTINGS_BACKEND") == "memory",
+            "This gate requires the disposable unprivileged hosted CI display and D-Bus session.")
+
+
+def become_subreaper():
+    # Linux PR_SET_CHILD_SUBREAPER, scoped to the one test supervisor.
+    # Its only original child is the packaged app, not X11, D-Bus or a shell.
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(PR_SET_CHILD_SUBREAPER, ctypes.c_ulong(1), 0, 0, 0) != 0:
+        errno = ctypes.get_errno()
+        raise OSError(errno, os.strerror(errno))
+
+
+def drain_adopted_children(timeout):
+    began = time.monotonic()
+    count = 0
+    # waitpid can only reap an exited child owned by this supervisor.
+    # Even descendants in another session are adopted here as they detach.
+    while True:
+        try:
+            pid, _ = os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError:  # ECHILD: no still-running or exited descendants left
+            return count, round((time.monotonic() - began) * 1000)
+        if pid:
+            count += 1
+        if time.monotonic() - began >= timeout:
+            raise RuntimeError(f"Installed app still has owned subprocesses after {timeout}s; no signals sent.")
+        if not pid:
+            time.sleep(0.025)
+
+
+def process_identity(pid):
+    # Linux /proc/pid/stat fields 4 and 22, after the parenthesized command.
+    stat = Path(f"/proc/{pid}/stat").read_bytes().rpartition(b") ")[2].split()
+    return int(stat[1]), int(stat[19])
+
+
+def supervise_owned_desktop():
+    require_disposable_ci()
+    become_subreaper()
+    # The receipt channel belongs to the supervisor, not the application.
+    with tempfile.TemporaryFile() as log:
+        process = subprocess.Popen([BINARY], stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+        _, start_ticks = process_identity(process.pid)
+        print(json.dumps({"pid": process.pid, "start_ticks": start_ticks}), flush=True)
+        exit_code = process.wait(timeout=75)
+    exited_at = time.monotonic()
+    reaped, drain_ms = drain_adopted_children(DRAIN_TIMEOUT_S)
+    print(json.dumps({"code": exit_code, "exited_at": exited_at, "reaped": reaped,
+                      "drain_ms": drain_ms}, sort_keys=True), flush=True)
+
+
+def app_is_alive(pidfd):
+    return not select.select([pidfd], [], [], 0)[0]
 
 
 def digest(file):
@@ -75,10 +137,10 @@ def visible_texts(app):
     return seen
 
 
-def wait_for_ui(process):
+def wait_for_ui(pid, pidfd):
     deadline = time.monotonic() + 45
     while time.monotonic() < deadline:
-        require(process.poll() is None, f"Installed desktop exited before the dashboard rendered: {process.returncode}.")
+        require(app_is_alive(pidfd), "Installed desktop exited before the dashboard rendered.")
         try:
             desktop = Atspi.get_desktop(0)
             if desktop is None:
@@ -86,7 +148,7 @@ def wait_for_ui(process):
                 continue
             for i in range(desktop.get_child_count()):
                 app = desktop.get_child_at_index(i)
-                if app and app.get_process_id() == process.pid and visible_texts(app) == EXPECTED_TEXT:
+                if app and app.get_process_id() == pid and visible_texts(app) == EXPECTED_TEXT:
                     return
         except GLib.Error:
             pass  # a widget may have changed during a refresh; retry within the deadline
@@ -94,26 +156,25 @@ def wait_for_ui(process):
     raise RuntimeError("The installed WebView did not show the expected native configuration and project count.")
 
 
-def verify_normal_close(process, env):
+def request_normal_close(pid, pidfd, env):
     # The X11 window manager delivers its normal WM_DELETE_WINDOW path.
     # A forced kill or disconnected X server cannot satisfy the test.
     windows = subprocess.check_output(["wmctrl", "-lp"], env=env, text=True, timeout=5).splitlines()
     ids = [parts[0] for row in windows if (parts := row.split(maxsplit=4))
-           and len(parts) == 5 and parts[2] == str(process.pid)]
+           and len(parts) == 5 and parts[2] == str(pid)]
     require(len(ids) == 1 and re.fullmatch(r"0x[0-9a-fA-F]+", ids[0]),
             "Expected one managed window owned by the installed executable.")
+    require(app_is_alive(pidfd), "The observed window lost its owner before the close request.")
+    requested_at = time.monotonic()
     subprocess.run(["wmctrl", "-ic", ids[0]], env=env, check=True, timeout=5)
-    require(process.wait(timeout=15) == 0, "Installed app did not close normally.")
+    return requested_at
 
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("expected_sha256", help="sha256 of the pure production Rust executable")
     args = cli.parse_args()
-    require(os.environ.get("GITHUB_ACTIONS") == "true" and os.geteuid() != 0
-            and os.environ.get("DISPLAY") and os.environ.get("DBUS_SESSION_BUS_ADDRESS")
-            and os.environ.get("GSETTINGS_BACKEND") == "memory",
-            "This gate requires the disposable unprivileged CI display and D-Bus session.")
+    require_disposable_ci()
     require(re.fullmatch(r"[0-9a-f]{64}", args.expected_sha256), "Expected an exact binary SHA-256.")
     installed = subprocess.check_output(
         ["dpkg-query", "-W", "-f=${db:Status-Status}", PACKAGE], text=True
@@ -121,6 +182,12 @@ def main():
     require(installed == "installed", "No installed Rust Debian candidate.")
     require(f"Exec={BINARY}" in LAUNCHER.read_text().splitlines(), "Installed desktop entry points elsewhere.")
     require(digest(BINARY) == args.expected_sha256, "Installed executable differs from the production build.")
+    # Only the outside observer needs the accessibility library or bus.
+    global Atspi, GLib
+    import gi
+    gi.require_version("Atspi", "2.0")
+    from gi.repository import Atspi, GLib
+
     with tempfile.TemporaryDirectory(prefix="relai-ci-installed-") as tmp:
         home = Path(tmp).resolve()
         config_dir = home / ".rel-ai-mcp"
@@ -159,12 +226,36 @@ def main():
                     time.sleep(0.1)
                 else:
                     raise RuntimeError("The disposable X11 window manager could not start.")
-                process = subprocess.Popen([BINARY], env=env, stdout=log, stderr=log, cwd=home)
-                try:
-                    wait_for_ui(process)
-                    verify_normal_close(process, env)
-                finally:
-                    terminate(process)
+                with subprocess.Popen(
+                    [sys.executable, "-I", str(Path(__file__).resolve()), "--supervise-owned-desktop"],
+                    env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=None,
+                    text=True, cwd=home,
+                ) as supervisor:
+                    pidfd = None
+                    try:
+                        require(select.select([supervisor.stdout], [], [], 5)[0],
+                                "The test supervisor did not start the installed executable.")
+                        start = json.loads(supervisor.stdout.readline(256))
+                        pid, start_ticks = start["pid"], start["start_ticks"]
+                        require(type(pid) is int and pid > 0 and type(start_ticks) is int and start_ticks > 0,
+                                "The test supervisor did not report the installed process identity.")
+                        pidfd = os.pidfd_open(pid)
+                        require(process_identity(pid) == (supervisor.pid, start_ticks) and app_is_alive(pidfd),
+                                "The installed process identity changed before observation.")
+                        wait_for_ui(pid, pidfd)
+                        requested_at = request_normal_close(pid, pidfd, env)
+                        result = supervisor.wait(timeout=CLOSE_TIMEOUT_S + DRAIN_TIMEOUT_S + 1)
+                        require(result == 0, "Owned process drain failed; see its bounded diagnostic.")
+                        receipt = json.loads(supervisor.stdout.read(2048))
+                        require(receipt["code"] == 0 and
+                                0 <= receipt["exited_at"] - requested_at <= CLOSE_TIMEOUT_S,
+                                "The installed executable did not exit normally after the X11 close.")
+                        print("RELAI_INSTALLED_DEB_OWNED_DRAIN="
+                              f"{receipt['drain_ms']}ms reaped={receipt['reaped']}")
+                    finally:
+                        if pidfd is not None:
+                            os.close(pidfd)
+                        terminate(supervisor)
             finally:
                 terminate(wm)
         require(config.read_text() == fixture, "The installed app modified the synthetic configuration.")
@@ -173,4 +264,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--supervise-owned-desktop"]:
+        supervise_owned_desktop()
+    else:
+        main()
