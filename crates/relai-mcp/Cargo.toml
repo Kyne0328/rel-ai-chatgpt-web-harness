@@ -11,6 +11,8 @@ publish = false
 desktop-project-folder = []
 # Fixed session-file CLI for the private Electron backend only.
 desktop-window-session = []
+# Only the private packaged Windows desktop child may seal/unseal tunnel records.
+desktop-tunnel-vault = ["dep:windows-sys", "dep:zeroize"]
 
 [dependencies]
 relai-config-domain = { path = "../relai-config-domain" }
@@ -29,3 +31,7 @@ relai-snapshot = { path = "../relai-snapshot" }
 [target.'cfg(target_os = "linux")'.dependencies]
 relai-work = { path = "../relai-work" }
 sha2 = "0.10"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", optional = true, features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Console"] }
+zeroize = { version = "1.9", optional = true }

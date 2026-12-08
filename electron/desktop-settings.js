@@ -74,10 +74,16 @@ async function applyDesktopSettings(settings, runtimeActions) {
   }, { allowLocalOnly: current.tunnelId === '' });
   const replacementApiKey = String(settings.tunnelApiKey || '').trim();
   if (replacementApiKey) normalizeApiKey(replacementApiKey);
+  const installPromoted = runtimeActions.installPromotedKey;
+  const isPromotion = typeof installPromoted === 'function';
+  if (isPromotion && (replacementApiKey || typeof captureTunnelApiKey !== 'function' || typeof restoreTunnelApiKey !== 'function')) {
+    throw new Error('Promoting a stored tunnel requires encrypted rollback.');
+  }
+  const replacesKey = Boolean(replacementApiKey) || isPromotion;
 
   const portChanged = Number(next.port) !== Number(current.port);
   const tunnelIdChanged = String(next.tunnelId || '') !== String(current.tunnelId || '');
-  const connectionChanged = portChanged || tunnelIdChanged || Boolean(replacementApiKey);
+  const connectionChanged = portChanged || tunnelIdChanged || replacesKey;
   const notificationChange = typeof settings.notificationsEnabled === 'boolean';
   const previousStatus = getCurrentStatus() || {};
   if (portChanged || (connectionChanged && previousStatus.serverRunning !== true)) {
@@ -86,7 +92,7 @@ async function applyDesktopSettings(settings, runtimeActions) {
   }
 
   const encryptedRollback = typeof captureTunnelApiKey === 'function' && typeof restoreTunnelApiKey === 'function';
-  const previousCredential = replacementApiKey && encryptedRollback ? captureTunnelApiKey() : null;
+  const previousCredential = replacesKey && encryptedRollback ? captureTunnelApiKey() : null;
   const previousApiKey = replacementApiKey && !encryptedRollback ? String(getTunnelApiKey() || '') : '';
   const previousNotifications = getNotificationsEnabled() !== false;
   const canReconnectWithoutLocalRestart = connectionChanged
@@ -96,7 +102,8 @@ async function applyDesktopSettings(settings, runtimeActions) {
 
   try {
     saveLauncherConfig(next);
-    if (replacementApiKey) setTunnelApiKey(replacementApiKey);
+    if (isPromotion) installPromoted();
+    else if (replacementApiKey) setTunnelApiKey(replacementApiKey);
     if (notificationChange) setNotificationsEnabled(settings.notificationsEnabled);
 
     if (!connectionChanged) return { ok: true, status: previousStatus };
@@ -126,7 +133,7 @@ async function applyDesktopSettings(settings, runtimeActions) {
         throw new Error('Previous connection settings did not persist.', { cause: error });
       }
     } catch (rollbackError) { rollbackErrors.push(rollbackError); }
-    if (replacementApiKey) {
+    if (replacesKey) {
       try {
         if (encryptedRollback) restoreTunnelApiKey(previousCredential);
         else {

@@ -150,6 +150,12 @@ jobs:
       - name: Verify packaged application layout
         shell: pwsh
         run: npm run verify:packaged -- --platform win32 --dir '${{ steps.unpacked.outputs.path }}'
+      - name: Prove current-user tunnel credential handling with the unpacked backend (rust-port only)
+        if: github.ref == 'refs/heads/rust-port'
+        shell: pwsh
+        run: |
+          $backend = Join-Path '${{ steps.unpacked.outputs.path }}' 'resources/bin/relai-native/desktop-backend/relai-mcp.exe'
+          ./scripts/check-windows-tunnel-vault.ps1 -Backend (Resolve-Path $backend).Path
       - name: Verify packaged computer runtime
         shell: pwsh
         run: node scripts/verify-packaged-computer-runtime.mjs --platform win32 --dir '${{ steps.unpacked.outputs.path }}'

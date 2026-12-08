@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { normalizeTunnelId } from './launcher-utils.js';
-import { ensureEncryptionAvailable, isKeyringEnvelope, normalizeApiKey, openEnvelope, requireSafeStorage, sealEnvelope } from './tunnel-credentials.js';
+import { isNativeRecord, normalizeApiKey, recordConfigured, loadRecord, promotionFor, requireSafeStorage, saveRecord, windowsTunnelProtector } from './tunnel-credentials.js';
 
 const STATE_VERSION = 1;
 const STATE_FILE = 'openai-additional-tunnels.json';
@@ -10,10 +10,13 @@ const MAX_CONNECTIONS = 12;
 
 function createTunnelConnectionStore({
   stateDir = process.env.REL_AI_MCP_STATE_DIR || path.join(os.homedir(), '.rel-ai-mcp'),
-  safeStorage
+  safeStorage, nativeWindows = false
 } = {}) {
   requireSafeStorage(safeStorage);
   const filePath = path.join(path.resolve(String(stateDir)), STATE_FILE);
+
+  const windows = windowsTunnelProtector(nativeWindows, stateDir);
+  const publicConnection = connection => metadata(connection, windows);
 
   function list() {
     return readState(filePath).connections.map(publicConnection);
@@ -35,13 +38,22 @@ function createTunnelConnectionStore({
       const metadata = publicConnection(connection);
       if (!metadata.enabled) return metadata;
       try {
-        ensureEncryptionAvailable(safeStorage);
-        return { ...metadata, apiKey: decryptApiKey(connection.encryptedApiKey) };
+        return { ...metadata, apiKey: normalizeApiKey(loadRecord(safeStorage, windows, connection.tunnelId, connection.encryptedApiKey)) };
       } catch {
         // Keep credential material and platform errors inside the storage boundary.
         return { ...metadata, credentialError: true };
       }
     });
+  }
+
+  function firstForPromotion() {
+    for (const row of readState(filePath).connections) {
+      if (!row.enabled) continue;
+      try {
+        return { ...publicConnection(row), ticket: promotionFor(safeStorage, windows, stateDir, row.tunnelId, row.encryptedApiKey) };
+      } catch { /* Preserve stock ordering, excluding unreadable credentials. */ }
+    }
+    return null;
   }
 
   function upsert(input = {}) {
@@ -68,7 +80,10 @@ function createTunnelConnectionStore({
       tunnelId,
       label,
       enabled,
-      encryptedApiKey: replacementKey ? encryptApiKey(replacementKey) : existing.encryptedApiKey
+      encryptedApiKey: replacementKey ? saveRecord(safeStorage, windows, tunnelId, replacementKey)
+        : originalTunnelId !== tunnelId && isNativeRecord(existing.encryptedApiKey)
+          ? rebind(originalTunnelId, tunnelId, existing.encryptedApiKey)
+          : existing.encryptedApiKey
     };
     if (index >= 0) state.connections[index] = next;
     else state.connections.push(next);
@@ -90,18 +105,9 @@ function createTunnelConnectionStore({
     return { cleared: true };
   }
 
-  function encryptApiKey(apiKey) {
-    ensureEncryptionAvailable(safeStorage);
-    const encrypted = sealEnvelope(safeStorage, normalizeApiKey(apiKey));
-    return Buffer.from(encrypted).toString('base64');
-  }
-
-  function decryptApiKey(encryptedApiKey) {
-    try {
-      return normalizeApiKey(openEnvelope(safeStorage, encryptedApiKey));
-    } catch (error) {
-      throw new Error('An additional tunnel runtime key is corrupted or cannot be decrypted.', { cause: error });
-    }
+  function rebind(old, next, sealed) {
+    if (!windows) throw new Error('Windows tunnel credential unavailable. Enter the runtime API key again in Connection settings.');
+    return windows.rebind(old, next, sealed);
   }
 
   return Object.freeze({
@@ -109,6 +115,7 @@ function createTunnelConnectionStore({
     launcherLabel,
     setLauncherLabel,
     runtimeConnections,
+    firstForPromotion,
     upsert,
     remove,
     clear,
@@ -116,12 +123,12 @@ function createTunnelConnectionStore({
   });
 }
 
-function publicConnection(connection) {
+function metadata(connection, windows) {
   return {
     tunnelId: connection.tunnelId,
     label: connection.label,
     enabled: connection.enabled !== false,
-    apiKeyConfigured: isKeyringEnvelope(Buffer.from(connection.encryptedApiKey, 'base64'))
+    apiKeyConfigured: recordConfigured(connection.encryptedApiKey, windows)
   };
 }
 

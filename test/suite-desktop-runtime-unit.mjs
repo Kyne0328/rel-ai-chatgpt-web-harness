@@ -2047,7 +2047,9 @@ async function case_uniform_tunnel_management() {
   const second = 'tunnel_second123456';
   const renamed = 'tunnel_renamed123456';
   let config = { port: 3333, token: 'local-token', tunnelId: original };
-  let key = 'runtime-first-123456';
+  const { createTunnelCredentialStore } = await import('../electron/tunnel-credentials.js');
+  const primary = createTunnelCredentialStore({ stateDir:directory, safeStorage });
+  primary.setApiKey('runtime-first-123456');
   let reconnects = 0;
   let failReconnect = false;
   const settingsUpdates = [];
@@ -2059,12 +2061,13 @@ async function case_uniform_tunnel_management() {
     currentDesktopSettings: () => ({ ...config }),
     readGuiConfig: () => ({ ...config }),
     tunnelConnections: store,
-    tunnelCredentials: { getApiKey: () => key, setApiKey: value => { key = value; }, clear: () => { key = ''; } },
+    tunnelCredentials: primary,
     updateDesktopSettings: async (settings, options = {}) => {
       if (!options.allowExistingTunnel && store.list().some(item => item.tunnelId === settings.tunnelId)) throw new Error('Already configured');
       settingsUpdates.push(settings);
       config.tunnelId = settings.tunnelId;
-      if (settings.tunnelApiKey) key = settings.tunnelApiKey;
+      if (options.promotion) primary.installPromotion(options.promotion);
+      else if (settings.tunnelApiKey) primary.setApiKey(settings.tunnelApiKey);
       return { ok: true, status: { serverRunning: true } };
     },
     serviceRuntime: { isListening: () => true, restartAdditionalTunnels: async () => ({
@@ -2082,7 +2085,7 @@ async function case_uniform_tunnel_management() {
   try {
     await handlers.saveAdditionalTunnel({ originalTunnelId: original, tunnelId: original, label: 'Personal', apiKey: '' });
     assert.equal(store.launcherLabel(original), 'Personal');
-    assert.equal(key, 'runtime-first-123456', 'editing the first connection retains its encrypted key');
+    assert.equal(primary.getApiKey(), 'runtime-first-123456', 'editing the first connection retains its encrypted key');
     await handlers.saveAdditionalTunnel({ tunnelId: second, label: 'School', apiKey: 'runtime-school-123456' });
     const changed = await handlers.saveAdditionalTunnel({ originalTunnelId: second, tunnelId: renamed, label: 'Work', apiKey: '' });
     assert.equal(changed.ok, true);
@@ -2092,18 +2095,19 @@ async function case_uniform_tunnel_management() {
     await assert.rejects(() => handlers.saveAdditionalTunnel({ originalTunnelId: original, tunnelId: renamed, label: 'Duplicate' }), /Already configured/);
     await handlers.removeAdditionalTunnel(original);
     assert.equal(config.tunnelId, renamed, 'removing the first row retains the other connection');
-    assert.equal(settingsUpdates.at(-1).tunnelApiKey, 'runtime-school-123456');
+    assert.equal(settingsUpdates.at(-1).tunnelApiKey, undefined, 'promotion transfers a sealed record, not a plaintext replacement');
+    assert.equal(primary.getApiKey(), 'runtime-school-123456');
     assert.equal(store.launcherLabel(renamed), 'Work');
     assert.equal(store.list().length, 0, 'promoted connection is not started twice');
     failReconnect = true;
     await assert.rejects(() => handlers.removeAdditionalTunnel(renamed), /fixture reconnect failure/);
     assert.equal(config.tunnelId, renamed, 'failed removal restores the previous connection');
-    assert.equal(key, 'runtime-school-123456');
+    assert.equal(primary.getApiKey(), 'runtime-school-123456');
     await handlers.removeAdditionalTunnel(renamed);
     assert.equal(config.tunnelId, '', 'the final tunnel can be removed');
     assert.equal(config.port, 3333);
     assert.equal(config.token, 'local-token', 'removal retains local authentication');
-    assert.equal(key, '', 'removal clears the final runtime key');
+    assert.equal(primary.getApiKey(), '', 'removal clears the final runtime key');
     assert.equal(reconnects, 3);
     await assert.rejects(() => handlers.saveAdditionalTunnel({ originalTunnelId: renamed, tunnelId: renamed, apiKey: 'runtime-old-123456' }), /no longer exists/);
     store.upsert({ tunnelId: renamed, label: 'Remaining connection', apiKey: 'runtime-remaining-123456' });

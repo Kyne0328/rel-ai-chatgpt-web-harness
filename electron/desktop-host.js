@@ -628,7 +628,7 @@ async function createDesktopHost(options = {}) {
     };
   }
 
-  function updateDesktopSettings(settings, { allowExistingTunnel = false } = {}) {
+  function updateDesktopSettings(settings, { allowExistingTunnel = false, promotion = null } = {}) {
     const requestedTunnelId = String(settings?.tunnelId || '').trim();
     if (!allowExistingTunnel && requestedTunnelId && requestedTunnelId !== readGuiConfig().tunnelId
       && tunnelConnections.list().some(connection => connection.tunnelId === requestedTunnelId)) {
@@ -642,6 +642,7 @@ async function createDesktopHost(options = {}) {
       clearTunnelApiKey: tunnelCredentials.clear,
       captureTunnelApiKey: tunnelCredentials.capture,
       restoreTunnelApiKey: tunnelCredentials.restore,
+      installPromotedKey: promotion ? () => tunnelCredentials.installPromotion(promotion) : undefined,
       canRestart: action => taskActivityBlockReason(desktopPower.getStatus(), action),
       getCurrentStatus: () => currentStatus,
       restartConnection: () => restartConnection({ settingsChanged: true }),
@@ -701,9 +702,9 @@ async function createDesktopHost(options = {}) {
   }
 
   async function removeLauncherTunnel() {
-    const next = tunnelConnections.runtimeConnections().find(item => item.enabled && !item.credentialError);
+    const next = tunnelConnections.firstForPromotion();
     if (next) {
-      const result = await updateDesktopSettings({ tunnelId: next.tunnelId, tunnelApiKey: next.apiKey }, { allowExistingTunnel: true });
+      const result = await updateDesktopSettings({ tunnelId: next.tunnelId }, { allowExistingTunnel: true, promotion: next.ticket });
       if (result.saved || result.ok) {
         tunnelConnections.setLauncherLabel(next.tunnelId, next.label);
         tunnelConnections.remove(next.tunnelId);
@@ -712,7 +713,7 @@ async function createDesktopHost(options = {}) {
       return { ...result, removed: Boolean(result.saved || result.ok), connections: tunnelConnections.list(), statuses: additionalTunnelRuntime.snapshot().connections };
     }
     const previous = readGuiConfig();
-    const previousKey = tunnelCredentials.getApiKey();
+    const previousCredential = tunnelCredentials.capture();
     try {
       connection.writeLaunchEnv({ REL_AI_MCP_PORT: String(previous.port), REL_AI_MCP_TOKEN: previous.token,
         REL_AI_MCP_TUNNEL_ID: '', REL_AI_MCP_LOCAL_ONLY: '1' }, { replace: true });
@@ -725,7 +726,7 @@ async function createDesktopHost(options = {}) {
       }
     } catch (error) {
       options.saveLauncherConfig(previous);
-      if (previousKey) tunnelCredentials.setApiKey(previousKey);
+      tunnelCredentials.restore(previousCredential);
       await restartConnection({ settingsChanged: true });
       throw error;
     }

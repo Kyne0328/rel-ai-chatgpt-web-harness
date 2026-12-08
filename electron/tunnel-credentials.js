@@ -1,23 +1,29 @@
+import { debuglog } from 'node:util';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
 const STATE_VERSION = 1;
+const promotions = new WeakMap();
 const STATE_FILE = 'openai-tunnel-credentials.json';
 
 function createTunnelCredentialStore({
   stateDir = process.env.REL_AI_MCP_STATE_DIR || path.join(os.homedir(), '.rel-ai-mcp'),
-  safeStorage
+  safeStorage, nativeWindows = false
 } = {}) {
   requireSafeStorage(safeStorage);
   const filePath = path.join(path.resolve(String(stateDir)), STATE_FILE);
+
+  const windows = windowsTunnelProtector(nativeWindows, stateDir);
 
   function status() {
     if (!fs.existsSync(filePath)) return { apiKeyConfigured: false };
     try {
       const disk = JSON.parse(fs.readFileSync(filePath, 'utf8'));
       validateDiskState(disk);
-      return { apiKeyConfigured: isKeyringEnvelope(Buffer.from(disk.encryptedApiKey, 'base64')) };
+      return { apiKeyConfigured: recordConfigured(disk.encryptedApiKey, windows) };
     } catch {
       return { apiKeyConfigured: false };
     }
@@ -25,11 +31,10 @@ function createTunnelCredentialStore({
 
   function getApiKey() {
     if (!fs.existsSync(filePath)) return '';
-    ensureEncryptionAvailable(safeStorage);
     try {
       const disk = JSON.parse(fs.readFileSync(filePath, 'utf8'));
       validateDiskState(disk);
-      const decrypted = openEnvelope(safeStorage, disk.encryptedApiKey);
+      const decrypted = loadRecord(safeStorage, windows, '', disk.encryptedApiKey);
       return normalizeApiKey(decrypted);
     } catch (error) {
       throw new Error('OpenAI tunnel runtime key is unreadable. Enter it again in Connection settings with your OS keyring unlocked.', { cause: error });
@@ -38,13 +43,20 @@ function createTunnelCredentialStore({
 
   function setApiKey(value) {
     const apiKey = normalizeApiKey(value);
-    ensureEncryptionAvailable(safeStorage);
-    const encrypted = sealEnvelope(safeStorage, apiKey);
+    const encoded = saveRecord(safeStorage, windows, '', apiKey);
     writeState(filePath, {
       version: STATE_VERSION,
-      encryptedApiKey: Buffer.from(encrypted).toString('base64')
+      encryptedApiKey: encoded
     });
     return { apiKeyConfigured: true };
+  }
+
+  function installPromotion(ticket) {
+    const record = ticket && promotions.get(ticket);
+    if (!record || record.root !== path.resolve(stateDir) || !recordConfigured(record.encoded, windows)) {
+      throw new Error('This stored connection cannot be promoted.');
+    }
+    writeState(filePath, { version: STATE_VERSION, encryptedApiKey: record.encoded });
   }
 
   function clear() {
@@ -67,7 +79,7 @@ function createTunnelCredentialStore({
     if (snapshot === null ? actual !== null : !actual?.equals(snapshot)) throw new Error('Previous tunnel credential was not restored.');
   }
 
-  return Object.freeze({ status, getApiKey, setApiKey, clear, capture, restore, statePath: () => filePath });
+  return Object.freeze({ status, getApiKey, setApiKey, installPromotion, clear, capture, restore, statePath: () => filePath });
 }
 
 function normalizeApiKey(value) {
@@ -149,4 +161,106 @@ function ensureEncryptionAvailable(safeStorage, platform = process.platform) {
   if (!safeStorage.isEncryptionAvailable()) throw new Error('Secure storage is unavailable. Unlock your OS keyring and retry in Connection settings.');
 }
 
-export { createTunnelCredentialStore, ensureEncryptionAvailable, isKeyringEnvelope, normalizeApiKey, openEnvelope, requireSafeStorage, sealEnvelope };
+// The only recipient of an unsealed key is the existing trusted launcher.
+// No renderer/public MCP route, generic executable, protection API, file path
+// parameter or caller-supplied provider. Old untagged Electron records have a
+// distinct decoder. A tagged record NEVER retries with Electron.
+const NATIVE_PREFIX = 'win-user-dpapi-v2:';
+const MAX_SEALED = 32768;
+const childDebug = debuglog('child_process');
+const UNAVAILABLE = 'Windows tunnel credential unavailable. Enter the runtime API key again in Connection settings.';
+function isNativeRecord(record) { return typeof record === 'string' && record.startsWith(NATIVE_PREFIX); }
+function nativeBytes(record) {
+  if (!isNativeRecord(record)) throw new Error(UNAVAILABLE);
+  const text = record.slice(NATIVE_PREFIX.length);
+  if (!text || text.length > 4 * Math.ceil(MAX_SEALED / 3)) throw new Error(UNAVAILABLE);
+  const bytes = Buffer.from(text, 'base64');
+  if (!bytes.length || bytes.length > MAX_SEALED || bytes.toString('base64') !== text) throw new Error(UNAVAILABLE);
+  return bytes;
+}
+function recordConfigured(record, windows) {
+  if (isNativeRecord(record)) {
+    try { return Boolean(windows) && nativeBytes(record).length > 0; } catch { return false; }
+  }
+  if (typeof record !== 'string' || record.includes(':')) return false;
+  const bytes = Buffer.from(record, 'base64');
+  return (!windows || ['v10', 'v11'].includes(bytes.toString('latin1', 0, 3))) && isKeyringEnvelope(bytes);
+}
+function saveRecord(safeStorage, windows, slot, key) {
+  if (windows) return windows.seal(slot, key);
+  ensureEncryptionAvailable(safeStorage);
+  return Buffer.from(sealEnvelope(safeStorage, key)).toString('base64');
+}
+function loadRecord(safeStorage, windows, slot, record) {
+  if (isNativeRecord(record)) {
+    if (!windows) throw new Error(UNAVAILABLE);
+    return windows.open(slot, record);
+  }
+  if (!recordConfigured(record, windows)) throw new Error('Unreadable credential. Enter the runtime API key again in Connection settings.');
+  ensureEncryptionAvailable(safeStorage);
+  return openEnvelope(safeStorage, record);
+}
+function promotionFor(safeStorage, windows, stateDir, slot, encoded) {
+  if (isNativeRecord(encoded)) {
+    if (!windows) throw new Error(UNAVAILABLE);
+    encoded = windows.rebind(slot, '', encoded);
+  } else {
+    // Confirm the old store can still open the selected record. Keep its exact
+    // ciphertext instead of treating an existing legacy key as a re-entry.
+    normalizeApiKey(loadRecord(safeStorage, windows, slot, encoded));
+  }
+  const ticket = Object.freeze({});
+  promotions.set(ticket, { root: path.resolve(stateDir), encoded });
+  return ticket;
+}
+function windowsTunnelProtector(enabled, stateDir) {
+  if (!enabled) return null;
+  if (process.platform !== 'win32' || !path.isAbsolute(process.resourcesPath || '')) throw new Error(UNAVAILABLE);
+  const directory = path.join(process.resourcesPath, 'bin', 'relai-native', 'desktop-backend');
+  const executable = path.join(directory, 'relai-mcp.exe');
+  const root = path.resolve(stateDir);
+  function profile(create) {
+    if (create) fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+    const canonical = fs.realpathSync.native(root);
+    const stat = fs.statSync(canonical, { bigint: true });
+    if (!stat.isDirectory() || !stat.ino) throw new Error(UNAVAILABLE);
+    return createHash('sha256').update('com.relai.mcp:desktop-profile:v2\0')
+      .update(String(stat.dev)).update(':').update(String(stat.ino)).update('\0')
+      .update(canonical).digest();
+  }
+  function exchange(op, slot, target, bytes) {
+    let input, child;
+    try {
+      // Node logs spawnSync options, including its input Buffer, when this
+      // diagnostic is enabled. Never hand it a secret, even for a failed spawn.
+      if (childDebug.enabled) throw new Error(UNAVAILABLE);
+      const valid = s => s === '' || (typeof s === 'string' && /^tunnel_[A-Za-z0-9_-]{8,200}$/u.test(s));
+      if (!valid(slot) || !valid(target) || bytes.length === 0 || bytes.length > MAX_SEALED) throw new Error(UNAVAILABLE);
+      const id = profile(op === 1);
+      input = Buffer.alloc(43 + slot.length + target.length + bytes.length);
+      input.write('RVK2', 0, 'ascii'); input[4] = op; id.copy(input, 5);
+      input[37] = slot.length; input[38] = target.length; input.writeUInt32LE(bytes.length, 39);
+      input.write(slot + target, 43, 'ascii'); bytes.copy(input, 43 + slot.length + target.length);
+      const env = {};
+      for (const name of ['SystemRoot', 'WINDIR', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA']) {
+        if (process.env[name]) env[name] = process.env[name];
+      }
+      child = spawnSync(executable, ['--desktop-tunnel-key'], { input, cwd: directory, env,
+        shell: false, windowsHide: true, stdio: ['pipe','pipe','ignore'], timeout: 8000, maxBuffer: MAX_SEALED + 9 });
+      const output = child.stdout;
+      if (child.error || child.status !== 0 || !Buffer.isBuffer(output) || output.length < 10 ||
+        output.toString('latin1', 0, 4) !== 'RVK2' || output[4] !== op || output.readUInt32LE(5) !== output.length - 9 ||
+        (op === 2 && output.length > 9 + 16384) || !profile(false).equals(id)) throw new Error(UNAVAILABLE);
+      return op === 2 ? normalizeApiKey(new TextDecoder('utf-8', { fatal:true }).decode(output.subarray(9))) :
+        NATIVE_PREFIX + output.subarray(9).toString('base64');
+    } catch { throw new Error(UNAVAILABLE); }
+    finally { bytes.fill(0); input?.fill(0); child?.stdout?.fill(0); }
+  }
+  return Object.freeze({
+    seal: (slot, key) => exchange(1, slot, '', Buffer.from(key, 'utf8')),
+    open: (slot, sealed) => exchange(2, slot, '', nativeBytes(sealed)),
+    rebind: (old, next, sealed) => exchange(3, old, next, nativeBytes(sealed))
+  });
+}
+
+export { createTunnelCredentialStore, ensureEncryptionAvailable, isNativeRecord, normalizeApiKey, recordConfigured, loadRecord, promotionFor, requireSafeStorage, saveRecord, windowsTunnelProtector };
