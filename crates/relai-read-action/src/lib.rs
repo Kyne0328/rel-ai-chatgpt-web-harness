@@ -5,6 +5,8 @@ use serde_json::{Value, json};
 use std::{collections::BTreeSet, path::Path};
 #[cfg(target_os = "linux")]
 mod directory_walk;
+#[cfg(target_os = "linux")]
+pub use directory_walk::call_admitted_directory;
 mod handler;
 #[cfg(target_os = "linux")]
 mod descriptor_files;

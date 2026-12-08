@@ -29,7 +29,7 @@ import { discoverRepositoryTopology } from "./workflow/topology.js";
 import { STAGED_WRITE_BYTE_THRESHOLD, STAGED_WRITE_LINE_THRESHOLD, workspaceWriteGuidance, analyzeFileShape, fileWriteGuidance } from "./bridge/writeGuidance.js";
 import { outputSpillOwner, readOutputSpill } from './outputSpill.js';
 import { createArtifactResourceLink } from './artifactResources.js';
-import { readAdmittedNativeOrdinaryBatch, readAdmittedNativeOrdinaryFile, readAdmittedNativeRetainedOutput } from './nativeOrdinaryRead.js';
+import { readAdmittedNativeDirectory, readAdmittedNativeOrdinaryBatch, readAdmittedNativeOrdinaryFile, readAdmittedNativeRetainedOutput } from './nativeOrdinaryRead.js';
 
 type BridgeRecord = Record<string, any>;
 type BridgeConfig = BridgeRecord;
@@ -153,6 +153,10 @@ async function relaiReadAsync(workspace: BridgeWorkspace, config: BridgeConfig, 
   // An admitted descriptor-backed call has its final Read result. Do not
   // reconstruct it in JavaScript or replay it through the legacy reader.
   if (native !== null) return native;
+  if (request.paths.length === 1) {
+    const directory = await readAdmittedNativeDirectory(workspace, config, args, request, context, resolveAdmittedPath);
+    if (directory !== null) return directory;
+  }
   const results = await mapWithConcurrency(request.paths, READ_IO_CONCURRENCY, (requested, index) => readSingleItemAsync(
     workspace,
     config,

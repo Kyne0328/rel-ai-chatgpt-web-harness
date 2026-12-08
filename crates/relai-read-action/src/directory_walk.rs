@@ -213,33 +213,104 @@ impl Grants {
         }
         let dir = linux::open_directory(root, selector).map_err(|_| FAILED)?;
         let before = linux::directory_stamp(&dir).map_err(|_| FAILED)?;
-        let ignore = ignore_bytes(&dir)?;
-        let excluded = excludes(&self.exclusions, &ignore)?;
-        let collator = Collator::try_new(locale!("en-US").into(), CollatorOptions::default())
-            .map_err(|_| FAILED)?;
-        let mut tree = Walk {
-            dir: &dir,
-            label: selector,
-            excluded,
-            collator,
-            budget,
+        let item = list_selected(
+            &dir,
+            selector,
             limit,
-            files: Vec::new(),
-            skipped: Vec::new(),
-            reply_bytes: 0,
-        };
-        tree.list("", 0)?;
+            &self.exclusions,
+            budget,
+            Mode::Standalone,
+        )?;
         let current = linux::open_directory(root, selector).map_err(|_| FAILED)?;
-        if linux::directory_stamp(&current).map_err(|_| FAILED)? != before
-            || ignore_bytes(&dir)? != ignore
-        {
+        if linux::directory_stamp(&current).map_err(|_| FAILED)? != before {
             return Err(FAILED);
         }
-        Ok(json!({
-            "type":"directory", "path":selector, "files":tree.files, "fileCount":tree.files.len(),
-            "skipped":tree.skipped, "truncated":tree.files.len() >= limit
-        }))
+        Ok(item)
     }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Mode {
+    Standalone,
+    Installed,
+}
+
+/// List one directory that the installed host already authorized and pinned.
+/// The label is for display only. The host retains its principal and workspace
+/// namespace checks and verifies them again before releasing this result.
+pub fn call_admitted_directory(
+    workspace: &str,
+    label: &str,
+    directory: &File,
+    limit: usize,
+    exclusions: &[String],
+) -> Result<Value, &'static str> {
+    use rustix::fs::{OFlags, fcntl_getfl};
+    if workspace.is_empty() || workspace.len() > 1000 || matches!(workspace, "." | "..") ||
+        workspace.contains(['/', '\\', ':']) || workspace.chars().any(|c| c.is_control() ||
+        matches!(c,'\u{061c}'|'\u{200e}'|'\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')) ||
+        !ordinary_navigation_label(label) || label.len() > 512 || label.split('/').count()>8 ||
+        !label.split('/').all(|part| !part.is_empty() && part.len()<=128 && part.as_bytes()[0].is_ascii_alphanumeric()
+            && part.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))) ||
+        !(1..=1_000).contains(&limit) { return Err(FAILED); }
+    check_patterns(exclusions.iter().map(String::as_str))?;
+    let flags = fcntl_getfl(directory).map_err(|_| FAILED)?;
+    if flags & OFlags::RWMODE != OFlags::RDONLY
+        || flags.contains(OFlags::PATH)
+        || !directory.metadata().map_err(|_| FAILED)?.is_dir()
+    {
+        return Err(FAILED);
+    }
+    let item = list_selected(
+        directory,
+        label,
+        limit,
+        exclusions,
+        &mut Budget::default(),
+        Mode::Installed,
+    )?;
+    let truncated = item["truncated"] == true;
+    let mut result = json!({"ok":true,"workspace":workspace,"items":[item],"skipped":[],
+        "requestedCount":1,"returnedCount":1});
+    if truncated {
+        result["truncated"] = json!(true);
+    }
+    Ok(result)
+}
+
+fn list_selected(
+    dir: &File,
+    label: &str,
+    limit: usize,
+    exclusions: &[String],
+    budget: &mut Budget,
+    mode: Mode,
+) -> Result<Value, &'static str> {
+    let before = linux::directory_stamp(dir).map_err(|_| FAILED)?;
+    let ignore = ignore_bytes(dir)?;
+    let excluded = excludes(exclusions, &ignore, mode)?;
+    let collator = Collator::try_new(locale!("en-US").into(), CollatorOptions::default())
+        .map_err(|_| FAILED)?;
+    let mut tree = Walk {
+        dir,
+        label,
+        excluded,
+        collator,
+        budget,
+        limit,
+        mode,
+        files: Vec::new(),
+        skipped: Vec::new(),
+        reply_bytes: 0,
+    };
+    tree.list("", 0)?;
+    if ignore_bytes(dir)? != ignore || linux::directory_stamp(dir).map_err(|_| FAILED)? != before {
+        return Err(FAILED);
+    }
+    Ok(
+        json!({"type":"directory","path":label,"files":tree.files,"fileCount":tree.files.len(),
+        "skipped":tree.skipped,"truncated":tree.files.len()>=limit}),
+    )
 }
 
 pub(crate) struct Budget {
@@ -280,8 +351,29 @@ fn ignore_bytes(dir: &File) -> Result<Vec<u8>, &'static str> {
     }
 }
 
-fn excludes(config: &[String], ignore: &[u8]) -> Result<RegexSet, &'static str> {
-    let raw = std::str::from_utf8(ignore).map_err(|_| POLICY)?;
+// Stock normalizes configured patterns twice (once on input and once
+// after combining them with defaults and .relaiignore); file rules once.
+fn normalize_rule(raw: &str) -> String {
+    let slashes = raw.replace('\\', "/");
+    let p = slashes.trim_matches(js_space);
+    p.strip_prefix("./")
+        .unwrap_or(p)
+        .trim_end_matches('/')
+        .to_owned()
+}
+
+fn excludes(config: &[String], ignore: &[u8], mode: Mode) -> Result<RegexSet, &'static str> {
+    let raw: std::borrow::Cow<'_, str> = match mode {
+        Mode::Installed => String::from_utf8_lossy(ignore),
+        Mode::Standalone => std::str::from_utf8(ignore).map_err(|_| POLICY)?.into(),
+    };
+    let prepared: Vec<String>;
+    let config = if mode == Mode::Installed {
+        prepared = config.iter().map(|p| normalize_rule(p)).collect();
+        prepared.as_slice()
+    } else {
+        config
+    };
     let patterns: Vec<_> = DEFAULT_EXCLUDED_PATHS
         .iter()
         .copied()
@@ -290,16 +382,17 @@ fn excludes(config: &[String], ignore: &[u8]) -> Result<RegexSet, &'static str> 
             raw.lines()
                 .map(|line| line.split('#').next().unwrap_or_default()),
         )
-        .map(|pattern| pattern.trim_matches(js_space))
+        .map(|p| p.trim_matches(js_space))
         .filter(|p| !p.is_empty())
         .collect();
     check_patterns(patterns.iter().copied())?;
     let rules = patterns.iter().filter_map(|raw| {
-        let normalized = raw.replace('\\', "/");
-        let p = normalized
-            .strip_prefix("./")
-            .unwrap_or(&normalized)
-            .trim_end_matches('/');
+        let normalized = normalize_rule(raw);
+        let p = if mode == Mode::Installed {
+            normalized.trim_matches(js_space)
+        } else {
+            normalized.as_str()
+        };
         let (prefix, body) = p
             .strip_prefix('/')
             .map_or(("(?:^|/)", p), |tail| ("^", tail));
@@ -324,9 +417,10 @@ fn js_space(c: char) -> bool {
 }
 
 fn protected(relative: &str) -> bool {
-    if relative.split('/').any(|p| {
+    let lower = relative.to_lowercase();
+    if lower.split('/').any(|p| {
         matches!(
-            p.to_ascii_lowercase().as_str(),
+            p,
             ".git"
                 | ".ssh"
                 | ".aws"
@@ -340,7 +434,6 @@ fn protected(relative: &str) -> bool {
     }) {
         return true;
     }
-    let lower = relative.to_lowercase();
     let leaf = lower.rsplit('/').next().unwrap_or_default();
     ([".env", ".env.", ".env-"]
         .iter()
@@ -369,6 +462,7 @@ fn extension(name: &str) -> &str {
 }
 
 struct Walk<'a> {
+    mode: Mode,
     dir: &'a File,
     label: &'a str,
     excluded: RegexSet,
@@ -428,6 +522,15 @@ impl Walk<'_> {
             names.push((name.to_owned(), entry.file_type()));
         }
         names.sort_by(|(a, _), (b, _)| self.collator.compare(a, b).then_with(|| a.cmp(b)));
+        // Different collation implementations or initial readdir orders may
+        // break an exact tie differently. Never claim a portable order there.
+        if self.mode == Mode::Installed
+            && names
+                .windows(2)
+                .any(|w| self.collator.compare(&w[0].0, &w[1].0).is_eq())
+        {
+            return Err(FAILED);
+        }
         for (name, kind) in names {
             if self.files.len() >= self.limit {
                 break;
@@ -449,10 +552,11 @@ impl Walk<'_> {
             {
                 Some("excluded generated/cache folder")
             } else if self.excluded.is_match(&rel)
-                || matches!(
-                    name.to_ascii_lowercase().as_str(),
-                    ".codex" | ".codex-plugin" | ".agents" | ".claude" | ".superpowers"
-                )
+                || self.mode == Mode::Standalone
+                    && matches!(
+                        name.to_ascii_lowercase().as_str(),
+                        ".codex" | ".codex-plugin" | ".agents" | ".claude" | ".superpowers"
+                    )
             {
                 Some("excluded by context policy")
             } else if kind == rustix::fs::FileType::Symlink {
@@ -481,12 +585,16 @@ impl Walk<'_> {
             ) {
                 continue;
             }
+            if self.mode == Mode::Installed && kind == rustix::fs::FileType::Unknown {
+                return Err(FAILED);
+            }
             if sniff {
                 self.budget.sniff = self.budget.sniff.checked_sub(8000).ok_or(LIMIT)?;
             }
             match linux::probe_regular(self.dir, &rel, sniff) {
                 Ok(true) => self.record(&rel, Some(("binary-looking file", false)))?,
                 Ok(false) => self.record(&rel, None)?,
+                Err(_) if self.mode == Mode::Installed => return Err(FAILED),
                 Err(_) => self.record(&rel, Some(("File unavailable.", true)))?,
             }
         }

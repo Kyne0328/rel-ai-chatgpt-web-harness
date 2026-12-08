@@ -6,7 +6,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { classifySensitivePath } from './safety.js';
+import { classifySensitivePath, collectOptionsFromWorkspace } from './safety.js';
+import { clampNumber } from './bridge/limits.js';
 import { getStateDir } from './statePaths.js';
 import { MCP_AUTH_MODE } from './contracts/mcp.ts';
 import { principalTunnelId } from './mcp/tunnelIdentity.js';
@@ -28,6 +29,7 @@ const MAX_WHOLE_BYTES = 16 * 1024;
 const MAX_OUTPUT = 128 * 1024;
 const MAX_RETAINED_REPLY = 8 * 1024 * 1024;
 const MAX_ARTIFACT = 4 * 1024 * 1024;
+const MAX_DIRECTORY_IGNORE = 64 * 1024;
 const MAX_RETAINED_BYTES = 32 * 1024 * 1024;
 const MAX_RETAINED_LINE_FILE = 4 * 1024 * 1024;
 const MAX_RETAINED_LINE_BUDGET = 1024 * 1024;
@@ -248,7 +250,7 @@ function runHelper(helper, source, request, signal, deadline, replayData = null)
       cwd: '/', env: {}, shell: false, stdio: ['pipe', 'pipe', 'pipe', ...inputs]
     });
     let failed = false, stdoutBytes = 0;
-    const limit = request.mode === 'ordinaryBatch' ? 1024 * 1024 : request.mode === 'retainedOutput' ? MAX_RETAINED_REPLY
+    const limit = ['ordinaryBatch', 'ordinaryDirectory'].includes(request.mode) ? 1024 * 1024 : request.mode === 'retainedOutput' ? MAX_RETAINED_REPLY
       : request.mode === 'artifact' && request.action === 'read' ? 4 * Math.ceil(request.bytes / 3) + 256 : MAX_OUTPUT;
     const chunks = [];
     const stop = () => {
@@ -343,6 +345,11 @@ function sameDirectory(a, b) {
     && a.mode === b.mode && a.uid === b.uid && a.gid === b.gid;
 }
 
+function sameDirectoryStamp(a, b) {
+  return sameDirectory(a, b) && a.nlink === b.nlink && a.size === b.size
+    && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
+}
+
 function assertLive(context) {
   if (context.signal?.aborted || (context.deadlineAtMs > 0 && Date.now() >= context.deadlineAtMs)) throw generic();
 }
@@ -382,11 +389,17 @@ async function pinNestedParents(root, dirs, parts, rootBefore, mount, context) {
   return parent;
 }
 
-async function assertCurrentNamespace(workspace, canonicalRoot, rootBefore, root, dirs, entry, absolute, observed, mount, context) {
+async function assertCurrentNamespace(workspace, canonicalRoot, rootBefore, root, dirs, entry, absolute, observed, mount, context, compare = sameFile) {
   assertLive(context);
   if (fs.realpathSync.native(workspace.path) !== canonicalRoot
     || !sameDirectory(rootBefore, await root.stat(statOptions))
     || !sameDirectory(rootBefore, await fs.promises.stat(canonicalRoot, statOptions))) throw generic();
+  if (compare === sameDirectoryStamp) {
+    const currentRoot = await open(canonicalRoot, PIN | O_DIRECTORY);
+    try {
+      if (!sameDirectory(rootBefore, await currentRoot.stat(statOptions)) || await mountIdentity(currentRoot) !== mount) throw generic();
+    } finally { await currentRoot.close(); }
+  }
   for (const dir of dirs) {
     assertLive(context);
     // Check the current namespace for each held parent, including mounts
@@ -400,12 +413,12 @@ async function assertCurrentNamespace(workspace, canonicalRoot, rootBefore, root
       await current.close();
     }
   }
-  if (!sameFile(observed, await fs.promises.lstat(entry, statOptions))
-    || !sameFile(observed, await fs.promises.lstat(absolute, statOptions))) throw generic();
+  if (!compare(observed, await fs.promises.lstat(entry, statOptions))
+    || !compare(observed, await fs.promises.lstat(absolute, statOptions))) throw generic();
   if (mount !== null) {
     const current = await open(entry, PIN);
     try {
-      if (!sameFile(observed, await current.stat(statOptions))
+      if (!compare(observed, await current.stat(statOptions))
         || await mountIdentity(current) !== mount) throw generic();
     } finally {
       await current.close();
@@ -456,28 +469,32 @@ async function withPinnedOrdinaryGroup(workspace, config, context, canonicalRoot
     if (!sameDirectory(rootBefore, await root.stat(statOptions))
       || !sameDirectory(rootBefore, await fs.promises.stat(workspace.path, statOptions))) throw generic();
     const mount = checkMount ? await mountIdentity(root) : null;
-    for (const { shape, absolute, expected } of records) {
+    for (const record of records) {
+      const { shape, absolute, expected, directory } = record;
+      const compare = directory ? sameDirectoryStamp : sameFile;
       const dirs = [];
       let parent;
       try { parent = await pinNestedParents(root, dirs, shape.parts, rootBefore, mount, context); }
       finally { handles.push(...dirs.map(dir => dir.handle)); }
       const entry = `${PROC_ROOT}/${parent.fd}/${shape.parts.at(-1)}`;
-      const pinned = await open(entry, PIN);
+      const directoryFlag = directory ? O_DIRECTORY : 0;
+      const pinned = await open(entry, PIN | directoryFlag);
       handles.push(pinned);
       const observed = await pinned.stat(statOptions);
-      if (!sameFile(expected, observed)
+      if (!compare(expected, observed)
         || (mount !== null && (observed.dev !== rootBefore.dev || await mountIdentity(pinned) !== mount))) throw generic();
-      // Reopen only the held regular inode, never the supplied pathname.
-      const source = await open(`${PROC_ROOT}/${pinned.fd}`, RO);
+      // Reopen only the held inode, never the supplied pathname.
+      const source = await open(`${PROC_ROOT}/${pinned.fd}`, RO | directoryFlag);
       handles.push(source);
-      if (!sameFile(observed, await source.stat(statOptions))
+      if (!compare(observed, await source.stat(statOptions))
         || (mount !== null && await mountIdentity(source) !== mount)) throw generic();
-      entries.push({ source, dirs, entry, absolute, observed });
+      entries.push({ source, dirs, entry, absolute, observed, compare, record });
     }
     async function recheck() {
-      for (const { source, dirs, entry, absolute, observed } of entries) {
-        if (!sameFile(observed, await source.stat(statOptions))) throw generic();
-        await assertCurrentNamespace(workspace, canonicalRoot, rootBefore, root, dirs, entry, absolute, observed, mount, context);
+      for (const { source, dirs, entry, absolute, observed, compare, record } of entries) {
+        if (!compare(observed, await source.stat(statOptions))) throw generic();
+        await assertCurrentNamespace(workspace, canonicalRoot, rootBefore, root, dirs, entry, absolute, observed, mount, context, compare);
+        if (record.directory) await checkDirectoryIgnore(source, record.ignore, mount);
       }
     }
     helper = await verifyPackagedHelper(config);
@@ -583,6 +600,102 @@ async function readAdmittedNativeOrdinaryBatch(workspace, config, args, request,
     });
   } catch {
     throw Error('Native ordinary-file batch read unavailable.');
+  }
+}
+
+// Inspect only policy custody here. The Rust owner reads/interprets the
+// selected subtree's .relaiignore from the admitted directory, not its parent.
+async function checkDirectoryIgnore(directory, expected, mount) {
+  let pin, read;
+  try {
+    try { pin = await open(`${PROC_ROOT}/${directory.fd}/.relaiignore`, PIN); }
+    catch (error) { if (expected === null && error?.code === 'ENOENT') return; throw error; }
+    const observed = await pin.stat(statOptions);
+    if (expected === null || !regular(observed, MAX_DIRECTORY_IGNORE) || !sameFile(expected, observed)
+      || await mountIdentity(pin) !== mount) throw generic();
+    read = await open(`${PROC_ROOT}/${pin.fd}`, RO);
+    if (!sameFile(observed, await read.stat(statOptions))) throw generic();
+  } finally {
+    await Promise.allSettled([read, pin].filter(Boolean).map(handle => handle.close()));
+  }
+}
+
+const DIRECTORY_SKIP_REASONS = new Set(['blocked sensitive path', 'excluded generated/cache folder', 'excluded by context policy',
+  'symlink skipped', 'escapes workspace', 'binary-looking file']);
+
+function directoryResult(parcel, frame) {
+  if (!exactFields(parcel, ['version', 'result']) || parcel.version !== VERSION) throw generic();
+  const r = parcel.result, item = r?.items?.[0];
+  const base = ['ok', 'workspace', 'items', 'skipped', 'requestedCount', 'returnedCount'];
+  if (!exactFields(r, item?.truncated ? [...base, 'truncated'] : base) || r.ok !== true || r.workspace !== frame.workspace
+    || !Array.isArray(r.items) || r.items.length !== 1 || !Array.isArray(r.skipped) || r.skipped.length
+    || r.requestedCount !== 1 || r.returnedCount !== 1 || !exactFields(item, ['type','path','files','fileCount','skipped','truncated'])
+    || item.type !== 'directory' || item.path !== frame.label || !Array.isArray(item.files) || !Array.isArray(item.skipped)
+    || item.fileCount !== item.files.length || item.fileCount > frame.maxEntries || item.files.length + item.skipped.length > 32768
+    || item.truncated !== (item.fileCount === frame.maxEntries) || (item.truncated && r.truncated !== true)) throw generic();
+  const seen = new Set(), prefix = frame.label + '/';
+  function checkLabel(label, reason) {
+    if (typeof label !== 'string' || !label.startsWith(prefix) || !label.isWellFormed() || seen.has(label)) throw generic();
+    const relative = label.slice(prefix.length), parts = relative.split('/');
+    if (Buffer.byteLength(relative) > 4096 || /[\\\p{Cc}\p{Bidi_Control}]/u.test(relative)
+      || parts.some(part => !part || part === '.' || part === '..')) throw generic();
+    let rel = '';
+    for (let i = 0; i < parts.length; i++) {
+      rel = rel ? rel + '/' + parts[i] : parts[i];
+      if (classifySensitivePath(rel).sensitive && (i !== parts.length - 1 || reason !== 'blocked sensitive path')) throw generic();
+    }
+    seen.add(label);
+  }
+  for (const label of item.files) checkLabel(label, null);
+  for (const row of item.skipped) {
+    if (!exactFields(row, ['path', 'reason']) || !DIRECTORY_SKIP_REASONS.has(row.reason)) throw generic();
+    checkLabel(row.path, row.reason);
+  }
+  return r;
+}
+
+async function readAdmittedNativeDirectory(workspace, config, args, request, context, resolveAdmittedPath) {
+  if (!platformSupported || startupPackage.state === 'absent' || context?.connector !== false || context.transportType !== 'stdio'
+    || principalKind(context.principal) !== PRINCIPAL_KIND.STDIO_SESSION || workspace.directFilesystem || context.workspaceOverride
+    || request.sessionActive || config?.projectAccess?.directFilesystem === true || !displayAlias(workspace.alias)
+    || !Array.isArray(args.paths) || args.paths.length !== 1 || args.ranges !== undefined || args.startLine !== undefined
+    || args.endLine !== undefined || args.byteOffset !== undefined || args.outputRef !== undefined || args.skill !== undefined
+    || args.asResource === true || new Intl.Collator().resolvedOptions().locale !== 'en-US') return null;
+  const label = args.paths[0], parts = ordinaryParts(label), maxEntries = clampNumber(args.maxEntries, 1, 20000, 1000);
+  if (!parts || (args.maxEntries !== undefined && !Number.isSafeInteger(args.maxEntries)) || maxEntries > 1000) return null;
+  // Stock directory Read clears include roots and applies configured excludes
+  // relative to this directory; the canonical walker adds its own defaults.
+  // Send the schema-validated strings: Rust owns both stock normalization passes.
+  const { excludePaths: exclusions } = collectOptionsFromWorkspace(workspace, { includeRoots: [] });
+  if (!Array.isArray(exclusions) || exclusions.length > 512 || exclusions.some(p => typeof p !== 'string'
+    || !p.isWellFormed() || Buffer.byteLength(p) > 512 || p.includes('\0'))) return null;
+  const frame = { version: VERSION, mode: 'ordinaryDirectory', workspace: workspace.alias, label, maxEntries, exclusions };
+  if (Buffer.byteLength(JSON.stringify(frame)) + 1 > 8192) return null;
+  let rootPath, rootBefore, absolute, expected;
+  try {
+    const configured = config.workspaces?.[workspace.alias]?.path;
+    if (typeof configured !== 'string') return null;
+    rootPath = fs.realpathSync.native(workspace.path);
+    if (rootPath !== path.resolve(workspace.path) || rootPath !== path.resolve(configured) || fs.realpathSync.native(configured) !== rootPath) return null;
+    rootBefore = fs.statSync(rootPath, statOptions);
+    const safe = resolveAdmittedPath(label);
+    absolute = path.join(rootPath, ...parts);
+    if (!safe.primarySource || safe.sourceNumber !== 1 || safe.relativePath !== label || safe.realPath !== absolute || safe.absolutePath !== absolute) return null;
+    expected = fs.lstatSync(absolute, statOptions);
+    if (!expected.isDirectory()) return null;
+  } catch { return null; }
+  try {
+    let ignore = null;
+    try { ignore = fs.lstatSync(path.join(absolute, '.relaiignore'), statOptions); }
+    catch (error) { if (error?.code !== 'ENOENT') throw generic(); }
+    if (ignore?.isFile() && ignore.size > MAX_DIRECTORY_IGNORE) return null;
+    const record = { shape: { label, parts }, absolute, expected, directory: true, ignore };
+    return await withPinnedOrdinaryGroup(workspace, config, context, rootPath, rootBefore, [record], true, async (helper, [dir]) => {
+      const parcel = await runHelper(helper, dir, frame, context.signal, Number(context.deadlineAtMs) || 0);
+      return directoryResult(parcel, frame);
+    });
+  } catch {
+    throw Error('Native directory read unavailable.');
   }
 }
 
@@ -930,4 +1043,4 @@ async function projectNativeWorkSummary(dtoBytes, config, context) {
 
 export { mountIdentity, nativeHttpHealthAvailable, nativeProcessListAvailable, nativeReplayAvailable,
   nativeWorkSummaryAvailable, projectNativeHttpHealth, projectNativeProcessList, projectNativeReplay,
-  projectNativeWorkSummary, readAdmittedNativeArtifact, readAdmittedNativeOrdinaryBatch, readAdmittedNativeOrdinaryFile, readAdmittedNativeRetainedOutput, sameDirectory, sameFile };
+  projectNativeWorkSummary, readAdmittedNativeArtifact, readAdmittedNativeDirectory, readAdmittedNativeOrdinaryBatch, readAdmittedNativeOrdinaryFile, readAdmittedNativeRetainedOutput, sameDirectory, sameFile };

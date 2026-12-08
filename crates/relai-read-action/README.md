@@ -34,6 +34,16 @@ returns the full batch, including per-file line selections, order, counts and
 binary skips. Requests outside this bounded file-only shape before admission
 stay on their existing route.
 
+The installed Linux x64 stdio package also uses this crate's filesystem walk
+for an admitted ordinary directory beneath the primary workspace. It hands
+over only the pinned selected directory and bounded presentation and
+exclusion settings; the helper starts there, respects that directory's
+collection policy, and returns the complete listing. The host still controls
+workspace and path admission and checks custody before disclosing the result.
+This transport handoff does not enable root, secondary-source, or
+HTTP directory requests and does not establish parity with all filesystem
+types, names, collation versions, or policy sizes.
+
 Retained command output uses the same packaged Linux helper for applicable
 requests, but the trusted host must first match the reference to the
 existing Work or workspace-and-principal owner. The Rust action receives a

@@ -1,9 +1,11 @@
 //! Private inherited-descriptor helper for ordinary reads, saved-review replay,
 //! response receipts, process-list projections, and compact Work summaries.
-//! It does not grant operations, select workspaces, open paths, or connect to services.
+//! It never resolves a display label into authority or connects to a service.
+//! Directory collection can inspect only descendants of the admitted directory.
 
 mod artifact_protocol;
 mod batch_protocol;
+mod directory_protocol;
 mod inherited_data;
 mod probe_receipt;
 mod process_list;
@@ -41,6 +43,7 @@ const MAX_RETURNED: usize = 16 * 1024;
 enum Request {
     Ordinary(#[serde(deserialize_with = "named")] OrdinaryAction),
     Batch(#[serde(deserialize_with = "named")] batch_protocol::Control),
+    Directory(#[serde(deserialize_with = "named")] directory_protocol::Control),
     Retained(#[serde(deserialize_with = "named")] spill_protocol::Control),
     Artifact(#[serde(deserialize_with = "named")] artifact_protocol::Control),
     Replay(replay::Request),
@@ -110,6 +113,21 @@ fn display_workspace(alias: &str) -> bool {
             '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
 }
 
+// A relative display label, never permission to open the named path.
+fn ordinary_label(label: &str) -> bool {
+    label.len() <= 512
+        && label.split('/').count() <= 8
+        && label.split('/').all(|part| {
+            !part.is_empty()
+                && part.len() <= 128
+                && part.as_bytes()[0].is_ascii_alphanumeric()
+                && part
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+        })
+        && relai_read_action::ordinary_navigation_label(label)
+}
+
 // Single and batch modes must admit exactly the same bounded labelled selections.
 fn ordinary_limit(
     label: &str,
@@ -118,19 +136,7 @@ fn ordinary_limit(
     guidance: &str,
     max: usize,
 ) -> Option<usize> {
-    if label.len() > 512
-        || label.split('/').count() > 8
-        || !label.split('/').all(|part| {
-            !part.is_empty()
-                && part.len() <= 128
-                && part.as_bytes()[0].is_ascii_alphanumeric()
-                && part
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-        })
-        || !relai_read_action::ordinary_navigation_label(label)
-        || !(1000..=MAX_RETURNED).contains(&max)
-    {
+    if !ordinary_label(label) || !(1000..=MAX_RETURNED).contains(&max) {
         return None;
     }
     match (start, end, guidance) {
@@ -178,6 +184,7 @@ fn request(input: impl Read) -> Option<Request> {
             control.version
         }
         Request::Batch(control) => control.version_if_well_formed()?,
+        Request::Directory(control) => control.version_if_well_formed()?,
         Request::Retained(control) => control.version_if_well_formed()?,
         _ if bytes.len() > REQUEST_CAP => return None,
         Request::Artifact(control) => control.version_if_well_formed()?,
@@ -199,8 +206,8 @@ fn inherited_readonly(fd: i32) -> Option<File> {
     if flags < 0 || flags & libc::O_ACCMODE != libc::O_RDONLY || flags & libc::O_PATH != 0 {
         return None;
     }
-    // SAFETY: F_GETFL proved this descriptor is open; this single-threaded
-    // process takes ownership once and neither opens files nor reassigns FDs.
+    // SAFETY: F_GETFL proved this inherited slot is open. This single-threaded
+    // process adopts each selected slot once, before using it for the action.
     Some(unsafe { File::from_raw_fd(fd) })
 }
 
@@ -248,6 +255,7 @@ fn response() -> Option<Vec<u8>> {
     match request(io::stdin().lock())? {
         Request::Ordinary(control) => ordinary_response(control, &admitted_input()?),
         Request::Batch(control) => control.response(),
+        Request::Directory(control) => control.response(&admitted_input()?),
         Request::Retained(control) => control.response(&admitted_input()?),
         Request::Artifact(control) => control.response(&admitted_input()?),
         Request::Replay(control) => replay::response(control),
