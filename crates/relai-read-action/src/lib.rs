@@ -26,6 +26,10 @@ pub use retained_output::{read_retained_output, RetainedSelection};
 #[cfg(target_os = "linux")]
 pub use descriptor_files::call_installed_descriptor_files;
 mod project_skill;
+#[cfg(target_os = "linux")]
+mod installed_project_skill;
+#[cfg(target_os = "linux")]
+pub use installed_project_skill::call_installed_project_skill;
 mod sources;
 #[cfg(target_os = "linux")]
 mod stdio;

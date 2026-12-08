@@ -9,6 +9,7 @@ mod directory_protocol;
 mod inherited_data;
 mod probe_receipt;
 mod process_list;
+mod project_skill_protocol;
 mod replay;
 mod spill_protocol;
 mod work_summary;
@@ -41,6 +42,7 @@ const RESPONSE_CAP: usize = 128 * 1024;
 enum Request {
     Batch(#[serde(deserialize_with = "named")] batch_protocol::Control),
     Directory(#[serde(deserialize_with = "named")] directory_protocol::Control),
+    ProjectSkill(#[serde(deserialize_with = "named")] project_skill_protocol::Control),
     Retained(#[serde(deserialize_with = "named")] spill_protocol::Control),
     Artifact(#[serde(deserialize_with = "named")] artifact_protocol::Control),
     Replay(replay::Request),
@@ -104,6 +106,7 @@ fn request(input: impl Read) -> Option<Request> {
     let version = match &request {
         Request::Batch(control) => control.version_if_well_formed()?,
         Request::Directory(control) => control.version_if_well_formed()?,
+        Request::ProjectSkill(control) => control.version_if_well_formed()?,
         Request::Retained(control) => control.version_if_well_formed()?,
         _ if bytes.len() > REQUEST_CAP => return None,
         Request::Artifact(control) => control.version_if_well_formed()?,
@@ -155,6 +158,7 @@ fn response() -> Option<Vec<u8>> {
     match request(io::stdin().lock())? {
         Request::Batch(control) => control.response(),
         Request::Directory(control) => control.response(&admitted_input()?),
+        Request::ProjectSkill(control) => control.response(&admitted_input()?),
         Request::Retained(control) => control.response(&admitted_input()?),
         Request::Artifact(control) => control.response(&admitted_input()?),
         Request::Replay(control) => replay::response(control),

@@ -29,7 +29,7 @@ import { discoverRepositoryTopology } from "./workflow/topology.js";
 import { STAGED_WRITE_BYTE_THRESHOLD, STAGED_WRITE_LINE_THRESHOLD, workspaceWriteGuidance, analyzeFileShape, fileWriteGuidance } from "./bridge/writeGuidance.js";
 import { outputSpillOwner, readOutputSpill } from './outputSpill.js';
 import { createArtifactResourceLink } from './artifactResources.js';
-import { readAdmittedNativeDirectory, readAdmittedNativeOrdinaryFiles, readAdmittedNativeRetainedOutput } from './nativeOrdinaryRead.js';
+import { readAdmittedNativeDirectory, readAdmittedNativeOrdinaryFiles, readAdmittedNativeProjectSkill, readAdmittedNativeRetainedOutput } from './nativeOrdinaryRead.js';
 
 type BridgeRecord = Record<string, any>;
 type BridgeConfig = BridgeRecord;
@@ -132,6 +132,8 @@ async function relaiReadAsync(workspace: BridgeWorkspace, config: BridgeConfig, 
     if ((Array.isArray(args.paths) && args.paths.length) || (Array.isArray(args.ranges) && args.ranges.length)) {
       throw new Error('relai_read skill cannot be combined with paths or ranges.');
     }
+    const native = await readAdmittedNativeProjectSkill(workspace, config, args, context);
+    if (native !== null) return native;
     const item = await readDiscoveredSkillAsync(workspace, args.skill, { maxBytes: args.maxBytes, config, signal: context.signal, deadlineAt: context.deadlineAtMs });
     return {
       ok: true,

@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { checkInstalledProjectSkillRead } from './helpers/installed-project-skill-read.mjs';
 import { checkInstalledSingleRead } from './helpers/installed-single-read.mjs';
 import { checkInstalledDirectoryRead } from './helpers/installed-directory-read.mjs';
 import { checkInstalledBatchRead } from './helpers/installed-batch-read.mjs';
@@ -84,6 +85,7 @@ try {
   receipt.batchRead = await checkInstalledBatchRead({install, root, helperSha});
   receipt.directoryRead = await checkInstalledDirectoryRead({install, root, helperSha});
   receipt.singleRead = await checkInstalledSingleRead({install, root, helperSha});
+  receipt.projectSkillRead = await checkInstalledProjectSkillRead({install, root, helperSha});
   // Exercise the same installed artifact through its authenticated loopback
   // HTTP entry point too. This does not start or simulate a live tunnel.
   receipt.retainedOutputHttp = await checkPackagedHttpSpill(path.join(install, 'node_modules', 'rel-ai-mcp'), {includeBatch:true,includeSingle:true});

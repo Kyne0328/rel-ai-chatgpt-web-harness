@@ -42,6 +42,14 @@ This transport handoff does not enable root, secondary-source, or
 HTTP directory requests and does not establish parity with all filesystem
 types, names, collation versions, or policy sizes.
 
+For named project skills, the installed Linux x64 stdio host can pin the
+configured primary workspace's fixed `.agents/skills` directory. Rust
+checks the ordinary `SKILL.md` candidates there in released lookup order,
+reads the winning project entry, rechecks its observation, and returns its
+structured content as data. This does not grant permission to execute or
+follow skill instructions. A stable project miss or excluded shape leaves
+the normal extension and user skill lookup unchanged.
+
 Retained command output uses the same packaged Linux helper for applicable
 requests, but the trusted host must first match the reference to the
 existing Work or workspace-and-principal owner. The Rust action receives a
