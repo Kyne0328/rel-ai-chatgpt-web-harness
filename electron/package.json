@@ -73,6 +73,7 @@
       "tool-sleep-blocker.js",
       "taskbar-completion-badge.js",
       "dashboard-window.js",
+      "dashboard-window-session.js",
       "dashboard-window-navigation.js",
       "dashboard-window-bounds.js",
       "window-chrome.js",
