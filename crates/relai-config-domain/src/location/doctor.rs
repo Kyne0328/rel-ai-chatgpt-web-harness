@@ -145,6 +145,40 @@ impl ConfigLocation {
         Ok(result)
     }
 
+    /// Resolve only a configured primary directory, from an owner-checked, stable
+    /// snapshot. Neither the dashboard nor a secondary source chooses a path.
+    pub fn project_folder_for_desktop(
+        &self,
+        alias: &str,
+    ) -> io::Result<Option<std::path::PathBuf>> {
+        if !supports_project_display(alias) {
+            return Ok(None);
+        }
+        let observed = Observation::read(self)?;
+        let mut result = None;
+        if let Some(raw) = observed.raw()? {
+            let normalized = self.normalize(raw)?;
+            if let Some(project) = normalized["workspaces"].get(alias) {
+                let path = project["path"]
+                    .as_str()
+                    .and_then(|value| crate::workspace_root(value, "Configured project").ok())
+                    .ok_or_else(|| io::Error::other("Project folder unavailable."))?;
+                // Reject network-style spellings on every platform, including
+                // on Unix where path normalization would collapse a leading //.
+                if project["path"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("//") || s.starts_with(r"\"))
+                    || directory_status(&path) != DirectoryStatus::Present
+                {
+                    return Err(io::Error::other("Project folder unavailable."));
+                }
+                result = Some(path);
+            }
+        }
+        observed.verify(self)?;
+        Ok(result)
+    }
+
     /// Reads the same owner-checked, stable primary file as Doctor. Unlike
     /// Doctor this local view returns names, but does not probe project roots
     /// or state paths, fall back to a backup, or create or repair anything.

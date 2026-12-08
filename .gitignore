@@ -30,6 +30,11 @@
 /bin/relai-native/git-review/project.wasm
 /bin/relai-native/diagnostics/project.wasm
 /bin/relai-native/exact-replace/project.wasm
+/bin/relai-native/dashboard-placement/project.wasm
+/bin/relai-native/tunnel-recovery/project.wasm
+/bin/relai-native/read-selection/project.wasm
+/bin/relai-native/desktop-backend/relai-mcp
+/bin/relai-native/desktop-backend/relai-mcp.exe
 
 # Embedded frontend staging for the native desktop build.
 /target/native-dashboard/

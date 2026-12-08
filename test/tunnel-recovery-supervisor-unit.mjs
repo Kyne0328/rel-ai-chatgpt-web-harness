@@ -248,3 +248,52 @@ for (const terminal of [null, 'running', 'disabled', 'stopped']) {
   }
   supervisor.cancel();
 }
+
+// Run the installed layout's actual supervisor with only its build-produced
+// resource and two inert restart callbacks. A missing resource in a fresh
+// process cannot fall back to a JS retry loop or invoke either callback.
+{
+  const { default: fs } = await import('node:fs');
+  const { default: path } = await import('node:path');
+  const { default: os } = await import('node:os');
+  const { spawnSync } = await import('node:child_process');
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-tunnel-recovery-package-'));
+  try {
+    const app = path.join(temporary, 'resources', 'app');
+    const resources = path.dirname(app);
+    const target = path.join(resources, 'bin/relai-native/tunnel-recovery/project.wasm');
+    fs.mkdirSync(app, { recursive: true });
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(path.join(app, 'package.json'), '{"type":"module"}');
+    for (const name of ['tunnel-recovery-supervisor.js', 'resource-path.js']) {
+      fs.copyFileSync(new URL('../electron/' + name, import.meta.url), path.join(app, name));
+    }
+    fs.copyFileSync(new URL('../bin/relai-native/tunnel-recovery/project.wasm', import.meta.url), target);
+    const code = `
+      import assert from 'node:assert/strict';
+      process.resourcesPath=process.argv[1];
+      const {createTunnelRecoverySupervisor: create}=await import('./tunnel-recovery-supervisor.js');
+      let restarts=0;
+      const options={restartConnection:async()=>{ restarts++;return {state:'running'}; },
+        setTimer:fn=>({fn}),clearTimer:()=>{}};
+      if(process.argv[2]==='missing'){
+        assert.throws(()=>create(options),/ENOENT/);assert.equal(restarts,0);
+      } else {
+        const primary=create(options), peer=create(options);
+        primary.observe({state:'failed',errorCode:'secure_tunnel_failed'});
+        assert.equal(primary.snapshot().scheduled,true);
+        assert.equal(peer.snapshot().scheduled,false);
+        await peer.retryNow();
+        assert.equal(primary.snapshot().scheduled,true);
+        primary.cancel();
+        assert.equal(restarts,1);
+      }`;
+    for (const state of ['present', 'missing']) {
+      if (state === 'missing') fs.unlinkSync(target);
+      const child = spawnSync(process.execPath, ['--input-type=module', '-e', code, resources, state], {
+        cwd: app, encoding: 'utf8', timeout: 10_000
+      });
+      assert.equal(child.status, 0, child.stderr);
+    }
+  } finally { fs.rmSync(temporary, { recursive: true, force: true }); }
+}

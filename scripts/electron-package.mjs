@@ -8,7 +8,8 @@ import { assertSafeControllerOperation } from './active-controller-guard.mjs';
 import { electronPlatformSpec, normalizeElectronArch, normalizeElectronPlatform } from './electron-platform.mjs';
 import { invalidateDerivedReleaseEvidence, releaseArtifactNames } from './release-artifacts.mjs';
 import { writeWindowsUpdaterConfig } from './electron-updater-config.mjs';
-import { buildDiagnosticsPresentationWasm, buildExactReplaceWasm, buildReviewPresentationWasm, buildWorkHistoryWasm } from './build-work-history-wasm.mjs';
+import { buildRuntimeWasm } from './build-runtime-wasm.mjs';
+import { buildDesktopBackend, verifyDesktopBackend } from './build-desktop-backend.mjs';
 import {
   buildSystemGitProbe, SYSTEM_GIT_PROBE_BINARY_PATH, SYSTEM_GIT_PROBE_MANIFEST_PATH, verifySystemGitProbe
 } from './build-system-git-probe.mjs';
@@ -52,12 +53,8 @@ const platformEnvironment = { ...process.env, REL_AI_TARGET_PLATFORM: platform, 
 runNode('Windows process-controller integrity', path.join(root, 'scripts', 'generate-windows-process-job-native.mjs'), ['--check']);
 
 // The generated modules are part of the common bin/ resource tree on every target.
-const builtWasmAssets = [
-  buildWorkHistoryWasm({ rootDir: root }),
-  buildReviewPresentationWasm({ rootDir: root }),
-  buildDiagnosticsPresentationWasm({ rootDir: root }),
-  buildExactReplaceWasm({ rootDir: root })
-];
+const builtWasmAssets = Object.values(buildRuntimeWasm('desktop', { rootDir: root }));
+const desktopBackend = buildDesktopBackend({ rootDir: root });
 
 if (mode === 'unpacked') {
   runNode('unpacked output cleanup', path.join(root, 'scripts', 'clean.mjs'), ['--electron']);
@@ -517,6 +514,9 @@ function assertSupportedBuildHost(spec, architecture) {
   if (process.platform !== spec.platform) {
     throw new Error(`${spec.platform} Electron packaging must run on a ${spec.platform} build host. Current host: ${process.platform}.`);
   }
+  if (spec.platform === 'darwin' && process.arch !== architecture) {
+    throw new Error('The packaged desktop backend requires a native macOS build for the selected architecture.');
+  }
   if (spec.platform !== 'darwin' && (process.arch !== 'x64' || architecture !== 'x64')) {
     throw new Error(`Rel.AI ${spec.platform} packaging currently supports x64 only. Host architecture: ${process.arch}; target: ${architecture}.`);
   }
@@ -567,6 +567,7 @@ function assertPrepackagedApp(directory, spec, systemGitProbe) {
   } else {
     assertSystemGitProbeAbsent(resources);
   }
+  verifyDesktopBackend(resources, desktopBackend);
   for (const { assetPath, size, sha256 } of builtWasmAssets) {
     const wasm = path.join(resources, assetPath);
     const stat = fs.lstatSync(wasm, { throwIfNoEntry: false });

@@ -22,6 +22,13 @@ pub struct PinnedWindowsDirectory {
 }
 
 impl PinnedWindowsDirectory {
+    /// Hold each directory name with no delete sharing across a short native
+    /// directory-only operation. Reparse points and remote drives are refused.
+    pub fn with_named_directory<T>(configured: &Path, visit: impl FnOnce() -> T) -> io::Result<T> {
+        let _held = Directory::open(configured, false)?;
+        Ok(visit())
+    }
+
     /// Pin an already-selected local workspace; this does not grant names.
     pub fn pin(configured: &Path) -> io::Result<Self> {
         if !configured.is_absolute() {

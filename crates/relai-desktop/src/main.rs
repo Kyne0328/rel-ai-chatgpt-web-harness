@@ -4,6 +4,7 @@
 )]
 
 mod config_health;
+mod window_placement;
 mod git_status;
 mod privacy_status;
 #[cfg(any(windows, target_os = "linux"))]
@@ -18,7 +19,7 @@ use git_status::GitStatus;
 use privacy_status::PrivacyStatus;
 #[cfg(any(unix, windows))]
 use relai_mcp::embedded::EmbeddedBackend;
-use relai_mcp::embedded::ProjectList;
+use relai_mcp::embedded::{ProjectFolderResult, ProjectList};
 use std::sync::{Arc, Mutex};
 use tauri::webview::{NewWindowResponse, PermissionResponse};
 use tauri::{Manager, State, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
@@ -107,6 +108,43 @@ async fn desktop_list_projects(
 }
 
 #[tauri::command]
+async fn desktop_open_project_folder(
+    window: WebviewWindow,
+    backend: State<'_, Backend>,
+    alias: String,
+) -> Result<ProjectFolderResult, ()> {
+    // The renderer selects only an existing configured alias, never a path,
+    // command, transport or filesystem grant.
+    if window.label() != DASHBOARD
+        || !window.url().is_ok_and(|u| dashboard_document(&u))
+        || alias.is_empty()
+        || alias.len() > 80
+        || !alias
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        || matches!(alias.as_str(), "." | "..")
+    {
+        return Err(());
+    }
+    #[cfg(any(unix, windows))]
+    {
+        let embedded = Arc::clone(&backend.embedded);
+        let busy = Arc::clone(&backend.reading);
+        tauri::async_runtime::spawn_blocking(move || {
+            let _reading = busy.try_lock().map_err(|_| ())?;
+            Ok(embedded.open_project_folder(&alias))
+        })
+        .await
+        .map_err(|_| ())?
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = backend;
+        Ok(ProjectFolderResult::unsupported())
+    }
+}
+
+#[tauri::command]
 async fn desktop_privacy_status(
     window: WebviewWindow,
     backend: State<'_, Backend>,
@@ -151,6 +189,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .invoke_handler(tauri::generate_handler![
             desktop_config_health,
             desktop_list_projects,
+            desktop_open_project_folder,
             desktop_privacy_status,
             desktop_git_status
         ])
@@ -166,13 +205,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // An unresolvable configuration is a degraded catalog, not a reason
             // to prevent the rest of the dashboard from opening.
             app.manage(Backend::start(source));
+            let placement = window_placement::initial(app);
             let window = WebviewWindowBuilder::new(
                 app,
                 DASHBOARD,
                 WebviewUrl::App("index.html?surface=desktop".into()),
             )
             .title("Rel.AI MCP")
-            .inner_size(1200., 800.)
+            .position(placement.x, placement.y)
+            .inner_size(placement.width, placement.height)
             .min_inner_size(480., 400.)
             .prevent_overflow()
             .disable_drag_drop_handler()

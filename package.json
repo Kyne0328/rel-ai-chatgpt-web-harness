@@ -46,6 +46,8 @@
   },
   "scripts": {
     "start": "node bin/rel-ai-mcp.js",
+    "build:desktop-runtime": "node scripts/build-runtime-wasm.mjs desktop && node scripts/build-desktop-backend.mjs",
+    "build:mcp-wasm": "node scripts/build-runtime-wasm.mjs mcp",
     "build:work-history": "node scripts/build-work-history-wasm.mjs",
     "build:review": "node scripts/build-work-history-wasm.mjs --asset review",
     "build:diagnostics": "node scripts/build-work-history-wasm.mjs --asset diagnostics",

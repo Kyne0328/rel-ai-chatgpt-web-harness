@@ -1,0 +1,17 @@
+[package]
+name = "relai-window-placement"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+description = "Dashboard window geometry in logical monitor coordinates"
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[profile.release]
+panic = "abort"
+lto = true
+codegen-units = 1
+opt-level = "s"
+strip = "symbols"

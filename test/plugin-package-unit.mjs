@@ -10,6 +10,7 @@ import { packPlugin } from '../scripts/pack-plugin.mjs';
 import { validatePlugin } from '../scripts/validate-plugin.mjs';
 import { getMcpToolSchemas } from '../src/tools/schema.js';
 import { startMcpClient, structuredContentOf } from './helpers/mcp-client.mjs';
+import { installedReadSelection } from './helpers/installed-read-selection.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-plugin-package-'));
@@ -42,7 +43,8 @@ try {
   const modules = [[metadata.workHistoryWasm, 'bin/relai-native/work-history/project.wasm'],
     [metadata.reviewPresentationWasm, 'bin/relai-native/git-review/project.wasm'],
     [metadata.diagnosticsPresentationWasm, 'bin/relai-native/diagnostics/project.wasm'],
-    [metadata.exactReplaceWasm, 'bin/relai-native/exact-replace/project.wasm']];
+    [metadata.exactReplaceWasm, 'bin/relai-native/exact-replace/project.wasm'],
+    [metadata.readSelectionWasm, 'bin/relai-native/read-selection/project.wasm']];
   for (const [receipt, assetPath] of modules) {
     const bytes = fs.readFileSync(path.join(builtRoot, assetPath));
     assert.equal(receipt.assetPath, assetPath);
@@ -78,10 +80,12 @@ try {
   const check = spawnSync(process.execPath, ['--check', path.join(installDir, 'bin', 'rel-ai-mcp.js')], { encoding: 'utf8' });
   assert.equal(check.status, 0, check.stderr || check.stdout);
 
+  const project = path.join(temp, 'read-selection-fixtures');
+  fs.mkdirSync(project);
   const config = {
     version: 3,
     stateDir: path.join(temp, 'state'),
-    workspaces: { repo: { path: root } }
+    workspaces: { repo: { path: root }, acceptance: { path: project } }
   };
   const configPath = path.join(temp, 'config.json');
   fs.writeFileSync(configPath, JSON.stringify(config, null, 2));
@@ -93,6 +97,12 @@ try {
     client.send(2, 'tools/list');
     const listed = await client.waitFor(2);
     assert.deepEqual(listed.result.tools, getMcpToolSchemas(config), 'source and extracted MCP tools/list must match, including native ChatGPT status metadata');
+
+    // Check the default, helper-free npm distribution, not a source import.
+    await installedReadSelection({ project, rpc(id, method, params) {
+      client.send(id, method, params);
+      return client.waitFor(id);
+    } });
 
     client.call(3, 'relai_work', { mode: 'normal', action: 'begin', workspace: root, bootstrap: 'none' });
     const started = structuredContentOf(await client.waitFor(3));

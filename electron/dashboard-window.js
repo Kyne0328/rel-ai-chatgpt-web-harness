@@ -307,15 +307,6 @@ function createDashboardWindowManager(deps) {
     }
   }
 
-  async function openFolder(folderPath) {
-    const target = path.resolve(String(folderPath || ''));
-    try { await fs.promises.access(target); }
-    catch { throw new Error(`Workspace folder does not exist: ${target}`); }
-    const error = await shell.openPath(target);
-    if (error) throw new Error(error);
-    return target;
-  }
-
   function createPickerAnchor() {
     return new BrowserWindow({
       width: 1,
@@ -441,7 +432,7 @@ function createDashboardWindowManager(deps) {
     return dashboardWindow && !dashboardWindow.isDestroyed() ? dashboardWindow : null;
   }
 
-  return { open, close, getWindow, pickFolder, openFolder, getState, setThemePreference, minimize, toggleMaximize, requestClose };
+  return { open, close, getWindow, pickFolder, getState, setThemePreference, minimize, toggleMaximize, requestClose };
 }
 
 export { createDashboardWindowManager, validateConnection, normalizeRouteHash };

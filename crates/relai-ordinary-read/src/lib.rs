@@ -1,6 +1,7 @@
 //! Ordinary textual byte receipts. The descriptor entry accepts only an
 //! existing read-only, regular-file descriptor. No path, authorization, file
 //! discovery, process, mutation, connector or serialization transport here.
+pub mod selection;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
@@ -112,7 +113,7 @@ fn render_text(
         while !selected.is_char_boundary(cutoff) {
             cutoff -= 1;
         }
-        selected[..cutoff].trim_end_matches('\u{fffd}')
+        selection::trim_utf8(&selected[..cutoff])
     } else {
         selected
     };
@@ -134,30 +135,11 @@ fn select_lines(
 ) -> (&str, Option<LineRange>, u64) {
     let requested = start.is_some() || end.is_some();
     let start_line = start.unwrap_or(1);
-    let mut line_count = u64::from(!text.is_empty());
-    let mut start_offset = 0;
-    let mut end_offset = text.len();
-    for (offset, byte) in text.bytes().enumerate() {
-        if byte != b'\n' {
-            continue;
-        }
-        line_count += 1;
-        if start_line == line_count {
-            start_offset = offset + 1;
-        }
-        if end.is_some_and(|end_line| end_line + 1 == line_count) {
-            end_offset = offset + 1;
-        }
-    }
-    if !requested {
-        return (text, None, line_count);
-    }
-    let actual_end = end.unwrap_or(line_count).min(line_count);
-    let (slice, displayed_end) = if start_line <= actual_end {
-        (&text[start_offset..end_offset], actual_end)
-    } else {
-        ("", start_line - 1)
-    };
+    let chunk = selection::scan(text.as_bytes(), 0, start_line, end, usize::MAX);
+    let line_count = chunk.lines;
+    let slice = &text[chunk.from..chunk.from + chunk.len];
+    if !requested { return (slice, None, line_count); }
+    let displayed_end = selection::displayed_end(start_line, end, line_count);
     (
         slice,
         Some(LineRange {

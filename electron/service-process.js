@@ -130,7 +130,7 @@ async function startService(payload = {}) {
       exitOnError: false,
       writeProfile: false,
       pickFolder: () => callNative('pickFolder'),
-      openFolder: folderPath => callNative('openFolder', { path: folderPath }),
+      openProjectFolder: alias => importResourceModule('src/core/desktopProjectFolder.js').then(api => api.openDesktopProjectFolder(alias)),
       getBrowserPreview: () => callNative('browserPreview'),
       getTaskActivity: () => toolActivity.getToolActivity(),
       getDesktopStatus: () => desktopContext.status,

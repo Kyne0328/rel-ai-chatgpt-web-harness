@@ -28,12 +28,8 @@ jobs:
       - name: Use declared npm
         run: node scripts/ensure-package-manager.mjs
       - uses: ./.github/actions/work-history-toolchain
-      - name: Build source Rust projections
-        run: |
-          npm run build:work-history
-          npm run build:review
-          npm run build:diagnostics
-          npm run build:exact-replace
+      - name: Build canonical desktop runtime
+        run: npm run build:desktop-runtime
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm ci --no-audit --no-fund
         working-directory: electron
@@ -69,12 +65,8 @@ jobs:
       - name: Use declared npm
         run: node scripts/ensure-package-manager.mjs
       - uses: ./.github/actions/work-history-toolchain
-      - name: Build source Rust projections
-        run: |
-          npm run build:work-history
-          npm run build:review
-          npm run build:diagnostics
-          npm run build:exact-replace
+      - name: Build canonical MCP projections
+        run: npm run build:mcp-wasm
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Verify mutation termination and recovery boundaries
         shell: bash
@@ -101,12 +93,8 @@ jobs:
       - name: Use declared npm
         run: node scripts/ensure-package-manager.mjs
       - uses: ./.github/actions/work-history-toolchain
-      - name: Build source Rust projections
-        run: |
-          npm run build:work-history
-          npm run build:review
-          npm run build:diagnostics
-          npm run build:exact-replace
+      - name: Build canonical desktop runtime
+        run: npm run build:desktop-runtime
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm ci --no-audit --no-fund
         working-directory: electron
@@ -188,12 +176,8 @@ jobs:
       - name: Use declared npm
         run: node scripts/ensure-package-manager.mjs
       - uses: ./.github/actions/work-history-toolchain
-      - name: Build source Rust projections
-        run: |
-          npm run build:work-history
-          npm run build:review
-          npm run build:diagnostics
-          npm run build:exact-replace
+      - name: Build canonical desktop runtime
+        run: npm run build:desktop-runtime
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm ci --no-audit --no-fund
         working-directory: electron

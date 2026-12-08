@@ -43,7 +43,6 @@ function startHttpServer(options: HttpServerOptions = {}): RelaiHttpServer {
   // in the same process). Absent when the server runs standalone — the endpoint then
   // reports unsupported and the dashboard falls back to manual path entry.
   const pickFolder = typeof options.pickFolder === "function" ? options.pickFolder : null;
-  const openFolder = typeof options.openFolder === "function" ? options.openFolder : null;
   const getBrowserPreview = typeof options.getBrowserPreview === "function" ? options.getBrowserPreview : null;
   const getTaskActivity = typeof options.getTaskActivity === "function" ? options.getTaskActivity : null;
   const getDesktopStatus = typeof options.getDesktopStatus === "function" ? options.getDesktopStatus : null;
@@ -90,7 +89,6 @@ function startHttpServer(options: HttpServerOptions = {}): RelaiHttpServer {
     allowNoAuth,
     maxBodyBytes,
     ...(pickFolder ? { pickFolder } : {}),
-    ...(openFolder ? { openFolder } : {}),
     ...(getBrowserPreview ? { getBrowserPreview } : {}),
     ...(getTaskActivity ? { getTaskActivity } : {}),
     ...(getDesktopStatus ? { getDesktopStatus } : {}),

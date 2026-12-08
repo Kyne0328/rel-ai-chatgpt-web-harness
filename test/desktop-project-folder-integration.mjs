@@ -1,0 +1,56 @@
+// Real Linux folder association, disposable app resources/config/home. No
+// inherited desktop session, hosted MCP access, real project or real GUI.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { once } from 'node:events';
+import { pathToFileURL, fileURLToPath } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
+
+if (process.platform !== 'linux') throw new Error('Linux directory-handler fixture required.');
+const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'relai-open-project-')));
+const bin = fileURLToPath(new URL('../bin/relai-native/desktop-backend/relai-mcp', import.meta.url));
+let server;
+try {
+  const fixture = name => path.join(root,name);
+  const dir = name => fs.mkdirSync(fixture(name), { recursive:true });
+  for (const name of ['.rel-ai-mcp','state','primary folder','secondary','cfg','data/applications','empty','pkg/src/core','pkg/bin/relai-native/desktop-backend']) dir(name);
+  Object.assign(process.env, { HOME:root, XDG_CONFIG_HOME:fixture('cfg'),XDG_CONFIG_DIRS:fixture('empty'),
+    XDG_DATA_HOME:fixture('data'),XDG_DATA_DIRS:fixture('empty'), XDG_RUNTIME_DIR:root,
+    REL_AI_MCP_CONFIG:fixture('.rel-ai-mcp/config.json'), REL_AI_MCP_STATE_DIR:fixture('state') });
+  for (const key of ['DISPLAY','WAYLAND_DISPLAY','DBUS_SESSION_BUS_ADDRESS','XDG_CURRENT_DESKTOP','REL_AI_MCP_TOKEN','REL_AI_MCP_ALLOW_NO_AUTH']) delete process.env[key];
+  const saved = JSON.stringify({ version:7,stateDir:fixture('state'),workspaces:{Demo:{path:fixture('primary folder'),sourcePaths:[fixture('primary folder'),fixture('secondary')]}} });
+  fs.writeFileSync(process.env.REL_AI_MCP_CONFIG,saved,{ mode:0o600 });
+  fs.writeFileSync(fixture('capture.mjs'), "import fs from 'node:fs';fs.appendFileSync(new URL('./opened',import.meta.url),JSON.stringify(process.argv.slice(2))+'\\n');");
+  fs.writeFileSync(fixture('data/applications/fixture-folder.desktop'),
+    `[Desktop Entry]\nType=Application\nName=Fixture File Manager\nExec="${process.execPath}" "${fixture('capture.mjs')}" %f\nMimeType=inode/directory;\nNoDisplay=true\n`);
+  fs.writeFileSync(fixture('cfg/mimeapps.list'),'[Default Applications]\ninode/directory=fixture-folder.desktop;\n');
+  fs.writeFileSync(fixture('data/applications/mimeinfo.cache'),'[MIME Cache]\ninode/directory=fixture-folder.desktop;\n');
+  fs.writeFileSync(fixture('pkg/package.json'),'{"type":"module"}');
+  fs.copyFileSync(process.argv[2] || bin,fixture('pkg/bin/relai-native/desktop-backend/relai-mcp'));
+  fs.copyFileSync(new URL('../src/core/desktopProjectFolder.js',import.meta.url),fixture('pkg/src/core/desktopProjectFolder.js'));
+  const { openDesktopProjectFolder } = await import(pathToFileURL(fixture('pkg/src/core/desktopProjectFolder.js')));
+  const { startHttpServer } = await import('../src/httpServer.ts');
+  server = startHttpServer({ host:'127.0.0.1', port:0, isolated:true, writeProfile:false, token:'fixture-only',openProjectFolder: openDesktopProjectFolder });
+  await once(server,'listening');
+  const base = 'http://127.0.0.1:' + server.address().port;
+  const post = (workspace,cookie) => fetch(base+'/api/open-folder', { method:'POST', headers:{ 'content-type':'application/json', ...(cookie ? { cookie } : {}) },body:JSON.stringify({workspace}) });
+  assert.equal((await post('Demo','')).status,401);
+  const auth = await fetch(base+'/dashboard?token=fixture-only');
+  const cookie = auth.headers.get('set-cookie')?.split(';')[0];
+  assert.ok(cookie);
+  assert.deepEqual(await (await post('Demo',cookie)).json(),{ok:true,state:'opened'});
+  const expected=JSON.stringify([fixture('primary folder')])+'\n';
+  for (let i=0;i<80 && !fs.existsSync(fixture('opened'));i++) await delay(50);
+  assert.equal(fs.readFileSync(fixture('opened'),'utf8'),expected);
+  for (const label of [fixture('secondary'),'source:2','Unknown','demo']) {
+    assert.deepEqual(await (await post(label,cookie)).json(),{ok:false,state:'notFound'});
+  }
+  assert.equal(fs.readFileSync(fixture('opened'),'utf8'),expected);
+  assert.equal(fs.readFileSync(process.env.REL_AI_MCP_CONFIG,'utf8'),saved);
+  console.log('Dashboard auth → project alias → packaged Rust → isolated directory handler passed; one exact primary opened and no other path.');
+} finally {
+  if (server) { await new Promise(resolve => server.close(resolve)); await server.waitForShutdown?.(); }
+  fs.rmSync(root,{recursive:true,force:true});
+}

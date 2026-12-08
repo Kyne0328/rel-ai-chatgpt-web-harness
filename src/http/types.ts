@@ -23,7 +23,7 @@ export interface HttpServerOptions {
   exitOnError?: boolean;
   stopManagedProcessesOnClose?: boolean;
   pickFolder?: () => string | null | Promise<string | null>;
-  openFolder?: (folderPath: string) => unknown | Promise<unknown>;
+  openProjectFolder?: (alias: string) => Promise<{ state: string }>;
   getBrowserPreview?: () => JsonRecord | Promise<JsonRecord>;
   getTaskActivity?: () => JsonRecord;
   getDesktopStatus?: () => JsonRecord;

@@ -1,0 +1,36 @@
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  buildDashboardPlacementWasm, buildDiagnosticsPresentationWasm, buildExactReplaceWasm,
+  buildReadSelectionWasm, buildReviewPresentationWasm, buildWorkHistoryWasm, buildTunnelRecoveryWasm,
+  DASHBOARD_PLACEMENT_WASM_PATH, TUNNEL_RECOVERY_WASM_PATH, DIAGNOSTICS_WASM_PATH, EXACT_REPLACE_WASM_PATH, READ_SELECTION_WASM_PATH,
+  MAX_WORK_HISTORY_WASM_BYTES, MAX_REVIEW_PRESENTATION_WASM_BYTES, MAX_DIAGNOSTICS_PRESENTATION_WASM_BYTES,
+  MAX_EXACT_REPLACE_WASM_BYTES, MAX_READ_SELECTION_WASM_BYTES, WORK_HISTORY_WASM_PATH, WORK_REVIEW_WASM_PATH
+} from './build-work-history-wasm.mjs';
+
+// An installed MCP needs all the common projections, not the desktop-only window and tunnel modules.
+const common = [
+  ['workHistoryWasm', WORK_HISTORY_WASM_PATH, 'Work History', buildWorkHistoryWasm, MAX_WORK_HISTORY_WASM_BYTES],
+  ['reviewPresentationWasm', WORK_REVIEW_WASM_PATH, 'Git Review', buildReviewPresentationWasm, MAX_REVIEW_PRESENTATION_WASM_BYTES],
+  ['diagnosticsPresentationWasm', DIAGNOSTICS_WASM_PATH, 'Diagnostics', buildDiagnosticsPresentationWasm, MAX_DIAGNOSTICS_PRESENTATION_WASM_BYTES],
+  ['exactReplaceWasm', EXACT_REPLACE_WASM_PATH, 'Exact Replace', buildExactReplaceWasm, MAX_EXACT_REPLACE_WASM_BYTES],
+  ['readSelectionWasm', READ_SELECTION_WASM_PATH, 'Read Selection', buildReadSelectionWasm, MAX_READ_SELECTION_WASM_BYTES]
+];
+const desktop = [...common,
+  ['dashboardPlacementWasm', DASHBOARD_PLACEMENT_WASM_PATH, 'Dashboard Placement', buildDashboardPlacementWasm],
+  ['tunnelRecoveryWasm', TUNNEL_RECOVERY_WASM_PATH, 'Tunnel Recovery', buildTunnelRecoveryWasm]
+];
+
+export const desktopWasmPaths = desktop.map(([, assetPath]) => assetPath);
+export function buildRuntimeWasm(target, options) {
+  if (!['mcp', 'desktop'].includes(target)) throw new Error('Expected an explicit mcp or desktop build target.');
+  return Object.fromEntries((target === 'desktop' ? desktop : common).map(([key, , label, build, cap]) => {
+    const receipt = build(options);
+    return [key, { ...receipt, label, cap }];
+  }));
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  if (process.argv.length !== 3) throw new Error('Usage: node scripts/build-runtime-wasm.mjs mcp|desktop');
+  console.log(JSON.stringify(buildRuntimeWasm(process.argv[2])));
+}

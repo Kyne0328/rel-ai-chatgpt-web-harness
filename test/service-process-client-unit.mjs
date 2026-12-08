@@ -91,8 +91,8 @@ const client = createServiceProcessClient({
   modulePath: '/app/electron/service-process.js',
   cwd: '/app',
   nativeHandlers: {
-    openFolder: payload => {
-      nativeCalls.push(payload.path);
+    browserPreview: () => {
+      nativeCalls.push('browserPreview');
       return { ok: true };
     }
   },
@@ -169,9 +169,9 @@ client.updateContext({ transportEvent: { event: 'upstream_5xx', at: '2026-09-15T
 const transportContextMessage = child.sent.at(-1);
 assert.equal(transportContextMessage.context.transportEvent.event, 'upstream_5xx');
 
-child.emit('message', { type: 'native-request', id: 'native-1', method: 'openFolder', payload: { path: '/repo' } });
+child.emit('message', { type: 'native-request', id: 'native-1', method: 'browserPreview', payload: {} });
 await new Promise(resolve => setImmediate(resolve));
-assert.deepEqual(nativeCalls, ['/repo']);
+assert.deepEqual(nativeCalls, ['browserPreview']);
 assert.ok(child.sent.some(message => message.type === 'native-response' && message.id === 'native-1' && message.ok === true));
 
 child.stdout.write('service ready\n');
@@ -414,6 +414,7 @@ async function verifyServiceNativeRequestLifecycle() {
   };
   globalThis.__relaiNativeRequestModules = {
     'src/httpServer.ts': { startHttpServer: options => { serverOptions = options; return server; } },
+    'src/core/desktopProjectFolder.js': { openDesktopProjectFolder: alias => ({ state:alias === 'fixture' ? 'opened' : 'notFound' }) },
     'src/toolActivity.js': { getToolActivity: () => ({}), onToolActivity: () => () => {} },
     'src/desktopManager.ts': { configureDesktopNativeBridge() {} },
     'src/browser/nativeBridge.ts': { configureBrowserNativeBridge: operation => { browserOperation = operation; } },
@@ -423,7 +424,7 @@ async function verifyServiceNativeRequestLifecycle() {
   };
   const serviceUrl = new URL('../electron/service-process.js?native-request-lifecycle', import.meta.url).href;
   const resourceStub = 'data:text/javascript,' + encodeURIComponent(
-    'export async function importResourceModule(path) { return globalThis.__relaiNativeRequestModules[path]; }'
+    'export function resolveResourcePath(path) { return path; } export async function importResourceModule(path) { return globalThis.__relaiNativeRequestModules[path]; }'
   );
   const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
@@ -441,6 +442,8 @@ async function verifyServiceNativeRequestLifecycle() {
     send('start', 'start-native-test');
     await yieldTurn();
     assert.ok(serverOptions, 'the production service must install its native callbacks on HTTP startup');
+    assert.deepEqual(await serverOptions.openProjectFolder('fixture'), { state:'opened' });
+    assert.equal(Object.hasOwn(serverOptions, 'openFolder'), false);
     parentPort.emit('message', { data: { type: 'context', context: { tunnelConnections: [
       { tunnelId: 'tunnel_accountA12345', enabled: true }, { tunnelId: 'tunnel_accountB12345', enabled: false }
     ] } } });
@@ -463,8 +466,8 @@ async function verifyServiceNativeRequestLifecycle() {
     parentPort.emit('message', { data: { type: 'native-response', id: pickerRequest.id, ok: true, result: '/chosen-folder' } });
     assert.equal(await picker, '/chosen-folder', 'a delayed selection must still reach the requesting route');
 
-    const machineRequest = serverOptions.openFolder('/chosen-folder');
-    const machineTimeout = assert.rejects(machineRequest, /Native desktop request timed out: openFolder/);
+    const machineRequest = serverOptions.getBrowserPreview();
+    const machineTimeout = assert.rejects(machineRequest, /Native desktop request timed out: browserPreview/);
     mock.timers.tick(30_000);
     await machineTimeout;
     assert.equal(messages.at(-1).type, 'native-cancel', 'machine request deadlines must still cancel native work');

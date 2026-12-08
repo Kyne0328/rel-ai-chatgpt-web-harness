@@ -1,6 +1,5 @@
 import {
   controlDashboardTask,
-  resolveWorkspaceFolder,
   runWorkspaceValidation,
   workspacePathPreflight
 } from '../core/dashboard-actions.ts';
@@ -8,7 +7,7 @@ import { readJsonBody, sendJson } from './io.ts';
 import type { HttpRouteContext } from './types.ts';
 
 async function handleOpenFolder(ctx: HttpRouteContext): Promise<void> {
-  if (typeof ctx.options.openFolder !== 'function') {
+  if (typeof ctx.options.openProjectFolder !== 'function') {
     sendJson(ctx.res, 200, { ok: false, unsupported: true, error: 'Opening folders is only available in the Rel.AI desktop app.' });
     return;
   }
@@ -16,8 +15,8 @@ async function handleOpenFolder(ctx: HttpRouteContext): Promise<void> {
     const payload = await readJsonBody(ctx.req, ctx.options.maxBodyBytes);
     const workspaceAlias = String(payload.workspace || '').trim();
     if (!workspaceAlias) throw new Error('workspace is required');
-    const openedPath = await ctx.options.openFolder(resolveWorkspaceFolder(workspaceAlias));
-    sendJson(ctx.res, 200, { ok: true, workspace: workspaceAlias, path: openedPath });
+    const { state } = await ctx.options.openProjectFolder(workspaceAlias);
+    sendJson(ctx.res, 200, { ok: state === 'opened', state });
   } catch (error) {
     sendJson(ctx.res, 200, { ok: false, error: errorMessage(error) });
   }

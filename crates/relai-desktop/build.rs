@@ -4,6 +4,7 @@ fn main() {
         tauri_build::AppManifest::new().commands(&[
             "desktop_config_health",
             "desktop_list_projects",
+            "desktop_open_project_folder",
             "desktop_privacy_status",
             "desktop_git_status",
         ]),

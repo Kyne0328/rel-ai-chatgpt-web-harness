@@ -3,10 +3,25 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     use relai_mcp::{ReadConnection, frames, owner};
     use std::{env, io, path::Path};
     let args: Vec<_> = env::args_os().skip(1).collect();
+    // Private desktop compatibility invocation. It does not register an MCP
+    // tool or accept a path or a program from the dashboard.
+    if let [mode, alias] = args.as_slice()
+        && mode == "--desktop-open-project"
+    {
+        let backend = relai_mcp::embedded::EmbeddedBackend::start(
+            relai_config_domain::ConfigLocation::from_process().ok(),
+        );
+        let result = backend.open_project_folder(alias.to_str().unwrap_or(""));
+        backend.close();
+        println!("{}", serde_json::to_string(&result)?);
+        return Ok(());
+    }
     if matches!(args.as_slice(), [flag] if flag == "--help") {
         println!("relai-mcp --stdio --config <absolute-config>");
         #[cfg(target_os = "linux")]
-        println!("For owner-copied projectless Work, add --work-source <absolute-closed-db> --work-copy <absolute-new-private-dir>.");
+        println!(
+            "For owner-copied projectless Work, add --work-source <absolute-closed-db> --work-copy <absolute-new-private-dir>."
+        );
         return Ok(());
     }
     #[cfg(target_os = "linux")]

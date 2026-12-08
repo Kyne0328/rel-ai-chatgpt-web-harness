@@ -15,6 +15,7 @@ desktop-smoke = ["dep:serde_json"]
 desktop-lifecycle-smoke = ["desktop-smoke"]
 
 [dependencies]
+relai-window-placement = { path = "../relai-window-placement" }
 serde_json = { version = "1", optional = true }
 relai-config-domain = { path = "../relai-config-domain" }
 relai-mcp = { path = "../relai-mcp" }

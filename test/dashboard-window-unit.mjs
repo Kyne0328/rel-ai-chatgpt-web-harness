@@ -11,7 +11,6 @@ const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-dashboard-window-')
 const folderToOpen = path.join(sandbox, 'repo');
 fs.mkdirSync(folderToOpen);
 const external = [];
-const openedPaths = [];
 const windows = [];
 let permissionHandler = null;
 let permissionCheck = null;
@@ -116,7 +115,6 @@ const dependencies = {
   iconPath: 'app-icon.png',
   shell: {
     openExternal: url => external.push(url),
-    async openPath(target) { openedPaths.push(target); return ''; }
   },
   app: {
     getPath(name) { assert.equal(name, 'userData'); return sandbox; },
@@ -333,8 +331,6 @@ try {
   assert.match(dashboardLoadError?.message || '', /Dashboard failed to load/);
 
   assert.equal(await manager.pickFolder(), folderToOpen);
-  assert.equal(await manager.openFolder(folderToOpen), path.resolve(folderToOpen));
-  assert.deepEqual(openedPaths, [path.resolve(folderToOpen)]);
   const initialLoadCount = win.loadCount;
   win.webContents.url = 'http://127.0.0.1:3333/dashboard?surface=desktop#activity';
   const reopenedVisibleRoute = await manager.open();

@@ -5,11 +5,8 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { list } from 'tar';
-import {
-  buildDiagnosticsPresentationWasm, buildExactReplaceWasm, buildReviewPresentationWasm, buildWorkHistoryWasm,
-  DIAGNOSTICS_WASM_PATH, EXACT_REPLACE_WASM_PATH, MAX_DIAGNOSTICS_PRESENTATION_WASM_BYTES, MAX_EXACT_REPLACE_WASM_BYTES,
-  MAX_REVIEW_PRESENTATION_WASM_BYTES, MAX_WORK_HISTORY_WASM_BYTES, WORK_HISTORY_WASM_PATH, WORK_REVIEW_WASM_PATH
-} from './build-work-history-wasm.mjs';
+import { buildRuntimeWasm, desktopWasmPaths } from './build-runtime-wasm.mjs';
+import { DESKTOP_BACKEND_DIRECTORY } from './build-desktop-backend.mjs';
 import { stagePackagedReadSidecar, verifyPackedReadSidecar } from './packaged-read-sidecar.mjs';
 import { compilePackagedRuntimeTypeScript } from './packaged-runtime-ts.mjs';
 
@@ -26,10 +23,7 @@ function packPlugin({ rootDir = repositoryRoot, destination = path.join(reposito
     const packagedRuntime = compilePackagedRuntimeTypeScript(stagingRoot);
     const nativeRead = stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin });
     const wasmOptions = { rootDir: root, outputRoot: stagingRoot, toolchainBin: nativeReadToolchainBin };
-    const workHistoryWasm = buildWorkHistoryWasm(wasmOptions);
-    const reviewPresentationWasm = buildReviewPresentationWasm(wasmOptions);
-    const diagnosticsPresentationWasm = buildDiagnosticsPresentationWasm(wasmOptions);
-    const exactReplaceWasm = buildExactReplaceWasm(wasmOptions);
+    const wasm = buildRuntimeWasm('mcp', wasmOptions);
     const publishManifest = { ...manifest };
     delete publishManifest.overrides;
     const bundledRuntime = bundledRuntimeDependencies(root, manifest);
@@ -70,17 +64,13 @@ function packPlugin({ rootDir = repositoryRoot, destination = path.join(reposito
     }
     const stagedArtifact = path.join(artifactStage, metadata.filename);
     verifyPackedReadSidecar(stagedArtifact, nativeRead);
-    verifyPackedWasm(stagedArtifact, [
-      { ...workHistoryWasm, cap:MAX_WORK_HISTORY_WASM_BYTES, label:'Work History' },
-      { ...reviewPresentationWasm, cap:MAX_REVIEW_PRESENTATION_WASM_BYTES, label:'Git Review' },
-      { ...diagnosticsPresentationWasm, cap:MAX_DIAGNOSTICS_PRESENTATION_WASM_BYTES, label:'Diagnostics' },
-      { ...exactReplaceWasm, cap:MAX_EXACT_REPLACE_WASM_BYTES, label:'Exact Replace' }
-    ]);
+    verifyPackedWasm(stagedArtifact, Object.values(wasm));
     fs.mkdirSync(outputDirectory, { recursive: true });
     const artifactPath = path.join(outputDirectory, metadata.filename);
     fs.copyFileSync(stagedArtifact, artifactPath);
-    return { ...metadata, artifactPath, packagedRuntime, workHistoryWasm, reviewPresentationWasm, diagnosticsPresentationWasm,
-      exactReplaceWasm, ...(nativeRead ? { nativeRead } : {}) };
+    const receipts = Object.fromEntries(Object.entries(wasm).map(([key, { assetPath, sha256, size, abiVersion }]) =>
+      [key, { assetPath, sha256, size, abiVersion }]));
+    return { ...metadata, artifactPath, packagedRuntime, ...receipts, ...(nativeRead ? { nativeRead } : {}) };
   } finally {
     fs.rmSync(stagingRoot, { recursive: true, force: true });
   }
@@ -90,9 +80,11 @@ function copyPackageEntry(root, stagingRoot, rawEntry) {
   const relative = String(rawEntry || '').replace(/[\\/]+$/, '');
   if (!relative) return;
   const source = path.join(root, relative);
-  const generated = [WORK_HISTORY_WASM_PATH, WORK_REVIEW_WASM_PATH, DIAGNOSTICS_WASM_PATH, EXACT_REPLACE_WASM_PATH].map(asset => path.join(root, asset));
-  // A developer checkout may contain a local build. Never admit it as a packaging input.
-  const sourceInput = input => generated.every(file => path.relative(file, input) !== '');
+  // Never import a developer-built module or desktop executable. The current
+  // package's common modules are installed only by verified builds below.
+  const generated = [...desktopWasmPaths.map(asset => path.posix.dirname(asset)), DESKTOP_BACKEND_DIRECTORY]
+    .map(directory => path.join(root, directory));
+  const sourceInput = input => generated.every(dir => input !== dir && !input.startsWith(dir + path.sep));
   if (!sourceInput(source)) return;
   if (!fs.existsSync(source)) throw new Error(`Plugin package source is missing: ${relative}`);
   const target = path.join(stagingRoot, relative);

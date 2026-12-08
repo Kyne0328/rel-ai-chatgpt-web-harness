@@ -19,6 +19,7 @@ import { clampNumber } from "./bridge/limits.js";
 import { relaiVerify } from "./bridge/validation.js";
 import { relaiHttpProbe } from "./bridge/httpProbe.js";
 import { relaiDiff } from "./bridge/review.js";
+import { createReadSelection, selectReadContent } from './bridge/readSelection.js';
 import { matchExactUtf16 } from './bridge/exactReplaceProjection.js';
 import { relaiRestorePaths } from "./bridge/restore.js";
 import { workspaceTidyPlan, workspaceTidyRun as relaiWorkspaceTidyRun } from "./bridge/tidy.js";
@@ -464,15 +465,10 @@ async function readTextContentAsync(workspace: BridgeWorkspace, safe: BridgeReco
 }
 
 async function readLargeTextRangeAsync(file: string, stat: fs.Stats, requestedRange: BridgeRecord, maxBytes: number, cachedMetadata: BridgeRecord | null = null): Promise<BridgeRecord> {
-  const handle = await fs.promises.open(file, 'r');
-  const requestedEndLine = requestedRange.endLine || Number.POSITIVE_INFINITY;
-  const fullScan = !cachedMetadata || !Number.isFinite(requestedEndLine);
+  const selection = createReadSelection(requestedRange, maxBytes);
+  const fullScan = !cachedMetadata || !Number.isFinite(requestedRange.endLine);
   const hash = fullScan ? crypto.createHash('sha256') : null;
-  const selected: Buffer[] = [];
-  const startLine = requestedRange.startLine || 1;
-  let currentLine = stat.size === 0 ? 0 : 1;
-  let selectedBytes = 0;
-  let truncated = false;
+  const handle = await fs.promises.open(file, 'r');
   let position = 0;
   try {
     while (position < stat.size) {
@@ -482,60 +478,20 @@ async function readLargeTextRangeAsync(file: string, stat: fs.Stats, requestedRa
       const chunk = buffer.subarray(0, bytesRead);
       if (position === 0 && looksBinary(chunk)) return { data: null, text: '', cacheHit: false, sha256: null };
       hash?.update(chunk);
-      let segmentStart = 0;
-      for (let index = 0; index < chunk.length; index += 1) {
-        if (chunk[index] !== 10) continue;
-        appendRangeSegment(chunk.subarray(segmentStart, index + 1), currentLine);
-        currentLine += 1;
-        segmentStart = index + 1;
-      }
-      if (segmentStart < chunk.length) appendRangeSegment(chunk.subarray(segmentStart), currentLine);
+      selection.feed(chunk);
       position += bytesRead;
-      if (!fullScan && currentLine > requestedEndLine) break;
+      if (!fullScan && selection.pastEnd) break;
     }
   } finally {
     await handle.close();
   }
-  const totalLines = fullScan ? (stat.size === 0 ? 0 : currentLine) : cachedMetadata.totalLines;
-  const sha256 = fullScan ? hash!.digest('hex') : cachedMetadata.sha256;
-  const endLine = Math.min(requestedEndLine, totalLines);
-  const content = Buffer.concat(selected).toString('utf8').replace(/\uFFFD+$/u, '');
-  const returnedBytes = Buffer.byteLength(content, 'utf8');
+  const selected = selection.finish(fullScan ? undefined : cachedMetadata!.totalLines, true);
+  const sha256 = fullScan ? hash!.digest('hex') : cachedMetadata!.sha256;
   return {
-    data: Buffer.alloc(0),
-    text: content,
-    cacheHit: Boolean(cachedMetadata),
-    sha256,
-    ...(fullScan ? { metadata: { sha256, totalLines, bytes: stat.size } } : {}),
-    selection: {
-      content,
-      returnedBytes,
-      totalLines,
-      truncated,
-      lineRange: {
-        startLine,
-        endLine: startLine <= endLine ? endLine : startLine - 1,
-        totalLines
-      }
-    }
+    data: Buffer.alloc(0), text: selected.content, cacheHit: Boolean(cachedMetadata), sha256,
+    ...(fullScan ? { metadata: { sha256, totalLines: selected.totalLines, bytes: stat.size } } : {}),
+    selection: selected
   };
-
-  function appendRangeSegment(segment: Buffer, lineNumber: number): void {
-    if (!segment.length || lineNumber < startLine || lineNumber > requestedEndLine) return;
-    const remaining = Math.max(0, maxBytes - selectedBytes);
-    if (remaining === 0) {
-      truncated = true;
-      return;
-    }
-    if (segment.length <= remaining) {
-      selected.push(segment);
-      selectedBytes += segment.length;
-      return;
-    }
-    selected.push(segment.subarray(0, remaining));
-    selectedBytes += remaining;
-    truncated = true;
-  }
 }
 
 function normalizeReadLineRange(args: BridgeArgs = {}): BridgeRecord | null {
@@ -562,59 +518,6 @@ function normalizeReadGuidanceMode(value: unknown, fallback: string): string {
     throw new Error("relai_read guidanceMode must be one of: full, compact, none.");
   }
   return mode;
-}
-
-function selectReadContent(text: string, requestedRange: BridgeRecord | null, maxBytes: number): BridgeRecord {
-  let totalLines;
-  let selected = text;
-  let lineRange = null;
-  if (requestedRange) {
-    const starts = lineStartOffsets(text);
-    totalLines = text === "" ? 0 : starts.length;
-    const startLine = requestedRange.startLine || 1;
-    const requestedEndLine = requestedRange.endLine || totalLines;
-    const endLine = Math.min(requestedEndLine, totalLines);
-    selected = sliceLines(text, starts, startLine, endLine, totalLines);
-    lineRange = {
-      startLine,
-      endLine: startLine <= endLine ? endLine : startLine - 1,
-      totalLines
-    };
-  } else {
-    totalLines = countLines(text);
-  }
-  const selectedBytes = Buffer.byteLength(selected, "utf8");
-  const truncated = selectedBytes > maxBytes;
-  const content = truncated ? truncateUtf8(selected, maxBytes) : selected;
-  return {
-    content,
-    returnedBytes: truncated ? Buffer.byteLength(content, "utf8") : selectedBytes,
-    totalLines,
-    truncated,
-    lineRange
-  };
-}
-
-function lineStartOffsets(text: string): number[] {
-  if (!text) return [];
-  const starts = [0];
-  for (let index = 0; index < text.length; index += 1) {
-    if (text.charCodeAt(index) === 10) starts.push(index + 1);
-  }
-  return starts;
-}
-
-function sliceLines(text: string, starts: number[], startLine: number, endLine: number, totalLines: number): string {
-  if (!text || totalLines === 0 || startLine > totalLines || endLine < startLine) return "";
-  const startOffset = starts[startLine - 1];
-  const endOffset = endLine < totalLines ? starts[endLine] : text.length;
-  return text.slice(startOffset, endOffset);
-}
-
-function truncateUtf8(text: string, maxBytes: number): string {
-  const buffer = Buffer.from(text, "utf8");
-  if (buffer.length <= maxBytes) return text;
-  return buffer.subarray(0, maxBytes).toString("utf8").replace(/\uFFFD+$/u, "");
 }
 
 function readGuidanceFields(mode: string, relativePath: string, text: string): BridgeRecord {
@@ -1292,15 +1195,6 @@ function normalizeExactReplacements(args: BridgeArgs): BridgeRecord[] {
 function countMatches(text: string, pattern: RegExp): number {
   const matches = String(text || "").match(pattern);
   return matches ? matches.length : 0;
-}
-
-function countLines(text: string): number {
-  if (text === "") return 0;
-  let lines = 1;
-  for (let index = 0; index < text.length; index += 1) {
-    if (text.charCodeAt(index) === 10) lines += 1;
-  }
-  return lines;
 }
 
 function sha256Buffer(buffer: Buffer): string {

@@ -5,4 +5,7 @@ runs:
   steps:
     - name: Install pinned Rust target
       shell: bash
-      run: rustup toolchain install 1.95.0 --profile minimal --target wasm32-unknown-unknown
+      run: |
+        rustup toolchain install 1.95.0 --profile minimal --target wasm32-unknown-unknown
+        cargo +1.95.0 fetch --locked --manifest-path crates/relai-read-selection-wasm/Cargo.toml
+        cargo +1.95.0 fetch --locked --manifest-path crates/relai-mcp/Cargo.toml

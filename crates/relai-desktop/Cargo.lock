@@ -2824,6 +2824,7 @@ dependencies = [
  "relai-config-domain",
  "relai-git-system-probe",
  "relai-mcp",
+ "relai-window-placement",
  "serde",
  "serde_json",
  "tauri",
@@ -2878,6 +2879,10 @@ dependencies = [
  "sha2 0.10.9",
  "subtle",
 ]
+
+[[package]]
+name = "relai-window-placement"
+version = "0.1.0"
 
 [[package]]
 name = "relai-work"

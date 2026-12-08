@@ -15,7 +15,8 @@ import { assertPackagedSevenZipExecutable } from './packaged-seven-zip.mjs';
 import {
   buildSystemGitProbe, SYSTEM_GIT_PROBE_BINARY_PATH, SYSTEM_GIT_PROBE_MANIFEST_PATH, verifySystemGitProbe
 } from './build-system-git-probe.mjs';
-import { DIAGNOSTICS_WASM_PATH, EXACT_REPLACE_WASM_PATH, WORK_HISTORY_WASM_PATH, WORK_REVIEW_WASM_PATH } from './build-work-history-wasm.mjs';
+import { desktopWasmPaths } from './build-runtime-wasm.mjs';
+import { desktopBackendAssetPath } from './build-desktop-backend.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const argv = process.argv.slice(2);
@@ -101,10 +102,8 @@ const requiredFiles = [
   resourcePath('node_modules', 'web-tree-sitter', 'web-tree-sitter.wasm'),
   resourcePath('vendor', 'tree-sitter', 'manifest.json'),
   // Required even if missing from the source tree; runtime parity below verifies their SHA-256 digests.
-  resourcePath(WORK_HISTORY_WASM_PATH),
-  resourcePath(WORK_REVIEW_WASM_PATH),
-  resourcePath(DIAGNOSTICS_WASM_PATH),
-  resourcePath(EXACT_REPLACE_WASM_PATH),
+  ...desktopWasmPaths.map(asset => resourcePath(asset)),
+  resourcePath(desktopBackendAssetPath(platform)),
   ...(linuxRelease ? [
     resourcePath(SYSTEM_GIT_PROBE_BINARY_PATH), resourcePath(SYSTEM_GIT_PROBE_MANIFEST_PATH)
   ] : []),
@@ -160,6 +159,30 @@ const systemGitProbeDirectory = path.posix.dirname(SYSTEM_GIT_PROBE_BINARY_PATH)
 assert.ok(!fs.lstatSync(path.join(root, systemGitProbeDirectory), { throwIfNoEntry: false }),
   'The source bin tree must not contain generated Linux native resources.');
 const runtimeParity = linuxRelease ? verifyLinuxReleaseRuntimeParity() : assertPackagedRuntimeParity(parityOptions);
+// Execute only the verified, target-native payload. A path-shaped selector
+// is never an alias; this smoke cannot open the desktop or observe a real profile.
+if (platform === process.platform && targetArch === process.arch) {
+  const profile = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'relai-package-project-folder-')));
+  try {
+    const config = path.join(profile, 'config.json');
+    fs.writeFileSync(config, JSON.stringify({ version:7, workspaces:{} }), { flag:'wx', mode:0o600 });
+    const env = { HOME:profile, USERPROFILE:profile, REL_AI_MCP_CONFIG:config };
+    if (process.platform === 'win32' && process.env.SystemRoot) env.SystemRoot = process.env.SystemRoot;
+    const check = spawnSync(path.join(resourcesRoot, desktopBackendAssetPath(platform)),
+      ['--desktop-open-project', 'not/an/alias'], { cwd:profile, env, encoding:'utf8', timeout:15000, maxBuffer:2048, windowsHide:true });
+    assert.equal(check.status, 0, 'Packaged canonical desktop project command did not run.');
+    assert.equal(check.stderr, '', 'Unexpected output from private desktop command.');
+    assert.deepEqual(JSON.parse(check.stdout), { state:'notFound' }, 'Path input must not be opened as a project.');
+  } finally { fs.rmSync(profile, { recursive:true }); }
+  if (platform === 'linux') {
+    // Source dashboard/auth adapter against the exact verified package binary.
+    // Only the test's private directory-handler association can receive the synthetic path.
+    const probe = spawnSync(process.execPath, [path.join(root, 'test', 'desktop-project-folder-integration.mjs'),
+      path.join(resourcesRoot, desktopBackendAssetPath(platform))], { encoding:'utf8', timeout:30000, maxBuffer:65536 });
+    assert.equal(probe.status, 0, probe.stderr || probe.error?.message || 'Packaged project folder routing failed.');
+  }
+}
+
 verifyBundleInventory(path.join(resourcesRoot, 'public'), JSON.parse(fs.readFileSync(path.join(resourcesRoot, 'public', BUNDLE_INVENTORY_NAME), 'utf8')));
 const packagedPackage = JSON.parse(fs.readFileSync(path.join(resourcesRoot, 'package.json'), 'utf8')); 
 assert.equal(packagedPackage.name, rootPackage.name, 'Packaged package metadata has the wrong product name.');

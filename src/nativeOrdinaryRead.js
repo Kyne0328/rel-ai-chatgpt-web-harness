@@ -617,16 +617,26 @@ async function checkDirectoryIgnore(directory, expected, mount) {
 const DIRECTORY_SKIP_REASONS = new Set(['blocked sensitive path', 'excluded generated/cache folder', 'excluded by context policy',
   'symlink skipped', 'escapes workspace', 'binary-looking file']);
 
-function directoryResult(parcel, frame) {
+// Single-success transport envelope shared by directory, skill and retained
+// actions. The Rust action owns its meaning; never reconstruct the result.
+function oneReadResult(parcel, frame, allowMiss = false) {
   if (!exactFields(parcel, ['version', 'result']) || parcel.version !== VERSION) throw generic();
-  const r = parcel.result, item = r?.items?.[0];
-  const base = ['ok', 'workspace', 'items', 'skipped', 'requestedCount', 'returnedCount'];
-  if (!exactFields(r, item?.truncated ? [...base, 'truncated'] : base) || r.ok !== true || r.workspace !== frame.workspace
-    || !Array.isArray(r.items) || r.items.length !== 1 || !Array.isArray(r.skipped) || r.skipped.length
-    || r.requestedCount !== 1 || r.returnedCount !== 1 || !exactFields(item, ['type','path','files','fileCount','skipped','truncated'])
+  const r = parcel.result;
+  if (allowMiss && r === null) return null;
+  const fields = ['ok', 'workspace', 'items', 'skipped', 'requestedCount', 'returnedCount'];
+  if (r?.items?.[0]?.truncated === true) fields.push('truncated');
+  if (!exactFields(r, fields) || r.ok !== true || r.workspace !== frame.workspace
+    || !Array.isArray(r.items) || r.items.length !== 1 || !r.items[0] || !Array.isArray(r.skipped) || r.skipped.length
+    || r.requestedCount !== 1 || r.returnedCount !== 1 || (fields.length === 7 && r.truncated !== true)) throw generic();
+  return r;
+}
+
+function directoryResult(parcel, frame) {
+  const r = oneReadResult(parcel, frame), item = r.items[0];
+  if (!exactFields(item, ['type','path','files','fileCount','skipped','truncated'])
     || item.type !== 'directory' || item.path !== frame.label || !Array.isArray(item.files) || !Array.isArray(item.skipped)
     || item.fileCount !== item.files.length || item.fileCount > frame.maxEntries || item.files.length + item.skipped.length > 32768
-    || item.truncated !== (item.fileCount === frame.maxEntries) || (item.truncated && r.truncated !== true)) throw generic();
+    || item.truncated !== (item.fileCount === frame.maxEntries)) throw generic();
   const seen = new Set(), prefix = frame.label + '/';
   function checkLabel(label, reason) {
     if (typeof label !== 'string' || !label.startsWith(prefix) || !label.isWellFormed() || seen.has(label)) throw generic();
@@ -699,20 +709,16 @@ async function readAdmittedNativeDirectory(workspace, config, args, request, con
 }
 
 function projectSkillResult(parcel, frame) {
-  if (!exactFields(parcel, ['version', 'result']) || parcel.version !== VERSION) throw generic();
-  const r = parcel.result;
-  if (r === null) return null; // stable project miss/unsupported; no content
-  const item = r?.items?.[0];
-  const fields = ['ok', 'workspace', 'items', 'skipped', 'requestedCount', 'returnedCount'];
-  if (!exactFields(r, item?.truncated ? [...fields, 'truncated'] : fields) || r.ok !== true || r.workspace !== frame.workspace
-    || !Array.isArray(r.items) || r.items.length !== 1 || !Array.isArray(r.skipped) || r.skipped.length
-    || r.requestedCount !== 1 || r.returnedCount !== 1 || !exactFields(item,
+  const r = oneReadResult(parcel, frame, true);
+  if (r === null) return null;
+  const item = r.items[0];
+  if (!exactFields(item,
       ['type', 'name', 'description', 'source', 'path', 'content', 'bytes', 'truncated', 'securityBoundary'])
     || item.type !== 'skill' || item.source !== 'project' || item.name !== frame.name || item.securityBoundary !== SKILL_BOUNDARY
     || typeof item.description !== 'string' || item.description.length > 500 || !item.description.isWellFormed()
     || typeof item.path !== 'string' || !item.path.isWellFormed() || !item.path.startsWith('.agents/skills/') || !item.path.endsWith('/SKILL.md')
     || !Number.isSafeInteger(item.bytes) || item.bytes < 0 || item.bytes > MAX_PROJECT_SKILL
-    || item.truncated !== (item.bytes > frame.maxBytes) || (item.truncated && r.truncated !== true)
+    || item.truncated !== (item.bytes > frame.maxBytes)
     || typeof item.content !== 'string' || !item.content.isWellFormed()) throw generic();
   // An authored name can differ from the winning folder. Check the single
   // display component but never use a returned label to open anything.
@@ -821,16 +827,11 @@ function retainedTransport(context) {
 }
 
 function retainedResult(parcel, frame) {
-  if (!exactFields(parcel, ['version', 'result']) || parcel.version !== VERSION) throw generic();
-  const result = parcel.result, item = result?.items?.[0];
-  const required = ['ok', 'workspace', 'items', 'skipped', 'requestedCount', 'returnedCount'];
-  if (!exactFields(result, item?.truncated ? [...required, 'truncated'] : required) || result.ok !== true
-    || result.workspace !== frame.workspace || result.requestedCount !== 1 || result.returnedCount !== 1
-    || !Array.isArray(result.items) || result.items.length !== 1 || !Array.isArray(result.skipped) || result.skipped.length
-    || item?.type !== 'output' || item.outputRef !== frame.outputRef || item.bytes !== frame.bytes
+  const result = oneReadResult(parcel, frame), item = result.items[0];
+  if (item?.type !== 'output' || item.outputRef !== frame.outputRef || item.bytes !== frame.bytes
     || !Number.isSafeInteger(item.returnedBytes) || item.returnedBytes < 0 || item.returnedBytes > frame.maxBytes
     || typeof item.content !== 'string' || !item.content.isWellFormed() || typeof item.truncated !== 'boolean'
-    || (item.truncated && (result.truncated !== true || typeof item.hint !== 'string'))) throw generic();
+    || (item.truncated && typeof item.hint !== 'string')) throw generic();
   const fields = ['type', 'outputRef', 'bytes', 'returnedBytes', 'truncated', 'content'];
   if (item.truncated) fields.push('hint');
   if (frame.byteOffset !== undefined) {
@@ -841,8 +842,7 @@ function retainedResult(parcel, frame) {
       || item.encoding !== 'utf8') throw generic();
     if (item.invalidUtf8 === true) {
       fields.push('invalidUtf8', 'base64');
-      if (typeof item.base64 !== 'string' || item.base64.length !== 4 * Math.ceil(item.returnedBytes / 3)
-        || Buffer.from(item.base64, 'base64').length !== item.returnedBytes
+      if (!canonicalBlob(item.base64, item.returnedBytes)
         || Buffer.byteLength(item.content) > 3 * item.returnedBytes) throw generic();
     } else if (Buffer.byteLength(item.content) !== item.returnedBytes) throw generic();
   } else {

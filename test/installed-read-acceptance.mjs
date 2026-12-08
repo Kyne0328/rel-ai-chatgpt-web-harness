@@ -11,6 +11,7 @@ import readline from 'node:readline';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { mcpBody } from './helpers/http-mcp.mjs';
+import { installedReadSelection } from './helpers/installed-read-selection.mjs';
 import { installedExactReplace } from './helpers/installed-exact-replace.mjs';
 import { installedDiagnostics } from './helpers/installed-diagnostics.mjs';
 import { installedGitReview } from './helpers/installed-git-review.mjs';
@@ -167,6 +168,9 @@ try {
     }]);
     assert.deepEqual(observations, noNative ? [] : Array(index + 1).fill(true), 'exact installed Rust helper was not observed once for this call');
   }
+  const beforeSelection = [observations.length,otherLaunches.length];
+  const readSelection = await installedReadSelection({rpc,project});
+  assert.deepEqual([observations.length,otherLaunches.length],beforeSelection,'portable Read selection spawned a subprocess');
   const otherBeforeReplay = otherLaunches.length;
   const replay = await installedReviewReplay({ packageRoot, project, state, rpc, native:!noNative,
     launches:() => observations });
@@ -293,7 +297,7 @@ try {
   console.log(JSON.stringify({ status:'pass', scope:'local npm-installed bounded Read, workspace review replay, local HTTP health projection, scoped Process List, owned Work status, Work history, Git review, diagnostics, and exact Edit', packageSha256,
     helperSha256, compiledJavaScriptEntrypoint:true, nativeHelperPresent:!noNative,
     paths:cases.map(row => row.file), sameDefaultStdioProcess:true, liveRustDispatches:observations.length,
-    implicitWholeDefaultChecked:!noNative, retainedOutput, reviewReplay:replay, httpHealthProbe, processList, workSummary, workHistory, gitReview, diagnosticsAggregation, exactReplace, legacyVerifierCallsChecked:Boolean(coverage) }));
+    implicitWholeDefaultChecked:!noNative, retainedOutput, readSelection, reviewReplay:replay, httpHealthProbe, processList, workSummary, workHistory, gitReview, diagnosticsAggregation, exactReplace, legacyVerifierCallsChecked:Boolean(coverage) }));
 } finally {
   clearTimeout(timer);
   if (child && child.exitCode === null && child.signalCode === null) {

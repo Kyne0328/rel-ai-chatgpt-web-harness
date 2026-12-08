@@ -157,6 +157,61 @@ def wait_for_ui(pid, pidfd):
     raise RuntimeError("The installed WebView did not show the expected native configuration and project count.")
 
 
+def prepare_directory_handler(home, env):
+    # An isolated registered OS handler, not an injected app command. Refuse
+    # to click until GIO independently confirms that this fixture is selected.
+    applications = home / "data" / "applications"
+    applications.mkdir()
+    name = "relai-fixture-directory.desktop"
+    helper = home / "capture_folder.py"
+    receipt = home / "opened.json"
+    helper.write_text("import json, pathlib, sys\n"
+                      "f = pathlib.Path(__file__).with_name('opening.json')\n"
+                      "with f.open('x') as writer: json.dump(sys.argv[1:], writer)\n"
+                      "f.rename(f.with_name('opened.json'))\n")
+    (applications / name).write_text(
+        f'[Desktop Entry]\nType=Application\nName=Isolated folder witness\n'
+        f'Exec=/usr/bin/python3 -I "{helper}" %f\nMimeType=inode/directory;\nNoDisplay=true\n')
+    (applications / "mimeinfo.cache").write_text(f"[MIME Cache]\ninode/directory={name};\n")
+    (home / "config" / "mimeapps.list").write_text(f"[Default Applications]\ninode/directory={name};\n")
+    subprocess.run(["/usr/bin/python3", "-I", "-c",
+                    "from gi.repository import Gio; import sys; "
+                    "assert Gio.AppInfo.get_default_for_type('inode/directory', False).get_id() == sys.argv[1]",
+                    name], env=env, check=True, timeout=5)
+    return receipt
+
+
+def prove_project_folder(pid, pidfd, project, receipt):
+    target = f"Open project folder for {PROJECT_ALIAS}"
+    desktop = Atspi.get_desktop(0)
+    for app_index in range(desktop.get_child_count()):
+        app = desktop.get_child_at_index(app_index)
+        if not app or app.get_process_id() != pid:
+            continue
+        pending = [app]
+        for _ in range(400):
+            if not pending:
+                break
+            node = pending.pop()
+            if node is None:
+                continue
+            if node.get_name() == target and node.get_role() == Atspi.Role.PUSH_BUTTON:
+                action = node.get_action_iface()
+                actions = [i for i in range(Atspi.Action.get_n_actions(action))
+                           if (Atspi.Action.get_action_name(action, i) or "").lower() in ("click", "press", "activate")] if action else []
+                require(actions and Atspi.Action.do_action(action, actions[0]), "Could not activate the real project-folder button.")
+                deadline = time.monotonic() + 8
+                while not receipt.is_file():
+                    require(app_is_alive(pidfd) and time.monotonic() < deadline,
+                            "No directory handler acknowledged the installed desktop action.")
+                    time.sleep(0.05)
+                require(json.loads(receipt.read_text()) == [str(project)], "File manager received another path.")
+                print("RELAI_INSTALLED_DEB_PROJECT_FOLDER=selected-primary-only", flush=True)
+                return
+            pending.extend(node.get_child_at_index(i) for i in range(min(node.get_child_count(), 64)))
+    raise RuntimeError("Configured project folder action missing from installed WebView.")
+
+
 def managed_windows(env):
     rows = subprocess.check_output(["wmctrl", "-lp"], env=env, text=True, timeout=5).splitlines()
     return [(int(parts[0], 16), int(parts[2])) for row in rows if (parts := row.split(maxsplit=4))
@@ -304,6 +359,7 @@ def main():
                    XDG_CONFIG_HOME=str(home / "config"), XDG_DATA_HOME=str(home / "data"),
                    XDG_STATE_HOME=str(home / "state"), XDG_CACHE_HOME=str(home / "cache"),
                    GTK_A11Y="1", NO_AT_BRIDGE="0", GDK_BACKEND="x11", LC_ALL="C.UTF-8")
+        folder_receipt = prepare_directory_handler(home, env)
         Atspi.set_timeout(1500, 15000)
         require(Atspi.init() in (0, 1), "Could not connect to the private accessibility bus.")
         # GTK/WebKit can honor the bus's accessibility switch; enable it only
@@ -341,6 +397,7 @@ def main():
                         require(process_identity(pid) == (supervisor.pid, start_ticks) and app_is_alive(pidfd),
                                 "The installed process identity changed before observation.")
                         wait_for_ui(pid, pidfd)
+                        prove_project_folder(pid, pidfd, project, folder_receipt)
                         restored = prove_duplicate_activation(pid, pidfd, env, home)
                         wait_for_ui(pid, pidfd)
                         print("RELAI_INSTALLED_DEB_DUPLICATE=exit0 same-window focused no-second-profile", flush=True)

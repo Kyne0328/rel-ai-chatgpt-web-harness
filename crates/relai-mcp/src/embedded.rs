@@ -1,13 +1,15 @@
 //! The owner of the in-process, read-only project catalog used by the desktop.
 //! This is not a transport: it cannot mint a Read grant or dispatch tool calls.
+mod project_folder;
 pub use crate::workspaces::ProjectList;
+pub use project_folder::ProjectFolderResult;
 
 #[cfg(any(unix, windows))]
 pub use supported::{BackendState, EmbeddedBackend};
 
 #[cfg(any(unix, windows))]
 mod supported {
-    use super::ProjectList;
+    use super::{ProjectFolderResult, ProjectList, project_folder};
     use crate::workspaces::configured_projects;
     use relai_config_domain::ConfigLocation;
     use std::sync::{
@@ -71,6 +73,36 @@ mod supported {
                 .map_or_else(ProjectList::unavailable, configured_projects)
         }
 
+        /// The renderer can select a configured alias, never a path, opener or
+        /// program. Closing the embedded backend drains this request too.
+        pub fn open_project_folder(&self, alias: &str) -> ProjectFolderResult {
+            self.open_folder_with(alias, project_folder::show)
+        }
+
+        pub(super) fn open_folder_with(
+            &self,
+            alias: &str,
+            open: impl FnOnce(&std::path::Path) -> std::io::Result<()>,
+        ) -> ProjectFolderResult {
+            if self.closing.load(Ordering::Acquire) {
+                return ProjectFolderResult::Unavailable;
+            }
+            let Ok(source) = self.source.lock() else {
+                return ProjectFolderResult::Unavailable;
+            };
+            if self.closing.load(Ordering::Acquire) {
+                return ProjectFolderResult::Unavailable;
+            }
+            let Some(location) = source.as_ref() else {
+                return ProjectFolderResult::Unavailable;
+            };
+            match location.project_folder_for_desktop(alias) {
+                Ok(Some(path)) if open(&path).is_ok() => ProjectFolderResult::Opened,
+                Ok(None) => ProjectFolderResult::NotFound,
+                _ => ProjectFolderResult::Unavailable,
+            }
+        }
+
         /// Stop admission and wait for any read admitted before shutdown. On
         /// return no call holds the source and no new one can acquire it.
         pub fn close(&self) {
@@ -97,6 +129,68 @@ mod tests {
         service.close();
         assert_eq!(service.state(), BackendState::Closed);
         assert_eq!(to_value(service.list_projects()).unwrap(), unavailable);
+    }
+
+    #[test]
+    fn open_folder_selects_only_the_named_primary_and_leaks_no_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().canonicalize().unwrap();
+        let config = home.join("settings.json");
+        let loc = ConfigLocation::from_parts(
+            home.clone(),
+            home.clone(),
+            Some(config.clone().into_os_string()),
+            None,
+        )
+        .unwrap();
+        let service = EmbeddedBackend::start(Some(loc));
+        let folder = home.join("Folder with spaces");
+        let secondary = home.join("never-opened");
+        fs::create_dir(&folder).unwrap();
+        let bytes = json!({"version":7,"workspaces":{"Demo":{"path":folder,"sourcePaths":[folder,secondary]},"Bad":{"path":config}}}).to_string();
+        fs::write(&config, &bytes).unwrap();
+        let success = service.open_folder_with("Demo", |actual| {
+            assert_eq!(actual, folder);
+            Ok(())
+        });
+        assert_eq!(to_value(success).unwrap(), json!({"state":"opened"}));
+        for alias in [
+            "Other",
+            "demo",
+            "source:2",
+            "../Demo",
+            folder.to_str().unwrap(),
+        ] {
+            assert_eq!(
+                service.open_folder_with(alias, |_| panic!("ungranted folder")),
+                ProjectFolderResult::NotFound
+            );
+        }
+        assert_eq!(
+            service.open_folder_with("Bad", |_| panic!("file is not a folder")),
+            ProjectFolderResult::Unavailable
+        );
+        assert_eq!(
+            service.open_folder_with("Demo", |_| Err(std::io::Error::other("private path"))),
+            ProjectFolderResult::Unavailable
+        );
+        assert_eq!(fs::read_to_string(&config).unwrap(), bytes);
+        fs::rename(&config, config.with_extension("bak")).unwrap();
+        assert_eq!(
+            service.open_folder_with("Demo", |_| panic!("backup must not open")),
+            ProjectFolderResult::NotFound
+        );
+        fs::write(&config, "{").unwrap();
+        assert_eq!(
+            service.open_folder_with("Demo", |_| panic!("invalid config")),
+            ProjectFolderResult::Unavailable
+        );
+        service.close();
+        fs::write(&config, &bytes).unwrap();
+        assert_eq!(
+            service.open_folder_with("Demo", |_| panic!("closed service")),
+            ProjectFolderResult::Unavailable
+        );
     }
 
     #[test]

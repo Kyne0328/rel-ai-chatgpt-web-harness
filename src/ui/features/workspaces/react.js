@@ -84,7 +84,8 @@ function NativeConfiguredProjects({ projects }) {
     names.length ? h('ul', { className: 'workspace-grid workspace-grid-detailed', 'aria-label': 'Configured projects' },
       names.map(name => h('li', { key: name, className: 'workspace-card workspace-card-detailed' },
         h('div', { className: 'workspace-card-head' },
-          h('strong', { className: 'workspace-identity', 'data-relai-project-name': '' }, name)
+          h('strong', { className: 'workspace-identity', 'data-relai-project-name': '' }, name),
+          h(ProjectFolderButton, { alias: name, native: true })
         )
       ))
     ) : !projects.omittedCount ? h('p', { role: 'status', className: 'empty' }, 'No projects are configured.') : null,
@@ -216,21 +217,12 @@ function ProjectFileAccessStatus({ enabled }) {
 }
 
 const WorkspaceCard = memo(function WorkspaceCard({ analytics, analyticsStatus, view, workspace, onEdit, onRepair }) {
-  const [folderBusy, setFolderBusy] = useState(false);
   const [recoveryBusy, setRecoveryBusy] = useState(false);
   const [recoveryMessage, setRecoveryMessage] = useState('');
   const repository = repositorySummary(view.operational);
   const pathParts = splitWorkspacePath(view.path);
   const notices = [];
   if (view.cautionCount > 0) notices.push(`${view.cautionCount} protected configuration change${view.cautionCount === 1 ? '' : 's'} recorded`);
-  const openFolder = async event => {
-    if (folderBusy) return;
-    setFolderBusy(true);
-    const result = await postJson('/api/open-folder', { workspace: view.alias });
-    setFolderBusy(false);
-    if (result?.ok === false) toast(result.error || 'Folder opening is only available in the desktop app.', { variant: 'warn' });
-    event.currentTarget?.focus?.();
-  };
   const verifyRecovery = async () => {
     if (recoveryBusy) return;
     setRecoveryBusy(true);
@@ -282,9 +274,7 @@ const WorkspaceCard = memo(function WorkspaceCard({ analytics, analyticsStatus, 
       h('details', { className: 'workspace-more' },
         h('summary', { 'aria-label': `More actions for ${view.alias}` }, 'More', h(Icon, { name: 'chevronDown', size: 14 })),
         h('div', { className: 'workspace-more-menu' },
-          document.documentElement.dataset.surface === 'desktop' ? h('button', {
-            className: 'secondary', type: 'button', disabled: folderBusy, onClick: event => { void openFolder(event); }
-          }, h(Icon, { name: 'folder', size: 14 }), h('span', null, folderBusy ? 'Opening…' : 'Project folder')) : null,
+          document.documentElement.dataset.surface === 'desktop' ? h(ProjectFolderButton, { alias: view.alias }) : null,
           h('button', { className: 'secondary', type: 'button', onClick: event => onEdit('edit', workspace, event.currentTarget) }, 'Edit project'),
           h('a', { className: 'buttonlike secondary', href: routeHref('usage', { workspace: view.alias }) }, 'Analytics')
         )
@@ -292,6 +282,27 @@ const WorkspaceCard = memo(function WorkspaceCard({ analytics, analyticsStatus, 
     )
   );
 });
+
+// One action, two transports while Electron still ships. A rejected native
+// command must not fall back to an HTTP request with different authority.
+function ProjectFolderButton({ alias, native = false }) {
+  const [busy, setBusy] = useState(false);
+  const open = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const result = native ? await window.relaiNative.openProjectFolder(alias)
+        : await postJson('/api/open-folder', { workspace: alias });
+      if (result?.state !== 'opened') toast(result?.state === 'notFound'
+        ? 'This project is no longer configured.'
+        : 'Could not open the project folder.', { variant: 'warn' });
+    } catch { toast('Could not open the project folder.', { variant: 'warn' }); }
+    finally { setBusy(false); }
+  };
+  return h('button', { className: 'secondary', type: 'button', disabled: busy,
+    'aria-label': `Open project folder for ${alias}`, onClick: () => { void open(); } },
+    h(Icon, { name: 'folder', size: 14 }), h('span', null, busy ? 'Opening…' : 'Project folder'));
+}
 
 function splitWorkspacePath(value) {
   const path = String(value || '');

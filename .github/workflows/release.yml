@@ -140,12 +140,8 @@ jobs:
       - name: Use declared npm
         run: node scripts/ensure-package-manager.mjs
       - uses: ./.github/actions/work-history-toolchain
-      - name: Build source Rust projections
-        run: |
-          npm run build:work-history
-          npm run build:review
-          npm run build:diagnostics
-          npm run build:exact-replace
+      - name: Build canonical desktop runtime
+        run: npm run build:desktop-runtime
       - name: Install project dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Install Electron dependencies
@@ -189,12 +185,8 @@ jobs:
       - name: Use declared npm
         run: node scripts/ensure-package-manager.mjs
       - uses: ./.github/actions/work-history-toolchain
-      - name: Build source Rust projections
-        run: |
-          npm run build:work-history
-          npm run build:review
-          npm run build:diagnostics
-          npm run build:exact-replace
+      - name: Build canonical desktop runtime
+        run: npm run build:desktop-runtime
       - name: Install project dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Install Electron dependencies
@@ -299,12 +291,8 @@ jobs:
       - name: Use declared npm
         run: node scripts/ensure-package-manager.mjs
       - uses: ./.github/actions/work-history-toolchain
-      - name: Build source Rust projections
-        run: |
-          npm run build:work-history
-          npm run build:review
-          npm run build:diagnostics
-          npm run build:exact-replace
+      - name: Build canonical desktop runtime
+        run: npm run build:desktop-runtime
       - name: Install project dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Install Electron dependencies
@@ -405,12 +393,8 @@ jobs:
       - name: Use declared npm
         run: node scripts/ensure-package-manager.mjs
       - uses: ./.github/actions/work-history-toolchain
-      - name: Build source Rust projections
-        run: |
-          npm run build:work-history
-          npm run build:review
-          npm run build:diagnostics
-          npm run build:exact-replace
+      - name: Build canonical desktop runtime
+        run: npm run build:desktop-runtime
       - name: Install project dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Install Electron dependencies

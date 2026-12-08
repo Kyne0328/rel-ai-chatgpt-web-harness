@@ -20,13 +20,6 @@ export interface WorkspacePathPreflight {
   findings: WorkspacePreflightFinding[];
 }
 
-export function resolveWorkspaceFolder(workspaceAlias: string): string {
-  const config = readConfig();
-  const workspace = config.workspaces?.[workspaceAlias];
-  if (!workspace?.path) throw new Error(`Unknown workspace: ${workspaceAlias}`);
-  return workspace.path;
-}
-
 export async function controlDashboardTask(action: 'stop' | 'cancel' | 'goal_stop', workId: string, operationId = ''): Promise<Record<string, unknown>> {
   const taskId = String(workId || '').trim();
   if (!taskId) throw new Error('work_id is required');

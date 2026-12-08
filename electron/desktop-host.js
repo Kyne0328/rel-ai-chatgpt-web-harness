@@ -260,7 +260,6 @@ async function createDesktopHost(options = {}) {
     }, { allow: configuredProcessEnvironmentAllow() }),
     nativeHandlers: {
       pickFolder: () => dashboardWindowManager.pickFolder(),
-      openFolder: payload => dashboardWindowManager.openFolder(payload.path),
       clearRuntimeLogs: () => runtimeLogs.clear(),
       desktopOperation: payload => desktopOsOperations.run(payload),
       browserPreview: async (_payload, operationOptions) => {

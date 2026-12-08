@@ -118,34 +118,22 @@ fn line_item(data: &[u8], start: Option<u64>, end: Option<u64>, budget: usize) -
     // Count only LF. It cannot be part of a multibyte sequence, so decoding
     // exactly the selected raw range matches decoding before slicing in JS.
     let first = start.unwrap_or(1);
-    let mut count = u64::from(!data.is_empty());
-    let (mut from, mut to) = (0, data.len());
-    for (i, &b) in data.iter().enumerate() {
-        if b != b'\n' {
-            continue;
-        }
-        count += 1;
-        if count == first {
-            from = i + 1;
-        }
-        if end.is_some_and(|n| n + 1 == count) {
-            to = i + 1;
-        }
-    }
-    let last = end.unwrap_or(count).min(count);
-    let raw = if first > last { &[] } else { &data[from..to] };
+    let selected = relai_ordinary_read::selection::scan(data, 0, first, end, usize::MAX);
+    let count = selected.lines;
+    let last = relai_ordinary_read::selection::displayed_end(first, end, count);
+    let raw = &data[selected.from..selected.from + selected.len];
     let decoded = String::from_utf8_lossy(raw);
     let truncated = decoded.len() > budget;
     let content = if truncated {
         // Node clips valid re-encoded UTF-8, decodes lossily, then removes
         // *all* trailing U+FFFD, including genuine replacements at the edge.
-        decoded[..decoded.floor_char_boundary(budget)].trim_end_matches('\u{fffd}')
+        relai_ordinary_read::selection::trim_utf8(&decoded[..decoded.floor_char_boundary(budget)])
     } else {
         decoded.as_ref()
     };
     let mut item = json!({"lineCount":count,"returnedBytes":content.len(),"truncated":truncated,"content":content});
     if start.is_some() {
-        item["lineRange"] = json!({"startLine":first,"endLine":if first>last { first-1 } else { last },"totalLines":count});
+        item["lineRange"] = json!({"startLine":first,"endLine":last,"totalLines":count});
     }
     if truncated {
         item["hint"] = json!(format!(

@@ -28,7 +28,7 @@ try {
   for (const crate of ['relai-work-history', 'relai-work-history-wasm',
     'relai-review-presentation', 'relai-review-presentation-wasm',
     'relai-diagnostics-presentation', 'relai-diagnostics-presentation-wasm',
-    'relai-exact-replace', 'relai-exact-replace-wasm']) {
+    'relai-exact-replace', 'relai-exact-replace-wasm', 'relai-ordinary-read', 'relai-read-selection-wasm']) {
     const inputs = ['Cargo.toml', 'Cargo.lock', 'src', ...(crate.endsWith('-wasm') ? ['build.rs'] : [])];
     for (const input of inputs) fs.cpSync(new URL(`../crates/${crate}/${input}`, import.meta.url),
       path.join(source, 'crates', crate, input), { recursive: true });
@@ -38,15 +38,20 @@ try {
   put('bin/relai-native/git-review/project.wasm', 'not the compiled review module');
   put('bin/relai-native/diagnostics/project.wasm', 'not the compiled diagnostics module');
   put('bin/relai-native/exact-replace/project.wasm', 'not the compiled replace module');
+  put('bin/relai-native/dashboard-placement/project.wasm', 'desktop only');
+  put('bin/relai-native/tunnel-recovery/project.wasm', 'desktop only');
+  put('bin/relai-native/desktop-backend/relai-mcp', 'desktop only');
+  put('bin/relai-native/read-selection/project.wasm', 'not the compiled selection module');
   const ordinary = packPlugin({ rootDir: source, destination: path.join(temp, 'ordinary') });
   assert.equal(ordinary.nativeRead, undefined);
   for (const receipt of [ordinary.workHistoryWasm, ordinary.reviewPresentationWasm, ordinary.diagnosticsPresentationWasm,
-    ordinary.exactReplaceWasm]) {
+    ordinary.exactReplaceWasm, ordinary.readSelectionWasm]) {
     assert.equal(receipt.abiVersion, 1);
     assert.match(receipt.sha256, /^[a-f0-9]{64}$/);
     assert.equal(ordinary.files.filter(f => f.path === receipt.assetPath && f.size === receipt.size).length, 1);
   }
   assert.equal(ordinary.files.filter(entry => entry.path.startsWith(archivedPath)).length, 0);
+  assert.equal(ordinary.files.some(entry => /^bin\/relai-native\/(?:dashboard-placement|tunnel-recovery|desktop-backend)\//u.test(entry.path)), false);
   verifyPackedReadSidecar(ordinary.artifactPath, null);
 
   fs.unlinkSync(path.join(source, 'bin/relai-native/work-history/project.wasm'));
@@ -74,6 +79,12 @@ try {
   assert.throws(() => packPlugin({ rootDir: source, destination: path.join(temp, 'missing-exact-replace') }),
     /Required Exact Replace module missing from npm archive/);
   assert.equal(fs.existsSync(path.join(temp, 'missing-exact-replace')), false);
+  put('package.json', JSON.stringify({ ...JSON.parse(manifest),
+    files: ['bin/rel-ai-mcp.js', ...[ordinary.workHistoryWasm, ordinary.reviewPresentationWasm,
+      ordinary.diagnosticsPresentationWasm, ordinary.exactReplaceWasm].map(item => item.assetPath)] }));
+  assert.throws(() => packPlugin({ rootDir: source, destination: path.join(temp, 'missing-selection') }),
+    /Required Read Selection module missing from npm archive/);
+  assert.equal(fs.existsSync(path.join(temp, 'missing-selection')), false);
   put('package.json', manifest);
 
   put(`${archivedPath}/${name}`, 'not a trusted built native artifact');
