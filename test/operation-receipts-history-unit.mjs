@@ -29,11 +29,11 @@ let db;
 try {
   await testBoundedResultWaits();
   let executions = 0;
-  const first = startFallbackExecution({ config, scopeId: 'authorized-workspace-fixture', noticeScope: scope, workspace: 'app', tool: 'relai_edit', signature: 'mutation-one', run: async () => { executions += 1; return toolResult({ ok: true, changed: true, stdout: '🐱'.repeat(1000) }, false); } });
+  const first = await admitAfterRecovery({ config, scopeId: 'authorized-workspace-fixture', noticeScope: scope, workspace: 'app', tool: 'relai_edit', signature: 'mutation-one', run: async () => { executions += 1; return toolResult({ ok: true, changed: true, stdout: '🐱'.repeat(1000) }, false); } });
   await first.record.promise;
   // Simulate a lost terminal HTTP response. The same signature reuses the
   // unacknowledged result, and explicit operation retrieval never invokes run.
-  const retry = startFallbackExecution({ config, scopeId: 'authorized-workspace-fixture', noticeScope: scope, workspace: 'app', tool: 'relai_edit', signature: 'mutation-one', run: async () => { executions += 1; return toolResult({ ok: true }, false); } });
+  const retry = await admitAfterRecovery({ config, scopeId: 'authorized-workspace-fixture', noticeScope: scope, workspace: 'app', tool: 'relai_edit', signature: 'mutation-one', run: async () => { executions += 1; return toolResult({ ok: true }, false); } });
   assert.equal(retry.reused, true);
   assert.equal(retry.record.operationId, first.record.operationId);
   assert.equal(executions, 1);
@@ -51,14 +51,14 @@ try {
   const missing = await relaiStatus(config, { workspace: 'app', operationId: 'fallback_000000000000000000000000' }, { connector: true, principal });
   assert.equal(missing.errorCode, 'OPERATION_NOT_FOUND');
 
-  const liveDiff = startFallbackExecution({ config, scopeId: 'live-diff-fixture', noticeScope: scope, workspace: 'app', tool: 'relai_edit', signature: 'live-diff', run: async () => toolResult({ ok: true, diff: 'x'.repeat(4000) }, false) });
+  const liveDiff = await admitAfterRecovery({ config, scopeId: 'live-diff-fixture', noticeScope: scope, workspace: 'app', tool: 'relai_edit', signature: 'live-diff', run: async () => toolResult({ ok: true, diff: 'x'.repeat(4000) }, false) });
   await liveDiff.record.promise;
   const smallLive = await relaiStatus(config, { workspace: 'app', operationId: liveDiff.record.operationId, maxResponseBytes: 2048 }, { connector: true, principal });
   assert.doesNotMatch(smallLive.nextAction || '', /cannot restore omitted data/, 'disk compaction must not imply that a still-live complete result is irrecoverable');
   const largeLive = await relaiStatus(config, { workspace: 'app', operationId: liveDiff.record.operationId, maxResponseBytes: 10000 }, { connector: true, principal });
   assert.equal(largeLive.backgroundOperation.result.diff.length, 4000);
   assert.equal(largeLive.backgroundOperation.resultSource, 'live');
-  const retainedDiff = startFallbackExecution({ config, scopeId: 'compacted-diff-fixture', noticeScope: scope, workspace: 'app', tool: 'relai_edit', signature: 'compacted-diff', run: async () => toolResult({ ok: true, diff: 'x'.repeat(1500) }, false) });
+  const retainedDiff = await admitAfterRecovery({ config, scopeId: 'compacted-diff-fixture', noticeScope: scope, workspace: 'app', tool: 'relai_edit', signature: 'compacted-diff', run: async () => toolResult({ ok: true, diff: 'x'.repeat(1500) }, false) });
   await retainedDiff.record.promise;
   resetFallbackExecutions();
   const partial = fallbackExecutionStatus(retainedDiff.record.operationId, { config, noticeScope: scope, workspace: 'app' });
@@ -70,7 +70,7 @@ try {
 
   const noticeRecords = [];
   for (let i = 0; i < 16; i += 1) {
-    const notice = startFallbackExecution({ config, scopeId: 'notice-fixture', noticeScope: scope, workspace: 'app', tool: 'relai_edit', signature: `notice-${i}`, run: async () => toolResult({ ok: true, summary: '🐱'.repeat(1000) }, false) });
+    const notice = await admitAfterRecovery({ config, scopeId: 'notice-fixture', noticeScope: scope, workspace: 'app', tool: 'relai_edit', signature: `notice-${i}`, run: async () => toolResult({ ok: true, summary: '🐱'.repeat(1000) }, false) });
     enableFallbackCompletionNotice(config, notice.record);
     await notice.record.promise;
     noticeRecords.push(notice.record);
@@ -87,7 +87,7 @@ try {
   assert.ok(remainingNotices.every(item => !sentIds.has(item.operationId)));
   const omittedRecord = noticeRecords.find(item => !sentIds.has(item.operationId));
   assert.ok(omittedRecord, 'minimum-budget fixture omits at least one notice');
-  const noticeRetry = startFallbackExecution({ config, scopeId: 'notice-fixture', noticeScope: scope, workspace: 'app', tool: 'relai_edit', signature: omittedRecord.signature, run: async () => { throw new Error('An unseen terminal result must not rerun its mutation'); } });
+  const noticeRetry = await admitAfterRecovery({ config, scopeId: 'notice-fixture', noticeScope: scope, workspace: 'app', tool: 'relai_edit', signature: omittedRecord.signature, run: async () => { throw new Error('An unseen terminal result must not rerun its mutation'); } });
   assert.equal(noticeRetry.reused, true, 'omitted notices must retain unacknowledged terminal replay protection');
 
   db = openStateDatabase(config);
@@ -119,19 +119,31 @@ try {
 }
 console.log('Retained operation retrieval, lost-response retry, history scoping and pagination checks passed.');
 
+// A direct fixture caller, like the real transport, must wait for the owner's
+// pre-admission replay check. Never retry a running, failed, or ambiguous command.
+async function admitAfterRecovery(options) {
+  try { return startFallbackExecution(options); }
+  catch (error) {
+    if (error?.code !== 'FALLBACK_RECOVERY_UNAVAILABLE' || error.executed !== false ||
+      error.retryable !== true || !(error.recoveryPromise instanceof Promise)) throw error;
+    await error.recoveryPromise;
+    return startFallbackExecution(options); // one new admission, only after proof
+  }
+}
+
 async function testBoundedResultWaits() {
   const context = { connector: true, principal, backgroundStatusMode: true };
   const options = { config, noticeScope: scope, workspace: 'app' };
   let sequence = 0;
-  function pending() {
+  async function pending() {
     let release;
     let runs = 0;
     const gate = new Promise(resolve => { release = resolve; });
-    const operation = startFallbackExecution({ ...options, scopeId: `result-wait-${++sequence}`, tool: 'relai_exec', signature: `wait-${sequence}`,
+    const operation = await admitAfterRecovery({ ...options, scopeId: `result-wait-${++sequence}`, tool: 'relai_exec', signature: `wait-${sequence}`,
       run: async () => { runs++; await gate; return toolResult({ ok: true, marker: 'original-result' }, false); } });
     return { ...operation, release, runs: () => runs };
   }
-  const operation = pending();
+  const operation = await pending();
   const args = { workspace: 'app', operationId: operation.record.operationId };
   const waiting = HANDLERS.operationResult(config, args, context);
   const status = await relaiStatus(config, args, context);
@@ -150,7 +162,7 @@ async function testBoundedResultWaits() {
   assert.equal(completed.backgroundOperation.operationId, args.operationId);
   assert.equal(operation.runs(), 1, 'result wait must not execute the command again');
 
-  const held = pending();
+  const held = await pending();
   const shortWait = await waitForFallbackExecution(held.record.operationId, { ...options, waitMs: 15 });
   assert.equal(shortWait.status, 'running');
   assert.equal(held.record.controller.signal.aborted, false, 'wait timeout must not cancel background work');
@@ -179,9 +191,10 @@ async function testBoundedResultWaits() {
   held.release();
   assert.equal((await cancelledWait).status, 'cancelled', 'operation cancellation wakes result retrieval');
 
-  const occupied = Array.from({ length: 4 }, pending);
+  const occupied = [];
+  for (let i = 0; i < 4; i++) occupied.push(await pending());
   const waiters = occupied.map(item => waitForFallbackExecution(item.record.operationId, options));
-  const excess = pending();
+  const excess = await pending();
   assert.equal((await waitForFallbackExecution(excess.record.operationId, { ...options, signal: AbortSignal.timeout(100) })).status, 'running',
     'excess result waits return a receipt without occupying another tunnel slot');
   occupied.forEach(item => item.release());
@@ -190,12 +203,12 @@ async function testBoundedResultWaits() {
   excess.release();
   assert.equal((await freshWait).status, 'completed', 'settlement, timeouts and aborts release waiter admission');
 
-  const failed = startFallbackExecution({ ...options, scopeId: 'failed-result-wait', tool: 'relai_exec', signature: 'failed-wait', run: async () => { throw new Error('fixture command failed'); } });
+  const failed = await admitAfterRecovery({ ...options, scopeId: 'failed-result-wait', tool: 'relai_exec', signature: 'failed-wait', run: async () => { throw new Error('fixture command failed'); } });
   const failure = await waitForFallbackExecution(failed.record.operationId, options);
   assert.equal(failure.status, 'failed');
   assert.match(failure.error, /fixture command failed/);
 
-  const polling = pending();
+  const polling = await pending();
   const started = polling.record.startedAtMs;
   const initial = fallbackExecutionStatus(polling.record.operationId, { now: () => started + 2000 });
   const older = fallbackExecutionStatus(polling.record.operationId, { now: () => started + 180000 });
