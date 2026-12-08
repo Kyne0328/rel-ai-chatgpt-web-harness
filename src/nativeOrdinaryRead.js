@@ -241,13 +241,14 @@ function runHelper(helper, source, request, signal, deadline, replayData = null)
     const timeout = deadline > 0 ? Math.min(MAX_MS, deadline - Date.now()) : MAX_MS;
     if (timeout <= 0) return reject(generic());
     // Address the parent-owned pinned ELF without inheriting its fd. Only
-    // the admitted file is explicitly inherited, at its agreed fd 3.
+    // admitted files are inherited, in request order starting at fd 3.
+    const inputs = replayData ? ['pipe'] : (Array.isArray(source) ? source : [source]).map(file => file.fd);
     const exec = `/proc/${process.pid}/fd/${helper.fd}`;
     const child = spawn(exec, [], {
-      cwd: '/', env: {}, shell: false, stdio: ['pipe', 'pipe', 'pipe', replayData ? 'pipe' : source.fd]
+      cwd: '/', env: {}, shell: false, stdio: ['pipe', 'pipe', 'pipe', ...inputs]
     });
     let failed = false, stdoutBytes = 0;
-    const limit = request.mode === 'retainedOutput' ? MAX_RETAINED_REPLY
+    const limit = request.mode === 'ordinaryBatch' ? 1024 * 1024 : request.mode === 'retainedOutput' ? MAX_RETAINED_REPLY
       : request.mode === 'artifact' && request.action === 'read' ? 4 * Math.ceil(request.bytes / 3) + 256 : MAX_OUTPUT;
     const chunks = [];
     const stop = () => {
@@ -287,41 +288,54 @@ function runHelper(helper, source, request, signal, deadline, replayData = null)
 // Return the canonical action's payload unchanged. Only validate its binding
 // to THIS admitted descriptor and bounded request; never construct guidance,
 // file items or success envelopes from fragments in the transport.
-function admittedResult(parcel, workspace, shape, stat, guidanceMode) {
+function nativeReadEnvelope(parcel) {
   if (!exactFields(parcel, ['version', 'result']) || parcel.version !== VERSION) throw generic();
   const result = parcel.result;
   if (!exactFields(result, ['content', 'structuredContent', 'isError'])
     || !Array.isArray(result.content) || result.content.length !== 1
     || !exactFields(result.content[0], ['type', 'text']) || result.content[0].type !== 'text'
     || typeof result.content[0].text !== 'string') throw generic();
-  const r = result.structuredContent;
+  return result;
+}
+
+function admittedResult(parcel, workspace, shape, stat, guidanceMode) {
+  const result = nativeReadEnvelope(parcel), r = result.structuredContent;
   const base = ['ok','workspace','items','skipped','requestedCount','returnedCount'];
   if (r?.workspace !== workspace || r.requestedCount !== 1 || !Array.isArray(r.items) || !Array.isArray(r.skipped)) throw generic();
   if (result.isError !== false || r.ok !== true || r.returnedCount !== 1 || r.items.length !== 1 || r.skipped.length) throw generic();
   const item = r.items[0];
+  if (!exactFields(r, item?.truncated ? [...base, 'truncated'] : base)
+    || (item?.truncated && r.truncated !== true)) throw generic();
+  validateOrdinaryItem(item, shape, stat, guidanceMode, false);
+  return r;
+}
+
+function validateOrdinaryItem(item, shape, stat, guidanceMode, lossy) {
   if (!item || typeof item !== 'object' || item.type !== 'file' || item.path !== shape.label) throw generic();
   const fields = ['type','path','sha256','bytes','returnedBytes','lineCount','truncated','content'];
   if (!shape.whole) fields.push('lineRange');
   if (item.truncated === true) fields.push('hint');
   if (guidanceMode === 'full') fields.push('writeGuidance');
   if (guidanceMode === 'compact' && Object.hasOwn(item, 'writeHint')) fields.push('writeHint');
-  if (!exactFields(r, item.truncated ? [...base, 'truncated'] : base)
-    || (item.truncated && (r.truncated !== true || typeof item.hint !== 'string'))
+  if ((item.truncated && typeof item.hint !== 'string')
     || !exactFields(item, fields) || typeof item.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(item.sha256)
     || item.bytes !== Number(stat.size) || !Number.isSafeInteger(item.lineCount) || item.lineCount < 0
     || item.lineCount > item.bytes + 1 || (item.bytes === 0) !== (item.lineCount === 0)
     || !Number.isSafeInteger(item.returnedBytes) || item.returnedBytes < 0 || item.returnedBytes > shape.maxBytes
     || typeof item.truncated !== 'boolean' || typeof item.content !== 'string'
-    || Buffer.byteLength(item.content, 'utf8') !== item.returnedBytes || item.content.includes('\0')
+    || Buffer.byteLength(item.content, 'utf8') !== item.returnedBytes || !item.content.isWellFormed()
+    || (!lossy && item.content.includes('\0'))
     || (guidanceMode === 'full' && (!item.writeGuidance || typeof item.writeGuidance !== 'object' || Array.isArray(item.writeGuidance)))
     || (Object.hasOwn(item, 'writeHint') && typeof item.writeHint !== 'string')) throw generic();
   if (shape.whole) {
-    if (item.truncated || item.returnedBytes !== item.bytes) throw generic();
+    // The released batch reader decodes lossily, so returned text can
+    // exceed the raw file length and even truncate inside an admitted file.
+    if (lossy ? (item.returnedBytes > 3 * item.bytes || (!item.truncated && item.returnedBytes < item.bytes)
+      || (item.truncated && 3 * item.bytes <= shape.maxBytes)) : (item.truncated || item.returnedBytes !== item.bytes)) throw generic();
   } else if (!exactFields(item.lineRange, ['startLine','endLine','totalLines'])
     || item.lineRange.startLine !== shape.startLine || item.lineRange.totalLines !== item.lineCount
     || item.lineRange.endLine !== (shape.startLine > item.lineCount ? shape.startLine - 1 : Math.min(shape.endLine, item.lineCount))
     || (shape.startLine > item.lineCount && (item.returnedBytes !== 0 || item.truncated))) throw generic();
-  return r;
 }
 
 function sameDirectory(a, b) {
@@ -400,61 +414,80 @@ async function assertCurrentNamespace(workspace, canonicalRoot, rootBefore, root
   assertLive(context);
 }
 
-// The primary-source ordinary-file and artifact routes share descriptor
-// custody, executable pinning and post-use namespace checks. A caller-provided
-// identity is already admitted; subsequent drift may never fall back to JS.
+// Preflight contains no file content reads: ordinaryParts has excluded
+// sensitive prefixes, including any content-dependent path-policy exception.
+function observeOrdinary(canonicalRoot, shape, resolveAdmittedPath, ceiling, identity) {
+  const safe = resolveAdmittedPath(shape.label);
+  const absolute = path.join(canonicalRoot, ...shape.parts);
+  if (!safe.primarySource || safe.sourceNumber !== 1 || safe.relativePath !== shape.label
+    || safe.absolutePath !== absolute || safe.realPath !== absolute) {
+    if (identity) throw generic();
+    return null;
+  }
+  const expected = fs.lstatSync(absolute, statOptions);
+  if (expected.isSymbolicLink() || (identity && !sameFile(expected, identity))) throw generic();
+  if (!regular(expected, ceiling)) {
+    if (identity) throw generic();
+    return null;
+  }
+  return { shape, absolute, expected };
+}
+
 async function withPinnedOrdinarySource(workspace, config, shape, context, resolveAdmittedPath, ceiling, identity, consume) {
-  let root, pinned, source, helper;
-  const dirs = [];
-  let ownsSlot = false;
+  if (startupPackage.state !== 'pinned' || active >= MAX_ACTIVE) throw generic();
+  assertLive(context);
+  const rootPath = fs.realpathSync.native(workspace.path), before = fs.statSync(rootPath, statOptions);
+  const record = observeOrdinary(rootPath, shape, resolveAdmittedPath, ceiling, identity);
+  if (!record) return null;
+  return withPinnedOrdinaryGroup(workspace, config, context, rootPath, before, [record], Boolean(identity) || shape.parts.length > 1,
+    (helper, sources) => consume(helper, sources[0], record.expected));
+}
+
+// One slot, root and trusted ELF per call. Each file and its namespace chain
+// remain pinned through the one child invocation and every final identity check.
+async function withPinnedOrdinaryGroup(workspace, config, context, canonicalRoot, rootBefore, records, checkMount, consume) {
+  if (startupPackage.state !== 'pinned' || active >= MAX_ACTIVE) throw generic();
+  active++;
+  const handles = [], entries = [];
+  let root, helper;
   try {
-    if (startupPackage.state !== 'pinned' || active >= MAX_ACTIVE) throw generic();
     assertLive(context);
-    active++;
-    ownsSlot = true;
-
-    // Re-run the existing configured-source/path gate before handing a
-    // descriptor to Rust. Already-excluded legacy shapes are untouched.
-    const canonicalRoot = fs.realpathSync.native(workspace.path);
-    const rootBefore = fs.statSync(canonicalRoot, statOptions);
-    const safe = resolveAdmittedPath(shape.label);
-    const absolute = path.join(canonicalRoot, ...shape.parts);
-    if (!safe.primarySource || safe.sourceNumber !== 1 || safe.relativePath !== shape.label
-      || safe.absolutePath !== absolute || safe.realPath !== absolute) {
-      if (identity) throw generic();
-      return null;
-    }
-    const expected = fs.lstatSync(absolute, statOptions);
-    if (expected.isSymbolicLink() || (identity && !sameFile(expected, identity))) throw generic();
-    if (!regular(expected, ceiling)) {
-      if (identity) throw generic();
-      return null;
-    }
-
     root = await open(canonicalRoot, PIN | O_DIRECTORY);
     if (!sameDirectory(rootBefore, await root.stat(statOptions))
       || !sameDirectory(rootBefore, await fs.promises.stat(workspace.path, statOptions))) throw generic();
-    const mount = identity || shape.parts.length > 1 ? await mountIdentity(root) : null;
-    const parent = await pinNestedParents(root, dirs, shape.parts, rootBefore, mount, context);
-    const entry = `${PROC_ROOT}/${parent.fd}/${shape.parts.at(-1)}`;
-    // Validate the exact non-link inode without opening an unexpected device or
-    // FIFO. After admission, a path/identity change cannot go to the JS reader.
-    pinned = await open(entry, PIN);
-    const observed = await pinned.stat(statOptions);
-    if (!sameFile(expected, observed)
-      || (mount !== null && (observed.dev !== rootBefore.dev || await mountIdentity(pinned) !== mount))) throw generic();
-    source = await open(`${PROC_ROOT}/${pinned.fd}`, RO);
-    if (!sameFile(observed, await source.stat(statOptions))
-      || (mount !== null && await mountIdentity(source) !== mount)) throw generic();
+    const mount = checkMount ? await mountIdentity(root) : null;
+    for (const { shape, absolute, expected } of records) {
+      const dirs = [];
+      let parent;
+      try { parent = await pinNestedParents(root, dirs, shape.parts, rootBefore, mount, context); }
+      finally { handles.push(...dirs.map(dir => dir.handle)); }
+      const entry = `${PROC_ROOT}/${parent.fd}/${shape.parts.at(-1)}`;
+      const pinned = await open(entry, PIN);
+      handles.push(pinned);
+      const observed = await pinned.stat(statOptions);
+      if (!sameFile(expected, observed)
+        || (mount !== null && (observed.dev !== rootBefore.dev || await mountIdentity(pinned) !== mount))) throw generic();
+      // Reopen only the held regular inode, never the supplied pathname.
+      const source = await open(`${PROC_ROOT}/${pinned.fd}`, RO);
+      handles.push(source);
+      if (!sameFile(observed, await source.stat(statOptions))
+        || (mount !== null && await mountIdentity(source) !== mount)) throw generic();
+      entries.push({ source, dirs, entry, absolute, observed });
+    }
+    async function recheck() {
+      for (const { source, dirs, entry, absolute, observed } of entries) {
+        if (!sameFile(observed, await source.stat(statOptions))) throw generic();
+        await assertCurrentNamespace(workspace, canonicalRoot, rootBefore, root, dirs, entry, absolute, observed, mount, context);
+      }
+    }
     helper = await verifyPackagedHelper(config);
-    await assertCurrentNamespace(workspace, canonicalRoot, rootBefore, root, dirs, entry, absolute, observed, mount, context);
-    const result = await consume(helper, source, observed);
-    if (!sameFile(observed, await source.stat(statOptions))) throw generic();
-    await assertCurrentNamespace(workspace, canonicalRoot, rootBefore, root, dirs, entry, absolute, observed, mount, context);
+    await recheck();
+    const result = await consume(helper, entries.map(item => item.source));
+    await recheck();
     return result;
   } finally {
-    await Promise.allSettled([helper, source, pinned, ...dirs.map(dir => dir.handle), root].filter(Boolean).map(handle => handle.close()));
-    if (ownsSlot) active--;
+    await Promise.allSettled([helper, ...handles, root].filter(Boolean).map(handle => handle.close()));
+    active--;
   }
 }
 
@@ -475,6 +508,81 @@ async function readAdmittedNativeOrdinaryFile(workspace, config, args, request, 
   } catch {
     return { ok: false, workspace: workspace.alias, items: [], skipped: [{ path: shape.label, reason: generic().message }],
       requestedCount: 1, returnedCount: 0, error: 'None of the requested paths could be read. 1 path(s) were skipped.' };
+  }
+}
+
+// Return exactly the action's report: each admitted label must occur once,
+// in the matching ordered list of file successes or binary skips.
+function admittedBatchResult(parcel, workspace, records, guidanceMode) {
+  const result = nativeReadEnvelope(parcel), r = result.structuredContent;
+  if (r?.workspace !== workspace || r.requestedCount !== records.length || !Array.isArray(r.items) || !Array.isArray(r.skipped)
+    || r.returnedCount !== r.items.length || r.items.length + r.skipped.length !== records.length) throw generic();
+  let i = 0, j = 0;
+  for (const { shape, expected } of records) {
+    if (r.items[i]?.path === shape.label) validateOrdinaryItem(r.items[i++], shape, expected, guidanceMode, true);
+    else {
+      const skip = r.skipped[j++];
+      if (!exactFields(skip, ['path', 'reason']) || skip.path !== shape.label || skip.reason !== 'binary-looking file') throw generic();
+    }
+  }
+  const ok = i > 0, truncated = r.items.some(item => item.truncated);
+  const fields = ['ok', 'workspace', 'items', 'skipped', 'requestedCount', 'returnedCount'];
+  if (ok && j) fields.push('partial');
+  if (!ok) fields.push('error');
+  if (truncated) fields.push('truncated');
+  if (!exactFields(r, fields) || i !== r.items.length || j !== r.skipped.length || r.ok !== ok || result.isError !== !ok
+    || (ok && j && r.partial !== true) || (truncated && r.truncated !== true)
+    || (!ok && r.error !== `None of the requested paths could be read. ${j} path(s) were skipped.`)) throw generic();
+  return r;
+}
+
+async function readAdmittedNativeOrdinaryBatch(workspace, config, args, request, lineRanges, context, resolveAdmittedPath) {
+  const paths = request.paths, mode = request.guidanceMode, budget = request.maxBytes;
+  if (!platformSupported || startupPackage.state === 'absent' || !retainedTransport(context) || !displayAlias(workspace.alias)
+    || workspace.directFilesystem || context.workspaceOverride || request.sessionActive || config?.projectAccess?.directFilesystem === true
+    || args.asResource === true || args.outputRef !== undefined || args.skill !== undefined || args.byteOffset !== undefined
+    || args.maxEntries !== undefined || !Array.isArray(paths) || paths.length < 2 || paths.length > 4 || new Set(paths).size !== paths.length
+    || !Array.isArray(lineRanges) || lineRanges.length !== paths.length || !['none','compact','full'].includes(mode)
+    || !Number.isFinite(budget) || budget < 1000) return null;
+  const maxBytes = Math.min(Math.floor(budget), MAX_WHOLE_BYTES);
+  const shapes = [];
+  for (const [i, label] of paths.entries()) {
+    const parts = ordinaryParts(label), range = lineRanges[i];
+    if (!parts) return null;
+    if (range == null) shapes.push({ label, parts, maxBytes, whole: true });
+    else {
+      const { startLine, endLine } = range;
+      if (mode !== 'none' || budget > MAX_WHOLE_BYTES || !Number.isSafeInteger(startLine) || !Number.isSafeInteger(endLine)
+        || startLine < 1 || endLine < startLine || endLine > 10_000_000 || endLine - startLine + 1 > 256) return null;
+      shapes.push({ label, parts, maxBytes, whole: false, startLine, endLine });
+    }
+  }
+  let rootPath, rootBefore;
+  const records = [];
+  try {
+    // Delegate only a complete exact-file batch. An absent, directory, large
+    // or policy-excluded member still needs the original per-entry behavior.
+    rootPath = fs.realpathSync.native(workspace.path);
+    rootBefore = fs.statSync(rootPath, statOptions);
+    for (const shape of shapes) {
+      const ceiling = !shape.whole ? MAX_FILE : budget > MAX_WHOLE_BYTES ? Math.floor(maxBytes / 3) : maxBytes;
+      const record = observeOrdinary(rootPath, shape, resolveAdmittedPath, ceiling, null);
+      if (!record || records.some(other => sameInode(other.expected, record.expected))) return null;
+      records.push(record);
+    }
+  } catch { return null; }
+  try {
+    // Metadata preflight is complete. Any error from here is terminal, even
+    // if another member was stable. Do not reopen a subset in JavaScript.
+    return await withPinnedOrdinaryGroup(workspace, config, context, rootPath, rootBefore, records, true, async (helper, sources) => {
+      const frame = { version: VERSION, mode: 'ordinaryBatch', workspace: workspace.alias, maxBytes, guidanceMode: mode,
+        entries: shapes.map(s => s.whole ? { label: s.label } : { label: s.label, startLine: s.startLine, endLine: s.endLine }) };
+      if (Buffer.byteLength(JSON.stringify(frame)) + 1 > 8192) throw generic();
+      const parcel = await runHelper(helper, sources, frame, context.signal, Number(context.deadlineAtMs) || 0);
+      return admittedBatchResult(parcel, workspace.alias, records, mode);
+    });
+  } catch {
+    throw Error('Native ordinary-file batch read unavailable.');
   }
 }
 
@@ -822,4 +930,4 @@ async function projectNativeWorkSummary(dtoBytes, config, context) {
 
 export { mountIdentity, nativeHttpHealthAvailable, nativeProcessListAvailable, nativeReplayAvailable,
   nativeWorkSummaryAvailable, projectNativeHttpHealth, projectNativeProcessList, projectNativeReplay,
-  projectNativeWorkSummary, readAdmittedNativeArtifact, readAdmittedNativeOrdinaryFile, readAdmittedNativeRetainedOutput, sameDirectory, sameFile };
+  projectNativeWorkSummary, readAdmittedNativeArtifact, readAdmittedNativeOrdinaryBatch, readAdmittedNativeOrdinaryFile, readAdmittedNativeRetainedOutput, sameDirectory, sameFile };

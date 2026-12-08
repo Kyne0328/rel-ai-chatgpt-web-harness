@@ -3,6 +3,7 @@
 //! It does not grant operations, select workspaces, open paths, or connect to services.
 
 mod artifact_protocol;
+mod batch_protocol;
 mod inherited_data;
 mod probe_receipt;
 mod process_list;
@@ -30,7 +31,7 @@ use std::{
 const FD: i32 = 3;
 const VERSION: u8 = 6;
 const REQUEST_CAP: usize = 256;
-// Only the two descriptor-backed actions accept bounded display names in the request.
+// Only explicitly labelled descriptor actions use the larger control budget.
 const LABELLED_REQUEST_CAP: usize = 8192;
 const RESPONSE_CAP: usize = 128 * 1024;
 const MAX_RETURNED: usize = 16 * 1024;
@@ -39,6 +40,7 @@ const MAX_RETURNED: usize = 16 * 1024;
 #[serde(untagged)]
 enum Request {
     Ordinary(#[serde(deserialize_with = "named")] OrdinaryAction),
+    Batch(#[serde(deserialize_with = "named")] batch_protocol::Control),
     Retained(#[serde(deserialize_with = "named")] spill_protocol::Control),
     Artifact(#[serde(deserialize_with = "named")] artifact_protocol::Control),
     Replay(replay::Request),
@@ -108,6 +110,38 @@ fn display_workspace(alias: &str) -> bool {
             '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
 }
 
+// Single and batch modes must admit exactly the same bounded labelled selections.
+fn ordinary_limit(
+    label: &str,
+    start: Option<u64>,
+    end: Option<u64>,
+    guidance: &str,
+    max: usize,
+) -> Option<usize> {
+    if label.len() > 512
+        || label.split('/').count() > 8
+        || !label.split('/').all(|part| {
+            !part.is_empty()
+                && part.len() <= 128
+                && part.as_bytes()[0].is_ascii_alphanumeric()
+                && part
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+        })
+        || !relai_read_action::ordinary_navigation_label(label)
+        || !(1000..=MAX_RETURNED).contains(&max)
+    {
+        return None;
+    }
+    match (start, end, guidance) {
+        (None, None, "none" | "compact" | "full") => Some(max),
+        (Some(s), Some(e), "none") if s > 0 && e >= s && e <= 10_000_000 && e - s < 256 => {
+            Some(relai_read_action::MAX_TEXT_PER_CALL)
+        }
+        _ => None,
+    }
+}
+
 impl OrdinaryAction {
     fn physical_limit(&self) -> Option<usize> {
         let a = &self.arguments;
@@ -115,28 +149,16 @@ impl OrdinaryAction {
             || self.workspace != a.workspace
             || !display_workspace(&self.workspace)
             || self.label != a.paths[0]
-            || self.label.len() > 512
-            || self.label.split('/').count() > 8
-            || !self.label.split('/').all(|part| {
-                !part.is_empty()
-                    && part.len() <= 128
-                    && part.as_bytes()[0].is_ascii_alphanumeric()
-                    && part
-                        .bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-            })
-            || !relai_read_action::ordinary_navigation_label(&self.label)
-            || !(1000..=MAX_RETURNED).contains(&a.max_bytes)
         {
             return None;
         }
-        match (a.start_line, a.end_line, a.guidance_mode.as_str()) {
-            (None, None, "none" | "compact" | "full") => Some(a.max_bytes),
-            (Some(s), Some(e), "none") if s > 0 && e >= s && e <= 10_000_000 && e - s < 256 => {
-                Some(relai_read_action::MAX_TEXT_PER_CALL)
-            }
-            _ => None,
-        }
+        ordinary_limit(
+            &self.label,
+            a.start_line,
+            a.end_line,
+            &a.guidance_mode,
+            a.max_bytes,
+        )
     }
 }
 
@@ -155,6 +177,7 @@ fn request(input: impl Read) -> Option<Request> {
             control.physical_limit()?;
             control.version
         }
+        Request::Batch(control) => control.version_if_well_formed()?,
         Request::Retained(control) => control.version_if_well_formed()?,
         _ if bytes.len() > REQUEST_CAP => return None,
         Request::Artifact(control) => control.version_if_well_formed()?,
@@ -167,14 +190,18 @@ fn request(input: impl Read) -> Option<Request> {
 }
 
 fn admitted_input() -> Option<File> {
+    inherited_readonly(FD)
+}
+
+fn inherited_readonly(fd: i32) -> Option<File> {
     // SAFETY: F_GETFL only observes the designated inherited descriptor.
-    let flags = unsafe { libc::fcntl(FD, libc::F_GETFL) };
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
     if flags < 0 || flags & libc::O_ACCMODE != libc::O_RDONLY || flags & libc::O_PATH != 0 {
         return None;
     }
     // SAFETY: F_GETFL proved this descriptor is open; this single-threaded
     // process takes ownership once and neither opens files nor reassigns FDs.
-    Some(unsafe { File::from_raw_fd(FD) })
+    Some(unsafe { File::from_raw_fd(fd) })
 }
 
 fn ordinary_response(control: OrdinaryAction, file: &File) -> Option<Vec<u8>> {
@@ -193,9 +220,21 @@ fn ordinary_response(control: OrdinaryAction, file: &File) -> Option<Vec<u8>> {
         physical_limit,
     )
     .ok()?;
-    let mut bytes =
-        serde_json::to_vec(&serde_json::json!({"version": VERSION, "result": result})).ok()?;
-    if bytes.len() >= RESPONSE_CAP {
+    ordinary_frame(result, RESPONSE_CAP)
+}
+
+fn ordinary_frame(result: serde_json::Value, cap: usize) -> Option<Vec<u8>> {
+    #[derive(Serialize)]
+    struct Reply {
+        version: u8,
+        result: serde_json::Value,
+    }
+    let mut bytes = serde_json::to_vec(&Reply {
+        version: VERSION,
+        result,
+    })
+    .ok()?;
+    if bytes.len() >= cap {
         return None;
     }
     bytes.push(b'\n');
@@ -208,6 +247,7 @@ fn response() -> Option<Vec<u8>> {
     }
     match request(io::stdin().lock())? {
         Request::Ordinary(control) => ordinary_response(control, &admitted_input()?),
+        Request::Batch(control) => control.response(),
         Request::Retained(control) => control.response(&admitted_input()?),
         Request::Artifact(control) => control.response(&admitted_input()?),
         Request::Replay(control) => replay::response(control),

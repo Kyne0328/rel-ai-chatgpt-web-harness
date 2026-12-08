@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { checkInstalledBatchRead } from './helpers/installed-batch-read.mjs';
 import { checkInstalledArtifactRead } from './helpers/installed-artifact-read.mjs';
 import { checkPackagedHttpSpill } from './helpers/installed-retained-output-http.mjs';
 
@@ -77,10 +78,11 @@ try {
     install, archive, archiveSha, helperSha], root, 90000, { REL_AI_ACCEPTANCE_REPLAY_COVERAGE:'1' }));
   assert.equal(receipt.status, 'pass'); assert.equal(receipt.packageSha256, archiveSha);
   assert.equal(receipt.helperSha256, helperSha); assert.equal(receipt.legacyVerifierCallsChecked, true);
+  receipt.artifactRead = await checkInstalledArtifactRead({install, root, helperSha});
+  receipt.batchRead = await checkInstalledBatchRead({install, root, helperSha});
   // Exercise the same installed artifact through its authenticated loopback
   // HTTP entry point too. This does not start or simulate a live tunnel.
-  receipt.retainedOutputHttp = await checkPackagedHttpSpill(path.join(install, 'node_modules', 'rel-ai-mcp'));
-  receipt.artifactRead = await checkInstalledArtifactRead({install, root, helperSha});
+  receipt.retainedOutputHttp = await checkPackagedHttpSpill(path.join(install, 'node_modules', 'rel-ai-mcp'), {includeBatch:true});
   console.log(JSON.stringify(receipt));
 } finally {
   fs.rmSync(root, { recursive:true, force:true });

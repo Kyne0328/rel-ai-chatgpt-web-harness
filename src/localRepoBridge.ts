@@ -29,7 +29,7 @@ import { discoverRepositoryTopology } from "./workflow/topology.js";
 import { STAGED_WRITE_BYTE_THRESHOLD, STAGED_WRITE_LINE_THRESHOLD, workspaceWriteGuidance, analyzeFileShape, fileWriteGuidance } from "./bridge/writeGuidance.js";
 import { outputSpillOwner, readOutputSpill } from './outputSpill.js';
 import { createArtifactResourceLink } from './artifactResources.js';
-import { readAdmittedNativeOrdinaryFile, readAdmittedNativeRetainedOutput } from './nativeOrdinaryRead.js';
+import { readAdmittedNativeOrdinaryBatch, readAdmittedNativeOrdinaryFile, readAdmittedNativeRetainedOutput } from './nativeOrdinaryRead.js';
 
 type BridgeRecord = Record<string, any>;
 type BridgeConfig = BridgeRecord;
@@ -144,8 +144,12 @@ async function relaiReadAsync(workspace: BridgeWorkspace, config: BridgeConfig, 
     };
   }
   const request = prepareReadRequest(workspace, config, args, context);
-  const native = await readAdmittedNativeOrdinaryFile(workspace, config, args, request, context,
-    (file: string) => resolveWorkspaceSourcePath(workspace, file, { operation: 'read' }));
+  const resolveAdmittedPath = (file: string) => resolveWorkspaceSourcePath(workspace, file, { operation: 'read' });
+  const native = request.paths.length >= 2 && request.paths.length <= 4
+    ? await readAdmittedNativeOrdinaryBatch(workspace, config, args, request,
+      request.paths.map((target, index) => readOptions(request, target, index).lineRange || null),
+      context, resolveAdmittedPath)
+    : await readAdmittedNativeOrdinaryFile(workspace, config, args, request, context, resolveAdmittedPath);
   // An admitted descriptor-backed call has its final Read result. Do not
   // reconstruct it in JavaScript or replay it through the legacy reader.
   if (native !== null) return native;

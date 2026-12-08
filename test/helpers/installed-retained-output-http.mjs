@@ -6,7 +6,7 @@ import { randomBytes } from 'node:crypto';
 import { createHttpMcpSession, postMcp } from './http-mcp.mjs';
 import { startHttpTestServer, stopHttpTestServer } from './http-test-server.mjs';
 
-export async function checkPackagedHttpSpill(packageRoot) {
+export async function checkPackagedHttpSpill(packageRoot, {includeBatch = false} = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-retained-http-'));
   const state = path.join(home, 'state'), project = path.join(home, 'project');
   const configPath = path.join(home, 'config.json'), token = randomBytes(32).toString('hex');
@@ -15,6 +15,10 @@ export async function checkPackagedHttpSpill(packageRoot) {
     for (const dir of [state, project]) fs.mkdirSync(dir, { mode:0o700 });
     const fixture = Buffer.concat([Buffer.alloc(999, 0x61), Buffer.from('😀'), Buffer.from([0xff]), Buffer.from('\r\nfixture tail\r\n')]);
     fs.writeFileSync(path.join(project, 'stdout-fixture.dat'), fixture, {mode:0o600});
+    if (includeBatch) {
+      fs.writeFileSync(path.join(project, 'one.txt'), 'one\r\ntwo 🐝\r\nthree\n', {mode:0o600});
+      fs.writeFileSync(path.join(project, 'two.txt'), 'whole\n', {mode:0o600});
+    }
     fs.writeFileSync(configPath, JSON.stringify({version:7, stateDir:state,
       telemetry:{usageReportingEnabled:false, diagnosticsEnabled:false, endpoint:''},
       workspaces:{acceptance:{path:project,commands:{},testCommands:{}}}}), {mode:0o600});
@@ -41,7 +45,28 @@ export async function checkPackagedHttpSpill(packageRoot) {
     assert.equal(item.nextOffset,1000); assert.equal(item.truncated,true);
     assert.deepEqual(Buffer.from(item.base64,'base64'),fixture.subarray(0,1000));
     assert.equal(launches()-before,1,'the exact installed helper did not own the authenticated response');
-    return {generatedViaInstalledExec:true,byteCursor:true,exactSplitUtf8:true,badBearerDeniedBeforeHelper:true,verifiedHelperDispatches:1};
+    const receipt = {generatedViaInstalledExec:true,byteCursor:true,exactSplitUtf8:true,badBearerDeniedBeforeHelper:true,verifiedHelperDispatches:1};
+    if (includeBatch) {
+      const batchParams = {name:'relai_read',arguments:{workspace:'acceptance',
+        paths:['two.txt','one.txt'],ranges:[{path:'one.txt',startLine:2,endLine:2}],
+        guidanceMode:'none',maxBytes:1000}};
+      const beforeBatch = launches();
+      const rejected = await postMcp(server.base,{id:3,method:'tools/call',params:batchParams,token:'foreign-synthetic'});
+      assert.equal(rejected.response.status,401);
+      assert.equal(launches(),beforeBatch);
+      const reply = await session.request('tools/call',batchParams);
+      assert.equal(reply.response.status,200);
+      const batch = reply.body.result?.structuredContent;
+      assert.equal(reply.body.result?.isError,false,batch?.error);
+      assert.deepEqual(batch.items.map(row => [row.path,row.content,row.lineRange ?? null]), [
+        ['two.txt','whole\n',null],
+        ['one.txt','two 🐝\r\n',{startLine:2,endLine:2,totalLines:4}]
+      ]);
+      assert.deepEqual([batch.requestedCount,batch.returnedCount,batch.skipped],[2,2,undefined]);
+      assert.equal(launches()-beforeBatch,1,'one package-pinned helper owns the complete authenticated batch');
+      receipt.ordinaryBatch = {orderedMixedSelection:true,badBearerDeniedBeforeHelper:true,verifiedHelperDispatches:1};
+    }
+    return receipt;
   } finally {
     if (server) await stopHttpTestServer(server.child);
     fs.rmSync(home,{recursive:true,force:true});

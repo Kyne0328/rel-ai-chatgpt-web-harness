@@ -3,6 +3,7 @@
 //! discovery, process, mutation, connector or serialization transport here.
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 
 pub const MAX_FILE_BYTES: usize = 96 * 1024;
 const MAX_LINE: u64 = 10_000_000;
@@ -60,16 +61,48 @@ pub fn render_bytes(
     end: Option<u64>,
     max_bytes: usize,
 ) -> Result<Receipt, ReadError> {
+    validate_shape(bytes, start, end)?;
+    let text = std::str::from_utf8(bytes).map_err(|_| ReadError::NonText)?;
+    if text.contains('\0') {
+        return Err(ReadError::NonText);
+    }
+    Ok(render_text(bytes, text, start, end, max_bytes))
+}
+
+/// Match the installed host's ordinary-file decoding policy for already
+/// admitted bytes, without changing the strict explicit-grant reader.
+/// Return the decoded text for guidance while retaining the raw byte digest.
+pub fn render_installed_bytes(
+    bytes: &[u8],
+    start: Option<u64>,
+    end: Option<u64>,
+    max_bytes: usize,
+) -> Result<(Receipt, Cow<'_, str>), ReadError> {
+    validate_shape(bytes, start, end)?;
+    if bytes.iter().take(8000).any(|&byte| byte == 0) {
+        return Err(ReadError::NonText);
+    }
+    let text = String::from_utf8_lossy(bytes);
+    Ok((render_text(bytes, &text, start, end, max_bytes), text))
+}
+
+fn validate_shape(bytes: &[u8], start: Option<u64>, end: Option<u64>) -> Result<(), ReadError> {
     if !valid_range(start, end) {
         return Err(ReadError::InvalidWindow);
     }
     if bytes.len() > MAX_FILE_BYTES {
         return Err(ReadError::Unavailable);
     }
-    let text = std::str::from_utf8(bytes).map_err(|_| ReadError::NonText)?;
-    if text.contains('\0') {
-        return Err(ReadError::NonText);
-    }
+    Ok(())
+}
+
+fn render_text(
+    bytes: &[u8],
+    text: &str,
+    start: Option<u64>,
+    end: Option<u64>,
+    max_bytes: usize,
+) -> Receipt {
     let (selected, line_range, line_count) = select_lines(text, start, end);
     let truncated = selected.len() > max_bytes;
     let selected = if truncated {
@@ -83,7 +116,7 @@ pub fn render_bytes(
     } else {
         selected
     };
-    Ok(Receipt {
+    Receipt {
         sha256: format!("{:x}", Sha256::digest(bytes)),
         bytes: bytes.len(),
         returned_bytes: selected.len(),
@@ -91,7 +124,7 @@ pub fn render_bytes(
         truncated,
         line_range,
         content: selected.into(),
-    })
+    }
 }
 
 fn select_lines(
@@ -179,6 +212,39 @@ mod tests {
         let blank = render_bytes(b"", Some(1), Some(1), 0).unwrap();
         assert_eq!(blank.line_range.unwrap().end_line, 0);
         assert_eq!(blank.line_count, 0);
+    }
+
+    #[test]
+    fn installed_text_decodes_lossily_but_hashes_original_bytes() {
+        let data = b"x\xff\r\n\xf0\x9f";
+        let (window, decoded) = render_installed_bytes(data, Some(1), Some(1), 1000).unwrap();
+        assert_eq!(decoded, "x\u{fffd}\r\n\u{fffd}");
+        assert_eq!(window.content, "x\u{fffd}\r\n");
+        assert_eq!(window.returned_bytes, 6);
+        assert_eq!(window.bytes, data.len());
+        assert_eq!(window.sha256, format!("{:x}", Sha256::digest(data)));
+        assert_eq!(window.line_count, 2);
+        let (clipped, _) = render_installed_bytes(data, None, None, 4).unwrap();
+        assert!(clipped.truncated);
+        assert_eq!(clipped.content, "x");
+    }
+
+    #[test]
+    fn installed_binary_cutoff_is_exact_and_strict_mode_is_unchanged() {
+        let mut data = vec![b'x'; 8002];
+        data[7999] = 0;
+        assert_eq!(
+            render_installed_bytes(&data, None, None, data.len()),
+            Err(ReadError::NonText)
+        );
+        data[7999] = b'x';
+        data[8000] = 0;
+        let (receipt, _) = render_installed_bytes(&data, None, None, data.len()).unwrap();
+        assert_eq!(receipt.content.as_bytes(), data);
+        assert_eq!(
+            render_bytes(&data, None, None, data.len()),
+            Err(ReadError::NonText)
+        );
     }
 
     #[test]

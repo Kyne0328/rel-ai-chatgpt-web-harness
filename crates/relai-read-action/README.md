@@ -26,6 +26,14 @@ admission does not retry via the older reader. The scope does not extend to
 HTTP/tunnel ordinary-file calls or to inputs that the package did not
 already admit.
 
+The same Linux x64 package handles admitted batches of two to four distinct
+primary files over stdio and authenticated static-bearer HTTP in one Rust call.
+The host resolves ordered labels under its existing workspace policy, pins
+all eligible descriptors and verifies them again before disclosure. Rust
+returns the full batch, including per-file line selections, order, counts and
+binary skips. Requests outside this bounded file-only shape before admission
+stay on their existing route.
+
 Retained command output uses the same packaged Linux helper for applicable
 requests, but the trusted host must first match the reference to the
 existing Work or workspace-and-principal owner. The Rust action receives a

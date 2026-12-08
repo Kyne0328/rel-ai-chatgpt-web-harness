@@ -22,7 +22,7 @@ mod retained_output;
 #[cfg(target_os = "linux")]
 pub use retained_output::{read_retained_output, RetainedSelection};
 #[cfg(target_os = "linux")]
-pub use descriptor_files::call_descriptor_files;
+pub use descriptor_files::{call_descriptor_files, call_installed_descriptor_batch};
 mod project_skill;
 mod sources;
 #[cfg(target_os = "linux")]
@@ -69,6 +69,14 @@ pub fn render_read_item(
     guidance: ReadHint,
 ) -> Result<(Value, usize, bool), &'static str> {
     let receipt = relai_ordinary_read::render_bytes(bytes, start, end, max).map_err(|_| REFUSED)?;
+    read_item_from_receipt(receipt, path, guidance)
+}
+
+fn read_item_from_receipt(
+    receipt: relai_ordinary_read::Receipt,
+    path: &str,
+    guidance: ReadHint,
+) -> Result<(Value, usize, bool), &'static str> {
     let truncated = receipt.truncated;
     let returned = receipt.returned_bytes;
     let line_count = receipt.line_count;

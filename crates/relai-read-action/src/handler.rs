@@ -661,7 +661,87 @@ pub(crate) fn call(
     })
 }
 
+fn strict_file(
+    bytes: &[u8],
+    path: &str,
+    lines: Lines,
+    max: usize,
+    guidance: Guidance,
+) -> Result<(Value, bool), &'static str> {
+    if bytes.len() > MAX_TEXT_PER_CALL {
+        return Err("unavailable");
+    }
+    if bytes.contains(&0) {
+        return Err("binary-looking file");
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| "unavailable")?;
+    let (mut item, _, clipped) = super::render_read_item(
+        bytes,
+        path,
+        lines.start,
+        lines.end,
+        max,
+        super::ReadHint::Public,
+    )
+    .map_err(|_| "unavailable")?;
+    add_guidance(&mut item, path, text, guidance);
+    Ok((item, clipped))
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn call_installed_files(
+    args: &Map<String, Value>,
+    workspace: &str,
+    granted: &BTreeSet<String>,
+    read: impl FnMut(&str) -> Result<Vec<u8>, &'static str>,
+) -> Result<Value, &'static str> {
+    call_rendered(
+        args,
+        workspace,
+        granted,
+        false,
+        read,
+        None,
+        |_, _| Err(REFUSED),
+        |bytes, path, lines, max, guidance| {
+            let (receipt, text) =
+                relai_ordinary_read::render_installed_bytes(bytes, lines.start, lines.end, max)
+                    .map_err(|e| match e {
+                        relai_ordinary_read::ReadError::NonText => "binary-looking file",
+                        _ => "unavailable",
+                    })?;
+            let (mut item, _, clipped) =
+                super::read_item_from_receipt(receipt, path, super::ReadHint::Public)
+                    .map_err(|_| "unavailable")?;
+            add_guidance(&mut item, path, &text, guidance);
+            Ok((item, clipped))
+        },
+    )
+}
+
 pub(crate) fn call_with_directories(
+    args: &Map<String, Value>,
+    workspace: &str,
+    granted: &BTreeSet<String>,
+    connector: bool,
+    read: impl FnMut(&str) -> Result<Vec<u8>, &'static str>,
+    live_dirs: Option<&BTreeSet<String>>,
+    list: impl FnMut(&str, usize) -> Result<Value, &'static str>,
+) -> Result<Value, &'static str> {
+    call_rendered(
+        args,
+        workspace,
+        granted,
+        connector,
+        read,
+        live_dirs,
+        list,
+        strict_file,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn call_rendered(
     args: &Map<String, Value>,
     workspace: &str,
     granted: &BTreeSet<String>,
@@ -669,6 +749,7 @@ pub(crate) fn call_with_directories(
     mut read: impl FnMut(&str) -> Result<Vec<u8>, &'static str>,
     live_dirs: Option<&BTreeSet<String>>,
     mut list: impl FnMut(&str, usize) -> Result<Value, &'static str>,
+    render: impl Fn(&[u8], &str, Lines, usize, Guidance) -> Result<(Value, bool), &'static str>,
 ) -> Result<Value, &'static str> {
     let Planned {
         requests,
@@ -726,23 +807,7 @@ pub(crate) fn call_with_directories(
         *pending.get_mut(path).expect("validated request path") -= 1;
         let bytes = reads.entry(path).or_insert_with(|| read(path));
         let item = match bytes {
-            Ok(bytes) if bytes.len() > MAX_TEXT_PER_CALL => Err("unavailable"),
-            Ok(bytes) if bytes.contains(&0) => Err("binary-looking file"),
-            Ok(bytes) => std::str::from_utf8(bytes)
-                .map_err(|_| "unavailable")
-                .and_then(|text| {
-                    let (mut item, _, clipped) = super::render_read_item(
-                        bytes,
-                        path,
-                        lines.start,
-                        lines.end,
-                        max_each,
-                        super::ReadHint::Public,
-                    )
-                    .map_err(|_| "unavailable")?;
-                    add_guidance(&mut item, path, text, guidance);
-                    Ok((item, clipped))
-                }),
+            Ok(bytes) => render(bytes, path, lines, max_each, guidance),
             Err(_) => Err("unavailable"),
         };
         match item {
