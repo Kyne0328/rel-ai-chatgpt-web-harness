@@ -2,7 +2,7 @@ import React, { Suspense, lazy, memo, useCallback, useEffect, useLayoutEffect, u
 import './styles.css';
 import { Icon } from '../../components/icons.js';
 import { StatusPill } from '../../components/pill.js';
-import { listNativeProjects, readNativeConfigHealth } from '../../native-config-health.js';
+import { readNativeProjectsSummary, readNativeConfigHealth } from '../../native-config-health.js';
 import { toast } from '../../components/toast.js';
 import { fetchJson, postJson, requestDashboardRefresh } from '../../api.js';
 import { getRouteParams, getWorkspaceFilter, replaceRouteParams, routeHref } from '../../router.js';
@@ -39,7 +39,6 @@ const NATIVE_CONFIG_LABELS = {
 function NativeProjectSummary() {
   const [result, setResult] = useState(null);
   const [projects, setProjects] = useState(null);
-  const [fileAccess, setFileAccess] = useState(null);
   const [generation, setGeneration] = useState(0);
   useEffect(() => {
     let active = true;
@@ -47,12 +46,10 @@ function NativeProjectSummary() {
       const health = await readNativeConfigHealth(window.relaiNative).catch(() => false);
       if (!active) return;
       setResult(health);
-      // These commands share a bounded native reader; issue them in order.
-      const list = await listNativeProjects(window.relaiNative).catch(() => false);
-      if (!active) return;
-      setProjects(list);
-      const privacy = await Promise.resolve().then(() => window.relaiNative.readPrivacyStatus()).catch(() => ({ state: 'unavailable' }));
-      if (active) setFileAccess(privacy?.state === 'ready' ? privacy.projectFileAccess?.state || 'unavailable' : privacy?.state || 'unavailable');
+      // Health also checks runtime paths; the Projects summary reads its own
+      // single, stable config snapshot and never receives Settings details.
+      const list = await readNativeProjectsSummary(window.relaiNative).catch(() => false);
+      if (active) setProjects(list);
     }
     void load();
     return () => { active = false; };
@@ -67,10 +64,10 @@ function NativeProjectSummary() {
         result?.workspaceCount != null ? h('p', null,
           `${result.workspaceCount} configured project${result.workspaceCount === 1 ? '' : 's'}`) : null
       ),
-      h('button', { type: 'button', className: 'secondary compact-button', disabled: projects === null || fileAccess === null,
-        onClick: () => { setResult(null); setProjects(null); setFileAccess(null); setGeneration(value => value + 1); } }, 'Check again')
+      h('button', { type: 'button', className: 'secondary compact-button', disabled: projects === null,
+        onClick: () => { setResult(null); setProjects(null); setGeneration(value => value + 1); } }, 'Check again')
     ),
-    h(ProjectFileAccessStatus, { state: fileAccess }),
+    h(ProjectFileAccessStatus, { state: projects === null ? null : projects?.fileAccess?.state || 'unavailable' }),
     h(NativeConfiguredProjects, { projects }),
     h('p', { className: 'empty' }, 'This view is read-only. Adding and editing projects are not available here yet.')
   );

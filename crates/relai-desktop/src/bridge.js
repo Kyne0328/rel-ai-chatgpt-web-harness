@@ -7,7 +7,7 @@
   Object.defineProperty(window, 'relaiNative', {
     value: Object.freeze({
       readConfigHealth() { return window.__TAURI_INTERNALS__.invoke('desktop_config_health'); },
-      listProjects() { return window.__TAURI_INTERNALS__.invoke('desktop_list_projects'); },
+      readProjectsSummary() { return window.__TAURI_INTERNALS__.invoke('desktop_projects_summary'); },
       openProjectFolder(alias) { return window.__TAURI_INTERNALS__.invoke('desktop_open_project_folder', { alias }); },
       readPrivacyStatus() { return window.__TAURI_INTERNALS__.invoke('desktop_privacy_status'); },
       readGitStatus() { return window.__TAURI_INTERNALS__.invoke('desktop_git_status'); }

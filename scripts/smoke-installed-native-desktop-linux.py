@@ -20,7 +20,7 @@ DRAIN_TIMEOUT_S = 8
 CLOSE_TIMEOUT_S = 15
 PR_SET_CHILD_SUBREAPER = 36
 PROJECT_ALIAS = "RelaiLinuxProjectsProof"
-EXPECTED_TEXT = {"Configuration is healthy.", "1 configured project", PROJECT_ALIAS}
+EXPECTED_TEXT = {"Configuration is healthy.", "1 configured project", PROJECT_ALIAS, "Access outside projects: On"}
 
 
 def match_ui(content):
@@ -350,7 +350,8 @@ def main():
         for leaf in ("run", "config", "data", "state", "cache"):
             (home / leaf).mkdir(mode=0o700)
         config = config_dir / "config.json"
-        fixture = json.dumps({"version": 7, "workspaces": {PROJECT_ALIAS: {"path": str(project)}}})
+        fixture = json.dumps({"version": 7, "workspaces": {PROJECT_ALIAS: {"path": str(project)}},
+                              "projectAccess": {"directFilesystem": True}})
         config.write_text(fixture)
         config.chmod(0o600)
 

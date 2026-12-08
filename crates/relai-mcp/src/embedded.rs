@@ -3,8 +3,9 @@
 mod privacy;
 #[cfg(feature = "desktop-project-folder")]
 mod project_folder;
-pub use crate::workspaces::ProjectList;
+pub use crate::workspaces::ProjectSummary;
 pub use privacy::PrivacyStatus;
+pub(crate) use privacy::ProjectFileAccess;
 #[cfg(feature = "desktop-project-folder")]
 pub use project_folder::ProjectFolderResult;
 
@@ -13,7 +14,7 @@ pub use supported::{BackendState, EmbeddedBackend};
 
 #[cfg(any(unix, windows))]
 mod supported {
-    use super::{PrivacyStatus, ProjectList};
+    use super::{PrivacyStatus, ProjectSummary};
     #[cfg(feature = "desktop-project-folder")]
     use super::{ProjectFolderResult, project_folder};
     use crate::workspaces::configured_projects;
@@ -64,19 +65,19 @@ mod supported {
         /// No request arguments: do not accept paths, workspace selectors, or
         /// an identity from the caller. A change to the primary is visible on
         /// the next request; this owner never caches the file or its contents.
-        pub fn list_projects(&self) -> ProjectList {
+        pub fn project_summary(&self) -> ProjectSummary {
             if self.closing.load(Ordering::Acquire) {
-                return ProjectList::unavailable();
+                return ProjectSummary::unavailable();
             }
             let Ok(source) = self.source.lock() else {
-                return ProjectList::unavailable();
+                return ProjectSummary::unavailable();
             };
             if self.closing.load(Ordering::Acquire) {
-                return ProjectList::unavailable();
+                return ProjectSummary::unavailable();
             }
             source
                 .as_ref()
-                .map_or_else(ProjectList::unavailable, configured_projects)
+                .map_or_else(ProjectSummary::unavailable, configured_projects)
         }
 
         /// Reads only saved choices under the same lifecycle gate as Projects.
@@ -145,12 +146,12 @@ mod tests {
     fn startup_failure_is_redacted_and_close_is_terminal() {
         let service = EmbeddedBackend::start(None);
         assert_eq!(service.state(), BackendState::Unavailable);
-        let unavailable = json!({"state": "unavailable", "names": [], "omittedCount": 0});
-        assert_eq!(to_value(service.list_projects()).unwrap(), unavailable);
+        let unavailable = json!({"state": "unavailable", "fileAccess":{"state":"unavailable"},"names": [], "omittedCount": 0});
+        assert_eq!(to_value(service.project_summary()).unwrap(), unavailable);
         service.close();
         service.close();
         assert_eq!(service.state(), BackendState::Closed);
-        assert_eq!(to_value(service.list_projects()).unwrap(), unavailable);
+        assert_eq!(to_value(service.project_summary()).unwrap(), unavailable);
     }
 
     #[test]
@@ -229,16 +230,16 @@ mod tests {
         )
         .unwrap();
         let service = EmbeddedBackend::start(Some(selected));
-        let view = || to_value(service.list_projects()).unwrap();
+        let view = || to_value(service.project_summary()).unwrap();
         assert_eq!(service.state(), BackendState::Ready);
         assert_eq!(
             view(),
-            json!({"state":"missing","names":[],"omittedCount":0})
+            json!({"state":"missing","fileAccess":{"state":"missing"},"names":[],"omittedCount":0})
         );
         fs::write(&config, "{").unwrap();
         assert_eq!(
             view(),
-            json!({"state":"unavailable","names":[],"omittedCount":0})
+            json!({"state":"unavailable","fileAccess":{"state":"unavailable"},"names":[],"omittedCount":0})
         );
         fs::write(
             &config,
@@ -247,13 +248,13 @@ mod tests {
         .unwrap();
         assert_eq!(
             view(),
-            json!({"state":"ready","names":["Demo"],"omittedCount":0})
+            json!({"state":"ready","fileAccess":{"state":"off"},"names":["Demo"],"omittedCount":0})
         );
         service.close();
         assert_eq!(service.state(), BackendState::Closed);
         assert_eq!(
             view(),
-            json!({"state":"unavailable","names":[],"omittedCount":0})
+            json!({"state":"unavailable","fileAccess":{"state":"unavailable"},"names":[],"omittedCount":0})
         );
     }
 }

@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
+import vm from 'node:vm';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { SettingsView } from '../src/ui/features/settings/react.js';
+import { readNativeProjectsSummary } from '../src/ui/native-config-health.js';
 import { NativePrivacyDetails, readNativePrivacyStatus } from '../src/ui/features/settings/privacy-read-only.js';
 
 // Node's HTML renderer has no CSS module loader. Read the actual dashboard
@@ -16,6 +18,28 @@ const css = registerHooks({ load(url, context, nextLoad) {
 const { createWorkspacesRoute, ProjectFileAccessStatus } = await import('../src/ui/features/workspaces/react.js').finally(() => css.deregister());
 
 const h = React.createElement;
+const summary = {state:'ready', names:['Demo'], omittedCount:0, fileAccess:{state:'on'}};
+const bridgeSource = readFileSync(new URL('../crates/relai-desktop/src/bridge.js', import.meta.url), 'utf8');
+const calls = [];
+function makeBridge(url, subframe = false) {
+  const window = {__TAURI_INTERNALS__:{invoke(name,...args){
+    assert.equal(name, 'desktop_projects_summary');
+    assert.deepEqual(args, []);
+    calls.push(name);
+    return {...summary, path:'/private', computerControl:true};
+  }}};
+  window.top = subframe ? {} : window;
+  vm.runInNewContext(bridgeSource, {window, location: new URL(url)});
+  return window.relaiNative;
+}
+const bridge = makeBridge('tauri://localhost/');
+assert.deepEqual(await readNativeProjectsSummary(bridge), summary);
+assert.equal(typeof bridge.listProjects, 'undefined', 'Retired native list command must not be exposed.');
+assert.deepEqual(calls, ['desktop_projects_summary']);
+assert.equal(makeBridge('https://example.invalid/'), undefined);
+assert.equal(makeBridge('tauri://localhost/', true), undefined);
+await assert.rejects(readNativeProjectsSummary({readProjectsSummary:()=>({...summary,fileAccess:{state:'unknown'}})}));
+
 const ProjectRoute = createWorkspacesRoute(() => ({ config: { projectAccess: { directFilesystem: true } } }));
 globalThis.location = {hash: '#workspaces'};
 assert.match(renderToStaticMarkup(h(ProjectRoute)), /Access outside projects: On/);

@@ -17,7 +17,7 @@ use config_health::{ConfigHealth, ConfigSource};
 use git_status::GitStatus;
 #[cfg(any(unix, windows))]
 use relai_mcp::embedded::EmbeddedBackend;
-use relai_mcp::embedded::{PrivacyStatus, ProjectFolderResult, ProjectList};
+use relai_mcp::embedded::{PrivacyStatus, ProjectFolderResult, ProjectSummary};
 use std::sync::{Arc, Mutex};
 use tauri::webview::{NewWindowResponse, PermissionResponse};
 use tauri::{Manager, State, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
@@ -84,10 +84,10 @@ async fn desktop_config_health(
 }
 
 #[tauri::command]
-async fn desktop_list_projects(
+async fn desktop_projects_summary(
     window: WebviewWindow,
     backend: State<'_, Backend>,
-) -> Result<ProjectList, ()> {
+) -> Result<ProjectSummary, ()> {
     if window.label() != DASHBOARD || !window.url().is_ok_and(|u| dashboard_document(&u)) {
         return Err(());
     }
@@ -97,9 +97,9 @@ async fn desktop_list_projects(
     tauri::async_runtime::spawn_blocking(move || {
         let _reading = busy.try_lock().map_err(|_| ())?;
         #[cfg(any(unix, windows))]
-        return Ok(embedded.list_projects());
+        return Ok(embedded.project_summary());
         #[cfg(not(any(unix, windows)))]
-        Ok(ProjectList::unsupported())
+        Ok(ProjectSummary::unsupported())
     })
     .await
     .map_err(|_| ())?
@@ -190,7 +190,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     builder
         .invoke_handler(tauri::generate_handler![
             desktop_config_health,
-            desktop_list_projects,
+            desktop_projects_summary,
             desktop_open_project_folder,
             desktop_privacy_status,
             desktop_git_status

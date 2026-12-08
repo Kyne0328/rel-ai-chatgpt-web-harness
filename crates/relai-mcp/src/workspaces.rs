@@ -1,5 +1,5 @@
 //! Configured workspace metadata; an exact Read grant filters this catalog.
-use crate::workspace;
+use crate::{embedded::ProjectFileAccess, workspace};
 use serde_json::{Value, json};
 
 pub const URI: &str = "relai://server/workspaces";
@@ -8,8 +8,9 @@ pub const URI: &str = "relai://server/workspaces";
 /// resource below. No path, repo identity, grants or raw error is serializable.
 #[derive(Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ProjectList {
+pub struct ProjectSummary {
     state: ProjectState,
+    file_access: ProjectFileAccess,
     names: Vec<String>,
     omitted_count: usize,
 }
@@ -26,22 +27,23 @@ enum ProjectState {
     Unsupported,
 }
 
-impl ProjectList {
-    fn empty(state: ProjectState) -> Self {
+impl ProjectSummary {
+    fn empty(state: ProjectState, file_access: ProjectFileAccess) -> Self {
         Self {
             state,
+            file_access,
             names: Vec::new(),
             omitted_count: 0,
         }
     }
 
     pub(crate) fn unavailable() -> Self {
-        Self::empty(ProjectState::Unavailable)
+        Self::empty(ProjectState::Unavailable, ProjectFileAccess::Unavailable)
     }
 
     #[cfg(not(any(unix, windows)))]
     pub fn unsupported() -> Self {
-        Self::empty(ProjectState::Unsupported)
+        Self::empty(ProjectState::Unsupported, ProjectFileAccess::Unsupported)
     }
 }
 
@@ -49,15 +51,24 @@ impl ProjectList {
 /// owner-checked primary snapshot, alias rules, sorting and display limit;
 /// do not resolve project roots or reuse the path-bearing wire projection.
 #[cfg(any(unix, windows))]
-pub(crate) fn configured_projects(location: &relai_config_domain::ConfigLocation) -> ProjectList {
-    match location.configured_project_names() {
-        Ok(Some(projects)) => ProjectList {
-            state: ProjectState::Ready,
-            names: projects.names,
-            omitted_count: projects.omitted_count,
-        },
-        Ok(None) => ProjectList::empty(ProjectState::Missing),
-        Err(_) => ProjectList::unavailable(),
+pub(crate) fn configured_projects(
+    location: &relai_config_domain::ConfigLocation,
+) -> ProjectSummary {
+    match location.configured_project_summary() {
+        Ok(Some(summary)) => {
+            let file_access = summary.file_access.into();
+            match summary.catalog {
+                Some(projects) => ProjectSummary {
+                    state: ProjectState::Ready,
+                    names: projects.names,
+                    omitted_count: projects.omitted_count,
+                    file_access,
+                },
+                None => ProjectSummary::empty(ProjectState::Unavailable, file_access),
+            }
+        }
+        Ok(None) => ProjectSummary::empty(ProjectState::Missing, ProjectFileAccess::Missing),
+        Err(_) => ProjectSummary::unavailable(),
     }
 }
 
@@ -154,7 +165,7 @@ mod project_tests {
         let checked = || serde_json::to_value(configured_projects(&location)).unwrap();
         assert_eq!(
             checked(),
-            json!({"state":"missing","names":[],"omittedCount":0})
+            json!({"state":"missing","fileAccess":{"state":"missing"},"names":[],"omittedCount":0})
         );
         assert!(!directory.exists());
 
@@ -162,7 +173,7 @@ mod project_tests {
         fs::write(&path, br#"{"version":7,"workspaces":{}}"#).unwrap();
         assert_eq!(
             checked(),
-            json!({"state":"ready","names":[],"omittedCount":0})
+            json!({"state":"ready","fileAccess":{"state":"off"},"names":[],"omittedCount":0})
         );
 
         let bytes = serde_json::to_vec(&json!({
@@ -176,7 +187,7 @@ mod project_tests {
         fs::write(&path, &bytes).unwrap();
         assert_eq!(
             checked(),
-            json!({"state":"ready","names":["app","Build.Api"],"omittedCount":2})
+            json!({"state":"ready","fileAccess":{"state":"off"},"names":["app","Build.Api"],"omittedCount":2})
         );
         assert_eq!(fs::read(&path).unwrap(), bytes);
         assert!(!root.join("missing-root").exists());
@@ -194,14 +205,22 @@ mod project_tests {
             .collect::<Vec<_>>();
         assert_eq!(
             checked(),
-            json!({"state":"ready","names":expected,"omittedCount":1})
+            json!({"state":"ready","fileAccess":{"state":"off"},"names":expected,"omittedCount":1})
+        );
+
+        // Catalog normalization may fail on an unrelated extension. An
+        // otherwise readable saved project-access choice remains authoritative.
+        fs::write(&path, br#"{"projectAccess":{"directFilesystem":"TRUE"},"extensions":{"sources":[{"unexpected":true}]},"computerControl":{"enabled":true},"telemetry":{"diagnosticsEnabled":true}}"#).unwrap();
+        assert_eq!(
+            checked(),
+            json!({"state":"unavailable","fileAccess":{"state":"on"},"names":[],"omittedCount":0})
         );
 
         fs::write(&path, b"{").unwrap();
         fs::write(directory.join("config.json.bak"), &bytes).unwrap();
         assert_eq!(
             checked(),
-            json!({"state":"unavailable","names":[],"omittedCount":0})
+            json!({"state":"unavailable","fileAccess":{"state":"unavailable"},"names":[],"omittedCount":0})
         );
         assert_eq!(fs::read(&path).unwrap(), b"{");
         #[cfg(unix)]
@@ -210,7 +229,7 @@ mod project_tests {
             std::os::unix::fs::symlink(directory.join("config.json.bak"), &path).unwrap();
             assert_eq!(
                 checked(),
-                json!({"state":"unavailable","names":[],"omittedCount":0})
+                json!({"state":"unavailable","fileAccess":{"state":"unavailable"},"names":[],"omittedCount":0})
             );
         }
     }

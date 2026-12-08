@@ -17,7 +17,7 @@ use std::{
 };
 
 mod doctor;
-pub use doctor::{ConfiguredProjectNames, PrivacyPreferences};
+pub use doctor::{ConfiguredProjectNames, ConfiguredProjectSummary, PrivacyPreferences};
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]

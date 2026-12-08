@@ -11,6 +11,8 @@ use serde::Serialize;
 pub enum PrivacyStatus {
     #[cfg(any(unix, windows))]
     Ready {
+        #[serde(skip)]
+        // Settings consumes explicit choices, not this Electron Projects projection.
         project_file_access: ProjectFileAccess,
         direct_filesystem: Option<bool>,
         computer_control: Option<bool>,
@@ -28,11 +30,7 @@ impl PrivacyStatus {
     pub(crate) fn read(location: Option<&relai_config_domain::ConfigLocation>) -> Self {
         match location.map(|loc| loc.configured_privacy_preferences()) {
             Some(Ok(Some(status))) => Self::Ready {
-                project_file_access: if status.project_file_access {
-                    ProjectFileAccess::On
-                } else {
-                    ProjectFileAccess::Off
-                },
+                project_file_access: ProjectFileAccess::from(status.project_file_access),
                 direct_filesystem: status.direct_filesystem,
                 computer_control: status.computer_control,
                 diagnostic_telemetry: status.diagnostic_telemetry,
@@ -72,6 +70,12 @@ pub enum ProjectFileAccess {
     Unsupported,
 }
 
+impl From<bool> for ProjectFileAccess {
+    fn from(enabled: bool) -> Self {
+        if enabled { Self::On } else { Self::Off }
+    }
+}
+
 #[cfg(all(test, any(unix, windows)))]
 mod tests {
     use super::PrivacyStatus;
@@ -103,7 +107,7 @@ mod tests {
         assert_eq!(
             read(),
             json!({
-                "state":"ready","projectFileAccess":{"state":"on"},"directFilesystem":true,"computerControl":false,"diagnosticTelemetry":false
+                "state":"ready","directFilesystem":true,"computerControl":false,"diagnosticTelemetry":false
             })
         );
         assert_eq!(fs::read_to_string(&file).unwrap(), saved);
@@ -112,7 +116,7 @@ mod tests {
         assert_eq!(
             read(),
             json!({
-                "state":"ready","projectFileAccess":{"state":"off"},"directFilesystem":null,"computerControl":null,"diagnosticTelemetry":null
+                "state":"ready","directFilesystem":null,"computerControl":null,"diagnosticTelemetry":null
             })
         );
         fs::write(&file, br#"{"projectAccess":{"directFilesystem":"TRUE"}}"#).unwrap();

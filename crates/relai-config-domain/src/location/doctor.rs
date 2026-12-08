@@ -104,6 +104,13 @@ pub struct ConfiguredProjectNames {
     pub omitted_count: usize,
 }
 
+/// One stable observation for the Projects page. A malformed workspace map
+/// does not hide a readable saved file-access choice.
+pub struct ConfiguredProjectSummary {
+    pub catalog: Option<ConfiguredProjectNames>,
+    pub file_access: bool,
+}
+
 /// Saved policy choices, not evidence that a runtime feature is active.
 #[derive(Debug, PartialEq, Eq)]
 pub struct PrivacyPreferences {
@@ -184,23 +191,28 @@ impl ConfigLocation {
     /// Reads the same owner-checked, stable primary file as Doctor. Unlike
     /// Doctor this local view returns names, but does not probe project roots
     /// or state paths, fall back to a backup, or create or repair anything.
-    pub fn configured_project_names(&self) -> io::Result<Option<ConfiguredProjectNames>> {
+    pub fn configured_project_summary(&self) -> io::Result<Option<ConfiguredProjectSummary>> {
         let observed = Observation::read(self)?;
         let result = if let Some(raw) = observed.raw()? {
-            let config = self.normalize(raw)?;
-            let configured = config["workspaces"]
-                .as_object()
-                .expect("normalized workspace map");
-            let mut names = configured
-                .keys()
-                .filter(|name| supports_project_display(name))
-                .cloned()
-                .collect::<Vec<_>>();
-            crate::alias_sort(&mut names);
-            names.truncate(MAX_WORKSPACES);
-            Some(ConfiguredProjectNames {
-                omitted_count: configured.len() - names.len(),
-                names,
+            let catalog = self.normalize(raw).ok().map(|config| {
+                let configured = config["workspaces"]
+                    .as_object()
+                    .expect("normalized workspace map");
+                let mut names = configured
+                    .keys()
+                    .filter(|name| supports_project_display(name))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                crate::alias_sort(&mut names);
+                names.truncate(MAX_WORKSPACES);
+                ConfiguredProjectNames {
+                    omitted_count: configured.len() - names.len(),
+                    names,
+                }
+            });
+            Some(ConfiguredProjectSummary {
+                catalog,
+                file_access: crate::config::project_file_access(raw),
             })
         } else {
             None
