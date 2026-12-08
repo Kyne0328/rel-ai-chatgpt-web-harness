@@ -68,8 +68,4 @@ function createContractIpcRegistrar({ ipcMain, BrowserWindow, contract, windowGe
   return { handle, on, guards };
 }
 
-function logIpcFailure(error) {
-  if (process.env.REL_AI_MCP_DEBUG) console.error('[rel-ai-mcp] secured IPC action:', error);
-}
-
-export { MAX_CLIPBOARD_TEXT_BYTES, createContractIpcRegistrar, createWindowGuards, logIpcFailure };
+export { MAX_CLIPBOARD_TEXT_BYTES, createContractIpcRegistrar, createWindowGuards };

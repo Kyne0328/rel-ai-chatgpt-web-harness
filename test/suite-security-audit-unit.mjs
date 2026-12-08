@@ -202,7 +202,6 @@ async function case_ipc_security_unit() {
   const other = { id: 'other' };
   const calls = [];
   let clipboardText = '';
-  let stopCalls = 0;
   let restartCalls = 0;
   let relaunchCalls = 0;
   let quitCalls = 0;
@@ -220,12 +219,10 @@ async function case_ipc_security_unit() {
     getRecoveryConfig: () => ({ ok: true }),
     openRecoverySetup: () => ({ ok: true }),
     startServer: () => ({ ok: true, started: true }),
-    stopServer: () => { stopCalls += 1; return { ok: true }; },
     launchConfiguredDesktop: async options => { calls.push(['launch', options]); return { serverRunning: true }; },
     restartConnection: async () => { restartCalls += 1; return { serverRunning: true, tunnelStatus: 'running' }; },
     relaunchApplication: async () => { relaunchCalls += 1; return { ok: true }; },
     quitApplication: async () => { quitCalls += 1; return { ok: true }; },
-    openSettingsWindow: () => ({ ok: true }),
     openDashboardWindow: routeHash => { calls.push(['openDashboard', routeHash || '']); return { ok: true }; },
     getDesktopSettings: () => ({ ok: true }),
     saveDesktopSettings: settings => ({ ok: true, settings }),
@@ -235,7 +232,7 @@ async function case_ipc_security_unit() {
     getCurrentStatus: () => ({ serverRunning: true }),
     getDashboardWindowState: () => ({ platform: 'win32', customTitleBar: true }),
     minimizeDashboardWindow: () => ({ minimized: true }), toggleDashboardMaximize: () => ({ maximized: true }), requestDashboardClose: () => ({ ok: true }),
-    getNotificationsEnabled: () => true, setNotificationsEnabled: enabled => enabled,
+    setNotificationsEnabled: enabled => enabled,
     getNotificationPreferences: () => ({}), updateNotificationPreferences: patch => patch,
     exportDiagnosticState: report => ({ ok: true, report }), openDiagnosticsFolder: () => ({ ok: true }),
     getTaskCodeWorkspace: payload => ({ ok: true, payload }),
@@ -325,12 +322,7 @@ async function case_ipc_security_unit() {
   assert.equal(restartCalls, 1);
   assert.equal(relaunchCalls, 1);
   assert.equal(quitCalls, 1);
-  listeners.get('desktop:stop-service')(eventFor(other));
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(stopCalls, 0);
-  listeners.get('desktop:stop-service')(eventFor(dashboard));
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(stopCalls, 1);
+  assert.equal(listeners.has('desktop:stop-service'), false, 'the renderer cannot stop the service independently of the app');
   console.log('IPC secure tunnel boundary tests passed.');
 }
 await case_ipc_security_unit();

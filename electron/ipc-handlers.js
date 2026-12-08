@@ -1,4 +1,4 @@
-import { MAX_CLIPBOARD_TEXT_BYTES, createContractIpcRegistrar, logIpcFailure } from './ipc-security.js';
+import { MAX_CLIPBOARD_TEXT_BYTES, createContractIpcRegistrar } from './ipc-security.js';
 import { importResourceModule } from './resource-path.js';
 import { registerAnalyticsIpc, registerBrowserSurfaceIpc, registerDesktopSettingsIpc, registerDiagnosticsIpc, registerLocalDataIpc, registerUpdaterIpc } from './ipc-handlers-dashboard.js';
 import { registerCodeWorkspaceIpc } from './ipc-handlers-code.js';
@@ -43,7 +43,6 @@ function registerIpcHandlers(deps) {
   registerServiceIpc({
     ipc,
     channels: DESKTOP_IPC,
-    stopServer: deps.stopServer,
     restartConnection: deps.restartConnection,
     relaunchApplication: deps.relaunchApplication,
     logoutApplication: deps.logoutApplication,
@@ -57,7 +56,6 @@ function registerIpcHandlers(deps) {
     minimizeDashboardWindow: deps.minimizeDashboardWindow,
     toggleDashboardMaximize: deps.toggleDashboardMaximize,
     requestDashboardClose: deps.requestDashboardClose,
-    openSettingsWindow: deps.openSettingsWindow,
     openDashboardWindow: deps.openDashboardWindow
   });
   registerBrowserSurfaceIpc({
@@ -91,7 +89,6 @@ function registerIpcHandlers(deps) {
     setLaunchAtLogin: deps.setLaunchAtLogin,
     setKeepAwake: deps.setKeepAwake,
     setAppPreferences: deps.setAppPreferences,
-    getNotificationsEnabled: deps.getNotificationsEnabled,
     setNotificationsEnabled: deps.setNotificationsEnabled,
     getNotificationPreferences: deps.getNotificationPreferences,
     updateNotificationPreferences: deps.updateNotificationPreferences
@@ -174,23 +171,19 @@ function registerPulseIpc({ ipc, channels, setPulseExpanded }) {
   });
 }
 
-function registerServiceIpc({ ipc, channels, stopServer, restartConnection, relaunchApplication, logoutApplication, quitApplication }) {
+function registerServiceIpc({ ipc, channels, restartConnection, relaunchApplication, logoutApplication, quitApplication }) {
   ipc.handle(channels.DESKTOP_RESTART_CONNECTION, 'Connection retry', () => restartConnection());
   ipc.handle(channels.DESKTOP_RELAUNCH, 'Application restart', () => relaunchApplication());
   ipc.handle(channels.DESKTOP_LOGOUT, 'Application logout', (_event, payload) => logoutApplication(normalizeLogoutPayload(payload)));
   ipc.handle(channels.DESKTOP_QUIT, 'Application quit', () => quitApplication());
-  ipc.on(channels.DESKTOP_STOP_SERVICE, 'Service shutdown', () => {
-    setImmediate(() => Promise.resolve(stopServer()).catch(logIpcFailure));
-  });
 }
 
-function registerDashboardWindowIpc({ ipc, channels, getCurrentStatus, getDashboardWindowState, minimizeDashboardWindow, toggleDashboardMaximize, requestDashboardClose, openSettingsWindow, openDashboardWindow }) {
+function registerDashboardWindowIpc({ ipc, channels, getCurrentStatus, getDashboardWindowState, minimizeDashboardWindow, toggleDashboardMaximize, requestDashboardClose, openDashboardWindow }) {
   ipc.handle(channels.DESKTOP_GET_STATUS, 'Dashboard status', () => getCurrentStatus());
   ipc.handle(channels.DESKTOP_WINDOW_GET_STATE, 'Dashboard window state', () => getDashboardWindowState());
   ipc.handle(channels.DESKTOP_WINDOW_MINIMIZE, 'Dashboard window', () => minimizeDashboardWindow());
   ipc.handle(channels.DESKTOP_WINDOW_TOGGLE_MAXIMIZE, 'Dashboard window', () => toggleDashboardMaximize());
   ipc.handle(channels.DESKTOP_WINDOW_CLOSE, 'Dashboard window', () => requestDashboardClose());
-  ipc.handle(channels.DESKTOP_OPEN_SETTINGS, 'Desktop settings', () => openSettingsWindow());
   ipc.handle(channels.DESKTOP_RELOAD_DASHBOARD, 'Dashboard reload', (_event, routeHash = '') => openDashboardWindow(routeHash, { forceReload: true }));
 }
 

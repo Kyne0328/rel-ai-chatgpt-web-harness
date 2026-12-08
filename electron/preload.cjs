@@ -38,7 +38,6 @@ if (surface === 'dashboard') {
     },
     copyText: text => ipcRenderer.invoke('url:copy', text),
     getPathForFile: file => webUtils.getPathForFile(file),
-    openSettings: () => ipcRenderer.invoke('desktop:open-settings'),
     getSettings: () => ipcRenderer.invoke('desktop:settings:get'),
     saveSettings: settings => ipcRenderer.invoke('desktop:settings:save', settings),
     saveTunnel: connection => ipcRenderer.invoke('desktop:tunnels:save', connection),
@@ -53,7 +52,6 @@ if (surface === 'dashboard') {
     setLaunchAtLogin: enabled => ipcRenderer.invoke('desktop:startup:set', enabled === true),
     setKeepAwake: enabled => ipcRenderer.invoke('desktop:keep-awake:set', enabled === true),
     setAppPreferences: patch => ipcRenderer.invoke('desktop:app-preferences:set', patch),
-    getNotificationsEnabled: () => ipcRenderer.invoke('desktop:notifications:get'),
     setNotificationsEnabled: enabled => ipcRenderer.invoke('desktop:notifications:set', enabled === true),
     getNotificationPreferences: () => ipcRenderer.invoke('desktop:notification-preferences:get'),
     setNotificationPreferences: patch => ipcRenderer.invoke('desktop:notification-preferences:set', patch),
@@ -75,7 +73,6 @@ if (surface === 'dashboard') {
     relaunchApp: () => ipcRenderer.invoke('desktop:relaunch'),
     logout: clearData => ipcRenderer.invoke('desktop:logout', { clearData: clearData === true }),
     quitApp: () => ipcRenderer.invoke('desktop:quit'),
-    stopService: () => ipcRenderer.send('desktop:stop-service'),
     onStatus: callback => subscribe('server:status', callback, 'Status'),
     onWindowState: callback => subscribe('desktop:window-state', callback, 'Window-state'),
     onUpdateStatus: callback => subscribe('desktop:update-status', callback, 'Update-status')

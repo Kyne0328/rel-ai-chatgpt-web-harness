@@ -42,7 +42,6 @@ function registerDesktopSettingsIpc({
   setLaunchAtLogin,
   setKeepAwake,
   setAppPreferences,
-  getNotificationsEnabled,
   setNotificationsEnabled,
   getNotificationPreferences,
   updateNotificationPreferences
@@ -56,7 +55,6 @@ function registerDesktopSettingsIpc({
   ipc.handle(channels.DESKTOP_STARTUP_SET, 'Launch at login', (_event, enabled) => setLaunchAtLogin(enabled));
   ipc.handle(channels.DESKTOP_KEEP_AWAKE_SET, 'Keep awake', (_event, enabled) => setKeepAwake(enabled));
   ipc.handle(channels.DESKTOP_APP_PREFERENCES_SET, 'App preferences', (_event, patch) => setAppPreferences(patch));
-  ipc.handle(channels.DESKTOP_NOTIFICATIONS_GET, 'Desktop notifications', () => ({ ok: true, enabled: getNotificationsEnabled() }));
   ipc.handle(channels.DESKTOP_NOTIFICATIONS_SET, 'Desktop notifications', (_event, enabled) => ({ ok: true, enabled: setNotificationsEnabled(enabled) }));
   ipc.handle(channels.DESKTOP_NOTIFICATION_PREFERENCES_GET, 'Notification preferences', () => ({ ok: true, preferences: getNotificationPreferences() }));
   ipc.handle(channels.DESKTOP_NOTIFICATION_PREFERENCES_SET, 'Notification preferences', (_event, patch) => updateNotificationPreferences(patch));

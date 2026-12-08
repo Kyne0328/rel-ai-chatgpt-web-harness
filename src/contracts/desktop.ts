@@ -105,7 +105,6 @@ export interface DesktopIpcRequestMap {
   'desktop:browser:select-tab': [nativePageId: string];
   'desktop:browser:close-tab': [nativePageId: string];
   'desktop:browser:stop': [];
-  'desktop:open-settings': [];
   'desktop:reload-dashboard': [routeHash?: string];
   'desktop:analytics:local': [month?: string];
   'desktop:settings:get': [];
@@ -117,7 +116,6 @@ export interface DesktopIpcRequestMap {
   'desktop:startup:set': [enabled: boolean];
   'desktop:keep-awake:set': [enabled: boolean];
   'desktop:app-preferences:set': [patch: Record<string, unknown>];
-  'desktop:notifications:get': [];
   'desktop:notifications:set': [enabled: boolean];
   'desktop:notification-preferences:get': [];
   'desktop:notification-preferences:set': [patch: Record<string, unknown>];
@@ -137,7 +135,6 @@ export interface DesktopIpcRequestMap {
   'desktop:code:editors': [];
   'desktop:code:open-ide': [payload: { taskId: string; editorId: string }];
   'url:copy': [text: string];
-  'desktop:stop-service': [];
   'window:fit-content': [size: { width: number; height: number }];
 }
 
@@ -214,7 +211,6 @@ export const DESKTOP_IPC = Object.freeze({
   DESKTOP_GOAL_LOGIN_START: 'desktop:goal:login-start',
   DESKTOP_GOAL_LOGIN_STATUS: 'desktop:goal:login-status',
   DESKTOP_GOAL_LOGIN_SIGN_OUT: 'desktop:goal:login-sign-out',
-  DESKTOP_OPEN_SETTINGS: 'desktop:open-settings',
   DESKTOP_RELOAD_DASHBOARD: 'desktop:reload-dashboard',
   DESKTOP_ANALYTICS_LOCAL: 'desktop:analytics:local',
   DESKTOP_SETTINGS_GET: 'desktop:settings:get',
@@ -226,7 +222,6 @@ export const DESKTOP_IPC = Object.freeze({
   DESKTOP_STARTUP_SET: 'desktop:startup:set',
   DESKTOP_KEEP_AWAKE_SET: 'desktop:keep-awake:set',
   DESKTOP_APP_PREFERENCES_SET: 'desktop:app-preferences:set',
-  DESKTOP_NOTIFICATIONS_GET: 'desktop:notifications:get',
   DESKTOP_NOTIFICATIONS_SET: 'desktop:notifications:set',
   DESKTOP_NOTIFICATION_PREFERENCES_GET: 'desktop:notification-preferences:get',
   DESKTOP_NOTIFICATION_PREFERENCES_SET: 'desktop:notification-preferences:set',
@@ -246,7 +241,6 @@ export const DESKTOP_IPC = Object.freeze({
   DESKTOP_CODE_EDITORS: 'desktop:code:editors',
   DESKTOP_CODE_OPEN_IDE: 'desktop:code:open-ide',
   URL_COPY: 'url:copy',
-  DESKTOP_STOP_SERVICE: 'desktop:stop-service',
   WINDOW_FIT_CONTENT: 'window:fit-content',
   SERVER_STATUS: 'server:status',
   SERVER_LOG: 'server:log',
@@ -296,7 +290,6 @@ export const DESKTOP_IPC_INPUT_CONTRACT = Object.freeze({
   [DESKTOP_IPC.DESKTOP_GOAL_LOGIN_START]: input('handle', ['dashboard'], 'reject'),
   [DESKTOP_IPC.DESKTOP_GOAL_LOGIN_STATUS]: input('handle', ['dashboard'], 'reject'),
   [DESKTOP_IPC.DESKTOP_GOAL_LOGIN_SIGN_OUT]: input('handle', ['dashboard'], 'reject'),
-  [DESKTOP_IPC.DESKTOP_OPEN_SETTINGS]: input('handle', ['dashboard'], 'reject'),
   [DESKTOP_IPC.DESKTOP_RELOAD_DASHBOARD]: input('handle', ['dashboard'], 'reject'),
   [DESKTOP_IPC.DESKTOP_ANALYTICS_LOCAL]: input('handle', ['dashboard'], 'reject'),
   [DESKTOP_IPC.DESKTOP_SETTINGS_GET]: input('handle', ['dashboard'], 'reject'),
@@ -308,7 +301,6 @@ export const DESKTOP_IPC_INPUT_CONTRACT = Object.freeze({
   [DESKTOP_IPC.DESKTOP_STARTUP_SET]: input('handle', ['dashboard'], 'reject'),
   [DESKTOP_IPC.DESKTOP_KEEP_AWAKE_SET]: input('handle', ['dashboard'], 'reject'),
   [DESKTOP_IPC.DESKTOP_APP_PREFERENCES_SET]: input('handle', ['dashboard'], 'reject'),
-  [DESKTOP_IPC.DESKTOP_NOTIFICATIONS_GET]: input('handle', ['dashboard'], 'reject'),
   [DESKTOP_IPC.DESKTOP_NOTIFICATIONS_SET]: input('handle', ['dashboard'], 'reject'),
   [DESKTOP_IPC.DESKTOP_NOTIFICATION_PREFERENCES_GET]: input('handle', ['dashboard'], 'reject'),
   [DESKTOP_IPC.DESKTOP_NOTIFICATION_PREFERENCES_SET]: input('handle', ['dashboard'], 'reject'),
@@ -328,6 +320,5 @@ export const DESKTOP_IPC_INPUT_CONTRACT = Object.freeze({
   [DESKTOP_IPC.DESKTOP_CODE_EDITORS]: input('handle', ['dashboard'], 'reject'),
   [DESKTOP_IPC.DESKTOP_CODE_OPEN_IDE]: input('handle', ['dashboard'], 'reject'),
   [DESKTOP_IPC.URL_COPY]: input('handle', ['wizard', 'dashboard'], 'reject'),
-  [DESKTOP_IPC.DESKTOP_STOP_SERVICE]: input('on', ['dashboard'], 'ignore'),
   [DESKTOP_IPC.WINDOW_FIT_CONTENT]: input('on', ['wizard'], 'ignore')
 }) satisfies DesktopIpcInputContract;
