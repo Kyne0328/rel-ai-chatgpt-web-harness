@@ -68,6 +68,23 @@ fn read_observed(
         return Err(ReadError::InvalidWindow);
     }
 
+    with_observed_bytes(file, file_limit, |bytes| {
+        render_bytes(&bytes, start, end, max_bytes)
+    })
+}
+
+/// Already-admitted regular-file bytes for the canonical batch action. This
+/// neither opens a path nor widens the physical cap. Positional reads do not
+/// consume the owner's cursor. A changed file yields no bytes.
+pub fn read_descriptor_bytes(file: &File, file_limit: usize) -> Result<Vec<u8>, ReadError> {
+    with_observed_bytes(file, file_limit.min(MAX_FILE_BYTES), Ok)
+}
+
+fn with_observed_bytes<T>(
+    file: &File,
+    file_limit: usize,
+    consume: impl FnOnce(Vec<u8>) -> Result<T, ReadError>,
+) -> Result<T, ReadError> {
     // SAFETY: File owns the descriptor for the duration of this borrow.
     let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
     if flags < 0 || flags & libc::O_ACCMODE != libc::O_RDONLY || flags & libc::O_PATH != 0 {
@@ -87,12 +104,12 @@ fn read_observed(
             Err(_) => return Err(ReadError::Unavailable),
         }
     }
-    let receipt = render_bytes(&bytes, start, end, max_bytes)?;
+    let observed = consume(bytes)?;
     let after = file.metadata().map_err(|_| ReadError::Unavailable)?;
     if stamp(&before) != stamp(&after) {
         return Err(ReadError::Unavailable);
     }
-    Ok(receipt)
+    Ok(observed)
 }
 
 #[cfg(test)]

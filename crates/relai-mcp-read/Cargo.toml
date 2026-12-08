@@ -13,7 +13,7 @@ path = "src/main.rs"
 [target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
 libc = "=0.2.191"
 relai-http-probe-receipt = { path = "../relai-http-probe-receipt" }
-relai-ordinary-read = { path = "../relai-ordinary-read" }
+relai-read-action = { path = "../relai-read-action" }
 relai-process-records = { path = "../relai-process-records" }
 relai-review-replay = { path = "../relai-review-replay" }
 relai-work-summary = { path = "../relai-work-summary" }

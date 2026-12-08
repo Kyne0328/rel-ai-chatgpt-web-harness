@@ -1,5 +1,6 @@
 // The installed local stdio host can delegate a single already admitted
-// ordinary-file read. The private helper receives no paths or authority.
+// ordinary-file action. Its display label is not a filesystem selector: only
+// the already-open read-only descriptor gives the private child file access.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -179,6 +180,11 @@ function boundedReadShape(workspace, args, request, context) {
     || args.byteOffset !== undefined || args.ranges !== undefined
     || !Array.isArray(args.paths) || args.paths.length !== 1
     || typeof args.paths[0] !== 'string') return null;
+  // Only a display-safe configured alias belongs on this private wire. Other
+  // legacy configuration keys remain with their original workspace reader.
+  const alias = workspace.alias;
+  if (typeof alias !== 'string' || !alias || alias === '.' || alias === '..' || Buffer.byteLength(alias, 'utf8') > 1000
+    || !alias.isWellFormed() || /[\p{Cc}\p{Bidi_Control}:/\\]/u.test(alias)) return null;
   const label = args.paths[0];
   if (label.length > MAX_PATH) return null;
   const parts = label.split('/');
@@ -254,38 +260,44 @@ function runHelper(helper, source, request, signal, deadline, replayData = null)
   });
 }
 
-function fileItem(parcel, shape, stat, readGuidance) {
-  if (!exactFields(parcel, ['version', 'receipt']) || parcel.version !== VERSION) throw generic();
-  const r = parcel.receipt;
-  const fields = ['sha256','bytes','returnedBytes','lineCount','truncated','content'];
+// Return the canonical action's payload unchanged. Only validate its binding
+// to THIS admitted descriptor and bounded request; never construct guidance,
+// file items or success envelopes from fragments in the transport.
+function admittedResult(parcel, workspace, shape, stat, guidanceMode) {
+  if (!exactFields(parcel, ['version', 'result']) || parcel.version !== VERSION) throw generic();
+  const result = parcel.result;
+  if (!exactFields(result, ['content', 'structuredContent', 'isError'])
+    || !Array.isArray(result.content) || result.content.length !== 1
+    || !exactFields(result.content[0], ['type', 'text']) || result.content[0].type !== 'text'
+    || typeof result.content[0].text !== 'string') throw generic();
+  const r = result.structuredContent;
+  const base = ['ok','workspace','items','skipped','requestedCount','returnedCount'];
+  if (r?.workspace !== workspace || r.requestedCount !== 1 || !Array.isArray(r.items) || !Array.isArray(r.skipped)) throw generic();
+  if (result.isError !== false || r.ok !== true || r.returnedCount !== 1 || r.items.length !== 1 || r.skipped.length) throw generic();
+  const item = r.items[0];
+  if (!item || typeof item !== 'object' || item.type !== 'file' || item.path !== shape.label) throw generic();
+  const fields = ['type','path','sha256','bytes','returnedBytes','lineCount','truncated','content'];
   if (!shape.whole) fields.push('lineRange');
-  if (!exactFields(r, fields)
-    || typeof r.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(r.sha256)
-    || r.bytes !== Number(stat.size) || !Number.isSafeInteger(r.lineCount) || r.lineCount < 0
-    || r.lineCount > r.bytes + 1 || (r.bytes === 0) !== (r.lineCount === 0)
-    || !Number.isSafeInteger(r.returnedBytes) || r.returnedBytes < 0 || r.returnedBytes > shape.maxBytes
-    || typeof r.truncated !== 'boolean' || typeof r.content !== 'string'
-    || Buffer.byteLength(r.content, 'utf8') !== r.returnedBytes || r.content.includes('\0')) throw generic();
-
-  const common = {
-    type: 'file', path: shape.label, sha256: r.sha256, bytes: r.bytes, returnedBytes: r.returnedBytes,
-    lineCount: r.lineCount, truncated: r.truncated
-  };
+  if (item.truncated === true) fields.push('hint');
+  if (guidanceMode === 'full') fields.push('writeGuidance');
+  if (guidanceMode === 'compact' && Object.hasOwn(item, 'writeHint')) fields.push('writeHint');
+  if (!exactFields(r, item.truncated ? [...base, 'truncated'] : base)
+    || (item.truncated && (r.truncated !== true || typeof item.hint !== 'string'))
+    || !exactFields(item, fields) || typeof item.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(item.sha256)
+    || item.bytes !== Number(stat.size) || !Number.isSafeInteger(item.lineCount) || item.lineCount < 0
+    || item.lineCount > item.bytes + 1 || (item.bytes === 0) !== (item.lineCount === 0)
+    || !Number.isSafeInteger(item.returnedBytes) || item.returnedBytes < 0 || item.returnedBytes > shape.maxBytes
+    || typeof item.truncated !== 'boolean' || typeof item.content !== 'string'
+    || Buffer.byteLength(item.content, 'utf8') !== item.returnedBytes || item.content.includes('\0')
+    || (guidanceMode === 'full' && (!item.writeGuidance || typeof item.writeGuidance !== 'object' || Array.isArray(item.writeGuidance)))
+    || (Object.hasOwn(item, 'writeHint') && typeof item.writeHint !== 'string')) throw generic();
   if (shape.whole) {
-    if (r.truncated || r.returnedBytes !== r.bytes) throw generic();
-    // Only pure legacy presentation runs in JavaScript, over the whole
-    // already returned text. Neither guidance nor validation reopens it.
-    return { ...common, ...readGuidance(shape.label, r.content), content: r.content };
-  }
-  if (!exactFields(r.lineRange, ['startLine','endLine','totalLines'])
-    || r.lineRange.startLine !== shape.startLine || r.lineRange.totalLines !== r.lineCount
-    || r.lineRange.endLine !== (shape.startLine > r.lineCount ? shape.startLine - 1 : Math.min(shape.endLine, r.lineCount))
-    || (shape.startLine > r.lineCount && (r.returnedBytes !== 0 || r.truncated))) throw generic();
-  return {
-    ...common,
-    ...(r.truncated ? { hint: `Content truncated. Re-call relai_read with startLine/endLine (file has ${r.lineCount} lines).` } : {}),
-    lineRange: r.lineRange, content: r.content
-  };
+    if (item.truncated || item.returnedBytes !== item.bytes) throw generic();
+  } else if (!exactFields(item.lineRange, ['startLine','endLine','totalLines'])
+    || item.lineRange.startLine !== shape.startLine || item.lineRange.totalLines !== item.lineCount
+    || item.lineRange.endLine !== (shape.startLine > item.lineCount ? shape.startLine - 1 : Math.min(shape.endLine, item.lineCount))
+    || (shape.startLine > item.lineCount && (item.returnedBytes !== 0 || item.truncated))) throw generic();
+  return r;
 }
 
 function sameDirectory(a, b) {
@@ -365,7 +377,7 @@ async function assertCurrentNamespace(workspace, canonicalRoot, rootBefore, root
 }
 
 /** A null return means excluded before native admission, not native failure. */
-async function readAdmittedNativeOrdinaryFile(workspace, config, args, request, context, resolveAdmittedPath, readGuidance) {
+async function readAdmittedNativeOrdinaryFile(workspace, config, args, request, context, resolveAdmittedPath) {
   const shape = boundedReadShape(workspace, args, request, context);
   // The optional broad direct-filesystem write mode makes configured roots
   // insufficient to rule out package writes. Preserve the legacy reader.
@@ -409,14 +421,20 @@ async function readAdmittedNativeOrdinaryFile(workspace, config, args, request, 
     helper = await verifyPackagedHelper(config);
     await assertCurrentNamespace(workspace, canonicalRoot, rootBefore, root, dirs, entry, absolute, observed, mount, context);
     const { startLine, endLine, maxBytes } = shape;
-    const requestFrame = shape.whole ? { version: VERSION, mode: 'whole', maxBytes }
-      : { version: VERSION, startLine, endLine, maxBytes };
+    // Labels are presentation/argument bindings only. Neither an absolute
+    // path, a directory handle nor a bearer credential reaches the child.
+    const requestFrame = { version: VERSION, mode: 'ordinaryAction', workspace: workspace.alias, label: shape.label,
+      arguments: { workspace: workspace.alias, paths: [shape.label], maxBytes, guidanceMode: request.guidanceMode,
+        ...(shape.whole ? {} : { startLine, endLine }) } };
     const parcel = await runHelper(helper, source, requestFrame, context.signal, Number(context.deadlineAtMs) || 0);
     if (!sameFile(observed, await source.stat(statOptions))) throw generic();
     await assertCurrentNamespace(workspace, canonicalRoot, rootBefore, root, dirs, entry, absolute, observed, mount, context);
-    return { item: fileItem(parcel, shape, observed, readGuidance) };
+    return admittedResult(parcel, workspace.alias, shape, observed, request.guidanceMode);
   } catch {
-    return { skipped: { path: shape.label, reason: generic().message } };
+    // Transport or custody failure is terminal after admission. Do not fall
+    // through to the JS reader or disclose child output/errors.
+    return { ok: false, workspace: workspace.alias, items: [], skipped: [{ path: shape.label, reason: generic().message }],
+      requestedCount: 1, returnedCount: 0, error: 'None of the requested paths could be read. 1 path(s) were skipped.' };
   } finally {
     await Promise.allSettled([helper, source, pinned, ...dirs.map(dir => dir.handle), root].filter(Boolean).map(handle => handle.close()));
     if (ownsSlot) active--;

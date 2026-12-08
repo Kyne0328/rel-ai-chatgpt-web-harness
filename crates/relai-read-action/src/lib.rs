@@ -6,6 +6,10 @@ use std::{collections::BTreeSet, path::Path};
 #[cfg(target_os = "linux")]
 mod directory_walk;
 mod handler;
+#[cfg(target_os = "linux")]
+mod descriptor_files;
+#[cfg(target_os = "linux")]
+pub use descriptor_files::call_descriptor_files;
 mod project_skill;
 mod sources;
 #[cfg(target_os = "linux")]

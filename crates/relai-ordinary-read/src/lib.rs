@@ -140,7 +140,7 @@ fn select_lines(
 mod linux;
 
 #[cfg(target_os = "linux")]
-pub use linux::{read_complete, read_window};
+pub use linux::{read_complete, read_descriptor_bytes, read_window};
 
 #[cfg(test)]
 mod tests {

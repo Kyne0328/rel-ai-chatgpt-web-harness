@@ -13,7 +13,17 @@ redemption checks that the exact granted content has not changed.
 A host constructs the grant from an independently authorized, configured
 workspace root and exact paths. Never grant paths supplied by a tool call.
 The Linux reader pins the root, checks file identity before and after reading,
-and never exposes a writable handle. Other platforms cannot create a grant.
+and never exposes a writable handle. Windows and macOS support their own
+explicit ordinary file grants; Linux directory grants are not portable.
+
+The Linux x64 stdio package also has a private descriptor-backed ordinary
+Read route. The existing host admits the file under its established principal
+and workspace rules and passes only the already opened read-only descriptor
+and its exact display label. This crate owns the result, including file data,
+counts, digest, line window and edit guidance. The adapter validates that
+result against the same held file and returns it unchanged. A failure after
+admission does not retry via the older reader. The scope does not extend to
+HTTP/tunnel callers or to inputs that the package did not already admit.
 
 This scope does not replace the entire 1.3.0 `relai_read:default` binding:
 user/extension skills, broader artifact transports and output spills still have
