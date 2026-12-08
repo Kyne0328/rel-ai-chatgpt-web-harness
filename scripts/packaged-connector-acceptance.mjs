@@ -159,6 +159,18 @@ try {
   });
   assert.equal(read.items?.[0]?.content, 'packaged connector acceptance\n');
 
+  const expectedHead = runGit('rev-parse', '--verify', 'HEAD').trim();
+  const exec = await callToolSettled(primarySession, 'read-head', 'relai_exec', {
+    workspace: 'acceptance', work_id: taskId,
+    executable: 'git', argv: ['rev-parse', '--verify', 'HEAD']
+  });
+  assert.equal(exec.executed, true);
+  assert.equal(exec.commandSucceeded, true);
+  assert.equal(exec.exitCode, 0);
+  assert.equal(exec.stdout.trim(), expectedHead);
+  assert.deepEqual(exec.changedFiles ?? [], []);
+  assert.equal(runGit('status', '--porcelain=v1', '--untracked-files=all'), '', 'read-only exec must leave the fixture clean');
+
   const edited = await callToolSettled(primarySession, 18, 'relai_edit', {
     workspace: 'acceptance',
     work_id: taskId,
@@ -239,7 +251,7 @@ try {
   const packagedAuditTools = completedDashboard.auditTail?.entries
     ?.filter(item => item.taskId === taskId)
     .map(item => ({ tool: item.tool, publicTool: item.publicTool, action: item.action })) || [];
-  for (const expectedTool of ['relai_snapshot', 'relai_read', 'relai_edit', 'relai_work', 'relai_validate']) {
+  for (const expectedTool of ['relai_snapshot', 'relai_read', 'relai_exec', 'relai_edit', 'relai_work', 'relai_validate']) {
     assert.ok(
       completedDashboard.auditTail?.entries?.some(item => item.taskId === taskId && (item.publicTool || item.tool) === expectedTool),
       `dashboard activity is missing ${expectedTool}: ${JSON.stringify(packagedAuditTools)}`
@@ -353,6 +365,7 @@ try {
 function runGit(...args) {
   const result = spawnSync('git', args, { cwd: workspace, encoding: 'utf8' });
   assert.equal(result.status, 0, `git ${args.join(' ')} failed: ${result.stderr || result.stdout}`);
+  return result.stdout;
 }
 
 async function dashboard() {
