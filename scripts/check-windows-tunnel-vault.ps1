@@ -20,7 +20,7 @@ try {
   $null = New-Item -ItemType Directory $HomeDir
   $Cmd = Join-Path $Dist 'electron.exe'
   # An Electron subsystem executable needs an explicitly joined process on Win32.
-  $argv = @("`"--user-data-dir=$HomeDir`"", '--disable-gpu', "`"$(Join-Path $Repo 'test/windows-tunnel-vault-fixture.mjs')`"")
+  $argv = @("`"--user-data-dir=$HomeDir`"", '--disable-gpu', "`"$(Join-Path $Repo 'electron/scripts/windows-tunnel-vault-fixture.js')`"")
   $p=Start-Process -FilePath $Cmd -ArgumentList $argv -PassThru -NoNewWindow
   if (-not $p.WaitForExit(120000)) { $p.Kill($true); $p.WaitForExit(); throw 'Windows tunnel vault fixture timed out.' }
   if ($p.ExitCode -ne 0) { throw 'Windows tunnel vault fixture did not pass.' }

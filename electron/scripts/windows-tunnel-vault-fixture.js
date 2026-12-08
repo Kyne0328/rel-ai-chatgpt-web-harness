@@ -5,8 +5,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { app, safeStorage } from 'electron';
-import { createTunnelCredentialStore } from '../electron/tunnel-credentials.js';
-import { createTunnelConnectionStore } from '../electron/tunnel-connections.js';
+import { createTunnelCredentialStore } from '../tunnel-credentials.js';
+import { createTunnelConnectionStore } from '../tunnel-connections.js';
 
 async function run() {
   assert.equal(process.platform, 'win32');
