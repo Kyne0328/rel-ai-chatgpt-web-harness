@@ -18,7 +18,7 @@ desktop-lifecycle-smoke = ["desktop-smoke"]
 relai-window-placement = { path = "../relai-window-placement" }
 serde_json = { version = "1", optional = true }
 relai-config-domain = { path = "../relai-config-domain" }
-relai-mcp = { path = "../relai-mcp" }
+relai-mcp = { path = "../relai-mcp", features = ["desktop-project-folder"] }
 serde = { version = "1", features = ["derive"] }
 tauri = { version = "=2.13.0", default-features = false, features = ["wry", "compression", "common-controls-v6", "x11"] }
 

@@ -5,6 +5,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     // Private desktop compatibility invocation. It does not register an MCP
     // tool or accept a path or a program from the dashboard.
+    #[cfg(feature = "desktop-project-folder")]
     if let [mode, alias] = args.as_slice()
         && mode == "--desktop-open-project"
     {

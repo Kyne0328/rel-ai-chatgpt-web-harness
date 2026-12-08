@@ -1,7 +1,9 @@
 //! The owner of the in-process, read-only project catalog used by the desktop.
 //! This is not a transport: it cannot mint a Read grant or dispatch tool calls.
+#[cfg(feature = "desktop-project-folder")]
 mod project_folder;
 pub use crate::workspaces::ProjectList;
+#[cfg(feature = "desktop-project-folder")]
 pub use project_folder::ProjectFolderResult;
 
 #[cfg(any(unix, windows))]
@@ -9,7 +11,9 @@ pub use supported::{BackendState, EmbeddedBackend};
 
 #[cfg(any(unix, windows))]
 mod supported {
-    use super::{ProjectFolderResult, ProjectList, project_folder};
+    use super::ProjectList;
+    #[cfg(feature = "desktop-project-folder")]
+    use super::{ProjectFolderResult, project_folder};
     use crate::workspaces::configured_projects;
     use relai_config_domain::ConfigLocation;
     use std::sync::{
@@ -75,10 +79,12 @@ mod supported {
 
         /// The renderer can select a configured alias, never a path, opener or
         /// program. Closing the embedded backend drains this request too.
+        #[cfg(feature = "desktop-project-folder")]
         pub fn open_project_folder(&self, alias: &str) -> ProjectFolderResult {
             self.open_folder_with(alias, project_folder::show)
         }
 
+        #[cfg(feature = "desktop-project-folder")]
         pub(super) fn open_folder_with(
             &self,
             alias: &str,
@@ -132,6 +138,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "desktop-project-folder")]
     fn open_folder_selects_only_the_named_primary_and_leaks_no_path() {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().canonicalize().unwrap();

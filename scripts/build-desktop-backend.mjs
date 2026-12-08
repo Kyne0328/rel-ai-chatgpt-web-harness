@@ -1,5 +1,5 @@
 // Source/developer preparation and the normal Electron release use the same
-// default-feature canonical CLI. It is private desktop payload, not an npm bin.
+// desktop-enabled canonical CLI. The default stdio binary remains headless.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -83,7 +83,8 @@ export function buildDesktopBackend({ rootDir = ROOT, outputRoot = rootDir } = {
     const version = run(rustc, ['-vV']).split(/\r?\n/u);
     need(version.includes('release: ' + VERSION) && version.includes('host: ' + triple)
       && run(cargo, ['--version']).startsWith('cargo ' + VERSION + ' '), 'expected pinned native Rust and Cargo');
-    run(cargo, ['build', '--manifest-path', manifest, '--bin', 'relai-mcp', '--target', triple, '--target-dir', tmp,
+    run(cargo, ['build', '--manifest-path', manifest, '--bin', 'relai-mcp', '--features', 'desktop-project-folder',
+      '--target', triple, '--target-dir', tmp,
       '--locked', '--offline', '--release']);
     const built = path.join(tmp, triple, 'release', 'relai-mcp' + suffix);
     const receipt = fingerprint(built), target = destination(outputRoot, true);

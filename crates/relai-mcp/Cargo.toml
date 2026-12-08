@@ -5,6 +5,11 @@ edition = "2024"
 rust-version = "1.95"
 publish = false
 
+[features]
+# Desktop-only OS file manager and alias-only CLI. The public stdio binary
+# and the native package's Helpers/relai-mcp must stay headless.
+desktop-project-folder = []
+
 [dependencies]
 relai-config-domain = { path = "../relai-config-domain" }
 serde = { version = "1", features = ["derive"] }
