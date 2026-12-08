@@ -1189,7 +1189,7 @@ async function case_workspace_multi_source_runtime_unit() {
     const { repositoryIndexPath } = __m8;
   
     const __m9 = await import("../src/workspaceSources.js");
-    const { sourceWorkspace, workspaceSourceEntries } = __m9;
+    const { matchConfiguredReadSource, resolveWorkspaceSourcePath, sourceWorkspace, workspaceSourceEntries } = __m9;
   
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-multi-source-'));
   const primary = path.join(root, 'primary');
@@ -1220,6 +1220,15 @@ async function case_workspace_multi_source_runtime_unit() {
   const restoreHostMemory = installDeterministicHostMemory();
   
   try {
+    const label = 'source:2/src/secondary.js';
+    const saved = { workspaces: { [workspace.alias]: { ...workspace, sourcePaths: [primary, primary, secondary] } } };
+    const safe = resolveWorkspaceSourcePath(workspace, label, { operation: 'read' });
+    assert.deepEqual(matchConfiguredReadSource(workspace, saved, safe, label), { root:secondary, number:2, relative:'src/secondary.js' });
+    assert.equal(matchConfiguredReadSource(workspace, {}, safe, label), null);
+    assert.equal(matchConfiguredReadSource(workspace, saved, { ...safe, sourceRoot:primary }, label), null);
+    assert.equal(matchConfiguredReadSource(workspace, saved, safe, 'source:02/src/secondary.js'), null);
+    assert.equal(matchConfiguredReadSource({ ...workspace, sourcePaths:[primary, root, secondary] }, saved, safe, label), null);
+
     const snapshot = await repoSnapshot(workspace, config, { includeFiles: true });
     assert.ok(snapshot.files.includes('src/primary.js'));
     assert.ok(snapshot.files.includes('source:2/src/secondary.js'), 'snapshot must expose secondary roots with an unambiguous virtual prefix');

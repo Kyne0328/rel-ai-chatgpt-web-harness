@@ -41,7 +41,11 @@ impl Control {
         // Lossy UTF-8 can expand one physical byte into three. Preserve the
         // original (bounded) reply budget for a whole single file without
         // granting a larger file or changing the window/multiple-file rules.
-        if !ordinary_label(&e.label) {
+        // Qualified labels are display metadata on ordinary *file* slots.
+        // Only the host selects a configured source and supplies its FD.
+        if !ordinary_label(&e.label)
+            && relai_read_action::installed_secondary_suffix(&e.label).is_none()
+        {
             return None;
         }
         let allowed = if self.entries.len() == 1 && e.start_line.is_none() && e.end_line.is_none() {
@@ -169,6 +173,54 @@ mod tests {
             .is_none()
         );
     }
+    #[test]
+    fn exact_source_slot_is_metadata_only_for_ordinary_files() {
+        let got = |label: &str| accepts(frame(json!([{"label":label}])));
+        let suffix = [
+            "a".repeat(128),
+            "b".repeat(128),
+            "c".repeat(128),
+            "d".repeat(125),
+        ]
+        .join("/");
+        assert_eq!(suffix.len(), 512);
+        assert!(got(&format!("source:1000/{suffix}")));
+        assert!(!got(&format!("source:2/{suffix}x")));
+        let mixed = json!([{"label":"a.txt"},{"label":"source:2/a.txt"},{"label":"source:3/a.txt","startLine":1,"endLine":1}]);
+        assert!(accepts(frame(mixed)));
+        assert!(!accepts(frame(
+            json!([{"label":"source:2/a.txt"},{"label":"source:2/a.txt"}])
+        )));
+        for invalid in [
+            "source:0/a",
+            "source:1/a",
+            "source:02/a",
+            "source:1001/a",
+            "source:+2/a",
+            "source:２/a",
+            "source:2 /a",
+            "SOURCE:2/a",
+            "source:2",
+            "source:2/",
+            "source:2//a",
+            "source:2/../a",
+            "source:2/a/./b",
+            "source:2/a\\b",
+            "source:2/foo:bar",
+            "source:2/.git/config",
+            "source:2/secrets/a",
+            "source:2/a/b/c/d/e/f/g/h/i",
+        ] {
+            assert!(!got(invalid), "{invalid}");
+        }
+        for not_file in [
+            json!({"version":6,"mode":"ordinaryDirectory","workspace":"w","label":"source:2/docs","maxEntries":10,"exclusions":[]}),
+            json!({"version":6,"mode":"projectSkill","workspace":"w","name":"source:2/doc","maxBytes":1000}),
+        ] {
+            assert!(request(not_file.to_string().as_bytes()).is_none());
+        }
+    }
+
     #[test]
     fn one_row_text_budget_never_widens_the_physical_file_or_window() {
         let whole = json!({"label":"doc.md"});

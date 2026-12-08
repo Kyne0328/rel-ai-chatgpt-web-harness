@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { checkInstalledConfiguredSourceRead } from './helpers/installed-configured-source-read.mjs';
 import { checkInstalledProjectSkillRead } from './helpers/installed-project-skill-read.mjs';
 import { checkInstalledSingleRead } from './helpers/installed-single-read.mjs';
 import { checkInstalledDirectoryRead } from './helpers/installed-directory-read.mjs';
@@ -86,9 +87,10 @@ try {
   receipt.directoryRead = await checkInstalledDirectoryRead({install, root, helperSha});
   receipt.singleRead = await checkInstalledSingleRead({install, root, helperSha});
   receipt.projectSkillRead = await checkInstalledProjectSkillRead({install, root, helperSha});
+  receipt.configuredSourceRead = await checkInstalledConfiguredSourceRead({install, root, helperSha});
   // Exercise the same installed artifact through its authenticated loopback
   // HTTP entry point too. This does not start or simulate a live tunnel.
-  receipt.retainedOutputHttp = await checkPackagedHttpSpill(path.join(install, 'node_modules', 'rel-ai-mcp'), {includeBatch:true,includeSingle:true});
+  receipt.retainedOutputHttp = await checkPackagedHttpSpill(path.join(install, 'node_modules', 'rel-ai-mcp'), {includeBatch:true,includeSingle:true,includeSources:true});
   console.log(JSON.stringify(receipt));
 } finally {
   fs.rmSync(root, { recursive:true, force:true });

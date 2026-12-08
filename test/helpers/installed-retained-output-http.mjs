@@ -6,9 +6,9 @@ import { createHash, randomBytes } from 'node:crypto';
 import { createHttpMcpSession, postMcp } from './http-mcp.mjs';
 import { startHttpTestServer, stopHttpTestServer } from './http-test-server.mjs';
 
-export async function checkPackagedHttpSpill(packageRoot, {includeBatch = false, includeSingle = false} = {}) {
+export async function checkPackagedHttpSpill(packageRoot, {includeBatch = false, includeSingle = false, includeSources = false} = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-retained-http-'));
-  const state = path.join(home, 'state'), project = path.join(home, 'project');
+  const state = path.join(home, 'state'), project = path.join(home, 'project'), secondary = path.join(home, 'secondary');
   const configPath = path.join(home, 'config.json'), token = randomBytes(32).toString('hex');
   let server;
   try {
@@ -24,9 +24,15 @@ export async function checkPackagedHttpSpill(packageRoot, {includeBatch = false,
       fs.writeFileSync(path.join(project,'malformed.txt'), malformed, {mode:0o600});
       fs.writeFileSync(path.join(project,'binary.txt'), Buffer.from([0x61,0,0x62]), {mode:0o600});
     }
+    if (includeSources) {
+      fs.mkdirSync(secondary, {mode:0o700});
+      fs.writeFileSync(path.join(project,'twin.txt'),'primary twin\n',{mode:0o600});
+      fs.writeFileSync(path.join(secondary,'twin.txt'),'secondary twin\r\n',{mode:0o600});
+    }
     fs.writeFileSync(configPath, JSON.stringify({version:7, stateDir:state,
       telemetry:{usageReportingEnabled:false, diagnosticsEnabled:false, endpoint:''},
-      workspaces:{acceptance:{path:project,commands:{},testCommands:{}}}}), {mode:0o600});
+      workspaces:{acceptance:{path:project,commands:{},testCommands:{},
+        ...(includeSources ? {sourcePaths:[project,project,secondary]} : {})}}}), {mode:0o600});
     server = await startHttpTestServer({root:packageRoot, configPath, token, stateDir:state,
       env:{HOME:home,TMPDIR:home,REL_AI_MCP_ISOLATED:'1',REL_AI_MCP_DISABLE_UPDATE_CHECK:'1',REL_AI_REDUCED_BACKGROUND_WORK:'1',NODE_DEBUG:'child_process'}});
     const launches = () => server.getStderr().split('\n').filter(x => /^\s*file: '\/proc\/\d+\/fd\/\d+'/.test(x)).length;
@@ -97,6 +103,33 @@ export async function checkPackagedHttpSpill(packageRoot, {includeBatch = false,
       assert.equal(launches()-beforeSingle,2);
       receipt.ordinarySingle = {defaultLossyWholeFile:true,rawDigestCorrect:true,binarySkip:true,
         badBearerDeniedBeforeHelper:true,verifiedHelperDispatches:2};
+    }
+    if (includeSources) {
+      const request = paths => ({name:'relai_read',arguments:{workspace:'acceptance',paths}});
+      const params = request(['source:2/twin.txt','twin.txt']);
+      const beforeSources = launches();
+      const rejected = await postMcp(server.base,{id:5,method:'tools/call',params,token:'foreign-synthetic'});
+      assert.equal(rejected.response.status,401);
+      assert.equal(launches(),beforeSources);
+
+      const reply = await session.request('tools/call',params);
+      assert.equal(reply.response.status,200);
+      assert.equal(reply.body.result?.isError,false,reply.body.result?.structuredContent?.error);
+      const data = reply.body.result.structuredContent;
+      assert.deepEqual(data.items.map(row=>[row.path,row.content,row.writeHint,row.writeGuidance]),[
+        ['source:2/twin.txt','secondary twin\r\n','Secondary source folders are read-only context. Edit files in the primary repository only.',undefined],
+        ['twin.txt','primary twin\n',undefined,undefined]
+      ]);
+      assert.equal(data.requestedCount,2);
+      assert.equal(data.returnedCount,2);
+      assert.equal(launches()-beforeSources,1);
+      const unconfigured = await session.request('tools/call',request(['source:3/twin.txt']));
+      assert.equal(unconfigured.response.status,200);
+      assert.equal(unconfigured.body.result?.isError,true);
+      assert.match(unconfigured.body.result?.structuredContent?.skipped?.[0]?.reason ?? '',/Unknown workspace source folder 3/);
+      assert.equal(launches()-beforeSources,1);
+      receipt.ordinarySources = {separateRootsAndOrderedResults:true,secondaryReadOnlyHint:true,
+        badBearerDeniedBeforeHelper:true,unconfiguredBeforeHelper:true,verifiedHelperDispatches:1};
     }
     return receipt;
   } finally {

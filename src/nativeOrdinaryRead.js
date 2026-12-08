@@ -8,6 +8,7 @@ import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { classifySensitivePath, collectOptionsFromWorkspace } from './safety.js';
 import { clampNumber } from './bridge/limits.js';
+import { matchConfiguredReadSource } from './workspaceSources.js';
 import { getStateDir } from './statePaths.js';
 import { MCP_AUTH_MODE } from './contracts/mcp.ts';
 import { principalTunnelId } from './mcp/tunnelIdentity.js';
@@ -26,6 +27,7 @@ const MANIFEST = path.join(BASE, 'manifest.json');
 const MAX_BINARY = 32 * 1024 * 1024;
 const MAX_FILE = 96 * 1024;
 const MAX_WHOLE_BYTES = 16 * 1024;
+const SECONDARY_HINT = 'Secondary source folders are read-only context. Edit files in the primary repository only.';
 const MAX_OUTPUT = 128 * 1024;
 const MAX_RETAINED_REPLY = 8 * 1024 * 1024;
 const MAX_ARTIFACT = 4 * 1024 * 1024;
@@ -277,8 +279,13 @@ function validateOrdinaryItem(item, shape, stat, guidanceMode) {
   const fields = ['type','path','sha256','bytes','returnedBytes','lineCount','truncated','content'];
   if (!shape.whole) fields.push('lineRange');
   if (item.truncated === true) fields.push('hint');
-  if (guidanceMode === 'full') fields.push('writeGuidance');
-  if (guidanceMode === 'compact' && Object.hasOwn(item, 'writeHint')) fields.push('writeHint');
+  if (shape.secondary) {
+    if (guidanceMode !== 'none') {
+      fields.push('writeHint');
+      if (item.writeHint !== SECONDARY_HINT) throw generic();
+    }
+  } else if (guidanceMode === 'full') fields.push('writeGuidance');
+  else if (guidanceMode === 'compact' && Object.hasOwn(item, 'writeHint')) fields.push('writeHint');
   if ((item.truncated && typeof item.hint !== 'string')
     || !exactFields(item, fields) || typeof item.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(item.sha256)
     || item.bytes !== Number(stat.size) || !Number.isSafeInteger(item.lineCount) || item.lineCount < 0
@@ -286,7 +293,7 @@ function validateOrdinaryItem(item, shape, stat, guidanceMode) {
     || !Number.isSafeInteger(item.returnedBytes) || item.returnedBytes < 0 || item.returnedBytes > shape.maxBytes
     || typeof item.truncated !== 'boolean' || typeof item.content !== 'string'
     || Buffer.byteLength(item.content, 'utf8') !== item.returnedBytes || !item.content.isWellFormed()
-    || (guidanceMode === 'full' && (!item.writeGuidance || typeof item.writeGuidance !== 'object' || Array.isArray(item.writeGuidance)))
+    || (!shape.secondary && guidanceMode === 'full' && (!item.writeGuidance || typeof item.writeGuidance !== 'object' || Array.isArray(item.writeGuidance)))
     || (Object.hasOwn(item, 'writeHint') && typeof item.writeHint !== 'string')) throw generic();
   if (shape.whole) {
     // Lossy UTF-8 can expand the returned text beyond its raw byte count.
@@ -347,17 +354,20 @@ async function pinNestedParents(root, dirs, parts, rootBefore, mount, context) {
   return parent;
 }
 
-async function assertCurrentNamespace(workspace, canonicalRoot, rootBefore, root, dirs, entry, absolute, observed, mount, context, compare = sameFile) {
+async function assertPinnedRoot(scope) {
+  const { raw, canonicalRoot, rootBefore, root, mount } = scope;
+  if (fs.realpathSync.native(raw) !== canonicalRoot || !sameDirectory(rootBefore, await root.stat(statOptions))) throw generic();
+  // Reopen the original configured location, not just an entry beneath the
+  // held root. A bind mount can keep the same dev/ino with a different mnt_id.
+  const current = await open(canonicalRoot, PIN | O_DIRECTORY);
+  try {
+    if (!sameDirectory(rootBefore, await current.stat(statOptions))
+      || (mount !== null && await mountIdentity(current) !== mount)) throw generic();
+  } finally { await current.close(); }
+}
+
+async function assertCurrentNamespace(dirs, entry, absolute, observed, mount, context, compare) {
   assertLive(context);
-  if (fs.realpathSync.native(workspace.path) !== canonicalRoot
-    || !sameDirectory(rootBefore, await root.stat(statOptions))
-    || !sameDirectory(rootBefore, await fs.promises.stat(canonicalRoot, statOptions))) throw generic();
-  if (compare === sameDirectoryStamp) {
-    const currentRoot = await open(canonicalRoot, PIN | O_DIRECTORY);
-    try {
-      if (!sameDirectory(rootBefore, await currentRoot.stat(statOptions)) || await mountIdentity(currentRoot) !== mount) throw generic();
-    } finally { await currentRoot.close(); }
-  }
   for (const dir of dirs) {
     assertLive(context);
     // Check the current namespace for each held parent, including mounts
@@ -387,11 +397,12 @@ async function assertCurrentNamespace(workspace, canonicalRoot, rootBefore, root
 
 // Preflight contains no file content reads: ordinaryParts has excluded
 // sensitive prefixes, including any content-dependent path-policy exception.
-function observeOrdinary(canonicalRoot, shape, resolveAdmittedPath, ceiling, identity) {
-  const safe = resolveAdmittedPath(shape.label);
+function observeOrdinary(canonicalRoot, shape, safe, ceiling, identity, secondary = null) {
   const absolute = path.join(canonicalRoot, ...shape.parts);
-  if (!safe.primarySource || safe.sourceNumber !== 1 || safe.relativePath !== shape.label
-    || safe.absolutePath !== absolute || safe.realPath !== absolute) {
+  const matchesSource = secondary
+    ? safe.primarySource === false && safe.sourceNumber === secondary.number && safe.sourceRelativePath === secondary.relative
+    : safe.primarySource === true && safe.sourceNumber === 1;
+  if (!matchesSource || safe.relativePath !== shape.label || safe.absolutePath !== absolute || safe.realPath !== absolute) {
     if (identity) throw generic();
     return null;
   }
@@ -408,27 +419,32 @@ async function withPinnedOrdinarySource(workspace, config, shape, context, resol
   if (startupPackage.state !== 'pinned' || active >= MAX_ACTIVE) throw generic();
   assertLive(context);
   const rootPath = fs.realpathSync.native(workspace.path), before = fs.statSync(rootPath, statOptions);
-  const record = observeOrdinary(rootPath, shape, resolveAdmittedPath, ceiling, identity);
+  const record = observeOrdinary(rootPath, shape, resolveAdmittedPath(shape.label), ceiling, identity);
   if (!record) return null;
   return withPinnedOrdinaryGroup(workspace, config, context, rootPath, before, [record], Boolean(identity) || shape.parts.length > 1,
     (helper, sources) => consume(helper, sources[0], record.expected));
 }
 
-// One slot, root and trusted ELF per call. Each file and its namespace chain
-// remain pinned through the one child invocation and every final identity check.
+// One slot and trusted ELF per call. All selected source roots, their
+// namespace chains and the ordered leaf FDs stay pinned until the final check.
 async function withPinnedOrdinaryGroup(workspace, config, context, canonicalRoot, rootBefore, records, checkMount, consume) {
   if (startupPackage.state !== 'pinned' || active >= MAX_ACTIVE) throw generic();
   active++;
-  const handles = [], entries = [];
-  let root, helper;
+  const handles = [], entries = [], roots = new Map();
+  let helper;
   try {
     assertLive(context);
-    root = await open(canonicalRoot, PIN | O_DIRECTORY);
-    if (!sameDirectory(rootBefore, await root.stat(statOptions))
-      || !sameDirectory(rootBefore, await fs.promises.stat(workspace.path, statOptions))) throw generic();
-    const mount = checkMount ? await mountIdentity(root) : null;
+    const primary = { raw: workspace.path, canonicalRoot, rootBefore };
+    for (const scope of new Set([primary, ...records.map(r => r.scope || primary)])) {
+      const root = await open(scope.canonicalRoot, PIN | O_DIRECTORY);
+      handles.push(root);
+      const held = { ...scope, root, mount: checkMount ? await mountIdentity(root) : null };
+      await assertPinnedRoot(held);
+      roots.set(scope, held);
+    }
     for (const record of records) {
       const { shape, absolute, expected, directory } = record;
+      const { root, rootBefore, mount } = roots.get(record.scope || primary);
       const compare = directory ? sameDirectoryStamp : sameFile;
       const dirs = [];
       let parent;
@@ -447,12 +463,14 @@ async function withPinnedOrdinaryGroup(workspace, config, context, canonicalRoot
       handles.push(source);
       if (!compare(observed, await source.stat(statOptions))
         || (mount !== null && await mountIdentity(source) !== mount)) throw generic();
-      entries.push({ source, dirs, entry, absolute, observed, compare, record });
+      entries.push({ source, dirs, entry, absolute, observed, compare, record, mount });
     }
     async function recheck() {
-      for (const { source, dirs, entry, absolute, observed, compare, record } of entries) {
+      for (const scope of roots.values()) await assertPinnedRoot(scope);
+      for (const { source, dirs, entry, absolute, observed, compare, record, mount } of entries) {
+        if (record.recheckSource && !record.recheckSource()) throw generic();
         if (!compare(observed, await source.stat(statOptions))) throw generic();
-        await assertCurrentNamespace(workspace, canonicalRoot, rootBefore, root, dirs, entry, absolute, observed, mount, context, compare);
+        await assertCurrentNamespace(dirs, entry, absolute, observed, mount, context, compare);
         // Only the collection walker interprets .relaiignore; the separate
         // project-skill inventory is not a collection traversal.
         if (Object.hasOwn(record, 'ignore')) await checkDirectoryIgnore(source, record.ignore, mount);
@@ -464,7 +482,7 @@ async function withPinnedOrdinaryGroup(workspace, config, context, canonicalRoot
     await recheck();
     return result;
   } finally {
-    await Promise.allSettled([helper, ...handles, root].filter(Boolean).map(handle => handle.close()));
+    await Promise.allSettled([helper, ...handles].filter(Boolean).map(handle => handle.close()));
     active--;
   }
 }
@@ -511,18 +529,23 @@ async function readAdmittedNativeOrdinaryFiles(workspace, config, args, request,
     : budget > MAX_WHOLE_BYTES ? Math.floor(maxBytes / 3) : maxBytes;
   const shapes = [];
   for (const [i, label] of paths.entries()) {
-    const parts = ordinaryParts(label), range = lineRanges[i];
-    if (!parts) return null;
-    if (range == null) shapes.push({ label, parts, maxBytes, whole: true });
+    if (typeof label !== 'string') return null;
+    // Only parse the display spelling. The owner's existing source resolver
+    // and configuration must agree before a filesystem location is selected.
+    const match = /^source:([1-9][0-9]{0,3})\/(.+)$/.exec(label);
+    const secondary = Boolean(match), relative = match ? match[2] : label;
+    const parts = ordinaryParts(relative), range = lineRanges[i];
+    if (!parts || (match && (Number(match[1]) < 2 || Number(match[1]) > 1000))) return null;
+    if (range == null) shapes.push({ label, parts, secondary, maxBytes, whole: true });
     else {
       const { startLine, endLine } = range;
       if (mode !== 'none' || budget > MAX_WHOLE_BYTES || !Number.isSafeInteger(startLine) || !Number.isSafeInteger(endLine)
         || startLine < 1 || endLine < startLine || endLine > 10_000_000 || endLine - startLine + 1 > 256) return null;
-      shapes.push({ label, parts, maxBytes, whole: false, startLine, endLine });
+      shapes.push({ label, parts, secondary, maxBytes, whole: false, startLine, endLine });
     }
   }
   let rootPath, rootBefore;
-  const records = [];
+  const records = [], sourceRoots = new Map();
   try {
     // Delegate only a complete exact-file batch. An absent, directory, large
     // or policy-excluded member still needs the original per-entry behavior.
@@ -530,8 +553,32 @@ async function readAdmittedNativeOrdinaryFiles(workspace, config, args, request,
     rootBefore = fs.statSync(rootPath, statOptions);
     for (const shape of shapes) {
       const ceiling = shape.whole ? wholeFileCap : MAX_FILE;
-      const record = observeOrdinary(rootPath, shape, resolveAdmittedPath, ceiling, null);
+      const safe = resolveAdmittedPath(shape.label);
+      let grant = null, scope = null;
+      if (shape.secondary) {
+        grant = matchConfiguredReadSource(workspace, config, safe, shape.label);
+        if (!grant || grant.relative !== shape.parts.join('/')) return null;
+        scope = sourceRoots.get(grant.number);
+        if (!scope) {
+          const real = fs.realpathSync.native(grant.root);
+          if (real !== path.resolve(grant.root) || grant.root.split(path.sep).includes('..')) return null;
+          scope = { raw: grant.root, canonicalRoot: real, rootBefore: fs.statSync(real, statOptions) };
+          if (!scope.rootBefore.isDirectory()) return null;
+          sourceRoots.set(grant.number, scope);
+        }
+        if (grant.root !== scope.raw) return null;
+      }
+      const record = observeOrdinary(scope?.canonicalRoot || rootPath, shape, safe, ceiling, null, grant);
       if (!record || records.some(other => sameInode(other.expected, record.expected))) return null;
+      if (scope) {
+        record.scope = scope;
+        record.recheckSource = () => {
+          const now = resolveAdmittedPath(shape.label);
+          const selected = matchConfiguredReadSource(workspace, config, now, shape.label);
+          return selected?.number === grant.number && selected.root === scope.raw && selected.relative === grant.relative
+            && now.absolutePath === record.absolute && now.realPath === record.absolute;
+        };
+      }
       records.push(record);
     }
   } catch { return null; }

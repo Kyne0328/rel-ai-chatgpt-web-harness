@@ -27,10 +27,14 @@ rechecks descriptor custody before returning that result unchanged; an
 admitted failure does not retry through the older reader.
 
 This scope covers installed stdio and the existing authenticated
-static-bearer HTTP route. It does not change transport authentication or
-admit paths the package did not already admit. Primary single whole-file
-reads retain the physical 16 KiB limit and enough response budget for lossy
-UTF-8; mixed/large/unsupported shapes continue on their existing route.
+static-bearer HTTP route. The host can bind a configured secondary
+`source:N/path` to its existing read-only source, pin each independent root
+through disclosure, and return primary and secondary files in the same
+ordered batch. Secondary entries retain their read-only guidance. The
+helper never sees root paths or chooses a source from the display label.
+Single whole-file reads retain the physical 16 KiB limit and enough response
+budget for lossy UTF-8. Large, ambiguous, or otherwise unsupported requests
+stay on their existing route.
 
 The installed Linux x64 stdio package also uses this crate's filesystem walk
 for an admitted ordinary directory beneath the primary workspace. It hands

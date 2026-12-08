@@ -17,9 +17,10 @@ pub fn call_installed_descriptor_files(
     use std::{collections::BTreeSet, os::unix::fs::FileExt};
     if !(1..=4).contains(&files.len())
         || args.contains_key("maxEntries")
-        || !files
-            .keys()
-            .all(|name| ordinary(name) && handler::ordinary_navigation_label(name))
+        || !files.keys().all(|name| {
+            (ordinary(name) && handler::ordinary_navigation_label(name))
+                || crate::installed_secondary_suffix(name).is_some()
+        })
     {
         return Err(REFUSED);
     }
@@ -101,4 +102,33 @@ fn with_batch_observation<T>(
         return Err(REFUSED);
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod secondary_custody_tests {
+    use super::*;
+
+    #[test]
+    fn drift_in_either_held_source_withholds_the_entire_mixed_result() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = tmp.path().join("a");
+        let b = tmp.path().join("b");
+        for change in [&a, &b] {
+            std::fs::write(&a, b"first").unwrap();
+            std::fs::write(&b, b"second").unwrap();
+            let primary = File::open(&a).unwrap();
+            let secondary = File::open(&b).unwrap();
+            let files = BTreeMap::from([
+                ("same.txt".to_owned(), (&primary, 1000)),
+                ("source:2/same.txt".to_owned(), (&secondary, 1000)),
+            ]);
+            // The rendering callback has already prepared a result. Drift
+            // after either file was read must suppress all siblings.
+            let result = with_batch_observation(&files, || {
+                std::fs::write(change, b"change during render").unwrap();
+                Ok("must not be disclosed")
+            });
+            assert_eq!(result, Err(REFUSED));
+        }
+    }
 }

@@ -32,6 +32,8 @@ mod installed_project_skill;
 pub use installed_project_skill::call_installed_project_skill;
 mod sources;
 #[cfg(target_os = "linux")]
+pub use sources::installed_secondary_suffix;
+#[cfg(target_os = "linux")]
 mod stdio;
 #[cfg(target_os = "linux")]
 mod workspace_selector;

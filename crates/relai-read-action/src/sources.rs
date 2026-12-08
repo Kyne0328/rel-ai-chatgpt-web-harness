@@ -16,6 +16,27 @@ pub(crate) fn qualified(label: &str) -> Option<(usize, &str)> {
     (number >= 2 && crate::ordinary_navigation_label(relative)).then_some((number, relative))
 }
 
+/// Parse an installed display selector, not a grant: the core syntax and
+/// protected-path checks are shared with standalone Read. The package supports
+/// only numbered secondary sources and bounded ordinary suffixes. Nothing
+/// derives a root, searches the filesystem, or opens this returned suffix.
+#[cfg(target_os = "linux")]
+pub fn installed_secondary_suffix(label: &str) -> Option<&str> {
+    let (id, suffix) = qualified(label)?;
+    (id <= 1_000
+        && suffix.len() <= 512
+        && suffix.split('/').count() <= 8
+        && suffix.split('/').all(|part| {
+            !part.is_empty()
+                && part.len() <= 128
+                && part.as_bytes()[0].is_ascii_alphanumeric()
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        }))
+    .then_some(suffix)
+}
+
 #[cfg(target_os = "linux")]
 use std::{
     collections::{BTreeMap, BTreeSet},

@@ -69,6 +69,30 @@ function resolveWorkspaceSourcePath(workspace, value, options = {}) {
   };
 }
 
+// Resolve filesystem authority only from the existing workspace resolver
+// and an identically ordered, owner-configured secondary source. The wire
+// prefix supplies a display label; it never supplies a root or grants access.
+function matchConfiguredReadSource(workspace, config, safe, requestedLabel) {
+  if (typeof requestedLabel !== 'string') return null;
+  const label = /^source:([1-9][0-9]{0,3})\/(.+)$/.exec(requestedLabel);
+  const number = Number(label?.[1]);
+  if (!label || number < 2 || number > 1000 || safe?.primarySource !== false
+    || safe.sourceNumber !== number || safe.relativePath !== requestedLabel
+    || safe.sourceRelativePath !== label[2] || typeof safe.sourceRoot !== 'string') return null;
+
+  // Work-derived or override settings cannot turn a request-local source
+  // into a configured one. The transport already checks the workspace grant.
+  const configured = Object.hasOwn(config?.workspaces ?? {}, workspace.alias)
+    ? config.workspaces[workspace.alias] : null;
+  if (!configured) return null;
+  const current = workspaceSourceEntries(workspace), saved = workspaceSourceEntries(configured);
+  if (current.length !== saved.length || current.some((source, index) =>
+    sourceRootKey(source.root) !== sourceRootKey(saved[index].root))) return null;
+  const root = saved[number - 1]?.root;
+  if (!root || !path.isAbsolute(root) || sourceRootKey(root) !== sourceRootKey(safe.sourceRoot)) return null;
+  return { root, number, relative: label[2] };
+}
+
 function collectWorkspaceTextFiles(workspace, overrides = {}) {
   const entries = workspaceSourceEntries(workspace);
   const maxEntries = Number.isFinite(overrides.maxEntries) ? Math.max(0, Number(overrides.maxEntries)) : Infinity;
@@ -94,6 +118,7 @@ function collectWorkspaceTextFiles(workspace, overrides = {}) {
 
 export {
   collectWorkspaceTextFiles,
+  matchConfiguredReadSource,
   parseWorkspaceSourcePath,
   qualifyWorkspaceSourcePath,
   resolveWorkspaceSourcePath,
