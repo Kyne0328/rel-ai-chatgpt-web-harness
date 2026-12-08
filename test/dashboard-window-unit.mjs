@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { createDashboardWindowSession } from '../electron/dashboard-window-session.js';
 import { createDashboardWindowManager, validateConnection, normalizeRouteHash } from "../electron/dashboard-window.js";
 import { DASHBOARD_WINDOW_STATE_VERSION, defaultDashboardBounds, restoreDashboardBounds } from "../electron/dashboard-window-bounds.js";
 
@@ -17,7 +18,7 @@ let permissionCheck = null;
 let openHandler = null;
 let dashboardLoadError = null;
 const webContentsEvents = new Map();
-const originalWriteFile = fs.promises.writeFile;
+
 let dashboardAuthGeneration = 1;
 let dashboardBootstrap = 'one-time-code';
 let dashboardPort = 3333;
@@ -244,7 +245,9 @@ try {
   await failedRouteManager.close();
   windows.length = 0;
 
-  const manager = createDashboardWindowManager(dependencies);
+  const windowSession = createDashboardWindowSession(sandbox);
+  const nativeSave = windowSession.save.bind(windowSession);
+  const manager = createDashboardWindowManager({ ...dependencies, windowSession });
   const [win, concurrentWin] = await Promise.all([manager.open(), manager.open()]);
   assert.equal(concurrentWin, win, 'concurrent dashboard opens must share one BrowserWindow');
   assert.equal(windows.length, 1, 'concurrent dashboard opens must not create duplicate BrowserWindows');
@@ -435,12 +438,12 @@ try {
   const firstBoundsWrite = new Promise(resolve => { firstBoundsWriteStarted = resolve; });
   const releaseFirstBounds = new Promise(resolve => { releaseFirstBoundsWrite = resolve; });
   let stateWriteCount = 0;
-  fs.promises.writeFile = async (target, ...args) => {
-    if (target === path.join(sandbox, 'dashboard-window-state.json') && stateWriteCount++ === 0) {
+  windowSession.save = async bounds => {
+    if (stateWriteCount++ === 0) {
       firstBoundsWriteStarted();
       await releaseFirstBounds;
     }
-    return originalWriteFile.call(fs.promises, target, ...args);
+    return nativeSave(bounds);
   };
   reopened.normalBounds = { x: 100, y: 60, width: 1040, height: 620 };
   reopened.emit('move');
@@ -452,7 +455,7 @@ try {
   await new Promise(resolve => setImmediate(resolve));
   releaseFirstBoundsWrite();
   await closePromise;
-  fs.promises.writeFile = originalWriteFile;
+
   const raceSafeSaved = JSON.parse(fs.readFileSync(path.join(sandbox, 'dashboard-window-state.json'), 'utf8'));
   assert.deepEqual(raceSafeSaved, {
     version: DASHBOARD_WINDOW_STATE_VERSION,
@@ -552,7 +555,7 @@ try {
   assert.throws(() => validateConnection({ url: 'https://example.com/dashboard' }), /local loopback/);
   assert.throws(() => validateConnection({ url: 'http://127.0.0.1:3333/health' }), /local loopback/);
 } finally {
-  fs.promises.writeFile = originalWriteFile;
+
   fs.rmSync(sandbox, { recursive: true, force: true });
 }
 

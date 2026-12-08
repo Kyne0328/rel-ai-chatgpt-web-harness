@@ -1,7 +1,6 @@
 
 
-import * as fs from "node:fs";
-import * as path from "node:path";
+import { createDashboardWindowSession } from "./dashboard-window-session.js";
 import { fileURLToPath, URL } from 'node:url';
 import { normalizeRouteHash, planDashboardNavigation, safeOrigin, safeUrl, validateConnection } from './dashboard-window-navigation.js';
 import { DASHBOARD_WINDOW_LIMITS, dashboardWindowState, restoreDashboardBounds } from './dashboard-window-bounds.js';
@@ -47,8 +46,7 @@ function createDashboardWindowManager(deps) {
     onLoadError = onError,
     onRendererGone = () => {}
   } = deps;
-  const userDataPath = typeof app.getPath === 'function' ? app.getPath('userData') : process.cwd();
-  const statePath = path.join(userDataPath, 'dashboard-window-state.json');
+  const windowSession = deps.windowSession ?? createDashboardWindowSession(app.getPath?.('userData'));
   let dashboardWindow = null;
   let windowCreationPromise = null;
   let dashboardOrigin = '';
@@ -58,7 +56,8 @@ function createDashboardWindowManager(deps) {
   let pendingOpen = null;
   let reloadRequired = false;
   let persistTimer = null;
-  let persistPromise = null;
+  let persistTail = Promise.resolve();
+  let lastPersisted = null;
   let persistRevision = 0;
   let themePreference = 'system';
   let rendererRecoveryTimer = null;
@@ -324,40 +323,39 @@ function createDashboardWindowManager(deps) {
     const revision = ++persistRevision;
     persistTimer = setTimeout(() => {
       persistTimer = null;
-      const pending = persistBoundsAsync(revision);
-      persistPromise = pending;
-      const clearPending = () => {
-        if (persistPromise === pending) persistPromise = null;
-      };
-      void pending.then(clearPending, clearPending);
+      void queuePersist(revision);
     }, 250);
     persistTimer.unref?.();
   }
 
-  async function persistBoundsAsync(revision) {
+  function queuePersist(revision) {
     const win = getWindow();
-    if (!win || typeof win.getBounds !== 'function') return;
-    const text = JSON.stringify(dashboardWindowState(win, screen), null, 2);
-    try {
-      await fs.promises.mkdir(path.dirname(statePath), { recursive: true });
-      if (revision !== persistRevision) return;
-      await fs.promises.writeFile(statePath, text);
-    } catch (error) {
-      if (process.env.REL_AI_MCP_DEBUG) console.error('[rel-ai-mcp] dashboard bounds:', error);
-    }
+    if (!win || typeof win.getBounds !== 'function') return persistTail;
+    const bounds = dashboardWindowState(win, screen);
+    // Never overlap native replacements; capture normal bounds before destruction.
+    // Superseded/identical events need no process and a final close waits for its save.
+    persistTail = persistTail.then(async () => {
+      if (revision !== persistRevision || (lastPersisted &&
+        ['x', 'y', 'width', 'height'].every(key => bounds[key] === lastPersisted[key]))) return;
+      try {
+        await windowSession.save(bounds);
+        lastPersisted = bounds;
+      } catch { /* An unavailable profile must not prevent the dashboard from closing. */ }
+    });
+    return persistTail;
   }
 
-  async function persistBounds() {
+  function persistBounds() {
     if (persistTimer) clearTimeout(persistTimer);
     persistTimer = null;
-    const revision = ++persistRevision;
-    if (persistPromise) await persistPromise;
-    await persistBoundsAsync(revision);
+    return queuePersist(++persistRevision);
   }
 
   async function readBounds() {
-    try { return restoreDashboardBounds(JSON.parse(await fs.promises.readFile(statePath, 'utf8')), screen); }
-    catch { return restoreDashboardBounds(null, screen); }
+    let saved = null;
+    try { saved = await windowSession.read(); } catch { /* No usable saved bounds. */ }
+    lastPersisted = saved;
+    return restoreDashboardBounds(saved, screen);
   }
 
   function getState() {

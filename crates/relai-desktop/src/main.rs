@@ -205,7 +205,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // An unresolvable configuration is a degraded catalog, not a reason
             // to prevent the rest of the dashboard from opening.
             app.manage(Backend::start(source));
-            let placement = window_placement::initial(app);
+            #[cfg(feature = "desktop-smoke")]
+            let profile = Some(_smoke_home.join("desktop-profile"));
+            #[cfg(not(feature = "desktop-smoke"))]
+            let profile = app.path().app_config_dir().ok();
+            let (window_session, placement) = window_placement::Session::start(app, profile);
+            app.manage(window_session);
             let window = WebviewWindowBuilder::new(
                 app,
                 DASHBOARD,
@@ -238,6 +243,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             })?;
             let app_handle = app.handle().clone();
             window.on_window_event(move |event| {
+                if matches!(
+                    event,
+                    WindowEvent::Moved(_) | WindowEvent::Resized(_) | WindowEvent::CloseRequested { .. }
+                ) && let Some(win) = app_handle.get_webview_window(DASHBOARD)
+                {
+                    app_handle.state::<window_placement::Session>().observe(&win);
+                }
                 if matches!(event, WindowEvent::Destroyed) {
                     app_handle.exit(0);
                 }
@@ -249,6 +261,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // This is the final exit, not a cancellable close request. Stop
             // admitting catalog reads and drain in-flight work before Tauri
             // tears down its runtime, including on an application-level quit.
+            if matches!(event, tauri::RunEvent::Exit)
+                && let Some(session) = app.try_state::<window_placement::Session>()
+            {
+                session.finish();
+            }
             if matches!(event, tauri::RunEvent::Exit)
                 && let Some(backend) = app.try_state::<Backend>()
             {

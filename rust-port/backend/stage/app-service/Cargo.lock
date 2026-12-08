@@ -780,6 +780,7 @@ dependencies = [
 name = "relai-mcp"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "relai-config-domain",
  "relai-read-action",
  "relai-snapshot",
@@ -788,6 +789,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "subtle",
+ "tempfile",
 ]
 
 [[package]]

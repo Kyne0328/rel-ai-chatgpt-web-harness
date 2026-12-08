@@ -9,12 +9,18 @@ publish = false
 # Desktop-only OS file manager and alias-only CLI. The public stdio binary
 # and the native package's Helpers/relai-mcp must stay headless.
 desktop-project-folder = []
+# Fixed session-file CLI for the private Electron backend only.
+desktop-window-session = []
 
 [dependencies]
 relai-config-domain = { path = "../relai-config-domain" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 subtle = "2.6"
+tempfile = "3.27"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dependencies]
 relai-read-action = { path = "../relai-read-action" }
@@ -23,6 +29,3 @@ relai-snapshot = { path = "../relai-snapshot" }
 [target.'cfg(target_os = "linux")'.dependencies]
 relai-work = { path = "../relai-work" }
 sha2 = "0.10"
-
-[target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dev-dependencies]
-tempfile = "3.27"

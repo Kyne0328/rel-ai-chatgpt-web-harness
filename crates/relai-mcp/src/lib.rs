@@ -5,6 +5,8 @@ mod wire;
 pub use wire::*;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod connection;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+pub mod desktop_window_session;
 pub mod embedded;
 pub mod frames;
 pub mod http_auth;

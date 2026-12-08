@@ -3,6 +3,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     use relai_mcp::{ReadConnection, frames, owner};
     use std::{env, io, path::Path};
     let args: Vec<_> = env::args_os().skip(1).collect();
+    // Only the private Electron backend can receive this fixed-profile operation.
+    #[cfg(feature = "desktop-window-session")]
+    if let [mode, rest @ ..] = args.as_slice()
+        && mode == "--desktop-window-session"
+    {
+        return relai_mcp::desktop_window_session::shell_command(&env::current_dir()?, rest);
+    }
     // Private desktop compatibility invocation. It does not register an MCP
     // tool or accept a path or a program from the dashboard.
     #[cfg(feature = "desktop-project-folder")]
