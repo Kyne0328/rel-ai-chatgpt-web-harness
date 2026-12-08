@@ -6,6 +6,7 @@ mod inherited_data;
 mod probe_receipt;
 mod process_list;
 mod replay;
+mod spill_protocol;
 mod work_summary;
 
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
@@ -28,8 +29,8 @@ use std::{
 const FD: i32 = 3;
 const VERSION: u8 = 6;
 const REQUEST_CAP: usize = 256;
-// The ordinary action alone repeats the bounded display alias and label in the request.
-const ORDINARY_REQUEST_CAP: usize = 8192;
+// Only the two descriptor-backed actions accept bounded display names in the request.
+const LABELLED_REQUEST_CAP: usize = 8192;
 const RESPONSE_CAP: usize = 128 * 1024;
 const MAX_RETURNED: usize = 16 * 1024;
 
@@ -37,6 +38,7 @@ const MAX_RETURNED: usize = 16 * 1024;
 #[serde(untagged)]
 enum Request {
     Ordinary(#[serde(deserialize_with = "named")] OrdinaryAction),
+    Retained(#[serde(deserialize_with = "named")] spill_protocol::Control),
     Replay(replay::Request),
     ProbeReceipt(probe_receipt::Request),
     ProcessList(process_list::Request),
@@ -98,20 +100,29 @@ fn endpoint<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
     u64::deserialize(d).map(Some)
 }
 
+fn display_workspace(alias: &str) -> bool {
+    !alias.is_empty() && alias.len() <= 1000 && !alias.contains(['/', '\\', ':'])
+        && !matches!(alias, "." | "..") && !alias.chars().any(|c| c.is_control() || matches!(c,
+            '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+}
+
 impl OrdinaryAction {
     fn physical_limit(&self) -> Option<usize> {
         let a = &self.arguments;
         if self.mode != "ordinaryAction"
             || self.workspace != a.workspace
-            || self.workspace.is_empty() || self.workspace.len() > 1000
-            || self.workspace.contains(['/', '\\', ':']) || matches!(self.workspace.as_str(), "." | "..")
-            || self.workspace.chars().any(|c| c.is_control() || matches!(c,
-                '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
-            || self.label != a.paths[0] || self.label.len() > 512
+            || !display_workspace(&self.workspace)
+            || self.label != a.paths[0]
+            || self.label.len() > 512
             || self.label.split('/').count() > 8
-            || !self.label.split('/').all(|part| !part.is_empty() && part.len() <= 128
-                && part.as_bytes()[0].is_ascii_alphanumeric()
-                && part.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c)))
+            || !self.label.split('/').all(|part| {
+                !part.is_empty()
+                    && part.len() <= 128
+                    && part.as_bytes()[0].is_ascii_alphanumeric()
+                    && part
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+            })
             || !relai_read_action::ordinary_navigation_label(&self.label)
             || !(1000..=MAX_RETURNED).contains(&a.max_bytes)
         {
@@ -130,10 +141,10 @@ impl OrdinaryAction {
 fn request(input: impl Read) -> Option<Request> {
     let mut bytes = Vec::new();
     input
-        .take((ORDINARY_REQUEST_CAP + 1) as u64)
+        .take((LABELLED_REQUEST_CAP + 1) as u64)
         .read_to_end(&mut bytes)
         .ok()?;
-    if bytes.len() > ORDINARY_REQUEST_CAP {
+    if bytes.len() > LABELLED_REQUEST_CAP {
         return None;
     }
     let request: Request = serde_json::from_slice(&bytes).ok()?;
@@ -142,6 +153,7 @@ fn request(input: impl Read) -> Option<Request> {
             control.physical_limit()?;
             control.version
         }
+        Request::Retained(control) => control.version_if_well_formed()?,
         _ if bytes.len() > REQUEST_CAP => return None,
         Request::Replay(replay) => replay.version,
         Request::ProbeReceipt(probe_receipt) => probe_receipt.version,
@@ -193,6 +205,7 @@ fn response() -> Option<Vec<u8>> {
     }
     match request(io::stdin().lock())? {
         Request::Ordinary(control) => ordinary_response(control, &admitted_input()?),
+        Request::Retained(control) => control.response(&admitted_input()?),
         Request::Replay(control) => replay::response(control),
         Request::ProbeReceipt(control) => probe_receipt::response(control),
         Request::ProcessList(control) => process_list::response(control),
@@ -270,7 +283,7 @@ mod tests {
                 "\"maxBytes\":1000,\"maxBytes\":3000",
                 1,
             ),
-            format!("{}{}", good, " ".repeat(ORDINARY_REQUEST_CAP)),
+            format!("{}{}", good, " ".repeat(LABELLED_REQUEST_CAP)),
             r#"{"version":6,"mode":"whole","maxBytes":1000}"#.into(),
             r#"{"version":6,"startLine":1,"endLine":2,"maxBytes":1000}"#.into(),
             format!(

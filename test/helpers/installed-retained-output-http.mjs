@@ -1,0 +1,49 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { createHttpMcpSession, postMcp } from './http-mcp.mjs';
+import { startHttpTestServer, stopHttpTestServer } from './http-test-server.mjs';
+
+export async function checkPackagedHttpSpill(packageRoot) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-retained-http-'));
+  const state = path.join(home, 'state'), project = path.join(home, 'project');
+  const configPath = path.join(home, 'config.json'), token = randomBytes(32).toString('hex');
+  let server;
+  try {
+    for (const dir of [state, project]) fs.mkdirSync(dir, { mode:0o700 });
+    const fixture = Buffer.concat([Buffer.alloc(999, 0x61), Buffer.from('😀'), Buffer.from([0xff]), Buffer.from('\r\nfixture tail\r\n')]);
+    fs.writeFileSync(path.join(project, 'stdout-fixture.dat'), fixture, {mode:0o600});
+    fs.writeFileSync(configPath, JSON.stringify({version:7, stateDir:state,
+      telemetry:{usageReportingEnabled:false, diagnosticsEnabled:false, endpoint:''},
+      workspaces:{acceptance:{path:project,commands:{},testCommands:{}}}}), {mode:0o600});
+    server = await startHttpTestServer({root:packageRoot, configPath, token, stateDir:state,
+      env:{HOME:home,TMPDIR:home,REL_AI_MCP_ISOLATED:'1',REL_AI_MCP_DISABLE_UPDATE_CHECK:'1',REL_AI_REDUCED_BACKGROUND_WORK:'1',NODE_DEBUG:'child_process'}});
+    const launches = () => server.getStderr().split('\n').filter(x => /^\s*file: '\/proc\/\d+\/fd\/\d+'/.test(x)).length;
+    const session = await createHttpMcpSession(server.base, {token});
+    const args = {workspace:'acceptance',independent:true};
+    const exec = await session.request('tools/call', {name:'relai_exec',arguments:{...args,
+      executable:'/usr/bin/cat',argv:['stdout-fixture.dat'],maxOutputBytes:1000}});
+    assert.equal(exec.response.status, 200);
+    const spill = exec.body.result?.structuredContent;
+    assert.equal(exec.body.result?.isError, false, spill?.error);
+    assert.match(spill.stdoutOutputRef, /^spill_[A-Za-z0-9_-]{20,80}$/);
+    const params={name:'relai_read',arguments:{workspace:'acceptance',outputRef:spill.stdoutOutputRef,maxBytes:1000,byteOffset:0}};
+    const before = launches();
+    const denied=await postMcp(server.base,{id:2,method:'tools/call',params,name:'relai_read',token:'foreign-synthetic'});
+    assert.equal(denied.response.status,401); assert.equal(launches(),before);
+    const read=await session.request('tools/call',params);
+    assert.equal(read.response.status,200);
+    assert.equal(read.body.result?.isError,false,read.body.result?.structuredContent?.error);
+    const item=read.body.result?.structuredContent?.items?.[0];
+    assert.equal(item.type,'output'); assert.equal(item.invalidUtf8,true);
+    assert.equal(item.nextOffset,1000); assert.equal(item.truncated,true);
+    assert.deepEqual(Buffer.from(item.base64,'base64'),fixture.subarray(0,1000));
+    assert.equal(launches()-before,1,'the exact installed helper did not own the authenticated response');
+    return {generatedViaInstalledExec:true,byteCursor:true,exactSplitUtf8:true,badBearerDeniedBeforeHelper:true,verifiedHelperDispatches:1};
+  } finally {
+    if (server) await stopHttpTestServer(server.child);
+    fs.rmSync(home,{recursive:true,force:true});
+  }
+}

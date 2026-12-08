@@ -29,7 +29,7 @@ import { discoverRepositoryTopology } from "./workflow/topology.js";
 import { STAGED_WRITE_BYTE_THRESHOLD, STAGED_WRITE_LINE_THRESHOLD, workspaceWriteGuidance, analyzeFileShape, fileWriteGuidance } from "./bridge/writeGuidance.js";
 import { outputSpillOwner, readOutputSpill } from './outputSpill.js';
 import { createArtifactResourceLink } from './artifactResources.js';
-import { readAdmittedNativeOrdinaryFile } from './nativeOrdinaryRead.js';
+import { readAdmittedNativeOrdinaryFile, readAdmittedNativeRetainedOutput } from './nativeOrdinaryRead.js';
 
 type BridgeRecord = Record<string, any>;
 type BridgeConfig = BridgeRecord;
@@ -210,6 +210,9 @@ async function readSpilledOutput(workspace: BridgeWorkspace, config: BridgeConfi
     if (args.startLine !== undefined || args.endLine !== undefined) {
       throw new Error('relai_read byteOffset cannot be combined with startLine or endLine.');
     }
+    const native = await readAdmittedNativeRetainedOutput(workspace, config, spill,
+      { maxBytes: Math.floor(maxBytes), byteOffset: args.byteOffset }, context);
+    if (native !== null) return native;
     const byteOffset = Math.min(args.byteOffset, spill.bytes);
     // A byte chunk remains below the MCP cap even with six-byte JSON escapes.
     const length = Math.min(Math.floor(maxBytes), 64 * 1024, spill.bytes - byteOffset);
@@ -240,9 +243,16 @@ async function readSpilledOutput(workspace: BridgeWorkspace, config: BridgeConfi
       ...(truncated ? { truncated: true } : {})
     };
   }
+  const lineRange = normalizeReadLineRange(args);
+  const native = await readAdmittedNativeRetainedOutput(workspace, config, spill, {
+    maxBytes: Math.floor(maxBytes),
+    ...(lineRange ? { startLine: lineRange.startLine } : {}),
+    ...(lineRange?.endLine != null ? { endLine: lineRange.endLine } : {})
+  }, context);
+  if (native !== null) return native;
   const data = await fs.promises.readFile(spill.file);
   const text = data.toString('utf8');
-  const selection = selectReadContent(text, normalizeReadLineRange(args), maxBytes);
+  const selection = selectReadContent(text, lineRange, maxBytes);
   return {
     ok: true,
     workspace: workspace.alias,

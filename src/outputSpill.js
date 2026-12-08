@@ -318,13 +318,15 @@ function readOutputSpill(config = {}, ownerId = '', outputRef = '') {
   if (!OUTPUT_REF_PATTERN.test(ref)) throw new Error('Invalid Rel.AI outputRef.');
   const file = path.join(spillRoot(config), taskDirectoryName(owner), `${ref}.log`);
   let stat;
-  try { stat = fs.statSync(file); }
+  try { stat = fs.statSync(file, { bigint: true }); }
   catch (error) {
     if (error?.code === 'ENOENT') throw new Error('Rel.AI outputRef was not found for this authorized execution scope.', { cause: error });
     throw error;
   }
   if (!stat.isFile()) throw new Error('Rel.AI outputRef does not identify a readable spill.');
-  return { outputRef: ref, file, bytes: stat.size };
+  // Keep the authorized lookup identity for the descriptor handoff. Only
+  // presentation fields leave this module's caller; no stat goes over MCP.
+  return { outputRef: ref, file, bytes: Number(stat.size), identity: stat };
 }
 
 function spillRoot(config) {

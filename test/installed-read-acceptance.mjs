@@ -194,6 +194,73 @@ try {
       await exited;
     }
   };
+  // Capture an actual truncated stdout from the installed Exec, never seed the spill store.
+  // /usr/bin/cat reads only this fixture and is classified as read-only by the shipped host.
+  const spillName = 'retained-output-fixture.dat';
+  const spillBytes = Buffer.concat([Buffer.alloc(999, 0x61), Buffer.from('😀'), Buffer.from([0xff]), Buffer.from('\r\nfixture tail\r\n')]);
+  fs.writeFileSync(path.join(project, spillName), spillBytes, { flag:'wx', mode:0o600 });
+  const scoped = { workspace:'acceptance', independent:true };
+  const execBefore = otherLaunches.length, nativeBefore = observations.length;
+  const executed = await rpc(810, 'tools/call', { name:'relai_exec', arguments:{
+    ...scoped, executable:'/usr/bin/cat', argv:[spillName], maxOutputBytes:1000,
+  } });
+  const execBody = executed.result?.structuredContent;
+  assert.equal(executed.result?.isError, false, execBody?.error);
+  assert.equal(execBody?.executed, true);
+  assert.equal(execBody.commandSucceeded, true);
+  assert.equal(execBody.exitCode, 0);
+  assert.equal(execBody.stdoutBytes, spillBytes.length);
+  assert.equal(execBody.stdoutTruncated, true);
+  const outputRef = execBody.stdoutOutputRef;
+  assert.match(outputRef, /^spill_[A-Za-z0-9_-]{20,80}$/);
+  assert.deepEqual(otherLaunches.slice(execBefore), ['/usr/bin/cat'], 'unexpected subprocess during read-only spill producer');
+  assert.equal(observations.length, nativeBefore);
+  const readSpill = (send, id, args) => send(id, 'tools/call', { name:'relai_read', arguments:{
+    workspace:scoped.workspace, outputRef, maxBytes:1000, ...args,
+  } });
+  const otherBeforeSpill = otherLaunches.length;
+  await foreignStatus(async send => {
+    assert((await send(1, 'server/discover')).result?.capabilities?.tools);
+    const denied = await readSpill(send, 2, { byteOffset:0 });
+    assert.equal(denied.result?.isError, true);
+    assert.match(JSON.stringify(denied.result), /not found for this authorized execution scope/i);
+    assert.equal(denied.result.structuredContent?.items, undefined);
+  }); // foreignStatus also asserts this peer launched no subprocess.
+  const perReadLaunches = [];
+  const readItem = async (id, args) => {
+    const before = observations.length;
+    const reply = await readSpill(rpc, id, args);
+    const data = reply.result?.structuredContent;
+    assert.equal(reply.result?.isError, false, data?.error);
+    assert.equal(data.ok, true);
+    assert.deepEqual([data.workspace, data.requestedCount, data.returnedCount, data.skipped, data.items.length],
+      ['acceptance', 1, 1, [], 1]);
+    perReadLaunches.push(observations.slice(before));
+    return data.items[0];
+  };
+  const chunks = [];
+  for (const [index, offset] of [0, 1000].entries()) {
+    const item = await readItem(811 + index, { byteOffset:offset });
+    const expected = spillBytes.subarray(offset, offset + 1000);
+    assert.deepEqual([item.type, item.outputRef, item.bytes, item.byteOffset, item.returnedBytes, item.nextOffset,
+      item.truncated, item.encoding], ['output', outputRef, spillBytes.length, offset, expected.length,
+      offset + expected.length, offset + expected.length < spillBytes.length, 'utf8']);
+    // First cursor ends inside a valid emoji; next cursor starts mid-emoji and contains a raw FF.
+    assert.equal(item.invalidUtf8, true);
+    assert.equal(item.content, expected.toString('utf8'));
+    assert.equal(item.base64, expected.toString('base64'));
+    chunks.push(Buffer.from(item.base64, 'base64'));
+  }
+  assert.deepEqual(Buffer.concat(chunks), spillBytes);
+  const line = await readItem(813, { startLine:2, endLine:2 });
+  assert.deepEqual(line, { type:'output', outputRef, bytes:spillBytes.length, returnedBytes:14, lineCount:3,
+    truncated:false, lineRange:{ startLine:2, endLine:2, totalLines:3 }, content:'fixture tail\r\n' });
+  assert.deepEqual(perReadLaunches, noNative ? [[], [], []] : [[true], [true], [true]],
+    'expected one pinned helper per retained read');
+  assert.equal(otherLaunches.length, otherBeforeSpill, 'retained reads spawned a non-helper executable');
+  assert.deepEqual(fs.readFileSync(path.join(project, spillName)), spillBytes);
+  const retainedOutput = { actualExec:true, splitAndInvalidUtf8:true, exactByteReconstruction:true,
+    lineRange:true, foreignPrincipalDeniedBeforeSpawn:true, verifiedHelperDispatches:observations.length-nativeBefore };
   const workSummary = await installedWorkSummary({ rpc, foreignStatus, state, native:!noNative,
     launches:observations, otherLaunches });
   const beforeHistory = [observations.length, otherLaunches.length];
@@ -220,13 +287,13 @@ try {
   assert.equal(otherLaunches.length, beforeProbe, 'HTTP probe spawned a non-helper executable');
   child.stdin.end();
   assert.equal(await closed, 0, 'installed default did not shut down cleanly');
-  assert.deepEqual(observations, noNative ? [] : Array(cases.length + 8).fill(true), 'unexpected native spawn before EOF');
+  assert.deepEqual(observations, noNative ? [] : Array(cases.length + 11).fill(true), 'unexpected native spawn before EOF');
   if (coverage) assertReplayVerifierCalls(coverage, child.pid, packageRoot, noNative ? 2 : 0);
   for (const { file, text } of cases) assert.equal(fs.readFileSync(path.join(project, file), 'utf8'), text);
   console.log(JSON.stringify({ status:'pass', scope:'local npm-installed bounded Read, workspace review replay, local HTTP health projection, scoped Process List, owned Work status, Work history, Git review, diagnostics, and exact Edit', packageSha256,
     helperSha256, compiledJavaScriptEntrypoint:true, nativeHelperPresent:!noNative,
     paths:cases.map(row => row.file), sameDefaultStdioProcess:true, liveRustDispatches:observations.length,
-    implicitWholeDefaultChecked:!noNative, reviewReplay:replay, httpHealthProbe, processList, workSummary, workHistory, gitReview, diagnosticsAggregation, exactReplace, legacyVerifierCallsChecked:Boolean(coverage) }));
+    implicitWholeDefaultChecked:!noNative, retainedOutput, reviewReplay:replay, httpHealthProbe, processList, workSummary, workHistory, gitReview, diagnosticsAggregation, exactReplace, legacyVerifierCallsChecked:Boolean(coverage) }));
 } finally {
   clearTimeout(timer);
   if (child && child.exitCode === null && child.signalCode === null) {

@@ -9,6 +9,10 @@ mod handler;
 #[cfg(target_os = "linux")]
 mod descriptor_files;
 #[cfg(target_os = "linux")]
+mod retained_output;
+#[cfg(target_os = "linux")]
+pub use retained_output::{read_retained_output, RetainedSelection};
+#[cfg(target_os = "linux")]
 pub use descriptor_files::call_descriptor_files;
 mod project_skill;
 mod sources;

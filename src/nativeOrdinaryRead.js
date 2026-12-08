@@ -7,6 +7,9 @@ import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { classifySensitivePath } from './safety.js';
+import { getStateDir } from './statePaths.js';
+import { MCP_AUTH_MODE } from './contracts/mcp.ts';
+import { principalTunnelId } from './mcp/tunnelIdentity.js';
 import { principalKind } from './mcp/principal.ts';
 import { PRINCIPAL_KIND } from './mcp/contracts.ts';
 
@@ -23,6 +26,10 @@ const MAX_BINARY = 32 * 1024 * 1024;
 const MAX_FILE = 96 * 1024;
 const MAX_WHOLE_BYTES = 16 * 1024;
 const MAX_OUTPUT = 128 * 1024;
+const MAX_RETAINED_REPLY = 8 * 1024 * 1024;
+const MAX_RETAINED_BYTES = 32 * 1024 * 1024;
+const MAX_RETAINED_LINE_FILE = 4 * 1024 * 1024;
+const MAX_RETAINED_LINE_BUDGET = 1024 * 1024;
 const MAX_MANIFEST = 4096;
 const MAX_REPLAY_BYTES = 120 * 1024;
 const MAX_REPLAY_METADATA = 1024;
@@ -122,21 +129,27 @@ function contains(root, candidate) {
   return relative === '' || (!relative.startsWith('..' + path.sep) && relative !== '..' && !path.isAbsolute(relative));
 }
 
-function assertPackageOutsideConfiguredRoots(config, packageDir) {
+function intersectsConfiguredRoots(config, target, bothDirections = false) {
+  const intersects = root => contains(root, target) || (bothDirections && contains(target, root));
   for (const workspace of Object.values(config.workspaces || {})) {
     for (const raw of [workspace?.path, ...(Array.isArray(workspace?.sourcePaths) ? workspace.sourcePaths : [])]) {
       if (typeof raw !== 'string' || !raw.trim()) continue;
       const lexical = path.resolve(raw.trim());
-      if (contains(lexical, packageDir)) throw generic();
+      if (intersects(lexical)) return true;
       let physical;
       try { physical = fs.realpathSync.native(lexical); }
       catch (error) {
         if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') continue;
         throw generic();
       }
-      if (contains(physical, packageDir)) throw generic();
+      if (intersects(physical)) return true;
     }
   }
+  return false;
+}
+
+function assertPackageOutsideConfiguredRoots(config, packageDir) {
+  if (intersectsConfiguredRoots(config, packageDir)) throw generic();
 }
 
 async function verifyPackagedHelper(config) {
@@ -171,6 +184,11 @@ async function verifyPackagedHelper(config) {
   }
 }
 
+function displayAlias(alias) {
+  return !(typeof alias !== 'string' || !alias || alias === '.' || alias === '..' || Buffer.byteLength(alias, 'utf8') > 1000
+    || !alias.isWellFormed() || /[\p{Cc}\p{Bidi_Control}:/\\]/u.test(alias));
+}
+
 function boundedReadShape(workspace, args, request, context) {
   if (!platformSupported
     || context.connector !== false || context.transportType !== 'stdio'
@@ -182,9 +200,7 @@ function boundedReadShape(workspace, args, request, context) {
     || typeof args.paths[0] !== 'string') return null;
   // Only a display-safe configured alias belongs on this private wire. Other
   // legacy configuration keys remain with their original workspace reader.
-  const alias = workspace.alias;
-  if (typeof alias !== 'string' || !alias || alias === '.' || alias === '..' || Buffer.byteLength(alias, 'utf8') > 1000
-    || !alias.isWellFormed() || /[\p{Cc}\p{Bidi_Control}:/\\]/u.test(alias)) return null;
+  if (!displayAlias(workspace.alias)) return null;
   const label = args.paths[0];
   if (label.length > MAX_PATH) return null;
   const parts = label.split('/');
@@ -225,6 +241,7 @@ function runHelper(helper, source, request, signal, deadline, replayData = null)
       cwd: '/', env: {}, shell: false, stdio: ['pipe', 'pipe', 'pipe', replayData ? 'pipe' : source.fd]
     });
     let failed = false, stdoutBytes = 0;
+    const limit = request.mode === 'retainedOutput' ? MAX_RETAINED_REPLY : MAX_OUTPUT;
     const chunks = [];
     const stop = () => {
       if (failed) return;
@@ -236,7 +253,7 @@ function runHelper(helper, source, request, signal, deadline, replayData = null)
     if (signal?.aborted) stop();
     child.stdout.on('data', chunk => {
       stdoutBytes += chunk.length;
-      if (stdoutBytes > MAX_OUTPUT) return stop();
+      if (stdoutBytes > limit) return stop();
       if (!failed) chunks.push(chunk);
     });
     child.stderr.on('data', stop);
@@ -441,6 +458,134 @@ async function readAdmittedNativeOrdinaryFile(workspace, config, args, request, 
   }
 }
 
+// This takes a spill already resolved by the regular task/workspace owner.
+// Its path, directory hash, principal and credentials stay in the host.
+function retainedTransport(context) {
+  const kind = principalKind(context?.principal);
+  if (context?.transportType === 'stdio') return context.connector === false && kind === PRINCIPAL_KIND.STDIO_SESSION;
+  const principal = context?.principal;
+  return context?.transportType === 'streamable-http' && context.connector === true
+    && kind === PRINCIPAL_KIND.AUTHENTICATED_CLIENT && principal.authMode === MCP_AUTH_MODE.STATIC_BEARER
+    && (principal.clientId === 'secure-tunnel' || Boolean(principalTunnelId(principal)));
+}
+
+function retainedResult(parcel, frame) {
+  if (!exactFields(parcel, ['version', 'result']) || parcel.version !== VERSION) throw generic();
+  const result = parcel.result, item = result?.items?.[0];
+  const required = ['ok', 'workspace', 'items', 'skipped', 'requestedCount', 'returnedCount'];
+  if (!exactFields(result, item?.truncated ? [...required, 'truncated'] : required) || result.ok !== true
+    || result.workspace !== frame.workspace || result.requestedCount !== 1 || result.returnedCount !== 1
+    || !Array.isArray(result.items) || result.items.length !== 1 || !Array.isArray(result.skipped) || result.skipped.length
+    || item?.type !== 'output' || item.outputRef !== frame.outputRef || item.bytes !== frame.bytes
+    || !Number.isSafeInteger(item.returnedBytes) || item.returnedBytes < 0 || item.returnedBytes > frame.maxBytes
+    || typeof item.content !== 'string' || !item.content.isWellFormed() || typeof item.truncated !== 'boolean'
+    || (item.truncated && (result.truncated !== true || typeof item.hint !== 'string'))) throw generic();
+  const fields = ['type', 'outputRef', 'bytes', 'returnedBytes', 'truncated', 'content'];
+  if (item.truncated) fields.push('hint');
+  if (frame.byteOffset !== undefined) {
+    fields.push('byteOffset', 'nextOffset', 'encoding');
+    if (item.byteOffset !== Math.min(frame.byteOffset, frame.bytes)
+      || item.returnedBytes !== Math.min(65536, frame.maxBytes, frame.bytes - item.byteOffset)
+      || item.nextOffset !== item.byteOffset + item.returnedBytes || item.truncated !== (item.nextOffset < frame.bytes)
+      || item.encoding !== 'utf8') throw generic();
+    if (item.invalidUtf8 === true) {
+      fields.push('invalidUtf8', 'base64');
+      if (typeof item.base64 !== 'string' || item.base64.length !== 4 * Math.ceil(item.returnedBytes / 3)
+        || Buffer.from(item.base64, 'base64').length !== item.returnedBytes
+        || Buffer.byteLength(item.content) > 3 * item.returnedBytes) throw generic();
+    } else if (Buffer.byteLength(item.content) !== item.returnedBytes) throw generic();
+  } else {
+    fields.push('lineCount');
+    if (!Number.isSafeInteger(item.lineCount) || item.lineCount < 0 || item.lineCount > frame.bytes + 1
+      || (item.lineCount === 0) !== (frame.bytes === 0) || Buffer.byteLength(item.content) !== item.returnedBytes) throw generic();
+    if (frame.startLine !== undefined) {
+      fields.push('lineRange');
+      const range = item.lineRange;
+      if (!exactFields(range, ['startLine', 'endLine', 'totalLines']) || range.startLine !== frame.startLine
+        || range.totalLines !== item.lineCount || range.endLine !== (range.startLine > item.lineCount
+          ? range.startLine - 1 : Math.min(frame.endLine ?? item.lineCount, item.lineCount))) throw generic();
+    }
+  }
+  if (!exactFields(item, fields)) throw generic();
+  return result;
+}
+
+async function readAdmittedNativeRetainedOutput(workspace, config, spill, request, context) {
+  const cursor = request.byteOffset !== undefined;
+  const ceiling = cursor ? MAX_RETAINED_BYTES : MAX_RETAINED_LINE_FILE;
+  if (!platformSupported || startupPackage.state === 'absent' || !retainedTransport(context)
+    || workspace.directFilesystem || config?.projectAccess?.directFilesystem === true || !displayAlias(workspace.alias)
+    || spill.bytes > ceiling || (!cursor && request.maxBytes > MAX_RETAINED_LINE_BUDGET)) return null;
+  const dirs = [];
+  let base, pinned, source, helper, ownsSlot = false;
+  try {
+    const state = path.resolve(getStateDir(config)), store = path.join(state, 'output-spills');
+    if (intersectsConfiguredRoots(config, store, true)) return null;
+    if (startupPackage.state !== 'pinned' || active >= MAX_ACTIVE || !Number.isSafeInteger(spill.bytes) || spill.bytes < 0
+      || !Number.isSafeInteger(request.maxBytes) || request.maxBytes < 1000 || request.maxBytes > 10 * 1024 * 1024
+      || !/^spill_[A-Za-z0-9_-]{20,80}$/.test(spill.outputRef)) throw generic();
+    active++; ownsSlot = true;
+    assertLive(context);
+    const absolute = path.resolve(spill.file), ownerDir = path.basename(path.dirname(absolute)), leaf = spill.outputRef + '.log';
+    if (!/^[a-f0-9]{32}$/.test(ownerDir) || absolute !== path.join(store, ownerDir, leaf)) throw generic();
+    // Walk from / one component at a time, not through a path validated by
+    // realpath and reopened later. Legitimate mounts above state are allowed;
+    // neither the output store nor any descendant may cross a mount.
+    base = await open('/', PIN | O_DIRECTORY);
+    let parent = base, mount = await mountIdentity(base);
+    const stateParts = state.split('/').filter(Boolean);
+    for (const [i, part] of [...stateParts, 'output-spills', ownerDir].entries()) {
+      assertLive(context);
+      const entry = `${PROC_ROOT}/${parent.fd}/${part}`, handle = await open(entry, PIN | O_DIRECTORY);
+      const dir = { entry, handle, stat: null, mount: null };
+      dirs.push(dir);
+      dir.stat = await handle.stat(statOptions); dir.mount = await mountIdentity(handle);
+      if (i >= stateParts.length && (dir.mount !== mount || dir.stat.uid !== BigInt(process.geteuid())
+        || (dir.stat.mode & 0o022n) !== 0n)) throw generic();
+      parent = handle; mount = dir.mount;
+    }
+    const entry = `${PROC_ROOT}/${parent.fd}/${leaf}`;
+    // O_PATH | O_NOFOLLOW first: never open a swapped device/FIFO for IO.
+    // Open O_RDONLY only via the kernel link to that exact pinned regular inode.
+    pinned = await open(entry, PIN);
+    const observed = await pinned.stat(statOptions);
+    if (!regular(observed, ceiling) || observed.size !== BigInt(spill.bytes) || !sameFile(observed, spill.identity)
+      || observed.uid !== BigInt(process.geteuid()) || (observed.mode & 0o077n) !== 0n || await mountIdentity(pinned) !== mount) throw generic();
+    source = await open(`${PROC_ROOT}/${pinned.fd}`, RO);
+    async function verifyNamespace() {
+      assertLive(context);
+      if (intersectsConfiguredRoots(config, store, true)) throw generic();
+      for (const dir of dirs) {
+        const current = await open(dir.entry, PIN | O_DIRECTORY);
+        try {
+          if (!sameDirectory(dir.stat, await current.stat(statOptions)) || await mountIdentity(current) !== dir.mount) throw generic();
+        } finally { await current.close(); }
+      }
+      const current = await open(entry, PIN);
+      try {
+        if (!sameFile(observed, await source.stat(statOptions)) || !sameFile(observed, await current.stat(statOptions))
+          || await mountIdentity(current) !== mount || !sameFile(observed, await fs.promises.lstat(absolute, statOptions))) throw generic();
+      } finally { await current.close(); }
+      assertLive(context);
+    }
+    helper = await verifyPackagedHelper(config);
+    await verifyNamespace();
+    const frame = { version: VERSION, mode: 'retainedOutput', workspace: workspace.alias, outputRef: spill.outputRef,
+      bytes: spill.bytes, maxBytes: request.maxBytes,
+      ...(cursor ? { byteOffset: request.byteOffset } : {}),
+      ...(!cursor && request.startLine !== undefined ? { startLine: request.startLine } : {}),
+      ...(!cursor && request.endLine !== undefined ? { endLine: request.endLine } : {}) };
+    const parcel = await runHelper(helper, source, frame, context.signal, Number(context.deadlineAtMs) || 0);
+    await verifyNamespace();
+    return retainedResult(parcel, frame);
+  } catch {
+    throw Error('Native retained output read unavailable.');
+  } finally {
+    await Promise.allSettled([helper, source, pinned, ...dirs.map(dir => dir.handle), base].filter(Boolean).map(handle => handle.close()));
+    if (ownsSlot) active--;
+  }
+}
+
 // Callers select from the admitted private checkpoint store. This adapter
 // never opens checkpoint paths and a stored digest is not authorization.
 function nativeReplayAvailable(config, context) {
@@ -608,4 +753,4 @@ async function projectNativeWorkSummary(dtoBytes, config, context) {
 
 export { mountIdentity, nativeHttpHealthAvailable, nativeProcessListAvailable, nativeReplayAvailable,
   nativeWorkSummaryAvailable, projectNativeHttpHealth, projectNativeProcessList, projectNativeReplay,
-  projectNativeWorkSummary, readAdmittedNativeOrdinaryFile, sameDirectory, sameFile };
+  projectNativeWorkSummary, readAdmittedNativeOrdinaryFile, readAdmittedNativeRetainedOutput, sameDirectory, sameFile };

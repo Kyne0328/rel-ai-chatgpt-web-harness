@@ -23,11 +23,22 @@ and its exact display label. This crate owns the result, including file data,
 counts, digest, line window and edit guidance. The adapter validates that
 result against the same held file and returns it unchanged. A failure after
 admission does not retry via the older reader. The scope does not extend to
-HTTP/tunnel callers or to inputs that the package did not already admit.
+HTTP/tunnel ordinary-file calls or to inputs that the package did not
+already admit.
 
-This scope does not replace the entire 1.3.0 `relai_read:default` binding:
-user/extension skills, broader artifact transports and output spills still have
-separate owners. Directory
+Retained command output uses the same packaged Linux helper for applicable
+requests, but the trusted host must first match the reference to the
+existing Work or workspace-and-principal owner. The Rust action receives a
+held descriptor, an opaque reference and bounded cursor options; it never
+opens a pathname or recreates that ownership decision. It returns exact
+byte cursors, including base64 when a chunk is not valid UTF-8, and
+preserves the line-read behavior for files within the native limit. Other
+platforms and requests outside that bounded route retain their existing
+reader.
+
+These scopes do not replace the entire 1.3.0 `relai_read:default` binding:
+user/extension skills, broader artifact transports and output reads outside
+this packaged path still have separate owners. Directory
 labels are not a full filesystem walk. Production callers must not silently
 retry a denied request under wider authority.
 
