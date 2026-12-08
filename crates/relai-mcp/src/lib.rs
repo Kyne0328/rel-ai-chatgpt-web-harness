@@ -11,7 +11,7 @@ pub mod http_auth;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod owner;
 pub mod protocol;
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod snapshot;
 pub mod workspace;
 pub mod workspaces;

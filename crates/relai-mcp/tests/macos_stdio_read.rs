@@ -95,6 +95,77 @@ fn finish(mut child: Child) {
 }
 
 #[test]
+fn snapshot_observes_bounded_primary_prefixes_not_the_workspace_tree() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    let project = home.join("project");
+    fs::create_dir(&project).unwrap();
+    let manifest = b"module synthetic.test/example\r\n";
+    let mut late = vec![b'x'; 96 * 1024];
+    late[8000] = 0;
+    fs::write(project.join("go.mod"), manifest).unwrap();
+    fs::write(project.join("Cargo.toml"), vec![b'y'; 8001]).unwrap();
+    fs::write(project.join("late.txt"), &late).unwrap();
+    fs::write(project.join("early.txt"), b"before\0after").unwrap();
+    fs::write(project.join("too-large.txt"), vec![b'z'; late.len() + 1]).unwrap();
+    fs::write(project.join("ungranted.txt"), b"outside grant").unwrap();
+    let conf = home.join("config.json");
+    fs::write(
+        &conf,
+        serde_json::to_vec(&json!({"version":7,"workspaces":{"owner":{"path":project}}})).unwrap(),
+    )
+    .unwrap();
+    let labels = [
+        "go.mod",
+        "Cargo.toml",
+        "late.txt",
+        "early.txt",
+        "too-large.txt",
+    ];
+    let mut child = spawn(&conf, &home, Some(("owner", &labels)));
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let snapshot = |id, args| {
+        frame(
+            id,
+            "tools/call",
+            json!({"name":"relai_snapshot","arguments":args}),
+        )
+    };
+    let reply = ask(
+        &mut child,
+        &mut stdout,
+        snapshot(1, json!({"workspace":"owner","includeFiles":true})),
+    );
+    let receipt = &reply["result"]["structuredContent"];
+    assert_eq!(receipt["coverage"], "explicitFileGrant");
+    assert_eq!(
+        receipt["files"],
+        json!(["Cargo.toml", "go.mod", "late.txt"])
+    );
+    assert_eq!(
+        receipt["manifestContents"],
+        json!({"go.mod":std::str::from_utf8(manifest).unwrap()})
+    );
+    assert_eq!(receipt["unavailableFiles"], 1);
+    assert_eq!(
+        receipt["skipped"],
+        json!([{"path":"early.txt","reason":"binary-looking file"}])
+    );
+    assert!(receipt.get("recommendedFlow").is_none());
+    assert!(!reply.to_string().contains("ungranted"));
+    let meta = ask(
+        &mut child,
+        &mut stdout,
+        snapshot(2, json!({"workspace":"owner"})),
+    );
+    let meta = &meta["result"]["structuredContent"];
+    assert!(meta.get("files").is_none() && meta.get("manifestContents").is_none());
+    finish(child);
+    assert_eq!(fs::read(project.join("go.mod")).unwrap(), manifest);
+    assert_eq!(fs::read(project.join("late.txt")).unwrap(), late);
+}
+
+#[test]
 fn native_stdio_reads_only_owner_issued_regular_files_and_rejects_root_replacement() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().canonicalize().unwrap();
@@ -150,12 +221,42 @@ fn native_stdio_reads_only_owner_issued_regular_files_and_rejects_root_replaceme
     let mut output = BufReader::new(child.stdout.take().unwrap());
     let tools = ask(&mut child, &mut output, frame(1, "tools/list", json!({})));
     let tools = tools["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 1);
-    assert_eq!(tools[0]["name"], "relai_read");
+    assert_eq!(tools.len(), 2);
+    assert_eq!(tools[0]["name"], "relai_snapshot");
+    assert_eq!(tools[1]["name"], "relai_read");
     assert_eq!(
-        tools[0]["inputSchema"]["properties"]["asResource"]["const"],
+        tools[1]["inputSchema"]["properties"]["asResource"]["const"],
         false
     );
+    let snapshot = |id, args| {
+        frame(
+            id,
+            "tools/call",
+            json!({"name":"relai_snapshot","arguments":args}),
+        )
+    };
+    let listed = ask(
+        &mut child,
+        &mut output,
+        snapshot(30, json!({"workspace":"owner","includeFiles":true})),
+    );
+    let inventory = &listed["result"]["structuredContent"];
+    assert_eq!(inventory["coverage"], "explicitFileGrant");
+    assert_eq!(inventory["files"], json!(["docs/owned.txt"]));
+    // No other handles passed the previous Read grant's custody or size gate.
+    assert_eq!(inventory["unavailableFiles"], 6);
+    assert!(!listed.to_string().contains("sentinel"));
+    assert!(!listed.to_string().contains("exact owner file"));
+    for (id, invalid) in [
+        (31, json!({"workspace":"outside","includeFiles":true})),
+        (32, json!({"workspace":"owner","paths":["ungranted.txt"]})),
+        (
+            33,
+            json!({"workspace":"owner","includeFiles":true,"root":"/"}),
+        ),
+    ] {
+        refused(ask(&mut child, &mut output, snapshot(id, invalid)));
+    }
     let reply = ask(
         &mut child,
         &mut output,
@@ -224,6 +325,17 @@ fn native_stdio_reads_only_owner_issued_regular_files_and_rejects_root_replaceme
     );
     assert!(!changed.to_string().contains("replacement-sentinel"));
     refused(changed);
+    let changed = ask(
+        &mut child,
+        &mut output,
+        snapshot(34, json!({"workspace":"owner","includeFiles":true})),
+    );
+    assert_eq!(changed["result"]["structuredContent"]["files"], json!([]));
+    assert_eq!(
+        changed["result"]["structuredContent"]["unavailableFiles"],
+        7
+    );
+    assert!(!changed.to_string().contains("replacement-sentinel"));
     finish(child);
 
     let redirected = spawn(&conf, &home, Some(("redirect", &["docs/owned.txt"])))
@@ -245,6 +357,11 @@ fn native_stdio_reads_only_owner_issued_regular_files_and_rejects_root_replaceme
         &mut metadata,
         &mut output,
         read(21, json!("owner"), "docs/owned.txt"),
+    ));
+    refused(ask(
+        &mut metadata,
+        &mut output,
+        snapshot(35, json!({"workspace":"owner","includeFiles":true})),
     ));
     finish(metadata);
     assert_eq!(fs::read(&conf).unwrap(), bytes);

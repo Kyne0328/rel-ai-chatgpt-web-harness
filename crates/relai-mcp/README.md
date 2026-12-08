@@ -22,7 +22,7 @@ configuration membership nor an MCP request grants access. There is no SQL
 task attachment, network listener, connector, write, shell, or fallback.
 The process owns bounded ordinary file reads and directory listings, named
 granted project skills, and per-connection exact resources through the
-canonical `relai-read-action` crate. On Linux, Snapshot inventories only the same
+canonical `relai-read-action` crate. On Linux, Windows and macOS, Snapshot inventories only the same
 explicit primary file grants. It does not scan paths, resolve skills,
 use secondary/directory grants, or inspect Git. A local call can include
 only the previously supported exact granted top-level Cargo.toml/go.mod
@@ -36,8 +36,12 @@ requests, and reads at most 96 KiB per file before rendering text.
 On macOS, only exact ordinary files under one owner-controlled local APFS root
 are available. The gate requires at least macOS 15.4 (Darwin 24.4), refuses
 symlinks, nonlocal/cross-volume targets, and a replaced root, and reads no
-more than 96 KiB per file. Directory, resource, Search and Work routes are
-not available on macOS. Run `cargo test --locked --manifest-path
+more than 96 KiB per file. Snapshot uses that same grant and file-size ceiling,
+probing at most the first 8,000 bytes for each eligible primary file.
+It reports grant coverage, not a scan of the workspace; only a fully observed,
+explicitly granted top-level Cargo.toml or go.mod can supply manifest content.
+Directory, resource, Search and Work routes are not available on macOS.
+Run `cargo test --locked --manifest-path
 crates/relai-mcp/Cargo.toml --test macos_stdio_read` on that platform.
 
 This executable isn't the installed Node launcher yet. It doesn't claim

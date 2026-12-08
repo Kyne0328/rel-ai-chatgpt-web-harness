@@ -255,16 +255,22 @@ def verify_installed_mcp(work, mcp, expected_sha):
         env = {"HOME": str(root)}
         lists = [("tools/list", {}), ("resources/list", {})]
         label = "docs/owned.txt"
+        scoped_snapshot = ("tools/call", {"name": "relai_snapshot", "arguments": {
+            "workspace": alias, "includeFiles": True,
+        }})
         try:
             empty = exchange(mcp, config, cwd, env, [*lists, read(label)], {
                 "tools/call": {"code": -32602, "message": "No exact file read grant is available."},
             })
             require(empty["tools/list"]["tools"] == [] and empty["resources/list"]["resources"] == [],
                     "Installed no-grant MCP advertised unexpected authority.")
+            exchange(mcp, config, cwd, env, [scoped_snapshot], {
+                "tools/call": {"code": -32602, "message": "No file read grant is configured."},
+            })
             grant = {**env, "REL_AI_MCP_READ_WORKSPACE": alias,
                      "REL_AI_MCP_READ_PATHS": json.dumps([label])}
             result = exchange(mcp, config, cwd, grant, [*lists, read(label)])
-            require([row["name"] for row in result["tools/list"]["tools"]] == ["relai_read"]
+            require([row["name"] for row in result["tools/list"]["tools"]] == ["relai_snapshot", "relai_read"]
                     and result["resources/list"]["resources"] == [],
                     "Installed exact grant announced an unexpected tool or resource.")
             reply = result["tools/call"]
@@ -278,12 +284,19 @@ def verify_installed_mcp(work, mcp, expected_sha):
             exchange(mcp, config, cwd, grant, [read("ungranted.txt")], {
                 "tools/call": {"code": -32602, "message": "Read denied or file unavailable."},
             })
+            observed = exchange(mcp, config, cwd, grant, [scoped_snapshot])["tools/call"]
+            inventory = observed.get("structuredContent", {})
+            require(observed.get("isError") is False and inventory.get("coverage") == "explicitFileGrant"
+                    and inventory.get("files") == [label] and inventory.get("fileCount") == 1
+                    and inventory.get("unavailableFiles") == 0 and not inventory.get("manifestContents")
+                    and "ungranted" not in json.dumps(observed) and "exact installed macOS file" not in json.dumps(observed),
+                    "Installed Snapshot did not project just the owner-granted primary file.")
         except (KeyError, ValueError, TypeError, OSError, subprocess.SubprocessError):
             raise SystemExit("Installed macOS MCP did not verify the scoped pipe exchange.") from None
         require(snapshot(root) == before, "Installed MCP modified the isolated read-only fixture.")
     require(sha(mcp) == expected_sha, "Installed MCP executable changed during wire verification.")
     print("RELAI_MACOS_INSTALLED_MCP_STDIO=metadata:ok no-grant:denied "
-          f"exact-file:ok ungranted:denied arch={platform.machine()} mcpSha256={expected_sha}", flush=True)
+          f"exact-file:ok snapshot:exact-primary ungranted:denied arch={platform.machine()} mcpSha256={expected_sha}", flush=True)
 
 
 

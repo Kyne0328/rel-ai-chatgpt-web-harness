@@ -286,10 +286,24 @@ impl Root {
     }
 
     pub(crate) fn read(&self, label: &str, limit: u64) -> io::Result<Vec<u8>> {
-        with_resident_macos_io(|| self.read_resident(label, limit))
+        with_resident_macos_io(|| self.read_resident(label, limit, None).map(|(data, _)| data))
     }
 
-    fn read_resident(&self, label: &str, limit: u64) -> io::Result<Vec<u8>> {
+    pub(crate) fn read_prefix(
+        &self,
+        label: &str,
+        limit: u64,
+        prefix: usize,
+    ) -> io::Result<(Vec<u8>, u64)> {
+        with_resident_macos_io(|| self.read_resident(label, limit, Some(prefix)))
+    }
+
+    fn read_resident(
+        &self,
+        label: &str,
+        limit: u64,
+        prefix: Option<usize>,
+    ) -> io::Result<(Vec<u8>, u64)> {
         let parts: Vec<_> = label.split('/').collect();
         let Some((leaf, parents)) = parts.split_last() else {
             return Err(unavailable());
@@ -329,9 +343,14 @@ impl Root {
         if !same_stamp(&before, &stat(&file)?) {
             return Err(unavailable());
         }
-        let mut bytes = Vec::with_capacity(before.st_size as usize);
-        (&file).take(limit + 1).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 != before.st_size as u64
+        let size = before.st_size as u64;
+        let wanted = prefix.map_or(size, |p| size.min(p as u64));
+        let mut bytes = Vec::with_capacity(wanted as usize);
+        // A Snapshot probe does not read the undisclosed tail. Full Read
+        // also checks EOF. Both share all the same post-read custody checks.
+        let bound = if prefix.is_none() { size + 1 } else { wanted };
+        (&file).take(bound).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 != wanted
             || !same_stamp(&before, &stat(&file)?)
             || !same_stamp(&before_root, &self.still_configured()?)
         {
@@ -347,6 +366,6 @@ impl Root {
         if !same_stamp(&before, &stat_leaf(current_parent, &leaf)?) {
             return Err(unavailable());
         }
-        Ok(bytes)
+        Ok((bytes, size))
     }
 }

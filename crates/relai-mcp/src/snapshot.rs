@@ -75,7 +75,7 @@ pub fn call(
                     text_prefix(reader, len, capture)
                 })
             }
-            #[cfg(windows)]
+            #[cfg(any(target_os = "macos", windows))]
             {
                 let (prefix, len) =
                     grant.read_primary_snapshot_prefix(path, MAX_FILE_BYTES, PROBE_BYTES)?;

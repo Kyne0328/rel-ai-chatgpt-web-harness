@@ -285,7 +285,7 @@ impl ReadGrant {
     }
     /// Snapshot observes only this existing exact primary file grant. This
     /// does not provide a directory descriptor or extend the normal Read cap.
-    #[cfg(windows)]
+    #[cfg(any(target_os = "macos", windows))]
     pub fn read_primary_snapshot_prefix(
         &self,
         path: &str,
@@ -296,8 +296,16 @@ impl ReadGrant {
             .paths
             .get(path)
             .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::PermissionDenied, REFUSED))?;
-        self.windows_root
-            .read_snapshot_prefix(exact, file_limit, prefix_limit)
+        #[cfg(windows)]
+        {
+            self.windows_root.read_snapshot_prefix(exact, file_limit, prefix_limit)
+        }
+        #[cfg(target_os = "macos")]
+        {
+            self.macos_root.read_prefix(
+                exact, file_limit.min(MAX_TEXT_PER_CALL as u64), prefix_limit.min(8_000),
+            )
+        }
     }
 
     #[cfg(target_os = "macos")]

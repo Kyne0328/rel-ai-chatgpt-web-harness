@@ -222,9 +222,9 @@ impl<'a> ReadConnection<'a> {
                     Err(problem) => return Some(error(id, -32602, problem, None)),
                 }
             }
-            #[cfg(any(target_os = "linux", windows))]
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             Some("tools/call") if params["name"] == crate::snapshot::NAME => {
-                #[cfg(windows)]
+                #[cfg(any(target_os = "macos", windows))]
                 if !valid_params(params, &["name", "arguments"]) {
                     return Some(error(id, -32602, "Invalid Snapshot parameters.", None));
                 }
@@ -361,7 +361,7 @@ impl<'a> ReadConnection<'a> {
                             json!("Reading repository…");
                         tool["_meta"]["openai/toolInvocation/invoked"] = json!("Repository read");
                         let mut rows = Vec::with_capacity(2);
-                        #[cfg(any(target_os = "linux", windows))]
+                        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                         rows.extend(crate::snapshot::tool(grant, false));
                         rows.push(tool);
                         #[cfg(target_os = "linux")]
