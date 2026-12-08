@@ -402,7 +402,7 @@ Keep tunnel runtime API keys, local bearer credentials, repository credentials, 
 
 ## Build Rel.AI from source
 
-Rel.AI uses **Node.js 26** and **npm 12**. Building from source also requires Rust 1.95.0 with the `wasm32-unknown-unknown` target for Work History, Git review formatting, diagnostic result selection, exact text matching, Read selection, dashboard placement, and tunnel recovery decisions. Desktop builds also compile the native workspace backend. Packaged apps include these assets and do not require Rust on the user’s machine. The root runtime and Electron desktop maintain separate lockfiles.
+Rel.AI uses **Node.js 26** and **npm 12**. Building from source also requires Rust 1.95.0 with the `wasm32-unknown-unknown` target for Work History, Git review formatting, diagnostic result selection, exact text matching, Read selection, Snapshot manifest hints and file-list limits, dashboard placement, and tunnel recovery decisions. Desktop builds also compile the native workspace backend. Packaged apps include these assets and do not require Rust on the user’s machine. The root runtime and Electron desktop maintain separate lockfiles.
 
 ```bash
 rustup toolchain install 1.95.0 --profile minimal --target wasm32-unknown-unknown

@@ -44,7 +44,8 @@ try {
     [metadata.reviewPresentationWasm, 'bin/relai-native/git-review/project.wasm'],
     [metadata.diagnosticsPresentationWasm, 'bin/relai-native/diagnostics/project.wasm'],
     [metadata.exactReplaceWasm, 'bin/relai-native/exact-replace/project.wasm'],
-    [metadata.readSelectionWasm, 'bin/relai-native/read-selection/project.wasm']];
+    [metadata.readSelectionWasm, 'bin/relai-native/read-selection/project.wasm'],
+    [metadata.snapshotWasm, 'bin/relai-native/snapshot/project.wasm']];
   for (const [receipt, assetPath] of modules) {
     const bytes = fs.readFileSync(path.join(builtRoot, assetPath));
     assert.equal(receipt.assetPath, assetPath);
@@ -103,6 +104,15 @@ try {
       client.send(id, method, params);
       return client.waitFor(id);
     } });
+
+    const manifests = { 'pnpm-lock.yaml':'lockfileVersion: "9.0"\n', 'Cargo.toml':'[workspace]\n',
+      'go.mod':'module example.invalid/acceptance\n', Makefile:'.PHONY: acceptance\n' };
+    for (const [name, body] of Object.entries(manifests)) fs.writeFileSync(path.join(project, name), body);
+    client.call(902, 'relai_snapshot', { workspace:'acceptance', includeFiles:true });
+    const snapshot = structuredContentOf(await client.waitFor(902));
+    assert.deepEqual(snapshot.manifests, Object.keys(manifests));
+    assert.deepEqual(snapshot.manifestContents, manifests);
+    assert.deepEqual(snapshot.hints, ['Rust project', 'Go project']);
 
     client.call(3, 'relai_work', { mode: 'normal', action: 'begin', workspace: root, bootstrap: 'none' });
     const started = structuredContentOf(await client.waitFor(3));

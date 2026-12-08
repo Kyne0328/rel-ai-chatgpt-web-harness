@@ -9,6 +9,7 @@ on:
       - 'crates/relai-mcp/**'
       - 'crates/relai-read-action/**'
       - 'crates/relai-ordinary-read/**'
+      - 'crates/relai-snapshot/**'
       - 'crates/relai-config-domain/**'
       - 'scripts/with-windows-fixture-owner.ps1'
 

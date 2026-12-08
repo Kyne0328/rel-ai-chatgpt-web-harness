@@ -12,6 +12,7 @@ on:
       - 'crates/relai-work/**'
       - 'crates/relai-read-action/**'
       - 'crates/relai-ordinary-read/**'
+      - 'crates/relai-snapshot/**'
       - 'rust-port/backend/tests/backend-smoke.py'
       - 'rust-port/backend/tests/backend-granted-read-smoke.py'
       - 'rust-port/backend/tests/backend-work-status-smoke.py'

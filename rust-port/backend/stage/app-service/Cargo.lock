@@ -782,6 +782,7 @@ version = "0.1.0"
 dependencies = [
  "relai-config-domain",
  "relai-read-action",
+ "relai-snapshot",
  "relai-work",
  "serde",
  "serde_json",
@@ -886,6 +887,10 @@ dependencies = [
  "tower",
  "url",
 ]
+
+[[package]]
+name = "relai-snapshot"
+version = "0.1.0"
 
 [[package]]
 name = "relai-work"

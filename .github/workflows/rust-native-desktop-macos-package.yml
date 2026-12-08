@@ -11,6 +11,7 @@ on:
       - 'crates/relai-mcp/**'
       - 'crates/relai-read-action/**'
       - 'crates/relai-ordinary-read/**'
+      - 'crates/relai-snapshot/**'
       - 'rust-port/backend/tests/backend-smoke.py'
       - 'scripts/verify-installed-native-desktop-macos.py'
       - 'scripts/prepare-native-dashboard.mjs'

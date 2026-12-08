@@ -19,6 +19,7 @@ import { clampNumber } from "./bridge/limits.js";
 import { relaiVerify } from "./bridge/validation.js";
 import { relaiHttpProbe } from "./bridge/httpProbe.js";
 import { relaiDiff } from "./bridge/review.js";
+import { snapshotManifestCatalog, snapshotHints } from './bridge/snapshotProjection.js';
 import { createReadSelection, selectReadContent } from './bridge/readSelection.js';
 import { matchExactUtf16 } from './bridge/exactReplaceProjection.js';
 import { relaiRestorePaths } from "./bridge/restore.js";
@@ -96,7 +97,7 @@ async function repoSnapshot(workspace: BridgeWorkspace, config: BridgeConfig, ar
     ...(includeFiles ? { files: tree.files } : {}),
     skipped: tree.skipped.slice(0, 200),
     truncated: tree.truncated,
-    hints: projectHints(Object.keys(manifests)),
+    hints: snapshotHints(Object.keys(manifests)),
     ...(git ? { git } : {}),
     recommendedFlow: ["Use the minimum tool calls needed", "relai_search when the code location is unknown; adaptive context is included by default", "relai_read only when a wider range or complete file is needed before editing", "relai_edit for coherent repository changes; implement related code and tests first, then validate together at the end (except essential safety checks); after a failed check rerun the affected scope", "Use work_id only when durable task attribution, recovery, or task-scoped ownership is useful"],
     writeGuidance: workspaceWriteGuidance(),
@@ -1144,10 +1145,12 @@ function readDirectory(workspace: BridgeWorkspace, safe: BridgeRecord, args: Bri
   };
 }
 
+// This is the host filesystem permission, not a hint or classification table.
+const SNAPSHOT_MANIFEST_LEAVES = new Set(["package.json", "pnpm-lock.yaml", "yarn.lock", "package-lock.json", "pyproject.toml", "requirements.txt", "Cargo.toml", "go.mod", "pubspec.yaml", "Makefile"]);
+
 function readManifests(root: string): Record<string, string> {
-  const names = ["package.json", "pnpm-lock.yaml", "yarn.lock", "package-lock.json", "pyproject.toml", "requirements.txt", "Cargo.toml", "go.mod", "pubspec.yaml", "Makefile"];
   const out: Record<string, string> = {};
-  for (const name of names) {
+  for (const name of snapshotManifestCatalog(SNAPSHOT_MANIFEST_LEAVES)) {
     const abs = path.join(root, name);
     if (!fs.existsSync(abs)) continue;
     try {
@@ -1156,16 +1159,6 @@ function readManifests(root: string): Record<string, string> {
     } catch {}
   }
   return out;
-}
-
-function projectHints(manifests: string[]): string[] {
-  const hints: string[] = [];
-  if (manifests.includes("package.json")) hints.push("Node/JavaScript/TypeScript project");
-  if (manifests.includes("pyproject.toml") || manifests.includes("requirements.txt")) hints.push("Python project");
-  if (manifests.includes("Cargo.toml")) hints.push("Rust project");
-  if (manifests.includes("go.mod")) hints.push("Go project");
-  if (manifests.includes("pubspec.yaml")) hints.push("Flutter/Dart project");
-  return hints;
 }
 
 function normalizeExactReplacements(args: BridgeArgs): BridgeRecord[] {

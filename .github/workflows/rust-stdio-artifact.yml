@@ -22,6 +22,7 @@ on:
       - 'test/diagnostics-projection-unit.mjs'
       - 'test/exact-replace-projection-unit.mjs'
       - 'test/read-selection-projection-unit.mjs'
+      - 'test/snapshot-presentation-unit.mjs'
       - 'test/desktop-git-version-probe-unit.mjs'
       - 'scripts/build-system-git-probe.mjs'
       - 'electron/service-process.js'
@@ -116,6 +117,7 @@ jobs:
           node test/diagnostics-projection-unit.mjs
           node test/exact-replace-projection-unit.mjs
           node test/read-selection-projection-unit.mjs
+          node test/snapshot-presentation-unit.mjs
 
   desktop-system-git:
     name: Authenticated Linux desktop Git probe

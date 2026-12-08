@@ -33,6 +33,7 @@
 /bin/relai-native/dashboard-placement/project.wasm
 /bin/relai-native/tunnel-recovery/project.wasm
 /bin/relai-native/read-selection/project.wasm
+/bin/relai-native/snapshot/project.wasm
 /bin/relai-native/desktop-backend/relai-mcp
 /bin/relai-native/desktop-backend/relai-mcp.exe
 

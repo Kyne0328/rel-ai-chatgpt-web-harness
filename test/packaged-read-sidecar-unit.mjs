@@ -28,8 +28,8 @@ try {
   for (const crate of ['relai-work-history', 'relai-work-history-wasm',
     'relai-review-presentation', 'relai-review-presentation-wasm',
     'relai-diagnostics-presentation', 'relai-diagnostics-presentation-wasm',
-    'relai-exact-replace', 'relai-exact-replace-wasm', 'relai-ordinary-read', 'relai-read-selection-wasm']) {
-    const inputs = ['Cargo.toml', 'Cargo.lock', 'src', ...(crate.endsWith('-wasm') ? ['build.rs'] : [])];
+    'relai-exact-replace', 'relai-exact-replace-wasm', 'relai-ordinary-read', 'relai-read-selection-wasm', 'relai-snapshot']) {
+    const inputs = ['Cargo.toml', 'Cargo.lock', 'src', ...(crate.endsWith('-wasm') || crate === 'relai-snapshot' ? ['build.rs'] : [])];
     for (const input of inputs) fs.cpSync(new URL(`../crates/${crate}/${input}`, import.meta.url),
       path.join(source, 'crates', crate, input), { recursive: true });
   }
@@ -42,10 +42,11 @@ try {
   put('bin/relai-native/tunnel-recovery/project.wasm', 'desktop only');
   put('bin/relai-native/desktop-backend/relai-mcp', 'desktop only');
   put('bin/relai-native/read-selection/project.wasm', 'not the compiled selection module');
+  put('bin/relai-native/snapshot/project.wasm', 'not the compiled snapshot module');
   const ordinary = packPlugin({ rootDir: source, destination: path.join(temp, 'ordinary') });
   assert.equal(ordinary.nativeRead, undefined);
   for (const receipt of [ordinary.workHistoryWasm, ordinary.reviewPresentationWasm, ordinary.diagnosticsPresentationWasm,
-    ordinary.exactReplaceWasm, ordinary.readSelectionWasm]) {
+    ordinary.exactReplaceWasm, ordinary.readSelectionWasm, ordinary.snapshotWasm]) {
     assert.equal(receipt.abiVersion, 1);
     assert.match(receipt.sha256, /^[a-f0-9]{64}$/);
     assert.equal(ordinary.files.filter(f => f.path === receipt.assetPath && f.size === receipt.size).length, 1);
@@ -85,6 +86,12 @@ try {
   assert.throws(() => packPlugin({ rootDir: source, destination: path.join(temp, 'missing-selection') }),
     /Required Read Selection module missing from npm archive/);
   assert.equal(fs.existsSync(path.join(temp, 'missing-selection')), false);
+  put('package.json', JSON.stringify({ ...JSON.parse(manifest),
+    files: ['bin/rel-ai-mcp.js', ...[ordinary.workHistoryWasm, ordinary.reviewPresentationWasm,
+      ordinary.diagnosticsPresentationWasm, ordinary.exactReplaceWasm, ordinary.readSelectionWasm].map(item => item.assetPath)] }));
+  assert.throws(() => packPlugin({ rootDir: source, destination: path.join(temp, 'missing-snapshot') }),
+    /Required Snapshot module missing from npm archive/);
+  assert.equal(fs.existsSync(path.join(temp, 'missing-snapshot')), false);
   put('package.json', manifest);
 
   put(`${archivedPath}/${name}`, 'not a trusted built native artifact');

@@ -13,6 +13,7 @@ subtle = "2.6"
 
 [target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dependencies]
 relai-read-action = { path = "../relai-read-action" }
+relai-snapshot = { path = "../relai-snapshot" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 relai-work = { path = "../relai-work" }

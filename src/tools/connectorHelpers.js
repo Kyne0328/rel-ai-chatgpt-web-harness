@@ -82,22 +82,7 @@ function compactProcessMetadata(value) {
   });
 }
 
-function boundedStringArray(values, maxBytes) {
-  if (!Array.isArray(values)) return { values: undefined, count: undefined, omitted: 0 };
-  const kept = [];
-  let bytes = 2;
-  for (const value of values) {
-    const serialized = JSON.stringify(value);
-    const next = Buffer.byteLength(serialized, 'utf8') + (kept.length ? 1 : 0);
-    if (bytes + next > maxBytes) break;
-    kept.push(value);
-    bytes += next;
-  }
-  return { values: kept, count: kept.length, omitted: Math.max(0, values.length - kept.length) };
-}
-
 export {
-  boundedStringArray,
   compactCommandResult,
   compactProcessMetadata,
   compactRepositoryState,

@@ -1,6 +1,8 @@
 // Explicit everyday regression executables.
 // Prefer adding behavior to an existing suite-*-unit.mjs file. Add a standalone file here only when process/global isolation or an independently maintained boundary is required.
 export const EVERYDAY_TEST_FILES = [
+  // Independent source-launcher and authenticated HTTP Snapshot boundary.
+  'snapshot-presentation-unit.mjs',
   'composition-unit.mjs',
   // Goal monitor globals and its isolated MCP child require separate processes.
   "chatgpt-goal-mode-unit.mjs",

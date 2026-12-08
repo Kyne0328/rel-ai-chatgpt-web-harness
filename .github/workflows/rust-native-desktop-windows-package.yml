@@ -11,6 +11,7 @@ on:
       - 'crates/relai-mcp/**'
       - 'crates/relai-read-action/**'
       - 'crates/relai-ordinary-read/**'
+      - 'crates/relai-snapshot/**'
       - 'scripts/verify-installed-native-desktop-windows.ps1'
       - 'scripts/verify-installed-native-mcp-windows.ps1'
       - 'scripts/prepare-native-dashboard.mjs'

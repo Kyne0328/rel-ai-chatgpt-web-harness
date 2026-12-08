@@ -1,3 +1,4 @@
+import { snapshotFilePage } from '../bridge/snapshotProjection.js';
 import { isDeepStrictEqual } from 'node:util';
 
 import { fallbackOperationReceipt } from '../mcp/fallbackExecutions.js';
@@ -7,7 +8,6 @@ import { utf8Head } from './responseBudget.js';
 import { OPERATION_IDS as OP } from './operationIds.js';
 import { withTaskIdentity } from './task.js';
 import {
-  boundedStringArray,
   compactCommandResult,
   compactProcessMetadata,
   compactRepositoryState,
@@ -279,7 +279,7 @@ function compactForConnector(name, value, args = {}) {
     case OP.PROCESS_READ:
       return pruneEmpty({ ...compactProcessMetadata(value), stdout: value.stdout, stderr: value.stderr });
     case OP.SNAPSHOT: {
-      const files = boundedStringArray(value.files, 4 * 1024);
+      const files = snapshotFilePage(value.files, value.truncated);
       return pruneEmpty({
         ok: value.ok,
         workspace: value.workspace,
@@ -293,7 +293,7 @@ function compactForConnector(name, value, args = {}) {
         returnedFileCount: files.count,
         omittedFiles: files.omitted,
         skippedCount: Array.isArray(value.skipped) ? value.skipped.length : undefined,
-        truncated: value.truncated === true || files.omitted > 0,
+        truncated: files.truncated,
         next: files.omitted > 0 ? 'Use relai_search or targeted relai_read calls for omitted repository paths.' : undefined,
         hints: value.hints,
         git: value.git,

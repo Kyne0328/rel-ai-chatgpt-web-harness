@@ -17,20 +17,8 @@ const MAX_ENTRIES: f64 = 20_000.0;
 const MAX_GRANTED_FILES: usize = 100;
 const MAX_PATH_BYTES: usize = 1_000;
 const MAX_RECEIPT_BYTES: usize = 224 * 1024;
-const CONNECTOR_FILE_LIST_BYTES: usize = 4 * 1024;
 const REFUSED: &str = "Snapshot denied or workspace unavailable.";
-const MANIFESTS: &[&str] = &[
-    "package.json",
-    "pnpm-lock.yaml",
-    "yarn.lock",
-    "package-lock.json",
-    "pyproject.toml",
-    "requirements.txt",
-    "Cargo.toml",
-    "go.mod",
-    "pubspec.yaml",
-    "Makefile",
-];
+use relai_snapshot::{EMPTY_ARRAY_BYTES, MANIFESTS};
 
 fn content_label(path: &str) -> bool {
     // Literal recognized root leaves only, not package-manager configuration,
@@ -203,17 +191,21 @@ fn add_local_report(wire: &mut Value, key: &str, value: Value) {
 // budget, including quotes, JSON escaping, commas and array brackets.
 // Truncating the response must not change which granted files were observed.
 fn connector_file_list_len(files: &[&str]) -> usize {
-    let mut bytes = 2;
+    let mut used = EMPTY_ARRAY_BYTES;
     files
         .iter()
-        .enumerate()
-        .take_while(|&(index, path)| {
-            let next = serde_json::to_string(path)
+        .take_while(|path| {
+            let encoded = serde_json::to_string(path)
                 .expect("string serializes")
-                .len()
-                + usize::from(index > 0);
-            bytes += next;
-            bytes <= CONNECTOR_FILE_LIST_BYTES
+                .len();
+            let Some(next) = u32::try_from(encoded)
+                .ok()
+                .and_then(|bytes| relai_snapshot::offer(used, bytes))
+            else {
+                return false;
+            };
+            used = next;
+            true
         })
         .count()
 }
@@ -288,21 +280,20 @@ fn project(
     }
     // Release reports manifest names independent of visible tree budget.
     // Only an exact already-granted, successfully observed candidate qualifies.
+    let mut manifest_bits = 0;
     let manifests: Vec<_> = MANIFESTS
         .iter()
-        .copied()
-        .filter(|p| paths.contains(*p) && allowed(p) && observe_once(p, false) == Some(true))
+        .enumerate()
+        .filter_map(|(i, &p)| {
+            if paths.contains(p) && allowed(p) && observe_once(p, false) == Some(true) {
+                manifest_bits |= 1 << i;
+                Some(p)
+            } else {
+                None
+            }
+        })
         .collect();
-    let hints: Vec<_> = [
-        (&["package.json"][..], "Node/JavaScript/TypeScript project"),
-        (&["pyproject.toml", "requirements.txt"], "Python project"),
-        (&["Cargo.toml"], "Rust project"),
-        (&["go.mod"], "Go project"),
-        (&["pubspec.yaml"], "Flutter/Dart project"),
-    ]
-    .into_iter()
-    .filter_map(|(names, hint)| names.iter().any(|n| manifests.contains(n)).then_some(hint))
-    .collect();
+    let hints: Vec<_> = relai_snapshot::hints(manifest_bits).collect();
 
     // Coverage qualifies all counts, whether or not includeFiles is set.
     // Do not output empty placeholders for unobserved global release facts.
@@ -388,14 +379,16 @@ fn project(
         out["omittedFiles"] = json!(0);
         if include_files {
             let returned = wire_count;
-            let omitted = files.len() - returned;
+            let page = relai_snapshot::page(count as u32, returned as u32, count == limit)
+                .expect("wire prefix is a subset of the bounded observed files");
+            let omitted = page.omitted;
+            out["truncated"] = json!(page.truncated);
             out["returnedFileCount"] = json!(returned);
             out["omittedFiles"] = json!(omitted);
             if returned > 0 {
                 out["files"] = json!(&files[..returned]);
             }
             if omitted > 0 {
-                out["truncated"] = json!(true);
                 out["next"] = json!(
                     "Use relai_search or targeted relai_read calls for omitted repository paths."
                 );
