@@ -36,6 +36,14 @@ preserves the line-read behavior for files within the native limit. Other
 platforms and requests outside that bounded route retain their existing
 reader.
 
+For primary-workspace artifacts up to 4 MiB, the installed Linux x64 stdio
+host admits and pins the exact file, and Rust computes the digest used for link
+issuance and verifies and encodes the bytes on redemption. The host retains
+the token, its signing authority, principal binding, expiration and fresh
+workspace permission check. The helper never receives the token, URI or
+pathname. Out-of-scope artifact transports and input shapes retain the
+original reader.
+
 These scopes do not replace the entire 1.3.0 `relai_read:default` binding:
 user/extension skills, broader artifact transports and output reads outside
 this packaged path still have separate owners. Directory

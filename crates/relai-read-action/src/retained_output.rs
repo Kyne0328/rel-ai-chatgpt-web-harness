@@ -1,14 +1,10 @@
 //! Bounded projections of a retained execution log. Authorization, receipt lookup,
 //! namespace pinning and the final recheck before disclosure belong to the host.
 //! Neither the display alias nor the opaque reference is ever opened as a path.
+use crate::descriptor_observation::Observation;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use rustix::fs::{OFlags, fcntl_getfl};
 use serde_json::{Value, json};
-use std::{
-    borrow::Cow,
-    fs::{File, Metadata},
-    os::unix::fs::{FileExt, MetadataExt},
-};
+use std::{borrow::Cow, fs::File, os::unix::fs::FileExt};
 
 const UNAVAILABLE: &str = "Retained output unavailable.";
 const MIB: usize = 1024 * 1024;
@@ -71,12 +67,8 @@ pub fn read_retained_output(
         _ => {}
     }
 
-    let flags = fcntl_getfl(file).map_err(|_| UNAVAILABLE)?;
-    if flags & OFlags::RWMODE != OFlags::RDONLY || flags.contains(OFlags::PATH) {
-        return Err(UNAVAILABLE);
-    }
-    let before = file.metadata().map_err(|_| UNAVAILABLE)?;
-    if !before.is_file() || before.nlink() != 1 || before.len() != bytes {
+    let observation = Observation::begin(file).ok_or(UNAVAILABLE)?;
+    if observation.bytes() != bytes {
         return Err(UNAVAILABLE);
     }
 
@@ -108,8 +100,7 @@ pub fn read_retained_output(
             line_item(&data, start, end, max_bytes)
         }
     };
-    let after = file.metadata().map_err(|_| UNAVAILABLE)?;
-    if stamp(&before) != stamp(&after) {
+    if !observation.unchanged() {
         return Err(UNAVAILABLE);
     }
     item["type"] = json!("output");
@@ -121,20 +112,6 @@ pub fn read_retained_output(
         payload["truncated"] = json!(true);
     }
     Ok(payload)
-}
-
-fn stamp(m: &Metadata) -> (u64, u64, u32, u64, u64, i64, i64, i64, i64) {
-    (
-        m.dev(),
-        m.ino(),
-        m.mode(),
-        m.nlink(),
-        m.len(),
-        m.mtime(),
-        m.mtime_nsec(),
-        m.ctime(),
-        m.ctime_nsec(),
-    )
 }
 
 fn line_item(data: &[u8], start: Option<u64>, end: Option<u64>, budget: usize) -> (Value, bool) {

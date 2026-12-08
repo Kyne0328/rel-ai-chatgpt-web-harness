@@ -27,6 +27,7 @@ const MAX_FILE = 96 * 1024;
 const MAX_WHOLE_BYTES = 16 * 1024;
 const MAX_OUTPUT = 128 * 1024;
 const MAX_RETAINED_REPLY = 8 * 1024 * 1024;
+const MAX_ARTIFACT = 4 * 1024 * 1024;
 const MAX_RETAINED_BYTES = 32 * 1024 * 1024;
 const MAX_RETAINED_LINE_FILE = 4 * 1024 * 1024;
 const MAX_RETAINED_LINE_BUDGET = 1024 * 1024;
@@ -189,6 +190,20 @@ function displayAlias(alias) {
     || !alias.isWellFormed() || /[\p{Cc}\p{Bidi_Control}:/\\]/u.test(alias));
 }
 
+function ordinaryParts(label) {
+  if (typeof label !== 'string' || label.length > MAX_PATH) return null;
+  const parts = label.split('/');
+  if (parts.length > MAX_DEPTH || parts.some(part => !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(part))) return null;
+  // No lexical normalization, traversal, or sensitive-path exception is
+  // delegated. Each exact root-relative prefix must be ordinary as well.
+  let prefix = '';
+  for (const part of parts) {
+    prefix = prefix ? `${prefix}/${part}` : part;
+    if (classifySensitivePath(prefix).sensitive) return null;
+  }
+  return parts;
+}
+
 function boundedReadShape(workspace, args, request, context) {
   if (!platformSupported
     || context.connector !== false || context.transportType !== 'stdio'
@@ -201,17 +216,8 @@ function boundedReadShape(workspace, args, request, context) {
   // Only a display-safe configured alias belongs on this private wire. Other
   // legacy configuration keys remain with their original workspace reader.
   if (!displayAlias(workspace.alias)) return null;
-  const label = args.paths[0];
-  if (label.length > MAX_PATH) return null;
-  const parts = label.split('/');
-  if (parts.length > MAX_DEPTH || parts.some(part => !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(part))) return null;
-  // No lexical normalization, traversal, or sensitive-path exception is
-  // delegated. Each exact root-relative prefix must be ordinary as well.
-  let prefix = '';
-  for (const part of parts) {
-    prefix = prefix ? `${prefix}/${part}` : part;
-    if (classifySensitivePath(prefix).sensitive) return null;
-  }
+  const label = args.paths[0], parts = ordinaryParts(label);
+  if (!parts) return null;
   const { startLine, endLine, maxBytes } = args;
   if (startLine === undefined && endLine === undefined) {
     // A whole-file request keeps the original budget and guidance policy.
@@ -241,7 +247,8 @@ function runHelper(helper, source, request, signal, deadline, replayData = null)
       cwd: '/', env: {}, shell: false, stdio: ['pipe', 'pipe', 'pipe', replayData ? 'pipe' : source.fd]
     });
     let failed = false, stdoutBytes = 0;
-    const limit = request.mode === 'retainedOutput' ? MAX_RETAINED_REPLY : MAX_OUTPUT;
+    const limit = request.mode === 'retainedOutput' ? MAX_RETAINED_REPLY
+      : request.mode === 'artifact' && request.action === 'read' ? 4 * Math.ceil(request.bytes / 3) + 256 : MAX_OUTPUT;
     const chunks = [];
     const stop = () => {
       if (failed) return;
@@ -393,12 +400,10 @@ async function assertCurrentNamespace(workspace, canonicalRoot, rootBefore, root
   assertLive(context);
 }
 
-/** A null return means excluded before native admission, not native failure. */
-async function readAdmittedNativeOrdinaryFile(workspace, config, args, request, context, resolveAdmittedPath) {
-  const shape = boundedReadShape(workspace, args, request, context);
-  // The optional broad direct-filesystem write mode makes configured roots
-  // insufficient to rule out package writes. Preserve the legacy reader.
-  if (!shape || startupPackage.state === 'absent' || config?.projectAccess?.directFilesystem === true) return null;
+// The primary-source ordinary-file and artifact routes share descriptor
+// custody, executable pinning and post-use namespace checks. A caller-provided
+// identity is already admitted; subsequent drift may never fall back to JS.
+async function withPinnedOrdinarySource(workspace, config, shape, context, resolveAdmittedPath, ceiling, identity, consume) {
   let root, pinned, source, helper;
   const dirs = [];
   let ownsSlot = false;
@@ -415,15 +420,21 @@ async function readAdmittedNativeOrdinaryFile(workspace, config, args, request, 
     const safe = resolveAdmittedPath(shape.label);
     const absolute = path.join(canonicalRoot, ...shape.parts);
     if (!safe.primarySource || safe.sourceNumber !== 1 || safe.relativePath !== shape.label
-      || safe.absolutePath !== absolute || safe.realPath !== absolute) return null;
+      || safe.absolutePath !== absolute || safe.realPath !== absolute) {
+      if (identity) throw generic();
+      return null;
+    }
     const expected = fs.lstatSync(absolute, statOptions);
-    if (expected.isSymbolicLink()) throw generic();
-    if (!regular(expected, shape.whole ? shape.maxBytes : MAX_FILE)) return null;
+    if (expected.isSymbolicLink() || (identity && !sameFile(expected, identity))) throw generic();
+    if (!regular(expected, ceiling)) {
+      if (identity) throw generic();
+      return null;
+    }
 
     root = await open(canonicalRoot, PIN | O_DIRECTORY);
     if (!sameDirectory(rootBefore, await root.stat(statOptions))
       || !sameDirectory(rootBefore, await fs.promises.stat(workspace.path, statOptions))) throw generic();
-    const mount = shape.parts.length > 1 ? await mountIdentity(root) : null;
+    const mount = identity || shape.parts.length > 1 ? await mountIdentity(root) : null;
     const parent = await pinNestedParents(root, dirs, shape.parts, rootBefore, mount, context);
     const entry = `${PROC_ROOT}/${parent.fd}/${shape.parts.at(-1)}`;
     // Validate the exact non-link inode without opening an unexpected device or
@@ -437,24 +448,82 @@ async function readAdmittedNativeOrdinaryFile(workspace, config, args, request, 
       || (mount !== null && await mountIdentity(source) !== mount)) throw generic();
     helper = await verifyPackagedHelper(config);
     await assertCurrentNamespace(workspace, canonicalRoot, rootBefore, root, dirs, entry, absolute, observed, mount, context);
-    const { startLine, endLine, maxBytes } = shape;
-    // Labels are presentation/argument bindings only. Neither an absolute
-    // path, a directory handle nor a bearer credential reaches the child.
-    const requestFrame = { version: VERSION, mode: 'ordinaryAction', workspace: workspace.alias, label: shape.label,
-      arguments: { workspace: workspace.alias, paths: [shape.label], maxBytes, guidanceMode: request.guidanceMode,
-        ...(shape.whole ? {} : { startLine, endLine }) } };
-    const parcel = await runHelper(helper, source, requestFrame, context.signal, Number(context.deadlineAtMs) || 0);
+    const result = await consume(helper, source, observed);
     if (!sameFile(observed, await source.stat(statOptions))) throw generic();
     await assertCurrentNamespace(workspace, canonicalRoot, rootBefore, root, dirs, entry, absolute, observed, mount, context);
-    return admittedResult(parcel, workspace.alias, shape, observed, request.guidanceMode);
-  } catch {
-    // Transport or custody failure is terminal after admission. Do not fall
-    // through to the JS reader or disclose child output/errors.
-    return { ok: false, workspace: workspace.alias, items: [], skipped: [{ path: shape.label, reason: generic().message }],
-      requestedCount: 1, returnedCount: 0, error: 'None of the requested paths could be read. 1 path(s) were skipped.' };
+    return result;
   } finally {
     await Promise.allSettled([helper, source, pinned, ...dirs.map(dir => dir.handle), root].filter(Boolean).map(handle => handle.close()));
     if (ownsSlot) active--;
+  }
+}
+
+/** A null return means excluded before native admission, not native failure. */
+async function readAdmittedNativeOrdinaryFile(workspace, config, args, request, context, resolveAdmittedPath) {
+  const shape = boundedReadShape(workspace, args, request, context);
+  if (!shape || startupPackage.state === 'absent' || config?.projectAccess?.directFilesystem === true) return null;
+  try {
+    return await withPinnedOrdinarySource(workspace, config, shape, context, resolveAdmittedPath,
+      shape.whole ? shape.maxBytes : MAX_FILE, null, async (helper, source, observed) => {
+        const { startLine, endLine, maxBytes } = shape;
+        const frame = { version: VERSION, mode: 'ordinaryAction', workspace: workspace.alias, label: shape.label,
+          arguments: { workspace: workspace.alias, paths: [shape.label], maxBytes, guidanceMode: request.guidanceMode,
+            ...(shape.whole ? {} : { startLine, endLine }) } };
+        const parcel = await runHelper(helper, source, frame, context.signal, Number(context.deadlineAtMs) || 0);
+        return admittedResult(parcel, workspace.alias, shape, observed, request.guidanceMode);
+      });
+  } catch {
+    return { ok: false, workspace: workspace.alias, items: [], skipped: [{ path: shape.label, reason: generic().message }],
+      requestedCount: 1, returnedCount: 0, error: 'None of the requested paths could be read. 1 path(s) were skipped.' };
+  }
+}
+
+// Validate padded standard base64 without decoding/re-encoding the file in JS.
+function canonicalBlob(blob, bytes) {
+  if (typeof blob !== 'string' || blob.length !== 4 * Math.ceil(bytes / 3)) return false;
+  const pad = (3 - bytes % 3) % 3, digits = blob.length - pad;
+  if (/[^A-Za-z0-9+/]/.test(blob.slice(0, digits)) || !blob.endsWith('='.repeat(pad))) return false;
+  if (!pad) return true;
+  const last = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'.indexOf(blob[digits - 1]);
+  return (last & (pad === 2 ? 15 : 3)) === 0;
+}
+
+async function readAdmittedNativeArtifact(workspace, config, requestedPath, safe, before, request, context) {
+  // The ordinary authenticated HTTP path remains with its previous owner; no
+  // pseudo-stdio identity is inferred from an artifact token or request URI.
+  if (!platformSupported || startupPackage.state === 'absent' || context?.connector !== false
+    || context.transportType !== 'stdio' || principalKind(context.principal) !== PRINCIPAL_KIND.STDIO_SESSION
+    || workspace.directFilesystem || context.workspaceOverride || config?.projectAccess?.directFilesystem === true
+    || !displayAlias(workspace.alias) || !safe.primarySource || safe.sourceNumber !== 1 || safe.relativePath !== requestedPath
+    || safe.absolutePath !== safe.realPath || before.size > MAX_ARTIFACT) return null;
+  const parts = ordinaryParts(requestedPath);
+  if (!parts) return null;
+  const read = request.action === 'read', bytes = Number(before.size);
+  try {
+    if (!exactFields(request, read ? ['action', 'sha256'] : ['action']) || (!read && request.action !== 'inspect')
+      || (read && (typeof request.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(request.sha256)))
+      || typeof before.size !== 'bigint' || !Number.isSafeInteger(bytes) || bytes < 0) throw generic();
+    const result = await withPinnedOrdinarySource(workspace, config, { label: requestedPath, parts }, context,
+      () => safe, MAX_ARTIFACT, before, async (helper, source) => {
+        // Only the admitted size and (on redemption) expected content digest
+        // cross this boundary. The child never sees a URI, path or principal.
+        const frame = { version: VERSION, mode: 'artifact', action: request.action, bytes, ...(read ? { sha256: request.sha256 } : {}) };
+        const parcel = await runHelper(helper, source, frame, context.signal, Number(context.deadlineAtMs) || 0);
+        if (!exactFields(parcel, ['version', 'result']) || parcel.version !== VERSION) throw generic();
+        const value = parcel.result;
+        if (read && exactFields(value, ['stale']) && value.stale === true) return value;
+        if (!exactFields(value, read ? ['bytes', 'sha256', 'blob'] : ['bytes', 'sha256'])
+          || value.bytes !== bytes || typeof value.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(value.sha256)
+          || (read && (value.sha256 !== request.sha256 || !canonicalBlob(value.blob, bytes)))) throw generic();
+        return value;
+      });
+    if (result.stale === true) throw Object.assign(Error('Artifact changed.'), { code: 'ARTIFACT_STALE' });
+    return result;
+  } catch (error) {
+    if (error?.code === 'ARTIFACT_STALE') throw error;
+    // Do not attach filesystem errors containing private paths to the public response.
+    // eslint-disable-next-line preserve-caught-error
+    throw Error('Native artifact read unavailable.');
   }
 }
 
@@ -753,4 +822,4 @@ async function projectNativeWorkSummary(dtoBytes, config, context) {
 
 export { mountIdentity, nativeHttpHealthAvailable, nativeProcessListAvailable, nativeReplayAvailable,
   nativeWorkSummaryAvailable, projectNativeHttpHealth, projectNativeProcessList, projectNativeReplay,
-  projectNativeWorkSummary, readAdmittedNativeOrdinaryFile, readAdmittedNativeRetainedOutput, sameDirectory, sameFile };
+  projectNativeWorkSummary, readAdmittedNativeArtifact, readAdmittedNativeOrdinaryFile, readAdmittedNativeRetainedOutput, sameDirectory, sameFile };

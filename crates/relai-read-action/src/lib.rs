@@ -9,6 +9,15 @@ mod handler;
 #[cfg(target_os = "linux")]
 mod descriptor_files;
 #[cfg(target_os = "linux")]
+mod artifact_descriptor;
+#[cfg(target_os = "linux")]
+mod descriptor_observation;
+#[cfg(target_os = "linux")]
+pub use artifact_descriptor::{
+    ARTIFACT_STALE, ArtifactBlob, ArtifactDigest, MAX_ARTIFACT_DESCRIPTOR_BYTES,
+    inspect_artifact_descriptor, read_artifact_descriptor,
+};
+#[cfg(target_os = "linux")]
 mod retained_output;
 #[cfg(target_os = "linux")]
 pub use retained_output::{read_retained_output, RetainedSelection};

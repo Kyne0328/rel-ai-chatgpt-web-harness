@@ -2,6 +2,7 @@
 //! response receipts, process-list projections, and compact Work summaries.
 //! It does not grant operations, select workspaces, open paths, or connect to services.
 
+mod artifact_protocol;
 mod inherited_data;
 mod probe_receipt;
 mod process_list;
@@ -39,6 +40,7 @@ const MAX_RETURNED: usize = 16 * 1024;
 enum Request {
     Ordinary(#[serde(deserialize_with = "named")] OrdinaryAction),
     Retained(#[serde(deserialize_with = "named")] spill_protocol::Control),
+    Artifact(#[serde(deserialize_with = "named")] artifact_protocol::Control),
     Replay(replay::Request),
     ProbeReceipt(probe_receipt::Request),
     ProcessList(process_list::Request),
@@ -155,6 +157,7 @@ fn request(input: impl Read) -> Option<Request> {
         }
         Request::Retained(control) => control.version_if_well_formed()?,
         _ if bytes.len() > REQUEST_CAP => return None,
+        Request::Artifact(control) => control.version_if_well_formed()?,
         Request::Replay(replay) => replay.version,
         Request::ProbeReceipt(probe_receipt) => probe_receipt.version,
         Request::ProcessList(process_list) => process_list.version,
@@ -206,6 +209,7 @@ fn response() -> Option<Vec<u8>> {
     match request(io::stdin().lock())? {
         Request::Ordinary(control) => ordinary_response(control, &admitted_input()?),
         Request::Retained(control) => control.response(&admitted_input()?),
+        Request::Artifact(control) => control.response(&admitted_input()?),
         Request::Replay(control) => replay::response(control),
         Request::ProbeReceipt(control) => probe_receipt::response(control),
         Request::ProcessList(control) => process_list::response(control),

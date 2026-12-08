@@ -168,9 +168,7 @@ async function readArtifactLink(workspace: BridgeWorkspace, config: BridgeConfig
   if (!Array.isArray(args.paths) || args.paths.length !== 1) {
     throw new Error('relai_read asResource requires exactly one file in paths.');
   }
-  const artifact = await createArtifactResourceLink(workspace, config, args.paths[0], {
-    principal: context.principal
-  });
+  const artifact = await createArtifactResourceLink(workspace, config, args.paths[0], context);
   return {
     ok: true,
     workspace: workspace.alias,

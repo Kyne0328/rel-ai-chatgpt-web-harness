@@ -8,6 +8,7 @@ import { principalFingerprint } from './mcp/principal.ts';
 import { assertAuthorizedToolCall } from './mcp/authorizationPolicy.ts';
 import { OPERATION_IDS as OP } from './tools/operationIds.js';
 import { resolveWorkspaceSourcePath } from './workspaceSources.js';
+import { readAdmittedNativeArtifact } from './nativeOrdinaryRead.js';
 
 const ARTIFACT_RESOURCE_TEMPLATE = 'relai://artifact/{token}';
 const ARTIFACT_RESOURCE_PREFIX = 'relai://artifact/';
@@ -17,16 +18,20 @@ const ARTIFACT_MAX_BYTES = 100 * 1024 * 1024;
 
 async function createArtifactResourceLink(workspace, config, requestedPath, options = {}) {
   const safe = resolveWorkspaceSourcePath(workspace, requestedPath, { operation: 'read' });
-  const before = await fs.promises.stat(safe.absolutePath);
+  const before = await fs.promises.stat(safe.absolutePath, { bigint: true });
   if (!before.isFile()) throw new Error(`Artifact target is not a file: ${safe.relativePath}`);
   if (before.size > ARTIFACT_MAX_BYTES) {
     throw new Error(`Artifact is ${before.size} bytes; the current MCP resource limit is ${ARTIFACT_MAX_BYTES} bytes.`);
   }
-  const sha256 = await sha256File(safe.absolutePath);
-  const after = await fs.promises.stat(safe.absolutePath);
-  if (!after.isFile() || after.size !== before.size || after.mtimeMs !== before.mtimeMs) {
-    throw new Error(`Artifact changed while it was being prepared: ${safe.relativePath}. Retry relai_read asResource.`);
+  const native = await readAdmittedNativeArtifact(workspace, config, requestedPath, safe, before, { action: 'inspect' }, options);
+  const sha256 = native === null ? await sha256File(safe.absolutePath) : native.sha256;
+  if (native === null) {
+    const after = await fs.promises.stat(safe.absolutePath, { bigint: true });
+    if (!after.isFile() || after.size !== before.size || after.mtimeNs !== before.mtimeNs) {
+      throw new Error(`Artifact changed while it was being prepared: ${safe.relativePath}. Retry relai_read asResource.`);
+    }
   }
+  const bytes = Number(before.size);
   const mimeType = artifactMimeType(safe.relativePath);
   const name = path.basename(safe.relativePath) || 'artifact';
   const expiresAt = Date.now() + ARTIFACT_TOKEN_TTL_MS;
@@ -35,14 +40,14 @@ async function createArtifactResourceLink(workspace, config, requestedPath, opti
     w: workspace.alias,
     p: safe.relativePath,
     h: sha256,
-    s: before.size,
+    s: bytes,
     e: expiresAt,
     f: principalFingerprint(options.principal)
   });
   return {
     path: safe.relativePath,
     sha256,
-    bytes: before.size,
+    bytes,
     mimeType,
     name,
     expiresAt: new Date(expiresAt).toISOString(),
@@ -51,7 +56,7 @@ async function createArtifactResourceLink(workspace, config, requestedPath, opti
       uri: `${ARTIFACT_RESOURCE_PREFIX}${token}`,
       name,
       mimeType,
-      size: before.size,
+      size: bytes,
       description: `Rel.AI workspace artifact from ${workspace.alias}`
     }
   };
@@ -72,16 +77,30 @@ async function readArtifactResource(config, uri, options = {}) {
 
   const workspace = resolveWorkspace(config, claims.w);
   const safe = resolveWorkspaceSourcePath(workspace, claims.p, { operation: 'read' });
-  const stat = await fs.promises.stat(safe.absolutePath);
-  if (!stat.isFile() || stat.size !== claims.s) throw staleArtifactError(safe.relativePath);
-  const data = await fs.promises.readFile(safe.absolutePath);
-  const sha256 = crypto.createHash('sha256').update(data).digest('hex');
-  if (!safeEqual(sha256, claims.h)) throw staleArtifactError(safe.relativePath);
+  const stat = await fs.promises.stat(safe.absolutePath, { bigint: true });
+  if (!stat.isFile() || stat.size !== BigInt(claims.s)) throw staleArtifactError(safe.relativePath);
+  let blob;
+  try {
+    const native = await readAdmittedNativeArtifact(workspace, config, claims.p, safe, stat,
+      { action: 'read', sha256: claims.h }, options);
+    if (native !== null) {
+      if (claims.e <= Date.now()) throw new Error('Rel.AI artifact resource has expired.');
+      blob = native.blob;
+    } else {
+      const data = await fs.promises.readFile(safe.absolutePath);
+      const sha256 = crypto.createHash('sha256').update(data).digest('hex');
+      if (!safeEqual(sha256, claims.h)) throw staleArtifactError(safe.relativePath);
+      blob = data.toString('base64');
+    }
+  } catch (error) {
+    if (error?.code === 'ARTIFACT_STALE') throw staleArtifactError(safe.relativePath, error);
+    throw error;
+  }
   return {
     contents: [{
       uri: String(uri),
       mimeType: artifactMimeType(safe.relativePath),
-      blob: data.toString('base64')
+      blob
     }],
     ttlMs: 0,
     cacheScope: 'private'
@@ -149,8 +168,8 @@ function artifactMimeType(file) {
   })[ext] || 'application/octet-stream';
 }
 
-function staleArtifactError(relativePath) {
-  return new Error(`Rel.AI artifact changed after the resource link was created: ${relativePath}. Request a fresh relai_read asResource link.`);
+function staleArtifactError(relativePath, cause) {
+  return new Error(`Rel.AI artifact changed after the resource link was created: ${relativePath}. Request a fresh relai_read asResource link.`, { cause });
 }
 
 function safeEqual(left, right) {

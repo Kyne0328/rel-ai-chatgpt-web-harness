@@ -91,7 +91,12 @@ function createRelaiMcpServer(options: RelaiMcpServerOptions = {}): McpServer {
       cacheHint: { ttlMs: 0, cacheScope: 'private' }
     },
     async (uri: URL, _variables: Record<string, string>, context: any) => readResource(uri.href, {
-      principal: options.principal || context?.http?.authInfo
+      principal: options.principal || context?.http?.authInfo,
+      // Native artifact reads only accept an identity supplied by the server
+      // that created this stdio session, never the template request.
+      ...(options.transportType === 'stdio' && options.principal
+        ? { transportType: 'stdio', connector: false, signal: context?.mcpReq?.signal }
+        : {})
     })
   );
   server.registerResource('Rel.AI Chat Linking Receipt',

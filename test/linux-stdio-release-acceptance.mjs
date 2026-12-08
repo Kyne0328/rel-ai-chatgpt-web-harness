@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { checkInstalledArtifactRead } from './helpers/installed-artifact-read.mjs';
 import { checkPackagedHttpSpill } from './helpers/installed-retained-output-http.mjs';
 
 const [tarball, archiveSha, helperSha, npmCli, cache, ...extra] = process.argv.slice(2);
@@ -79,6 +80,7 @@ try {
   // Exercise the same installed artifact through its authenticated loopback
   // HTTP entry point too. This does not start or simulate a live tunnel.
   receipt.retainedOutputHttp = await checkPackagedHttpSpill(path.join(install, 'node_modules', 'rel-ai-mcp'));
+  receipt.artifactRead = await checkInstalledArtifactRead({install, root, helperSha});
   console.log(JSON.stringify(receipt));
 } finally {
   fs.rmSync(root, { recursive:true, force:true });
