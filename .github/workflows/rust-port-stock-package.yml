@@ -1,0 +1,36 @@
+name: Stock package CI on rust-port
+
+on:
+  push:
+    branches: [rust-port]
+    paths:
+      - '.github/workflows/rust-port-stock-package.yml'
+      - '.github/workflows/ci.yml'
+      - '.github/actions/work-history-toolchain/**'
+      - 'package*.json'
+      - '.node-version'
+      - 'scripts/build-desktop-backend.mjs'
+      - 'scripts/build-runtime-wasm.mjs'
+      - 'scripts/build-work-history-wasm.mjs'
+      - 'scripts/electron-package*.mjs'
+      - 'scripts/pack-*.mjs'
+      - 'scripts/packaged-*.mjs'
+      - 'scripts/verify-packaged-*.mjs'
+      - 'electron/package*.json'
+      - 'electron/build/**'
+      - 'test/desktop-project-folder-integration.mjs'
+      - 'test/plugin-package-unit.mjs'
+      - 'crates/relai-snapshot/**'
+      - 'crates/relai-window-placement/**'
+      - 'crates/relai-tunnel-recovery/**'
+      - 'crates/relai-read-selection-wasm/**'
+      - 'crates/relai-mcp/**'
+
+permissions:
+  contents: read
+
+jobs:
+  stock-ci:
+    # Same source and packaged Windows/Linux gates as main and PRs. This does
+    # not call the release workflow, tag, publish, register or install for users.
+    uses: ./.github/workflows/ci.yml
