@@ -252,7 +252,7 @@ try {
     $acl.SetAccessRule($rule)
     Set-Acl -LiteralPath $homeDir -AclObject $acl
     New-Item -ItemType Directory -Path $state,$project | Out-Null
-    $fixture = @{ version = 7; workspaces = @{ installed = @{ path = $project } } } | ConvertTo-Json -Depth 5 -Compress
+    $fixture = @{ version = 7; workspaces = @{ RelaiWindowsProjectsProof = @{ path = $project } } } | ConvertTo-Json -Depth 5 -Compress
     [IO.File]::WriteAllText($config, $fixture, [Text.UTF8Encoding]::new($false))
     foreach ($file in @($state, $config)) {
         $acl = Get-Acl -LiteralPath $file
@@ -469,7 +469,7 @@ try {
     $launch.EnvironmentVariables['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = '--force-renderer-accessibility'
     $process = [Diagnostics.Process]::Start($launch)
     try {
-        $labels = @('Projects', 'Configuration is healthy.', '1 configured project')
+        $labels = @('Projects', 'Configuration is healthy.', '1 configured project', 'RelaiWindowsProjectsProof')
         $deadline = [Diagnostics.Stopwatch]::StartNew()
         $ready = $false
         $observedWindow = $false

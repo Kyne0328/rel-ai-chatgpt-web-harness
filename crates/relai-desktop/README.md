@@ -14,11 +14,20 @@ Windows). Build-time Node is not required to run the native binary. It
 hosts the embedded assets in the system WebView; no local HTTP server,
 runtime Node, Electron, or bundled browser serves this window.
 
-The Projects page uses a typed, read-only Rust command for configuration
-health. It does not expose project names, paths, credentials, or a generic
-command interface. Pages that require more of the backend are not connected.
-Windows uses the same read-only health result for user-controlled local NTFS
+The native Projects page requests its bounded project list through a typed
+Tauri command backed by the in-process service in `relai-mcp`. The desktop owns
+that backend instance, starts it before exposing the dashboard, and closes it
+when the application exits. The command accepts no path or grant and returns
+only configured display names, a count of omitted names, and a status. A missing
+or unreadable configuration is reported to the dashboard instead of falling
+back to the desktop or Node. The separate configuration health and privacy
+commands remain read-only. Windows still requires user-controlled local NTFS
 configuration and refuses redirected or unsafe locations.
+
+Only the read-only Projects list is connected through this backend so far. The
+shipping Electron app still provides project editing, selection, and the full
+dashboard workspace state. The embedded service does not listen for MCP
+clients or start a tunnel.
 
 This crate does not change the existing installed application, updater, or
 package defaults. To verify the native window, use the branch-only native

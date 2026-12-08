@@ -17,6 +17,7 @@ desktop-lifecycle-smoke = ["desktop-smoke"]
 [dependencies]
 serde_json = { version = "1", optional = true }
 relai-config-domain = { path = "../relai-config-domain" }
+relai-mcp = { path = "../relai-mcp" }
 serde = { version = "1", features = ["derive"] }
 tauri = { version = "=2.13.0", default-features = false, features = ["wry", "compression", "common-controls-v6", "x11"] }
 

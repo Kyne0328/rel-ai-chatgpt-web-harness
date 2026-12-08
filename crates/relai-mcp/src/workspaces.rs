@@ -4,6 +4,63 @@ use serde_json::{Value, json};
 
 pub const URI: &str = "relai://server/workspaces";
 
+/// Local desktop response, intentionally separate from the scoped MCP
+/// resource below. No path, repo identity, grants or raw error is serializable.
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectList {
+    state: ProjectState,
+    names: Vec<String>,
+    omitted_count: usize,
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+enum ProjectState {
+    #[cfg(any(unix, windows))]
+    Ready,
+    #[cfg(any(unix, windows))]
+    Missing,
+    Unavailable,
+    #[cfg(not(any(unix, windows)))]
+    Unsupported,
+}
+
+impl ProjectList {
+    fn empty(state: ProjectState) -> Self {
+        Self {
+            state,
+            names: Vec::new(),
+            omitted_count: 0,
+        }
+    }
+
+    pub(crate) fn unavailable() -> Self {
+        Self::empty(ProjectState::Unavailable)
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    pub fn unsupported() -> Self {
+        Self::empty(ProjectState::Unsupported)
+    }
+}
+
+/// Only the embedded host supplies this location. Reuse the config domain's
+/// owner-checked primary snapshot, alias rules, sorting and display limit;
+/// do not resolve project roots or reuse the path-bearing wire projection.
+#[cfg(any(unix, windows))]
+pub(crate) fn configured_projects(location: &relai_config_domain::ConfigLocation) -> ProjectList {
+    match location.configured_project_names() {
+        Ok(Some(projects)) => ProjectList {
+            state: ProjectState::Ready,
+            names: projects.names,
+            omitted_count: projects.omitted_count,
+        },
+        Ok(None) => ProjectList::empty(ProjectState::Missing),
+        Err(_) => ProjectList::unavailable(),
+    }
+}
+
 pub fn resource() -> Value {
     json!({
         "uri": URI, "name": "Rel.AI MCP Workspaces",
@@ -78,4 +135,83 @@ pub fn read(cfg: &Value, scoped_alias: Option<&str>, sort_release: bool) -> Resu
     .expect("valid JSON");
     text.push('\n');
     Ok(json!({"contents":[{"uri":URI,"mimeType":"application/json","text":text}]}))
+}
+
+#[cfg(all(test, any(unix, windows)))]
+mod project_tests {
+    use super::*;
+
+    #[test]
+    fn lists_only_bounded_display_names_from_the_owner_checked_primary() {
+        use std::fs;
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        let location =
+            relai_config_domain::ConfigLocation::from_parts(root.clone(), root.clone(), None, None)
+                .unwrap();
+        let directory = root.join(".rel-ai-mcp");
+        let path = directory.join("config.json");
+        let checked = || serde_json::to_value(configured_projects(&location)).unwrap();
+        assert_eq!(
+            checked(),
+            json!({"state":"missing","names":[],"omittedCount":0})
+        );
+        assert!(!directory.exists());
+
+        fs::create_dir(&directory).unwrap();
+        fs::write(&path, br#"{"version":7,"workspaces":{}}"#).unwrap();
+        assert_eq!(
+            checked(),
+            json!({"state":"ready","names":[],"omittedCount":0})
+        );
+
+        let bytes = serde_json::to_vec(&json!({
+            "version":7, "workspaces":{
+                "Build.Api":{"path":"//not-probed.local/private-project", "repoSlug":"sensitive-owner/repo"},
+                "app":{"path":root.join("missing-root"), "sourcePaths":[root.join("private-project")]},
+                "absolute/private-name":{"path":root},
+                "\n<unsafe>":{"path":root},
+            }
+        })).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        assert_eq!(
+            checked(),
+            json!({"state":"ready","names":["app","Build.Api"],"omittedCount":2})
+        );
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert!(!root.join("missing-root").exists());
+
+        let workspaces = (0..65)
+            .map(|id| (format!("project-{id:02}"), json!({"path":root})))
+            .collect::<serde_json::Map<_, _>>();
+        fs::write(
+            &path,
+            serde_json::to_vec(&json!({"version":7, "workspaces":workspaces})).unwrap(),
+        )
+        .unwrap();
+        let expected = (0..64)
+            .map(|id| format!("project-{id:02}"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            checked(),
+            json!({"state":"ready","names":expected,"omittedCount":1})
+        );
+
+        fs::write(&path, b"{").unwrap();
+        fs::write(directory.join("config.json.bak"), &bytes).unwrap();
+        assert_eq!(
+            checked(),
+            json!({"state":"unavailable","names":[],"omittedCount":0})
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"{");
+        #[cfg(unix)]
+        {
+            fs::remove_file(&path).unwrap();
+            std::os::unix::fs::symlink(directory.join("config.json.bak"), &path).unwrap();
+            assert_eq!(
+                checked(),
+                json!({"state":"unavailable","names":[],"omittedCount":0})
+            );
+        }
+    }
 }

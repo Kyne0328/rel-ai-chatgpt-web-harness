@@ -13,9 +13,12 @@ mod single_instance_smoke;
 #[cfg(feature = "desktop-smoke")]
 mod smoke;
 
-use config_health::{ConfigHealth, ConfigSource, ProjectList};
+use config_health::{ConfigHealth, ConfigSource};
 use git_status::GitStatus;
 use privacy_status::PrivacyStatus;
+#[cfg(any(unix, windows))]
+use relai_mcp::embedded::EmbeddedBackend;
+use relai_mcp::embedded::ProjectList;
 use std::sync::{Arc, Mutex};
 use tauri::webview::{NewWindowResponse, PermissionResponse};
 use tauri::{Manager, State, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
@@ -37,6 +40,28 @@ fn dashboard_document(url: &Url) -> bool {
 struct Backend {
     source: Arc<ConfigSource>,
     reading: Arc<Mutex<()>>,
+    #[cfg(any(unix, windows))]
+    embedded: Arc<EmbeddedBackend>,
+}
+
+impl Backend {
+    fn start(source: ConfigSource) -> Self {
+        // Same owner-selected source as health/privacy, including the isolated
+        // smoke profile. Starting the catalog grants no file or transport access.
+        #[cfg(any(unix, windows))]
+        let embedded = Arc::new(EmbeddedBackend::start(source.location().cloned()));
+        Self {
+            source: Arc::new(source),
+            reading: Arc::default(),
+            #[cfg(any(unix, windows))]
+            embedded,
+        }
+    }
+
+    fn close(&self) {
+        #[cfg(any(unix, windows))]
+        self.embedded.close();
+    }
 }
 
 #[tauri::command]
@@ -67,11 +92,15 @@ async fn desktop_list_projects(
     if window.label() != DASHBOARD || !window.url().is_ok_and(|u| dashboard_document(&u)) {
         return Err(());
     }
-    let source = Arc::clone(&backend.source);
+    #[cfg(any(unix, windows))]
+    let embedded = Arc::clone(&backend.embedded);
     let busy = Arc::clone(&backend.reading);
     tauri::async_runtime::spawn_blocking(move || {
         let _reading = busy.try_lock().map_err(|_| ())?;
-        Ok(source.list_projects())
+        #[cfg(any(unix, windows))]
+        return Ok(embedded.list_projects());
+        #[cfg(not(any(unix, windows)))]
+        Ok(ProjectList::unsupported())
     })
     .await
     .map_err(|_| ())?
@@ -133,10 +162,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             #[cfg(not(feature = "desktop-smoke"))]
             let source = ConfigSource::current();
 
-            app.manage(Backend {
-                source: Arc::new(source),
-                reading: Arc::default(),
-            });
+            // Install the embedded backend before the first document can invoke it.
+            // An unresolvable configuration is a degraded catalog, not a reason
+            // to prevent the rest of the dashboard from opening.
+            app.manage(Backend::start(source));
             let window = WebviewWindowBuilder::new(
                 app,
                 DASHBOARD,
@@ -163,17 +192,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let window = window
                 .initialization_script(include_str!("smoke.js"))
                 .on_document_title_changed(smoke::on_title);
-            let window = window.build()?;
+            let window = window.build().inspect_err(|_| {
+                app.state::<Backend>().close();
+            })?;
             let app_handle = app.handle().clone();
             window.on_window_event(move |event| {
-                // No tray or service keeps this candidate alive after the window closes.
                 if matches!(event, WindowEvent::Destroyed) {
                     app_handle.exit(0);
                 }
             });
             Ok(())
         })
-        .run(context)?;
+        .build(context)?
+        .run(|app, event| {
+            // This is the final exit, not a cancellable close request. Stop
+            // admitting catalog reads and drain in-flight work before Tauri
+            // tears down its runtime, including on an application-level quit.
+            if matches!(event, tauri::RunEvent::Exit)
+                && let Some(backend) = app.try_state::<Backend>()
+            {
+                backend.close();
+            }
+        });
     Ok(())
 }
 

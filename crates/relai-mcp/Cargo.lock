@@ -470,6 +470,7 @@ dependencies = [
  "relai-config-domain",
  "relai-read-action",
  "relai-work",
+ "serde",
  "serde_json",
  "sha2",
  "subtle",
