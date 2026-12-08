@@ -31,7 +31,7 @@ import { launchUpdateStatusHelper } from './update-status-helper.js';
 import { createTaskCodeIdeLauncher } from './task-code-ide.js';
 import { createTaskbarCompletionBadge } from './taskbar-completion-badge.js';
 import { taskActivityBlockReason } from './tool-sleep-blocker.js';
-import { configureTunnelSafeStorage, createTunnelCredentialStore } from './tunnel-credentials.js';
+import { createTunnelCredentialStore } from './tunnel-credentials.js';
 import { createTunnelConnectionStore } from './tunnel-connections.js';
 import { createTunnelRecoverySupervisor } from './tunnel-recovery-supervisor.js';
 import { createTunnelRuntimePool } from './tunnel-runtime-pool.js';
@@ -516,17 +516,6 @@ async function createDesktopHost(options = {}) {
     await app.whenReady();
     smokeLog('desktop app ready');
 
-    const basicPasswordStoreEnabled = configureTunnelSafeStorage({
-      safeStorage,
-      platform: process.platform,
-      passwordStore: app.commandLine.getSwitchValue('password-store')
-    });
-    if (basicPasswordStoreEnabled) {
-      runtimeLogs.append('The explicitly requested basic Linux password store is not backed by an OS keyring.', {
-        level: 'warning',
-        source: 'tunnel-credentials'
-      });
-    }
     installLocalProtocol(protocol, rendererRoot);
     const launchStarted = performance.now();
     // Do not reveal a window during login/background launches. Normal

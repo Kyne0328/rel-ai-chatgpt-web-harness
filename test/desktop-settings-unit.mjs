@@ -167,8 +167,8 @@ try {
   {
     const { createTunnelCredentialStore } = await import('../electron/tunnel-credentials.js');
     const store = createTunnelCredentialStore({ stateDir: root, safeStorage: {
-      isEncryptionAvailable: () => true, encryptString: value => Buffer.from('encrypted:' + value),
-      decryptString: value => value.toString().replace(/^encrypted:/, '')
+      getSelectedStorageBackend: () => 'gnome_libsecret', isEncryptionAvailable: () => true, encryptString: value => Buffer.from('v11encrypted:' + value),
+      decryptString: value => value.toString().replace(/^v11encrypted:/, '')
     } });
     const corrupt = Buffer.from('{unreadable encrypted record');
     const credentialActions = { ...runtimeActions, getCurrentStatus: () => ({ serverRunning: true }),

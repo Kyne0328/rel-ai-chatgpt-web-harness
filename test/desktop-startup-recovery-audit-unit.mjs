@@ -392,7 +392,7 @@ console.log('Desktop startup & recovery audit regression unit tests passed.');
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-corrupt-connections-'));
   try {
     const store = createTunnelConnectionStore({ stateDir: directory, safeStorage: {
-      isEncryptionAvailable: () => true, encryptString: value => Buffer.from(value), decryptString: value => value.toString()
+      getSelectedStorageBackend: () => 'gnome_libsecret', isEncryptionAvailable: () => true, encryptString: value => Buffer.from('v11' + value), decryptString: value => value.toString().slice(3)
     } });
     const original = Buffer.from('{broken');
     fs.writeFileSync(store.statePath(), original);

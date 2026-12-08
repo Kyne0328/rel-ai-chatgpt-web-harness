@@ -1434,9 +1434,9 @@ async function case_multi_tunnel_connection_unit() {
 
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-multi-tunnel-'));
   const safeStorage = {
-    isEncryptionAvailable: () => true,
-    encryptString: value => Buffer.from(`encrypted:${value}`, 'utf8'),
-    decryptString: value => Buffer.from(value).toString('utf8').replace(/^encrypted:/, '')
+    getSelectedStorageBackend: () => 'gnome_libsecret', isEncryptionAvailable: () => true,
+    encryptString: value => Buffer.from(`v11encrypted:${value}`, 'utf8'),
+    decryptString: value => Buffer.from(value).toString('utf8').replace(/^v11encrypted:/, '')
   };
 
   try {
@@ -1604,10 +1604,10 @@ async function case_additional_tunnel_failure_isolation() {
   const store = createTunnelConnectionStore({
     stateDir,
     safeStorage: {
-      isEncryptionAvailable: () => available,
-      encryptString: value => Buffer.from('encrypted:' + value),
+      getSelectedStorageBackend: () => 'gnome_libsecret', isEncryptionAvailable: () => available,
+      encryptString: value => Buffer.from('v11encrypted:' + value),
       decryptString: value => {
-        const plaintext = Buffer.from(value).toString().replace(/^encrypted:/, '');
+        const plaintext = Buffer.from(value).toString().replace(/^v11encrypted:/, '');
         decrypted.push(plaintext);
         if (rejected.has(plaintext)) throw new Error('private decrypt cause ' + plaintext);
         return plaintext;
@@ -1667,7 +1667,7 @@ async function case_additional_tunnel_failure_isolation() {
     const publicOutput = JSON.stringify([result, observed]);
     for (const key of keys) {
       assert.equal(publicOutput.includes(key), false);
-      assert.equal(publicOutput.includes(Buffer.from('encrypted:' + key).toString('base64')), false);
+      assert.equal(publicOutput.includes(Buffer.from('v11encrypted:' + key).toString('base64')), false);
     }
     assert.equal(publicOutput.includes('private decrypt cause'), false);
     assert.equal(publicOutput.includes('isolated-fixture-token'), false);
@@ -2040,8 +2040,8 @@ async function case_uniform_tunnel_management() {
   const { runInNewContext } = await import('node:vm');
   const { createTunnelConnectionStore } = await import('../electron/tunnel-connections.js');
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-uniform-tunnels-'));
-  const safeStorage = { isEncryptionAvailable: () => true,
-    encryptString: value => Buffer.from(value), decryptString: value => value.toString() };
+  const safeStorage = { getSelectedStorageBackend: () => 'gnome_libsecret', isEncryptionAvailable: () => true,
+    encryptString: value => Buffer.from('v11' + value), decryptString: value => value.toString().slice(3) };
   const store = createTunnelConnectionStore({ stateDir: directory, safeStorage });
   const original = 'tunnel_first123456';
   const second = 'tunnel_second123456';

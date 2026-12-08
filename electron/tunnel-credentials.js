@@ -17,7 +17,7 @@ function createTunnelCredentialStore({
     try {
       const disk = JSON.parse(fs.readFileSync(filePath, 'utf8'));
       validateDiskState(disk);
-      return { apiKeyConfigured: true };
+      return { apiKeyConfigured: isKeyringEnvelope(Buffer.from(disk.encryptedApiKey, 'base64')) };
     } catch {
       return { apiKeyConfigured: false };
     }
@@ -29,18 +29,17 @@ function createTunnelCredentialStore({
     try {
       const disk = JSON.parse(fs.readFileSync(filePath, 'utf8'));
       validateDiskState(disk);
-      const decrypted = safeStorage.decryptString(Buffer.from(disk.encryptedApiKey, 'base64'));
+      const decrypted = openEnvelope(safeStorage, disk.encryptedApiKey);
       return normalizeApiKey(decrypted);
     } catch (error) {
-      throw new Error('OpenAI tunnel runtime key is corrupted or cannot be decrypted.', { cause: error });
+      throw new Error('OpenAI tunnel runtime key is unreadable. Enter it again in Connection settings with your OS keyring unlocked.', { cause: error });
     }
   }
 
   function setApiKey(value) {
     const apiKey = normalizeApiKey(value);
     ensureEncryptionAvailable(safeStorage);
-    const encrypted = safeStorage.encryptString(apiKey);
-    if (!Buffer.isBuffer(encrypted) && !(encrypted instanceof Uint8Array)) throw new Error('Secure storage encryption failed.');
+    const encrypted = sealEnvelope(safeStorage, apiKey);
     writeState(filePath, {
       version: STATE_VERSION,
       encryptedApiKey: Buffer.from(encrypted).toString('base64')
@@ -69,16 +68,6 @@ function createTunnelCredentialStore({
   }
 
   return Object.freeze({ status, getApiKey, setApiKey, clear, capture, restore, statePath: () => filePath });
-}
-
-function configureTunnelSafeStorage({ safeStorage, platform = process.platform, passwordStore = '' } = {}) {
-  requireSafeStorage(safeStorage);
-  if (platform !== 'linux' || String(passwordStore).trim().toLowerCase() !== 'basic') return false;
-  if (typeof safeStorage.setUsePlainTextEncryption !== 'function') {
-    throw new Error('Electron safeStorage does not support the explicitly requested basic password store.');
-  }
-  safeStorage.setUsePlainTextEncryption(true);
-  return true;
 }
 
 function normalizeApiKey(value) {
@@ -127,8 +116,37 @@ function requireSafeStorage(safeStorage) {
   }
 }
 
-function ensureEncryptionAvailable(safeStorage) {
-  if (!safeStorage.isEncryptionAvailable()) throw new Error('Secure storage is unavailable for the OpenAI tunnel runtime key.');
+// Check the selected provider at the point of use, after Electron is ready.
+// isEncryptionAvailable() alone can also describe the Linux basic-text store.
+const LINUX_KEYRINGS = new Set(['gnome_libsecret', 'kwallet', 'kwallet5', 'kwallet6']);
+// Pinned Electron 45's synchronous Linux API can decrypt both historical
+// v10 (basic store) and v11 (system keyring). Switching provider must never
+// silently reuse a weak old record, even after an OS keyring becomes available.
+// Other OSes use different envelopes (including secure v10); do not inspect them.
+function isKeyringEnvelope(bytes) {
+  return bytes.length > 0 && (process.platform !== 'linux' ||
+    (bytes.length > 3 && bytes[0] === 0x76 && bytes[1] === 0x31 && bytes[2] === 0x31));
 }
 
-export { configureTunnelSafeStorage, createTunnelCredentialStore, normalizeApiKey };
+function sealEnvelope(safeStorage, value) {
+  const bytes = safeStorage.encryptString(value);
+  if (!(bytes instanceof Uint8Array) || !isKeyringEnvelope(bytes)) {
+    throw new Error('Secure storage did not return an OS-keyring credential. Unlock your OS keyring and enter the key again in Connection settings.');
+  }
+  return bytes;
+}
+
+function openEnvelope(safeStorage, encoded) {
+  const bytes = Buffer.from(encoded, 'base64');
+  if (!isKeyringEnvelope(bytes)) throw new Error('Enter the runtime API key again in Connection settings.');
+  return safeStorage.decryptString(bytes);
+}
+
+function ensureEncryptionAvailable(safeStorage, platform = process.platform) {
+  if (platform === 'linux' && !LINUX_KEYRINGS.has(safeStorage.getSelectedStorageBackend?.())) {
+    throw new Error('Secure storage requires an OS keyring. Enable and unlock GNOME Keyring or KWallet, restart Rel.AI without --password-store=basic, then enter the runtime API key again in Connection settings.');
+  }
+  if (!safeStorage.isEncryptionAvailable()) throw new Error('Secure storage is unavailable. Unlock your OS keyring and retry in Connection settings.');
+}
+
+export { createTunnelCredentialStore, ensureEncryptionAvailable, isKeyringEnvelope, normalizeApiKey, openEnvelope, requireSafeStorage, sealEnvelope };

@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { normalizeTunnelId } from './launcher-utils.js';
-import { normalizeApiKey } from './tunnel-credentials.js';
+import { ensureEncryptionAvailable, isKeyringEnvelope, normalizeApiKey, openEnvelope, requireSafeStorage, sealEnvelope } from './tunnel-credentials.js';
 
 const STATE_VERSION = 1;
 const STATE_FILE = 'openai-additional-tunnels.json';
@@ -92,14 +92,13 @@ function createTunnelConnectionStore({
 
   function encryptApiKey(apiKey) {
     ensureEncryptionAvailable(safeStorage);
-    const encrypted = safeStorage.encryptString(normalizeApiKey(apiKey));
-    if (!Buffer.isBuffer(encrypted) && !(encrypted instanceof Uint8Array)) throw new Error('Secure storage encryption failed.');
+    const encrypted = sealEnvelope(safeStorage, normalizeApiKey(apiKey));
     return Buffer.from(encrypted).toString('base64');
   }
 
   function decryptApiKey(encryptedApiKey) {
     try {
-      return normalizeApiKey(safeStorage.decryptString(Buffer.from(encryptedApiKey, 'base64')));
+      return normalizeApiKey(openEnvelope(safeStorage, encryptedApiKey));
     } catch (error) {
       throw new Error('An additional tunnel runtime key is corrupted or cannot be decrypted.', { cause: error });
     }
@@ -122,7 +121,7 @@ function publicConnection(connection) {
     tunnelId: connection.tunnelId,
     label: connection.label,
     enabled: connection.enabled !== false,
-    apiKeyConfigured: Boolean(connection.encryptedApiKey)
+    apiKeyConfigured: isKeyringEnvelope(Buffer.from(connection.encryptedApiKey, 'base64'))
   };
 }
 
@@ -183,16 +182,6 @@ function writeState(filePath, state) {
   } finally {
     fs.rmSync(temporary, { force: true });
   }
-}
-
-function requireSafeStorage(safeStorage) {
-  if (!safeStorage || typeof safeStorage.isEncryptionAvailable !== 'function' || typeof safeStorage.encryptString !== 'function' || typeof safeStorage.decryptString !== 'function') {
-    throw new TypeError('Electron safeStorage is required.');
-  }
-}
-
-function ensureEncryptionAvailable(safeStorage) {
-  if (!safeStorage.isEncryptionAvailable()) throw new Error('Secure storage is unavailable for OpenAI tunnel runtime keys.');
 }
 
 export { createTunnelConnectionStore };
