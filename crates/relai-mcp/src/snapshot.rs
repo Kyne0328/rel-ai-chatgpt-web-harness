@@ -108,26 +108,11 @@ fn text_prefix(reader: &mut dyn Read, len: u64, capture: bool) -> io::Result<Pro
     let bytes = &probe[..lower];
     let text = !bytes.contains(&0);
     let contents = if capture && text && len == lower as u64 {
-        std::str::from_utf8(bytes)
-            .ok()
-            .filter(|contents| ordinary_manifest_text(contents))
-            .map(str::to_owned)
+        relai_snapshot::manifest::strict_granted(bytes).map(str::to_owned)
     } else {
         None
     };
     Ok(Probe { text, contents })
-}
-
-fn ordinary_manifest_text(text: &str) -> bool {
-    !text.char_indices().any(|(offset, ch)| {
-        (ch.is_control()
-            && !matches!(ch, '\n' | '\t')
-            && !(ch == '\r' && text.as_bytes().get(offset + 1) == Some(&b'\n')))
-            || matches!(
-                ch,
-                '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
-            )
-    })
 }
 
 fn display_cmp(left: &str, right: &str, weight: fn(u8) -> u8) -> Ordering {

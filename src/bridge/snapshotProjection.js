@@ -2,7 +2,8 @@
 // The host supplies only evidence (observed labels and JSON-serialized sizes).
 import { loadPackagedProjection } from './packagedProjection.js';
 const ABI = new Map([['abi_version',0],['manifest_count',0],['hint_count',0],
-  ['label_ptr',1],['label_len',1],['hint_mask',1],['page_start',0],['page_offer',2],['page_receipt',3]]);
+  ['label_ptr',1],['label_len',1],['hint_mask',1],['page_start',0],['page_offer',2],['page_receipt',3],
+  ['input_ptr',0],['output_ptr',0],['manifest_units',1]]);
 const unavailable = () => new Error('Snapshot presentation unavailable.');
 const check = value => { if (!value) throw unavailable(); };
 let runtime;
@@ -10,7 +11,7 @@ let runtime;
 function load() {
   if (runtime) return runtime;
   try {
-    const {api} = loadPackagedProjection('snapshot', ABI, {}, 64*1024, 2*1024*1024, unavailable);
+    const {api,input,output} = loadPackagedProjection('snapshot', ABI, {input:[60003,1],output:[40000,2]}, 64*1024, 2*1024*1024, unavailable);
     const manifests = api.manifest_count(), hints = api.hint_count();
     check(manifests > 0 && manifests <= 31 && hints > 0 && hints <= 31);
     const decoder = new TextDecoder('utf-8', {fatal:true});
@@ -20,7 +21,7 @@ function load() {
       return decoder.decode(new Uint8Array(api.memory.buffer, at, len));
     });
     check(new Set(labels).size === labels.length);
-    return runtime = {api, manifests:Object.freeze(labels.slice(0,manifests)), hints:labels.slice(manifests)};
+    return runtime = {api,input,output, manifests:Object.freeze(labels.slice(0,manifests)), hints:labels.slice(manifests)};
   } catch { throw unavailable(); }
 }
 
@@ -56,4 +57,20 @@ export function snapshotFilePage(files, treeTruncated) {
   check(Number.isSafeInteger(packed) && packed >= 0);
   return {values:present ? files.slice(0,kept) : undefined, count:present ? kept : undefined,
     omitted:Math.floor(packed/2), truncated:packed%2 === 1};
+}
+
+// The host only fills a bounded buffer. Rust returns exact UTF-16 units,
+// including lone surrogates when the stock prefix ends mid-scalar.
+export function snapshotManifestBody(observe) {
+  const {api,input,output}=load();
+  const raw=new Uint8Array(api.memory.buffer,input,60003);
+  const body=Buffer.from(api.memory.buffer,output,40000);
+  try {
+    const size=observe(raw);
+    if (size===null) return null;
+    check(Number.isSafeInteger(size) && size>=0 && size<=raw.byteLength);
+    const units=api.manifest_units(size);
+    check(Number.isSafeInteger(units) && units>=0 && units*2<=body.length);
+    return body.toString('utf16le',0,units*2);
+  } finally { raw.fill(0); body.fill(0); }
 }

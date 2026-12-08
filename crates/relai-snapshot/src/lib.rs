@@ -1,4 +1,6 @@
 //! Pure Snapshot presentation over observations. This crate never discovers or opens files.
+pub mod manifest;
+
 pub const MANIFESTS: [&str; 10] = [
     "package.json",
     "pnpm-lock.yaml",

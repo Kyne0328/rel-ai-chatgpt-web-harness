@@ -19,7 +19,8 @@ import { clampNumber } from "./bridge/limits.js";
 import { relaiVerify } from "./bridge/validation.js";
 import { relaiHttpProbe } from "./bridge/httpProbe.js";
 import { relaiDiff } from "./bridge/review.js";
-import { snapshotManifestCatalog, snapshotHints } from './bridge/snapshotProjection.js';
+import { readSnapshotManifests } from './bridge/snapshotManifests.js';
+import { snapshotHints } from './bridge/snapshotProjection.js';
 import { readAuthorizedRetainedCursor } from './bridge/readCursor.js';
 import { createReadSelection, selectReadContent } from './bridge/readSelection.js';
 import { matchExactUtf16 } from './bridge/exactReplaceProjection.js';
@@ -75,7 +76,7 @@ async function repoSnapshot(workspace: BridgeWorkspace, config: BridgeConfig, ar
   // manifest reads so the spawn overlaps them instead of adding to them.
   const gitSummary = snapshotGitSummary(workspace, config);
   const tree = collectWorkspaceTextFiles(workspace, { maxEntries });
-  const manifests = readManifests(workspace.path);
+  const manifests = readSnapshotManifests(workspace.path);
   const topology = discoverRepositoryTopology(workspace.path);
   const discoveredCommands = discoverCommands(workspace.path, { topology });
   const projectInstructions = readProjectInstructions(workspace, { targetPath: args.instructionPath });
@@ -1116,22 +1117,6 @@ function readDirectory(workspace: BridgeWorkspace, safe: BridgeRecord, args: Bri
     skipped: result.skipped.map((item: BridgeRecord) => ({ ...item, path: displayPrefix ? `${displayPrefix}/${item.path}` : item.path })),
     truncated: result.truncated
   };
-}
-
-// This is the host filesystem permission, not a hint or classification table.
-const SNAPSHOT_MANIFEST_LEAVES = new Set(["package.json", "pnpm-lock.yaml", "yarn.lock", "package-lock.json", "pyproject.toml", "requirements.txt", "Cargo.toml", "go.mod", "pubspec.yaml", "Makefile"]);
-
-function readManifests(root: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const name of snapshotManifestCatalog(SNAPSHOT_MANIFEST_LEAVES)) {
-    const abs = path.join(root, name);
-    if (!fs.existsSync(abs)) continue;
-    try {
-      const text = fs.readFileSync(abs, "utf8");
-      out[name] = text.slice(0, 20000);
-    } catch {}
-  }
-  return out;
 }
 
 function normalizeExactReplacements(args: BridgeArgs): BridgeRecord[] {

@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {snapshotManifestCatalog,snapshotHints} from '../src/bridge/snapshotProjection.js';
+import {readSnapshotManifests} from '../src/bridge/snapshotManifests.js';
+import {snapshotManifestBody,snapshotManifestCatalog,snapshotHints} from '../src/bridge/snapshotProjection.js';
 import {compactForConnector} from '../src/tools/connector.js';
 import {OPERATION_IDS as OP} from '../src/tools/operationIds.js';
 import {startMcpClient,structuredContentOf} from './helpers/mcp-client.mjs';
@@ -36,6 +37,19 @@ for(const files of [undefined,[],[''],['a'.repeat(4092),'later'],['a'.repeat(409
     assert.equal(output.truncated,prior||Boolean(output.omittedFiles));
   }
 }
+// Boundary parity is defined in UTF-16 code units, not Unicode scalars.
+// Do not normalize BOMs, invalid UTF-8, NULs, or a final unpaired surrogate.
+const manifestCases=[
+  Buffer.from([0xef,0xbb,0xbf,0,0xf0,0x9f]),Buffer.from('雪'.repeat(19999)+'😀after'),
+  Buffer.from('😀'.repeat(9999)+'x😀'),Buffer.from([0xf4,0x90,0x80,0x80]),
+  Buffer.from([0xed,0xa0,0x80]),Buffer.from([0xe0,0xa0]),Buffer.alloc(70000,0xff)
+];
+for(let i=0;i<256;i++)manifestCases.push(Buffer.from([0xc2,i,0xf0,0x9f,i,0xe2,i]));
+for(const bytes of manifestCases){
+  const text=snapshotManifestBody(raw=>{const n=Math.min(raw.length,bytes.length);raw.set(bytes.subarray(0,n));return n;});
+  assert.equal(text,bytes.toString('utf8').slice(0,20000));
+}
+
 const temp=fs.mkdtempSync(path.join(os.tmpdir(),'relai-stock-snapshot-'));
 let client,server;
 try{
@@ -54,6 +68,51 @@ try{
   const workspace=path.join(temp,'project');fs.mkdirSync(workspace);
   const expected={'pnpm-lock.yaml':'# synthetic lock\n','Cargo.toml':'# synthetic cargo\n','go.mod':'// synthetic go\n',Makefile:'# synthetic marker\n'};
   for(const [name,content] of Object.entries(expected))fs.writeFileSync(path.join(workspace,name),content);
+  // A sparse 16 MiB synthetic lockfile must not be loaded wholesale. Count
+  // the bytes on its exact descriptor, independent of unrelated FS traffic.
+  const large=path.join(workspace,'pnpm-lock.yaml');
+  fs.writeFileSync(large,Buffer.from('雪'.repeat(19999)+'😀suffix'));
+  fs.truncateSync(large,16*1024*1024);
+  const originalOpen=fs.openSync, originalRead=fs.readSync, originalStat=fs.fstatSync;
+  let watched, physicallyRead=0;
+  try {
+    fs.openSync=function(name,...rest){const fd=originalOpen.call(this,name,...rest);watched=name===large?fd:undefined;return fd;};
+    fs.readSync=function(fd,...rest){const n=originalRead.call(this,fd,...rest);if(fd===watched)physicallyRead+=n;return n;};
+    const sampled=readSnapshotManifests(workspace);
+    assert.equal(sampled['pnpm-lock.yaml'],'雪'.repeat(19999)+'\ud83d');
+    assert(physicallyRead<=60003 && physicallyRead>=60001);
+    // Inject a synthetic stale stat receipt, not a filesystem race.
+    let generation=0;
+    fs.fstatSync=function(fd,...rest){
+      const stat=originalStat.call(this,fd,...rest);
+      if(fd===watched && ++generation===2)Object.defineProperty(stat,'mtimeNs',{value:stat.mtimeNs+1n});
+      return stat;
+    };
+    assert.equal(Object.hasOwn(readSnapshotManifests(workspace),'pnpm-lock.yaml'),false);
+  }finally {fs.openSync=originalOpen;fs.readSync=originalRead;fs.fstatSync=originalStat;}
+  if(process.platform!=='win32'){
+    const nested=path.join(workspace,'locks');
+    fs.mkdirSync(nested);fs.writeFileSync(path.join(nested,'lock.yaml'),'scoped lock');
+    fs.symlinkSync('locks/lock.yaml',path.join(workspace,'yarn.lock'));
+    assert.equal(readSnapshotManifests(workspace)['yarn.lock'],'scoped lock');
+    // A configured symlinked primary root itself is still usable.
+    const alias=path.join(temp,'symlinked-root');fs.symlinkSync(workspace,alias);
+    assert.equal(readSnapshotManifests(alias)['yarn.lock'],'scoped lock');
+    fs.unlinkSync(path.join(workspace,'yarn.lock'));
+    const privateName=path.join(workspace,'.env');fs.writeFileSync(privateName,'synthetic only');
+    fs.symlinkSync('.env',path.join(workspace,'yarn.lock'));
+    assert.equal(Object.hasOwn(readSnapshotManifests(workspace),'yarn.lock'),false);
+    fs.unlinkSync(path.join(workspace,'yarn.lock'));
+    const other=path.join(temp,'synthetic-manifest-target');
+    fs.writeFileSync(other,'opaque synthetic fixture');
+    fs.symlinkSync(other,path.join(workspace,'package.json'));
+    assert.equal(Object.hasOwn(readSnapshotManifests(workspace),'package.json'),false);
+    fs.unlinkSync(path.join(workspace,'package.json'));
+    fs.linkSync(other,path.join(workspace,'yarn.lock'));
+    assert.equal(Object.hasOwn(readSnapshotManifests(workspace),'yarn.lock'),false);
+    fs.unlinkSync(path.join(workspace,'yarn.lock'));
+  }
+  fs.writeFileSync(large,expected['pnpm-lock.yaml']);
   const configPath=path.join(temp,'config.json');
   fs.writeFileSync(configPath,JSON.stringify({version:7,stateDir:path.join(temp,'state'),telemetry:{usageReportingEnabled:false,diagnosticsEnabled:false,endpoint:''},workspaces:{fixture:{path:workspace,commands:{},testCommands:{}}}}));
   client=startMcpClient({root:path.join(import.meta.dirname,'..'),configPath,timeoutMs:20000,env:{HOME:temp,USERPROFILE:temp}});
@@ -64,6 +123,14 @@ try{
   assert.deepEqual(result.manifests,Object.keys(expected));assert.deepEqual(result.hints,['Rust project','Go project']);
   assert.deepEqual(result.manifestContents,expected);
   assert.equal(result.fileCount,result.files.length);
+  // The normal launcher must preserve the exact JS slice when a scalar crosses
+  // the response boundary. JSON's escaped lone surrogate round-trips intact.
+  fs.writeFileSync(large,Buffer.from('x'.repeat(19999)+'😀after'));
+  fs.truncateSync(large,16*1024*1024);
+  client.call(3,'relai_snapshot',{workspace:'fixture',includeFiles:false});
+  const big=structuredContentOf(await client.waitFor(3));
+  assert.equal(big.manifestContents['pnpm-lock.yaml'],'x'.repeat(19999)+'\ud83d');
+  fs.writeFileSync(large,expected['pnpm-lock.yaml']);
   // Exercise the actual HTTP launcher and authenticated tools/call. Populate
   // enough short physical names to exhaust the 4 KiB list independently of
   // the stock tree limit. No external endpoints or user workspace are used.
