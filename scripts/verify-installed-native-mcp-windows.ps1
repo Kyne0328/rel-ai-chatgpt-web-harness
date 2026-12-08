@@ -5,7 +5,8 @@ param(
     [Parameter(Mandatory = $true)][string] $Config,
     [Parameter(Mandatory = $true)][string] $Directory,
     [Parameter(Mandatory = $true)][string] $GrantedFile,
-    [Parameter(Mandatory = $true)][string] $DecoyFile
+    [Parameter(Mandatory = $true)][string] $DecoyFile,
+    [Parameter(Mandatory = $true)][ValidatePattern('^[A-Za-z0-9._-]{1,80}$')][string] $WorkspaceAlias
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -17,7 +18,7 @@ function Get-Sha([string] $Path) {
     (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
 }
 
-function Invoke-InstalledMcp([string] $Exe, [string] $Config, [string] $Directory, [bool] $Grant, [object[]] $Messages) {
+function Invoke-InstalledMcp([string] $Exe, [string] $Config, [string] $Directory, [string] $WorkspaceAlias, [bool] $Grant, [object[]] $Messages) {
     $start = [Diagnostics.ProcessStartInfo]::new($Exe, ('--stdio --config "' + $Config + '"'))
     $start.WorkingDirectory = $Directory
     $start.UseShellExecute = $false
@@ -37,7 +38,7 @@ function Invoke-InstalledMcp([string] $Exe, [string] $Config, [string] $Director
     $start.EnvironmentVariables['TEMP'] = $Directory
     $start.EnvironmentVariables['TMP'] = $Directory
     if ($Grant) {
-        $start.EnvironmentVariables['REL_AI_MCP_READ_WORKSPACE'] = 'installed'
+        $start.EnvironmentVariables['REL_AI_MCP_READ_WORKSPACE'] = $WorkspaceAlias
         $start.EnvironmentVariables['REL_AI_MCP_READ_PATHS'] = '["owned.txt"]'
     }
     $child = [Diagnostics.Process]::Start($start)
@@ -91,19 +92,19 @@ function New-McpMessage([int] $Id, [string] $Method, [hashtable] $Params) {
     @{ jsonrpc = '2.0'; id = $Id; method = $Method; params = $Params }
 }
 
-function Assert-InstalledMcp([string] $Exe, [string] $Config, [string] $Directory, [string] $GrantedFile, [string] $DecoyFile) {
+function Assert-InstalledMcp([string] $Exe, [string] $Config, [string] $Directory, [string] $GrantedFile, [string] $DecoyFile, [string] $WorkspaceAlias) {
     $metadata = New-McpMessage 1 'server/discover' @{}
     $tools = New-McpMessage 2 'tools/list' @{}
     $read = New-McpMessage 3 'tools/call' @{
-        name = 'relai_read'; arguments = @{ workspace = 'installed'; paths = @('owned.txt'); startLine = 2; endLine = 2 }
+        name = 'relai_read'; arguments = @{ workspace = $WorkspaceAlias; paths = @('owned.txt'); startLine = 2; endLine = 2 }
     }
     $wrong = New-McpMessage 4 'tools/call' @{
-        name = 'relai_read'; arguments = @{ workspace = 'installed'; paths = @('ungranted.txt') }
+        name = 'relai_read'; arguments = @{ workspace = $WorkspaceAlias; paths = @('ungranted.txt') }
     }
     $snapshot = New-McpMessage 5 'tools/call' @{
-        name = 'relai_snapshot'; arguments = @{ workspace = 'installed'; includeFiles = $true }
+        name = 'relai_snapshot'; arguments = @{ workspace = $WorkspaceAlias; includeFiles = $true }
     }
-    $control = @(Invoke-InstalledMcp $Exe $Config $Directory $false @($metadata, $tools, $read, $snapshot))
+    $control = @(Invoke-InstalledMcp $Exe $Config $Directory $WorkspaceAlias $false @($metadata, $tools, $read, $snapshot))
     if ($control[0].result.supportedVersions -notcontains '2026-07-28' -or
         $control[0].result.cacheScope -cne 'private' -or $control[0].result.ttlMs -ne 0 -or
         @($control[1].result.tools).Count -ne 0 -or $control[2].error.code -ne -32602 -or
@@ -112,7 +113,7 @@ function Assert-InstalledMcp([string] $Exe, [string] $Config, [string] $Director
     }
     $grantedHash = Get-Sha $GrantedFile
     $decoyHash = Get-Sha $DecoyFile
-    $scoped = @(Invoke-InstalledMcp $Exe $Config $Directory $true @($tools, $read, $wrong, $snapshot))
+    $scoped = @(Invoke-InstalledMcp $Exe $Config $Directory $WorkspaceAlias $true @($tools, $read, $wrong, $snapshot))
     $offered = @($scoped[0].result.tools)
     $items = @($scoped[1].result.structuredContent.items)
     if ($offered.Count -ne 2 -or $offered[0].name -cne 'relai_snapshot' -or
@@ -137,4 +138,4 @@ function Assert-InstalledMcp([string] $Exe, [string] $Config, [string] $Director
     Write-Host 'RELAI_WINDOWS_INSTALLED_MCP_SNAPSHOT=explicit-file:ok no-grant:denied'
 }
 
-Assert-InstalledMcp $Exe $Config $Directory $GrantedFile $DecoyFile
+Assert-InstalledMcp $Exe $Config $Directory $GrantedFile $DecoyFile $WorkspaceAlias

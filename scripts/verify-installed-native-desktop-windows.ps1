@@ -252,7 +252,10 @@ try {
     $acl.SetAccessRule($rule)
     Set-Acl -LiteralPath $homeDir -AclObject $acl
     New-Item -ItemType Directory -Path $state,$project | Out-Null
-    $fixture = @{ version = 7; workspaces = @{ RelaiWindowsProjectsProof = @{ path = $project } } } | ConvertTo-Json -Depth 5 -Compress
+    $workspaceAlias = 'RelaiWindowsProjectsProof'
+    $workspaceEntries = @{}
+    $workspaceEntries[$workspaceAlias] = @{ path = $project }
+    $fixture = @{ version = 7; workspaces = $workspaceEntries } | ConvertTo-Json -Depth 5 -Compress
     [IO.File]::WriteAllText($config, $fixture, [Text.UTF8Encoding]::new($false))
     foreach ($file in @($state, $config)) {
         $acl = Get-Acl -LiteralPath $file
@@ -442,7 +445,7 @@ try {
         $pwsh = Join-Path $env:ProgramFiles 'PowerShell/7/pwsh.exe'
         $mcpSmoke = Join-Path $PSScriptRoot 'verify-installed-native-mcp-windows.ps1'
         & $pwsh -NoLogo -NoProfile -NonInteractive -File $mcpSmoke -Exe $exactMcp -Config $config `
-            -Directory $mcpCwd -GrantedFile $grantedFile -DecoyFile $decoyFile
+            -Directory $mcpCwd -GrantedFile $grantedFile -DecoyFile $decoyFile -WorkspaceAlias $workspaceAlias
         if ($LASTEXITCODE -ne 0) { throw "Installed MCP pipe check exited $LASTEXITCODE." }
     } catch {
         # A failed sidecar assertion must not hide the independent installed UI result.
@@ -469,7 +472,7 @@ try {
     $launch.EnvironmentVariables['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = '--force-renderer-accessibility'
     $process = [Diagnostics.Process]::Start($launch)
     try {
-        $labels = @('Projects', 'Configuration is healthy.', '1 configured project', 'RelaiWindowsProjectsProof')
+        $labels = @('Projects', 'Configuration is healthy.', '1 configured project', $workspaceAlias)
         $deadline = [Diagnostics.Stopwatch]::StartNew()
         $ready = $false
         $observedWindow = $false
