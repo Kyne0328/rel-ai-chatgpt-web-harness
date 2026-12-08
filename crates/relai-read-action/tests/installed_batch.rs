@@ -1,6 +1,6 @@
 #![cfg(target_os = "linux")]
 
-use relai_read_action::call_installed_descriptor_batch;
+use relai_read_action::call_installed_descriptor_files;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -14,7 +14,7 @@ fn invoke(args: Value, bindings: &[(&str, &File, usize)]) -> Result<Value, &'sta
         .iter()
         .map(|&(name, file, cap)| (name.to_string(), (file, cap)))
         .collect();
-    call_installed_descriptor_batch("demo", args.as_object().unwrap(), &files)
+    call_installed_descriptor_files("demo", args.as_object().unwrap(), &files)
 }
 
 #[test]
@@ -161,4 +161,87 @@ fn all_binary_preserves_released_aggregate_error_and_order() {
         {"path":"b","reason":"binary-looking file"},{"path":"a","reason":"binary-looking file"}],
         "requestedCount":2,"returnedCount":0,"error":"None of the requested paths could be read. 2 path(s) were skipped."})
     );
+}
+
+#[test]
+fn singleton_whole_file_decodes_expansion_without_a_new_physical_grant() {
+    // The parent projects the released default budget to 48 KiB. Raw 12 KiB
+    // of invalid leading bytes expand to 36 KiB, not a 16 KiB truncation.
+    let tmp = tempfile::tempdir().unwrap();
+    let raw = vec![255u8; 12 * 1024];
+    let path = tmp.path().join("data");
+    fs::write(&path, &raw).unwrap();
+    let mut f = File::open(&path).unwrap();
+    f.seek(SeekFrom::Start(11)).unwrap();
+    let args =
+        json!({"workspace":"demo","paths":["data"],"maxBytes":48*1024,"guidanceMode":"full"});
+    let ans = invoke(args.clone(), &[("data", &f, 16 * 1024)]).unwrap();
+    let item = &ans["structuredContent"]["items"][0];
+    assert_eq!(item["bytes"], raw.len());
+    assert_eq!(item["returnedBytes"], 3 * raw.len());
+    assert_eq!(item["truncated"], false);
+    assert!(ans["structuredContent"].get("truncated").is_none());
+    assert_eq!(item["content"], "�".repeat(raw.len()));
+    assert_eq!(item["sha256"], format!("{:x}", Sha256::digest(&raw)));
+    assert_eq!(item["writeGuidance"]["fileShape"]["bytes"], 3 * raw.len());
+    assert_eq!(f.stream_position().unwrap(), 11);
+    let strict =
+        relai_read_action::ReadGrant::new("demo", tmp.path(), vec!["data".to_owned()]).unwrap();
+    let strict_result = strict.call_files(args.as_object().unwrap(), false).unwrap();
+    assert_eq!(strict_result["isError"], true);
+    assert_eq!(strict_result["structuredContent"]["returnedCount"], 0);
+    assert!(invoke(args.clone(), &[("data", &f, 48 * 1024)]).is_err());
+    fs::write(&path, vec![b'p'; 16 * 1024 + 1]).unwrap();
+    assert!(invoke(args, &[("data", &f, 16 * 1024)]).is_err());
+}
+
+#[test]
+fn singleton_preserves_normalized_window_binary_and_refusal_boundaries() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("note");
+    let raw = "\u{feff}one\r\nsecond 🐝\r\nlast\n";
+    fs::write(&path, raw).unwrap();
+    let file = File::open(&path).unwrap();
+    let args = json!({"workspace":"demo","paths":["note"],"ranges":[{"path":"note","startLine":2,"endLine":2}],
+            "maxBytes":16*1024,"guidanceMode":"none"});
+    let ans = invoke(args.clone(), &[("note", &file, 96 * 1024)]).unwrap();
+    let strict =
+        relai_read_action::ReadGrant::new("demo", tmp.path(), vec!["note".to_owned()]).unwrap();
+    assert_eq!(
+        ans,
+        strict.call_files(args.as_object().unwrap(), false).unwrap()
+    );
+    assert_eq!(
+        ans["structuredContent"]["items"][0]["content"],
+        "second 🐝\r\n"
+    );
+    let mut over = args.clone();
+    over["maxBytes"] = json!(16 * 1024 + 1);
+    assert!(invoke(over, &[("note", &file, 96 * 1024)]).is_err());
+    fs::write(&path, [0, 1]).unwrap();
+    let got = invoke(args.clone(), &[("note", &file, 96 * 1024)]).unwrap();
+    assert_eq!(
+        got["structuredContent"]["skipped"],
+        json!([{"path":"note","reason":"binary-looking file"}])
+    );
+    for change in [
+        json!({"paths":["folder"]}),
+        json!({"asResource":true}),
+        json!({"root":"/tmp"}),
+        json!({"workspace":"other"}),
+        json!({"ranges":[{"path":"another","startLine":1,"endLine":2}]}),
+    ] {
+        let mut denied = args.clone();
+        denied
+            .as_object_mut()
+            .unwrap()
+            .extend(change.as_object().unwrap().clone());
+        assert!(invoke(denied, &[("note", &file, 96 * 1024)]).is_err());
+    }
+    let writable = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    assert!(invoke(args, &[("note", &writable, 96 * 1024)]).is_err());
 }

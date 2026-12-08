@@ -16,23 +16,21 @@ The Linux reader pins the root, checks file identity before and after reading,
 and never exposes a writable handle. Windows and macOS support their own
 explicit ordinary file grants; Linux directory grants are not portable.
 
-The Linux x64 stdio package also has a private descriptor-backed ordinary
-Read route. The existing host admits the file under its established principal
-and workspace rules and passes only the already opened read-only descriptor
-and its exact display label. This crate owns the result, including file data,
-counts, digest, line window and edit guidance. The adapter validates that
-result against the same held file and returns it unchanged. A failure after
-admission does not retry via the older reader. The scope does not extend to
-HTTP/tunnel ordinary-file calls or to inputs that the package did not
-already admit.
+The Linux x64 package uses one private descriptor-backed ordinary-file Read
+owner for eligible requests involving one to four distinct primary files.
+The existing host admits each file under its principal and workspace rules
+and passes only ordered, already opened read-only descriptors and bounded
+presentation settings. Rust computes the complete result, including raw
+hashes, file order, line windows, edit guidance, and binary skips. It matches
+the installed reader's lossy UTF-8 and binary sampling behavior. The host
+rechecks descriptor custody before returning that result unchanged; an
+admitted failure does not retry through the older reader.
 
-The same Linux x64 package handles admitted batches of two to four distinct
-primary files over stdio and authenticated static-bearer HTTP in one Rust call.
-The host resolves ordered labels under its existing workspace policy, pins
-all eligible descriptors and verifies them again before disclosure. Rust
-returns the full batch, including per-file line selections, order, counts and
-binary skips. Requests outside this bounded file-only shape before admission
-stay on their existing route.
+This scope covers installed stdio and the existing authenticated
+static-bearer HTTP route. It does not change transport authentication or
+admit paths the package did not already admit. Primary single whole-file
+reads retain the physical 16 KiB limit and enough response budget for lossy
+UTF-8; mixed/large/unsupported shapes continue on their existing route.
 
 The installed Linux x64 stdio package also uses this crate's filesystem walk
 for an admitted ordinary directory beneath the primary workspace. It hands

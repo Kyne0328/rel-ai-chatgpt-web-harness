@@ -2,11 +2,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { createHttpMcpSession, postMcp } from './http-mcp.mjs';
 import { startHttpTestServer, stopHttpTestServer } from './http-test-server.mjs';
 
-export async function checkPackagedHttpSpill(packageRoot, {includeBatch = false} = {}) {
+export async function checkPackagedHttpSpill(packageRoot, {includeBatch = false, includeSingle = false} = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-retained-http-'));
   const state = path.join(home, 'state'), project = path.join(home, 'project');
   const configPath = path.join(home, 'config.json'), token = randomBytes(32).toString('hex');
@@ -18,6 +18,11 @@ export async function checkPackagedHttpSpill(packageRoot, {includeBatch = false}
     if (includeBatch) {
       fs.writeFileSync(path.join(project, 'one.txt'), 'one\r\ntwo 🐝\r\nthree\n', {mode:0o600});
       fs.writeFileSync(path.join(project, 'two.txt'), 'whole\n', {mode:0o600});
+    }
+    const malformed = Buffer.concat([Buffer.alloc(7 * 1024, 0xff), Buffer.from('\r\ntail\n')]);
+    if (includeSingle) {
+      fs.writeFileSync(path.join(project,'malformed.txt'), malformed, {mode:0o600});
+      fs.writeFileSync(path.join(project,'binary.txt'), Buffer.from([0x61,0,0x62]), {mode:0o600});
     }
     fs.writeFileSync(configPath, JSON.stringify({version:7, stateDir:state,
       telemetry:{usageReportingEnabled:false, diagnosticsEnabled:false, endpoint:''},
@@ -65,6 +70,33 @@ export async function checkPackagedHttpSpill(packageRoot, {includeBatch = false}
       assert.deepEqual([batch.requestedCount,batch.returnedCount,batch.skipped],[2,2,undefined]);
       assert.equal(launches()-beforeBatch,1,'one package-pinned helper owns the complete authenticated batch');
       receipt.ordinaryBatch = {orderedMixedSelection:true,badBearerDeniedBeforeHelper:true,verifiedHelperDispatches:1};
+    }
+    if (includeSingle) {
+      const request = label => ({name:'relai_read',arguments:{workspace:'acceptance',paths:[label]}});
+      const singleParams = request('malformed.txt');
+      const beforeSingle = launches();
+      const rejected = await postMcp(server.base,{id:4,method:'tools/call',params:singleParams,token:'foreign-synthetic'});
+      assert.equal(rejected.response.status,401);
+      assert.equal(launches(),beforeSingle);
+      const reply = await session.request('tools/call',singleParams);
+      assert.equal(reply.response.status,200);
+      const a = reply.body.result;
+      assert.equal(a?.isError,false,a?.structuredContent?.error);
+      const file = a.structuredContent.items[0];
+      assert.equal(file.content,malformed.toString('utf8'));
+      assert.equal(file.sha256,createHash('sha256').update(malformed).digest('hex'));
+      assert.equal(file.bytes,malformed.length);
+      assert.equal(file.returnedBytes,Buffer.byteLength(file.content));
+      assert(file.returnedBytes > 16 * 1024); assert.equal(file.truncated,false);
+      assert.equal(launches()-beforeSingle,1);
+      const binary = await session.request('tools/call',request('binary.txt'));
+      const b = binary.body.result;
+      assert.equal(binary.response.status,200); assert.equal(b?.isError,true);
+      assert.deepEqual(b.structuredContent.skipped,[{path:'binary.txt',reason:'binary-looking file'}]);
+      assert.equal(b.structuredContent.returnedCount,0);
+      assert.equal(launches()-beforeSingle,2);
+      receipt.ordinarySingle = {defaultLossyWholeFile:true,rawDigestCorrect:true,binarySkip:true,
+        badBearerDeniedBeforeHelper:true,verifiedHelperDispatches:2};
     }
     return receipt;
   } finally {

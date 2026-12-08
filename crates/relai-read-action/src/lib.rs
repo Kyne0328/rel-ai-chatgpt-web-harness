@@ -24,7 +24,7 @@ mod retained_output;
 #[cfg(target_os = "linux")]
 pub use retained_output::{read_retained_output, RetainedSelection};
 #[cfg(target_os = "linux")]
-pub use descriptor_files::{call_descriptor_files, call_installed_descriptor_batch};
+pub use descriptor_files::call_installed_descriptor_files;
 mod project_skill;
 mod sources;
 #[cfg(target_os = "linux")]

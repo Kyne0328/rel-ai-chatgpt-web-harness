@@ -1,13 +1,15 @@
 //! Each input slot is inherited at a fixed offset from fd 3 and was selected
 //! independently of its display label. No stage here resolves or opens a path.
 use super::{
-    FD, display_workspace, endpoint, inherited_readonly, named, ordinary_frame, ordinary_limit,
+    FD, display_workspace, endpoint, inherited_readonly, named, ordinary_frame, ordinary_label,
 };
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
 const RESPONSE_CAP: usize = 1024 * 1024;
+const MAX_ORDINARY_BYTES: usize = 16 * 1024;
+const MAX_SINGLE_WHOLE_TEXT: usize = 3 * MAX_ORDINARY_BYTES;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -36,19 +38,35 @@ struct Entry {
 
 impl Control {
     fn limit(&self, e: &Entry) -> Option<usize> {
-        ordinary_limit(
-            &e.label,
-            e.start_line,
-            e.end_line,
-            &self.guidance_mode,
-            self.max_bytes,
-        )
+        // Lossy UTF-8 can expand one physical byte into three. Preserve the
+        // original (bounded) reply budget for a whole single file without
+        // granting a larger file or changing the window/multiple-file rules.
+        if !ordinary_label(&e.label) {
+            return None;
+        }
+        let allowed = if self.entries.len() == 1 && e.start_line.is_none() && e.end_line.is_none() {
+            MAX_SINGLE_WHOLE_TEXT
+        } else {
+            MAX_ORDINARY_BYTES
+        };
+        if !(1000..=allowed).contains(&self.max_bytes) {
+            return None;
+        }
+        match (e.start_line, e.end_line, self.guidance_mode.as_str()) {
+            (None, None, "none" | "compact" | "full") => {
+                Some(self.max_bytes.min(MAX_ORDINARY_BYTES))
+            }
+            (Some(s), Some(t), "none") if s > 0 && t >= s && t <= 10_000_000 && t - s < 256 => {
+                Some(relai_read_action::MAX_TEXT_PER_CALL)
+            }
+            _ => None,
+        }
     }
 
     pub(super) fn version_if_well_formed(&self) -> Option<u8> {
         if self.mode != "ordinaryBatch"
             || !display_workspace(&self.workspace)
-            || !(2..=4).contains(&self.entries.len())
+            || !(1..=4).contains(&self.entries.len())
         {
             return None;
         }
@@ -86,7 +104,7 @@ impl Control {
             .iter()
             .map(|(label, f, cap)| (label.to_string(), (f, *cap)))
             .collect();
-        let result = relai_read_action::call_installed_descriptor_batch(
+        let result = relai_read_action::call_installed_descriptor_files(
             &self.workspace,
             args.as_object()?,
             &files,
@@ -107,13 +125,13 @@ mod tests {
         matches!(request(v.to_string().as_bytes()), Some(Request::Batch(_)))
     }
     #[test]
-    fn admits_only_two_to_four_distinct_named_file_selections() {
+    fn admits_only_one_to_four_distinct_named_file_selections() {
         let full = json!({"label":"src/a.md"});
         let window = json!({"label":"src/b.md","startLine":1,"endLine":256});
         let valid = frame(json!([window, full]));
         assert!(accepts(valid.clone()));
         for invalid in [
-            json!([full]),
+            json!([]),
             json!([full, full]),
             json!([full,{"label":"secret/key.txt"}]),
             json!([full,{"label":"b","endLine":2}]),
@@ -147,6 +165,38 @@ mod tests {
                         "\"label\":\"src/b.md\",\"label\":\"b\""
                     )
                     .as_bytes()
+            )
+            .is_none()
+        );
+    }
+    #[test]
+    fn one_row_text_budget_never_widens_the_physical_file_or_window() {
+        let whole = json!({"label":"doc.md"});
+        let window = json!({"label":"doc.md","startLine":2,"endLine":2});
+        let check = |entries: Value, max: usize, mode: &str| {
+            let mut f = frame(entries);
+            f["maxBytes"] = json!(max);
+            f["guidanceMode"] = json!(mode);
+            if let Some(Request::Batch(c)) = request(f.to_string().as_bytes()) {
+                c.limit(&c.entries[0].0)
+            } else {
+                None
+            }
+        };
+        for mode in ["none", "compact", "full"] {
+            assert_eq!(check(json!([whole]), 49152, mode), Some(16384));
+            assert_eq!(check(json!([whole]), 1000, mode), Some(1000));
+        }
+        assert_eq!(check(json!([whole]), 49153, "none"), None);
+        assert_eq!(check(json!([window]), 16384, "none"), Some(96 * 1024));
+        assert_eq!(check(json!([window]), 16385, "none"), None);
+        assert_eq!(check(json!([window]), 1000, "compact"), None);
+        assert_eq!(check(json!([whole,{"label":"b"}]), 16385, "full"), None);
+        let long = frame(json!([{"label":format!("{}/{}", "x".repeat(120), "y".repeat(120))}]));
+        assert!(long.to_string().len() > super::super::REQUEST_CAP && accepts(long.clone()));
+        assert!(
+            request(
+                format!("{}{}", long, " ".repeat(super::super::LABELLED_REQUEST_CAP)).as_bytes()
             )
             .is_none()
         );

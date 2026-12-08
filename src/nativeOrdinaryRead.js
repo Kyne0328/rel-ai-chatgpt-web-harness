@@ -1,6 +1,6 @@
-// The installed local stdio host can delegate a single already admitted
-// ordinary-file action. Its display label is not a filesystem selector: only
-// the already-open read-only descriptor gives the private child file access.
+// The installed host delegates admitted ordinary-file Reads as one ordered
+// group. Display labels never select files: only the already-open read-only
+// descriptors give the private child file access.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -206,37 +206,6 @@ function ordinaryParts(label) {
   return parts;
 }
 
-function boundedReadShape(workspace, args, request, context) {
-  if (!platformSupported
-    || context.connector !== false || context.transportType !== 'stdio'
-    || principalKind(context.principal) !== PRINCIPAL_KIND.STDIO_SESSION
-    || workspace.directFilesystem || context.workspaceOverride || request.sessionActive
-    || args.asResource !== undefined || args.outputRef !== undefined || args.skill !== undefined
-    || args.byteOffset !== undefined || args.ranges !== undefined
-    || !Array.isArray(args.paths) || args.paths.length !== 1
-    || typeof args.paths[0] !== 'string') return null;
-  // Only a display-safe configured alias belongs on this private wire. Other
-  // legacy configuration keys remain with their original workspace reader.
-  if (!displayAlias(workspace.alias)) return null;
-  const label = args.paths[0], parts = ordinaryParts(label);
-  if (!parts) return null;
-  const { startLine, endLine, maxBytes } = args;
-  if (startLine === undefined && endLine === undefined) {
-    // A whole-file request keeps the original budget and guidance policy.
-    // The native lane owns only complete small text; a larger body is
-    // excluded before the file descriptor is admitted.
-    if (!Number.isFinite(request.maxBytes) || request.maxBytes < 1000
-      || !['none', 'compact', 'full'].includes(request.guidanceMode)) return null;
-    return { label, parts, whole: true, maxBytes: Math.min(MAX_WHOLE_BYTES, Math.floor(request.maxBytes)) };
-  }
-  if (request.guidanceMode !== 'none' || args.guidanceMode !== 'none'
-    || ![startLine, endLine, maxBytes].every(Number.isSafeInteger)
-    || startLine < 1 || endLine < startLine || endLine > 10_000_000
-    || endLine - startLine + 1 > 256 || maxBytes < 1000 || maxBytes > 16_384
-    || request.maxBytes !== maxBytes) return null;
-  return { label, parts, whole: false, startLine, endLine, maxBytes };
-}
-
 function runHelper(helper, source, request, signal, deadline, replayData = null) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(generic());
@@ -300,19 +269,7 @@ function nativeReadEnvelope(parcel) {
   return result;
 }
 
-function admittedResult(parcel, workspace, shape, stat, guidanceMode) {
-  const result = nativeReadEnvelope(parcel), r = result.structuredContent;
-  const base = ['ok','workspace','items','skipped','requestedCount','returnedCount'];
-  if (r?.workspace !== workspace || r.requestedCount !== 1 || !Array.isArray(r.items) || !Array.isArray(r.skipped)) throw generic();
-  if (result.isError !== false || r.ok !== true || r.returnedCount !== 1 || r.items.length !== 1 || r.skipped.length) throw generic();
-  const item = r.items[0];
-  if (!exactFields(r, item?.truncated ? [...base, 'truncated'] : base)
-    || (item?.truncated && r.truncated !== true)) throw generic();
-  validateOrdinaryItem(item, shape, stat, guidanceMode, false);
-  return r;
-}
-
-function validateOrdinaryItem(item, shape, stat, guidanceMode, lossy) {
+function validateOrdinaryItem(item, shape, stat, guidanceMode) {
   if (!item || typeof item !== 'object' || item.type !== 'file' || item.path !== shape.label) throw generic();
   const fields = ['type','path','sha256','bytes','returnedBytes','lineCount','truncated','content'];
   if (!shape.whole) fields.push('lineRange');
@@ -326,14 +283,12 @@ function validateOrdinaryItem(item, shape, stat, guidanceMode, lossy) {
     || !Number.isSafeInteger(item.returnedBytes) || item.returnedBytes < 0 || item.returnedBytes > shape.maxBytes
     || typeof item.truncated !== 'boolean' || typeof item.content !== 'string'
     || Buffer.byteLength(item.content, 'utf8') !== item.returnedBytes || !item.content.isWellFormed()
-    || (!lossy && item.content.includes('\0'))
     || (guidanceMode === 'full' && (!item.writeGuidance || typeof item.writeGuidance !== 'object' || Array.isArray(item.writeGuidance)))
     || (Object.hasOwn(item, 'writeHint') && typeof item.writeHint !== 'string')) throw generic();
   if (shape.whole) {
-    // The released batch reader decodes lossily, so returned text can
-    // exceed the raw file length and even truncate inside an admitted file.
-    if (lossy ? (item.returnedBytes > 3 * item.bytes || (!item.truncated && item.returnedBytes < item.bytes)
-      || (item.truncated && 3 * item.bytes <= shape.maxBytes)) : (item.truncated || item.returnedBytes !== item.bytes)) throw generic();
+    // Lossy UTF-8 can expand the returned text beyond its raw byte count.
+    if (item.returnedBytes > 3 * item.bytes || (!item.truncated && item.returnedBytes < item.bytes)
+      || (item.truncated && 3 * item.bytes <= shape.maxBytes)) throw generic();
   } else if (!exactFields(item.lineRange, ['startLine','endLine','totalLines'])
     || item.lineRange.startLine !== shape.startLine || item.lineRange.totalLines !== item.lineCount
     || item.lineRange.endLine !== (shape.startLine > item.lineCount ? shape.startLine - 1 : Math.min(shape.endLine, item.lineCount))
@@ -508,35 +463,15 @@ async function withPinnedOrdinaryGroup(workspace, config, context, canonicalRoot
   }
 }
 
-/** A null return means excluded before native admission, not native failure. */
-async function readAdmittedNativeOrdinaryFile(workspace, config, args, request, context, resolveAdmittedPath) {
-  const shape = boundedReadShape(workspace, args, request, context);
-  if (!shape || startupPackage.state === 'absent' || config?.projectAccess?.directFilesystem === true) return null;
-  try {
-    return await withPinnedOrdinarySource(workspace, config, shape, context, resolveAdmittedPath,
-      shape.whole ? shape.maxBytes : MAX_FILE, null, async (helper, source, observed) => {
-        const { startLine, endLine, maxBytes } = shape;
-        const frame = { version: VERSION, mode: 'ordinaryAction', workspace: workspace.alias, label: shape.label,
-          arguments: { workspace: workspace.alias, paths: [shape.label], maxBytes, guidanceMode: request.guidanceMode,
-            ...(shape.whole ? {} : { startLine, endLine }) } };
-        const parcel = await runHelper(helper, source, frame, context.signal, Number(context.deadlineAtMs) || 0);
-        return admittedResult(parcel, workspace.alias, shape, observed, request.guidanceMode);
-      });
-  } catch {
-    return { ok: false, workspace: workspace.alias, items: [], skipped: [{ path: shape.label, reason: generic().message }],
-      requestedCount: 1, returnedCount: 0, error: 'None of the requested paths could be read. 1 path(s) were skipped.' };
-  }
-}
-
 // Return exactly the action's report: each admitted label must occur once,
 // in the matching ordered list of file successes or binary skips.
-function admittedBatchResult(parcel, workspace, records, guidanceMode) {
+function admittedOrdinaryFilesResult(parcel, workspace, records, guidanceMode) {
   const result = nativeReadEnvelope(parcel), r = result.structuredContent;
   if (r?.workspace !== workspace || r.requestedCount !== records.length || !Array.isArray(r.items) || !Array.isArray(r.skipped)
     || r.returnedCount !== r.items.length || r.items.length + r.skipped.length !== records.length) throw generic();
   let i = 0, j = 0;
   for (const { shape, expected } of records) {
-    if (r.items[i]?.path === shape.label) validateOrdinaryItem(r.items[i++], shape, expected, guidanceMode, true);
+    if (r.items[i]?.path === shape.label) validateOrdinaryItem(r.items[i++], shape, expected, guidanceMode);
     else {
       const skip = r.skipped[j++];
       if (!exactFields(skip, ['path', 'reason']) || skip.path !== shape.label || skip.reason !== 'binary-looking file') throw generic();
@@ -553,15 +488,21 @@ function admittedBatchResult(parcel, workspace, records, guidanceMode) {
   return r;
 }
 
-async function readAdmittedNativeOrdinaryBatch(workspace, config, args, request, lineRanges, context, resolveAdmittedPath) {
+async function readAdmittedNativeOrdinaryFiles(workspace, config, args, request, lineRanges, context, resolveAdmittedPath) {
   const paths = request.paths, mode = request.guidanceMode, budget = request.maxBytes;
   if (!platformSupported || startupPackage.state === 'absent' || !retainedTransport(context) || !displayAlias(workspace.alias)
     || workspace.directFilesystem || context.workspaceOverride || request.sessionActive || config?.projectAccess?.directFilesystem === true
     || args.asResource === true || args.outputRef !== undefined || args.skill !== undefined || args.byteOffset !== undefined
-    || args.maxEntries !== undefined || !Array.isArray(paths) || paths.length < 2 || paths.length > 4 || new Set(paths).size !== paths.length
+    || !Array.isArray(paths) || paths.length < 1 || paths.length > 4 || new Set(paths).size !== paths.length
+    || (paths.length > 1 && args.maxEntries !== undefined)
     || !Array.isArray(lineRanges) || lineRanges.length !== paths.length || !['none','compact','full'].includes(mode)
     || !Number.isFinite(budget) || budget < 1000) return null;
-  const maxBytes = Math.min(Math.floor(budget), MAX_WHOLE_BYTES);
+  // One complete 16 KiB file may decode into as many as 48 KiB of UTF-8.
+  // Preserve the caller's actual output budget, independently of the FD cap.
+  const singleWhole = paths.length === 1 && lineRanges[0] == null;
+  const maxBytes = Math.min(Math.floor(budget), singleWhole ? 3 * MAX_WHOLE_BYTES : MAX_WHOLE_BYTES);
+  const wholeFileCap = singleWhole ? Math.min(maxBytes, MAX_WHOLE_BYTES)
+    : budget > MAX_WHOLE_BYTES ? Math.floor(maxBytes / 3) : maxBytes;
   const shapes = [];
   for (const [i, label] of paths.entries()) {
     const parts = ordinaryParts(label), range = lineRanges[i];
@@ -582,7 +523,7 @@ async function readAdmittedNativeOrdinaryBatch(workspace, config, args, request,
     rootPath = fs.realpathSync.native(workspace.path);
     rootBefore = fs.statSync(rootPath, statOptions);
     for (const shape of shapes) {
-      const ceiling = !shape.whole ? MAX_FILE : budget > MAX_WHOLE_BYTES ? Math.floor(maxBytes / 3) : maxBytes;
+      const ceiling = shape.whole ? wholeFileCap : MAX_FILE;
       const record = observeOrdinary(rootPath, shape, resolveAdmittedPath, ceiling, null);
       if (!record || records.some(other => sameInode(other.expected, record.expected))) return null;
       records.push(record);
@@ -596,10 +537,10 @@ async function readAdmittedNativeOrdinaryBatch(workspace, config, args, request,
         entries: shapes.map(s => s.whole ? { label: s.label } : { label: s.label, startLine: s.startLine, endLine: s.endLine }) };
       if (Buffer.byteLength(JSON.stringify(frame)) + 1 > 8192) throw generic();
       const parcel = await runHelper(helper, sources, frame, context.signal, Number(context.deadlineAtMs) || 0);
-      return admittedBatchResult(parcel, workspace.alias, records, mode);
+      return admittedOrdinaryFilesResult(parcel, workspace.alias, records, mode);
     });
   } catch {
-    throw Error('Native ordinary-file batch read unavailable.');
+    throw generic();
   }
 }
 
@@ -1043,4 +984,4 @@ async function projectNativeWorkSummary(dtoBytes, config, context) {
 
 export { mountIdentity, nativeHttpHealthAvailable, nativeProcessListAvailable, nativeReplayAvailable,
   nativeWorkSummaryAvailable, projectNativeHttpHealth, projectNativeProcessList, projectNativeReplay,
-  projectNativeWorkSummary, readAdmittedNativeArtifact, readAdmittedNativeDirectory, readAdmittedNativeOrdinaryBatch, readAdmittedNativeOrdinaryFile, readAdmittedNativeRetainedOutput, sameDirectory, sameFile };
+  projectNativeWorkSummary, readAdmittedNativeArtifact, readAdmittedNativeDirectory, readAdmittedNativeOrdinaryFiles, readAdmittedNativeRetainedOutput, sameDirectory, sameFile };

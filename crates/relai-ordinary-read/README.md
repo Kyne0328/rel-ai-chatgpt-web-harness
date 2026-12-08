@@ -1,19 +1,21 @@
 # Ordinary workspace reads
 
-This crate owns UTF-8 line selection, bounds, and content receipts for
-ordinary text reads. The staged Rust service uses its decoder. The
-Linux x64 npm candidate can also use the fixed `relai-mcp-read` helper:
-the existing local stdio host authorizes the workspace and passes one
-already-opened read-only descriptor. The helper accepts no file paths.
+This crate owns UTF-8 line selection, bounds, and raw-byte receipts for
+ordinary text reads. Explicit-grant Rust callers still use the strict
+decoder. The installed Linux x64 package instead uses the installed
+decoder for its ordinary one-to-four-file route, preserving the released
+UTF-8 replacement and binary-sampling behavior.
 
-The installed path applies only to one ordinary file in the configured primary
-workspace, with at most eight portable relative path components and an
-explicit bounded line range and `guidanceMode: "none"`, or a whole file
-that fits the effective read budget and the 16 KiB native limit. Whole
-reads retain the requested guidance, including the default. The host does not
-retry a failed native read with JavaScript. The host will not hand off
-files reached through symlinks or mount changes. Other forms, including HTTP,
-stay with their existing owner. This is not full `relai_read` migration.
+The existing stdio and authenticated static-bearer host checks workspace
+access and gives the package-pinned helper only admitted read-only
+descriptors and display labels. Exact, bounded windows require
+`guidanceMode: "none"`; a whole single file retains the physical 16 KiB
+limit and can use up to 48 KiB of returned UTF-8 after replacement.
+Unsupported shapes use their existing owner, but a failed native call
+after admission is never retried in JavaScript. The helper and its host
+are packaged together and matched by the manifest digest; the retired
+private single-file message is not a supported external interface.
+This is not full `relai_read` migration.
 
 To build a local npm candidate from the repository root on Linux x64:
 
