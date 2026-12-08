@@ -414,7 +414,7 @@ async function verifyServiceNativeRequestLifecycle() {
   };
   globalThis.__relaiNativeRequestModules = {
     'src/httpServer.ts': { startHttpServer: options => { serverOptions = options; return server; } },
-    'src/core/desktopProjectFolder.js': { openDesktopProjectFolder: alias => ({ state:alias === 'fixture' ? 'opened' : 'notFound' }) },
+    'src/core/desktopProjectFolder.js': { readDesktopProjectFileAccess: () => ({state:'on'}), openDesktopProjectFolder: alias => ({ state:alias === 'fixture' ? 'opened' : 'notFound' }) },
     'src/toolActivity.js': { getToolActivity: () => ({}), onToolActivity: () => () => {} },
     'src/desktopManager.ts': { configureDesktopNativeBridge() {} },
     'src/browser/nativeBridge.ts': { configureBrowserNativeBridge: operation => { browserOperation = operation; } },
@@ -443,6 +443,7 @@ async function verifyServiceNativeRequestLifecycle() {
     await yieldTurn();
     assert.ok(serverOptions, 'the production service must install its native callbacks on HTTP startup');
     assert.deepEqual(await serverOptions.openProjectFolder('fixture'), { state:'opened' });
+    assert.deepEqual(await serverOptions.getProjectFileAccess(), { state:'on' });
     assert.equal(Object.hasOwn(serverOptions, 'openFolder'), false);
     parentPort.emit('message', { data: { type: 'context', context: { tunnelConnections: [
       { tunnelId: 'tunnel_accountA12345', enabled: true }, { tunnelId: 'tunnel_accountB12345', enabled: false }

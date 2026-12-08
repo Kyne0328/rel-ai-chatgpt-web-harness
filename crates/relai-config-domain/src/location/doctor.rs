@@ -107,6 +107,7 @@ pub struct ConfiguredProjectNames {
 /// Saved policy choices, not evidence that a runtime feature is active.
 #[derive(Debug, PartialEq, Eq)]
 pub struct PrivacyPreferences {
+    pub project_file_access: bool,
     pub direct_filesystem: Option<bool>,
     pub computer_control: Option<bool>,
     pub diagnostic_telemetry: Option<bool>,
@@ -122,12 +123,13 @@ fn supports_project_display(name: &str) -> bool {
 }
 
 impl ConfigLocation {
-    /// Read only the explicit typed policy choices in a verified primary config.
+    /// Read saved policy choices from a verified primary, including the normalized project setting.
     /// A missing primary is different from a saved false value.
     pub fn configured_privacy_preferences(&self) -> io::Result<Option<PrivacyPreferences>> {
         let snapshot = Observation::read(self)?;
         let result = if let Some(raw) = snapshot.raw()? {
             Some(PrivacyPreferences {
+                project_file_access: crate::config::project_file_access(raw),
                 direct_filesystem: raw
                     .pointer("/projectAccess/directFilesystem")
                     .and_then(Value::as_bool),

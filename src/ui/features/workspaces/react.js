@@ -4,7 +4,7 @@ import { Icon } from '../../components/icons.js';
 import { StatusPill } from '../../components/pill.js';
 import { listNativeProjects, readNativeConfigHealth } from '../../native-config-health.js';
 import { toast } from '../../components/toast.js';
-import { postJson, requestDashboardRefresh } from '../../api.js';
+import { fetchJson, postJson, requestDashboardRefresh } from '../../api.js';
 import { getRouteParams, getWorkspaceFilter, replaceRouteParams, routeHref } from '../../router.js';
 import { analyticsRangeScope } from '../usage/range-model.js';
 import { loadAnalyticsModels } from '../usage/data.js';
@@ -39,6 +39,7 @@ const NATIVE_CONFIG_LABELS = {
 function NativeProjectSummary() {
   const [result, setResult] = useState(null);
   const [projects, setProjects] = useState(null);
+  const [fileAccess, setFileAccess] = useState(null);
   const [generation, setGeneration] = useState(0);
   useEffect(() => {
     let active = true;
@@ -46,9 +47,12 @@ function NativeProjectSummary() {
       const health = await readNativeConfigHealth(window.relaiNative).catch(() => false);
       if (!active) return;
       setResult(health);
-      // Both commands share a bounded native reader; issue them in order.
+      // These commands share a bounded native reader; issue them in order.
       const list = await listNativeProjects(window.relaiNative).catch(() => false);
-      if (active) setProjects(list);
+      if (!active) return;
+      setProjects(list);
+      const privacy = await Promise.resolve().then(() => window.relaiNative.readPrivacyStatus()).catch(() => ({ state: 'unavailable' }));
+      if (active) setFileAccess(privacy?.state === 'ready' ? privacy.projectFileAccess?.state || 'unavailable' : privacy?.state || 'unavailable');
     }
     void load();
     return () => { active = false; };
@@ -63,9 +67,10 @@ function NativeProjectSummary() {
         result?.workspaceCount != null ? h('p', null,
           `${result.workspaceCount} configured project${result.workspaceCount === 1 ? '' : 's'}`) : null
       ),
-      h('button', { type: 'button', className: 'secondary compact-button', disabled: projects === null,
-        onClick: () => { setResult(null); setProjects(null); setGeneration(value => value + 1); } }, 'Check again')
+      h('button', { type: 'button', className: 'secondary compact-button', disabled: projects === null || fileAccess === null,
+        onClick: () => { setResult(null); setProjects(null); setFileAccess(null); setGeneration(value => value + 1); } }, 'Check again')
     ),
+    h(ProjectFileAccessStatus, { state: fileAccess }),
     h(NativeConfiguredProjects, { projects }),
     h('p', { className: 'empty' }, 'This view is read-only. Adding and editing projects are not available here yet.')
   );
@@ -151,7 +156,11 @@ function WorkspacesView({ data = {} }) {
   const openRepair = useCallback((workspace, opener) => setModal({ kind: 'repair', workspace, opener }), []);
   const openDelete = useCallback((alias, opener) => setModal({ kind: 'delete', alias, opener }), []);
   const closeModal = useCallback(() => setModal(null), []);
-  const fileAccess = h(ProjectFileAccessStatus, { enabled: data.config?.projectAccess?.directFilesystem === true });
+  // The standalone web dashboard retains its existing config-backed view.
+  // Once a real Electron preload is present there is no snapshot fallback.
+  const fileAccess = globalThis.window?.relaiDesktop
+    ? h(ElectronProjectFileAccess)
+    : h(ProjectFileAccessStatus, { state: data.config?.projectAccess?.directFilesystem === true ? 'on' : 'off' });
 
   return h('div', { className: 'section', 'data-workspaces-react': '' },
     h('div', { className: 'feature-toolbar workspace-toolbar' },
@@ -206,11 +215,34 @@ function WorkspacesView({ data = {} }) {
   );
 }
 
-function ProjectFileAccessStatus({ enabled }) {
+function ElectronProjectFileAccess() {
+  const [state, setState] = useState(null);
+  useEffect(() => {
+    let active = true;
+    let generation = 0;
+    const load = async () => {
+      const current = ++generation;
+      const answer = await fetchJson('/api/workspaces/file-access', { cache: 'no-store', cacheTtlMs: 0 });
+      if (active && current === generation) setState(answer?.state || 'unavailable');
+    };
+    void load();
+    window.addEventListener('focus', load);
+    window.addEventListener('relai:dashboard-refresh', load);
+    return () => {
+      active = false;
+      window.removeEventListener('focus', load);
+      window.removeEventListener('relai:dashboard-refresh', load);
+    };
+  }, []);
+  return h(ProjectFileAccessStatus, { state });
+}
+
+const FILE_ACCESS_LABEL = { on: 'On', off: 'Off', missing: 'No saved configuration', unavailable: 'Unavailable', unsupported: 'Unsupported' };
+export function ProjectFileAccessStatus({ state }) {
   return h('section', { className: 'workspace-direct-access', 'aria-label': 'File access' },
     h('div', { className: 'workspace-direct-access-copy' },
       h('strong', null, 'File access'),
-      h('p', null, `Access outside projects: ${enabled ? 'On' : 'Off'}`)
+      h('p', { 'aria-live': 'polite' }, `Access outside projects: ${state === null ? 'Checking…' : Object.hasOwn(FILE_ACCESS_LABEL, state) ? FILE_ACCESS_LABEL[state] : 'Unavailable'}`)
     ),
     h('a', { className: 'buttonlike secondary compact-button', href: '#settings/privacy' }, 'Manage')
   );

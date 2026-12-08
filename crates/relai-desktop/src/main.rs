@@ -6,7 +6,6 @@
 mod config_health;
 mod window_placement;
 mod git_status;
-mod privacy_status;
 #[cfg(any(windows, target_os = "linux"))]
 mod single_instance;
 #[cfg(all(feature = "desktop-lifecycle-smoke", any(windows, target_os = "linux")))]
@@ -16,10 +15,9 @@ mod smoke;
 
 use config_health::{ConfigHealth, ConfigSource};
 use git_status::GitStatus;
-use privacy_status::PrivacyStatus;
 #[cfg(any(unix, windows))]
 use relai_mcp::embedded::EmbeddedBackend;
-use relai_mcp::embedded::{ProjectFolderResult, ProjectList};
+use relai_mcp::embedded::{PrivacyStatus, ProjectFolderResult, ProjectList};
 use std::sync::{Arc, Mutex};
 use tauri::webview::{NewWindowResponse, PermissionResponse};
 use tauri::{Manager, State, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
@@ -152,11 +150,15 @@ async fn desktop_privacy_status(
     if window.label() != DASHBOARD || !window.url().is_ok_and(|u| dashboard_document(&u)) {
         return Err(());
     }
-    let source = Arc::clone(&backend.source);
+    #[cfg(any(unix, windows))]
+    let embedded = Arc::clone(&backend.embedded);
     let busy = Arc::clone(&backend.reading);
     tauri::async_runtime::spawn_blocking(move || {
         let _reading = busy.try_lock().map_err(|_| ())?;
-        Ok(source.privacy_status())
+        #[cfg(any(unix, windows))]
+        return Ok(embedded.privacy_status());
+        #[cfg(not(any(unix, windows)))]
+        Ok(PrivacyStatus::Unsupported)
     })
     .await
     .map_err(|_| ())?

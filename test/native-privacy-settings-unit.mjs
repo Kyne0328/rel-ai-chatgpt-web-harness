@@ -4,7 +4,21 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { SettingsView } from '../src/ui/features/settings/react.js';
 import { NativePrivacyDetails, readNativePrivacyStatus } from '../src/ui/features/settings/privacy-read-only.js';
 
+import { createWorkspacesRoute, ProjectFileAccessStatus } from '../src/ui/features/workspaces/react.js';
+
 const h = React.createElement;
+const ProjectRoute = createWorkspacesRoute(() => ({ config: { projectAccess: { directFilesystem: true } } }));
+globalThis.location = {hash: '#workspaces'};
+assert.match(renderToStaticMarkup(h(ProjectRoute)), /Access outside projects: On/);
+globalThis.window = {relaiDesktop: {}};
+assert.match(renderToStaticMarkup(h(ProjectRoute)), /Access outside projects: Checking/);
+assert.match(renderToStaticMarkup(h(ProjectRoute, {nativeReadOnly: true})), /Access outside projects: Checking/);
+delete globalThis.window;
+delete globalThis.location;
+for (const [state, text] of [['on','On'],['off','Off'],['missing','No saved configuration'],['unavailable','Unavailable'],['unsupported','Unsupported']]) {
+  assert.match(renderToStaticMarkup(h(ProjectFileAccessStatus, {state})), new RegExp('Access outside projects: '+text));
+}
+
 const page = renderToStaticMarkup(h(SettingsView, { subPage: 'privacy', nativeReadOnly: true }));
 assert.match(page, /data-settings-react="privacy"/);
 assert.match(page, /Saved privacy settings/);

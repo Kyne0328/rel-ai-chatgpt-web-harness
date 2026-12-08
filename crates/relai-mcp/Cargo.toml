@@ -6,6 +6,8 @@ rust-version = "1.95"
 publish = false
 
 [features]
+# No-argument saved project file-access read in the private Electron payload.
+desktop-project-status = []
 # Desktop-only OS file manager and alias-only CLI. The public stdio binary
 # and the native package's Helpers/relai-mcp must stay headless.
 desktop-project-folder = []

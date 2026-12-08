@@ -98,6 +98,7 @@ const GET_ROUTES: Readonly<Record<string, RouteDefinition>> = Object.freeze({
   '/api/extensions/progress': { auth: authDashboard, handler: lazyRoute(loadDashboardExtensions, 'handleApiExtensionsProgress') },
   '/api/computer': { auth: authDashboard, handler: lazyRoute(loadDashboardComputer, 'handleApiComputer') },
   '/api/release-notes': { auth: authDashboard, handler: lazyRoute(loadDashboard, 'handleReleaseNotes') },
+  '/api/workspaces/file-access': { auth: authDashboard, handler: lazyRoute(() => import('./dashboardActions.ts'), 'handleProjectFileAccess') },
   '/api/workspace/preflight': { auth: authDashboard, handler: lazyRoute(loadDashboard, 'handleWorkspacePreflight') },
   '/api/processes/output': { auth: authDashboard, handler: lazyRoute(loadDashboardProcesses, 'handleApiProcessOutput') },
   '/api/processes/memory': { auth: authDashboard, handler: lazyRoute(loadDashboardProcesses, 'handleApiProcessMemory') },

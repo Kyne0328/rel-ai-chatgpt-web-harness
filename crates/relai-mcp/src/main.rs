@@ -32,6 +32,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         println!("{}", serde_json::to_string(&result)?);
         return Ok(());
     }
+    #[cfg(feature = "desktop-project-status")]
+    if matches!(args.as_slice(), [flag] if flag == "--desktop-project-file-access") {
+        let backend = relai_mcp::embedded::EmbeddedBackend::start(
+            relai_config_domain::ConfigLocation::from_process().ok(),
+        );
+        let result = backend.privacy_status().project_file_access();
+        backend.close();
+        println!("{}", serde_json::to_string(&result)?);
+        return Ok(());
+    }
     if matches!(args.as_slice(), [flag] if flag == "--help") {
         println!("relai-mcp --stdio --config <absolute-config>");
         #[cfg(target_os = "linux")]

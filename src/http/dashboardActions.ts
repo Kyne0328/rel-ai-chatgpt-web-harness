@@ -6,6 +6,18 @@ import {
 import { readJsonBody, sendJson } from './io.ts';
 import type { HttpRouteContext } from './types.ts';
 
+export async function handleProjectFileAccess(ctx: HttpRouteContext): Promise<void> {
+  // Only the authenticated dashboard and its installed desktop host provide
+  // this no-argument read. No query parameters can select config or policy.
+  if (ctx.parsed.search) { sendJson(ctx.res, 400, {state:'unavailable'}); return; }
+  const read = ctx.options.getProjectFileAccess;
+  try {
+    const state = read ? (await read()).state : 'unsupported';
+    sendJson(ctx.res, 200, { state: ['on', 'off', 'missing', 'unavailable', 'unsupported'].includes(state) ? state : 'unavailable' });
+  }
+  catch { sendJson(ctx.res, 503, {state:'unavailable'}); }
+}
+
 async function handleOpenFolder(ctx: HttpRouteContext): Promise<void> {
   if (typeof ctx.options.openProjectFolder !== 'function') {
     sendJson(ctx.res, 200, { ok: false, unsupported: true, error: 'Opening folders is only available in the Rel.AI desktop app.' });

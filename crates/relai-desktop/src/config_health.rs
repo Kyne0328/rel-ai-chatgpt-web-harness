@@ -1,6 +1,5 @@
 //! Typed projection of the canonical read-only configuration Doctor. Do not expose
 //! raw reports (which could grow fields), paths or error text over IPC.
-use crate::privacy_status::PrivacyStatus;
 use serde::Serialize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -56,13 +55,6 @@ impl ConfigSource {
     #[cfg(any(unix, windows))]
     pub(crate) fn location(&self) -> Option<&relai_config_domain::ConfigLocation> {
         self.location.as_ref()
-    }
-
-    pub(crate) fn privacy_status(&self) -> PrivacyStatus {
-        #[cfg(any(unix, windows))]
-        return PrivacyStatus::read(self.location.as_ref());
-        #[cfg(not(any(unix, windows)))]
-        return PrivacyStatus::Unsupported;
     }
 
     pub(crate) fn read(&self) -> ConfigHealth {

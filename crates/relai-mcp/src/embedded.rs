@@ -1,8 +1,10 @@
 //! The owner of the in-process, read-only project catalog used by the desktop.
 //! This is not a transport: it cannot mint a Read grant or dispatch tool calls.
+mod privacy;
 #[cfg(feature = "desktop-project-folder")]
 mod project_folder;
 pub use crate::workspaces::ProjectList;
+pub use privacy::PrivacyStatus;
 #[cfg(feature = "desktop-project-folder")]
 pub use project_folder::ProjectFolderResult;
 
@@ -11,7 +13,7 @@ pub use supported::{BackendState, EmbeddedBackend};
 
 #[cfg(any(unix, windows))]
 mod supported {
-    use super::ProjectList;
+    use super::{PrivacyStatus, ProjectList};
     #[cfg(feature = "desktop-project-folder")]
     use super::{ProjectFolderResult, project_folder};
     use crate::workspaces::configured_projects;
@@ -75,6 +77,20 @@ mod supported {
             source
                 .as_ref()
                 .map_or_else(ProjectList::unavailable, configured_projects)
+        }
+
+        /// Reads only saved choices under the same lifecycle gate as Projects.
+        pub fn privacy_status(&self) -> PrivacyStatus {
+            if self.closing.load(Ordering::Acquire) {
+                return PrivacyStatus::Unavailable;
+            }
+            let Ok(source) = self.source.lock() else {
+                return PrivacyStatus::Unavailable;
+            };
+            if self.closing.load(Ordering::Acquire) {
+                return PrivacyStatus::Unavailable;
+            }
+            PrivacyStatus::read(source.as_ref())
         }
 
         /// The renderer can select a configured alias, never a path, opener or

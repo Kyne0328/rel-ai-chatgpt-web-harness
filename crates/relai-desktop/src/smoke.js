@@ -9,7 +9,8 @@
     const value = el.getAttribute('data-relai-config-health');
     const count = el.nextElementSibling;
     const project = app?.querySelector('[data-relai-project-name]');
-    if (value !== 'healthy' || !visible(count) ||
+    const access = app?.querySelector('[aria-label="File access"] p');
+    if (value !== 'healthy' || !visible(access) || access.textContent.trim() !== 'Access outside projects: On' || !visible(count) ||
         count.textContent.trim() !== '1 configured project' ||
         !visible(project) || project.textContent.trim() !== 'smoke') return null;
     return 'healthy:1';

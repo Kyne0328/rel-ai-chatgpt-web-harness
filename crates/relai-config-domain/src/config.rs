@@ -74,6 +74,12 @@ fn boolean(v: Option<&Value>, default: bool) -> bool {
     }
 }
 
+// Single normalization rule for configured policy, used by the dashboard and
+// the regular config reader. A saved string "true" has historically enabled it.
+pub(crate) fn project_file_access(raw: &Value) -> bool {
+    boolean(raw["projectAccess"].get("directFilesystem"), false)
+}
+
 pub fn number(v: Option<&Value>) -> Option<f64> {
     let value = match v? {
         Value::Null => 0.0,
@@ -314,7 +320,7 @@ pub fn normalize(v: &Value, home: &Path, cwd: &Path) -> Result<Value, String> {
         },
         "knowledge": { "maxBootstrapBytes": integer(v["knowledge"].get("maxBootstrapBytes"), 1024, 16384, 4096) },
         "computerControl": { "enabled": boolean(v["computerControl"].get("enabled"), false) },
-        "projectAccess": { "directFilesystem": boolean(v["projectAccess"].get("directFilesystem"), false) },
+        "projectAccess": { "directFilesystem": project_file_access(v) },
         "release": {
             "minimumReadinessScore": integer(v["release"].get("minimumReadinessScore"), 0, 100, 80),
             "requireHttpToken": boolean(v["release"].get("requireHttpToken"), true),
