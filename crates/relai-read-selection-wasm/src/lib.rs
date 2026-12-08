@@ -73,3 +73,51 @@ pub extern "C" fn trim_tail(size: u32) -> i32 {
         unsafe { core::slice::from_raw_parts((&raw const BUFFER).cast::<u16>(), size as usize) };
     selection::trim_tail(data, 0xfffd) as i32
 }
+
+const OUT_BYTES: usize = 512 * 1024;
+static mut OUT: [u8; OUT_BYTES] = [0; OUT_BYTES];
+#[unsafe(no_mangle)]
+pub extern "C" fn output_ptr() -> u32 {
+    (&raw mut OUT).cast::<u8>() as u32
+}
+fn plan_for(bytes: f64, at: f64, budget: u32) -> Option<relai_read_action::retained_cursor::Plan> {
+    if ![bytes, at]
+        .iter()
+        .all(|n| n.is_finite() && n.fract() == 0.0 && (0.0..=MAX_SAFE).contains(n))
+    {
+        return None;
+    }
+    relai_read_action::retained_cursor::Plan::new(bytes as u64, at as u64, budget as usize)
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn cursor_plan(bytes: f64, at: f64, budget: u32) -> f64 {
+    let Some(plan) = plan_for(bytes, at, budget) else {
+        return -1.0;
+    };
+    unsafe {
+        (&raw mut RECEIPT).write([plan.length() as u32, 0, 0]);
+    }
+    plan.offset() as f64
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn cursor_finish(bytes: f64, at: f64, budget: u32, actual: u32) -> i32 {
+    let Some(plan) = plan_for(bytes, at, budget) else {
+        return -1;
+    };
+    if actual as usize > UNITS * 2 {
+        return -1;
+    }
+    // Each call is synchronous and import-free. No global or hidden I/O;
+    // the caller only supplies the bytes its own read produced.
+    let data =
+        unsafe { core::slice::from_raw_parts((&raw const BUFFER).cast::<u8>(), actual as usize) };
+    let Ok(result) = plan.finish(data, None, None) else {
+        return -2;
+    };
+    let out = unsafe { core::slice::from_raw_parts_mut((&raw mut OUT).cast::<u8>(), OUT_BYTES) };
+    let mut writer = std::io::Cursor::new(out);
+    if serde_json::to_writer(&mut writer, &result).is_err() {
+        return -1;
+    }
+    writer.position() as i32
+}

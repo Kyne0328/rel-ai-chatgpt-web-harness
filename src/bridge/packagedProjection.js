@@ -52,5 +52,5 @@ export function loadPackagedProjection(folder, ABI, sizes, MAX_FILE, MAX_MEMORY,
   check(api.memory.buffer.byteLength === pages * 65536 && buffers.every(([offset,size,alignment], i) =>
     Number.isSafeInteger(offset) && offset >= 0 && offset % alignment === 0 && offset + size <= pages * 65536
     && (i === 0 || buffers[i-1][0] + buffers[i-1][1] <= offset)));
-  return {api,...pointers};
+  return {api,...pointers,instantiate:() => new WebAssembly.Instance(module).exports};
 }

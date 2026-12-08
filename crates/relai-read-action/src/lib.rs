@@ -8,6 +8,7 @@ mod directory_walk;
 #[cfg(target_os = "linux")]
 pub use directory_walk::call_admitted_directory;
 mod handler;
+pub mod retained_cursor;
 #[cfg(target_os = "linux")]
 mod descriptor_files;
 #[cfg(target_os = "linux")]

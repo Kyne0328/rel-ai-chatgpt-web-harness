@@ -55,8 +55,8 @@ export async function checkPackagedHttpSpill(packageRoot, {includeBatch = false,
     assert.equal(item.type,'output'); assert.equal(item.invalidUtf8,true);
     assert.equal(item.nextOffset,1000); assert.equal(item.truncated,true);
     assert.deepEqual(Buffer.from(item.base64,'base64'),fixture.subarray(0,1000));
-    assert.equal(launches()-before,1,'the exact installed helper did not own the authenticated response');
-    const receipt = {generatedViaInstalledExec:true,byteCursor:true,exactSplitUtf8:true,badBearerDeniedBeforeHelper:true,verifiedHelperDispatches:1};
+    assert.equal(launches()-before,0,'the canonical cursor must not spawn a helper');
+    const receipt = {generatedViaInstalledExec:true,byteCursor:true,exactSplitUtf8:true,badBearerDeniedBeforeHelper:true,inProcessCursor:true,verifiedHelperDispatches:0};
     if (includeBatch) {
       const batchParams = {name:'relai_read',arguments:{workspace:'acceptance',
         paths:['two.txt','one.txt'],ranges:[{path:'one.txt',startLine:2,endLine:2}],

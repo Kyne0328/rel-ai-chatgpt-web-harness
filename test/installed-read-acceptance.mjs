@@ -259,11 +259,11 @@ try {
   const line = await readItem(813, { startLine:2, endLine:2 });
   assert.deepEqual(line, { type:'output', outputRef, bytes:spillBytes.length, returnedBytes:14, lineCount:3,
     truncated:false, lineRange:{ startLine:2, endLine:2, totalLines:3 }, content:'fixture tail\r\n' });
-  assert.deepEqual(perReadLaunches, noNative ? [[], [], []] : [[true], [true], [true]],
-    'expected one pinned helper per retained read');
+  assert.deepEqual(perReadLaunches, noNative ? [[], [], []] : [[], [], [true]],
+    'byte cursors are in-process; only an eligible line receipt launches the pinned helper');
   assert.equal(otherLaunches.length, otherBeforeSpill, 'retained reads spawned a non-helper executable');
   assert.deepEqual(fs.readFileSync(path.join(project, spillName)), spillBytes);
-  const retainedOutput = { actualExec:true, splitAndInvalidUtf8:true, exactByteReconstruction:true,
+  const retainedOutput = { actualExec:true, inProcessByteCursor:true, splitAndInvalidUtf8:true, exactByteReconstruction:true,
     lineRange:true, foreignPrincipalDeniedBeforeSpawn:true, verifiedHelperDispatches:observations.length-nativeBefore };
   const workSummary = await installedWorkSummary({ rpc, foreignStatus, state, native:!noNative,
     launches:observations, otherLaunches });
@@ -291,7 +291,7 @@ try {
   assert.equal(otherLaunches.length, beforeProbe, 'HTTP probe spawned a non-helper executable');
   child.stdin.end();
   assert.equal(await closed, 0, 'installed default did not shut down cleanly');
-  assert.deepEqual(observations, noNative ? [] : Array(cases.length + 11).fill(true), 'unexpected native spawn before EOF');
+  assert.deepEqual(observations, noNative ? [] : Array(cases.length + 9).fill(true), 'unexpected native spawn before EOF');
   if (coverage) assertReplayVerifierCalls(coverage, child.pid, packageRoot, noNative ? 2 : 0);
   for (const { file, text } of cases) assert.equal(fs.readFileSync(path.join(project, file), 'utf8'), text);
   console.log(JSON.stringify({ status:'pass', scope:'local npm-installed bounded Read, workspace review replay, local HTTP health projection, scoped Process List, owned Work status, Work history, Git review, diagnostics, and exact Edit', packageSha256,

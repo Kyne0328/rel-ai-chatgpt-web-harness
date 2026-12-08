@@ -2,7 +2,7 @@
 // LF count, inclusive window bound and clipping decision. No JS selector or
 // silent fallback. Host code retains file/cached-string I/O and Node decoding.
 import { loadPackagedProjection } from './packagedProjection.js';
-const ABI = new Map([['abi_version',0],['input_ptr',0],['receipt_ptr',0],['scan',5],['displayed_end',3],['trim_tail',1]]);
+const ABI = new Map([['abi_version',0],['input_ptr',0],['receipt_ptr',0],['scan',5],['displayed_end',3],['trim_tail',1],['output_ptr',0],['cursor_plan',3],['cursor_finish',4]]);
 const CHUNK = 65536;
 let runtime;
 const unavailable = () => new Error('Read content selection unavailable.');
@@ -10,7 +10,7 @@ function check(ok) { if (!ok) throw unavailable(); }
 function load() {
   try {
     return runtime ??= loadPackagedProjection('read-selection', ABI,
-      {input:[CHUNK,2],receipt:[12,4]}, 256*1024, 2*1024*1024, unavailable);
+      {input:[CHUNK,2],receipt:[12,4],output:[524288,1]}, 256*1024, 4*1024*1024, unavailable);
   } catch { throw unavailable(); }
 }
 
@@ -73,4 +73,35 @@ export function selectReadContent(text, range, maxBytes) {
     selection.feed(Buffer.from(text.slice(i,end),'utf8')); i=end;
   }
   return selection.finish();
+}
+
+// A cursor uses a fresh private instance of the validated module. Its Rust
+// heap can contain decoded spill bytes; never reuse that heap for a later job.
+// No client identity, workspace alias, or reference is passed into the module.
+export function planRetainedCursor(bytes, requested, budget) {
+  const rt=load(), at=rt.api.cursor_plan(bytes,requested,budget);
+  const length=new Uint32Array(rt.api.memory.buffer,rt.receipt,1)[0];
+  check(Number.isSafeInteger(at) && at>=0 && at<=bytes && length<=CHUNK && at+length<=bytes);
+  return {at,length,
+    finish(data, workspace, outputRef) {
+      check(data.length<=length);
+      const api=rt.instantiate(); // confidential data stays only in this synchronous invocation
+      const scratch=new Uint8Array(api.memory.buffer,rt.input,data.length);
+      scratch.set(data);
+      let size;
+      try { size=api.cursor_finish(bytes,requested,budget,data.length); }
+      finally { new Uint8Array(api.memory.buffer,rt.input,data.length).fill(0); }
+      if(size===-2) throw new Error('Output spill changed during this read; retry the read cursor.');
+      check(size>0 && size<=524288);
+      const wire=new Uint8Array(api.memory.buffer,rt.output,size);
+      let result;
+      try { result=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(wire)); }
+      finally { wire.fill(0); }
+      // Bind only the opaque display identities of THIS authorized row. Avoid
+      // copying or normalizing them in Rust; Node strings can be arbitrary UTF-16.
+      check(result.workspace===null && result.items?.length===1 && result.items[0].outputRef===null);
+      result.workspace=workspace; result.items[0].outputRef=outputRef;
+      return result;
+    }
+  };
 }

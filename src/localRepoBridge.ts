@@ -20,6 +20,7 @@ import { relaiVerify } from "./bridge/validation.js";
 import { relaiHttpProbe } from "./bridge/httpProbe.js";
 import { relaiDiff } from "./bridge/review.js";
 import { snapshotManifestCatalog, snapshotHints } from './bridge/snapshotProjection.js';
+import { readAuthorizedRetainedCursor } from './bridge/readCursor.js';
 import { createReadSelection, selectReadContent } from './bridge/readSelection.js';
 import { matchExactUtf16 } from './bridge/exactReplaceProjection.js';
 import { relaiRestorePaths } from "./bridge/restore.js";
@@ -31,7 +32,7 @@ import { discoverRepositoryTopology } from "./workflow/topology.js";
 import { STAGED_WRITE_BYTE_THRESHOLD, STAGED_WRITE_LINE_THRESHOLD, workspaceWriteGuidance, analyzeFileShape, fileWriteGuidance } from "./bridge/writeGuidance.js";
 import { outputSpillOwner, readOutputSpill } from './outputSpill.js';
 import { createArtifactResourceLink } from './artifactResources.js';
-import { readAdmittedNativeDirectory, readAdmittedNativeOrdinaryFiles, readAdmittedNativeProjectSkill, readAdmittedNativeRetainedOutput } from './nativeOrdinaryRead.js';
+import { readAdmittedNativeDirectory, readAdmittedNativeOrdinaryFiles, readAdmittedNativeProjectSkill, readAdmittedNativeRetainedOutput, withPinnedRetainedSource } from './nativeOrdinaryRead.js';
 
 type BridgeRecord = Record<string, any>;
 type BridgeConfig = BridgeRecord;
@@ -220,38 +221,10 @@ async function readSpilledOutput(workspace: BridgeWorkspace, config: BridgeConfi
     if (args.startLine !== undefined || args.endLine !== undefined) {
       throw new Error('relai_read byteOffset cannot be combined with startLine or endLine.');
     }
-    const native = await readAdmittedNativeRetainedOutput(workspace, config, spill,
-      { maxBytes: Math.floor(maxBytes), byteOffset: args.byteOffset }, context);
-    if (native !== null) return native;
-    const byteOffset = Math.min(args.byteOffset, spill.bytes);
-    // A byte chunk remains below the MCP cap even with six-byte JSON escapes.
-    const length = Math.min(Math.floor(maxBytes), 64 * 1024, spill.bytes - byteOffset);
-    const buffer = Buffer.alloc(length);
-    const file = await fs.promises.open(spill.file, 'r');
-    let returnedBytes = 0;
-    try {
-      if (length) ({ bytesRead: returnedBytes } = await file.read(buffer, 0, length, byteOffset));
-    } finally { await file.close(); }
-    if (length > 0 && returnedBytes === 0) throw new Error('Output spill changed during this read; retry the read cursor.');
-    const data = buffer.subarray(0, returnedBytes);
-    let content: string;
-    let invalidUtf8 = false;
-    try { content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data); }
-    catch { content = data.toString('utf8'); invalidUtf8 = true; }
-    const nextOffset = byteOffset + returnedBytes;
-    const truncated = nextOffset < spill.bytes;
-    return {
-      ok: true,
-      workspace: workspace.alias,
-      items: [{
-        type: 'output', outputRef: spill.outputRef, bytes: spill.bytes,
-        byteOffset, nextOffset, returnedBytes, truncated, content, encoding: 'utf8',
-        ...(invalidUtf8 ? { invalidUtf8: true, base64: data.toString('base64') } : {}),
-        ...(truncated ? { hint: 'Continue relai_read with the same outputRef and byteOffset set to nextOffset. Decode base64 when invalidUtf8 is true for exact byte reconstruction.' } : {})
-      }],
-      skipped: [], requestedCount: 1, returnedCount: 1,
-      ...(truncated ? { truncated: true } : {})
-    };
+    const request = {maxBytes:Math.floor(maxBytes), byteOffset:args.byteOffset};
+    return readAuthorizedRetainedCursor(spill, workspace.alias, request.byteOffset, request.maxBytes,
+      (consume: (source: fs.promises.FileHandle) => Promise<BridgeRecord>) =>
+        withPinnedRetainedSource(workspace, config, spill, request, context, consume));
   }
   const lineRange = normalizeReadLineRange(args);
   const native = await readAdmittedNativeRetainedOutput(workspace, config, spill, {

@@ -2,15 +2,18 @@
 //! namespace pinning and the final recheck before disclosure belong to the host.
 //! Neither the display alias nor the opaque reference is ever opened as a path.
 use crate::descriptor_observation::Observation;
+#[cfg(test)]
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
-use std::{borrow::Cow, fs::File, os::unix::fs::FileExt};
+use std::{fs::File, os::unix::fs::FileExt};
+use crate::retained_cursor::Plan;
 
 const UNAVAILABLE: &str = "Retained output unavailable.";
 const MIB: usize = 1024 * 1024;
 const CHUNK: usize = 64 * 1024;
 const MAX_LINE: u64 = 10_000_000;
-const BYTE_HINT: &str = "Continue relai_read with the same outputRef and byteOffset set to nextOffset. Decode base64 when invalidUtf8 is true for exact byte reconstruction.";
+#[cfg(test)]
+use crate::retained_cursor::HINT as BYTE_HINT;
 
 // Worst case: six JSON escape bytes per byte of selected line content, or in
 // cursor mode three UTF-8 bytes per invalid input byte plus padded base64.
@@ -74,25 +77,11 @@ pub fn read_retained_output(
 
     let (mut item, truncated) = match selection {
         RetainedSelection::Bytes { offset } => {
-            let offset = offset.min(bytes);
-            let len = max_bytes.min(CHUNK).min((bytes - offset) as usize);
-            let mut data = vec![0; len];
-            file.read_exact_at(&mut data, offset)
-                .map_err(|_| UNAVAILABLE)?;
-            let content = String::from_utf8_lossy(&data);
-            let invalid = matches!(content, Cow::Owned(_));
-            let next = offset + len as u64;
-            let truncated = next < bytes;
-            let mut item = json!({"byteOffset":offset,"nextOffset":next,"returnedBytes":len,
-                "truncated":truncated,"encoding":"utf8","content":content});
-            if invalid {
-                item["invalidUtf8"] = json!(true);
-                item["base64"] = json!(STANDARD.encode(&data));
-            }
-            if truncated {
-                item["hint"] = json!(BYTE_HINT);
-            }
-            (item, truncated)
+            let plan=Plan::new(bytes,offset,max_bytes).ok_or(UNAVAILABLE)?;
+            let mut data=vec![0;plan.length()];
+            file.read_exact_at(&mut data,plan.offset()).map_err(|_|UNAVAILABLE)?;
+            let result=plan.finish(&data,Some(workspace),Some(output_ref))?;
+            return observation.unchanged().then_some(result).ok_or(UNAVAILABLE);
         }
         RetainedSelection::Lines { start, end } => {
             let mut data = vec![0; bytes as usize];

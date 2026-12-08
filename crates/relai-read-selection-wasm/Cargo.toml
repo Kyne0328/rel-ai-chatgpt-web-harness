@@ -9,6 +9,8 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
+relai-read-action = { path = "../relai-read-action" }
+serde_json = "1"
 relai-ordinary-read = { path = "../relai-ordinary-read" }
 
 [profile.release]

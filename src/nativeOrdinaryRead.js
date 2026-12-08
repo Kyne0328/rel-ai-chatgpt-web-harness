@@ -834,34 +834,21 @@ function retainedResult(parcel, frame) {
     || (item.truncated && typeof item.hint !== 'string')) throw generic();
   const fields = ['type', 'outputRef', 'bytes', 'returnedBytes', 'truncated', 'content'];
   if (item.truncated) fields.push('hint');
-  if (frame.byteOffset !== undefined) {
-    fields.push('byteOffset', 'nextOffset', 'encoding');
-    if (item.byteOffset !== Math.min(frame.byteOffset, frame.bytes)
-      || item.returnedBytes !== Math.min(65536, frame.maxBytes, frame.bytes - item.byteOffset)
-      || item.nextOffset !== item.byteOffset + item.returnedBytes || item.truncated !== (item.nextOffset < frame.bytes)
-      || item.encoding !== 'utf8') throw generic();
-    if (item.invalidUtf8 === true) {
-      fields.push('invalidUtf8', 'base64');
-      if (!canonicalBlob(item.base64, item.returnedBytes)
-        || Buffer.byteLength(item.content) > 3 * item.returnedBytes) throw generic();
-    } else if (Buffer.byteLength(item.content) !== item.returnedBytes) throw generic();
-  } else {
-    fields.push('lineCount');
-    if (!Number.isSafeInteger(item.lineCount) || item.lineCount < 0 || item.lineCount > frame.bytes + 1
-      || (item.lineCount === 0) !== (frame.bytes === 0) || Buffer.byteLength(item.content) !== item.returnedBytes) throw generic();
-    if (frame.startLine !== undefined) {
-      fields.push('lineRange');
-      const range = item.lineRange;
-      if (!exactFields(range, ['startLine', 'endLine', 'totalLines']) || range.startLine !== frame.startLine
-        || range.totalLines !== item.lineCount || range.endLine !== (range.startLine > item.lineCount
-          ? range.startLine - 1 : Math.min(frame.endLine ?? item.lineCount, item.lineCount))) throw generic();
-    }
+  fields.push('lineCount');
+  if (!Number.isSafeInteger(item.lineCount) || item.lineCount < 0 || item.lineCount > frame.bytes + 1
+    || (item.lineCount === 0) !== (frame.bytes === 0) || Buffer.byteLength(item.content) !== item.returnedBytes) throw generic();
+  if (frame.startLine !== undefined) {
+    fields.push('lineRange');
+    const range = item.lineRange;
+    if (!exactFields(range, ['startLine', 'endLine', 'totalLines']) || range.startLine !== frame.startLine
+      || range.totalLines !== item.lineCount || range.endLine !== (range.startLine > item.lineCount
+        ? range.startLine - 1 : Math.min(frame.endLine ?? item.lineCount, item.lineCount))) throw generic();
   }
   if (!exactFields(item, fields)) throw generic();
   return result;
 }
 
-async function readAdmittedNativeRetainedOutput(workspace, config, spill, request, context) {
+async function withPinnedRetainedSource(workspace, config, spill, request, context, consume) {
   const cursor = request.byteOffset !== undefined;
   const ceiling = cursor ? MAX_RETAINED_BYTES : MAX_RETAINED_LINE_FILE;
   if (!platformSupported || startupPackage.state === 'absent' || !retainedTransport(context)
@@ -919,22 +906,28 @@ async function readAdmittedNativeRetainedOutput(workspace, config, spill, reques
       } finally { await current.close(); }
       assertLive(context);
     }
+    // Existing optional Linux package integrity gate is part of this custody
+    // path. Even an in-process cursor must not turn a broken pin into a retry.
     helper = await verifyPackagedHelper(config);
     await verifyNamespace();
-    const frame = { version: VERSION, mode: 'retainedOutput', workspace: workspace.alias, outputRef: spill.outputRef,
-      bytes: spill.bytes, maxBytes: request.maxBytes,
-      ...(cursor ? { byteOffset: request.byteOffset } : {}),
-      ...(!cursor && request.startLine !== undefined ? { startLine: request.startLine } : {}),
-      ...(!cursor && request.endLine !== undefined ? { endLine: request.endLine } : {}) };
-    const parcel = await runHelper(helper, source, frame, context.signal, Number(context.deadlineAtMs) || 0);
+    const result = await consume(source, helper);
     await verifyNamespace();
-    return retainedResult(parcel, frame);
+    return result;
   } catch {
     throw Error('Native retained output read unavailable.');
   } finally {
     await Promise.allSettled([helper, source, pinned, ...dirs.map(dir => dir.handle), base].filter(Boolean).map(handle => handle.close()));
     if (ownsSlot) active--;
   }
+}
+
+async function readAdmittedNativeRetainedOutput(workspace, config, spill, request, context) {
+  return withPinnedRetainedSource(workspace, config, spill, request, context, async (source, helper) => {
+    const frame = { version:VERSION, mode:'retainedOutput', workspace:workspace.alias, outputRef:spill.outputRef,
+        bytes:spill.bytes, maxBytes:request.maxBytes, ...(request.startLine !== undefined ? {startLine:request.startLine} : {}),
+        ...(request.endLine !== undefined ? {endLine:request.endLine} : {}) };
+    return retainedResult(await runHelper(helper, source, frame, context.signal, Number(context.deadlineAtMs) || 0), frame);
+  });
 }
 
 // Callers select from the admitted private checkpoint store. This adapter
@@ -1104,4 +1097,4 @@ async function projectNativeWorkSummary(dtoBytes, config, context) {
 
 export { mountIdentity, nativeHttpHealthAvailable, nativeProcessListAvailable, nativeReplayAvailable,
   nativeWorkSummaryAvailable, projectNativeHttpHealth, projectNativeProcessList, projectNativeReplay,
-  projectNativeWorkSummary, readAdmittedNativeArtifact, readAdmittedNativeDirectory, readAdmittedNativeOrdinaryFiles, readAdmittedNativeProjectSkill, readAdmittedNativeRetainedOutput, sameDirectory, sameFile };
+  projectNativeWorkSummary, readAdmittedNativeArtifact, readAdmittedNativeDirectory, readAdmittedNativeOrdinaryFiles, readAdmittedNativeProjectSkill, readAdmittedNativeRetainedOutput, withPinnedRetainedSource, sameDirectory, sameFile };

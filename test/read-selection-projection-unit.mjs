@@ -37,3 +37,29 @@ try {
   assert.throws(()=>missing.selectReadContent('do not return me',null,1000),{message:'Read content selection unavailable.'});
 } finally {fs.rmSync(d,{recursive:true,force:true});}
 console.log('Mandatory Rust Read selection differential and fail-closed tests passed.');
+
+// Public positive / zero-length / wrong-identity behavior under a separately
+// admitted file in a temporary profile. No credentials, user files or process
+// capabilities are supplied to the wasm. All tested offsets use one Rust plan.
+const {readAuthorizedRetainedCursor}=await import('../src/bridge/readCursor.js');
+const profile=fs.mkdtempSync(path.join(os.tmpdir(),'read-cursor-'));
+try {
+  const file=path.join(profile,'spill.log'),ref='spill_ABCDEFGHIJKLMNOPQRST',scope='s\ud800cope';
+  const bytes=Buffer.concat([Buffer.from('\ufeff'),Buffer.alloc(996,97),Buffer.from('🍑'),Buffer.from([0xff,0xff])]);
+  fs.writeFileSync(file,bytes,{mode:0o600});
+  const admitted={file,outputRef:ref,bytes:bytes.length,identity:fs.statSync(file,{bigint:true})};
+  const portable=async()=>null;
+  const read=(offset,provider=portable)=>readAuthorizedRetainedCursor(admitted,scope,offset,1000,provider);
+  const a=await read(0), b=await read(a.items[0].nextOffset);
+  assert.equal(a.workspace,scope); assert.equal(a.items[0].outputRef,ref);
+  assert.equal(a.items[0].content[0],'\ufeff'); assert.equal(a.items[0].truncated,true);
+  assert(Buffer.concat([a,b].map(x=>Buffer.from(x.items[0].base64,'base64'))).equals(bytes));
+  assert.deepEqual((await read(Number.MAX_SAFE_INTEGER)).items[0],{type:'output',outputRef:ref,bytes:bytes.length,byteOffset:bytes.length,nextOffset:bytes.length,returnedBytes:0,truncated:false,encoding:'utf8',content:''});
+  const denied=()=>{throw new Error('scope refused');};
+  await assert.rejects(read(0,denied), /scope refused/);
+  const h=await fs.promises.open(file,'r');
+  try { assert.deepEqual(await read(0,f=>f(h)),a); } finally {await h.close();}
+  fs.writeFileSync(file,Buffer.from('not the admitted object'));
+  await assert.rejects(read(0),/Output spill changed/);
+} finally {fs.rmSync(profile,{recursive:true,force:true});}
+console.log('Mandatory retained-cursor identity binding, UTF-8/BOM recovery and EOF passed.');
