@@ -6,6 +6,8 @@ on:
     paths:
       - '.github/workflows/rust-port-stock-package.yml'
       - '.github/workflows/ci.yml'
+      - '.github/workflows/release.yml'
+      - '.github/workflows/manual-electron-dist.yml'
       - '.github/actions/work-history-toolchain/**'
       - 'package*.json'
       - '.node-version'
@@ -18,12 +20,19 @@ on:
       - 'scripts/verify-packaged-*.mjs'
       - 'electron/package*.json'
       - 'electron/build/**'
+      - 'electron/service-process.js'
+      - 'electron/dashboard-window*.js'
+      - 'electron/tunnel-recovery-supervisor.js'
+      - 'src/localRepoBridge.ts'
+      - 'src/bridge/*Projection.js'
+      - 'src/core/desktopProjectFolder.js'
       - 'test/desktop-project-folder-integration.mjs'
       - 'test/plugin-package-unit.mjs'
       - 'crates/relai-snapshot/**'
       - 'crates/relai-window-placement/**'
       - 'crates/relai-tunnel-recovery/**'
       - 'crates/relai-read-selection-wasm/**'
+      - 'crates/relai-config-domain/**'
       - 'crates/relai-mcp/**'
 
 permissions:
@@ -34,3 +43,48 @@ jobs:
     # Same source and packaged Windows/Linux gates as main and PRs. This does
     # not call the release workflow, tag, publish, register or install for users.
     uses: ./.github/workflows/ci.yml
+
+  stock-macos-arm64:
+    name: Stock Electron macOS arm64 DMG (no publish)
+    runs-on: macos-15
+    timeout-minutes: 60
+    concurrency:
+      group: rust-port-stock-macos-arm64-${{ github.ref }}
+      cancel-in-progress: true
+    env:
+      REL_AI_TARGET_ARCH: arm64
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            electron/package-lock.json
+      - name: Verify native runner and use declared npm
+        run: |
+          test "$(uname -m)" = arm64
+          node -e "if (process.platform !== 'darwin' || process.arch !== 'arm64') process.exit(1)"
+          node scripts/ensure-package-manager.mjs
+      - uses: ./.github/actions/work-history-toolchain
+      - name: Build canonical desktop runtime
+        run: npm run build:desktop-runtime
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm ci --no-audit --no-fund
+        working-directory: electron
+      - name: Build stock Electron disk image
+        run: npm run electron:dist:mac
+      - name: Check packaged runtime and mounted stock disk image
+        shell: bash
+        run: |
+          set -euo pipefail
+          unpacked="$(node scripts/current-unpacked.mjs --platform darwin)"
+          dmg="$(node scripts/release-artifacts.mjs --artifact macDmg --arch arm64)"
+          test -d "$unpacked" && test -f "$dmg"
+          node scripts/verify-packaged-computer-runtime.mjs --platform darwin --dir "$unpacked" --allow-headless
+          node scripts/verify-macos-release.mjs --unpacked "$unpacked" --dmg "$dmg"
+          shasum -a 256 "$dmg"
