@@ -27,6 +27,8 @@ on:
       - 'src/bridge/*Projection.js'
       - 'src/core/desktopProjectFolder.js'
       - 'test/desktop-project-folder-integration.mjs'
+      - 'test/everyday-manifest.js'
+      - 'test/native-*-unit.mjs'
       - 'test/plugin-package-unit.mjs'
       - 'crates/relai-snapshot/**'
       - 'crates/relai-window-placement/**'

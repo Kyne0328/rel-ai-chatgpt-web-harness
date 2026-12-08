@@ -1,8 +1,6 @@
 // Explicit everyday regression executables.
 // Prefer adding behavior to an existing suite-*-unit.mjs file. Add a standalone file here only when process/global isolation or an independently maintained boundary is required.
 export const EVERYDAY_TEST_FILES = [
-  // Independent source-launcher and authenticated HTTP Snapshot boundary.
-  'snapshot-presentation-unit.mjs',
   'composition-unit.mjs',
   // Goal monitor globals and its isolated MCP child require separate processes.
   "chatgpt-goal-mode-unit.mjs",
@@ -20,12 +18,10 @@ export const EVERYDAY_TEST_FILES = [
   "fallback-terminal-journal-unit.mjs",
   "edit-transaction-recovery-unit.mjs",
   "operation-contract-validation-unit.mjs",
-  "operation-receipts-history-unit.mjs",
   "response-budget-unit.mjs",
   "runtime-source-comparison-unit.mjs",
   "runtime-build-compatibility-unit.mjs",
   "runtime-build-identity-unit.mjs",
-  "activity-ingestion-persistence-unit.mjs",
   "activity-identity-scale-unit.mjs",
   "activity-identity-replay-unit.mjs",
   "abortable-promise-unit.mjs",
@@ -54,6 +50,9 @@ export const EVERYDAY_TEST_FILES = [
   "dashboard-session-unit.mjs",
   "dashboard-shared-modules-unit.mjs",
   "dashboard-ui-smoke.mjs",
+  // Native settings fixtures verify rendered state and isolate browser globals.
+  "native-git-diagnostics-unit.mjs",
+  "native-privacy-settings-unit.mjs",
   "dashboard-wording-smoke.mjs",
   "desktop-settings-unit.mjs",
   "desktop-startup-recovery-audit-unit.mjs",

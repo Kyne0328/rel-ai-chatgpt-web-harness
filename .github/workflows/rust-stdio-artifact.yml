@@ -18,6 +18,11 @@ on:
       - 'scripts/packaged-*.mjs'
       - 'test/linux-stdio-release-acceptance.mjs'
       - 'test/installed-read-acceptance.mjs'
+      - 'test/packaged-read-sidecar-unit.mjs'
+      - 'test/packaged-runtime-ts-negative-unit.mjs'
+      - 'test/build-work-history-wasm-unit.mjs'
+      - 'test/operation-receipts-history-unit.mjs'
+      - 'test/activity-ingestion-persistence-unit.mjs'
       - 'test/work-history-http-unit.mjs'
       - 'test/diagnostics-projection-unit.mjs'
       - 'test/exact-replace-projection-unit.mjs'
@@ -65,6 +70,8 @@ jobs:
           npm_cli="$(realpath "$(command -v npm)")"
           npm_cache="$RUNNER_TEMP/relai-npm-cache"
           rust_bin="$(dirname "$(rustup which --toolchain 1.95.0 cargo)")"
+          node test/packaged-runtime-ts-negative-unit.mjs
+          node test/packaged-read-sidecar-unit.mjs "$rust_bin"
           node test/pack-linux-stdio-release-unit.mjs "$rust_bin"
           node scripts/pack-linux-stdio-release.mjs --destination "$out" --native-read-toolchain-bin "$rust_bin" > "$out/package.json"
           mapfile -t pins < <(node --input-type=module - "$out/package.json" <<'JS'
@@ -109,8 +116,11 @@ jobs:
           node scripts/ensure-package-manager.mjs
           npm ci --ignore-scripts --no-audit --no-fund
       - name: Build the production projection and exercise scoped Work History
+        shell: bash
         run: |
+          set -euo pipefail
           npm run build:mcp-wasm
+          node test/build-work-history-wasm-unit.mjs
           node test/operation-receipts-history-unit.mjs
           node test/activity-ingestion-persistence-unit.mjs
           node test/work-history-http-unit.mjs

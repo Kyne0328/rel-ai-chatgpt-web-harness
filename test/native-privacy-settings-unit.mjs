@@ -1,10 +1,19 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { registerHooks } from 'node:module';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { SettingsView } from '../src/ui/features/settings/react.js';
 import { NativePrivacyDetails, readNativePrivacyStatus } from '../src/ui/features/settings/privacy-read-only.js';
 
-import { createWorkspacesRoute, ProjectFileAccessStatus } from '../src/ui/features/workspaces/react.js';
+// Node's HTML renderer has no CSS module loader. Read the actual dashboard
+// stylesheet as text for this import only; keep every React dependency real.
+const stylesheet = new URL('../src/ui/features/workspaces/styles.css', import.meta.url);
+const css = registerHooks({ load(url, context, nextLoad) {
+  if (url !== stylesheet.href) return nextLoad(url, context);
+  return { format: 'module', source: `export default ${JSON.stringify(readFileSync(stylesheet, 'utf8'))}`, shortCircuit: true };
+} });
+const { createWorkspacesRoute, ProjectFileAccessStatus } = await import('../src/ui/features/workspaces/react.js').finally(() => css.deregister());
 
 const h = React.createElement;
 const ProjectRoute = createWorkspacesRoute(() => ({ config: { projectAccess: { directFilesystem: true } } }));
