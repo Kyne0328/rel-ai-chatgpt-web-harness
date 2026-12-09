@@ -10,12 +10,10 @@ import '@opentelemetry/context-async-hooks';
 import '@opentelemetry/core';
 import '@opentelemetry/semantic-conventions';
 // Model exact APIs consumed across Electron's dynamic resource-import boundary.
-import { openDesktopProjectFolder } from '../src/core/desktopProjectFolder.js';
 import { createDesktopGitVersionProbe } from '../src/core/desktopGitVersionProbe.js';
 import { forgetPersistentBrowserSite, persistentBrowserProfileDirectories, readPersistentBrowserSites } from '../src/browser/browserProfile.ts';
 import { stopAllBrowserSessions } from '../src/browser/browserRuntime.ts';
 
-void openDesktopProjectFolder;
 void createDesktopGitVersionProbe;
 void forgetPersistentBrowserSite;
 void persistentBrowserProfileDirectories;
