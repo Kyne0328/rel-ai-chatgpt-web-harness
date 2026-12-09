@@ -1,10 +1,10 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  buildDashboardPlacementWasm, buildDiagnosticsPresentationWasm, buildExactReplaceWasm,
+  buildDiagnosticsPresentationWasm, buildExactReplaceWasm,
   buildSnapshotWasm, SNAPSHOT_WASM_PATH, MAX_SNAPSHOT_WASM_BYTES,
   buildReadSelectionWasm, buildReviewPresentationWasm, buildWorkHistoryWasm, buildTunnelRecoveryWasm,
-  DASHBOARD_PLACEMENT_WASM_PATH, TUNNEL_RECOVERY_WASM_PATH, DIAGNOSTICS_WASM_PATH, EXACT_REPLACE_WASM_PATH, READ_SELECTION_WASM_PATH,
+  TUNNEL_RECOVERY_WASM_PATH, DIAGNOSTICS_WASM_PATH, EXACT_REPLACE_WASM_PATH, READ_SELECTION_WASM_PATH,
   MAX_WORK_HISTORY_WASM_BYTES, MAX_REVIEW_PRESENTATION_WASM_BYTES, MAX_DIAGNOSTICS_PRESENTATION_WASM_BYTES,
   MAX_EXACT_REPLACE_WASM_BYTES, MAX_READ_SELECTION_WASM_BYTES, WORK_HISTORY_WASM_PATH, WORK_REVIEW_WASM_PATH
 } from './build-work-history-wasm.mjs';
@@ -19,7 +19,6 @@ const common = [
   ['snapshotWasm', SNAPSHOT_WASM_PATH, 'Snapshot', buildSnapshotWasm, MAX_SNAPSHOT_WASM_BYTES]
 ];
 const desktop = [...common,
-  ['dashboardPlacementWasm', DASHBOARD_PLACEMENT_WASM_PATH, 'Dashboard Placement', buildDashboardPlacementWasm],
   ['tunnelRecoveryWasm', TUNNEL_RECOVERY_WASM_PATH, 'Tunnel Recovery', buildTunnelRecoveryWasm]
 ];
 
