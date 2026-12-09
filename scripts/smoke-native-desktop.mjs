@@ -77,6 +77,10 @@ try {
       assert.equal(out.split(/\r?\n/).filter(line => line === menu).length, 1,
         'real native menu and owned modal were not witnessed');
       console.log(menu);
+      const removal = 'RELAI_NATIVE_WINDOWS_PRIMARY_REMOVAL menu-cancel-remove-absent-passed';
+      assert.equal(out.split(/\r?\n/).filter(line => line === removal).length, 1,
+        'owned confirmation and fixed primary-only removal were not witnessed');
+      console.log(removal);
     }
     console.log(marker);
   } finally { clearTimeout(deadline); }

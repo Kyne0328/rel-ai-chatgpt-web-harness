@@ -25,6 +25,8 @@ use windows_sys::Win32::{
 };
 use windows_sys::core::w;
 const ID: &str = "relai-native-primary-runtime-key";
+const REMOVE_ID: &str = "relai-native-remove-primary-runtime-key";
+const REMOVE_LABEL: &str = "Remove saved primary runtime key…";
 pub(super) fn profile(config: &ConfigLocation) -> Option<PathBuf> {
     // Desktop credentials use the process-selected state override or the user's
     // default state, not a renderer/config.json-supplied project or GUI profile.
@@ -37,6 +39,9 @@ pub(super) fn profile(config: &ConfigLocation) -> Option<PathBuf> {
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum Outcome {
     Saved,
+    Removed,
+    AlreadyAbsent,
+    RemoveUnavailable,
     Cancelled,
     Unavailable,
 }
@@ -52,7 +57,8 @@ pub(super) fn attach(
         true,
         None::<&str>,
     )?;
-    let submenu = Submenu::with_items(app, "Connection Settings", true, &[&action])?;
+    let remove = MenuItem::with_id(app, REMOVE_ID, REMOVE_LABEL, true, None::<&str>)?;
+    let submenu = Submenu::with_items(app, "Connection Settings", true, &[&action, &remove])?;
     // Never append this credential action to an app-wide/shared menu.
     let menu = Menu::new(app)?;
     if let Some(existing) = window.menu() {
@@ -63,7 +69,12 @@ pub(super) fn attach(
     menu.append(&submenu)?;
     let busy = Arc::new(AtomicBool::new(false));
     window.on_menu_event(move |raw, event| {
-        if event.id.as_ref() != ID || raw.label() != crate::DASHBOARD {
+        let removal = match event.id.as_ref() {
+            ID => false,
+            REMOVE_ID => true,
+            _ => return,
+        };
+        if raw.label() != crate::DASHBOARD {
             return;
         }
         let Some(window) = raw.get_webview_window(crate::DASHBOARD) else {
@@ -79,7 +90,11 @@ pub(super) fn attach(
         if window
             .run_on_main_thread(move || {
                 if let Some(hwnd) = trusted(&run) {
-                    let outcome = edit(&run, hwnd, root.as_deref());
+                    let outcome = if removal {
+                        remove_primary(&run, hwnd, root.as_deref())
+                    } else {
+                        edit(&run, hwnd, root.as_deref())
+                    };
                     #[cfg(all(
                         feature = "desktop-smoke",
                         not(feature = "desktop-lifecycle-smoke")
@@ -91,6 +106,25 @@ pub(super) fn attach(
                     // Only fixed, redacted text is shown on success/failure.
                     match outcome {
                         Outcome::Cancelled => {}
+                        Outcome::Removed | Outcome::AlreadyAbsent | Outcome::RemoveUnavailable => {
+                            let (message, flag) = match outcome {
+                                Outcome::Removed => (
+                                    w!("The saved primary runtime key was removed."),
+                                    MB_ICONINFORMATION,
+                                ),
+                                Outcome::AlreadyAbsent => (
+                                    w!("There was no saved primary runtime key to remove."),
+                                    MB_ICONINFORMATION,
+                                ),
+                                _ => (
+                                    w!("Could not confirm removal of the primary runtime key."),
+                                    MB_ICONERROR,
+                                ),
+                            };
+                            unsafe {
+                                MessageBoxW(hwnd, message, w!("Connection Settings"), MB_OK | flag)
+                            };
+                        }
                         Outcome::Saved => {
                             unsafe {
                                 MessageBoxW(
@@ -214,5 +248,28 @@ fn edit(window: &WebviewWindow, hwnd: HWND, root: Option<&Path>) -> Outcome {
         Outcome::Saved
     } else {
         Outcome::Unavailable
+    }
+}
+
+fn remove_primary(window: &WebviewWindow, hwnd: HWND, root: Option<&Path>) -> Outcome {
+    // Prompt first: Cancel, closed, or unavailable must not open or create a vault.
+    let Some(root) = root else {
+        return Outcome::RemoveUnavailable;
+    };
+    match dialog::confirm_removal(hwnd) {
+        Ok(false) => return Outcome::Cancelled,
+        Err(()) => return Outcome::RemoveUnavailable,
+        Ok(true) => {}
+    }
+    if window.label() != crate::DASHBOARD
+        || !window.url().is_ok_and(|u| crate::dashboard_document(&u))
+        || !window.hwnd().is_ok_and(|h| h.0 == hwnd)
+    {
+        return Outcome::RemoveUnavailable;
+    }
+    match Vault::start(root).and_then(|vault| vault.delete("")) {
+        Ok(true) => Outcome::Removed,
+        Ok(false) => Outcome::AlreadyAbsent,
+        Err(_) => Outcome::RemoveUnavailable,
     }
 }

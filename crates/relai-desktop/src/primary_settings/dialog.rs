@@ -192,3 +192,39 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: WPARAM, _lp: LPARAM
     }
     0
 }
+
+/// Only this window owns the Windows common-controls confirmation. Cancel is
+/// the default button; closing the dialog, Escape, and API failure never delete.
+pub(super) fn confirm_removal(owner: HWND) -> Result<bool, ()> {
+    use windows_sys::Win32::UI::Controls::{
+        TASKDIALOGCONFIG, TDCBF_CANCEL_BUTTON, TDCBF_YES_BUTTON, TDF_ALLOW_DIALOG_CANCELLATION,
+        TDF_POSITION_RELATIVE_TO_WINDOW, TaskDialogIndirect,
+    };
+    if owner.is_null() {
+        return Err(());
+    }
+    let config = TASKDIALOGCONFIG {
+        cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
+        hwndParent: owner,
+        dwFlags: TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW,
+        dwCommonButtons: TDCBF_YES_BUTTON | TDCBF_CANCEL_BUTTON,
+        nDefaultButton: IDCANCEL,
+        pszWindowTitle: w!("Connection Settings"),
+        pszMainInstruction: w!("Remove the saved primary runtime key?"),
+        pszContent: w!(
+            "This removes only the key saved by the native Windows app. Other connections, earlier app credentials, and running services are unchanged."
+        ),
+        #[cfg(all(feature = "desktop-smoke", not(feature = "desktop-lifecycle-smoke")))]
+        pfCallback: Some(super::smoke::drive_owned_confirmation),
+        #[cfg(all(feature = "desktop-smoke", not(feature = "desktop-lifecycle-smoke")))]
+        lpCallbackData: owner as isize,
+        ..Default::default()
+    };
+    let mut button = 0;
+    let hr = unsafe { TaskDialogIndirect(&config, &mut button, ptr::null_mut(), ptr::null_mut()) };
+    match (hr, button) {
+        (0, IDYES) => Ok(true),
+        (0, IDCANCEL) => Ok(false),
+        _ => Err(()),
+    }
+}
