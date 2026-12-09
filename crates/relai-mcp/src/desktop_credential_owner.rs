@@ -133,6 +133,24 @@ fn index_scope(id: &[u8; 32]) -> Vec<u8> {
 /// In-process input; intentionally no Debug, Clone, Serialize or accessor.
 pub struct RuntimeKey(Zeroizing<Vec<u8>>);
 impl RuntimeKey {
+    /// Convert an OS-owned password edit buffer without constructing a String.
+    /// The GUI retains responsibility for wiping its UTF-16 input. All partially
+    /// converted UTF-8 data is zeroized, even for invalid/unpaired input.
+    pub fn from_windows_entry(units: &[u16]) -> Option<Self> {
+        if !(12..=4096).contains(&units.len()) {
+            return None;
+        }
+        let mut bytes = Zeroizing::new(Vec::with_capacity(units.len() * 3));
+        let mut scalar = Zeroizing::new([0u8; 4]);
+        for ch in char::decode_utf16(units.iter().copied()) {
+            bytes.extend_from_slice(ch.ok()?.encode_utf8(&mut scalar[..]).as_bytes());
+        }
+        if !crate::desktop_tunnel_key::key(&bytes) {
+            return None;
+        }
+        Some(Self(bytes))
+    }
+
     pub fn take(bytes: Vec<u8>) -> Self {
         Self(Zeroizing::new(bytes))
     }

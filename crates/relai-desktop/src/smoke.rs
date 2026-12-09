@@ -83,9 +83,18 @@ pub(super) fn on_title(window: WebviewWindow, title: String) {
         }
         println!("RELAI_NATIVE_WINDOW_SESSION_RESTORED measured={measured:?}");
         println!("RELAI_NATIVE_SYSTEM_GIT_RENDERED state={git}");
+        #[cfg(all(
+            windows,
+            feature = "windows-primary-credential",
+            not(feature = "desktop-lifecycle-smoke")
+        ))]
+        crate::primary_settings::smoke::select_and_finish(window);
         #[cfg(all(feature = "desktop-lifecycle-smoke", any(windows, target_os = "linux")))]
         crate::single_instance_smoke::wait_for_second_launch(window);
-        #[cfg(not(all(feature = "desktop-lifecycle-smoke", any(windows, target_os = "linux"))))]
+        #[cfg(not(any(
+            all(feature = "desktop-lifecycle-smoke", any(windows, target_os = "linux")),
+            all(windows, feature = "windows-primary-credential")
+        )))]
         {
             println!("RELAI_NATIVE_DESKTOP_SMOKE_READY state=healthy workspaceCount=1");
             if window.close().is_err() {

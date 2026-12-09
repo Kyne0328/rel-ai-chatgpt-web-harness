@@ -5,6 +5,8 @@
 
 mod window_placement;
 mod git_status;
+#[cfg(all(windows, feature = "windows-primary-credential"))]
+mod primary_settings;
 #[cfg(any(windows, target_os = "linux"))]
 mod single_instance;
 #[cfg(all(feature = "desktop-lifecycle-smoke", any(windows, target_os = "linux")))]
@@ -201,6 +203,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             #[cfg(all(any(unix, windows), not(feature = "desktop-smoke")))]
             let source = relai_config_domain::ConfigLocation::from_process().ok();
 
+            #[cfg(all(windows, feature = "windows-primary-credential"))]
+            let credential_profile = source.as_ref().and_then(primary_settings::profile);
             // Adopt the selected source once, before any dashboard invocation.
             // Failure leaves every read unavailable; never retry from ambient state.
             app.manage(Backend {
@@ -241,6 +245,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let window = window
                 .initialization_script(include_str!("smoke.js"))
                 .on_document_title_changed(smoke::on_title);
+            #[cfg(all(windows, feature = "windows-primary-credential"))]
+            let window = primary_settings::attach(app, window, credential_profile)?;
             let window = window.build().inspect_err(|_| {
                 app.state::<Backend>().close();
             })?;

@@ -18,7 +18,7 @@ pub(super) const MAX_SEAL: usize = 32 * 1024;
 #[cfg(feature = "desktop-tunnel-vault")]
 const MAX_KEY: usize = 4 * 4096;
 
-fn key(bytes: &[u8]) -> bool {
+pub(super) fn key(bytes: &[u8]) -> bool {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return false;
     };

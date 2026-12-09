@@ -73,6 +73,10 @@ try {
       assert.equal(out.split(/\r?\n/).filter(line => line === vault).length, 1,
         'native credential lifecycle or genuine v2 migration was not witnessed');
       console.log(vault);
+      const menu = 'RELAI_NATIVE_WINDOWS_PRIMARY_SETTINGS menu-modal-cancel-save-passed';
+      assert.equal(out.split(/\r?\n/).filter(line => line === menu).length, 1,
+        'real native menu and owned modal were not witnessed');
+      console.log(menu);
     }
     console.log(marker);
   } finally { clearTimeout(deadline); }

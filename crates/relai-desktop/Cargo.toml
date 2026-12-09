@@ -13,6 +13,8 @@ custom-protocol = ["tauri/custom-protocol"]
 # Dedicated CI build. Refuses to launch without an explicit isolated fixture.
 desktop-smoke = ["dep:serde_json", "relai-mcp/desktop-credential-owner"]
 desktop-lifecycle-smoke = ["desktop-smoke"]
+# Candidate-only. No default, renderer or public MCP API is added.
+windows-primary-credential = ["relai-mcp/desktop-credential-owner", "dep:windows-sys", "dep:zeroize"]
 
 [dependencies]
 relai-window-placement = { path = "../relai-window-placement" }
@@ -31,6 +33,10 @@ relai-git-system-probe = { path = "../relai-git-system-probe" }
 [target.'cfg(target_os = "linux")'.dependencies]
 # Use the same main-context scheduler as the pinned GTK/Tao runtime.
 glib = { version = "=0.22.11", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", optional = true, features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Controls", "Win32_System_LibraryLoader"] }
+zeroize = { version = "1.9", optional = true }
 
 [build-dependencies]
 tauri-build = "=2.8.0"
