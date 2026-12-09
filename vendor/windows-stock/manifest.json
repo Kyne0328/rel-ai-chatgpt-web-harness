@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "source": {
+    "releaseTag": "1.2.0",
+    "tagCommit": "9166987bd5b134e7218217d8f5df1a598e914ef5",
+    "asset": "Rel.AI-MCP-Setup-1.2.0.exe",
+    "sha256": "2ff733521341a194cfcf406eada1c65f25755f13f534fa5514886198bd80e157",
+    "byteLength": 185649487
+  },
+  "evidence": {
+    "producerCommit": "e2d0a9173b265f8c46d9eb8ebd86b27c255ce500",
+    "runId": 48381572761,
+    "artifactId": 16324627184,
+    "artifactSha256": "880ed2d3cb58179115fbaa6f262f0dfcac52a860f9fe05ce761f85d07896a76d"
+  },
+  "inventory": {
+    "gzipFile": "windows-stock-1.2.0-inventory.json.gz",
+    "gzipBytes": 636324,
+    "gzipSha256": "4d0f3be1ca9406de03852e8d04d804a51907fdff2346b7a4df8dd4583c2027e7",
+    "jsonBytes": 2947031,
+    "jsonSha256": "c07c671720ae07946f6e9cf2b6281032598bf10c3471fd19b46d977011988c2e",
+    "fileCount": 12896,
+    "directoryCount": 2436
+  }
+}
