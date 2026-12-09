@@ -17,7 +17,6 @@ import { createDiagnosticFiles } from './diagnostic-files.js';
 import { registerIpcHandlers } from './ipc-handlers.js';
 import { hasExistingConfig, isManualUpdateInstall, readGuiConfig } from './launcher-utils.js';
 import { installLocalProtocol, localRendererUrl, registerLocalScheme } from './local-protocol.js';
-import { createDesktopProjectBridge } from './desktop-project-bridge.js';
 import { createPulseWindowManager } from './pulse-window.js';
 import { importResourceModule } from './resource-path.js';
 import { createRuntimeLogBuffer } from './runtime-log-buffer.js';
@@ -253,18 +252,16 @@ async function createDesktopHost(options = {}) {
     isApplicationOpen: () => BrowserWindow.getAllWindows().some(win => !win.isDestroyed() && win.isVisible() && win.isFocused())
   });
   const serviceCwd = path.dirname(electronRoot);
-  const desktopProjects = createDesktopProjectBridge({ app, serviceCwd });
   serviceProcessClient = createServiceProcessClient({
     utilityProcess,
     modulePath: path.join(electronRoot, 'service-process.js'),
     cwd: serviceCwd,
     env: makeServiceProcessEnvironment({
-      REL_AI_OFFICIAL_BUILD: app.isPackaged === true ? '1' : '0'
+      REL_AI_OFFICIAL_BUILD: app.isPackaged === true ? '1' : '0',
+      REL_AI_MCP_CONFIG: path.resolve(serviceCwd, configModule.getConfigPath())
     }, { allow: configuredProcessEnvironmentAllow() }),
     nativeHandlers: {
       pickFolder: () => dashboardWindowManager.pickFolder(),
-      projectFileAccess: () => desktopProjects.readFileAccess(),
-      openProjectFolder: payload => desktopProjects.openFolder(payload?.alias),
       clearRuntimeLogs: () => runtimeLogs.clear(),
       desktopOperation: payload => desktopOsOperations.run(payload),
       browserPreview: async (_payload, operationOptions) => {
