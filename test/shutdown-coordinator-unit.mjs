@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 
-import { closeHttpServer, createShutdownCoordinator } from '../electron/shutdown-coordinator.js';
+import { createShutdownCoordinator } from '../electron/shutdown-coordinator.js';
+import { closeHttpServer } from '../src/http/close-server.js';
 
 const calls = [];
 const coordinator = createShutdownCoordinator({

@@ -1,4 +1,3 @@
-import { closeHttpServer } from './shutdown-coordinator.js';
 import path from 'node:path';
 import { importResourceModule, resolveResourcePath } from './resource-path.js';
 import { applyRuntimeLogChange } from './runtime-log-snapshot.js';
@@ -168,6 +167,11 @@ async function startService(payload = {}) {
     activePort = 0;
     throw error;
   }
+}
+
+async function closeHttpServer(server) {
+  const runtime = await importResourceModule('src/http/close-server.js');
+  return runtime.closeHttpServer(server);
 }
 
 async function stopService() {

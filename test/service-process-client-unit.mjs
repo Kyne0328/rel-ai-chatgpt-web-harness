@@ -414,6 +414,7 @@ async function verifyServiceNativeRequestLifecycle() {
   };
   globalThis.__relaiNativeRequestModules = {
     'src/httpServer.ts': { startHttpServer: options => { serverOptions = options; return server; } },
+    'src/http/close-server.js': await import('../src/http/close-server.js'),
     'src/toolActivity.js': { getToolActivity: () => ({}), onToolActivity: () => () => {} },
     'src/desktopManager.ts': { configureDesktopNativeBridge() {} },
     'src/browser/nativeBridge.ts': { configureBrowserNativeBridge: operation => { browserOperation = operation; } },

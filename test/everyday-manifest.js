@@ -14,6 +14,7 @@ export const EVERYDAY_TEST_FILES = [
   "extension-lifecycle-unit.mjs",
   "process-git-defensive-regression-unit.mjs",
   "desktop-smoke-readiness-unit.mjs",
+  "service-cli-signal-lifecycle-unit.mjs",
   "result-recovery-integrity-unit.mjs",
   "fallback-terminal-journal-unit.mjs",
   "edit-transaction-recovery-unit.mjs",

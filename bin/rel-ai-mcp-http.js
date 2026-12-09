@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { Command, InvalidArgumentError } from 'commander';
 import { startHttpServer } from '../src/httpServer.ts';
+import { closeHttpServer } from '../src/http/close-server.js';
 
 function parsePort(value) {
   const port = Number(value);
@@ -24,14 +25,39 @@ program.addHelpText('after', '\nExample:\n  REL_AI_MCP_TOKEN=... rel-ai-mcp-http
 program.parse(process.argv);
 
 const parsed = program.opts();
+let server;
+let stopping = null;
+
+async function stop(signal) {
+  if (stopping) return stopping;
+  stopping = (async () => {
+    try {
+      const result = await closeHttpServer(server);
+      const cleanup = await server?.waitForShutdown?.();
+      if (!result.closed || cleanup?.clean === false) {
+        console.error('[rel-ai-mcp-http] Shutdown cleanup could not be confirmed.');
+        process.exitCode = 1;
+      } else {
+        process.exitCode = 0;
+      }
+    } catch (error) {
+      console.error(`[rel-ai-mcp-http] ${signal} shutdown failed: ${error instanceof Error ? error.message : String(error)}`);
+      process.exitCode = 1;
+    }
+  })();
+  return stopping;
+}
+
 try {
-  startHttpServer({
+  server = startHttpServer({
     ...(parsed.host ? { host: parsed.host } : {}),
     ...(parsed.port != null ? { port: parsed.port } : {}),
     ...(parsed.token ? { token: parsed.token } : {}),
     allowNoAuth: parsed.allowNoAuth === true,
     writeProfile: parsed.profileWrite !== false
   });
+  process.on('SIGTERM', () => void stop('SIGTERM'));
+  process.on('SIGINT', () => void stop('SIGINT'));
 } catch (error) {
   console.error(`[rel-ai-mcp-http] fatal: ${error instanceof Error ? error.stack || error.message : String(error)}`);
   process.exit(1);
