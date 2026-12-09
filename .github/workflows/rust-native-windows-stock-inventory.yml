@@ -1,0 +1,32 @@
+name: Windows stock installer inventory
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [rust-port]
+    paths:
+      - '.github/workflows/rust-native-windows-stock-inventory.yml'
+      - 'scripts/collect-windows-stock-inventory.ps1'
+
+permissions:
+  contents: read
+
+jobs:
+  windows-stock-ownership-inventory:
+    if: github.ref == 'refs/heads/rust-port' && github.repository == 'Kyne0328/rel-ai-chatgpt-web-harness'
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Collect the exact pinned stock Electron install closure
+        shell: pwsh
+        run: ./scripts/collect-windows-stock-inventory.ps1
+      - name: Upload only the inventory and digest
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: relai-windows-stock-1.2.0-inventory
+          path: ${{ runner.temp }}/relai-stock-windows-inventory/windows-stock-1.2.0-inventory.json*
+          if-no-files-found: error
+          retention-days: 14
