@@ -12,7 +12,7 @@ desktop-project-status = []
 # and the native package's Helpers/relai-mcp must stay headless.
 desktop-project-folder = []
 # Fixed session-file CLI for the private Electron backend only.
-desktop-window-session = []
+desktop-window-session = ["dep:relai-window-placement"]
 # Only the private packaged Windows desktop child may seal/unseal tunnel records.
 desktop-tunnel-vault = ["dep:windows-sys", "dep:zeroize"]
 # Library-only native owner, never the private child CLI or a public MCP capability.
@@ -20,6 +20,7 @@ desktop-credential-owner = ["dep:windows-sys", "dep:zeroize", "dep:base64"]
 
 [dependencies]
 relai-config-domain = { path = "../relai-config-domain" }
+relai-window-placement = { path = "../relai-window-placement", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 subtle = "2.6"
