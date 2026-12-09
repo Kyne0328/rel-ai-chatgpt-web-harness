@@ -27,6 +27,7 @@ on:
       - 'src/bridge/*Projection.js'
       - 'src/core/desktopProjectFolder.js'
       - 'test/desktop-project-folder-integration.mjs'
+      - 'test/desktop-ui-smoke.mjs'
       - 'test/everyday-manifest.js'
       - 'test/native-*-unit.mjs'
       - 'test/plugin-package-unit.mjs'

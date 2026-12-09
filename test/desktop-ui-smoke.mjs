@@ -30,6 +30,7 @@ const workspacesModals = read('src/ui/features/workspaces/react-modals.js');
 const dashboardReact = read('src/ui/react/main.js');
 const dashboardEvents = read('src/ui/events.js');
 const dashboardWindowPolicy = read('electron/dashboard-window.js');
+const dashboardWindowSession = read('electron/dashboard-window-session.js');
 
 for (const file of ['electron/renderer/wizard.html']) {
   const html = read(file);
@@ -400,7 +401,8 @@ for (const kind of ['notifications', 'lifecycle', 'telemetry', 'browser', 'stora
 {
   const source = read('src/ui/features/workspaces/react.js');
   const start = source.indexOf('function WorkspacesView(');
-  const end = source.indexOf('\nfunction ProjectFileAccessStatus', start);
+  const end = source.indexOf('\nfunction ElectronProjectFileAccess(', start);
+  assert.ok(start >= 0 && end > start, 'Projects view harness must isolate the current render function');
   const context = {
     h: (type, props, ...children) => ({ type, props: props || {}, children: children.flat(Infinity) }),
     React: { Fragment: 'Fragment' }, useMemo: callback => callback(), useCallback: callback => callback,
@@ -409,15 +411,23 @@ for (const kind of ['notifications', 'lifecycle', 'telemetry', 'browser', 'stora
     orderedWorkspaces: workspaces => workspaces, actionableFindings: () => [],
     workspaceCardView: workspace => ({ ...workspace, ready: true }),
     useWorkspaceAnalytics: () => ({ scopes: new Map(), status: 'ready' }),
-    ProjectFileAccessStatus: 'ProjectFileAccessStatus', WorkspaceCard: 'WorkspaceCard'
+    ProjectFileAccessStatus: 'ProjectFileAccessStatus', ElectronProjectFileAccess: 'ElectronProjectFileAccess',
+    WorkspaceCard: 'WorkspaceCard'
   };
   vm.runInNewContext(source.slice(start, end), context);
   const tree = context.WorkspacesView({ data: { config: { workspaces: [{ alias: 'fixture' }] } } });
   const summary = settingsNodes(tree).find(node => node.props['aria-label'] === 'Project readiness summary');
   assert.equal(summary?.props.role, 'group', 'Project readiness must use a role that supports its accessible name');
   const access = settingsNodes(tree).find(node => node.type === 'ProjectFileAccessStatus');
-  assert.equal(access?.props.enabled, false, 'Projects must only display the authoritative file-access setting');
+  assert.equal(access?.props.state, 'off', 'Standalone Projects must display the config-backed file-access setting');
   assert.equal(settingsNodes(tree).some(node => node.props.role === 'switch'), false, 'Projects must not offer a second file-access switch');
+  context.window = { relaiDesktop: {} };
+  const desktopTree = context.WorkspacesView({
+    data: { config: { workspaces: [{ alias: 'fixture' }], projectAccess: { directFilesystem: true } } }
+  });
+  const desktopNodes = settingsNodes(desktopTree);
+  assert.ok(desktopNodes.some(node => node.type === 'ElectronProjectFileAccess'), 'Desktop Projects must use its dedicated authority');
+  assert.equal(desktopNodes.some(node => node.type === 'ProjectFileAccessStatus'), false, 'Desktop Projects must not reuse the config snapshot');
 }
 
 // Project navigation always uses the card's current alias, including a rename.
@@ -568,6 +578,9 @@ assert.match(onboardingUi, /if \(!result\?\.ok\) \{[\s\S]{0,180}announceDesktopS
 assert.match(homeReact, /if \(!result\?\.ok\)[\s\S]{0,180}Could not dismiss the getting started guide/, 'dismissal failure must not report false success');
 assert.match(homeReact, /Rel\.AI is connected and ready to use with ChatGPT!/, 'finishing onboarding must provide explicit success feedback');
 assert.match(workspacesModals, /!isEdit && configuredWorkspaces\.length === 0\) navigate\('home'\)/, 'creating the first project must return onboarding users to Overview');
-assert.match(dashboardWindowPolicy, /fs\.promises\.writeFile\(statePath, text\)/, 'debounced window-bound persistence must not block the Electron main thread');
+assert.match(dashboardWindowPolicy, /await windowSession\.save\(bounds\)/, 'debounced window-bound persistence must await its asynchronous owner');
+assert.match(dashboardWindowSession, /const run = promisify\(execFile\)/);
+assert.match(dashboardWindowSession, /await run\(binary, \['--desktop-window-session'/);
+assert.doesNotMatch(dashboardWindowSession, /\b(?:execFileSync|spawnSync|writeFileSync)\b/, 'window-bound persistence must not block Electron main');
 
 console.log('Tunnel-only desktop UI smoke test passed.');
