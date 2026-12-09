@@ -25,6 +25,10 @@
 /vendor/zoekt/linux/zoekt
 /vendor/zoekt/linux/zoekt-index
 
+# Official Node runtime archives and extracted binaries are fetched/verified at build time.
+/vendor/node-runtime/archives/
+/vendor/node-runtime/*/*
+
 # Built from canonical Rust for the source launcher and desktop package.
 /bin/relai-native/work-history/project.wasm
 /bin/relai-native/git-review/project.wasm

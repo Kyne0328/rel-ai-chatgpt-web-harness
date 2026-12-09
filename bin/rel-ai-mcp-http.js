@@ -27,6 +27,7 @@ program.parse(process.argv);
 const parsed = program.opts();
 let server;
 let stopping = null;
+const parentControlled = process.env.REL_AI_MCP_PARENT_CONTROL === '1';
 
 async function stop(signal) {
   if (stopping) return stopping;
@@ -58,6 +59,22 @@ try {
   });
   process.on('SIGTERM', () => void stop('SIGTERM'));
   process.on('SIGINT', () => void stop('SIGINT'));
+  if (parentControlled) {
+    // Only the trusted native owner enables this private control channel. It
+    // is not exposed through the renderer or any network route.
+    let controlBuffer = '';
+    process.stdin.setEncoding('utf8');
+    process.stdin.on('data', chunk => {
+      controlBuffer += chunk;
+      let newline;
+      while ((newline = controlBuffer.indexOf('\n')) !== -1) {
+        const command = controlBuffer.slice(0, newline).replace(/\r$/, '');
+        controlBuffer = controlBuffer.slice(newline + 1);
+        if (command === 'shutdown') void stop('parent-control');
+      }
+    });
+    process.stdin.on('end', () => void stop('parent-control-eof'));
+  }
 } catch (error) {
   console.error(`[rel-ai-mcp-http] fatal: ${error instanceof Error ? error.stack || error.message : String(error)}`);
   process.exit(1);

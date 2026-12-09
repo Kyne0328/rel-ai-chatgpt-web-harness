@@ -33,12 +33,34 @@ for (const [name, mode, platform] of [
 }
 const packageWrapper = read('scripts/electron-package.mjs');
 const cleanScript = read('scripts/clean.mjs');
+const nativeLinuxPackager = read('scripts/package-native-desktop-linux.py');
+const nativeLinuxWorkflow = read('.github/workflows/rust-native-desktop-package.yml');
+const nativeResourceManifest = JSON.parse(read('vendor/node-runtime/service-resources.json'));
+const nodeRuntimeManifest = JSON.parse(read('vendor/node-runtime/manifest.json'));
 assert.match(packageWrapper, /assertSafeControllerOperation/, 'packaging must keep the destructive-operation safety guard');
 assert.match(cleanScript, /assertSafeControllerOperation/, 'cleanup must keep the destructive-operation safety guard');
 assert.doesNotMatch(packageWrapper, /npmCommand|npxCommand|npm\.cmd|npx\.cmd|shell:\s*true/i,
   'packaging must not introduce shell-mediated dependency execution');
 assert.doesNotMatch(packageWrapper, /Setup.*\.exe|quitAndInstall|uninstall/i,
   'build orchestration must never execute installer lifecycle behavior');
+assert.match(nativeLinuxPackager, /stage-node-service-resources\.mjs/,
+  'the Linux native package must stage the real service closure rather than an unconsumed candidate');
+assert.match(nativeLinuxPackager, /RESOURCE_ROOT\s*=\s*f["']usr\/libexec\/\{PACKAGE\}\/resources["']/,
+  'the Linux native package must place the service at the runtime-owned resource root');
+assert.match(nativeLinuxPackager, /verify-node-service-resources\.mjs/,
+  'the Linux native package must verify the extracted service receipt');
+assert.match(nativeLinuxWorkflow, /uses:\s+\.\/\.github\/actions\/work-history-toolchain/,
+  'the Linux producer must prepare the existing locked WASM toolchain before generating assets');
+assert.match(nativeLinuxWorkflow, /npm_config_build_from_source=true\s+npm rebuild node-pty/,
+  'the Linux producer must build the pinned native PTY addon before staging');
+assert.doesNotMatch(nativeLinuxPackager, /electron-package|electron\/|release\.yml|fallback/i,
+  'the Linux native package must not route through Electron, stock release, or PATH fallback');
+assert.equal(nativeResourceManifest.nodeExecutable, 'node-runtime/node');
+assert.equal(nativeResourceManifest.serviceEntry, 'bin/rel-ai-mcp-http.js');
+assert.equal(nativeResourceManifest.nodeModules.targetPruning.nodePtyNative, true);
+assert.equal(nodeRuntimeManifest.nodeVersion, '26.8.2');
+assert.equal(nodeRuntimeManifest.targets['linux/x64'].archiveSha256,
+  '40e1d3225c1c9ae9a2671c98ecb9857e4d5555026394f348645676798840d5c5');
 
 assert.equal(packageJson.scripts.test, 'npm run test:all');
 assert.match(packageJson.scripts['test:all'], /npm run check/);

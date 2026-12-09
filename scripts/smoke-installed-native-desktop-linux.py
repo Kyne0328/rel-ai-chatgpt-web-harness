@@ -2,12 +2,16 @@
 """Observe the installed production binary using X11 and AT-SPI, not app test hooks."""
 import argparse
 import ctypes
+import errno
 import hashlib
+from http.client import HTTPConnection
 import json
 import os
 from pathlib import Path
 import re
 import select
+import secrets
+import socket
 import subprocess
 import sys
 import tempfile
@@ -16,6 +20,11 @@ import time
 BINARY = Path("/usr/bin/relai-desktop")
 LAUNCHER = Path("/usr/share/applications/com.relai.mcp.Native.desktop")
 PACKAGE = "relai-mcp-native-cutover"
+SERVICE_ROOT = Path("/usr/libexec") / PACKAGE / "resources"
+SERVICE_NODE = SERVICE_ROOT / "node-runtime/node"
+SERVICE_ENTRY = SERVICE_ROOT / "bin/rel-ai-mcp-http.js"
+LOOPBACK = "127.0.0.1"
+SERVICE_PORT = 3333
 DRAIN_TIMEOUT_S = 8
 CLOSE_TIMEOUT_S = 15
 PR_SET_CHILD_SUBREAPER = 36
@@ -89,6 +98,80 @@ def supervise_owned_desktop():
     reaped, drain_ms = drain_adopted_children(DRAIN_TIMEOUT_S)
     print(json.dumps({"code": exit_code, "exited_at": exited_at, "reaped": reaped,
                       "drain_ms": drain_ms}, sort_keys=True), flush=True)
+
+
+def require_service_port_closed():
+    with socket.socket() as probe:
+        probe.settimeout(1)
+        require(probe.connect_ex((LOOPBACK, SERVICE_PORT)) == errno.ECONNREFUSED,
+                "The fixed local service port was not closed.")
+
+
+def local_service_request(method, route, *, token=None, payload=None):
+    headers = {"Accept": "application/json, text/event-stream"}
+    if token is not None:
+        headers["Authorization"] = f"Bearer {token}"
+    content = None
+    if payload is not None:
+        headers.update({"Content-Type": "application/json", "MCP-Method": payload["method"],
+                        "MCP-Protocol-Version": "2026-07-28"})
+        content = json.dumps(payload).encode()
+    connection = HTTPConnection(LOOPBACK, SERVICE_PORT, timeout=5)
+    try:
+        connection.request(method, route, body=content, headers=headers)
+        response = connection.getresponse()
+        body = response.read(262145)
+        require(len(body) <= 262144, "Unexpected oversized response from local fixture.")
+        return response.status, body
+    finally:
+        connection.close()
+
+
+def prove_owned_http_service(pid, token):
+    require(SERVICE_NODE.is_file() and SERVICE_ENTRY.is_file(),
+            "Installed package is missing the local service or its pinned runtime.")
+    owned_nodes = []
+    children = Path(f"/proc/{pid}/task/{pid}/children").read_text().split()
+    for child in children:
+        require(child.isdecimal(), "Invalid child identity in the app process record.")
+        proc = Path("/proc") / child
+        try:
+            if (proc / "exe").resolve(strict=True) != SERVICE_NODE.resolve(strict=True):
+                continue
+            argv = (proc / "cmdline").read_bytes().rstrip(b"\0").split(b"\0")
+            require(len(argv) >= 2 and argv[1] == os.fsencode(SERVICE_ENTRY),
+                    "The bundled runtime launched a different service entry.")
+            require(process_identity(int(child))[0] == pid,
+                    "The installed desktop does not own the bundled service process.")
+            owned_nodes.append(child)
+        except FileNotFoundError:
+            continue  # A transient non-service child may already have exited.
+    require(len(owned_nodes) == 1, "The installed desktop did not start exactly one bundled service.")
+
+    prove_local_service_access(token)
+    print("RELAI_INSTALLED_DEB_NATIVE_SERVICE=owned-bundled-node bearer-required mcp-discover", flush=True)
+
+
+def prove_local_service_access(token):
+    status, body = local_service_request("GET", "/health")
+    require(status == 200 and json.loads(body).get("auth") == "bearer",
+            "The app-owned service did not report bearer-authenticated mode.")
+    discovery = {"jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": {"_meta": {
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientInfo": {"name": "native-installed-fixture", "version": "1.0.0"},
+        "io.modelcontextprotocol/clientCapabilities": {},
+    }}}
+    denied, _ = local_service_request("POST", "/mcp", payload=discovery)
+    require(denied == 401, "The installed service allowed a request without the saved bearer.")
+    admitted, body = local_service_request("POST", "/mcp", token=token, payload=discovery)
+    if not body.startswith(b"{"):
+        data = [line[5:].strip() for line in body.splitlines() if line.startswith(b"data:")]
+        require(len(data) == 1, "Expected one MCP discovery response.")
+        body = data[0]
+    result = json.loads(body)
+    require(admitted == 200 and result.get("id") == 1 and
+            "tools" in result.get("result", {}).get("capabilities", {}),
+            "The installed service did not complete authorized MCP discovery.")
 
 
 def app_is_alive(pidfd):
@@ -354,6 +437,10 @@ def main():
                               "projectAccess": {"directFilesystem": True}})
         config.write_text(fixture)
         config.chmod(0o600)
+        token = secrets.token_hex(32)
+        launch_env = config_dir / ".env"
+        launch_env.write_text(f"REL_AI_MCP_TOKEN={token}\n")
+        launch_env.chmod(0o600)
 
         env = {k: v for k, v in os.environ.items() if not k.startswith(("REL_AI_", "NODE_"))}
         env.update(HOME=str(home), XDG_RUNTIME_DIR=str(home / "run"),
@@ -381,6 +468,7 @@ def main():
                     time.sleep(0.1)
                 else:
                     raise RuntimeError("The disposable X11 window manager could not start.")
+                require_service_port_closed()
                 with subprocess.Popen(
                     [sys.executable, "-I", str(Path(__file__).resolve()), "--supervise-owned-desktop"],
                     env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=None,
@@ -398,6 +486,7 @@ def main():
                         require(process_identity(pid) == (supervisor.pid, start_ticks) and app_is_alive(pidfd),
                                 "The installed process identity changed before observation.")
                         wait_for_ui(pid, pidfd)
+                        prove_owned_http_service(pid, token)
                         prove_project_folder(pid, pidfd, project, folder_receipt)
                         restored = prove_duplicate_activation(pid, pidfd, env, home)
                         wait_for_ui(pid, pidfd)
@@ -409,6 +498,10 @@ def main():
                         require(receipt["code"] == 0 and
                                 0 <= receipt["exited_at"] - requested_at <= CLOSE_TIMEOUT_S,
                                 "The installed executable did not exit normally after the X11 close.")
+                        require_service_port_closed()
+                        require(not (config_dir / "connection.json").exists(),
+                                "The proof unexpectedly changed the saved connector profile.")
+                        print("RELAI_INSTALLED_DEB_NATIVE_SERVICE_DRAIN=port-released", flush=True)
                         print("RELAI_INSTALLED_DEB_OWNED_DRAIN="
                               f"{receipt['drain_ms']}ms reaped={receipt['reaped']}")
                     finally:

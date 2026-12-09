@@ -7,6 +7,8 @@ mod window_placement;
 mod git_status;
 #[cfg(all(windows, feature = "windows-primary-credential"))]
 mod primary_settings;
+#[cfg(target_os = "linux")]
+mod service_runtime;
 #[cfg(any(windows, target_os = "linux"))]
 mod single_instance;
 #[cfg(all(feature = "desktop-lifecycle-smoke", any(windows, target_os = "linux")))]
@@ -42,10 +44,19 @@ struct Backend {
     reading: Arc<Mutex<()>>,
     #[cfg(any(unix, windows))]
     embedded: Arc<EmbeddedBackend>,
+    #[cfg(target_os = "linux")]
+    service: Arc<service_runtime::NativeServiceOwner>,
 }
 
 impl Backend {
     fn close(&self) {
+        #[cfg(target_os = "linux")]
+        {
+            let stopped = self.service.stop();
+            if !stopped.clean {
+                eprintln!("[relai-desktop] native HTTP service shutdown was not clean");
+            }
+        }
         #[cfg(any(unix, windows))]
         self.embedded.close();
     }
@@ -178,6 +189,40 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             #[cfg(all(any(unix, windows), not(feature = "desktop-smoke")))]
             let source = relai_config_domain::ConfigLocation::from_process().ok();
 
+            #[cfg(target_os = "linux")]
+            let service = Arc::new(service_runtime::NativeServiceOwner::new());
+            #[cfg(target_os = "linux")]
+            if let Some(source) = source.as_ref() {
+                let require_installed_service =
+                    !cfg!(debug_assertions) && !cfg!(feature = "desktop-smoke");
+                if require_installed_service {
+                    let resource_dir = app
+                        .path()
+                        .resource_dir()
+                        .map_err(|error| std::io::Error::other(error.to_string()))?;
+                    let resource_root = service_runtime::installed_resource_root(&resource_dir)
+                        .map_err(std::io::Error::other)?;
+                    let resources = service_runtime::ServiceResources::from_package(
+                        &resource_root,
+                        source,
+                    )
+                    .map_err(std::io::Error::other)?
+                    .ok_or_else(|| {
+                        std::io::Error::other("native HTTP service package payload is unavailable")
+                    })?;
+                    if resources
+                        .authentication_configured()
+                        .map_err(std::io::Error::other)?
+                    {
+                        service.start(resources).map_err(std::io::Error::other)?;
+                    } else {
+                        eprintln!(
+                            "[relai-desktop] native HTTP service is unconfigured; local service remains stopped"
+                        );
+                    }
+                }
+            }
+
             #[cfg(all(windows, feature = "windows-primary-credential"))]
             let credential_profile = source.as_ref().and_then(primary_settings::profile);
             // Adopt the selected source once, before any dashboard invocation.
@@ -186,6 +231,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 reading: Arc::default(),
                 #[cfg(any(unix, windows))]
                 embedded: Arc::new(EmbeddedBackend::start(source)),
+                #[cfg(target_os = "linux")]
+                service,
             });
             #[cfg(feature = "desktop-smoke")]
             let profile = Some(_smoke_home.join("desktop-profile"));

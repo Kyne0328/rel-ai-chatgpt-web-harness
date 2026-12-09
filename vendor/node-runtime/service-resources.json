@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 1,
+  "packageIdentity": "com.relai.mcp",
+  "serviceEntry": "bin/rel-ai-mcp-http.js",
+  "nodeExecutable": "node-runtime/node",
+  "nodeLicense": "node-runtime/LICENSE",
+  "dependencyLock": "package-lock.json",
+  "topLevelFiles": [
+    "package.json",
+    "package-lock.json",
+    "release-manifest.json",
+    "CHANGELOG.md",
+    "LICENSE",
+    "NOTICE",
+    "PRIVACY.md",
+    "TERMS.md",
+    "SECURITY.md",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "topLevelDirectories": ["src", "public", "skills", "bin/relai-native"],
+  "vendorTreeSitter": {
+    "source": "vendor/tree-sitter",
+    "include": ["manifest.json", "**/*.wasm"]
+  },
+  "nodeModules": {
+    "source": "node_modules",
+    "fromRootPackageDependencies": true,
+    "omit": ["**/*.map", "**/*.ts", "**/*.cts", "**/*.mts", "**/test/**", "**/tests/**", "**/.bin/**"],
+    "targetPruning": {
+      "sevenZip": true,
+      "computerUseNative": true,
+      "sharpNative": true,
+      "nodePtyNative": true
+    }
+  },
+  "forbiddenImportSpecifiers": ["electron", "@electron"],
+  "omitResourcePaths": [
+    "node_modules/playwright-core/lib/server/electron"
+  ],
+  "forbiddenResourcePaths": [
+    "node_modules/electron",
+    "node_modules/@electron",
+    "node_modules/electron-to-chromium"
+  ]
+}

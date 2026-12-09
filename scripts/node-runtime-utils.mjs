@@ -1,0 +1,125 @@
+import { createHash } from 'node:crypto';
+import { createWriteStream, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { mkdtemp, rename, rm, mkdir, cp, chmod } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { pipeline } from 'node:stream/promises';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const scriptRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const manifestPath = join(scriptRoot, 'vendor', 'node-runtime', 'manifest.json');
+
+function fail(message) {
+  throw new Error(`[node-runtime] ${message}`);
+}
+
+function readManifest() {
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  if (manifest.schemaVersion !== 1 || typeof manifest.nodeVersion !== 'string' || !manifest.targets) {
+    fail('invalid pinned runtime manifest');
+  }
+  return manifest;
+}
+
+function targetKey(platform, arch) {
+  const key = `${platform}/${arch}`;
+  if (!readManifest().targets[key]) fail(`unsupported Node runtime target ${key}`);
+  return key;
+}
+
+function sha256(path) {
+  return createHash('sha256').update(readFileSync(path)).digest('hex');
+}
+
+async function download(url, destination) {
+  const response = await fetch(url, { redirect: 'error' });
+  if (!response.ok || !response.body) fail(`pinned runtime download failed (${response.status}): ${url}`);
+  await mkdir(dirname(destination), { recursive: true });
+  const temporary = `${destination}.${process.pid}.part`;
+  try {
+    await pipeline(response.body, createWriteStream(temporary, { flags: 'wx' }));
+    await rename(temporary, destination);
+  } catch (error) {
+    await rm(temporary, { force: true });
+    throw error;
+  }
+}
+
+function archivePath(platform, arch) {
+  const target = readManifest().targets[targetKey(platform, arch)];
+  return join(scriptRoot, 'vendor', 'node-runtime', 'archives', target.archive);
+}
+
+async function ensureArchive(platform, arch) {
+  const manifest = readManifest();
+  const target = manifest.targets[targetKey(platform, arch)];
+  const archive = archivePath(platform, arch);
+  if (!existsSync(archive)) {
+    await download(`${manifest.releaseBaseUrl}${target.archive}`, archive);
+  }
+  const actual = sha256(archive);
+  if (actual !== target.archiveSha256) {
+    await rm(archive, { force: true });
+    fail(`archive hash mismatch for ${target.archive}: expected ${target.archiveSha256}, got ${actual}`);
+  }
+  return { manifest, target, archive };
+}
+
+function extractArchive(archive, destination) {
+  mkdirSync(destination, { recursive: true });
+  if (archive.endsWith('.zip')) {
+    execFileSync('unzip', ['-q', archive, '-d', destination], { stdio: 'inherit' });
+  } else {
+    execFileSync('tar', ['-xf', archive, '-C', destination], { stdio: 'inherit' });
+  }
+}
+
+async function stagePinnedNode(destination, platform, arch, { licenseDestination } = {}) {
+  const { manifest, target, archive } = await ensureArchive(platform, arch);
+  const temporary = await mkdtemp(join(tmpdir(), 'relai-node-runtime-'));
+  try {
+    extractArchive(archive, temporary);
+    const extracted = join(temporary, target.nodePath);
+    const license = join(temporary, target.licensePath);
+    if (!existsSync(extracted) || !existsSync(license)) {
+      fail(`pinned archive did not contain the expected Node files for ${platform}/${arch}`);
+    }
+    await mkdir(dirname(destination), { recursive: true });
+    await cp(extracted, destination, { force: true });
+    await chmod(destination, platform === 'win32' ? 0o644 : 0o755);
+    if (licenseDestination) {
+      await mkdir(dirname(licenseDestination), { recursive: true });
+      await cp(license, licenseDestination, { force: true });
+      await chmod(licenseDestination, 0o644);
+    }
+    return { nodeVersion: manifest.nodeVersion, archive: target.archive, archiveSha256: target.archiveSha256 };
+  } finally {
+    await rm(temporary, { recursive: true, force: true });
+  }
+}
+
+function verifyStagedNode(path, platform, arch) {
+  const { manifest, target, archive } = (() => {
+    const m = readManifest();
+    const t = m.targets[targetKey(platform, arch)];
+    return { manifest: m, target: t, archive: archivePath(platform, arch) };
+  })();
+  if (!existsSync(path)) fail(`staged Node binary is missing: ${path}`);
+  if (platform !== 'win32' && (readFileSync(path).length === 0 || (readFileSync(path)[0] === 0))) {
+    fail('staged Node binary is empty');
+  }
+  if (existsSync(archive) && sha256(archive) !== target.archiveSha256) {
+    fail(`cached Node archive hash changed for ${target.archive}`);
+  }
+  return { nodeVersion: manifest.nodeVersion, archive: target.archive, archiveSha256: target.archiveSha256 };
+}
+
+export {
+  archivePath,
+  manifestPath,
+  readManifest,
+  stagePinnedNode,
+  targetKey,
+  verifyStagedNode
+};

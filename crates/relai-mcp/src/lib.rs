@@ -6,6 +6,8 @@ pub use wire::*;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod connection;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+pub mod desktop_service;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod desktop_window_session;
 #[cfg(all(windows, any(feature = "desktop-tunnel-vault", feature = "desktop-credential-owner")))]
 mod desktop_tunnel_key;

@@ -6,6 +6,7 @@ on:
     branches: [rust-port]
     paths:
       - '.github/workflows/rust-native-desktop-package.yml'
+      - '.github/actions/work-history-toolchain/**'
       - 'crates/relai-desktop/**'
       - 'crates/relai-config-domain/**'
       - 'crates/relai-mcp/**'
@@ -19,6 +20,13 @@ on:
       - 'rust-port/backend/stage/app-service/Cargo.*'
       - 'rust-port/backend/stage/app-service/src/bin/relai-history-session-fixture.rs'
       - 'scripts/package-native-desktop-linux.py'
+      - 'scripts/stage-node-service-resources.mjs'
+      - 'scripts/verify-node-service-resources.mjs'
+      - 'scripts/node-runtime-utils.mjs'
+      - 'scripts/fetch-node-runtime.mjs'
+      - 'scripts/verify-node-runtime.mjs'
+      - 'vendor/node-runtime/**'
+      - 'test/native-service-resource-bundle-unit.mjs'
       - 'scripts/smoke-installed-native-desktop-linux.py'
       - 'scripts/verify-native-desktop-linux-runtime.sh'
       - 'scripts/prepare-native-dashboard.mjs'
@@ -61,13 +69,16 @@ jobs:
           sudo apt-get install --yes --no-install-recommends \
             libwebkit2gtk-4.1-dev desktop-file-utils \
             xvfb xauth dbus-x11 at-spi2-core gir1.2-atspi-2.0 python3-gi openbox wmctrl
+      - uses: ./.github/actions/work-history-toolchain
       - name: Build the renderer, native desktop and canonical stdio MCP
         run: |
           node scripts/ensure-package-manager.mjs
           npm ci --ignore-scripts --no-audit --no-fund
+          npm_config_build_from_source=true npm rebuild node-pty --no-audit --no-fund
           npm run build:frontend
           node scripts/prepare-native-dashboard.mjs
-          RUSTUP_TOOLCHAIN=stable rustup toolchain install 1.95.0 --profile minimal
+          npm run build:desktop-runtime
+          node test/native-service-resource-bundle-unit.mjs
           export CARGO_TARGET_DIR="$RUNNER_TEMP/relai-native-package-target"
           cargo build --locked --release --manifest-path crates/relai-desktop/Cargo.toml \
             --no-default-features --features custom-protocol

@@ -24,6 +24,9 @@ HEADLESS_LIBS = {
     "libdl.so.2", "librt.so.1", "libgcc_s.so.1",
 }
 DOC = f"usr/share/doc/{PACKAGE}"
+RESOURCE_ROOT = f"usr/libexec/{PACKAGE}/resources"
+RESOURCE_STAGE_SCRIPT = ROOT / "scripts/stage-node-service-resources.mjs"
+RESOURCE_VERIFY_SCRIPT = ROOT / "scripts/verify-node-service-resources.mjs"
 
 # Named runtime packages available on the explicitly supported Ubuntu 24.04
 # candidate target. Check every directly needed ELF library against this map.
@@ -35,6 +38,17 @@ SYSTEM_LIBS = {
     "libdl.so.2": "libc6",
     "librt.so.1": "libc6",
     "libgcc_s.so.1": "libgcc-s1",
+    "libatomic.so.1": "libatomic1",
+    "libstdc++.so.6": "libstdc++6",
+    "libX11.so.6": "libx11-6",
+    "libXtst.so.6": "libxtst6",
+    "libXext.so.6": "libxext6",
+    "libxcb.so.1": "libxcb1",
+    "libXau.so.6": "libxau6",
+    "libXdmcp.so.6": "libxdmcp6",
+    "libresolv.so.2": "libc6",
+    "libfreerdp3.so.3": "libfreerdp3-3",
+    "libwinpr3.so.3": "libwinpr3-3",
     "libgtk-3.so.0": "libgtk-3-0t64",
     "libgdk-3.so.0": "libgtk-3-0t64",
     "libgdk_pixbuf-2.0.so.0": "libgdk-pixbuf-2.0-0",
@@ -89,6 +103,51 @@ def dependencies(binary, *, desktop):
     return glibc, packages
 
 
+def resource_elf_requirements(sources):
+    """Return the libc floor and Debian packages needed by bundled ELF resources."""
+    resource_files = {
+        source.name for relative, source in sources.items()
+        if relative.startswith(f"{RESOURCE_ROOT}/")
+    }
+    packages = set()
+    floors = []
+    for relative, source in sources.items():
+        if not relative.startswith(f"{RESOURCE_ROOT}/"):
+            continue
+        header = subprocess.run(
+            ["readelf", "-hW", source], encoding="utf-8", stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, check=False
+        )
+        if header.returncode != 0 or "ELF" not in header.stdout:
+            continue
+        dynamic = run("readelf", "-dW", source)
+        required = set(re.findall(r"Shared library: \[([^]]+)\]", dynamic))
+        internal = {name for name in required if name in resource_files}
+        unknown = required - internal - SYSTEM_LIBS.keys()
+        require(not unknown, f"Unmapped native service dependencies in {relative}: {sorted(unknown)}")
+        packages.update(SYSTEM_LIBS[name] for name in required - internal)
+        versions = re.findall(r"Name: GLIBC_([0-9.]+)", run("readelf", "--version-info", source))
+        if versions:
+            floors.append(max(versions, key=lambda value: tuple(map(int, value.split(".")))) )
+    floor = max(floors, key=lambda value: tuple(map(int, value.split(".")))) if floors else None
+    return floor, packages - {"libc6"}
+
+
+def stage_service_resources(directory):
+    """Stage the exact pinned Node + JS service closure used by the native host."""
+    run("node", RESOURCE_STAGE_SCRIPT, "--destination", directory,
+        "--platform", "linux", "--arch", "x64")
+    run("node", RESOURCE_VERIFY_SCRIPT, "--root", directory,
+        "--platform", "linux", "--arch", "x64")
+    files = {}
+    for file in sorted(Path(directory).rglob("*")):
+        if file.is_file():
+            files[f"{RESOURCE_ROOT}/{file.relative_to(directory).as_posix()}"] = file
+    require(files and f"{RESOURCE_ROOT}/relai-service-runtime.json" in files,
+            "Native service resource staging produced no verified receipt.")
+    return files
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("binary", type=Path, help="optimized executable built without desktop-smoke")
@@ -117,11 +176,23 @@ def main():
         f"{DOC}/geist-LICENSE.txt": artwork / "geist-LICENSE.txt",
         f"{DOC}/geist-mono-LICENSE.txt": artwork / "geist-mono-LICENSE.txt",
     }
+    with tempfile.TemporaryDirectory(prefix=".relai-native-service-", dir=args.output.parent) as service_tmp:
+        resource_sources = stage_service_resources(service_tmp)
+        sources.update(resource_sources)
+        _build_package(args, version, sources, epoch=epoch)
+
+
+def _build_package(args, version, sources, *, epoch):
     desktop_glibc, desktop_deps = dependencies(args.binary, desktop=True)
     mcp_glibc, mcp_deps = dependencies(args.mcp, desktop=False)
-    glibc = max((desktop_glibc, mcp_glibc), key=lambda v: tuple(map(int, v.split("."))))
-    depends = ", ".join([f"libc6 (>= {glibc})", *sorted(desktop_deps | mcp_deps)])
-    executables = {BINARY, MCP_BINARY}
+    resource_glibc, resource_deps = resource_elf_requirements(sources)
+    glibc_versions = [desktop_glibc, mcp_glibc, *( [resource_glibc] if resource_glibc else [] )]
+    glibc = max(glibc_versions, key=lambda v: tuple(map(int, v.split("."))))
+    depends = ", ".join([f"libc6 (>= {glibc})", *sorted(desktop_deps | mcp_deps | resource_deps)])
+    executables = {BINARY, MCP_BINARY} | {
+        relative for relative, source in sources.items()
+        if relative.startswith(f"{RESOURCE_ROOT}/") and stat.S_IMODE(source.stat().st_mode) & 0o111
+    }
     installed_size = math.ceil(sum(file.stat().st_size for file in sources.values()) / 1024)
     control = (
         f"Package: {PACKAGE}\nVersion: {version}~native2\nArchitecture: amd64\n"
@@ -129,7 +200,8 @@ def main():
         "Maintainer: Kyne <Kyne0328@users.noreply.github.com>\n"
         f"Depends: {depends}\nInstalled-Size: {installed_size}\n"
         "Description: Rel.AI MCP native desktop development candidate\n"
-        " A read-only WebKitGTK dashboard and an opt-in scoped stdio MCP executable.\n"
+        " A read-only WebKitGTK dashboard, an opt-in scoped stdio MCP executable,\n"
+        " and a hash-receipted pinned Node service closure for the native host.\n"
         " This is a branch test artifact, not a replacement for a released installation.\n"
     )
     with tempfile.TemporaryDirectory(prefix=".relai-native-deb-", dir=args.output.parent) as tmp:
@@ -161,7 +233,7 @@ def main():
             else:
                 require(file.is_dir(), f"Archive contains an unsupported file: {file.name}")
         require(all_files.keys() == sources.keys() | {"DEBIAN/control"},
-                "Package contains something besides the two native binaries, branding, and notices.")
+                "Package contains something besides the verified native payload.")
         require(all_files.pop("DEBIAN/control").read_text() == control,
                 "Extracted package metadata does not match the verified inputs.")
         for relative, source in sources.items():
@@ -173,7 +245,7 @@ def main():
     print(f"SHA256 {sha256(args.binary)}  ./{BINARY}")
     print(f"SHA256 {sha256(args.mcp)}  ./{MCP_BINARY}")
     print(f"SHA256 {sha256(args.output)}  {args.output.name}")
-    print(f"Verified native-only payload and explicit system dependencies: {depends}")
+    print(f"Verified native-only payload, pinned service resources, and explicit system dependencies: {depends}")
 
 
 if __name__ == "__main__":

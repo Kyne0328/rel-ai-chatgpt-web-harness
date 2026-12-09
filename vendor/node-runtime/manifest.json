@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "nodeVersion": "26.8.2",
+  "releaseBaseUrl": "https://nodejs.org/dist/v26.8.2/",
+  "targets": {
+    "linux/x64": {
+      "archive": "node-v26.8.2-linux-x64.tar.xz",
+      "archiveSha256": "40e1d3225c1c9ae9a2671c98ecb9857e4d5555026394f348645676798840d5c5",
+      "nodePath": "node-v26.8.2-linux-x64/bin/node",
+      "licensePath": "node-v26.8.2-linux-x64/LICENSE"
+    },
+    "win32/x64": {
+      "archive": "node-v26.8.2-win-x64.zip",
+      "archiveSha256": "cf02f5d0c06c794b84f277177d5cf3743d0924ca49f6641cd435dd7cb6ee9085",
+      "nodePath": "node-v26.8.2-win-x64/node.exe",
+      "licensePath": "node-v26.8.2-win-x64/LICENSE"
+    },
+    "darwin/x64": {
+      "archive": "node-v26.8.2-darwin-x64.tar.gz",
+      "archiveSha256": "adb8feb2d4987df3d72d2ec46f4fc4b58039c859b8c3f0e3cc2d3c6cbaf8629c",
+      "nodePath": "node-v26.8.2-darwin-x64/bin/node",
+      "licensePath": "node-v26.8.2-darwin-x64/LICENSE"
+    },
+    "darwin/arm64": {
+      "archive": "node-v26.8.2-darwin-arm64.tar.gz",
+      "archiveSha256": "974b6d5fb2fc7c33ff2354db0902b4e91c2de01ec8acc6de48e543c97e18c9e1",
+      "nodePath": "node-v26.8.2-darwin-arm64/bin/node",
+      "licensePath": "node-v26.8.2-darwin-arm64/LICENSE"
+    }
+  }
+}

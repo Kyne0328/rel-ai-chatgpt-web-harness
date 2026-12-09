@@ -1,0 +1,803 @@
+//! Owner-side lifecycle for the existing JavaScript HTTP service.
+//!
+//! This module does not implement another transport. A trusted desktop resolver
+//! injects the already-packaged Node executable, the existing
+//! `bin/rel-ai-mcp-http.js` entry point, and their working directory. The
+//! supervisor preserves the service's existing readiness line, authenticates
+//! readiness with the existing loopback `/health` endpoint, and uses a private
+//! parent-control stdin command for graceful stop. No token is copied to argv
+//! or returned to a renderer.
+
+use std::ffi::OsString;
+use std::fs;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{TcpStream, ToSocketAddrs};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+const READY_TIMEOUT: Duration = Duration::from_secs(60);
+const HEALTH_TIMEOUT: Duration = Duration::from_secs(3);
+const STOP_TIMEOUT: Duration = Duration::from_secs(12);
+const STDERR_STOP_TIMEOUT: Duration = Duration::from_millis(500);
+const POLL_INTERVAL: Duration = Duration::from_millis(25);
+const HEALTH_POLL_INTERVAL: Duration = Duration::from_millis(25);
+const READY_PREFIX: &str = "HTTP server listening on http://";
+const LOOPBACK_HOST: &str = "127.0.0.1";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServiceState {
+    Starting,
+    Running,
+    Stopped,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ServiceStatus {
+    pub state: ServiceState,
+    pub port: Option<u16>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ServiceStopResult {
+    pub clean: bool,
+    pub forced: bool,
+    pub orphaned: bool,
+    pub exit_code: Option<i32>,
+    pub signaled: bool,
+}
+
+impl ServiceStopResult {
+    fn clean() -> Self {
+        Self {
+            clean: true,
+            forced: false,
+            orphaned: false,
+            exit_code: None,
+            signaled: false,
+        }
+    }
+
+    fn from_exit(status: Option<ExitStatus>, forced: bool, orphaned: bool) -> Self {
+        let exit_code = status.and_then(|status| status.code());
+        let signaled = status.is_some_and(|status| status.code().is_none());
+        let clean = !forced && !orphaned && status.is_some_and(|status| status.success());
+        Self {
+            clean,
+            forced,
+            orphaned,
+            exit_code,
+            signaled,
+        }
+    }
+}
+
+/// Non-secret launch values supplied by the native owner. The host is always
+/// fixed to loopback; only the existing CLI port option is injectable.
+#[derive(Debug, Clone, Default)]
+pub struct ServiceLaunchOptions {
+    pub port: Option<u16>,
+}
+
+/// An injected package-owned command. There is intentionally no PATH lookup:
+/// the Tauri owner receives these paths from the fixed package resolver.
+#[derive(Debug, Clone)]
+pub struct NodeServiceCommand {
+    executable: PathBuf,
+    entry: PathBuf,
+    cwd: PathBuf,
+}
+
+impl NodeServiceCommand {
+    pub fn from_trusted_paths(
+        executable: impl Into<PathBuf>,
+        entry: impl Into<PathBuf>,
+        cwd: impl Into<PathBuf>,
+    ) -> Result<Self, String> {
+        let executable = trusted_file(executable.into(), true, "Node runtime")?;
+        let entry = trusted_file(entry.into(), false, "HTTP service entry")?;
+        let cwd = trusted_directory(cwd.into(), "HTTP service directory")?;
+        Ok(Self {
+            executable,
+            entry,
+            cwd,
+        })
+    }
+
+    #[cfg(test)]
+    fn command_line(&self) -> (&Path, &Path, &Path) {
+        (&self.executable, &self.entry, &self.cwd)
+    }
+}
+
+pub struct ServiceSupervisor {
+    status: Arc<Mutex<ServiceStatus>>,
+    child: Option<Child>,
+    stdin: Option<ChildStdin>,
+    stderr_reader: Option<JoinHandle<()>>,
+    last_stop: Option<ServiceStopResult>,
+}
+
+impl ServiceSupervisor {
+    pub fn start(
+        command: NodeServiceCommand,
+        config_path: &Path,
+        state_dir: &Path,
+    ) -> Result<Self, String> {
+        Self::start_with_options(
+            command,
+            config_path,
+            state_dir,
+            ServiceLaunchOptions::default(),
+        )
+    }
+
+    /// Start the existing service with owner-supplied non-secret CLI values.
+    /// The Node CLI remains the owner of HTTP/auth behavior.
+    pub fn start_with_options(
+        command: NodeServiceCommand,
+        config_path: &Path,
+        state_dir: &Path,
+        options: ServiceLaunchOptions,
+    ) -> Result<Self, String> {
+        if !config_path.is_absolute() || !state_dir.is_absolute() {
+            return Err("HTTP service configuration and state paths must be absolute".into());
+        }
+        let token = read_saved_auth(state_dir)?;
+        let status = Arc::new(Mutex::new(ServiceStatus {
+            state: ServiceState::Starting,
+            port: None,
+        }));
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let mut launch = Command::new(&command.executable);
+        launch.arg(&command.entry).args(["--host", LOOPBACK_HOST]);
+        if let Some(port) = options.port {
+            launch.args(["--port", &port.to_string()]);
+        }
+        let mut child = launch
+            .arg("--no-profile-write")
+            .current_dir(&command.cwd)
+            .env_clear()
+            .envs(allowlisted_environment())
+            // Credentials remain in the owner-controlled state file; neither
+            // token nor auth-bypass state is ever placed on argv.
+            .env("REL_AI_MCP_CONFIG", config_path)
+            .env("REL_AI_MCP_STATE_DIR", state_dir)
+            .env("REL_AI_MCP_PARENT_CONTROL", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|_| "HTTP service could not start".to_owned())?;
+        let stderr = match child.stderr.take() {
+            Some(stderr) => stderr,
+            None => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("HTTP service stderr is unavailable".to_owned());
+            }
+        };
+        let stderr_reader = thread::Builder::new()
+            .name("relai-http-service-log".into())
+            .spawn(move || read_ready_receipt(stderr, ready_tx))
+            .map_err(|_| {
+                let _ = child.kill();
+                let _ = child.wait();
+                "HTTP service readiness monitor could not start".to_owned()
+            })?;
+        let deadline = Instant::now() + READY_TIMEOUT;
+        let port = loop {
+            if Instant::now() >= deadline {
+                let stdin = child.stdin.take();
+                let mut supervisor = Self {
+                    status,
+                    child: Some(child),
+                    stdin,
+                    stderr_reader: Some(stderr_reader),
+                    last_stop: None,
+                };
+                let _ = supervisor.stop();
+                return Err("HTTP service did not become ready".into());
+            }
+            match ready_rx.recv_timeout(POLL_INTERVAL) {
+                Ok(Some(port)) => break port,
+                Ok(None) | Err(RecvTimeoutError::Timeout) => {
+                    if child.try_wait().ok().flatten().is_some() {
+                        let stdin = child.stdin.take();
+                        let mut supervisor = Self {
+                            status: Arc::clone(&status),
+                            child: Some(child),
+                            stdin,
+                            stderr_reader: Some(stderr_reader),
+                            last_stop: None,
+                        };
+                        let _ = supervisor.stop();
+                        return Err("HTTP service exited before becoming ready".into());
+                    }
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    let stdin = child.stdin.take();
+                    let mut supervisor = Self {
+                        status: Arc::clone(&status),
+                        child: Some(child),
+                        stdin,
+                        stderr_reader: Some(stderr_reader),
+                        last_stop: None,
+                    };
+                    let _ = supervisor.stop();
+                    return Err("HTTP service readiness monitor stopped".into());
+                }
+            }
+        };
+        // A readiness line alone is not proof that this child owns a healthy
+        // listener. Probe the existing authenticated service's public health
+        // endpoint on loopback before exposing Running to the desktop owner.
+        if !health_check(port, &token) {
+            let stdin = child.stdin.take();
+            let mut supervisor = Self {
+                status: Arc::clone(&status),
+                child: Some(child),
+                stdin,
+                stderr_reader: Some(stderr_reader),
+                last_stop: None,
+            };
+            let _ = supervisor.stop();
+            return Err("HTTP service health check failed".into());
+        }
+        let stdin = child.stdin.take();
+        if let Ok(mut current) = status.lock() {
+            current.state = ServiceState::Running;
+            current.port = Some(port);
+        }
+        Ok(Self {
+            status,
+            child: Some(child),
+            stdin,
+            stderr_reader: Some(stderr_reader),
+            last_stop: None,
+        })
+    }
+
+    pub fn status(&self) -> ServiceStatus {
+        self.status
+            .lock()
+            .map(|status| *status)
+            .unwrap_or(ServiceStatus {
+                state: ServiceState::Unavailable,
+                port: None,
+            })
+    }
+
+    /// Ask the existing CLI to perform normal shutdown cleanup. Forced or
+    /// orphaned termination is surfaced as unavailable rather than reported as
+    /// a clean stop.
+    pub fn stop(&mut self) -> ServiceStopResult {
+        if self.child.is_none() {
+            return self.last_stop.unwrap_or_else(ServiceStopResult::clean);
+        }
+        let mut forced = false;
+        let mut orphaned = false;
+        let mut exit_status = None;
+        if let Some(mut stdin) = self.stdin.take() {
+            let _ = stdin.write_all(b"shutdown\n");
+            let _ = stdin.flush();
+        }
+        if let Some(mut child) = self.child.take() {
+            let deadline = Instant::now() + STOP_TIMEOUT;
+            loop {
+                match child.try_wait() {
+                    Ok(Some(status)) => {
+                        exit_status = Some(status);
+                        break;
+                    }
+                    Ok(None) if Instant::now() < deadline => thread::sleep(POLL_INTERVAL),
+                    _ => {
+                        forced = true;
+                        let _ = child.kill();
+                        match child.wait() {
+                            Ok(status) => exit_status = Some(status),
+                            Err(_) => orphaned = true,
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        if !self.join_stderr_reader() {
+            orphaned = true;
+        }
+        if let Ok(mut current) = self.status.lock() {
+            current.state = if forced || orphaned {
+                ServiceState::Unavailable
+            } else {
+                ServiceState::Stopped
+            };
+            if !forced && !orphaned {
+                current.port = None;
+            }
+        }
+        let result = ServiceStopResult::from_exit(exit_status, forced, orphaned);
+        self.last_stop = Some(result);
+        result
+    }
+
+    fn join_stderr_reader(&mut self) -> bool {
+        let Some(reader) = self.stderr_reader.take() else {
+            return true;
+        };
+        let deadline = Instant::now() + STDERR_STOP_TIMEOUT;
+        while !reader.is_finished() && Instant::now() < deadline {
+            thread::sleep(POLL_INTERVAL);
+        }
+        if reader.is_finished() {
+            let _ = reader.join();
+            true
+        } else {
+            // A descendant can inherit stderr after the owned child exits. Do
+            // not wait forever for that unrelated stream; report unclean.
+            false
+        }
+    }
+}
+
+impl Drop for ServiceSupervisor {
+    fn drop(&mut self) {
+        let _ = self.stop();
+    }
+}
+
+fn read_ready_receipt(stderr: impl io::Read, ready: mpsc::Sender<Option<u16>>) {
+    let mut receipt_sent = false;
+    for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+        if receipt_sent {
+            continue;
+        }
+        let Some(port) = parse_ready_receipt(&line) else {
+            continue;
+        };
+        receipt_sent = true;
+        let _ = ready.send(Some(port));
+    }
+    if !receipt_sent {
+        let _ = ready.send(None);
+    }
+}
+
+fn parse_ready_receipt(line: &str) -> Option<u16> {
+    let start = line.find(READY_PREFIX)? + READY_PREFIX.len();
+    let authority = &line[start..].split_whitespace().next()?;
+    authority
+        .rsplit_once(':')?
+        .1
+        .parse()
+        .ok()
+        .filter(|port| *port > 0)
+}
+
+fn allowlisted_environment() -> Vec<(OsString, OsString)> {
+    // Keep the existing stock service allowlist, but never inherit launch
+    // authority (host, port, bearer, auth bypass, isolation or control).
+    const ALLOWED: &[&str] = &[
+        "ALLUSERSPROFILE",
+        "APPDATA",
+        "CI",
+        "COLORTERM",
+        "CommonProgramFiles",
+        "CommonProgramFiles(x86)",
+        "CommonProgramW6432",
+        "ComSpec",
+        "DriverData",
+        "GIT_EXEC_PATH",
+        "HOME",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "LANG",
+        "LC_ALL",
+        "LOCALAPPDATA",
+        "LOGONSERVER",
+        "NUMBER_OF_PROCESSORS",
+        "OS",
+        "PATH",
+        "PATHEXT",
+        "PROCESSOR_ARCHITECTURE",
+        "PROCESSOR_IDENTIFIER",
+        "PROCESSOR_LEVEL",
+        "PROCESSOR_REVISION",
+        "ProgramData",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramW6432",
+        "PSModulePath",
+        "PUBLIC",
+        "SHELL",
+        "SystemDrive",
+        "SystemRoot",
+        "TEMP",
+        "TERM",
+        "TERM_PROGRAM",
+        "TMP",
+        "TMPDIR",
+        "USERDOMAIN",
+        "USERDOMAIN_ROAMINGPROFILE",
+        "USERNAME",
+        "USERPROFILE",
+        "WINDIR",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_CONFIG_DIRS",
+        "XDG_DATA_DIRS",
+        "XDG_RUNTIME_DIR",
+        "DISPLAY",
+        "WAYLAND_DISPLAY",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "LC_CTYPE",
+        "TZ",
+        "REL_AI_MCP_DEBUG",
+        "REL_AI_MCP_GIT",
+        "REL_AI_MCP_MAX_BODY_BYTES",
+        "REL_AI_MCP_MAX_TOOL_RESULT_BYTES",
+        "REL_AI_MCP_MAX_TOOL_RESULT_CHARS",
+        "REL_AI_MCP_MAX_TOOL_TEXT_BYTES",
+        "REL_AI_MCP_TASK_IDLE_MS",
+        "REL_AI_MCP_TRANSPORT_TIMING",
+        "REL_AI_MCP_WORKSPACE_STATE_TTL_MS",
+        "REL_AI_MAINTAINER_USAGE_ENDPOINT",
+        "REL_AI_MAINTAINER_DIAGNOSTICS_ENDPOINT",
+        "REL_AI_OTEL_EXPORTER_OTLP_ENDPOINT",
+        "REL_AI_OTEL_SAMPLE_RATIO",
+        "REL_AI_UI_CHROMIUM_PATH",
+        "REL_AI_ZOEKT_INDEX",
+        "REL_AI_ZOEKT_SEARCH",
+        "npm_execpath",
+    ];
+    std::env::vars_os()
+        .filter(|(key, _)| {
+            let key = key.to_string_lossy();
+            ALLOWED
+                .iter()
+                .any(|allowed| key.eq_ignore_ascii_case(allowed))
+        })
+        .collect()
+}
+
+fn health_check(port: u16, token: &str) -> bool {
+    let deadline = Instant::now() + HEALTH_TIMEOUT;
+    while Instant::now() < deadline {
+        if request_status(port, "/health", None).is_some_and(|status| status == 200)
+            && request_status(port, "/mcp", None).is_some_and(|status| status == 401)
+            && request_status(port, "/mcp", Some(token)).is_some_and(|status| status == 405)
+        {
+            return true;
+        }
+        thread::sleep(HEALTH_POLL_INTERVAL);
+    }
+    false
+}
+
+fn request_status(port: u16, path: &str, token: Option<&str>) -> Option<u16> {
+    let address = (LOOPBACK_HOST, port)
+        .to_socket_addrs()
+        .ok()
+        .and_then(|mut addresses| addresses.next())?;
+    let mut stream = TcpStream::connect_timeout(&address, POLL_INTERVAL * 4).ok()?;
+    let _ = stream.set_read_timeout(Some(POLL_INTERVAL * 4));
+    let authorization = token
+        .map(|token| format!("Authorization: Bearer {token}\r\n"))
+        .unwrap_or_default();
+    let request = format!(
+        "GET {path} HTTP/1.1\r\nHost: {LOOPBACK_HOST}:{port}\r\n{authorization}Connection: close\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes()).ok()?;
+    let mut response = [0_u8; 1024];
+    let size = stream.read(&mut response).ok()?;
+    let status = String::from_utf8_lossy(&response[..size]);
+    status
+        .lines()
+        .next()?
+        .split_whitespace()
+        .nth(1)?
+        .parse()
+        .ok()
+}
+
+fn canonical_matches(path: &Path, canonical: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        fn normalize(path: &Path) -> String {
+            let mut value = path.to_string_lossy().replace('/', "\\");
+            if let Some(rest) = value.strip_prefix(r"\\?\UNC\") {
+                value = format!(r"\\{rest}");
+            } else if let Some(rest) = value.strip_prefix(r"\\?\") {
+                value = rest.to_owned();
+            }
+            value
+                .trim_end_matches(|character| character == '\\' || character == '/')
+                .to_ascii_lowercase()
+        }
+        normalize(path) == normalize(canonical)
+    }
+    #[cfg(not(windows))]
+    {
+        path == canonical
+    }
+}
+
+fn trusted_file(path: PathBuf, executable: bool, label: &str) -> Result<PathBuf, String> {
+    if !path.is_absolute() {
+        return Err(format!("{label} path must be absolute"));
+    }
+    let metadata = fs::symlink_metadata(&path).map_err(|_| format!("{label} is unavailable"))?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return Err(format!("{label} is not a regular file"));
+    }
+    #[cfg(unix)]
+    if executable {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o111 == 0 {
+            return Err(format!("{label} is not executable"));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = executable;
+    let canonical = path
+        .canonicalize()
+        .map_err(|_| format!("{label} is unavailable"))?;
+    if !canonical_matches(&path, &canonical) {
+        return Err(format!("{label} is redirected"));
+    }
+    Ok(path)
+}
+
+fn trusted_directory(path: PathBuf, label: &str) -> Result<PathBuf, String> {
+    if !path.is_absolute() {
+        return Err(format!("{label} path must be absolute"));
+    }
+    let metadata = fs::symlink_metadata(&path).map_err(|_| format!("{label} is unavailable"))?;
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return Err(format!("{label} is not a regular directory"));
+    }
+    let canonical = path
+        .canonicalize()
+        .map_err(|_| format!("{label} is unavailable"))?;
+    if !canonical_matches(&path, &canonical) {
+        return Err(format!("{label} is redirected"));
+    }
+    Ok(path)
+}
+
+/// Require the owner-created bearer token before launching any local listener.
+/// The token is validated in place and never returned, logged or copied to argv.
+pub fn validate_saved_auth(state_dir: &Path) -> Result<(), String> {
+    read_saved_auth(state_dir).map(|_| ())
+}
+
+fn read_saved_auth(state_dir: &Path) -> Result<String, String> {
+    let state_dir = trusted_directory(state_dir.to_path_buf(), "HTTP service state directory")?;
+    let env_file = trusted_file(state_dir.join(".env"), false, "HTTP service credentials")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&env_file)
+            .map_err(|_| "HTTP service credentials are unavailable".to_owned())?
+            .permissions()
+            .mode();
+        if mode & 0o077 != 0 {
+            return Err("HTTP service credentials are too broadly readable".into());
+        }
+    }
+    let contents = fs::read_to_string(env_file)
+        .map_err(|_| "HTTP service credentials are unavailable".to_owned())?;
+    let token = contents.lines().find_map(|line| {
+        let (key, value) = line.split_once('=')?;
+        if key.trim() != "REL_AI_MCP_TOKEN" {
+            return None;
+        }
+        let value = value.trim();
+        let value = value
+            .strip_prefix('"')
+            .and_then(|value| value.strip_suffix('"'))
+            .or_else(|| {
+                value
+                    .strip_prefix('\'')
+                    .and_then(|value| value.strip_suffix('\''))
+            })
+            .unwrap_or(value)
+            .trim();
+        (!value.is_empty()).then_some(value)
+    });
+    token
+        .map(str::to_owned)
+        .ok_or_else(|| "HTTP service bearer credentials are not configured".into())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn injected_command_starts_on_receipt_and_stops_through_parent_control() {
+        use std::net::TcpListener;
+
+        let root = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind((LOOPBACK_HOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let health = thread::spawn(move || {
+            for _ in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0_u8; 512];
+                let size = stream.read(&mut request).unwrap();
+                let request = String::from_utf8_lossy(&request[..size]);
+                let response = if request.starts_with("GET /health ") {
+                    "HTTP/1.1 200 OK"
+                } else if request.starts_with("GET /mcp ")
+                    && request.contains("Authorization: Bearer fixture-token")
+                {
+                    "HTTP/1.1 405 Method Not Allowed"
+                } else {
+                    "HTTP/1.1 401 Unauthorized"
+                };
+                let response =
+                    format!("{response}\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+        });
+        let script = root.path().join("service-fixture.sh");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\n[ -n \"$REL_AI_MCP_STATE_DIR\" ] || exit 41\nprintf '%s\\n' '[rel-ai-mcp] HTTP server listening on http://127.0.0.1:{port}' >&2\nwhile IFS= read -r command; do [ \"$command\" = shutdown ] && exit 0; done\n"
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+        let shell = PathBuf::from("/bin/sh").canonicalize().unwrap();
+        let command = NodeServiceCommand::from_trusted_paths(&shell, &script, root.path()).unwrap();
+        assert_eq!(command.command_line().1, script);
+        let config = root.path().join("config.json");
+        fs::write(&config, b"{}").unwrap();
+        let env_file = root.path().join(".env");
+        fs::write(&env_file, b"REL_AI_MCP_TOKEN=fixture-token\n").unwrap();
+        fs::set_permissions(&env_file, fs::Permissions::from_mode(0o600)).unwrap();
+        let mut service = ServiceSupervisor::start(command, &config, root.path()).unwrap();
+        assert_eq!(
+            service.status(),
+            ServiceStatus {
+                state: ServiceState::Running,
+                port: Some(port)
+            }
+        );
+        let stopped = service.stop();
+        assert!(stopped.clean);
+        assert_eq!(stopped.exit_code, Some(0));
+        assert!(!stopped.signaled);
+        assert_eq!(
+            service.status(),
+            ServiceStatus {
+                state: ServiceState::Stopped,
+                port: None
+            }
+        );
+        health.join().unwrap();
+    }
+
+    #[test]
+    fn auth_gate_rejects_missing_or_world_readable_credentials() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(validate_saved_auth(root.path()).is_err());
+        let env_file = root.path().join(".env");
+        fs::write(&env_file, b"REL_AI_MCP_TOKEN=fixture-token\n").unwrap();
+        fs::set_permissions(&env_file, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(validate_saved_auth(root.path()).is_err());
+        fs::set_permissions(&env_file, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(validate_saved_auth(root.path()).is_ok());
+    }
+
+    #[test]
+    fn nonzero_child_exit_is_not_reported_as_clean() {
+        use std::os::unix::process::ExitStatusExt;
+
+        let result = ServiceStopResult::from_exit(Some(ExitStatus::from_raw(7 << 8)), false, false);
+        assert!(!result.clean);
+        assert_eq!(result.exit_code, Some(7));
+        assert!(!result.signaled);
+    }
+
+    #[test]
+    #[ignore = "requires the exact packaged Node runtime and source CLI"]
+    fn native_owner_supervises_the_real_http_cli_and_releases_its_port() {
+        use std::net::{TcpListener, TcpStream};
+
+        let node = std::env::var_os("RELAI_TEST_NODE")
+            .expect("RELAI_TEST_NODE must name the exact Node runtime for this test");
+        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .unwrap();
+        let entry = repo.join("bin/rel-ai-mcp-http.js");
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("state");
+        fs::create_dir(&state).unwrap();
+        let config = state.join("config.json");
+        fs::write(
+            &config,
+            br#"{"version":7,"stateDir":"state","workspaces":{}}"#,
+        )
+        .unwrap();
+        let env_file = state.join(".env");
+        let token = "real-cli-test-token";
+        fs::write(&env_file, format!("REL_AI_MCP_TOKEN={token}\n")).unwrap();
+        fs::set_permissions(&env_file, fs::Permissions::from_mode(0o600)).unwrap();
+        let command = NodeServiceCommand::from_trusted_paths(node, &entry, &repo).unwrap();
+        let probe = TcpListener::bind((LOOPBACK_HOST, 0)).unwrap();
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+        let started = Instant::now();
+        let mut service = ServiceSupervisor::start_with_options(
+            command,
+            &config,
+            &state,
+            ServiceLaunchOptions { port: Some(port) },
+        )
+        .unwrap();
+        assert_eq!(service.status().port, Some(port));
+        assert_eq!(request_status(port, "/health", None), Some(200));
+        assert_eq!(request_status(port, "/mcp", None), Some(401));
+        assert_eq!(request_status(port, "/mcp", Some(token)), Some(405));
+        let mut response = TcpStream::connect((LOOPBACK_HOST, port)).unwrap();
+        response
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        response
+            .write_all(
+                format!(
+                    "GET /health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        let mut body = String::new();
+        response.read_to_string(&mut body).unwrap();
+        assert!(
+            body.starts_with("HTTP/1.1 200"),
+            "unexpected health response: {body}"
+        );
+        let stopped = service.stop();
+        assert!(stopped.clean);
+        assert_eq!(stopped.exit_code, Some(0));
+        assert!(!stopped.signaled);
+        assert!(
+            started.elapsed() < Duration::from_secs(8),
+            "real HTTP CLI lifecycle exceeded bounded test window"
+        );
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            if TcpStream::connect((LOOPBACK_HOST, port)).is_err() {
+                if let Ok(listener) = std::net::TcpListener::bind((LOOPBACK_HOST, port)) {
+                    drop(listener);
+                    return;
+                }
+            }
+            thread::sleep(POLL_INTERVAL);
+        }
+        panic!("HTTP port {port} was not released after owner shutdown");
+    }
+
+    #[test]
+    fn resolver_rejects_relative_and_redirected_resources() {
+        let root = tempfile::tempdir().unwrap();
+        let node = root.path().join("node");
+        let entry = root.path().join("entry.js");
+        fs::write(&node, b"node").unwrap();
+        fs::write(&entry, b"entry").unwrap();
+        fs::set_permissions(&node, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(NodeServiceCommand::from_trusted_paths("node", &entry, root.path()).is_err());
+        let link = root.path().join("node-link");
+        std::os::unix::fs::symlink(&node, &link).unwrap();
+        assert!(NodeServiceCommand::from_trusted_paths(&link, &entry, root.path()).is_err());
+    }
+}

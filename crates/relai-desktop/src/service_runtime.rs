@@ -1,0 +1,354 @@
+//! Native owner for the existing local HTTP service.
+//!
+//! The package contract is narrow: the trusted resource root contains
+//! `node-runtime/node` (or `node.exe`), `bin/rel-ai-mcp-http.js`, and a
+//! nonempty `relai-service-runtime.json` receipt. No PATH lookup, renderer
+//! path, or Electron utility process is accepted. A missing complete payload is
+//! an unconfigured development build; a partial payload fails closed.
+
+use relai_config_domain::{ConfigLocation, lexical_absolute};
+use relai_mcp::desktop_service::{
+    NodeServiceCommand, ServiceLaunchOptions, ServiceState, ServiceStatus, ServiceStopResult,
+    ServiceSupervisor,
+};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+const NODE_DIRECTORY: &str = "node-runtime";
+const NODE_UNIX: &str = "node";
+const NODE_WINDOWS: &str = "node.exe";
+const HTTP_ENTRY: &str = "bin/rel-ai-mcp-http.js";
+const SERVICE_RECEIPT: &str = "relai-service-runtime.json";
+
+#[cfg(target_os = "linux")]
+const LINUX_RESOURCE_ROOT: &str = "/usr/libexec/relai-mcp-native-cutover/resources";
+
+/// The packagers and the Tauri owner must agree on this exact installed root.
+/// Development builds can skip the native payload, but a release build cannot
+/// quietly reinterpret an unexpected root as a valid installed package.
+pub fn trusted_resource_root(resource_root: &Path) -> Result<PathBuf, String> {
+    if !resource_root.is_absolute() {
+        return Err("native HTTP service resource root must be absolute".into());
+    }
+    #[cfg(target_os = "linux")]
+    if resource_root != Path::new(LINUX_RESOURCE_ROOT) {
+        return Err(format!(
+            "native HTTP service resource root must be {LINUX_RESOURCE_ROOT}"
+        ));
+    }
+    #[cfg(target_os = "macos")]
+    if !resource_root
+        .to_string_lossy()
+        .ends_with("/Rel.AI MCP.app/Contents/Resources")
+    {
+        return Err(
+            "native HTTP service resource root must be Rel.AI MCP.app/Contents/Resources".into(),
+        );
+    }
+    #[cfg(windows)]
+    if !resource_root
+        .file_name()
+        .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case("resources"))
+    {
+        return Err("native HTTP service resource root must be $INSTDIR/resources".into());
+    }
+    Ok(resource_root.to_path_buf())
+}
+
+/// Resolve the root actually populated by the native packagers. Tauri's Linux
+/// default resource directory is not the package worker's `/usr/libexec`
+/// payload, so Linux deliberately uses the explicit packager root instead of
+/// guessing from `resource_dir()`.
+pub fn installed_resource_root(resource_dir: &Path) -> Result<PathBuf, String> {
+    #[cfg(target_os = "linux")]
+    {
+        let expected = PathBuf::from(LINUX_RESOURCE_ROOT);
+        let metadata = fs::symlink_metadata(&expected).map_err(|_| {
+            format!(
+                "native HTTP service resource root is missing: {}",
+                expected.display()
+            )
+        })?;
+        if !metadata.is_dir() || metadata.file_type().is_symlink() {
+            return Err(format!(
+                "native HTTP service resource root is not a regular directory: {}",
+                expected.display()
+            ));
+        }
+        return Ok(expected);
+    }
+    #[cfg(not(target_os = "linux"))]
+    trusted_resource_root(resource_dir)
+}
+
+pub struct ServiceResources {
+    command: NodeServiceCommand,
+    config_path: PathBuf,
+    state_dir: PathBuf,
+    options: ServiceLaunchOptions,
+}
+
+impl ServiceResources {
+    /// Resolve only the fixed package layout. `Ok(None)` is an unpackaged
+    /// development build. Any partial payload is an error, never a PATH or
+    /// Electron fallback.
+    pub fn from_package(
+        resource_root: &Path,
+        source: &ConfigLocation,
+    ) -> Result<Option<Self>, String> {
+        if !resource_root.is_absolute() || !resource_root.exists() {
+            return Ok(None);
+        }
+        let node_root = resource_root.join(NODE_DIRECTORY);
+        let node = node_root.join(if cfg!(windows) {
+            NODE_WINDOWS
+        } else {
+            NODE_UNIX
+        });
+        let entry = resource_root.join(HTTP_ENTRY);
+        let receipt = resource_root.join(SERVICE_RECEIPT);
+        let node_root_present = node_root.exists();
+        let entry_present = entry.exists();
+        let receipt_present = receipt.exists();
+        if !node_root_present && !entry_present && !receipt_present {
+            return Ok(None);
+        }
+        if !node_root_present || !entry_present || !receipt_present {
+            return Err("native HTTP service package payload is incomplete".into());
+        }
+        let receipt_metadata = fs::symlink_metadata(&receipt)
+            .map_err(|_| "native HTTP service package receipt is unavailable".to_owned())?;
+        if !receipt_metadata.is_file() || receipt_metadata.file_type().is_symlink() {
+            return Err("native HTTP service package receipt is not a regular file".into());
+        }
+        if fs::read_to_string(&receipt)
+            .map_err(|_| "native HTTP service package receipt is unavailable".to_owned())?
+            .trim()
+            .is_empty()
+        {
+            return Err("native HTTP service package receipt is empty".into());
+        }
+        let state_dir = source
+            .state_override()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| source.home().join(".rel-ai-mcp"));
+        let state_dir = if state_dir.is_absolute() {
+            lexical_absolute(&state_dir)
+        } else {
+            lexical_absolute(&source.cwd().join(state_dir))
+        };
+        let config_path = source.absolute_path().to_path_buf();
+        let command =
+            NodeServiceCommand::from_trusted_paths(node, entry, resource_root.to_path_buf())?;
+        Ok(Some(Self {
+            command,
+            config_path,
+            state_dir,
+            options: ServiceLaunchOptions::default(),
+        }))
+    }
+
+    /// A first-run installation may have the service payload before the user
+    /// has configured its bearer credentials.  Keep that case on the
+    /// harmless dashboard/setup path; malformed or redirected credential
+    /// locations still fail closed instead of being treated as unconfigured.
+    pub fn authentication_configured(&self) -> Result<bool, String> {
+        match relai_mcp::desktop_service::validate_saved_auth(&self.state_dir) {
+            Ok(()) => Ok(true),
+            Err(error)
+                if error == "HTTP service state directory is unavailable"
+                    || error == "HTTP service credentials are unavailable"
+                    || error == "HTTP service bearer credentials are not configured" =>
+            {
+                Ok(false)
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
+pub struct NativeServiceOwner {
+    active: Mutex<Option<ServiceSupervisor>>,
+}
+
+impl NativeServiceOwner {
+    pub const fn new() -> Self {
+        Self {
+            active: Mutex::new(None),
+        }
+    }
+
+    pub fn start(&self, resources: ServiceResources) -> Result<ServiceStatus, String> {
+        let mut active = self
+            .active
+            .lock()
+            .map_err(|_| "native HTTP service owner is unavailable".to_owned())?;
+        if let Some(current) = active.as_ref() {
+            let status = current.status();
+            if status.state == ServiceState::Running {
+                return Ok(status);
+            }
+            if status.state == ServiceState::Unavailable {
+                return Err(
+                    "previous native HTTP service is unavailable after an unclean stop".into(),
+                );
+            }
+        }
+        if let Some(mut current) = active.take() {
+            let stopped = current.stop();
+            if !stopped.clean {
+                return Err("previous native HTTP service did not stop cleanly".into());
+            }
+        }
+        let supervisor = ServiceSupervisor::start_with_options(
+            resources.command,
+            &resources.config_path,
+            &resources.state_dir,
+            resources.options,
+        )?;
+        let status = supervisor.status();
+        *active = Some(supervisor);
+        Ok(status)
+    }
+
+    pub fn stop(&self) -> ServiceStopResult {
+        let Ok(mut active) = self.active.lock() else {
+            return ServiceStopResult {
+                clean: false,
+                forced: false,
+                orphaned: true,
+                exit_code: None,
+                signaled: false,
+            };
+        };
+        active
+            .take()
+            .map(|mut service| service.stop())
+            .unwrap_or(ServiceStopResult {
+                clean: true,
+                forced: false,
+                orphaned: false,
+                exit_code: None,
+                signaled: false,
+            })
+    }
+
+    pub fn status(&self) -> ServiceStatus {
+        self.active
+            .lock()
+            .ok()
+            .and_then(|active| active.as_ref().map(ServiceSupervisor::status))
+            .unwrap_or(ServiceStatus {
+                state: ServiceState::Unavailable,
+                port: None,
+            })
+    }
+}
+
+impl Default for NativeServiceOwner {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for NativeServiceOwner {
+    fn drop(&mut self) {
+        if let Ok(mut active) = self.active.lock() {
+            if let Some(mut service) = active.take() {
+                let _ = service.stop();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsString;
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn exact_payload_is_required_without_path_fallback() {
+        let root = tempfile::tempdir().unwrap();
+        let source = ConfigLocation::from_parts(
+            root.path().to_path_buf(),
+            root.path().to_path_buf(),
+            Some(OsString::from("config.json")),
+            None,
+        )
+        .unwrap();
+        assert!(
+            ServiceResources::from_package(root.path(), &source)
+                .unwrap()
+                .is_none()
+        );
+        fs::create_dir(root.path().join(NODE_DIRECTORY)).unwrap();
+        assert!(ServiceResources::from_package(root.path(), &source).is_err());
+        let node_name = if cfg!(windows) {
+            NODE_WINDOWS
+        } else {
+            NODE_UNIX
+        };
+        let node_path = root.path().join(NODE_DIRECTORY).join(node_name);
+        fs::write(&node_path, b"node").unwrap();
+        #[cfg(unix)]
+        fs::set_permissions(&node_path, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::create_dir(root.path().join("bin")).unwrap();
+        fs::write(root.path().join(HTTP_ENTRY), b"entry").unwrap();
+        fs::write(root.path().join(SERVICE_RECEIPT), b"{}\n").unwrap();
+        let resources = ServiceResources::from_package(root.path(), &source)
+            .unwrap()
+            .expect("complete package payload must resolve");
+        assert!(!resources.authentication_configured().unwrap());
+    }
+
+    #[test]
+    #[ignore = "requires the exact staged native package resource root"]
+    fn native_tauri_owner_runs_and_stops_the_staged_http_cli() {
+        use std::net::TcpListener;
+
+        let package = std::env::var_os("RELAI_TEST_PACKAGE_ROOT")
+            .expect("RELAI_TEST_PACKAGE_ROOT must name an installed native resource root");
+        let package =
+            trusted_resource_root(&PathBuf::from(package).canonicalize().unwrap()).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("state");
+        fs::create_dir(&state).unwrap();
+        let config = state.join("config.json");
+        fs::write(
+            &config,
+            br#"{"version":7,"stateDir":"state","workspaces":{}}"#,
+        )
+        .unwrap();
+        let env_file = state.join(".env");
+        fs::write(&env_file, b"REL_AI_MCP_TOKEN=staged-owner-test-token\n").unwrap();
+        #[cfg(unix)]
+        fs::set_permissions(&env_file, fs::Permissions::from_mode(0o600)).unwrap();
+        let source = ConfigLocation::from_parts(
+            state.clone(),
+            state.clone(),
+            Some(config.clone().into_os_string()),
+            Some(state.clone().into_os_string()),
+        )
+        .unwrap();
+        let mut resources = ServiceResources::from_package(&package, &source)
+            .unwrap()
+            .expect("staged package payload must resolve");
+        let probe = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        resources.options.port = Some(probe.local_addr().unwrap().port());
+        drop(probe);
+        let owner = NativeServiceOwner::new();
+        let status = owner.start(resources).unwrap();
+        let port = status
+            .port
+            .expect("owner must report the bound service port");
+        let stopped = owner.stop();
+        assert!(
+            stopped.clean,
+            "staged service stop was not clean: {stopped:?}"
+        );
+        assert!(TcpListener::bind(("127.0.0.1", port)).is_ok());
+    }
+}

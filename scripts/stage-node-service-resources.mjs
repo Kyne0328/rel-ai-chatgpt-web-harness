@@ -1,0 +1,331 @@
+import { createHash } from 'node:crypto';
+import { existsSync, lstatSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { chmod, cp, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { dirname, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { stagePinnedNode, targetKey } from './node-runtime-utils.mjs';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const manifest = JSON.parse(readFileSync(join(root, 'vendor/node-runtime/service-resources.json'), 'utf8'));
+
+function fail(message) {
+  throw new Error(`[service-resources] ${message}`);
+}
+
+function parseArgs() {
+  const args = new Map();
+  for (let i = 2; i < process.argv.length; i += 1) {
+    const key = process.argv[i];
+    if (!key.startsWith('--')) fail(`unexpected argument ${key}`);
+    args.set(key.slice(2), process.argv[i + 1] ?? true);
+    if (process.argv[i + 1] && !process.argv[i + 1].startsWith('--')) i += 1;
+  }
+  const platform = args.get('platform') || process.platform;
+  const arch = args.get('arch') || (process.arch === 'arm64' ? 'arm64' : 'x64');
+  targetKey(platform, arch);
+  const destination = args.get('destination');
+  if (!destination || typeof destination !== 'string') fail('use --destination <directory>');
+  return { platform, arch, destination: resolve(destination) };
+}
+
+function sha256(path) {
+  return createHash('sha256').update(readFileSync(path)).digest('hex');
+}
+
+function isSymlink(path) {
+  try { return lstatSync(path).isSymbolicLink(); } catch { return false; }
+}
+
+function omitted(path, { omitTypes = true } = {}) {
+  const normalized = path.replaceAll('\\', '/');
+  return normalized.endsWith('.map') || (omitTypes && (normalized.endsWith('.ts') || normalized.endsWith('.cts') || normalized.endsWith('.mts'))) ||
+    /(^|\/)\.?tests?(\/|$)/.test(normalized) || /(^|\/)\.bin(\/|$)/.test(normalized);
+}
+
+function omittedResource(path, options) {
+  const normalized = path.replaceAll('\\', '/');
+  return omitted(normalized, options) || manifest.omitResourcePaths.some(prefix =>
+    normalized === prefix || normalized.startsWith(`${prefix}/`));
+}
+
+function omittedPackageResource(path, { packageName, platform, arch } = {}) {
+  const normalized = path.replaceAll('\\', '/');
+  if (packageName !== 'node-pty') return false;
+  const prebuildMarker = normalized.indexOf('prebuilds/');
+  if (prebuildMarker < 0) return false;
+  const prebuildPath = normalized.slice(prebuildMarker);
+  const targetPrefix = platform === 'win32'
+    ? `prebuilds/win32-${arch}/`
+    : platform === 'darwin'
+      ? `prebuilds/darwin-${arch}/`
+      : null;
+  // Linux node-pty is compiled from the pinned source by the packaging job;
+  // macOS and Windows use only their matching upstream prebuild directory.
+  return !targetPrefix || !prebuildPath.startsWith(targetPrefix);
+}
+
+function targetNativePackage(name, platform, arch) {
+  const platformName = platform === 'darwin' ? 'darwin' : platform;
+  const archName = arch === 'x64' ? 'x64' : arch;
+  if (name.startsWith('@computer-use/libnut-')) {
+    return name.endsWith(`-${platformName}`);
+  }
+  if (name.startsWith('@img/sharp-') || name.startsWith('@img/sharp-libvips-')) {
+    return name.includes(`-${platformName}-${archName}`);
+  }
+  return true;
+}
+
+async function copyFile(source, destination) {
+  await mkdir(dirname(destination), { recursive: true });
+  await cp(source, destination, { force: true });
+  const mode = statSync(source).mode & 0o777;
+  await chmod(destination, mode || 0o644);
+}
+
+async function copyTree(source, destination, {
+  prefix = '',
+  platform,
+  arch,
+  omitTypes = true,
+  skipNestedModules = false,
+  packageName = null
+} = {}) {
+  const info = lstatSync(source);
+  if (info.isSymbolicLink()) fail(`symlink is not permitted in resource input: ${source}`);
+  if (info.isFile()) {
+    if (!omittedResource(prefix, { omitTypes })) await copyFile(source, destination);
+    return;
+  }
+  if (!info.isDirectory()) fail(`special file is not permitted in resource input: ${source}`);
+  await mkdir(destination, { recursive: true });
+  for (const name of (await readdir(source)).sort()) {
+    const childPrefix = prefix ? `${prefix}/${name}` : name;
+    // A package's nested node_modules is not part of the package's own file
+    // set. Copying it here would silently bypass the explicit dependency
+    // closure below, including its lock/target-native filtering. Nested
+    // packages are reached and staged separately through their manifests.
+    if (skipNestedModules && name === 'node_modules') continue;
+    if (omittedResource(childPrefix, { omitTypes }) ||
+        omittedPackageResource(childPrefix, { packageName, platform, arch })) continue;
+    const child = join(source, name);
+    if (isSymlink(child)) {
+      // npm uses .bin symlinks for command aliases. They are not needed by the
+      // service and retaining them would make the installed resource tree
+      // depend on a host workspace.
+      if (childPrefix.includes('/.bin/') || childPrefix.startsWith('.bin/')) continue;
+      fail(`symlink is not permitted in resource input: ${child}`);
+    }
+    await copyTree(child, join(destination, name), {
+      prefix: childPrefix,
+      platform,
+      arch,
+      omitTypes,
+      skipNestedModules,
+      packageName
+    });
+  }
+}
+
+function packageJson(path) {
+  try { return JSON.parse(readFileSync(join(path, 'package.json'), 'utf8')); } catch { return null; }
+}
+
+function locatePackage(name, start) {
+  let current = resolve(start);
+  while (true) {
+    const candidate = join(current, 'node_modules', name);
+    if (existsSync(join(candidate, 'package.json'))) return candidate;
+    const parent = dirname(current);
+    if (parent === current) return null;
+    current = parent;
+  }
+}
+
+function packageRelativePath(path) {
+  const value = relative(root, path).replaceAll(sep, '/');
+  if (!value || value.startsWith('../')) fail(`dependency resolved outside repository: ${path}`);
+  return value;
+}
+
+function dependencyNames(data) {
+  return [
+    ...Object.keys(data.dependencies || {}).map(name => ({ name, optional: false })),
+    ...Object.keys(data.optionalDependencies || {}).map(name => ({ name, optional: true })),
+    ...Object.keys(data.peerDependencies || {}).map(name => ({ name, optional: true }))
+  ];
+}
+
+async function stageDependencies(destination, platform, arch) {
+  const sourceRoot = join(root, 'node_modules');
+  if (!existsSync(sourceRoot)) fail('node_modules is absent; install the locked root dependencies before staging');
+  const packageRoot = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+  const queue = dependencyNames(packageRoot).map(item => ({ ...item, start: root }));
+  const visited = new Set();
+  const copied = new Set();
+  while (queue.length) {
+    const item = queue.shift();
+    const packagePath = locatePackage(item.name, item.start);
+    if (!packagePath) {
+      if (item.optional) continue;
+      fail(`locked production dependency is not installed: ${item.name}`);
+    }
+    const packageManifest = packageJson(packagePath);
+    if (!packageManifest || packageManifest.name === 'electron' || packageManifest.name?.startsWith('@electron/')) {
+      fail(`forbidden Electron package resolved in production dependency closure: ${item.name}`);
+    }
+    if (!targetNativePackage(item.name, platform, arch)) continue;
+    const logicalPath = packageRelativePath(packagePath);
+    const visitKey = `${logicalPath}:${packageManifest.version || ''}`;
+    if (visited.has(visitKey)) continue;
+    visited.add(visitKey);
+    const destinationPath = join(destination, logicalPath);
+    if (item.name === '7zip-bin') {
+      const files = ['package.json', 'index.js', 'index.d.ts', 'LICENSE.txt', '7x.sh'];
+      for (const file of files) {
+        if (existsSync(join(packagePath, file))) await copyFile(join(packagePath, file), join(destinationPath, file));
+      }
+      const targetDir = platform === 'win32' ? 'win' : platform === 'darwin' ? 'mac' : 'linux';
+      const targetBinary = platform === 'win32' ? '7za.exe' : '7za';
+      const targetBinaryPath = join(packagePath, targetDir, arch, targetBinary);
+      if (!existsSync(targetBinaryPath)) fail(`target 7zip binary is missing: ${targetDir}/${arch}/${targetBinary}`);
+      await copyFile(targetBinaryPath, join(destinationPath, targetDir, arch, targetBinary));
+    } else {
+      await copyTree(packagePath, destinationPath, {
+        prefix: logicalPath,
+        platform,
+        arch,
+        skipNestedModules: true,
+        packageName: item.name
+      });
+    }
+    if (copied.has(logicalPath)) continue;
+    copied.add(logicalPath);
+    for (const dependency of dependencyNames(packageManifest)) {
+      queue.push({ ...dependency, start: packagePath });
+    }
+  }
+}
+
+async function listFiles(directory) {
+  const result = [];
+  async function walk(current) {
+    for (const name of (await readdir(current)).sort()) {
+      const path = join(current, name);
+      const info = lstatSync(path);
+      if (info.isSymbolicLink()) fail(`staged resource contains symlink: ${path}`);
+      if (info.isDirectory()) await walk(path);
+      else if (info.isFile()) result.push(relative(directory, path).replaceAll(sep, '/'));
+      else fail(`staged resource contains special file: ${path}`);
+    }
+  }
+  await walk(directory);
+  return result;
+}
+
+function forbiddenImport(text) {
+  return /(?:from\s*|require\s*\(|import\s*\()\s*["'](?:electron|@electron)(?:["'/])/.test(text);
+}
+
+async function scanForElectron(destination, files) {
+  const offenders = [];
+  for (const file of files) {
+    // Playwright's in-process bundle contains an optional Electron protocol
+    // surface even when only chromium is imported. The native service uses
+    // chromium, and the separate Electron loader is excluded above. Keep the
+    // upstream bundle intact rather than editing vendor code, but reject every
+    // actual Electron package/import outside this known inert bundle.
+    if (file === 'node_modules/playwright-core/lib/coreBundle.js') continue;
+    if (!/\.(?:cjs|js|mjs|cts|mts|ts)$/.test(file) || file === 'package-lock.json' || omittedResource(file, { omitTypes: false })) continue;
+    const text = await readFile(join(destination, file), 'utf8');
+    if (forbiddenImport(text)) offenders.push(file);
+  }
+  if (offenders.length) fail(`Electron imports remain in staged service: ${offenders.join(', ')}`);
+}
+
+function nodePtyArtifact(platform, arch) {
+  if (platform === 'linux') return 'node_modules/node-pty/build/Release/pty.node';
+  const target = platform === 'win32' ? `win32-${arch}` : `darwin-${arch}`;
+  return `node_modules/node-pty/prebuilds/${target}/pty.node`;
+}
+
+function verifyNativeDependencyPaths(files, platform, arch) {
+  const artifact = nodePtyArtifact(platform, arch);
+  if (!files.includes(artifact)) fail(`pinned node-pty native artifact is missing: ${artifact}`);
+  const prebuilds = files.filter(file => file.startsWith('node_modules/node-pty/prebuilds/'));
+  if (platform === 'linux' && prebuilds.length) fail('non-target node-pty prebuilds are present in the Linux closure');
+  if (platform !== 'linux') {
+    const targetPrefix = artifact.slice(0, artifact.lastIndexOf('/') + 1);
+    if (prebuilds.some(file => !file.startsWith(targetPrefix))) fail('non-target node-pty prebuilds are present');
+  }
+}
+
+async function main() {
+  const { platform, arch, destination } = parseArgs();
+  if (existsSync(destination) && readdirSync(destination).length) fail(`destination must be absent or empty: ${destination}`);
+  await mkdir(destination, { recursive: true });
+  const node = join(destination, manifest.nodeExecutable);
+  const nodeReceipt = await stagePinnedNode(node, platform, arch, {
+    licenseDestination: join(destination, manifest.nodeLicense)
+  });
+  for (const file of manifest.topLevelFiles) {
+    const source = join(root, file);
+    if (!existsSync(source)) fail(`required service file is missing: ${file}`);
+    await copyFile(source, join(destination, file));
+  }
+  const serviceSource = join(root, manifest.serviceEntry);
+  await copyFile(serviceSource, join(destination, manifest.serviceEntry));
+  for (const directory of manifest.topLevelDirectories) {
+    const source = join(root, directory);
+    if (!existsSync(source)) fail(`required service directory is missing: ${directory}`);
+    await copyTree(source, join(destination, directory), { platform, arch, omitTypes: false });
+  }
+  const treeSource = join(root, manifest.vendorTreeSitter.source);
+  for (const file of [manifest.vendorTreeSitter.include[0]]) {
+    await copyFile(join(treeSource, file), join(destination, manifest.vendorTreeSitter.source, file));
+  }
+  for (const file of (await listFiles(treeSource)).filter(item => item.endsWith('.wasm'))) {
+    await copyFile(join(treeSource, file), join(destination, manifest.vendorTreeSitter.source, file));
+  }
+  await stageDependencies(destination, platform, arch);
+  const files = await listFiles(destination);
+  await scanForElectron(destination, files);
+  for (const file of files) {
+    if (manifest.forbiddenResourcePaths.some(forbidden => file === forbidden || file.startsWith(`${forbidden}/`))) {
+      fail(`forbidden resource path is present: ${file}`);
+    }
+    if (manifest.omitResourcePaths.some(omittedPath => file === omittedPath || file.startsWith(`${omittedPath}/`))) {
+      fail(`omitted resource path is present: ${file}`);
+    }
+  }
+  verifyNativeDependencyPaths(files, platform, arch);
+  const nativePtyPath = nodePtyArtifact(platform, arch);
+  const lockPath = join(destination, manifest.dependencyLock);
+  const receipt = {
+    schemaVersion: 1,
+    packageIdentity: manifest.packageIdentity,
+    platform,
+    arch,
+    node: { path: manifest.nodeExecutable, license: manifest.nodeLicense, version: nodeReceipt.nodeVersion, archive: nodeReceipt.archive, archiveSha256: nodeReceipt.archiveSha256 },
+    serviceEntry: manifest.serviceEntry,
+    dependencyLock: { path: manifest.dependencyLock, sha256: sha256(lockPath) },
+    sourceManifestSha256: sha256(join(root, 'vendor/node-runtime/service-resources.json')),
+    electronImports: [],
+    nativeDependencies: [{
+      package: 'node-pty',
+      path: nativePtyPath,
+      bytes: statSync(join(destination, nativePtyPath)).size,
+      sha256: sha256(join(destination, nativePtyPath))
+    }],
+    files: files.filter(file => file !== 'relai-service-runtime.json').map(file => ({
+      path: file,
+      bytes: statSync(join(destination, file)).size,
+      sha256: sha256(join(destination, file)),
+      executable: Boolean(statSync(join(destination, file)).mode & 0o111)
+    }))
+  };
+  await writeFile(join(destination, 'relai-service-runtime.json'), `${JSON.stringify(receipt, null, 2)}\n`, 'utf8');
+  console.log(`RELAI_NODE_SERVICE_STAGED platform=${platform} arch=${arch} files=${receipt.files.length} bytes=${receipt.files.reduce((sum, item) => sum + item.bytes, 0)}`);
+}
+
+await main();
