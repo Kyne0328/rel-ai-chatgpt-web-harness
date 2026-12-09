@@ -3,11 +3,11 @@
 import { createDashboardWindowSession } from "./dashboard-window-session.js";
 import { fileURLToPath, URL } from 'node:url';
 import { normalizeRouteHash, planDashboardNavigation, safeOrigin, safeUrl, validateConnection } from './dashboard-window-navigation.js';
-import { DASHBOARD_WINDOW_LIMITS, dashboardWindowState, restoreDashboardBounds } from './dashboard-window-bounds.js';
 import { localWindowWebPreferences } from './window-security.js';
 import { STARTUP_BACKGROUND_COLOR } from './startup-background.js';
 
 const dashboardPreloadPath = fileURLToPath(new URL('./preload.cjs', import.meta.url));
+const DASHBOARD_WINDOW_LIMITS = Object.freeze({ minWidth: 900, minHeight: 600 });
 // The page load event precedes the first React route's commit.
 // Wait for actual route content rather than revealing its loading skeleton.
 const DASHBOARD_READY_SCRIPT = `new Promise((resolve, reject) => {
@@ -331,15 +331,16 @@ function createDashboardWindowManager(deps) {
   function queuePersist(revision) {
     const win = getWindow();
     if (!win || typeof win.getBounds !== 'function') return persistTail;
-    const bounds = dashboardWindowState(win, screen);
+    const raw = readNormalBounds(win);
+    const area = resolveWorkArea(screen, raw);
     // Never overlap native replacements; capture normal bounds before destruction.
     // Superseded/identical events need no process and a final close waits for its save.
     persistTail = persistTail.then(async () => {
-      if (revision !== persistRevision || (lastPersisted &&
-        ['x', 'y', 'width', 'height'].every(key => bounds[key] === lastPersisted[key]))) return;
+      if (revision !== persistRevision) return;
       try {
-        await windowSession.save(bounds);
-        lastPersisted = bounds;
+        if (lastPersisted &&
+          ['x', 'y', 'width', 'height'].every(key => raw[key] === lastPersisted[key])) return;
+        lastPersisted = await windowSession.save(area, raw);
       } catch { /* An unavailable profile must not prevent the dashboard from closing. */ }
     });
     return persistTail;
@@ -354,8 +355,41 @@ function createDashboardWindowManager(deps) {
   async function readBounds() {
     let saved = null;
     try { saved = await windowSession.read(); } catch { /* No usable saved bounds. */ }
+    const area = resolveWorkArea(screen, saved || {});
+    const bounds = await windowSession.place(area, saved);
     lastPersisted = saved;
-    return restoreDashboardBounds(saved, screen);
+    return bounds;
+  }
+
+  function readNormalBounds(win) {
+    if (!win) return {};
+    try {
+      if (typeof win.getNormalBounds === 'function') return win.getNormalBounds();
+    } catch { /* fall back to current bounds */ }
+    return typeof win.getBounds === 'function' ? win.getBounds() : {};
+  }
+
+  function resolveWorkArea(screenApi, bounds) {
+    let display = null;
+    try {
+      if (screenApi && typeof screenApi.getDisplayMatching === 'function' && hasPosition(bounds)) {
+        display = screenApi.getDisplayMatching(bounds);
+      }
+      if (!display && screenApi && typeof screenApi.getPrimaryDisplay === 'function') display = screenApi.getPrimaryDisplay();
+    } catch { /* use a fixed fallback work area */ }
+    const area = display?.workArea;
+    if (area && positive(area.width) && positive(area.height)) return area;
+    const size = display?.workAreaSize;
+    if (size && positive(size.width) && positive(size.height)) return { x: 0, y: 0, width: Number(size.width), height: Number(size.height) };
+    return { x: 0, y: 0, width: 1440, height: 900 };
+  }
+
+  function hasPosition(value) {
+    return Number.isFinite(Number(value?.x)) && Number.isFinite(Number(value?.y));
+  }
+
+  function positive(value) {
+    return Number.isFinite(Number(value)) && Number(value) > 0;
   }
 
   function getState() {
