@@ -24,6 +24,17 @@ const updateStatusHelper = read('electron/update-status-helper.js');
 const desktopLocalData = read('electron/desktop-local-data.js');
 const toolHandlers = read('src/tools/handlers.js');
 const dashboardJs = read('public/dashboard.js');
+const { nativeDefaultLaunchRoute } = await import('../src/ui/native-launch-route.js');
+assert.equal(await nativeDefaultLaunchRoute({ readConnectionServiceStatus: async () => ({ state: 'stopped' }) }), '#home');
+for (const state of ['running', 'starting', 'unavailable', 'unsupported', 'unexpected']) {
+  assert.equal(await nativeDefaultLaunchRoute({ readConnectionServiceStatus: async () => ({ state }) }), '#workspaces');
+}
+assert.equal(await nativeDefaultLaunchRoute(undefined), '#workspaces');
+assert.equal(await nativeDefaultLaunchRoute({ readConnectionServiceStatus: () => { throw new Error('fixture'); } }), '#workspaces');
+assert.equal(await nativeDefaultLaunchRoute({ readConnectionServiceStatus: () => new Promise(() => {}) }, 5), '#workspaces');
+assert.match(dashboardJs, /if \(!location\.hash\) \{\s*const initialRoute = await nativeDefaultLaunchRoute\(window\.relaiNative\);\s*if \(!location\.hash\)/,
+  'native launch must preserve a manually selected or late-bound route');
+
 const onboardingUi = read('src/ui/features/onboarding/index.js');
 const homeReact = read('src/ui/features/home/react.js');
 const workspacesModals = read('src/ui/features/workspaces/react-modals.js');

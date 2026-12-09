@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "outputs": {
-    "dashboard-app.js": "22731c13b30b1c53eb394220d0b0c933da7a255a86ae24e96fd72ecc068ecd68",
+    "dashboard-app.js": "c25ba09af9e7ce962afbb5492ebb8f0d94bf4260e74804bfc344c94ef9d695d3",
     "dashboard-chunks/activity-event-0YWs55Lf.js": "7283249591be0fbadd7b8f65c6c4316df847eec38db427a7c837271526dbbfbc",
     "dashboard-chunks/api-6QGJmvGR.js": "b5dce69cd917bc354665711a6fd59f1eb46bbe2bcde3718576368393271a1535",
     "dashboard-chunks/charts-CoaZszkE.js": "9879b3e831cac0ec346d93d7205ca9a593c99a5d47a17ddbce57e33f40e56370",

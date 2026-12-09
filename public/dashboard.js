@@ -8,6 +8,7 @@ import { normalizeRouteKey } from './ui/route-policy.js';
 import { closeDrawer } from './ui/components/drawer.js';
 import { createDashboardClock } from './ui/clock.js';
 import { syncDesktopSetupState } from './ui/features/onboarding/index.js';
+import { nativeDefaultLaunchRoute } from './ui/native-launch-route.js';
 
 initUiPreferences();
 
@@ -70,9 +71,13 @@ function ensureDashboardRoot() {
 
 async function boot() {
   if (nativeReadOnly) {
-    // The native host has no HTTP service, Electron preload or event stream.
-    // Never fall through to the web bootstrap, even if the native bridge fails.
-    if (!location.hash) history.replaceState(null, '', location.pathname + location.search + '#workspaces');
+    // The native dashboard uses only its local bridge, not the web dashboard
+    // bootstrap or Electron preload. Preserve explicit navigation and show a
+    // fresh setup on Overview, where the local-service action is available.
+    if (!location.hash) {
+      const initialRoute = await nativeDefaultLaunchRoute(window.relaiNative);
+      if (!location.hash) history.replaceState(null, '', location.pathname + location.search + initialRoute);
+    }
     initStore({});
     setShellConnectionOverride({ label: 'Read-only', tone: 'neutral' });
     mountReactFoundation(ensureDashboardRoot(), { getSnapshot: getStore, subscribe: subscribeStore }, { nativeReadOnly });
