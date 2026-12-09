@@ -8,12 +8,12 @@ publish = false
 description = "Rel.AI MCP native desktop application"
 
 [features]
-default = ["custom-protocol"]
+default = ["custom-protocol", "windows-primary-credential"]
 custom-protocol = ["tauri/custom-protocol"]
 # Dedicated CI build. Refuses to launch without an explicit isolated fixture.
 desktop-smoke = ["dep:serde_json", "relai-mcp/desktop-credential-owner"]
 desktop-lifecycle-smoke = ["desktop-smoke"]
-# Candidate-only. No default, renderer or public MCP API is added.
+# Native Windows ownership for the primary runtime key. No renderer or public MCP API is added.
 windows-primary-credential = ["relai-mcp/desktop-credential-owner", "dep:windows-sys", "dep:zeroize"]
 
 [dependencies]
