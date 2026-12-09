@@ -414,7 +414,6 @@ async function verifyServiceNativeRequestLifecycle() {
   };
   globalThis.__relaiNativeRequestModules = {
     'src/httpServer.ts': { startHttpServer: options => { serverOptions = options; return server; } },
-    'src/core/desktopProjectFolder.js': { readDesktopProjectFileAccess: () => ({state:'on'}), openDesktopProjectFolder: alias => ({ state:alias === 'fixture' ? 'opened' : 'notFound' }) },
     'src/toolActivity.js': { getToolActivity: () => ({}), onToolActivity: () => () => {} },
     'src/desktopManager.ts': { configureDesktopNativeBridge() {} },
     'src/browser/nativeBridge.ts': { configureBrowserNativeBridge: operation => { browserOperation = operation; } },
@@ -442,8 +441,19 @@ async function verifyServiceNativeRequestLifecycle() {
     send('start', 'start-native-test');
     await yieldTurn();
     assert.ok(serverOptions, 'the production service must install its native callbacks on HTTP startup');
-    assert.deepEqual(await serverOptions.openProjectFolder('fixture'), { state:'opened' });
-    assert.deepEqual(await serverOptions.getProjectFileAccess(), { state:'on' });
+
+    const projectOpen = serverOptions.openProjectFolder('fixture');
+    const projectOpenRequest = messages.at(-1);
+    assert.equal(projectOpenRequest.method, 'openProjectFolder');
+    assert.deepEqual(projectOpenRequest.payload, { alias:'fixture' });
+    parentPort.emit('message', { data: { type:'native-response', id:projectOpenRequest.id, ok:true, result:{ state:'opened' } } });
+    assert.deepEqual(await projectOpen, { state:'opened' });
+
+    const fileAccess = serverOptions.getProjectFileAccess();
+    const fileAccessRequest = messages.at(-1);
+    assert.equal(fileAccessRequest.method, 'projectFileAccess');
+    parentPort.emit('message', { data: { type:'native-response', id:fileAccessRequest.id, ok:true, result:{ state:'on' } } });
+    assert.deepEqual(await fileAccess, { state:'on' });
     assert.equal(Object.hasOwn(serverOptions, 'openFolder'), false);
     parentPort.emit('message', { data: { type: 'context', context: { tunnelConnections: [
       { tunnelId: 'tunnel_accountA12345', enabled: true }, { tunnelId: 'tunnel_accountB12345', enabled: false }
