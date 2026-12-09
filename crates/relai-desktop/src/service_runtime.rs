@@ -39,6 +39,8 @@ const LOCAL_SETUP_RECOVERY: &str = "Native local setup was not completed; existi
 
 #[cfg(target_os = "linux")]
 const LINUX_RESOURCE_ROOT: &str = "/usr/libexec/relai-mcp-native-cutover/resources";
+#[cfg(target_os = "linux")]
+const LINUX_RELEASE_RESOURCE_ROOT: &str = "/usr/libexec/rel-ai-mcp-launcher/resources";
 
 /// The packagers and the Tauri owner must agree on this exact installed root.
 /// Development builds can skip the native payload, but a release build cannot
@@ -48,10 +50,10 @@ pub fn trusted_resource_root(resource_root: &Path) -> Result<PathBuf, String> {
         return Err("native HTTP service resource root must be absolute".into());
     }
     #[cfg(target_os = "linux")]
-    if resource_root != Path::new(LINUX_RESOURCE_ROOT) {
-        return Err(format!(
-            "native HTTP service resource root must be {LINUX_RESOURCE_ROOT}"
-        ));
+    if resource_root != Path::new(LINUX_RESOURCE_ROOT)
+        && resource_root != Path::new(LINUX_RELEASE_RESOURCE_ROOT)
+    {
+        return Err("native HTTP service resource root is not an installed Debian path".into());
     }
     #[cfg(target_os = "macos")]
     if !resource_root
@@ -72,31 +74,37 @@ pub fn trusted_resource_root(resource_root: &Path) -> Result<PathBuf, String> {
     Ok(resource_root.to_path_buf())
 }
 
-/// Resolve the root actually populated by the native packagers. Tauri's Linux
-/// default resource directory is not the package worker's `/usr/libexec`
-/// payload, so Linux deliberately uses the explicit packager root instead of
-/// guessing from `resource_dir()`.
+/// Bind each Linux /usr/bin entry point to its fixed package-owned payload.
+/// The release binary cannot fall back to the candidate resources.
 #[cfg(target_os = "linux")]
-pub fn installed_resource_root(resource_dir: &Path) -> Result<PathBuf, String> {
-    #[cfg(target_os = "linux")]
-    {
-        let expected = PathBuf::from(LINUX_RESOURCE_ROOT);
-        let metadata = fs::symlink_metadata(&expected).map_err(|_| {
-            format!(
-                "native HTTP service resource root is missing: {}",
-                expected.display()
-            )
-        })?;
-        if !metadata.is_dir() || metadata.file_type().is_symlink() {
-            return Err(format!(
-                "native HTTP service resource root is not a regular directory: {}",
-                expected.display()
-            ));
-        }
-        return Ok(expected);
+pub fn installed_resource_root() -> Result<PathBuf, String> {
+    let executable = std::env::current_exe()
+        .map_err(|_| "native HTTP service executable location is unavailable".to_owned())?;
+    let expected = linux_resource_root_for(&executable)?;
+    let metadata = fs::symlink_metadata(&expected).map_err(|_| {
+        format!(
+            "native HTTP service resource root is missing: {}",
+            expected.display()
+        )
+    })?;
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return Err(format!(
+            "native HTTP service resource root is not a regular directory: {}",
+            expected.display()
+        ));
     }
-    #[cfg(not(target_os = "linux"))]
-    trusted_resource_root(resource_dir)
+    Ok(expected)
+}
+
+#[cfg(target_os = "linux")]
+fn linux_resource_root_for(executable: &Path) -> Result<PathBuf, String> {
+    if executable == Path::new("/usr/bin/relai-desktop") {
+        return Ok(PathBuf::from(LINUX_RESOURCE_ROOT));
+    }
+    if executable == Path::new("/usr/bin/rel-ai-mcp") {
+        return Ok(PathBuf::from(LINUX_RELEASE_RESOURCE_ROOT));
+    }
+    Err("native HTTP service requires an installed Debian executable".into())
 }
 
 /// The installed Windows executable owns the fixed NSIS sibling payload.
@@ -717,6 +725,26 @@ mod tests {
         fs::remove_dir(&root).unwrap();
         std::os::unix::fs::symlink(directory.path(), &root).unwrap();
         assert!(macos_resource_root_for(&executable).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_release_and_candidate_use_separate_fixed_roots() {
+        assert_eq!(
+            linux_resource_root_for(Path::new("/usr/bin/rel-ai-mcp")).unwrap(),
+            Path::new(LINUX_RELEASE_RESOURCE_ROOT)
+        );
+        assert_eq!(
+            linux_resource_root_for(Path::new("/usr/bin/relai-desktop")).unwrap(),
+            Path::new(LINUX_RESOURCE_ROOT)
+        );
+        for unexpected in [
+            "/tmp/rel-ai-mcp",
+            "/usr/local/bin/relai-desktop",
+            "rel-ai-mcp",
+        ] {
+            assert!(linux_resource_root_for(Path::new(unexpected)).is_err());
+        }
     }
 
     #[test]

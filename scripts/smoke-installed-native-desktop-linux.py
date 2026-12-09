@@ -20,6 +20,7 @@ import time
 BINARY = Path("/usr/bin/relai-desktop")
 LAUNCHER = Path("/usr/share/applications/com.relai.mcp.Native.desktop")
 PACKAGE = "relai-mcp-native-cutover"
+RELEASE_INPUT = False
 SERVICE_ROOT = Path("/usr/libexec") / PACKAGE / "resources"
 SERVICE_NODE = SERVICE_ROOT / "node-runtime/node"
 SERVICE_ENTRY = SERVICE_ROOT / "bin/rel-ai-mcp-http.js"
@@ -30,6 +31,24 @@ CLOSE_TIMEOUT_S = 15
 PR_SET_CHILD_SUBREAPER = 36
 PROJECT_ALIAS = "RelaiLinuxProjectsProof"
 EXPECTED_TEXT = {"Configuration is healthy.", "1 configured project", PROJECT_ALIAS, "Access outside projects: On"}
+
+
+def use_release_input_layout():
+    global BINARY, LAUNCHER, PACKAGE, SERVICE_ROOT, SERVICE_NODE, SERVICE_ENTRY, RELEASE_INPUT
+    RELEASE_INPUT = True
+    BINARY = Path("/usr/bin/rel-ai-mcp")
+    LAUNCHER = Path("/usr/share/applications/com.relai.mcp.desktop")
+    PACKAGE = "rel-ai-mcp-launcher"
+    SERVICE_ROOT = Path("/usr/libexec") / PACKAGE / "resources"
+    SERVICE_NODE = SERVICE_ROOT / "node-runtime/node"
+    SERVICE_ENTRY = SERVICE_ROOT / "bin/rel-ai-mcp-http.js"
+
+
+def supervisor_command():
+    command = [sys.executable, "-I", str(Path(__file__).resolve()), "--supervise-owned-desktop"]
+    if RELEASE_INPUT:
+        command.append("--release-input")
+    return command
 
 
 def match_ui(content, expected=EXPECTED_TEXT):
@@ -453,7 +472,7 @@ def prove_pristine_setup(home, env):
     state = home / ".rel-ai-mcp"
     config, secret_file, profile = [state / name for name in ("config.json", ".env", "connection.json")]
     require_service_port_closed()
-    command = [sys.executable, "-I", str(Path(__file__).resolve()), "--supervise-owned-desktop"]
+    command = supervisor_command()
     with subprocess.Popen(command, env=env, cwd=home, stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE, text=True) as supervisor:
         pidfd = None
@@ -525,8 +544,11 @@ def prove_pristine_setup(home, env):
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("expected_sha256", help="sha256 of the pure production Rust executable")
+    cli.add_argument("--release-input", action="store_true", help="verify the historical Debian package identity")
     args = cli.parse_args()
     require_disposable_ci()
+    if args.release_input:
+        use_release_input_layout()
     require(re.fullmatch(r"[0-9a-f]{64}", args.expected_sha256), "Expected an exact binary SHA-256.")
     installed = subprocess.check_output(
         ["dpkg-query", "-W", "-f=${db:Status-Status}", PACKAGE], text=True
@@ -586,7 +608,7 @@ def main():
                     raise RuntimeError("The disposable X11 window manager could not start.")
                 require_service_port_closed()
                 with subprocess.Popen(
-                    [sys.executable, "-I", str(Path(__file__).resolve()), "--supervise-owned-desktop"],
+                    supervisor_command(),
                     env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=None,
                     text=True, cwd=home,
                 ) as supervisor:
@@ -630,10 +652,14 @@ def main():
         require(config.read_text() == fixture, "The installed app modified the synthetic configuration.")
     Atspi.exit()
     print("RELAI_INSTALLED_DEB_NATIVE_UI=healthy projects=1 exit=0")
+    if args.release_input:
+        print("RELAI_INSTALLED_RELEASE_INPUT=native package=rel-ai-mcp-launcher upgrade=unverified")
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--supervise-owned-desktop"]:
+    if sys.argv[1:] in (["--supervise-owned-desktop"], ["--supervise-owned-desktop", "--release-input"]):
+        if len(sys.argv) == 3:
+            use_release_input_layout()
         supervise_owned_desktop()
     else:
         main()

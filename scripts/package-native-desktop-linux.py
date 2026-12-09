@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and inspect a private amd64 Debian candidate; never install or publish it."""
+"""Build and inspect a private amd64 Debian candidate or release input; never install or publish it."""
 import argparse
 import hashlib
 import json
@@ -14,10 +14,10 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "crates/relai-desktop"
-PACKAGE = "relai-mcp-native-cutover"
 APP_ID = "com.relai.mcp"
-LAUNCHER = f"{APP_ID}.Native"
 BINARY = "usr/bin/relai-desktop"
+PACKAGE = "relai-mcp-native-cutover"
+LAUNCHER = f"{APP_ID}.Native"
 MCP_BINARY = f"usr/libexec/{PACKAGE}/relai-mcp"
 HEADLESS_LIBS = {
     "ld-linux-x86-64.so.2", "libc.so.6", "libm.so.6", "libpthread.so.0",
@@ -103,16 +103,16 @@ def dependencies(binary, *, desktop):
     return glibc, packages
 
 
-def resource_elf_requirements(sources):
+def resource_elf_requirements(sources, resource_root):
     """Return the libc floor and Debian packages needed by bundled ELF resources."""
     resource_files = {
         source.name for relative, source in sources.items()
-        if relative.startswith(f"{RESOURCE_ROOT}/")
+        if relative.startswith(f"{resource_root}/")
     }
     packages = set()
     floors = []
     for relative, source in sources.items():
-        if not relative.startswith(f"{RESOURCE_ROOT}/"):
+        if not relative.startswith(f"{resource_root}/"):
             continue
         header = subprocess.run(
             ["readelf", "-hW", source], encoding="utf-8", stdout=subprocess.PIPE,
@@ -133,7 +133,7 @@ def resource_elf_requirements(sources):
     return floor, packages - {"libc6"}
 
 
-def stage_service_resources(directory):
+def stage_service_resources(directory, resource_root):
     """Stage the exact pinned Node + JS service closure used by the native host."""
     run("node", RESOURCE_STAGE_SCRIPT, "--destination", directory,
         "--platform", "linux", "--arch", "x64")
@@ -142,14 +142,82 @@ def stage_service_resources(directory):
     files = {}
     for file in sorted(Path(directory).rglob("*")):
         if file.is_file():
-            files[f"{RESOURCE_ROOT}/{file.relative_to(directory).as_posix()}"] = file
-    require(files and f"{RESOURCE_ROOT}/relai-service-runtime.json" in files,
+            files[f"{resource_root}/{file.relative_to(directory).as_posix()}"] = file
+    require(files and f"{resource_root}/relai-service-runtime.json" in files,
             "Native service resource staging produced no verified receipt.")
     return files
 
 
+def release_contract():
+    """Keep the published Linux package and launcher identities."""
+    entry = {
+        "Name": "Rel.AI MCP",
+        "Comment": "Use ChatGPT Web with a local development harness for approved projects",
+        "Categories": "Development;Utility;",
+        "Keywords": "ChatGPT;harness;MCP;coding-agent;development;repository;agent;",
+        "StartupWMClass": "com.relai.mcp",
+        "Terminal": False,
+        "Type": "Application",
+    }
+    return {
+        "package": "rel-ai-mcp-launcher",
+        "binary": "usr/bin/rel-ai-mcp",
+        "mcp_binary": "usr/libexec/rel-ai-mcp-launcher/relai-mcp",
+        "resource_root": "usr/libexec/rel-ai-mcp-launcher/resources",
+        "desktop": "usr/share/applications/com.relai.mcp.desktop",
+        "icon": "usr/share/icons/hicolor/192x192/apps/com.relai.mcp.png",
+        "desktop_exec": "/usr/bin/rel-ai-mcp",
+        "icon_name": APP_ID,
+        "description": "Rel.AI MCP native desktop release input",
+        "release": True,
+        "desktop_entry": entry,
+    }
+
+
+def candidate_contract():
+    return {
+        "package": PACKAGE,
+        "binary": BINARY,
+        "mcp_binary": MCP_BINARY,
+        "resource_root": RESOURCE_ROOT,
+        "desktop": f"usr/share/applications/{LAUNCHER}.desktop",
+        "icon": "usr/share/icons/hicolor/192x192/apps/com.relai.mcp.Native.png",
+        "desktop_exec": "/usr/bin/relai-desktop",
+        "icon_name": "com.relai.mcp.Native",
+        "description": "Rel.AI MCP native desktop development candidate",
+        "release": False,
+    }
+
+
+def release_version(config):
+    manifest = json.loads((ROOT / "release-manifest.json").read_text())
+    version = manifest.get("applicationVersion")
+    package = json.loads((ROOT / "package.json").read_text())
+    require(isinstance(version, str) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) and
+            version == package.get("version") == config.get("version"),
+            "Shared release-manifest applicationVersion does not match all package identities.")
+    return version
+
+
+def write_release_desktop(directory, contract):
+    entry = contract["desktop_entry"]
+    lines = ["[Desktop Entry]"]
+    for key in ("Type", "Name", "Comment", "Categories", "Keywords", "StartupWMClass", "Terminal"):
+        if key in entry:
+            value = entry[key]
+            if isinstance(value, bool):
+                value = "true" if value else "false"
+            lines.append(f"{key}={value}")
+    lines.extend((f"Exec={contract['desktop_exec']}", f"Icon={contract['icon_name']}"))
+    file = Path(directory) / "com.relai.mcp.release.desktop"
+    file.write_text("\n".join(lines) + "\n")
+    return file
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--release-input", action="store_true",
+                     help="build the stock-compatible release input without installing it")
     cli.add_argument("binary", type=Path, help="optimized executable built without desktop-smoke")
     cli.add_argument("mcp", type=Path, help="optimized canonical relai-mcp executable")
     cli.add_argument("output", type=Path, help="new .deb filename in an existing output directory")
@@ -162,47 +230,61 @@ def main():
     epoch = os.environ.get("SOURCE_DATE_EPOCH", "")
     require(re.fullmatch(r"[0-9]{1,11}", epoch), "Set SOURCE_DATE_EPOCH from the source commit.")
     config = json.loads((APP / "tauri.conf.json").read_text())
-    version = config["version"]
-    require(config["identifier"] == APP_ID and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version),
+    require(config["identifier"] == APP_ID and
+            re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", config["version"]),
             "Canonical Rust product identity or version has changed.")
+    contract = release_contract() if args.release_input else candidate_contract()
+    version = release_version(config) if args.release_input else config["version"]
     artwork = ROOT / "public/assets"
+    desktop_source = APP / "packaging/linux" / f"{LAUNCHER}.desktop"
+    icon_source = artwork / "relai-logo-192.png"
     sources = {
-        BINARY: args.binary,
-        MCP_BINARY: args.mcp,
-        f"usr/share/applications/{LAUNCHER}.desktop": APP / "packaging/linux" / f"{LAUNCHER}.desktop",
-        f"usr/share/icons/hicolor/192x192/apps/{LAUNCHER}.png": artwork / "relai-logo-192.png",
-        f"{DOC}/copyright": ROOT / "LICENSE",
-        f"{DOC}/NOTICE": ROOT / "NOTICE",
-        f"{DOC}/geist-LICENSE.txt": artwork / "geist-LICENSE.txt",
-        f"{DOC}/geist-mono-LICENSE.txt": artwork / "geist-mono-LICENSE.txt",
+        contract["binary"]: args.binary,
+        contract["mcp_binary"]: args.mcp,
+        contract["desktop"]: desktop_source,
+        contract["icon"]: icon_source,
+        f"usr/share/doc/{contract['package']}/copyright": ROOT / "LICENSE",
+        f"usr/share/doc/{contract['package']}/NOTICE": ROOT / "NOTICE",
+        f"usr/share/doc/{contract['package']}/geist-LICENSE.txt": artwork / "geist-LICENSE.txt",
+        f"usr/share/doc/{contract['package']}/geist-mono-LICENSE.txt": artwork / "geist-mono-LICENSE.txt",
     }
-    with tempfile.TemporaryDirectory(prefix=".relai-native-service-", dir=args.output.parent) as service_tmp:
-        resource_sources = stage_service_resources(service_tmp)
+    with tempfile.TemporaryDirectory(prefix=".relai-native-build-", dir=args.output.parent) as build_tmp:
+        build_root = Path(build_tmp)
+        service_tmp = build_root / "service"
+        service_tmp.mkdir()
+        if args.release_input:
+            desktop_tmp = build_root / "desktop"
+            desktop_tmp.mkdir()
+            sources[contract["desktop"]] = write_release_desktop(desktop_tmp, contract)
+        resource_sources = stage_service_resources(service_tmp, contract["resource_root"])
         sources.update(resource_sources)
-        _build_package(args, version, sources, epoch=epoch)
+        _build_package(args, version, sources, epoch=epoch, contract=contract)
 
 
-def _build_package(args, version, sources, *, epoch):
+def _build_package(args, version, sources, *, epoch, contract):
     desktop_glibc, desktop_deps = dependencies(args.binary, desktop=True)
     mcp_glibc, mcp_deps = dependencies(args.mcp, desktop=False)
-    resource_glibc, resource_deps = resource_elf_requirements(sources)
+    resource_glibc, resource_deps = resource_elf_requirements(sources, contract["resource_root"])
     glibc_versions = [desktop_glibc, mcp_glibc, *( [resource_glibc] if resource_glibc else [] )]
     glibc = max(glibc_versions, key=lambda v: tuple(map(int, v.split("."))))
     depends = ", ".join([f"libc6 (>= {glibc})", *sorted(desktop_deps | mcp_deps | resource_deps)])
-    executables = {BINARY, MCP_BINARY} | {
+    executables = {contract["binary"], contract["mcp_binary"]} | {
         relative for relative, source in sources.items()
-        if relative.startswith(f"{RESOURCE_ROOT}/") and stat.S_IMODE(source.stat().st_mode) & 0o111
+        if relative.startswith(f"{contract['resource_root']}/") and stat.S_IMODE(source.stat().st_mode) & 0o111
     }
     installed_size = math.ceil(sum(file.stat().st_size for file in sources.values()) / 1024)
+    package_version = version if contract["release"] else f"{version}~native2"
     control = (
-        f"Package: {PACKAGE}\nVersion: {version}~native2\nArchitecture: amd64\n"
+        f"Package: {contract['package']}\nVersion: {package_version}\nArchitecture: amd64\n"
         "Section: devel\nPriority: optional\n"
         "Maintainer: Kyne <Kyne0328@users.noreply.github.com>\n"
         f"Depends: {depends}\nInstalled-Size: {installed_size}\n"
-        "Description: Rel.AI MCP native desktop development candidate\n"
+        f"Description: {contract['description']}\n"
         " A read-only WebKitGTK dashboard, an opt-in scoped stdio MCP executable,\n"
         " and a hash-receipted pinned Node service closure for the native host.\n"
-        " This is a branch test artifact, not a replacement for a released installation.\n"
+        + (" This is a build-only release input; installation and upgrade remain separately gated.\n"
+           if contract["release"] else
+           " This is a branch test artifact, not a replacement for a released installation.\n")
     )
     with tempfile.TemporaryDirectory(prefix=".relai-native-deb-", dir=args.output.parent) as tmp:
         temp = Path(tmp)
@@ -219,8 +301,8 @@ def _build_package(args, version, sources, *, epoch):
                 file.chmod(0o755)
             os.utime(file, (int(epoch), int(epoch)))
         os.utime(stage, (int(epoch), int(epoch)))
-        candidate = temp / "candidate.deb"
-        run("desktop-file-validate", stage / f"usr/share/applications/{LAUNCHER}.desktop")
+        candidate = temp / "package.deb"
+        run("desktop-file-validate", stage / contract["desktop"])
         run("dpkg-deb", "--root-owner-group", "-Zxz", "--uniform-compression", "--threads-max=1",
             "--build", stage, candidate)
         extracted = temp / "verify"
@@ -242,8 +324,8 @@ def _build_package(args, version, sources, *, epoch):
             require(stat.S_IMODE(file.stat().st_mode) == (0o755 if relative in executables else 0o644),
                     f"Wrong package permissions: {relative}.")
         os.link(candidate, args.output)  # atomic and never replaces an existing artifact
-    print(f"SHA256 {sha256(args.binary)}  ./{BINARY}")
-    print(f"SHA256 {sha256(args.mcp)}  ./{MCP_BINARY}")
+    print(f"SHA256 {sha256(args.binary)}  ./{contract['binary']}")
+    print(f"SHA256 {sha256(args.mcp)}  ./{contract['mcp_binary']}")
     print(f"SHA256 {sha256(args.output)}  {args.output.name}")
     print(f"Verified native-only payload, pinned service resources, and explicit system dependencies: {depends}")
 

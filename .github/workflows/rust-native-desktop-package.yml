@@ -20,6 +20,7 @@ on:
       - 'rust-port/backend/stage/app-service/Cargo.*'
       - 'rust-port/backend/stage/app-service/src/bin/relai-history-session-fixture.rs'
       - 'scripts/package-native-desktop-linux.py'
+      - 'release-manifest.json'
       - 'scripts/stage-node-service-resources.mjs'
       - 'scripts/verify-node-service-resources.mjs'
       - 'scripts/node-runtime-utils.mjs'
@@ -99,6 +100,41 @@ jobs:
           /usr/bin/python3 scripts/package-native-desktop-linux.py "$binary" "$mcp" "$RUNNER_TEMP/relai-native-repeat.deb"
           cmp "$RUNNER_TEMP/relai-native.deb" "$RUNNER_TEMP/relai-native-repeat.deb"
           dpkg-deb --contents "$RUNNER_TEMP/relai-native.deb"
+      - name: Build and inspect the stock-compatible Debian release input
+        run: |
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          binary="$RUNNER_TEMP/relai-native-package-target/release/relai-desktop"
+          mcp="$RUNNER_TEMP/relai-native-package-target/release/relai-mcp"
+          release="$RUNNER_TEMP/relai-native-release-input.deb"
+          /usr/bin/python3 scripts/package-native-desktop-linux.py --release-input \
+            "$binary" "$mcp" "$release"
+          test "$(dpkg-deb -f "$release" Package)" = rel-ai-mcp-launcher
+          test "$(dpkg-deb -f "$release" Version)" = \
+            "$(node -p "require('./release-manifest.json').applicationVersion")"
+          test "$(dpkg-deb -f "$release" Architecture)" = amd64
+          inspect="$RUNNER_TEMP/relai-native-release-input-inspect"
+          mkdir "$inspect"
+          dpkg-deb --extract "$release" "$inspect"
+          test -x "$inspect/usr/bin/rel-ai-mcp"
+          test -x "$inspect/usr/libexec/rel-ai-mcp-launcher/relai-mcp"
+          test -f "$inspect/usr/libexec/rel-ai-mcp-launcher/resources/node-runtime/node"
+          test -f "$inspect/usr/libexec/rel-ai-mcp-launcher/resources/node-runtime/LICENSE"
+          test -f "$inspect/usr/libexec/rel-ai-mcp-launcher/resources/bin/rel-ai-mcp-http.js"
+          test -f "$inspect/usr/libexec/rel-ai-mcp-launcher/resources/relai-service-runtime.json"
+          test -f "$inspect/usr/share/applications/com.relai.mcp.desktop"
+          grep -Fx 'Exec=/usr/bin/rel-ai-mcp' \
+            "$inspect/usr/share/applications/com.relai.mcp.desktop"
+          grep -Fx 'Icon=com.relai.mcp' \
+            "$inspect/usr/share/applications/com.relai.mcp.desktop"
+          if find "$inspect" -type f \
+              \( -iname '*.asar' -o -name electron -o -name electron.exe -o -name chrome -o -name chromium -o -name chrome-sandbox \) \
+              -print -quit | grep -q .; then
+            echo 'A browser or Electron executable payload reached the native release input' >&2
+            exit 1
+          fi
+          dpkg-deb --contents "$release"
+          printf 'RELAI_NATIVE_RELEASE_INPUT=build-only package=rel-ai-mcp-launcher version=%s upgrade=unverified\n' \
+            "$(dpkg-deb -f "$release" Version)"
       - name: Install, verify local MCP stdio, and observe the real dashboard
         run: |
           for package in rel-ai-mcp-launcher relai-mcp-native-cutover; do
@@ -115,6 +151,19 @@ jobs:
           GSETTINGS_BACKEND=memory dbus-run-session -- xvfb-run --auto-servernum \
             --server-args='-screen 0 1280x900x24 -nolisten tcp' \
             /usr/bin/python3 scripts/smoke-installed-native-desktop-linux.py "$NORMAL_BINARY_SHA"
+      - name: Install and verify the exact native Debian release input on the disposable host
+        run: |
+          test "$GITHUB_ACTIONS" = true
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_OS" = Linux
+          if dpkg-query -W -f='${db:Status-Status}' rel-ai-mcp-launcher 2>/dev/null | grep -qx installed; then
+            echo 'Release input proof refuses to replace an existing stock installation.' >&2
+            exit 1
+          fi
+          sudo apt-get install --yes --no-install-recommends "$RUNNER_TEMP/relai-native-release-input.deb"
+          GSETTINGS_BACKEND=memory dbus-run-session -- xvfb-run --auto-servernum \
+            --server-args='-screen 0 1280x900x24 -nolisten tcp' \
+            /usr/bin/python3 scripts/smoke-installed-native-desktop-linux.py --release-input "$NORMAL_BINARY_SHA"
       - name: Verify exact Debian candidate on a clean Ubuntu runtime without the SDK
         run: |
           bash scripts/verify-native-desktop-linux-runtime.sh \

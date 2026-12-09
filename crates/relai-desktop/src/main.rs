@@ -315,12 +315,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     !cfg!(debug_assertions) && !cfg!(feature = "desktop-smoke");
                 if require_installed_service {
                     #[cfg(target_os = "linux")]
-                    let resource_dir = app
-                        .path()
-                        .resource_dir()
-                        .map_err(|error| std::io::Error::other(error.to_string()))?;
-                    #[cfg(target_os = "linux")]
-                    let resource_root = service_runtime::installed_resource_root(&resource_dir)
+                    let resource_root = service_runtime::installed_resource_root()
                         .map_err(std::io::Error::other)?;
                     #[cfg(windows)]
                     let resource_root = service_runtime::windows_installed_resource_root()
