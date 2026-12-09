@@ -1,5 +1,5 @@
 import { callTool as rawCallTool } from "../src/tools.js";
-import { getToolActivity, resetToolActivity } from "../src/toolActivity.js";
+import { getToolActivity, resetToolActivity, runWithToolActivity } from "../src/toolActivity.js";
 import { readConfig } from "../src/config.js";
 import { flushAuditWrites, getAuditPath, readAudit } from "../src/audit.js";
 import { flushLocalAnalytics, readLocalUsageSnapshot } from "../src/localAnalytics.js";
@@ -14,7 +14,9 @@ import { validateToolOutput } from '../src/tools/outputValidation.js';
 import { readSessionPolicy } from "../src/policyResolver.js";
 import { readTaskIntegrity, recordTaskIntegrityEvent } from '../src/taskIntegrity.ts';
 import { taskEphemeralDirectory } from '../src/taskEphemeral.ts';
-import { withStateDatabase } from '../src/stateDatabase.ts';
+import { stateDatabasePath, withStateDatabase } from '../src/stateDatabase.ts';
+import { DatabaseSync } from 'node:sqlite';
+import { HANDLERS } from '../src/tools/handlers.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -82,6 +84,17 @@ try {
     action: 'begin', workspace: 'plain', bootstrap: 'none'
   }, { publicHttpOnly: true });
   assert.equal(plainReadTask.modeAcknowledgement.effective, 'normal', 'omitted mode must create an ordinary task');
+  // Re-admit the same planned task under a real competing SQLite writer. An
+  // immediate grant would race the lock; only yield after the handler starts.
+  assert.equal((await flushTaskHistoryPersistence()).ok, true);
+  const state = readConfig(), writer = new DatabaseSync(stateDatabasePath(state), { timeout: 200 });
+  try {
+    writer.exec('BEGIN IMMEDIATE');
+    const admission = runWithToolActivity({ taskId: plainReadTask.work_id }, () =>
+      HANDLERS.startTask(state, { mode: 'normal' }, { principal: 'local:trusted' }));
+    writer.exec('ROLLBACK');
+    assert.equal((await admission).modeAcknowledgement.effective, 'normal');
+  } finally { writer.close(); }
   const plainReadCompletion = await callTool('relai_work', {
     action: 'finish', workspace: 'plain', work_id: plainReadTask.work_id,
     summary: 'Read-only non-Git task completed.'
