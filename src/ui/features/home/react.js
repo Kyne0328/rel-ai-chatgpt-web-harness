@@ -16,6 +16,7 @@ import { buildTaskSemanticProgress } from '../../../taskSemanticProgress.js';
 import { completeDesktopSetup, desktopSetupSteps, dismissDesktopSetup, isDesktopSetupDismissed } from '../onboarding/index.js';
 import { CHATGPT_CONNECTOR_CREATE_URL, chatGptFirstPrompt, chatGptGuideSteps } from '../settings/connection-guidance.js';
 import { loadAnalyticsData, subscribeAnalyticsReset } from '../usage/data.js';
+import { readNativeProjectsSummary } from '../../native-config-health.js';
 import { desktopSetupState, homeAnalyticsView, overviewState, overviewWorkspaceStatus } from './index.js';
 
 const h = React.createElement;
@@ -24,9 +25,83 @@ const HOME_STORE_KEYS = Object.freeze(['config', 'health', 'connection', 'connec
 const HOME_TASK_SUMMARY_MAX = 180;
 
 export function createHomeRoute(useDashboardSlices) {
-  return function HomeRoute() {
+  function StockHomeRoute() {
     return h(HomeView, { data: useDashboardSlices(HOME_STORE_KEYS) });
+  }
+
+  return function HomeRoute({ nativeReadOnly = false } = {}) {
+    return nativeReadOnly ? h(NativeHomeSummary) : h(StockHomeRoute);
   };
+}
+
+const NATIVE_FILE_ACCESS_LABELS = Object.freeze({
+  on: 'On',
+  off: 'Off',
+  missing: 'No saved configuration',
+  unavailable: 'Unavailable',
+  unsupported: 'Unsupported'
+});
+
+// The native desktop starts without the HTTP dashboard service. Keep the
+// ordinary Overview route useful by reading the same bounded, canonical
+// project summary used by Projects, instead of falling through to the generic
+// "not connected" route. No paths or settings are inferred in this view.
+export function NativeHomeSummary() {
+  const [summary, setSummary] = useState(null);
+  const [generation, setGeneration] = useState(0);
+  useEffect(() => {
+    let active = true;
+    void readNativeProjectsSummary(globalThis.window?.relaiNative).catch(() => false)
+      .then(result => { if (active) setSummary(result); });
+    return () => { active = false; };
+  }, [generation]);
+  return h(NativeHomeView, { summary, onRetry: () => { setSummary(null); setGeneration(value => value + 1); } });
+}
+
+export function NativeHomeView({ summary = null, onRetry = null }) {
+  const loading = summary === null;
+  const unavailable = summary === false;
+  const health = summary && summary.health;
+  const healthLabel = loading ? 'Checking project configuration…'
+    : unavailable ? 'The native project summary did not respond.'
+      : health?.state === 'healthy' ? 'Project configuration is healthy.'
+        : health?.state === 'attention' ? 'Project configuration needs attention.'
+          : health?.state === 'unsupported' ? 'Project checks are not supported on this platform yet.'
+            : 'Project configuration could not be read.';
+  const fileAccess = loading ? 'Checking…' : NATIVE_FILE_ACCESS_LABELS[summary?.fileAccess?.state] || 'Unavailable';
+  const projectCount = health?.workspaceCount;
+  const heroTitle = loading ? 'Checking project configuration…'
+    : unavailable ? 'Project configuration is unavailable.'
+      : health?.state === 'healthy' ? 'Project configuration is healthy.'
+        : health?.state === 'unsupported' ? 'Project checks are not available here yet.'
+          : 'Review your project configuration.';
+  const heroTone = loading ? 'working' : unavailable ? 'bad'
+    : health?.state === 'healthy' ? 'good'
+      : health?.state === 'unsupported' ? 'warn' : 'bad';
+  return h('div', { className: 'section', 'data-home-react': '', 'data-native-home': '' },
+    h('section', { className: `overview-hero overview-hero-compact ${heroTone}`, 'aria-label': 'Native desktop overview' },
+      h('div', { className: 'overview-copy' },
+        h('h2', { className: 'overview-title' }, heroTitle),
+        h('p', { className: 'overview-description' }, 'This native view is read-only while the full dashboard backend is being connected.')
+      ),
+      h('a', { className: 'buttonlike secondary compact-button', href: '#workspaces' }, 'View projects')
+    ),
+    h('section', { className: 'card', 'aria-label': 'Native project overview' },
+      h('div', { className: 'card-head' },
+        h('h3', null, 'Project configuration'),
+        h('button', {
+          type: 'button', className: 'secondary compact-button', disabled: loading || typeof onRetry !== 'function',
+          onClick: onRetry || undefined
+        }, 'Check again')
+      ),
+      h('div', { className: 'card-body' },
+        h('p', { role: 'status', 'aria-live': 'polite', 'data-native-home-health': health?.state || (loading ? 'loading' : 'unavailable') }, healthLabel),
+        projectCount != null ? h('p', { 'data-native-home-project-count': String(projectCount) },
+          `${projectCount} configured project${projectCount === 1 ? '' : 's'}`) : null,
+        h('p', { 'data-native-home-file-access': fileAccess }, `Access outside projects: ${fileAccess}`)
+      )
+    )
+  );
 }
 
 function HomeView({ data = {} }) {

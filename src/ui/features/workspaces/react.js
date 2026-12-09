@@ -2,7 +2,7 @@ import React, { Suspense, lazy, memo, useCallback, useEffect, useLayoutEffect, u
 import './styles.css';
 import { Icon } from '../../components/icons.js';
 import { StatusPill } from '../../components/pill.js';
-import { readNativeProjectsSummary } from '../../native-config-health.js';
+import { openNativeProjectFolder, readNativeProjectsSummary } from '../../native-config-health.js';
 import { toast } from '../../components/toast.js';
 import { fetchJson, postJson, requestDashboardRefresh } from '../../api.js';
 import { getRouteParams, getWorkspaceFilter, replaceRouteParams, routeHref } from '../../router.js';
@@ -315,7 +315,7 @@ function ProjectFolderButton({ alias, native = false }) {
     if (busy) return;
     setBusy(true);
     try {
-      const result = native ? await window.relaiNative.openProjectFolder(alias)
+      const result = native ? await openNativeProjectFolder(window.relaiNative, alias)
         : await postJson('/api/open-folder', { workspace: alias });
       if (result?.state !== 'opened') toast(result?.state === 'notFound'
         ? 'This project is no longer configured.'

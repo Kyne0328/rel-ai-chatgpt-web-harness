@@ -5,7 +5,8 @@ import vm from 'node:vm';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { SettingsView } from '../src/ui/features/settings/react.js';
-import { readNativeProjectsSummary } from '../src/ui/native-config-health.js';
+import { createHomeRoute, NativeHomeView } from '../src/ui/features/home/react.js';
+import { openNativeProjectFolder, readNativeProjectsSummary } from '../src/ui/native-config-health.js';
 import { NativePrivacyDetails, readNativePrivacyStatus } from '../src/ui/features/settings/privacy-read-only.js';
 
 // Node's HTML renderer has no CSS module loader. Read the actual dashboard
@@ -40,13 +41,27 @@ assert.deepEqual(calls, ['desktop_projects_summary']);
 assert.equal(makeBridge('https://example.invalid/'), undefined);
 assert.equal(makeBridge('tauri://localhost/', true), undefined);
 await assert.rejects(readNativeProjectsSummary({readProjectsSummary:()=>({...summary,fileAccess:{state:'unknown'}})}));
+assert.deepEqual(await openNativeProjectFolder({ openProjectFolder(alias) {
+  assert.equal(alias, 'Demo');
+  return { state: 'opened', path: '/private' };
+} }, 'Demo'), { state: 'opened' });
+await assert.rejects(openNativeProjectFolder({ openProjectFolder: () => ({ state: 'opened' }) }, '../private'));
+await assert.rejects(openNativeProjectFolder({ openProjectFolder: () => ({ state: 'unknown' }) }, 'Demo'));
 
 const ProjectRoute = createWorkspacesRoute(() => ({ config: { projectAccess: { directFilesystem: true } } }));
+const HomeRoute = createHomeRoute(() => { throw new Error('native Overview must not read the HTTP dashboard store'); });
 globalThis.location = {hash: '#workspaces'};
 assert.match(renderToStaticMarkup(h(ProjectRoute)), /Access outside projects: On/);
 globalThis.window = {relaiDesktop: {}};
 assert.match(renderToStaticMarkup(h(ProjectRoute)), /Access outside projects: Checking/);
 assert.match(renderToStaticMarkup(h(ProjectRoute, {nativeReadOnly: true})), /Access outside projects: Checking/);
+const nativeHome = renderToStaticMarkup(h(HomeRoute, {nativeReadOnly: true}));
+assert.match(nativeHome, /data-native-home/);
+assert.match(nativeHome, /data-native-home-health="loading"/);
+assert.doesNotMatch(nativeHome, /not connected to the native backend/);
+const readyHome = renderToStaticMarkup(h(NativeHomeView, {summary}));
+assert.match(readyHome, /Project configuration is healthy/);
+assert.match(readyHome, /data-native-home-project-count="1"/);
 delete globalThis.window;
 delete globalThis.location;
 for (const [state, text] of [['on','On'],['off','Off'],['missing','No saved configuration'],['unavailable','Unavailable'],['unsupported','Unsupported']]) {

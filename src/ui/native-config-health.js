@@ -29,3 +29,24 @@ export async function readNativeProjectsSummary(bridge) {
   }
   return { state: result.state, health: readHealth(result.health), names: result.names.slice(), omittedCount: result.omittedCount, fileAccess: { state: result.fileAccess.state } };
 }
+
+const PROJECT_FOLDER_STATES = new Set(['opened', 'notFound', 'unavailable', 'unsupported']);
+const PROJECT_ALIAS = /^[A-Za-z0-9._-]{1,80}$/;
+
+/**
+ * Open only a configured project selected by alias. Keep the Tauri command
+ * boundary in this adapter so dashboard components do not reach a privileged
+ * transport directly or fall back to an HTTP request after a native failure.
+ * @param {{openProjectFolder(alias:string):Promise<{state:string}>}|undefined} bridge
+ * @param {string} alias
+ * @returns {Promise<{state:'opened'|'notFound'|'unavailable'|'unsupported'}>}
+ */
+export async function openNativeProjectFolder(bridge, alias) {
+  if (typeof alias !== 'string' || typeof bridge?.openProjectFolder !== 'function'
+      || !PROJECT_ALIAS.test(alias) || alias === '.' || alias === '..') {
+    throw new Error('Native project folder action unavailable.');
+  }
+  const result = await bridge.openProjectFolder(alias);
+  if (!PROJECT_FOLDER_STATES.has(result?.state)) throw new Error('Invalid native project folder response.');
+  return { state: result.state };
+}
