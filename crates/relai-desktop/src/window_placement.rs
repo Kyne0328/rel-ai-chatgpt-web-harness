@@ -32,13 +32,22 @@ fn overlap(a: Rect, b: Rect) -> f64 {
         * ((a.y + a.height).min(b.y + b.height) - a.y.max(b.y)).max(0.)
 }
 
-pub(crate) struct Session(Option<SessionWriter>);
+pub(crate) struct Session {
+    writer: Option<SessionWriter>,
+    #[cfg(feature = "desktop-smoke")]
+    pub(crate) evidence: (Option<Bounds>, Rect),
+}
 
 impl Session {
     pub(crate) fn start(app: &tauri::App, profile: Option<PathBuf>) -> (Self, Rect) {
-        let saved = profile
-            .as_ref()
-            .and_then(|p| desktop_window_session::restore(p).ok().flatten());
+        // Smoke builds supply only sibling directories under the fresh fixture.
+        let (profile, saved) = match profile {
+            Some(profile) => match desktop_window_session::restore_native(&profile) {
+                Ok(saved) => (Some(profile), saved),
+                Err(_) => (None, None),
+            },
+            None => (None, None),
+        };
         let mut selected = app.primary_monitor().ok().flatten().and_then(|m| area(&m));
         if let Some(b) = saved
             && let Ok(monitors) = app.available_monitors()
@@ -55,10 +64,17 @@ impl Session {
         }
         let initial = place(selected, saved.map(rect));
         let writer = profile.and_then(|p| SessionWriter::start(p, saved).ok());
-        (Self(writer), initial)
+        (
+            Self {
+                writer,
+                #[cfg(feature = "desktop-smoke")]
+                evidence: (saved, initial),
+            },
+            initial,
+        )
     }
     pub(crate) fn observe(&self, win: &WebviewWindow) {
-        let Some(writer) = &self.0 else { return };
+        let Some(writer) = &self.writer else { return };
         // Never replace the last normal bounds with minimized/maximized/fullscreen size.
         if !matches!(
             (win.is_minimized(), win.is_maximized(), win.is_fullscreen()),
@@ -82,7 +98,7 @@ impl Session {
         });
     }
     pub(crate) fn finish(&self) {
-        if let Some(writer) = &self.0 {
+        if let Some(writer) = &self.writer {
             writer.finish()
         }
     }

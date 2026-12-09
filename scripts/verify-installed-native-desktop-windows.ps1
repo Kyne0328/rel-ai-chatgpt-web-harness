@@ -224,6 +224,7 @@ $exactMcp = Join-Path $install 'mcp/relai-mcp.exe'
 $registrationBefore = Get-RegistrationState
 foreach ($existing in @($install, $link, $key, $webview,
     (Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'com.relai.mcp'),
+    (Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'Rel.AI MCP'),
     (Join-Path ([Environment]::GetFolderPath('UserProfile')) '.rel-ai-mcp'))) {
     if (Test-Path -LiteralPath $existing) { throw 'Runner already has Rel.AI files or a candidate registration.' }
 }

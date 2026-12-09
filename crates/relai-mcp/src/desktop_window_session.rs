@@ -7,6 +7,11 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::Path;
 
+mod native_profile;
+pub use native_profile::restore_native;
+#[cfg(windows)]
+mod windows_links;
+
 const FILE: &str = "dashboard-window-state.json";
 const MAX: u64 = 4096;
 
@@ -81,6 +86,10 @@ pub fn restore(profile: &Path) -> io::Result<Option<Bounds>> {
         opts.custom_flags(0x00200000); // FILE_FLAG_OPEN_REPARSE_POINT
     }
     let f = opts.open(path)?;
+    #[cfg(windows)]
+    if !windows_links::single_file(&f)? {
+        return Err(invalid());
+    }
     if !regular(&f.metadata()?) {
         return Err(invalid());
     }
@@ -103,18 +112,23 @@ pub fn save(profile: &Path, bounds: Bounds) -> io::Result<()> {
     }
     let path = profile.join(FILE);
     fs::create_dir_all(profile)?;
+    native_profile::real_dir(profile)?;
     match fs::symlink_metadata(&path) {
         Ok(m) if !regular(&m) => return Err(invalid()),
         Ok(_) => (),
         Err(e) if e.kind() == io::ErrorKind::NotFound => (),
         Err(e) => return Err(e),
     }
+    prepared(profile, bounds)?.persist(path)?;
+    Ok(())
+}
+
+fn prepared(profile: &Path, bounds: Bounds) -> io::Result<tempfile::NamedTempFile> {
     let mut temp = tempfile::NamedTempFile::new_in(profile)?;
     let text = serde_json::to_vec_pretty(&Document { version: 2, bounds })?;
     temp.write_all(&text)?;
     temp.as_file().sync_all()?;
-    temp.persist(path)?;
-    Ok(())
+    Ok(temp)
 }
 
 /// Native window event adapter: coalesce consecutive moves into one replacement.

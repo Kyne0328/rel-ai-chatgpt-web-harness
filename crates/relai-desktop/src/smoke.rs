@@ -1,7 +1,7 @@
 //! Compiled only into the CI binary. The production bridge gets no test commands.
 use crate::{ConfigSource, dashboard_document};
 use std::{env, fs, io, path::PathBuf};
-use tauri::WebviewWindow;
+use tauri::{Manager, WebviewWindow};
 
 pub(super) fn fixture_source() -> io::Result<(ConfigSource, PathBuf)> {
     let root = env::var_os("REL_AI_DESKTOP_SMOKE_HOME")
@@ -18,6 +18,14 @@ pub(super) fn fixture_source() -> io::Result<(ConfigSource, PathBuf)> {
         fs::set_permissions(&home, fs::Permissions::from_mode(0o700))?;
     }
     {
+        // Independently authored stock v2 bytes. This sibling exists only in
+        // the freshly created smoke root and the placement is deliberately off-screen.
+        let stock = home.join("Rel.AI MCP");
+        fs::create_dir(&stock)?;
+        fs::write(
+            stock.join("dashboard-window-state.json"),
+            br#"{"version":2,"x":1000000,"y":1000000,"width":934,"height":623}"#,
+        )?;
         let state = home.join(".rel-ai-mcp");
         let project = home.join("project");
         fs::create_dir(&state)?;
@@ -48,6 +56,30 @@ pub(super) fn on_title(window: WebviewWindow, title: String) {
         )
     };
     if title == receipt && window.url().is_ok_and(|url| dashboard_document(&url)) {
+        let (saved, requested) = window.state::<crate::window_placement::Session>().evidence;
+        let measured = window
+            .inner_size()
+            .ok()
+            .zip(window.scale_factor().ok())
+            .filter(|(_, scale)| scale.is_finite() && *scale > 0.)
+            .map(|(size, scale)| size.to_logical::<f64>(scale));
+        if !saved.is_some_and(|r| {
+            r.x == 1000000. && r.y == 1000000. && r.width == 934. && r.height == 623.
+        }) || requested.x >= 1000000.
+            || requested.y >= 1000000.
+            || requested.width > 934.
+            || requested.height > 623.
+            || !measured.is_some_and(|m| {
+                (m.width - requested.width).abs() <= 2. && (m.height - requested.height).abs() <= 2.
+            })
+        {
+            eprintln!(
+                "Native restore size mismatch: requested {requested:?}, measured {measured:?}"
+            );
+            window.app_handle().exit(1);
+            return;
+        }
+        println!("RELAI_NATIVE_WINDOW_SESSION_RESTORED measured={measured:?}");
         println!("RELAI_NATIVE_SYSTEM_GIT_RENDERED state={git}");
         #[cfg(all(feature = "desktop-lifecycle-smoke", any(windows, target_os = "linux")))]
         crate::single_instance_smoke::wait_for_second_launch(window);
