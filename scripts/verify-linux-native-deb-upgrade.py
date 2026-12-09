@@ -282,19 +282,32 @@ def installed_version():
     return command("dpkg-query", "-W", "-f=${Version}", PACKAGE).strip()
 
 
+PROFILE_FILES = ("config.json", ".env", "connection.json")
+
+
 def profile_snapshot(root):
+    # The Node service owns transient state beside the profile. Preserve all
+    # three durable inputs by identity and bytes, and reject recovery copies
+    # (including symlinks), without treating an audit/cache file as migration.
     result = {}
-    for path in sorted(root.rglob("*")):
-        if path.is_file() and not path.is_symlink():
-            metadata = path.stat()
-            result[path.relative_to(root).as_posix()] = (
-                metadata.st_dev,
-                metadata.st_ino,
-                stat.S_IMODE(metadata.st_mode),
-                metadata.st_size,
-                sha256(path),
-            )
+    for name in PROFILE_FILES:
+        path = root / name
+        require(path.is_file() and not path.is_symlink(), f"Saved profile is missing or indirect: {name}")
+        metadata = path.stat()
+        mode = stat.S_IMODE(metadata.st_mode)
+        require(mode == 0o600, f"Saved profile is not private: {name}")
+        require(not os.path.lexists(root / (name + ".bak")),
+                f"Unexpected saved profile backup: {name}")
+        require(not any(root.glob(name + ".invalid-*")),
+                f"Unexpected saved profile recovery file: {name}")
+        result[name] = (metadata.st_dev, metadata.st_ino, mode, metadata.st_size, sha256(path))
     return result
+
+
+def require_profile_unchanged(root, expected, operation):
+    actual = profile_snapshot(root)
+    changed = [name for name in PROFILE_FILES if actual[name] != expected[name]]
+    require(not changed, f"{operation} changed the saved synthetic profile: {', '.join(changed)}")
 
 
 def seed_profile(work):
@@ -503,16 +516,7 @@ def run_saved_profile_desktop_smoke(home, state, before_profile):
             "The installed desktop did not exit normally after the close request",
         )
         smoke["require_service_port_closed"]()
-        for name in ("config.json", ".env", "connection.json"):
-            file = state / name
-            require(
-                file.is_file() and not file.is_symlink() and stat.S_IMODE(file.stat().st_mode) == 0o600,
-                f"Saved profile file is missing or not private after upgrade: {name}",
-            )
-        require(
-            profile_snapshot(state) == before_profile,
-            "The installed native app or upgrade changed the saved synthetic profile",
-        )
+        require_profile_unchanged(state, before_profile, "Installed native GUI and local service")
     finally:
         if pidfd is not None:
             os.close(pidfd)
@@ -592,9 +596,10 @@ def main():
             require(not Path("/opt/Rel.AI MCP/chrome-sandbox").exists(), "Old Chromium sandbox survived upgrade")
             audit = command("dpkg", "--audit").strip()
             require(not audit, f"dpkg reports an incomplete upgrade: {audit}")
+            require_profile_unchanged(state, before_profile, "Same-package apt upgrade")
             run_saved_profile_desktop_smoke(home, state, before_profile)
             run_installed_smoke(home, state, native_version)
-            require(profile_snapshot(state) == before_profile, "Upgrade or native smoke changed the saved synthetic profile")
+            require_profile_unchanged(state, before_profile, "Installed native stdio smoke")
             print(
                 f"RELAI_LINUX_DEB_IN_PLACE_UPGRADE=stock-{STOCK_VERSION}-electron-to-native-"
                 f"{native_version} same-package=rel-ai-mcp-launcher installed-mcp=authenticated-discovery",

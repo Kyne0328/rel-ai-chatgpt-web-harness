@@ -38,7 +38,7 @@ use windows_sys::Win32::{
         Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom},
     },
     Storage::FileSystem::{
-        CREATE_NEW, CreateDirectoryW, CreateFileW, DELETE, FILE_ADD_FILE, FILE_ALL_ACCESS,
+        CREATE_NEW, CreateDirectoryW, CreateFileW, DELETE, FILE_ALL_ACCESS,
         FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
         FILE_BASIC_INFO, FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS,
         FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_WRITE_THROUGH, FILE_ID_INFO,
@@ -76,7 +76,7 @@ pub(crate) struct SetupReceipt {
     credentials: CreatedFile,
     // Keep the selected directory tree pinned during process admission and
     // profile publication, not just during the first two file renames.
-    pinned: PinnedDirectories,
+    _pinned: PinnedDirectories,
 }
 
 struct CurrentUser {
@@ -321,27 +321,19 @@ fn open_existing(path: &Path) -> Result<OwnedHandle, Option<String>> {
     Ok(handle)
 }
 
-struct PinnedDirectories(Vec<OwnedHandle>);
-
-impl PinnedDirectories {
-    fn leaf(&self) -> &OwnedHandle {
-        self.0
-            .last()
-            .expect("a pinned directory tree always has a leaf")
-    }
+struct PinnedDirectories {
+    _handles: Vec<OwnedHandle>,
 }
 
-fn open_directory_pinned(path: &Path, add_file: bool) -> Result<OwnedHandle, String> {
+fn open_directory_pinned(path: &Path) -> Result<OwnedHandle, String> {
     let path = wide(path.as_os_str());
     // Omitting FILE_SHARE_DELETE pins this directory name until publication is
     // complete. OPEN_REPARSE_POINT observes the directory itself rather than
     // following a junction or symlink.
-    let desired_access =
-        FILE_READ_ATTRIBUTES | READ_CONTROL | if add_file { FILE_ADD_FILE } else { 0 };
     let raw = unsafe {
         CreateFileW(
             path.as_ptr(),
-            desired_access,
+            FILE_READ_ATTRIBUTES | READ_CONTROL,
             FILE_SHARE_READ | FILE_SHARE_WRITE,
             null_mut(),
             OPEN_EXISTING,
@@ -527,7 +519,7 @@ fn create_private_directory(
     ancestors.reverse();
     let mut pinned = ancestors
         .into_iter()
-        .map(|ancestor| open_directory_pinned(&ancestor, false))
+        .map(|ancestor| open_directory_pinned(&ancestor))
         .collect::<Result<Vec<_>, _>>()?;
 
     for directory in missing.into_iter().rev() {
@@ -543,17 +535,13 @@ fn create_private_directory(
         } else {
             true
         };
-        let handle = open_directory_pinned(&directory, false)?;
+        let handle = open_directory_pinned(&directory)?;
         if was_created {
             verify_private_acl(&handle)?;
         }
         pinned.push(handle);
     }
-    // Only the final directory needs FILE_ADD_FILE for the handle-rooted
-    // rename. Ancestor pins remain read/control-only so protected roots such as
-    // C:\ do not need write rights merely to be held against replacement.
-    pinned.push(open_directory_pinned(path, true)?);
-    Ok(PinnedDirectories(pinned))
+    Ok(PinnedDirectories { _handles: pinned })
 }
 
 fn create_file_new(
@@ -599,12 +587,11 @@ fn delete_on_handle(handle: &impl AsRawHandle) -> bool {
     }
 }
 
-fn rename_handle(
-    file: &impl AsRawHandle,
-    directory: &impl AsRawHandle,
-    leaf: &OsStr,
-) -> Result<(), String> {
-    let name = wide(leaf);
+fn rename_handle(file: &impl AsRawHandle, target: &Path) -> Result<(), String> {
+    if !target.is_absolute() {
+        return Err("Windows local setup target must be absolute".into());
+    }
+    let name = wide(target.as_os_str());
     if name.len() <= 1 || name[..name.len() - 1].contains(&0) {
         return Err("Windows local setup target name is invalid".into());
     }
@@ -621,7 +608,9 @@ fn rename_handle(
     // and NUL-terminated tail. The API's filename length excludes that NUL.
     unsafe {
         (*info).Anonymous.ReplaceIfExists = false;
-        (*info).RootDirectory = directory.as_raw_handle();
+        // Win32 takes a full DOS path with a null RootDirectory. The caller
+        // holds non-delete-sharing pins on all target ancestors throughout.
+        (*info).RootDirectory = null_mut();
         (*info).FileNameLength = name_bytes as u32;
         let tail = storage.as_mut_ptr().cast::<u8>().add(offset).cast::<u16>();
         copy_nonoverlapping(name.as_ptr(), tail, name.len());
@@ -632,9 +621,10 @@ fn rename_handle(
             api_bytes,
         ) == 0
         {
-            return Err(
-                "Windows local setup file could not be published without replacement".into(),
-            );
+            let error = GetLastError();
+            return Err(format!(
+                "Windows local setup file could not be published without replacement (Win32 {error})"
+            ));
         }
     }
     Ok(())
@@ -649,16 +639,12 @@ fn temporary_path(directory: &Path, attempt: u32) -> PathBuf {
 
 fn create_exclusive_file(
     path: &Path,
-    directory_handle: &impl AsRawHandle,
     contents: &[u8],
     descriptor: &mut SecurityDescriptor,
 ) -> Result<CreatedFile, String> {
     let directory_path = path
         .parent()
         .ok_or_else(|| "Windows local setup file has no parent directory".to_owned())?;
-    let leaf = path
-        .file_name()
-        .ok_or_else(|| "Windows local setup file has no target name".to_owned())?;
     for attempt in 0..64_u32 {
         let temporary = temporary_path(directory_path, attempt);
         let mut file = match create_file_new(&temporary, descriptor) {
@@ -716,7 +702,7 @@ fn create_exclusive_file(
             });
         }
         drop(temporary_handle);
-        if let Err(error) = rename_handle(&file, directory_handle, leaf) {
+        if let Err(error) = rename_handle(&file, path) {
             let deleted = delete_on_handle(&file);
             drop(file);
             return Err(if deleted {
@@ -792,7 +778,8 @@ fn base64_url(bytes: &[u8]) -> String {
 
 pub(crate) fn initialize(config_path: &Path, state_dir: &Path) -> Result<SetupReceipt, String> {
     validate_local_setup_root(state_dir)?;
-    if config_path.to_str().is_none() || !same_path(config_path, &state_dir.join("config.json")) {
+    let state_config = state_dir.join("config.json");
+    if config_path.to_str().is_none() || !same_path(config_path, &state_config) {
         return Err("Windows local setup requires config.json beside the local credentials".into());
     }
     let mut descriptor = SecurityDescriptor::current_user_private()?;
@@ -801,8 +788,8 @@ pub(crate) fn initialize(config_path: &Path, state_dir: &Path) -> Result<SetupRe
     // added to the same pin set through publication.
     let pinned = create_private_directory(state_dir, &mut descriptor)?;
     let targets = [
-        config_path.to_path_buf(),
-        config_path.with_extension("json.bak"),
+        state_config.clone(),
+        state_config.with_extension("json.bak"),
         state_dir.join(".env"),
         state_dir.join(".env.bak"),
         state_dir.join("connection.json"),
@@ -837,18 +824,13 @@ pub(crate) fn initialize(config_path: &Path, state_dir: &Path) -> Result<SetupRe
         let config_bytes = serde_json::to_vec_pretty(&config).map_err(|_| {
             "Windows local setup could not encode the default configuration".to_owned()
         })?;
-        let config_file =
-            create_exclusive_file(config_path, pinned.leaf(), &config_bytes, &mut descriptor)?;
-        let credentials_file = create_exclusive_file(
-            &state_dir.join(".env"),
-            pinned.leaf(),
-            &credentials,
-            &mut descriptor,
-        )?;
+        let config_file = create_exclusive_file(&state_config, &config_bytes, &mut descriptor)?;
+        let credentials_file =
+            create_exclusive_file(&state_dir.join(".env"), &credentials, &mut descriptor)?;
         Ok(SetupReceipt {
             config: config_file,
             credentials: credentials_file,
-            pinned,
+            _pinned: pinned,
         })
     })();
     // Never roll back a published config or credential based only on a later
@@ -897,7 +879,7 @@ pub(crate) fn write_connection_profile(receipt: &SetupReceipt, port: u16) -> Res
     }))
     .map_err(|_| "Windows local setup connector profile could not be encoded".to_owned())?;
     contents.push(b'\n');
-    let _ = create_exclusive_file(&target, receipt.pinned.leaf(), &contents, &mut descriptor)?;
+    let _ = create_exclusive_file(&target, &contents, &mut descriptor)?;
     contents.zeroize();
     Ok(())
 }
