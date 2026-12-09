@@ -139,8 +139,28 @@ function verifyStagedNode(path, platform, arch) {
   return { nodeVersion: manifest.nodeVersion, archive: target.archive, archiveSha256: target.archiveSha256 };
 }
 
+function omittedPackageResource(path, { packageName, platform, arch } = {}) {
+  if (packageName !== 'node-pty') return false;
+  const normalized = path.replaceAll('\\', '/');
+  const prebuildMarker = normalized.indexOf('prebuilds/');
+  if (prebuildMarker < 0) return false;
+  const prebuildPath = normalized.slice(prebuildMarker);
+  const targetDirectory = platform === 'win32' ? `prebuilds/win32-${arch}`
+    : platform === 'darwin' ? `prebuilds/darwin-${arch}` : null;
+  // Match the target directory itself as well as its contents: the tree
+  // walker checks directories before recursing. Linux ships its source build.
+  return !targetDirectory ||
+    (prebuildPath !== targetDirectory && !prebuildPath.startsWith(`${targetDirectory}/`));
+}
+
+function darwinNodePtySpawnHelper(arch) {
+  return `node_modules/node-pty/prebuilds/darwin-${arch}/spawn-helper`;
+}
+
 export {
   archivePath,
+  darwinNodePtySpawnHelper,
+  omittedPackageResource,
   manifestPath,
   readManifest,
   stagePinnedNode,

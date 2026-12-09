@@ -3,7 +3,7 @@ import { existsSync, lstatSync, readFileSync, readdirSync, statSync } from 'node
 import { chmod, cp, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { stagePinnedNode, targetKey } from './node-runtime-utils.mjs';
+import { darwinNodePtySpawnHelper, omittedPackageResource, stagePinnedNode, targetKey } from './node-runtime-utils.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const manifest = JSON.parse(readFileSync(join(root, 'vendor/node-runtime/service-resources.json'), 'utf8'));
@@ -46,22 +46,6 @@ function omittedResource(path, options) {
   const normalized = path.replaceAll('\\', '/');
   return omitted(normalized, options) || manifest.omitResourcePaths.some(prefix =>
     normalized === prefix || normalized.startsWith(`${prefix}/`));
-}
-
-function omittedPackageResource(path, { packageName, platform, arch } = {}) {
-  const normalized = path.replaceAll('\\', '/');
-  if (packageName !== 'node-pty') return false;
-  const prebuildMarker = normalized.indexOf('prebuilds/');
-  if (prebuildMarker < 0) return false;
-  const prebuildPath = normalized.slice(prebuildMarker);
-  const targetPrefix = platform === 'win32'
-    ? `prebuilds/win32-${arch}/`
-    : platform === 'darwin'
-      ? `prebuilds/darwin-${arch}/`
-      : null;
-  // Linux node-pty is compiled from the pinned source by the packaging job;
-  // macOS and Windows use only their matching upstream prebuild directory.
-  return !targetPrefix || !prebuildPath.startsWith(targetPrefix);
 }
 
 function targetNativePackage(name, platform, arch) {
@@ -292,6 +276,13 @@ async function main() {
     await copyFile(join(treeSource, file), join(destination, manifest.vendorTreeSitter.source, file));
   }
   await stageDependencies(destination, platform, arch);
+  if (platform === 'darwin') {
+    const helper = join(destination, darwinNodePtySpawnHelper(arch));
+    if (!existsSync(helper) || !lstatSync(helper).isFile()) fail('pinned macOS node-pty spawn-helper is missing');
+    // npm ci skips upstream install scripts. This pinned helper must still be
+    // executable; normalize the staged copy, never the locked package input.
+    await chmod(helper, 0o755);
+  }
   const files = await listFiles(destination);
   await scanForElectron(destination, files);
   for (const file of files) {

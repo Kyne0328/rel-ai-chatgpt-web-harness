@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { targetKey, verifyStagedNode } from './node-runtime-utils.mjs';
+import { darwinNodePtySpawnHelper, targetKey, verifyStagedNode } from './node-runtime-utils.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const serviceManifestPath = join(root, 'vendor/node-runtime/service-resources.json');
@@ -100,6 +100,12 @@ async function verify(directory, platform, arch) {
   if (platform !== 'linux') {
     const targetPrefix = nativePtyPath.slice(0, nativePtyPath.lastIndexOf('/') + 1);
     if (ptyPrebuilds.some(file => !file.startsWith(targetPrefix))) fail('non-target node-pty prebuilds are present');
+  }
+  if (platform === 'darwin') {
+    const helper = darwinNodePtySpawnHelper(arch);
+    if (!files.includes(helper) || !receipt.files.some(item => item.path === helper && item.executable === true)) {
+      fail('pinned macOS node-pty spawn-helper is missing or not executable');
+    }
   }
   const nativeDependency = receipt.nativeDependencies?.find(item => item.package === 'node-pty');
   if (!nativeDependency || nativeDependency.path !== nativePtyPath || nativeDependency.bytes !== statSync(join(directory, nativePtyPath)).size ||

@@ -5,6 +5,25 @@ import { fileURLToPath } from 'node:url';
 
 import { isSecureLinuxSandboxConfiguration } from '../scripts/validate-installed-release.mjs';
 import { assertElectronRuntimeCoverage } from '../scripts/packaged-runtime-parity.mjs';
+import { omittedPackageResource } from '../scripts/node-runtime-utils.mjs';
+
+for (const [platform, arch, other] of [
+  ['darwin', 'arm64', 'x64'],
+  ['darwin', 'x64', 'arm64'],
+  ['win32', 'x64', 'arm64']
+]) {
+  const target = `node_modules/node-pty/prebuilds/${platform}-${arch}`;
+  const options = { packageName: 'node-pty', platform, arch };
+  assert.equal(omittedPackageResource(target, options), false, 'walk the target directory itself');
+  assert.equal(omittedPackageResource(`${target}/pty.node`, options), false, 'keep the target addon');
+  assert.equal(omittedPackageResource(`${target}/spawn-helper`, options), false, 'keep target helpers');
+  assert.equal(omittedPackageResource(`node_modules/node-pty/prebuilds/${platform}-${other}`, options), true);
+  assert.equal(omittedPackageResource(`${target}-other/pty.node`, options), true);
+}
+const linuxPty = { packageName: 'node-pty', platform: 'linux', arch: 'x64' };
+assert.equal(omittedPackageResource('node_modules/node-pty/prebuilds/darwin-arm64', linuxPty), true);
+assert.equal(omittedPackageResource('node_modules/node-pty/build/Release/pty.node', linuxPty), false);
+
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = relativePath => fs.readFileSync(path.join(root, relativePath), 'utf8');

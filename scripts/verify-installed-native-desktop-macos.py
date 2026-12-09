@@ -393,15 +393,34 @@ def owned_service_children(parent_pid, node, entry, *, forbidden=None):
 def verify_node_pty(node, service_root, arch):
     package = service_root / "node_modules/node-pty"
     artifact = package / f"prebuilds/darwin-{arch}/pty.node"
-    require(package.is_dir() and artifact.is_file(),
+    helper = package / f"prebuilds/darwin-{arch}/spawn-helper"
+    require(package.is_dir() and not package.is_symlink() and
+            artifact.is_file() and not artifact.is_symlink() and
+            helper.is_file() and not helper.is_symlink(),
             "The installed macOS service is missing its target node-pty native artifact.")
-    probe = "const p=require(process.argv[1]);if(typeof p.spawn !== 'function')process.exit(1);"
+    require(bool(helper.stat().st_mode & 0o111),
+            "The installed macOS node-pty spawn-helper is not executable.")
+    probe = r"""
+const p=require(process.argv[1]);
+if(typeof p.spawn !== 'function')process.exit(1);
+let finished=false;
+const terminal=p.spawn('/bin/sh',['-c','printf RELAI_NODE_PTY_SPAWN_OK'],{
+  name:'xterm',cols:80,rows:24,cwd:process.cwd(),env:{PATH:'/usr/bin:/bin',HOME:process.cwd()}
+});
+const finish=code=>{if(finished)return;finished=true;try{terminal.kill();}catch{};process.exit(code);};
+const timer=setTimeout(()=>finish(1),5000);
+let tail='';
+terminal.onData(data=>{
+  tail=(tail+data).slice(-1024);
+  if(tail.includes('RELAI_NODE_PTY_SPAWN_OK')){clearTimeout(timer);finish(0);}
+});
+"""
     try:
         run(node, "-e", probe, package, cwd=service_root,
-            env={"PATH": "/usr/bin:/bin", "HOME": str(service_root)})
-    except subprocess.CalledProcessError:
-        raise SystemExit("The pinned macOS Node runtime could not load node-pty.") from None
-    print("RELAI_MACOS_INSTALLED_NODE_PTY=loaded-by-bundled-node", flush=True)
+            env={"PATH": "/usr/bin:/bin", "HOME": str(service_root)}, timeout=8)
+    except subprocess.SubprocessError:
+        raise SystemExit("The pinned macOS Node runtime could not load and spawn through node-pty.") from None
+    print("RELAI_MACOS_INSTALLED_NODE_PTY=loaded-and-spawned-by-bundled-node", flush=True)
 
 
 def prove_owned_http_service(parent_pid, node, entry, service_root, arch, token):
