@@ -20,6 +20,7 @@ on:
       - 'rust-port/backend/stage/app-service/Cargo.*'
       - 'rust-port/backend/stage/app-service/src/bin/relai-history-session-fixture.rs'
       - 'scripts/package-native-desktop-linux.py'
+      - 'scripts/verify-linux-native-deb-upgrade.py'
       - 'release-manifest.json'
       - 'scripts/stage-node-service-resources.mjs'
       - 'scripts/verify-node-service-resources.mjs'
@@ -135,6 +136,17 @@ jobs:
           dpkg-deb --contents "$release"
           printf 'RELAI_NATIVE_RELEASE_INPUT=build-only package=rel-ai-mcp-launcher version=%s upgrade=unverified\n' \
             "$(dpkg-deb -f "$release" Version)"
+          sha256sum "$release" > "$release.sha256"
+      - name: Export the release input for the clean upgrade proof
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: relai-native-release-input
+          path: |
+            ${{ runner.temp }}/relai-native-release-input.deb
+            ${{ runner.temp }}/relai-native-release-input.deb.sha256
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
       - name: Install, verify local MCP stdio, and observe the real dashboard
         run: |
           for package in rel-ai-mcp-launcher relai-mcp-native-cutover; do
@@ -187,3 +199,35 @@ jobs:
             /usr/libexec/relai-mcp-native-cutover/relai-mcp \
             --source "$source" --sha256 "$NORMAL_MCP_SHA"
           printf 'RELAI_INSTALLED_DEB_MCP_WORK=status+owner-isolation sha256=%s\n' "$NORMAL_MCP_SHA"
+
+  debian-in-place-upgrade:
+    if: ${{ always() && github.ref == 'refs/heads/rust-port' }}
+    needs: debian-candidate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: relai-native-release-input
+          path: ${{ runner.temp }}/relai-native-release-input
+      - name: Refresh the disposable Ubuntu package index
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            xvfb xauth dbus-x11 openbox wmctrl
+      - name: Upgrade the owned stock package in a clean hosted runner
+        env:
+          HOME: ${{ runner.temp }}/relai-upgrade-home
+          TMPDIR: ${{ runner.temp }}/relai-upgrade-tmp
+        run: |
+          mkdir -p "$HOME" "$TMPDIR"
+          GSETTINGS_BACKEND=memory dbus-run-session -- xvfb-run --auto-servernum \
+            --server-args='-screen 0 1280x900x24 -nolisten tcp' \
+            /usr/bin/python3 scripts/verify-linux-native-deb-upgrade.py \
+            "$RUNNER_TEMP/relai-native-release-input/relai-native-release-input.deb"
