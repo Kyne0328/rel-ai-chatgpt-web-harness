@@ -1,0 +1,337 @@
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+const STOCK_FORMAT_BYTES: usize = 2_947_031;
+const STOCK_SHA: &str = "c07c671720ae07946f6e9cf2b6281032598bf10c3471fd19b46d977011988c2e";
+const STOCK_FILE_COUNT: usize = 12_896;
+const STOCK_DIR_COUNT: usize = 2_436;
+const REPARSE_POINT: u32 = 0x400;
+
+#[derive(Debug)]
+pub enum CheckError {
+    InvalidInventory,
+    InvalidLayout,
+    UnknownMember,
+    MissingMember,
+    FileMismatch,
+    Io(io::Error),
+}
+impl From<io::Error> for CheckError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Wire {
+    schema_version: u32,
+    directories: Vec<String>,
+    files: Vec<WireFile>,
+}
+#[derive(Deserialize)]
+struct WireFile {
+    path: String,
+    size: u64,
+    sha256: String,
+}
+
+pub struct Inventory {
+    directories: BTreeSet<String>,
+    files: BTreeMap<String, (u64, String)>,
+}
+
+pub fn read_stock_inventory(path: &Path) -> Result<Inventory, CheckError> {
+    use std::io::Read;
+    let file = open_file_no_reparse(path)?;
+    if file.metadata()?.len() != STOCK_FORMAT_BYTES as u64 {
+        return Err(CheckError::InvalidInventory);
+    }
+    let mut raw = Vec::with_capacity(STOCK_FORMAT_BYTES);
+    file.take((STOCK_FORMAT_BYTES + 1) as u64)
+        .read_to_end(&mut raw)?;
+    if raw.len() != STOCK_FORMAT_BYTES || format!("{:x}", Sha256::digest(&raw)) != STOCK_SHA {
+        return Err(CheckError::InvalidInventory);
+    }
+    let inventory = parse(&raw)?;
+    if inventory.files.len() != STOCK_FILE_COUNT || inventory.directories.len() != STOCK_DIR_COUNT {
+        return Err(CheckError::InvalidInventory);
+    }
+    Ok(inventory)
+}
+
+fn path_key(text: &str) -> Option<String> {
+    fn safe_part(part: &str) -> bool {
+        let stem = part
+            .split('.')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_uppercase();
+        !part.is_empty()
+            && !part.ends_with(['.', ' '])
+            && !matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+            && !matches!(
+                stem.as_bytes(),
+                [b'C', b'O', b'M', b'1'..=b'9'] | [b'L', b'P', b'T', b'1'..=b'9']
+            )
+    }
+    if !text.is_ascii()
+        || text.len() > 200
+        || text
+            .bytes()
+            .any(|c| c < 32 || matches!(c, b'\\' | b':' | b'<' | b'>' | b'"' | b'|' | b'?' | b'*'))
+        || !text.split('/').all(safe_part)
+    {
+        return None;
+    }
+    Some(text.to_ascii_lowercase())
+}
+
+fn parse(raw: &[u8]) -> Result<Inventory, CheckError> {
+    let data: Wire = serde_json::from_slice(raw).map_err(|_| CheckError::InvalidInventory)?;
+    if data.schema_version != 1 {
+        return Err(CheckError::InvalidInventory);
+    }
+    let mut directories = BTreeSet::new();
+    let mut files = BTreeMap::new();
+    for dir in data.directories {
+        let dir = path_key(&dir).ok_or(CheckError::InvalidInventory)?;
+        if !directories.insert(dir) {
+            return Err(CheckError::InvalidInventory);
+        }
+    }
+    for file in data.files {
+        let path = path_key(&file.path).ok_or(CheckError::InvalidInventory)?;
+        if directories.contains(&path)
+            || file.sha256.len() != 64
+            || !file
+                .sha256
+                .bytes()
+                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+            || files.insert(path, (file.size, file.sha256)).is_some()
+        {
+            return Err(CheckError::InvalidInventory);
+        }
+    }
+    if directories.iter().chain(files.keys()).any(|name| {
+        name.rsplit_once('/')
+            .is_some_and(|(parent, _)| !directories.contains(parent))
+    }) {
+        return Err(CheckError::InvalidInventory);
+    }
+    Ok(Inventory { directories, files })
+}
+
+#[cfg(windows)]
+fn is_indirect(meta: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    meta.file_attributes() & REPARSE_POINT != 0
+}
+#[cfg(not(windows))]
+fn is_indirect(meta: &fs::Metadata) -> bool {
+    let _ = REPARSE_POINT;
+    meta.file_type().is_symlink()
+}
+
+fn open_file_no_reparse(path: &Path) -> Result<fs::File, CheckError> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+        };
+        // Inspect the final object without traversal; refuse concurrent writers
+        // or replacements until its contents are completely verified.
+        options
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .share_mode(FILE_SHARE_READ);
+    }
+    if is_indirect(&fs::symlink_metadata(path)?) {
+        return Err(CheckError::InvalidLayout);
+    }
+    let file = options.open(path)?;
+    let meta = file.metadata()?;
+    if is_indirect(&meta) || !meta.is_file() {
+        return Err(CheckError::InvalidLayout);
+    }
+    Ok(file)
+}
+
+#[cfg(windows)]
+fn pin_directory(path: &Path) -> Result<fs::File, CheckError> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+    let dir = fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let meta = dir.metadata()?;
+    if is_indirect(&meta) || !meta.is_dir() {
+        return Err(CheckError::InvalidLayout);
+    }
+    Ok(dir)
+}
+#[cfg(not(windows))]
+fn pin_directory(path: &Path) -> Result<fs::File, CheckError> {
+    let meta = fs::symlink_metadata(path)?;
+    if is_indirect(&meta) || !meta.is_dir() {
+        return Err(CheckError::InvalidLayout);
+    }
+    Ok(fs::File::open(path)?)
+}
+
+/// Hold each directory open until the complete walk has checked its size,
+/// digest and membership. This is a read-only prerequisite, not an upgrade.
+pub fn verify_tree(root: &Path, inventory: &Inventory) -> Result<(), CheckError> {
+    if !root.is_absolute()
+        || root
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(CheckError::InvalidLayout);
+    }
+    let mut ancestors: Vec<_> = root.ancestors().collect();
+    ancestors.reverse();
+    let mut pins = Vec::new();
+    for path in ancestors {
+        if !path.is_absolute() {
+            // A Windows naked drive prefix is not a filesystem directory.
+            continue;
+        }
+        pins.push(pin_directory(path)?);
+    }
+
+    let mut found_files = BTreeSet::new();
+    let mut found_dirs = BTreeSet::new();
+    let mut pending = vec![(PathBuf::from(root), String::new())];
+    while let Some((path, prefix)) = pending.pop() {
+        for member in fs::read_dir(&path)? {
+            let member = member?;
+            let name = member
+                .file_name()
+                .into_string()
+                .map_err(|_| CheckError::InvalidLayout)?;
+            let name = if prefix.is_empty() {
+                name
+            } else {
+                format!("{prefix}/{name}")
+            };
+            let key = path_key(&name).ok_or(CheckError::InvalidLayout)?;
+            let path = member.path();
+            let meta = fs::symlink_metadata(&path)?;
+            if is_indirect(&meta) {
+                return Err(CheckError::InvalidLayout);
+            }
+            if meta.is_dir() {
+                if !inventory.directories.contains(&key) || !found_dirs.insert(key.clone()) {
+                    return Err(CheckError::UnknownMember);
+                }
+                pins.push(pin_directory(&path)?);
+                pending.push((path, key));
+                continue;
+            }
+            let (size, digest) = inventory.files.get(&key).ok_or(CheckError::UnknownMember)?;
+            if !found_files.insert(key) || !meta.is_file() {
+                return Err(CheckError::UnknownMember);
+            }
+            let mut file = open_file_no_reparse(&path)?;
+            if file.metadata()?.len() != *size {
+                return Err(CheckError::FileMismatch);
+            }
+            let mut sha = Sha256::new();
+            if io::copy(&mut file, &mut sha)? != *size || format!("{:x}", sha.finalize()) != *digest
+            {
+                return Err(CheckError::FileMismatch);
+            }
+        }
+    }
+    if found_files.len() != inventory.files.len() || found_dirs.len() != inventory.directories.len()
+    {
+        return Err(CheckError::MissingMember);
+    }
+    drop(pins);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
+    struct Fixture(PathBuf);
+    impl Fixture {
+        fn new() -> Self {
+            let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().canonicalize().unwrap().join(format!(
+                "relai-stock-inventory-test-{}-{id}",
+                std::process::id()
+            ));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(self.0.join("extra"));
+            let _ = fs::remove_file(self.0.join("payload/item.txt"));
+            let _ = fs::remove_dir(self.0.join("payload"));
+            let _ = fs::remove_dir(&self.0);
+        }
+    }
+
+    #[test]
+    fn only_the_exact_closed_inventory_is_accepted() {
+        let root = Fixture::new();
+        fs::create_dir(root.0.join("payload")).unwrap();
+        let target = root.0.join("payload/item.txt");
+        fs::write(&target, b"abc").unwrap();
+        let json = format!(
+            r#"{{"schemaVersion":1,"directories":["payload"],"files":[{{"path":"payload/item.txt","size":3,"sha256":"{:x}"}}]}}"#,
+            Sha256::digest(b"abc")
+        );
+        let receipt = parse(json.as_bytes()).unwrap();
+        verify_tree(&root.0, &receipt).unwrap();
+        fs::write(&target, b"xyz").unwrap();
+        assert!(matches!(
+            verify_tree(&root.0, &receipt),
+            Err(CheckError::FileMismatch)
+        ));
+        fs::write(&target, b"abc").unwrap();
+        fs::write(root.0.join("extra"), b"leave me").unwrap();
+        assert!(matches!(
+            verify_tree(&root.0, &receipt),
+            Err(CheckError::UnknownMember)
+        ));
+        assert_eq!(fs::read(root.0.join("extra")).unwrap(), b"leave me");
+    }
+
+    #[test]
+    fn known_windows_paths_are_bounded_and_unambiguous() {
+        for value in [
+            "",
+            "../file",
+            "/root",
+            "a//b",
+            "foo/.",
+            "a/CON.txt",
+            "x:other",
+            "dir\\entry",
+            "a/b. ",
+        ] {
+            assert!(path_key(value).is_none(), "{value}");
+        }
+        assert_eq!(path_key("Files/Example.txt").unwrap(), "files/example.txt");
+    }
+}
