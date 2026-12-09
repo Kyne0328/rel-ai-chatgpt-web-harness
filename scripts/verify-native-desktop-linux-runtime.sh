@@ -50,7 +50,7 @@ RUN --mount=type=bind,source=relai-native.deb,target=/tmp/relai-native.deb,reado
     printf '%s\n' "Types: deb" "URIs: $origin" "Suites: noble noble-updates noble-security" \
         "Components: main universe" "Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg" \
         "Snapshot: no" > /etc/apt/sources.list.d/ubuntu.sources; \
-    apt=(apt-get -o Acquire::https::CaInfo=/tmp/archive-ca.pem); \
+    apt=(apt-get -o Acquire::Retries=6 -o Acquire::https::CaInfo=/tmp/archive-ca.pem); \
     package=relai-mcp-native-cutover; \
     desktop=/usr/bin/relai-desktop; \
     mcp=/usr/libexec/relai-mcp-native-cutover/relai-mcp; \
