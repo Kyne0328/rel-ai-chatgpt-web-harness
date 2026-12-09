@@ -5,17 +5,19 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { once } from 'node:events';
-import { pathToFileURL, fileURLToPath } from 'node:url';
+import { fileURLToPath } from 'node:url';
+import { createDesktopProjectBridge } from '../electron/desktop-host.js';
 import { setTimeout as delay } from 'node:timers/promises';
 
 if (process.platform !== 'linux') throw new Error('Linux directory-handler fixture required.');
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'relai-open-project-')));
 const bin = fileURLToPath(new URL('../bin/relai-native/desktop-backend/relai-mcp', import.meta.url));
 let server;
+const previousResourcesPath = process.resourcesPath;
 try {
   const fixture = name => path.join(root,name);
   const dir = name => fs.mkdirSync(fixture(name), { recursive:true });
-  for (const name of ['.rel-ai-mcp','state','primary folder','secondary','cfg','data/applications','empty','pkg/src/core','pkg/bin/relai-native/desktop-backend']) dir(name);
+  for (const name of ['.rel-ai-mcp','state','primary folder','secondary','cfg','data/applications','empty','resources/bin/relai-native/desktop-backend']) dir(name);
   Object.assign(process.env, { HOME:root, XDG_CONFIG_HOME:fixture('cfg'),XDG_CONFIG_DIRS:fixture('empty'),
     XDG_DATA_HOME:fixture('data'),XDG_DATA_DIRS:fixture('empty'), XDG_RUNTIME_DIR:root,
     REL_AI_MCP_CONFIG:fixture('.rel-ai-mcp/config.json'), REL_AI_MCP_STATE_DIR:fixture('state') });
@@ -27,12 +29,12 @@ try {
     `[Desktop Entry]\nType=Application\nName=Fixture File Manager\nExec="${process.execPath}" "${fixture('capture.mjs')}" %f\nMimeType=inode/directory;\nNoDisplay=true\n`);
   fs.writeFileSync(fixture('cfg/mimeapps.list'),'[Default Applications]\ninode/directory=fixture-folder.desktop;\n');
   fs.writeFileSync(fixture('data/applications/mimeinfo.cache'),'[MIME Cache]\ninode/directory=fixture-folder.desktop;\n');
-  fs.writeFileSync(fixture('pkg/package.json'),'{"type":"module"}');
-  fs.copyFileSync(process.argv[2] || bin,fixture('pkg/bin/relai-native/desktop-backend/relai-mcp'));
-  fs.copyFileSync(new URL('../src/core/desktopProjectFolder.js',import.meta.url),fixture('pkg/src/core/desktopProjectFolder.js'));
-  const { openDesktopProjectFolder, readDesktopProjectFileAccess } = await import(pathToFileURL(fixture('pkg/src/core/desktopProjectFolder.js')));
+  fs.copyFileSync(process.argv[2] || bin,fixture('resources/bin/relai-native/desktop-backend/relai-mcp'));
+  process.resourcesPath = fixture('resources');
+  const bridge = createDesktopProjectBridge({ app: { getPath: name => name === 'home' ? root : '' } });
   const { startHttpServer } = await import('../src/httpServer.ts');
-  server = startHttpServer({ host:'127.0.0.1', port:0, isolated:true, writeProfile:false, token:'fixture-only',openProjectFolder: openDesktopProjectFolder, getProjectFileAccess: readDesktopProjectFileAccess });
+  server = startHttpServer({ host:'127.0.0.1', port:0, isolated:true, writeProfile:false, token:'fixture-only',
+    openProjectFolder: alias => bridge.openFolder(alias), getProjectFileAccess: () => bridge.readFileAccess() });
   await once(server,'listening');
   const base = 'http://127.0.0.1:' + server.address().port;
   const post = (workspace,cookie) => fetch(base+'/api/open-folder', { method:'POST', headers:{ 'content-type':'application/json', ...(cookie ? { cookie } : {}) },body:JSON.stringify({workspace}) });
@@ -69,5 +71,7 @@ try {
   console.log('Dashboard auth → project alias → packaged Rust → isolated directory handler passed; one exact primary opened and no other path.');
 } finally {
   if (server) { await new Promise(resolve => server.close(resolve)); await server.waitForShutdown?.(); }
+  if (previousResourcesPath === undefined) delete process.resourcesPath;
+  else process.resourcesPath = previousResourcesPath;
   fs.rmSync(root,{recursive:true,force:true});
 }

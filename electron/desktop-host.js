@@ -1,5 +1,7 @@
+import { execFile } from 'node:child_process';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 
 import { createAppUpdater } from './app-updater.js';
 import { configureApplicationIdentity } from './app-identity.js';
@@ -18,7 +20,7 @@ import { registerIpcHandlers } from './ipc-handlers.js';
 import { hasExistingConfig, isManualUpdateInstall, readGuiConfig } from './launcher-utils.js';
 import { installLocalProtocol, localRendererUrl, registerLocalScheme } from './local-protocol.js';
 import { createPulseWindowManager } from './pulse-window.js';
-import { importResourceModule } from './resource-path.js';
+import { importResourceModule, resolveResourcePath } from './resource-path.js';
 import { createRuntimeLogBuffer } from './runtime-log-buffer.js';
 import { createSecureTunnelRuntime } from './secure-tunnel-runtime.js';
 import { createDesktopServiceRuntime } from './service-runtime.js';
@@ -43,9 +45,79 @@ import { readDesktopSettings, saveDesktopSettings } from './desktop-settings.js'
 const electronRoot = path.dirname(fileURLToPath(import.meta.url));
 const preloadPath = path.join(electronRoot, 'preload.cjs');
 const rendererRoot = path.join(electronRoot, 'renderer');
+const runFile = promisify(execFile);
+const PROJECT_FOLDER_STATES = new Set(['opened', 'notFound', 'unavailable', 'unsupported']);
+const PROJECT_ACCESS_STATES = new Set(['on', 'off', 'missing', 'unavailable', 'unsupported']);
 const smokeLog = stage => {
   if (process.env.REL_AI_DESKTOP_SMOKE_NONCE) console.error(`[rel-ai-smoke] ${stage}`);
 };
+
+
+function createDesktopProjectBridge({ app, execute = runFile } = {}) {
+  if (!app || typeof app.getPath !== 'function') throw new TypeError('Electron app is required.');
+  let opening = false;
+  let accessPending = null;
+
+  async function run(args, graphical) {
+    const executable = resolveResourcePath(path.join(
+      'bin', 'relai-native', 'desktop-backend', process.platform === 'win32' ? 'relai-mcp.exe' : 'relai-mcp'
+    ));
+    const env = {
+      REL_AI_MCP_CONFIG: path.resolve(
+        process.env.REL_AI_MCP_CONFIG || path.join(app.getPath('home'), '.rel-ai-mcp', 'config.json')
+      )
+    };
+    const keys = ['HOME', 'USERPROFILE', 'SystemRoot', 'WINDIR', 'LOCALAPPDATA', 'APPDATA'];
+    if (graphical) keys.push(
+      'DISPLAY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME',
+      'XDG_CONFIG_DIRS', 'XDG_DATA_DIRS', 'DBUS_SESSION_BUS_ADDRESS'
+    );
+    for (const key of keys) if (process.env[key]) env[key] = process.env[key];
+    const { stdout } = await execute(executable, args, {
+      cwd: path.dirname(executable),
+      env,
+      shell: false,
+      windowsHide: true,
+      timeout: 8_000,
+      maxBuffer: 1_024,
+      encoding: 'utf8',
+      killSignal: 'SIGKILL'
+    });
+    return stdout;
+  }
+
+  async function openFolder(alias) {
+    if (typeof alias !== 'string' || !alias.length || alias.length > 80 || /[^A-Za-z0-9._-]/.test(alias)) {
+      return { state: 'notFound' };
+    }
+    if (opening) return { state: 'unavailable' };
+    opening = true;
+    try {
+      const reply = JSON.parse(await run(['--desktop-open-project', alias], true));
+      if (reply && Object.keys(reply).length === 1 && PROJECT_FOLDER_STATES.has(reply.state)) {
+        return { state: reply.state };
+      }
+    } catch { /* Rust is the only behavior owner; never retry or fall back in JS. */ }
+    finally { opening = false; }
+    return { state: 'unavailable' };
+  }
+
+  function readFileAccess() {
+    accessPending ??= run(['--desktop-project-file-access'], false)
+      .then(stdout => {
+        const reply = JSON.parse(stdout);
+        if (!reply || Object.keys(reply).length !== 1 || !PROJECT_ACCESS_STATES.has(reply.state)) {
+          throw new Error('Invalid saved file access.');
+        }
+        return { state: reply.state };
+      })
+      .catch(() => ({ state: 'unavailable' }))
+      .finally(() => { accessPending = null; });
+    return accessPending;
+  }
+
+  return Object.freeze({ openFolder, readFileAccess });
+}
 
 async function createDesktopHost(options = {}) {
   const {
@@ -251,6 +323,7 @@ async function createDesktopHost(options = {}) {
       || null,
     isApplicationOpen: () => BrowserWindow.getAllWindows().some(win => !win.isDestroyed() && win.isVisible() && win.isFocused())
   });
+  const desktopProjects = createDesktopProjectBridge({ app });
   serviceProcessClient = createServiceProcessClient({
     utilityProcess,
     modulePath: path.join(electronRoot, 'service-process.js'),
@@ -260,6 +333,8 @@ async function createDesktopHost(options = {}) {
     }, { allow: configuredProcessEnvironmentAllow() }),
     nativeHandlers: {
       pickFolder: () => dashboardWindowManager.pickFolder(),
+      projectFileAccess: () => desktopProjects.readFileAccess(),
+      openProjectFolder: payload => desktopProjects.openFolder(payload?.alias),
       clearRuntimeLogs: () => runtimeLogs.clear(),
       desktopOperation: payload => desktopOsOperations.run(payload),
       browserPreview: async (_payload, operationOptions) => {
@@ -1421,4 +1496,4 @@ function formatError(error) {
   return error instanceof Error ? error.message : String(error || 'Unknown error');
 }
 
-export { createDesktopHost };
+export { createDesktopHost, createDesktopProjectBridge };
