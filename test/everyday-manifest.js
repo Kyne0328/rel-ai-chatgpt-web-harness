@@ -87,6 +87,7 @@ export const EVERYDAY_TEST_FILES = [
   "http-auth-smoke.mjs",
   "http-smoke.mjs",
   "knowledge-continuity-unit.mjs",
+  "lsp-client-unit.mjs",
   "local-analytics-unit.mjs",
   "mcp-stdio-legacy-rejection.mjs",
   "multi-chat-mcp-integration.mjs",
