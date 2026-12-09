@@ -6,7 +6,6 @@ import path from 'node:path';
 
 import { createDashboardWindowSession } from '../electron/dashboard-window-session.js';
 import { createDashboardWindowManager, validateConnection, normalizeRouteHash } from "../electron/dashboard-window.js";
-import { DASHBOARD_WINDOW_STATE_VERSION, defaultDashboardBounds, restoreDashboardBounds } from "../electron/dashboard-window-bounds.js";
 
 const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-dashboard-window-'));
 const folderToOpen = path.join(sandbox, 'repo');
@@ -247,13 +246,14 @@ try {
 
   const windowSession = createDashboardWindowSession(sandbox);
   const nativeSave = windowSession.save.bind(windowSession);
+  const nativeDefaultBounds = await windowSession.place(workArea);
   const manager = createDashboardWindowManager({ ...dependencies, windowSession });
   const [win, concurrentWin] = await Promise.all([manager.open(), manager.open()]);
   assert.equal(concurrentWin, win, 'concurrent dashboard opens must share one BrowserWindow');
   assert.equal(windows.length, 1, 'concurrent dashboard opens must not create duplicate BrowserWindows');
   assert.deepEqual(
     { x: win.options.x, y: win.options.y, width: win.options.width, height: win.options.height },
-    defaultDashboardBounds(fakeScreen)
+    nativeDefaultBounds
   );
   assert.ok(win.options.width < workArea.width * 0.9, 'default dashboard width must be visibly windowed');
   assert.ok(win.options.height < workArea.height * 0.9, 'default dashboard height must be visibly windowed');
@@ -419,7 +419,7 @@ try {
   assert.equal(manager.getWindow(), null);
   const saved = JSON.parse(fs.readFileSync(path.join(sandbox, 'dashboard-window-state.json'), 'utf8'));
   assert.deepEqual(saved, {
-    version: DASHBOARD_WINDOW_STATE_VERSION,
+    version: 2,
     x: 90,
     y: 54,
     width: 1080,
@@ -438,12 +438,12 @@ try {
   const firstBoundsWrite = new Promise(resolve => { firstBoundsWriteStarted = resolve; });
   const releaseFirstBounds = new Promise(resolve => { releaseFirstBoundsWrite = resolve; });
   let stateWriteCount = 0;
-  windowSession.save = async bounds => {
+  windowSession.save = async (area, bounds) => {
     if (stateWriteCount++ === 0) {
       firstBoundsWriteStarted();
       await releaseFirstBounds;
     }
-    return nativeSave(bounds);
+    return nativeSave(area, bounds);
   };
   reopened.normalBounds = { x: 100, y: 60, width: 1040, height: 620 };
   reopened.emit('move');
@@ -458,7 +458,7 @@ try {
 
   const raceSafeSaved = JSON.parse(fs.readFileSync(path.join(sandbox, 'dashboard-window-state.json'), 'utf8'));
   assert.deepEqual(raceSafeSaved, {
-    version: DASHBOARD_WINDOW_STATE_VERSION,
+    version: 2,
     x: 120,
     y: 70,
     width: 1020,
@@ -522,12 +522,6 @@ try {
   assert.equal(appQuitCount, 2, 'the user close preference must be able to quit Rel.AI on Windows');
   assert.notEqual(quitOnCloseWindow.hidden, true, 'quit-on-close must not hide the dashboard first');
   await quitOnCloseManager.close();
-
-  assert.deepEqual(
-    restoreDashboardBounds({ x: 0, y: 0, width: 1240, height: 820 }, fakeScreen),
-    defaultDashboardBounds(fakeScreen),
-    'legacy unversioned near-fullscreen bounds must migrate to the smaller default'
-  );
 
   const shortWorkArea = { x: 0, y: 0, width: 1280, height: 560 };
   const shortScreen = {

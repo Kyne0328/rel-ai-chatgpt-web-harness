@@ -14,11 +14,16 @@ fn window_session_cli_is_exclusive_to_the_private_desktop_backend() {
             .output()
             .unwrap()
     };
-    let save = run(&["save", "-1400", "20", "1000", "650"]);
+    let save = run(&[
+        "save", "-1920", "0", "1920", "1080", "-1400", "20", "1000", "650",
+    ]);
     let read = run(&["read"]);
+    let place = run(&[
+        "place", "1", "0", "0", "1366", "728", "90", "54", "1080", "640",
+    ]);
     #[cfg(not(feature = "desktop-window-session"))]
     {
-        for result in [save, read] {
+        for result in [save, read, place] {
             assert!(!result.status.success());
             assert!(result.stdout.is_empty());
         }
@@ -29,8 +34,15 @@ fn window_session_cli_is_exclusive_to_the_private_desktop_backend() {
     }
     #[cfg(feature = "desktop-window-session")]
     {
-        assert!(save.status.success() && read.status.success());
-        assert_eq!(String::from_utf8(save.stdout).unwrap().trim(), "true");
+        assert!(save.status.success() && read.status.success() && place.status.success());
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&save.stdout).unwrap(),
+            serde_json::json!({"x":-1400.0,"y":20.0,"width":1000.0,"height":650.0})
+        );
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&place.stdout).unwrap(),
+            serde_json::json!({"x":90.0,"y":54.0,"width":1080.0,"height":640.0})
+        );
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&read.stdout).unwrap(),
             serde_json::json!({"version":2,"x":-1400.0,"y":20.0,"width":1000.0,"height":650.0})

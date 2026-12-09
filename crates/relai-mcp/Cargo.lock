@@ -472,6 +472,7 @@ dependencies = [
  "relai-config-domain",
  "relai-read-action",
  "relai-snapshot",
+ "relai-window-placement",
  "relai-work",
  "serde",
  "serde_json",
@@ -516,6 +517,10 @@ dependencies = [
  "relai-read-action",
  "serde_json",
 ]
+
+[[package]]
+name = "relai-window-placement"
+version = "0.1.0"
 
 [[package]]
 name = "relai-work"

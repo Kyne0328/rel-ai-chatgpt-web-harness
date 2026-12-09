@@ -44,6 +44,16 @@ fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid dashboard session")
 }
 
+#[cfg(feature = "desktop-window-session")]
+fn number(value: &OsString) -> io::Result<f64> {
+    value
+        .to_str()
+        .filter(|value| value.len() <= 32)
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|value| value.is_finite())
+        .ok_or_else(invalid)
+}
+
 fn regular(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
@@ -247,23 +257,68 @@ pub fn shell_command(profile: &Path, words: &[OsString]) -> Result<(), Box<dyn s
             let doc = restore(profile)?.map(|bounds| Document { version: 2, bounds });
             println!("{}", serde_json::to_string(&doc)?);
         }
-        [verb, x, y, width, height] if verb == "save" => {
-            let n = |s: &OsString| -> io::Result<f64> {
-                s.to_str()
-                    .filter(|s| s.len() <= 32)
-                    .and_then(|s| s.parse().ok())
-                    .ok_or_else(invalid)
+        [verb, restore, ax, ay, aw, ah, x, y, width, height] if verb == "place" => {
+            let area = relai_window_placement::Rect {
+                x: number(ax)?,
+                y: number(ay)?,
+                width: number(aw)?,
+                height: number(ah)?,
             };
-            save(
-                profile,
-                Bounds {
-                    x: n(x)?,
-                    y: n(y)?,
-                    width: n(width)?,
-                    height: n(height)?,
-                },
-            )?;
-            println!("true");
+            if area.width <= 0. || area.height <= 0. {
+                return Err(invalid().into());
+            }
+            let saved = match restore.to_str() {
+                Some("0") => None,
+                Some("1") => {
+                    let saved = relai_window_placement::Rect {
+                        x: number(x)?,
+                        y: number(y)?,
+                        width: number(width)?,
+                        height: number(height)?,
+                    };
+                    if saved.width <= 0. || saved.height <= 0. {
+                        return Err(invalid().into());
+                    }
+                    Some(saved)
+                }
+                _ => return Err(invalid().into()),
+            };
+            let placed = relai_window_placement::place(Some(area), saved);
+            println!(
+                "{}",
+                serde_json::json!({
+                    "x": placed.x,
+                    "y": placed.y,
+                    "width": placed.width,
+                    "height": placed.height
+                })
+            );
+        }
+        [verb, ax, ay, aw, ah, x, y, width, height] if verb == "save" => {
+            let area = relai_window_placement::Rect {
+                x: number(ax)?,
+                y: number(ay)?,
+                width: number(aw)?,
+                height: number(ah)?,
+            };
+            let raw = relai_window_placement::Rect {
+                x: number(x)?,
+                y: number(y)?,
+                width: number(width)?,
+                height: number(height)?,
+            };
+            if area.width <= 0. || area.height <= 0. || raw.width <= 0. || raw.height <= 0. {
+                return Err(invalid().into());
+            }
+            let placed = relai_window_placement::place(Some(area), Some(raw));
+            let bounds = Bounds {
+                x: placed.x,
+                y: placed.y,
+                width: placed.width,
+                height: placed.height,
+            };
+            save(profile, bounds)?;
+            println!("{}", serde_json::to_string(&bounds)?);
         }
         _ => return Err(invalid().into()),
     }

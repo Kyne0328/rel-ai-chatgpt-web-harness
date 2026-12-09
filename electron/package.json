@@ -75,7 +75,6 @@
       "dashboard-window.js",
       "dashboard-window-session.js",
       "dashboard-window-navigation.js",
-      "dashboard-window-bounds.js",
       "window-chrome.js",
       "startup-background.js",
       "startup-splash.js",
