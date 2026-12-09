@@ -206,6 +206,28 @@ function Add-StagedResourceFiles([hashtable] $Table, [string] $Stage) {
     }
 }
 
+function Normalize-InstalledServicePath([string] $Path) {
+    $native = $Path.Replace('/', '\')
+    if ($native.StartsWith('\\?\UNC\', [StringComparison]::OrdinalIgnoreCase)) {
+        return '\\' + $native.Substring(8)
+    }
+    if ($native.StartsWith('\\?\', [StringComparison]::OrdinalIgnoreCase)) {
+        return $native.Substring(4)
+    }
+    return $native
+}
+
+function Test-InstalledServiceCommand([string] $CommandLine, [string] $NodePath, [string] $EntryPath) {
+    # These first two arguments are absolute filenames and cannot contain a
+    # literal quote. Windows may quote either filename or report a verbatim path.
+    $launchArgs = [regex]::Match($CommandLine, '^(?:"(?<node>[^"]+)"|(?<node>[^"\s]+))\s+(?:"(?<entry>[^"]+)"|(?<entry>[^"\s]+))(?=\s|$)')
+    if (-not $launchArgs.Success) { return $false }
+    return [string]::Equals((Normalize-InstalledServicePath $launchArgs.Groups['node'].Value),
+        (Normalize-InstalledServicePath $NodePath), [StringComparison]::OrdinalIgnoreCase) -and
+        [string]::Equals((Normalize-InstalledServicePath $launchArgs.Groups['entry'].Value),
+        (Normalize-InstalledServicePath $EntryPath), [StringComparison]::OrdinalIgnoreCase)
+}
+
 function Get-InstalledServiceChild([int] $ParentId, [string] $NodePath, [string] $EntryPath) {
     $children = @(Get-CimInstance -ClassName Win32_Process -Filter "ParentProcessId = $ParentId" -ErrorAction Stop |
         Where-Object {
@@ -215,8 +237,7 @@ function Get-InstalledServiceChild([int] $ParentId, [string] $NodePath, [string]
         throw "The installed desktop must own exactly one bundled Node service child; observed $($children.Count)."
     }
     $commandLine = [string]$children[0].CommandLine
-    if ([string]::IsNullOrWhiteSpace($commandLine) -or
-        $commandLine.IndexOf($EntryPath, [StringComparison]::OrdinalIgnoreCase) -lt 0) {
+    if (-not (Test-InstalledServiceCommand $commandLine $NodePath $EntryPath)) {
         throw 'The app-owned Node child did not launch the packaged HTTP CLI entry.'
     }
     if ($commandLine -match '(?i)(^|\s)--allow-no-auth(?:\s|$)') {

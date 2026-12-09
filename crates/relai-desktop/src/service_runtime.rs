@@ -33,7 +33,9 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 const NODE_DIRECTORY: &str = "node-runtime";
 const NODE_UNIX: &str = "node";
 const NODE_WINDOWS: &str = "node.exe";
-const HTTP_ENTRY: &str = "bin/rel-ai-mcp-http.js";
+const HTTP_ENTRY_DIRECTORY: &str = "bin";
+const HTTP_ENTRY_FILE: &str = "rel-ai-mcp-http.js";
+
 const SERVICE_RECEIPT: &str = "relai-service-runtime.json";
 const LOCAL_SETUP_RECOVERY: &str = "Native local setup was not completed; existing local state was preserved. Restart Rel.AI to use the preserved local service; the connector profile may still require setup to be completed.";
 
@@ -41,6 +43,14 @@ const LOCAL_SETUP_RECOVERY: &str = "Native local setup was not completed; existi
 const LINUX_RESOURCE_ROOT: &str = "/usr/libexec/relai-mcp-native-cutover/resources";
 #[cfg(target_os = "linux")]
 const LINUX_RELEASE_RESOURCE_ROOT: &str = "/usr/libexec/rel-ai-mcp-launcher/resources";
+
+fn service_entry(resource_root: &Path) -> PathBuf {
+    // Join each package component separately so the argv entry uses the
+    // platform's native separators, including on Windows installs.
+    resource_root
+        .join(HTTP_ENTRY_DIRECTORY)
+        .join(HTTP_ENTRY_FILE)
+}
 
 /// The packagers and the Tauri owner must agree on this exact installed root.
 /// Development builds can skip the native payload, but a release build cannot
@@ -189,7 +199,7 @@ impl ServiceResources {
         } else {
             NODE_UNIX
         });
-        let entry = resource_root.join(HTTP_ENTRY);
+        let entry = service_entry(resource_root);
         let receipt = resource_root.join(SERVICE_RECEIPT);
         let node_root_present = node_root.exists();
         let entry_present = entry.exists();
@@ -774,7 +784,7 @@ mod tests {
         #[cfg(unix)]
         fs::set_permissions(&node_path, fs::Permissions::from_mode(0o700)).unwrap();
         fs::create_dir(root.path().join("bin")).unwrap();
-        fs::write(root.path().join(HTTP_ENTRY), b"entry").unwrap();
+        fs::write(service_entry(root.path()), b"entry").unwrap();
         fs::write(root.path().join(SERVICE_RECEIPT), b"{}\n").unwrap();
         let resources = ServiceResources::from_package(root.path(), &source)
             .unwrap()
