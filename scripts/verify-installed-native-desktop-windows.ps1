@@ -387,12 +387,12 @@ function Write-ResourceCleanupInclude([string] $Stage, [string] $Output) {
         $relative = if ($row.Relative) { '\' + (Convert-ToNsisPath $row.Relative) } else { '' }
         # NSIS exposes only $R0..$R9.  $R8/$R9 are held for the install root
         # and MCP directory, so reuse the uninstaller's free $R7 slot here.
-        $lines.Add("  !insertmacro PinUninstallDirectory `\"`$INSTDIR\resources$relative`\" `\"`$R7`\"")
+        $lines.Add(('  !insertmacro PinUninstallDirectory "$INSTDIR\resources{0}" "$R7"' -f $relative))
         $lines.Add('  Push $R7')
     }
     foreach ($file in $fileRows) {
         $relative = Convert-ToNsisPath $file
-        $lines.Add("  Delete `\"`$INSTDIR\resources\$relative`\"")
+        $lines.Add(('  Delete "$INSTDIR\resources\{0}"' -f $relative))
     }
     # Pop in the exact reverse of the top-down preflight.  Close only the
     # directory being removed, then use non-recursive RMDir; all ancestors
@@ -402,7 +402,7 @@ function Write-ResourceCleanupInclude([string] $Stage, [string] $Output) {
         $relative = if ($row.Relative) { '\' + (Convert-ToNsisPath $row.Relative) } else { '' }
         $lines.Add('  Pop $R7')
         $lines.Add("  System::Call 'kernel32::CloseHandle(p `$R7)'")
-        $lines.Add("  RMDir `\"`$INSTDIR\resources$relative`\"")
+        $lines.Add(('  RMDir "$INSTDIR\resources{0}"' -f $relative))
     }
     $lines.Add('!macroend')
     [IO.File]::WriteAllLines($Output, $lines)

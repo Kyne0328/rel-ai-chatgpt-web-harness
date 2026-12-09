@@ -53,6 +53,16 @@ jobs:
           node-version-file: .node-version
           cache: npm
       - uses: ./.github/actions/work-history-toolchain
+      - name: Parse the Windows installer harness
+        shell: powershell
+        run: |
+          $source = (Resolve-Path 'scripts/verify-installed-native-desktop-windows.ps1').Path
+          $tokens = $null
+          $parseErrors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile($source, [ref]$tokens, [ref]$parseErrors)
+          if ($parseErrors.Count -gt 0) {
+            throw ($parseErrors | ForEach-Object { $_.ToString() } | Out-String)
+          }
       - name: Install the pinned NSIS build tool
         shell: pwsh
         run: |
