@@ -124,7 +124,7 @@ function Assert-UninstallerRefusesJunction([string] $Install, [string] $Fixture,
         Invoke-InstallerProcess (Join-Path $Install 'Uninstall.exe') 7 ('/S _?=' + $Install)
         foreach ($relativeFile in $protectedHashes.Keys) {
             $insideMoved = $relativeFile -eq $Relative -or
-                [string]::StartsWith($relativeFile, $Relative + '\', [StringComparison]::OrdinalIgnoreCase)
+                ([string]$relativeFile).StartsWith($Relative + '\', [StringComparison]::OrdinalIgnoreCase)
             if ($insideMoved) {
                 $checkPath = Join-Path $moved $relativeFile.Substring($Relative.Length).TrimStart([char[]]'\/')
             } else {
