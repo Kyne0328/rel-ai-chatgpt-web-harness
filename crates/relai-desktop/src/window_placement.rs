@@ -1,7 +1,9 @@
 //! The native shell supplies its own profile, monitor and normal-window geometry.
 //! Persistence never receives a renderer path and cannot change a window's flags.
+mod monitors;
+
 use relai_mcp::desktop_window_session::{self, Bounds, SessionWriter};
-use relai_window_placement::{Rect, Surface, place_for};
+use relai_window_placement::Rect;
 use std::path::PathBuf;
 use tauri::{Monitor, WebviewWindow};
 
@@ -11,12 +13,19 @@ fn area(m: &Monitor) -> Option<Rect> {
         return None;
     }
     let a = m.work_area();
-    Some(Rect {
+    let rect = Rect {
         x: f64::from(a.position.x) / scale,
         y: f64::from(a.position.y) / scale,
         width: f64::from(a.size.width) / scale,
         height: f64::from(a.size.height) / scale,
-    })
+    };
+    (rect.x.is_finite()
+        && rect.y.is_finite()
+        && rect.width.is_finite()
+        && rect.width > 0.
+        && rect.height.is_finite()
+        && rect.height > 0.)
+        .then_some(rect)
 }
 
 fn rect(b: Bounds) -> Rect {
@@ -27,11 +36,6 @@ fn rect(b: Bounds) -> Rect {
         height: b.height,
     }
 }
-fn overlap(a: Rect, b: Rect) -> f64 {
-    ((a.x + a.width).min(b.x + b.width) - a.x.max(b.x)).max(0.)
-        * ((a.y + a.height).min(b.y + b.height) - a.y.max(b.y)).max(0.)
-}
-
 pub(crate) struct Session {
     writer: Option<SessionWriter>,
     #[cfg(feature = "desktop-smoke")]
@@ -48,21 +52,13 @@ impl Session {
             },
             None => (None, None),
         };
-        let mut selected = app.primary_monitor().ok().flatten().and_then(|m| area(&m));
-        if let Some(b) = saved
-            && let Ok(monitors) = app.available_monitors()
-        {
-            let b = rect(b);
-            let mut best = selected.map_or(0., |r| overlap(b, r));
-            for a in monitors.iter().filter_map(area) {
-                let matches = overlap(b, a);
-                if matches > best {
-                    selected = Some(a);
-                    best = matches;
-                }
-            }
-        }
-        let initial = place_for(Surface::Native, selected, saved.map(rect));
+        let primary = app.primary_monitor().ok().flatten().and_then(|m| area(&m));
+        let initial = monitors::initial_bounds(primary, saved.map(rect), || {
+            app.available_monitors()
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|m| area(&m))
+        });
         let writer = profile.and_then(|p| SessionWriter::start(p, saved).ok());
         (
             Self {
