@@ -26,6 +26,30 @@ pub(super) fn fixture_home() -> io::Result<PathBuf> {
             stock.join("dashboard-window-state.json"),
             br#"{"version":2,"x":1000000,"y":1000000,"width":934,"height":623}"#,
         )?;
+        #[cfg(feature = "desktop-lifecycle-smoke")]
+        if let Ok(record) = env::var("REL_AI_DESKTOP_SMOKE_COMPACT_V2") {
+            // The CI driver provides only the actual previous run's bounded v2
+            // bytes. Never read another profile or permit a caller-selected path.
+            if record.len() > 4096 {
+                return Err(io::Error::other("invalid compact fixture record"));
+            }
+            let data: serde_json::Value = serde_json::from_str(&record)?;
+            if data["version"].as_u64() != Some(2)
+                || !data["x"].as_f64().is_some_and(f64::is_finite)
+                || !data["y"].as_f64().is_some_and(f64::is_finite)
+                || !data["width"]
+                    .as_f64()
+                    .is_some_and(|w| (w - 650.).abs() <= 2.)
+                || !data["height"]
+                    .as_f64()
+                    .is_some_and(|h| (h - 450.).abs() <= 2.)
+            {
+                return Err(io::Error::other("invalid compact fixture geometry"));
+            }
+            let native = home.join("desktop-profile");
+            fs::create_dir(&native)?;
+            fs::write(native.join("dashboard-window-state.json"), record)?;
+        }
         let state = home.join(".rel-ai-mcp");
         let project = home.join("project");
         fs::create_dir(&state)?;
@@ -65,7 +89,26 @@ pub(super) fn on_title(window: WebviewWindow, title: String) {
             .zip(window.scale_factor().ok())
             .filter(|(_, scale)| scale.is_finite() && *scale > 0.)
             .map(|(size, scale)| size.to_logical::<f64>(scale));
-        if !saved.is_some_and(|r| {
+        #[cfg(feature = "desktop-lifecycle-smoke")]
+        let reopening = env::var_os("REL_AI_DESKTOP_SMOKE_COMPACT_V2").is_some();
+        #[cfg(not(feature = "desktop-lifecycle-smoke"))]
+        let reopening = false;
+        if reopening {
+            // The unchanged stock sibling still contains the 934×623 off-screen
+            // record. Falling back to it or to the stock restore floor must fail.
+            let compact = |w: f64, h: f64| (w - 650.).abs() <= 2. && (h - 450.).abs() <= 2.;
+            if !saved.is_some_and(|r| compact(r.width, r.height))
+                || !compact(requested.width, requested.height)
+                || !measured.is_some_and(|r| compact(r.width, r.height))
+            {
+                eprintln!(
+                    "Native compact reopen mismatch: saved {saved:?}, requested {requested:?}, measured {measured:?}"
+                );
+                window.app_handle().exit(1);
+                return;
+            }
+            println!("RELAI_NATIVE_COMPACT_SESSION_REOPENED");
+        } else if !saved.is_some_and(|r| {
             r.x == 1000000. && r.y == 1000000. && r.width == 934. && r.height == 623.
         }) || requested.x >= 1000000.
             || requested.y >= 1000000.

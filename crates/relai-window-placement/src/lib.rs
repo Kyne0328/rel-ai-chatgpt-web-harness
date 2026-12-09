@@ -27,12 +27,30 @@ fn js_round(v: f64) -> f64 {
     }
 }
 
+/// The file format and monitor clamp are shared. Each shell restores sizes down
+/// to the same minimum that its native window permits while it is running.
+#[derive(Clone, Copy)]
+pub enum Surface {
+    Electron,
+    Native,
+}
+
+impl Surface {
+    pub const fn resize_floor(self) -> (f64, f64) {
+        match self {
+            Self::Electron => (900., 600.),
+            Self::Native => (480., 400.),
+        }
+    }
+}
+
 fn axis(
     origin: f64,
     span: f64,
     inset: f64,
     saved: Option<(f64, f64)>,
     horizontal: bool,
+    restore_minimum: f64,
 ) -> (f64, f64) {
     let available = (span - 2. * inset).max(1.);
     let (minimum, maximum, requested): (f64, f64, f64) = match saved {
@@ -41,7 +59,7 @@ fn axis(
             if horizontal { 1180_f64 } else { 760_f64 }.min(available),
             span * 0.8,
         ),
-        Some((_, n)) => (if horizontal { 900. } else { 600. }, available, n),
+        Some((_, n)) => (restore_minimum, available, n),
     };
     let minimum = minimum.min(available);
     let dim = if requested.is_finite() && requested > 0. {
@@ -79,6 +97,11 @@ fn axis(
 }
 
 pub fn place(area: Option<Rect>, saved: Option<Rect>) -> Rect {
+    place_for(Surface::Electron, area, saved)
+}
+
+pub fn place_for(surface: Surface, area: Option<Rect>, saved: Option<Rect>) -> Rect {
+    let (min_width, min_height) = surface.resize_floor();
     let area = area
         .filter(|a| a.width.is_finite() && a.height.is_finite() && a.width > 0. && a.height > 0.)
         .unwrap_or(Rect::FALLBACK);
@@ -90,6 +113,7 @@ pub fn place(area: Option<Rect>, saved: Option<Rect>) -> Rect {
         inset,
         saved.map(|r| (r.x, r.width)),
         true,
+        min_width,
     );
     let (y, height) = axis(
         origin(area.y),
@@ -97,6 +121,7 @@ pub fn place(area: Option<Rect>, saved: Option<Rect>) -> Rect {
         inset,
         saved.map(|r| (r.y, r.height)),
         false,
+        min_height,
     );
     Rect {
         x,
@@ -168,6 +193,23 @@ mod tests {
         assert_eq!(
             place(Some(r(0., 24., 800., 540.)), None),
             r(16., 40., 768., 508.)
+        );
+    }
+    #[test]
+    fn compact_native_resize_survives_reopen_without_changing_stock() {
+        let saved = Some(r(40., 55., 650., 450.));
+        let roomy = Some(r(0., 0., 1600., 1000.));
+        assert_eq!(place_for(Surface::Native, roomy, saved), saved.unwrap());
+        assert_eq!(place(roomy, saved), r(40., 55., 900., 600.));
+        assert_eq!(place_for(Surface::Native, roomy, None), place(roomy, None));
+        let small = Some(r(-460., 20., 460., 380.));
+        assert_eq!(
+            place_for(Surface::Native, small, saved),
+            r(-444., 36., 428., 348.)
+        );
+        assert_eq!(
+            place_for(Surface::Native, roomy, Some(r(20., 25., 40., 5.))),
+            r(20., 25., 480., 400.)
         );
     }
     #[test]

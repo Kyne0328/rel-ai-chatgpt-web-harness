@@ -193,6 +193,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let profile = app.path().app_config_dir().ok();
             let (window_session, placement) = window_placement::Session::start(app, profile);
             app.manage(window_session);
+            let (min_width, min_height) = relai_window_placement::Surface::Native.resize_floor();
             let window = WebviewWindowBuilder::new(
                 app,
                 DASHBOARD,
@@ -201,7 +202,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .title("Rel.AI MCP")
             .position(placement.x, placement.y)
             .inner_size(placement.width, placement.height)
-            .min_inner_size(480., 400.)
+            .min_inner_size(min_width.min(placement.width), min_height.min(placement.height))
             .prevent_overflow()
             .disable_drag_drop_handler()
             .devtools(false)

@@ -92,10 +92,50 @@ pub(super) fn on_activated<R: Runtime>(window: WebviewWindow<R>, result: Result<
     // The compositor can decline focus theft. Prove visibility and successful
     // focus request on the original window, not OS-granted foreground focus.
     println!("RELAI_NATIVE_SINGLE_INSTANCE_RESTORED");
-    #[cfg(target_os = "linux")]
-    glib::idle_add_local_once(move || close(&window));
-    #[cfg(windows)]
-    close(&window);
+    // A valid user resize below the stock Electron floor must survive native
+    // close/flush and reopen. Read the real client size after the WM applies it.
+    if window
+        .set_size(tauri::LogicalSize::new(650., 450.))
+        .is_err()
+    {
+        fail(&window, "compact resize request failed");
+        return;
+    }
+    let sample = window.clone();
+    if std::thread::Builder::new()
+        .name("smoke-observe-dashboard-resize".into())
+        .spawn(move || {
+            use std::time::{Duration, Instant};
+            let end = Instant::now() + Duration::from_secs(3);
+            loop {
+                if let (Ok(size), Ok(scale)) = (sample.inner_size(), sample.scale_factor())
+                    && scale.is_finite()
+                    && scale > 0.
+                {
+                    let size = size.to_logical::<f64>(scale);
+                    if (size.width - 650.).abs() <= 2. && (size.height - 450.).abs() <= 2. {
+                        println!("RELAI_NATIVE_COMPACT_RESIZE_OBSERVED");
+                        let original = sample.clone();
+                        if sample.run_on_main_thread(move || close(&original)).is_err() {
+                            fail(&sample, "could not close after observing compact resize");
+                        }
+                        return;
+                    }
+                }
+                if Instant::now() >= end {
+                    fail(
+                        &sample,
+                        "native dashboard did not reach the requested compact client size",
+                    );
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(16));
+            }
+        })
+        .is_err()
+    {
+        fail(&window, "could not observe compact resize");
+    }
 }
 
 fn close<R: Runtime>(window: &WebviewWindow<R>) {

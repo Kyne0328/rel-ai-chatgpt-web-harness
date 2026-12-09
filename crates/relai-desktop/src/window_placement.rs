@@ -1,7 +1,7 @@
 //! The native shell supplies its own profile, monitor and normal-window geometry.
 //! Persistence never receives a renderer path and cannot change a window's flags.
 use relai_mcp::desktop_window_session::{self, Bounds, SessionWriter};
-use relai_window_placement::{Rect, place};
+use relai_window_placement::{Rect, Surface, place_for};
 use std::path::PathBuf;
 use tauri::{Monitor, WebviewWindow};
 
@@ -62,7 +62,7 @@ impl Session {
                 }
             }
         }
-        let initial = place(selected, saved.map(rect));
+        let initial = place_for(Surface::Native, selected, saved.map(rect));
         let writer = profile.and_then(|p| SessionWriter::start(p, saved).ok());
         (
             Self {

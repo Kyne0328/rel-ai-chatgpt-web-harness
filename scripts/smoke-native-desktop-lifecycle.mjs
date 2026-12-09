@@ -10,76 +10,99 @@ assert(process.platform === 'linux' || process.platform === 'win32');
 assert(binary && path.isAbsolute(binary) && process.argv.length === 3,
   'usage: smoke-native-desktop-lifecycle ABSOLUTE_LIFECYCLE_SMOKE_EXECUTABLE');
 assert(fs.lstatSync(binary).isFile());
-const root = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-native-single-instance-'));
-const children = [];
 const hidden = 'RELAI_NATIVE_SINGLE_INSTANCE_HIDDEN';
 const restored = 'RELAI_NATIVE_SINGLE_INSTANCE_RESTORED';
-const deadline = performance.now() + 45000;
-let browser;
-let failure;
-const errors = [];
+// Run the same complete primary/duplicate/normal-shutdown lifecycle a second
+// time with a new WebView/profile, carrying only the previous normal window record.
+const savedRecord = await exerciseLifecycle();
+await exerciseLifecycle(savedRecord);
 
-try {
-  const runtime = path.join(root, 'runtime');
-  const secondCwd = path.join(root, 'untrusted-launch-directory');
-  fs.mkdirSync(runtime, { mode: 0o700 });
-  fs.mkdirSync(secondCwd);
-  const isolated = {
-    HOME: root, USERPROFILE: root, APPDATA: root, LOCALAPPDATA: root,
-    TEMP: root, TMP: root, TMPDIR: root, XDG_CONFIG_HOME: root, XDG_CACHE_HOME: root,
-    XDG_DATA_HOME: root, XDG_STATE_HOME: root, XDG_RUNTIME_DIR: runtime,
-    REL_AI_DESKTOP_SMOKE_HOME: root
-  };
-  const excluded = new Set([...Object.keys(isolated), 'NODE_OPTIONS', 'NODE_PATH']);
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => {
-    const name = key.toUpperCase();
-    return !excluded.has(name) && !name.startsWith('REL_AI_') && !name.startsWith('WEBVIEW2_');
-  }));
-  Object.assign(env, isolated);
+async function exerciseLifecycle(previousRecord) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-native-single-instance-'));
+  const children = [];
+  const deadline = performance.now() + 45000;
+  let browser;
+  let failure;
+  const errors = [];
+  let savedRecord;
 
-  const primary = launch("primary", [], root, env, hidden);
-  await primary.ready;
-  assert.equal(primary.child.exitCode, null, 'the primary must remain open while hidden');
-  if (process.platform === 'win32') {
-    const receipts = primary.lines().filter(line => line.startsWith('RELAI_NATIVE_SINGLE_INSTANCE_BROWSER_PID='));
-    assert.equal(receipts.length, 1, 'expected the isolated controller to identify one browser process');
-    const match = /^RELAI_NATIVE_SINGLE_INSTANCE_BROWSER_PID=([1-9][0-9]{0,9})$/.exec(receipts[0]);
-    assert.ok(match && Number(match[1]) <= 0x7fffffff, 'invalid runtime PID');
-    browser = watchBrowser(match[1], env, root);
-    await browser.armed;
+  try {
+    const runtime = path.join(root, 'runtime');
+    const secondCwd = path.join(root, 'untrusted-launch-directory');
+    fs.mkdirSync(runtime, { mode: 0o700 });
+    fs.mkdirSync(secondCwd);
+    const isolated = {
+      HOME: root, USERPROFILE: root, APPDATA: root, LOCALAPPDATA: root,
+      TEMP: root, TMP: root, TMPDIR: root, XDG_CONFIG_HOME: root, XDG_CACHE_HOME: root,
+      XDG_DATA_HOME: root, XDG_STATE_HOME: root, XDG_RUNTIME_DIR: runtime,
+      REL_AI_DESKTOP_SMOKE_HOME: root
+    };
+    const excluded = new Set([...Object.keys(isolated), 'NODE_OPTIONS', 'NODE_PATH']);
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => {
+      const name = key.toUpperCase();
+      return !excluded.has(name) && !name.startsWith('REL_AI_') && !name.startsWith('WEBVIEW2_');
+    }));
+    Object.assign(env, isolated);
+    if (previousRecord !== undefined) env.REL_AI_DESKTOP_SMOKE_COMPACT_V2 = previousRecord;
+
+    const primary = launch(children, "primary", [], root, env, hidden);
+    await primary.ready;
+    assert.equal(primary.child.exitCode, null, 'the primary must remain open while hidden');
+    if (process.platform === 'win32') {
+      const receipts = primary.lines().filter(line => line.startsWith('RELAI_NATIVE_SINGLE_INSTANCE_BROWSER_PID='));
+      assert.equal(receipts.length, 1, 'expected the isolated controller to identify one browser process');
+      const match = /^RELAI_NATIVE_SINGLE_INSTANCE_BROWSER_PID=([1-9][0-9]{0,9})$/.exec(receipts[0]);
+      assert.ok(match && Number(match[1]) <= 0x7fffffff, 'invalid runtime PID');
+      browser = watchBrowser(match[1], env, root, deadline);
+      await browser.armed;
+    }
+    const secondary = launch(children, "duplicate", ['--open', 'https://example.invalid/ignore-second-launch'], secondCwd, env);
+    // If duplicate startup reaches setup or shows a renderer, the shared fixture
+    // cannot be initialized twice and the process will fail rather than qualify.
+    const expectedExit = { code: 0, signal: null };
+    assert.deepEqual(await Promise.all([secondary.finished, primary.finished]),
+      [expectedExit, expectedExit]);
+    assert.deepEqual(secondary.lines(), [], 'a second renderer unexpectedly reported output');
+    assert.deepEqual(primary.lines().filter(line => [hidden, restored].includes(line)), [hidden, restored]);
+    assert.equal(fs.readdirSync(secondCwd).length, 0, 'secondary launch directory was modified');
+    assert.equal(primary.lines().filter(line => line === 'RELAI_NATIVE_COMPACT_RESIZE_OBSERVED').length, 1);
+    const record = path.join(root, 'relai-config-health-fixture', 'desktop-profile', 'dashboard-window-state.json');
+    assert(fs.lstatSync(record).isFile() && fs.statSync(record).size <= 4096);
+    savedRecord = fs.readFileSync(record, 'utf8');
+    const state = JSON.parse(savedRecord);
+    assert.equal(state.version, 2);
+    assert([state.x, state.y, state.width, state.height].every(Number.isFinite));
+    assert(Math.abs(state.width - 650) <= 2 && Math.abs(state.height - 450) <= 2,
+      'normal exit did not flush the actual compact client size');
+    assert.equal(primary.lines().filter(line => line === 'RELAI_NATIVE_COMPACT_SESSION_REOPENED').length,
+      previousRecord === undefined ? 0 : 1, 'the fresh native process did not render the saved compact size');
+    if (previousRecord !== undefined) console.log('RELAI_NATIVE_COMPACT_SESSION_REOPENED');
+    console.log('RELAI_NATIVE_COMPACT_SESSION_SAVED');
+    console.log(restored);
+  } catch (error) {
+    failure = error;
+  } finally {
+    if (failure) errors.push(failure);
+    await Promise.all(children.map(async ({child, closed}) => {
+      if (child.pid && child.exitCode === null && child.signalCode === null)
+        child.kill('SIGKILL'); // failure path: only our two launched native hosts
+      await closed;
+    }));
+    if (browser) {
+      try { await browser.afterHosts(); } catch (error) { errors.push(error); }
+    }
+    try { fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }); }
+    catch (error) { errors.push(error); }
   }
-  const secondary = launch("duplicate", ['--open', 'https://example.invalid/ignore-second-launch'], secondCwd, env);
-  // If duplicate startup reaches setup or shows a renderer, the shared fixture
-  // cannot be initialized twice and the process will fail rather than qualify.
-  const expectedExit = { code: 0, signal: null };
-  assert.deepEqual(await Promise.all([secondary.finished, primary.finished]),
-    [expectedExit, expectedExit]);
-  assert.deepEqual(secondary.lines(), [], 'a second renderer unexpectedly reported output');
-  assert.deepEqual(primary.lines().filter(line => [hidden, restored].includes(line)), [hidden, restored]);
-  assert.equal(fs.readdirSync(secondCwd).length, 0, 'secondary launch directory was modified');
-  console.log(restored);
-} catch (error) {
-  failure = error;
-} finally {
-  if (failure) errors.push(failure);
-  await Promise.all(children.map(async ({child, closed}) => {
-    if (child.pid && child.exitCode === null && child.signalCode === null)
-      child.kill('SIGKILL'); // failure path: only our two launched native hosts
-    await closed;
-  }));
-  if (browser) {
-    try { await browser.afterHosts(); } catch (error) { errors.push(error); }
-  }
-  try { fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }); }
-  catch (error) { errors.push(error); }
+  if (errors.length === 1) throw errors[0];
+  if (errors.length) throw new AggregateError(errors, 'native lifecycle or fixture cleanup failed');
+  return savedRecord;
 }
-if (errors.length === 1) throw errors[0];
-if (errors.length) throw new AggregateError(errors, 'native lifecycle or fixture cleanup failed');
 
 // The WebView2 browser, not the Tauri parent, owns the user-data folder.
 // Borrow a wait handle while the trusted controller is still alive. Holding
 // that exact Process object avoids following PID reuse; never terminate it.
-function watchBrowser(pid, env, cwd) {
+function watchBrowser(pid, env, cwd, deadline) {
   const script = `
     $ErrorActionPreference = 'Stop'
     $browser = [Diagnostics.Process]::GetProcessById([int]${pid})
@@ -122,7 +145,7 @@ function watchBrowser(pid, env, cwd) {
   };
 }
 
-function launch(role, args, cwd, env, marker) {
+function launch(children, role, args, cwd, env, marker) {
   const child = spawn(binary, args, { cwd, env, shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
   children.push({child, closed:new Promise(resolve => child.once('close', resolve))});
   let out = '';
