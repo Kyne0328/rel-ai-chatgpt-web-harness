@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isReleaseChangeFile } from './release-surfaces.mjs';
+import { desktopVersionSurface, NATIVE_DESKTOP_FILES, isReleaseChangeFile } from './release-surfaces.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(process.env.REL_AI_RELEASE_ROOT || path.join(__dirname, '..'));
@@ -50,7 +50,7 @@ function normalizeStatusPath(line) {
 
 function gitStatusEntries() {
   const result = run('git', ['status', '--porcelain'], { check: true });
-  return result.stdout.trim().split(/\r?\n/).filter(Boolean).map((line) => ({ line, path: normalizeStatusPath(line) }));
+  return result.stdout.trimEnd().split(/\r?\n/).filter(Boolean).map((line) => ({ line, path: normalizeStatusPath(line) }));
 }
 
 function readJson(relativePath) {
@@ -78,6 +78,20 @@ try {
   const unexpected = entries.filter((entry) => !isReleaseChangeFile(entry.path));
   if (unexpected.length && !allowExtraChanges) {
     die(`unexpected changed files: ${unexpected.map((entry) => entry.path).join(', ')}. Pass --allow-extra-changes only when intentionally finalizing a larger patch.`);
+  }
+
+  // Newly tracked native manifests are release changes only for the exact
+  // desktop version field; never silently stage feature, dependency or policy edits.
+  if (!allowExtraChanges) {
+    for (const { path: file } of entries.filter(entry => NATIVE_DESKTOP_FILES.includes(entry.path))) {
+      const before = run('git', ['show', 'HEAD:' + file]).stdout;
+      const wanted = desktopVersionSurface(file, before).withVersion(version).replaceAll('\r\n', '\n');
+      const target = path.join(root, file);
+      if (!fs.lstatSync(target).isFile() || run('git', ['diff', '--summary', 'HEAD', '--', file]).stdout.trim()
+        || fs.readFileSync(target, 'utf8').replaceAll('\r\n', '\n') !== wanted) {
+        die(file + ': native desktop release finalization permits only the product version change');
+      }
+    }
   }
 
   const pathsToAdd = allowExtraChanges ? entries.map((entry) => entry.path) : entries.filter((entry) => isReleaseChangeFile(entry.path)).map((entry) => entry.path);

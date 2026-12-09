@@ -18,6 +18,7 @@ try {
   verifyNativeControllerIntegrity();
   verifyWorkflowContracts();
   verifyTunnelClientTamperDetection();
+  verifyReleaseFinalization();
   console.log('Cross-platform release workflow smoke test passed.');
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });
@@ -28,6 +29,9 @@ function copyFixture() {
     'package.json',
     'package-lock.json',
     'CHANGELOG.md',
+    'crates/relai-desktop/tauri.conf.json',
+    'crates/relai-desktop/Cargo.toml',
+    'crates/relai-desktop/Cargo.lock',
     'release-manifest.json',
     'electron/package.json',
     'electron/package-lock.json',
@@ -51,6 +55,7 @@ function copyFixture() {
     'src/windowsProcessJobArtifacts.js',
     'scripts/generate-windows-process-job-native.mjs',
     'scripts/release-check.mjs',
+    'scripts/release-finalize.mjs',
     'scripts/promote-release.mjs',
     'scripts/platform-architecture.mjs',
     'scripts/release-bump.mjs',
@@ -104,9 +109,28 @@ function verifyReleaseBump() {
   const changelogPath = path.join(tmp, 'CHANGELOG.md');
   fs.writeFileSync(changelogPath, fs.readFileSync(changelogPath, 'utf8').replace(/\r?\n/g, '\r\n'));
   const [major, minor, patch] = readJson('package.json').version.split('.').map(Number);
+  const native = ['tauri.conf.json', 'Cargo.toml', 'Cargo.lock'].map(name => {
+    const relative = 'crates/relai-desktop/' + name, file = path.join(tmp, relative);
+    const match = name.endsWith('.json') ? /^( {2}"version": ")([^"]+)"/m : /^(name = "relai-desktop"\r?\nversion = ")([^"]+)"/m;
+    return { relative, file, match, previous: fs.readFileSync(file, 'utf8') };
+  });
   const deferredVersion = `${major}.${minor}.${patch + 1}`;
   const changelogVersion = `${major}.${minor}.${patch + 2}`;
 
+  // Stock's optional beta channel supports SemVer prereleases. Its next
+  // numeric-only native packaging gate must never see stale stable metadata.
+  const beta = deferredVersion + '-beta.1';
+  run('release-bump.mjs', [beta, '--date', '2099-01-01', '--note', 'Beta-channel version surfaces agree']);
+  run('release-check.mjs');
+  assert.equal(readJson('electron/package.json').version, beta);
+  assert.equal(readJson('release-manifest.json').applicationVersion, beta);
+  for (const { file, match, previous } of native) {
+    assert.equal(fs.readFileSync(file, 'utf8'), previous.replace(match, (_, prefix) => prefix + beta + '"'));
+  }
+  const invalid = runWithEnv('release-bump.mjs', {}, [deferredVersion + '+build.5', '--no-changelog']);
+  assert.notEqual(invalid.status, 0, 'build metadata remains outside the stock bump policy');
+  assert.equal(readJson('package.json').version, beta);
+  assert.equal(readJson('crates/relai-desktop/tauri.conf.json').version, beta);
   run('release-bump.mjs', [deferredVersion, '--date', '2099-01-01', '--no-changelog']);
   assert.equal(readJson('release-manifest.json').applicationVersion, deferredVersion,
     'release manifest must follow the requested bump even when changelog insertion is intentionally deferred');
@@ -121,6 +145,23 @@ function verifyReleaseBump() {
   ]);
   run('release-check.mjs');
 
+  // The package generators actually read this Tauri version; never release
+  // desktop metadata not backed by its own locked Cargo package version.
+  for (const { relative, file, match, previous } of native) {
+    const updated = fs.readFileSync(file, 'utf8');
+    const substitute = (text, target) => text.replace(match, (_, prefix) => prefix + target + '"');
+    assert.equal(updated.match(match)?.[2], changelogVersion);
+    assert.equal(updated, substitute(previous, changelogVersion), 'must only rewrite the desktop version: ' + relative);
+    try {
+      fs.writeFileSync(file, substitute(updated, '0.0.0'));
+      for (const rejected of [runWithEnv('release-check.mjs'),
+        runWithEnv('release-bump.mjs', {}, [`${major}.${minor}.${patch + 3}`, '--no-changelog'])]) {
+        assert.notEqual(rejected.status, 0);
+        assert.ok((rejected.stderr + rejected.stdout).includes(relative));
+      }
+      assert.equal(readJson('package.json').version, changelogVersion, 'native mismatch must fail before stock writes');
+    } finally { fs.writeFileSync(file, updated); }
+  }
   assert.equal(readJson('package.json').version, changelogVersion);
   const rootLock = readJson('package-lock.json');
   assert.equal(rootLock.packages[''].version, changelogVersion);
@@ -132,6 +173,43 @@ function verifyReleaseBump() {
   assert.equal(readJson('electron/package-lock.json').packages[''].version, changelogVersion);
   assert.equal(readJson('release-manifest.json').applicationVersion, changelogVersion);
   assert.ok(fs.readFileSync(changelogPath, 'utf8').includes(`## [${changelogVersion}] — 2099-01-02`));
+}
+
+function verifyReleaseFinalization() {
+  const identity = {
+    GIT_AUTHOR_NAME: 'Release fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid',
+    GIT_COMMITTER_NAME: 'Release fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid'
+  };
+  const git = (...args) => {
+    const result = spawnSync('git', args, { cwd: tmp, encoding: 'utf8', env: { ...process.env, ...identity } });
+    assert.equal(result.status, 0, result.stderr || result.error?.message);
+    return result.stdout;
+  };
+  git('init', '-b', 'main');
+  git('config', 'core.hooksPath', '.git/fixture-no-hooks');
+  git('config', 'commit.gpgSign', 'false');
+  git('add', '--', '.');
+  git('commit', '-m', 'Fixture baseline');
+  // Fetch only from this disposable local repository. Never push or publish.
+  git('remote', 'add', 'origin', '.');
+  const before = git('rev-parse', 'HEAD');
+  const [major, minor, patch] = readJson('package.json').version.split('.').map(Number);
+  const next = `${major}.${minor}.${patch + 1}`;
+  run('release-bump.mjs', [next, '--date', '2099-01-01', '--note', 'Fixture release finalization']);
+  assert.match(git('status', '--porcelain'), /^ M /, 'version changes have not been staged');
+  const manifest = path.join(tmp, 'crates/relai-desktop/Cargo.toml');
+  const clean = fs.readFileSync(manifest, 'utf8');
+  fs.appendFileSync(manifest, '\n# Unrelated native manifest edit\n');
+  const rejected = runWithEnv('release-finalize.mjs', identity, [next, '--skip-tests']);
+  assert.notEqual(rejected.status, 0);
+  assert.match(rejected.stderr, /permits only the product version change/);
+  assert.equal(git('rev-parse', 'HEAD'), before);
+  assert.equal(git('diff', '--cached', '--name-only'), '');
+  fs.writeFileSync(manifest, clean);
+  const result = runWithEnv('release-finalize.mjs', identity, [next, '--skip-tests']);
+  assert.equal(result.status, 0, result.stderr || result.error?.message);
+  assert.match(git('log', '-1', '--format=%s'), /^Release /);
+  assert.equal(git('status', '--porcelain'), '');
 }
 
 function verifyNativeControllerIntegrity() {
@@ -588,8 +666,8 @@ function run(script, args = []) {
   return result;
 }
 
-function runWithEnv(script, env = {}) {
-  return spawnSync(process.execPath, [path.join(tmp, 'scripts', script)], {
+function runWithEnv(script, env = {}, args = []) {
+  return spawnSync(process.execPath, [path.join(tmp, 'scripts', script), ...args], {
     cwd: tmp,
     encoding: 'utf8',
     env: { ...process.env, REL_AI_RELEASE_ROOT: tmp, ...env }

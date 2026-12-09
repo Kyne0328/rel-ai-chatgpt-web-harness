@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import semver from 'semver';
 import { normalizeTargetArch } from './platform-architecture.mjs';
-import { VERSION_JSON_FILES, WORKSPACE_PACKAGE_FILES } from './release-surfaces.mjs';
+import { NATIVE_DESKTOP_FILES, desktopVersionSurface, VERSION_JSON_FILES, WORKSPACE_PACKAGE_FILES } from './release-surfaces.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(process.env.REL_AI_RELEASE_ROOT || path.join(__dirname, '..'));
@@ -93,6 +93,9 @@ const version = packageJson.version;
 expect(semver.valid(version) === version, `package.json version must be semver-like x.y.z, got ${version}`);
 
 for (const relativePath of VERSION_JSON_FILES) assertJsonVersion(relativePath, version);
+for (const file of NATIVE_DESKTOP_FILES) {
+  expectEqual(desktopVersionSurface(file, read(file)).value, version, file + ' relai-desktop version');
+}
 assertTunnelClient();
 
 const changelog = read('CHANGELOG.md');

@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import semver from 'semver';
-import { VERSION_JSON_FILES, WORKSPACE_PACKAGE_FILES } from './release-surfaces.mjs';
+import { NATIVE_DESKTOP_FILES, desktopVersionSurface, VERSION_JSON_FILES, WORKSPACE_PACKAGE_FILES } from './release-surfaces.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(process.env.REL_AI_RELEASE_ROOT || path.join(__dirname, '..'));
@@ -116,7 +116,13 @@ if (!allowSame && semver.compare(version, current) <= 0) {
   die(`new version ${version} must be greater than current ${current}; pass --allow-same to rewrite the same version`);
 }
 
+// Preflight every native version before touching any stock surface.
+const native = NATIVE_DESKTOP_FILES.map(file => [file, desktopVersionSurface(file, read(file))]);
+for (const [file, surface] of native) {
+  if (surface.value !== current) die(file + ': native desktop version must match ' + current + ' before bumping.');
+}
 for (const file of VERSION_JSON_FILES) updateJsonVersion(file, version);
+for (const [file, surface] of native) write(file, surface.withVersion(version));
 const releaseManifest = readJson('release-manifest.json');
 releaseManifest.applicationVersion = version;
 if (!dryRun) {
