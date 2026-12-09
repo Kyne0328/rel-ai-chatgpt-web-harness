@@ -205,8 +205,9 @@ def old_electron_payload(extracted):
         "resources/app.asar.unpacked/node_modules/node-pty/build/Release/pty.node",
     ):
         require_regular(root / relative, executable=relative in {"rel-ai-mcp", "chrome-sandbox"})
-    binary_text = binary.read_bytes().lower()
-    require(binary_text[:4] == b"\x7fELF", "Pinned stock launcher is not an ELF application")
+    binary_bytes = binary.read_bytes()
+    require(binary_bytes[:4] == b"\x7fELF", "Pinned stock launcher is not an ELF application")
+    binary_text = binary_bytes.lower()
     require(b"electron" in binary_text, "Pinned stock launcher did not contain Electron runtime evidence")
     require(b"chromium" in binary_text, "Pinned stock launcher did not contain Chromium runtime evidence")
     return [
@@ -317,7 +318,16 @@ def seed_profile(work):
     secret.write_text("REL_AI_MCP_TOKEN=" + ("A" * 43) + "\nREL_AI_MCP_LOCAL_ONLY=1\n", encoding="utf-8")
     connection = state / "connection.json"
     connection.write_text(
-        json.dumps({"host": "127.0.0.1", "port": 3333, "tunnelId": "", "configPath": str(config)}) + "\n",
+        json.dumps(
+            {
+                "host": "127.0.0.1",
+                "port": 3333,
+                "tunnelId": "",
+                "tunnelProvider": "openai-secure-mcp",
+                "configPath": str(config),
+            }
+        )
+        + "\n",
         encoding="utf-8",
     )
     for file in (config, secret, connection):
@@ -542,6 +552,8 @@ def main():
             old_extract = work / "old"
             extract_deb(stock_deb, old_extract)
             old_files = old_electron_payload(old_extract)
+            stock_launcher = OLD_ELECTRON_ROOT / "rel-ai-mcp"
+            expected_stock_launcher = sha256(old_extract / stock_launcher.relative_to("/"))
             native_extract = work / "native"
             extract_deb(native_deb, native_extract)
             verify_deb_metadata(native_deb, native_version)
@@ -558,7 +570,11 @@ def main():
                 timeout=600,
             )
             require(installed_version() == STOCK_VERSION, "Pinned stock DEB did not install at its declared version")
-            require_regular(Path("/opt/Rel.AI MCP/rel-ai-mcp"), executable=True)
+            require_regular(stock_launcher, executable=True)
+            require(
+                sha256(stock_launcher) == expected_stock_launcher,
+                "Installed stock Electron launcher differs from the verified release archive",
+            )
 
             command(
                 "sudo",
