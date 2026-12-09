@@ -64,7 +64,6 @@ enum NativeConnectionServiceStatus {
     Stopped,
     #[cfg(target_os = "linux")]
     Unavailable,
-    #[cfg(not(target_os = "linux"))]
     Unsupported,
 }
 
@@ -72,6 +71,9 @@ impl NativeConnectionServiceStatus {
     fn read(backend: &Backend) -> Self {
         #[cfg(target_os = "linux")]
         {
+            if backend.service_resources.is_none() {
+                return Self::Unsupported;
+            }
             match backend.service.status().state {
                 ServiceState::Starting => Self::Starting,
                 ServiceState::Running => Self::Running,
@@ -400,6 +402,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn unpackaged_host_does_not_offer_local_setup() {
+        let backend = Backend {
+            reading: Arc::default(),
+            embedded: Arc::new(EmbeddedBackend::start(None)),
+            service: Arc::new(service_runtime::NativeServiceOwner::new()),
+            service_resources: None,
+        };
+        assert_eq!(
+            NativeConnectionServiceStatus::read(&backend),
+            NativeConnectionServiceStatus::Unsupported
+        );
+    }
+
     #[test]
     fn refuses_untrusted_documents() {
         #[cfg(windows)]
