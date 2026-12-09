@@ -13,10 +13,13 @@ async function run() {
   const root = process.env.RELAI_TUNNEL_VAULT_CI_FIXTURE;
   const tmp = process.env.RUNNER_TEMP;
   assert.ok(root && tmp && path.dirname(root) === tmp && /^relai-vault-[a-f0-9]{32}$/u.test(path.basename(root)));
+  const phase = name => fs.writeFileSync(path.join(root, 'phase-' + name), '', {flag:'wx'});
+  phase('entered');
   const home = path.join(root, 'chrome');
   app.setPath('userData',home); app.setPath('sessionData',home);
   assert.equal(path.resolve(app.getPath('userData')).toLowerCase(), path.resolve(home).toLowerCase());
   await app.whenReady();
+  phase('ready');
   assert.ok(safeStorage.isEncryptionAvailable());
   const stateDir = path.join(root, 'private-state');
   assert.equal(fs.existsSync(stateDir), false);
@@ -91,15 +94,16 @@ async function run() {
     const text=fs.readFileSync(file,'utf8');
     for(const key of [primaryKey,nextKey,peerKey,max]) assert.ok(!text.includes(key));
   }
-  assert.equal(fallbacks,0); return true;
+  assert.equal(fallbacks,0);
+  phase('passed');
 }
 
-try {
-  await run();
+// Electron emits ready after its ESM entry returns. Do not await run() at module scope.
+void run().then(() => {
   console.log('Windows current-user tunnel vault: legacy reads, explicit replacement, private roundtrip, slot/profile isolation, rename, and exact rollback passed.');
   app.exit(0);
-} catch(error) {
+}, error => {
   // Do not serialize causes or observed values into CI logs.
   console.error('Windows tunnel vault fixture failed: '+String(error?.stack||'').split('\n').slice(1,3).join(' ').replace(/[\r\n]/g,' '));
   app.exit(1);
-}
+});

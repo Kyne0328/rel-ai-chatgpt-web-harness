@@ -12,6 +12,7 @@ on:
       - 'package*.json'
       - '.node-version'
       - 'scripts/build-desktop-backend.mjs'
+      - 'scripts/check-windows-tunnel-vault.ps1'
       - 'scripts/build-runtime-wasm.mjs'
       - 'scripts/build-work-history-wasm.mjs'
       - 'scripts/electron-package*.mjs'

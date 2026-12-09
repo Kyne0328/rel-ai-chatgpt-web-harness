@@ -22,8 +22,17 @@ try {
   # An Electron subsystem executable needs an explicitly joined process on Win32.
   $argv = @("`"--user-data-dir=$HomeDir`"", '--disable-gpu', "`"$(Join-Path $Repo 'electron/scripts/windows-tunnel-vault-fixture.js')`"")
   $p=Start-Process -FilePath $Cmd -ArgumentList $argv -PassThru -NoNewWindow
-  if (-not $p.WaitForExit(120000)) { $p.Kill($true); $p.WaitForExit(); throw 'Windows tunnel vault fixture timed out.' }
-  if ($p.ExitCode -ne 0) { throw 'Windows tunnel vault fixture did not pass.' }
+  $timedOut = -not $p.WaitForExit(120000)
+  if ($timedOut) { $p.Kill($true); $p.WaitForExit() }
+  # Fixed empty phase markers only; never print profile records or captured process data.
+  $phase = 'not-entered'
+  foreach ($name in 'entered','ready','passed') {
+    if (Test-Path -LiteralPath (Join-Path $Root "phase-$name") -PathType Leaf) { $phase = $name }
+  }
+  if ($timedOut) { throw "Windows tunnel vault fixture timed out (phase: $phase)." }
+  if ($p.ExitCode -ne 0 -or $phase -ne 'passed') {
+    throw "Windows tunnel vault fixture did not pass (phase: $phase, exit: $($p.ExitCode))."
+  }
   $oldDebug = $env:NODE_DEBUG
   try {
     $env:NODE_DEBUG = 'child_process'
