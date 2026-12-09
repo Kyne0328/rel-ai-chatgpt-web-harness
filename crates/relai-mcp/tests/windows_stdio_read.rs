@@ -437,6 +437,7 @@ fn windows_file_grant_cannot_rebind_after_workspace_replacement() {
     assert!(!result.to_string().contains("replacement-marker"));
     let snapshot = relai_mcp::snapshot::call(
         &grant,
+        &Value::Null,
         json!({"workspace":"owner","includeFiles":true})
             .as_object()
             .unwrap(),

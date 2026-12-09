@@ -169,7 +169,7 @@ fn dispatch_with_mode(
             let answer = match message["params"]["name"].as_str() {
                 Some(crate::released_read::NAME) if connector => g.released_read(args, true),
                 Some(relai_mcp::snapshot::NAME) if connector => {
-                    relai_mcp::snapshot::call(g.canonical(), args, true)
+                    relai_mcp::snapshot::call(g.canonical(), cfg, args, true)
                 }
                 Some(crate::released_search::NAME)
                     if connector || args.get("action").and_then(Value::as_str)

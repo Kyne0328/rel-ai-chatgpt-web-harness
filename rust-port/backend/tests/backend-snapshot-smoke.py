@@ -96,8 +96,9 @@ def run(service, expected_sha, helper, verify_canonical=False):
             "version": 7, "stateDir": str(root / "private-service-state"),
             "telemetry": {"usageReportingEnabled": False, "diagnosticsEnabled": False, "endpoint": ""},
             "workspaces": {
-                ALIAS: {"path": str(project), "repoSlug": "fixtures/ordinary-snapshot"},
-                "synthetic-other-workspace": {"path": str(other)},
+                ALIAS: {"path": str(project), "repoSlug": "fixtures/ordinary-snapshot",
+                        "context": {"snapshotMaxFiles": 1}},
+                "synthetic-other-workspace": {"path": str(other), "context": {"snapshotMaxFiles": 9}},
             },
         }) + "\n", encoding="utf-8")
         config.chmod(0o600)
@@ -105,12 +106,16 @@ def run(service, expected_sha, helper, verify_canonical=False):
         before = snapshot(root)
 
         observations = {}
-        for mode, limit in (("full", 8), ("bounded", 1)):
+        cases = [("full", 8), ("bounded", 1)]
+        if verify_canonical:
+            cases.append(("configured", 1))
+        for mode, limit in cases:
             messages = exchange(service, config, root, env, [
                 ("server/discover", {}),
                 ("tools/list", {}),
                 ("tools/call", {"name": "relai_snapshot", "arguments": {
-                    "workspace": ALIAS, "includeFiles": True, "maxEntries": limit,
+                    "workspace": ALIAS, "includeFiles": True,
+                    **({} if mode == "configured" else {"maxEntries": limit}),
                 }}),
             ])
             check(helper["PROTOCOL"] in messages["server/discover"].get("supportedVersions", []),
@@ -135,7 +140,7 @@ def run(service, expected_sha, helper, verify_canonical=False):
             expected_files = ["Cargo.toml", "go.mod", "notes/plan.txt"] if mode == "full" else ["Cargo.toml"]
             expected_excerpts = {"Cargo.toml": CARGO, "go.mod": GO} if mode == "full" else {"Cargo.toml": CARGO}
             extra_checked = 0 if mode == "full" else 1
-            check(body.get("files") == expected_files and body.get("truncated") is (mode == "bounded")
+            check(body.get("files") == expected_files and body.get("truncated") is (mode != "full")
                   and body.get("checkedFiles") == body.get("fileCount") == len(expected_files)
                   and body.get("additionalManifestsChecked") == extra_checked,
                   "snapshot visible inventory or bounded observations changed")

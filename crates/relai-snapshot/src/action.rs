@@ -66,13 +66,21 @@ pub fn tool(grant: &ReadGrant, connector: bool) -> Option<Value> {
 /// by Read. The staged connector keeps its existing compact result variant.
 pub fn call(
     grant: &ReadGrant,
+    owner_config: &Value,
     args: &Map<String, Value>,
     connector: bool,
 ) -> Result<Value, &'static str> {
+    // The host already normalized the startup workspace row. This is a page
+    // default, not a capability: never select a row using request arguments,
+    // resolve its path, or infer a trusted task/session from its presence.
+    let default_entries = owner_config["workspaces"][grant.alias()]["context"]["snapshotMaxFiles"]
+        .as_u64()
+        .map_or(DEFAULT_ENTRIES, |n| n.clamp(1, MAX_ENTRIES as u64) as f64);
     project(
         args,
         grant.alias(),
         grant.paths(),
+        default_entries,
         !connector,
         ordinary,
         |path, capture| {
@@ -218,6 +226,7 @@ fn project(
     args: &Map<String, Value>,
     alias: &str,
     paths: &BTreeSet<String>,
+    default_entries: f64,
     local_stdio: bool,
     eligible: impl Fn(&str) -> bool,
     mut observe: impl FnMut(&str, bool) -> io::Result<Probe>,
@@ -239,7 +248,7 @@ fn project(
     let effective = args
         .get("maxEntries")
         .map(Value::as_f64)
-        .unwrap_or(Some(DEFAULT_ENTRIES))
+        .unwrap_or(Some(default_entries))
         .filter(|v| (1.0..=MAX_ENTRIES).contains(v))
         .ok_or(REFUSED)?;
     let limit = effective.ceil() as usize;
@@ -457,6 +466,7 @@ mod tests {
                 inner(&json!({"workspace":"w","includeFiles":include})),
                 "w",
                 &grants,
+                DEFAULT_ENTRIES,
                 local,
                 |_| true,
                 |_, capture| {
@@ -533,6 +543,7 @@ mod tests {
             inner(&json!({"workspace":"w","includeFiles":true,"maxEntries":1})),
             "w",
             &granted,
+            DEFAULT_ENTRIES,
             false,
             |p| !p.starts_with(".env"),
             |p, _| {
@@ -572,6 +583,7 @@ mod tests {
                 inner(&json!({"workspace":"w","includeFiles":true,"maxEntries":cap})),
                 "w",
                 &granted,
+                DEFAULT_ENTRIES,
                 local,
                 |_| true,
                 |path, capture| {
@@ -596,6 +608,7 @@ mod tests {
             inner(&json!({"workspace":"w","includeFiles":true,"maxEntries":1.5})),
             "w",
             &granted,
+            DEFAULT_ENTRIES,
             false,
             |_| true,
             |p, _| match p {
@@ -639,6 +652,7 @@ mod tests {
                 inner(&query),
                 "w",
                 &granted,
+                DEFAULT_ENTRIES,
                 local,
                 |p| p != "e.omitted",
                 |p, capture| {
@@ -693,6 +707,7 @@ mod tests {
                 inner(&json!({"workspace":"w","includeFiles":true,"maxEntries":cap})),
                 "w",
                 &grants,
+                DEFAULT_ENTRIES,
                 local,
                 |path| !(blocked && path == "z.txt"),
                 |path, capture| {
@@ -772,6 +787,7 @@ mod tests {
                 inner(&json!({"workspace":"w","includeFiles":true,"maxEntries":cap})),
                 "w",
                 &grants,
+                DEFAULT_ENTRIES,
                 local,
                 |_| true,
                 |path, capture| {
@@ -813,6 +829,7 @@ mod tests {
                 inner(&json!({"workspace":"w","includeFiles":true,"maxEntries":cap})),
                 "w",
                 &grants,
+                DEFAULT_ENTRIES,
                 local,
                 |_| true,
                 |p, capture| {
@@ -859,6 +876,7 @@ mod tests {
             inner(&json!({"workspace":"w","includeFiles":true})),
             "w",
             &granted,
+            DEFAULT_ENTRIES,
             false,
             |_| true,
             |p, capture| {
@@ -893,6 +911,7 @@ mod tests {
                 inner(args),
                 "w",
                 &granted,
+                DEFAULT_ENTRIES,
                 local,
                 |_| true,
                 |path, capture| {
@@ -939,6 +958,7 @@ mod tests {
                     inner(&query),
                     "w",
                     &paths(&[path]),
+                    DEFAULT_ENTRIES,
                     local,
                     |_| true,
                     |p, capture| {
@@ -986,6 +1006,7 @@ mod tests {
                     inner(&args),
                     "w",
                     &paths(&["a.txt"]),
+                    DEFAULT_ENTRIES,
                     false,
                     |_| unreachable!(),
                     |_, _| unreachable!()

@@ -237,7 +237,7 @@ impl<'a> ReadConnection<'a> {
                 if grant.paths().is_empty() {
                     return Some(error(id, -32602, "Unknown tool.", None));
                 }
-                match relai_snapshot::action::call(grant, args, false) {
+                match relai_snapshot::action::call(grant, cfg, args, false) {
                     Ok(value) => Some(value),
                     Err(problem) => return Some(error(id, -32602, problem, None)),
                 }
