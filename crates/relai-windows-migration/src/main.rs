@@ -12,11 +12,13 @@ fn main() -> std::process::ExitCode {
         eprintln!("An absolute verified inventory file path is required.");
         return std::process::ExitCode::from(2);
     }
-    let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) else {
-        eprintln!("The default local application directory is unavailable.");
-        return std::process::ExitCode::from(2);
+    let stock = match relai_windows_migration::registration::check_current_user() {
+        Ok(programs) => programs.join(relai_windows_migration::activate::DEFAULT_FOLDER),
+        Err(error) => {
+            eprintln!("The stock registration was not admitted for migration: {error:?}");
+            return std::process::ExitCode::from(3);
+        }
     };
-    let stock = local.join("Programs").join("Rel.AI MCP");
     match read_stock_inventory(&inventory_path)
         .and_then(|inventory| verify_tree(&stock, &inventory))
     {

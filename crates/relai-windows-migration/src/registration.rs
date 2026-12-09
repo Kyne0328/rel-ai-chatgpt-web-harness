@@ -1,0 +1,304 @@
+//! The narrowly owned stock NSIS registration and its native replacement.
+//! Opens only that product's existing keys; never invokes an uninstaller.
+use crate::{
+    Inventory,
+    activate::{ActivationError, DEFAULT_FOLDER, activate_staged},
+};
+use std::{
+    ffi::{OsStr, OsString},
+    io,
+    os::windows::ffi::{OsStrExt, OsStringExt},
+    path::{Path, PathBuf},
+    ptr::{null, null_mut},
+};
+use windows_sys::Win32::{
+    Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS},
+    System::{
+        Com::CoTaskMemFree,
+        Registry::{
+            HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_SET_VALUE,
+            KEY_WOW64_32KEY, KEY_WOW64_64KEY, REG_SZ, RegCloseKey, RegDeleteValueW, RegOpenKeyExW,
+            RegQueryValueExW, RegSetValueExW,
+        },
+    },
+    UI::Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath},
+};
+
+const COMPAT: &str = r"Software\ec2789f2-8b77-5e50-ae3c-6c12a7aa6ecb";
+const UNINSTALL: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\Uninstall\ec2789f2-8b77-5e50-ae3c-6c12a7aa6ecb";
+const STOCK_VERSION: &str = "1.2.0";
+
+#[derive(Debug)]
+pub enum RegistrationError {
+    UnexpectedRegistration,
+    RegistryAccess(io::Error),
+    Activation(ActivationError),
+    RestoreWasIncomplete,
+}
+fn os_error(code: u32) -> RegistrationError {
+    RegistrationError::RegistryAccess(io::Error::from_raw_os_error(code as i32))
+}
+fn wide(s: &OsStr) -> Vec<u16> {
+    s.encode_wide().chain(Some(0)).collect()
+}
+
+struct Key(HKEY);
+impl Drop for Key {
+    fn drop(&mut self) {
+        unsafe { RegCloseKey(self.0) };
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct Value {
+    kind: u32,
+    bytes: Vec<u8>,
+}
+impl Value {
+    fn string(s: &OsStr) -> Self {
+        Self {
+            kind: REG_SZ,
+            bytes: wide(s).into_iter().flat_map(u16::to_le_bytes).collect(),
+        }
+    }
+    fn as_os(&self) -> Option<OsString> {
+        if self.kind != REG_SZ || self.bytes.len() < 2 || self.bytes.len() % 2 != 0 {
+            return None;
+        }
+        let mut units: Vec<u16> = self
+            .bytes
+            .chunks_exact(2)
+            .map(|v| u16::from_le_bytes([v[0], v[1]]))
+            .collect();
+        if units.pop() != Some(0) || units.contains(&0) {
+            return None;
+        }
+        Some(OsString::from_wide(&units))
+    }
+}
+impl Key {
+    fn open(hive: HKEY, subkey: &str, access: u32) -> Result<Option<Self>, RegistrationError> {
+        let subkey = wide(OsStr::new(subkey));
+        let mut key = null_mut();
+        let code = unsafe { RegOpenKeyExW(hive, subkey.as_ptr(), 0, access, &mut key) };
+        match code {
+            ERROR_SUCCESS if !key.is_null() => Ok(Some(Self(key))),
+            ERROR_FILE_NOT_FOUND => Ok(None),
+            code => Err(os_error(code)),
+        }
+    }
+    fn read(&self, name: &str) -> Result<Option<Value>, RegistrationError> {
+        let name = wide(OsStr::new(name));
+        let mut buf = vec![0; 8192];
+        let mut size = buf.len() as u32;
+        let mut kind = 0;
+        let code = unsafe {
+            RegQueryValueExW(
+                self.0,
+                name.as_ptr(),
+                null(),
+                &mut kind,
+                buf.as_mut_ptr(),
+                &mut size,
+            )
+        };
+        match code {
+            ERROR_SUCCESS if size as usize <= buf.len() => {
+                buf.truncate(size as usize);
+                Ok(Some(Value { kind, bytes: buf }))
+            }
+            ERROR_FILE_NOT_FOUND => Ok(None),
+            code => Err(os_error(code)),
+        }
+    }
+    fn write(&self, name: &str, value: Option<&Value>) -> Result<(), RegistrationError> {
+        let name = wide(OsStr::new(name));
+        let code = if let Some(v) = value {
+            unsafe {
+                RegSetValueExW(
+                    self.0,
+                    name.as_ptr(),
+                    0,
+                    v.kind,
+                    v.bytes.as_ptr(),
+                    v.bytes.len() as u32,
+                )
+            }
+        } else {
+            let code = unsafe { RegDeleteValueW(self.0, name.as_ptr()) };
+            if code == ERROR_FILE_NOT_FOUND {
+                return Ok(());
+            }
+            code
+        };
+        if code == ERROR_SUCCESS {
+            Ok(())
+        } else {
+            Err(os_error(code))
+        }
+    }
+    fn require_string(&self, name: &str, value: &OsStr) -> Result<(), RegistrationError> {
+        let actual = self
+            .read(name)?
+            .and_then(|v| v.as_os())
+            .ok_or(RegistrationError::UnexpectedRegistration)?;
+        if actual == value {
+            Ok(())
+        } else {
+            Err(RegistrationError::UnexpectedRegistration)
+        }
+    }
+}
+
+pub fn known_programs_folder() -> Result<PathBuf, RegistrationError> {
+    let mut path = null_mut();
+    let code = unsafe { SHGetKnownFolderPath(&FOLDERID_LocalAppData, 0, null_mut(), &mut path) };
+    let result = if code < 0 || path.is_null() {
+        Err(RegistrationError::UnexpectedRegistration)
+    } else {
+        let mut len = 0;
+        while len < 32768 && unsafe { *path.add(len) } != 0 {
+            len += 1;
+        }
+        if len == 0 || len == 32768 {
+            Err(RegistrationError::UnexpectedRegistration)
+        } else {
+            let directory = OsString::from_wide(unsafe { std::slice::from_raw_parts(path, len) });
+            Ok(PathBuf::from(directory).join("Programs"))
+        }
+    };
+    if !path.is_null() {
+        unsafe { CoTaskMemFree(path.cast()) };
+    }
+    result
+}
+
+fn command(path: &Path, suffix: &str) -> OsString {
+    let mut cmd = OsString::from("\"");
+    cmd.push(path.as_os_str());
+    cmd.push("\"");
+    cmd.push(suffix);
+    cmd
+}
+fn open_stock(programs: &Path, access: u32) -> Result<Key, RegistrationError> {
+    for view in [KEY_WOW64_32KEY, KEY_WOW64_64KEY] {
+        for subkey in [COMPAT, UNINSTALL] {
+            if Key::open(HKEY_LOCAL_MACHINE, subkey, KEY_QUERY_VALUE | view)?.is_some() {
+                return Err(RegistrationError::UnexpectedRegistration);
+            }
+        }
+    }
+    let install = programs.join(DEFAULT_FOLDER);
+    let compat = Key::open(HKEY_CURRENT_USER, COMPAT, KEY_QUERY_VALUE | KEY_WOW64_64KEY)?
+        .ok_or(RegistrationError::UnexpectedRegistration)?;
+    let key = Key::open(HKEY_CURRENT_USER, UNINSTALL, access | KEY_WOW64_64KEY)?
+        .ok_or(RegistrationError::UnexpectedRegistration)?;
+    compat.require_string("InstallLocation", install.as_os_str())?;
+    compat.require_string("ShortcutName", OsStr::new(DEFAULT_FOLDER))?;
+    key.require_string("DisplayVersion", OsStr::new(STOCK_VERSION))?;
+    key.require_string("DisplayName", OsStr::new("Rel.AI MCP 1.2.0"))?;
+    key.require_string(
+        "UninstallString",
+        &command(&install.join("Uninstall Rel.AI MCP.exe"), " /currentuser"),
+    )?;
+    Ok(key)
+}
+
+pub fn check_current_user() -> Result<PathBuf, RegistrationError> {
+    let programs = known_programs_folder()?;
+    open_stock(&programs, KEY_QUERY_VALUE)?;
+    Ok(programs)
+}
+
+fn supported_target(version: &str) -> bool {
+    let parts: Vec<_> = version.split('.').collect();
+    if parts.len() != 3
+        || parts.iter().any(|p| {
+            p.is_empty()
+                || !p.bytes().all(|b| b.is_ascii_digit())
+                || (p.len() > 1 && p.starts_with('0'))
+        })
+    {
+        return false;
+    }
+    let Ok(values) = parts
+        .iter()
+        .map(|x| x.parse::<u16>())
+        .collect::<Result<Vec<_>, _>>()
+    else {
+        return false;
+    };
+    values.as_slice() > [1, 2, 0].as_slice()
+}
+
+/// Called only once a complete native payload has been staged. The native
+/// inventory must be authenticated by the installer that supplies it.
+pub fn publish_staged(
+    stock: &Inventory,
+    native: &Inventory,
+    version: &str,
+) -> Result<(), RegistrationError> {
+    if !supported_target(version) {
+        return Err(RegistrationError::UnexpectedRegistration);
+    }
+    let programs = known_programs_folder()?;
+    let key = open_stock(&programs, KEY_QUERY_VALUE | KEY_SET_VALUE)?;
+    let install = programs.join(DEFAULT_FOLDER);
+    let uninstaller = install.join("Uninstall Rel.AI MCP.exe");
+    let mut icon = install.join("Rel.AI MCP.exe").into_os_string();
+    icon.push(",0");
+    let fields = [
+        ("DisplayName", Value::string(OsStr::new(DEFAULT_FOLDER))),
+        ("DisplayVersion", Value::string(OsStr::new(version))),
+        ("InstallLocation", Value::string(install.as_os_str())),
+        ("DisplayIcon", Value::string(&icon)),
+        ("UninstallString", Value::string(&command(&uninstaller, ""))),
+        (
+            "QuietUninstallString",
+            Value::string(&command(&uninstaller, " /S")),
+        ),
+    ];
+    let before = fields
+        .iter()
+        .map(|(name, _)| key.read(name))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut restore_failed = false;
+    let result = activate_staged(&programs, stock, native, || {
+        // A concurrent operation that changed this record is not ours to overwrite.
+        for ((name, _), original) in fields.iter().zip(&before) {
+            if key.read(name).map_err(|_| ())?.as_ref() != original.as_ref() {
+                return Err(());
+            }
+        }
+        for (i, (name, value)) in fields.iter().enumerate() {
+            if key.write(name, Some(value)).is_err() {
+                for j in (0..i).rev() {
+                    if key.write(fields[j].0, before[j].as_ref()).is_err() {
+                        restore_failed = true;
+                    }
+                }
+                return Err(());
+            }
+        }
+        Ok(())
+    });
+    if restore_failed {
+        Err(RegistrationError::RestoreWasIncomplete)
+    } else {
+        result.map_err(RegistrationError::Activation)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn native_version_is_bounded_and_newer_than_stock() {
+        for denied in ["1.2.0", "1.1.9", "1.3", "1.2.0-rc1", "1.2.65536", "01.3.0"] {
+            assert!(!supported_target(denied));
+        }
+        assert!(supported_target("1.2.1"));
+        assert!(supported_target("1.3.0"));
+    }
+}
