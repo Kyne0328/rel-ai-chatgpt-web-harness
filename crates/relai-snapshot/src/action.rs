@@ -18,7 +18,26 @@ const MAX_GRANTED_FILES: usize = 100;
 const MAX_PATH_BYTES: usize = 1_000;
 const MAX_RECEIPT_BYTES: usize = 224 * 1024;
 const REFUSED: &str = "Snapshot denied or workspace unavailable.";
-use relai_snapshot::{EMPTY_ARRAY_BYTES, MANIFESTS};
+use crate::{EMPTY_ARRAY_BYTES, MANIFESTS};
+
+// Count the exact serde_json wire bytes without allocating a discarded second
+// copy of a receipt. Return an error as soon as the old limit is exceeded.
+fn receipt_fits(value: &Value, limit: usize) -> bool {
+    struct Remaining(usize);
+    impl io::Write for Remaining {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0 = self
+                .0
+                .checked_sub(bytes.len())
+                .ok_or(io::ErrorKind::WriteZero)?;
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    serde_json::to_writer(Remaining(limit), value).is_ok()
+}
 
 fn content_label(path: &str) -> bool {
     // Literal recognized root leaves only, not package-manager configuration,
@@ -108,7 +127,7 @@ fn text_prefix(reader: &mut dyn Read, len: u64, capture: bool) -> io::Result<Pro
     let bytes = &probe[..lower];
     let text = !bytes.contains(&0);
     let contents = if capture && text && len == lower as u64 {
-        relai_snapshot::manifest::strict_granted(bytes).map(str::to_owned)
+        crate::manifest::strict_granted(bytes).map(str::to_owned)
     } else {
         None
     };
@@ -164,7 +183,7 @@ fn with_local_reporting(mut wire: Value, local_stdio: bool, show_flow: bool) -> 
 // fits its existing bound.
 fn add_local_report(wire: &mut Value, key: &str, value: Value) {
     wire["structuredContent"][key] = value;
-    if !serde_json::to_vec(wire).is_ok_and(|bytes| bytes.len() <= MAX_RECEIPT_BYTES) {
+    if !receipt_fits(wire, MAX_RECEIPT_BYTES) {
         wire["structuredContent"]
             .as_object_mut()
             .expect("Snapshot output object")
@@ -185,7 +204,7 @@ fn connector_file_list_len(files: &[&str]) -> usize {
                 .len();
             let Some(next) = u32::try_from(encoded)
                 .ok()
-                .and_then(|bytes| relai_snapshot::offer(used, bytes))
+                .and_then(|bytes| crate::offer(used, bytes))
             else {
                 return false;
             };
@@ -278,7 +297,7 @@ fn project(
             }
         })
         .collect();
-    let hints: Vec<_> = relai_snapshot::hints(manifest_bits).collect();
+    let hints: Vec<_> = crate::hints(manifest_bits).collect();
 
     // Coverage qualifies all counts, whether or not includeFiles is set.
     // Do not output empty placeholders for unobserved global release facts.
@@ -364,7 +383,7 @@ fn project(
         out["omittedFiles"] = json!(0);
         if include_files {
             let returned = wire_count;
-            let page = relai_snapshot::page(count as u32, returned as u32, count == limit)
+            let page = crate::page(count as u32, returned as u32, count == limit)
                 .expect("wire prefix is a subset of the bounded observed files");
             let omitted = page.omitted;
             out["truncated"] = json!(page.truncated);
@@ -386,8 +405,7 @@ fn project(
             "structuredContent":payload,"isError":false
         })
     };
-    let fits =
-        |v: &Value| serde_json::to_vec(v).is_ok_and(|bytes| bytes.len() <= MAX_RECEIPT_BYTES);
+    let fits = |v: &Value| receipt_fits(v, MAX_RECEIPT_BYTES);
     if !contents.is_empty() {
         let mut scoped = out.clone();
         scoped["manifestContents"] = Value::Object(contents);
@@ -939,6 +957,20 @@ mod tests {
                 assert!(!value.as_object().unwrap().contains_key("manifestContents"));
             }
         }
+    }
+
+    #[test]
+    fn native_receipt_cap_matches_real_json_including_escapes() {
+        let wire = json!({"text": "\u{0}\"\\\n🐱", "tree": [{"path": "水"}, null]});
+        let size = serde_json::to_vec(&wire).unwrap().len();
+        for cap in 0..=size + 2 {
+            assert_eq!(receipt_fits(&wire, cap), size <= cap);
+        }
+        let oversized = json!({"manifestContents": {"go.mod": "\u{1f}".repeat(MAX_RECEIPT_BYTES)}});
+        assert!(!receipt_fits(&oversized, MAX_RECEIPT_BYTES));
+        // A NUL is not conclusive if the promised descriptor probe later
+        // fails: preserve the unavailable outcome instead of reporting binary.
+        assert!(text_prefix(&mut &b"\0short"[..], 8000, true).is_err());
     }
 
     #[test]

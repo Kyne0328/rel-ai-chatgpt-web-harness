@@ -14,7 +14,8 @@ pub mod http_auth;
 pub mod owner;
 pub mod protocol;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-pub mod snapshot;
+// The existing connector imports this name. It is the canonical action itself.
+pub use relai_snapshot::action as snapshot;
 pub mod workspace;
 pub mod workspaces;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]

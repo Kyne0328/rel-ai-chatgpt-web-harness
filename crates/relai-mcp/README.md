@@ -22,8 +22,9 @@ configuration membership nor an MCP request grants access. There is no SQL
 task attachment, network listener, connector, write, shell, or fallback.
 The process owns bounded ordinary file reads and directory listings, named
 granted project skills, and per-connection exact resources through the
-canonical `relai-read-action` crate. On Linux, Windows and macOS, Snapshot inventories only the same
-explicit primary file grants. It does not scan paths, resolve skills,
+canonical `relai-read-action` crate. On Linux, Windows and macOS, the native
+Snapshot dispatcher calls `relai-snapshot::action` in-process. It inventories
+only the same explicit primary file grants. It does not scan paths, resolve skills,
 use secondary/directory grants, or inspect Git. A local call can include
 only the previously supported exact granted top-level Cargo.toml/go.mod
 contents. Snapshot does not create any grant.

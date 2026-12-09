@@ -1,4 +1,7 @@
-//! Pure Snapshot presentation over observations. This crate never discovers or opens files.
+//! Canonical Snapshot action over an independently authorized native read grant.
+//! Its portable, import-free projections cannot access files or create grants.
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+pub mod action;
 pub mod manifest;
 
 pub const MANIFESTS: [&str; 10] = [

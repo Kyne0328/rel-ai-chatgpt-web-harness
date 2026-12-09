@@ -119,6 +119,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          cargo +1.95.0 test --locked --manifest-path crates/relai-snapshot/Cargo.toml --lib
           npm run build:mcp-wasm
           node test/build-work-history-wasm-unit.mjs
           node test/operation-receipts-history-unit.mjs

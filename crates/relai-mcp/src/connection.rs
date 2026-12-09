@@ -223,7 +223,7 @@ impl<'a> ReadConnection<'a> {
                 }
             }
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-            Some("tools/call") if params["name"] == crate::snapshot::NAME => {
+            Some("tools/call") if params["name"] == relai_snapshot::action::NAME => {
                 #[cfg(any(target_os = "macos", windows))]
                 if !valid_params(params, &["name", "arguments"]) {
                     return Some(error(id, -32602, "Invalid Snapshot parameters.", None));
@@ -237,7 +237,7 @@ impl<'a> ReadConnection<'a> {
                 if grant.paths().is_empty() {
                     return Some(error(id, -32602, "Unknown tool.", None));
                 }
-                match crate::snapshot::call(grant, args, false) {
+                match relai_snapshot::action::call(grant, args, false) {
                     Ok(value) => Some(value),
                     Err(problem) => return Some(error(id, -32602, problem, None)),
                 }
@@ -362,7 +362,7 @@ impl<'a> ReadConnection<'a> {
                         tool["_meta"]["openai/toolInvocation/invoked"] = json!("Repository read");
                         let mut rows = Vec::with_capacity(2);
                         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-                        rows.extend(crate::snapshot::tool(grant, false));
+                        rows.extend(relai_snapshot::action::tool(grant, false));
                         rows.push(tool);
                         #[cfg(target_os = "linux")]
                         if !grant.paths().is_empty() {

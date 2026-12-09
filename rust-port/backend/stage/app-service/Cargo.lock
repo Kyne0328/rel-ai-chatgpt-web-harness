@@ -893,6 +893,10 @@ dependencies = [
 [[package]]
 name = "relai-snapshot"
 version = "0.1.0"
+dependencies = [
+ "relai-read-action",
+ "serde_json",
+]
 
 [[package]]
 name = "relai-work"

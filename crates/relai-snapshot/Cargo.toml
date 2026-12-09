@@ -4,10 +4,15 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
 publish = false
-description = "Snapshot manifest classification and connector file-list presentation"
+description = "Grant-scoped native Snapshot action and portable manifest/file-list semantics"
 
 [lib]
 crate-type = ["rlib", "cdylib"]
+
+# Only native Snapshot consumes file capabilities; Wasm has no dependencies.
+[target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dependencies]
+relai-read-action = { path = "../relai-read-action" }
+serde_json = "1"
 
 [profile.release]
 panic = "abort"
