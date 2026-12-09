@@ -225,14 +225,22 @@ try {
   // The read budget bounds actual file I/O, not only returned diff text.
   const large = path.join(workspace.path, 'large.txt');
   fs.writeFileSync(large, Buffer.alloc(128 * 1024, 65));
+  // The first call also loads the installed read-only projector. Count every
+  // other descriptor, so extra workspace or policy reads still fail the budget.
+  const projector = fs.statSync(new URL('../bin/relai-native/git-review/project.wasm', import.meta.url), { bigint: true });
   let readBytes = 0;
   const originalRead = fs.readSync;
-  fs.readSync = function(...args) { const count = originalRead.apply(this, args); readBytes += count; return count; };
+  fs.readSync = function(...args) {
+    const stat = fs.fstatSync(args[0], { bigint: true });
+    const count = originalRead.apply(this, args);
+    if (stat.dev !== projector.dev || stat.ino !== projector.ino) readBytes += count;
+    return count;
+  };
   syncBuiltinESMExports();
   let diff;
   try { diff = buildUntrackedDiff(workspace, ['large.txt'], 2048); }
   finally { fs.readSync = originalRead; syncBuiltinESMExports(); }
-  assert.ok(readBytes <= 2048, String(readBytes));
+  assert.ok(readBytes > 0 && readBytes <= 2048, String(readBytes));
   assert.equal(diff.truncated, true);
   assert.match(diff.text, /bounded file prefix/);
   assert.ok(Buffer.byteLength(diff.text) < 2300);

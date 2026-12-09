@@ -19,6 +19,7 @@ import { validateWorkMode } from '../goalCommands.js';
 import { relaiSearch } from '../bridge/search.js';
 import { relaiCodeInspect } from '../bridge/codeIntelligence.js';
 import { relaiExec } from '../bridge/exec.js';
+import { retryStateDatabaseBusy } from '../stateDatabase.ts';
 import { startTask, taskBootstrapFromSnapshot } from './task.js';
 import { startManagedProcess, readManagedProcess, writeManagedProcess, stopManagedProcess, listManagedProcessesAsync } from '../processManager.js';
 import { runUiAction } from '../webAutomationManager.js';
@@ -71,7 +72,9 @@ const startTaskHandler = async (config, args = {}, context = {}) => {
     modeAcknowledgement = { requested: mode, effective: goal.mode,
       readiness: goal.modeAcknowledgement.readiness };
   } else {
-    modeAcknowledgement = acceptNormalWorkMode(config, task.work_id, context);
+    // Retry only the idempotent receipt transaction, not task start or progress.
+    modeAcknowledgement = await retryStateDatabaseBusy(() => acceptNormalWorkMode(config, task.work_id, context),
+      { signal: combineAbortSignals(context.signal, getCurrentTaskAbortSignal()), deadlineAtMs: context.deadlineAtMs });
   }
   return {
     ...task,

@@ -223,7 +223,11 @@ try {
     summary: 'Stopping the evaluator is not proof of success.' }, adaptiveOwner);
   assert.equal(unsupportedComplete.completionKnown, false, 'a stopped adaptive Goal still requires achievement evidence');
   assert.equal((await callTool('relai_work', { action: 'goal_status', work_id: adaptive.work_id }, adaptiveOwner)).goalActive, false);
-  const { updateGoal: updateDurableGoal } = await import('../src/chatgptGoalState.js');
+  const { updateGoal } = await import('../src/chatgptGoalState.js');
+  const { retryStateDatabaseBusy } = await import('../src/stateDatabase.ts');
+  // Inject only the synthetic controller verdict; its atomic update can briefly
+  // contend with the real history writer, just as normal tool admission can.
+  const updateDurableGoal = (...args) => retryStateDatabaseBusy(() => updateGoal(...args));
   // A fresh adaptive Goal with a current controller receipt may close; Stop
   // on the previous Goal stays sticky and never manufactures the receipt.
   const supportedOwner = { ...sameOwner, conversationId: 'adaptive-supported-completion-regression' };
@@ -238,14 +242,14 @@ try {
   // The controller owns this receipt; the fixture isolates guarded handoff.
   const achievementEvidence = { planRevision: readTaskHistorySession({ stateDir, auditLogPath }, supportedAdaptive.work_id).plan.revision,
     mutationGeneration: null, workspaceGeneration: null, repositoryFingerprint: '', requiresValidation: false };
-  updateDurableGoal({ stateDir }, supportedAdaptive.work_id, current => ({ ...current,
+  await updateDurableGoal({ stateDir }, supportedAdaptive.work_id, current => ({ ...current,
     objectiveAchieved: true, state: 'needs_finalization',
     achievementEvidence: { ...achievementEvidence, planRevision: achievementEvidence.planRevision - 1 } }));
   const staleFinish = await callTool('relai_work', { action: 'complete', work_id: supportedAdaptive.work_id,
     summary: 'A stale plan verdict cannot complete newer work.' }, supportedOwner);
   assert.equal(staleFinish.completionKnown, false);
   assert.equal(staleFinish.completionPending, true);
-  updateDurableGoal({ stateDir }, supportedAdaptive.work_id, current => ({ ...current,
+  await updateDurableGoal({ stateDir }, supportedAdaptive.work_id, current => ({ ...current,
     objectiveAchieved: true, state: 'needs_finalization', achievementEvidence }));
   const supportedFinish = await callTool('relai_work', { action: 'complete', work_id: supportedAdaptive.work_id,
     summary: 'The controller has accepted supporting evidence.' }, supportedOwner);
