@@ -70,6 +70,45 @@ pub fn read_stock_inventory(path: &Path) -> Result<Inventory, CheckError> {
     Ok(inventory)
 }
 
+/// A build-time digest from the native installer authenticates this receipt.
+#[cfg(windows)]
+pub fn read_native_inventory(path: &Path, digest: &str) -> Result<Inventory, CheckError> {
+    use std::io::Read;
+    const MAX_BYTES: u64 = 8 * 1024 * 1024;
+    if digest.len() != 64
+        || !digest
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+    {
+        return Err(CheckError::InvalidInventory);
+    }
+    let file = open_file_no_reparse(path)?;
+    if file.metadata()?.len() > MAX_BYTES {
+        return Err(CheckError::InvalidInventory);
+    }
+    let mut raw = Vec::new();
+    file.take(MAX_BYTES + 1).read_to_end(&mut raw)?;
+    if raw.len() as u64 > MAX_BYTES || format!("{:x}", Sha256::digest(&raw)) != digest {
+        return Err(CheckError::InvalidInventory);
+    }
+    let receipt = parse(&raw)?;
+    for path in [
+        "rel.ai mcp.exe",
+        "uninstall rel.ai mcp.exe",
+        "mcp/relai-mcp.exe",
+        "resources/node-runtime/node.exe",
+        "resources/bin/rel-ai-mcp-http.js",
+    ] {
+        if !receipt.files.contains_key(path) {
+            return Err(CheckError::InvalidInventory);
+        }
+    }
+    if receipt.files.contains_key("resources/app.asar") {
+        return Err(CheckError::InvalidInventory);
+    }
+    Ok(receipt)
+}
+
 fn path_key(text: &str) -> Option<String> {
     fn safe_part(part: &str) -> bool {
         let stem = part

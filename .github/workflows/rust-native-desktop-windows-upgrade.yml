@@ -1,0 +1,71 @@
+name: Windows native in-place upgrade proof
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [rust-port]
+    paths:
+      - '.github/workflows/rust-native-desktop-windows-upgrade.yml'
+      - 'crates/relai-windows-migration/**'
+      - 'crates/relai-desktop/packaging/windows/**'
+      - 'scripts/verify-installed-native-desktop-windows.ps1'
+      - 'scripts/materialize-windows-stock-inventory.mjs'
+      - 'scripts/write-windows-native-inventory.mjs'
+      - 'vendor/windows-stock/**'
+
+permissions:
+  contents: read
+
+jobs:
+  native-stock-upgrade:
+    if: github.ref == 'refs/heads/rust-port' && github.repository == 'Kyne0328/rel-ai-chatgpt-web-harness'
+    runs-on: windows-2025
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - uses: ./.github/actions/work-history-toolchain
+      - name: Install the pinned NSIS compiler
+        shell: pwsh
+        run: |
+          choco install nsis --version=3.13.0 --yes --no-progress --require-checksums
+          exit $LASTEXITCODE
+      - name: Build the normal native desktop and stock migration helper
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/ensure-package-manager.mjs
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build:frontend
+          node scripts/prepare-native-dashboard.mjs
+          npm run build:desktop-runtime
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/relai-upgrade-target"
+          cargo +1.95.0 build --locked --release --manifest-path crates/relai-desktop/Cargo.toml --no-default-features --features custom-protocol,windows-local-setup
+          cargo +1.95.0 build --locked --release --target x86_64-pc-windows-msvc --manifest-path crates/relai-mcp/Cargo.toml
+          cargo +1.95.0 build --locked --release --target x86_64-pc-windows-msvc --manifest-path crates/relai-windows-migration/Cargo.toml
+      - name: Build and inspect the stock-identity migration installer
+        shell: powershell
+        run: |
+          $target = Join-Path $env:RUNNER_TEMP 'relai-upgrade-target'
+          $desktop = Join-Path $target 'release/relai-desktop.exe'
+          $mcp = Join-Path $target 'x86_64-pc-windows-msvc/release/relai-mcp.exe'
+          $helper = Join-Path $target 'x86_64-pc-windows-msvc/release/relai-windows-migration.exe'
+          $inventory = Join-Path $env:RUNNER_TEMP 'relai-verified-stock-1.2.0.json'
+          $work = Join-Path $env:RUNNER_TEMP 'relai-windows-upgrade-proof'
+          node scripts/materialize-windows-stock-inventory.mjs $inventory
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & scripts/verify-installed-native-desktop-windows.ps1 -Mode Package -ReleaseInput -Binary $desktop -McpBinary $mcp -Work $work -MigrationHelper $helper -MigrationInventory $inventory
+      - name: Upgrade the real stock install and launch the replacement
+        shell: powershell
+        timeout-minutes: 12
+        run: |
+          $target = Join-Path $env:RUNNER_TEMP 'relai-upgrade-target'
+          $desktop = Join-Path $target 'release/relai-desktop.exe'
+          $mcp = Join-Path $target 'x86_64-pc-windows-msvc/release/relai-mcp.exe'
+          $work = Join-Path $env:RUNNER_TEMP 'relai-windows-upgrade-proof'
+          & scripts/verify-installed-native-desktop-windows.ps1 -Mode InstalledUpgrade -ReleaseInput -Binary $desktop -McpBinary $mcp -Work $work

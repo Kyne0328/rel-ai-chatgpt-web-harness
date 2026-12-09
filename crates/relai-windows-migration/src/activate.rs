@@ -103,6 +103,62 @@ fn fixed_programs_folder(path: &Path) -> Result<(), ActivationError> {
     Ok(())
 }
 
+/// Only inspect the known executable name. Do not read command lines or data.
+pub fn require_desktop_closed() -> Result<(), ActivationError> {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE},
+        System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+            TH32CS_SNAPPROCESS,
+        },
+    };
+    let shot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if shot == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error().into());
+    }
+    let result = (|| -> Result<(), ActivationError> {
+        let mut row = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..PROCESSENTRY32W::default()
+        };
+        let mut found = unsafe { Process32FirstW(shot, &mut row) };
+        while found != 0 {
+            let end = row
+                .szExeFile
+                .iter()
+                .position(|&n| n == 0)
+                .unwrap_or(row.szExeFile.len());
+            if String::from_utf16_lossy(&row.szExeFile[..end])
+                .eq_ignore_ascii_case("Rel.AI MCP.exe")
+            {
+                return Err(io::Error::other("close Rel.AI MCP before upgrading").into());
+            }
+            found = unsafe { Process32NextW(shot, &mut row) };
+        }
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() != Some(ERROR_NO_MORE_FILES as i32) {
+            return Err(error.into());
+        }
+        Ok(())
+    })();
+    unsafe { CloseHandle(shot) };
+    result
+}
+
+/// Reserve an empty fixed sibling for the native installer. It never replaces
+/// an existing stage and does not move the verified stock install.
+pub fn reserve_stage(programs: &Path, stock: &Inventory) -> Result<(), ActivationError> {
+    fixed_programs_folder(programs)?;
+    let _pins = pin_ancestors(programs)?;
+    match fs::symlink_metadata(programs.join(RECOVERY_FOLDER)) {
+        Ok(_) => return Err(ActivationError::RecoveryAlreadyExists),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e.into()),
+    }
+    crate::verify_tree(&programs.join(DEFAULT_FOLDER), stock)?;
+    fs::create_dir(programs.join(STAGE_FOLDER))?;
+    Ok(())
+}
 /// Callers supply the known per-user Programs folder (not a registry path),
 /// two authenticated inventories, and registration work that restores its
 /// own changes on error. The recovery copy remains even on success.

@@ -1,35 +1,63 @@
 #[cfg(windows)]
 fn main() -> std::process::ExitCode {
-    use relai_windows_migration::{read_stock_inventory, verify_tree};
-    use std::path::PathBuf;
+    use relai_windows_migration::{
+        activate, read_native_inventory, read_stock_inventory, registration, verify_tree,
+    };
+    use std::{ffi::OsString, path::Path};
 
-    let mut arguments = std::env::args_os().skip(1);
-    let Some(inventory_path) = arguments.next().map(PathBuf::from) else {
-        eprintln!("Usage: relai-windows-migration <verified-stock-inventory-json>");
-        return std::process::ExitCode::from(2);
-    };
-    if arguments.next().is_some() || !inventory_path.is_absolute() {
-        eprintln!("An absolute verified inventory file path is required.");
-        return std::process::ExitCode::from(2);
-    }
-    let stock = match relai_windows_migration::registration::check_current_user() {
-        Ok(programs) => programs.join(relai_windows_migration::activate::DEFAULT_FOLDER),
-        Err(error) => {
-            eprintln!("The stock registration was not admitted for migration: {error:?}");
-            return std::process::ExitCode::from(3);
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let admitted = |stock: &OsString| {
+        if !Path::new(stock).is_absolute() {
+            return Err("stock inventory path must be absolute".to_owned());
         }
+        read_stock_inventory(Path::new(stock)).map_err(|e| format!("{e:?}"))
     };
-    match read_stock_inventory(&inventory_path)
-        .and_then(|inventory| verify_tree(&stock, &inventory))
-    {
-        Ok(()) => {
-            println!(
-                "RELAI_WINDOWS_STOCK_OWNERSHIP_VERIFIED=version=1.2.0 files=12896 directories=2436"
-            );
+    let result = (|| -> Result<&'static str, String> {
+        match args.as_slice() {
+            [stock] => {
+                let receipt = admitted(stock)?;
+                let programs = registration::check_current_user().map_err(|e| format!("{e:?}"))?;
+                verify_tree(&programs.join(activate::DEFAULT_FOLDER), &receipt)
+                    .map_err(|e| format!("{e:?}"))?;
+                Ok(
+                    "RELAI_WINDOWS_STOCK_OWNERSHIP_VERIFIED=version=1.2.0 files=12896 directories=2436",
+                )
+            }
+            [action, stock] if action == "reserve-stage" => {
+                activate::require_desktop_closed().map_err(|e| format!("{e:?}"))?;
+                let receipt = admitted(stock)?;
+                let programs = registration::check_current_user().map_err(|e| format!("{e:?}"))?;
+                activate::reserve_stage(&programs, &receipt).map_err(|e| format!("{e:?}"))?;
+                Ok("RELAI_WINDOWS_NATIVE_STAGE_RESERVED")
+            }
+            [action, stock, native, digest, version] if action == "publish-installed" => {
+                activate::require_desktop_closed().map_err(|e| format!("{e:?}"))?;
+                let receipt = admitted(stock)?;
+                let digest = digest
+                    .to_str()
+                    .ok_or_else(|| "invalid native inventory digest".to_owned())?;
+                let version = version
+                    .to_str()
+                    .ok_or_else(|| "invalid native version".to_owned())?;
+                if !Path::new(native).is_absolute() {
+                    return Err("native inventory path must be absolute".to_owned());
+                }
+                let native = read_native_inventory(Path::new(native), digest)
+                    .map_err(|e| format!("{e:?}"))?;
+                registration::publish_staged(&receipt, &native, version)
+                    .map_err(|e| format!("{e:?}"))?;
+                Ok("RELAI_WINDOWS_NATIVE_ACTIVATED=stock-recovery-retained")
+            }
+            _ => Err("Invalid Windows package migration command.".to_owned()),
+        }
+    })();
+    match result {
+        Ok(line) => {
+            println!("{line}");
             std::process::ExitCode::SUCCESS
         }
         Err(error) => {
-            eprintln!("The stock installation was not admitted for migration: {error:?}");
+            eprintln!("Windows package migration refused: {error}");
             std::process::ExitCode::from(3)
         }
     }
@@ -37,6 +65,6 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(not(windows))]
 fn main() -> std::process::ExitCode {
-    eprintln!("The stock Windows ownership check only runs on Windows.");
+    eprintln!("The Windows package migration helper only runs on Windows.");
     std::process::ExitCode::from(2)
 }

@@ -29,6 +29,12 @@ RequestExecutionLevel user
   !define INSTALLER_DESCRIPTION "Rel.AI MCP native development installer (x64)"
 !endif
 !define WEBVIEW_KEY "Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+!ifdef RELAI_MIGRATION_HELPER
+  !ifndef RELAI_RELEASE_INPUT
+    !error "The Windows migration helper is restricted to stock-identity packaging."
+  !endif
+  Var MigrationMode
+!endif
 Name "${APP_NAME}"
 OutFile "${CANDIDATE_EXE}"
 Icon "${PAYLOAD_DIR}\favicon.ico"
@@ -44,7 +50,9 @@ VIAddVersionKey "FileDescription" "${INSTALLER_DESCRIPTION}"
 VIAddVersionKey "FileVersion" "${APP_VERSION}.0"
 
 Page instfiles
-UninstPage instfiles
+!ifndef RELAI_MIGRATION_HELPER
+  UninstPage instfiles
+!endif
 
 ; Hold the actual directories open without delete sharing until their
 ; owned files have been deleted. Open the last component without traversing
@@ -73,6 +81,12 @@ UninstPage instfiles
 !macroend
 
 Function .onInit
+  !ifdef RELAI_UNINSTALLER_OUTPUT
+    Return
+  !endif
+  !ifdef RELAI_MIGRATION_HELPER
+    StrCpy $MigrationMode "0"
+  !endif
   SetShellVarContext current
   StrCmp "$INSTDIR" "${APP_HOME}" +3
   SetErrorLevel 7
@@ -115,6 +129,15 @@ Function .onInit
     ReadRegStr $0 HKLM "${APP_KEY}" "UninstallString"
     StrCmp $0 "" +2
     Goto already_present
+    !ifdef RELAI_MIGRATION_HELPER
+      ; This is a branch hint only. The helper authenticates every stock file
+      ; and the complete known registration before any directory activation.
+      ReadRegStr $0 HKCU "${APP_KEY}" "DisplayVersion"
+      ${If} $0 == "1.2.0"
+        StrCpy $MigrationMode "1"
+        Goto done
+      ${EndIf}
+    !endif
     ReadRegStr $0 HKCU "${INSTALL_KEY}" "InstallLocation"
     StrCmp $0 "" +2
     Goto already_present
@@ -144,6 +167,26 @@ Function .onInit
 FunctionEnd
 
 Section "Native dashboard"
+!ifdef RELAI_UNINSTALLER_OUTPUT
+  WriteUninstaller "${RELAI_UNINSTALLER_OUTPUT}"
+!else
+  !ifdef RELAI_MIGRATION_HELPER
+    ${If} $MigrationMode == "1"
+      InitPluginsDir
+      SetOutPath "$PLUGINSDIR"
+      File "/oname=relai-windows-migration.exe" "${RELAI_MIGRATION_HELPER_BINARY}"
+      File "/oname=relai-stock-inventory.json" "${RELAI_MIGRATION_INVENTORY}"
+      File "/oname=relai-native-inventory.json" "${RELAI_NATIVE_INVENTORY}"
+      ClearErrors
+      ExecWait '"$PLUGINSDIR\relai-windows-migration.exe" reserve-stage "$PLUGINSDIR\relai-stock-inventory.json"' $0
+      ${If} ${Errors}
+      ${OrIf} $0 != 0
+        SetErrorLevel 11
+        Abort "The original installation is not eligible for native replacement, or an existing staging directory was retained."
+      ${EndIf}
+      StrCpy $INSTDIR "$LOCALAPPDATA\Programs\Rel.AI MCP.native-stage"
+    ${EndIf}
+  !endif
   SetOutPath "$INSTDIR"
   File "${PAYLOAD_DIR}\${APP_EXE}"
   File "${PAYLOAD_DIR}\LICENSE"
@@ -155,7 +198,25 @@ Section "Native dashboard"
   SetOutPath "$INSTDIR\resources"
   File /r "${PAYLOAD_DIR}\resources\*"
   SetOutPath "$INSTDIR"
-  WriteUninstaller "$INSTDIR\${UNINSTALL_EXE}"
+  !ifdef RELAI_MIGRATION_HELPER
+    File "/oname=${UNINSTALL_EXE}" "${RELAI_MIGRATION_UNINSTALLER}"
+    ${If} $MigrationMode == "1"
+      ; Release the installer working directory before renaming the stage.
+      SetOutPath "$PLUGINSDIR"
+      ClearErrors
+      ExecWait '"$PLUGINSDIR\relai-windows-migration.exe" publish-installed "$PLUGINSDIR\relai-stock-inventory.json" "$PLUGINSDIR\relai-native-inventory.json" "${RELAI_NATIVE_INVENTORY_SHA256}" "${APP_VERSION}"' $0
+      ${If} ${Errors}
+      ${OrIf} $0 != 0
+        SetErrorLevel 12
+        Abort "Windows native activation did not complete. The original files were not deleted."
+      ${EndIf}
+      StrCpy $INSTDIR "${APP_HOME}"
+      DetailPrint "Native installation activated. The previous stock files were kept at Rel.AI MCP.electron-backup."
+      Goto migration_done
+    ${EndIf}
+  !else
+    WriteUninstaller "$INSTDIR\${UNINSTALL_EXE}"
+  !endif
   CreateShortcut "$SMPROGRAMS\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}"
   !ifdef RELAI_RELEASE_INPUT
     CreateShortcut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}"
@@ -169,11 +230,16 @@ Section "Native dashboard"
   WriteRegStr HKCU "${APP_KEY}" "UninstallString" '$\"$INSTDIR\${UNINSTALL_EXE}$\"'
   WriteRegDWORD HKCU "${APP_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${APP_KEY}" "NoRepair" 1
+  !ifdef RELAI_MIGRATION_HELPER
+    migration_done:
+  !endif
   !ifdef RELAI_RELEASE_INPUT
     System::Call 'kernel32::CloseHandle(p $R7)'
   !endif
+!endif
 SectionEnd
 
+!ifndef RELAI_MIGRATION_HELPER
 ; The verifier-generated include validates every staged directory before
 ; deleting only receipt-owned files and removing directories bottom-up.
 !include "${RESOURCE_CLEANUP}"
@@ -217,3 +283,5 @@ Section "Uninstall"
     DeleteRegKey HKCU "${INSTALL_KEY}"
   !endif
 SectionEnd
+
+!endif

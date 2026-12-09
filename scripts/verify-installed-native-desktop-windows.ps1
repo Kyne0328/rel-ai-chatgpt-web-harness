@@ -1,24 +1,34 @@
 param(
-    [Parameter(Mandatory = $true)][ValidateSet('Package', 'InstalledSmoke')][string] $Mode,
+    [Parameter(Mandatory = $true)][ValidateSet('Package', 'InstalledSmoke', 'InstalledUpgrade')][string] $Mode,
     [Parameter(Mandatory = $true)][string] $Binary,
     [Parameter(Mandatory = $true)][string] $McpBinary,
     [Parameter(Mandatory = $true)][string] $Work,
     [switch] $ReleaseInput,
-    [string] $VerifiedResourceStage
+    [string] $VerifiedResourceStage,
+    [string] $MigrationHelper,
+    [string] $MigrationInventory
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-if ($ReleaseInput -and $Mode -ne 'Package') {
-    throw 'The stock-identity release input is currently restricted to package construction and inspection.'
+$upgrade = $Mode -eq 'InstalledUpgrade'
+$migration = [bool]($MigrationHelper -and $MigrationInventory)
+if (($upgrade -and -not $ReleaseInput) -or
+    ($ReleaseInput -and $Mode -notin @('Package', 'InstalledUpgrade')) -or
+    (($MigrationHelper -or $MigrationInventory) -and (-not $migration -or -not $ReleaseInput -or $Mode -ne 'Package'))) {
+    throw 'Only the stock-identity Windows package may carry a migration helper and inventory.'
 }
-if ($VerifiedResourceStage -and -not $ReleaseInput) {
-    throw "Only the release input may reuse the same job's verified resource stage."
+if ($VerifiedResourceStage -and (-not $ReleaseInput -or $Mode -ne 'Package')) {
+    throw "Only release-input packaging may reuse the same job's verified resource stage."
 }
-$name = 'Rel.AI MCP Native Cutover'
+$name = if ($ReleaseInput) { 'Rel.AI MCP' } else { 'Rel.AI MCP Native Cutover' }
 $mainExecutable = if ($ReleaseInput) { 'Rel.AI MCP.exe' } else { 'relai-desktop.exe' }
 $uninstallExecutable = if ($ReleaseInput) { 'Uninstall Rel.AI MCP.exe' } else { 'Uninstall.exe' }
 $root = Split-Path $PSScriptRoot -Parent
-$key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\RelAIMcpNativeCutover'
+$stockId = 'ec2789f2-8b77-5e50-ae3c-6c12a7aa6ecb'
+$compatKey = "HKCU:\Software\$stockId"
+$key = if ($ReleaseInput) {
+    "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$stockId"
+} else { 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\RelAIMcpNativeCutover' }
 $assets = Join-Path $root 'public/assets'
 $paths = @{
     $mainExecutable = $Binary
@@ -73,7 +83,7 @@ function Invoke-InstallerProcess([string] $File, [int] $ExpectedExit = 0, [strin
     $options.UseShellExecute = $false
     $proc = [Diagnostics.Process]::Start($options)
     try {
-        if (-not $proc.WaitForExit(45000)) { throw 'Installer process timed out.' }
+        if (-not $proc.WaitForExit($(if ($upgrade) { 180000 } else { 45000 }))) { throw 'Installer process timed out.' }
         if ($proc.ExitCode -ne $ExpectedExit) {
             throw "Installer or uninstaller exited $($proc.ExitCode); expected $ExpectedExit."
         }
@@ -609,6 +619,38 @@ if ($Mode -eq 'Package') {
     $arguments = @('/WX', '/V3', "/DPAYLOAD_DIR=$payload", "/DAPP_VERSION=$version",
         "/DCANDIDATE_EXE=$installer", "/DRESOURCE_CLEANUP=$cleanupInclude")
     if ($ReleaseInput) { $arguments += '/DRELAI_RELEASE_INPUT' }
+    $migrationMembers = @{}
+    if ($migration) {
+        Assert-CleanX64Binary $MigrationHelper
+        $manifest = Get-Content -LiteralPath (Join-Path $root 'vendor/windows-stock/manifest.json') -Raw | ConvertFrom-Json
+        if ((Get-Sha $MigrationInventory) -cne $manifest.inventory.jsonSha256) {
+            throw 'The migration inventory differs from the pinned offline receipt.'
+        }
+        $packagedUninstaller = Join-Path $payload $uninstallExecutable
+        $uninstallerGenerator = Join-Path $Work 'build-native-uninstaller.exe'
+        $generatorArguments = @('/WX', '/V3', '/DRELAI_RELEASE_INPUT', "/DPAYLOAD_DIR=$payload",
+            "/DAPP_VERSION=$version", "/DCANDIDATE_EXE=$uninstallerGenerator", "/DRESOURCE_CLEANUP=$cleanupInclude",
+            "/DRELAI_UNINSTALLER_OUTPUT=$packagedUninstaller")
+        & $nsis @generatorArguments $recipe
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $uninstallerGenerator -PathType Leaf)) {
+            throw 'The pinned compiler did not produce the native uninstaller generator.'
+        }
+        Invoke-InstallerProcess $uninstallerGenerator
+        if (-not (Test-Path -LiteralPath $packagedUninstaller -PathType Leaf)) {
+            throw 'The compiler-generated native uninstaller was not materialized.'
+        }
+        $paths[$uninstallExecutable] = $packagedUninstaller
+        $nativeReceipt = Join-Path $Work 'native-migration-inventory.json'
+        $receiptHash = & (Get-NodeCommand) (Join-Path $PSScriptRoot 'write-windows-native-inventory.mjs') $payload $nativeReceipt
+        if ($LASTEXITCODE -ne 0 -or $receiptHash -cnotmatch '^[0-9a-f]{64}$' -or
+            (Get-Sha $nativeReceipt) -cne $receiptHash) { throw 'The native migration receipt could not be verified.' }
+        $migrationMembers['$PLUGINSDIR\relai-windows-migration.exe'] = $MigrationHelper
+        $migrationMembers['$PLUGINSDIR\relai-stock-inventory.json'] = $MigrationInventory
+        $migrationMembers['$PLUGINSDIR\relai-native-inventory.json'] = $nativeReceipt
+        $arguments += @('/DRELAI_MIGRATION_HELPER', "/DRELAI_MIGRATION_HELPER_BINARY=$MigrationHelper",
+                       "/DRELAI_MIGRATION_INVENTORY=$MigrationInventory", "/DRELAI_MIGRATION_UNINSTALLER=$packagedUninstaller",
+                       "/DRELAI_NATIVE_INVENTORY=$nativeReceipt", "/DRELAI_NATIVE_INVENTORY_SHA256=$receiptHash")
+    }
     & $nsis @arguments $recipe
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $installer -PathType Leaf)) {
         throw 'NSIS did not produce the branch-only installer.'
@@ -622,12 +664,12 @@ if ($Mode -eq 'Package') {
         ForEach-Object { (($_ -replace '^Path = ', '') -replace '^\$INSTDIR[\\/]', '') -replace '/', '\' })
     # Extractors may or may not list the NSIS-generated uninstaller. It is
     # independently required and exercised from the actual installed payload.
-    $archivePaths = @($archivePaths | Where-Object { $_ -ne $uninstallExecutable })
+    if (-not $migration) { $archivePaths = @($archivePaths | Where-Object { $_ -ne $uninstallExecutable }) }
     # Only the checksum-pinned NSIS compiler's own temporary guard DLL is
     # accepted as an engine member. It is not an installed payload.
     $engineMember = '$PLUGINSDIR\System.dll'
     $engineCompilerFile = Join-Path (Split-Path $nsis -Parent) 'Plugins/x86-unicode/System.dll'
-    $archiveAllowlist = @($paths.Keys) + $engineMember
+    $archiveAllowlist = @($paths.Keys) + $engineMember + @($migrationMembers.Keys)
     if (Compare-Object -CaseSensitive ($archiveAllowlist | Sort-Object) ($archivePaths | Sort-Object)) {
         throw "Unexpected archive payload: $($archivePaths -join ', ')."
     }
@@ -638,7 +680,7 @@ if ($Mode -eq 'Package') {
     $expanded = @{}
     foreach ($file in @(Get-ChildItem -LiteralPath $exploded -Recurse -File -Force)) {
         $relative = $file.FullName.Substring($basePath.Length).TrimStart([char[]]'\/') -replace '^\$INSTDIR[\\/]', ''
-        if ($relative -eq $uninstallExecutable) { continue }
+        if (-not $migration -and $relative -eq $uninstallExecutable) { continue }
         if ($expanded.ContainsKey($relative) -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
             throw 'Unexpected duplicate or redirected installer archive member.'
         }
@@ -652,6 +694,11 @@ if ($Mode -eq 'Package') {
     if (Compare-Object -CaseSensitive ($archiveAllowlist | Sort-Object) ($expanded.Keys | Sort-Object)) {
         throw 'Extracted installer archive differs from the exact allowlist.'
     }
+    foreach ($entry in $migrationMembers.GetEnumerator()) {
+        if (-not $expanded.ContainsKey($entry.Key) -or (Get-Sha $expanded[$entry.Key]) -cne (Get-Sha $entry.Value)) {
+            throw 'Temporary Windows migration input differs from the verified build input.'
+        }
+    }
     $engineHash = Get-Sha $engineCompilerFile
     if ((Get-Sha $expanded[$engineMember]) -ne $engineHash) {
         throw 'Temporary NSIS guard plugin differs from the pinned compiler input.'
@@ -659,7 +706,11 @@ if ($Mode -eq 'Package') {
     Write-Host "RELAI_WINDOWS_ARCHIVE_COMPILER_ONLY_SYSTEM_DLL_SHA256=$engineHash"
     [IO.File]::WriteAllLines((Join-Path $Work 'sha256.txt'), @((Get-Sha $Binary), (Get-Sha $McpBinary), (Get-Sha $installer)))
     Write-Host "RELAI_WINDOWS_INSTALLER_ARCHIVE_VERIFIED=$((Get-Sha $installer))"
-    if ($ReleaseInput) {
+    if ($migration) {
+        $uninstallerHash = Get-Sha $packagedUninstaller
+        [IO.File]::WriteAllText((Join-Path $Work 'migration-archive-verified'), $uninstallerHash)
+        Write-Host "RELAI_WINDOWS_MIGRATION_INSTALLER_ARCHIVE_VERIFIED=version=$version inventory=exact helper=exact"
+    } elseif ($ReleaseInput) {
         Write-Host "RELAI_WINDOWS_RELEASE_INPUT_VERIFIED=per-user identity=com.relai.mcp version=$version pack-only upgrade=unverified"
     }
     return
@@ -669,6 +720,11 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
     $env:RUNNER_OS -ne 'Windows') {
     throw 'Installed UI testing requires the disposable interactive hosted Windows runner.'
 }
+if ($upgrade -and ($env:GITHUB_REF -cne 'refs/heads/rust-port' -or
+    $env:GITHUB_REPOSITORY -cne 'Kyne0328/rel-ai-chatgpt-web-harness' -or
+    -not (Test-Path -LiteralPath (Join-Path $Work 'migration-archive-verified') -PathType Leaf))) {
+    throw 'In-place upgrade proof requires the verified migration archive on first-party disposable Windows CI.'
+}
 $recorded = @(Get-Content -LiteralPath (Join-Path $Work 'sha256.txt'))
 if ($recorded.Count -ne 3 -or $recorded[0] -ne (Get-Sha $Binary) -or
     $recorded[1] -ne (Get-Sha $McpBinary) -or $recorded[2] -ne (Get-Sha $installer)) {
@@ -677,15 +733,16 @@ if ($recorded.Count -ne 3 -or $recorded[0] -ne (Get-Sha $Binary) -or
 Add-StagedResourceFiles $paths $resourceStage
 Assert-Evergreen
 $localAppData = [Environment]::GetFolderPath('LocalApplicationData')
-$install = Join-Path $localAppData $name
+$install = if ($upgrade) { Join-Path $localAppData 'Programs\Rel.AI MCP' } else { Join-Path $localAppData $name }
 # Tauri's normal Windows composition resolves Known Folder LocalAppData
 # plus the actual app identifier. Only the throwaway hosted runner's
 # previously absent profile may be used, and the runner disposes of it.
 $webview = Join-Path $localAppData $appConfig.identifier
 $link = Join-Path ([Environment]::GetFolderPath('Programs')) "$name.lnk"
-$exactExe = Join-Path $install 'relai-desktop.exe'
+$exactExe = Join-Path $install $mainExecutable
 $exactMcp = Join-Path $install 'mcp/relai-mcp.exe'
 $registrationBefore = Get-RegistrationState
+if ($upgrade -and (Test-Path -LiteralPath $compatKey)) { throw 'The stock compatibility registry key is not clean.' }
 foreach ($existing in @($install, $link, $key, $webview,
     (Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'com.relai.mcp'),
     (Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'Rel.AI MCP'),
@@ -729,7 +786,13 @@ try {
     try { $random.GetBytes($tokenBytes) } finally { $random.Dispose() }
     $token = [BitConverter]::ToString($tokenBytes).Replace('-', '').ToLowerInvariant()
     [IO.File]::WriteAllText($envFile, "REL_AI_MCP_TOKEN=$token`r`nREL_AI_MCP_LOCAL_ONLY=1`r`n", [Text.UTF8Encoding]::new($false))
-    foreach ($file in @($state, $config, $envFile)) {
+    $profileInputs = @($state, $config, $envFile)
+    if ($upgrade) {
+        $record = [ordered]@{host = '127.0.0.1'; port = 3333; tunnelId = ''; tunnelProvider = 'openai-secure-mcp'; configPath = $config}
+        [IO.File]::WriteAllText($connectionProfile, ($record | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
+        $profileInputs += $connectionProfile
+    }
+    foreach ($file in $profileInputs) {
         $acl = Get-Acl -LiteralPath $file
         $acl.SetOwner($owner)
         Set-Acl -LiteralPath $file -AclObject $acl
@@ -874,11 +937,35 @@ public static class RelaiInstalledWindow {
     }
 }
 '@
+if ($upgrade) {
+    $stockManifest = Get-Content -LiteralPath (Join-Path $root 'vendor/windows-stock/manifest.json') -Raw | ConvertFrom-Json
+    $stockAsset = Join-Path $Work $stockManifest.source.asset
+    $stockUrl = "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/releases/download/$($stockManifest.source.releaseTag)/$($stockManifest.source.asset)"
+    Invoke-WebRequest -Uri $stockUrl -OutFile $stockAsset -UseBasicParsing
+    if ((Get-Item -LiteralPath $stockAsset).Length -ne $stockManifest.source.byteLength -or
+        (Get-Sha $stockAsset) -cne $stockManifest.source.sha256) {
+        throw 'The old Windows installer is not the audited release asset.'
+    }
+    Invoke-InstallerProcess $stockAsset 0 '/S /currentuser'
+    if (@(Get-CimInstance Win32_Process -Filter "Name = 'Rel.AI MCP.exe'").Count -ne 0) {
+        throw 'The stock app must not run during this upgrade proof.'
+    }
+    $record = Get-ItemProperty -LiteralPath $key
+    $location = (Get-ItemProperty -LiteralPath $compatKey).InstallLocation
+    if ($record.DisplayVersion -cne $stockManifest.source.releaseTag -or $location.TrimEnd([char]92) -ine $install -or
+        -not (Test-Path -LiteralPath (Join-Path $install 'resources/app.asar') -PathType Leaf) -or
+        (Get-Sha $exactExe) -ceq (Get-Sha $Binary)) {
+        throw 'The exact historical per-user stock installation did not land.'
+    }
+    Write-Host 'RELAI_WINDOWS_STOCK_INSTALL_PRESENT=version=1.2.0 same-default-location electron-installed'
+}
+# The old installation remains registered and in place for this direct call.
+# Never launch the stock app or invoke the old uninstaller.
 Invoke-InstallerProcess $installer
 $verificationFailure = $null
 try {
     $rootItems = @(Get-ChildItem -LiteralPath $install -Force)
-    $expectedRootFiles = @($paths.Keys | Where-Object { $_ -notmatch '\\' } | ForEach-Object { $_ }) + 'Uninstall.exe'
+    $expectedRootFiles = @($paths.Keys | Where-Object { $_ -notmatch '\\' } | ForEach-Object { $_ }) + $uninstallExecutable
     $expectedRootDirectories = @('mcp', 'resources')
     foreach ($item in $rootItems) {
         if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
@@ -898,7 +985,7 @@ try {
     $installedFiles = @(Get-ChildItem -LiteralPath $install -Recurse -File -Force | ForEach-Object {
         ($_.FullName.Substring($install.Length).TrimStart([char[]]'\/') -replace '/', '\')
     })
-    if (Compare-Object -CaseSensitive ($installedFiles | Sort-Object) ((@($paths.Keys) + 'Uninstall.exe') | Sort-Object)) {
+    if (Compare-Object -CaseSensitive ($installedFiles | Sort-Object) ((@($paths.Keys) + $uninstallExecutable) | Sort-Object)) {
         throw 'Installed Windows payload contains unexpected files.'
     }
     foreach ($entry in $paths.GetEnumerator()) {
@@ -914,6 +1001,12 @@ try {
     }
     Write-Host "RELAI_WINDOWS_INSTALLED_NODE_RUNTIME=$((Get-Sha $exactNode))"
     Write-Host "RELAI_WINDOWS_INSTALLED_HTTP_ENTRY=$((Get-Sha $exactEntry))"
+    if ($upgrade) {
+        $uninstallerHash = [IO.File]::ReadAllText((Join-Path $Work 'migration-archive-verified'))
+        if ((Get-Sha (Join-Path $install $uninstallExecutable)) -cne $uninstallerHash) {
+            throw 'The installed native uninstaller differs from the compiled, verified package payload.'
+        }
+    }
     Assert-InstalledNodePty $exactNode (Join-Path $install 'resources')
     $shortcutMaker = New-Object -ComObject WScript.Shell
     $shortcut = $shortcutMaker.CreateShortcut($link)
@@ -1020,17 +1113,33 @@ try {
         if (-not $process.HasExited) { $process.Kill(); $process.WaitForExit() }
         $process.Dispose()
     }
-    Assert-InstalledPristineService $exactExe $exactNode $exactEntry $Work
-    Assert-UninstallerRefusesJunction $install $homeDir 'mcp'
-    Assert-UninstallerRefusesJunction $install $homeDir 'resources'
-    Assert-UninstallerRefusesJunction $install $homeDir 'resources\node_modules\node-pty'
+    if (-not $upgrade) {
+        Assert-InstalledPristineService $exactExe $exactNode $exactEntry $Work
+        Assert-UninstallerRefusesJunction $install $homeDir 'mcp'
+        Assert-UninstallerRefusesJunction $install $homeDir 'resources'
+        Assert-UninstallerRefusesJunction $install $homeDir 'resources\node_modules\node-pty'
+    } else {
+        if (Test-Path -LiteralPath "$install.native-stage") { throw 'The active native tree was not fully moved out of staging.' }
+        $recovery = Join-Path "$install.electron-backup" 'resources/app.asar'
+        if (-not (Test-Path -LiteralPath $recovery -PathType Leaf)) {
+            throw 'The safe stock recovery tree was not retained during the Windows cutover.'
+        }
+    }
     if ($null -ne $mcpFailure) { throw $mcpFailure }
+    if ($upgrade) {
+        Write-Host 'RELAI_WINDOWS_IN_PLACE_UPGRADE=1.2.0-to-native same-per-user-identity no-active-electron recovery-retained authorized-mcp profile-unchanged'
+    }
 } catch {
     # Still prove normal cleanup; any prior installed check stays a CI failure.
     $verificationFailure = $_
     Write-Warning "Installed candidate verification failed: $($_.Exception.Message)"
 } finally {
-    Invoke-InstallerProcess (Join-Path $install 'Uninstall.exe')
+    if (-not $upgrade) { Invoke-InstallerProcess (Join-Path $install $uninstallExecutable) }
+}
+if ($upgrade) {
+    # Keep the installed result in place for host teardown and diagnostics.
+    if ($null -ne $verificationFailure) { throw $verificationFailure }
+    return
 }
 $deadline = [Diagnostics.Stopwatch]::StartNew()
 while ((Test-Path -LiteralPath $install) -and $deadline.Elapsed.TotalSeconds -lt 15) { Start-Sleep -Milliseconds 200 }
