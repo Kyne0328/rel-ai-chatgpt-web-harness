@@ -759,34 +759,37 @@ mod tests {
 
     #[test]
     fn exact_payload_is_required_without_path_fallback() {
-        let root = tempfile::tempdir().unwrap();
+        let fixture = tempfile::tempdir().unwrap();
+        // macOS TMPDIR can spell the same path through /var. Package
+        // admission deliberately rejects alias paths, so use the real fixture.
+        let root = fixture.path().canonicalize().unwrap();
         let source = ConfigLocation::from_parts(
-            root.path().to_path_buf(),
-            root.path().to_path_buf(),
+            root.clone(),
+            root.clone(),
             Some(OsString::from("config.json")),
             None,
         )
         .unwrap();
         assert!(
-            ServiceResources::from_package(root.path(), &source)
+            ServiceResources::from_package(&root, &source)
                 .unwrap()
                 .is_none()
         );
-        fs::create_dir(root.path().join(NODE_DIRECTORY)).unwrap();
-        assert!(ServiceResources::from_package(root.path(), &source).is_err());
+        fs::create_dir(root.join(NODE_DIRECTORY)).unwrap();
+        assert!(ServiceResources::from_package(&root, &source).is_err());
         let node_name = if cfg!(windows) {
             NODE_WINDOWS
         } else {
             NODE_UNIX
         };
-        let node_path = root.path().join(NODE_DIRECTORY).join(node_name);
+        let node_path = root.join(NODE_DIRECTORY).join(node_name);
         fs::write(&node_path, b"node").unwrap();
         #[cfg(unix)]
         fs::set_permissions(&node_path, fs::Permissions::from_mode(0o700)).unwrap();
-        fs::create_dir(root.path().join("bin")).unwrap();
-        fs::write(service_entry(root.path()), b"entry").unwrap();
-        fs::write(root.path().join(SERVICE_RECEIPT), b"{}\n").unwrap();
-        let resources = ServiceResources::from_package(root.path(), &source)
+        fs::create_dir(root.join("bin")).unwrap();
+        fs::write(service_entry(&root), b"entry").unwrap();
+        fs::write(root.join(SERVICE_RECEIPT), b"{}\n").unwrap();
+        let resources = ServiceResources::from_package(&root, &source)
             .unwrap()
             .expect("complete package payload must resolve");
         assert!(!resources.authentication_configured().unwrap());
@@ -795,8 +798,9 @@ mod tests {
     #[test]
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     fn reusable_saved_auth_accepts_legacy_nonsecret_config_mode() {
-        let root = tempfile::tempdir().unwrap();
-        let state = root.path().join("state");
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        let state = root.join("state");
         fs::create_dir(&state).unwrap();
         #[cfg(unix)]
         fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
@@ -812,15 +816,15 @@ mod tests {
         fs::write(&credentials, b"REL_AI_MCP_TOKEN=legacy-mode-token\n").unwrap();
         #[cfg(unix)]
         fs::set_permissions(&credentials, fs::Permissions::from_mode(0o600)).unwrap();
-        let entry = root.path().join("entry.js");
+        let entry = root.join("entry.js");
         fs::write(&entry, b"fixture").unwrap();
         // Validation never launches this executable. Use a private regular
         // fixture, not the host's /bin/sh (which can be a redirected symlink).
-        let node = root.path().join("node");
+        let node = root.join("node");
         fs::write(&node, b"fixture").unwrap();
         #[cfg(unix)]
         fs::set_permissions(&node, fs::Permissions::from_mode(0o700)).unwrap();
-        let command = NodeServiceCommand::from_trusted_paths(node, entry, root.path()).unwrap();
+        let command = NodeServiceCommand::from_trusted_paths(node, entry, &root).unwrap();
         let resources = ServiceResources {
             command,
             config_path: config.clone(),
