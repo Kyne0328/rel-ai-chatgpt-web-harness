@@ -41,6 +41,7 @@ try {
   put('bin/relai-native/dashboard-placement/project.wasm', 'desktop only');
   put('bin/relai-native/tunnel-recovery/project.wasm', 'desktop only');
   put('bin/relai-native/desktop-backend/relai-mcp', 'desktop only');
+  put('bin/relai-native/unowned-fixture/stale.bin', 'not owned by any active builder');
   put('bin/relai-native/read-selection/project.wasm', 'not the compiled selection module');
   put('bin/relai-native/snapshot/project.wasm', 'not the compiled snapshot module');
   const ordinary = packPlugin({ rootDir: source, destination: path.join(temp, 'ordinary') });
@@ -53,6 +54,7 @@ try {
   }
   assert.equal(ordinary.files.filter(entry => entry.path.startsWith(archivedPath)).length, 0);
   assert.equal(ordinary.files.some(entry => /^bin\/relai-native\/(?:dashboard-placement|tunnel-recovery|desktop-backend)\//u.test(entry.path)), false);
+  assert.equal(ordinary.files.some(entry => entry.path.startsWith('bin/relai-native/unowned-fixture/')), false);
   verifyPackedReadSidecar(ordinary.artifactPath, null);
 
   fs.unlinkSync(path.join(source, 'bin/relai-native/work-history/project.wasm'));

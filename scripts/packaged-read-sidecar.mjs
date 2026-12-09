@@ -94,6 +94,15 @@ function toolchain(root, stagingRoot, toolchainBin) {
 }
 
 function stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin }) {
+  // Source copying skips the whole generated namespace. Keep an unexpected
+  // source helper a hard error rather than silently ignoring it; do not look
+  // through a symlink while checking the checkout.
+  const realRoot = fs.realpathSync(root);
+  for (const parent of [path.join(realRoot, 'bin'), path.join(realRoot, 'bin', 'relai-native')]) {
+    if (absent(parent)) break;
+    requireFact(fs.lstatSync(parent).isDirectory(), 'sidecar source crosses a linked or non-directory entry');
+  }
+  requireFact(absent(path.join(realRoot, DIRECTORY)), 'refusing a sidecar copied from the source tree');
   const realStage = fs.realpathSync(stagingRoot);
   const binRoot = path.join(realStage, 'bin');
   const nativeRoot = path.join(binRoot, 'relai-native');
@@ -104,7 +113,6 @@ function stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin })
   }
   requireFact(absent(directory), 'refusing a sidecar copied from the source tree');
   if (nativeReadToolchainBin === undefined) return null;
-  const realRoot = fs.realpathSync(root);
   requireFact(realRoot !== realStage, 'requires the packer’s private staging root');
   // Build exclusively into the private staging tree that packPlugin cleans.
   // No cached binary from a different invocation is an accepted input.

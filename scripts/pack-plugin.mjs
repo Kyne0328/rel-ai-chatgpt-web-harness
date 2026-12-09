@@ -5,8 +5,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { list } from 'tar';
-import { buildRuntimeWasm, desktopWasmPaths } from './build-runtime-wasm.mjs';
-import { DESKTOP_BACKEND_DIRECTORY } from './build-desktop-backend.mjs';
+import { buildRuntimeWasm } from './build-runtime-wasm.mjs';
 import { stagePackagedReadSidecar, verifyPackedReadSidecar } from './packaged-read-sidecar.mjs';
 import { compilePackagedRuntimeTypeScript } from './packaged-runtime-ts.mjs';
 
@@ -80,11 +79,10 @@ function copyPackageEntry(root, stagingRoot, rawEntry) {
   const relative = String(rawEntry || '').replace(/[\\/]+$/, '');
   if (!relative) return;
   const source = path.join(root, relative);
-  // Never import a developer-built module or desktop executable. The current
-  // package's common modules are installed only by verified builds below.
-  const generated = [...desktopWasmPaths.map(asset => path.posix.dirname(asset)), DESKTOP_BACKEND_DIRECTORY]
-    .map(directory => path.join(root, directory));
-  const sourceInput = input => generated.every(dir => input !== dir && !input.startsWith(dir + path.sep));
+  // This entire namespace is populated by the package's verified builders.
+  // Retired and unknown checkout artifacts must not become npm inputs.
+  const generated = path.join(root, 'bin', 'relai-native');
+  const sourceInput = input => input !== generated && !input.startsWith(generated + path.sep);
   if (!sourceInput(source)) return;
   if (!fs.existsSync(source)) throw new Error(`Plugin package source is missing: ${relative}`);
   const target = path.join(stagingRoot, relative);
