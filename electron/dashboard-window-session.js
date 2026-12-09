@@ -21,9 +21,19 @@ export function createDashboardWindowSession(profile) {
   }
   return {
     read: () => call(['read']),
-    async save({x, y, width, height}) {
+    async place(area, saved = null) {
+      const values = [area?.x, area?.y, area?.width, area?.height];
+      if (!values.every(Number.isFinite) || area.width <= 0 || area.height <= 0) throw new Error('Invalid display bounds');
+      const restore = saved !== null;
+      const raw = restore ? [saved?.x, saved?.y, saved?.width, saved?.height] : [0, 0, 1, 1];
+      if (!raw.every(Number.isFinite) || (restore && (saved.width <= 0 || saved.height <= 0))) throw new Error('Invalid window bounds');
+      return call(['place', restore ? '1' : '0', ...values.map(String), ...raw.map(String)]);
+    },
+    async save(area, {x, y, width, height}) {
+      const display = [area?.x, area?.y, area?.width, area?.height];
+      if (!display.every(Number.isFinite) || area.width <= 0 || area.height <= 0) throw new Error('Invalid display bounds');
       if (![x, y, width, height].every(Number.isFinite) || width <= 0 || height <= 0) throw new Error('Invalid window bounds');
-      if (await call(['save', ...[x, y, width, height].map(String)]) !== true) throw new Error('Window session did not persist');
+      return call(['save', ...display.map(String), ...[x, y, width, height].map(String)]);
     }
   };
 }
