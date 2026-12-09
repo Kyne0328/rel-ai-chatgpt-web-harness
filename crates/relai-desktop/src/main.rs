@@ -336,7 +336,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .ok_or_else(|| {
                         std::io::Error::other("native HTTP service package payload is unavailable")
                     })?;
-                    #[cfg(target_os = "linux")]
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
                     {
                         service_resources = Some(resources.clone());
                     }
@@ -349,7 +349,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .reusable_authentication_configured()
                         .map_err(std::io::Error::other)?;
                     if configured {
-                        #[cfg(any(windows, target_os = "macos"))]
+                        #[cfg(windows)]
                         {
                             service_resources = Some(resources.clone());
                         }

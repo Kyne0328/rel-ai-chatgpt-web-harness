@@ -39,6 +39,8 @@ DMG = "RelAI-Native-macOS-Candidate.dmg"
 AX_ALLOWED_DIAGNOSTICS = (
     "Hosted osascript process lacks existing Accessibility permission; not requesting it.",
     "Could not request normal close on the installed app’s native Close button.",
+    "Could not press Start local service in the installed app.",
+    "Installed WKWebView did not expose the expected pristine local-service control or status.",
     "Installed WKWebView did not expose the expected visible Projects and health labels.",
 )
 
@@ -486,6 +488,70 @@ def wait_service_stopped(node, entry, service_pid):
     raise SystemExit("The normal macOS desktop close did not release its bundled service and loopback port.")
 
 
+def prove_pristine_local_setup(work, executable, service_root, probe):
+    home = (work / "pristine-profile").resolve()
+    home.mkdir(mode=0o700)
+    tmp = home / "tmp"
+    tmp.mkdir(mode=0o700)
+    state = home / ".rel-ai-mcp"
+    config, credentials, profile = (state / name for name in ("config.json", ".env", "connection.json"))
+    env = {
+        "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+        "HOME": str(home),
+        "TMPDIR": str(tmp),
+        "REL_AI_MCP_CONFIG": str(config),
+        "REL_AI_MCP_STATE_DIR": str(state),
+    }
+    service_node = service_root / "node-runtime/node"
+    service_entry = service_root / "bin/rel-ai-mcp-http.js"
+    require(port_closed(SERVICE_PORT), "The disposable pristine service port is already occupied.")
+    with (work / "pristine-stderr.log").open("w") as app_log:
+        child = subprocess.Popen([executable], cwd=home, env=env, stdin=subprocess.DEVNULL,
+                                 stdout=app_log, stderr=subprocess.STDOUT)
+        try:
+            ready = run(*probe, str(child.pid), "start-ready", timeout=45)
+            require(ready.stdout.strip() == "RELAI_MACOS_PRISTINE_START_VISIBLE",
+                    "The pristine installed app did not show Start local service.")
+            require(port_closed(SERVICE_PORT) and
+                    not any(os.path.lexists(path) for path in (config, credentials, profile)),
+                    "The pristine macOS launch wrote local setup files or started a listener before consent.")
+            start = run(*probe, str(child.pid), "start-local", timeout=45)
+            require(start.stdout.strip() == "RELAI_MACOS_PRISTINE_START_PRESSED",
+                    "The installed macOS app did not accept its native Start action.")
+            deadline = time.monotonic() + 25
+            while not profile.is_file():
+                require(child.poll() is None and time.monotonic() < deadline,
+                        "The installed app did not write a pristine connector profile after Start.")
+                time.sleep(0.2)
+            for path in (config, credentials, profile):
+                require(path.is_file() and not path.is_symlink() and path.stat().st_mode & 0o777 == 0o600,
+                        "The installed local setup did not create private regular files.")
+            saved = json.loads(profile.read_text())
+            require(saved.get("host") == "127.0.0.1" and saved.get("port") == SERVICE_PORT and
+                    saved.get("configPath") == str(config) and not saved.get("tunnelId"),
+                    "The installed local setup did not record the owned loopback service.")
+            secret = credentials.read_text()
+            match = re.search(r'^REL_AI_MCP_TOKEN="?([A-Za-z0-9_-]{43})"?$', secret, re.M)
+            require(match is not None and "REL_AI_MCP_LOCAL_ONLY=1" in secret.splitlines(),
+                    "The installed local setup did not save a private local-only bearer.")
+            service_pid = prove_owned_http_service(child.pid, service_node, service_entry, service_root,
+                                                   native_node_arch(), match[1])
+            closed = run(*probe, str(child.pid), "close-running", timeout=45)
+            require(closed.stdout.strip() == "RELAI_MACOS_PRISTINE_RUNNING_AND_CLOSED" and
+                    child.wait(timeout=12) == 0,
+                    "The installed macOS app did not show Running and close normally.")
+            wait_service_stopped(service_node, service_entry, service_pid)
+        except subprocess.CalledProcessError as error:
+            report_ax_error(error)
+            raise SystemExit(f"Installed pristine WKWebView evidence failed (AX exit {error.returncode}).") from None
+        finally:
+            if child.poll() is None:
+                # Failure cleanup only; success always uses the native Close button.
+                child.kill()
+                child.wait(timeout=5)
+    print("RELAI_MACOS_INSTALLED_PRISTINE_LOCAL_SETUP=explicit-start bearer-required exit=0", flush=True)
+
+
 def installed_smoke(work, exact_binary, exact_mcp):
     probe = ("/usr/bin/osascript", "-l", "JavaScript", PACKAGING / "installed-dashboard-ax.js")
     # This preflight must not request permission or change settings. Package
@@ -572,6 +638,7 @@ def installed_smoke(work, exact_binary, exact_mcp):
                 child.kill()
                 child.wait(timeout=5)
     print("RELAI_MACOS_INSTALLED_NATIVE_UI=healthy projects=1 exit=0", flush=True)
+    prove_pristine_local_setup(work, executable, service_root, probe)
     verify_installed_mcp(work, copied_app / MCP_BINARY, mcp_sha)
 
 

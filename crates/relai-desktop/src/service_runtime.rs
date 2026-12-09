@@ -7,27 +7,27 @@
 //! an unconfigured development build; a partial payload fails closed.
 
 use relai_config_domain::{ConfigLocation, lexical_absolute};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use relai_mcp::desktop_service::LocalSetupFileIdentity;
 use relai_mcp::desktop_service::{
     NodeServiceCommand, ServiceLaunchOptions, ServiceState, ServiceStatus, ServiceStopResult,
     ServiceSupervisor,
 };
 use serde_json::Value;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use serde_json::json;
 use std::fs;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::fs::{File, OpenOptions};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
 const NODE_DIRECTORY: &str = "node-runtime";
@@ -332,8 +332,9 @@ impl NativeServiceOwner {
 
     /// Start the existing local service after a user-initiated request. A
     /// saved bearer credential is reused in place; no config, credential or
-    /// connector-profile file is rewritten. Only Linux can delegate missing
-    /// credentials to the existing pristine-only setup transaction.
+    /// connector-profile file is rewritten. Linux and macOS can delegate a
+    /// pristine state to the existing setup transaction; Windows requires a
+    /// previously saved profile and never creates one here.
     pub fn start_local(&self, resources: &ServiceResources) -> Result<ServiceStatus, String> {
         let _operation = self
             .operation
@@ -355,11 +356,11 @@ impl NativeServiceOwner {
         match resources.reusable_authentication_configured() {
             Ok(true) => self.start_locked(resources.clone()),
             Ok(false) => {
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 {
                     self.initialize_local_locked(resources)
                 }
-                #[cfg(not(target_os = "linux"))]
+                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                 {
                     Err(
                         "Native local service requires a valid saved profile on this platform."
@@ -368,11 +369,11 @@ impl NativeServiceOwner {
                 }
             }
             Err(_) => {
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 {
                     Err(LOCAL_SETUP_RECOVERY.into())
                 }
-                #[cfg(not(target_os = "linux"))]
+                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                 {
                     Err(
                         "Native local service requires a valid saved profile on this platform."
@@ -392,7 +393,7 @@ impl NativeServiceOwner {
     /// this owner never deletes a file after the child hands it off without a
     /// separately verified ownership decision. A missing profile is reported
     /// honestly instead of being silently repaired on a later startup.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn initialize_local_locked(
         &self,
         resources: &ServiceResources,
@@ -545,14 +546,14 @@ impl Drop for NativeServiceOwner {
 }
 
 #[derive(Debug)]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 struct CreatedFile {
     device: u64,
     inode: u64,
     path: PathBuf,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn created_file_from_receipt(
     path: &Path,
     identity: &LocalSetupFileIdentity,
@@ -575,7 +576,7 @@ fn created_file_from_receipt(
     })
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn verify_created_files(files: &[CreatedFile]) -> Result<(), String> {
     for file in files {
         let metadata = fs::symlink_metadata(&file.path)
@@ -591,7 +592,7 @@ fn verify_created_files(files: &[CreatedFile]) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn write_connection_profile(state_dir: &Path, config_path: &Path, port: u16) -> Result<(), String> {
     let directory = fs::symlink_metadata(state_dir)
         .map_err(|_| "native HTTP service state directory is unavailable".to_owned())?;
@@ -616,7 +617,7 @@ fn write_connection_profile(state_dir: &Path, config_path: &Path, port: u16) -> 
     create_exclusive_file(&target, &contents)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn create_exclusive_file(path: &Path, contents: &[u8]) -> Result<(), String> {
     let directory = path
         .parent()

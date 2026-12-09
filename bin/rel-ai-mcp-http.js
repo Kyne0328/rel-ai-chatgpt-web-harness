@@ -28,9 +28,9 @@ program.parse(process.argv);
 
 const parsed = program.opts();
 if (parsed.initializeLocal) {
-  // This bootstrap relies on Linux private file modes and directory syncing.
+  // This bootstrap relies on POSIX private file modes and directory syncing.
   // Other packaged platforms can start with saved credentials, not create them here.
-  if (process.platform !== 'linux') {
+  if (process.platform !== 'linux' && process.platform !== 'darwin') {
     console.error('[rel-ai-mcp-http] local setup is unavailable on this platform.');
     process.exit(1);
   }
