@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { darwinNodePtySpawnHelper, targetKey, verifyStagedNode } from './node-runtime-utils.mjs';
+import { darwinNodePtySpawnHelper, sevenZipRuntimeDirectory, targetKey, verifyStagedNode } from './node-runtime-utils.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const serviceManifestPath = join(root, 'vendor/node-runtime/service-resources.json');
@@ -88,10 +88,11 @@ async function verify(directory, platform, arch) {
   if (!existsSync(entry)) fail(`service entry is missing: ${serviceManifest.serviceEntry}`);
   const forbidden = serviceManifest.forbiddenResourcePaths;
   if (files.some(file => forbidden.some(path => file === path || file.startsWith(`${path}/`)))) fail('forbidden Electron resource path is present');
-  const target7za = platform === 'win32' ? `node_modules/7zip-bin/win/${arch}/7za.exe` :
-    platform === 'darwin' ? `node_modules/7zip-bin/mac/${arch}/7za` : `node_modules/7zip-bin/linux/${arch}/7za`;
+  const targetDir = sevenZipRuntimeDirectory(platform);
+  const targetBinary = platform === 'win32' ? '7za.exe' : '7za';
+  const target7za = `node_modules/7zip-bin/${targetDir}/${arch}/${targetBinary}`;
   if (!files.includes(target7za)) fail(`target 7zip binary is missing: ${target7za}`);
-  const platformDirs = ['linux', 'win', 'mac'].filter(name => name !== (platform === 'darwin' ? 'mac' : platform));
+  const platformDirs = ['linux', 'win', 'mac'].filter(name => name !== targetDir);
   if (files.some(file => platformDirs.some(name => file.startsWith(`node_modules/7zip-bin/${name}/`)))) fail('non-target 7zip platform resources are present');
   const nativePtyPath = nodePtyArtifact(platform, arch);
   if (!files.includes(nativePtyPath)) fail(`pinned node-pty native artifact is missing: ${nativePtyPath}`);

@@ -157,8 +157,16 @@ function darwinNodePtySpawnHelper(arch) {
   return `node_modules/node-pty/prebuilds/darwin-${arch}/spawn-helper`;
 }
 
+function sevenZipRuntimeDirectory(platform) {
+  if (platform === 'win32') return 'win';
+  if (platform === 'darwin') return 'mac';
+  if (platform === 'linux') return 'linux';
+  fail(`unsupported 7zip runtime platform ${platform}`);
+}
+
 export {
   archivePath,
+  sevenZipRuntimeDirectory,
   darwinNodePtySpawnHelper,
   omittedPackageResource,
   manifestPath,

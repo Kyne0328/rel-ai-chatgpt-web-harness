@@ -5,7 +5,10 @@ import { fileURLToPath } from 'node:url';
 
 import { isSecureLinuxSandboxConfiguration } from '../scripts/validate-installed-release.mjs';
 import { assertElectronRuntimeCoverage } from '../scripts/packaged-runtime-parity.mjs';
-import { omittedPackageResource } from '../scripts/node-runtime-utils.mjs';
+import { omittedPackageResource, sevenZipRuntimeDirectory } from '../scripts/node-runtime-utils.mjs';
+
+assert.deepEqual(['linux', 'win32', 'darwin'].map(sevenZipRuntimeDirectory), ['linux', 'win', 'mac']);
+assert.throws(() => sevenZipRuntimeDirectory('unsupported'), /unsupported 7zip runtime platform/);
 
 for (const [platform, arch, other] of [
   ['darwin', 'arm64', 'x64'],

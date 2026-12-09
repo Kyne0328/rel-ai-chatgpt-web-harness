@@ -3,7 +3,7 @@ import { existsSync, lstatSync, readFileSync, readdirSync, statSync } from 'node
 import { chmod, cp, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { darwinNodePtySpawnHelper, omittedPackageResource, stagePinnedNode, targetKey } from './node-runtime-utils.mjs';
+import { darwinNodePtySpawnHelper, omittedPackageResource, sevenZipRuntimeDirectory, stagePinnedNode, targetKey } from './node-runtime-utils.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const manifest = JSON.parse(readFileSync(join(root, 'vendor/node-runtime/service-resources.json'), 'utf8'));
@@ -169,7 +169,7 @@ async function stageDependencies(destination, platform, arch) {
       for (const file of files) {
         if (existsSync(join(packagePath, file))) await copyFile(join(packagePath, file), join(destinationPath, file));
       }
-      const targetDir = platform === 'win32' ? 'win' : platform === 'darwin' ? 'mac' : 'linux';
+      const targetDir = sevenZipRuntimeDirectory(platform);
       const targetBinary = platform === 'win32' ? '7za.exe' : '7za';
       const targetBinaryPath = join(packagePath, targetDir, arch, targetBinary);
       if (!existsSync(targetBinaryPath)) fail(`target 7zip binary is missing: ${targetDir}/${arch}/${targetBinary}`);
