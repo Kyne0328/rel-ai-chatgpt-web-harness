@@ -21,7 +21,8 @@
       },
       "ignoreBinaries": [
         "dpkg-query",
-        "pwsh"
+        "pwsh",
+        "tar.exe"
       ],
       "ignoreDependencies": [
         "monaco-editor",
