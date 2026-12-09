@@ -6,14 +6,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
-import { createDesktopProjectBridge } from '../electron/desktop-project-bridge.js';
+import { createDesktopProjectRustBridge } from '../src/http/desktop-project-rust-bridge.js';
 import { setTimeout as delay } from 'node:timers/promises';
 
 if (process.platform !== 'linux') throw new Error('Linux directory-handler fixture required.');
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'relai-open-project-')));
 const bin = fileURLToPath(new URL('../bin/relai-native/desktop-backend/relai-mcp', import.meta.url));
 let server;
-const previousResourcesPath = process.resourcesPath;
 try {
   const fixture = name => path.join(root,name);
   const dir = name => fs.mkdirSync(fixture(name), { recursive:true });
@@ -30,8 +29,11 @@ try {
   fs.writeFileSync(fixture('cfg/mimeapps.list'),'[Default Applications]\ninode/directory=fixture-folder.desktop;\n');
   fs.writeFileSync(fixture('data/applications/mimeinfo.cache'),'[MIME Cache]\ninode/directory=fixture-folder.desktop;\n');
   fs.copyFileSync(process.argv[2] || bin,fixture('resources/bin/relai-native/desktop-backend/relai-mcp'));
-  process.resourcesPath = fixture('resources');
-  const bridge = createDesktopProjectBridge({ app: { getPath: name => name === 'home' ? root : '' }, serviceCwd:root });
+  const bridge = createDesktopProjectRustBridge({
+    executable: fixture('resources/bin/relai-native/desktop-backend/relai-mcp'),
+    serviceCwd: root,
+    environment: process.env
+  });
   // A launcher can start Electron in a different directory than its utility.
   // Both config files are valid, but only the utility's config is authoritative.
   const absoluteConfig = process.env.REL_AI_MCP_CONFIG;
@@ -86,7 +88,5 @@ try {
   console.log('Dashboard auth → project alias → packaged Rust → isolated directory handler passed; one exact primary opened and no other path.');
 } finally {
   if (server) { await new Promise(resolve => server.close(resolve)); await server.waitForShutdown?.(); }
-  if (previousResourcesPath === undefined) delete process.resourcesPath;
-  else process.resourcesPath = previousResourcesPath;
   fs.rmSync(root,{recursive:true,force:true});
 }
