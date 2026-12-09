@@ -17,6 +17,8 @@ mod single_instance_smoke;
 #[cfg(feature = "desktop-smoke")]
 mod smoke;
 mod window_placement;
+#[cfg(all(windows, feature = "windows-local-setup"))]
+mod windows_local_setup;
 
 use git_status::GitStatus;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -331,7 +333,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .ok_or_else(|| {
                         std::io::Error::other("native HTTP service package payload is unavailable")
                     })?;
-                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    #[cfg(any(
+                        target_os = "linux",
+                        target_os = "macos",
+                        all(windows, feature = "windows-local-setup")
+                    ))]
                     {
                         service_resources = Some(resources.clone());
                     }

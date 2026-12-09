@@ -374,6 +374,130 @@ function Assert-InstalledNativeService([int] $ParentId, [string] $NodePath, [str
     Write-Host "RELAI_WINDOWS_INSTALLED_NATIVE_SERVICE=owned-node child=$($child.ProcessId) bearer-required mcp-discover"
 }
 
+function Wait-InstalledSetupButton($Process) {
+    $property = [System.Windows.Automation.AutomationElement]::NameProperty
+    $condition = [System.Windows.Automation.PropertyCondition]::new($property, 'Start local service')
+    $deadline = [Diagnostics.Stopwatch]::StartNew()
+    while ($deadline.Elapsed.TotalSeconds -lt 35) {
+        $Process.Refresh()
+        if ($Process.HasExited) { throw "Pristine desktop exited: $($Process.ExitCode)." }
+        $handle = $Process.MainWindowHandle
+        if ($handle -ne [IntPtr]::Zero) {
+            try {
+                $window = [System.Windows.Automation.AutomationElement]::FromHandle($handle)
+                if ($window -and $window.Current.ProcessId -eq $Process.Id) {
+                    foreach ($button in $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)) {
+                        $current = $button.Current
+                        if ($current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and
+                            $current.IsEnabled -and -not $current.IsOffscreen -and
+                            -not $current.BoundingRectangle.IsEmpty) {
+                            $invoke = $null
+                            if ($button.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$invoke)) {
+                                return $invoke
+                            }
+                        }
+                    }
+                }
+            } catch [System.Windows.Automation.ElementNotAvailableException] { }
+        }
+        Start-Sleep -Milliseconds 200
+    }
+    throw 'The pristine installed dashboard did not expose an enabled Start local service action.'
+}
+
+function Assert-PristineServiceCredentials([string] $Path) {
+    $file = Get-Item -LiteralPath $Path -Force
+    if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Fresh credentials did not resolve to a regular package-owned profile file.'
+    }
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    try {
+        $acl = Get-Acl -LiteralPath $file.FullName
+        $sidType = [Security.Principal.SecurityIdentifier]
+        $ownerSid = $identity.User.Value
+        if ($acl.GetOwner($sidType).Value -ne $ownerSid -or -not $acl.AreAccessRulesProtected) {
+            throw 'The fresh bearer file does not have an explicit private DACL owned by the installed app user.'
+        }
+        $safeSids = @($ownerSid, 'S-1-5-18', 'S-1-5-32-544')
+        $publicAllow = @($acl.GetAccessRules($true, $true, $sidType) | Where-Object {
+            $_.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow -and
+            $_.IdentityReference.Value -notin $safeSids
+        })
+        if ($publicAllow.Count -ne 0) { throw 'The fresh bearer file grants access outside the private profile.' }
+    } finally { $identity.Dispose() }
+}
+
+function Assert-InstalledPristineService([string] $Exe, [string] $Node, [string] $Entry, [string] $WorkRoot) {
+    $pristine = Join-Path $WorkRoot ('pristine-' + [Guid]::NewGuid().ToString('N'))
+    [void][IO.Directory]::CreateDirectory($pristine)
+    $pristineState = Join-Path $pristine '.rel-ai-mcp'
+    $pristineConfig = Join-Path $pristineState 'config.json'
+    $pristineEnv = Join-Path $pristineState '.env'
+    $pristineProfile = Join-Path $pristineState 'connection.json'
+    $profileFiles = @($pristineConfig, $pristineEnv, $pristineProfile)
+    $startup = [Diagnostics.ProcessStartInfo]::new($Exe)
+    $startup.WorkingDirectory = $pristine
+    $startup.UseShellExecute = $false
+    foreach ($key in @($startup.EnvironmentVariables.Keys)) {
+        if ($key -match '^(REL_AI_|WEBVIEW2_|NODE_)') { $startup.EnvironmentVariables.Remove([string]$key) }
+    }
+    $startup.EnvironmentVariables['REL_AI_MCP_CONFIG'] = $pristineConfig
+    $startup.EnvironmentVariables['REL_AI_MCP_STATE_DIR'] = $pristineState
+    $startup.EnvironmentVariables['WEBVIEW2_USER_DATA_FOLDER'] = Join-Path $pristine 'webview'
+    $startup.EnvironmentVariables['WEBVIEW2_RELEASE_CHANNELS'] = '0'
+    $startup.EnvironmentVariables['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = '--force-renderer-accessibility'
+    if (-not (Test-LocalPortClosed $servicePort)) { throw 'The pristine fixture did not start with a closed local port.' }
+    $desktop = [Diagnostics.Process]::Start($startup)
+    try {
+        $button = Wait-InstalledSetupButton $desktop
+        if (@($profileFiles | Where-Object { Test-Path -LiteralPath $_ }).Count -ne 0 -or
+            -not (Test-LocalPortClosed $servicePort)) {
+            throw 'Pristine local setup wrote profile files or opened a listener before explicit Start.'
+        }
+        $button.Invoke()
+        $deadline = [Diagnostics.Stopwatch]::StartNew()
+        while (-not (Test-Path -LiteralPath $pristineProfile -PathType Leaf)) {
+            if ($desktop.HasExited -or $deadline.Elapsed.TotalSeconds -ge 25) {
+                throw 'Explicit Start did not create a fresh local connector profile.'
+            }
+            Start-Sleep -Milliseconds 150
+        }
+        foreach ($path in $profileFiles) {
+            $info = Get-Item -LiteralPath $path -Force
+            if ($info.PSIsContainer -or ($info.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw 'Explicit Start did not create regular profile files.'
+            }
+        }
+        Assert-PristineServiceCredentials $pristineEnv
+        $record = Get-Content -LiteralPath $pristineProfile -Raw | ConvertFrom-Json
+        if ($record.host -cne '127.0.0.1' -or $record.port -ne $servicePort -or $record.tunnelId -or
+            $record.tunnelProvider -cne 'openai-secure-mcp' -or
+            -not [string]::Equals((Normalize-InstalledServicePath $record.configPath), $pristineConfig,
+                [StringComparison]::OrdinalIgnoreCase)) {
+            throw 'First-run setup did not publish the expected local-only connector profile.'
+        }
+        $credentials = Get-Content -LiteralPath $pristineEnv -Raw
+        $localBearer = [regex]::Match($credentials, '(?m)^REL_AI_MCP_TOKEN="?([A-Za-z0-9_-]{43})"?\r?$')
+        if (-not $localBearer.Success -or $credentials -notmatch '(?m)^REL_AI_MCP_LOCAL_ONLY=1\r?$') {
+            throw 'First-run setup did not create a private local-only bearer.'
+        }
+        $before = @($profileFiles | ForEach-Object { Get-Sha $_ })
+        Assert-InstalledNativeService $desktop.Id $Node $Entry $localBearer.Groups[1].Value
+        if (-not $desktop.CloseMainWindow() -or -not $desktop.WaitForExit(15000) -or $desktop.ExitCode -ne 0) {
+            throw 'The pristine installed desktop did not close normally.'
+        }
+        Wait-InstalledServiceStopped $desktop.Id $Node
+        $after = @($profileFiles | ForEach-Object { Get-Sha $_ })
+        if (@(Compare-Object -ReferenceObject $before -DifferenceObject $after -SyncWindow 0).Count -ne 0) {
+            throw 'Authenticated discovery or normal close changed the fresh profile.'
+        }
+        Write-Host 'RELAI_WINDOWS_INSTALLED_PRISTINE_LOCAL_SETUP=explicit-start private-bearer authorized-discover exit0 port-released'
+    } finally {
+        if (-not $desktop.HasExited) { $desktop.Kill(); [void]$desktop.WaitForExit(5000) }
+        $desktop.Dispose()
+    }
+}
+
 Assert-CleanX64Binary $Binary
 Assert-CleanX64Binary $McpBinary
 $appConfig = Get-Content -LiteralPath (Join-Path $root 'crates/relai-desktop/tauri.conf.json') -Raw | ConvertFrom-Json
@@ -896,6 +1020,7 @@ try {
         if (-not $process.HasExited) { $process.Kill(); $process.WaitForExit() }
         $process.Dispose()
     }
+    Assert-InstalledPristineService $exactExe $exactNode $exactEntry $Work
     Assert-UninstallerRefusesJunction $install $homeDir 'mcp'
     Assert-UninstallerRefusesJunction $install $homeDir 'resources'
     Assert-UninstallerRefusesJunction $install $homeDir 'resources\node_modules\node-pty'

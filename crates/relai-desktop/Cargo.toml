@@ -8,13 +8,16 @@ publish = false
 description = "Rel.AI MCP native desktop application"
 
 [features]
-default = ["custom-protocol", "windows-primary-credential"]
+default = ["custom-protocol", "windows-primary-credential", "windows-local-setup"]
 custom-protocol = ["tauri/custom-protocol"]
 # Dedicated CI build. Refuses to launch without an explicit isolated fixture.
 desktop-smoke = ["relai-mcp/desktop-credential-owner"]
 desktop-lifecycle-smoke = ["desktop-smoke"]
 # Native Windows ownership for the primary runtime key. No renderer or public MCP API is added.
 windows-primary-credential = ["relai-mcp/desktop-credential-owner", "dep:windows-sys", "dep:zeroize"]
+# Native Windows first-run local-service setup. Kept separate so package jobs
+# can opt into setup without changing the primary-credential backend feature.
+windows-local-setup = ["dep:windows-sys", "dep:zeroize"]
 
 [dependencies]
 relai-window-placement = { path = "../relai-window-placement" }
@@ -35,7 +38,18 @@ relai-git-system-probe = { path = "../relai-git-system-probe" }
 glib = { version = "=0.22.11", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "=0.61.2", optional = true, features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Controls", "Win32_System_LibraryLoader"] }
+windows-sys = { version = "=0.61.2", optional = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Threading",
+    "Win32_System_WindowsProgramming",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Controls",
+    "Win32_System_LibraryLoader",
+] }
 zeroize = { version = "1.9", optional = true }
 
 [build-dependencies]

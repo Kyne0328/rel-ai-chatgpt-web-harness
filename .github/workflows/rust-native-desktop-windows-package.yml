@@ -97,9 +97,15 @@ jobs:
           npm run build:desktop-runtime
           export CARGO_TARGET_DIR="$RUNNER_TEMP/relai-native-windows-package-target"
           cargo +1.95.0 build --locked --release --manifest-path crates/relai-desktop/Cargo.toml \
-            --no-default-features --features custom-protocol
+            --no-default-features --features custom-protocol,windows-local-setup
           cargo +1.95.0 build --locked --release --target x86_64-pc-windows-msvc \
             --manifest-path crates/relai-mcp/Cargo.toml
+      - name: Verify first-run profile publication on Windows
+        shell: bash
+        run: |
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/relai-native-windows-package-target"
+          cargo +1.95.0 test --locked --release --manifest-path crates/relai-desktop/Cargo.toml \
+            --no-default-features --features custom-protocol,windows-local-setup windows_local_setup::tests
       - name: Inspect NSIS contents and verify original payload hashes
         shell: powershell
         run: |

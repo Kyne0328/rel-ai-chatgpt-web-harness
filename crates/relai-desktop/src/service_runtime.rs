@@ -6,6 +6,8 @@
 //! path, or Electron utility process is accepted. A missing complete payload is
 //! an unconfigured development build; a partial payload fails closed.
 
+#[cfg(all(windows, feature = "windows-local-setup"))]
+use crate::windows_local_setup;
 use relai_config_domain::{ConfigLocation, lexical_absolute};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use relai_mcp::desktop_service::LocalSetupFileIdentity;
@@ -350,9 +352,10 @@ impl NativeServiceOwner {
 
     /// Start the existing local service after a user-initiated request. A
     /// saved bearer credential is reused in place; no config, credential or
-    /// connector-profile file is rewritten. Linux and macOS can delegate a
-    /// pristine state to the existing setup transaction; Windows requires a
-    /// previously saved profile and never creates one here.
+    /// connector-profile file is rewritten. Linux, macOS, and the default
+    /// Windows packaged build use the native first-run transaction when the
+    /// profile is pristine; unsupported/dev Windows builds keep their existing
+    /// saved-profile-only behavior.
     pub fn start_local(&self, resources: &ServiceResources) -> Result<ServiceStatus, String> {
         let _operation = self
             .operation
@@ -374,11 +377,19 @@ impl NativeServiceOwner {
         match resources.reusable_authentication_configured() {
             Ok(true) => self.start_locked(resources.clone()),
             Ok(false) => {
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                #[cfg(any(
+                    target_os = "linux",
+                    target_os = "macos",
+                    all(windows, feature = "windows-local-setup")
+                ))]
                 {
                     self.initialize_local_locked(resources)
                 }
-                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                #[cfg(not(any(
+                    target_os = "linux",
+                    target_os = "macos",
+                    all(windows, feature = "windows-local-setup")
+                )))]
                 {
                     Err(
                         "Native local service requires a valid saved profile on this platform."
@@ -387,11 +398,19 @@ impl NativeServiceOwner {
                 }
             }
             Err(_) => {
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                #[cfg(any(
+                    target_os = "linux",
+                    target_os = "macos",
+                    all(windows, feature = "windows-local-setup")
+                ))]
                 {
                     Err(LOCAL_SETUP_RECOVERY.into())
                 }
-                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                #[cfg(not(any(
+                    target_os = "linux",
+                    target_os = "macos",
+                    all(windows, feature = "windows-local-setup")
+                )))]
                 {
                     Err(
                         "Native local service requires a valid saved profile on this platform."
@@ -455,6 +474,50 @@ impl NativeServiceOwner {
         .map_err(|error| {
             let _ = self.stop_locked();
             let _ = error;
+            LOCAL_SETUP_RECOVERY.to_owned()
+        })?;
+        Ok(status)
+    }
+
+    /// Windows setup is native and never invokes the POSIX-only
+    /// `--initialize-local` entry point. The Rust owner writes the same stock
+    /// config/credential/profile contract with an explicit creation-time DACL,
+    /// then starts the real packaged Node service and verifies the files again
+    /// before returning a running status.
+    #[cfg(all(windows, feature = "windows-local-setup"))]
+    fn initialize_local_locked(
+        &self,
+        resources: &ServiceResources,
+    ) -> Result<ServiceStatus, String> {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err("native HTTP service owner is shutting down".into());
+        }
+        if self.status().state != ServiceState::Stopped {
+            return Err("native HTTP service is not in a stopped first-run state".into());
+        }
+        let receipt = windows_local_setup::initialize(&resources.config_path, &resources.state_dir)
+            .map_err(|_| LOCAL_SETUP_RECOVERY.to_owned())?;
+        windows_local_setup::verify_initial_files(&receipt)
+            .map_err(|_| LOCAL_SETUP_RECOVERY.to_owned())?;
+
+        let status = match self.start_locked(resources.clone()) {
+            Ok(status) if status.state == ServiceState::Running && status.port.is_some() => status,
+            Ok(_) => {
+                let _ = self.stop_locked();
+                return Err(LOCAL_SETUP_RECOVERY.into());
+            }
+            Err(_) => return Err(LOCAL_SETUP_RECOVERY.into()),
+        };
+        if windows_local_setup::verify_initial_files(&receipt).is_err() {
+            let _ = self.stop_locked();
+            return Err(LOCAL_SETUP_RECOVERY.into());
+        }
+        windows_local_setup::write_connection_profile(
+            &receipt,
+            status.port.expect("running service has a port"),
+        )
+        .map_err(|_| {
+            let _ = self.stop_locked();
             LOCAL_SETUP_RECOVERY.to_owned()
         })?;
         Ok(status)
