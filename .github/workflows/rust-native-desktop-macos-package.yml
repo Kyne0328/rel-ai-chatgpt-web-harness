@@ -102,3 +102,38 @@ jobs:
           built="$RUNNER_TEMP/relai-native-macos-package-target/release"
           python3 scripts/verify-installed-native-desktop-macos.py installed-smoke "$RELAI_MACOS_CANDIDATE_WORK" \
             "$built/relai-desktop" --mcp-binary "$built/relai-mcp"
+      - name: Verify disposable native release input only when its build contract changes
+        if: github.event_name == 'push' && matrix.machine == 'arm64'
+        shell: bash
+        env:
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+        run: |
+          set -euo pipefail
+          git=/usr/bin/git
+          [[ "$GITHUB_REF" == refs/heads/rust-port && "$AFTER" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$BEFORE" =~ ^[a-f0-9]{40}$ && "$BEFORE" != 0000000000000000000000000000000000000000 ]]
+          [[ "$AFTER" == "$GITHUB_SHA" && "$AFTER" == "$GITHUB_WORKFLOW_SHA" && "$AFTER" == "$("$git" rev-parse HEAD)" ]]
+          compare=("$git")
+          if ! "$git" cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            # Keep both the fetched base and shallow metadata out of the checked-out source.
+            scope=$(mktemp -d "${RUNNER_TEMP:?}/relai-push-compare.XXXXXX")
+            trap 'rm -rf -- "$scope"' EXIT
+            "$git" init --quiet --bare "$scope"
+            compare=("$git" "--git-dir=$scope")
+            GIT_TERMINAL_PROMPT=0 "${compare[@]}" -c credential.helper= fetch --depth=1 --no-tags \
+              --no-write-fetch-head --refmap= https://github.com/Kyne0328/rel-ai-chatgpt-web-harness.git "$BEFORE"
+            "$git" rev-parse --path-format=absolute --git-path objects > "$scope/objects/info/alternates"
+          fi
+          [[ "$("${compare[@]}" cat-file -t "$BEFORE")" == commit ]]
+          paths=(scripts/verify-installed-native-desktop-macos.py .github/workflows/rust-native-desktop-macos-package.yml)
+          status=0; "${compare[@]}" diff --no-ext-diff --quiet "$BEFORE" "$AFTER" -- "${paths[@]}" || status=$?
+          case "$status" in
+            0) echo 'Native release-input contract unchanged; no build.'; exit 0 ;;
+            1) ;;
+            *) exit "$status" ;;
+          esac
+          "$git" diff --no-ext-diff --exit-code --quiet "$AFTER" --
+          built="$RUNNER_TEMP/relai-native-macos-package-target/release"
+          RELAI_BUILD_MACOS_RELEASE_INPUT=1 python3 scripts/verify-installed-native-desktop-macos.py \
+            release-input "$RELAI_MACOS_CANDIDATE_WORK" "$built/relai-desktop" --mcp-binary "$built/relai-mcp"

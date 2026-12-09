@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import plistlib
 import runpy
 import shutil
@@ -71,12 +72,13 @@ def inspect_binary(path, *, desktop=True):
         print("Mach-O linked:", dep, flush=True)
 
 
-def inspect_app(app, expected_sha, expected_plist=None, *, mcp_sha):
+def inspect_app(app, expected_sha, expected_plist=None, *, mcp_sha, release_input=False, sealed=False):
     require(app.is_dir() and not app.is_symlink(), "Missing expected app bundle.")
     all_paths = list(app.rglob("*"))
     require(not any(p.is_symlink() or not (p.is_file() or p.is_dir()) for p in all_paths),
             "App contains a symlink or special file.")
-    require({p.relative_to(app) for p in all_paths if p.is_file()} == EXPECTED_FILES,
+    expected_files = EXPECTED_FILES | ({Path("Contents/_CodeSignature/CodeResources")} if sealed else set())
+    require({p.relative_to(app) for p in all_paths if p.is_file()} == expected_files,
             "App contains an unexpected runtime or is missing a required file.")
     executable = app / APP_BINARY
     require(os.access(executable, os.X_OK) and sha(executable) == expected_sha,
@@ -87,8 +89,8 @@ def inspect_app(app, expected_sha, expected_plist=None, *, mcp_sha):
     info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
     require(info["CFBundlePackageType"] == "APPL" and
             info["CFBundleExecutable"] == APP_BINARY.name and info["CFBundleIconFile"] == ICON.name and
-            info["CFBundleIdentifier"].endswith(".native.candidate"),
-            "App manifest does not describe the isolated native candidate.")
+            info["CFBundleIdentifier"] == ("com.relai.mcp" if release_input else "com.relai.mcp.native.candidate"),
+            "App manifest does not describe the expected bundle identity.")
     if expected_plist is not None:
         require(info == expected_plist, "App manifest changed after packaging.")
     require((app / ICON).read_bytes()[:4] == b"icns", "Missing valid macOS app icon container.")
@@ -98,15 +100,20 @@ def inspect_app(app, expected_sha, expected_plist=None, *, mcp_sha):
     return executable
 
 
-def app_info():
+def app_info(*, release_input=False):
     config = json.loads((REPO / "crates/relai-desktop/tauri.conf.json").read_text())
     product = config["productName"]
     require(product == "Rel.AI MCP" and config["identifier"] == "com.relai.mcp",
             "Recheck the candidate's product identity.")
+    if release_input:
+        stock = json.loads((REPO / "electron/package.json").read_text())
+        require(stock["build"]["appId"] == config["identifier"] and stock["build"]["productName"] == product
+                and stock["version"] == config["version"] and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", config["version"]),
+                "Native release-input identity or version does not match the stock release contract.")
     return product + ".app", {
         "CFBundleName": product,
         "CFBundleDisplayName": product,
-        "CFBundleIdentifier": config["identifier"] + ".native.candidate",
+        "CFBundleIdentifier": config["identifier"] if release_input else config["identifier"] + ".native.candidate",
         "CFBundleInfoDictionaryVersion": "6.0",
         "CFBundleVersion": config["version"],
         "CFBundleShortVersionString": config["version"],
@@ -118,11 +125,11 @@ def app_info():
 
 
 @contextmanager
-def mounted(work):
+def mounted(work, dmg=DMG):
     mount = work / "mount"
     mount.mkdir(exist_ok=False)
     run("/usr/bin/hdiutil", "attach", "-readonly", "-nobrowse", "-noautoopen",
-        "-mountpoint", mount, work / DMG)
+        "-mountpoint", mount, work / dmg)
     try:
         yield mount
     finally:
@@ -130,12 +137,20 @@ def mounted(work):
         mount.rmdir()
 
 
-def package(work, exact_binary, exact_mcp):
+def verify_release_seal(app):
+    run("/usr/bin/codesign", "--verify", "--deep", "--strict", "--verbose=2", app)
+    details = run("/usr/bin/codesign", "--display", "--verbose=4", app)
+    fields = (details.stdout + details.stderr).splitlines()
+    require("Identifier=com.relai.mcp" in fields and "Signature=adhoc" in fields,
+            "The release input is not sealed with the stock identifier and ad-hoc integrity policy.")
+
+
+def package(work, exact_binary, exact_mcp, *, release_input=False):
     inspect_binary(exact_binary)
     expected_sha = sha(exact_binary)
     inspect_binary(exact_mcp, desktop=False)
     mcp_sha = sha(exact_mcp)
-    name, info = app_info()
+    name, info = app_info(release_input=release_input)
     staging = work / "image"
     app = staging / name
     (app / APP_BINARY).parent.mkdir(parents=True, exist_ok=False)
@@ -156,12 +171,31 @@ def package(work, exact_binary, exact_mcp):
                 REPO / "public/assets/favicon.png", "--out",
                 iconset / f"icon_{size}x{size}{suffix}.png", capture=True)
     run("/usr/bin/iconutil", "-c", "icns", iconset, "-o", app / ICON)
-    inspect_app(app, expected_sha, info, mcp_sha=mcp_sha)
+    inspect_app(app, expected_sha, info, mcp_sha=mcp_sha, release_input=release_input)
+    dmg, volume, sealed_sha = DMG, "Rel.AI MCP Native Candidate", expected_sha
+    if release_input:
+        # Seal the newly assembled bundle, not the input binaries. The ARM64
+        # helper already has a linker signature. Never re-sign that pinned child.
+        run("/usr/bin/codesign", "--verify", "--strict", app / MCP_BINARY)
+        run("/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", app)
+        verify_release_seal(app)
+        sealed_sha = sha(app / APP_BINARY)
+        volume = info["CFBundleName"]
+        dmg = f"Rel.AI-MCP-{info['CFBundleShortVersionString']}-mac-arm64.dmg"
+        inspect_app(app, sealed_sha, info, mcp_sha=mcp_sha, release_input=True, sealed=True)
     run("/usr/bin/hdiutil", "create", "-srcfolder", staging, "-format", "UDZO",
-        "-volname", "Rel.AI MCP Native Candidate", work / DMG)
-    run("/usr/bin/hdiutil", "verify", work / DMG)
-    with mounted(work) as mount:
-        inspect_app(mount / name, expected_sha, info, mcp_sha=mcp_sha)
+        "-volname", volume, work / dmg)
+    run("/usr/bin/hdiutil", "verify", work / dmg)
+    with mounted(work, dmg) as mount:
+        inspect_app(mount / name, sealed_sha, info, mcp_sha=mcp_sha, release_input=release_input, sealed=release_input)
+        if release_input:
+            verify_release_seal(mount / name)
+    if release_input:
+        require(sha(exact_binary) == expected_sha and sha(exact_mcp) == mcp_sha,
+                "Building the release input modified a Cargo output.")
+        print(f"RELAI_MACOS_ARM64_RELEASE_INPUT_VERIFIED id={info['CFBundleIdentifier']} signing=adhoc "
+              f"sourceDesktop={expected_sha} sealedDesktop={sealed_sha} mcp={mcp_sha} dmg={sha(work / dmg)}", flush=True)
+        return
     print(f"RELAI_MACOS_CANDIDATE_PACKAGE_VERIFIED binarySha256={expected_sha} "
           f"dmgSha256={sha(work / DMG)}", flush=True)
     print(f"RELAI_MACOS_CANDIDATE_MCP_PAYLOAD_VERIFIED arch={platform.machine()} sha256={mcp_sha}", flush=True)
@@ -309,7 +343,7 @@ def report_ax_error(error):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("package", "installed-smoke"))
+    parser.add_argument("mode", choices=("package", "installed-smoke", "release-input"))
     parser.add_argument("work", type=Path)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--mcp-binary", type=Path, required=True)
@@ -331,7 +365,21 @@ def main():
             "Use the separate native Cargo MCP binary inside the hosted temporary directory.")
     os.umask(0o077)
     try:
-        (package if args.mode == "package" else installed_smoke)(work, binary, mcp)
+        if args.mode == "release-input":
+            built = temp / "relai-native-macos-package-target" / "release"
+            require(os.environ.get("GITHUB_EVENT_NAME") == "push"
+                    and os.environ.get("GITHUB_WORKFLOW_REF") ==
+                    "Kyne0328/rel-ai-chatgpt-web-harness/.github/workflows/rust-native-desktop-macos-package.yml@refs/heads/rust-port"
+                    and re.fullmatch(r"[a-f0-9]{40}", os.environ.get("GITHUB_SHA", ""))
+                    and os.environ.get("GITHUB_WORKFLOW_SHA") == os.environ["GITHUB_SHA"]
+                    and os.environ.get("RELAI_BUILD_MACOS_RELEASE_INPUT") == "1" and platform.machine() == "arm64"
+                    and binary == built / "relai-desktop" and mcp == built / "relai-mcp",
+                    "Release-input mode requires the exact path-gated ARM64 hosted push and its direct Cargo outputs.")
+            # This same-ID bundle must not be installed, exposed as an artifact, or reused by the candidate smoke.
+            with tempfile.TemporaryDirectory(prefix="arm64-release-input-", dir=work) as isolated:
+                package(Path(isolated), binary, mcp, release_input=True)
+        else:
+            (package if args.mode == "package" else installed_smoke)(work, binary, mcp)
     except subprocess.CalledProcessError as error:
         tool = Path(error.cmd[0]).name
         raise SystemExit(f"macOS candidate tool {tool} failed (exit {error.returncode}).") from None
