@@ -8,6 +8,7 @@
 //! parent-control stdin command for graceful stop. No token is copied to argv
 //! or returned to a renderer.
 
+use serde::Deserialize;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -92,6 +93,24 @@ pub struct NodeServiceCommand {
     cwd: PathBuf,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct LocalSetupFileIdentity {
+    pub device: String,
+    pub inode: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LocalSetupReceipt {
+    pub ok: bool,
+    pub files: LocalSetupFiles,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LocalSetupFiles {
+    pub config: LocalSetupFileIdentity,
+    pub credentials: LocalSetupFileIdentity,
+}
+
 impl NodeServiceCommand {
     pub fn from_trusted_paths(
         executable: impl Into<PathBuf>,
@@ -111,6 +130,43 @@ impl NodeServiceCommand {
     #[cfg(test)]
     fn command_line(&self) -> (&Path, &Path, &Path) {
         (&self.executable, &self.entry, &self.cwd)
+    }
+
+    /// Ask the already-packaged service entry point to perform its one-shot
+    /// first-run local bootstrap. This is deliberately not a generic child
+    /// process API: the fixed entry point receives one fixed operation and the
+    /// owner-controlled absolute config/state paths only through environment.
+    /// No token, host, port, URL, or renderer value is placed on argv.
+    pub fn initialize_local(
+        &self,
+        config_path: &Path,
+        state_dir: &Path,
+    ) -> Result<LocalSetupReceipt, String> {
+        if !config_path.is_absolute() || !state_dir.is_absolute() {
+            return Err("HTTP service configuration and state paths must be absolute".into());
+        }
+        let output = Command::new(&self.executable)
+            .arg(&self.entry)
+            .arg("--initialize-local")
+            .current_dir(&self.cwd)
+            .env_clear()
+            .envs(allowlisted_environment())
+            .env("REL_AI_MCP_CONFIG", config_path)
+            .env("REL_AI_MCP_STATE_DIR", state_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output()
+            .map_err(|_| "HTTP service local setup could not start".to_owned())?;
+        if !output.status.success() || output.stdout.len() > 4096 {
+            return Err("HTTP service local setup was not completed".into());
+        }
+        let receipt: LocalSetupReceipt = serde_json::from_slice(&output.stdout)
+            .map_err(|_| "HTTP service local setup receipt was invalid".to_owned())?;
+        if !receipt.ok {
+            return Err("HTTP service local setup was not completed".into());
+        }
+        Ok(receipt)
     }
 }
 

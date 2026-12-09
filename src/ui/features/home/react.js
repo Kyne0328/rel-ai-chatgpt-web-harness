@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { copyText } from '../../clipboard.js';
 import { Icon } from '../../components/icons.js';
 import { StatusPill } from '../../components/pill.js';
@@ -17,7 +17,12 @@ import { completeDesktopSetup, desktopSetupSteps, dismissDesktopSetup, isDesktop
 import { CHATGPT_CONNECTOR_CREATE_URL, chatGptFirstPrompt, chatGptGuideSteps } from '../settings/connection-guidance.js';
 import { loadAnalyticsData, subscribeAnalyticsReset } from '../usage/data.js';
 import { readNativeProjectsSummary } from '../../native-config-health.js';
-import { nativeConnectionServiceView, readNativeConnectionServiceStatus } from '../../native-connection-service.js';
+import {
+  canInitializeNativeLocalService,
+  initializeNativeLocalService,
+  nativeConnectionServiceView,
+  readNativeConnectionServiceStatus
+} from '../../native-connection-service.js';
 import { desktopSetupState, homeAnalyticsView, overviewState, overviewWorkspaceStatus } from './index.js';
 
 const h = React.createElement;
@@ -62,6 +67,9 @@ export function NativeHomeSummary() {
 export function NativeHomeConnectionService({ status = null }) {
   const [observed, setObserved] = useState(status);
   const [attempt, setAttempt] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [actionError, setActionError] = useState('');
+  const actionInFlight = useRef(false);
   useEffect(() => {
     if (status !== null) {
       setObserved(status);
@@ -76,17 +84,43 @@ export function NativeHomeConnectionService({ status = null }) {
   const view = nativeConnectionServiceView(observed);
   // Unsupported platforms do not own this service and retain the stock view.
   if (!view) return null;
+  const startLocalService = async () => {
+    if (actionInFlight.current || !canInitializeNativeLocalService(observed)) return;
+    actionInFlight.current = true;
+    setBusy(true);
+    setActionError('');
+    try {
+      await initializeNativeLocalService(globalThis.window?.relaiNative, observed);
+      // Re-read the owner state instead of treating the command receipt as a
+      // lasting status claim. The receipt is intentionally state-only.
+      setObserved(null);
+      setAttempt(value => value + 1);
+    } catch {
+      setActionError('The local service did not start. Restart the app and check its status.');
+    } finally {
+      actionInFlight.current = false;
+      setBusy(false);
+    }
+  };
   return h('section', { className: 'card', 'aria-label': 'Native connection service status', 'data-native-home-connection-service': observed.state },
     h('div', { className: 'card-head' },
       h('h3', null, 'Local connection service'),
       h('button', {
-        type: 'button', className: 'secondary compact-button',
-        onClick: () => { setObserved(null); setAttempt(value => value + 1); }
-      }, 'Check again')
+        type: 'button', className: 'secondary compact-button', disabled: busy,
+        onClick: () => { if (!busy) { setObserved(null); setAttempt(value => value + 1); } }
+      }, busy ? 'Checking…' : 'Check again')
     ),
     h('div', { className: 'card-body' },
       h('p', { role: 'status', 'aria-live': 'polite', 'data-native-home-connection-service-state': observed.state }, `${view.label}: ${view.detail}`),
-      h('p', { className: 'settings-help' }, 'This is local service status only. It does not confirm a Secure MCP Tunnel or ChatGPT connection.')
+      h('p', { className: 'settings-help' }, 'This is local service status only. It does not confirm a Secure MCP Tunnel or ChatGPT connection.'),
+      observed.state === 'stopped' ? h(React.Fragment, null,
+        h('p', { className: 'settings-help' }, 'Start only the local service on this computer. This does not create a tunnel or account.'),
+        h('button', {
+          type: 'button', className: 'primary compact-button', disabled: busy,
+          'data-native-home-connection-service-action': 'start', onClick: () => { void startLocalService(); }
+        }, busy ? 'Starting…' : 'Start local service')
+      ) : null,
+      actionError ? h('p', { role: 'alert', className: 'settings-help' }, actionError) : null
     )
   );
 }
@@ -115,7 +149,7 @@ export function NativeHomeView({ summary = null, onRetry = null }) {
     h('section', { className: `overview-hero overview-hero-compact ${heroTone}`, 'aria-label': 'Native desktop overview' },
       h('div', { className: 'overview-copy' },
         h('h2', { className: 'overview-title' }, heroTitle),
-        h('p', { className: 'overview-description' }, 'This native view is read-only while the full dashboard backend is being connected.')
+        h('p', { className: 'overview-description' }, 'Project details are read-only while the full dashboard backend is being connected.')
       ),
       h('a', { className: 'buttonlike secondary compact-button', href: '#workspaces' }, 'View projects')
     ),

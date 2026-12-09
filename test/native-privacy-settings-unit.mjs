@@ -7,7 +7,12 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { SettingsView } from '../src/ui/features/settings/react.js';
 import { createHomeRoute, NativeHomeConnectionService, NativeHomeView } from '../src/ui/features/home/react.js';
 import { openNativeProjectFolder, readNativeProjectsSummary } from '../src/ui/native-config-health.js';
-import { nativeConnectionServiceView, readNativeConnectionServiceStatus } from '../src/ui/native-connection-service.js';
+import {
+  canInitializeNativeLocalService,
+  initializeNativeLocalService,
+  nativeConnectionServiceView,
+  readNativeConnectionServiceStatus
+} from '../src/ui/native-connection-service.js';
 import { NativePrivacyDetails, readNativePrivacyStatus } from '../src/ui/features/settings/privacy-read-only.js';
 
 // Node's HTML renderer has no CSS module loader. Read the actual dashboard
@@ -72,6 +77,18 @@ assert.deepEqual(serviceCalls, ['desktop_connection_service_status']);
 assert.deepEqual(await readNativeConnectionServiceStatus({}), { state: 'unsupported' });
 await assert.rejects(readNativeConnectionServiceStatus({ readConnectionServiceStatus: () => ({ state: 'ready' }) }));
 assert.equal(nativeConnectionServiceView({ state: 'unsupported' }), null);
+assert.equal(canInitializeNativeLocalService({ state: 'running' }), false);
+let initializeCalls = 0;
+const initializeBridge = { initializeLocalService(...args) {
+  initializeCalls += 1;
+  assert.deepEqual(args, []);
+  return { state: 'running', port: 3333, token: 'must-not-cross' };
+} };
+await assert.rejects(initializeNativeLocalService(initializeBridge, { state: 'running' }));
+assert.equal(initializeCalls, 0, 'running status must refuse setup without invoking native startup');
+assert.deepEqual(await initializeNativeLocalService(initializeBridge, { state: 'stopped' }), { state: 'running' });
+assert.equal(initializeCalls, 1);
+await assert.rejects(initializeNativeLocalService({ initializeLocalService: () => ({ state: 'unavailable', token: 'must-not-cross' }) }, { state: 'stopped' }));
 
 const ProjectRoute = createWorkspacesRoute(() => ({ config: { projectAccess: { directFilesystem: true } } }));
 const HomeRoute = createHomeRoute(() => { throw new Error('native Overview must not read the HTTP dashboard store'); });
@@ -92,6 +109,13 @@ assert.match(runningService, /data-native-home-connection-service="running"/);
 assert.match(runningService, /Local connection service/);
 assert.match(runningService, /does not confirm a Secure MCP Tunnel or ChatGPT connection/);
 assert.doesNotMatch(runningService, /3333|must-not-cross/);
+globalThis.window = { relaiNative: { initializeLocalService() { throw new Error('must-not-run-during-render'); } } };
+const stoppedService = renderToStaticMarkup(h(NativeHomeConnectionService, { status: { state: 'stopped' } }));
+assert.match(stoppedService, /data-native-home-connection-service-action="start"/);
+assert.match(stoppedService, /Start local service/);
+assert.match(stoppedService, /does not create a tunnel or account/);
+assert.doesNotMatch(stoppedService, /3333|must-not-cross/);
+assert.equal(initializeCalls, 1, 'rendering a stopped card must not invoke native startup before a click');
 assert.equal(renderToStaticMarkup(h(NativeHomeConnectionService, { status: { state: 'unsupported' } })), '');
 delete globalThis.window;
 delete globalThis.location;

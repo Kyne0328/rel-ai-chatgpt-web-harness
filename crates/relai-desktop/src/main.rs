@@ -49,6 +49,8 @@ struct Backend {
     embedded: Arc<EmbeddedBackend>,
     #[cfg(target_os = "linux")]
     service: Arc<service_runtime::NativeServiceOwner>,
+    #[cfg(target_os = "linux")]
+    service_resources: Option<service_runtime::ServiceResources>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -205,6 +207,35 @@ fn desktop_connection_service_status(
     Ok(NativeConnectionServiceStatus::read(&backend))
 }
 
+#[tauri::command]
+async fn desktop_initialize_local_service(
+    window: WebviewWindow,
+    backend: State<'_, Backend>,
+) -> Result<NativeConnectionServiceStatus, String> {
+    if window.label() != DASHBOARD || !window.url().is_ok_and(|u| dashboard_document(&u)) {
+        return Err("Native local setup request was rejected.".into());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let service = Arc::clone(&backend.service);
+        let resources = backend
+            .service_resources
+            .clone()
+            .ok_or_else(|| "Native local setup is unavailable in this build.".to_owned())?;
+        tauri::async_runtime::spawn_blocking(move || {
+            service.initialize_local(&resources)?;
+            Ok(NativeConnectionServiceStatus::Running)
+        })
+        .await
+        .map_err(|_| "Native local setup was interrupted.".to_owned())?
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = backend;
+        Err("Native local setup is unavailable on this platform.".into())
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let builder = tauri::Builder::default();
     #[cfg(any(windows, target_os = "linux"))]
@@ -222,7 +253,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             desktop_open_project_folder,
             desktop_privacy_status,
             desktop_git_status,
-            desktop_connection_service_status
+            desktop_connection_service_status,
+            desktop_initialize_local_service
         ])
         .setup(|app| {
             // Plugins initialize before setup. A duplicate launch must not
@@ -243,6 +275,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             #[cfg(target_os = "linux")]
             let service = Arc::new(service_runtime::NativeServiceOwner::new());
             #[cfg(target_os = "linux")]
+            let mut service_resources = None;
+            #[cfg(target_os = "linux")]
             if let Some(source) = source.as_ref() {
                 let require_installed_service =
                     !cfg!(debug_assertions) && !cfg!(feature = "desktop-smoke");
@@ -261,6 +295,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .ok_or_else(|| {
                         std::io::Error::other("native HTTP service package payload is unavailable")
                     })?;
+                    service_resources = Some(resources.clone());
                     if resources
                         .authentication_configured()
                         .map_err(std::io::Error::other)?
@@ -284,6 +319,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 embedded: Arc::new(EmbeddedBackend::start(source)),
                 #[cfg(target_os = "linux")]
                 service,
+                #[cfg(target_os = "linux")]
+                service_resources,
             });
             #[cfg(feature = "desktop-smoke")]
             let profile = Some(_smoke_home.join("desktop-profile"));

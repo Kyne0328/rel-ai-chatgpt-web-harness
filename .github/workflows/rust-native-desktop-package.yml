@@ -27,6 +27,7 @@ on:
       - 'scripts/verify-node-runtime.mjs'
       - 'vendor/node-runtime/**'
       - 'test/native-service-resource-bundle-unit.mjs'
+      - 'test/native-local-setup-unit.mjs'
       - 'scripts/smoke-installed-native-desktop-linux.py'
       - 'scripts/verify-native-desktop-linux-runtime.sh'
       - 'scripts/prepare-native-dashboard.mjs'
@@ -79,6 +80,7 @@ jobs:
           node scripts/prepare-native-dashboard.mjs
           npm run build:desktop-runtime
           node test/native-service-resource-bundle-unit.mjs
+          node test/native-local-setup-unit.mjs
           export CARGO_TARGET_DIR="$RUNNER_TEMP/relai-native-package-target"
           cargo build --locked --release --manifest-path crates/relai-desktop/Cargo.toml \
             --no-default-features --features custom-protocol

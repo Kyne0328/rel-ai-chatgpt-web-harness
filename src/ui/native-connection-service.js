@@ -14,6 +14,33 @@ export async function readNativeConnectionServiceStatus(bridge) {
   return { state: result.state };
 }
 
+export function canInitializeNativeLocalService(status) {
+  return status?.state === 'stopped';
+}
+
+/**
+ * Start only the already-owned local service after the UI has observed the
+ * stopped state. The native boundary takes no arguments and returns only a
+ * redacted state; all other failure details stay outside the renderer.
+ * @param {{initializeLocalService?:()=>Promise<{state:string}>}|undefined} bridge
+ * @param {{state?:string}|undefined} status
+ * @returns {Promise<{state:'running'}>}
+ */
+export async function initializeNativeLocalService(bridge, status) {
+  if (!canInitializeNativeLocalService(status)
+      || typeof bridge?.initializeLocalService !== 'function') {
+    throw new Error('Native local service setup is not available.');
+  }
+  let result;
+  try {
+    result = await bridge.initializeLocalService();
+  } catch {
+    throw new Error('Native local service could not be started.');
+  }
+  if (result?.state !== 'running') throw new Error('Native local service did not start.');
+  return { state: 'running' };
+}
+
 export function nativeConnectionServiceView(status) {
   switch (status?.state) {
     case 'starting':

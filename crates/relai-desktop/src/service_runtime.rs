@@ -8,18 +8,25 @@
 
 use relai_config_domain::{ConfigLocation, lexical_absolute};
 use relai_mcp::desktop_service::{
-    NodeServiceCommand, ServiceLaunchOptions, ServiceState, ServiceStatus, ServiceStopResult,
-    ServiceSupervisor,
+    LocalSetupFileIdentity, NodeServiceCommand, ServiceLaunchOptions, ServiceState, ServiceStatus,
+    ServiceStopResult, ServiceSupervisor,
 };
-use std::fs;
+use serde_json::json;
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
 const NODE_DIRECTORY: &str = "node-runtime";
 const NODE_UNIX: &str = "node";
 const NODE_WINDOWS: &str = "node.exe";
 const HTTP_ENTRY: &str = "bin/rel-ai-mcp-http.js";
 const SERVICE_RECEIPT: &str = "relai-service-runtime.json";
+const LOCAL_SETUP_RECOVERY: &str = "Native local setup was not completed; existing local state was preserved. Restart Rel.AI to use the preserved local service; the connector profile may still require setup to be completed.";
 
 #[cfg(target_os = "linux")]
 const LINUX_RESOURCE_ROOT: &str = "/usr/libexec/relai-mcp-native-cutover/resources";
@@ -82,6 +89,7 @@ pub fn installed_resource_root(resource_dir: &Path) -> Result<PathBuf, String> {
     trusted_resource_root(resource_dir)
 }
 
+#[derive(Clone)]
 pub struct ServiceResources {
     command: NodeServiceCommand,
     config_path: PathBuf,
@@ -212,6 +220,57 @@ impl NativeServiceOwner {
         Ok(status)
     }
 
+    /// Perform a user-initiated first-run bootstrap through the existing
+    /// packaged service entry point, then start that same owner and publish the
+    /// stock connector profile. No caller-provided value crosses this boundary.
+    /// Every file is created only when absent. A private identity receipt from
+    /// the child is checked before and after listener startup. If startup or
+    /// profile publication fails, the verified pair remains for restart/use;
+    /// this owner never deletes a file after the child hands it off without a
+    /// separately verified ownership decision. A missing profile is reported
+    /// honestly instead of being silently repaired on a later startup.
+    pub fn initialize_local(&self, resources: &ServiceResources) -> Result<ServiceStatus, String> {
+        if self.status().state != ServiceState::Stopped {
+            return Err("native HTTP service is not in a stopped first-run state".into());
+        }
+        let receipt = resources
+            .command
+            .initialize_local(&resources.config_path, &resources.state_dir)
+            .map_err(|_| LOCAL_SETUP_RECOVERY.to_owned())?;
+        let credentials_path = resources.state_dir.join(".env");
+        let created_files = [
+            created_file_from_receipt(&resources.config_path, &receipt.files.config)
+                .map_err(|_| LOCAL_SETUP_RECOVERY.to_owned())?,
+            created_file_from_receipt(&credentials_path, &receipt.files.credentials)
+                .map_err(|_| LOCAL_SETUP_RECOVERY.to_owned())?,
+        ];
+        verify_created_files(&created_files).map_err(|_| LOCAL_SETUP_RECOVERY.to_owned())?;
+
+        let status = match self.start(resources.clone()) {
+            Ok(status) if status.state == ServiceState::Running && status.port.is_some() => status,
+            Ok(_) => {
+                let _ = self.stop();
+                return Err(LOCAL_SETUP_RECOVERY.into());
+            }
+            Err(_) => return Err(LOCAL_SETUP_RECOVERY.into()),
+        };
+        if verify_created_files(&created_files).is_err() {
+            let _ = self.stop();
+            return Err(LOCAL_SETUP_RECOVERY.into());
+        }
+        write_connection_profile(
+            &resources.state_dir,
+            &resources.config_path,
+            status.port.expect("running service has a port"),
+        )
+        .map_err(|error| {
+            let _ = self.stop();
+            let _ = error;
+            LOCAL_SETUP_RECOVERY.to_owned()
+        })?;
+        Ok(status)
+    }
+
     pub fn stop(&self) -> ServiceStopResult {
         let Ok(mut active) = self.active.lock() else {
             return ServiceStopResult {
@@ -267,6 +326,135 @@ impl Drop for NativeServiceOwner {
             }
         }
     }
+}
+
+#[derive(Debug)]
+struct CreatedFile {
+    device: u64,
+    inode: u64,
+    path: PathBuf,
+}
+
+fn created_file_from_receipt(
+    path: &Path,
+    identity: &LocalSetupFileIdentity,
+) -> Result<CreatedFile, String> {
+    if !path.is_absolute() {
+        return Err("native HTTP service setup state path is not absolute".into());
+    }
+    let device = identity
+        .device
+        .parse()
+        .map_err(|_| "native HTTP service setup receipt was invalid".to_owned())?;
+    let inode = identity
+        .inode
+        .parse()
+        .map_err(|_| "native HTTP service setup receipt was invalid".to_owned())?;
+    Ok(CreatedFile {
+        device,
+        inode,
+        path: path.to_path_buf(),
+    })
+}
+
+fn verify_created_files(files: &[CreatedFile]) -> Result<(), String> {
+    for file in files {
+        let metadata = fs::symlink_metadata(&file.path)
+            .map_err(|_| "native HTTP service setup state changed".to_owned())?;
+        if !metadata.is_file()
+            || metadata.file_type().is_symlink()
+            || metadata.dev() != file.device
+            || metadata.ino() != file.inode
+        {
+            return Err("native HTTP service setup state changed".into());
+        }
+    }
+    Ok(())
+}
+
+fn write_connection_profile(state_dir: &Path, config_path: &Path, port: u16) -> Result<(), String> {
+    let directory = fs::symlink_metadata(state_dir)
+        .map_err(|_| "native HTTP service state directory is unavailable".to_owned())?;
+    if !directory.is_dir() || directory.file_type().is_symlink() {
+        return Err("native HTTP service state directory is not trusted".into());
+    }
+    let target = state_dir.join("connection.json");
+    if fs::symlink_metadata(&target).is_ok()
+        || fs::symlink_metadata(target.with_extension("json.bak")).is_ok()
+    {
+        return Err("native HTTP connector profile already exists".into());
+    }
+    let mut contents = serde_json::to_vec_pretty(&json!({
+        "host": "127.0.0.1",
+        "port": port,
+        "tunnelId": "",
+        "tunnelProvider": "openai-secure-mcp",
+        "configPath": config_path.to_string_lossy(),
+    }))
+    .map_err(|_| "native HTTP connector profile could not be encoded".to_owned())?;
+    contents.push(b'\n');
+    create_exclusive_file(&target, &contents)
+}
+
+fn create_exclusive_file(path: &Path, contents: &[u8]) -> Result<(), String> {
+    let directory = path
+        .parent()
+        .ok_or_else(|| "native HTTP connector profile has no parent directory".to_owned())?;
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| "native HTTP connector profile clock is unavailable".to_owned())?
+        .as_nanos();
+    let mut temporary = None;
+    let mut file = None;
+    for attempt in 0..64_u32 {
+        let candidate = directory.join(format!(
+            ".relai-native-setup-{}-{nonce}-{attempt}.tmp",
+            std::process::id()
+        ));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&candidate)
+        {
+            Ok(opened) => {
+                temporary = Some(candidate);
+                file = Some(opened);
+                break;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return Err("native HTTP connector profile could not be staged".into()),
+        }
+    }
+    let temporary =
+        temporary.ok_or_else(|| "native HTTP connector profile staging is busy".to_owned())?;
+    let mut file = file.expect("temporary file and handle are created together");
+    if file.write_all(contents).is_err() || file.sync_all().is_err() {
+        drop(file);
+        let _ = fs::remove_file(&temporary);
+        return Err("native HTTP connector profile could not be persisted".into());
+    }
+    drop(file);
+    if fs::hard_link(&temporary, path).is_err() {
+        let _ = fs::remove_file(&temporary);
+        return Err("native HTTP connector profile already exists".into());
+    }
+    if fs::metadata(path).is_err() {
+        let _ = fs::remove_file(&temporary);
+        // Do not unlink an entry we cannot prove belongs to this transaction.
+        // The caller can safely retry the verified pair.
+        return Err("native HTTP connector profile could not be verified".into());
+    }
+    if fs::remove_file(&temporary).is_err() {
+        return Err("native HTTP connector profile temporary state could not be removed".into());
+    }
+    if File::open(directory)
+        .and_then(|directory| directory.sync_all())
+        .is_err()
+    {
+        return Err("native HTTP connector profile directory could not be synced".into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]

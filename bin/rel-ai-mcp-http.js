@@ -2,6 +2,7 @@
 import { Command, InvalidArgumentError } from 'commander';
 import { startHttpServer } from '../src/httpServer.ts';
 import { closeHttpServer } from '../src/http/close-server.js';
+import { initializeLocalSetup } from '../src/localSetup.js';
 
 function parsePort(value) {
   const port = Number(value);
@@ -18,6 +19,7 @@ const program = new Command()
   .option('--port <port>', 'Bind port. Default: 3333', parsePort)
   .option('--token <token>', 'Bearer token. Prefer REL_AI_MCP_TOKEN.')
   .option('--allow-no-auth', 'Disable auth for local testing only.')
+  .option('--initialize-local', 'Create a fresh local-only config and bearer credential, then exit.')
   .option('--no-profile-write', 'Do not update the saved connector profile (connection.json).')
   .showHelpAfterError();
 
@@ -25,6 +27,24 @@ program.addHelpText('after', '\nExample:\n  REL_AI_MCP_TOKEN=... rel-ai-mcp-http
 program.parse(process.argv);
 
 const parsed = program.opts();
+if (parsed.initializeLocal) {
+  // First-run setup intentionally has no caller-supplied host, port, token,
+  // auth bypass, or profile mode. The native owner supplies only the existing
+  // absolute config/state environment and starts the normal service after the
+  // files are committed.
+  if (parsed.host || parsed.port != null || parsed.token || parsed.allowNoAuth === true || parsed.profileWrite === false) {
+    console.error('[rel-ai-mcp-http] local setup accepts no launch overrides.');
+    process.exit(1);
+  }
+  try {
+    process.stdout.write(`${JSON.stringify(initializeLocalSetup())}\n`);
+    process.exit(0);
+  } catch {
+    // Never disclose a state path or generated credential in a setup error.
+    console.error('[rel-ai-mcp-http] local setup could not be completed without changing existing state.');
+    process.exit(1);
+  }
+}
 let server;
 let stopping = null;
 const parentControlled = process.env.REL_AI_MCP_PARENT_CONTROL === '1';

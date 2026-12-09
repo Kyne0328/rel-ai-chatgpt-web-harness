@@ -127,7 +127,7 @@
     "verify:tunnel-client": "node scripts/verify-tunnel-client.mjs",
     "fetch:node-runtime": "node scripts/fetch-node-runtime.mjs",
     "verify:node-runtime": "node scripts/verify-node-runtime.mjs",
-    "test:native-service-resources": "node test/native-service-resource-bundle-unit.mjs",
+    "test:native-service-resources": "node test/native-service-resource-bundle-unit.mjs && node test/native-local-setup-unit.mjs",
     "test:electron": "node test/electron-tool-activity-runtime-unit.mjs && node test/desktop-notifications-unit.mjs && node test/desktop-tray-unit.mjs && node test/pulse-window-unit.mjs && node test/startup-splash-unit.mjs && node test/dashboard-window-unit.mjs && node test/browser-surface-host-unit.mjs && node test/electron-browser-surface-browser.mjs && node test/service-runtime-lifecycle-unit.mjs && node test/service-process-client-unit.mjs && node test/shutdown-coordinator-unit.mjs && node test/secure-tunnel-runtime-unit.mjs && node test/tunnel-recovery-supervisor-unit.mjs && node test/tunnel-credentials-unit.mjs && node test/secure-tunnel-packaging-contract-unit.mjs && node test/electron-dev-watch-unit.mjs && node test/electron-launcher-smoke.mjs",
     "test:wizard-browser": "node test/electron-wizard-browser.mjs",
     "test:filter-browser": "node test/filter-experience-browser.mjs",

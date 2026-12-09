@@ -11,14 +11,14 @@ description = "Rel.AI MCP native desktop application"
 default = ["custom-protocol", "windows-primary-credential"]
 custom-protocol = ["tauri/custom-protocol"]
 # Dedicated CI build. Refuses to launch without an explicit isolated fixture.
-desktop-smoke = ["dep:serde_json", "relai-mcp/desktop-credential-owner"]
+desktop-smoke = ["relai-mcp/desktop-credential-owner"]
 desktop-lifecycle-smoke = ["desktop-smoke"]
 # Native Windows ownership for the primary runtime key. No renderer or public MCP API is added.
 windows-primary-credential = ["relai-mcp/desktop-credential-owner", "dep:windows-sys", "dep:zeroize"]
 
 [dependencies]
 relai-window-placement = { path = "../relai-window-placement" }
-serde_json = { version = "1", optional = true }
+serde_json = "1"
 relai-config-domain = { path = "../relai-config-domain" }
 relai-mcp = { path = "../relai-mcp", features = ["desktop-project-folder"] }
 serde = { version = "1", features = ["derive"] }

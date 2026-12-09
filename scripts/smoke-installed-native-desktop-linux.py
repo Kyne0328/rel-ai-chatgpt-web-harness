@@ -32,10 +32,10 @@ PROJECT_ALIAS = "RelaiLinuxProjectsProof"
 EXPECTED_TEXT = {"Configuration is healthy.", "1 configured project", PROJECT_ALIAS, "Access outside projects: On"}
 
 
-def match_ui(content):
+def match_ui(content, expected=EXPECTED_TEXT):
     # Accessible text may include siblings, but "11 configured projects"
     # must never satisfy the single configured project assertion.
-    return {term for term in EXPECTED_TEXT
+    return {term for term in expected
             if re.search(r"(?<![A-Za-z0-9])" + re.escape(term) + r"(?![A-Za-z0-9])", content)}
 
 
@@ -194,7 +194,7 @@ def terminate(process):
         process.wait(timeout=5)
 
 
-def visible_texts(app):
+def visible_texts(app, expected=EXPECTED_TEXT):
     seen = set()
     pending = [app]
     for _ in range(400):
@@ -206,7 +206,7 @@ def visible_texts(app):
         states = node.get_state_set()
         if states.contains(Atspi.StateType.VISIBLE) and states.contains(Atspi.StateType.SHOWING):
             name = node.get_name() or ""
-            seen.update(match_ui(name))
+            seen.update(match_ui(name, expected))
             text = node.get_text_iface()
             if text is not None:
                 # PyGI returns an Accessible wrapper here; its get_text() is
@@ -214,15 +214,15 @@ def visible_texts(app):
                 length = Atspi.Text.get_character_count(text)
                 if length > 0:
                     content = Atspi.Text.get_text(text, 0, min(length, 4096)) or ""
-                    seen.update(match_ui(content))
-        if seen == EXPECTED_TEXT:
+                    seen.update(match_ui(content, expected))
+        if seen == expected:
             break
         pending.extend(node.get_child_at_index(i) for i in range(min(node.get_child_count(), 64)))
     return seen
 
 
-def wait_for_ui(pid, pidfd):
-    deadline = time.monotonic() + 45
+def wait_for_ui(pid, pidfd, expected=EXPECTED_TEXT, timeout=45):
+    deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         require(app_is_alive(pidfd), "Installed desktop exited before the dashboard rendered.")
         try:
@@ -232,12 +232,12 @@ def wait_for_ui(pid, pidfd):
                 continue
             for i in range(desktop.get_child_count()):
                 app = desktop.get_child_at_index(i)
-                if app and app.get_process_id() == pid and visible_texts(app) == EXPECTED_TEXT:
+                if app and app.get_process_id() == pid and visible_texts(app, expected) == expected:
                     return
         except GLib.Error:
             pass  # a widget may have changed during a refresh; retry within the deadline
         time.sleep(0.25)
-    raise RuntimeError("The installed WebView did not show the expected native configuration and project count.")
+    raise RuntimeError("The installed WebView did not show the expected native dashboard state.")
 
 
 def prepare_directory_handler(home, env):
@@ -264,9 +264,10 @@ def prepare_directory_handler(home, env):
     return receipt
 
 
-def prove_project_folder(pid, pidfd, project, receipt):
-    target = f"Open project folder for {PROJECT_ALIAS}"
+def find_accessible_button(pid, target):
     desktop = Atspi.get_desktop(0)
+    if desktop is None:
+        return None
     for app_index in range(desktop.get_child_count()):
         app = desktop.get_child_at_index(app_index)
         if not app or app.get_process_id() != pid:
@@ -279,20 +280,31 @@ def prove_project_folder(pid, pidfd, project, receipt):
             if node is None:
                 continue
             if node.get_name() == target and node.get_role() == Atspi.Role.PUSH_BUTTON:
-                action = node.get_action_iface()
-                actions = [i for i in range(Atspi.Action.get_n_actions(action))
-                           if (Atspi.Action.get_action_name(action, i) or "").lower() in ("click", "press", "activate")] if action else []
-                require(actions and Atspi.Action.do_action(action, actions[0]), "Could not activate the real project-folder button.")
-                deadline = time.monotonic() + 8
-                while not receipt.is_file():
-                    require(app_is_alive(pidfd) and time.monotonic() < deadline,
-                            "No directory handler acknowledged the installed desktop action.")
-                    time.sleep(0.05)
-                require(json.loads(receipt.read_text()) == [str(project)], "File manager received another path.")
-                print("RELAI_INSTALLED_DEB_PROJECT_FOLDER=selected-primary-only", flush=True)
-                return
+                states = node.get_state_set()
+                if states.contains(Atspi.StateType.VISIBLE) and states.contains(Atspi.StateType.SHOWING):
+                    return node
             pending.extend(node.get_child_at_index(i) for i in range(min(node.get_child_count(), 64)))
-    raise RuntimeError("Configured project folder action missing from installed WebView.")
+    return None
+
+
+def click_accessible_button(node):
+    action = node.get_action_iface()
+    actions = [i for i in range(Atspi.Action.get_n_actions(action))
+               if (Atspi.Action.get_action_name(action, i) or "").lower() in ("click", "press", "activate")] if action else []
+    require(actions and Atspi.Action.do_action(action, actions[0]), "Could not activate the installed dashboard button.")
+
+
+def prove_project_folder(pid, pidfd, project, receipt):
+    button = find_accessible_button(pid, f"Open project folder for {PROJECT_ALIAS}")
+    require(button is not None, "Configured project folder action missing from installed WebView.")
+    click_accessible_button(button)
+    deadline = time.monotonic() + 8
+    while not receipt.is_file():
+        require(app_is_alive(pidfd) and time.monotonic() < deadline,
+                "No directory handler acknowledged the installed desktop action.")
+        time.sleep(0.05)
+    require(json.loads(receipt.read_text()) == [str(project)], "File manager received another path.")
+    print("RELAI_INSTALLED_DEB_PROJECT_FOLDER=selected-primary-only", flush=True)
 
 
 def managed_windows(env):
@@ -406,6 +418,85 @@ def request_normal_close(pid, pidfd, env, expected_window):
     return requested_at
 
 
+def prove_pristine_setup(home, env):
+    # Same packaged executable and private display. No pre-seeded config/token,
+    # IPC injection, stock launcher, synthetic bridge, or process signals on success.
+    home.mkdir(mode=0o700)
+    env = dict(env, HOME=str(home))
+    for key in ("RUNTIME", "CONFIG", "DATA", "STATE", "CACHE"):
+        leaf = home / key.lower()
+        leaf.mkdir(mode=0o700)
+        env[f"XDG_{key}_DIR" if key == "RUNTIME" else f"XDG_{key}_HOME"] = str(leaf)
+
+    state = home / ".rel-ai-mcp"
+    config, secret_file, profile = [state / name for name in ("config.json", ".env", "connection.json")]
+    require_service_port_closed()
+    command = [sys.executable, "-I", str(Path(__file__).resolve()), "--supervise-owned-desktop"]
+    with subprocess.Popen(command, env=env, cwd=home, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, text=True) as supervisor:
+        pidfd = None
+        try:
+            require(select.select([supervisor.stdout], [], [], 5)[0],
+                    "The pristine desktop did not report its process identity.")
+            start = json.loads(supervisor.stdout.readline(256))
+            pid = start["pid"]
+            pidfd = os.pidfd_open(pid)
+            require(process_identity(pid) == (supervisor.pid, start["start_ticks"]),
+                    "The pristine desktop process did not match the test supervisor.")
+            deadline = time.monotonic() + 35
+            button = None
+            while button is None:
+                require(app_is_alive(pidfd) and time.monotonic() < deadline,
+                        "The pristine installed dashboard did not offer local setup.")
+                try:
+                    button = find_accessible_button(pid, "Start local service")
+                except GLib.Error:
+                    pass
+                if button is None:
+                    time.sleep(0.2)
+
+            require(not any(os.path.lexists(path) for path in (config, secret_file, profile)),
+                    "The pristine app wrote local setup files without a click.")
+            require_service_port_closed()
+            click_accessible_button(button)
+            deadline = time.monotonic() + 20
+            while not profile.is_file():
+                require(app_is_alive(pidfd) and time.monotonic() < deadline,
+                        "Local setup did not publish a connector profile after the click.")
+                time.sleep(0.1)
+            for path in (config, secret_file, profile):
+                require(path.is_file() and not path.is_symlink() and path.stat().st_mode & 0o777 == 0o600,
+                        "Local setup did not create private regular files.")
+            record = json.loads(profile.read_text())
+            require(record.get("host") == LOOPBACK and record.get("port") == SERVICE_PORT
+                    and not record.get("tunnelId") and record.get("configPath") == str(config),
+                    "Local setup published a different connection than the owned loopback service.")
+            credentials = secret_file.read_text()
+            match = re.search(r'^REL_AI_MCP_TOKEN="?([A-Za-z0-9_-]{43})"?$', credentials, re.M)
+            require(match is not None and "REL_AI_MCP_LOCAL_ONLY=1" in credentials.splitlines(),
+                    "Local setup did not save a private bearer and local-only configuration.")
+            prove_owned_http_service(pid, match[1])
+            wait_for_ui(pid, pidfd, {"Running: The native owner verified the local connection service."}, timeout=8)
+            require(find_accessible_button(pid, "Start local service") is None,
+                    "The installed dashboard still offered first-run setup while running.")
+
+            windows = managed_windows(env)
+            require(len(windows) == 1 and windows[0][1] == pid,
+                    "Expected one pristine installed desktop window.")
+            requested_at = request_normal_close(pid, pidfd, env, windows[0][0])
+            require(supervisor.wait(timeout=CLOSE_TIMEOUT_S + DRAIN_TIMEOUT_S + 1) == 0,
+                    "The pristine installed desktop did not drain its owned children.")
+            receipt = json.loads(supervisor.stdout.read(2048))
+            require(receipt["code"] == 0 and 0 <= receipt["exited_at"] - requested_at <= CLOSE_TIMEOUT_S,
+                    "The pristine installed executable did not exit normally.")
+            require_service_port_closed()
+            print("RELAI_INSTALLED_DEB_FIRST_RUN=explicit-click private-profile authorized-mcp-discover exit0 port-released", flush=True)
+        finally:
+            if pidfd is not None:
+                os.close(pidfd)
+            terminate(supervisor)
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("expected_sha256", help="sha256 of the pure production Rust executable")
@@ -508,6 +599,7 @@ def main():
                         if pidfd is not None:
                             os.close(pidfd)
                         terminate(supervisor)
+                prove_pristine_setup(home / 'pristine', env)
             finally:
                 terminate(wm)
         require(config.read_text() == fixture, "The installed app modified the synthetic configuration.")
