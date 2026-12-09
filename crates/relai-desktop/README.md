@@ -14,20 +14,17 @@ Windows). Build-time Node is not required to run the native binary. It
 hosts the embedded assets in the system WebView; no local HTTP server,
 runtime Node, Electron, or bundled browser serves this window.
 
-The native Projects page requests its bounded project list through a typed
-Tauri command backed by the in-process service in `relai-mcp`. The desktop owns
-that backend instance, starts it before exposing the dashboard, and closes it
-when the application exits. The command accepts no path or grant and returns
-only configured display names, a count of omitted names, and a status. A missing
-or unreadable configuration is reported to the dashboard instead of falling
-back to the desktop or Node. The separate configuration health and privacy
-commands remain read-only. Windows still requires user-controlled local NTFS
-configuration and refuses redirected or unsafe locations.
+The native Projects page reads the project summary and configuration health
+through the in-process `relai-mcp` backend. It owns the selected config location
+from startup until shutdown. The summary returns display names, an omission count
+and saved file-access status; health returns only the Doctor state and workspace
+count. Neither command accepts a path or falls back to Electron. Privacy reads
+and opening an explicitly selected project folder use the same backend. On
+Windows the configuration must be on owner-controlled local NTFS.
 
-Only the read-only Projects list is connected through this backend so far. The
-shipping Electron app still provides project editing, selection, and the full
-dashboard workspace state. The embedded service does not listen for MCP
-clients or start a tunnel.
+The shipping Electron dashboard still provides project editing and the full
+workspace state. The embedded service does not listen for MCP clients or start
+a tunnel.
 
 This crate does not change the existing installed application, updater, or
 package defaults. To verify the native window, use the branch-only native

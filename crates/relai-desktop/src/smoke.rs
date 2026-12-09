@@ -1,9 +1,9 @@
 //! Compiled only into the CI binary. The production bridge gets no test commands.
-use crate::{ConfigSource, dashboard_document};
+use crate::dashboard_document;
 use std::{env, fs, io, path::PathBuf};
 use tauri::{Manager, WebviewWindow};
 
-pub(super) fn fixture_source() -> io::Result<(ConfigSource, PathBuf)> {
+pub(super) fn fixture_home() -> io::Result<PathBuf> {
     let root = env::var_os("REL_AI_DESKTOP_SMOKE_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
@@ -39,7 +39,7 @@ pub(super) fn fixture_source() -> io::Result<(ConfigSource, PathBuf)> {
         });
         fs::write(state.join("config.json"), serde_json::to_vec(&config)?)?;
     }
-    Ok((ConfigSource::fixture(&home), home))
+    Ok(home)
 }
 
 pub(super) fn on_title(window: WebviewWindow, title: String) {

@@ -1,9 +1,11 @@
 //! The owner of the in-process, read-only project catalog used by the desktop.
 //! This is not a transport: it cannot mint a Read grant or dispatch tool calls.
+mod health;
 mod privacy;
 #[cfg(feature = "desktop-project-folder")]
 mod project_folder;
 pub use crate::workspaces::ProjectSummary;
+pub use health::ConfigHealth;
 pub use privacy::PrivacyStatus;
 pub(crate) use privacy::ProjectFileAccess;
 #[cfg(feature = "desktop-project-folder")]
@@ -14,7 +16,7 @@ pub use supported::{BackendState, EmbeddedBackend};
 
 #[cfg(any(unix, windows))]
 mod supported {
-    use super::{PrivacyStatus, ProjectSummary};
+    use super::{ConfigHealth, PrivacyStatus, ProjectSummary};
     #[cfg(feature = "desktop-project-folder")]
     use super::{ProjectFolderResult, project_folder};
     use crate::workspaces::configured_projects;
@@ -62,36 +64,35 @@ mod supported {
             }
         }
 
-        /// No request arguments: do not accept paths, workspace selectors, or
-        /// an identity from the caller. A change to the primary is visible on
-        /// the next request; this owner never caches the file or its contents.
-        pub fn project_summary(&self) -> ProjectSummary {
+        /// Hold the sole owner-selected source for the full read. Close denies
+        /// new calls before it drains the lock, including Doctor metadata reads.
+        fn with_source<T>(&self, read: impl FnOnce(&ConfigLocation) -> T) -> Option<T> {
             if self.closing.load(Ordering::Acquire) {
-                return ProjectSummary::unavailable();
+                return None;
             }
-            let Ok(source) = self.source.lock() else {
-                return ProjectSummary::unavailable();
-            };
+            let source = self.source.lock().ok()?;
             if self.closing.load(Ordering::Acquire) {
-                return ProjectSummary::unavailable();
+                return None;
             }
-            source
-                .as_ref()
-                .map_or_else(ProjectSummary::unavailable, configured_projects)
+            source.as_ref().map(read)
         }
 
-        /// Reads only saved choices under the same lifecycle gate as Projects.
+        /// Expose only the canonical Doctor's status and workspace count.
+        pub fn config_health(&self) -> ConfigHealth {
+            self.with_source(ConfigHealth::read)
+                .unwrap_or_else(ConfigHealth::unavailable)
+        }
+
+        /// No request arguments: do not accept paths, workspace selectors, or
+        /// an identity from the caller. Each call observes the current primary.
+        pub fn project_summary(&self) -> ProjectSummary {
+            self.with_source(configured_projects)
+                .unwrap_or_else(ProjectSummary::unavailable)
+        }
+
         pub fn privacy_status(&self) -> PrivacyStatus {
-            if self.closing.load(Ordering::Acquire) {
-                return PrivacyStatus::Unavailable;
-            }
-            let Ok(source) = self.source.lock() else {
-                return PrivacyStatus::Unavailable;
-            };
-            if self.closing.load(Ordering::Acquire) {
-                return PrivacyStatus::Unavailable;
-            }
-            PrivacyStatus::read(source.as_ref())
+            self.with_source(|source| PrivacyStatus::read(Some(source)))
+                .unwrap_or(PrivacyStatus::Unavailable)
         }
 
         /// The renderer can select a configured alias, never a path, opener or

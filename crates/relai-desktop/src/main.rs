@@ -3,7 +3,6 @@
     windows_subsystem = "windows"
 )]
 
-mod config_health;
 mod window_placement;
 mod git_status;
 #[cfg(any(windows, target_os = "linux"))]
@@ -13,11 +12,10 @@ mod single_instance_smoke;
 #[cfg(feature = "desktop-smoke")]
 mod smoke;
 
-use config_health::{ConfigHealth, ConfigSource};
 use git_status::GitStatus;
 #[cfg(any(unix, windows))]
 use relai_mcp::embedded::EmbeddedBackend;
-use relai_mcp::embedded::{PrivacyStatus, ProjectFolderResult, ProjectSummary};
+use relai_mcp::embedded::{ConfigHealth, PrivacyStatus, ProjectFolderResult, ProjectSummary};
 use std::sync::{Arc, Mutex};
 use tauri::webview::{NewWindowResponse, PermissionResponse};
 use tauri::{Manager, State, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
@@ -37,26 +35,12 @@ fn dashboard_document(url: &Url) -> bool {
 }
 
 struct Backend {
-    source: Arc<ConfigSource>,
     reading: Arc<Mutex<()>>,
     #[cfg(any(unix, windows))]
     embedded: Arc<EmbeddedBackend>,
 }
 
 impl Backend {
-    fn start(source: ConfigSource) -> Self {
-        // Same owner-selected source as health/privacy, including the isolated
-        // smoke profile. Starting the catalog grants no file or transport access.
-        #[cfg(any(unix, windows))]
-        let embedded = Arc::new(EmbeddedBackend::start(source.location().cloned()));
-        Self {
-            source: Arc::new(source),
-            reading: Arc::default(),
-            #[cfg(any(unix, windows))]
-            embedded,
-        }
-    }
-
     fn close(&self) {
         #[cfg(any(unix, windows))]
         self.embedded.close();
@@ -73,11 +57,15 @@ async fn desktop_config_health(
     if window.label() != DASHBOARD || !window.url().is_ok_and(|u| dashboard_document(&u)) {
         return Err(());
     }
-    let source = Arc::clone(&backend.source);
+    #[cfg(any(unix, windows))]
+    let embedded = Arc::clone(&backend.embedded);
     let busy = Arc::clone(&backend.reading);
     tauri::async_runtime::spawn_blocking(move || {
         let _reading = busy.try_lock().map_err(|_| ())?;
-        Ok(source.read())
+        #[cfg(any(unix, windows))]
+        return Ok(embedded.config_health());
+        #[cfg(not(any(unix, windows)))]
+        Ok(ConfigHealth::unsupported())
     })
     .await
     .map_err(|_| ())?
@@ -199,14 +187,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // Plugins initialize before setup. A duplicate launch must not
             // create a WebView/user profile or inspect/initialize configuration.
             #[cfg(feature = "desktop-smoke")]
-            let (source, _smoke_home) = smoke::fixture_source()?;
-            #[cfg(not(feature = "desktop-smoke"))]
-            let source = ConfigSource::current();
+            let _smoke_home = smoke::fixture_home()?;
+            #[cfg(all(any(unix, windows), feature = "desktop-smoke"))]
+            let source = relai_config_domain::ConfigLocation::from_parts(
+                _smoke_home.clone(),
+                _smoke_home.clone(),
+                None,
+                None,
+            )
+            .ok();
+            #[cfg(all(any(unix, windows), not(feature = "desktop-smoke")))]
+            let source = relai_config_domain::ConfigLocation::from_process().ok();
 
-            // Install the embedded backend before the first document can invoke it.
-            // An unresolvable configuration is a degraded catalog, not a reason
-            // to prevent the rest of the dashboard from opening.
-            app.manage(Backend::start(source));
+            // Adopt the selected source once, before any dashboard invocation.
+            // Failure leaves every read unavailable; never retry from ambient state.
+            app.manage(Backend {
+                reading: Arc::default(),
+                #[cfg(any(unix, windows))]
+                embedded: Arc::new(EmbeddedBackend::start(source)),
+            });
             #[cfg(feature = "desktop-smoke")]
             let profile = Some(_smoke_home.join("desktop-profile"));
             #[cfg(not(feature = "desktop-smoke"))]
