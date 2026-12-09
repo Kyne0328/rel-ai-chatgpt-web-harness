@@ -38,7 +38,7 @@ impl From<io::Error> for ActivationError {
     }
 }
 
-fn open_source(path: &Path) -> Result<fs::File, ActivationError> {
+pub(super) fn open_source(path: &Path) -> Result<fs::File, ActivationError> {
     let dir = fs::OpenOptions::new()
         .access_mode(FILE_READ_ATTRIBUTES | DELETE)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
@@ -84,7 +84,7 @@ fn rename_no_replace(dir: &fs::File, target: &Path) -> io::Result<()> {
     }
 }
 
-fn fixed_programs_folder(path: &Path) -> Result<(), ActivationError> {
+pub(super) fn fixed_programs_folder(path: &Path) -> Result<(), ActivationError> {
     if path.file_name().and_then(|x| x.to_str()) != Some("Programs") {
         return Err(CheckError::InvalidLayout.into());
     }

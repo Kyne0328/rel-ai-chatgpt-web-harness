@@ -45,6 +45,8 @@ struct WireFile {
 pub mod activate;
 #[cfg(windows)]
 pub mod registration;
+#[cfg(windows)]
+pub mod retirement;
 
 pub struct Inventory {
     directories: BTreeSet<String>,
