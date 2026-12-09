@@ -17,6 +17,7 @@ const restored = 'RELAI_NATIVE_SINGLE_INSTANCE_RESTORED';
 const deadline = performance.now() + 45000;
 let browser;
 let failure;
+const errors = [];
 
 try {
   const runtime = path.join(root, 'runtime');
@@ -60,7 +61,7 @@ try {
 } catch (error) {
   failure = error;
 } finally {
-  const errors = failure ? [failure] : [];
+  if (failure) errors.push(failure);
   await Promise.all(children.map(async ({child, closed}) => {
     if (child.pid && child.exitCode === null && child.signalCode === null)
       child.kill('SIGKILL'); // failure path: only our two launched native hosts
@@ -71,9 +72,9 @@ try {
   }
   try { fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }); }
   catch (error) { errors.push(error); }
-  if (errors.length === 1) throw errors[0];
-  if (errors.length) throw new AggregateError(errors, 'native lifecycle or fixture cleanup failed');
 }
+if (errors.length === 1) throw errors[0];
+if (errors.length) throw new AggregateError(errors, 'native lifecycle or fixture cleanup failed');
 
 // The WebView2 browser, not the Tauri parent, owns the user-data folder.
 // Borrow a wait handle while the trusted controller is still alive. Holding
