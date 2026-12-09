@@ -108,7 +108,9 @@ pub struct ConfiguredProjectNames {
 /// does not hide a readable saved file-access choice.
 pub struct ConfiguredProjectSummary {
     pub catalog: Option<ConfiguredProjectNames>,
-    pub file_access: bool,
+    pub file_access: Option<bool>,
+    /// Healthy/no findings and workspace count from the same Doctor assessment.
+    pub health: Option<(bool, u64)>,
 }
 
 /// Saved policy choices, not evidence that a runtime feature is active.
@@ -188,37 +190,41 @@ impl ConfigLocation {
         Ok(result)
     }
 
-    /// Reads the same owner-checked, stable primary file as Doctor. Unlike
-    /// Doctor this local view returns names, but does not probe project roots
-    /// or state paths, fall back to a backup, or create or repair anything.
-    pub fn configured_project_summary(&self) -> io::Result<Option<ConfiguredProjectSummary>> {
+    /// Native Projects already requests both the catalog and Doctor metadata.
+    /// Observe and verify the primary once for both. No fallback or repair.
+    pub fn configured_project_summary(&self) -> io::Result<ConfiguredProjectSummary> {
         let observed = Observation::read(self)?;
-        let result = if let Some(raw) = observed.raw()? {
-            let catalog = self.normalize(raw).ok().map(|config| {
-                let configured = config["workspaces"]
-                    .as_object()
-                    .expect("normalized workspace map");
-                let mut names = configured
-                    .keys()
-                    .filter(|name| supports_project_display(name))
-                    .cloned()
-                    .collect::<Vec<_>>();
-                crate::alias_sort(&mut names);
-                names.truncate(MAX_WORKSPACES);
-                ConfiguredProjectNames {
-                    omitted_count: configured.len() - names.len(),
-                    names,
-                }
-            });
-            Some(ConfiguredProjectSummary {
-                catalog,
-                file_access: crate::config::project_file_access(raw),
-            })
-        } else {
-            None
-        };
+        let raw = observed.raw()?;
+        let empty = json!({});
+        let normalized = self.normalize(raw.unwrap_or(&empty)).ok();
+        let file_access = raw.map(crate::config::project_file_access);
+        let catalog = raw.zip(normalized.as_ref()).map(|(_, config)| {
+            let configured = config["workspaces"]
+                .as_object()
+                .expect("normalized workspace map");
+            let mut names = configured
+                .keys()
+                .filter(|name| supports_project_display(name))
+                .cloned()
+                .collect::<Vec<_>>();
+            crate::alias_sort(&mut names);
+            names.truncate(MAX_WORKSPACES);
+            ConfiguredProjectNames {
+                omitted_count: configured.len() - names.len(),
+                names,
+            }
+        });
+        let health = normalized.as_ref().and_then(|config| {
+            self.doctor_report(raw, config)
+                .ok()
+                .map(|(_, health)| health)
+        });
         observed.verify(self)?;
-        Ok(result)
+        Ok(ConfiguredProjectSummary {
+            catalog,
+            file_access,
+            health,
+        })
     }
 
     /// No legacy migration, backup sampling, repair, writer lock, config
@@ -227,13 +233,19 @@ impl ConfigLocation {
     pub fn doctor(&self) -> io::Result<Value> {
         let observed = Observation::read(self)?;
         let raw = observed.raw()?;
-        let (config, legacy) = match raw {
-            Some(raw) => (self.normalize(raw)?, legacy_version(raw)),
-            None => (self.normalize(&json!({}))?, false),
-        };
+        let config = self.normalize(raw.unwrap_or(&json!({})))?;
+        let (report, _) = self.doctor_report(raw, &config)?;
+        observed.verify(self)?;
+        Ok(report)
+    }
 
+    fn doctor_report(
+        &self,
+        raw: Option<&Value>,
+        config: &Value,
+    ) -> io::Result<(Value, (bool, u64))> {
         let mut findings = Vec::new();
-        let state_dir = self.state_dir(&config);
+        let state_dir = self.state_dir(config);
         let state = directory_status(&crate::lexical_absolute(&if state_dir.is_absolute() {
             state_dir
         } else {
@@ -249,6 +261,7 @@ impl ConfigLocation {
                 "code": "stateDir_stat_failed", "message": "The configured state directory could not be checked."})),
         }
         let primary_missing = raw.is_none();
+        let legacy = raw.is_some_and(legacy_version);
         if primary_missing {
             findings.push(json!({"severity": "error", "code": "config_missing",
                 "message": "The primary configuration file was not found."}));
@@ -287,29 +300,30 @@ impl ConfigLocation {
                 "message": "There are too many configured project roots for this bounded check. No project roots were checked."}));
         }
 
-        // Confirm the absolute selection still identifies the same primary scope.
-        // An unrelated concurrent replacement must not receive our report.
-        observed.verify(self)?;
         order_findings(&mut findings);
-        Ok(json!({
-            "ok": !findings.iter().any(|row| row["severity"] == "error"),
-            "generatedAt": crate::iso_now()?,
-            "scope": "local_configuration_and_directory_metadata_only",
-            "checks": {
-                "config": if primary_missing {"missing"} else if legacy {"legacy"} else {"readable"},
-                "stateDir": state.code(),
-                "workspaceRoots": if within_limit {"checked"} else {"not_checked_limit"},
-                "mutationSafety": "not_checked",
-                "serviceRuntime": "not_checked",
-            },
-            "workspaces": workspaces,
-            "counts": {
-                "workspaces": configured.len(),
-                "workspacesChecked": workspaces.len(),
-                "findings": findings.len(),
-            },
-            "findings": findings,
-        }))
+        let health = (findings.is_empty(), configured.len() as u64);
+        Ok((
+            json!({
+                "ok": !findings.iter().any(|row| row["severity"] == "error"),
+                "generatedAt": crate::iso_now()?,
+                "scope": "local_configuration_and_directory_metadata_only",
+                "checks": {
+                    "config": if primary_missing {"missing"} else if legacy {"legacy"} else {"readable"},
+                    "stateDir": state.code(),
+                    "workspaceRoots": if within_limit {"checked"} else {"not_checked_limit"},
+                    "mutationSafety": "not_checked",
+                    "serviceRuntime": "not_checked",
+                },
+                "workspaces": workspaces,
+                "counts": {
+                    "workspaces": configured.len(),
+                    "workspacesChecked": workspaces.len(),
+                    "findings": findings.len(),
+                },
+                "findings": findings,
+            }),
+            health,
+        ))
     }
 }
 

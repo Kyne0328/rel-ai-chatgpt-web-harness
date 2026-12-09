@@ -17,14 +17,14 @@ enum HealthState {
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ConfigHealth {
+pub(crate) struct ConfigHealth {
     state: HealthState,
     workspace_count: Option<u64>,
 }
 
 impl ConfigHealth {
     #[cfg(any(unix, windows))]
-    pub(super) fn unavailable() -> Self {
+    pub(crate) fn unavailable() -> Self {
         Self {
             state: HealthState::Unavailable,
             workspace_count: None,
@@ -32,7 +32,7 @@ impl ConfigHealth {
     }
 
     #[cfg(not(any(unix, windows)))]
-    pub fn unsupported() -> Self {
+    pub(crate) fn unsupported() -> Self {
         Self {
             state: HealthState::Unsupported,
             workspace_count: None,
@@ -40,18 +40,12 @@ impl ConfigHealth {
     }
 
     #[cfg(any(unix, windows))]
-    pub(super) fn read(location: &relai_config_domain::ConfigLocation) -> Self {
-        let Some((ok, count, findings)) = location.doctor().ok().and_then(|report| {
-            Some((
-                report["ok"].as_bool()?,
-                report["counts"]["workspaces"].as_u64()?,
-                report["counts"]["findings"].as_u64()?,
-            ))
-        }) else {
+    pub(crate) fn from_doctor(health: Option<(bool, u64)>) -> Self {
+        let Some((healthy, count)) = health else {
             return Self::unavailable();
         };
         Self {
-            state: if ok && findings == 0 {
+            state: if healthy {
                 HealthState::Healthy
             } else {
                 HealthState::Attention
@@ -76,7 +70,7 @@ mod tests {
         let src = crate::embedded::EmbeddedBackend::start(Some(location));
         let dir = root.join(".rel-ai-mcp");
         assert_eq!(
-            serde_json::to_value(src.config_health()).unwrap(),
+            serde_json::to_value(src.project_summary()).unwrap()["health"],
             json!({"state":"attention","workspaceCount":0})
         );
         assert!(!dir.exists());
@@ -85,25 +79,25 @@ mod tests {
         let bytes = json!({"version":7,"workspaces":{"private-alias":{"path":root}}}).to_string();
         fs::write(&path, &bytes).unwrap();
         assert_eq!(
-            serde_json::to_value(src.config_health()).unwrap(),
+            serde_json::to_value(src.project_summary()).unwrap()["health"],
             json!({"state":"healthy","workspaceCount":1})
         );
         assert_eq!(fs::read_to_string(&path).unwrap(), bytes);
         fs::write(&path, "{").unwrap();
         assert_eq!(
-            serde_json::to_value(src.config_health()).unwrap(),
+            serde_json::to_value(src.project_summary()).unwrap()["health"],
             json!({"state":"unavailable","workspaceCount":null})
         );
         assert_eq!(fs::read_to_string(&path).unwrap(), "{");
         src.close();
         fs::write(&path, &bytes).unwrap();
         assert_eq!(
-            serde_json::to_value(src.config_health()).unwrap(),
+            serde_json::to_value(src.project_summary()).unwrap()["health"],
             json!({"state":"unavailable","workspaceCount":null})
         );
         let unavailable = crate::embedded::EmbeddedBackend::start(None);
         assert_eq!(
-            serde_json::to_value(unavailable.config_health()).unwrap(),
+            serde_json::to_value(unavailable.project_summary()).unwrap()["health"],
             json!({"state":"unavailable","workspaceCount":null})
         );
     }

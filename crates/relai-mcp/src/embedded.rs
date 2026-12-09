@@ -5,7 +5,7 @@ mod privacy;
 #[cfg(feature = "desktop-project-folder")]
 mod project_folder;
 pub use crate::workspaces::ProjectSummary;
-pub use health::ConfigHealth;
+pub(crate) use health::ConfigHealth;
 pub use privacy::PrivacyStatus;
 pub(crate) use privacy::ProjectFileAccess;
 #[cfg(feature = "desktop-project-folder")]
@@ -16,7 +16,7 @@ pub use supported::{BackendState, EmbeddedBackend};
 
 #[cfg(any(unix, windows))]
 mod supported {
-    use super::{ConfigHealth, PrivacyStatus, ProjectSummary};
+    use super::{PrivacyStatus, ProjectSummary};
     #[cfg(feature = "desktop-project-folder")]
     use super::{ProjectFolderResult, project_folder};
     use crate::workspaces::configured_projects;
@@ -75,12 +75,6 @@ mod supported {
                 return None;
             }
             source.as_ref().map(read)
-        }
-
-        /// Expose only the canonical Doctor's status and workspace count.
-        pub fn config_health(&self) -> ConfigHealth {
-            self.with_source(ConfigHealth::read)
-                .unwrap_or_else(ConfigHealth::unavailable)
         }
 
         /// No request arguments: do not accept paths, workspace selectors, or
@@ -147,7 +141,7 @@ mod tests {
     fn startup_failure_is_redacted_and_close_is_terminal() {
         let service = EmbeddedBackend::start(None);
         assert_eq!(service.state(), BackendState::Unavailable);
-        let unavailable = json!({"state": "unavailable", "fileAccess":{"state":"unavailable"},"names": [], "omittedCount": 0});
+        let unavailable = json!({"state": "unavailable", "health":{"state":"unavailable","workspaceCount":null},"fileAccess":{"state":"unavailable"},"names": [], "omittedCount": 0});
         assert_eq!(to_value(service.project_summary()).unwrap(), unavailable);
         service.close();
         service.close();
@@ -235,12 +229,12 @@ mod tests {
         assert_eq!(service.state(), BackendState::Ready);
         assert_eq!(
             view(),
-            json!({"state":"missing","fileAccess":{"state":"missing"},"names":[],"omittedCount":0})
+            json!({"state":"missing","health":{"state":"attention","workspaceCount":0},"fileAccess":{"state":"missing"},"names":[],"omittedCount":0})
         );
         fs::write(&config, "{").unwrap();
         assert_eq!(
             view(),
-            json!({"state":"unavailable","fileAccess":{"state":"unavailable"},"names":[],"omittedCount":0})
+            json!({"state":"unavailable","health":{"state":"unavailable","workspaceCount":null},"fileAccess":{"state":"unavailable"},"names":[],"omittedCount":0})
         );
         fs::write(
             &config,
@@ -249,13 +243,13 @@ mod tests {
         .unwrap();
         assert_eq!(
             view(),
-            json!({"state":"ready","fileAccess":{"state":"off"},"names":["Demo"],"omittedCount":0})
+            json!({"state":"ready","health":{"state":"attention","workspaceCount":1},"fileAccess":{"state":"off"},"names":["Demo"],"omittedCount":0})
         );
         service.close();
         assert_eq!(service.state(), BackendState::Closed);
         assert_eq!(
             view(),
-            json!({"state":"unavailable","fileAccess":{"state":"unavailable"},"names":[],"omittedCount":0})
+            json!({"state":"unavailable","health":{"state":"unavailable","workspaceCount":null},"fileAccess":{"state":"unavailable"},"names":[],"omittedCount":0})
         );
     }
 }

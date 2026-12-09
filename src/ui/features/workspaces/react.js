@@ -2,7 +2,7 @@ import React, { Suspense, lazy, memo, useCallback, useEffect, useLayoutEffect, u
 import './styles.css';
 import { Icon } from '../../components/icons.js';
 import { StatusPill } from '../../components/pill.js';
-import { readNativeProjectsSummary, readNativeConfigHealth } from '../../native-config-health.js';
+import { readNativeProjectsSummary } from '../../native-config-health.js';
 import { toast } from '../../components/toast.js';
 import { fetchJson, postJson, requestDashboardRefresh } from '../../api.js';
 import { getRouteParams, getWorkspaceFilter, replaceRouteParams, routeHref } from '../../router.js';
@@ -37,23 +37,18 @@ const NATIVE_CONFIG_LABELS = {
 };
 
 function NativeProjectSummary() {
-  const [result, setResult] = useState(null);
   const [projects, setProjects] = useState(null);
   const [generation, setGeneration] = useState(0);
   useEffect(() => {
     let active = true;
     async function load() {
-      const health = await readNativeConfigHealth(window.relaiNative).catch(() => false);
-      if (!active) return;
-      setResult(health);
-      // Health also checks runtime paths; the Projects summary reads its own
-      // single, stable config snapshot and never receives Settings details.
       const list = await readNativeProjectsSummary(window.relaiNative).catch(() => false);
       if (active) setProjects(list);
     }
     void load();
     return () => { active = false; };
   }, [generation]);
+  const result = projects && projects.health;
   return h('div', { className: 'section', 'data-workspaces-react': '' },
     h('section', { className: 'workspace-direct-access', 'aria-label': 'Project configuration' },
       h('div', { className: 'workspace-direct-access-copy', 'aria-live': 'polite' },
@@ -65,7 +60,7 @@ function NativeProjectSummary() {
           `${result.workspaceCount} configured project${result.workspaceCount === 1 ? '' : 's'}`) : null
       ),
       h('button', { type: 'button', className: 'secondary compact-button', disabled: projects === null,
-        onClick: () => { setResult(null); setProjects(null); setGeneration(value => value + 1); } }, 'Check again')
+        onClick: () => { setProjects(null); setGeneration(value => value + 1); } }, 'Check again')
     ),
     h(ProjectFileAccessStatus, { state: projects === null ? null : projects?.fileAccess?.state || 'unavailable' }),
     h(NativeConfiguredProjects, { projects }),

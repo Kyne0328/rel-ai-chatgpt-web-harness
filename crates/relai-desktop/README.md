@@ -17,8 +17,9 @@ runtime Node, Electron, or bundled browser serves this window.
 The native Projects page reads the project summary and configuration health
 through the in-process `relai-mcp` backend. It owns the selected config location
 from startup until shutdown. The summary returns display names, an omission count
-and saved file-access status; health returns only the Doctor state and workspace
-count. Neither command accepts a path or falls back to Electron. Privacy reads
+and saved file-access status together with the Doctor state and workspace
+count, all from one primary-configuration observation. The command
+accepts no path and does not fall back to Electron. Privacy reads
 and opening an explicitly selected project folder use the same backend. On
 Windows the configuration must be on owner-controlled local NTFS.
 

@@ -2,7 +2,6 @@
 fn main() {
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
-            "desktop_config_health",
             "desktop_projects_summary",
             "desktop_open_project_folder",
             "desktop_privacy_status",

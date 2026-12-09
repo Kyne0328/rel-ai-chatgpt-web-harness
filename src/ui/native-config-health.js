@@ -2,10 +2,8 @@
 const STATES = new Set(['healthy', 'attention', 'unavailable', 'unsupported']);
 
 /** @typedef {{state:'healthy'|'attention'|'unavailable'|'unsupported', workspaceCount:number|null}} ConfigHealth */
-/** @param {{readConfigHealth():Promise<ConfigHealth>}|undefined} bridge @returns {Promise<ConfigHealth>} */
-export async function readNativeConfigHealth(bridge) {
-  if (typeof bridge?.readConfigHealth !== 'function') throw new Error('Native configuration check unavailable.');
-  const result = await bridge.readConfigHealth();
+/** @param {ConfigHealth} result */
+function readHealth(result) {
   if (!STATES.has(result?.state) || !(result.workspaceCount === null
       || (Number.isSafeInteger(result.workspaceCount) && result.workspaceCount >= 0))) {
     throw new Error('Invalid native configuration response.');
@@ -16,7 +14,7 @@ export async function readNativeConfigHealth(bridge) {
 const FILE_ACCESS_STATES = new Set(['on', 'off', 'missing', 'unavailable', 'unsupported']);
 const PROJECT_STATES = new Set(['ready', 'missing', 'unavailable', 'unsupported']);
 
-/** @typedef {{state:'ready'|'missing'|'unavailable'|'unsupported', names:string[], omittedCount:number, fileAccess:{state:string}}} ProjectSummary */
+/** @typedef {{state:'ready'|'missing'|'unavailable'|'unsupported', names:string[], omittedCount:number, fileAccess:{state:string}, health:ConfigHealth}} ProjectSummary */
 /** @param {{readProjectsSummary():Promise<ProjectSummary>}|undefined} bridge @returns {Promise<ProjectSummary>} */
 export async function readNativeProjectsSummary(bridge) {
   if (typeof bridge?.readProjectsSummary !== 'function') throw new Error('Native project list unavailable.');
@@ -29,5 +27,5 @@ export async function readNativeProjectsSummary(bridge) {
       || (result.state !== 'ready' && (result.names.length || result.omittedCount))) {
     throw new Error('Invalid native project list.');
   }
-  return { state: result.state, names: result.names.slice(), omittedCount: result.omittedCount, fileAccess: { state: result.fileAccess.state } };
+  return { state: result.state, health: readHealth(result.health), names: result.names.slice(), omittedCount: result.omittedCount, fileAccess: { state: result.fileAccess.state } };
 }

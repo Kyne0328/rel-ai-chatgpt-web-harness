@@ -19,7 +19,7 @@ mod credential_fixture;
 use git_status::GitStatus;
 #[cfg(any(unix, windows))]
 use relai_mcp::embedded::EmbeddedBackend;
-use relai_mcp::embedded::{ConfigHealth, PrivacyStatus, ProjectFolderResult, ProjectSummary};
+use relai_mcp::embedded::{PrivacyStatus, ProjectFolderResult, ProjectSummary};
 use std::sync::{Arc, Mutex};
 use tauri::webview::{NewWindowResponse, PermissionResponse};
 use tauri::{Manager, State, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
@@ -49,30 +49,6 @@ impl Backend {
         #[cfg(any(unix, windows))]
         self.embedded.close();
     }
-}
-
-#[tauri::command]
-async fn desktop_config_health(
-    window: WebviewWindow,
-    backend: State<'_, Backend>,
-) -> Result<ConfigHealth, ()> {
-    // ACL also restricts the command to this local window; never accept a scope,
-    // workspace, path, operation name, or configuration from the renderer.
-    if window.label() != DASHBOARD || !window.url().is_ok_and(|u| dashboard_document(&u)) {
-        return Err(());
-    }
-    #[cfg(any(unix, windows))]
-    let embedded = Arc::clone(&backend.embedded);
-    let busy = Arc::clone(&backend.reading);
-    tauri::async_runtime::spawn_blocking(move || {
-        let _reading = busy.try_lock().map_err(|_| ())?;
-        #[cfg(any(unix, windows))]
-        return Ok(embedded.config_health());
-        #[cfg(not(any(unix, windows)))]
-        Ok(ConfigHealth::unsupported())
-    })
-    .await
-    .map_err(|_| ())?
 }
 
 #[tauri::command]
@@ -181,7 +157,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     builder
         .invoke_handler(tauri::generate_handler![
-            desktop_config_health,
             desktop_projects_summary,
             desktop_open_project_folder,
             desktop_privacy_status,

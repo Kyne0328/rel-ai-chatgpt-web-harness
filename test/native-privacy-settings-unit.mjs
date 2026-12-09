@@ -18,7 +18,7 @@ const css = registerHooks({ load(url, context, nextLoad) {
 const { createWorkspacesRoute, ProjectFileAccessStatus } = await import('../src/ui/features/workspaces/react.js').finally(() => css.deregister());
 
 const h = React.createElement;
-const summary = {state:'ready', names:['Demo'], omittedCount:0, fileAccess:{state:'on'}};
+const summary = {state:'ready', health:{state:'healthy',workspaceCount:1}, names:['Demo'], omittedCount:0, fileAccess:{state:'on'}};
 const bridgeSource = readFileSync(new URL('../crates/relai-desktop/src/bridge.js', import.meta.url), 'utf8');
 const calls = [];
 function makeBridge(url, subframe = false) {
@@ -34,6 +34,7 @@ function makeBridge(url, subframe = false) {
 }
 const bridge = makeBridge('tauri://localhost/');
 assert.deepEqual(await readNativeProjectsSummary(bridge), summary);
+assert.equal(typeof bridge.readConfigHealth, 'undefined', 'Projects may not perform a second Doctor invocation.');
 assert.equal(typeof bridge.listProjects, 'undefined', 'Retired native list command must not be exposed.');
 assert.deepEqual(calls, ['desktop_projects_summary']);
 assert.equal(makeBridge('https://example.invalid/'), undefined);
