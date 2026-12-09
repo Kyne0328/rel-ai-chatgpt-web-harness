@@ -27,7 +27,38 @@ pub(super) fn wait_for_second_launch<R: Runtime>(window: WebviewWindow<R>) {
             Ok(true) => Err("window did not become hidden"),
             Err(_) => Err("window state unavailable"),
         };
-        hidden(window, result);
+        if let Err(stage) = result {
+            fail(&window, stage);
+            return;
+        }
+        // Only the dedicated lifecycle build can identify the runtime of this
+        // exact isolated WebView. The test acquires a wait handle before it
+        // makes the second launch; do not enumerate desktop/Edge processes.
+        let observed = window.clone();
+        if window
+            .with_webview(move |view| {
+                let mut pid = 0;
+                // SAFETY: Tauri invokes this on the WebView thread with its live
+                // controller. BrowserProcessId writes a single u32 to this buffer.
+                let result = unsafe {
+                    view.controller()
+                        .CoreWebView2()
+                        .and_then(|core| core.BrowserProcessId(&mut pid))
+                };
+                if result.is_err() || pid == 0 {
+                    fail(&observed, "isolated WebView2 browser PID unavailable");
+                    return;
+                }
+                println!("RELAI_NATIVE_SINGLE_INSTANCE_BROWSER_PID={pid}");
+                hidden(observed, Ok(()));
+            })
+            .is_err()
+        {
+            fail(
+                &window,
+                "could not inspect the isolated WebView2 controller",
+            );
+        }
     }
 }
 
