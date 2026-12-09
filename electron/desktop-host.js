@@ -17,7 +17,6 @@ import { createDiagnosticFiles } from './diagnostic-files.js';
 import { registerIpcHandlers } from './ipc-handlers.js';
 import { hasExistingConfig, isManualUpdateInstall, readGuiConfig } from './launcher-utils.js';
 import { installLocalProtocol, localRendererUrl, registerLocalScheme } from './local-protocol.js';
-import { createDesktopProjectBridge } from './desktop-project-bridge.js';
 import { createPulseWindowManager } from './pulse-window.js';
 import { importResourceModule } from './resource-path.js';
 import { createRuntimeLogBuffer } from './runtime-log-buffer.js';
@@ -253,18 +252,26 @@ async function createDesktopHost(options = {}) {
     isApplicationOpen: () => BrowserWindow.getAllWindows().some(win => !win.isDestroyed() && win.isVisible() && win.isFocused())
   });
   const serviceCwd = path.dirname(electronRoot);
-  const desktopProjects = createDesktopProjectBridge({ app, serviceCwd });
+  const serviceEnvironment = {
+    REL_AI_OFFICIAL_BUILD: app.isPackaged === true ? '1' : '0',
+    REL_AI_MCP_CONFIG: path.resolve(
+      serviceCwd,
+      process.env.REL_AI_MCP_CONFIG || path.join(app.getPath('home'), '.rel-ai-mcp', 'config.json')
+    )
+  };
+  for (const key of [
+    'DISPLAY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME',
+    'XDG_CONFIG_DIRS', 'XDG_DATA_DIRS', 'DBUS_SESSION_BUS_ADDRESS'
+  ]) {
+    if (process.env[key]) serviceEnvironment[key] = process.env[key];
+  }
   serviceProcessClient = createServiceProcessClient({
     utilityProcess,
     modulePath: path.join(electronRoot, 'service-process.js'),
     cwd: serviceCwd,
-    env: makeServiceProcessEnvironment({
-      REL_AI_OFFICIAL_BUILD: app.isPackaged === true ? '1' : '0'
-    }, { allow: configuredProcessEnvironmentAllow() }),
+    env: makeServiceProcessEnvironment(serviceEnvironment, { allow: configuredProcessEnvironmentAllow() }),
     nativeHandlers: {
       pickFolder: () => dashboardWindowManager.pickFolder(),
-      projectFileAccess: () => desktopProjects.readFileAccess(),
-      openProjectFolder: payload => desktopProjects.openFolder(payload?.alias),
       clearRuntimeLogs: () => runtimeLogs.clear(),
       desktopOperation: payload => desktopOsOperations.run(payload),
       browserPreview: async (_payload, operationOptions) => {
