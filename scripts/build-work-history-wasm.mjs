@@ -11,7 +11,6 @@ const TARGET = 'wasm32-unknown-unknown';
 export const SNAPSHOT_WASM_PATH = 'bin/relai-native/snapshot/project.wasm';
 export const MAX_SNAPSHOT_WASM_BYTES = 64 * 1024;
 export const TUNNEL_RECOVERY_WASM_PATH = 'bin/relai-native/tunnel-recovery/project.wasm';
-export const DASHBOARD_PLACEMENT_WASM_PATH = 'bin/relai-native/dashboard-placement/project.wasm';
 export const READ_SELECTION_WASM_PATH = 'bin/relai-native/read-selection/project.wasm';
 export const MAX_READ_SELECTION_WASM_BYTES = 256 * 1024;
 export const WORK_HISTORY_WASM_PATH = 'bin/relai-native/work-history/project.wasm';
@@ -38,10 +37,6 @@ const TUNNEL_RECOVERY = {
 };
 export const buildTunnelRecoveryWasm = options => buildWasm(TUNNEL_RECOVERY, options);
 
-const PLACEMENT = {
-  label:'Dashboard placement WASM', crate:'relai-window-placement', assetPath:DASHBOARD_PLACEMENT_WASM_PATH,
-  maxBytes:32 * 1024, maxMemory:2 * 1024 * 1024, buffers:{}, functions:{abi_version:0, coordinate:10}
-};
 const READ_SELECTION = {
   label:'Read Selection WASM', crate:'relai-read-selection-wasm', assetPath:READ_SELECTION_WASM_PATH,
   maxBytes:MAX_READ_SELECTION_WASM_BYTES, maxMemory:4 * 1024 * 1024, exactMemoryPages:64,
@@ -186,10 +181,6 @@ function verifyWasm(bytes, spec) {
   return { assetPath:spec.assetPath, sha256:createHash('sha256').update(bytes).digest('hex'), size:bytes.length, abiVersion:1 };
 }
 
-export function buildDashboardPlacementWasm(options) {
-  return buildWasm(PLACEMENT, options);
-}
-
 export function buildWorkHistoryWasm(options) {
   return buildWasm(WORK_HISTORY, options);
 }
@@ -270,11 +261,11 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const opts = {};
   const keys = new Map([['--output-root','outputRoot'], ['--toolchain-bin','toolchainBin'], ['--asset','asset']]);
   const assetBuilders = new Map([['snapshot', buildSnapshotWasm], ['read-selection', buildReadSelectionWasm], ['review', buildReviewPresentationWasm], ['diagnostics', buildDiagnosticsPresentationWasm],
-    ['exact-replace', buildExactReplaceWasm], ['dashboard-placement', buildDashboardPlacementWasm], ['tunnel-recovery', buildTunnelRecoveryWasm]]);
+    ['exact-replace', buildExactReplaceWasm], ['tunnel-recovery', buildTunnelRecoveryWasm]]);
   for (let i=2; i<process.argv.length; i+=2) {
     const key = keys.get(process.argv[i]), value = process.argv[i+1];
     check(key && !Object.hasOwn(opts, key) && value && (key === 'asset' ? assetBuilders.has(value) : path.isAbsolute(value)),
-      'expected optional --output-root /directory, --toolchain-bin /directory, or --asset snapshot|read-selection|review|diagnostics|exact-replace|dashboard-placement|tunnel-recovery');
+      'expected optional --output-root /directory, --toolchain-bin /directory, or --asset snapshot|read-selection|review|diagnostics|exact-replace|tunnel-recovery');
     opts[key] = value;
   }
   const build = opts.asset === undefined ? buildWorkHistoryWasm : assetBuilders.get(opts.asset);
