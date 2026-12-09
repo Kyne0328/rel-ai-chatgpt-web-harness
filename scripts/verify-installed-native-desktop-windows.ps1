@@ -159,8 +159,18 @@ function Get-RegistrationState {
 }
 
 function Get-NodeCommand {
-    $command = Get-Command node.exe -CommandType Application -ErrorAction Stop
-    if (-not $command.Path) { throw 'The pinned workflow Node executable was not found.' }
+    # setup-node prepends the pinned application. Select one command, not the
+    # array of all matching node.exe paths (there is also a runner-baked Node).
+    $command = Get-Command node.exe -CommandType Application -ErrorAction Stop |
+        Select-Object -First 1
+    if (-not $command.Path -or -not (Test-Path -LiteralPath $command.Path -PathType Leaf)) {
+        throw 'The pinned workflow Node executable was not found.'
+    }
+    $expected = 'v' + (Get-Content -LiteralPath (Join-Path $root '.node-version') -Raw).Trim().TrimStart('v')
+    $actual = (& $command.Path --version | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or $actual -cne $expected) {
+        throw 'The selected workflow Node executable is not the pinned version.'
+    }
     return $command.Path
 }
 
