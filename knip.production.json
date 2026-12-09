@@ -14,6 +14,7 @@
         "src/httpServer.ts!",
         "src/toolActivity.js!",
         "src/http/dashboardSessions.ts!",
+        "src/http/desktop-project-rust-bridge.js!",
         "src/processManager.js!",
         "public/dashboard.js!"
       ],
