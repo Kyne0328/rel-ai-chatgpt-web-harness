@@ -7,6 +7,12 @@ pub use wire::*;
 mod connection;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod desktop_window_session;
+#[cfg(all(windows, any(feature = "desktop-tunnel-vault", feature = "desktop-credential-owner")))]
+mod desktop_tunnel_key;
+#[cfg(all(windows, feature = "desktop-tunnel-vault"))]
+pub use desktop_tunnel_key::serve as serve_desktop_tunnel_key;
+#[cfg(all(windows, feature = "desktop-credential-owner"))]
+pub mod desktop_credential_owner;
 pub mod embedded;
 pub mod frames;
 pub mod http_auth;

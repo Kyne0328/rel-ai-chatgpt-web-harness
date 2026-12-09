@@ -39,6 +39,8 @@ pub(super) fn fixture_home() -> io::Result<PathBuf> {
         });
         fs::write(state.join("config.json"), serde_json::to_vec(&config)?)?;
     }
+    #[cfg(windows)]
+    crate::credential_fixture::run(&home)?;
     Ok(home)
 }
 

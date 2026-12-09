@@ -2844,6 +2844,7 @@ dependencies = [
 name = "relai-mcp"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "libc",
  "relai-config-domain",
  "relai-read-action",
@@ -2854,6 +2855,8 @@ dependencies = [
  "sha2 0.10.9",
  "subtle",
  "tempfile",
+ "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]
@@ -4869,6 +4872,12 @@ dependencies = [
  "syn 3.0.10",
  "synstructure",
 ]
+
+[[package]]
+name = "zeroize"
+version = "1.9.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
 
 [[package]]
 name = "zerotrie"

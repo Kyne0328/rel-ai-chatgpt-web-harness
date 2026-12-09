@@ -11,6 +11,8 @@ mod single_instance;
 mod single_instance_smoke;
 #[cfg(feature = "desktop-smoke")]
 mod smoke;
+#[cfg(all(windows, feature = "desktop-smoke"))]
+mod credential_fixture;
 
 use git_status::GitStatus;
 #[cfg(any(unix, windows))]

@@ -15,6 +15,8 @@ desktop-project-folder = []
 desktop-window-session = []
 # Only the private packaged Windows desktop child may seal/unseal tunnel records.
 desktop-tunnel-vault = ["dep:windows-sys", "dep:zeroize"]
+# Library-only native owner, never the private child CLI or a public MCP capability.
+desktop-credential-owner = ["dep:windows-sys", "dep:zeroize", "dep:base64"]
 
 [dependencies]
 relai-config-domain = { path = "../relai-config-domain" }
@@ -35,5 +37,6 @@ relai-work = { path = "../relai-work" }
 sha2 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
+base64 = { version = "0.22", optional = true }
 windows-sys = { version = "=0.61.2", optional = true, features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Console"] }
 zeroize = { version = "1.9", optional = true }

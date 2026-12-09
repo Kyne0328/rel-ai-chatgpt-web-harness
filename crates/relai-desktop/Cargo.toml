@@ -11,7 +11,7 @@ description = "Rel.AI MCP native desktop application"
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
 # Dedicated CI build. Refuses to launch without an explicit isolated fixture.
-desktop-smoke = ["dep:serde_json"]
+desktop-smoke = ["dep:serde_json", "relai-mcp/desktop-credential-owner"]
 desktop-lifecycle-smoke = ["desktop-smoke"]
 
 [dependencies]

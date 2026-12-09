@@ -345,7 +345,7 @@ impl Drop for SecurityDescriptor {
     }
 }
 
-fn controlled(file: &OwnedHandle) -> io::Result<()> {
+fn controlled(file: &impl AsRawHandle) -> io::Result<()> {
     let mut token = null_mut();
     // SAFETY: current process is a pseudohandle; only query rights requested.
     if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {

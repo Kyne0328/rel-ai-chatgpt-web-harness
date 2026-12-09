@@ -1,6 +1,3 @@
-#[cfg(all(windows, feature = "desktop-tunnel-vault"))]
-mod desktop_tunnel_key;
-
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     use relai_mcp::{ReadConnection, frames, owner};
@@ -8,7 +5,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     #[cfg(all(windows, feature = "desktop-tunnel-vault"))]
     if matches!(args.as_slice(), [verb] if verb == "--desktop-tunnel-key") {
-        return desktop_tunnel_key::serve()
+        return relai_mcp::serve_desktop_tunnel_key()
             .map_err(|_| "Desktop tunnel credential unavailable.".into());
     }
     // Only the private Electron backend can receive this fixed-profile operation.

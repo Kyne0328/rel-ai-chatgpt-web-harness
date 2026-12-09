@@ -467,6 +467,7 @@ dependencies = [
 name = "relai-mcp"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "libc",
  "relai-config-domain",
  "relai-read-action",

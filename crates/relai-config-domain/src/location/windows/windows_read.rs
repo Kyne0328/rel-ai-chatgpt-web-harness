@@ -29,6 +29,41 @@ impl PinnedWindowsDirectory {
         Ok(visit())
     }
 
+    /// Supply only an owner-checked local profile. Hold each directory name against
+    /// replacement and use a volume GUID path (not a mutable drive mapping) for
+    /// fixed-file operations. The handle is read-only; this grants no access itself.
+    pub fn with_owned_profile<T>(
+        profile: &Path,
+        visit: impl FnOnce(&Path, &File) -> io::Result<T>,
+    ) -> io::Result<T> {
+        use std::os::windows::ffi::OsStringExt;
+        use windows_sys::Win32::Storage::FileSystem::VOLUME_NAME_GUID;
+        let held = Directory::open(profile, true)?;
+        let mut name = vec![0u16; 32768];
+        let n = unsafe {
+            GetFinalPathNameByHandleW(
+                held.leaf().as_raw_handle(),
+                name.as_mut_ptr(),
+                name.len() as u32,
+                VOLUME_NAME_GUID,
+            )
+        } as usize;
+        if n == 0 || n >= name.len() {
+            return Err(invalid_path());
+        }
+        let physical = PathBuf::from(std::ffi::OsString::from_wide(&name[..n]));
+        let borrowed = File::from(held.leaf().try_clone()?);
+        let result = visit(&physical, &borrowed)?;
+        if Directory::open(profile, true)?.identities()? != held.identities()? {
+            return Err(invalid_path());
+        }
+        Ok(result)
+    }
+    /// Validate an already-open file; never open names or change any ACL.
+    pub fn check_owned_file(file: &File) -> io::Result<()> {
+        super::controlled(file)
+    }
+
     /// Pin an already-selected local workspace; this does not grant names.
     pub fn pin(configured: &Path) -> io::Result<Self> {
         if !configured.is_absolute() {

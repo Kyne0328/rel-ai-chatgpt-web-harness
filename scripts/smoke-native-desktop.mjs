@@ -7,8 +7,8 @@ import os from 'node:os';
 import path from 'node:path';
 
 const binary = process.argv[2];
-assert(binary && path.isAbsolute(binary) && process.argv.length === 3,
-  'usage: smoke-native-desktop ABSOLUTE_RUST_EXECUTABLE');
+assert(binary && path.isAbsolute(binary) && process.argv.length === (process.platform === 'win32' ? 4 : 3),
+  'usage: smoke-native-desktop ABSOLUTE_RUST_EXECUTABLE [WINDOWS_PRIVATE_COMPAT_EXECUTABLE]');
 assert(fs.lstatSync(binary).isFile());
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-native-desktop-smoke-'));
 const runtime = path.join(root, 'runtime');
@@ -16,6 +16,26 @@ fs.mkdirSync(runtime, { mode: 0o700 });
 const marker = 'RELAI_NATIVE_DESKTOP_SMOKE_READY state=healthy workspaceCount=1';
 let child;
 try {
+  // Use the real historical JS profile-identity writer plus its built Rust
+  // child, but only inside this brand-new directory, with synthetic credentials.
+  if (process.platform === 'win32') {
+    const previous = process.argv[3];
+    assert(path.isAbsolute(previous) && fs.lstatSync(previous).isFile());
+    const resources = path.join(root, 'private-fixture-payload');
+    const target = path.join(resources, 'bin', 'relai-native', 'desktop-backend');
+    fs.mkdirSync(target, { recursive: true });
+    fs.copyFileSync(previous, path.join(target, 'relai-mcp.exe'), fs.constants.COPYFILE_EXCL);
+    process.resourcesPath = resources;
+    const { createTunnelCredentialStore } = await import('../electron/tunnel-credentials.js');
+    const { createTunnelConnectionStore } = await import('../electron/tunnel-connections.js');
+    const denied = () => { throw new Error('unexpected legacy provider'); };
+    const stateDir = path.join(root, 'synthetic-rvk2-handoff');
+    fs.mkdirSync(stateDir);
+    const opts = { stateDir, nativeWindows: true,
+      safeStorage: { isEncryptionAvailable: denied, encryptString: denied, decryptString: denied } };
+    createTunnelCredentialStore(opts).setApiKey('fixture-only-primary-v2-handoff');
+    createTunnelConnectionStore(opts).upsert({ tunnelId: 'tunnel_AlphaHandoff', apiKey: 'fixture-only-peer-v2-handoff' });
+  }
   const isolated = {
     HOME: root, USERPROFILE: root, APPDATA: root, LOCALAPPDATA: root,
     TEMP: root, TMP: root, TMPDIR: root, XDG_CONFIG_HOME: root, XDG_CACHE_HOME: root,
@@ -48,6 +68,12 @@ try {
     assert.deepEqual(finished,{code:0,signal:null},'desktop failed: ' + err.slice(-2500));
     assert.equal(out.split(/\r?\n/).filter(line => line === marker).length, 1,
       'real typed frontend response was not witnessed: ' + err.slice(-2500));
+    if (process.platform === 'win32') {
+      const vault = 'RELAI_NATIVE_WINDOWS_VAULT legacy-v2-handoff-and-lifecycle-passed';
+      assert.equal(out.split(/\r?\n/).filter(line => line === vault).length, 1,
+        'native credential lifecycle or genuine v2 migration was not witnessed');
+      console.log(vault);
+    }
     console.log(marker);
   } finally { clearTimeout(deadline); }
 } finally {
