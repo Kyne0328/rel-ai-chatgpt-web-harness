@@ -13,6 +13,7 @@ use relai_mcp::desktop_service::{
     NodeServiceCommand, ServiceLaunchOptions, ServiceState, ServiceStatus, ServiceStopResult,
     ServiceSupervisor,
 };
+use serde_json::Value;
 #[cfg(target_os = "linux")]
 use serde_json::json;
 use std::fs;
@@ -246,8 +247,7 @@ impl ServiceResources {
     /// anything. Missing or legacy state is deliberately reported as
     /// unconfigured so the pristine-only setup path can reject its existing
     /// files instead of overwriting them.
-    #[cfg(target_os = "linux")]
-    fn reusable_authentication_configured(&self) -> Result<bool, String> {
+    pub fn reusable_authentication_configured(&self) -> Result<bool, String> {
         if !self.authentication_configured()? {
             return Ok(false);
         }
@@ -263,7 +263,7 @@ impl ServiceResources {
             Ok(contents) => contents,
             Err(_) => return Err("HTTP service configuration is unavailable".into()),
         };
-        let config: serde_json::Value = match serde_json::from_slice(&contents) {
+        let config: Value = match serde_json::from_slice(&contents) {
             Ok(config) => config,
             Err(_) => return Ok(false),
         };
@@ -332,9 +332,8 @@ impl NativeServiceOwner {
 
     /// Start the existing local service after a user-initiated request. A
     /// saved bearer credential is reused in place; no config, credential or
-    /// connector-profile file is rewritten. If no valid credential exists,
-    /// delegate to the existing pristine-only setup transaction instead.
-    #[cfg(target_os = "linux")]
+    /// connector-profile file is rewritten. Only Linux can delegate missing
+    /// credentials to the existing pristine-only setup transaction.
     pub fn start_local(&self, resources: &ServiceResources) -> Result<ServiceStatus, String> {
         let _operation = self
             .operation
@@ -355,8 +354,32 @@ impl NativeServiceOwner {
         }
         match resources.reusable_authentication_configured() {
             Ok(true) => self.start_locked(resources.clone()),
-            Ok(false) => self.initialize_local_locked(resources),
-            Err(_) => Err(LOCAL_SETUP_RECOVERY.into()),
+            Ok(false) => {
+                #[cfg(target_os = "linux")]
+                {
+                    self.initialize_local_locked(resources)
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    Err(
+                        "Native local service requires a valid saved profile on this platform."
+                            .into(),
+                    )
+                }
+            }
+            Err(_) => {
+                #[cfg(target_os = "linux")]
+                {
+                    Err(LOCAL_SETUP_RECOVERY.into())
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    Err(
+                        "Native local service requires a valid saved profile on this platform."
+                            .into(),
+                    )
+                }
+            }
         }
     }
 
@@ -435,7 +458,6 @@ impl NativeServiceOwner {
     /// under the same owner operation gate so two renderer requests cannot
     /// compete, and a stopped/unavailable owner cannot be mistaken for a
     /// successful action.
-    #[cfg(target_os = "linux")]
     pub fn stop_local(&self) -> Result<(), String> {
         let _operation = self
             .operation
@@ -732,7 +754,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     fn reusable_saved_auth_accepts_legacy_nonsecret_config_mode() {
         let root = tempfile::tempdir().unwrap();
         let state = root.path().join("state");
@@ -757,6 +779,7 @@ mod tests {
         // fixture, not the host's /bin/sh (which can be a redirected symlink).
         let node = root.path().join("node");
         fs::write(&node, b"fixture").unwrap();
+        #[cfg(unix)]
         fs::set_permissions(&node, fs::Permissions::from_mode(0o700)).unwrap();
         let command = NodeServiceCommand::from_trusted_paths(node, entry, root.path()).unwrap();
         let resources = ServiceResources {

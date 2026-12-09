@@ -49,27 +49,27 @@ struct Backend {
     embedded: Arc<EmbeddedBackend>,
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     service: Arc<service_runtime::NativeServiceOwner>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     service_resources: Option<service_runtime::ServiceResources>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "lowercase")]
 enum NativeConnectionServiceStatus {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     Starting,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     Running,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     Stopped,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     Unavailable,
     Unsupported,
 }
 
 impl NativeConnectionServiceStatus {
     fn read(backend: &Backend) -> Self {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         {
             if backend.service_resources.is_none() {
                 return Self::Unsupported;
@@ -81,7 +81,7 @@ impl NativeConnectionServiceStatus {
                 ServiceState::Unavailable => Self::Unavailable,
             }
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
         {
             let _ = backend;
             Self::Unsupported
@@ -218,7 +218,7 @@ async fn desktop_start_local_service(
     if window.label() != DASHBOARD || !window.url().is_ok_and(|u| dashboard_document(&u)) {
         return Err("Native local service request was rejected.".into());
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     {
         let service = Arc::clone(&backend.service);
         let resources = backend
@@ -236,7 +236,7 @@ async fn desktop_start_local_service(
         .await
         .map_err(|_| "Native local service start was interrupted.".to_owned())?
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         let _ = backend;
         Err("Native local service is unavailable on this platform.".into())
@@ -251,7 +251,7 @@ async fn desktop_stop_local_service(
     if window.label() != DASHBOARD || !window.url().is_ok_and(|u| dashboard_document(&u)) {
         return Err("Native local service request was rejected.".into());
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     {
         let service = Arc::clone(&backend.service);
         tauri::async_runtime::spawn_blocking(move || {
@@ -261,7 +261,7 @@ async fn desktop_stop_local_service(
         .await
         .map_err(|_| "Native local service stop was interrupted.".to_owned())?
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         let _ = backend;
         Err("Native local service is unavailable on this platform.".into())
@@ -307,7 +307,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             let service = Arc::new(service_runtime::NativeServiceOwner::new());
-            #[cfg(target_os = "linux")]
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             let mut service_resources = None;
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             if let Some(source) = source.as_ref() {
@@ -340,10 +340,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     {
                         service_resources = Some(resources.clone());
                     }
-                    if resources
+                    #[cfg(target_os = "linux")]
+                    let configured = resources
                         .authentication_configured()
-                        .map_err(std::io::Error::other)?
-                    {
+                        .map_err(std::io::Error::other)?;
+                    #[cfg(any(windows, target_os = "macos"))]
+                    let configured = resources
+                        .reusable_authentication_configured()
+                        .map_err(std::io::Error::other)?;
+                    if configured {
+                        #[cfg(any(windows, target_os = "macos"))]
+                        {
+                            service_resources = Some(resources.clone());
+                        }
                         service.start(resources).map_err(std::io::Error::other)?;
                     } else {
                         eprintln!(
@@ -363,7 +372,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 embedded: Arc::new(EmbeddedBackend::start(source)),
                 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
                 service,
-                #[cfg(target_os = "linux")]
+                #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
                 service_resources,
             });
             #[cfg(feature = "desktop-smoke")]
