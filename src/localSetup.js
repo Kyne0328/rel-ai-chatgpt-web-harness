@@ -47,7 +47,7 @@ function ensurePrivateDirectory(directory, createdDirectories) {
       if (error?.code !== 'ENOENT') throw error;
       missing.push(current);
       const parent = path.dirname(current);
-      if (parent === current) throw new Error('Native local setup directory is unavailable.');
+      if (parent === current) throw new Error('Native local setup directory is unavailable.', { cause: error });
       current = parent;
       continue;
     }
