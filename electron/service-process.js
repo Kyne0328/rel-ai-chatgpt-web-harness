@@ -14,6 +14,7 @@ let toolActivityPromise = null;
 let dashboardSessionsPromise = null;
 let coreDesktopOperationsPromise = null;
 let desktopManagerPromise = null;
+let desktopProjectBridgePromise = null;
 let browserDriverPromise = null;
 let browserBridgePromise = null;
 let loadedToolActivity = null;
@@ -108,11 +109,12 @@ async function startService(payload = {}) {
   const token = String(payload.token || '');
   let server = null;
   try {
-    const [httpModule, toolActivity] = await Promise.all([
+    const [httpModule, toolActivity, , , desktopProjects] = await Promise.all([
       loadHttpModule(),
       loadToolActivity(),
       loadDesktopManager(),
-      loadBrowserBridge()
+      loadBrowserBridge(),
+      loadDesktopProjectBridge()
     ]);
     const packagedLinux = process.platform === 'linux' && process.arch === 'x64'
       && typeof process.resourcesPath === 'string'
@@ -129,8 +131,8 @@ async function startService(payload = {}) {
       exitOnError: false,
       writeProfile: false,
       pickFolder: () => callNative('pickFolder'),
-      getProjectFileAccess: () => callNative('projectFileAccess'),
-      openProjectFolder: alias => callNative('openProjectFolder', { alias }),
+      getProjectFileAccess: () => desktopProjects.readFileAccess(),
+      openProjectFolder: alias => desktopProjects.openFolder(alias),
       getBrowserPreview: () => callNative('browserPreview'),
       getTaskActivity: () => toolActivity.getToolActivity(),
       getDesktopStatus: () => desktopContext.status,
@@ -400,6 +402,18 @@ function loadDesktopManager() {
     });
   }
   return desktopManagerPromise;
+}
+
+function loadDesktopProjectBridge() {
+  desktopProjectBridgePromise ||= importResourceModule('src/http/desktop-project-rust-bridge.js')
+    .then(({ createDesktopProjectRustBridge }) => createDesktopProjectRustBridge({
+      executable: resolveResourcePath(path.join(
+        'bin', 'relai-native', 'desktop-backend', process.platform === 'win32' ? 'relai-mcp.exe' : 'relai-mcp'
+      )),
+      serviceCwd: process.cwd(),
+      environment: process.env
+    }));
+  return desktopProjectBridgePromise;
 }
 
 function loadBrowserBridge() {
