@@ -88,11 +88,16 @@ Assert-OrdinaryDirectory $programs
 Assert-OrdinaryDirectory $installRoot
 $registration = Get-ItemProperty -LiteralPath "HKCU:\$uninstallSubKey"
 $compat = Get-ItemProperty -LiteralPath "HKCU:\$compatSubKey"
-if ($registration.DisplayName -cne 'Rel.AI MCP' -or $registration.DisplayVersion -cne $version -or
-    $registration.InstallLocation.TrimEnd('\') -ine $installRoot -or
-    $compat.InstallLocation.TrimEnd('\') -ine $installRoot) {
-    throw 'The pinned installer did not register the exact default per-user identity.'
-}
+# Stock electron-builder records the location in the compatibility key,
+# not the uninstall key. Its default DisplayName carries the version suffix.
+$expectedDisplayName = "Rel.AI MCP $version"
+$expectedUninstaller = Join-Path $installRoot 'Uninstall Rel.AI MCP.exe'
+$expectedUninstall = '"' + $expectedUninstaller + '" /currentuser'
+if ($registration.DisplayName -cne $expectedDisplayName) { throw 'Stock DisplayName does not match its versioned name.' }
+if ($registration.DisplayVersion -cne $version) { throw 'Stock DisplayVersion does not match the pinned version.' }
+if ($compat.InstallLocation.TrimEnd([char]92) -ine $installRoot) { throw 'Stock compatibility InstallLocation is not the default per-user root.' }
+if ($compat.ShortcutName -cne 'Rel.AI MCP') { throw 'Stock shortcut identity does not match.' }
+if ($registration.UninstallString -ine $expectedUninstall) { throw 'Stock uninstall metadata does not match the original per-user identity.' }
 
 $files = [Collections.Generic.List[object]]::new()
 $directories = [Collections.Generic.List[string]]::new()
@@ -124,6 +129,7 @@ $inventory = [ordered]@{
     producerCommit = $env:GITHUB_SHA
     installId = $id
     installRoot = '%LOCALAPPDATA%/Programs/Rel.AI MCP'
+    stockRegistration = [ordered]@{displayName = $expectedDisplayName; displayVersion = $version; shortcutName = 'Rel.AI MCP'; uninstallMode = 'currentuser'}
     directories = @($directories | Sort-Object)
     files = @($files | Sort-Object path)
 }
