@@ -5,8 +5,9 @@ import vm from 'node:vm';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { SettingsView } from '../src/ui/features/settings/react.js';
-import { createHomeRoute, NativeHomeView } from '../src/ui/features/home/react.js';
+import { createHomeRoute, NativeHomeConnectionService, NativeHomeView } from '../src/ui/features/home/react.js';
 import { openNativeProjectFolder, readNativeProjectsSummary } from '../src/ui/native-config-health.js';
+import { nativeConnectionServiceView, readNativeConnectionServiceStatus } from '../src/ui/native-connection-service.js';
 import { NativePrivacyDetails, readNativePrivacyStatus } from '../src/ui/features/settings/privacy-read-only.js';
 
 // Node's HTML renderer has no CSS module loader. Read the actual dashboard
@@ -21,9 +22,20 @@ const { createWorkspacesRoute, ProjectFileAccessStatus } = await import('../src/
 const h = React.createElement;
 const summary = {state:'ready', health:{state:'healthy',workspaceCount:1}, names:['Demo'], omittedCount:0, fileAccess:{state:'on'}};
 const bridgeSource = readFileSync(new URL('../crates/relai-desktop/src/bridge.js', import.meta.url), 'utf8');
+const nativeBuildSource = readFileSync(new URL('../crates/relai-desktop/build.rs', import.meta.url), 'utf8');
+const dashboardCapability = JSON.parse(readFileSync(new URL('../crates/relai-desktop/capabilities/dashboard.json', import.meta.url), 'utf8'));
+assert.match(nativeBuildSource, /"desktop_connection_service_status"/);
+assert.ok(dashboardCapability.permissions.includes('allow-desktop-connection-service-status'));
+assert.equal(dashboardCapability.local, true);
+assert.deepEqual(dashboardCapability.windows, ['dashboard']);
 const calls = [];
 function makeBridge(url, subframe = false) {
   const window = {__TAURI_INTERNALS__:{invoke(name,...args){
+    if (name === 'desktop_connection_service_status') {
+      assert.deepEqual(args, []);
+      calls.push(name);
+      return { state: 'running', port: 3333, token: 'must-not-cross' };
+    }
     assert.equal(name, 'desktop_projects_summary');
     assert.deepEqual(args, []);
     calls.push(name);
@@ -37,7 +49,10 @@ const bridge = makeBridge('tauri://localhost/');
 assert.deepEqual(await readNativeProjectsSummary(bridge), summary);
 assert.equal(typeof bridge.readConfigHealth, 'undefined', 'Projects may not perform a second Doctor invocation.');
 assert.equal(typeof bridge.listProjects, 'undefined', 'Retired native list command must not be exposed.');
+assert.equal(typeof bridge.readConnectionServiceStatus, 'function');
 assert.deepEqual(calls, ['desktop_projects_summary']);
+assert.deepEqual(await readNativeConnectionServiceStatus(bridge), { state: 'running' });
+assert.deepEqual(calls, ['desktop_projects_summary', 'desktop_connection_service_status']);
 assert.equal(makeBridge('https://example.invalid/'), undefined);
 assert.equal(makeBridge('tauri://localhost/', true), undefined);
 await assert.rejects(readNativeProjectsSummary({readProjectsSummary:()=>({...summary,fileAccess:{state:'unknown'}})}));
@@ -47,6 +62,16 @@ assert.deepEqual(await openNativeProjectFolder({ openProjectFolder(alias) {
 } }, 'Demo'), { state: 'opened' });
 await assert.rejects(openNativeProjectFolder({ openProjectFolder: () => ({ state: 'opened' }) }, '../private'));
 await assert.rejects(openNativeProjectFolder({ openProjectFolder: () => ({ state: 'unknown' }) }, 'Demo'));
+const serviceCalls = [];
+const serviceBridge = { readConnectionServiceStatus() {
+  serviceCalls.push('desktop_connection_service_status');
+  return { state: 'running', port: 3333, token: 'must-not-cross' };
+} };
+assert.deepEqual(await readNativeConnectionServiceStatus(serviceBridge), { state: 'running' });
+assert.deepEqual(serviceCalls, ['desktop_connection_service_status']);
+assert.deepEqual(await readNativeConnectionServiceStatus({}), { state: 'unsupported' });
+await assert.rejects(readNativeConnectionServiceStatus({ readConnectionServiceStatus: () => ({ state: 'ready' }) }));
+assert.equal(nativeConnectionServiceView({ state: 'unsupported' }), null);
 
 const ProjectRoute = createWorkspacesRoute(() => ({ config: { projectAccess: { directFilesystem: true } } }));
 const HomeRoute = createHomeRoute(() => { throw new Error('native Overview must not read the HTTP dashboard store'); });
@@ -62,6 +87,12 @@ assert.doesNotMatch(nativeHome, /not connected to the native backend/);
 const readyHome = renderToStaticMarkup(h(NativeHomeView, {summary}));
 assert.match(readyHome, /Project configuration is healthy/);
 assert.match(readyHome, /data-native-home-project-count="1"/);
+const runningService = renderToStaticMarkup(h(NativeHomeConnectionService, { status: { state: 'running' } }));
+assert.match(runningService, /data-native-home-connection-service="running"/);
+assert.match(runningService, /Local connection service/);
+assert.match(runningService, /does not confirm a Secure MCP Tunnel or ChatGPT connection/);
+assert.doesNotMatch(runningService, /3333|must-not-cross/);
+assert.equal(renderToStaticMarkup(h(NativeHomeConnectionService, { status: { state: 'unsupported' } })), '');
 delete globalThis.window;
 delete globalThis.location;
 for (const [state, text] of [['on','On'],['off','Off'],['missing','No saved configuration'],['unavailable','Unavailable'],['unsupported','Unsupported']]) {

@@ -184,7 +184,7 @@ impl NativeServiceOwner {
             .active
             .lock()
             .map_err(|_| "native HTTP service owner is unavailable".to_owned())?;
-        if let Some(current) = active.as_ref() {
+        if let Some(current) = active.as_mut() {
             let status = current.status();
             if status.state == ServiceState::Running {
                 return Ok(status);
@@ -201,7 +201,7 @@ impl NativeServiceOwner {
                 return Err("previous native HTTP service did not stop cleanly".into());
             }
         }
-        let supervisor = ServiceSupervisor::start_with_options(
+        let mut supervisor = ServiceSupervisor::start_with_options(
             resources.command,
             &resources.config_path,
             &resources.state_dir,
@@ -235,14 +235,21 @@ impl NativeServiceOwner {
     }
 
     pub fn status(&self) -> ServiceStatus {
-        self.active
-            .lock()
-            .ok()
-            .and_then(|active| active.as_ref().map(ServiceSupervisor::status))
-            .unwrap_or(ServiceStatus {
+        match self.active.lock() {
+            Ok(mut active) => {
+                active
+                    .as_mut()
+                    .map(ServiceSupervisor::status)
+                    .unwrap_or(ServiceStatus {
+                        state: ServiceState::Stopped,
+                        port: None,
+                    })
+            }
+            Err(_) => ServiceStatus {
                 state: ServiceState::Unavailable,
                 port: None,
-            })
+            },
+        }
     }
 }
 

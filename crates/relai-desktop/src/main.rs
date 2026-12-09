@@ -3,7 +3,8 @@
     windows_subsystem = "windows"
 )]
 
-mod window_placement;
+#[cfg(all(windows, feature = "desktop-smoke"))]
+mod credential_fixture;
 mod git_status;
 #[cfg(all(windows, feature = "windows-primary-credential"))]
 mod primary_settings;
@@ -15,13 +16,15 @@ mod single_instance;
 mod single_instance_smoke;
 #[cfg(feature = "desktop-smoke")]
 mod smoke;
-#[cfg(all(windows, feature = "desktop-smoke"))]
-mod credential_fixture;
+mod window_placement;
 
 use git_status::GitStatus;
+#[cfg(target_os = "linux")]
+use relai_mcp::desktop_service::ServiceState;
 #[cfg(any(unix, windows))]
 use relai_mcp::embedded::EmbeddedBackend;
 use relai_mcp::embedded::{PrivacyStatus, ProjectFolderResult, ProjectSummary};
+use serde::Serialize;
 use std::sync::{Arc, Mutex};
 use tauri::webview::{NewWindowResponse, PermissionResponse};
 use tauri::{Manager, State, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
@@ -46,6 +49,40 @@ struct Backend {
     embedded: Arc<EmbeddedBackend>,
     #[cfg(target_os = "linux")]
     service: Arc<service_runtime::NativeServiceOwner>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "lowercase")]
+enum NativeConnectionServiceStatus {
+    #[cfg(target_os = "linux")]
+    Starting,
+    #[cfg(target_os = "linux")]
+    Running,
+    #[cfg(target_os = "linux")]
+    Stopped,
+    #[cfg(target_os = "linux")]
+    Unavailable,
+    #[cfg(not(target_os = "linux"))]
+    Unsupported,
+}
+
+impl NativeConnectionServiceStatus {
+    fn read(backend: &Backend) -> Self {
+        #[cfg(target_os = "linux")]
+        {
+            match backend.service.status().state {
+                ServiceState::Starting => Self::Starting,
+                ServiceState::Running => Self::Running,
+                ServiceState::Stopped => Self::Stopped,
+                ServiceState::Unavailable => Self::Unavailable,
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = backend;
+            Self::Unsupported
+        }
+    }
 }
 
 impl Backend {
@@ -155,6 +192,19 @@ async fn desktop_git_status(window: WebviewWindow) -> Result<GitStatus, ()> {
         .map_err(|_| ())
 }
 
+#[tauri::command]
+fn desktop_connection_service_status(
+    window: WebviewWindow,
+    backend: State<'_, Backend>,
+) -> Result<NativeConnectionServiceStatus, ()> {
+    if window.label() != DASHBOARD || !window.url().is_ok_and(|u| dashboard_document(&u)) {
+        return Err(());
+    }
+    // Only the native owner may report this redacted state. The listener port,
+    // bearer credential, and service URL never cross this boundary.
+    Ok(NativeConnectionServiceStatus::read(&backend))
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let builder = tauri::Builder::default();
     #[cfg(any(windows, target_os = "linux"))]
@@ -171,7 +221,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             desktop_projects_summary,
             desktop_open_project_folder,
             desktop_privacy_status,
-            desktop_git_status
+            desktop_git_status,
+            desktop_connection_service_status
         ])
         .setup(|app| {
             // Plugins initialize before setup. A duplicate launch must not

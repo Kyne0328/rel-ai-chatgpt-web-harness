@@ -17,6 +17,7 @@ import { completeDesktopSetup, desktopSetupSteps, dismissDesktopSetup, isDesktop
 import { CHATGPT_CONNECTOR_CREATE_URL, chatGptFirstPrompt, chatGptGuideSteps } from '../settings/connection-guidance.js';
 import { loadAnalyticsData, subscribeAnalyticsReset } from '../usage/data.js';
 import { readNativeProjectsSummary } from '../../native-config-health.js';
+import { nativeConnectionServiceView, readNativeConnectionServiceStatus } from '../../native-connection-service.js';
 import { desktopSetupState, homeAnalyticsView, overviewState, overviewWorkspaceStatus } from './index.js';
 
 const h = React.createElement;
@@ -56,6 +57,38 @@ export function NativeHomeSummary() {
     return () => { active = false; };
   }, [generation]);
   return h(NativeHomeView, { summary, onRetry: () => { setSummary(null); setGeneration(value => value + 1); } });
+}
+
+export function NativeHomeConnectionService({ status = null }) {
+  const [observed, setObserved] = useState(status);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    if (status !== null) {
+      setObserved(status);
+      return undefined;
+    }
+    let active = true;
+    void readNativeConnectionServiceStatus(globalThis.window?.relaiNative)
+      .then(result => { if (active) setObserved(result); })
+      .catch(() => { if (active) setObserved({ state: 'unavailable' }); });
+    return () => { active = false; };
+  }, [attempt, status]);
+  const view = nativeConnectionServiceView(observed);
+  // Unsupported platforms do not own this service and retain the stock view.
+  if (!view) return null;
+  return h('section', { className: 'card', 'aria-label': 'Native connection service status', 'data-native-home-connection-service': observed.state },
+    h('div', { className: 'card-head' },
+      h('h3', null, 'Local connection service'),
+      h('button', {
+        type: 'button', className: 'secondary compact-button',
+        onClick: () => { setObserved(null); setAttempt(value => value + 1); }
+      }, 'Check again')
+    ),
+    h('div', { className: 'card-body' },
+      h('p', { role: 'status', 'aria-live': 'polite', 'data-native-home-connection-service-state': observed.state }, `${view.label}: ${view.detail}`),
+      h('p', { className: 'settings-help' }, 'This is local service status only. It does not confirm a Secure MCP Tunnel or ChatGPT connection.')
+    )
+  );
 }
 
 export function NativeHomeView({ summary = null, onRetry = null }) {
@@ -100,7 +133,8 @@ export function NativeHomeView({ summary = null, onRetry = null }) {
           `${projectCount} configured project${projectCount === 1 ? '' : 's'}`) : null,
         h('p', { 'data-native-home-file-access': fileAccess }, `Access outside projects: ${fileAccess}`)
       )
-    )
+    ),
+    h(NativeHomeConnectionService)
   );
 }
 

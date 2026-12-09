@@ -262,7 +262,23 @@ impl ServiceSupervisor {
         })
     }
 
-    pub fn status(&self) -> ServiceStatus {
+    pub fn status(&mut self) -> ServiceStatus {
+        // A child that exits outside the owner's normal stop path must not
+        // leave a stale Running receipt in the dashboard. `try_wait` is
+        // non-blocking and also reaps an observed exit; failures fail closed.
+        let child_unavailable = match self.child.as_mut() {
+            Some(child) => match child.try_wait() {
+                Ok(None) => false,
+                Ok(Some(_)) | Err(_) => true,
+            },
+            None => false,
+        };
+        if child_unavailable {
+            if let Ok(mut current) = self.status.lock() {
+                current.state = ServiceState::Unavailable;
+                current.port = None;
+            }
+        }
         self.status
             .lock()
             .map(|status| *status)
@@ -705,6 +721,37 @@ mod tests {
         assert!(!result.clean);
         assert_eq!(result.exit_code, Some(7));
         assert!(!result.signaled);
+    }
+
+    #[test]
+    fn unexpected_child_exit_is_reported_as_unavailable() {
+        let child = Command::new("/bin/sh")
+            .args(["-c", "exit 7"])
+            .spawn()
+            .unwrap();
+        let status = Arc::new(Mutex::new(ServiceStatus {
+            state: ServiceState::Running,
+            port: Some(3333),
+        }));
+        let mut service = ServiceSupervisor {
+            status,
+            child: Some(child),
+            stdin: None,
+            stderr_reader: None,
+            last_stop: None,
+        };
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < deadline && service.status().state == ServiceState::Running {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            service.status(),
+            ServiceStatus {
+                state: ServiceState::Unavailable,
+                port: None
+            }
+        );
+        let _ = service.stop();
     }
 
     #[test]
