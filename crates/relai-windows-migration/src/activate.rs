@@ -1,0 +1,196 @@
+//! Swap only verified package trees under a pinned per-user Programs folder.
+//! Keep the stock tree as recovery. No legacy process or deletion is used.
+use crate::{CheckError, Inventory, is_indirect, pin_ancestors, verify_pinned_tree};
+use std::{
+    fs, io,
+    mem::{offset_of, size_of},
+    os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle},
+    path::{Component, Path, Prefix},
+    ptr::{copy_nonoverlapping, null_mut},
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+    FILE_RENAME_INFO, FILE_SHARE_READ, FILE_SHARE_WRITE, FileRenameInfo, GetDriveTypeW,
+    SetFileInformationByHandle,
+};
+
+pub const DEFAULT_FOLDER: &str = "Rel.AI MCP";
+pub const STAGE_FOLDER: &str = "Rel.AI MCP.native-stage";
+pub const RECOVERY_FOLDER: &str = "Rel.AI MCP.electron-backup";
+
+#[derive(Debug)]
+pub enum ActivationError {
+    Receipt(CheckError),
+    RecoveryAlreadyExists,
+    DirectoryOperation(io::Error),
+    RestoredAfterCommitFailure,
+    /// The trees are retained. Do not delete either location automatically.
+    RecoveryRequired(io::Error),
+}
+impl From<CheckError> for ActivationError {
+    fn from(error: CheckError) -> Self {
+        Self::Receipt(error)
+    }
+}
+impl From<io::Error> for ActivationError {
+    fn from(error: io::Error) -> Self {
+        Self::DirectoryOperation(error)
+    }
+}
+
+fn open_source(path: &Path) -> Result<fs::File, ActivationError> {
+    let dir = fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES | DELETE)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let meta = dir.metadata()?;
+    if !meta.is_dir() || is_indirect(&meta) {
+        return Err(CheckError::InvalidLayout.into());
+    }
+    Ok(dir)
+}
+
+fn rename_no_replace(dir: &fs::File, target: &Path) -> io::Result<()> {
+    let mut name: Vec<u16> = target.as_os_str().encode_wide().collect();
+    if name.contains(&0) || !target.is_absolute() {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    }
+    let count =
+        u32::try_from(name.len() * size_of::<u16>()).map_err(|_| io::ErrorKind::InvalidInput)?;
+    name.push(0);
+    let offset = offset_of!(FILE_RENAME_INFO, FileName);
+    let bytes = offset + name.len() * size_of::<u16>();
+    let api_size = u32::try_from(bytes).map_err(|_| io::ErrorKind::InvalidInput)?;
+    let mut buf = vec![0u64; bytes.div_ceil(size_of::<u64>())];
+    let info = buf.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+    // SAFETY: aligned storage covers the fixed header and complete UTF-16
+    // tail. The exact source and the target's ancestors remain pinned.
+    let result = unsafe {
+        (*info).Anonymous.ReplaceIfExists = false;
+        (*info).RootDirectory = null_mut();
+        (*info).FileNameLength = count;
+        copy_nonoverlapping(
+            name.as_ptr(),
+            buf.as_mut_ptr().cast::<u8>().add(offset).cast::<u16>(),
+            name.len(),
+        );
+        SetFileInformationByHandle(dir.as_raw_handle(), FileRenameInfo, info.cast(), api_size)
+    };
+    if result == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+fn fixed_programs_folder(path: &Path) -> Result<(), ActivationError> {
+    if path.file_name().and_then(|x| x.to_str()) != Some("Programs") {
+        return Err(CheckError::InvalidLayout.into());
+    }
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return Err(CheckError::InvalidLayout.into());
+    };
+    let drive = match prefix.kind() {
+        Prefix::Disk(d) | Prefix::VerbatimDisk(d) => d,
+        _ => return Err(CheckError::InvalidLayout.into()),
+    };
+    let root = [drive as u16, b':' as u16, b'\\' as u16, 0];
+    // SAFETY: root is a NUL-terminated drive root. DRIVE_FIXED = 3.
+    if unsafe { GetDriveTypeW(root.as_ptr()) } != 3 {
+        return Err(CheckError::InvalidLayout.into());
+    }
+    Ok(())
+}
+
+/// Callers supply the known per-user Programs folder (not a registry path),
+/// two authenticated inventories, and registration work that restores its
+/// own changes on error. The recovery copy remains even on success.
+pub fn activate_staged(
+    programs: &Path,
+    stock: &Inventory,
+    native: &Inventory,
+    publish_registration: impl FnOnce() -> Result<(), ()>,
+) -> Result<(), ActivationError> {
+    fixed_programs_folder(programs)?;
+    let _ancestors = pin_ancestors(programs)?;
+    let canonical = programs.join(DEFAULT_FOLDER);
+    let stage = programs.join(STAGE_FOLDER);
+    let backup = programs.join(RECOVERY_FOLDER);
+    match fs::symlink_metadata(&backup) {
+        Ok(_) => return Err(ActivationError::RecoveryAlreadyExists),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+        Err(error) => return Err(error.into()),
+    }
+    let old = open_source(&canonical)?;
+    let new = open_source(&stage)?;
+    verify_pinned_tree(&canonical, stock, Vec::new())?;
+    verify_pinned_tree(&stage, native, Vec::new())?;
+    rename_no_replace(&old, &backup)?;
+    if let Err(error) = rename_no_replace(&new, &canonical) {
+        rename_no_replace(&old, &canonical).map_err(ActivationError::RecoveryRequired)?;
+        return Err(error.into());
+    }
+    if publish_registration().is_err() {
+        rename_no_replace(&new, &stage).map_err(ActivationError::RecoveryRequired)?;
+        rename_no_replace(&old, &canonical).map_err(ActivationError::RecoveryRequired)?;
+        return Err(ActivationError::RestoredAfterCommitFailure);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::Fixture;
+    use sha2::{Digest, Sha256};
+
+    fn receipt(data: &[u8]) -> Inventory {
+        crate::parse(format!(r#"{{"schemaVersion":1,"directories":[],"files":[{{"path":"fixture.txt","size":{},"sha256":"{:x}"}}]}}"#, data.len(), Sha256::digest(data)).as_bytes()).unwrap()
+    }
+    fn exercise(publish: bool) {
+        let fixture = Fixture::new();
+        let parent = fixture.0.join("Programs");
+        let old = parent.join(DEFAULT_FOLDER);
+        let new = parent.join(STAGE_FOLDER);
+        let backup = parent.join(RECOVERY_FOLDER);
+        fs::create_dir(&parent).unwrap();
+        fs::create_dir(&old).unwrap();
+        fs::create_dir(&new).unwrap();
+        fs::write(old.join("fixture.txt"), b"stock").unwrap();
+        fs::write(new.join("fixture.txt"), b"native").unwrap();
+        let result = activate_staged(&parent, &receipt(b"stock"), &receipt(b"native"), || {
+            if publish { Ok(()) } else { Err(()) }
+        });
+        let old_contents = fs::read(old.join("fixture.txt")).unwrap();
+        let backup_contents = fs::read(backup.join("fixture.txt")).ok();
+        let stage_contents = fs::read(new.join("fixture.txt")).ok();
+        for child in [&old, &new, &backup] {
+            let _ = fs::remove_file(child.join("fixture.txt"));
+            let _ = fs::remove_dir(child);
+        }
+        fs::remove_dir(parent).unwrap();
+        if publish {
+            assert!(result.is_ok(), "{result:?}");
+            assert_eq!(old_contents, b"native");
+            assert_eq!(backup_contents.as_deref(), Some(&b"stock"[..]));
+            assert!(stage_contents.is_none());
+        } else {
+            assert!(
+                matches!(result, Err(ActivationError::RestoredAfterCommitFailure)),
+                "{result:?}"
+            );
+            assert_eq!(old_contents, b"stock");
+            assert_eq!(stage_contents.as_deref(), Some(&b"native"[..]));
+            assert!(backup_contents.is_none());
+        }
+    }
+    #[test]
+    fn activates_and_retains_stock_recovery() {
+        exercise(true);
+    }
+    #[test]
+    fn restores_stock_if_registration_does_not_publish() {
+        exercise(false);
+    }
+}

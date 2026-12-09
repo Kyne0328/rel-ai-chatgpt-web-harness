@@ -41,6 +41,9 @@ struct WireFile {
     sha256: String,
 }
 
+#[cfg(windows)]
+pub mod activate;
+
 pub struct Inventory {
     directories: BTreeSet<String>,
     files: BTreeMap<String, (u64, String)>,
@@ -194,6 +197,10 @@ fn pin_directory(path: &Path) -> Result<fs::File, CheckError> {
 /// Hold each directory open until the complete walk has checked its size,
 /// digest and membership. This is a read-only prerequisite, not an upgrade.
 pub fn verify_tree(root: &Path, inventory: &Inventory) -> Result<(), CheckError> {
+    verify_pinned_tree(root, inventory, pin_ancestors(root)?)
+}
+
+fn pin_ancestors(root: &Path) -> Result<Vec<fs::File>, CheckError> {
     if !root.is_absolute()
         || root
             .components()
@@ -201,17 +208,17 @@ pub fn verify_tree(root: &Path, inventory: &Inventory) -> Result<(), CheckError>
     {
         return Err(CheckError::InvalidLayout);
     }
-    let mut ancestors: Vec<_> = root.ancestors().collect();
+    let mut ancestors: Vec<_> = root.ancestors().filter(|p| p.is_absolute()).collect();
     ancestors.reverse();
-    let mut pins = Vec::new();
-    for path in ancestors {
-        if !path.is_absolute() {
-            // A Windows naked drive prefix is not a filesystem directory.
-            continue;
-        }
-        pins.push(pin_directory(path)?);
-    }
+    ancestors.into_iter().map(pin_directory).collect()
+}
 
+// The caller holds the root and ancestor pins throughout this walk.
+fn verify_pinned_tree(
+    root: &Path,
+    inventory: &Inventory,
+    mut pins: Vec<fs::File>,
+) -> Result<(), CheckError> {
     let mut found_files = BTreeSet::new();
     let mut found_dirs = BTreeSet::new();
     let mut pending = vec![(PathBuf::from(root), String::new())];
@@ -270,9 +277,9 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
     static COUNTER: AtomicU32 = AtomicU32::new(0);
-    struct Fixture(PathBuf);
+    pub(crate) struct Fixture(pub(crate) PathBuf);
     impl Fixture {
-        fn new() -> Self {
+        pub(crate) fn new() -> Self {
             let id = COUNTER.fetch_add(1, Ordering::Relaxed);
             let path = std::env::temp_dir().canonicalize().unwrap().join(format!(
                 "relai-stock-inventory-test-{}-{id}",
