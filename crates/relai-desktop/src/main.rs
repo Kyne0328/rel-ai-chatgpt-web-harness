@@ -245,9 +245,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let window = window
                 .initialization_script(include_str!("smoke.js"))
                 .on_document_title_changed(smoke::on_title);
-            #[cfg(all(windows, feature = "windows-primary-credential"))]
-            let window = primary_settings::attach(app, window, credential_profile)?;
             let window = window.build().inspect_err(|_| {
+                app.state::<Backend>().close();
+            })?;
+            #[cfg(all(windows, feature = "windows-primary-credential"))]
+            primary_settings::attach(app, &window, credential_profile).inspect_err(|_| {
                 app.state::<Backend>().close();
             })?;
             let app_handle = app.handle().clone();

@@ -1,6 +1,7 @@
 //! Optional native Windows window menu. No WebView command, secret status
 //! projection, JSON payload, alternate path/slot, startup edit, or tunnel launch.
 mod dialog;
+mod geometry;
 #[cfg(all(feature = "desktop-smoke", not(feature = "desktop-lifecycle-smoke")))]
 pub(super) mod smoke;
 use relai_config_domain::ConfigLocation;
@@ -13,7 +14,7 @@ use std::{
     },
 };
 use tauri::{
-    App, Manager, WebviewWindow, WebviewWindowBuilder, Wry,
+    App, Manager, WebviewWindow,
     menu::{Menu, MenuItem, Submenu},
 };
 use windows_sys::Win32::{
@@ -39,11 +40,11 @@ enum Outcome {
     Cancelled,
     Unavailable,
 }
-pub(super) fn attach<'a>(
+pub(super) fn attach(
     app: &App,
-    builder: WebviewWindowBuilder<'a, Wry, App>,
+    window: &WebviewWindow,
     profile: Option<PathBuf>,
-) -> tauri::Result<WebviewWindowBuilder<'a, Wry, App>> {
+) -> tauri::Result<()> {
     let action = MenuItem::with_id(
         app,
         ID,
@@ -54,14 +55,14 @@ pub(super) fn attach<'a>(
     let submenu = Submenu::with_items(app, "Connection Settings", true, &[&action])?;
     // Never append this credential action to an app-wide/shared menu.
     let menu = Menu::new(app)?;
-    if let Some(existing) = app.menu() {
+    if let Some(existing) = window.menu() {
         for item in existing.items()? {
             menu.append(&item)?;
         }
     }
     menu.append(&submenu)?;
     let busy = Arc::new(AtomicBool::new(false));
-    Ok(builder.menu(menu).on_menu_event(move |raw, event| {
+    window.on_menu_event(move |raw, event| {
         if event.id.as_ref() != ID || raw.label() != crate::DASHBOARD {
             return;
         }
@@ -118,8 +119,71 @@ pub(super) fn attach<'a>(
         {
             restore.store(false, Ordering::Release)
         }
-    }))
+    });
+    // setup runs on the UI thread. Tauri/Wry applies the menu synchronously
+    // there; compare the *same* HWND before/after, after normal placement and
+    // prevent_overflow have already selected its client area.
+    let before = window.inner_size().ok();
+    window.set_menu(menu)?;
+    if let Some(before) = before {
+        restore_client_height(window, before);
+    }
+    Ok(())
 }
+
+fn restore_client_height(window: &WebviewWindow, before: tauri::PhysicalSize<u32>) {
+    let (Ok(after), Ok(outer), Ok(origin), Ok(Some(monitor)), Ok(hwnd)) = (
+        window.inner_size(),
+        window.outer_size(),
+        window.outer_position(),
+        window.current_monitor(),
+        window.hwnd(),
+    ) else {
+        return;
+    };
+    // A horizontal menu can change height; do not change the user's width or
+    // correct an unrelated size/DPI transition. All dimensions are physical.
+    if before.width != after.width || after.width == 0 || hwnd.0.is_null() {
+        return;
+    }
+    let area = monitor.work_area();
+    let Some((height, y)) = geometry::fit(
+        before.height,
+        after.height,
+        outer.height,
+        origin.y,
+        area.position.y,
+        area.size.height,
+    ) else {
+        return;
+    };
+    let Ok(width) = i32::try_from(outer.width) else {
+        return;
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER, SetWindowPos,
+    };
+    // Actual outer frame + measured client loss handles varied DPI, theme and
+    // menu wrapping. Preserve X/width, z-order and focus, and clamp vertically
+    // before listening for placement persistence. No renderer/credential input.
+    unsafe {
+        SetWindowPos(
+            hwnd.0,
+            std::ptr::null_mut(),
+            origin.x,
+            y,
+            width,
+            height,
+            SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOZORDER,
+        )
+    };
+    #[cfg(feature = "desktop-smoke")]
+    println!(
+        "RELAI_NATIVE_MENU_CLIENT before={before:?} attached={after:?} restored={:?}",
+        window.inner_size().ok()
+    );
+}
+
 fn trusted(window: &WebviewWindow) -> Option<HWND> {
     if window.label() != crate::DASHBOARD
         || !window.url().is_ok_and(|u| crate::dashboard_document(&u))
