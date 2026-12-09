@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process';
 import path from 'node:path';
 import { importResourceModule, resolveResourcePath } from './resource-path.js';
 import { applyRuntimeLogChange } from './runtime-log-snapshot.js';
@@ -8,6 +9,8 @@ if (!parentPort) throw new Error('Rel.AI service process requires an Electron ut
 
 const LISTEN_TIMEOUT_MS = 10_000;
 const SHUTDOWN_CLEANUP_TIMEOUT_MS = 5_000;
+const PROJECT_FOLDER_STATES = new Set(['opened', 'notFound', 'unavailable', 'unsupported']);
+const PROJECT_ACCESS_STATES = new Set(['on', 'off', 'missing', 'unavailable', 'unsupported']);
 
 let httpModulePromise = null;
 let toolActivityPromise = null;
@@ -31,6 +34,9 @@ let desktopContext = {
 };
 let nativeRequestSequence = 0;
 const pendingNativeRequests = new Map();
+let projectFolderOpening = false;
+let projectAccessPending = null;
+const projectOperations = new Set();
 const runtimeLogListeners = new Set();
 const desktopStatusListeners = new Set();
 
@@ -129,8 +135,8 @@ async function startService(payload = {}) {
       exitOnError: false,
       writeProfile: false,
       pickFolder: () => callNative('pickFolder'),
-      getProjectFileAccess: () => callNative('projectFileAccess'),
-      openProjectFolder: alias => callNative('openProjectFolder', { alias }),
+      getProjectFileAccess: readProjectFileAccess,
+      openProjectFolder,
       getBrowserPreview: () => callNative('browserPreview'),
       getTaskActivity: () => toolActivity.getToolActivity(),
       getDesktopStatus: () => desktopContext.status,
@@ -169,12 +175,84 @@ async function startService(payload = {}) {
   }
 }
 
+function runFile(file, args, options) {
+  const controller = new AbortController();
+  projectOperations.add(controller);
+  return new Promise((resolve, reject) => {
+    execFile(file, args, { ...options, signal: controller.signal }, (error, stdout, stderr) => {
+      projectOperations.delete(controller);
+      if (error) reject(error);
+      else resolve({ stdout, stderr });
+    });
+  });
+}
+
+function cancelProjectOperations() {
+  for (const controller of projectOperations) controller.abort();
+  projectOperations.clear();
+}
+
+async function runProjectBackend(args, graphical = false) {
+  const configPath = String(process.env.REL_AI_MCP_CONFIG || '');
+  if (!path.isAbsolute(configPath)) throw new Error('Desktop service config path must be absolute.');
+  const executable = resolveResourcePath(path.join(
+    'bin', 'relai-native', 'desktop-backend', process.platform === 'win32' ? 'relai-mcp.exe' : 'relai-mcp'
+  ));
+  const env = { REL_AI_MCP_CONFIG: configPath };
+  const keys = ['HOME', 'USERPROFILE', 'SystemRoot', 'WINDIR', 'LOCALAPPDATA', 'APPDATA'];
+  if (graphical) keys.push(
+    'DISPLAY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME',
+    'XDG_CONFIG_DIRS', 'XDG_DATA_DIRS', 'DBUS_SESSION_BUS_ADDRESS'
+  );
+  for (const key of keys) if (process.env[key]) env[key] = process.env[key];
+  const { stdout } = await runFile(executable, args, {
+    cwd: path.dirname(executable),
+    env,
+    shell: false,
+    windowsHide: true,
+    timeout: 8_000,
+    maxBuffer: 1_024,
+    encoding: 'utf8',
+    killSignal: 'SIGKILL'
+  });
+  return stdout;
+}
+
+async function openProjectFolder(alias) {
+  if (typeof alias !== 'string' || !alias.length || alias.length > 80 || /[^A-Za-z0-9._-]/.test(alias)) {
+    return { state: 'notFound' };
+  }
+  if (projectFolderOpening) return { state: 'unavailable' };
+  projectFolderOpening = true;
+  try {
+    const reply = JSON.parse(await runProjectBackend(['--desktop-open-project', alias], true));
+    if (reply && Object.keys(reply).length === 1 && PROJECT_FOLDER_STATES.has(reply.state)) return { state: reply.state };
+  } catch { /* Rust is the only behavior owner; never retry or fall back in JS. */ }
+  finally { projectFolderOpening = false; }
+  return { state: 'unavailable' };
+}
+
+function readProjectFileAccess() {
+  projectAccessPending ??= runProjectBackend(['--desktop-project-file-access'])
+    .then(stdout => {
+      const reply = JSON.parse(stdout);
+      if (!reply || Object.keys(reply).length !== 1 || !PROJECT_ACCESS_STATES.has(reply.state)) {
+        throw new Error('Invalid saved file access.');
+      }
+      return { state: reply.state };
+    })
+    .catch(() => ({ state: 'unavailable' }))
+    .finally(() => { projectAccessPending = null; });
+  return projectAccessPending;
+}
+
 async function closeHttpServer(server) {
   const runtime = await importResourceModule('src/http/close-server.js');
   return runtime.closeHttpServer(server);
 }
 
 async function stopService() {
+  cancelProjectOperations();
   for (const request of pendingNativeRequests.values()) request.cancel('Rel.AI service is stopping.');
   const ownedServer = httpServer;
   httpServer = null;
