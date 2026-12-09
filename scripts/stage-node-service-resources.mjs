@@ -264,7 +264,11 @@ async function main() {
   const { platform, arch, destination } = parseArgs();
   if (existsSync(destination) && readdirSync(destination).length) fail(`destination must be absent or empty: ${destination}`);
   await mkdir(destination, { recursive: true });
-  const node = join(destination, manifest.nodeExecutable);
+  // Keep the manifest's cross-platform logical path while preserving the
+  // native Windows executable suffix in the installed tree.  The desktop
+  // runtime owns resources/node-runtime/node.exe, never a PATH lookup.
+  const nodeExecutable = platform === 'win32' ? `${manifest.nodeExecutable}.exe` : manifest.nodeExecutable;
+  const node = join(destination, nodeExecutable);
   const nodeReceipt = await stagePinnedNode(node, platform, arch, {
     licenseDestination: join(destination, manifest.nodeLicense)
   });
@@ -306,7 +310,7 @@ async function main() {
     packageIdentity: manifest.packageIdentity,
     platform,
     arch,
-    node: { path: manifest.nodeExecutable, license: manifest.nodeLicense, version: nodeReceipt.nodeVersion, archive: nodeReceipt.archive, archiveSha256: nodeReceipt.archiveSha256 },
+    node: { path: nodeExecutable, license: manifest.nodeLicense, version: nodeReceipt.nodeVersion, archive: nodeReceipt.archive, archiveSha256: nodeReceipt.archiveSha256 },
     serviceEntry: manifest.serviceEntry,
     dependencyLock: { path: manifest.dependencyLock, sha256: sha256(lockPath) },
     sourceManifestSha256: sha256(join(root, 'vendor/node-runtime/service-resources.json')),

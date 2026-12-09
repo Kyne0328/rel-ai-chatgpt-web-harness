@@ -19,6 +19,8 @@ $paths = @{
     'geist-mono-LICENSE.txt' = (Join-Path $assets 'geist-mono-LICENSE.txt')
 }
 $installer = Join-Path $Work 'Rel.AI-MCP-Native-Cutover-Setup-x64.exe'
+$resourceStage = Join-Path $Work 'resource-stage'
+$servicePort = 3333
 
 function Get-Sha([string] $Path) {
     (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -80,14 +82,27 @@ function Test-VisibleName($Window, [string] $Label) {
     return $false
 }
 
-function Assert-UninstallerRefusesJunction([string] $Install, [string] $Fixture) {
-    $owned = Join-Path $Install 'mcp'
-    $moved = Join-Path $Install 'mcp-test-held'
+function Assert-UninstallerRefusesJunction([string] $Install, [string] $Fixture, [string] $Relative = 'mcp') {
+    $owned = Join-Path $Install $Relative
+    $moved = Join-Path $Install ($Relative + '-test-held')
     $outside = Join-Path $Fixture 'uninstall-boundary'
     [IO.Directory]::CreateDirectory($outside) | Out-Null
-    $sentinel = Join-Path $outside 'relai-mcp.exe'
+    $sentinel = Join-Path $outside (($Relative -replace '\\', '-') + '-sentinel.txt')
     [IO.File]::WriteAllText($sentinel, 'synthetic outside payload must survive')
     $hash = Get-Sha $sentinel
+    $protected = @(
+        'relai-desktop.exe',
+        'mcp\relai-mcp.exe',
+        'resources\node-runtime\node.exe',
+        'resources\bin\rel-ai-mcp-http.js'
+    )
+    $protectedHashes = @{}
+    foreach ($relativeFile in $protected) {
+        $path = Join-Path $Install $relativeFile
+        if (Test-Path -LiteralPath $path -PathType Leaf) {
+            $protectedHashes[$relativeFile] = Get-Sha $path
+        }
+    }
     [IO.Directory]::Move($owned, $moved)
     try {
         New-Item -ItemType Junction -Path $owned -Value $outside | Out-Null
@@ -97,10 +112,23 @@ function Assert-UninstallerRefusesJunction([string] $Install, [string] $Fixture)
         # NSIS _?= is deliberately last and unquoted. The direct process
         # exposes .onInit's refusal rather than the normal relaunch stub.
         Invoke-InstallerProcess (Join-Path $Install 'Uninstall.exe') 7 ('/S _?=' + $Install)
+        foreach ($relativeFile in $protectedHashes.Keys) {
+            $insideMoved = $relativeFile -eq $Relative -or
+                [string]::StartsWith($relativeFile, $Relative + '\', [StringComparison]::OrdinalIgnoreCase)
+            if ($insideMoved) {
+                $checkPath = Join-Path $moved $relativeFile.Substring($Relative.Length).TrimStart([char[]]'\/')
+            } else {
+                $checkPath = Join-Path $Install $relativeFile
+            }
+            if (-not (Test-Path -LiteralPath $checkPath -PathType Leaf) -or
+                (Get-Sha $checkPath) -ne $protectedHashes[$relativeFile]) {
+                throw "Candidate uninstaller changed a protected binary while refusing junction: $relativeFile"
+            }
+        }
         if ((Get-Sha $sentinel) -ne $hash -or -not (Test-Path -LiteralPath $key)) {
             throw 'Candidate uninstaller crossed the synthetic junction boundary.'
         }
-        Write-Host 'RELAI_WINDOWS_CANDIDATE_UNINSTALL_JUNCTION_REFUSED'
+        Write-Host "RELAI_WINDOWS_CANDIDATE_UNINSTALL_JUNCTION_REFUSED=$Relative"
     } finally {
         $linkItem = Get-Item -LiteralPath $owned -Force -ErrorAction SilentlyContinue
         if ($linkItem -and ($linkItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
@@ -130,6 +158,181 @@ function Get-RegistrationState {
     $settings | ConvertTo-Json -Compress
 }
 
+function Get-NodeCommand {
+    $command = Get-Command node.exe -CommandType Application -ErrorAction Stop
+    if (-not $command.Path) { throw 'The pinned workflow Node executable was not found.' }
+    return $command.Path
+}
+
+function Verify-ResourceStage([string] $Stage) {
+    if (-not (Test-Path -LiteralPath $Stage -PathType Container)) {
+        throw 'The staged Windows service resource root is missing.'
+    }
+    $node = Get-NodeCommand
+    $verifier = Join-Path $root 'scripts/verify-node-service-resources.mjs'
+    & $node $verifier --root $Stage --platform win32 --arch x64
+    if ($LASTEXITCODE -ne 0) { throw "Windows service resource verification exited $LASTEXITCODE." }
+}
+
+function Stage-ResourcePayload([string] $Stage) {
+    if (Test-Path -LiteralPath $Stage) { throw 'Use a fresh Windows resource staging directory.' }
+    $node = Get-NodeCommand
+    $stager = Join-Path $root 'scripts/stage-node-service-resources.mjs'
+    & $node $stager --destination $Stage --platform win32 --arch x64
+    if ($LASTEXITCODE -ne 0) { throw "Windows service resource staging exited $LASTEXITCODE." }
+    Verify-ResourceStage $Stage
+}
+
+function Add-StagedResourceFiles([hashtable] $Table, [string] $Stage) {
+    Verify-ResourceStage $Stage
+    foreach ($file in @(Get-ChildItem -LiteralPath $Stage -Recurse -File -Force)) {
+        if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw 'The staged Windows resource payload contains a reparse point.'
+        }
+        $relative = $file.FullName.Substring($Stage.Length).TrimStart([char[]]'\/') -replace '/', '\'
+        $key = "resources\$relative"
+        if ($Table.ContainsKey($key)) { throw "Duplicate staged Windows resource path: $key" }
+        $Table[$key] = $file.FullName
+    }
+}
+
+function Get-InstalledServiceChild([int] $ParentId, [string] $NodePath, [string] $EntryPath) {
+    $children = @(Get-CimInstance -ClassName Win32_Process -Filter "ParentProcessId = $ParentId" -ErrorAction Stop |
+        Where-Object {
+            [string]::Equals([string]$_.ExecutablePath, $NodePath, [StringComparison]::OrdinalIgnoreCase)
+        })
+    if ($children.Count -ne 1) {
+        throw "The installed desktop must own exactly one bundled Node service child; observed $($children.Count)."
+    }
+    $commandLine = [string]$children[0].CommandLine
+    if ([string]::IsNullOrWhiteSpace($commandLine) -or
+        $commandLine.IndexOf($EntryPath, [StringComparison]::OrdinalIgnoreCase) -lt 0) {
+        throw 'The app-owned Node child did not launch the packaged HTTP CLI entry.'
+    }
+    if ($commandLine -match '(?i)(^|\s)--allow-no-auth(?:\s|$)') {
+        throw 'The app-owned HTTP service was launched with authentication disabled.'
+    }
+    return $children[0]
+}
+
+function Invoke-LocalServiceRequest([string] $Method, [string] $Route, [string] $Token = $null, [string] $Body = $null) {
+    $headers = @{ Accept = 'application/json, text/event-stream' }
+    if ($null -ne $Token -and $Token.Length -gt 0) { $headers.Authorization = "Bearer $Token" }
+    $parameters = @{
+        Uri = "http://127.0.0.1:$servicePort$Route"
+        Method = $Method
+        Headers = $headers
+        UseBasicParsing = $true
+        TimeoutSec = 5
+        ErrorAction = 'Stop'
+    }
+    if (-not [string]::IsNullOrEmpty($Body)) {
+        $parameters.Body = $Body
+        $parameters.ContentType = 'application/json'
+        $headers['MCP-Method'] = 'server/discover'
+        $headers['MCP-Protocol-Version'] = '2026-07-28'
+    }
+    try {
+        $response = Invoke-WebRequest @parameters
+        return [PSCustomObject]@{ Status = [int]$response.StatusCode; Body = [string]$response.Content }
+    } catch {
+        $webResponse = $_.Exception.Response
+        if ($null -eq $webResponse) { throw "Local service request failed: $Method $Route" }
+        $stream = $webResponse.GetResponseStream()
+        $reader = [IO.StreamReader]::new($stream)
+        try { $bodyText = $reader.ReadToEnd() } finally {
+            $reader.Dispose()
+            $stream.Dispose()
+        }
+        return [PSCustomObject]@{ Status = [int]$webResponse.StatusCode; Body = $bodyText }
+    }
+}
+
+function Convert-McpResponse([string] $Body) {
+    $text = $Body.Trim()
+    $dataLines = @($text -split "`r?`n" | Where-Object { $_ -match '^data:\s*' })
+    if ($dataLines.Count -gt 0) {
+        if ($dataLines.Count -ne 1) { throw 'The installed MCP response contained multiple data records.' }
+        $text = $dataLines[0].Substring(5).Trim()
+    }
+    if ([string]::IsNullOrWhiteSpace($text)) { throw 'The installed MCP response was empty.' }
+    return $text | ConvertFrom-Json
+}
+
+function Assert-InstalledNodePty([string] $NodePath, [string] $Resources) {
+    $package = Join-Path $Resources 'node_modules/node-pty'
+    if (-not (Test-Path -LiteralPath $package -PathType Container)) {
+        throw 'The installed node-pty package is missing from the app-private resource closure.'
+    }
+    $artifact = Join-Path $package 'prebuilds/win32-x64/pty.node'
+    if (-not (Test-Path -LiteralPath $artifact -PathType Leaf)) {
+        throw 'The installed node-pty Windows x64 native artifact is missing.'
+    }
+    # Invoke the exact bundled Node executable, not the workflow Node or PATH,
+    # and load the staged native addon through its absolute package directory.
+    $probe = "const p=require(process.argv[1]);if(typeof p.spawn !== 'function')process.exit(1);"
+    Push-Location $Resources
+    try {
+        & $NodePath '-e' $probe $package *> $null
+        if ($LASTEXITCODE -ne 0) { throw 'The exact bundled Node runtime could not load the staged node-pty addon.' }
+    } finally { Pop-Location }
+    Write-Host 'RELAI_WINDOWS_INSTALLED_NODE_PTY=loaded-by-bundled-node'
+}
+
+function Test-LocalPortClosed([int] $Port) {
+    $client = [Net.Sockets.TcpClient]::new()
+    try {
+        $client.Connect('127.0.0.1', $Port)
+        return -not $client.Connected
+    } catch [Net.Sockets.SocketException] {
+        if ($_.Exception.SocketErrorCode -eq [Net.Sockets.SocketError]::ConnectionRefused) { return $true }
+        throw
+    } finally { $client.Dispose() }
+}
+
+function Wait-InstalledServiceStopped([int] $ParentId, [string] $NodePath) {
+    $deadline = [Diagnostics.Stopwatch]::StartNew()
+    while ($deadline.Elapsed.TotalSeconds -lt 15) {
+        $children = @(Get-CimInstance -ClassName Win32_Process -Filter "ParentProcessId = $ParentId" -ErrorAction SilentlyContinue |
+            Where-Object {
+                [string]::Equals([string]$_.ExecutablePath, $NodePath, [StringComparison]::OrdinalIgnoreCase)
+            })
+        if ($children.Count -eq 0 -and (Test-LocalPortClosed $servicePort)) {
+            Write-Host 'RELAI_WINDOWS_INSTALLED_NATIVE_SERVICE_DRAIN=child-gone port-released'
+            return
+        }
+        Start-Sleep -Milliseconds 200
+    }
+    throw 'The normal desktop close did not release its app-owned Node child and loopback listener.'
+}
+
+function Assert-InstalledNativeService([int] $ParentId, [string] $NodePath, [string] $EntryPath, [string] $Token) {
+    $child = Get-InstalledServiceChild $ParentId $NodePath $EntryPath
+    $health = Invoke-LocalServiceRequest 'GET' '/health'
+    $healthJson = $health.Body | ConvertFrom-Json
+    if ($health.Status -ne 200 -or $healthJson.auth -ne 'bearer') {
+        throw 'The app-owned installed service did not report bearer-authenticated health.'
+    }
+    $discovery = @{
+        jsonrpc = '2.0'
+        id = 1
+        method = 'server/discover'
+        params = @{ _meta = @{
+            'io.modelcontextprotocol/protocolVersion' = '2026-07-28'
+            'io.modelcontextprotocol/clientInfo' = @{ name = 'native-installed-windows-fixture'; version = '1.0.0' }
+            'io.modelcontextprotocol/clientCapabilities' = @{}
+        } }
+    } | ConvertTo-Json -Depth 10 -Compress
+    $denied = Invoke-LocalServiceRequest 'POST' '/mcp' $null $discovery
+    if ($denied.Status -ne 401) { throw 'The installed service accepted an unauthenticated MCP request.' }
+    $authorized = Invoke-LocalServiceRequest 'POST' '/mcp' $Token $discovery
+    $response = Convert-McpResponse $authorized.Body
+    if ($authorized.Status -ne 200 -or $response.id -ne 1 -or $null -eq $response.result.capabilities.tools) {
+        throw 'The installed service did not complete the authorized server/discover request.'
+    }
+    Write-Host "RELAI_WINDOWS_INSTALLED_NATIVE_SERVICE=owned-node child=$($child.ProcessId) bearer-required mcp-discover"
+}
+
 Assert-CleanX64Binary $Binary
 Assert-CleanX64Binary $McpBinary
 $appConfig = Get-Content -LiteralPath (Join-Path $root 'crates/relai-desktop/tauri.conf.json') -Raw | ConvertFrom-Json
@@ -137,10 +340,82 @@ $version = $appConfig.version
 if ($appConfig.identifier -ne 'com.relai.mcp') { throw 'Unexpected native app identifier.' }
 if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Unexpected native app package version.' }
 
+function Convert-ToNsisPath([string] $Relative) {
+    ($Relative -replace '/', '\').Replace('$', '$$').Replace('"', '$\"')
+}
+
+function Write-ResourceCleanupInclude([string] $Stage, [string] $Output) {
+    # The stager's receipt is the ownership boundary.  Do not turn an
+    # incidental file found in the staging directory into an uninstall
+    # instruction.  Verify-ResourceStage has already checked that this
+    # receipt is complete and that every listed path is a regular file.
+    $receiptPath = Join-Path $Stage 'relai-service-runtime.json'
+    if (-not (Test-Path -LiteralPath $receiptPath -PathType Leaf)) {
+        throw 'The staged Windows service resource receipt is missing.'
+    }
+    $receipt = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json
+    $files = @($receipt.files | ForEach-Object { [string]$_.path }) + 'relai-service-runtime.json'
+    if ($files.Count -eq 0) { throw 'The staged Windows service resource receipt has no files.' }
+    $directorySet = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    [void]$directorySet.Add('')
+    foreach ($relativeFile in $files) {
+        $normalized = ($relativeFile -replace '/', '\').TrimStart([char[]]'\/')
+        $parts = $normalized -split '\\'
+        for ($index = 0; $index -lt ($parts.Count - 1); $index++) {
+            [void]$directorySet.Add(($parts[0..$index] -join '\'))
+        }
+    }
+    $directoryRows = @($directorySet | ForEach-Object {
+        $relative = [string]$_
+        $full = if ($relative) { Join-Path $Stage $relative } else { $Stage }
+        $item = Get-Item -LiteralPath $full -Force -ErrorAction Stop
+        if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "The staged cleanup directory is not a regular directory: $relative"
+        }
+        $depth = 0
+        if ($relative) { $depth = ($relative -split '\\').Count }
+        [PSCustomObject]@{ Relative = $relative; Depth = $depth }
+    } | Sort-Object -Property Depth, Relative)
+    $fileRows = @($files | Sort-Object)
+    $lines = [Collections.Generic.List[string]]::new()
+    $lines.Add('; Generated from the verified Windows service resource receipt. Do not edit.')
+    $lines.Add('!macro RemoveNativeResources')
+    # Pin every receipt-owned directory top-down before deleting any file.
+    # The NSIS stack retains each handle, so an ancestor cannot be renamed or
+    # replaced with a junction while the receipt-owned files are removed.
+    foreach ($row in $directoryRows) {
+        $relative = if ($row.Relative) { '\' + (Convert-ToNsisPath $row.Relative) } else { '' }
+        # NSIS exposes only $R0..$R9.  $R8/$R9 are held for the install root
+        # and MCP directory, so reuse the uninstaller's free $R7 slot here.
+        $lines.Add("  !insertmacro PinUninstallDirectory `\"`$INSTDIR\resources$relative`\" `\"`$R7`\"")
+        $lines.Add('  Push $R7')
+    }
+    foreach ($file in $fileRows) {
+        $relative = Convert-ToNsisPath $file
+        $lines.Add("  Delete `\"`$INSTDIR\resources\$relative`\"")
+    }
+    # Pop in the exact reverse of the top-down preflight.  Close only the
+    # directory being removed, then use non-recursive RMDir; all ancestors
+    # remain pinned until their own reverse-order turn.
+    for ($index = $directoryRows.Count - 1; $index -ge 0; $index--) {
+        $row = $directoryRows[$index]
+        $relative = if ($row.Relative) { '\' + (Convert-ToNsisPath $row.Relative) } else { '' }
+        $lines.Add('  Pop $R7')
+        $lines.Add("  System::Call 'kernel32::CloseHandle(p `$R7)'")
+        $lines.Add("  RMDir `\"`$INSTDIR\resources$relative`\"")
+    }
+    $lines.Add('!macroend')
+    [IO.File]::WriteAllLines($Output, $lines)
+}
+
 if ($Mode -eq 'Package') {
     if (Test-Path -LiteralPath $Work) { throw 'Use a fresh output directory.' }
     $payload = Join-Path $Work 'payload'
     [IO.Directory]::CreateDirectory($payload) | Out-Null
+    Stage-ResourcePayload $resourceStage
+    Add-StagedResourceFiles $paths $resourceStage
+    $cleanupInclude = Join-Path $Work 'resources-cleanup.nsh'
+    Write-ResourceCleanupInclude $resourceStage $cleanupInclude
     foreach ($entry in $paths.GetEnumerator()) {
         $destination = Join-Path $payload $entry.Key
         [IO.Directory]::CreateDirectory((Split-Path $destination -Parent)) | Out-Null
@@ -149,7 +424,7 @@ if ($Mode -eq 'Package') {
     Copy-Item -LiteralPath (Join-Path $assets 'favicon.ico') -Destination $payload
     $nsis = Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'NSIS/makensis.exe'
     $recipe = Join-Path $root 'crates/relai-desktop/packaging/windows/candidate.nsi'
-    & $nsis '/WX' '/V3' "/DPAYLOAD_DIR=$payload" "/DAPP_VERSION=$version" "/DCANDIDATE_EXE=$installer" $recipe
+    & $nsis '/WX' '/V3' "/DPAYLOAD_DIR=$payload" "/DAPP_VERSION=$version" "/DCANDIDATE_EXE=$installer" "/DRESOURCE_CLEANUP=$cleanupInclude" $recipe
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $installer -PathType Leaf)) {
         throw 'NSIS did not produce the branch-only installer.'
     }
@@ -211,6 +486,7 @@ if ($recorded.Count -ne 3 -or $recorded[0] -ne (Get-Sha $Binary) -or
     $recorded[1] -ne (Get-Sha $McpBinary) -or $recorded[2] -ne (Get-Sha $installer)) {
     throw 'Installer or input executable changed after package verification.'
 }
+Add-StagedResourceFiles $paths $resourceStage
 Assert-Evergreen
 $localAppData = [Environment]::GetFolderPath('LocalApplicationData')
 $install = Join-Path $localAppData $name
@@ -242,6 +518,8 @@ $homeDir = Join-Path $Work ('profile-' + [Guid]::NewGuid().ToString('N'))
 $state = Join-Path $homeDir 'state'
 $project = Join-Path $homeDir 'project'
 $config = Join-Path $state 'config.json'
+$envFile = Join-Path $state '.env'
+$connectionProfile = Join-Path $state 'connection.json'
 New-Item -ItemType Directory -Path $homeDir | Out-Null
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 try {
@@ -258,13 +536,21 @@ try {
     $workspaceEntries[$workspaceAlias] = @{ path = $project }
     $fixture = @{ version = 7; workspaces = $workspaceEntries } | ConvertTo-Json -Depth 5 -Compress
     [IO.File]::WriteAllText($config, $fixture, [Text.UTF8Encoding]::new($false))
-    foreach ($file in @($state, $config)) {
+    $tokenBytes = New-Object byte[] 32
+    $random = [Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $random.GetBytes($tokenBytes) } finally { $random.Dispose() }
+    $token = [BitConverter]::ToString($tokenBytes).Replace('-', '').ToLowerInvariant()
+    [IO.File]::WriteAllText($envFile, "REL_AI_MCP_TOKEN=$token`r`nREL_AI_MCP_LOCAL_ONLY=1`r`n", [Text.UTF8Encoding]::new($false))
+    foreach ($file in @($state, $config, $envFile)) {
         $acl = Get-Acl -LiteralPath $file
         $acl.SetOwner($owner)
         Set-Acl -LiteralPath $file -AclObject $acl
     }
 } finally { $identity.Dispose() }
 $configHash = Get-Sha $config
+$envHash = Get-Sha $envFile
+$connectionProfileExisted = Test-Path -LiteralPath $connectionProfile -PathType Leaf
+$connectionProfileHash = if ($connectionProfileExisted) { Get-Sha $connectionProfile } else { $null }
 $mcpCwd = Join-Path $homeDir 'mcp-cwd'
 $grantedFile = Join-Path $project 'owned.txt'
 $decoyFile = Join-Path $mcpCwd 'owned.txt'
@@ -403,23 +689,28 @@ public static class RelaiInstalledWindow {
 Invoke-InstallerProcess $installer
 $verificationFailure = $null
 try {
-    $installedNames = @(Get-ChildItem -LiteralPath $install -Force | ForEach-Object {
-        if ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+    $rootItems = @(Get-ChildItem -LiteralPath $install -Force)
+    $expectedRootFiles = @($paths.Keys | Where-Object { $_ -notmatch '\\' } | ForEach-Object { $_ }) + 'Uninstall.exe'
+    $expectedRootDirectories = @('mcp', 'resources')
+    foreach ($item in $rootItems) {
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
             throw 'Unexpected reparse point in installed package.'
         }
-        if ($_.PSIsContainer) {
-            if ($_.Name -cne 'mcp') { throw 'Unexpected directory in installed package.' }
-            Get-ChildItem -LiteralPath $_.FullName -Force | ForEach-Object {
-                if ($_.PSIsContainer -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-                    throw 'Unexpected nested directory or reparse point in the installed MCP payload.'
-                }
-                'mcp\' + $_.Name
-            }
-        } else {
-            $_.Name
+        if ($item.PSIsContainer) {
+            if ($item.Name -cnotin $expectedRootDirectories) { throw 'Unexpected directory in installed package.' }
+        } elseif ($item.Name -cnotin $expectedRootFiles) {
+            throw 'Unexpected file in installed package.'
         }
+    }
+    foreach ($directory in @(Get-ChildItem -LiteralPath $install -Recurse -Directory -Force)) {
+        if ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw 'Unexpected reparse point in installed package subtree.'
+        }
+    }
+    $installedFiles = @(Get-ChildItem -LiteralPath $install -Recurse -File -Force | ForEach-Object {
+        ($_.FullName.Substring($install.Length).TrimStart([char[]]'\/') -replace '/', '\')
     })
-    if (Compare-Object -CaseSensitive ($installedNames | Sort-Object) ((@($paths.Keys) + 'Uninstall.exe') | Sort-Object)) {
+    if (Compare-Object -CaseSensitive ($installedFiles | Sort-Object) ((@($paths.Keys) + 'Uninstall.exe') | Sort-Object)) {
         throw 'Installed Windows payload contains unexpected files.'
     }
     foreach ($entry in $paths.GetEnumerator()) {
@@ -427,6 +718,15 @@ try {
             throw "Installed bytes did not match: $($entry.Key)."
         }
     }
+    $exactNode = Join-Path $install 'resources/node-runtime/node.exe'
+    $exactEntry = Join-Path $install 'resources/bin/rel-ai-mcp-http.js'
+    if (-not (Test-Path -LiteralPath $exactNode -PathType Leaf) -or
+        -not (Test-Path -LiteralPath $exactEntry -PathType Leaf)) {
+        throw 'Installed native service is not at the fixed app-private resource paths.'
+    }
+    Write-Host "RELAI_WINDOWS_INSTALLED_NODE_RUNTIME=$((Get-Sha $exactNode))"
+    Write-Host "RELAI_WINDOWS_INSTALLED_HTTP_ENTRY=$((Get-Sha $exactEntry))"
+    Assert-InstalledNodePty $exactNode (Join-Path $install 'resources')
     $shortcutMaker = New-Object -ComObject WScript.Shell
     $shortcut = $shortcutMaker.CreateShortcut($link)
     if (-not (Test-Path -LiteralPath $link) -or $shortcut.TargetPath -ne $exactExe) {
@@ -471,6 +771,9 @@ try {
     # Microsoft supports enabling accessibility directly when there is no
     # screen reader in the hosted session. This is a test-process-only flag.
     $launch.EnvironmentVariables['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = '--force-renderer-accessibility'
+    if (-not (Test-LocalPortClosed $servicePort)) {
+        throw "The disposable runner already has a listener on the native service port $servicePort."
+    }
     $process = [Diagnostics.Process]::Start($launch)
     try {
         $labels = @('Projects', 'Configuration is healthy.', '1 configured project', $workspaceAlias)
@@ -511,17 +814,27 @@ try {
             throw "The installed WebView2 profile exists, but UI Automation did not see the expected labels (owned window observed: $observedWindow; missing: $($missing -join ', '))."
         }
         Write-Host 'RELAI_WINDOWS_INSTALLED_UI_LABELS_VERIFIED=healthy projects=1'
+        Assert-InstalledNativeService $process.Id $exactNode $exactEntry $token
         Assert-InstalledDuplicateActivation $process $verifiedHandle $launch $homeDir $labels
         if (-not $process.CloseMainWindow() -or -not $process.WaitForExit(15000) -or $process.ExitCode -ne 0) {
             throw 'Installed app did not close normally through its Windows window.'
         }
+        Wait-InstalledServiceStopped $process.Id $exactNode
         if ((Get-Sha $config) -ne $configHash) { throw 'Installed app changed a read-only fixture.' }
+        if ((Get-Sha $envFile) -ne $envHash) { throw 'Installed app changed the synthetic service credentials fixture.' }
+        $connectionProfileNowExists = Test-Path -LiteralPath $connectionProfile -PathType Leaf
+        if ($connectionProfileNowExists -ne $connectionProfileExisted -or
+            ($connectionProfileNowExists -and (Get-Sha $connectionProfile) -ne $connectionProfileHash)) {
+            throw 'Installed app changed the synthetic connector profile fixture.'
+        }
         Write-Host 'RELAI_WINDOWS_INSTALLED_NATIVE_UI=healthy projects=1 exit=0'
     } finally {
         if (-not $process.HasExited) { $process.Kill(); $process.WaitForExit() }
         $process.Dispose()
     }
-    Assert-UninstallerRefusesJunction $install $homeDir
+    Assert-UninstallerRefusesJunction $install $homeDir 'mcp'
+    Assert-UninstallerRefusesJunction $install $homeDir 'resources'
+    Assert-UninstallerRefusesJunction $install $homeDir 'resources\node_modules\node-pty'
     if ($null -ne $mcpFailure) { throw $mcpFailure }
 } catch {
     # Still prove normal cleanup; any prior installed check stays a CI failure.

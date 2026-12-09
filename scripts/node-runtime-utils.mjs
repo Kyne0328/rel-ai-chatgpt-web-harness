@@ -69,7 +69,27 @@ async function ensureArchive(platform, arch) {
 function extractArchive(archive, destination) {
   mkdirSync(destination, { recursive: true });
   if (archive.endsWith('.zip')) {
-    execFileSync('unzip', ['-q', archive, '-d', destination], { stdio: 'inherit' });
+    if (process.platform === 'win32') {
+      // The hosted Windows image provides tar.exe, but keep a PowerShell
+      // fallback so staging does not depend on an ambient Unix unzip binary.
+      try {
+        execFileSync('tar.exe', ['-xf', archive, '-C', destination], { stdio: 'inherit' });
+      } catch {
+        execFileSync('powershell.exe', [
+          '-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
+          '$ErrorActionPreference = "Stop"; Expand-Archive -LiteralPath $env:RELAI_NODE_ARCHIVE_PATH -DestinationPath $env:RELAI_NODE_DESTINATION_PATH -Force'
+        ], {
+          stdio: 'inherit',
+          env: {
+            ...process.env,
+            RELAI_NODE_ARCHIVE_PATH: archive,
+            RELAI_NODE_DESTINATION_PATH: destination
+          }
+        });
+      }
+    } else {
+      execFileSync('unzip', ['-q', archive, '-d', destination], { stdio: 'inherit' });
+    }
   } else {
     execFileSync('tar', ['-xf', archive, '-C', destination], { stdio: 'inherit' });
   }
@@ -106,8 +126,12 @@ function verifyStagedNode(path, platform, arch) {
     return { manifest: m, target: t, archive: archivePath(platform, arch) };
   })();
   if (!existsSync(path)) fail(`staged Node binary is missing: ${path}`);
-  if (platform !== 'win32' && (readFileSync(path).length === 0 || (readFileSync(path)[0] === 0))) {
+  const bytes = readFileSync(path);
+  if (bytes.length === 0 || bytes[0] === 0) {
     fail('staged Node binary is empty');
+  }
+  if (platform === 'win32' && (bytes[0] !== 0x4d || bytes[1] !== 0x5a)) {
+    fail('staged Windows Node binary is not a PE executable');
   }
   if (existsSync(archive) && sha256(archive) !== target.archiveSha256) {
     fail(`cached Node archive hash changed for ${target.archive}`);

@@ -77,9 +77,10 @@ async function verify(directory, platform, arch) {
     if (info.size !== item.bytes || sha256(path) !== item.sha256) fail(`staged resource hash mismatch: ${item.path}`);
     if (item.executable !== Boolean(info.mode & 0o111)) fail(`staged resource executable bit mismatch: ${item.path}`);
   }
-  const nodePath = join(directory, serviceManifest.nodeExecutable);
+  const nodeExecutable = platform === 'win32' ? `${serviceManifest.nodeExecutable}.exe` : serviceManifest.nodeExecutable;
+  const nodePath = join(directory, nodeExecutable);
   const nodeReceipt = verifyStagedNode(nodePath, platform, arch);
-  if (receipt.node.path !== serviceManifest.nodeExecutable || receipt.node.license !== serviceManifest.nodeLicense ||
+  if (receipt.node.path !== nodeExecutable || receipt.node.license !== serviceManifest.nodeLicense ||
       !existsSync(join(directory, serviceManifest.nodeLicense)) || receipt.node.version !== nodeReceipt.nodeVersion || receipt.node.archiveSha256 !== nodeReceipt.archiveSha256) {
     fail('pinned Node receipt does not match the runtime manifest');
   }

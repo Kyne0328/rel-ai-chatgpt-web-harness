@@ -1,9 +1,14 @@
 ; Branch-only native x64 payload. No elevation, signing, network, updater, or
-; production installer registration. Never recursively delete anything.
+; production installer registration. Never recursively delete anything. The
+; resource subtree is removed only after its exact install-root handle has
+; been pinned by the uninstaller.
 Unicode true
 RequestExecutionLevel user
 !include "LogicLib.nsh"
 !include "WordFunc.nsh"
+!ifndef RESOURCE_CLEANUP
+  !error "RESOURCE_CLEANUP must name the generated explicit resource cleanup include"
+!endif
 
 !define APP_NAME "Rel.AI MCP Native Cutover"
 !define APP_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\RelAIMcpNativeCutover"
@@ -74,6 +79,8 @@ Section "Native dashboard"
   File "${PAYLOAD_DIR}\geist-mono-LICENSE.txt"
   SetOutPath "$INSTDIR\mcp"
   File "${PAYLOAD_DIR}\mcp\relai-mcp.exe"
+  SetOutPath "$INSTDIR\resources"
+  File /r "${PAYLOAD_DIR}\resources\*"
   SetOutPath "$INSTDIR"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\${APP_NAME}.lnk" "$INSTDIR\relai-desktop.exe"
@@ -111,6 +118,10 @@ SectionEnd
   StrCpy ${HANDLE} $0
 !macroend
 
+; The verifier-generated include validates every staged directory before
+; deleting only receipt-owned files and removing directories bottom-up.
+!include "${RESOURCE_CLEANUP}"
+
 Function un.onInit
   SetShellVarContext current
   SetRegView 64
@@ -127,6 +138,9 @@ Function un.onInit
 FunctionEnd
 
 Section "Uninstall"
+  ; Validate and remove the receipt-owned resources first. Its generated
+  ; macro pins the complete directory chain before any file deletion.
+  !insertmacro RemoveNativeResources
   Delete "$SMPROGRAMS\${APP_NAME}.lnk"
   Delete "$INSTDIR\relai-desktop.exe"
   Delete "$INSTDIR\LICENSE"

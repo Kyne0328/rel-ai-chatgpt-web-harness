@@ -6,6 +6,7 @@ on:
     branches: [rust-port]
     paths:
       - '.github/workflows/rust-native-desktop-windows-package.yml'
+      - '.github/actions/work-history-toolchain/**'
       - 'crates/relai-desktop/**'
       - 'crates/relai-config-domain/**'
       - 'crates/relai-mcp/**'
@@ -14,6 +15,13 @@ on:
       - 'crates/relai-snapshot/**'
       - 'scripts/verify-installed-native-desktop-windows.ps1'
       - 'scripts/verify-installed-native-mcp-windows.ps1'
+      - 'scripts/stage-node-service-resources.mjs'
+      - 'scripts/verify-node-service-resources.mjs'
+      - 'scripts/node-runtime-utils.mjs'
+      - 'scripts/fetch-node-runtime.mjs'
+      - 'scripts/verify-node-runtime.mjs'
+      - 'vendor/node-runtime/**'
+      - 'crates/relai-desktop/packaging/windows/candidate.nsi'
       - 'scripts/prepare-native-dashboard.mjs'
       - 'scripts/dashboard-*.mjs'
       - 'scripts/generate-color-tokens.mjs'
@@ -44,6 +52,7 @@ jobs:
         with:
           node-version-file: .node-version
           cache: npm
+      - uses: ./.github/actions/work-history-toolchain
       - name: Install the pinned NSIS build tool
         shell: pwsh
         run: |
@@ -56,7 +65,7 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
           npm run build:frontend
           node scripts/prepare-native-dashboard.mjs
-          rustup toolchain install 1.95.0 --profile minimal
+          npm run build:desktop-runtime
           export CARGO_TARGET_DIR="$RUNNER_TEMP/relai-native-windows-package-target"
           cargo +1.95.0 build --locked --release --manifest-path crates/relai-desktop/Cargo.toml \
             --no-default-features --features custom-protocol

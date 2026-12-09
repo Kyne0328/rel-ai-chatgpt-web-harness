@@ -8,17 +8,24 @@
 
 use relai_config_domain::{ConfigLocation, lexical_absolute};
 use relai_mcp::desktop_service::{
-    LocalSetupFileIdentity, NodeServiceCommand, ServiceLaunchOptions, ServiceState, ServiceStatus,
+    NodeServiceCommand, ServiceLaunchOptions, ServiceState, ServiceStatus,
     ServiceStopResult, ServiceSupervisor,
 };
+#[cfg(target_os = "linux")]
+use relai_mcp::desktop_service::LocalSetupFileIdentity;
+#[cfg(target_os = "linux")]
 use serde_json::json;
-use std::fs::{self, File, OpenOptions};
+use std::fs;
+#[cfg(target_os = "linux")]
+use std::fs::{File, OpenOptions};
+#[cfg(target_os = "linux")]
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+#[cfg(target_os = "linux")]
 use std::time::{SystemTime, UNIX_EPOCH};
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
 const NODE_DIRECTORY: &str = "node-runtime";
@@ -67,6 +74,7 @@ pub fn trusted_resource_root(resource_root: &Path) -> Result<PathBuf, String> {
 /// default resource directory is not the package worker's `/usr/libexec`
 /// payload, so Linux deliberately uses the explicit packager root instead of
 /// guessing from `resource_dir()`.
+#[cfg(target_os = "linux")]
 pub fn installed_resource_root(resource_dir: &Path) -> Result<PathBuf, String> {
     #[cfg(target_os = "linux")]
     {
@@ -87,6 +95,34 @@ pub fn installed_resource_root(resource_dir: &Path) -> Result<PathBuf, String> {
     }
     #[cfg(not(target_os = "linux"))]
     trusted_resource_root(resource_dir)
+}
+
+/// The installed Windows executable owns the fixed NSIS sibling payload.
+#[cfg(windows)]
+pub fn windows_installed_resource_root() -> Result<PathBuf, String> {
+    let executable = std::env::current_exe()
+        .map_err(|_| "native HTTP service executable location is unavailable".to_owned())?;
+    windows_resource_root_for(&executable)
+}
+
+#[cfg(windows)]
+fn windows_resource_root_for(executable: &Path) -> Result<PathBuf, String> {
+    use std::os::windows::fs::MetadataExt;
+
+    const REPARSE_POINT: u32 = 0x400;
+    let install = executable
+        .parent()
+        .filter(|directory| directory.is_absolute())
+        .ok_or_else(|| "native HTTP service install location must be absolute".to_owned())?;
+    let root = trusted_resource_root(&install.join("resources"))?;
+    for directory in [install, root.as_path()] {
+        let metadata = fs::symlink_metadata(directory)
+            .map_err(|_| "native HTTP service install payload is missing".to_owned())?;
+        if !metadata.is_dir() || metadata.file_attributes() & REPARSE_POINT != 0 {
+            return Err("native HTTP service install payload is redirected".into());
+        }
+    }
+    Ok(root)
 }
 
 #[derive(Clone)]
@@ -229,6 +265,7 @@ impl NativeServiceOwner {
     /// this owner never deletes a file after the child hands it off without a
     /// separately verified ownership decision. A missing profile is reported
     /// honestly instead of being silently repaired on a later startup.
+    #[cfg(target_os = "linux")]
     pub fn initialize_local(&self, resources: &ServiceResources) -> Result<ServiceStatus, String> {
         if self.status().state != ServiceState::Stopped {
             return Err("native HTTP service is not in a stopped first-run state".into());
@@ -329,12 +366,14 @@ impl Drop for NativeServiceOwner {
 }
 
 #[derive(Debug)]
+#[cfg(target_os = "linux")]
 struct CreatedFile {
     device: u64,
     inode: u64,
     path: PathBuf,
 }
 
+#[cfg(target_os = "linux")]
 fn created_file_from_receipt(
     path: &Path,
     identity: &LocalSetupFileIdentity,
@@ -357,6 +396,7 @@ fn created_file_from_receipt(
     })
 }
 
+#[cfg(target_os = "linux")]
 fn verify_created_files(files: &[CreatedFile]) -> Result<(), String> {
     for file in files {
         let metadata = fs::symlink_metadata(&file.path)
@@ -372,6 +412,7 @@ fn verify_created_files(files: &[CreatedFile]) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 fn write_connection_profile(state_dir: &Path, config_path: &Path, port: u16) -> Result<(), String> {
     let directory = fs::symlink_metadata(state_dir)
         .map_err(|_| "native HTTP service state directory is unavailable".to_owned())?;
@@ -396,6 +437,7 @@ fn write_connection_profile(state_dir: &Path, config_path: &Path, port: u16) -> 
     create_exclusive_file(&target, &contents)
 }
 
+#[cfg(target_os = "linux")]
 fn create_exclusive_file(path: &Path, contents: &[u8]) -> Result<(), String> {
     let directory = path
         .parent()
@@ -463,6 +505,21 @@ mod tests {
     use std::ffi::OsString;
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_resource_root_is_only_the_executable_sibling() {
+        let directory = tempfile::tempdir().unwrap();
+        let executable = directory.path().join("relai-desktop.exe");
+        assert!(windows_resource_root_for(Path::new("relai-desktop.exe")).is_err());
+        assert!(windows_resource_root_for(&executable).is_err());
+        let resources = directory.path().join("resources");
+        fs::write(&resources, b"not a package directory").unwrap();
+        assert!(windows_resource_root_for(&executable).is_err());
+        fs::remove_file(&resources).unwrap();
+        fs::create_dir(&resources).unwrap();
+        assert_eq!(windows_resource_root_for(&executable).unwrap(), resources);
+    }
 
     #[test]
     fn exact_payload_is_required_without_path_fallback() {

@@ -210,6 +210,12 @@ impl ServiceSupervisor {
         }));
         let (ready_tx, ready_rx) = mpsc::channel();
         let mut launch = Command::new(&command.executable);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            launch.creation_flags(CREATE_NO_WINDOW);
+        }
         launch.arg(&command.entry).args(["--host", LOOPBACK_HOST]);
         if let Some(port) = options.port {
             launch.args(["--port", &port.to_string()]);

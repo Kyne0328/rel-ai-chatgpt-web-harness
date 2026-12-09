@@ -28,6 +28,12 @@ program.parse(process.argv);
 
 const parsed = program.opts();
 if (parsed.initializeLocal) {
+  // This bootstrap relies on Linux private file modes and directory syncing.
+  // Other packaged platforms can start with saved credentials, not create them here.
+  if (process.platform !== 'linux') {
+    console.error('[rel-ai-mcp-http] local setup is unavailable on this platform.');
+    process.exit(1);
+  }
   // First-run setup intentionally has no caller-supplied host, port, token,
   // auth bypass, or profile mode. The native owner supplies only the existing
   // absolute config/state environment and starts the normal service after the

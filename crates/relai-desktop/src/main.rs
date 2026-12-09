@@ -8,7 +8,7 @@ mod credential_fixture;
 mod git_status;
 #[cfg(all(windows, feature = "windows-primary-credential"))]
 mod primary_settings;
-#[cfg(target_os = "linux")]
+#[cfg(any(windows, target_os = "linux"))]
 mod service_runtime;
 #[cfg(any(windows, target_os = "linux"))]
 mod single_instance;
@@ -47,7 +47,7 @@ struct Backend {
     reading: Arc<Mutex<()>>,
     #[cfg(any(unix, windows))]
     embedded: Arc<EmbeddedBackend>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     service: Arc<service_runtime::NativeServiceOwner>,
     #[cfg(target_os = "linux")]
     service_resources: Option<service_runtime::ServiceResources>,
@@ -91,7 +91,7 @@ impl NativeConnectionServiceStatus {
 
 impl Backend {
     fn close(&self) {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             let stopped = self.service.stop();
             if !stopped.clean {
@@ -274,20 +274,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             #[cfg(all(any(unix, windows), not(feature = "desktop-smoke")))]
             let source = relai_config_domain::ConfigLocation::from_process().ok();
 
-            #[cfg(target_os = "linux")]
+            #[cfg(any(windows, target_os = "linux"))]
             let service = Arc::new(service_runtime::NativeServiceOwner::new());
             #[cfg(target_os = "linux")]
             let mut service_resources = None;
-            #[cfg(target_os = "linux")]
+            #[cfg(any(windows, target_os = "linux"))]
             if let Some(source) = source.as_ref() {
                 let require_installed_service =
                     !cfg!(debug_assertions) && !cfg!(feature = "desktop-smoke");
                 if require_installed_service {
+                    #[cfg(target_os = "linux")]
                     let resource_dir = app
                         .path()
                         .resource_dir()
                         .map_err(|error| std::io::Error::other(error.to_string()))?;
+                    #[cfg(target_os = "linux")]
                     let resource_root = service_runtime::installed_resource_root(&resource_dir)
+                        .map_err(std::io::Error::other)?;
+                    #[cfg(windows)]
+                    let resource_root = service_runtime::windows_installed_resource_root()
                         .map_err(std::io::Error::other)?;
                     let resources = service_runtime::ServiceResources::from_package(
                         &resource_root,
@@ -297,7 +302,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .ok_or_else(|| {
                         std::io::Error::other("native HTTP service package payload is unavailable")
                     })?;
-                    service_resources = Some(resources.clone());
+                    #[cfg(target_os = "linux")]
+                    {
+                        service_resources = Some(resources.clone());
+                    }
                     if resources
                         .authentication_configured()
                         .map_err(std::io::Error::other)?
@@ -319,7 +327,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 reading: Arc::default(),
                 #[cfg(any(unix, windows))]
                 embedded: Arc::new(EmbeddedBackend::start(source)),
-                #[cfg(target_os = "linux")]
+                #[cfg(any(windows, target_os = "linux"))]
                 service,
                 #[cfg(target_os = "linux")]
                 service_resources,
