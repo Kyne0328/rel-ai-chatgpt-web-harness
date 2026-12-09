@@ -1,18 +1,24 @@
 """Build or verify the branch-only, unsigned macOS native desktop candidate."""
 import argparse
 from contextlib import contextmanager
+import ctypes
+from http.client import HTTPConnection, HTTPException
 import hashlib
 import json
+import errno
 import os
 from pathlib import Path
 import platform
 import re
 import plistlib
 import runpy
+import secrets
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import time
 
 REPO = Path(__file__).resolve().parents[1]
 PACKAGING = REPO / "crates/relai-desktop/packaging/macos"
@@ -20,6 +26,12 @@ APP_BINARY = Path("Contents/MacOS/relai-desktop")
 MCP_BINARY = Path("Contents/Helpers/relai-mcp")
 ICON = Path("Contents/Resources/RelAI.icns")
 LEGAL = ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md")
+SERVICE_ROOT = Path("Contents/Resources/relai-service")
+SERVICE_RECEIPT = SERVICE_ROOT / "relai-service-runtime.json"
+SERVICE_PORT = 3333
+SERVICE_STAGER = REPO / "scripts/stage-node-service-resources.mjs"
+SERVICE_VERIFIER = REPO / "scripts/verify-node-service-resources.mjs"
+NODE_ARCHES = {"arm64": "arm64", "x86_64": "x64"}
 EXPECTED_FILES = {APP_BINARY, MCP_BINARY, ICON, Path("Contents/Info.plist")} | {
     Path("Contents/Resources") / item for item in LEGAL
 }
@@ -38,6 +50,55 @@ def run(*argv, capture=True, **options):
 def require(ok, message):
     if not ok:
         raise SystemExit(message)
+
+
+def native_node_arch():
+    require(platform.machine() in NODE_ARCHES,
+            "Native macOS service staging requires an arm64 or x86_64 runner.")
+    return NODE_ARCHES[platform.machine()]
+
+
+def build_node():
+    # The workflow Node is a build-time tool only.  Installed launches below
+    # always use the receipt-owned runtime under Contents/Resources.
+    node = shutil.which("node")
+    require(node is not None, "The hosted macOS runner has no Node executable for resource staging.")
+    return Path(node)
+
+
+def verify_service(service_root, *, arch=None):
+    target_arch = arch or native_node_arch()
+    run(build_node(), SERVICE_VERIFIER, "--root", service_root,
+        "--platform", "darwin", "--arch", target_arch, capture=False)
+
+
+def stage_service(app):
+    service_root = app / SERVICE_ROOT
+    require(not service_root.exists(), "The service resource root already exists before staging.")
+    run(build_node(), SERVICE_STAGER, "--destination", service_root,
+        "--platform", "darwin", "--arch", native_node_arch(), capture=False)
+    verify_service(service_root)
+
+
+def service_expected_files(app, *, verify=True):
+    service_root = app / SERVICE_ROOT
+    if verify:
+        verify_service(service_root)
+    try:
+        receipt = json.loads((service_root / "relai-service-runtime.json").read_text())
+    except (OSError, ValueError, TypeError):
+        raise SystemExit("The packaged service receipt is not valid JSON.") from None
+    require(isinstance(receipt, dict), "The packaged service receipt is not an object.")
+    expected = {SERVICE_RECEIPT}
+    for item in receipt.get("files", []):
+        require(isinstance(item, dict) and isinstance(item.get("path"), str),
+                "The packaged service receipt contains a malformed file entry.")
+        relative = Path(str(item.get("path", "")))
+        require(relative != Path(".") and not relative.is_absolute() and ".." not in relative.parts,
+                "The packaged service receipt contains an unsafe relative path.")
+        expected.add(SERVICE_ROOT / relative)
+    require(expected != {SERVICE_RECEIPT}, "The packaged service receipt has no owned files.")
+    return expected
 
 
 def sha(path):
@@ -72,12 +133,14 @@ def inspect_binary(path, *, desktop=True):
         print("Mach-O linked:", dep, flush=True)
 
 
-def inspect_app(app, expected_sha, expected_plist=None, *, mcp_sha, release_input=False, sealed=False):
+def inspect_app(app, expected_sha, expected_plist=None, *, mcp_sha, release_input=False,
+                sealed=False, verify_service_resources=True):
     require(app.is_dir() and not app.is_symlink(), "Missing expected app bundle.")
     all_paths = list(app.rglob("*"))
     require(not any(p.is_symlink() or not (p.is_file() or p.is_dir()) for p in all_paths),
             "App contains a symlink or special file.")
-    expected_files = EXPECTED_FILES | ({Path("Contents/_CodeSignature/CodeResources")} if sealed else set())
+    expected_files = (EXPECTED_FILES | service_expected_files(app, verify=verify_service_resources) |
+                      ({Path("Contents/_CodeSignature/CodeResources")} if sealed else set()))
     require({p.relative_to(app) for p in all_paths if p.is_file()} == expected_files,
             "App contains an unexpected runtime or is missing a required file.")
     executable = app / APP_BINARY
@@ -106,10 +169,12 @@ def app_info(*, release_input=False):
     require(product == "Rel.AI MCP" and config["identifier"] == "com.relai.mcp",
             "Recheck the candidate's product identity.")
     if release_input:
-        stock = json.loads((REPO / "electron/package.json").read_text())
-        require(stock["build"]["appId"] == config["identifier"] and stock["build"]["productName"] == product
-                and stock["version"] == config["version"] and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", config["version"]),
-                "Native release-input identity or version does not match the stock release contract.")
+        # The bundle identity above is fixed; the version comes from the
+        # application release manifest, not from the Electron build directory.
+        release = json.loads((REPO / "release-manifest.json").read_text())
+        require(release.get("applicationVersion") == config["version"]
+                and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", config["version"]),
+                "Native release-input version does not match the application release manifest.")
     return product + ".app", {
         "CFBundleName": product,
         "CFBundleDisplayName": product,
@@ -171,7 +236,12 @@ def package(work, exact_binary, exact_mcp, *, release_input=False):
                 REPO / "public/assets/favicon.png", "--out",
                 iconset / f"icon_{size}x{size}{suffix}.png", capture=True)
     run("/usr/bin/iconutil", "-c", "icns", iconset, "-o", app / ICON)
-    inspect_app(app, expected_sha, info, mcp_sha=mcp_sha, release_input=release_input)
+    # Keep the local service in a dedicated resource root.  The pinned stager
+    # owns the archive/dependency receipt and the verifier rejects Electron,
+    # non-target native payloads, symlinks and any unrecorded bytes.
+    stage_service(app)
+    inspect_app(app, expected_sha, info, mcp_sha=mcp_sha, release_input=release_input,
+                verify_service_resources=False)
     dmg, volume, sealed_sha = DMG, "Rel.AI MCP Native Candidate", expected_sha
     if release_input:
         # Seal the newly assembled bundle, not the input binaries. The ARM64
@@ -179,10 +249,12 @@ def package(work, exact_binary, exact_mcp, *, release_input=False):
         run("/usr/bin/codesign", "--verify", "--strict", app / MCP_BINARY)
         run("/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", app)
         verify_release_seal(app)
+        verify_service(app / SERVICE_ROOT)
         sealed_sha = sha(app / APP_BINARY)
         volume = info["CFBundleName"]
         dmg = f"Rel.AI-MCP-{info['CFBundleShortVersionString']}-mac-arm64.dmg"
-        inspect_app(app, sealed_sha, info, mcp_sha=mcp_sha, release_input=True, sealed=True)
+        inspect_app(app, sealed_sha, info, mcp_sha=mcp_sha, release_input=True, sealed=True,
+                    verify_service_resources=False)
     run("/usr/bin/hdiutil", "create", "-srcfolder", staging, "-format", "UDZO",
         "-volname", volume, work / dmg)
     run("/usr/bin/hdiutil", "verify", work / dmg)
@@ -190,6 +262,7 @@ def package(work, exact_binary, exact_mcp, *, release_input=False):
         inspect_app(mount / name, sealed_sha, info, mcp_sha=mcp_sha, release_input=release_input, sealed=release_input)
         if release_input:
             verify_release_seal(mount / name)
+            verify_service(mount / name / SERVICE_ROOT)
     if release_input:
         require(sha(exact_binary) == expected_sha and sha(exact_mcp) == mcp_sha,
                 "Building the release input modified a Cargo output.")
@@ -199,6 +272,199 @@ def package(work, exact_binary, exact_mcp, *, release_input=False):
     print(f"RELAI_MACOS_CANDIDATE_PACKAGE_VERIFIED binarySha256={expected_sha} "
           f"dmgSha256={sha(work / DMG)}", flush=True)
     print(f"RELAI_MACOS_CANDIDATE_MCP_PAYLOAD_VERIFIED arch={platform.machine()} sha256={mcp_sha}", flush=True)
+
+
+def port_closed(port):
+    client = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    client.settimeout(0.5)
+    try:
+        client.connect(("127.0.0.1", port))
+        return False
+    except OSError as error:
+        # A refused loopback connect is the only proof that no listener owns
+        # the port.  Timeout/reset/other errors remain inconclusive.
+        return error.errno == errno.ECONNREFUSED
+    finally:
+        client.close()
+
+
+def local_service_request(method, route, *, token=None, payload=None):
+    headers = {"Accept": "application/json, text/event-stream"}
+    if token is not None:
+        headers["Authorization"] = f"Bearer {token}"
+    body = None
+    if payload is not None:
+        body = json.dumps(payload, separators=(",", ":")).encode()
+        headers.update({
+            "Content-Type": "application/json",
+            "MCP-Method": "server/discover",
+            "MCP-Protocol-Version": "2026-07-28",
+        })
+    connection = HTTPConnection("127.0.0.1", SERVICE_PORT, timeout=5)
+    try:
+        connection.request(method, route, body=body, headers=headers)
+        response = connection.getresponse()
+        return response.status, response.read()
+    except (HTTPException, OSError):
+        return None, None
+    finally:
+        connection.close()
+
+
+def decode_mcp_body(body):
+    if not body:
+        return None
+    try:
+        text = body.decode("utf-8").strip()
+    except UnicodeDecodeError:
+        return None
+    data_lines = [line[5:].strip() for line in text.splitlines() if line.startswith("data:")]
+    if data_lines:
+        if len(data_lines) != 1:
+            return None
+        text = data_lines[0]
+    if not text:
+        return None
+    try:
+        return json.loads(text)
+    except (ValueError, TypeError):
+        return None
+
+
+def direct_children(parent_pid):
+    try:
+        result = run("/usr/bin/pgrep", "-P", str(parent_pid))
+    except subprocess.CalledProcessError as error:
+        if error.returncode == 1:
+            return []
+        raise
+    children = []
+    for line in result.stdout.splitlines():
+        value = line.strip()
+        if value.isdecimal() and int(value) > 1:
+            children.append(int(value))
+    return children
+
+
+def process_command(pid):
+    try:
+        return run("/bin/ps", "-ww", "-p", str(pid), "-o", "command=").stdout.strip()
+    except subprocess.CalledProcessError:
+        return ""
+
+
+def process_image(pid):
+    """Return the kernel-reported image for a live macOS process."""
+    if platform.system() != "Darwin":
+        return None
+    try:
+        libproc = ctypes.CDLL("/usr/lib/libproc.dylib")
+        libproc.proc_pidpath.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+        libproc.proc_pidpath.restype = ctypes.c_int
+        buffer = ctypes.create_string_buffer(4096)
+        length = libproc.proc_pidpath(pid, buffer, len(buffer))
+        if length <= 0:
+            return None
+        return Path(os.fsdecode(buffer.value)).resolve(strict=False)
+    except (OSError, AttributeError, ValueError):
+        return None
+
+
+def owned_service_children(parent_pid, node, entry, *, forbidden=None):
+    node_text = str(node.resolve(strict=True))
+    entry_text = str(entry.resolve(strict=True))
+    node_image = node.resolve(strict=True)
+    children = []
+    for child_pid in direct_children(parent_pid):
+        if process_image(child_pid) != node_image:
+            continue
+        command = process_command(child_pid)
+        # The native owner must exec the pinned absolute Node path directly.
+        # A shell, PATH-resolved node, auth bypass, or different entry is not
+        # an acceptable replacement for the installed service.
+        if (command.startswith(f"{node_text} ") and entry_text in command and
+                "--allow-no-auth" not in command):
+            require(forbidden is None or forbidden not in command,
+                    "The installed service exposed the synthetic bearer in its command line.")
+            children.append(child_pid)
+    return children
+
+
+def verify_node_pty(node, service_root, arch):
+    package = service_root / "node_modules/node-pty"
+    artifact = package / f"prebuilds/darwin-{arch}/pty.node"
+    require(package.is_dir() and artifact.is_file(),
+            "The installed macOS service is missing its target node-pty native artifact.")
+    probe = "const p=require(process.argv[1]);if(typeof p.spawn !== 'function')process.exit(1);"
+    try:
+        run(node, "-e", probe, package, cwd=service_root,
+            env={"PATH": "/usr/bin:/bin", "HOME": str(service_root)})
+    except subprocess.CalledProcessError:
+        raise SystemExit("The pinned macOS Node runtime could not load node-pty.") from None
+    print("RELAI_MACOS_INSTALLED_NODE_PTY=loaded-by-bundled-node", flush=True)
+
+
+def prove_owned_http_service(parent_pid, node, entry, service_root, arch, token):
+    deadline = time.monotonic() + 35
+    while time.monotonic() < deadline:
+        if parent_pid <= 1:
+            break
+        children = owned_service_children(parent_pid, node, entry, forbidden=token)
+        if len(children) > 1:
+            raise SystemExit("The installed desktop started more than one bundled local service.")
+        if len(children) == 1:
+            health_status, health_body = local_service_request("GET", "/health")
+            health = decode_mcp_body(health_body)
+            if health_status == 200 and isinstance(health, dict) and health.get("auth") == "bearer":
+                discovery = {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "server/discover",
+                    "params": {"_meta": {
+                        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                        "io.modelcontextprotocol/clientInfo": {
+                            "name": "native-installed-mac-fixture", "version": "1.0.0"
+                        },
+                        "io.modelcontextprotocol/clientCapabilities": {},
+                    }},
+                }
+                denied_status, _ = local_service_request("POST", "/mcp", payload=discovery)
+                require(denied_status == 401,
+                        "The installed macOS service accepted an unauthenticated MCP request.")
+                admitted_status, admitted_body = local_service_request(
+                    "POST", "/mcp", token=token, payload=discovery)
+                result = decode_mcp_body(admitted_body)
+                require(admitted_status == 200 and isinstance(result, dict) and result.get("id") == 1 and
+                        isinstance(result.get("result"), dict) and
+                        isinstance(result["result"].get("capabilities"), dict) and
+                        "tools" in result["result"]["capabilities"],
+                        "The installed macOS service did not complete authorized MCP discovery.")
+                verify_node_pty(node, service_root, arch)
+                print("RELAI_MACOS_INSTALLED_NATIVE_SERVICE=owned-bundled-node "
+                      "bearer-required mcp-discover", flush=True)
+                return children[0]
+        time.sleep(0.2)
+    raise SystemExit("The installed desktop did not start its exact bundled local service.")
+
+
+def service_process_alive(pid, node, entry):
+    if process_image(pid) != node.resolve(strict=True):
+        return False
+    command = process_command(pid)
+    return command.startswith(f"{node.resolve(strict=True)} ") and str(entry.resolve(strict=True)) in command
+
+
+def wait_service_stopped(node, entry, service_pid):
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        # The app exits before its child is necessarily reaped, so retain the
+        # observed PID and inspect that exact process after normal Close.  The
+        # parent-child query alone would falsely pass after reparenting.
+        if not service_process_alive(service_pid, node, entry) and port_closed(SERVICE_PORT):
+            print("RELAI_MACOS_INSTALLED_NATIVE_SERVICE_DRAIN=child-gone port-released", flush=True)
+            return
+        time.sleep(0.2)
+    raise SystemExit("The normal macOS desktop close did not release its bundled service and loopback port.")
 
 
 def installed_smoke(work, exact_binary, exact_mcp):
@@ -223,6 +489,12 @@ def installed_smoke(work, exact_binary, exact_mcp):
         run("/usr/bin/ditto", mount / name, applications / name)
     copied_app = applications / name
     executable = inspect_app(copied_app, expected_sha, info, mcp_sha=mcp_sha)
+    service_root = copied_app / SERVICE_ROOT
+    service_node = service_root / "node-runtime/node"
+    service_entry = service_root / "bin/rel-ai-mcp-http.js"
+    verify_service(service_root)
+    require(service_node.is_file() and os.access(service_node, os.X_OK) and service_entry.is_file(),
+            "The installed app is missing its receipt-owned local service entry.")
     state, project, tmp = home / ".rel-ai-mcp", home / "project", home / "tmp"
     for directory in (state, project, tmp):
         directory.mkdir(mode=0o700)
@@ -230,6 +502,17 @@ def installed_smoke(work, exact_binary, exact_mcp):
     config.write_text(json.dumps({"version": 7, "workspaces": {"MacHostedInstallProof": {"path": str(project)}}}))
     config.chmod(0o600)
     config_sha = sha(config)
+    env_file = state / ".env"
+    token = secrets.token_hex(32)
+    env_file.write_text(f"REL_AI_MCP_TOKEN={token}\nREL_AI_MCP_LOCAL_ONLY=1\n")
+    env_file.chmod(0o600)
+    env_sha = sha(env_file)
+    connection_profile = state / "connection.json"
+    connection_profile_existed = os.path.lexists(connection_profile)
+    require(not connection_profile_existed or
+            (connection_profile.is_file() and not connection_profile.is_symlink()),
+            "The disposable connector profile fixture is not a regular file.")
+    connection_profile_sha = sha(connection_profile) if connection_profile_existed else None
     env = {
         "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
         "HOME": str(home),
@@ -237,16 +520,30 @@ def installed_smoke(work, exact_binary, exact_mcp):
         "REL_AI_MCP_CONFIG": str(config),
         "REL_AI_MCP_STATE_DIR": str(state),
     }
+    require(port_closed(SERVICE_PORT), "The hosted macOS runner already has the service loopback port in use.")
     with (work / "installed-stderr.log").open("w") as app_log:
         child = subprocess.Popen([executable], cwd=home, env=env, stdin=subprocess.DEVNULL,
                                  stdout=app_log, stderr=subprocess.STDOUT)
         try:
+            # Prove the private packaged service while the app is still alive;
+            # the existing AX probe below then presses the real native Close
+            # button and the drain proof confirms ownership ended normally.
+            service_pid = prove_owned_http_service(child.pid, service_node, service_entry, service_root,
+                                                   native_node_arch(), token)
             proof = run(*probe, str(child.pid), timeout=55, capture=True)
             require(proof.stdout.strip() == "RELAI_MACOS_INSTALLED_PROJECTS_VERIFIED",
                     "The installed app did not supply the expected AX evidence.")
             require(child.wait(timeout=12) == 0, "The native Close button did not produce a clean exit.")
+            wait_service_stopped(service_node, service_entry, service_pid)
             require(sha(config) == config_sha, "The installed desktop changed the read-only config fixture.")
+            require(sha(env_file) == env_sha, "The installed desktop changed the seeded bearer fixture.")
+            require(os.path.lexists(connection_profile) == connection_profile_existed and
+                    (not connection_profile_existed or sha(connection_profile) == connection_profile_sha),
+                    "The installed desktop changed the connector profile fixture.")
             require(sha(executable) == expected_sha, "The installed Mach-O changed while running.")
+            verify_service(service_root)
+            inspect_app(copied_app, expected_sha, info, mcp_sha=mcp_sha,
+                        verify_service_resources=False)
         except subprocess.CalledProcessError as error:
             report_ax_error(error)
             raise SystemExit(f"Installed WKWebView evidence failed (AX exit {error.returncode}).") from None

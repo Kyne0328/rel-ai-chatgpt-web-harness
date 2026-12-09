@@ -6,20 +6,51 @@ on:
     branches: [rust-port]
     paths:
       - '.github/workflows/rust-native-desktop-macos-package.yml'
+      - '.github/actions/work-history-toolchain/**'
       - 'crates/relai-desktop/**'
       - 'crates/relai-config-domain/**'
       - 'crates/relai-mcp/**'
       - 'crates/relai-read-action/**'
       - 'crates/relai-ordinary-read/**'
       - 'crates/relai-snapshot/**'
+      - 'crates/relai-work/**'
+      - 'crates/relai-tunnel-recovery/**'
+      - 'crates/relai-read-selection-wasm/**'
+      - 'crates/relai-work-history-wasm/**'
+      - 'crates/relai-review-presentation-wasm/**'
+      - 'crates/relai-diagnostics-presentation-wasm/**'
+      - 'crates/relai-exact-replace-wasm/**'
+      - 'crates/relai-work-history/**'
+      - 'crates/relai-review-presentation/**'
+      - 'crates/relai-diagnostics-presentation/**'
+      - 'crates/relai-exact-replace/**'
       - 'rust-port/backend/tests/backend-smoke.py'
+      - 'rust-port/backend/stage/app-service/**'
       - 'scripts/verify-installed-native-desktop-macos.py'
+      - 'scripts/stage-node-service-resources.mjs'
+      - 'scripts/verify-node-service-resources.mjs'
+      - 'scripts/node-runtime-utils.mjs'
+      - 'scripts/fetch-node-runtime.mjs'
+      - 'scripts/verify-node-runtime.mjs'
+      - 'scripts/verify-node-pty-runtime.mjs'
+      - 'scripts/build-runtime-wasm.mjs'
+      - 'scripts/build-work-history-wasm.mjs'
+      - 'scripts/build-desktop-backend.mjs'
+      - 'test/native-service-resource-bundle-unit.mjs'
       - 'scripts/prepare-native-dashboard.mjs'
       - 'scripts/dashboard-*.mjs'
       - 'scripts/generate-color-tokens.mjs'
       - 'scripts/generate-ui-contracts.mjs'
-      - 'src/ui/**'
-      - 'src/http/dashboardShell*'
+      - 'src/**'
+      - 'bin/rel-ai-mcp-http.js'
+      - 'skills/**'
+      - 'vendor/tree-sitter/**'
+      - 'vendor/node-runtime/**'
+      - 'release-manifest.json'
+      - 'CHANGELOG.md'
+      - 'PRIVACY.md'
+      - 'TERMS.md'
+      - 'SECURITY.md'
       - 'public/**'
       - 'vite.config.mjs'
       - 'package*.json'
@@ -36,7 +67,7 @@ jobs:
     name: macOS disk image (${{ matrix.machine }})
     if: github.ref == 'refs/heads/rust-port'
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 40
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
@@ -70,6 +101,7 @@ jobs:
         with:
           node-version-file: .node-version
           cache: npm
+      - uses: ./.github/actions/work-history-toolchain
       - name: Build the existing renderer and production Rust executable
         shell: bash
         run: |
@@ -80,7 +112,11 @@ jobs:
           node scripts/prepare-native-dashboard.mjs
           toolchain="1.95.0-$RUST_HOST"
           rustup toolchain install "$toolchain" --profile minimal
+          rustup target add wasm32-unknown-unknown --toolchain "$toolchain"
           rustc "+$toolchain" -vV | grep -Fx "host: $RUST_HOST"
+          cargo "+$toolchain" fetch --locked --manifest-path crates/relai-read-selection-wasm/Cargo.toml
+          cargo "+$toolchain" fetch --locked --manifest-path crates/relai-mcp/Cargo.toml
+          npm run build:desktop-runtime
           export CARGO_TARGET_DIR="$RUNNER_TEMP/relai-native-macos-package-target"
           cargo "+$toolchain" build --locked --release --manifest-path crates/relai-desktop/Cargo.toml \
             --no-default-features --features custom-protocol
@@ -126,7 +162,50 @@ jobs:
             "$git" rev-parse --path-format=absolute --git-path objects > "$scope/objects/info/alternates"
           fi
           [[ "$("${compare[@]}" cat-file -t "$BEFORE")" == commit ]]
-          paths=(scripts/verify-installed-native-desktop-macos.py .github/workflows/rust-native-desktop-macos-package.yml)
+          paths=(
+            scripts/verify-installed-native-desktop-macos.py
+            .github/workflows/rust-native-desktop-macos-package.yml
+            .github/actions/work-history-toolchain
+            scripts/stage-node-service-resources.mjs
+            scripts/verify-node-service-resources.mjs
+            scripts/node-runtime-utils.mjs
+            scripts/fetch-node-runtime.mjs
+            scripts/verify-node-runtime.mjs
+            scripts/verify-node-pty-runtime.mjs
+            scripts/build-runtime-wasm.mjs
+            scripts/build-work-history-wasm.mjs
+            scripts/build-desktop-backend.mjs
+            test/native-service-resource-bundle-unit.mjs
+            crates/relai-work
+            crates/relai-tunnel-recovery
+            crates/relai-read-selection-wasm
+            crates/relai-work-history-wasm
+            crates/relai-review-presentation-wasm
+            crates/relai-diagnostics-presentation-wasm
+            crates/relai-exact-replace-wasm
+            crates/relai-work-history
+            crates/relai-review-presentation
+            crates/relai-diagnostics-presentation
+            crates/relai-exact-replace
+            rust-port/backend/stage/app-service
+            vendor/node-runtime
+            bin/rel-ai-mcp-http.js
+            src
+            skills
+            vendor/tree-sitter
+            release-manifest.json
+            CHANGELOG.md
+            PRIVACY.md
+            TERMS.md
+            SECURITY.md
+            package.json
+            package-lock.json
+            .node-version
+            public
+            LICENSE
+            NOTICE
+            THIRD_PARTY_NOTICES.md
+          )
           status=0; "${compare[@]}" diff --no-ext-diff --quiet "$BEFORE" "$AFTER" -- "${paths[@]}" || status=$?
           case "$status" in
             0) echo 'Native release-input contract unchanged; no build.'; exit 0 ;;

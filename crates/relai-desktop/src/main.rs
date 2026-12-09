@@ -8,7 +8,7 @@ mod credential_fixture;
 mod git_status;
 #[cfg(all(windows, feature = "windows-primary-credential"))]
 mod primary_settings;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod service_runtime;
 #[cfg(any(windows, target_os = "linux"))]
 mod single_instance;
@@ -19,7 +19,7 @@ mod smoke;
 mod window_placement;
 
 use git_status::GitStatus;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 use relai_mcp::desktop_service::ServiceState;
 #[cfg(any(unix, windows))]
 use relai_mcp::embedded::EmbeddedBackend;
@@ -47,7 +47,7 @@ struct Backend {
     reading: Arc<Mutex<()>>,
     #[cfg(any(unix, windows))]
     embedded: Arc<EmbeddedBackend>,
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     service: Arc<service_runtime::NativeServiceOwner>,
     #[cfg(target_os = "linux")]
     service_resources: Option<service_runtime::ServiceResources>,
@@ -91,7 +91,7 @@ impl NativeConnectionServiceStatus {
 
 impl Backend {
     fn close(&self) {
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         {
             self.service.close();
             let stopped = self.service.status();
@@ -211,35 +211,6 @@ fn desktop_connection_service_status(
 }
 
 #[tauri::command]
-async fn desktop_initialize_local_service(
-    window: WebviewWindow,
-    backend: State<'_, Backend>,
-) -> Result<NativeConnectionServiceStatus, String> {
-    if window.label() != DASHBOARD || !window.url().is_ok_and(|u| dashboard_document(&u)) {
-        return Err("Native local setup request was rejected.".into());
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let service = Arc::clone(&backend.service);
-        let resources = backend
-            .service_resources
-            .clone()
-            .ok_or_else(|| "Native local setup is unavailable in this build.".to_owned())?;
-        tauri::async_runtime::spawn_blocking(move || {
-            service.initialize_local(&resources)?;
-            Ok(NativeConnectionServiceStatus::Running)
-        })
-        .await
-        .map_err(|_| "Native local setup was interrupted.".to_owned())?
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = backend;
-        Err("Native local setup is unavailable on this platform.".into())
-    }
-}
-
-#[tauri::command]
 async fn desktop_start_local_service(
     window: WebviewWindow,
     backend: State<'_, Backend>,
@@ -315,7 +286,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             desktop_privacy_status,
             desktop_git_status,
             desktop_connection_service_status,
-            desktop_initialize_local_service,
             desktop_start_local_service,
             desktop_stop_local_service
         ])
@@ -335,11 +305,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             #[cfg(all(any(unix, windows), not(feature = "desktop-smoke")))]
             let source = relai_config_domain::ConfigLocation::from_process().ok();
 
-            #[cfg(any(windows, target_os = "linux"))]
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             let service = Arc::new(service_runtime::NativeServiceOwner::new());
             #[cfg(target_os = "linux")]
             let mut service_resources = None;
-            #[cfg(any(windows, target_os = "linux"))]
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             if let Some(source) = source.as_ref() {
                 let require_installed_service =
                     !cfg!(debug_assertions) && !cfg!(feature = "desktop-smoke");
@@ -354,6 +324,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .map_err(std::io::Error::other)?;
                     #[cfg(windows)]
                     let resource_root = service_runtime::windows_installed_resource_root()
+                        .map_err(std::io::Error::other)?;
+                    #[cfg(target_os = "macos")]
+                    let resource_root = service_runtime::macos_installed_resource_root()
                         .map_err(std::io::Error::other)?;
                     let resources = service_runtime::ServiceResources::from_package(
                         &resource_root,
@@ -388,7 +361,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 reading: Arc::default(),
                 #[cfg(any(unix, windows))]
                 embedded: Arc::new(EmbeddedBackend::start(source)),
-                #[cfg(any(windows, target_os = "linux"))]
+                #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
                 service,
                 #[cfg(target_os = "linux")]
                 service_resources,

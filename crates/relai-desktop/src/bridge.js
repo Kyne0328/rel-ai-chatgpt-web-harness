@@ -11,7 +11,6 @@
       readPrivacyStatus() { return window.__TAURI_INTERNALS__.invoke('desktop_privacy_status'); },
       readGitStatus() { return window.__TAURI_INTERNALS__.invoke('desktop_git_status'); },
       readConnectionServiceStatus() { return window.__TAURI_INTERNALS__.invoke('desktop_connection_service_status'); },
-      initializeLocalService() { return window.__TAURI_INTERNALS__.invoke('desktop_initialize_local_service'); },
       startLocalService() { return window.__TAURI_INTERNALS__.invoke('desktop_start_local_service'); },
       stopLocalService() { return window.__TAURI_INTERNALS__.invoke('desktop_stop_local_service'); }
     }),

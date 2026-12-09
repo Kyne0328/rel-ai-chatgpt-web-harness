@@ -55,10 +55,10 @@ pub fn trusted_resource_root(resource_root: &Path) -> Result<PathBuf, String> {
     #[cfg(target_os = "macos")]
     if !resource_root
         .to_string_lossy()
-        .ends_with("/Rel.AI MCP.app/Contents/Resources")
+        .ends_with("/Rel.AI MCP.app/Contents/Resources/relai-service")
     {
         return Err(
-            "native HTTP service resource root must be Rel.AI MCP.app/Contents/Resources".into(),
+            "native HTTP service resource root must be Rel.AI MCP.app/Contents/Resources/relai-service".into(),
         );
     }
     #[cfg(windows)]
@@ -121,6 +121,35 @@ fn windows_resource_root_for(executable: &Path) -> Result<PathBuf, String> {
             .map_err(|_| "native HTTP service install payload is missing".to_owned())?;
         if !metadata.is_dir() || metadata.file_attributes() & REPARSE_POINT != 0 {
             return Err("native HTTP service install payload is redirected".into());
+        }
+    }
+    Ok(root)
+}
+
+/// Resolve only the app-private bundle resource folder next to our
+/// executable. No caller-provided path, system Node or user asset fallback.
+#[cfg(target_os = "macos")]
+pub fn macos_installed_resource_root() -> Result<PathBuf, String> {
+    let executable = std::env::current_exe()
+        .map_err(|_| "native HTTP service executable location is unavailable".to_owned())?;
+    macos_resource_root_for(&executable)
+}
+
+#[cfg(target_os = "macos")]
+fn macos_resource_root_for(executable: &Path) -> Result<PathBuf, String> {
+    let macos = executable
+        .parent()
+        .filter(|directory| directory.is_absolute() && directory.ends_with("Contents/MacOS"))
+        .ok_or_else(|| "native HTTP service requires a macOS app bundle".to_owned())?;
+    let contents = macos.parent().expect("Contents/MacOS has a parent");
+    let bundle = contents.parent().expect("absolute Contents has a parent");
+    let resources = contents.join("Resources");
+    let root = trusted_resource_root(&resources.join("relai-service"))?;
+    for directory in [bundle, contents, macos, resources.as_path(), root.as_path()] {
+        let metadata = fs::symlink_metadata(directory)
+            .map_err(|_| "native HTTP service bundle payload is missing".to_owned())?;
+        if !metadata.is_dir() || metadata.file_type().is_symlink() {
+            return Err("native HTTP service bundle payload is redirected".into());
         }
     }
     Ok(root)
@@ -340,15 +369,6 @@ impl NativeServiceOwner {
     /// this owner never deletes a file after the child hands it off without a
     /// separately verified ownership decision. A missing profile is reported
     /// honestly instead of being silently repaired on a later startup.
-    #[cfg(target_os = "linux")]
-    pub fn initialize_local(&self, resources: &ServiceResources) -> Result<ServiceStatus, String> {
-        let _operation = self
-            .operation
-            .lock()
-            .map_err(|_| "native HTTP service owner is unavailable".to_owned())?;
-        self.initialize_local_locked(resources)
-    }
-
     #[cfg(target_os = "linux")]
     fn initialize_local_locked(
         &self,
@@ -656,6 +676,24 @@ mod tests {
         fs::remove_file(&resources).unwrap();
         fs::create_dir(&resources).unwrap();
         assert_eq!(windows_resource_root_for(&executable).unwrap(), resources);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_resource_root_is_only_the_app_private_bundle_folder() {
+        let directory = tempfile::tempdir().unwrap();
+        let bundle = directory.path().join("Rel.AI MCP.app/Contents");
+        let macos = bundle.join("MacOS");
+        fs::create_dir_all(&macos).unwrap();
+        let executable = macos.join("relai-desktop");
+        let root = bundle.join("Resources/relai-service");
+        assert!(macos_resource_root_for(Path::new("relai-desktop")).is_err());
+        assert!(macos_resource_root_for(&executable).is_err());
+        fs::create_dir_all(&root).unwrap();
+        assert_eq!(macos_resource_root_for(&executable).unwrap(), root);
+        fs::remove_dir(&root).unwrap();
+        std::os::unix::fs::symlink(directory.path(), &root).unwrap();
+        assert!(macos_resource_root_for(&executable).is_err());
     }
 
     #[test]

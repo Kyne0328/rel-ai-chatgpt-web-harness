@@ -7,7 +7,6 @@ fn main() {
             "desktop_privacy_status",
             "desktop_git_status",
             "desktop_connection_service_status",
-            "desktop_initialize_local_service",
             "desktop_start_local_service",
             "desktop_stop_local_service",
         ]),
