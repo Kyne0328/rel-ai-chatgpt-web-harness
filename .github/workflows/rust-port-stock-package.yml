@@ -28,6 +28,7 @@ on:
       - 'src/core/desktopProjectFolder.js'
       - 'test/desktop-project-folder-integration.mjs'
       - 'test/everyday-manifest.js'
+      - 'test/read-issuer-admission-*.mjs'
       - 'test/native-*-unit.mjs'
       - 'test/plugin-package-unit.mjs'
       - 'crates/relai-snapshot/**'

@@ -10,7 +10,7 @@ const config={version:7,stateDir:state,auditLogPath:path.join(root,'audit.jsonl'
   workspaces:{demo:{path:project,commands:{},testCommands:{}}}};
 fs.writeFileSync(configFile,JSON.stringify(config),{mode:0o600});
 const env={REL_AI_MCP_CONFIG:configFile,REL_AI_MCP_STATE_DIR:state,REL_AI_MCP_ISOLATED:'1',REL_AI_MCP_DISABLE_UPDATE_CHECK:'1',REL_AI_REDUCED_BACKGROUND_WORK:'1'};
-const old=new Map(Object.entries(env).map(([k,v])=>[k,process.env[k]]));
+const old=new Map(Object.keys(env).map(k=>[k,process.env[k]]));
 Object.assign(process.env,env);
 try {
   const {createStdioPrincipal}=await import('../src/mcp/principal.ts');
