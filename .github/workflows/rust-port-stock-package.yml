@@ -30,6 +30,7 @@ on:
       - 'src/codeIntelligence/**'
       - 'src/bridge/*Projection.js'
       - 'test/desktop-project-folder-integration.mjs'
+      - 'test/service-process-client-unit.mjs'
       - 'test/everyday-manifest.js'
       - 'test/lsp-client-*.mjs'
       - 'test/read-issuer-admission-*.mjs'
