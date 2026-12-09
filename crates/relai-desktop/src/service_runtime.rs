@@ -7,12 +7,12 @@
 //! an unconfigured development build; a partial payload fails closed.
 
 use relai_config_domain::{ConfigLocation, lexical_absolute};
-use relai_mcp::desktop_service::{
-    NodeServiceCommand, ServiceLaunchOptions, ServiceState, ServiceStatus,
-    ServiceStopResult, ServiceSupervisor,
-};
 #[cfg(target_os = "linux")]
 use relai_mcp::desktop_service::LocalSetupFileIdentity;
+use relai_mcp::desktop_service::{
+    NodeServiceCommand, ServiceLaunchOptions, ServiceState, ServiceStatus, ServiceStopResult,
+    ServiceSupervisor,
+};
 #[cfg(target_os = "linux")]
 use serde_json::json;
 use std::fs;
@@ -22,6 +22,7 @@ use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(target_os = "linux")]
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -210,20 +211,64 @@ impl ServiceResources {
             Err(error) => Err(error),
         }
     }
+
+    /// Decide whether a saved installation may be reused without allowing the
+    /// Node entry point's normal `ensureConfig()` migration path to rewrite
+    /// anything. Missing or legacy state is deliberately reported as
+    /// unconfigured so the pristine-only setup path can reject its existing
+    /// files instead of overwriting them.
+    #[cfg(target_os = "linux")]
+    fn reusable_authentication_configured(&self) -> Result<bool, String> {
+        if !self.authentication_configured()? {
+            return Ok(false);
+        }
+        let metadata = match fs::symlink_metadata(&self.config_path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(_) => return Err("HTTP service configuration is unavailable".into()),
+        };
+        if !metadata.is_file() || metadata.file_type().is_symlink() {
+            return Ok(false);
+        }
+        let contents = match fs::read(&self.config_path) {
+            Ok(contents) => contents,
+            Err(_) => return Err("HTTP service configuration is unavailable".into()),
+        };
+        let config: serde_json::Value = match serde_json::from_slice(&contents) {
+            Ok(config) => config,
+            Err(_) => return Ok(false),
+        };
+        Ok(config.is_object() && config.get("version").and_then(|v| v.as_u64()) == Some(7))
+    }
 }
 
 pub struct NativeServiceOwner {
     active: Mutex<Option<ServiceSupervisor>>,
+    operation: Mutex<()>,
+    shutting_down: AtomicBool,
 }
 
 impl NativeServiceOwner {
     pub const fn new() -> Self {
         Self {
             active: Mutex::new(None),
+            operation: Mutex::new(()),
+            shutting_down: AtomicBool::new(false),
         }
     }
 
     pub fn start(&self, resources: ServiceResources) -> Result<ServiceStatus, String> {
+        let _operation = self
+            .operation
+            .lock()
+            .map_err(|_| "native HTTP service owner is unavailable".to_owned())?;
+        self.start_locked(resources)
+    }
+
+    fn start_locked(&self, resources: ServiceResources) -> Result<ServiceStatus, String> {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err("native HTTP service owner is shutting down".into());
+        }
         let mut active = self
             .active
             .lock()
@@ -256,6 +301,36 @@ impl NativeServiceOwner {
         Ok(status)
     }
 
+    /// Start the existing local service after a user-initiated request. A
+    /// saved bearer credential is reused in place; no config, credential or
+    /// connector-profile file is rewritten. If no valid credential exists,
+    /// delegate to the existing pristine-only setup transaction instead.
+    #[cfg(target_os = "linux")]
+    pub fn start_local(&self, resources: &ServiceResources) -> Result<ServiceStatus, String> {
+        let _operation = self
+            .operation
+            .lock()
+            .map_err(|_| "native HTTP service owner is unavailable".to_owned())?;
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err("native HTTP service owner is shutting down".into());
+        }
+        match self.status().state {
+            ServiceState::Stopped => {}
+            ServiceState::Running => return Err("native HTTP service is already running".into()),
+            ServiceState::Starting => return Err("native HTTP service is starting".into()),
+            ServiceState::Unavailable => {
+                return Err(
+                    "previous native HTTP service is unavailable after an unclean stop".into(),
+                );
+            }
+        }
+        match resources.reusable_authentication_configured() {
+            Ok(true) => self.start_locked(resources.clone()),
+            Ok(false) => self.initialize_local_locked(resources),
+            Err(_) => Err(LOCAL_SETUP_RECOVERY.into()),
+        }
+    }
+
     /// Perform a user-initiated first-run bootstrap through the existing
     /// packaged service entry point, then start that same owner and publish the
     /// stock connector profile. No caller-provided value crosses this boundary.
@@ -267,6 +342,21 @@ impl NativeServiceOwner {
     /// honestly instead of being silently repaired on a later startup.
     #[cfg(target_os = "linux")]
     pub fn initialize_local(&self, resources: &ServiceResources) -> Result<ServiceStatus, String> {
+        let _operation = self
+            .operation
+            .lock()
+            .map_err(|_| "native HTTP service owner is unavailable".to_owned())?;
+        self.initialize_local_locked(resources)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn initialize_local_locked(
+        &self,
+        resources: &ServiceResources,
+    ) -> Result<ServiceStatus, String> {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err("native HTTP service owner is shutting down".into());
+        }
         if self.status().state != ServiceState::Stopped {
             return Err("native HTTP service is not in a stopped first-run state".into());
         }
@@ -283,16 +373,16 @@ impl NativeServiceOwner {
         ];
         verify_created_files(&created_files).map_err(|_| LOCAL_SETUP_RECOVERY.to_owned())?;
 
-        let status = match self.start(resources.clone()) {
+        let status = match self.start_locked(resources.clone()) {
             Ok(status) if status.state == ServiceState::Running && status.port.is_some() => status,
             Ok(_) => {
-                let _ = self.stop();
+                let _ = self.stop_locked();
                 return Err(LOCAL_SETUP_RECOVERY.into());
             }
             Err(_) => return Err(LOCAL_SETUP_RECOVERY.into()),
         };
         if verify_created_files(&created_files).is_err() {
-            let _ = self.stop();
+            let _ = self.stop_locked();
             return Err(LOCAL_SETUP_RECOVERY.into());
         }
         write_connection_profile(
@@ -301,7 +391,7 @@ impl NativeServiceOwner {
             status.port.expect("running service has a port"),
         )
         .map_err(|error| {
-            let _ = self.stop();
+            let _ = self.stop_locked();
             let _ = error;
             LOCAL_SETUP_RECOVERY.to_owned()
         })?;
@@ -309,6 +399,43 @@ impl NativeServiceOwner {
     }
 
     pub fn stop(&self) -> ServiceStopResult {
+        let Ok(_operation) = self.operation.lock() else {
+            return ServiceStopResult {
+                clean: false,
+                forced: false,
+                orphaned: true,
+                exit_code: None,
+                signaled: false,
+            };
+        };
+        self.stop_locked()
+    }
+
+    /// Stop only an owned running service. The state check and stop are kept
+    /// under the same owner operation gate so two renderer requests cannot
+    /// compete, and a stopped/unavailable owner cannot be mistaken for a
+    /// successful action.
+    #[cfg(target_os = "linux")]
+    pub fn stop_local(&self) -> Result<(), String> {
+        let _operation = self
+            .operation
+            .lock()
+            .map_err(|_| "native HTTP service owner is unavailable".to_owned())?;
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err("native HTTP service owner is shutting down".into());
+        }
+        if self.status().state != ServiceState::Running {
+            return Err("native HTTP service is not running".into());
+        }
+        let stopped = self.stop_locked();
+        if stopped.clean && self.status().state == ServiceState::Stopped {
+            Ok(())
+        } else {
+            Err("native HTTP service did not stop cleanly".into())
+        }
+    }
+
+    fn stop_locked(&self) -> ServiceStopResult {
         let Ok(mut active) = self.active.lock() else {
             return ServiceStopResult {
                 clean: false,
@@ -318,16 +445,30 @@ impl NativeServiceOwner {
                 signaled: false,
             };
         };
-        active
-            .take()
-            .map(|mut service| service.stop())
-            .unwrap_or(ServiceStopResult {
+        let Some(service) = active.as_mut() else {
+            return ServiceStopResult {
                 clean: true,
                 forced: false,
                 orphaned: false,
                 exit_code: None,
                 signaled: false,
-            })
+            };
+        };
+        let result = service.stop();
+        // Keep the supervisor after an unclean stop so status remains
+        // `unavailable` and a subsequent Start cannot spawn a second owner.
+        if result.clean {
+            let _ = active.take();
+        }
+        result
+    }
+
+    /// Mark the owner closed before stopping it. Future command calls fail
+    /// before they can spawn the packaged process, including a command racing
+    /// with Tauri's final Exit event.
+    pub fn close(&self) {
+        self.shutting_down.store(true, Ordering::Release);
+        let _ = self.stop();
     }
 
     pub fn status(&self) -> ServiceStatus {
@@ -357,11 +498,7 @@ impl Default for NativeServiceOwner {
 
 impl Drop for NativeServiceOwner {
     fn drop(&mut self) {
-        if let Ok(mut active) = self.active.lock() {
-            if let Some(mut service) = active.take() {
-                let _ = service.stop();
-            }
-        }
+        self.close();
     }
 }
 
@@ -554,6 +691,48 @@ mod tests {
             .unwrap()
             .expect("complete package payload must resolve");
         assert!(!resources.authentication_configured().unwrap());
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn reusable_saved_auth_accepts_legacy_nonsecret_config_mode() {
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("state");
+        fs::create_dir(&state).unwrap();
+        #[cfg(unix)]
+        fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+        let config = state.join("config.json");
+        fs::write(
+            &config,
+            br#"{"version":7,"stateDir":"state","workspaces":{}}"#,
+        )
+        .unwrap();
+        #[cfg(unix)]
+        fs::set_permissions(&config, fs::Permissions::from_mode(0o644)).unwrap();
+        let credentials = state.join(".env");
+        fs::write(&credentials, b"REL_AI_MCP_TOKEN=legacy-mode-token\n").unwrap();
+        #[cfg(unix)]
+        fs::set_permissions(&credentials, fs::Permissions::from_mode(0o600)).unwrap();
+        let entry = root.path().join("entry.js");
+        fs::write(&entry, b"fixture").unwrap();
+        // Validation never launches this executable. Use a private regular
+        // fixture, not the host's /bin/sh (which can be a redirected symlink).
+        let node = root.path().join("node");
+        fs::write(&node, b"fixture").unwrap();
+        fs::set_permissions(&node, fs::Permissions::from_mode(0o700)).unwrap();
+        let command = NodeServiceCommand::from_trusted_paths(node, entry, root.path()).unwrap();
+        let resources = ServiceResources {
+            command,
+            config_path: config.clone(),
+            state_dir: state,
+            options: ServiceLaunchOptions::default(),
+        };
+        let before = fs::read(&config).unwrap();
+        assert!(resources.reusable_authentication_configured().unwrap());
+        assert_eq!(fs::read(&config).unwrap(), before);
+
+        fs::write(&config, b"not-json").unwrap();
+        assert!(!resources.reusable_authentication_configured().unwrap());
     }
 
     #[test]

@@ -93,7 +93,7 @@ def supervise_owned_desktop():
         process = subprocess.Popen([BINARY], stdin=subprocess.DEVNULL, stdout=log, stderr=log)
         _, start_ticks = process_identity(process.pid)
         print(json.dumps({"pid": process.pid, "start_ticks": start_ticks}), flush=True)
-        exit_code = process.wait(timeout=75)
+        exit_code = process.wait(timeout=115)
     exited_at = time.monotonic()
     reaped, drain_ms = drain_adopted_children(DRAIN_TIMEOUT_S)
     print(json.dumps({"code": exit_code, "exited_at": exited_at, "reaped": reaped,
@@ -287,6 +287,20 @@ def find_accessible_button(pid, target):
     return None
 
 
+def wait_for_accessible_button(pid, pidfd, target, timeout):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        require(app_is_alive(pidfd), "The installed desktop exited before an action was available.")
+        try:
+            button = find_accessible_button(pid, target)
+            if button is not None:
+                return button
+        except GLib.Error:
+            pass
+        time.sleep(0.2)
+    raise RuntimeError(f"The installed dashboard did not offer {target}.")
+
+
 def click_accessible_button(node):
     action = node.get_action_iface()
     actions = [i for i in range(Atspi.Action.get_n_actions(action))
@@ -443,17 +457,7 @@ def prove_pristine_setup(home, env):
             pidfd = os.pidfd_open(pid)
             require(process_identity(pid) == (supervisor.pid, start["start_ticks"]),
                     "The pristine desktop process did not match the test supervisor.")
-            deadline = time.monotonic() + 35
-            button = None
-            while button is None:
-                require(app_is_alive(pidfd) and time.monotonic() < deadline,
-                        "The pristine installed dashboard did not offer local setup.")
-                try:
-                    button = find_accessible_button(pid, "Start local service")
-                except GLib.Error:
-                    pass
-                if button is None:
-                    time.sleep(0.2)
+            button = wait_for_accessible_button(pid, pidfd, "Start local service", 35)
 
             require(not any(os.path.lexists(path) for path in (config, secret_file, profile)),
                     "The pristine app wrote local setup files without a click.")
@@ -479,6 +483,19 @@ def prove_pristine_setup(home, env):
             wait_for_ui(pid, pidfd, {"Running: The native owner verified the local connection service."}, timeout=8)
             require(find_accessible_button(pid, "Start local service") is None,
                     "The installed dashboard still offered first-run setup while running.")
+
+            # The same installed dashboard must also manage a saved connection,
+            # not try the pristine initializer again or replace any setup file.
+            saved = {path: digest(path) for path in (config, secret_file, profile)}
+            click_accessible_button(wait_for_accessible_button(pid, pidfd, "Stop local service", 8))
+            wait_for_ui(pid, pidfd, {"Stopped: The local connection service is stopped."}, timeout=15)
+            require_service_port_closed()
+            click_accessible_button(wait_for_accessible_button(pid, pidfd, "Start local service", 8))
+            wait_for_ui(pid, pidfd, {"Running: The native owner verified the local connection service."}, timeout=20)
+            prove_owned_http_service(pid, match[1])
+            require(saved == {path: digest(path) for path in saved},
+                    "The native stop and start actions rewrote the saved local connection.")
+            print("RELAI_INSTALLED_DEB_SAVED_SERVICE=explicit-stop explicit-start unchanged-profile authorized-mcp-discover", flush=True)
 
             windows = managed_windows(env)
             require(len(windows) == 1 and windows[0][1] == pid,

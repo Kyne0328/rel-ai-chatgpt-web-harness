@@ -8,10 +8,12 @@ import { SettingsView } from '../src/ui/features/settings/react.js';
 import { createHomeRoute, NativeHomeConnectionService, NativeHomeView } from '../src/ui/features/home/react.js';
 import { openNativeProjectFolder, readNativeProjectsSummary } from '../src/ui/native-config-health.js';
 import {
-  canInitializeNativeLocalService,
-  initializeNativeLocalService,
+  canStartNativeLocalService,
+  canStopNativeLocalService,
   nativeConnectionServiceView,
-  readNativeConnectionServiceStatus
+  readNativeConnectionServiceStatus,
+  startNativeLocalService,
+  stopNativeLocalService
 } from '../src/ui/native-connection-service.js';
 import { NativePrivacyDetails, readNativePrivacyStatus } from '../src/ui/features/settings/privacy-read-only.js';
 
@@ -77,18 +79,59 @@ assert.deepEqual(serviceCalls, ['desktop_connection_service_status']);
 assert.deepEqual(await readNativeConnectionServiceStatus({}), { state: 'unsupported' });
 await assert.rejects(readNativeConnectionServiceStatus({ readConnectionServiceStatus: () => ({ state: 'ready' }) }));
 assert.equal(nativeConnectionServiceView({ state: 'unsupported' }), null);
-assert.equal(canInitializeNativeLocalService({ state: 'running' }), false);
-let initializeCalls = 0;
-const initializeBridge = { initializeLocalService(...args) {
-  initializeCalls += 1;
-  assert.deepEqual(args, []);
-  return { state: 'running', port: 3333, token: 'must-not-cross' };
-} };
-await assert.rejects(initializeNativeLocalService(initializeBridge, { state: 'running' }));
-assert.equal(initializeCalls, 0, 'running status must refuse setup without invoking native startup');
-assert.deepEqual(await initializeNativeLocalService(initializeBridge, { state: 'stopped' }), { state: 'running' });
-assert.equal(initializeCalls, 1);
-await assert.rejects(initializeNativeLocalService({ initializeLocalService: () => ({ state: 'unavailable', token: 'must-not-cross' }) }, { state: 'stopped' }));
+assert.equal(canStartNativeLocalService({ state: 'running' }), false);
+assert.equal(canStartNativeLocalService({ state: 'stopped' }), true);
+assert.equal(canStopNativeLocalService({ state: 'stopped' }), false);
+assert.equal(canStopNativeLocalService({ state: 'running' }), true);
+let startCalls = 0;
+let stopCalls = 0;
+const controlBridge = {
+  startLocalService(...args) {
+    startCalls += 1;
+    assert.deepEqual(args, []);
+    return { state: 'running', port: 3333, token: 'must-not-cross' };
+  },
+  stopLocalService(...args) {
+    stopCalls += 1;
+    assert.deepEqual(args, []);
+    return { state: 'stopped', path: '/private/must-not-cross' };
+  }
+};
+await assert.rejects(startNativeLocalService(controlBridge, { state: 'running' }));
+assert.equal(startCalls, 0, 'running status must refuse start without invoking native startup');
+await assert.rejects(stopNativeLocalService(controlBridge, { state: 'stopped' }));
+assert.equal(stopCalls, 0, 'stopped status must refuse stop without invoking native shutdown');
+assert.deepEqual(await startNativeLocalService(controlBridge, { state: 'stopped' }), { state: 'running' });
+assert.deepEqual(await stopNativeLocalService(controlBridge, { state: 'running' }), { state: 'stopped' });
+assert.equal(startCalls, 1);
+assert.equal(stopCalls, 1);
+await assert.rejects(startNativeLocalService({ startLocalService: () => ({ state: 'unavailable', token: 'must-not-cross' }) }, { state: 'stopped' }));
+await assert.rejects(stopNativeLocalService({ stopLocalService: () => ({ state: 'running', token: 'must-not-cross' }) }, { state: 'running' }));
+
+const renderOnlyBridge = {
+  startLocalService(...args) {
+    assert.deepEqual(args, []);
+    throw new Error('must-not-run-during-render');
+  },
+  stopLocalService(...args) {
+    assert.deepEqual(args, []);
+    throw new Error('must-not-run-during-render');
+  }
+};
+globalThis.window = { relaiNative: renderOnlyBridge };
+const runningService = renderToStaticMarkup(h(NativeHomeConnectionService, { status: { state: 'running' } }));
+assert.match(runningService, /data-native-home-connection-service="running"/);
+assert.match(runningService, /data-native-home-connection-service-action="stop"/);
+assert.match(runningService, /Stop local service/);
+assert.match(runningService, /does not create or manage a tunnel or account/);
+assert.doesNotMatch(runningService, /3333|must-not-cross|private/);
+const stoppedService = renderToStaticMarkup(h(NativeHomeConnectionService, { status: { state: 'stopped' } }));
+assert.match(stoppedService, /data-native-home-connection-service-action="start"/);
+assert.match(stoppedService, /Start local service/);
+assert.match(stoppedService, /does not create a tunnel or account/);
+assert.doesNotMatch(stoppedService, /3333|must-not-cross|private/);
+assert.equal(startCalls, 1, 'rendering a stopped card must not invoke native startup before a click');
+assert.equal(stopCalls, 1, 'rendering a running card must not invoke native shutdown before a click');
 
 const ProjectRoute = createWorkspacesRoute(() => ({ config: { projectAccess: { directFilesystem: true } } }));
 const HomeRoute = createHomeRoute(() => { throw new Error('native Overview must not read the HTTP dashboard store'); });
@@ -104,18 +147,8 @@ assert.doesNotMatch(nativeHome, /not connected to the native backend/);
 const readyHome = renderToStaticMarkup(h(NativeHomeView, {summary}));
 assert.match(readyHome, /Project configuration is healthy/);
 assert.match(readyHome, /data-native-home-project-count="1"/);
-const runningService = renderToStaticMarkup(h(NativeHomeConnectionService, { status: { state: 'running' } }));
-assert.match(runningService, /data-native-home-connection-service="running"/);
 assert.match(runningService, /Local connection service/);
 assert.match(runningService, /does not confirm a Secure MCP Tunnel or ChatGPT connection/);
-assert.doesNotMatch(runningService, /3333|must-not-cross/);
-globalThis.window = { relaiNative: { initializeLocalService() { throw new Error('must-not-run-during-render'); } } };
-const stoppedService = renderToStaticMarkup(h(NativeHomeConnectionService, { status: { state: 'stopped' } }));
-assert.match(stoppedService, /data-native-home-connection-service-action="start"/);
-assert.match(stoppedService, /Start local service/);
-assert.match(stoppedService, /does not create a tunnel or account/);
-assert.doesNotMatch(stoppedService, /3333|must-not-cross/);
-assert.equal(initializeCalls, 1, 'rendering a stopped card must not invoke native startup before a click');
 assert.equal(renderToStaticMarkup(h(NativeHomeConnectionService, { status: { state: 'unsupported' } })), '');
 delete globalThis.window;
 delete globalThis.location;

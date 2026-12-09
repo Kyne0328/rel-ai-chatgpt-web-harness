@@ -8,6 +8,8 @@ fn main() {
             "desktop_git_status",
             "desktop_connection_service_status",
             "desktop_initialize_local_service",
+            "desktop_start_local_service",
+            "desktop_stop_local_service",
         ]),
     ))
     .expect("could not build native Rel.AI dashboard");

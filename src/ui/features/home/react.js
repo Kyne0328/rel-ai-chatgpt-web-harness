@@ -18,8 +18,10 @@ import { CHATGPT_CONNECTOR_CREATE_URL, chatGptFirstPrompt, chatGptGuideSteps } f
 import { loadAnalyticsData, subscribeAnalyticsReset } from '../usage/data.js';
 import { readNativeProjectsSummary } from '../../native-config-health.js';
 import {
-  canInitializeNativeLocalService,
-  initializeNativeLocalService,
+  canStartNativeLocalService,
+  canStopNativeLocalService,
+  startNativeLocalService,
+  stopNativeLocalService,
   nativeConnectionServiceView,
   readNativeConnectionServiceStatus
 } from '../../native-connection-service.js';
@@ -84,20 +86,28 @@ export function NativeHomeConnectionService({ status = null }) {
   const view = nativeConnectionServiceView(observed);
   // Unsupported platforms do not own this service and retain the stock view.
   if (!view) return null;
-  const startLocalService = async () => {
-    if (actionInFlight.current || !canInitializeNativeLocalService(observed)) return;
+  const action = observed.state === 'stopped' ? 'start' : observed.state === 'running' ? 'stop' : null;
+  const changeLocalService = async requestedAction => {
+    if (actionInFlight.current) return;
+    const allowed = requestedAction === 'start' ? canStartNativeLocalService(observed)
+      : requestedAction === 'stop' ? canStopNativeLocalService(observed) : false;
+    if (!allowed) return;
     actionInFlight.current = true;
     setBusy(true);
     setActionError('');
     try {
-      await initializeNativeLocalService(globalThis.window?.relaiNative, observed);
-      // Re-read the owner state instead of treating the command receipt as a
+      if (requestedAction === 'start') {
+        await startNativeLocalService(globalThis.window?.relaiNative, observed);
+      } else {
+        await stopNativeLocalService(globalThis.window?.relaiNative, observed);
+      }
+    } catch {
+      setActionError('The local connection service action failed. Check again before trying again.');
+    } finally {
+      // Re-read the owner state instead of treating a command receipt as a
       // lasting status claim. The receipt is intentionally state-only.
       setObserved(null);
       setAttempt(value => value + 1);
-    } catch {
-      setActionError('The local service did not start. Restart the app and check its status.');
-    } finally {
       actionInFlight.current = false;
       setBusy(false);
     }
@@ -113,12 +123,14 @@ export function NativeHomeConnectionService({ status = null }) {
     h('div', { className: 'card-body' },
       h('p', { role: 'status', 'aria-live': 'polite', 'data-native-home-connection-service-state': observed.state }, `${view.label}: ${view.detail}`),
       h('p', { className: 'settings-help' }, 'This is local service status only. It does not confirm a Secure MCP Tunnel or ChatGPT connection.'),
-      observed.state === 'stopped' ? h(React.Fragment, null,
-        h('p', { className: 'settings-help' }, 'Start only the local service on this computer. This does not create a tunnel or account.'),
+      action ? h(React.Fragment, null,
+        h('p', { className: 'settings-help' }, action === 'start'
+          ? 'Start only the local service on this computer. This does not create a tunnel or account.'
+          : 'Stop only the local service on this computer. It does not create or manage a tunnel or account.'),
         h('button', {
           type: 'button', className: 'primary compact-button', disabled: busy,
-          'data-native-home-connection-service-action': 'start', onClick: () => { void startLocalService(); }
-        }, busy ? 'Starting…' : 'Start local service')
+          'data-native-home-connection-service-action': action, onClick: () => { void changeLocalService(action); }
+        }, busy ? action === 'start' ? 'Starting…' : 'Stopping…' : action === 'start' ? 'Start local service' : 'Stop local service')
       ) : null,
       actionError ? h('p', { role: 'alert', className: 'settings-help' }, actionError) : null
     )

@@ -19,7 +19,7 @@ mod smoke;
 mod window_placement;
 
 use git_status::GitStatus;
-#[cfg(target_os = "linux")]
+#[cfg(any(windows, target_os = "linux"))]
 use relai_mcp::desktop_service::ServiceState;
 #[cfg(any(unix, windows))]
 use relai_mcp::embedded::EmbeddedBackend;
@@ -93,8 +93,9 @@ impl Backend {
     fn close(&self) {
         #[cfg(any(windows, target_os = "linux"))]
         {
-            let stopped = self.service.stop();
-            if !stopped.clean {
+            self.service.close();
+            let stopped = self.service.status();
+            if stopped.state == ServiceState::Unavailable {
                 eprintln!("[relai-desktop] native HTTP service shutdown was not clean");
             }
         }
@@ -238,6 +239,64 @@ async fn desktop_initialize_local_service(
     }
 }
 
+#[tauri::command]
+async fn desktop_start_local_service(
+    window: WebviewWindow,
+    backend: State<'_, Backend>,
+) -> Result<NativeConnectionServiceStatus, String> {
+    if window.label() != DASHBOARD || !window.url().is_ok_and(|u| dashboard_document(&u)) {
+        return Err("Native local service request was rejected.".into());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let service = Arc::clone(&backend.service);
+        let resources = backend
+            .service_resources
+            .clone()
+            .ok_or_else(|| "Native local service is unavailable in this build.".to_owned())?;
+        tauri::async_runtime::spawn_blocking(move || {
+            let status = service.start_local(&resources)?;
+            if status.state == ServiceState::Running {
+                Ok(NativeConnectionServiceStatus::Running)
+            } else {
+                Err("Native local service did not start cleanly.".into())
+            }
+        })
+        .await
+        .map_err(|_| "Native local service start was interrupted.".to_owned())?
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = backend;
+        Err("Native local service is unavailable on this platform.".into())
+    }
+}
+
+#[tauri::command]
+async fn desktop_stop_local_service(
+    window: WebviewWindow,
+    backend: State<'_, Backend>,
+) -> Result<NativeConnectionServiceStatus, String> {
+    if window.label() != DASHBOARD || !window.url().is_ok_and(|u| dashboard_document(&u)) {
+        return Err("Native local service request was rejected.".into());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let service = Arc::clone(&backend.service);
+        tauri::async_runtime::spawn_blocking(move || {
+            service.stop_local()?;
+            Ok(NativeConnectionServiceStatus::Stopped)
+        })
+        .await
+        .map_err(|_| "Native local service stop was interrupted.".to_owned())?
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = backend;
+        Err("Native local service is unavailable on this platform.".into())
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let builder = tauri::Builder::default();
     #[cfg(any(windows, target_os = "linux"))]
@@ -256,7 +315,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             desktop_privacy_status,
             desktop_git_status,
             desktop_connection_service_status,
-            desktop_initialize_local_service
+            desktop_initialize_local_service,
+            desktop_start_local_service,
+            desktop_stop_local_service
         ])
         .setup(|app| {
             // Plugins initialize before setup. A duplicate launch must not
