@@ -85,8 +85,19 @@ try {
     client.request('test/slow', {}, { timeoutMs: 5_000 }),
     /stopped|closed|exited/i
   );
+  // The server may close its stdin just as the best-effort exit is written.
+  // Return the same rejected write promise as the JSON-RPC pipe transport.
+  const connection = client.connection;
+  const sendNotification = connection.sendNotification.bind(connection);
+  let failedExitWrites = 0;
+  connection.sendNotification = (method, ...args) => {
+    if (method !== 'exit') return sendNotification(method, ...args);
+    failedExitWrites += 1;
+    return Promise.reject(Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+  };
   await client.stop();
   await interrupted;
+  assert.equal(failedExitWrites, 1, 'graceful stop must attempt the final exit notification');
   assert.equal(client.state, 'stopped');
 
   await client.start();
@@ -96,6 +107,14 @@ try {
   await assert.rejects(() => client.request('test/crash', {}, { timeoutMs: 5_000 }));
   assert.equal(client.state, 'failed', 'an unexpected language-server exit must become an explicit failed state');
   assert.ok(client.lastError, 'language-server failure state must retain a useful error');
+
+  await client.start();
+  const reopened = client.connection;
+  reopened.sendNotification = () => Promise.reject(new Error('write EPIPE'));
+  client.notify('textDocument/didChange', {});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(client.state, 'failed', 'a rejected write on the active connection must retire it');
+  assert.match(client.lastError, /write EPIPE/);
 
   console.log('LSP lifecycle, timeout, cancellation, restart, and failure-state behavior passed.');
 } finally {

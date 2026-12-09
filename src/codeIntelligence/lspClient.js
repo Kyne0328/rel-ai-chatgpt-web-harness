@@ -160,8 +160,11 @@ class LspClient {
   }
 
   notify(method, params) {
-    if (!this.connection || this.closed || this.state !== 'running') return;
-    this.connection.sendNotification(method, params);
+    const connection = this.connection;
+    if (!connection || this.closed || this.state !== 'running') return;
+    void sendNotification(connection, method, params, error => {
+      if (this.connection === connection) this.failConnection(normalizeRpcError(error, this.name));
+    });
   }
 
   onNotification(method, listener) {
@@ -212,7 +215,8 @@ class LspClient {
       try {
         await this.requestOnConnection(connection, 'shutdown', null, { timeoutMs: STOP_REQUEST_TIMEOUT_MS });
       } catch {}
-      try { connection.sendNotification('exit', null); } catch {}
+      // 'exit' is best effort; a dead pipe must not interrupt process cleanup.
+      void sendNotification(connection, 'exit', null);
     }
 
     this.closed = true;
@@ -250,6 +254,14 @@ class LspClient {
   disposeNotificationMethods() {
     for (const disposable of this.notificationDisposables.values()) disposable.dispose?.();
     this.notificationDisposables.clear();
+  }
+}
+
+async function sendNotification(connection, method, params, onFailure) {
+  try {
+    await connection.sendNotification(method, params);
+  } catch (error) {
+    onFailure?.(error);
   }
 }
 
