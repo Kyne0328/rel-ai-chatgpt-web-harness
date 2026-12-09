@@ -1,7 +1,7 @@
-; Branch-only native x64 payload. No elevation, signing, network, updater, or
-; production installer registration. Never recursively delete anything. The
-; resource subtree is removed only after its exact install-root handle has
-; been pinned by the uninstaller.
+; Native x64 payload. Release-input mode uses the historical default per-user
+; identity, but refuses existing or upgraded installs. Neither mode elevates,
+; signs, contacts the network, or changes updater state. Never recursively
+; delete anything. The uninstaller pins each exact directory before cleanup.
 Unicode true
 RequestExecutionLevel user
 !include "LogicLib.nsh"
@@ -10,35 +10,77 @@ RequestExecutionLevel user
   !error "RESOURCE_CLEANUP must name the generated explicit resource cleanup include"
 !endif
 
-!define APP_NAME "Rel.AI MCP Native Cutover"
-!define APP_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\RelAIMcpNativeCutover"
+!ifdef RELAI_RELEASE_INPUT
+  !define APP_NAME "Rel.AI MCP"
+  !define APP_EXE "Rel.AI MCP.exe"
+  !define UNINSTALL_EXE "Uninstall Rel.AI MCP.exe"
+  ; Compatibility identity of the historical com.relai.mcp installer.
+  !define INSTALL_ID "ec2789f2-8b77-5e50-ae3c-6c12a7aa6ecb"
+  !define INSTALL_KEY "Software\${INSTALL_ID}"
+  !define APP_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${INSTALL_ID}"
+  !define APP_HOME "$LOCALAPPDATA\Programs\${APP_NAME}"
+  !define INSTALLER_DESCRIPTION "Rel.AI MCP native per-user installer (x64)"
+!else
+  !define APP_NAME "Rel.AI MCP Native Cutover"
+  !define APP_EXE "relai-desktop.exe"
+  !define UNINSTALL_EXE "Uninstall.exe"
+  !define APP_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\RelAIMcpNativeCutover"
+  !define APP_HOME "$LOCALAPPDATA\${APP_NAME}"
+  !define INSTALLER_DESCRIPTION "Rel.AI MCP native development installer (x64)"
+!endif
 !define WEBVIEW_KEY "Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 Name "${APP_NAME}"
 OutFile "${CANDIDATE_EXE}"
 Icon "${PAYLOAD_DIR}\favicon.ico"
 UninstallIcon "${PAYLOAD_DIR}\favicon.ico"
-InstallDir "$LOCALAPPDATA\${APP_NAME}"
+InstallDir "${APP_HOME}"
 SetCompressor /SOLID lzma
 
 VIProductVersion "${APP_VERSION}.0"
 VIAddVersionKey "ProductName" "${APP_NAME}"
 VIAddVersionKey "CompanyName" "Rel.AI"
 VIAddVersionKey "LegalCopyright" "Copyright 2026 Kyne"
-VIAddVersionKey "FileDescription" "Rel.AI MCP native development installer (x64)"
+VIAddVersionKey "FileDescription" "${INSTALLER_DESCRIPTION}"
 VIAddVersionKey "FileVersion" "${APP_VERSION}.0"
 
 Page instfiles
 UninstPage instfiles
 
+; Hold the actual directories open without delete sharing until their
+; owned files have been deleted. Open the last component without traversing
+; a reparse point, inspect that same handle, and reject redirected ancestors.
+!macro PinUninstallDirectory PATH HANDLE
+  System::Call 'kernel32::CreateFileW(w "${PATH}",i 0x80,i 3,p 0,i 3,i 0x02200000,p 0) p .r0'
+  System::Call '*(i 0,i 0) p .r1'
+  System::Call 'kernel32::GetFileInformationByHandleEx(p r0,i 9,p r1,i 8) i .r2'
+  System::Call '*$1(i .r3,i)'
+  System::Free $1
+  IntOp $3 $3 & 0x410
+  ${If} $2 = 0
+  ${OrIf} $3 <> 0x10
+    SetErrorLevel 7
+    Abort "The native package path contains a missing or redirected directory."
+  ${EndIf}
+  System::Call 'kernel32::GetFinalPathNameByHandleW(p r0,w .r4,i ${NSIS_MAX_STRLEN},i 0) i .r5'
+  StrCpy $6 "\\?\${PATH}"
+  ${If} $5 = 0
+  ${OrIf} $5 >= ${NSIS_MAX_STRLEN}
+  ${OrIf} $4 != $6
+    SetErrorLevel 7
+    Abort "The native package directory resolves outside its expected path."
+  ${EndIf}
+  StrCpy ${HANDLE} $0
+!macroend
+
 Function .onInit
   SetShellVarContext current
-  StrCmp "$INSTDIR" "$LOCALAPPDATA\${APP_NAME}" +3
+  StrCmp "$INSTDIR" "${APP_HOME}" +3
   SetErrorLevel 7
   Abort "The isolated install directory cannot be overridden."
 
   StrCmp "$PROGRAMFILES64" "$PROGRAMFILES32" 0 +3
   SetErrorLevel 8
-  Abort "This development installer requires 64-bit Windows."
+  Abort "This installer requires 64-bit Windows."
   ; The per-machine registration uses the 32-bit view. The documented
   ; per-user registration is shared with the normal HKCU software view.
   SetRegView 32
@@ -56,6 +98,31 @@ Function .onInit
   Abort "Install the Microsoft Evergreen WebView2 Runtime from Microsoft first. This installer does not download or bundle it."
 
   webview_ready:
+  !ifdef RELAI_RELEASE_INPUT
+    ; A custom-path or machine-wide stock installation must not become a
+    ; second install. This build input does not run the legacy uninstaller.
+    SetRegView 32
+    ReadRegStr $0 HKLM "${INSTALL_KEY}" "InstallLocation"
+    StrCmp $0 "" +2
+    Goto already_present
+    ReadRegStr $0 HKLM "${APP_KEY}" "UninstallString"
+    StrCmp $0 "" +2
+    Goto already_present
+    SetRegView 64
+    ReadRegStr $0 HKLM "${INSTALL_KEY}" "InstallLocation"
+    StrCmp $0 "" +2
+    Goto already_present
+    ReadRegStr $0 HKLM "${APP_KEY}" "UninstallString"
+    StrCmp $0 "" +2
+    Goto already_present
+    ReadRegStr $0 HKCU "${INSTALL_KEY}" "InstallLocation"
+    StrCmp $0 "" +2
+    Goto already_present
+    ReadRegStr $0 HKCU "${APP_KEY}" "UninstallString"
+    StrCmp $0 "" +2
+    Goto already_present
+    IfFileExists "$DESKTOP\${APP_NAME}.lnk" already_present
+  !endif
   SetRegView 64
   System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR") i .r0'
   ${If} $0 != -1
@@ -66,13 +133,19 @@ Function .onInit
   StrCmp $0 "" done
   already_present:
   SetErrorLevel 10
-  Abort "A previous native development candidate must be removed first."
+  Abort "An existing Rel.AI MCP installation or shortcut must not be replaced by this installer."
   done:
+  !ifdef RELAI_RELEASE_INPUT
+    ; The new path is fixed under the per-user Programs directory. Hold
+    ; that actual non-redirected directory open through payload creation.
+    CreateDirectory "$LOCALAPPDATA\Programs"
+    !insertmacro PinUninstallDirectory "$LOCALAPPDATA\Programs" "$R7"
+  !endif
 FunctionEnd
 
 Section "Native dashboard"
   SetOutPath "$INSTDIR"
-  File "${PAYLOAD_DIR}\relai-desktop.exe"
+  File "${PAYLOAD_DIR}\${APP_EXE}"
   File "${PAYLOAD_DIR}\LICENSE"
   File "${PAYLOAD_DIR}\NOTICE"
   File "${PAYLOAD_DIR}\geist-LICENSE.txt"
@@ -82,41 +155,24 @@ Section "Native dashboard"
   SetOutPath "$INSTDIR\resources"
   File /r "${PAYLOAD_DIR}\resources\*"
   SetOutPath "$INSTDIR"
-  WriteUninstaller "$INSTDIR\Uninstall.exe"
-  CreateShortcut "$SMPROGRAMS\${APP_NAME}.lnk" "$INSTDIR\relai-desktop.exe"
+  WriteUninstaller "$INSTDIR\${UNINSTALL_EXE}"
+  CreateShortcut "$SMPROGRAMS\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}"
+  !ifdef RELAI_RELEASE_INPUT
+    CreateShortcut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}"
+    WriteRegStr HKCU "${INSTALL_KEY}" "InstallLocation" "$INSTDIR"
+    WriteRegStr HKCU "${INSTALL_KEY}" "ShortcutName" "${APP_NAME}"
+    WriteRegStr HKCU "${APP_KEY}" "DisplayIcon" "$INSTDIR\${APP_EXE},0"
+  !endif
   WriteRegStr HKCU "${APP_KEY}" "DisplayName" "${APP_NAME}"
   WriteRegStr HKCU "${APP_KEY}" "DisplayVersion" "${APP_VERSION}"
   WriteRegStr HKCU "${APP_KEY}" "InstallLocation" "$INSTDIR"
-  WriteRegStr HKCU "${APP_KEY}" "UninstallString" '$\"$INSTDIR\Uninstall.exe$\"'
+  WriteRegStr HKCU "${APP_KEY}" "UninstallString" '$\"$INSTDIR\${UNINSTALL_EXE}$\"'
   WriteRegDWORD HKCU "${APP_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${APP_KEY}" "NoRepair" 1
+  !ifdef RELAI_RELEASE_INPUT
+    System::Call 'kernel32::CloseHandle(p $R7)'
+  !endif
 SectionEnd
-
-; Hold the actual directories open without delete sharing until their
-; owned files have been deleted. Open the last component without traversing
-; a reparse point, inspect that same handle, and reject redirected ancestors.
-!macro PinUninstallDirectory PATH HANDLE
-  System::Call 'kernel32::CreateFileW(w "${PATH}",i 0x80,i 3,p 0,i 3,i 0x02200000,p 0) p .r0'
-  System::Call '*(i 0,i 0) p .r1'
-  System::Call 'kernel32::GetFileInformationByHandleEx(p r0,i 9,p r1,i 8) i .r2'
-  System::Call '*$1(i .r3,i)'
-  System::Free $1
-  IntOp $3 $3 & 0x410
-  ${If} $2 = 0
-  ${OrIf} $3 <> 0x10
-    SetErrorLevel 7
-    Abort "The candidate contains a missing or redirected directory."
-  ${EndIf}
-  System::Call 'kernel32::GetFinalPathNameByHandleW(p r0,w .r4,i ${NSIS_MAX_STRLEN},i 0) i .r5'
-  StrCpy $6 "\\?\${PATH}"
-  ${If} $5 = 0
-  ${OrIf} $5 >= ${NSIS_MAX_STRLEN}
-  ${OrIf} $4 != $6
-    SetErrorLevel 7
-    Abort "The candidate's directory resolves outside its expected path."
-  ${EndIf}
-  StrCpy ${HANDLE} $0
-!macroend
 
 ; The verifier-generated include validates every staged directory before
 ; deleting only receipt-owned files and removing directories bottom-up.
@@ -125,13 +181,13 @@ SectionEnd
 Function un.onInit
   SetShellVarContext current
   SetRegView 64
-  StrCmp "$INSTDIR" "$LOCALAPPDATA\${APP_NAME}" +3
+  StrCmp "$INSTDIR" "${APP_HOME}" +3
   SetErrorLevel 7
   Abort "The isolated uninstall directory cannot be overridden."
   ReadRegStr $0 HKCU "${APP_KEY}" "InstallLocation"
   StrCmp "$0" "$INSTDIR" +3
   SetErrorLevel 7
-  Abort "This is not the registered development installation."
+  Abort "This is not the registered native installation."
 
   !insertmacro PinUninstallDirectory "$INSTDIR" "$R8"
   !insertmacro PinUninstallDirectory "$INSTDIR\mcp" "$R9"
@@ -142,7 +198,10 @@ Section "Uninstall"
   ; macro pins the complete directory chain before any file deletion.
   !insertmacro RemoveNativeResources
   Delete "$SMPROGRAMS\${APP_NAME}.lnk"
-  Delete "$INSTDIR\relai-desktop.exe"
+  !ifdef RELAI_RELEASE_INPUT
+    Delete "$DESKTOP\${APP_NAME}.lnk"
+  !endif
+  Delete "$INSTDIR\${APP_EXE}"
   Delete "$INSTDIR\LICENSE"
   Delete "$INSTDIR\NOTICE"
   Delete "$INSTDIR\geist-LICENSE.txt"
@@ -150,8 +209,11 @@ Section "Uninstall"
   Delete "$INSTDIR\mcp\relai-mcp.exe"
   System::Call 'kernel32::CloseHandle(p $R9)'
   RMDir "$INSTDIR\mcp"
-  Delete "$INSTDIR\Uninstall.exe"
+  Delete "$INSTDIR\${UNINSTALL_EXE}"
   System::Call 'kernel32::CloseHandle(p $R8)'
   RMDir "$INSTDIR"
   DeleteRegKey HKCU "${APP_KEY}"
+  !ifdef RELAI_RELEASE_INPUT
+    DeleteRegKey HKCU "${INSTALL_KEY}"
+  !endif
 SectionEnd

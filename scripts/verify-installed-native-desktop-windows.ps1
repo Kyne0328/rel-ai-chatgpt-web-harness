@@ -2,16 +2,26 @@ param(
     [Parameter(Mandatory = $true)][ValidateSet('Package', 'InstalledSmoke')][string] $Mode,
     [Parameter(Mandatory = $true)][string] $Binary,
     [Parameter(Mandatory = $true)][string] $McpBinary,
-    [Parameter(Mandatory = $true)][string] $Work
+    [Parameter(Mandatory = $true)][string] $Work,
+    [switch] $ReleaseInput,
+    [string] $VerifiedResourceStage
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+if ($ReleaseInput -and $Mode -ne 'Package') {
+    throw 'The stock-identity release input is currently restricted to package construction and inspection.'
+}
+if ($VerifiedResourceStage -and -not $ReleaseInput) {
+    throw "Only the release input may reuse the same job's verified resource stage."
+}
 $name = 'Rel.AI MCP Native Cutover'
+$mainExecutable = if ($ReleaseInput) { 'Rel.AI MCP.exe' } else { 'relai-desktop.exe' }
+$uninstallExecutable = if ($ReleaseInput) { 'Uninstall Rel.AI MCP.exe' } else { 'Uninstall.exe' }
 $root = Split-Path $PSScriptRoot -Parent
 $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\RelAIMcpNativeCutover'
 $assets = Join-Path $root 'public/assets'
 $paths = @{
-    'relai-desktop.exe' = $Binary
+    $mainExecutable = $Binary
     'mcp\relai-mcp.exe' = $McpBinary
     'LICENSE' = (Join-Path $root 'LICENSE')
     'NOTICE' = (Join-Path $root 'NOTICE')
@@ -370,6 +380,13 @@ $appConfig = Get-Content -LiteralPath (Join-Path $root 'crates/relai-desktop/tau
 $version = $appConfig.version
 if ($appConfig.identifier -ne 'com.relai.mcp') { throw 'Unexpected native app identifier.' }
 if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Unexpected native app package version.' }
+if ($ReleaseInput) {
+    $manifest = Get-Content -LiteralPath (Join-Path $root 'release-manifest.json') -Raw | ConvertFrom-Json
+    if ($manifest.applicationVersion -cne $version -or $appConfig.productName -cne 'Rel.AI MCP') {
+        throw 'The release version or desktop identity differs from the canonical release inputs.'
+    }
+    $installer = Join-Path $Work "Rel.AI-MCP-Setup-$version.exe"
+}
 
 function Convert-ToNsisPath([string] $Relative) {
     ($Relative -replace '/', '\').Replace('$', '$$').Replace('"', '$\"')
@@ -443,7 +460,17 @@ if ($Mode -eq 'Package') {
     if (Test-Path -LiteralPath $Work) { throw 'Use a fresh output directory.' }
     $payload = Join-Path $Work 'payload'
     [IO.Directory]::CreateDirectory($payload) | Out-Null
-    Stage-ResourcePayload $resourceStage
+    if ($VerifiedResourceStage) {
+        $stageItem = Get-Item -LiteralPath $VerifiedResourceStage -Force
+        if (-not $stageItem.PSIsContainer -or ($stageItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'The verified resource stage must be a real directory.'
+        }
+        $resourceStage = $stageItem.FullName
+    } else {
+        Stage-ResourcePayload $resourceStage
+    }
+    # Revalidate every source resource and its receipt, even when the same
+    # hosted job has already constructed a candidate from this stage.
     Add-StagedResourceFiles $paths $resourceStage
     $cleanupInclude = Join-Path $Work 'resources-cleanup.nsh'
     Write-ResourceCleanupInclude $resourceStage $cleanupInclude
@@ -455,7 +482,10 @@ if ($Mode -eq 'Package') {
     Copy-Item -LiteralPath (Join-Path $assets 'favicon.ico') -Destination $payload
     $nsis = Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'NSIS/makensis.exe'
     $recipe = Join-Path $root 'crates/relai-desktop/packaging/windows/candidate.nsi'
-    & $nsis '/WX' '/V3' "/DPAYLOAD_DIR=$payload" "/DAPP_VERSION=$version" "/DCANDIDATE_EXE=$installer" "/DRESOURCE_CLEANUP=$cleanupInclude" $recipe
+    $arguments = @('/WX', '/V3', "/DPAYLOAD_DIR=$payload", "/DAPP_VERSION=$version",
+        "/DCANDIDATE_EXE=$installer", "/DRESOURCE_CLEANUP=$cleanupInclude")
+    if ($ReleaseInput) { $arguments += '/DRELAI_RELEASE_INPUT' }
+    & $nsis @arguments $recipe
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $installer -PathType Leaf)) {
         throw 'NSIS did not produce the branch-only installer.'
     }
@@ -468,7 +498,7 @@ if ($Mode -eq 'Package') {
         ForEach-Object { (($_ -replace '^Path = ', '') -replace '^\$INSTDIR[\\/]', '') -replace '/', '\' })
     # Extractors may or may not list the NSIS-generated uninstaller. It is
     # independently required and exercised from the actual installed payload.
-    $archivePaths = @($archivePaths | Where-Object { $_ -ne 'Uninstall.exe' })
+    $archivePaths = @($archivePaths | Where-Object { $_ -ne $uninstallExecutable })
     # Only the checksum-pinned NSIS compiler's own temporary guard DLL is
     # accepted as an engine member. It is not an installed payload.
     $engineMember = '$PLUGINSDIR\System.dll'
@@ -484,7 +514,7 @@ if ($Mode -eq 'Package') {
     $expanded = @{}
     foreach ($file in @(Get-ChildItem -LiteralPath $exploded -Recurse -File -Force)) {
         $relative = $file.FullName.Substring($basePath.Length).TrimStart([char[]]'\/') -replace '^\$INSTDIR[\\/]', ''
-        if ($relative -eq 'Uninstall.exe') { continue }
+        if ($relative -eq $uninstallExecutable) { continue }
         if ($expanded.ContainsKey($relative) -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
             throw 'Unexpected duplicate or redirected installer archive member.'
         }
@@ -505,6 +535,9 @@ if ($Mode -eq 'Package') {
     Write-Host "RELAI_WINDOWS_ARCHIVE_COMPILER_ONLY_SYSTEM_DLL_SHA256=$engineHash"
     [IO.File]::WriteAllLines((Join-Path $Work 'sha256.txt'), @((Get-Sha $Binary), (Get-Sha $McpBinary), (Get-Sha $installer)))
     Write-Host "RELAI_WINDOWS_INSTALLER_ARCHIVE_VERIFIED=$((Get-Sha $installer))"
+    if ($ReleaseInput) {
+        Write-Host "RELAI_WINDOWS_RELEASE_INPUT_VERIFIED=per-user identity=com.relai.mcp version=$version pack-only upgrade=unverified"
+    }
     return
 }
 

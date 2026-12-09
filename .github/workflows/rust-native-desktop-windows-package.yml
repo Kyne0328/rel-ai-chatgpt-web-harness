@@ -30,6 +30,7 @@ on:
       - 'public/**'
       - 'vite.config.mjs'
       - 'package*.json'
+      - 'release-manifest.json'
       - '.node-version'
       - 'LICENSE'
       - 'NOTICE'
@@ -114,3 +115,12 @@ jobs:
           $mcp = Join-Path $env:RUNNER_TEMP 'relai-native-windows-package-target/x86_64-pc-windows-msvc/release/relai-mcp.exe'
           $work = Join-Path $env:RUNNER_TEMP 'relai-native-windows-installation'
           & scripts/verify-installed-native-desktop-windows.ps1 -Mode InstalledSmoke -Binary $binary -McpBinary $mcp -Work $work
+      - name: Build the stock-identity native Windows release input
+        shell: powershell
+        run: |
+          $binary = Join-Path $env:RUNNER_TEMP 'relai-native-windows-package-target/release/relai-desktop.exe'
+          $mcp = Join-Path $env:RUNNER_TEMP 'relai-native-windows-package-target/x86_64-pc-windows-msvc/release/relai-mcp.exe'
+          $work = Join-Path $env:RUNNER_TEMP 'relai-native-windows-release-input'
+          $stage = Join-Path $env:RUNNER_TEMP 'relai-native-windows-installation/resource-stage'
+          & scripts/verify-installed-native-desktop-windows.ps1 -Mode Package -ReleaseInput `
+            -VerifiedResourceStage $stage -Binary $binary -McpBinary $mcp -Work $work
