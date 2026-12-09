@@ -131,7 +131,15 @@ def prove_owned_http_service(pid, token):
     require(SERVICE_NODE.is_file() and SERVICE_ENTRY.is_file(),
             "Installed package is missing the local service or its pinned runtime.")
     owned_nodes = []
-    children = Path(f"/proc/{pid}/task/{pid}/children").read_text().split()
+    # /proc/<pid>/task/<tid>/children is per thread. Initial startup may spawn
+    # on the GUI thread; dashboard actions spawn on Tauri's blocking executor.
+    # Union all task lists, then independently verify the process parent below.
+    children = set()
+    for task in Path(f"/proc/{pid}/task").iterdir():
+        try:
+            children.update((task / "children").read_text().split())
+        except FileNotFoundError:
+            continue  # An unrelated task thread may have exited mid-snapshot.
     for child in children:
         require(child.isdecimal(), "Invalid child identity in the app process record.")
         proc = Path("/proc") / child
