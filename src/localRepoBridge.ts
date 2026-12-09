@@ -31,8 +31,6 @@ import { readProjectInstructions } from "./projectInstructions.js";
 import { discoverSkillInventory, readDiscoveredSkillAsync } from './skillDiscovery.js';
 import { discoverRepositoryTopology } from "./workflow/topology.js";
 import { STAGED_WRITE_BYTE_THRESHOLD, STAGED_WRITE_LINE_THRESHOLD, workspaceWriteGuidance, analyzeFileShape, fileWriteGuidance } from "./bridge/writeGuidance.js";
-import { outputSpillOwner, readOutputSpill } from './outputSpill.js';
-import { createArtifactResourceLink } from './artifactResources.js';
 import { readAdmittedNativeDirectory, readAdmittedNativeOrdinaryFiles, readAdmittedNativeProjectSkill, readAdmittedNativeRetainedOutput, withPinnedRetainedSource } from './nativeOrdinaryRead.js';
 
 type BridgeRecord = Record<string, any>;
@@ -130,7 +128,7 @@ async function relaiReadAsync(workspace: BridgeWorkspace, config: BridgeConfig, 
   if (args.byteOffset !== undefined && (!args.outputRef || args.asResource === true)) {
     throw new Error('relai_read byteOffset requires outputRef and cannot be combined with asResource.');
   }
-  if (args.asResource === true) return readArtifactLink(workspace, config, args, context);
+  if (args.asResource === true) return readArtifactLink(workspace, args, context);
   if (args.outputRef) return readSpilledOutput(workspace, config, args, context);
   if (args.skill) {
     if ((Array.isArray(args.paths) && args.paths.length) || (Array.isArray(args.ranges) && args.ranges.length)) {
@@ -175,14 +173,15 @@ async function relaiReadAsync(workspace: BridgeWorkspace, config: BridgeConfig, 
   return collectReadResults(workspace, results);
 }
 
-async function readArtifactLink(workspace: BridgeWorkspace, config: BridgeConfig, args: BridgeArgs, context: BridgeContext) {
+async function readArtifactLink(workspace: BridgeWorkspace, args: BridgeArgs, context: BridgeContext) {
   if (args.skill || args.outputRef || (Array.isArray(args.ranges) && args.ranges.length) || args.startLine != null || args.endLine != null) {
     throw new Error('relai_read asResource cannot be combined with skill, outputRef, ranges, startLine, or endLine.');
   }
   if (!Array.isArray(args.paths) || args.paths.length !== 1) {
     throw new Error('relai_read asResource requires exactly one file in paths.');
   }
-  const artifact = await createArtifactResourceLink(workspace, config, args.paths[0], context);
+  const { takeAdmittedReadInput } = await import('./tools/callTool.js');
+  const artifact = await takeAdmittedReadInput(context.issuerReadTicket, 'artifact');
   return {
     ok: true,
     workspace: workspace.alias,
@@ -207,12 +206,8 @@ async function readSpilledOutput(workspace: BridgeWorkspace, config: BridgeConfi
   if (args.skill || (Array.isArray(args.paths) && args.paths.length) || (Array.isArray(args.ranges) && args.ranges.length)) {
     throw new Error('relai_read outputRef cannot be combined with paths, ranges, or skill.');
   }
-  const spillOwner = outputSpillOwner({
-    taskId: context.taskId || args.work_id,
-    workspace: workspace.alias,
-    principal: context.principal
-  });
-  const spill = readOutputSpill(config, spillOwner, args.outputRef);
+  const { takeAdmittedReadInput } = await import('./tools/callTool.js');
+  const spill = takeAdmittedReadInput(context.issuerReadTicket, 'spill');
   const defaultMaxBytes = context.connector ? DEFAULT_CONNECTOR_READ_BYTES : DEFAULT_MAX_READ_BYTES;
   const maxBytes = clampNumber(args.maxBytes, 1000, 10 * 1024 * 1024, defaultMaxBytes);
   if (args.byteOffset !== undefined) {

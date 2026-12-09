@@ -19,6 +19,8 @@ import { beginConnectorToolCall, getToolActivity, normalizeTaskId, onToolActivit
 import { serializeConnectorResult } from './connector.js';
 import { enhanceToolError } from './errors.js';
 import { executeToolCall } from './execution.js';
+import { createArtifactResourceLink } from '../artifactResources.js';
+import { outputSpillOwner, readOutputSpill } from '../outputSpill.js';
 import { repositoryIntelligence } from '../repository/intelligence/service.js';
 import { describeToolOperation } from './operation.js';
 import { resolveExecutableToolCall, validateExecutableOperationInput } from './runtimeRegistry.js';
@@ -48,6 +50,17 @@ bindTaskHistoryActivityPersistence(onToolActivity, readConfig);
 const PUBLIC_INPUT_VALIDATORS = new Map(getToolSchemas().map(definition => [
   definition.name, { schema: definition.inputSchema, validator: fromJsonSchema(definition.inputSchema)['~standard'] }
 ]));
+
+// Only post-auth callTool, below, can populate this registry. A Read backend
+// may consume the one effect already selected for this invocation; neither a
+// JSON object nor an identically shaped internal function is an issuer ticket.
+const issuerReadInputs = new WeakMap();
+function takeAdmittedReadInput(ticket, kind) {
+  const entry = issuerReadInputs.get(ticket);
+  if (!entry || entry.kind !== kind) throw new Error('Read authority is unavailable.');
+  issuerReadInputs.delete(ticket);
+  return entry.take();
+}
 
 async function callTool(name, args = {}, context = {}) {
   recordTransportTiming('call_tool_entry');
@@ -309,6 +322,33 @@ async function callToolObserved(name, args = {}, context = {}) {
         : principalFingerprint(effectivePrincipal)
     });
     if (taskProgressPatch) await applyTaskProgressPatch(config, requestedTaskId, taskProgressPatch, finishActivity?.update, context);
+    // This is the admission point shared by stdio, authenticated HTTP and
+    // authorized compose children. File roots, issuer identities and task
+    // scopes never come back from the Read implementation or its wire data.
+    let readTicket = null, activateReadInput = null;
+    if (operationName === OP.READ && (effectiveArgs.asResource === true || effectiveArgs.outputRef)) {
+      if (!workspaceScopeVerified || (requestedTaskId && (!taskOwnerVerified || requestTaskContext?.taskId !== requestedTaskId))) {
+        throw new Error('Read authority is unavailable.');
+      }
+      const workspace = workspaceOverride || resolveWorkspace(config, effectiveArgs.workspace);
+      const principal = effectivePrincipal, work = requestTaskContext?.taskId || '';
+      const artifact = effectiveArgs.asResource === true, label = effectiveArgs.paths?.[0], ref = effectiveArgs.outputRef;
+      if (artifact && workspace.directFilesystem) throw new Error('Direct filesystem reads do not support asResource.');
+      const owner = artifact ? null : outputSpillOwner({ taskId: work, workspace: workspace.alias, principal });
+      const transportType = context?.transportType;
+      activateReadInput = (signal, deadlineAtMs) => {
+        if (readTicket !== null) throw new Error('Read authority is unavailable.');
+        readTicket = Object.freeze(Object.create(null));
+        const take = () => {
+          signal?.throwIfAborted();
+          return artifact ? createArtifactResourceLink(workspace, config, label, {
+            principal, connector, transportType, workspaceOverride, signal, deadlineAtMs
+          }) : readOutputSpill(config, owner, ref);
+        };
+        issuerReadInputs.set(readTicket, {kind: artifact ? 'artifact' : 'spill', take});
+        return readTicket;
+      };
+    }
     const execution = await executeToolCall({
       config, name, executionName: operationName, effectiveArgs,
       context: operationName === OP.COMPOSE ? { ...context,
@@ -327,8 +367,8 @@ async function callToolObserved(name, args = {}, context = {}) {
           catch (error) { return outputValidationFailure(output, error, childRequestContext); }
         }
       } : context,
-      requestTaskContext, finishActivity, definition, started, workspaceOverride
-    });
+      requestTaskContext, finishActivity, definition, started, workspaceOverride, activateReadInput
+    }).finally(() => { if (readTicket !== null) issuerReadInputs.delete(readTicket); });
     const value = execution.value;
     if (operationName === OP.SNAPSHOT && (value?.skillDiscovery?.resumable || value?.skillDiscovery?.resumed))
       repeatCall = observeRepeatCall({ connector, taskId: requestedTaskId, operationName, progress: true });
@@ -951,4 +991,4 @@ async function resolveFallbackExecutionScope(config, name, args = {}, context = 
   return { ...args, ...(workspace ? { workspace } : {}) };
 }
 
-export { callTool, resolveFallbackExecutionScope };
+export { callTool, resolveFallbackExecutionScope, takeAdmittedReadInput };

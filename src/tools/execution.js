@@ -33,7 +33,7 @@ const DEFAULT_FOREGROUND_WORKSPACE_QUEUE_TIMEOUT_MS = 30_000;
 const DEFAULT_MUTATION_WATCHDOG_MS = 5 * 60_000;
 const MUTATION_WATCHDOG_TERMINATION_GRACE_MS = 15_000;
 
-async function executeToolCall({ config, name, executionName = name, effectiveArgs, context, requestTaskContext = null, finishActivity, definition, started, workspaceOverride = null }) {
+async function executeToolCall({ config, name, executionName = name, effectiveArgs, context, requestTaskContext = null, finishActivity, definition, started, workspaceOverride = null, activateReadInput = null }) {
   let sessionStart = { started: false, alias: '' };
   let timeline;
   const commandActivity = executionName === OP.EXEC && finishActivity ? beginCommandActivity(config, {
@@ -126,6 +126,9 @@ async function executeToolCall({ config, name, executionName = name, effectiveAr
           ...(deadlineAtMs > 0 ? { deadlineAtMs } : {}),
           beforeNativeMutation: workspace && taskId ? (paths, options) => captureNativeMutationPaths(config, taskId, workspace.alias, paths, options) : undefined,
           principal: queuePrincipal,
+          // Activate only at the actual invocation; never accept a wire/context ticket.
+          ...(executionName === OP.READ && activateReadInput
+            ? { issuerReadTicket: activateReadInput(signal, deadlineAtMs) } : {}),
           ...(executionName === OP.COMPOSE ? { invokeTool: context.invokeTool } : {}),
           authorizedWorkspaces: authorizedWorkspaceAliases(queuePrincipal, Object.keys(config.workspaces || {})),
 
