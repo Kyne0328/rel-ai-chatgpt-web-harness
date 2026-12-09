@@ -578,7 +578,7 @@ assert.match(onboardingUi, /if \(!result\?\.ok\) \{[\s\S]{0,180}announceDesktopS
 assert.match(homeReact, /if \(!result\?\.ok\)[\s\S]{0,180}Could not dismiss the getting started guide/, 'dismissal failure must not report false success');
 assert.match(homeReact, /Rel\.AI is connected and ready to use with ChatGPT!/, 'finishing onboarding must provide explicit success feedback');
 assert.match(workspacesModals, /!isEdit && configuredWorkspaces\.length === 0\) navigate\('home'\)/, 'creating the first project must return onboarding users to Overview');
-assert.match(dashboardWindowPolicy, /await windowSession\.save\(bounds\)/, 'debounced window-bound persistence must await its asynchronous owner');
+assert.match(dashboardWindowPolicy, /await windowSession\.save\(area, raw\)/, 'debounced window-bound persistence must await its canonical Rust owner');
 assert.match(dashboardWindowSession, /const run = promisify\(execFile\)/);
 assert.match(dashboardWindowSession, /await run\(binary, \['--desktop-window-session'/);
 assert.doesNotMatch(dashboardWindowSession, /\b(?:execFileSync|spawnSync|writeFileSync)\b/, 'window-bound persistence must not block Electron main');
