@@ -49,6 +49,7 @@
       "main.js",
       "desktop-host.js",
       "desktop-os-operations.js",
+      "desktop-project-bridge.js",
       "pulse-window.js",
       "pulse-state.js",
       "browser-surface-host.js",

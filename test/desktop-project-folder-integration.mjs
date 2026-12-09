@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
-import { createDesktopProjectBridge } from '../electron/desktop-host.js';
+import { createDesktopProjectBridge } from '../electron/desktop-project-bridge.js';
 import { setTimeout as delay } from 'node:timers/promises';
 
 if (process.platform !== 'linux') throw new Error('Linux directory-handler fixture required.');
@@ -17,7 +17,7 @@ const previousResourcesPath = process.resourcesPath;
 try {
   const fixture = name => path.join(root,name);
   const dir = name => fs.mkdirSync(fixture(name), { recursive:true });
-  for (const name of ['.rel-ai-mcp','state','primary folder','secondary','cfg','data/applications','empty','resources/bin/relai-native/desktop-backend']) dir(name);
+  for (const name of ['.rel-ai-mcp','launcher/.rel-ai-mcp','state','primary folder','secondary','cfg','data/applications','empty','resources/bin/relai-native/desktop-backend']) dir(name);
   Object.assign(process.env, { HOME:root, XDG_CONFIG_HOME:fixture('cfg'),XDG_CONFIG_DIRS:fixture('empty'),
     XDG_DATA_HOME:fixture('data'),XDG_DATA_DIRS:fixture('empty'), XDG_RUNTIME_DIR:root,
     REL_AI_MCP_CONFIG:fixture('.rel-ai-mcp/config.json'), REL_AI_MCP_STATE_DIR:fixture('state') });
@@ -31,7 +31,22 @@ try {
   fs.writeFileSync(fixture('data/applications/mimeinfo.cache'),'[MIME Cache]\ninode/directory=fixture-folder.desktop;\n');
   fs.copyFileSync(process.argv[2] || bin,fixture('resources/bin/relai-native/desktop-backend/relai-mcp'));
   process.resourcesPath = fixture('resources');
-  const bridge = createDesktopProjectBridge({ app: { getPath: name => name === 'home' ? root : '' } });
+  const bridge = createDesktopProjectBridge({ app: { getPath: name => name === 'home' ? root : '' }, serviceCwd:root });
+  // A launcher can start Electron in a different directory than its utility.
+  // Both config files are valid, but only the utility's config is authoritative.
+  const absoluteConfig = process.env.REL_AI_MCP_CONFIG;
+  const launcherCwd = process.cwd();
+  fs.writeFileSync(fixture('launcher/.rel-ai-mcp/config.json'), JSON.stringify({
+    ...JSON.parse(saved), projectAccess:{directFilesystem:true}
+  }), { mode:0o600 });
+  try {
+    process.chdir(fixture('launcher'));
+    process.env.REL_AI_MCP_CONFIG = '.rel-ai-mcp/config.json';
+    assert.deepEqual(await bridge.readFileAccess(), {state:'off'});
+  } finally {
+    process.env.REL_AI_MCP_CONFIG = absoluteConfig;
+    process.chdir(launcherCwd);
+  }
   const { startHttpServer } = await import('../src/httpServer.ts');
   server = startHttpServer({ host:'127.0.0.1', port:0, isolated:true, writeProfile:false, token:'fixture-only',
     openProjectFolder: alias => bridge.openFolder(alias), getProjectFileAccess: () => bridge.readFileAccess() });
