@@ -1,4 +1,4 @@
-//! Shared by the Tauri dashboard and by the Electron main process (through WASM).
+//! Shared by the Tauri dashboard and the canonical relai-mcp desktop backend.
 //! Coordinates are logical pixels; this module has no file, screen or window access.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rect {
