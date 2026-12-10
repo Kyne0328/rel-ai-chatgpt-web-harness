@@ -28,7 +28,8 @@ function createDesktopServiceRuntime(deps) {
     replaceCurrentStatus,
     pushStatus,
     fetchImpl = globalThis.fetch,
-    startupStopTimeoutMs = STOP_STARTUP_WAIT_TIMEOUT_MS
+    startupStopTimeoutMs = STOP_STARTUP_WAIT_TIMEOUT_MS,
+    platform = process.platform
   } = deps;
   if (typeof fetchImpl !== 'function') throw new TypeError('fetchImpl is required.');
 
@@ -443,9 +444,15 @@ function createDesktopServiceRuntime(deps) {
     lifecycleToken += 1;
     startPromise = null;
     localReadyPromise = null;
+    let startupDrainUnconfirmed = false;
     if (pendingLocalReady) {
       const startupSettled = await waitForPromise(pendingLocalReady, startupStopTimeoutMs);
-      if (!startupSettled) await serviceProcessClient.dispose({ stop: false }).catch(() => {});
+      if (!startupSettled) {
+        // Force-disposal can leave no child for stop() to ask. A clean
+        // no-child response cannot certify the interrupted Windows startup.
+        startupDrainUnconfirmed = platform === 'win32';
+        await serviceProcessClient.dispose({ stop: false }).catch(() => {});
+      }
     }
     const stopAdditionalTunnels = additionalTunnelRuntime?.stop
       ? additionalTunnelRuntime.stop().catch(error => ({ stopped: false, error: formatError(error) }))
@@ -470,15 +477,22 @@ function createDesktopServiceRuntime(deps) {
     const nextStatus = initialDesktopStatus(app.getVersion(), buildStatus);
     replaceCurrentStatus(nextStatus, { silent: options.silent === true });
     const runtimeCleanup = localRuntime.cleanup || {};
+    const localService = runtimeCleanup.localService || { closed: true, forced: false };
     const cleanup = {
-      clean: runtimeCleanup.clean !== false
+      clean: !startupDrainUnconfirmed
+        && runtimeCleanup.clean !== false
         && secureTunnel.stopped !== false
         && secureTunnel.exited !== false
         && additionalSecureTunnels.stopped !== false,
       managedProcesses: runtimeCleanup.managedProcesses || { attempted: 0, stopped: 0, orphaned: 0 },
       secureTunnel,
       additionalSecureTunnels,
-      localService: runtimeCleanup.localService || { closed: true, forced: false }
+      localService: startupDrainUnconfirmed ? {
+        ...localService,
+        closed: false,
+        forced: true,
+        error: localService.error || 'Windows local service startup did not settle. A clean shutdown could not be confirmed.'
+      } : localService
     };
     return { ...nextStatus, cleanup };
   }

@@ -34,6 +34,7 @@ try {
   let currentStatus = { serverRunning: false, tunnelStatus: 'stopped' };
 
   const runtime = createDesktopServiceRuntime({
+    platform: 'win32',
     app: { getVersion: () => '0.26.0' },
     connection: {
       generateToken: () => 'generated-token',
@@ -197,68 +198,80 @@ try {
   assert.equal(listening, false);
   assert.equal(currentStatus.serverRunning, false);
 
-  let hungDisposeCalls = 0;
-  let hungStopCalls = 0;
-  let hungTunnelStartCalls = 0;
-  let hungStatus = { serverRunning: false, tunnelStatus: 'stopped' };
-  const neverStartingLocalService = deferred();
-  const hungRuntime = createDesktopServiceRuntime({
-    app: { getVersion: () => '0.26.0' },
-    connection: {
-      generateToken: () => 'generated-token',
-      writeLaunchEnv() {},
-      writeConnectionProfile() {}
-    },
-    configModule: {
-      ensureConfig() {},
-      getConfigPath: () => configPath
-    },
-    serviceProcessClient: {
-      isListening: () => false,
-      updateContext() {},
-      start: () => neverStartingLocalService.promise,
-      async stop() {
-        hungStopCalls += 1;
-        return { ok: true, cleanup: { clean: true } };
+  for (const platform of ['win32', 'linux']) {
+    let hungDisposeCalls = 0;
+    let hungStopCalls = 0;
+    let hungTunnelStartCalls = 0;
+    let hungStatus = { serverRunning: false, tunnelStatus: 'stopped' };
+    const neverStartingLocalService = deferred();
+    const hungRuntime = createDesktopServiceRuntime({
+      platform,
+      app: { getVersion: () => '0.26.0' },
+      connection: {
+        generateToken: () => 'generated-token',
+        writeLaunchEnv() {},
+        writeConnectionProfile() {}
       },
-      async dispose() { hungDisposeCalls += 1; }
-    },
-    dashboardWindowManager: { async close() {} },
-    runtimeLogs: { snapshot: () => ({ available: true, revision: 0, count: 0, entries: [] }) },
-    fetchImpl: async url => ({ ok: url.endsWith('/health'), status: url.endsWith('/mcp') ? 405 : 200 }),
-    secureTunnelRuntime: {
-      snapshot: () => ({ state: 'stopped', processOwned: false }),
-      async start() { hungTunnelStartCalls += 1; return { cancelled: true }; },
-      async stop() { return { stopped: true, exited: true }; }
-    },
-    tunnelCredentials: { getApiKey: () => 'test-api-key' },
-    errorCodes: {
-      CONFIGURATION_INVALID: 'configuration_invalid',
-      LOCAL_PORT_IN_USE: 'local_port_in_use',
-      LOCAL_SERVICE_START_FAILED: 'local_service_start_failed',
-      SECURE_TUNNEL_FAILED: 'secure_tunnel_failed',
-      TUNNEL_RUNTIME_UNAVAILABLE: 'tunnel_runtime_unavailable'
-    },
-    getCurrentStatus: () => hungStatus,
-    setStatus: next => { hungStatus = { ...hungStatus, ...next }; },
-    replaceCurrentStatus: next => { hungStatus = next; },
-    pushStatus() {},
-    startupStopTimeoutMs: 20
-  });
-  const hungStart = hungRuntime.startServer();
-  await new Promise(resolve => setImmediate(resolve));
-  const hungStopStartedAt = Date.now();
-  const hungStopped = await hungRuntime.stopServer({ preserveDashboard: true });
-  assert.ok(Date.now() - hungStopStartedAt < 500, 'shutdown must not wait indefinitely for a local startup that never settles');
-  assert.equal(hungDisposeCalls, 1, 'expired startup wait must force-dispose the utility process generation');
-  assert.equal(hungStopCalls, 1, 'shutdown must continue through the normal local cleanup path after forced invalidation');
-  assert.equal(hungStopped.cleanup.clean, true);
-  hungStatus = { serverRunning: true, tunnelStatus: 'running', launch: 'replacement' };
-  neverStartingLocalService.resolve({ ok: true, port: 4999 });
-  await hungStart;
-  assert.deepEqual(hungStatus, { serverRunning: true, tunnelStatus: 'running', launch: 'replacement' },
-    'a late response from the cancelled startup must not overwrite the replacement launch');
-  assert.equal(hungTunnelStartCalls, 0, 'a cancelled startup must not restart its tunnel after shutdown');
+      configModule: {
+        ensureConfig() {},
+        getConfigPath: () => configPath
+      },
+      serviceProcessClient: {
+        isListening: () => false,
+        updateContext() {},
+        start: () => neverStartingLocalService.promise,
+        async stop() {
+          hungStopCalls += 1;
+          return { ok: true, cleanup: { clean: true } };
+        },
+        async dispose() { hungDisposeCalls += 1; }
+      },
+      dashboardWindowManager: { async close() {} },
+      runtimeLogs: { snapshot: () => ({ available: true, revision: 0, count: 0, entries: [] }) },
+      fetchImpl: async url => ({ ok: url.endsWith('/health'), status: url.endsWith('/mcp') ? 405 : 200 }),
+      secureTunnelRuntime: {
+        snapshot: () => ({ state: 'stopped', processOwned: false }),
+        async start() { hungTunnelStartCalls += 1; return { cancelled: true }; },
+        async stop() { return { stopped: true, exited: true }; }
+      },
+      tunnelCredentials: { getApiKey: () => 'test-api-key' },
+      errorCodes: {
+        CONFIGURATION_INVALID: 'configuration_invalid',
+        LOCAL_PORT_IN_USE: 'local_port_in_use',
+        LOCAL_SERVICE_START_FAILED: 'local_service_start_failed',
+        SECURE_TUNNEL_FAILED: 'secure_tunnel_failed',
+        TUNNEL_RUNTIME_UNAVAILABLE: 'tunnel_runtime_unavailable'
+      },
+      getCurrentStatus: () => hungStatus,
+      setStatus: next => { hungStatus = { ...hungStatus, ...next }; },
+      replaceCurrentStatus: next => { hungStatus = next; },
+      pushStatus() {},
+      startupStopTimeoutMs: 20
+    });
+    const hungStart = hungRuntime.startServer();
+    await new Promise(resolve => setImmediate(resolve));
+    const hungStopStartedAt = Date.now();
+    const hungStopped = await hungRuntime.stopServer({ preserveDashboard: true });
+    assert.ok(Date.now() - hungStopStartedAt < 500, 'shutdown must not wait indefinitely for a local startup that never settles');
+    assert.equal(hungDisposeCalls, 1, 'expired startup wait must force-dispose the utility process generation');
+    assert.equal(hungStopCalls, 1, 'shutdown must continue through the normal local cleanup path after forced invalidation');
+    assert.equal(hungStopped.cleanup.clean, platform !== 'win32');
+    if (platform === 'win32') {
+      assert.deepEqual(hungStopped.cleanup.localService, {
+        closed: false,
+        forced: true,
+        error: 'Windows local service startup did not settle. A clean shutdown could not be confirmed.'
+      });
+    } else {
+      assert.deepEqual(hungStopped.cleanup.localService, { closed: true, forced: false });
+    }
+    hungStatus = { serverRunning: true, tunnelStatus: 'running', launch: 'replacement' };
+    neverStartingLocalService.resolve({ ok: true, port: 4999 });
+    await hungStart;
+    assert.deepEqual(hungStatus, { serverRunning: true, tunnelStatus: 'running', launch: 'replacement' },
+      'a late response from the cancelled startup must not overwrite the replacement launch');
+    assert.equal(hungTunnelStartCalls, 0, 'a cancelled startup must not restart its tunnel after shutdown');
+  }
 
   let retryListening = false;
   let retryStartCalls = 0;
