@@ -116,6 +116,11 @@ assert.match(verifier, /RemovePinnedEmptyDirectory\(\$defaultWebview\)[\s\S]*?Te
 assert.match(verifier, /\(Get-Sha \$envFile\) -cne \$envHash[\s\S]*?changed the isolated service credentials fixture/);
 assert.match(verifier, /\$connectionProfileExisted -or \(Test-Path -LiteralPath \$connectionProfile\)[\s\S]*?configured-only fixture/);
 assert.match(verifier, /\(Get-Sha \$installer\) -cne \$recorded\[2\][\s\S]*?Fresh install or uninstall changed the verified installer bytes/);
+assert.match(verifier, /native-roaming-profile' = \(Join-Path \$roamingAppData 'com\.relai\.mcp'\)/);
+assert.match(verifier, /stock-roaming-profile' = \(Join-Path \$roamingAppData 'Rel\.AI MCP'\)/);
+assert.match(verifier, /Assert-GuardedInstallerEntriesAbsent \$guardedEntries 'install-preflight'/);
+assert.match(verifier, /Assert-GuardedInstallerEntriesAbsent \$roamingProfiles 'fresh-receipt'[\s\S]*?FileMode\]::CreateNew/);
+assert.match(verifier, /Guarded Rel\.AI entry must be absent \[\$Phase\/\$\(\$entry\.Key\)\]/);
 assert.match(verifier, /RELAI_WINDOWS_SAME_INSTALLER_LIFECYCLE=/);
 assert.match(verifier, /stock-electron-removed no-recovery-tree authorized-mcp profile-unchanged/);
 assert.match(verifier, /System\.Windows\.Automation|UIAutomationClient/);

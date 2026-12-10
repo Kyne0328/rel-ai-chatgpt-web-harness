@@ -456,18 +456,45 @@ terminal.onData(data=>{
     print("RELAI_MACOS_INSTALLED_NODE_PTY=loaded-and-spawned-by-bundled-node", flush=True)
 
 
-def prove_owned_http_service(parent_pid, node, entry, service_root, arch, token):
+def report_service_startup_evidence(desktop_process, *, bundled_observed,
+                                    authenticated_ready, category):
+    # This runs only after the original bounded readiness window.  Popen.poll()
+    # is a passive one-shot observation; no polling or proof branch is changed.
+    if desktop_process is None:
+        desktop = "unknown"
+    else:
+        desktop = "exited" if desktop_process.poll() is not None else "alive"
+    bundled = "observed" if bundled_observed else "not-observed"
+    readiness = "reached" if authenticated_ready else "not-reached"
+    raise SystemExit(
+        "The installed desktop did not start its exact bundled local service. "
+        "RELAI_MACOS_INSTALLED_SERVICE_STARTUP_EVIDENCE="
+        f"desktop-{desktop} bundled-process-{bundled} "
+        f"authenticated-readiness-{readiness} category-{category}"
+    )
+
+
+def prove_owned_http_service(parent_pid, node, entry, service_root, arch, token,
+                             *, desktop_process=None):
     deadline = time.monotonic() + 35
+    bundled_observed = False
+    authenticated_ready = False
+    category = "bundled-process-not-observed"
     while time.monotonic() < deadline:
         if parent_pid <= 1:
+            category = "desktop-exited-before-readiness"
             break
         children = owned_service_children(parent_pid, node, entry, forbidden=token)
         if len(children) > 1:
             raise SystemExit("The installed desktop started more than one bundled local service.")
         if len(children) == 1:
+            bundled_observed = True
+            category = "bundled-process-not-health-ready"
             health_status, health_body = local_service_request("GET", "/health")
             health = decode_mcp_body(health_body)
             if health_status == 200 and isinstance(health, dict) and health.get("auth") == "bearer":
+                authenticated_ready = True
+                category = "authenticated-readiness-reached"
                 discovery = {
                     "jsonrpc": "2.0",
                     "id": 1,
@@ -496,8 +523,12 @@ def prove_owned_http_service(parent_pid, node, entry, service_root, arch, token)
                       "bearer-required mcp-discover", flush=True)
                 return children[0]
         time.sleep(0.2)
-    raise SystemExit("The installed desktop did not start its exact bundled local service.")
-
+    report_service_startup_evidence(
+        desktop_process,
+        bundled_observed=bundled_observed,
+        authenticated_ready=authenticated_ready,
+        category=category,
+    )
 
 def service_process_alive(pid, node, entry):
     if process_image(pid) != node.resolve(strict=True):
@@ -567,7 +598,7 @@ def prove_pristine_local_setup(work, executable, service_root, probe):
             require(match is not None and "REL_AI_MCP_LOCAL_ONLY=1" in secret.splitlines(),
                     "The installed local setup did not save a private local-only bearer.")
             service_pid = prove_owned_http_service(child.pid, service_node, service_entry, service_root,
-                                                   native_node_arch(), match[1])
+                                                   native_node_arch(), match[1], desktop_process=child)
             closed = run(*probe, str(child.pid), "close-running", timeout=45)
             require(closed.stdout.strip() == "RELAI_MACOS_PRISTINE_RUNNING_AND_CLOSED" and
                     child.wait(timeout=12) == 0,
@@ -777,7 +808,7 @@ def installed_smoke(work, exact_binary, exact_mcp, *, release_receipt=None,
             # the existing AX probe below then presses the real native Close
             # button and the drain proof confirms ownership ended normally.
             service_pid = prove_owned_http_service(child.pid, service_node, service_entry, service_root,
-                                                   native_node_arch(), token)
+                                                   native_node_arch(), token, desktop_process=child)
             proof = run(*probe, str(child.pid), timeout=55, capture=True)
             require(proof.stdout.strip() == "RELAI_MACOS_INSTALLED_PROJECTS_VERIFIED",
                     "The installed app did not supply the expected AX evidence.")

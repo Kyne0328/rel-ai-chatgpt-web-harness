@@ -53,6 +53,24 @@ function Get-Sha([string] $Path) {
     (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
 }
 
+function Assert-GuardedInstallerEntriesAbsent(
+    [Collections.IDictionary] $Entries,
+    [ValidateSet('install-preflight', 'fresh-receipt')][string] $Phase
+) {
+    foreach ($entry in $Entries.GetEnumerator()) {
+        try {
+            # The literal Get-Item fallback also detects a dangling reparse entry.
+            $present = (Test-Path -LiteralPath $entry.Value -ErrorAction Stop) -or
+                $null -ne (Get-Item -LiteralPath $entry.Value -Force -ErrorAction Stop)
+        } catch [Management.Automation.ItemNotFoundException] {
+            $present = $false
+        } catch {
+            throw "Could not check guarded Rel.AI entry [$Phase/$($entry.Key)]."
+        }
+        if ($present) { throw "Guarded Rel.AI entry must be absent [$Phase/$($entry.Key)]." }
+    }
+}
+
 function Get-VerifiedNativeUninstaller([string] $Install, [string] $Name, [string] $ExpectedSha) {
     $directory = Get-Item -LiteralPath $Install -Force
     if (-not $directory.PSIsContainer -or ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
@@ -881,12 +899,20 @@ if ((Test-Path -LiteralPath $defaultWebview) -or
     $null -ne (Get-Item -LiteralPath $defaultWebview -Force -ErrorAction SilentlyContinue)) {
     throw 'The runner already has a default WebView directory or redirect.'
 }
-foreach ($existing in @($install, $link, $key,
-    (Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'com.relai.mcp'),
-    (Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'Rel.AI MCP'),
-    (Join-Path ([Environment]::GetFolderPath('UserProfile')) '.rel-ai-mcp'))) {
-    if (Test-Path -LiteralPath $existing) { throw 'Runner already has Rel.AI files or a candidate registration.' }
+$roamingAppData = [Environment]::GetFolderPath('ApplicationData')
+$roamingProfiles = [ordered]@{
+    'native-roaming-profile' = (Join-Path $roamingAppData 'com.relai.mcp')
+    'stock-roaming-profile' = (Join-Path $roamingAppData 'Rel.AI MCP')
 }
+$guardedEntries = [ordered]@{
+    'install-root' = $install
+    'start-menu-shortcut' = $link
+    'uninstall-registration' = $key
+    'native-roaming-profile' = $roamingProfiles['native-roaming-profile']
+    'stock-roaming-profile' = $roamingProfiles['stock-roaming-profile']
+    'default-connector-profile' = (Join-Path ([Environment]::GetFolderPath('UserProfile')) '.rel-ai-mcp')
+}
+Assert-GuardedInstallerEntriesAbsent $guardedEntries 'install-preflight'
 foreach ($registry in @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall',
                          'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall',
                          'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall')) {
@@ -1481,6 +1507,10 @@ if ($releaseFresh) {
         $null -ne (Get-Item -LiteralPath $defaultWebview -Force -ErrorAction SilentlyContinue)) {
         throw 'The fresh proof did not restore the absent default WebView directory before migration.'
     }
+    # Normal window placement can write through Tauri's RoamingAppData
+    # Known Folder even when the browser and service use isolated fixtures.
+    # Do not record fresh proof for a runner that cannot pass upgrade admission.
+    Assert-GuardedInstallerEntriesAbsent $roamingProfiles 'fresh-receipt'
     $output = [IO.File]::Open($freshProofPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
     try {
         $bytes = [Text.UTF8Encoding]::new($false).GetBytes(($freshProof | ConvertTo-Json -Compress) + [Environment]::NewLine)
