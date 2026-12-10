@@ -542,6 +542,7 @@ function verifyWorkflowContracts() {
   for (const pattern of [
     /STOCK_DMG_SHA/,
     /install_mac_stock_fixture/,
+    /run\("\/usr\/bin\/lipo", executable, "-verify_arch", platform\.machine\(\)\)/,
     /hdiutil/,
     /codesign/,
     /verify_release_seal/,
@@ -555,6 +556,8 @@ function verifyWorkflowContracts() {
     /same-bundle-id/,
     /no-electron-in-active-bundle/
   ]) assert.match(nativeMacVerifier, pattern);
+  assert.doesNotMatch(nativeMacVerifier, /run\("\/usr\/bin\/lipo", "-verify_arch", platform\.machine\(\), executable\)/,
+    'macOS stock Mach-O verification must pass the input file before lipo -verify_arch architectures');
   const nativeMacSbom = fs.readFileSync(path.join(tmp, 'scripts', 'native-macos-dmg-sbom.py'), 'utf8');
   for (const pattern of [
     /CycloneDX/,

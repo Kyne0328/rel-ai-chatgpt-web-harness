@@ -588,7 +588,10 @@ def install_mac_stock_fixture(work, app):
         executable = bundle / "Contents/MacOS/Rel.AI MCP"
         require(executable.is_file() and not executable.is_symlink(),
                 "The historical Electron executable is not a regular file.")
-        run("/usr/bin/lipo", "-verify_arch", platform.machine(), executable)
+        # cctools lipo consumes every argument after -verify_arch as an
+        # architecture name; the input file must precede that option. Keep this
+        # strict host-architecture check while preserving the audited binary.
+        run("/usr/bin/lipo", executable, "-verify_arch", platform.machine())
         return sha(executable)
 
     with mounted(work, dmg_name) as mount:
