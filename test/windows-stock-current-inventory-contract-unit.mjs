@@ -106,7 +106,16 @@ assert.match(verifier, /if \(\$releaseFresh -and \$null -eq \$verificationFailur
 assert.match(verifier, /\(Get-Sha \$uninstaller\.FullName\) -cne \$ExpectedSha/);
 assert.match(verifier, /runAttempt = \$env:GITHUB_RUN_ATTEMPT[\s\S]*?installerSha256 = \$recorded\[2\][\s\S]*?uninstallerSha256 = \$uninstallerHash/);
 assert.match(verifier, /Assert-FreshReleaseProof \$freshProofPath \$freshProof[\s\S]*?Invoke-InstallerProcess \$stockAsset 0/);
-assert.match(verifier, /Test-Path -LiteralPath \$defaultWebview[\s\S]*?FileMode\]::CreateNew[\s\S]*?RELAI_WINDOWS_RELEASE_INPUT_FRESH_INSTALL_UNINSTALL_VERIFIED/);
+assert.match(verifier, /Get-Item -LiteralPath \$defaultWebview -Force -ErrorAction SilentlyContinue[\s\S]*?runner already has a default WebView directory or redirect/);
+assert.match(verifier, /listDirectory = 1[\s\S]*?shareRead = 1[\s\S]*?openReparsePoint = 0x00200000[\s\S]*?CreateFileW\(segments\.Pop\(\), listDirectory \| readAttributes[\s\S]*?while \(pins\.Count > 0\) pins\.Pop\(\)\.Dispose\(\)/);
+assert.match(verifier, /\(info\.Attributes & 0x400\) != 0[\s\S]*?SetFileInformationByHandle\(pins\.Peek\(\), 4, ref deleteEmpty, 1\)/);
+assert.match(verifier, /nonempty-file-and-redirects-preserved/);
+assert.match(verifier, /\(Get-Sha \$outsideSentinel\) -cne \$outsideOriginal/);
+assert.match(verifier, /\$defaultWebview -cne \(Join-Path \(\[Environment\]::GetFolderPath\('LocalApplicationData'\)\) 'com\.relai\.mcp'\)/);
+assert.match(verifier, /RemovePinnedEmptyDirectory\(\$defaultWebview\)[\s\S]*?Test-Path -LiteralPath \$defaultWebview[\s\S]*?FileMode\]::CreateNew[\s\S]*?RELAI_WINDOWS_RELEASE_INPUT_FRESH_INSTALL_UNINSTALL_VERIFIED/);
+assert.match(verifier, /\(Get-Sha \$envFile\) -cne \$envHash[\s\S]*?changed the isolated service credentials fixture/);
+assert.match(verifier, /\$connectionProfileExisted -or \(Test-Path -LiteralPath \$connectionProfile\)[\s\S]*?configured-only fixture/);
+assert.match(verifier, /\(Get-Sha \$installer\) -cne \$recorded\[2\][\s\S]*?Fresh install or uninstall changed the verified installer bytes/);
 assert.match(verifier, /RELAI_WINDOWS_SAME_INSTALLER_LIFECYCLE=/);
 assert.match(verifier, /stock-electron-removed no-recovery-tree authorized-mcp profile-unchanged/);
 assert.match(verifier, /System\.Windows\.Automation|UIAutomationClient/);

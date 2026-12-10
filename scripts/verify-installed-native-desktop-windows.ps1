@@ -562,7 +562,7 @@ Assert-CleanX64Binary $Binary
 Assert-CleanX64Binary $McpBinary
 $appConfig = Get-Content -LiteralPath (Join-Path $root 'crates/relai-desktop/tauri.conf.json') -Raw | ConvertFrom-Json
 $version = $appConfig.version
-if ($appConfig.identifier -ne 'com.relai.mcp') { throw 'Unexpected native app identifier.' }
+if ($appConfig.identifier -cne 'com.relai.mcp') { throw 'Unexpected native app identifier.' }
 if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Unexpected native app package version.' }
 if ($ReleaseInput) {
     $manifest = Get-Content -LiteralPath (Join-Path $root 'release-manifest.json') -Raw | ConvertFrom-Json
@@ -877,7 +877,11 @@ if ($releaseFresh) {
         if (Test-Path -LiteralPath $existing) { throw 'The runner already has stock-identity Windows package paths.' }
     }
 }
-foreach ($existing in @($install, $link, $key, $defaultWebview,
+if ((Test-Path -LiteralPath $defaultWebview) -or
+    $null -ne (Get-Item -LiteralPath $defaultWebview -Force -ErrorAction SilentlyContinue)) {
+    throw 'The runner already has a default WebView directory or redirect.'
+}
+foreach ($existing in @($install, $link, $key,
     (Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'com.relai.mcp'),
     (Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'Rel.AI MCP'),
     (Join-Path ([Environment]::GetFolderPath('UserProfile')) '.rel-ai-mcp'))) {
@@ -1072,6 +1076,120 @@ public static class RelaiInstalledWindow {
     }
 }
 '@
+if ($releaseFresh) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+
+public static class RelaiEmptyWebviewScaffold {
+    [StructLayout(LayoutKind.Sequential)]
+    private struct AttributeTag {
+        public uint Attributes;
+        public uint ReparseTag;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    private static extern SafeFileHandle CreateFileW(string path, uint access, uint share,
+        IntPtr security, uint disposition, uint flags, IntPtr template);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetFileInformationByHandleEx(SafeFileHandle handle, int kind,
+        out AttributeTag info, uint size);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetFileInformationByHandle(SafeFileHandle handle, int kind,
+        ref byte info, uint size);
+
+    public static bool RemovePinnedEmptyDirectory(string path) {
+        var directory = new DirectoryInfo(Path.GetFullPath(path));
+        string root = directory.Root.FullName;
+        if (root.Length != 3 || root[1] != ':' || root[2] != '\\' || directory.Parent == null) {
+            throw new IOException("Expected a local, non-root WebView scaffold path.");
+        }
+        var segments = new Stack<string>();
+        for (var current = directory; current != null; current = current.Parent) {
+            segments.Push(current.FullName);
+        }
+
+        var pins = new Stack<SafeFileHandle>();
+        try {
+            // Open each ordinary directory before traversing the next path
+            // component. FILE_LIST_DIRECTORY participates in sharing checks;
+            // FILE_READ_ATTRIBUTES alone would not pin an ancestor's name.
+            while (segments.Count > 0) {
+                bool leaf = segments.Count == 1;
+                const uint listDirectory = 1, readAttributes = 0x80, deleteAccess = 0x10000, shareRead = 1;
+                const uint openExisting = 3, openReparsePoint = 0x00200000, backupSemantics = 0x02000000;
+                var handle = CreateFileW(segments.Pop(), listDirectory | readAttributes | (leaf ? deleteAccess : 0),
+                    shareRead, IntPtr.Zero, openExisting, openReparsePoint | backupSemantics, IntPtr.Zero);
+                if (handle.IsInvalid) {
+                    int error = Marshal.GetLastWin32Error();
+                    handle.Dispose();
+                    if (leaf && error == 2) return false;
+                    throw new IOException("Could not pin the verified WebView scaffold path (Win32 " + error + ").");
+                }
+                pins.Push(handle);
+                AttributeTag info;
+                if (!GetFileInformationByHandleEx(handle, 9, out info, 8)
+                    || (info.Attributes & 0x10) == 0 || (info.Attributes & 0x400) != 0) {
+                    throw new IOException("The WebView scaffold path contains a file or redirect; left untouched.");
+                }
+            }
+            // FileDispositionInfo has a one-byte BOOLEAN. NTFS refuses a
+            // nonempty directory; this never enumerates or deletes children.
+            byte deleteEmpty = 1;
+            if (!SetFileInformationByHandle(pins.Peek(), 4, ref deleteEmpty, 1)) {
+                int error = Marshal.GetLastWin32Error();
+                if (error == 145) throw new IOException("The WebView scaffold contains entries; left untouched.");
+                throw new IOException("Could not remove only the empty WebView scaffold (Win32 " + error + ").");
+            }
+            return true;
+        } finally {
+            while (pins.Count > 0) pins.Pop().Dispose();
+        }
+    }
+}
+'@
+    # Exercise the same handle operation only in an inert, newly created Work
+    # subtree. Genuine browser data and both kinds of redirects must survive.
+    $fixtureRoot = Join-Path $Work ('scaffold-boundary-' + [Guid]::NewGuid().ToString('N'))
+    $empty = Join-Path $fixtureRoot 'empty'
+    $nested = Join-Path $fixtureRoot 'nonempty\nested'
+    $outsideInner = Join-Path $fixtureRoot 'untouched\inner'
+    [void][IO.Directory]::CreateDirectory($empty)
+    [void][IO.Directory]::CreateDirectory($nested)
+    [void][IO.Directory]::CreateDirectory($outsideInner)
+    $sentinel = Join-Path $nested 'sentinel.txt'
+    [IO.File]::WriteAllText($sentinel, 'synthetic directory custody')
+    $original = Get-Sha $sentinel
+    $outside = Split-Path $outsideInner -Parent
+    $outsideSentinel = Join-Path $outside 'untouched.txt'
+    [IO.File]::WriteAllText($outsideSentinel, 'synthetic redirected target custody')
+    $outsideOriginal = Get-Sha $outsideSentinel
+    $junction = Join-Path $fixtureRoot 'redirect'
+    New-Item -ItemType Junction -Path $junction -Value $outside | Out-Null
+    if (-not [RelaiEmptyWebviewScaffold]::RemovePinnedEmptyDirectory($empty) -or (Test-Path -LiteralPath $empty) -or
+        [RelaiEmptyWebviewScaffold]::RemovePinnedEmptyDirectory($empty)) {
+        throw 'The empty scaffold cleanup did not remove exactly one empty directory.'
+    }
+    foreach ($blocked in @((Split-Path $nested -Parent), $sentinel, $junction, (Join-Path $junction 'inner'))) {
+        $refused = $false
+        try { [void][RelaiEmptyWebviewScaffold]::RemovePinnedEmptyDirectory($blocked) } catch {
+            if ($_.Exception.GetBaseException().Message -notmatch 'contains (entries|a file or redirect)') { throw }
+            $refused = $true
+        }
+        if (-not $refused) { throw 'The scaffold cleanup accepted a nonempty or redirected test path.' }
+    }
+    if ((Get-Sha $sentinel) -cne $original -or (Get-Sha $outsideSentinel) -cne $outsideOriginal -or
+        -not (Test-Path -LiteralPath $outsideInner -PathType Container) -or
+        -not ((Get-Item -LiteralPath $junction -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Scaffold cleanup changed a guarded fixture entry.'
+    }
+    Write-Host 'RELAI_WINDOWS_EMPTY_WEBVIEW_CLEANUP_BOUNDARY=empty-only nonempty-file-and-redirects-preserved'
+}
 if ($upgrade) {
     $stockSource = if ($StockReleaseTag -ceq '1.3.0') {
         Get-Content -LiteralPath (Join-Path $root 'vendor/windows-stock/electron-1.3.0-source.json') -Raw | ConvertFrom-Json
@@ -1337,9 +1455,31 @@ if ((Get-Sha $config) -ne $configHash) { throw 'Candidate uninstaller changed th
 if ((Get-RegistrationState) -cne $registrationBefore) { throw 'Uninstallation changed PATH.' }
 if ($null -ne $verificationFailure) { throw $verificationFailure }
 if ($releaseFresh) {
-    if ((Test-Path -LiteralPath $defaultWebview) -or (Get-Sha $envFile) -cne $envHash -or
-        (Test-Path -LiteralPath $connectionProfile) -or (Get-Sha $installer) -cne $recorded[2]) {
-        throw 'Fresh install or uninstall changed the isolated fixture or the verified installer bytes.'
+    $credentials = Get-Item -LiteralPath $envFile -Force -ErrorAction SilentlyContinue
+    if ($null -eq $credentials -or $credentials.PSIsContainer -or
+        ($credentials.Attributes -band [IO.FileAttributes]::ReparsePoint) -or (Get-Sha $envFile) -cne $envHash) {
+        throw 'Fresh install or uninstall changed the isolated service credentials fixture.'
+    }
+    if ($connectionProfileExisted -or (Test-Path -LiteralPath $connectionProfile) -or
+        $null -ne (Get-Item -LiteralPath $connectionProfile -Force -ErrorAction SilentlyContinue)) {
+        throw 'Fresh install or uninstall left a connector profile in the configured-only fixture.'
+    }
+    $verifiedInstaller = Get-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue
+    if ($null -eq $verifiedInstaller -or $verifiedInstaller.PSIsContainer -or
+        ($verifiedInstaller.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        (Get-Sha $installer) -cne $recorded[2]) {
+        throw 'Fresh install or uninstall changed the verified installer bytes.'
+    }
+    # Tauri creates the Known Folder scaffold before WebView2 applies the
+    # isolated browser-data override. It was absent before this exact fresh
+    # proof. Remove only an ordinary empty scaffold, never a real profile.
+    if ($defaultWebview -cne (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'com.relai.mcp')) {
+        throw 'The default WebView scaffold is not the exact application Known Folder child.'
+    }
+    [void][RelaiEmptyWebviewScaffold]::RemovePinnedEmptyDirectory($defaultWebview)
+    if ((Test-Path -LiteralPath $defaultWebview) -or
+        $null -ne (Get-Item -LiteralPath $defaultWebview -Force -ErrorAction SilentlyContinue)) {
+        throw 'The fresh proof did not restore the absent default WebView directory before migration.'
     }
     $output = [IO.File]::Open($freshProofPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
     try {
