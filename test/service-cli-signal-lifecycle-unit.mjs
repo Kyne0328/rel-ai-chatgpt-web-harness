@@ -1,10 +1,22 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { createInterface } from 'node:readline';
+import { DatabaseSync } from 'node:sqlite';
+import { CLIENT_CAPABILITIES_META_KEY, CLIENT_INFO_META_KEY, PROTOCOL_VERSION_META_KEY } from '@modelcontextprotocol/server';
+import { MCP_VERSION } from './helpers/mcp-client.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
+
+// Observe the real default stdio launcher on both signal and natural EOF.
+if (process.platform !== 'win32') {
+  await verifyStdioShutdown('SIGINT', false);
+  await verifyStdioShutdown('SIGTERM', true);
+}
+await verifyStdioShutdown('', false);
+await verifyStdioShutdown('', true);
 
 // Windows process termination does not dispatch these POSIX signals in the child.
 if (process.platform === 'win32') {
@@ -14,6 +26,101 @@ if (process.platform === 'win32') {
   await verifyShutdown('SIGTERM', true);
   await verifyParentControl();
   console.log('HTTP CLI closes gracefully on POSIX and bounds an open dashboard stream.');
+}
+
+async function verifyStdioShutdown(signal, failDrain) {
+  const root = path.resolve(import.meta.dirname, '..');
+  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-stdio-lifecycle-'));
+  const home = path.join(fixture, 'home');
+  const state = path.join(fixture, 'state');
+  const workspace = path.join(fixture, 'workspace');
+  const config = path.join(fixture, 'config.json');
+  const database = path.join(state, 'durable-state.sqlite');
+  const preserved = path.join(state, 'preserved.sqlite');
+  for (const directory of [home, state, workspace]) fs.mkdirSync(directory, { mode: 0o700 });
+  fs.writeFileSync(config, JSON.stringify({
+    version: 7, stateDir: state, auditLogPath: path.join(state, 'audit.jsonl'),
+    workspaces: { fixture: { path: workspace } }, telemetry: { enabled: false }
+  }), { mode: 0o600 });
+  const child = spawn(process.execPath, [path.join(root, 'bin/rel-ai-mcp.js')], {
+    cwd: root,
+    shell: false,
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env: {
+      PATH: process.env.PATH || '/usr/bin:/bin',
+      HOME: home,
+      USERPROFILE: home,
+      REL_AI_MCP_CONFIG: config,
+      REL_AI_MCP_STATE_DIR: state,
+      OTEL_SDK_DISABLED: 'true'
+    }
+  });
+  let stderr = '';
+  child.stdin.on('error', () => {});
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-32768); });
+  const closed = once(child, 'close');
+  const output = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  let timer;
+  const limit = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`stdio lifecycle timed out\n${stderr}`)), 12000); });
+  const bounded = operation => Promise.race([operation, limit, closed.then(([code]) => {
+    throw new Error(`stdio closed before a response (exit ${code})\n${stderr}`);
+  })]);
+  const rpc = async (id, method, params = {}) => {
+    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params: {
+      ...params,
+      _meta: {
+        [PROTOCOL_VERSION_META_KEY]: MCP_VERSION,
+        [CLIENT_INFO_META_KEY]: { name: 'relai-cli-lifecycle-test', version: '1.0.0' },
+        [CLIENT_CAPABILITIES_META_KEY]: {}
+      }
+    } })}\n`);
+    const value = await bounded(output.next());
+    assert.equal(value.done, false, stderr);
+    const reply = JSON.parse(value.value);
+    assert.equal(reply.id, id);
+    assert.equal(reply.error, undefined, stderr);
+    return reply.result;
+  };
+  try {
+    assert.ok((await rpc(1, 'server/discover')).capabilities?.tools);
+    const started = await rpc(2, 'tools/call', {
+      name: 'relai_work', arguments: { mode: 'normal', action: 'begin', workspace: 'fixture', bootstrap: 'none' }
+    });
+    assert.equal(started.isError, false, started.structuredContent?.error);
+    const workId = started.structuredContent?.work_id;
+    assert.match(workId, /^[0-9a-f-]{36}$/i);
+    if (failDrain) {
+      // Obstruct only the disposable profile's live database slot. Leave its
+      // contents in place under a private sibling; subsequent opens/flush
+      // cannot succeed by racing a short-lived SQLite lock.
+      fs.renameSync(database, preserved);
+      fs.mkdirSync(database, { mode: 0o700 });
+    }
+    if (signal) {
+      assert.ok(child.kill(signal));
+      if (failDrain) assert.ok(child.kill(signal === 'SIGTERM' ? 'SIGINT' : 'SIGTERM'));
+    } else child.stdin.end();
+    const [code, deliveredSignal] = await Promise.race([closed, limit]);
+    assert.equal(deliveredSignal, null);
+    assert.equal(code, failDrain ? 1 : 0, `stdio ${signal || 'EOF'} shutdown must report its actual drain (stderr: ${stderr})`);
+    const reports = stderr.split('\n').filter(line => line.trim() === '[rel-ai-mcp] Shutdown cleanup could not be confirmed.');
+    assert.equal(reports.length, failDrain ? 1 : 0, stderr);
+    assert.doesNotMatch(stderr, /UnhandledPromiseRejection/);
+    assert.equal((await output.next()).done, true, 'shutdown must not write a diagnostic to MCP stdout');
+
+    const db = new DatabaseSync(failDrain ? preserved : database, { readOnly: true });
+    try {
+      const row = db.prepare('SELECT payload FROM task_history WHERE id = ?').get(workId);
+      assert.ok(row, 'accepted Work must still be present in the original profile');
+      assert.equal(JSON.parse(row.payload).workspace, 'fixture');
+    } finally { db.close(); }
+  } finally {
+    clearTimeout(timer);
+    if (child.exitCode == null && child.signalCode == null) child.kill('SIGKILL');
+    await closed.catch(() => {});
+    fs.rmSync(fixture, { recursive: true, force: true });
+  }
 }
 
 async function verifyShutdown(signal, openStream) {

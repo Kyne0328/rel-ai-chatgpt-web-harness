@@ -199,10 +199,35 @@ export async function startMcpStdio(): Promise<unknown> {
   const config = coreRuntime.config;
   const principal = createStdioPrincipal();
   const transport: ReturnType<typeof createFallbackAwareStdioTransport> = createFallbackAwareStdioTransport({ config, principal });
-  const cleanup = (): Promise<unknown> => coreRuntime.shutdown();
+  let cleanupPromise: Promise<void> | undefined;
+  let stoppingOnSignal = false;
+  const cleanup = (closeTransport = false): Promise<void> => {
+    // Publish the promise before closing the transport: its onclose handler
+    // can call back into cleanup while stopping a still-connected client.
+    cleanupPromise ??= Promise.resolve().then(async () => {
+      let transportClosed = true;
+      if (closeTransport) {
+        try { await transport.close(); }
+        catch { transportClosed = false; }
+      }
+      const result = await coreRuntime.shutdown();
+      return transportClosed && result.clean === true;
+    }).catch(() => false).then(clean => {
+      if (clean) return;
+      process.exitCode = 1;
+      console.error('[rel-ai-mcp] Shutdown cleanup could not be confirmed.');
+    });
+    return cleanupPromise;
+  };
 
-  process.once('SIGINT', () => { void cleanup().finally(() => process.exit(0)); });
-  process.once('SIGTERM', () => { void cleanup().finally(() => process.exit(0)); });
+  const stopOnSignal = () => {
+    // Repeated signals must not bypass the first signal's durable drain.
+    if (stoppingOnSignal) return;
+    stoppingOnSignal = true;
+    void cleanup(true).then(() => process.exit(process.exitCode ?? 0));
+  };
+  process.on('SIGINT', stopOnSignal);
+  process.on('SIGTERM', stopOnSignal);
   process.once('beforeExit', () => { void cleanup(); });
 
   const handle = serveStdio(
