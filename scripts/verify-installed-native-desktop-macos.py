@@ -620,7 +620,9 @@ def install_public_latest_mac_fixture(work, app):
     ):
         require(expected in metadata_text,
                 "The public macOS metadata does not describe the pinned architecture artifact.")
-    dmg = work / dmg_name
+    # Keep the public predecessor beside, not over, the native release DMG
+    # created by package(). Both are 1.3.0 architecture-named archives.
+    dmg = work / f"public-{dmg_name}"
     run("/usr/bin/curl", "--fail", "--silent", "--show-error", "--location",
         "--proto", "=https", "--proto-redir", "=https", "--max-time", "240",
         "--max-filesize", "230000000", "--output", dmg,
@@ -629,7 +631,7 @@ def install_public_latest_mac_fixture(work, app):
             and dmg.stat().st_size == PUBLIC_MAC_DMG_SIZE[arch]
             and sha(dmg) == PUBLIC_MAC_DMG_SHA[arch],
             "The public macOS disk image did not match its pinned published archive.")
-    with mounted(work, dmg_name) as mount:
+    with mounted(work, dmg.name) as mount:
         public_app = mount / app.name
         stock_sha = inspect_electron_stock_bundle(public_app, PUBLIC_MAC_VERSION, "public latest")
         # Never launch or register the public archive. Copy it only into the

@@ -548,6 +548,7 @@ function verifyWorkflowContracts() {
     /PUBLIC_MAC_VERSION = "1\.3\.0"/,
     /PUBLIC_MAC_METADATA_SHA/,
     /install_public_latest_mac_fixture/,
+    /dmg = work \/ f"public-\{dmg_name\}"/,
     /RELAI_MACOS_PUBLIC_STOCK_REPLACEMENT/,
     /profile=private same-id no-launch electron-legacy/,
     /install_mac_stock_fixture/,
