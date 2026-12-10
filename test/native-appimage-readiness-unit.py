@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the AppImage smoke's bounded late-EWMH startup handling."""
 import runpy
+from io import BytesIO
 from pathlib import Path
 import subprocess
 
@@ -9,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 smoke = runpy.run_path(str(ROOT / "scripts/smoke-native-appimage-linux.py"))
 wait_for_ewmh = smoke["wait_for_ewmh"]
 managed_windows_when_ready = smoke["managed_windows_when_ready"]
+app_exit_diagnostic = smoke["app_exit_diagnostic"]
 
 
 class LateClientList:
@@ -43,5 +45,35 @@ except RuntimeError as error:
     assert "Cannot open display." in str(error)
 else:
     raise AssertionError("fatal wmctrl failures must not be treated as late EWMH readiness")
+
+
+opaque = b'opaque-child-line'
+quoted_secret = b'{"token":"fixture-secret","message":"opaque-child-line"}'
+encoded_secret = b"encoded=Zml4dHVyZS1zZWNyZXQ="
+diagnostic = app_exit_diagnostic(
+    BytesIO(
+        b"WebKitWebProcess: cannot open display :99\n"
+        + quoted_secret + b"\n"
+        + opaque + b"\n"
+        + encoded_secret + b"\n"
+    ),
+    phase="mounted GUI startup",
+    returncode=1,
+)
+assert "phase=mounted GUI startup" in diagnostic
+assert "exit=1" in diagnostic
+assert "category=WebKit/display" in diagnostic
+assert "scanned_bytes=146" in diagnostic
+assert "truncated=false" in diagnostic
+for secret in (b"fixture-secret", b"opaque-child-line", b"Zml4dHVyZS1zZWNyZXQ="):
+    assert secret.decode() not in diagnostic
+
+large = BytesIO(b"known safe WebKit failure\n" + b"quoted-token=fixture-secret\n" + b"x" * 20000)
+truncated = app_exit_diagnostic(large, phase="mounted GUI startup", returncode=-6)
+assert "category=WebKit/display" in truncated
+assert "signal=6" in truncated
+assert "scanned_bytes=16384" in truncated
+assert "truncated=true" in truncated
+assert "fixture-secret" not in truncated
 
 print("Native AppImage late-EWMH readiness passed.")

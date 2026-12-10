@@ -18,6 +18,53 @@ DESKTOP_PATH = "usr/bin/rel-ai-mcp"
 MCP_PATH = "usr/libexec/rel-ai-mcp-launcher/relai-mcp"
 BACKEND_TESTS = Path(__file__).resolve().parents[1] / "rust-port/backend/tests"
 EWMH_CLIENT_LIST_ERROR = "cannot get client list properties."
+APP_LOG_LIMIT = 16 * 1024
+APP_FAILURE_CATEGORIES = (
+    "AppRun/FUSE",
+    "Tauri setup",
+    "service resources",
+    "missing library",
+    "WebKit/display",
+    "unknown startup failure",
+)
+APP_FAILURE_MARKERS = (
+    ("AppRun/FUSE", (b"failed to mount", b"cannot mount appimage", b"cannot run apprun", b"squashfuse", b"fusermount", b"/dev/fuse", b"libfuse.so")),
+    ("missing library", (b"error while loading shared libraries", b"cannot open shared object file")),
+    ("service resources", (b"relai-service-runtime.json", b"node-runtime", b"rel-ai-mcp-http.js",
+                           b"native http service resource", b"resource root")),
+    ("WebKit/display", (b"cannot open display", b"webkit", b"gtk", b"gdk", b"x11", b"wayland")),
+    ("Tauri setup", (b"tauri", b"setup callback", b"failed to build webview")),
+)
+
+
+def _app_failure_category(payload):
+    """Map bounded child output to a fixed, non-sensitive failure category."""
+    lowered = payload[:APP_LOG_LIMIT].lower()
+    for category, markers in APP_FAILURE_MARKERS:
+        if any(marker in lowered for marker in markers):
+            return category
+    return APP_FAILURE_CATEGORIES[-1]
+
+
+def app_exit_diagnostic(log, *, phase, returncode):
+    """Return bounded metadata without echoing arbitrary child output."""
+    if returncode is None:
+        exit_detail = "unknown exit status"
+    elif returncode < 0:
+        exit_detail = f"signal={-returncode}"
+    else:
+        exit_detail = f"exit={returncode}"
+    log.flush()
+    log.seek(0)
+    payload = log.read(APP_LOG_LIMIT + 1)
+    truncated = len(payload) > APP_LOG_LIMIT
+    scanned_bytes = min(len(payload), APP_LOG_LIMIT)
+    category = _app_failure_category(payload)
+    return (
+        "AppImage exited before the mounted GUI could be verified "
+        f"(phase={phase}, {exit_detail}, category={category}, "
+        f"scanned_bytes={scanned_bytes}, truncated={'true' if truncated else 'false'})."
+    )
 
 
 def managed_windows_when_ready(env, *, run=subprocess.run):
@@ -119,12 +166,15 @@ def verify(image, expected_sha, mcp_sha):
                 # AppImage; the same bounded helper handles that race after
                 # launch without hiding unrelated wmctrl failures.
                 wait_for_ewmh(env, process=wm)
+                phase = "mounted GUI startup"
                 app = subprocess.Popen([image.resolve()], env=env, cwd=home, stdin=subprocess.DEVNULL,
                                        stdout=log, stderr=log)
                 pidfd = os.pidfd_open(app.pid)
                 deadline = time.monotonic() + 60
                 while time.monotonic() < deadline:
-                    require(app.poll() is None, "AppImage exited before the mounted GUI could be verified.")
+                    returncode = app.poll()
+                    if returncode is not None:
+                        raise RuntimeError(app_exit_diagnostic(log, phase=phase, returncode=returncode))
                     windows = managed_windows_when_ready(env)
                     if windows is None:
                         time.sleep(0.1)
@@ -140,9 +190,12 @@ def verify(image, expected_sha, mcp_sha):
                 service_globals = smoke["prove_owned_http_service"].__globals__
                 service_globals.update(SERVICE_NODE=resources / "node-runtime/node",
                                        SERVICE_ENTRY=resources / "bin/rel-ai-mcp-http.js")
+                phase = "mounted local-service readiness"
                 deadline = time.monotonic() + 15
                 while True:
-                    require(app.poll() is None, "Mounted app exited before its local service was ready.")
+                    returncode = app.poll()
+                    if returncode is not None:
+                        raise RuntimeError(app_exit_diagnostic(log, phase=phase, returncode=returncode))
                     try:
                         smoke["prove_owned_http_service"](app.pid, token)
                         break

@@ -43,6 +43,12 @@ assert.match(smoke, /stat\.S_ISCHR\(Path\("\/dev\/fuse"\)\.stat\(\)\.st_mode\)/)
 assert.match(smoke, /def managed_windows_when_ready\(/);
 assert.match(smoke, /cannot get client list properties\./);
 assert.match(smoke, /def wait_for_ewmh\(/);
+assert.match(smoke, /def app_exit_diagnostic\(/);
+assert.match(smoke, /APP_FAILURE_CATEGORIES/);
+assert.match(smoke, /category=\{category\}/);
+assert.match(smoke, /scanned_bytes=\{scanned_bytes\}/);
+assert.match(smoke, /truncated=\{/);
+assert.doesNotMatch(smoke, /Application output/);
 assert.match(smoke, /AppImage payload is not mounted read-only/);
 assert.match(smoke, /request_normal_close/);
 assert.match(smoke, /not os\.path\.ismount\(mount\)/);
