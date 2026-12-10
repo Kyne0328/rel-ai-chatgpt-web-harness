@@ -129,20 +129,20 @@ function Assert-NativePayload([string] $PayloadRoot) {
     Assert-NativePe (Join-Path $PayloadRoot $mcpRelative) 'native MCP executable'
     foreach ($required in @('LICENSE', 'NOTICE', 'favicon.ico', 'geist-LICENSE.txt', 'geist-mono-LICENSE.txt',
                             $serviceReceiptRelative, $serviceEntryRelative)) {
-        Assert-RegularFile (Join-Path $PayloadRoot ($required -replace '/', '\')) "native portable payload member $required"
+        Assert-RegularFile (Join-Path $PayloadRoot ($required.Replace('/', '\'))) "native portable payload member $required"
     }
     $resourceRoot = Join-Path $PayloadRoot 'resources'
     $verifier = Join-Path $root 'scripts/verify-node-service-resources.mjs'
     $node = Get-NodeCommand
     & $node $verifier --root $resourceRoot --platform win32 --arch x64 | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "Verified native service resource receipt rejected the portable payload (exit $LASTEXITCODE)." }
-    $receipt = Get-Content -LiteralPath (Join-Path $PayloadRoot ($serviceReceiptRelative -replace '/', '\')) -Raw | ConvertFrom-Json
+    $receipt = Get-Content -LiteralPath (Join-Path $PayloadRoot ($serviceReceiptRelative.Replace('/', '\'))) -Raw | ConvertFrom-Json
     if ($null -eq $receipt.electronImports -or @($receipt.electronImports).Count -ne 0) {
         throw 'The native service receipt does not prove an Electron-free resource closure.'
     }
     return [PSCustomObject]@{
         records = $records
-        serviceReceiptSha256 = Get-Sha256 (Join-Path $PayloadRoot ($serviceReceiptRelative -replace '/', '\'))
+        serviceReceiptSha256 = Get-Sha256 (Join-Path $PayloadRoot ($serviceReceiptRelative.Replace('/', '\')))
     }
 }
 
@@ -264,7 +264,7 @@ function Assert-PortableArchive([string] $ArchivePath, [string] $ExpectedVersion
             throw 'Native service receipt does not prove an Electron-free portable closure.'
         }
         foreach ($required in @($entryRelative, $mcpRelative, $serviceEntryRelative, $serviceReceiptRelative, $readmeName)) {
-            [void](Get-ZipEntry $zip ($required -replace '\', '/'))
+            [void](Get-ZipEntry $zip ($required.Replace('\', '/')))
         }
         Write-Host "RELAI_WINDOWS_NATIVE_PORTABLE_VERIFIED=version=$ExpectedVersion files=$($records.Count) self-contained=true electron=false updater=false"
     } finally { $zip.Dispose() }

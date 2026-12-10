@@ -7,6 +7,12 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = relativePath => fs.readFileSync(path.join(root, relativePath), 'utf8');
 const portableScript = read('scripts/package-native-desktop-windows-portable.ps1');
 assert.doesNotMatch(portableScript, /-cjoin/, 'PowerShell must not use the invalid -cjoin operator');
+assert.equal(portableScript.includes("-replace '\\', '/'"), false,
+  'PowerShell path normalization must not use an invalid single-backslash regex pattern');
+assert.match(portableScript, /\.Replace\('\\',\s*'\/'\)/,
+  'ZIP entry normalization must use literal backslash replacement');
+assert.match(portableScript, /\.Replace\('\/',\s*'\\'\)/,
+  'payload path normalization must use literal slash replacement');
 assert.equal(portableScript.split('-join').length - 1, 2, 'the archive receipt comparison must use two case-sensitive -join operands');
 const portableWorkflow = read('.github/workflows/rust-native-desktop-windows-portable.yml');
 const electronPackage = JSON.parse(read('electron/package.json'));
