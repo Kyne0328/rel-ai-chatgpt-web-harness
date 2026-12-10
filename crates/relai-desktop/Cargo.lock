@@ -2823,6 +2823,7 @@ dependencies = [
  "base64 0.22.1",
  "getrandom 0.4.3",
  "glib",
+ "libc",
  "relai-config-domain",
  "relai-git-system-probe",
  "relai-mcp",

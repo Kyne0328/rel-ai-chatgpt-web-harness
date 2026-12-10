@@ -113,10 +113,14 @@ def supervise_owned_desktop():
         _, start_ticks = process_identity(process.pid)
         print(json.dumps({"pid": process.pid, "start_ticks": start_ticks}), flush=True)
         exit_code = process.wait(timeout=115)
-    exited_at = time.monotonic()
+        exited_at = time.monotonic()
+        log.seek(0)
+        owner_marker = b"[relai-desktop] pristine local setup committed by Rust"
+        bootstrap_count = log.read(64 * 1024).splitlines().count(owner_marker)
     reaped, drain_ms = drain_adopted_children(DRAIN_TIMEOUT_S)
     print(json.dumps({"code": exit_code, "exited_at": exited_at, "reaped": reaped,
-                      "drain_ms": drain_ms}, sort_keys=True), flush=True)
+                      "drain_ms": drain_ms, "rust_bootstraps": bootstrap_count},
+                     sort_keys=True), flush=True)
 
 
 def require_service_port_closed():
@@ -533,8 +537,11 @@ def prove_pristine_setup(home, env):
             receipt = json.loads(supervisor.stdout.read(2048))
             require(receipt["code"] == 0 and 0 <= receipt["exited_at"] - requested_at <= CLOSE_TIMEOUT_S,
                     "The pristine installed executable did not exit normally.")
+            require(receipt["rust_bootstraps"] == 1,
+                    "The installed Debian app did not use its Rust first-run transaction exactly once.")
             require_service_port_closed()
-            print("RELAI_INSTALLED_DEB_FIRST_RUN=explicit-click private-profile authorized-mcp-discover exit0 port-released", flush=True)
+            print("RELAI_INSTALLED_DEB_FIRST_RUN=explicit-click rust-bootstrap private-profile "
+                  "authorized-mcp-discover exit0 port-released", flush=True)
         finally:
             if pidfd is not None:
                 os.close(pidfd)
@@ -579,6 +586,7 @@ def main():
         launch_env = config_dir / ".env"
         launch_env.write_text(f"REL_AI_MCP_TOKEN={token}\n")
         launch_env.chmod(0o600)
+        launch_env_sha = digest(launch_env)
 
         env = {k: v for k, v in os.environ.items() if not k.startswith(("REL_AI_", "NODE_"))}
         env.update(HOME=str(home), XDG_RUNTIME_DIR=str(home / "run"),
@@ -637,6 +645,8 @@ def main():
                                 0 <= receipt["exited_at"] - requested_at <= CLOSE_TIMEOUT_S,
                                 "The installed executable did not exit normally after the X11 close.")
                         require_service_port_closed()
+                        require(receipt["rust_bootstraps"] == 0,
+                                "A saved Debian launch unexpectedly ran the Rust bootstrap.")
                         require(not (config_dir / "connection.json").exists(),
                                 "The proof unexpectedly changed the saved connector profile.")
                         print("RELAI_INSTALLED_DEB_NATIVE_SERVICE_DRAIN=port-released", flush=True)
@@ -649,7 +659,9 @@ def main():
                 prove_pristine_setup(home / 'pristine', env)
             finally:
                 terminate(wm)
-        require(config.read_text() == fixture, "The installed app modified the synthetic configuration.")
+        require(config.read_text() == fixture and digest(launch_env) == launch_env_sha
+                and not os.path.lexists(config_dir / "connection.json"),
+                "The installed app changed the separately seeded profile during the pristine setup proof.")
     Atspi.exit()
     print("RELAI_INSTALLED_DEB_NATIVE_UI=healthy projects=1 exit=0")
     if args.release_input:

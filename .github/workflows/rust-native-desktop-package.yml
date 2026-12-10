@@ -88,6 +88,8 @@ jobs:
           node test/native-service-resource-bundle-unit.mjs
           node test/native-local-setup-unit.mjs
           export CARGO_TARGET_DIR="$RUNNER_TEMP/relai-native-package-target"
+          cargo test --locked --release --manifest-path crates/relai-desktop/Cargo.toml \
+            --no-default-features --features custom-protocol unix_local_setup::tests
           cargo build --locked --release --manifest-path crates/relai-desktop/Cargo.toml \
             --no-default-features --features custom-protocol
           cargo build --locked --release --manifest-path crates/relai-mcp/Cargo.toml

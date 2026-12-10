@@ -536,7 +536,8 @@ def prove_pristine_local_setup(work, executable, service_root, probe):
     service_node = service_root / "node-runtime/node"
     service_entry = service_root / "bin/rel-ai-mcp-http.js"
     require(port_closed(SERVICE_PORT), "The disposable pristine service port is already occupied.")
-    with (work / "pristine-stderr.log").open("w") as app_log:
+    log_path = work / "pristine-stderr.log"
+    with log_path.open("w") as app_log:
         child = subprocess.Popen([executable], cwd=home, env=env, stdin=subprocess.DEVNULL,
                                  stdout=app_log, stderr=subprocess.STDOUT)
         try:
@@ -572,6 +573,10 @@ def prove_pristine_local_setup(work, executable, service_root, probe):
                     child.wait(timeout=12) == 0,
                     "The installed macOS app did not show Running and close normally.")
             wait_service_stopped(service_node, service_entry, service_pid)
+            with log_path.open("rb") as output:
+                owner_marker = b"[relai-desktop] pristine local setup committed by Rust"
+                require(output.read(64 * 1024).splitlines().count(owner_marker) == 1,
+                        "The installed macOS app did not use its Rust first-run transaction.")
         except subprocess.CalledProcessError as error:
             report_ax_error(error)
             raise SystemExit(f"Installed pristine WKWebView evidence failed (AX exit {error.returncode}).") from None
@@ -580,7 +585,8 @@ def prove_pristine_local_setup(work, executable, service_root, probe):
                 # Failure cleanup only; success always uses the native Close button.
                 child.kill()
                 child.wait(timeout=5)
-    print("RELAI_MACOS_INSTALLED_PRISTINE_LOCAL_SETUP=explicit-start bearer-required exit=0", flush=True)
+    print("RELAI_MACOS_INSTALLED_PRISTINE_LOCAL_SETUP=explicit-start rust-bootstrap bearer-required exit=0",
+          flush=True)
 
 
 def inspect_electron_stock_bundle(bundle, version, description):
@@ -711,6 +717,14 @@ def installed_smoke(work, exact_binary, exact_mcp, *, release_receipt=None,
             (connection_profile.is_file() and not connection_profile.is_symlink()),
             "The disposable connector profile fixture is not a regular file.")
     connection_profile_sha = sha(connection_profile) if connection_profile_existed else None
+
+    def verify_saved_profile():
+        require(sha(config) == config_sha, "The installed desktop changed the read-only config fixture.")
+        require(sha(env_file) == env_sha, "The installed desktop changed the seeded bearer fixture.")
+        require(os.path.lexists(connection_profile) == connection_profile_existed and
+                (not connection_profile_existed or sha(connection_profile) == connection_profile_sha),
+                "The installed desktop changed the connector profile fixture.")
+
     def inspect_native(app, **options):
         return inspect_app(app, expected_sha, info, mcp_sha=mcp_sha,
                            release_input=release_input, sealed=release_input, **options)
@@ -769,11 +783,7 @@ def installed_smoke(work, exact_binary, exact_mcp, *, release_receipt=None,
                     "The installed app did not supply the expected AX evidence.")
             require(child.wait(timeout=12) == 0, "The native Close button did not produce a clean exit.")
             wait_service_stopped(service_node, service_entry, service_pid)
-            require(sha(config) == config_sha, "The installed desktop changed the read-only config fixture.")
-            require(sha(env_file) == env_sha, "The installed desktop changed the seeded bearer fixture.")
-            require(os.path.lexists(connection_profile) == connection_profile_existed and
-                    (not connection_profile_existed or sha(connection_profile) == connection_profile_sha),
-                    "The installed desktop changed the connector profile fixture.")
+            verify_saved_profile()
             require(sha(executable) == expected_sha, "The installed Mach-O changed while running.")
             verify_service(service_root)
             inspect_native(copied_app, verify_service_resources=False)
@@ -786,8 +796,11 @@ def installed_smoke(work, exact_binary, exact_mcp, *, release_receipt=None,
                 child.kill()
                 child.wait(timeout=5)
     print("RELAI_MACOS_INSTALLED_NATIVE_UI=healthy projects=1 exit=0", flush=True)
-    if not release_input:
-        prove_pristine_local_setup(work, executable, service_root, probe)
+    # Also exercise the exact sealed release bundle on a separate, pristine
+    # profile before it can be exported. The stock replacement above still
+    # verifies that its original, separately seeded profile stays unchanged.
+    prove_pristine_local_setup(work, executable, service_root, probe)
+    verify_saved_profile()
     verify_installed_mcp(work, copied_app / MCP_BINARY, mcp_sha)
     if release_input:
         print(f"RELAI_MACOS_PRIVATE_BUNDLE_REPLACEMENT=stock-{STOCK_VERSION}-to-native "

@@ -9,10 +9,7 @@
 #[cfg(all(windows, feature = "windows-local-setup"))]
 use crate::windows_local_setup;
 use relai_config_domain::{ConfigLocation, lexical_absolute};
-#[cfg(any(
-    target_os = "macos",
-    all(target_os = "linux", feature = "linux-appimage")
-))]
+#[cfg(all(target_os = "linux", feature = "linux-appimage"))]
 use relai_mcp::desktop_service::LocalSetupFileIdentity;
 use relai_mcp::desktop_service::{
     NodeServiceCommand, ServiceLaunchOptions, ServiceState, ServiceStatus, ServiceStopResult,
@@ -32,10 +29,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
-#[cfg(any(
-    target_os = "macos",
-    all(target_os = "linux", feature = "linux-appimage")
-))]
+#[cfg(all(target_os = "linux", feature = "linux-appimage"))]
 use std::os::unix::fs::MetadataExt;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::os::unix::fs::OpenOptionsExt;
@@ -51,8 +45,11 @@ const LOCAL_SETUP_RECOVERY: &str = "Native local setup was not completed; existi
 
 #[cfg(all(target_os = "linux", feature = "linux-appimage"))]
 mod appimage_layout;
-#[cfg(all(target_os = "linux", not(feature = "linux-appimage")))]
-mod linux_local_setup;
+#[cfg(any(
+    target_os = "macos",
+    all(target_os = "linux", not(feature = "linux-appimage"))
+))]
+mod unix_local_setup;
 
 #[cfg(all(target_os = "linux", any(not(feature = "linux-appimage"), test)))]
 const LINUX_RESOURCE_ROOT: &str = "/usr/libexec/relai-mcp-native-cutover/resources";
@@ -443,8 +440,8 @@ impl NativeServiceOwner {
     }
 
     /// Bootstrap a private pristine profile only on explicit user action.
-    /// Debian owns the initial pair in Rust; the other POSIX packages keep
-    /// their existing packaged initializer. Verify the pair before and after
+    /// macOS and Debian own the initial pair in Rust. The independently
+    /// gated AppImage still uses the packaged initializer. Verify before and after
     /// authenticated startup, then publish the stock connector profile.
     /// After initialization hands the pair off, later failures stop the owner
     /// where applicable but never delete the files or silently repair a profile.
@@ -459,17 +456,17 @@ impl NativeServiceOwner {
         if self.status().state != ServiceState::Stopped {
             return Err("native HTTP service is not in a stopped first-run state".into());
         }
-        #[cfg(all(target_os = "linux", not(feature = "linux-appimage")))]
+        #[cfg(any(
+            target_os = "macos",
+            all(target_os = "linux", not(feature = "linux-appimage"))
+        ))]
         let verify_initial_files = {
             let receipt =
-                linux_local_setup::initialize(&resources.config_path, &resources.state_dir)
+                unix_local_setup::initialize(&resources.config_path, &resources.state_dir)
                     .map_err(|_| LOCAL_SETUP_RECOVERY.to_owned())?;
             move || receipt.verify()
         };
-        #[cfg(any(
-            target_os = "macos",
-            all(target_os = "linux", feature = "linux-appimage")
-        ))]
+        #[cfg(all(target_os = "linux", feature = "linux-appimage"))]
         let verify_initial_files = {
             let receipt = resources
                 .command
@@ -508,6 +505,14 @@ impl NativeServiceOwner {
             let _ = error;
             LOCAL_SETUP_RECOVERY.to_owned()
         })?;
+        #[cfg(any(
+            target_os = "macos",
+            all(target_os = "linux", not(feature = "linux-appimage"))
+        ))]
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "[relai-desktop] pristine local setup committed by Rust"
+        );
         Ok(status)
     }
 
@@ -659,20 +664,14 @@ impl Drop for NativeServiceOwner {
 }
 
 #[derive(Debug)]
-#[cfg(any(
-    target_os = "macos",
-    all(target_os = "linux", feature = "linux-appimage")
-))]
+#[cfg(all(target_os = "linux", feature = "linux-appimage"))]
 struct CreatedFile {
     device: u64,
     inode: u64,
     path: PathBuf,
 }
 
-#[cfg(any(
-    target_os = "macos",
-    all(target_os = "linux", feature = "linux-appimage")
-))]
+#[cfg(all(target_os = "linux", feature = "linux-appimage"))]
 fn created_file_from_receipt(
     path: &Path,
     identity: &LocalSetupFileIdentity,
@@ -695,10 +694,7 @@ fn created_file_from_receipt(
     })
 }
 
-#[cfg(any(
-    target_os = "macos",
-    all(target_os = "linux", feature = "linux-appimage")
-))]
+#[cfg(all(target_os = "linux", feature = "linux-appimage"))]
 fn verify_created_files(files: &[CreatedFile]) -> Result<(), String> {
     for file in files {
         let metadata = fs::symlink_metadata(&file.path)

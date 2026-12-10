@@ -1,4 +1,4 @@
-//! Debian's private first-run config/bearer transaction. The desktop owner
+//! The native Unix owner's private first-run config/bearer transaction. The desktop owner
 //! still starts the existing authenticated HTTP service and publishes the
 //! connector profile only after readiness; this module never starts it.
 
@@ -7,11 +7,13 @@ use rustix::fs::{self, AtFlags, FileType, Mode, OFlags, Stat};
 use rustix::io::Errno;
 use rustix::process::geteuid;
 use serde_json::json;
+#[cfg(target_os = "linux")]
+use std::os::fd::AsRawFd;
 use std::{
     ffi::{OsStr, OsString},
     fs::File,
     io::{self, Write},
-    os::fd::{AsRawFd, OwnedFd},
+    os::fd::OwnedFd,
     path::{Component, Path, PathBuf},
     sync::Arc,
 };
@@ -19,8 +21,14 @@ use zeroize::Zeroizing;
 
 const FILE_MODE: Mode = Mode::from_raw_mode(0o600);
 const DIRECTORY_MODE: Mode = Mode::from_raw_mode(0o700);
+#[cfg(target_os = "linux")]
 const TRAVERSE: OFlags = OFlags::PATH
     .union(OFlags::DIRECTORY)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
+#[cfg(target_os = "macos")]
+// Search-only avoids assuming every legitimate ancestor can be listed.
+const TRAVERSE: OFlags = OFlags::from_bits_retain(libc::O_SEARCH as _)
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
 const PRIVATE: OFlags = OFlags::RDONLY
@@ -122,14 +130,60 @@ impl Directory {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn canonical_system_alias(path: &Path) -> io::Result<std::borrow::Cow<'_, Path>> {
+    // Darwin supplies these root aliases. Walk the fixed target component
+    // by component like every other path; never canonicalize a user redirect.
+    for (alias, target) in [("/var", "private/var"), ("/tmp", "private/tmp")] {
+        if let Ok(suffix) = path.strip_prefix(alias) {
+            let target = Path::new(target);
+            let full = Path::new("/").join(target);
+            let link = std::fs::read_link(alias)?;
+            if link != target && link != full {
+                return Err(io::Error::other("native local setup system alias changed"));
+            }
+            return Ok(std::borrow::Cow::Owned(full.join(suffix)));
+        }
+    }
+    Ok(std::borrow::Cow::Borrowed(path))
+}
+
+#[cfg(target_os = "linux")]
+fn restrict_created_directory(fd: &OwnedFd) -> io::Result<()> {
+    // The O_PATH fd pins the object even when the umask removed owner bits.
+    fs::chmod(format!("/proc/self/fd/{}", fd.as_raw_fd()), DIRECTORY_MODE)?;
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn restrict_created_directory(fd: &OwnedFd) -> io::Result<()> {
+    fs::fchmod(fd, DIRECTORY_MODE)?;
+    Ok(())
+}
+
+fn open_created_directory(parent: &OwnedFd, leaf: &OsStr) -> io::Result<OwnedFd> {
+    match fs::openat(parent, leaf, TRAVERSE, Mode::empty()) {
+        #[cfg(target_os = "macos")]
+        // A restrictive umask can remove search without removing read. Still
+        // pin the directory before changing its mode; never change the process
+        // umask or chmod by pathname. If neither opens, the transaction fails.
+        Err(Errno::ACCESS) => Ok(fs::openat(parent, leaf, PRIVATE, Mode::empty())?),
+        result => Ok(result?),
+    }
+}
+
 fn open_directory(path: &Path, mut transaction: Option<&mut Transaction>) -> io::Result<Directory> {
     if !path.is_absolute() {
         return Err(io::Error::other(
             "native local setup requires absolute paths",
         ));
     }
+    #[cfg(target_os = "macos")]
+    let walk = canonical_system_alias(path)?;
+    #[cfg(not(target_os = "macos"))]
+    let walk = path;
     let mut current = Arc::new(fs::open("/", TRAVERSE, Mode::empty())?);
-    for component in path.components() {
+    for component in walk.components() {
         let leaf = match component {
             Component::RootDir => continue,
             Component::Normal(leaf) => leaf,
@@ -148,23 +202,22 @@ fn open_directory(path: &Path, mut transaction: Option<&mut Transaction>) -> io:
                 // A concurrent mkdir is not our directory. Refuse it rather
                 // than changing its mode or taking ownership of its cleanup.
                 fs::mkdirat(&*current, leaf, DIRECTORY_MODE)?;
-                let created = fs::openat(&*current, leaf, TRAVERSE, Mode::empty())?;
-                let stat = fs::fstat(&created)?;
-                if stat.st_uid != geteuid().as_raw() {
+                let stat = fs::statat(&*current, leaf, AtFlags::SYMLINK_NOFOLLOW)?;
+                if stat.st_uid != geteuid().as_raw()
+                    || FileType::from_raw_mode(stat.st_mode) != FileType::Directory
+                {
                     return Err(io::Error::other(
                         "native local setup directory owner changed",
                     ));
                 }
                 txn.entries
                     .push(Entry::new(current.clone(), leaf, &stat, true));
+                let created = open_created_directory(&current, leaf)?;
+                if FileId::from_stat(&fs::fstat(&created)?) != FileId::from_stat(&stat) {
+                    return Err(io::Error::other("native local setup directory changed"));
+                }
                 if stat.st_mode & 0o7777 != 0o700 {
-                    // The O_PATH fd pins exactly the directory just created.
-                    // Linux's own fd link permits correcting only that object's
-                    // mode when a restrictive umask or setgid parent affected it.
-                    fs::chmod(
-                        format!("/proc/self/fd/{}", created.as_raw_fd()),
-                        DIRECTORY_MODE,
-                    )?;
+                    restrict_created_directory(&created)?;
                 }
                 created
             }
@@ -342,6 +395,43 @@ mod tests {
     fn private_directory(path: &Path) {
         std_fs::create_dir(path).unwrap();
         std_fs::set_permissions(path, std_fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_system_tmp_alias_uses_the_same_private_receipt_but_rejects_user_links() {
+        let work = tempfile::tempdir_in("/tmp").unwrap();
+        let canonical = work.path().canonicalize().unwrap();
+        assert_ne!(work.path(), canonical);
+        let state = work.path().join("state");
+        let config = state.join("config.json");
+        let receipt = initialize(&config, &state).unwrap();
+        receipt.verify().unwrap();
+        assert!(canonical.join("state/.env").is_file());
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std_fs::read(config).unwrap()).unwrap();
+        assert_eq!(saved["stateDir"], json!(state));
+        let redirect = work.path().join("redirect");
+        let untouched = canonical.join("untouched");
+        private_directory(&untouched);
+        symlink(&untouched, &redirect).unwrap();
+        assert!(initialize(&redirect.join("config.json"), &redirect).is_err());
+        assert_eq!(std_fs::read_dir(untouched).unwrap().count(), 0);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_private_state_under_a_search_only_ancestor_is_admitted() {
+        let work = tempfile::tempdir().unwrap();
+        let ancestor = work.path().join("ancestor");
+        let state = ancestor.join("state");
+        private_directory(&ancestor);
+        private_directory(&state);
+        std_fs::set_permissions(&ancestor, std_fs::Permissions::from_mode(0o111)).unwrap();
+        assert!(std_fs::read_dir(&ancestor).is_err());
+        let result = initialize(&state.join("config.json"), &state);
+        std_fs::set_permissions(&ancestor, std_fs::Permissions::from_mode(0o700)).unwrap();
+        result.unwrap().verify().unwrap();
     }
 
     #[test]

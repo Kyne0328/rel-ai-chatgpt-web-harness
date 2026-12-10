@@ -118,6 +118,8 @@ jobs:
           cargo "+$toolchain" fetch --locked --manifest-path crates/relai-mcp/Cargo.toml
           npm run build:desktop-runtime
           export CARGO_TARGET_DIR="$RUNNER_TEMP/relai-native-macos-package-target"
+          cargo "+$toolchain" test --locked --release --manifest-path crates/relai-desktop/Cargo.toml \
+            --no-default-features --features custom-protocol unix_local_setup::tests
           cargo "+$toolchain" build --locked --release --manifest-path crates/relai-desktop/Cargo.toml \
             --no-default-features --features custom-protocol
           cargo "+$toolchain" build --locked --release --manifest-path crates/relai-mcp/Cargo.toml
