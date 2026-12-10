@@ -566,6 +566,9 @@ function verifyWorkflowContracts() {
     /same-bundle-id/,
     /no-electron-in-active-bundle/
   ]) assert.match(nativeMacVerifier, pattern);
+  assert.match(nativeMacVerifier,
+    /candidate_workflow[\s\S]*rust-native-desktop-macos-package\.yml@refs\/heads\/rust-port[\s\S]*candidate_gate = os\.environ\.get\("GITHUB_EVENT_NAME"\) == "push" and workflow_ref == candidate_workflow[\s\S]*ordinary_release = \([\s\S]*workflow_ref in \(release_workflow, release_workflow_main\)[\s\S]*"relai-native-macos-package-target" if candidate_gate[\s\S]*"relai-native-macos-release-target"/,
+    'native Mac Cargo target selection must be bound to the exact candidate or ordinary release caller');
   assert.doesNotMatch(nativeMacVerifier, /run\("\/usr\/bin\/lipo", "-verify_arch", platform\.machine\(\), executable\)/,
     'macOS stock Mach-O verification must pass the input file before lipo -verify_arch architectures');
   const nativeMacSbom = fs.readFileSync(path.join(tmp, 'scripts', 'native-macos-dmg-sbom.py'), 'utf8');

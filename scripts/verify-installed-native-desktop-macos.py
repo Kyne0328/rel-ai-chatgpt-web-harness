@@ -904,7 +904,6 @@ def main():
     os.umask(0o077)
     try:
         if args.mode == "release-input":
-            built = temp / "relai-native-macos-package-target" / "release"
             candidate_workflow = (
                 "Kyne0328/rel-ai-chatgpt-web-harness/.github/workflows/rust-native-desktop-macos-package.yml@refs/heads/rust-port"
             )
@@ -920,6 +919,10 @@ def main():
                 os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
                 and workflow_ref in (release_workflow, release_workflow_main)
             )
+            built = temp / (
+                "relai-native-macos-package-target" if candidate_gate
+                else "relai-native-macos-release-target"
+            ) / "release"
             require((candidate_gate or ordinary_release)
                     and re.fullmatch(r"[a-f0-9]{40}", os.environ.get("GITHUB_SHA", ""))
                     and (ordinary_release or os.environ.get("GITHUB_WORKFLOW_SHA") == os.environ["GITHUB_SHA"])
