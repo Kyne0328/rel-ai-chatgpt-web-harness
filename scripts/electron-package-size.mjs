@@ -28,9 +28,13 @@ function parseArguments(input) {
     const index = input.indexOf(name);
     return index >= 0 ? String(input[index + 1] || fallback) : fallback;
   };
+  const platform = normalizeElectronPlatform(valueAfter('--platform', process.platform));
+  const appImageOnly = input.includes('--appimage-only');
+  if (appImageOnly && platform !== 'linux') throw new Error('--appimage-only requires Linux.');
   return {
     distDir: valueAfter('--dir', 'dist'),
-    platform: normalizeElectronPlatform(valueAfter('--platform', process.platform)),
+    platform,
+    appImageOnly,
     baselinePath: valueAfter('--baseline', ''),
     jsonPath: valueAfter('--json', '')
   };
@@ -55,7 +59,7 @@ function buildPackageSizeReport(options) {
   const canonical = releaseArtifactNames(version);
   const artifactMetrics = platform === 'win32'
     ? windowsArtifactMetrics(topLevelFiles, canonical)
-    : linuxArtifactMetrics(topLevelFiles, canonical);
+    : linuxArtifactMetrics(topLevelFiles, canonical, options.appImageOnly);
 
   const localeDir = path.join(unpackedDir, 'locales');
   const localeFiles = listFiles(localeDir);
@@ -240,15 +244,16 @@ function windowsArtifactMetrics(files, canonical) {
   };
 }
 
-function linuxArtifactMetrics(files, canonical) {
+function linuxArtifactMetrics(files, canonical, appImageOnly) {
   const appImagePath = findArtifact(files, canonical.linuxAppImage);
-  const debPath = findArtifact(files, canonical.linuxDeb);
   requireFile(appImagePath, 'Linux AppImage');
-  requireFile(debPath, 'Linux DEB package');
-  return {
-    appImageBytes: fileSize(appImagePath),
-    debBytes: fileSize(debPath)
-  };
+  const metrics = { appImageBytes: fileSize(appImagePath) };
+  if (!appImageOnly) {
+    const debPath = findArtifact(files, canonical.linuxDeb);
+    requireFile(debPath, 'Linux DEB package');
+    metrics.debBytes = fileSize(debPath);
+  }
+  return metrics;
 }
 
 function findArtifact(files, exactName) {
@@ -312,4 +317,4 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   }
 }
 
-export { buildPackageSizeReport, compareMetrics, main, parseArguments, readBaseline };
+export { buildPackageSizeReport, compareMetrics, linuxArtifactMetrics, main, parseArguments, readBaseline };

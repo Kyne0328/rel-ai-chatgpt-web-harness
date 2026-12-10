@@ -270,7 +270,7 @@ jobs:
           retention-days: 7
 
   linux:
-    name: Build Linux release
+    name: Build legacy Linux AppImage release
     needs:
       - preflight
       - release-gate
@@ -314,8 +314,10 @@ jobs:
           node test/installer-test-entrypoints-unit.mjs
       - name: Prepare locked system Git probe sources
         run: cargo +1.95.0 fetch --locked --manifest-path crates/relai-git-system-probe/Cargo.toml
-      - name: Build Linux release
-        run: npm run electron:dist:linux
+      - name: Build the legacy AppImage only
+        run: npm run electron:dist:linux -- --appimage-only
+      - name: Verify the AppImage updater artifact and feed
+        run: node scripts/verify-updater-artifacts.mjs --platform linux --dir dist
       - name: Resolve Linux release artifact paths
         id: release-artifacts
         shell: bash
@@ -344,8 +346,8 @@ jobs:
         run: xvfb-run --auto-servernum node scripts/verify-packaged-computer-runtime.mjs --platform linux --dir '${{ steps.unpacked.outputs.path }}'
       - name: Verify packaged bearer-authenticated MCP flow
         run: npm run test:connector-acceptance -- --dir '${{ steps.unpacked.outputs.path }}'
-      - name: Check Electron package size
-        run: npm run electron:size:linux
+      - name: Check legacy Linux AppImage package size
+        run: npm run electron:size:linux -- --appimage-only
       - name: Upload Linux release bundle
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:

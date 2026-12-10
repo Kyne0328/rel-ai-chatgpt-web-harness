@@ -30,6 +30,9 @@ if (!['unpacked', 'release'].includes(mode)) {
 }
 
 const platform = normalizeElectronPlatform(options.platform || 'win32');
+if (options.appImageOnly && (mode !== 'release' || platform !== 'linux' || options.builderArgs.length)) {
+  throw new Error('--appimage-only requires Linux release mode with no builder overrides.');
+}
 const targetArch = normalizeElectronArch(process.env.REL_AI_TARGET_ARCH || process.arch);
 const platformSpec = electronPlatformSpec(platform, targetArch);
 assertSupportedBuildHost(platformSpec, targetArch);
@@ -223,19 +226,23 @@ async function packageLinuxRelease(electronBuilder, builderArgs, spec) {
     console.log(`[electron-package] Shared Linux unpacked application prepared in ${formatDuration(Date.now() - stagingStartedAt)}.`);
 
     const artifactStartedAt = Date.now();
-    runNode('AppImage and DEB artifact packaging', electronBuilder, [
-      spec.builderFlag, 'AppImage', 'deb',
+    const archiveTargets = options.appImageOnly ? ['AppImage'] : ['AppImage', 'deb'];
+    runNode('Linux artifact packaging', electronBuilder, [
+      spec.builderFlag, ...archiveTargets,
       ...architectureArgs(spec),
       '--prepackaged', prepackaged,
       `--config.directories.output=${artifactOutput}`,
       '--publish', 'never',
       ...builderArgs
     ], { cwd: electronRoot, env: environment });
-    console.log(`[electron-package] AppImage and DEB artifacts completed in ${formatDuration(Date.now() - artifactStartedAt)}.`);
+    console.log(`[electron-package] ${archiveTargets.join(' and ')} completed in ${formatDuration(Date.now() - artifactStartedAt)}.`);
 
     const version = readVersion();
     const canonical = releaseArtifactNames(version);
-    const requiredArtifacts = [canonical.linuxAppImage, canonical.linuxDeb, canonical.linuxMetadata];
+    const requiredArtifacts = linuxArtifactNames(canonical);
+    if (options.appImageOnly && fs.readdirSync(artifactOutput).some(isDebArtifact)) {
+      throw new Error('The AppImage-only release unexpectedly built a DEB.');
+    }
     collectArtifactFiles(artifactOutput, stagingRoot, requiredArtifacts);
     removeDirectory(path.join(stagingRoot, '.artifact-targets'));
 
@@ -334,7 +341,7 @@ function releaseOutputSafetyTargets(destinationRoot, spec) {
   const canonicalNames = spec.platform === 'win32'
     ? [canonical.installer, canonical.portable, canonical.blockmap, canonical.metadata]
     : spec.platform === 'linux'
-      ? [canonical.linuxAppImage, canonical.linuxDeb, canonical.linuxMetadata]
+      ? linuxArtifactNames(canonical)
       : [targetArch === 'arm64' ? canonical.macDmgArm64 : canonical.macDmgX64];
   const targets = new Set([
     ...canonicalNames,
@@ -345,7 +352,7 @@ function releaseOutputSafetyTargets(destinationRoot, spec) {
   ].map(name => path.join(destinationRoot, name)));
   if (fs.existsSync(destinationRoot)) {
     for (const entry of fs.readdirSync(destinationRoot, { withFileTypes: true })) {
-      if (entry.isFile() && isPlatformReleaseArtifact(entry.name, spec.platform)) {
+      if (entry.isFile() && isManagedReleaseArtifact(entry.name, spec.platform)) {
         targets.add(path.join(destinationRoot, entry.name));
       }
     }
@@ -449,13 +456,27 @@ function removeObsoleteReleaseArtifacts(directory, incomingNames, platform) {
   if (!fs.existsSync(directory)) return;
   for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
     if (!entry.isFile() || incomingNames.has(entry.name)) continue;
-    if (!isPlatformReleaseArtifact(entry.name, platform)) continue;
+    if (!isManagedReleaseArtifact(entry.name, platform)) continue;
     fs.rmSync(path.join(directory, entry.name), { force: true, maxRetries: 5, retryDelay: 200 });
   }
 }
 
 function isBuilderDiagnosticArtifact(name) {
   return /^builder-(?:debug|effective-config)\.ya?ml$/i.test(name);
+}
+
+function linuxArtifactNames(canonical) {
+  return [canonical.linuxAppImage, ...(!options.appImageOnly ? [canonical.linuxDeb] : []), canonical.linuxMetadata];
+}
+
+function isDebArtifact(name) {
+  return /\.deb$/i.test(name);
+}
+
+function isManagedReleaseArtifact(name, platform) {
+  // AppImage-only builds must not clean up the independent native DEB.
+  return !(platform === 'linux' && options.appImageOnly && isDebArtifact(name))
+    && isPlatformReleaseArtifact(name, platform);
 }
 
 function isPlatformReleaseArtifact(name, platform) {
@@ -490,15 +511,17 @@ function writeJsonAtomic(destination, value) {
 function parseArgs(argv) {
   let mode = '';
   let platform = '';
+  let appImageOnly = false;
   const builderArgs = [];
   for (let index = 0; index < argv.length; index += 1) {
     const value = argv[index];
     if (value === '--mode') mode = String(argv[++index] || '');
     else if (value === '--platform') platform = String(argv[++index] || '');
+    else if (value === '--appimage-only') appImageOnly = true;
     else if (value === '--') builderArgs.push(...argv.slice(index + 1));
     else builderArgs.push(value);
   }
-  return { mode, platform, builderArgs };
+  return { mode, platform, appImageOnly, builderArgs };
 }
 
 function assertSafeBuilderArgs(args) {

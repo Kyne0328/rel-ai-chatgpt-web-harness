@@ -285,6 +285,10 @@ function verifyPackageContracts() {
   assert.match(generatedCheck, /verifyDashboardGeneratedState/, 'generated-asset verification must use the platform-independent source and output integrity manifest');
   assert.match(generatedCheck, /verifyGenerator\('generate-windows-process-job-native\.mjs'/, 'the generated gate must verify native artifacts without regeneration');
   const packageSource = fs.readFileSync(path.join(tmp, 'scripts', 'electron-package.mjs'), 'utf8');
+  assert.match(packageSource, /const archiveTargets = options\.appImageOnly \? \['AppImage'\] : \['AppImage', 'deb'\];[\s\S]*spec\.builderFlag, \.\.\.archiveTargets/,
+    'the transitional release must not ask electron-builder to build a DEB');
+  assert.match(packageSource, /appImageOnly && fs\.readdirSync\(artifactOutput\)\.some\(isDebArtifact\)/,
+    'the wrapper must fail closed on an accidental Electron DEB output');
   const nativeGuard = packageSource.indexOf("runNode('Windows process-controller integrity'");
   const cleanup = packageSource.indexOf("runNode('unpacked output cleanup'");
   assert.ok(nativeGuard >= 0 && nativeGuard < cleanup, 'native integrity must precede package output cleanup');
@@ -543,6 +547,10 @@ function verifyWorkflowContracts() {
   assert.match(debRelease, /name: linux-deb-release-\$\{\{ needs\.preflight\.outputs\.version \}\}/);
   assert.doesNotMatch(debRelease, /npm run electron:|working-directory: electron|electron\/node_modules/,
     'the native Debian producer must not build or load the Electron desktop');
+  assert.match(linuxRelease, /npm run electron:dist:linux -- --appimage-only/);
+  assert.match(linuxRelease, /node scripts\/verify-updater-artifacts\.mjs --platform linux --dir dist/);
+  assert.match(linuxRelease, /npm run electron:size:linux -- --appimage-only/,
+    'the transitional AppImage must still verify its installed bundle and updater feed');
   assert.doesNotMatch(linuxRelease, /--artifact linuxDeb|--platform linux --github-output paths/,
     'the separate AppImage producer must not supply a competing Debian archive to publication');
   assert.match(debValidation, /needs:[\s\S]*- linux-deb[\s\S]*lifecycle: \[fresh, upgrade\]/);

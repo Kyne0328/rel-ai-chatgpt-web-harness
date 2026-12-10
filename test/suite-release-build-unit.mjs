@@ -631,15 +631,36 @@ async function case_package_size_policy_unit() {
     const assert = __m0.default;
   
     const __m1 = await import("../scripts/electron-package-size.mjs");
-    const { compareMetrics, parseArguments } = __m1;
+    const { compareMetrics, linuxArtifactMetrics, parseArguments } = __m1;
   
   assert.deepEqual(parseArguments(['--dir', 'dist', '--platform', 'linux']), {
     distDir: 'dist',
     platform: 'linux',
+    appImageOnly: false,
     baselinePath: '',
     jsonPath: ''
   });
   assert.throws(() => parseArguments(['--strict']), /ordinary package-size drift is advisory/);
+  assert.equal(parseArguments(['--platform', 'linux', '--appimage-only']).appImageOnly, true);
+  assert.throws(() => parseArguments(['--platform', 'win32', '--appimage-only']), /requires Linux/);
+  const { default: fs } = await import('node:fs');
+  const { default: os } = await import('node:os');
+  const { default: path } = await import('node:path');
+  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-appimage-artifact-metrics-'));
+  try {
+    const names = { linuxAppImage: 'relai.AppImage', linuxDeb: 'relai.deb' };
+    const appImage = path.join(fixture, names.linuxAppImage);
+    const deb = path.join(fixture, names.linuxDeb);
+    fs.writeFileSync(appImage, 'legacy-appimage');
+    assert.deepEqual(linuxArtifactMetrics([appImage], names, true), { appImageBytes: 15 });
+    assert.throws(() => linuxArtifactMetrics([appImage], names), /Linux DEB package is missing/);
+    fs.writeFileSync(deb, 'separate-native-deb');
+    assert.deepEqual(linuxArtifactMetrics([appImage, deb], names, true), { appImageBytes: 15 });
+    assert.deepEqual(linuxArtifactMetrics([appImage, deb], names), { appImageBytes: 15, debBytes: 19 });
+  } finally {
+    fs.rmSync(fixture, { recursive: true, force: true });
+  }
+
   
   const baseline = {
     policy: 'advisory',
