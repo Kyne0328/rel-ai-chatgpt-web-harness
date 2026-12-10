@@ -87,7 +87,7 @@ try {
   assert.deepEqual(unchanged, saved, 'failed duplicate operations must not partially rename or rewrite configuration');
 
   const resolvedByAlias = resolveWorkspace(saved, 'beta');
-  assert.deepEqual(resolvedByAlias.sourcePaths, [second, third]);
+  assert.deepEqual(resolvedByAlias.sourcePaths, [fs.realpathSync.native(second), third]);
   const resolvedByPath = resolveWorkspace(saved, second + path.sep);
   assert.equal(resolvedByPath.alias, 'beta');
   assert.equal(resolvedByPath.path, resolvedByAlias.path);
