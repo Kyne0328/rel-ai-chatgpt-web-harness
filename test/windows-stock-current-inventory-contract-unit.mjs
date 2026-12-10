@@ -66,7 +66,16 @@ assert.match(owner, /require_string\("InstallLocation", install\.as_os_str\(\)\)
 assert.match(owner, /require_string\(\s*"QuietUninstallString",\s*&command\(&uninstaller, " \/currentuser \/S"\)/,
   'the newly observed quiet uninstaller command is verified only as exact non-executed metadata');
 assert.doesNotMatch(owner, /Command::new|CreateProcess|ShellExecute/);
-assert.match(owner, /if !live_ok \{\s*return Ok\(PublishedMigration::RegistrationChangedBeforeCleanup\)/);
+assert.match(owner, /if !registration_is_current\(\) \{\s*return Ok\(PublishedMigration::RegistrationChangedBeforeCleanup\)/);
+assert.match(owner, /retire_verified_stock\(&programs, stock\.ownership\(\), native\)[\s\S]*?if reopen \{[\s\S]*?!registration_is_current\(\)[\s\S]*?reopen_verified_desktop\(&programs, native\)/);
+const migrationOwner = await read('../crates/relai-windows-migration/src/main.rs');
+const activation = await read('../crates/relai-windows-migration/src/activate.rs');
+assert.match(migrationOwner, /updater_reopen\(handoff\)\?[\s\S]*?if reopen \{\s*activate::await_updater_desktop_exit\(\)/);
+assert.match(activation, /Instant::now\(\) \+ Duration::from_secs\(15\)[\s\S]*?while desktop_is_running\(\)\?/);
+assert.match(activation, /FILE_LIST_DIRECTORY \| FILE_READ_ATTRIBUTES[\s\S]*?install\.join\("Rel\.AI MCP\.exe"\)[\s\S]*?nNumberOfLinks != 1[\s\S]*?sha\.finalize\(\)[\s\S]*?require_desktop_closed\(\)\?;[\s\S]*?Command::new\(&exe\)\s*\.current_dir\(&install\)\s*\.spawn\(\)/);
+assert.match(nsis, /StrCmpS "\$0" "--updated \/S --force-run" 0 \+2\s+StrCpy \$MigrationHandoff " --force-run"/);
+assert.match(nsis, /If\} \$MigrationHandoff != ""\s+Goto already_present/);
+assert.match(nsis, /publish-installed [^\n]*\}\x22\$MigrationHandoff/);
 assert.match(verifier, /\[version\]\$version -le \[version\]'1\.3\.0'/);
 assert.match(upgrade, /stock_tag: \['1\.2\.0', '1\.3\.0'\]/, 'preserve both real stock proofs on separate runners');
 assert.match(upgrade, /if: matrix\.stock_tag == '1\.3\.0'/);
@@ -92,15 +101,19 @@ for (const step of [upgrade.slice(packageAt, freshAt), freshStep, upgrade.slice(
 }
 assert.doesNotMatch(upgrade, /workflow_call|inputs:|upload-artifact|gh release|git push|git tag/);
 assert.match(verifier, /Invoke-InstallerProcess \$stockAsset 0 '\/S \/currentuser'/);
-assert.match(verifier, /\$nativeInstallArguments = if \(\$upgrade\) \{ '--updated \/S' \} else \{ '\/S' \}/);
-assert.match(verifier, /Invoke-InstallerProcess \$installer 0 \$nativeInstallArguments/);
+assert.match(verifier, /\$nativeInstallArguments = if \(\$updaterReopen\) \{ '--updated \/S --force-run' \} elseif \(\$upgrade\) \{ '--updated \/S' \} else \{ '\/S' \}/);
+assert.match(verifier, /Invoke-InstallerProcess \$installer 10 '--updated \/S --force-run'\s+Assert-GuardedInstallerEntriesAbsent \$guardedEntries 'install-preflight'/);
+assert.match(verifier, /Invoke-InstallerProcess \$installer 0 \$nativeInstallArguments -CarryDesktopFixture:\$updaterReopen[\s\S]*?Get-InstallerReopenedDesktop \$exactExe \$handoffStart/);
+assert.match(verifier, /\$row\.ParentProcessId -eq \$PID[\s\S]*?\$row\.SessionId -ne \$sessionId[\s\S]*?\$row\.CreationDate\.ToUniversalTime\(\) -lt \$NotBefore/);
+assert.match(verifier, /\$process = \$reopenedProcess\s+\} else \{[\s\S]*?\$process = \[Diagnostics\.Process\]::Start\(\$launch\)/);
+assert.match(verifier, /RELAI_WINDOWS_INSTALLER_REOPEN_VERIFIED=[^\n]*no-verifier-launch no-stock-settings-or-feed/);
 assert.match(verifier, /GITHUB_WORKFLOW_REF -cne \$proofRef/);
 assert.match(verifier, /Assert-ExecutableProductVersion \$installer \$version/);
 assert.match(verifier, /Assert-ExecutableProductVersion \$exactExe \$version/);
 assert.match(verifier, /\$healthJson\.version -cne \$version/);
 assert.match(verifier, /migration-current-archive-verified/);
 assert.match(verifier, /\$install = if \(\$ReleaseInput\) \{ Join-Path \$localAppData 'Programs\\Rel\.AI MCP'/);
-assert.match(verifier, /\$releaseFresh\) \{ \$launch\.EnvironmentVariables\['WEBVIEW2_USER_DATA_FOLDER'\] = \$webview \}/);
+assert.match(verifier, /\$releaseFresh\) \{ \$Launch\.EnvironmentVariables\['WEBVIEW2_USER_DATA_FOLDER'\] = \$webview \}/);
 assert.match(verifier, /\$removedPaths \+= @\(\$desktopLink, \$compatKey, "\$install\.native-stage", "\$install\.electron-backup"\)/);
 assert.match(verifier, /if \(\$releaseFresh -and \$null -eq \$verificationFailure\) \{[\s\S]*?Invoke-InstallerProcess \(Get-VerifiedNativeUninstaller \$install \$uninstallExecutable \$uninstallerHash\) 0 '\/S'/);
 assert.match(verifier, /\(Get-Sha \$uninstaller\.FullName\) -cne \$ExpectedSha/);

@@ -301,13 +301,18 @@ fn open_file_no_reparse(path: &Path) -> Result<fs::File, CheckError> {
 
 #[cfg(windows)]
 fn pin_directory(path: &Path) -> Result<fs::File, CheckError> {
+    use windows_sys::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES;
+    pin_directory_with_access(path, FILE_READ_ATTRIBUTES)
+}
+
+#[cfg(windows)]
+fn pin_directory_with_access(path: &Path, access: u32) -> Result<fs::File, CheckError> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
-        FILE_SHARE_READ, FILE_SHARE_WRITE,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
     };
     let dir = fs::OpenOptions::new()
-        .access_mode(FILE_READ_ATTRIBUTES)
+        .access_mode(access)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
@@ -333,6 +338,13 @@ pub fn verify_tree(root: &Path, inventory: &Inventory) -> Result<(), CheckError>
 }
 
 fn pin_ancestors(root: &Path) -> Result<Vec<fs::File>, CheckError> {
+    pin_ancestors_with(root, pin_directory)
+}
+
+fn pin_ancestors_with(
+    root: &Path,
+    pin: impl FnMut(&Path) -> Result<fs::File, CheckError>,
+) -> Result<Vec<fs::File>, CheckError> {
     if !root.is_absolute()
         || root
             .components()
@@ -342,7 +354,7 @@ fn pin_ancestors(root: &Path) -> Result<Vec<fs::File>, CheckError> {
     }
     let mut ancestors: Vec<_> = root.ancestors().filter(|p| p.is_absolute()).collect();
     ancestors.reverse();
-    ancestors.into_iter().map(pin_directory).collect()
+    ancestors.into_iter().map(pin).collect()
 }
 
 // The caller holds the root and ancestor pins throughout this walk.

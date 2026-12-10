@@ -34,8 +34,10 @@ RequestExecutionLevel user
   !ifndef RELAI_RELEASE_INPUT
     !error "The Windows migration helper is restricted to stock-identity packaging."
   !endif
+  !include "FileFunc.nsh"
   Var MigrationMode
   Var MigrationStockReceipt
+  Var MigrationHandoff
 !endif
 !ifdef RELAI_MIGRATION_CURRENT_INVENTORY
   !ifndef RELAI_MIGRATION_HELPER
@@ -93,6 +95,11 @@ Function .onInit
   !endif
   !ifdef RELAI_MIGRATION_HELPER
     StrCpy $MigrationMode "0"
+    StrCpy $MigrationHandoff ""
+    ; electron-updater 6.8.11 NsisUpdater for quitAndInstall(true, true).
+    ${GetParameters} $0
+    StrCmpS "$0" "--updated /S --force-run" 0 +2
+    StrCpy $MigrationHandoff " --force-run"
   !endif
   SetShellVarContext current
   StrCmp "$INSTDIR" "${APP_HOME}" +3
@@ -153,6 +160,10 @@ Function .onInit
           Goto done
         ${EndIf}
       !endif
+      ; An updater launch must not fall through to a new install.
+      ${If} $MigrationHandoff != ""
+        Goto already_present
+      ${EndIf}
     !endif
     ReadRegStr $0 HKCU "${INSTALL_KEY}" "InstallLocation"
     StrCmp $0 "" +2
@@ -202,7 +213,7 @@ Section "Native dashboard"
       ${EndIf}
       File "/oname=relai-native-inventory.json" "${RELAI_NATIVE_INVENTORY}"
       ClearErrors
-      ExecWait '"$PLUGINSDIR\relai-windows-migration.exe" reserve-stage "$MigrationStockReceipt" "${APP_VERSION}"' $0
+      ExecWait '"$PLUGINSDIR\relai-windows-migration.exe" reserve-stage "$MigrationStockReceipt" "${APP_VERSION}"$MigrationHandoff' $0
       ${If} ${Errors}
       ${OrIf} $0 != 0
         SetErrorLevel 11
@@ -237,13 +248,16 @@ Section "Native dashboard"
         Abort "The verified native stage could not be released for activation."
       ${EndIf}
       ClearErrors
-      ExecWait '"$PLUGINSDIR\relai-windows-migration.exe" publish-installed "$MigrationStockReceipt" "$PLUGINSDIR\relai-native-inventory.json" "${RELAI_NATIVE_INVENTORY_SHA256}" "${APP_VERSION}"' $0
+      ExecWait '"$PLUGINSDIR\relai-windows-migration.exe" publish-installed "$MigrationStockReceipt" "$PLUGINSDIR\relai-native-inventory.json" "${RELAI_NATIVE_INVENTORY_SHA256}" "${APP_VERSION}"$MigrationHandoff' $0
       ${If} ${Errors}
         SetErrorLevel 12
         Abort "The native activation helper could not run."
       ${ElseIf} $0 == 4
         SetErrorLevel 13
         Abort "The native app was installed, but old Electron files may remain at Rel.AI MCP.electron-backup."
+      ${ElseIf} $0 == 5
+        SetErrorLevel 14
+        Abort "The native app was installed, but could not reopen automatically. Open Rel.AI MCP from the Start menu."
       ${ElseIf} $0 != 0
         SetErrorLevel 12
         Abort "Windows native activation did not complete. The original files were not deleted."

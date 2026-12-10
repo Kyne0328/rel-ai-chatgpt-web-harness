@@ -1,3 +1,12 @@
+#[cfg(any(windows, test))]
+fn updater_reopen(arguments: &[std::ffi::OsString]) -> Result<bool, &'static str> {
+    match arguments {
+        [] => Ok(false),
+        [flag] if flag == "--force-run" => Ok(true),
+        _ => Err("invalid automatic reopen request"),
+    }
+}
+
 #[cfg(windows)]
 fn main() -> std::process::ExitCode {
     use registration::PublishedMigration;
@@ -7,6 +16,7 @@ fn main() -> std::process::ExitCode {
     use std::{ffi::OsString, path::Path};
 
     let mut activated = false;
+    let mut reopen_failed = false;
 
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let admitted = |stock: &OsString| {
@@ -35,7 +45,8 @@ fn main() -> std::process::ExitCode {
                     }
                 })
             }
-            [action, stock, version] if action == "reserve-stage" => {
+            [action, stock, version, handoff @ ..] if action == "reserve-stage" => {
+                let reopen = updater_reopen(handoff)?;
                 let receipt = admitted(stock)?;
                 if !version
                     .to_str()
@@ -46,14 +57,21 @@ fn main() -> std::process::ExitCode {
                             .to_owned(),
                     );
                 }
-                activate::require_desktop_closed().map_err(|e| format!("{e:?}"))?;
+                if reopen {
+                    activate::await_updater_desktop_exit().map_err(|e| format!("{e:?}"))?;
+                } else {
+                    activate::require_desktop_closed().map_err(|e| format!("{e:?}"))?;
+                }
                 let programs =
                     registration::check_current_user(&receipt).map_err(|e| format!("{e:?}"))?;
                 activate::reserve_stage(&programs, receipt.ownership())
                     .map_err(|e| format!("{e:?}"))?;
                 Ok("RELAI_WINDOWS_NATIVE_STAGE_RESERVED")
             }
-            [action, stock, native, digest, version] if action == "publish-installed" => {
+            [action, stock, native, digest, version, handoff @ ..]
+                if action == "publish-installed" =>
+            {
+                let reopen = updater_reopen(handoff)?;
                 activate::require_desktop_closed().map_err(|e| format!("{e:?}"))?;
                 let receipt = admitted(stock)?;
                 let digest = digest
@@ -67,15 +85,23 @@ fn main() -> std::process::ExitCode {
                 }
                 let native = read_native_inventory(Path::new(native), digest)
                     .map_err(|e| format!("{e:?}"))?;
-                let outcome = registration::publish_staged_and_retire(&receipt, &native, version)
-                    .map_err(|e| format!("{e:?}"))?;
+                let outcome =
+                    registration::publish_staged_and_retire(&receipt, &native, version, reopen)
+                        .map_err(|e| format!("{e:?}"))?;
                 activated = true;
                 match outcome {
+                    PublishedMigration::StockRemoved if reopen => {
+                        Ok("RELAI_WINDOWS_NATIVE_ACTIVATED=stock-electron-removed native-reopened")
+                    }
                     PublishedMigration::StockRemoved => {
                         Ok("RELAI_WINDOWS_NATIVE_ACTIVATED=stock-electron-removed")
                     }
                     PublishedMigration::StockCleanupIncomplete(error) => {
                         Err(format!("Stock file cleanup did not complete: {error:?}"))
+                    }
+                    PublishedMigration::NativeReopenFailed(error) => {
+                        reopen_failed = true;
+                        Err(format!("{error:?}"))
                     }
                     PublishedMigration::RegistrationChangedBeforeCleanup => {
                         Err("Native registration could not be confirmed before cleanup.".to_owned())
@@ -89,6 +115,12 @@ fn main() -> std::process::ExitCode {
         Ok(line) => {
             println!("{line}");
             std::process::ExitCode::SUCCESS
+        }
+        Err(error) if reopen_failed => {
+            eprintln!(
+                "Native activation and retirement committed, but automatic reopen failed: {error}"
+            );
+            std::process::ExitCode::from(5)
         }
         Err(error) if activated => {
             eprintln!("Native activation committed, but retirement did not complete: {error}");
@@ -105,4 +137,25 @@ fn main() -> std::process::ExitCode {
 fn main() -> std::process::ExitCode {
     eprintln!("The Windows package migration helper only runs on Windows.");
     std::process::ExitCode::from(2)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::updater_reopen;
+    use std::ffi::OsString;
+
+    #[test]
+    fn only_the_fixed_internal_reopen_argument_is_admitted() {
+        assert_eq!(updater_reopen(&[]), Ok(false));
+        assert_eq!(updater_reopen(&[OsString::from("--force-run")]), Ok(true));
+        for unsupported in [
+            "--FORCE-RUN",
+            "--force-run=1",
+            "--updated",
+            "Rel.AI MCP.exe",
+        ] {
+            assert!(updater_reopen(&[OsString::from(unsupported)]).is_err());
+        }
+        assert!(updater_reopen(&[OsString::from("--force-run"), OsString::from("/S")]).is_err());
+    }
 }

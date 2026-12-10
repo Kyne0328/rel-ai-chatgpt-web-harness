@@ -2,7 +2,7 @@
 //! Opens only that product's existing keys; never invokes an uninstaller.
 use crate::{
     Inventory, StockInventory, StockVersion,
-    activate::{ActivationError, DEFAULT_FOLDER, activate_staged},
+    activate::{ActivationError, DEFAULT_FOLDER, activate_staged, reopen_verified_desktop},
     retirement::{RetirementError, retire_verified_stock},
 };
 use std::{
@@ -253,12 +253,14 @@ pub enum PublishedMigration {
     // might have removed part of it.
     StockCleanupIncomplete(RetirementError),
     RegistrationChangedBeforeCleanup,
+    NativeReopenFailed(ActivationError),
 }
 
 pub fn publish_staged_and_retire(
     stock: &StockInventory,
     native: &Inventory,
     version: &str,
+    reopen: bool,
 ) -> Result<PublishedMigration, RegistrationError> {
     if !stock.version().allows_target(version) {
         return Err(RegistrationError::UnexpectedRegistration);
@@ -323,30 +325,38 @@ pub fn publish_staged_and_retire(
     }
     result.map_err(RegistrationError::Activation)?;
 
-    // The native tree and registration were published. Refuse retirement if
-    // the committed registration can no longer be confirmed.
-    if !fields
-        .iter()
-        .all(|(name, value)| matches!(key.read(name), Ok(Some(current)) if &current == value))
-    {
+    // Reuse the exact registration check before retirement and any reopen.
+    let registration_is_current = || {
+        if !fields
+            .iter()
+            .all(|(name, value)| matches!(key.read(name), Ok(Some(current)) if &current == value))
+        {
+            return false;
+        }
+        stock.version() != StockVersion::V1_3_0
+            || (require_no_machine_registration().is_ok()
+                && [KEY_WOW64_32KEY, KEY_WOW64_64KEY].into_iter().all(|view| {
+                    open_compat(&install, view).is_ok()
+                        && matches!(Key::open(HKEY_CURRENT_USER, UNINSTALL, KEY_QUERY_VALUE | view),
+                            Ok(Some(key)) if fields.iter().all(|(name, value)|
+                                matches!(key.read(name), Ok(Some(current)) if &current == value)))
+                }))
+    };
+    if !registration_is_current() {
         return Ok(PublishedMigration::RegistrationChangedBeforeCleanup);
     }
-    if stock.version() == StockVersion::V1_3_0 {
-        let live_ok = require_no_machine_registration().is_ok()
-            && [KEY_WOW64_32KEY, KEY_WOW64_64KEY].into_iter().all(|view| {
-                open_compat(&install, view).is_ok()
-                    && matches!(Key::open(HKEY_CURRENT_USER, UNINSTALL, KEY_QUERY_VALUE | view),
-                        Ok(Some(key)) if fields.iter().all(|(name, value)|
-                            matches!(key.read(name), Ok(Some(current)) if &current == value)))
-            });
-        if !live_ok {
-            return Ok(PublishedMigration::RegistrationChangedBeforeCleanup);
+    if let Err(error) = retire_verified_stock(&programs, stock.ownership(), native) {
+        return Ok(PublishedMigration::StockCleanupIncomplete(error));
+    }
+    if reopen {
+        if !registration_is_current() {
+            return Ok(PublishedMigration::NativeReopenFailed(
+                io::Error::other("native registration could not be confirmed before reopen").into(),
+            ));
+        }
+        if let Err(error) = reopen_verified_desktop(&programs, native) {
+            return Ok(PublishedMigration::NativeReopenFailed(error));
         }
     }
-    Ok(
-        match retire_verified_stock(&programs, stock.ownership(), native) {
-            Ok(()) => PublishedMigration::StockRemoved,
-            Err(error) => PublishedMigration::StockCleanupIncomplete(error),
-        },
-    )
+    Ok(PublishedMigration::StockRemoved)
 }

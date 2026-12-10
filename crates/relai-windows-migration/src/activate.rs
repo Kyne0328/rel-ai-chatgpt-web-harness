@@ -105,7 +105,7 @@ pub(super) fn fixed_programs_folder(path: &Path) -> Result<(), ActivationError> 
 }
 
 /// Only inspect the known executable name. Do not read command lines or data.
-pub fn require_desktop_closed() -> Result<(), ActivationError> {
+fn desktop_is_running() -> Result<bool, ActivationError> {
     use windows_sys::Win32::{
         Foundation::{CloseHandle, ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE},
         System::Diagnostics::ToolHelp::{
@@ -117,7 +117,7 @@ pub fn require_desktop_closed() -> Result<(), ActivationError> {
     if shot == INVALID_HANDLE_VALUE {
         return Err(io::Error::last_os_error().into());
     }
-    let result = (|| -> Result<(), ActivationError> {
+    let result = (|| -> Result<bool, ActivationError> {
         let mut row = PROCESSENTRY32W {
             dwSize: size_of::<PROCESSENTRY32W>() as u32,
             ..PROCESSENTRY32W::default()
@@ -132,7 +132,7 @@ pub fn require_desktop_closed() -> Result<(), ActivationError> {
             if String::from_utf16_lossy(&row.szExeFile[..end])
                 .eq_ignore_ascii_case("Rel.AI MCP.exe")
             {
-                return Err(io::Error::other("close Rel.AI MCP before upgrading").into());
+                return Ok(true);
             }
             found = unsafe { Process32NextW(shot, &mut row) };
         }
@@ -140,10 +140,80 @@ pub fn require_desktop_closed() -> Result<(), ActivationError> {
         if error.raw_os_error() != Some(ERROR_NO_MORE_FILES as i32) {
             return Err(error.into());
         }
-        Ok(())
+        Ok(false)
     })();
     unsafe { CloseHandle(shot) };
     result
+}
+
+pub fn require_desktop_closed() -> Result<(), ActivationError> {
+    if desktop_is_running()? {
+        return Err(io::Error::other("close Rel.AI MCP before upgrading").into());
+    }
+    Ok(())
+}
+
+pub fn await_updater_desktop_exit() -> Result<(), ActivationError> {
+    use std::time::{Duration, Instant};
+    // The existing updater starts the installer and then quits the app.
+    // Let that ordinary close finish; never terminate or ignore a process.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while desktop_is_running()? {
+        if Instant::now() >= deadline {
+            return Err(io::Error::other("close Rel.AI MCP before upgrading").into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(())
+}
+
+/// Reopen only the exact published native executable. This is called after
+/// stock retirement and a fresh check of native registration.
+pub(crate) fn reopen_verified_desktop(
+    programs: &Path,
+    native: &Inventory,
+) -> Result<(), ActivationError> {
+    use crate::{open_file_no_reparse, pin_ancestors_with, pin_directory_with_access};
+    use sha2::{Digest, Sha256};
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_LIST_DIRECTORY, GetFileInformationByHandle,
+    };
+    fixed_programs_folder(programs)?;
+    let install = programs.join(DEFAULT_FOLDER);
+    // Participate in sharing checks; attribute-only access is not a pin.
+    // Do not allow ancestor renames during process creation.
+    let _pins = pin_ancestors_with(&install, |dir| {
+        pin_directory_with_access(dir, FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES)
+    })?;
+    let exe = install.join("Rel.AI MCP.exe");
+    let (size, digest) = native
+        .files
+        .get("rel.ai mcp.exe")
+        .ok_or(CheckError::MissingMember)?;
+    let mut file = open_file_no_reparse(&exe)?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the exact read handle stays open through process creation;
+    // the structure is valid caller-owned out storage.
+    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) };
+    if ok == 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    let mut sha = Sha256::new();
+    if info.nNumberOfLinks != 1
+        || file.metadata()?.len() != *size
+        || io::copy(&mut file, &mut sha)? != *size
+        || format!("{:x}", sha.finalize()) != *digest
+    {
+        return Err(CheckError::FileMismatch.into());
+    }
+    require_desktop_closed()?;
+    // Same interactive user's token and inherited environment; no shell,
+    // alternate executable or user-supplied arguments.
+    std::process::Command::new(&exe)
+        .current_dir(&install)
+        .spawn()?;
+    drop(file);
+    Ok(())
 }
 
 /// Reserve an empty fixed sibling for the native installer. It never replaces

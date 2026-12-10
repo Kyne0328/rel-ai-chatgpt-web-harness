@@ -15,6 +15,7 @@ $ErrorActionPreference = 'Stop'
 $upgrade = $Mode -eq 'InstalledUpgrade'
 $releaseFresh = $ReleaseInput -and $Mode -eq 'InstalledSmoke'
 $currentLifecycle = $releaseFresh -or ($StockReleaseTag -ceq '1.3.0')
+$updaterReopen = $upgrade -and $StockReleaseTag -ceq '1.3.0'
 $migration = [bool]($MigrationHelper -and $MigrationInventory)
 if (($upgrade -and -not $ReleaseInput) -or
     (($MigrationHelper -or $MigrationInventory) -and (-not $migration -or -not $ReleaseInput -or $Mode -ne 'Package'))) {
@@ -140,9 +141,18 @@ function Assert-Evergreen {
     throw 'The hosted runner does not have the required system Evergreen WebView2 Runtime.'
 }
 
-function Invoke-InstallerProcess([string] $File, [int] $ExpectedExit = 0, [string] $Arguments = '/S') {
+function Invoke-InstallerProcess(
+    [string] $File, [int] $ExpectedExit = 0, [string] $Arguments = '/S', [switch] $CarryDesktopFixture
+) {
     $options = [Diagnostics.ProcessStartInfo]::new($File, $Arguments)
     $options.UseShellExecute = $false
+    if ($CarryDesktopFixture) {
+        if (-not $updaterReopen -or $File -cne $installer -or $Arguments -cne '--updated /S --force-run' -or $ExpectedExit -ne 0) {
+            throw 'Only the current exact native updater handoff may inherit the disposable desktop fixture.'
+        }
+        Set-InstalledDesktopFixtureEnvironment $options
+    }
+    # Wait for this installer only, never for its automatically reopened app.
     $proc = [Diagnostics.Process]::Start($options)
     try {
         if (-not $proc.WaitForExit($(if ($upgrade -or $releaseFresh) { 180000 } else { 45000 }))) { throw 'Installer process timed out.' }
@@ -153,6 +163,50 @@ function Invoke-InstallerProcess([string] $File, [int] $ExpectedExit = 0, [strin
         if (-not $proc.HasExited) { $proc.Kill(); $proc.WaitForExit() }
         $proc.Dispose()
     }
+}
+
+function Set-InstalledDesktopFixtureEnvironment([Diagnostics.ProcessStartInfo] $Launch) {
+    foreach ($envKey in @($Launch.EnvironmentVariables.Keys)) {
+        if ($envKey -match '^(REL_AI_|WEBVIEW2_|NODE_)') { $Launch.EnvironmentVariables.Remove([string]$envKey) }
+    }
+    $Launch.EnvironmentVariables['REL_AI_MCP_CONFIG'] = $config
+    $Launch.EnvironmentVariables['REL_AI_MCP_STATE_DIR'] = $state
+    if ($releaseFresh) { $Launch.EnvironmentVariables['WEBVIEW2_USER_DATA_FOLDER'] = $webview }
+    # Test only: pin Stable WebView2 and enable accessibility on the runner
+    # without altering the application's own profile or settings.
+    $Launch.EnvironmentVariables['WEBVIEW2_RELEASE_CHANNELS'] = '0'
+    $Launch.EnvironmentVariables['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = '--force-renderer-accessibility'
+}
+
+function Get-InstallerReopenedDesktop([string] $ExpectedExe, [DateTime] $NotBefore) {
+    $runner = [Diagnostics.Process]::GetCurrentProcess()
+    try { $sessionId = $runner.SessionId } finally { $runner.Dispose() }
+    $deadline = [Diagnostics.Stopwatch]::StartNew()
+    while ($deadline.Elapsed.TotalSeconds -lt 20) {
+        $rows = @(Get-CimInstance -ClassName Win32_Process -Filter "Name = 'Rel.AI MCP.exe'" -Property ProcessId, ParentProcessId, ExecutablePath, SessionId, CreationDate)
+        if ($rows.Count -gt 1) { throw 'The installer reopened more than one Rel.AI dashboard.' }
+        if ($rows.Count -eq 1) {
+            $row = $rows[0]
+            if ($row.ExecutablePath -ine $ExpectedExe -or $row.ParentProcessId -eq $PID -or
+                $row.ParentProcessId -eq 0 -or $row.SessionId -ne $sessionId -or
+                $row.CreationDate.ToUniversalTime() -lt $NotBefore) {
+                throw 'The updater handoff did not reopen the exact native dashboard in the interactive runner session.'
+            }
+            $process = [Diagnostics.Process]::GetProcessById($row.ProcessId)
+            try {
+                [void]$process.Handle
+                if ($process.MainModule.FileName -ine $ExpectedExe -or $process.StartTime.ToUniversalTime() -lt $NotBefore) {
+                    throw 'The reopened dashboard process identity changed before verification.'
+                }
+                return $process
+            } catch {
+                $process.Dispose()
+                throw
+            }
+        }
+        Start-Sleep -Milliseconds 200
+    }
+    throw 'The installer did not automatically reopen the native dashboard, and the verifier will not launch it.'
 }
 
 function Test-VisibleName($Window, [string] $Label) {
@@ -1532,20 +1586,32 @@ if ($upgrade) {
     }
     Write-Host "RELAI_WINDOWS_STOCK_INSTALL_PRESENT=version=$StockReleaseTag same-default-location electron-installed"
 }
-# The old installation remains registered and in place for this direct call.
-# Never launch the stock app or invoke the old uninstaller. Both audited stock
-# versions use the historical Windows updater's exact argument pair.
-$nativeInstallArguments = if ($upgrade) { '--updated /S' } else { '/S' }
-if ($upgrade -and $nativeInstallArguments -cne '--updated /S') {
-    throw 'The stock migration must use the historical silent updater handoff.'
+# Keep the audited stock app closed. The current fixture exercises the exact
+# arguments produced by electron-updater; it does not simulate a feed or Settings.
+$nativeInstallArguments = if ($updaterReopen) { '--updated /S --force-run' } elseif ($upgrade) { '--updated /S' } else { '/S' }
+if ($releaseFresh) {
+    if ((Get-Sha $installer) -cne $recorded[2]) { throw 'The installer changed before the forced-reopen refusal proof.' }
+    Invoke-InstallerProcess $installer 10 '--updated /S --force-run'
+    Assert-GuardedInstallerEntriesAbsent $guardedEntries 'install-preflight'
+    Write-Host 'RELAI_WINDOWS_FORCE_REOPEN_FRESH_REFUSED=no-stock-install'
 }
 if ($ReleaseInput -and (Get-Sha $installer) -cne $recorded[2]) {
     throw 'The installer bytes changed before the verified lifecycle launch.'
 }
+if ($updaterReopen -and ((Test-Path -LiteralPath $webview) -or -not (Test-LocalPortClosed $servicePort))) {
+    throw 'The updater reopen proof requires no active WebView or local listener before installation.'
+}
 if ($upgrade) { Write-Host "RELAI_WINDOWS_UPGRADE_HANDOFF=$nativeInstallArguments" }
-Invoke-InstallerProcess $installer 0 $nativeInstallArguments
 $verificationFailure = $null
+$reopenedProcess = $null
+$installed = $false
 try {
+    $handoffStart = [DateTime]::UtcNow
+    Invoke-InstallerProcess $installer 0 $nativeInstallArguments -CarryDesktopFixture:$updaterReopen
+    $installed = $true
+    if ($updaterReopen) {
+        $reopenedProcess = Get-InstallerReopenedDesktop $exactExe $handoffStart
+    }
     $rootItems = @(Get-ChildItem -LiteralPath $install -Force)
     $expectedRootFiles = @($paths.Keys | Where-Object { $_ -notmatch '\\' } | ForEach-Object { $_ }) + $uninstallExecutable
     $expectedRootDirectories = @('mcp', 'resources')
@@ -1633,25 +1699,23 @@ try {
     $launch = [Diagnostics.ProcessStartInfo]::new($exactExe)
     $launch.WorkingDirectory = $homeDir
     $launch.UseShellExecute = $false
-    foreach ($envKey in @($launch.EnvironmentVariables.Keys)) {
-        if ($envKey -match '^(REL_AI_|WEBVIEW2_|NODE_)') { $launch.EnvironmentVariables.Remove([string]$envKey) }
+    Set-InstalledDesktopFixtureEnvironment $launch
+    if ($updaterReopen) {
+        # Observe the installed process; never substitute a verifier launch
+        # if the actual installer did not reopen it.
+        $process = $reopenedProcess
+    } else {
+        if (Test-Path -LiteralPath $webview) {
+            throw 'Installed package created a WebView profile before the app was launched.'
+        }
+        if (-not (Test-LocalPortClosed $servicePort)) {
+            throw "The disposable runner already has a listener on the native service port $servicePort."
+        }
+        if (@(Get-CimInstance -ClassName Win32_Process -Filter "Name = '$mainExecutable'").Count -ne 0) {
+            throw 'A non-reopen install must not start a desktop process.'
+        }
+        $process = [Diagnostics.Process]::Start($launch)
     }
-    $launch.EnvironmentVariables['REL_AI_MCP_CONFIG'] = $config
-    $launch.EnvironmentVariables['REL_AI_MCP_STATE_DIR'] = $state
-    if ($releaseFresh) { $launch.EnvironmentVariables['WEBVIEW2_USER_DATA_FOLDER'] = $webview }
-    if (Test-Path -LiteralPath $webview) {
-        throw 'Installed package created a WebView profile before the app was launched.'
-    }
-    # The WebView2 environment override accepts channel ordinals, not API
-    # bitmask values: 0 = Stable Evergreen, 1 = Beta, 2 = Dev, 3 = Canary.
-    $launch.EnvironmentVariables['WEBVIEW2_RELEASE_CHANNELS'] = '0'
-    # Microsoft supports enabling accessibility directly when there is no
-    # screen reader in the hosted session. This is a test-process-only flag.
-    $launch.EnvironmentVariables['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = '--force-renderer-accessibility'
-    if (-not (Test-LocalPortClosed $servicePort)) {
-        throw "The disposable runner already has a listener on the native service port $servicePort."
-    }
-    $process = [Diagnostics.Process]::Start($launch)
     try {
         $labels = @('Projects', 'Configuration is healthy.', '1 configured project', $workspaceAlias)
         $deadline = [Diagnostics.Stopwatch]::StartNew()
@@ -1712,6 +1776,7 @@ try {
     } finally {
         if (-not $process.HasExited) { $process.Kill(); $process.WaitForExit() }
         $process.Dispose()
+        if ($updaterReopen) { $reopenedProcess = $null }
     }
     if (-not $upgrade) {
         Assert-InstalledPristineService $exactExe $exactNode $exactEntry $Work
@@ -1730,6 +1795,7 @@ try {
         if ((Get-Sha $installer) -cne $recorded[2]) { throw 'The installer bytes changed during upgrade proof.' }
         if ($StockReleaseTag -ceq '1.3.0') {
             Write-Host "RELAI_WINDOWS_INSTALLED_NEWER_VERSION=$version installer=$($recorded[2]) desktop=$($recorded[0]) mcp=$($recorded[1]) exact-registration owned-http released-stdio"
+            Write-Host "RELAI_WINDOWS_INSTALLER_REOPEN_VERIFIED=sha256=$($recorded[2]) exact-native interactive-session owned-http no-verifier-launch no-stock-settings-or-feed"
             Write-Host "RELAI_WINDOWS_SAME_INSTALLER_LIFECYCLE=sha256=$($recorded[2]) source=$env:GITHUB_SHA version=$version fresh-native-uninstall stock-1.3.0-migration"
         }
         Write-Host "RELAI_WINDOWS_IN_PLACE_UPGRADE=${StockReleaseTag}-to-native same-per-user-identity stock-electron-removed no-recovery-tree authorized-mcp profile-unchanged"
@@ -1739,11 +1805,24 @@ try {
     $verificationFailure = $_
     Write-Warning "Installed candidate verification failed: $($_.Exception.Message)"
 } finally {
+    # On a failed check, close only the previously identified installer-started
+    # fixture process on this disposable runner.
+    if ($null -ne $reopenedProcess) {
+        try {
+            if (-not $reopenedProcess.HasExited) {
+                [void]$reopenedProcess.CloseMainWindow()
+                if (-not $reopenedProcess.WaitForExit(5000)) {
+                    $reopenedProcess.Kill()
+                    [void]$reopenedProcess.WaitForExit(5000)
+                }
+            }
+        } finally { $reopenedProcess.Dispose() }
+    }
     if ($releaseFresh -and $null -eq $verificationFailure) {
         # Never execute an unverified uninstaller to clean up a failed test.
         # The disposable runner handles teardown on failure.
         Invoke-InstallerProcess (Get-VerifiedNativeUninstaller $install $uninstallExecutable $uninstallerHash) 0 '/S'
-    } elseif (-not $ReleaseInput) {
+    } elseif (-not $ReleaseInput -and $installed) {
         Invoke-InstallerProcess (Join-Path $install $uninstallExecutable)
     }
 }
