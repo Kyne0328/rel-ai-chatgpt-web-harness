@@ -42,6 +42,24 @@ STOCK_DMG_SHA = {
     "arm64": "d0d5e3e420a5da4ce324c470527404ce20a4bd2635629bd72796c6ec88b1bf5f",
     "x64": "97c027c80e91b500e0214e00f1f2fc59955aed4c290a22633012c09e5ec0d5c2",
 }
+# The ordinary release keeps the audited 1.2.0 predecessor proof. The
+# rust-port candidate additionally replays the exact public 1.3.0 archive as
+# the private same-identity predecessor; it is never launched or installed.
+PUBLIC_MAC_VERSION = "1.3.0"
+PUBLIC_MAC_RELEASE = "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/releases/download/1.3.0"
+PUBLIC_MAC_METADATA_SHA = "e3db4a8fdebd0920d4b67d6a9416666646918a6064b7beb5ca6b4e09346b7ed3"
+PUBLIC_MAC_DMG_SHA = {
+    "arm64": "aea96202d3b074b1a4b027d862d66de2f6354edc3b11cdca359c4e830329aa59",
+    "x64": "2416f144d7d2e2bfc0d0362e38f8d5682855206a1143d6d41fbf5938dfd5e58f",
+}
+PUBLIC_MAC_DMG_SIZE = {
+    "arm64": 209209499,
+    "x64": 218709819,
+}
+PUBLIC_MAC_DMG_SHA512 = {
+    "arm64": "td69EUs/RCKXLAoek+NQ3RPrCD17clcACrfnQq80bsCvWq51zENHI1aWaq6DeQBcvnFRpT0d5oW6y+RKgD2gdg==",
+    "x64": "+3ew6LCXXrquh/5upfVI1yI8+G3kqZJW4M+FVPnnn7GyRyCbcBmbpB6jahxTI4qac0Ng2f2FgIDFCzA+9vqQBg==",
+}
 AX_ALLOWED_DIAGNOSTICS = (
     "Hosted osascript process lacks existing Accessibility permission; not requesting it.",
     "Could not request normal close on the installed app’s native Close button.",
@@ -565,6 +583,68 @@ def prove_pristine_local_setup(work, executable, service_root, probe):
     print("RELAI_MACOS_INSTALLED_PRISTINE_LOCAL_SETUP=explicit-start bearer-required exit=0", flush=True)
 
 
+def inspect_electron_stock_bundle(bundle, version, description):
+    require(bundle.is_dir() and not bundle.is_symlink(), f"Missing {description} macOS bundle.")
+    info = plistlib.loads((bundle / "Contents/Info.plist").read_bytes())
+    require(info.get("CFBundleIdentifier") == "com.relai.mcp"
+            and info.get("CFBundleShortVersionString") == version
+            and info.get("CFBundleExecutable") == "Rel.AI MCP"
+            and (bundle / "Contents/Resources/app.asar").is_file()
+            and (bundle / "Contents/Frameworks/Electron Framework.framework").is_dir(),
+            f"The {description} macOS disk image does not contain the expected Electron release.")
+    executable = bundle / "Contents/MacOS/Rel.AI MCP"
+    require(executable.is_file() and not executable.is_symlink(),
+            f"The {description} Electron executable is not a regular file.")
+    # cctools lipo consumes every argument after -verify_arch as an
+    # architecture name; the input file must precede that option.
+    run("/usr/bin/lipo", executable, "-verify_arch", platform.machine())
+    return sha(executable)
+
+
+def install_public_latest_mac_fixture(work, app):
+    arch = native_node_arch()
+    dmg_name = f"Rel.AI-MCP-{PUBLIC_MAC_VERSION}-mac-{arch}.dmg"
+    metadata = work / f"latest-mac-{PUBLIC_MAC_VERSION}.yml"
+    run("/usr/bin/curl", "--fail", "--silent", "--show-error", "--location",
+        "--proto", "=https", "--proto-redir", "=https", "--max-time", "60",
+        "--max-filesize", "16384", "--output", metadata,
+        f"{PUBLIC_MAC_RELEASE}/latest-mac.yml", timeout=70)
+    require(metadata.is_file() and not metadata.is_symlink() and sha(metadata) == PUBLIC_MAC_METADATA_SHA,
+            "The public macOS metadata did not match its pinned published checksum.")
+    metadata_text = metadata.read_text()
+    for expected in (
+        f"version: {PUBLIC_MAC_VERSION}",
+        f"  - url: {dmg_name}",
+        f"    sha512: {PUBLIC_MAC_DMG_SHA512[arch]}",
+        f"    size: {PUBLIC_MAC_DMG_SIZE[arch]}",
+    ):
+        require(expected in metadata_text,
+                "The public macOS metadata does not describe the pinned architecture artifact.")
+    dmg = work / dmg_name
+    run("/usr/bin/curl", "--fail", "--silent", "--show-error", "--location",
+        "--proto", "=https", "--proto-redir", "=https", "--max-time", "240",
+        "--max-filesize", "230000000", "--output", dmg,
+        f"{PUBLIC_MAC_RELEASE}/{dmg_name}", timeout=250)
+    require(dmg.is_file() and not dmg.is_symlink()
+            and dmg.stat().st_size == PUBLIC_MAC_DMG_SIZE[arch]
+            and sha(dmg) == PUBLIC_MAC_DMG_SHA[arch],
+            "The public macOS disk image did not match its pinned published archive.")
+    with mounted(work, dmg_name) as mount:
+        public_app = mount / app.name
+        stock_sha = inspect_electron_stock_bundle(public_app, PUBLIC_MAC_VERSION, "public latest")
+        # Never launch or register the public archive. Copy it only into the
+        # existing private profile before the native replacement operation.
+        run("/usr/bin/ditto", public_app, app)
+    require(inspect_electron_stock_bundle(app, PUBLIC_MAC_VERSION, "public latest") == stock_sha,
+            "The public executable changed during private fixture copy.")
+    metadata.unlink()
+    dmg.unlink()
+    print(f"RELAI_MACOS_PUBLIC_LATEST_STOCK=version={PUBLIC_MAC_VERSION} arch={arch} "
+          f"sha256={PUBLIC_MAC_DMG_SHA[arch]} profile=private same-id no-launch electron-legacy",
+          flush=True)
+    return stock_sha
+
+
 def install_mac_stock_fixture(work, app):
     arch = native_node_arch()
     dmg_name = f"Rel.AI-MCP-{STOCK_VERSION}-mac-{arch}.dmg"
@@ -576,33 +656,17 @@ def install_mac_stock_fixture(work, app):
     require(dmg.is_file() and not dmg.is_symlink() and sha(dmg) == STOCK_DMG_SHA[arch],
             "The historical macOS disk image did not match its pinned published checksum.")
 
-    def inspect_stock(bundle):
-        require(bundle.is_dir() and not bundle.is_symlink(), "Missing historical macOS bundle.")
-        info = plistlib.loads((bundle / "Contents/Info.plist").read_bytes())
-        require(info.get("CFBundleIdentifier") == "com.relai.mcp"
-                and info.get("CFBundleShortVersionString") == STOCK_VERSION
-                and info.get("CFBundleExecutable") == "Rel.AI MCP"
-                and (bundle / "Contents/Resources/app.asar").is_file()
-                and (bundle / "Contents/Frameworks/Electron Framework.framework").is_dir(),
-                "The historical disk image does not contain the expected Electron release.")
-        executable = bundle / "Contents/MacOS/Rel.AI MCP"
-        require(executable.is_file() and not executable.is_symlink(),
-                "The historical Electron executable is not a regular file.")
-        # cctools lipo consumes every argument after -verify_arch as an
-        # architecture name; the input file must precede that option. Keep this
-        # strict host-architecture check while preserving the audited binary.
-        run("/usr/bin/lipo", executable, "-verify_arch", platform.machine())
-        return sha(executable)
-
     with mounted(work, dmg_name) as mount:
-        stock_sha = inspect_stock(mount / app.name)
+        stock_sha = inspect_electron_stock_bundle(mount / app.name, STOCK_VERSION, "historical")
         run("/usr/bin/ditto", mount / app.name, app)
-    require(inspect_stock(app) == stock_sha, "The historical executable changed during copy.")
+    require(inspect_electron_stock_bundle(app, STOCK_VERSION, "historical") == stock_sha,
+            "The historical executable changed during copy.")
     dmg.unlink()
     return stock_sha
 
 
-def installed_smoke(work, exact_binary, exact_mcp, *, release_receipt=None):
+def installed_smoke(work, exact_binary, exact_mcp, *, release_receipt=None,
+                    public_stock_replacement=False):
     release_input = release_receipt is not None
     dmg, expected_sha, mcp_sha = (release_receipt if release_input else
                                   (DMG, sha(exact_binary), sha(exact_mcp)))
@@ -649,7 +713,8 @@ def installed_smoke(work, exact_binary, exact_mcp, *, release_receipt=None):
         return inspect_app(app, expected_sha, info, mcp_sha=mcp_sha,
                            release_input=release_input, sealed=release_input, **options)
     if release_input:
-        stock_sha = install_mac_stock_fixture(work, copied_app)
+        stock_sha = (install_public_latest_mac_fixture(work, copied_app)
+                     if public_stock_replacement else install_mac_stock_fixture(work, copied_app))
         staged = applications / "native-staged.app"
         previous = applications / "electron-previous.app"
         require(not os.path.lexists(previous), "The disposable replacement path is not fresh.")
@@ -860,6 +925,9 @@ def main():
                     and os.environ.get("EXPECTED_MACHINE") == platform.machine()
                     and binary == built / "relai-desktop" and mcp == built / "relai-mcp",
                     "Release-input mode requires the exact native hosted workflow and its direct Cargo outputs.")
+            public_stock_replacement = os.environ.get("RELAI_MACOS_PUBLIC_STOCK_REPLACEMENT") == "1"
+            require(public_stock_replacement == candidate_gate,
+                    "Only the hosted candidate replacement gate may use the pinned public 1.3.0 stock archive.")
             require((args.output_dmg is None) == candidate_gate,
                     "Only the ordinary release workflow may export a native DMG artifact.")
             # Same-ID artifacts stay within this private fixture. Never copy
@@ -867,7 +935,8 @@ def main():
             with tempfile.TemporaryDirectory(prefix=f"{native_node_arch()}-release-input-", dir=work) as isolated:
                 private = Path(isolated)
                 receipt = package(private, binary, mcp, release_input=True)
-                installed_smoke(private, binary, mcp, release_receipt=receipt)
+                installed_smoke(private, binary, mcp, release_receipt=receipt,
+                               public_stock_replacement=public_stock_replacement)
                 if args.output_dmg is not None:
                     output_dmg = args.output_dmg.resolve()
                     require(output_dmg.is_relative_to(temp) and output_dmg != temp,

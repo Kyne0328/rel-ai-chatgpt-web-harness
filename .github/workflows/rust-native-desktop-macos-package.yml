@@ -217,5 +217,6 @@ jobs:
           esac
           "$git" diff --no-ext-diff --exit-code --quiet "$AFTER" --
           built="$RUNNER_TEMP/relai-native-macos-package-target/release"
-          RELAI_BUILD_MACOS_RELEASE_INPUT=1 python3 scripts/verify-installed-native-desktop-macos.py \
+          RELAI_BUILD_MACOS_RELEASE_INPUT=1 RELAI_MACOS_PUBLIC_STOCK_REPLACEMENT=1 \
+            python3 scripts/verify-installed-native-desktop-macos.py \
             release-input "$RELAI_MACOS_CANDIDATE_WORK" "$built/relai-desktop" --mcp-binary "$built/relai-mcp"

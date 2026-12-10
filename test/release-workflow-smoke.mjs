@@ -75,6 +75,7 @@ function copyFixture() {
     'scripts/active-controller-guard.mjs',
     '.github/workflows/ci.yml',
     '.github/workflows/release.yml',
+    '.github/workflows/rust-native-desktop-macos-package.yml',
     '.github/workflows/promote-release.yml'
   ]) {
     const source = path.join(root, relativePath);
@@ -355,11 +356,14 @@ function verifyPackageContracts() {
 function verifyWorkflowContracts() {
   const ciWorkflow = fs.readFileSync(path.join(tmp, '.github', 'workflows', 'ci.yml'), 'utf8');
   const workflow = fs.readFileSync(path.join(tmp, '.github', 'workflows', 'release.yml'), 'utf8');
+  const candidateMacWorkflow = fs.readFileSync(path.join(tmp, '.github', 'workflows', 'rust-native-desktop-macos-package.yml'), 'utf8');
   const promotionWorkflow = fs.readFileSync(path.join(tmp, '.github', 'workflows', 'promote-release.yml'), 'utf8');
   assert.match(ciWorkflow, /^on:\s*\n\s+push:\s*\n\s+branches:\s*\n\s+- main\s*\n\s+pull_request:/m,
     'normal CI must avoid duplicate push and pull-request runs for the same feature branch');
   assert.match(workflow, /^on:\s*\n\s+workflow_dispatch:/m,
     'publishing candidates must be an explicit action rather than a side effect of routine pushes');
+  assert.match(candidateMacWorkflow, /RELAI_BUILD_MACOS_RELEASE_INPUT=1 RELAI_MACOS_PUBLIC_STOCK_REPLACEMENT=1/,
+    'the hosted candidate replacement gate must consume the pinned public macOS stock archive');
   const installedReleaseValidator = fs.readFileSync(path.join(tmp, 'scripts', 'validate-installed-release.mjs'), 'utf8');
   const prepareReleaseAssets = fs.readFileSync(path.join(tmp, 'scripts', 'prepare-release-assets.mjs'), 'utf8');
   assert.match(prepareReleaseAssets, /names\.macMetadata/, 'release preparation must publish latest-mac.yml');
@@ -541,6 +545,11 @@ function verifyWorkflowContracts() {
   const nativeMacVerifier = fs.readFileSync(path.join(tmp, 'scripts', 'verify-installed-native-desktop-macos.py'), 'utf8');
   for (const pattern of [
     /STOCK_DMG_SHA/,
+    /PUBLIC_MAC_VERSION = "1\.3\.0"/,
+    /PUBLIC_MAC_METADATA_SHA/,
+    /install_public_latest_mac_fixture/,
+    /RELAI_MACOS_PUBLIC_STOCK_REPLACEMENT/,
+    /profile=private same-id no-launch electron-legacy/,
     /install_mac_stock_fixture/,
     /run\("\/usr\/bin\/lipo", executable, "-verify_arch", platform\.machine\(\)\)/,
     /hdiutil/,
