@@ -180,23 +180,29 @@ def build_config_doctor(target_dir):
 
 def release_contract():
     """Keep the published Linux package and launcher identities."""
+    identity = json.loads((ROOT / "release-linux-identity.json").read_text(encoding="utf-8"))
+    require(set(identity) == {"debianPackage", "desktopId", "executable"}
+            and all(isinstance(value, str) and re.fullmatch(r"[a-z][a-z0-9.-]+", value)
+                    for value in identity.values()), "Invalid published Linux identity.")
+    package, desktop, executable = (identity[key] for key in ("debianPackage", "desktopId", "executable"))
+    require(desktop == APP_ID, "Published desktop identity does not match the application.")
     entry = {
         "Name": "Rel.AI MCP",
         "Comment": "Use ChatGPT Web with a local development harness for approved projects",
         "Categories": "Development;Utility;",
         "Keywords": "ChatGPT;harness;MCP;coding-agent;development;repository;agent;",
-        "StartupWMClass": "com.relai.mcp",
+        "StartupWMClass": desktop,
         "Terminal": False,
         "Type": "Application",
     }
     return {
-        "package": "rel-ai-mcp-launcher",
-        "binary": "usr/bin/rel-ai-mcp",
-        "mcp_binary": "usr/libexec/rel-ai-mcp-launcher/relai-mcp",
-        "resource_root": "usr/libexec/rel-ai-mcp-launcher/resources",
-        "desktop": "usr/share/applications/com.relai.mcp.desktop",
-        "icon": "usr/share/icons/hicolor/192x192/apps/com.relai.mcp.png",
-        "desktop_exec": "/usr/bin/rel-ai-mcp",
+        "package": package,
+        "binary": f"usr/bin/{executable}",
+        "mcp_binary": f"usr/libexec/{package}/relai-mcp",
+        "resource_root": f"usr/libexec/{package}/resources",
+        "desktop": f"usr/share/applications/{desktop}.desktop",
+        "icon": f"usr/share/icons/hicolor/192x192/apps/{desktop}.png",
+        "desktop_exec": f"/usr/bin/{executable}",
         "icon_name": APP_ID,
         "description": "Rel.AI MCP native desktop",
         "release": True,

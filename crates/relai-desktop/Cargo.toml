@@ -10,6 +10,8 @@ description = "Rel.AI MCP native desktop application"
 [features]
 default = ["custom-protocol", "windows-primary-credential", "windows-local-setup"]
 custom-protocol = ["tauri/custom-protocol"]
+# Compiled only into the mounted portable Linux distribution.
+linux-appimage = []
 # Dedicated CI build. Refuses to launch without an explicit isolated fixture.
 desktop-smoke = ["relai-mcp/desktop-credential-owner"]
 desktop-lifecycle-smoke = ["desktop-smoke"]

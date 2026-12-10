@@ -1,0 +1,80 @@
+name: Linux native AppImage
+on:
+  workflow_dispatch:
+  push:
+    branches: [rust-port]
+    paths:
+      - '.github/workflows/rust-native-appimage.yml'
+      - '.github/actions/work-history-toolchain/**'
+      - 'crates/**'
+      - 'rust-port/backend/stage/app-service/**'
+      - 'scripts/**'
+      - 'src/**'
+      - 'bin/**'
+      - 'public/**'
+      - 'skills/**'
+      - 'vendor/**'
+      - 'package*.json'
+      - '.node-version'
+      - 'release-manifest.json'
+      - 'release-linux-identity.json'
+
+permissions:
+  contents: read
+
+jobs:
+  mounted-appimage:
+    if: github.ref == 'refs/heads/rust-port'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    env:
+      RUSTUP_TOOLCHAIN: '1.95.0'
+      npm_config_update_notifier: 'false'
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Check the native AppImage packaging contract
+        run: node test/native-appimage-package-unit.mjs
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - name: Install build, FUSE and display dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            libwebkit2gtk-4.1-dev libfreerdp3-3 libwinpr3-3 desktop-file-utils \
+            squashfs-tools fuse3 xvfb xauth dbus-x11 openbox wmctrl
+          test -c /dev/fuse && test -r /dev/fuse && test -w /dev/fuse
+      - uses: ./.github/actions/work-history-toolchain
+      - name: Build the native AppImage and inspect the archive
+        run: |
+          node scripts/ensure-package-manager.mjs
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm_config_build_from_source=true npm rebuild node-pty --no-audit --no-fund
+          npm run build:frontend
+          node scripts/prepare-native-dashboard.mjs
+          npm run build:desktop-runtime
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/relai-appimage-target"
+          cargo build --locked --release --manifest-path crates/relai-desktop/Cargo.toml \
+            --no-default-features --features custom-protocol,linux-appimage
+          cargo build --locked --release --manifest-path crates/relai-mcp/Cargo.toml
+          runtime="$RUNNER_TEMP/relai-type2-runtime"
+          curl --fail --silent --show-error --location --retry 3 --retry-max-time 120 --max-time 60 \
+            --output "$runtime" https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
+          desktop="$CARGO_TARGET_DIR/release/relai-desktop"
+          version="$(python3 -c 'import json; print(json.load(open("release-manifest.json"))["applicationVersion"])')"
+          image="$RUNNER_TEMP/Rel.AI-MCP-$version-linux-x64.AppImage"
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          /usr/bin/python3 scripts/package-native-desktop-appimage.py \
+            "$desktop" "$CARGO_TARGET_DIR/release/relai-mcp" "$runtime" "$image"
+          mcp="$CARGO_TARGET_DIR/release/relai-mcp"
+          printf 'RELAI_APPIMAGE=%s\nRELAI_APPIMAGE_DESKTOP_SHA=%s\nRELAI_APPIMAGE_MCP_SHA=%s\n' \
+            "$image" "$(sha256sum "$desktop" | cut -d ' ' -f1)" "$(sha256sum "$mcp" | cut -d ' ' -f1)" >> "$GITHUB_ENV"
+      - name: Launch the exact AppImage on FUSE and close normally
+        env:
+          GSETTINGS_BACKEND: memory
+        run: |
+          dbus-run-session -- xvfb-run -a /usr/bin/python3 scripts/smoke-native-appimage-linux.py \
+            "$RELAI_APPIMAGE" "$RELAI_APPIMAGE_DESKTOP_SHA" "$RELAI_APPIMAGE_MCP_SHA"

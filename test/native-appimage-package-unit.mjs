@@ -1,0 +1,51 @@
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const read = (relative) => fs.readFileSync(path.join(root, relative), 'utf8');
+const workflow = read('.github/workflows/rust-native-appimage.yml');
+const packager = read('scripts/package-native-desktop-appimage.py');
+const smoke = read('scripts/smoke-native-appimage-linux.py');
+const layout = read('crates/relai-desktop/src/service_runtime/appimage_layout.rs');
+const runtime = read('crates/relai-desktop/src/service_runtime.rs');
+const identity = JSON.parse(read('release-linux-identity.json'));
+const license = fs.readFileSync(path.join(root, 'vendor/appimage/type2-runtime-LICENSE'));
+
+assert.deepEqual(identity, {
+  debianPackage: 'rel-ai-mcp-launcher',
+  desktopId: 'com.relai.mcp',
+  executable: 'rel-ai-mcp',
+});
+
+assert.match(workflow, /--no-default-features --features custom-protocol,linux-appimage/);
+assert.match(workflow, /package-native-desktop-appimage\.py/);
+assert.match(workflow, /smoke-native-appimage-linux\.py/);
+assert.match(workflow, /\/dev\/fuse/);
+assert.match(workflow, /image="\$RUNNER_TEMP\/Rel\.AI-MCP-\$version-linux-x64\.AppImage"/);
+assert.doesNotMatch(workflow, /electron:dist|electron-builder|release\.yml/);
+
+assert.match(packager, /Rel\.AI-MCP-\{version\}-linux-x64\.AppImage/);
+assert.match(packager, /runtime-x86_64/);
+assert.match(packager, /"launchMode": "mounted AppImage, not extract-and-run"/);
+assert.match(packager, /public\/assets\/relai-logo-192\.png/);
+assert.match(packager, /os\.link\(candidate, args\.output\)/);
+assert.doesNotMatch(packager, /node_modules\/electron|electron-builder|electron\/package\.json/);
+assert.equal(
+  crypto.createHash('sha256').update(license).digest('hex'),
+  'aa154fc9070614bbe7921f89db11efd1dba7a1f3a41685958110e2230f9c0ca1',
+);
+
+assert.match(smoke, /stat\.S_ISCHR\(Path\("\/dev\/fuse"\)\.stat\(\)\.st_mode\)/);
+assert.match(smoke, /AppImage payload is not mounted read-only/);
+assert.match(smoke, /request_normal_close/);
+assert.match(smoke, /not os\.path\.ismount\(mount\)/);
+assert.doesNotMatch(smoke, /APPIMAGE_EXTRACT_AND_RUN|--appimage-extract/);
+
+assert.match(layout, /kind != b"fuse\.squashfuse"/);
+assert.match(layout, /fields\[separator \+ 2\] != b"squashfuse"/);
+assert.match(runtime, /native HTTP service resource root is not the mounted AppImage payload/);
+
+console.log('Native AppImage packaging contract passed.');

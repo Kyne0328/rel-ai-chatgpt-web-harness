@@ -25,6 +25,7 @@ on:
       - 'scripts/package-native-desktop-linux.py'
       - 'scripts/verify-linux-native-deb-upgrade.py'
       - 'release-manifest.json'
+      - 'release-linux-identity.json'
       - 'scripts/stage-node-service-resources.mjs'
       - 'scripts/verify-node-service-resources.mjs'
       - 'scripts/node-runtime-utils.mjs'

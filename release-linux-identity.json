@@ -1,0 +1,5 @@
+{
+  "debianPackage": "rel-ai-mcp-launcher",
+  "desktopId": "com.relai.mcp",
+  "executable": "rel-ai-mcp"
+}

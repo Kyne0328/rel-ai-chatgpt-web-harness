@@ -41,9 +41,12 @@ const HTTP_ENTRY_FILE: &str = "rel-ai-mcp-http.js";
 const SERVICE_RECEIPT: &str = "relai-service-runtime.json";
 const LOCAL_SETUP_RECOVERY: &str = "Native local setup was not completed; existing local state was preserved. Restart Rel.AI to use the preserved local service; the connector profile may still require setup to be completed.";
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "linux-appimage"))]
+mod appimage_layout;
+
+#[cfg(all(target_os = "linux", any(not(feature = "linux-appimage"), test)))]
 const LINUX_RESOURCE_ROOT: &str = "/usr/libexec/relai-mcp-native-cutover/resources";
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", any(not(feature = "linux-appimage"), test)))]
 const LINUX_RELEASE_RESOURCE_ROOT: &str = "/usr/libexec/rel-ai-mcp-launcher/resources";
 
 fn service_entry(resource_root: &Path) -> PathBuf {
@@ -61,7 +64,11 @@ pub fn trusted_resource_root(resource_root: &Path) -> Result<PathBuf, String> {
     if !resource_root.is_absolute() {
         return Err("native HTTP service resource root must be absolute".into());
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", feature = "linux-appimage"))]
+    if resource_root != installed_resource_root()? {
+        return Err("native HTTP service resource root is not the mounted AppImage payload".into());
+    }
+    #[cfg(all(target_os = "linux", not(feature = "linux-appimage")))]
     if resource_root != Path::new(LINUX_RESOURCE_ROOT)
         && resource_root != Path::new(LINUX_RELEASE_RESOURCE_ROOT)
     {
@@ -92,7 +99,11 @@ pub fn trusted_resource_root(resource_root: &Path) -> Result<PathBuf, String> {
 pub fn installed_resource_root() -> Result<PathBuf, String> {
     let executable = std::env::current_exe()
         .map_err(|_| "native HTTP service executable location is unavailable".to_owned())?;
+    #[cfg(not(feature = "linux-appimage"))]
     let expected = linux_resource_root_for(&executable)?;
+    #[cfg(feature = "linux-appimage")]
+    let expected =
+        appimage_layout::resource_root(&executable).map_err(|error| error.to_string())?;
     let metadata = fs::symlink_metadata(&expected).map_err(|_| {
         format!(
             "native HTTP service resource root is missing: {}",
@@ -108,7 +119,7 @@ pub fn installed_resource_root() -> Result<PathBuf, String> {
     Ok(expected)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", any(not(feature = "linux-appimage"), test)))]
 fn linux_resource_root_for(executable: &Path) -> Result<PathBuf, String> {
     if executable == Path::new("/usr/bin/relai-desktop") {
         return Ok(PathBuf::from(LINUX_RESOURCE_ROOT));
