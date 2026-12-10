@@ -55,7 +55,9 @@ try {
   assert.equal(diagnostics.ok, true);
   assert.equal(diagnostics.diagnosticsExecuted, true);
   assert.equal(diagnostics.intelligence.primary, 'typescript-native');
+  assert.ok(diagnostics.intelligence.supporting.includes('relai-diagnostics-presentation'));
   assert.ok(diagnostics.diagnosticCount > 0);
+  assert.equal(diagnostics.truncated, false);
   assert.ok(diagnostics.diagnostics.some(item => item.path === 'src/bad.ts' && item.severity === 'error' && /not assignable/i.test(item.message)));
 
   // Simulate an external editor atomically restoring same-length content at the old mtime.
@@ -68,8 +70,10 @@ try {
   assert.equal(fs.statSync(badPath).mtimeMs, previous.mtimeMs);
   const corrected = await relaiCodeInspect(workspace, config, { action: 'diagnostics', path: 'src/bad.ts' });
   assert.equal(corrected.intelligence.primary, 'typescript-native');
+  assert.deepEqual(corrected.intelligence.supporting, ['relai-native']);
   assert.equal(corrected.diagnosticsExecuted, true);
   assert.equal(corrected.diagnosticCount, 0, 'same-size replacement with a preserved mtime must clear the old error');
+  assert.equal(corrected.truncated, false);
 
   const rename = await planEdit(workspace, config, {
     semantic: { action: 'rename', path: 'src/math.ts', line: 1, column: 17, newName: 'sum' }
@@ -100,6 +104,8 @@ try {
   assert.equal(pythonDiagnostics.ok, true);
   assert.equal(pythonDiagnostics.diagnosticsExecuted, true);
   assert.equal(pythonDiagnostics.intelligence.primary, 'pyright');
+  assert.ok(pythonDiagnostics.intelligence.supporting.includes('relai-diagnostics-presentation'));
+  assert.equal(pythonDiagnostics.truncated, false);
   assert.ok(pythonDiagnostics.diagnostics.some(item => item.path === 'src/bad.py' && item.severity === 'error' && /not assignable/i.test(item.message)));
 
   fs.mkdirSync(path.join(secondary, 'src'), { recursive: true });

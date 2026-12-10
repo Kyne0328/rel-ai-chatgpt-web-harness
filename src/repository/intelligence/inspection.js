@@ -1,7 +1,10 @@
 import { diagnosticsWithLsp, inspectWithLsp, providerStatuses } from '../../codeIntelligence/lspManager.js';
+import { projectDiagnostics } from '../../bridge/diagnosticProjection.js';
 
 const GRAPH_ACTIONS = new Set(['symbol', 'related', 'impact', 'trace', 'architecture', 'audit']);
 const LSP_ACTIONS = new Set(['definition', 'hover', 'implementation']);
+const DEFAULT_DIAGNOSTIC_LIMIT = 200;
+const MAX_DIAGNOSTIC_LIMIT = 1_000;
 
 async function inspectRepositoryCode(nativeInspect, workspace, config = {}, args = {}, options = {}) {
   const action = String(args.action || '').toLowerCase();
@@ -23,16 +26,23 @@ async function inspectRepositoryCode(nativeInspect, workspace, config = {}, args
         intelligence: evidence('relai-native', lsp.provider ? [lsp.provider] : [], true, lsp.status, lsp.error || lsp.reason)
       };
     }
+    const projection = selectDiagnostics(lsp.result, args.maxResults);
     return {
       ...native,
-      diagnostics: lsp.result,
+      diagnostics: projection.diagnostics,
       diagnosticCount: lsp.result.length,
       diagnosticsExecuted: true,
+      truncated: projection.truncated,
       languageServers: providerStatuses(workspace),
       next: lsp.result.length
         ? 'Address the reported language-server diagnostics, then run repository validation.'
         : 'No language-server diagnostics were reported for this path. Run repository validation for the full project boundary.',
-      intelligence: evidence(lsp.provider, ['relai-native'], false, lsp.status)
+      intelligence: evidence(
+        lsp.provider,
+        lsp.result.length ? ['relai-native', 'relai-diagnostics-presentation'] : ['relai-native'],
+        false,
+        lsp.status
+      )
     };
   }
 
@@ -136,6 +146,14 @@ function dedupeLocations(items) {
     result.push(item);
   }
   return result;
+}
+
+function selectDiagnostics(rows, requestedLimit) {
+  const numericLimit = Number(requestedLimit);
+  const limit = Number.isFinite(numericLimit) && numericLimit > 0
+    ? Math.min(MAX_DIAGNOSTIC_LIMIT, Math.floor(numericLimit))
+    : DEFAULT_DIAGNOSTIC_LIMIT;
+  return projectDiagnostics(rows, limit);
 }
 
 function attachFallback(native, lsp, reason, requestedAction = '') {

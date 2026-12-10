@@ -14,6 +14,7 @@ const UI_SHARED_PURE_MODULES = new Set([
 ]);
 const REPOSITORY_INTELLIGENCE_INFRASTRUCTURE_MODULES = new Set([
   'src/bridge/checkDetection.js',
+  'src/bridge/diagnosticProjection.js',
   'src/bridge/limits.js',
   'src/codeIntelligence/lspManager.js',
   'src/commandDiscovery.js',
