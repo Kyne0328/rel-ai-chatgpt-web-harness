@@ -68,6 +68,7 @@ function copyFixture() {
     'scripts/verify-updater-artifacts.mjs',
     'scripts/verify-fuses.mjs',
     'scripts/verify-macos-release.mjs',
+    'scripts/verify-installed-native-desktop-macos.py',
     'scripts/validate-installed-release.mjs',
     'scripts/current-unpacked.mjs',
     'scripts/active-controller-guard.mjs',
@@ -437,8 +438,12 @@ function verifyWorkflowContracts() {
   assert.ok(windowsBuildIndex >= 0);
   assert.match(windowsRelease, /node test\/process-cancellation-unit\.mjs/, 'Windows release packaging must exercise process-tree cancellation on Windows');
   assert.match(windowsRelease, /node test\/process-output-pipe-stall-unit\.mjs/, 'Windows release packaging must exercise descendant output-pipe shutdown on Windows');
-  assert.match(macRelease, /node test\/process-cancellation-unit\.mjs/, 'macOS release packaging must exercise process-tree cancellation on macOS');
-  assert.match(macRelease, /node test\/process-output-pipe-stall-unit\.mjs/, 'macOS release packaging must exercise descendant output-pipe shutdown on macOS');
+  assert.match(macRelease, /Build native desktop runtime and production executables/, 'macOS release packaging must build the native production desktop');
+  assert.match(macRelease, /cargo [\s\S]*crates\/relai-desktop\/Cargo\.toml[\s\S]*custom-protocol/, 'macOS release packaging must build the native desktop Cargo target');
+  assert.match(macRelease, /cargo [\s\S]*crates\/relai-mcp\/Cargo\.toml/, 'macOS release packaging must build the canonical native MCP Cargo target');
+  assert.match(macRelease, /Package and verify native same-ID macOS DMG/, 'macOS release packaging must verify the native same-ID DMG');
+  assert.match(macRelease, /verify-installed-native-desktop-macos\.py release-input[\s\S]*--output-dmg/, 'macOS release packaging must run the private stock-profile replacement proof before upload');
+  assert.doesNotMatch(macRelease, /electron/i, 'macOS release packaging must not fall back to the Electron launcher');
   assert.doesNotMatch(windowsRelease, /npm run test:release|npm run test:frontend|benchmark:/, 'Windows release packaging must keep only platform-specific validation');
   for (const platformSection of [windowsRelease, linuxRelease, debRelease, macRelease]) {
     assert.match(platformSection, /- release-gate/, 'every platform release build must wait for the shared release gate');
@@ -469,17 +474,19 @@ function verifyWorkflowContracts() {
     /runs-on: \$\{\{ matrix\.runner \}\}/,
     /arch: x64/,
     /arch: arm64/,
-    /npm run electron:dist:mac/,
+    /Build native desktop runtime and production executables/,
+    /RELAI_BUILD_MACOS_RELEASE_INPUT:\s*'1'/,
+    /EXPECTED_MACHINE:\s*\$\{\{ matrix\.machine \}\}/,
+    /rust_host: x86_64-apple-darwin/,
+    /rust_host: aarch64-apple-darwin/,
+    /verify-installed-native-desktop-macos\.py release-input/,
+    /--output-dmg/,
     /REL_AI_TARGET_ARCH: \$\{\{ matrix\.arch \}\}/,
     /npm run verify:packaged -- --platform win32/,
     /npm run verify:packaged -- --platform linux/,
     /verify-packaged-computer-runtime\.mjs --platform win32/,
     /verify-packaged-computer-runtime\.mjs --platform linux/,
-    /verify-packaged-computer-runtime\.mjs --platform darwin/,
     /Smoke-test native Windows dashboard chrome[\s\S]*npm run test:custom-chrome-browser/,
-    /Smoke-test native macOS dashboard chrome[\s\S]*RELAI_CHROME_PLATFORM: darwin[\s\S]*npm run test:custom-chrome-browser/,
-    /computer_runtime_args: --allow-headless/,
-    /matrix\.computer_runtime_args/,
     /npm run verify:fuses -- --platform win32/,
     /npm run verify:fuses -- --platform linux/,
     /release-artifacts\.mjs --platform win32 --github-output paths/,
@@ -507,7 +514,6 @@ function verifyWorkflowContracts() {
     /dist\/\*\.deb/,
     /dist\/\*\.dmg/,
     /CSC_IDENTITY_AUTO_DISCOVERY:\s*'false'/,
-    /verify-macos-release\.mjs --unpacked/,
     /System Settings → Privacy & Security → Open Anyway/,
     /npm run test:frontend/,
     /npm run test:release/
@@ -529,6 +535,23 @@ function verifyWorkflowContracts() {
     /verify-packaged-wrapper\.mjs/,
     /verify-fuses\.mjs/
   ]) assert.match(macVerifier, pattern);
+  const nativeMacVerifier = fs.readFileSync(path.join(tmp, 'scripts', 'verify-installed-native-desktop-macos.py'), 'utf8');
+  for (const pattern of [
+    /STOCK_DMG_SHA/,
+    /install_mac_stock_fixture/,
+    /hdiutil/,
+    /codesign/,
+    /verify_release_seal/,
+    /service_expected_files/,
+    /verify_installed_mcp/,
+    /CFBundleIdentifier.*com\.relai\.mcp/,
+    /CFBundleShortVersionString/,
+    /tunnelProvider.*openai-secure-mcp/,
+    /RELAI_MACOS_INSTALLED_NATIVE_UI=healthy/,
+    /RELAI_MACOS_PRIVATE_BUNDLE_REPLACEMENT=/,
+    /same-bundle-id/,
+    /no-electron-in-active-bundle/
+  ]) assert.match(nativeMacVerifier, pattern);
   assert.match(workflow, /publish:[\s\S]*needs:[\s\S]*- windows-install-upgrade[\s\S]*- linux-install-upgrade/,
     'publishing must wait for installed release lifecycle validation');
   assert.match(workflow, /release_draft[\s\S]*recover_draft=true[\s\S]*Recovering interrupted draft release/,

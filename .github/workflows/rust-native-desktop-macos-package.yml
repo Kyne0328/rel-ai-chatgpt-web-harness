@@ -138,8 +138,9 @@ jobs:
           built="$RUNNER_TEMP/relai-native-macos-package-target/release"
           python3 scripts/verify-installed-native-desktop-macos.py installed-smoke "$RELAI_MACOS_CANDIDATE_WORK" \
             "$built/relai-desktop" --mcp-binary "$built/relai-mcp"
-      - name: Verify disposable native release input only when its build contract changes
-        if: github.event_name == 'push' && matrix.machine == 'arm64'
+      - name: Verify the native release input replaces stock in a disposable profile
+        if: github.event_name == 'push'
+        timeout-minutes: 15
         shell: bash
         env:
           BEFORE: ${{ github.event.before }}
@@ -176,6 +177,8 @@ jobs:
             scripts/build-work-history-wasm.mjs
             scripts/build-desktop-backend.mjs
             test/native-service-resource-bundle-unit.mjs
+            crates/relai-desktop
+            crates/relai-mcp
             crates/relai-work
             crates/relai-tunnel-recovery
             crates/relai-read-selection-wasm

@@ -1,4 +1,4 @@
-"""Build or verify the branch-only, unsigned macOS native desktop candidate."""
+"""Build or verify the hosted macOS native desktop candidate or release input."""
 import argparse
 from contextlib import contextmanager
 import ctypes
@@ -36,6 +36,12 @@ EXPECTED_FILES = {APP_BINARY, MCP_BINARY, ICON, Path("Contents/Info.plist")} | {
     Path("Contents/Resources") / item for item in LEGAL
 }
 DMG = "RelAI-Native-macOS-Candidate.dmg"
+STOCK_VERSION = "1.2.0"
+STOCK_RELEASE = "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/releases/download/1.2.0"
+STOCK_DMG_SHA = {
+    "arm64": "d0d5e3e420a5da4ce324c470527404ce20a4bd2635629bd72796c6ec88b1bf5f",
+    "x64": "97c027c80e91b500e0214e00f1f2fc59955aed4c290a22633012c09e5ec0d5c2",
+}
 AX_ALLOWED_DIAGNOSTICS = (
     "Hosted osascript process lacks existing Accessibility permission; not requesting it.",
     "Could not request normal close on the installed app’s native Close button.",
@@ -245,32 +251,39 @@ def package(work, exact_binary, exact_mcp, *, release_input=False):
     inspect_app(app, expected_sha, info, mcp_sha=mcp_sha, release_input=release_input,
                 verify_service_resources=False)
     dmg, volume, sealed_sha = DMG, "Rel.AI MCP Native Candidate", expected_sha
+    sealed_mcp_sha = mcp_sha
     if release_input:
-        # Seal the newly assembled bundle, not the input binaries. The ARM64
-        # helper already has a linker signature. Never re-sign that pinned child.
+        # Seal only the new bundle. Preserve the ARM64 helper's linker
+        # signature; apply an ad-hoc signature to the copied Intel helper.
+        if native_node_arch() == "x64":
+            run("/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", app / MCP_BINARY)
         run("/usr/bin/codesign", "--verify", "--strict", app / MCP_BINARY)
+        sealed_mcp_sha = sha(app / MCP_BINARY)
         run("/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", app)
         verify_release_seal(app)
         verify_service(app / SERVICE_ROOT)
         sealed_sha = sha(app / APP_BINARY)
         volume = info["CFBundleName"]
-        dmg = f"Rel.AI-MCP-{info['CFBundleShortVersionString']}-mac-arm64.dmg"
-        inspect_app(app, sealed_sha, info, mcp_sha=mcp_sha, release_input=True, sealed=True,
+        dmg = f"Rel.AI-MCP-{info['CFBundleShortVersionString']}-mac-{native_node_arch()}.dmg"
+        inspect_app(app, sealed_sha, info, mcp_sha=sealed_mcp_sha, release_input=True, sealed=True,
                     verify_service_resources=False)
     run("/usr/bin/hdiutil", "create", "-srcfolder", staging, "-format", "UDZO",
         "-volname", volume, work / dmg)
     run("/usr/bin/hdiutil", "verify", work / dmg)
     with mounted(work, dmg) as mount:
-        inspect_app(mount / name, sealed_sha, info, mcp_sha=mcp_sha, release_input=release_input, sealed=release_input)
+        inspect_app(mount / name, sealed_sha, info, mcp_sha=sealed_mcp_sha,
+                    release_input=release_input, sealed=release_input)
         if release_input:
             verify_release_seal(mount / name)
             verify_service(mount / name / SERVICE_ROOT)
     if release_input:
         require(sha(exact_binary) == expected_sha and sha(exact_mcp) == mcp_sha,
                 "Building the release input modified a Cargo output.")
-        print(f"RELAI_MACOS_ARM64_RELEASE_INPUT_VERIFIED id={info['CFBundleIdentifier']} signing=adhoc "
-              f"sourceDesktop={expected_sha} sealedDesktop={sealed_sha} mcp={mcp_sha} dmg={sha(work / dmg)}", flush=True)
-        return
+        print(f"RELAI_MACOS_{native_node_arch().upper()}_RELEASE_INPUT_VERIFIED "
+              f"id={info['CFBundleIdentifier']} signing=adhoc sourceDesktop={expected_sha} "
+              f"sealedDesktop={sealed_sha} sourceMcp={mcp_sha} mcp={sealed_mcp_sha} "
+              f"dmg={sha(work / dmg)}", flush=True)
+        return dmg, sealed_sha, sealed_mcp_sha
     print(f"RELAI_MACOS_CANDIDATE_PACKAGE_VERIFIED binarySha256={expected_sha} "
           f"dmgSha256={sha(work / DMG)}", flush=True)
     print(f"RELAI_MACOS_CANDIDATE_MCP_PAYLOAD_VERIFIED arch={platform.machine()} sha256={mcp_sha}", flush=True)
@@ -552,7 +565,44 @@ def prove_pristine_local_setup(work, executable, service_root, probe):
     print("RELAI_MACOS_INSTALLED_PRISTINE_LOCAL_SETUP=explicit-start bearer-required exit=0", flush=True)
 
 
-def installed_smoke(work, exact_binary, exact_mcp):
+def install_mac_stock_fixture(work, app):
+    arch = native_node_arch()
+    dmg_name = f"Rel.AI-MCP-{STOCK_VERSION}-mac-{arch}.dmg"
+    dmg = work / dmg_name
+    run("/usr/bin/curl", "--fail", "--silent", "--show-error", "--location",
+        "--proto", "=https", "--proto-redir", "=https", "--max-time", "180",
+        "--max-filesize", "230000000", "--output", dmg, f"{STOCK_RELEASE}/{dmg_name}",
+        timeout=190)
+    require(dmg.is_file() and not dmg.is_symlink() and sha(dmg) == STOCK_DMG_SHA[arch],
+            "The historical macOS disk image did not match its pinned published checksum.")
+
+    def inspect_stock(bundle):
+        require(bundle.is_dir() and not bundle.is_symlink(), "Missing historical macOS bundle.")
+        info = plistlib.loads((bundle / "Contents/Info.plist").read_bytes())
+        require(info.get("CFBundleIdentifier") == "com.relai.mcp"
+                and info.get("CFBundleShortVersionString") == STOCK_VERSION
+                and info.get("CFBundleExecutable") == "Rel.AI MCP"
+                and (bundle / "Contents/Resources/app.asar").is_file()
+                and (bundle / "Contents/Frameworks/Electron Framework.framework").is_dir(),
+                "The historical disk image does not contain the expected Electron release.")
+        executable = bundle / "Contents/MacOS/Rel.AI MCP"
+        require(executable.is_file() and not executable.is_symlink(),
+                "The historical Electron executable is not a regular file.")
+        run("/usr/bin/lipo", "-verify_arch", platform.machine(), executable)
+        return sha(executable)
+
+    with mounted(work, dmg_name) as mount:
+        stock_sha = inspect_stock(mount / app.name)
+        run("/usr/bin/ditto", mount / app.name, app)
+    require(inspect_stock(app) == stock_sha, "The historical executable changed during copy.")
+    dmg.unlink()
+    return stock_sha
+
+
+def installed_smoke(work, exact_binary, exact_mcp, *, release_receipt=None):
+    release_input = release_receipt is not None
+    dmg, expected_sha, mcp_sha = (release_receipt if release_input else
+                                  (DMG, sha(exact_binary), sha(exact_mcp)))
     probe = ("/usr/bin/osascript", "-l", "JavaScript", PACKAGING / "installed-dashboard-ax.js")
     # This preflight must not request permission or change settings. Package
     # inspection already succeeded in its own step; do not credit blocked GUI.
@@ -563,23 +613,11 @@ def installed_smoke(work, exact_binary, exact_mcp):
     except subprocess.CalledProcessError as error:
         report_ax_error(error)
         raise SystemExit("Installed WKWebView proof blocked: hosted Accessibility preflight failed.") from None
-    name, info = app_info()
-    expected_sha = sha(exact_binary)
-    mcp_sha = sha(exact_mcp)
+    name, info = app_info(release_input=release_input)
     home = work / "fixture-profile"
     applications = home / "Applications"
     applications.mkdir(parents=True, exist_ok=False)
-    with mounted(work) as mount:
-        inspect_app(mount / name, expected_sha, info, mcp_sha=mcp_sha)
-        run("/usr/bin/ditto", mount / name, applications / name)
     copied_app = applications / name
-    executable = inspect_app(copied_app, expected_sha, info, mcp_sha=mcp_sha)
-    service_root = copied_app / SERVICE_ROOT
-    service_node = service_root / "node-runtime/node"
-    service_entry = service_root / "bin/rel-ai-mcp-http.js"
-    verify_service(service_root)
-    require(service_node.is_file() and os.access(service_node, os.X_OK) and service_entry.is_file(),
-            "The installed app is missing its receipt-owned local service entry.")
     state, project, tmp = home / ".rel-ai-mcp", home / "project", home / "tmp"
     for directory in (state, project, tmp):
         directory.mkdir(mode=0o700)
@@ -593,11 +631,52 @@ def installed_smoke(work, exact_binary, exact_mcp):
     env_file.chmod(0o600)
     env_sha = sha(env_file)
     connection_profile = state / "connection.json"
+    if release_input:
+        connection_profile.write_text(json.dumps({
+            "host": "127.0.0.1", "port": SERVICE_PORT, "tunnelId": "",
+            "tunnelProvider": "openai-secure-mcp", "configPath": str(config),
+        }))
+        connection_profile.chmod(0o600)
     connection_profile_existed = os.path.lexists(connection_profile)
     require(not connection_profile_existed or
             (connection_profile.is_file() and not connection_profile.is_symlink()),
             "The disposable connector profile fixture is not a regular file.")
     connection_profile_sha = sha(connection_profile) if connection_profile_existed else None
+    def inspect_native(app, **options):
+        return inspect_app(app, expected_sha, info, mcp_sha=mcp_sha,
+                           release_input=release_input, sealed=release_input, **options)
+    if release_input:
+        stock_sha = install_mac_stock_fixture(work, copied_app)
+        staged = applications / "native-staged.app"
+        previous = applications / "electron-previous.app"
+        require(not os.path.lexists(previous), "The disposable replacement path is not fresh.")
+    else:
+        staged = copied_app
+    with mounted(work, dmg) as mount:
+        inspect_native(mount / name)
+        run("/usr/bin/ditto", mount / name, staged)
+    inspect_native(staged)
+    if release_input:
+        verify_release_seal(staged)
+        # Replace the entire bundle in this private fixture rather than merge
+        # contents. Never execute or register the historical app.
+        copied_app.rename(previous)
+        try:
+            staged.rename(copied_app)
+        except OSError:
+            previous.rename(copied_app)
+            raise
+        require(sha(previous / "Contents/MacOS/Rel.AI MCP") == stock_sha,
+                "The inactive historical bundle changed during replacement.")
+        require(not (copied_app / "Contents/Resources/app.asar").exists()
+                and not (copied_app / "Contents/Frameworks/Electron Framework.framework").exists(),
+                "The native installed app still contains Electron.")
+    executable = inspect_native(copied_app, verify_service_resources=False)
+    service_root = copied_app / SERVICE_ROOT
+    service_node = service_root / "node-runtime/node"
+    service_entry = service_root / "bin/rel-ai-mcp-http.js"
+    require(service_node.is_file() and os.access(service_node, os.X_OK) and service_entry.is_file(),
+            "The installed app is missing its receipt-owned local service entry.")
     env = {
         "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
         "HOME": str(home),
@@ -627,8 +706,7 @@ def installed_smoke(work, exact_binary, exact_mcp):
                     "The installed desktop changed the connector profile fixture.")
             require(sha(executable) == expected_sha, "The installed Mach-O changed while running.")
             verify_service(service_root)
-            inspect_app(copied_app, expected_sha, info, mcp_sha=mcp_sha,
-                        verify_service_resources=False)
+            inspect_native(copied_app, verify_service_resources=False)
         except subprocess.CalledProcessError as error:
             report_ax_error(error)
             raise SystemExit(f"Installed WKWebView evidence failed (AX exit {error.returncode}).") from None
@@ -638,8 +716,13 @@ def installed_smoke(work, exact_binary, exact_mcp):
                 child.kill()
                 child.wait(timeout=5)
     print("RELAI_MACOS_INSTALLED_NATIVE_UI=healthy projects=1 exit=0", flush=True)
-    prove_pristine_local_setup(work, executable, service_root, probe)
+    if not release_input:
+        prove_pristine_local_setup(work, executable, service_root, probe)
     verify_installed_mcp(work, copied_app / MCP_BINARY, mcp_sha)
+    if release_input:
+        print(f"RELAI_MACOS_PRIVATE_BUNDLE_REPLACEMENT=stock-{STOCK_VERSION}-to-native "
+              f"arch={native_node_arch()} same-bundle-id profile-unchanged authorized-mcp "
+              "no-electron-in-active-bundle", flush=True)
 
 
 def verify_installed_mcp(work, mcp, expected_sha):
@@ -730,11 +813,13 @@ def main():
     parser.add_argument("work", type=Path)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--mcp-binary", type=Path, required=True)
+    parser.add_argument("--output-dmg", type=Path,
+                        help="Copy the verified release-input DMG to this path before the private fixture is removed.")
     args = parser.parse_args()
     require(sys.platform == "darwin" and os.environ.get("GITHUB_ACTIONS") == "true" and
             os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and
-            os.environ.get("GITHUB_REF") == "refs/heads/rust-port",
-            "Use this candidate gate only on the disposable hosted macOS rust-port job.")
+            os.environ.get("GITHUB_REF") in ("refs/heads/rust-port", "refs/heads/main"),
+            "Use this gate only on the disposable hosted macOS rust-port job.")
     temp = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
     work, binary = args.work.resolve(strict=True), args.binary.resolve(strict=True)
     require(work != temp and work.is_relative_to(temp) and binary.is_relative_to(temp),
@@ -750,17 +835,46 @@ def main():
     try:
         if args.mode == "release-input":
             built = temp / "relai-native-macos-package-target" / "release"
-            require(os.environ.get("GITHUB_EVENT_NAME") == "push"
-                    and os.environ.get("GITHUB_WORKFLOW_REF") ==
-                    "Kyne0328/rel-ai-chatgpt-web-harness/.github/workflows/rust-native-desktop-macos-package.yml@refs/heads/rust-port"
+            candidate_workflow = (
+                "Kyne0328/rel-ai-chatgpt-web-harness/.github/workflows/rust-native-desktop-macos-package.yml@refs/heads/rust-port"
+            )
+            release_workflow = (
+                "Kyne0328/rel-ai-chatgpt-web-harness/.github/workflows/release.yml@refs/heads/rust-port"
+            )
+            release_workflow_main = (
+                "Kyne0328/rel-ai-chatgpt-web-harness/.github/workflows/release.yml@refs/heads/main"
+            )
+            workflow_ref = os.environ.get("GITHUB_WORKFLOW_REF", "")
+            candidate_gate = os.environ.get("GITHUB_EVENT_NAME") == "push" and workflow_ref == candidate_workflow
+            ordinary_release = (
+                os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+                and workflow_ref in (release_workflow, release_workflow_main)
+            )
+            require((candidate_gate or ordinary_release)
                     and re.fullmatch(r"[a-f0-9]{40}", os.environ.get("GITHUB_SHA", ""))
-                    and os.environ.get("GITHUB_WORKFLOW_SHA") == os.environ["GITHUB_SHA"]
-                    and os.environ.get("RELAI_BUILD_MACOS_RELEASE_INPUT") == "1" and platform.machine() == "arm64"
+                    and (ordinary_release or os.environ.get("GITHUB_WORKFLOW_SHA") == os.environ["GITHUB_SHA"])
+                    and os.environ.get("RELAI_BUILD_MACOS_RELEASE_INPUT") == "1"
+                    and os.environ.get("EXPECTED_MACHINE") == platform.machine()
                     and binary == built / "relai-desktop" and mcp == built / "relai-mcp",
-                    "Release-input mode requires the exact path-gated ARM64 hosted push and its direct Cargo outputs.")
-            # This same-ID bundle must not be installed, exposed as an artifact, or reused by the candidate smoke.
-            with tempfile.TemporaryDirectory(prefix="arm64-release-input-", dir=work) as isolated:
-                package(Path(isolated), binary, mcp, release_input=True)
+                    "Release-input mode requires the exact native hosted workflow and its direct Cargo outputs.")
+            require((args.output_dmg is None) == candidate_gate,
+                    "Only the ordinary release workflow may export a native DMG artifact.")
+            # Same-ID artifacts stay within this private fixture. Never copy
+            # to host Applications, register with Finder, or publish them.
+            with tempfile.TemporaryDirectory(prefix=f"{native_node_arch()}-release-input-", dir=work) as isolated:
+                private = Path(isolated)
+                receipt = package(private, binary, mcp, release_input=True)
+                installed_smoke(private, binary, mcp, release_receipt=receipt)
+                if args.output_dmg is not None:
+                    output_dmg = args.output_dmg.resolve()
+                    require(output_dmg.is_relative_to(temp) and output_dmg != temp,
+                            "Release DMG output must remain inside the hosted runner temporary directory.")
+                    require(output_dmg.name == receipt[0],
+                            "Release DMG output name must match the verified native architecture artifact.")
+                    output_dmg.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(private / receipt[0], output_dmg)
+                    require(output_dmg.is_file() and sha(output_dmg) == sha(private / receipt[0]),
+                            "The exported native DMG changed while leaving the private fixture.")
         else:
             (package if args.mode == "package" else installed_smoke)(work, binary, mcp)
     except subprocess.CalledProcessError as error:

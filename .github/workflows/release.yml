@@ -450,11 +450,23 @@ jobs:
         include:
           - arch: x64
             runner: macos-15-intel
-            computer_runtime_args: ''
+            machine: x86_64
+            rust_host: x86_64-apple-darwin
           - arch: arm64
             runner: macos-15
-            computer_runtime_args: --allow-headless
+            machine: arm64
+            rust_host: aarch64-apple-darwin
     steps:
+      - name: Confirm the native macOS runner architecture
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual=$(/usr/bin/uname -m)
+          expected='${{ matrix.machine }}'
+          if [[ "$actual" != "$expected" ]]; then
+            printf 'Expected native %s runner, got %s.\n' "$expected" "$actual" >&2
+            exit 1
+          fi
       - name: Check out repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
       - name: Set up Node.js
@@ -462,64 +474,51 @@ jobs:
         with:
           node-version-file: .node-version
           cache: npm
-          cache-dependency-path: |
-            package-lock.json
-            electron/package-lock.json
+          cache-dependency-path: package-lock.json
       - name: Use declared npm
         run: node scripts/ensure-package-manager.mjs
       - uses: ./.github/actions/work-history-toolchain
-      - name: Build canonical desktop runtime
-        run: npm run build:desktop-runtime
       - name: Install project dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Install Electron dependencies
-        run: npm ci --no-audit --no-fund
-        working-directory: electron
-      - name: Run Electron platform regression tests
-        run: |
-          node test/electron-platform-unit.mjs
-          node test/current-unpacked-unit.mjs
-          node test/app-updater-unit.mjs
-          node test/macos-manual-updater-unit.mjs
-          node test/process-cancellation-unit.mjs
-          node test/process-output-pipe-stall-unit.mjs
-          node test/installer-test-entrypoints-unit.mjs
-      - name: Smoke-test native macOS dashboard chrome
-        env:
-          RELAI_CHROME_PLATFORM: darwin
-        run: npm run test:custom-chrome-browser
-      - name: Build macOS release
-        env:
-          REL_AI_TARGET_ARCH: ${{ matrix.arch }}
-          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-        run: npm run electron:dist:mac
-      - name: Resolve current unpacked application
-        id: unpacked
-        env:
-          REL_AI_TARGET_ARCH: ${{ matrix.arch }}
+      - name: Build native desktop runtime and production executables
         shell: bash
         run: |
           set -euo pipefail
-          package_directory="$(node scripts/current-unpacked.mjs --platform darwin)"
-          test -n "$package_directory"
-          test -d "$package_directory"
-          echo "path=$package_directory" >> "$GITHUB_OUTPUT"
-      - name: Verify packaged computer runtime
-        run: node scripts/verify-packaged-computer-runtime.mjs --platform darwin --dir '${{ steps.unpacked.outputs.path }}' ${{ matrix.computer_runtime_args }}
+          npm run build:frontend
+          node scripts/prepare-native-dashboard.mjs
+          toolchain="1.95.0-${{ matrix.rust_host }}"
+          rust_host="${toolchain#1.95.0-}"
+          rustup toolchain install "$toolchain" --profile minimal
+          rustup target add wasm32-unknown-unknown --toolchain "$toolchain"
+          rustc "+$toolchain" -vV | grep -Fx "host: $rust_host"
+          cargo "+$toolchain" fetch --locked --manifest-path crates/relai-read-selection-wasm/Cargo.toml
+          cargo "+$toolchain" fetch --locked --manifest-path crates/relai-mcp/Cargo.toml
+          npm run build:desktop-runtime
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/relai-native-macos-release-target"
+          cargo "+$toolchain" build --locked --release --manifest-path crates/relai-desktop/Cargo.toml \
+            --no-default-features --features custom-protocol
+          cargo "+$toolchain" build --locked --release --manifest-path crates/relai-mcp/Cargo.toml
+      - name: Package and verify native same-ID macOS DMG
+        shell: bash
+        env:
+          RELAI_BUILD_MACOS_RELEASE_INPUT: '1'
+          EXPECTED_MACHINE: ${{ matrix.machine }}
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d "$RUNNER_TEMP/relai-macos-release.XXXXXX")
+          output="$work/Rel.AI-MCP-${{ needs.preflight.outputs.version }}-mac-${{ matrix.arch }}.dmg"
+          built="$RUNNER_TEMP/relai-native-macos-release-target/release"
+          python3 scripts/verify-installed-native-desktop-macos.py release-input "$work" \
+            "$built/relai-desktop" --mcp-binary "$built/relai-mcp" --output-dmg "$output"
+          test -s "$output"
+          mkdir -p dist
+          cp -p "$output" "dist/Rel.AI-MCP-${{ needs.preflight.outputs.version }}-mac-${{ matrix.arch }}.dmg"
+          test -s "dist/Rel.AI-MCP-${{ needs.preflight.outputs.version }}-mac-${{ matrix.arch }}.dmg"
       - name: Resolve macOS release artifact path
         id: release-artifacts
         env:
           REL_AI_TARGET_ARCH: ${{ matrix.arch }}
         run: node scripts/release-artifacts.mjs --platform darwin --arch '${{ matrix.arch }}' --github-output paths
-      - name: Verify final macOS DMG contents
-        env:
-          REL_AI_TARGET_ARCH: ${{ matrix.arch }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          dmg_path="$(printf '%s\n' '${{ steps.release-artifacts.outputs.paths }}' | sed '/^[[:space:]]*$/d' | head -n 1)"
-          test -n "$dmg_path"
-          node scripts/verify-macos-release.mjs --unpacked '${{ steps.unpacked.outputs.path }}' --dmg "$dmg_path"
       - name: Upload macOS release bundle
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
