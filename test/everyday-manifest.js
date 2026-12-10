@@ -21,6 +21,7 @@ export const EVERYDAY_TEST_FILES = [
   "operation-contract-validation-unit.mjs",
   "response-budget-unit.mjs",
   "runtime-source-comparison-unit.mjs",
+  "review-replay-checksum-unit.mjs",
   "runtime-build-compatibility-unit.mjs",
   "runtime-build-identity-unit.mjs",
   "activity-identity-scale-unit.mjs",

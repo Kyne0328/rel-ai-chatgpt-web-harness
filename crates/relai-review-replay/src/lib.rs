@@ -6,9 +6,10 @@
 
 use serde::de::{Error as _, MapAccess, Visitor};
 use serde_json::value::RawValue;
-use sha2::{Digest, Sha256};
 use std::{collections::HashSet, fmt};
-use subtle::ConstantTimeEq;
+
+mod checksum;
+pub use checksum::ReplayChecksum;
 
 pub const MAX_PAYLOAD_BYTES: usize = 128 * 1024;
 pub const MAX_CREATED_AT_BYTES: usize = 64;
@@ -111,8 +112,9 @@ pub fn verify_and_project(
     {
         return Err(ReplayError::InvalidInput);
     }
-    let actual = format!("{:x}", Sha256::digest(payload_json));
-    if !bool::from(actual.as_bytes().ct_eq(expected_sha256.as_bytes())) {
+    let mut checksum = ReplayChecksum::default();
+    checksum.update(payload_json);
+    if !checksum.matches(expected_sha256.as_bytes()) {
         return Err(ReplayError::IntegrityMismatch);
     }
     let quote = |s: &str| serde_json::to_string(s).map_err(|_| ReplayError::InvalidInput);

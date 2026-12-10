@@ -8,4 +8,6 @@ compact payload bytes from the original JavaScript serialization.
 The Linux local stdio candidate uses the existing pinned native helper.
 The staged verifier also uses this crate after its separate raw and payload
 pins and strict custody checks succeed. Other installed transports keep
-their existing replay path.
+their host custody and receipt shape but verify the exact same bytes via
+the packaged streaming Rust checksum. This does not change issuance or
+authorize a record by matching its digest.

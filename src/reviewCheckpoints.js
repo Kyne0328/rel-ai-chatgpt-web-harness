@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { DurableStateError, readJsonFile, writeJsonAtomic } from './durableState.ts';
 import { getStateDir } from './statePaths.js';
+import { verifyReviewReplayChecksum } from './bridge/reviewReplayChecksum.js';
 
 import { mountIdentity, nativeReplayAvailable, projectNativeReplay, sameDirectory, sameFile } from './nativeOrdinaryRead.js';
 
@@ -46,9 +47,11 @@ function replayReviewCheckpoint(workspace, config, checkpointId) {
   return projectLegacyCheckpoint(record, id);
 }
 
+// Compatibility receipt shape; the checksum decision is canonical Rust here
+// as well as on the detached Linux helper path.
 function projectLegacyCheckpoint(record, id) {
-  const actualSha256 = digest(record.payload);
-  if (!safeEqual(actualSha256, record.payloadSha256)) {
+  const bytes = Buffer.from(JSON.stringify(record.payload), 'utf8');
+  if (!verifyReviewReplayChecksum(bytes, record.payloadSha256)) {
     throw new Error(`Review checkpoint ${id} failed its integrity check.`);
   }
   return {
@@ -169,7 +172,7 @@ async function replayReviewCheckpointAsync(workspace, config, checkpointId, cont
     const { stat } = pins.at(-1);
     await recheck();
     // Older, larger review records are not a native candidate. Preserve the
-    // stock verifier but read ONLY the same pinned regular inode, never reopen
+    // stock receipt but read ONLY the same pinned regular inode, never reopen
     // a pathname in a changed workspace or follow a replacement.
     if (stat.size > BigInt(RAW_LIMIT)) {
       const record = readJsonFile(`/proc/self/fd/${handle.fd}`, { validate: isReviewRecord });
@@ -254,12 +257,6 @@ function isReviewRecord(value) {
 
 function digest(value) {
   return crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
-}
-
-function safeEqual(left, right) {
-  const a = Buffer.from(String(left || ''));
-  const b = Buffer.from(String(right || ''));
-  return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
 function clone(value) {

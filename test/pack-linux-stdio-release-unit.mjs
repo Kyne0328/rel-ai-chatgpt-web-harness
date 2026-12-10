@@ -54,9 +54,9 @@ try {
     fs.mkdirSync(path.join(rootDir, 'node_modules'));
     // Even this synthetic package must compile the real, dependency-closed WASM modules.
     for (const crate of ['relai-work-history', 'relai-work-history-wasm', 'relai-work-summary',
-      'relai-review-presentation', 'relai-review-presentation-wasm',
+      'relai-review-presentation', 'relai-review-presentation-wasm', 'relai-review-replay', 'relai-review-replay-wasm',
       'relai-diagnostics-presentation', 'relai-diagnostics-presentation-wasm',
-      'relai-exact-replace', 'relai-exact-replace-wasm', 'relai-config-domain', 'relai-ordinary-read', 'relai-read-action', 'relai-read-selection-wasm', 'relai-snapshot', 'relai-process-records', 'relai-process-records-wasm']) {
+      'relai-exact-replace', 'relai-exact-replace-wasm', 'relai-config-domain', 'relai-ordinary-read', 'relai-read-action', 'relai-read-selection-wasm', 'relai-snapshot', 'relai-process-records', 'relai-process-records-wasm', 'relai-search-ranking-wasm']) {
       const inputs = ['Cargo.toml', 'Cargo.lock', 'src', ...(crate.endsWith('-wasm') || crate === 'relai-snapshot' ? ['build.rs'] : [])];
       for (const input of inputs) fs.cpSync(new URL(`../crates/${crate}/${input}`, import.meta.url),
         path.join(rootDir, 'crates', crate, input), { recursive: true });

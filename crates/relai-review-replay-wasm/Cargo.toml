@@ -1,0 +1,19 @@
+[package]
+name = "relai-review-replay-wasm"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+relai-review-replay = { path = "../relai-review-replay" }
+
+[profile.release]
+panic = "abort"
+lto = true
+codegen-units = 1
+opt-level = "s"
+strip = "symbols"

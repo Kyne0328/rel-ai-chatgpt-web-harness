@@ -32,6 +32,7 @@
 # Built from canonical Rust for the source launcher and desktop package.
 /bin/relai-native/work-history/project.wasm
 /bin/relai-native/git-review/project.wasm
+/bin/relai-native/review-replay/project.wasm
 /bin/relai-native/diagnostics/project.wasm
 /bin/relai-native/exact-replace/project.wasm
 /bin/relai-native/dashboard-placement/project.wasm

@@ -70,6 +70,16 @@ const REVIEW = {
   functions:{ abi_version:0, input_ptr:0, output_ptr:0, result_flags:0, run:5 }
 };
 
+export const REVIEW_REPLAY_WASM_PATH = 'bin/relai-native/review-replay/project.wasm';
+export const MAX_REVIEW_REPLAY_WASM_BYTES = 64 * 1024;
+const REVIEW_REPLAY = {
+  label:'Review Replay WASM', crate:'relai-review-replay-wasm', assetPath:REVIEW_REPLAY_WASM_PATH,
+  maxBytes:MAX_REVIEW_REPLAY_WASM_BYTES, maxMemory:2 * 1024 * 1024, exactMemoryPages:32,
+  buffers:{ input_ptr:[16 * 1024,1] },
+  functions:{ abi_version:0, input_ptr:0, begin:0, feed:1, finish:0, reset:0 }
+};
+export const buildReviewReplayWasm = options => buildWasm(REVIEW_REPLAY, options);
+
 const DIAGNOSTICS = {
   label:'Diagnostics WASM', crate:'relai-diagnostics-presentation-wasm', assetPath:DIAGNOSTICS_WASM_PATH,
   maxBytes:MAX_DIAGNOSTICS_PRESENTATION_WASM_BYTES, maxMemory:8 * 1024 * 1024, exactMemoryPages:128,
@@ -283,12 +293,12 @@ function buildWasm(spec, { rootDir = ROOT, outputRoot = rootDir, toolchainBin } 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const opts = {};
   const keys = new Map([['--output-root','outputRoot'], ['--toolchain-bin','toolchainBin'], ['--asset','asset']]);
-  const assetBuilders = new Map([['process-list', buildProcessListWasm], ['snapshot', buildSnapshotWasm], ['read-selection', buildReadSelectionWasm], ['review', buildReviewPresentationWasm], ['diagnostics', buildDiagnosticsPresentationWasm],
+  const assetBuilders = new Map([['process-list', buildProcessListWasm], ['snapshot', buildSnapshotWasm], ['read-selection', buildReadSelectionWasm], ['review', buildReviewPresentationWasm], ['review-replay', buildReviewReplayWasm], ['diagnostics', buildDiagnosticsPresentationWasm],
     ['exact-replace', buildExactReplaceWasm], ['tunnel-recovery', buildTunnelRecoveryWasm], ['search-ranking', buildSearchRankingWasm]]);
   for (let i=2; i<process.argv.length; i+=2) {
     const key = keys.get(process.argv[i]), value = process.argv[i+1];
     check(key && !Object.hasOwn(opts, key) && value && (key === 'asset' ? assetBuilders.has(value) : path.isAbsolute(value)),
-      'expected optional --output-root /directory, --toolchain-bin /directory, or --asset process-list|snapshot|read-selection|review|diagnostics|exact-replace|tunnel-recovery|search-ranking');
+      'expected optional --output-root /directory, --toolchain-bin /directory, or --asset process-list|snapshot|read-selection|review|review-replay|diagnostics|exact-replace|tunnel-recovery|search-ranking');
     opts[key] = value;
   }
   const build = opts.asset === undefined ? buildWorkHistoryWasm : assetBuilders.get(opts.asset);
