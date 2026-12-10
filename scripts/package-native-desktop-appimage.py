@@ -70,7 +70,7 @@ def write_image(stage, candidate, runtime, work, run, sha256, *, epoch):
     # Inspect data, not executable callbacks. Extract by the pinned runtime's
     # exact byte length rather than discovering the image offset via execution.
     extracted = work / "verified"
-    run("unsquashfs", "-offset", len(runtime), "-no-progress", "-processors", "2",
+    run("unsquashfs", "-offset", str(len(runtime)), "-no-progress", "-processors", "2",
         "-d", extracted, candidate)
     source, actual = image_files(stage), image_files(extracted)
     if source.keys() != actual.keys():
