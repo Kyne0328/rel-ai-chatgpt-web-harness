@@ -6,7 +6,8 @@ param(
     [Parameter(Mandatory = $true)][string] $Directory,
     [Parameter(Mandatory = $true)][string] $GrantedFile,
     [Parameter(Mandatory = $true)][string] $DecoyFile,
-    [Parameter(Mandatory = $true)][ValidatePattern('^[A-Za-z0-9._-]{1,80}$')][string] $WorkspaceAlias
+    [Parameter(Mandatory = $true)][ValidatePattern('^[A-Za-z0-9._-]{1,80}$')][string] $WorkspaceAlias,
+    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')][string] $ExpectedReleaseVersion
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -110,6 +111,13 @@ function Assert-InstalledMcp([string] $Exe, [string] $Config, [string] $Director
         @($control[1].result.tools).Count -ne 0 -or $control[2].error.code -ne -32602 -or
         $control[3].error.code -ne -32602) {
         throw 'Installed MCP did not support metadata-only stdio or refused to enforce the absent grant.'
+    }
+    if ($ExpectedReleaseVersion) {
+        $identity = $control[0]['result']['_meta']['io.modelcontextprotocol/serverInfo']
+        if ($identity -isnot [Collections.IDictionary] -or $identity['name'] -cne 'rel-ai-mcp' -or
+            $identity['version'] -cne $ExpectedReleaseVersion) {
+            throw 'Installed Rust MCP did not report the exact released product identity and version.'
+        }
     }
     $grantedHash = Get-Sha $GrantedFile
     $decoyHash = Get-Sha $DecoyFile

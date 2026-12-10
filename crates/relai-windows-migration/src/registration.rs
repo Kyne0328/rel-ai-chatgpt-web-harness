@@ -1,7 +1,7 @@
 //! The narrowly owned stock NSIS registration and its native replacement.
 //! Opens only that product's existing keys; never invokes an uninstaller.
 use crate::{
-    Inventory,
+    Inventory, StockInventory, StockVersion,
     activate::{ActivationError, DEFAULT_FOLDER, activate_staged},
     retirement::{RetirementError, retire_verified_stock},
 };
@@ -28,7 +28,6 @@ use windows_sys::Win32::{
 const COMPAT: &str = r"Software\ec2789f2-8b77-5e50-ae3c-6c12a7aa6ecb";
 const UNINSTALL: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Uninstall\ec2789f2-8b77-5e50-ae3c-6c12a7aa6ecb";
-const STOCK_VERSION: &str = "1.2.0";
 
 #[derive(Debug)]
 pub enum RegistrationError {
@@ -182,7 +181,7 @@ fn command(path: &Path, suffix: &str) -> OsString {
     cmd.push(suffix);
     cmd
 }
-fn open_stock(programs: &Path, access: u32) -> Result<Key, RegistrationError> {
+fn require_no_machine_registration() -> Result<(), RegistrationError> {
     for view in [KEY_WOW64_32KEY, KEY_WOW64_64KEY] {
         for subkey in [COMPAT, UNINSTALL] {
             if Key::open(HKEY_LOCAL_MACHINE, subkey, KEY_QUERY_VALUE | view)?.is_some() {
@@ -190,47 +189,59 @@ fn open_stock(programs: &Path, access: u32) -> Result<Key, RegistrationError> {
             }
         }
     }
-    let install = programs.join(DEFAULT_FOLDER);
-    let compat = Key::open(HKEY_CURRENT_USER, COMPAT, KEY_QUERY_VALUE | KEY_WOW64_64KEY)?
+    Ok(())
+}
+
+fn open_compat(install: &Path, view: u32) -> Result<(), RegistrationError> {
+    let key = Key::open(HKEY_CURRENT_USER, COMPAT, KEY_QUERY_VALUE | view)?
         .ok_or(RegistrationError::UnexpectedRegistration)?;
-    let key = Key::open(HKEY_CURRENT_USER, UNINSTALL, access | KEY_WOW64_64KEY)?
+    key.require_string("InstallLocation", install.as_os_str())?;
+    key.require_string("ShortcutName", OsStr::new(DEFAULT_FOLDER))
+}
+
+fn open_stock_view(
+    install: &Path,
+    stock: StockVersion,
+    view: u32,
+    access: u32,
+) -> Result<Key, RegistrationError> {
+    open_compat(install, view)?;
+    let key = Key::open(HKEY_CURRENT_USER, UNINSTALL, access | view)?
         .ok_or(RegistrationError::UnexpectedRegistration)?;
-    compat.require_string("InstallLocation", install.as_os_str())?;
-    compat.require_string("ShortcutName", OsStr::new(DEFAULT_FOLDER))?;
-    key.require_string("DisplayVersion", OsStr::new(STOCK_VERSION))?;
-    key.require_string("DisplayName", OsStr::new("Rel.AI MCP 1.2.0"))?;
+    let expected_version = stock.version_text();
+    let uninstaller = install.join("Uninstall Rel.AI MCP.exe");
+    key.require_string("DisplayVersion", OsStr::new(expected_version))?;
     key.require_string(
-        "UninstallString",
-        &command(&install.join("Uninstall Rel.AI MCP.exe"), " /currentuser"),
+        "DisplayName",
+        OsStr::new(&format!("Rel.AI MCP {expected_version}")),
     )?;
+    key.require_string("UninstallString", &command(&uninstaller, " /currentuser"))?;
+    if stock == StockVersion::V1_3_0 {
+        // Observed metadata only. Neither form is invoked during migration.
+        key.require_string(
+            "QuietUninstallString",
+            &command(&uninstaller, " /currentuser /S"),
+        )?;
+        if key.read("InstallLocation")?.is_some() {
+            return Err(RegistrationError::UnexpectedRegistration);
+        }
+    }
     Ok(key)
 }
 
-pub fn check_current_user() -> Result<PathBuf, RegistrationError> {
-    let programs = known_programs_folder()?;
-    open_stock(&programs, KEY_QUERY_VALUE)?;
-    Ok(programs)
+fn open_stock(programs: &Path, stock: StockVersion, access: u32) -> Result<Key, RegistrationError> {
+    require_no_machine_registration()?;
+    let install = programs.join(DEFAULT_FOLDER);
+    if stock == StockVersion::V1_3_0 {
+        open_stock_view(&install, stock, KEY_WOW64_32KEY, KEY_QUERY_VALUE)?;
+    }
+    open_stock_view(&install, stock, KEY_WOW64_64KEY, access)
 }
 
-fn supported_target(version: &str) -> bool {
-    let parts: Vec<_> = version.split('.').collect();
-    if parts.len() != 3
-        || parts.iter().any(|p| {
-            p.is_empty()
-                || !p.bytes().all(|b| b.is_ascii_digit())
-                || (p.len() > 1 && p.starts_with('0'))
-        })
-    {
-        return false;
-    }
-    let Ok(values) = parts
-        .iter()
-        .map(|x| x.parse::<u16>())
-        .collect::<Result<Vec<_>, _>>()
-    else {
-        return false;
-    };
-    values.as_slice() > [1, 2, 0].as_slice()
+pub fn check_current_user(stock: &StockInventory) -> Result<PathBuf, RegistrationError> {
+    let programs = known_programs_folder()?;
+    open_stock(&programs, stock.version(), KEY_QUERY_VALUE)?;
+    Ok(programs)
 }
 
 /// Called only once a complete native payload has been staged. The native
@@ -245,15 +256,15 @@ pub enum PublishedMigration {
 }
 
 pub fn publish_staged_and_retire(
-    stock: &Inventory,
+    stock: &StockInventory,
     native: &Inventory,
     version: &str,
 ) -> Result<PublishedMigration, RegistrationError> {
-    if !supported_target(version) {
+    if !stock.version().allows_target(version) {
         return Err(RegistrationError::UnexpectedRegistration);
     }
     let programs = known_programs_folder()?;
-    let key = open_stock(&programs, KEY_QUERY_VALUE | KEY_SET_VALUE)?;
+    let key = open_stock(&programs, stock.version(), KEY_QUERY_VALUE | KEY_SET_VALUE)?;
     let install = programs.join(DEFAULT_FOLDER);
     let uninstaller = install.join("Uninstall Rel.AI MCP.exe");
     let mut icon = install.join("Rel.AI MCP.exe").into_os_string();
@@ -274,25 +285,39 @@ pub fn publish_staged_and_retire(
         .map(|(name, _)| key.read(name))
         .collect::<Result<Vec<_>, _>>()?;
     let mut restore_failed = false;
-    let result = activate_staged(&programs, stock, native, || {
-        // A concurrent operation that changed this record is not ours to overwrite.
-        for ((name, _), original) in fields.iter().zip(&before) {
-            if key.read(name).map_err(|_| ())?.as_ref() != original.as_ref() {
-                return Err(());
-            }
-        }
-        for (i, (name, value)) in fields.iter().enumerate() {
-            if key.write(name, Some(value)).is_err() {
-                for j in (0..i).rev() {
-                    if key.write(fields[j].0, before[j].as_ref()).is_err() {
-                        restore_failed = true;
-                    }
-                }
-                return Err(());
-            }
+    let check_latest_stock = || {
+        if stock.version() == StockVersion::V1_3_0 {
+            open_stock(&programs, stock.version(), KEY_QUERY_VALUE).map_err(|_| ())?;
         }
         Ok(())
-    });
+    };
+    let result = activate_staged(
+        &programs,
+        stock.ownership(),
+        native,
+        check_latest_stock,
+        || {
+            // A concurrent operation that appeared during the swap is not ours.
+            check_latest_stock()?;
+            // A concurrent operation that changed this record is not ours to overwrite.
+            for ((name, _), original) in fields.iter().zip(&before) {
+                if key.read(name).map_err(|_| ())?.as_ref() != original.as_ref() {
+                    return Err(());
+                }
+            }
+            for (i, (name, value)) in fields.iter().enumerate() {
+                if key.write(name, Some(value)).is_err() {
+                    for j in (0..i).rev() {
+                        if key.write(fields[j].0, before[j].as_ref()).is_err() {
+                            restore_failed = true;
+                        }
+                    }
+                    return Err(());
+                }
+            }
+            Ok(())
+        },
+    );
     if restore_failed {
         return Err(RegistrationError::RestoreWasIncomplete);
     }
@@ -306,21 +331,22 @@ pub fn publish_staged_and_retire(
     {
         return Ok(PublishedMigration::RegistrationChangedBeforeCleanup);
     }
-    Ok(match retire_verified_stock(&programs, stock, native) {
-        Ok(()) => PublishedMigration::StockRemoved,
-        Err(error) => PublishedMigration::StockCleanupIncomplete(error),
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn native_version_is_bounded_and_newer_than_stock() {
-        for denied in ["1.2.0", "1.1.9", "1.3", "1.2.0-rc1", "1.2.65536", "01.3.0"] {
-            assert!(!supported_target(denied));
+    if stock.version() == StockVersion::V1_3_0 {
+        let live_ok = require_no_machine_registration().is_ok()
+            && [KEY_WOW64_32KEY, KEY_WOW64_64KEY].into_iter().all(|view| {
+                open_compat(&install, view).is_ok()
+                    && matches!(Key::open(HKEY_CURRENT_USER, UNINSTALL, KEY_QUERY_VALUE | view),
+                        Ok(Some(key)) if fields.iter().all(|(name, value)|
+                            matches!(key.read(name), Ok(Some(current)) if &current == value)))
+            });
+        if !live_ok {
+            return Ok(PublishedMigration::RegistrationChangedBeforeCleanup);
         }
-        assert!(supported_target("1.2.1"));
-        assert!(supported_target("1.3.0"));
     }
+    Ok(
+        match retire_verified_stock(&programs, stock.ownership(), native) {
+            Ok(()) => PublishedMigration::StockRemoved,
+            Err(error) => PublishedMigration::StockCleanupIncomplete(error),
+        },
+    )
 }

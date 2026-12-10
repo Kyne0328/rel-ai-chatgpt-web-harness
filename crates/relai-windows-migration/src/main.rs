@@ -19,18 +19,38 @@ fn main() -> std::process::ExitCode {
         match args.as_slice() {
             [stock] => {
                 let receipt = admitted(stock)?;
-                let programs = registration::check_current_user().map_err(|e| format!("{e:?}"))?;
-                verify_tree(&programs.join(activate::DEFAULT_FOLDER), &receipt)
-                    .map_err(|e| format!("{e:?}"))?;
-                Ok(
-                    "RELAI_WINDOWS_STOCK_OWNERSHIP_VERIFIED=version=1.2.0 files=12896 directories=2436",
+                let programs =
+                    registration::check_current_user(&receipt).map_err(|e| format!("{e:?}"))?;
+                verify_tree(
+                    &programs.join(activate::DEFAULT_FOLDER),
+                    receipt.ownership(),
                 )
+                .map_err(|e| format!("{e:?}"))?;
+                Ok(match receipt.version() {
+                    relai_windows_migration::StockVersion::V1_2_0 => {
+                        "RELAI_WINDOWS_STOCK_OWNERSHIP_VERIFIED=version=1.2.0 files=12896 directories=2436"
+                    }
+                    relai_windows_migration::StockVersion::V1_3_0 => {
+                        "RELAI_WINDOWS_STOCK_OWNERSHIP_VERIFIED=version=1.3.0 files=12289 directories=2310"
+                    }
+                })
             }
-            [action, stock] if action == "reserve-stage" => {
-                activate::require_desktop_closed().map_err(|e| format!("{e:?}"))?;
+            [action, stock, version] if action == "reserve-stage" => {
                 let receipt = admitted(stock)?;
-                let programs = registration::check_current_user().map_err(|e| format!("{e:?}"))?;
-                activate::reserve_stage(&programs, &receipt).map_err(|e| format!("{e:?}"))?;
+                if !version
+                    .to_str()
+                    .is_some_and(|version| receipt.version().allows_target(version))
+                {
+                    return Err(
+                        "target version is not newer than its verified stock predecessor"
+                            .to_owned(),
+                    );
+                }
+                activate::require_desktop_closed().map_err(|e| format!("{e:?}"))?;
+                let programs =
+                    registration::check_current_user(&receipt).map_err(|e| format!("{e:?}"))?;
+                activate::reserve_stage(&programs, receipt.ownership())
+                    .map_err(|e| format!("{e:?}"))?;
                 Ok("RELAI_WINDOWS_NATIVE_STAGE_RESERVED")
             }
             [action, stock, native, digest, version] if action == "publish-installed" => {

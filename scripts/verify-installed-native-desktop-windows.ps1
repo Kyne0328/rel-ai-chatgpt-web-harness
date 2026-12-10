@@ -6,7 +6,9 @@ param(
     [switch] $ReleaseInput,
     [string] $VerifiedResourceStage,
     [string] $MigrationHelper,
-    [string] $MigrationInventory
+    [string] $MigrationInventory,
+    [string] $CurrentStockInventory,
+    [ValidateSet('1.2.0', '1.3.0')][string] $StockReleaseTag = '1.2.0'
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -16,6 +18,10 @@ if (($upgrade -and -not $ReleaseInput) -or
     ($ReleaseInput -and $Mode -notin @('Package', 'InstalledUpgrade')) -or
     (($MigrationHelper -or $MigrationInventory) -and (-not $migration -or -not $ReleaseInput -or $Mode -ne 'Package'))) {
     throw 'Only the stock-identity Windows package may carry a migration helper and inventory.'
+}
+if (($CurrentStockInventory -and (-not $ReleaseInput -or -not $migration -or $Mode -ne 'Package')) -or
+    ($StockReleaseTag -cne '1.2.0' -and -not $upgrade)) {
+    throw 'Current stock evidence is limited to the package archive and installed migration proof.'
 }
 if ($VerifiedResourceStage -and (-not $ReleaseInput -or $Mode -ne 'Package')) {
     throw "Only release-input packaging may reuse the same job's verified resource stage."
@@ -61,6 +67,14 @@ function Assert-CleanX64Binary([string] $Path) {
     $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($Path))
     if ($text -match 'REL_AI_DESKTOP_SMOKE_HOME|RELAI_NATIVE_DESKTOP_SMOKE_READY|relai-native-smoke:') {
         throw 'Refusing to package an instrumented smoke executable.'
+    }
+}
+
+function Assert-ExecutableProductVersion([string] $Path, [string] $Expected) {
+    $item = [Diagnostics.FileVersionInfo]::GetVersionInfo($Path)
+    $number = '{0}.{1}.{2}.{3}' -f $item.ProductMajorPart, $item.ProductMinorPart, $item.ProductBuildPart, $item.ProductPrivatePart
+    if ($number -cne "$Expected.0") {
+        throw "Executable PE product version does not match the analyzed source version $Expected."
     }
 }
 
@@ -364,6 +378,9 @@ function Assert-InstalledNativeService([int] $ParentId, [string] $NodePath, [str
     if ($health.Status -ne 200 -or $healthJson.auth -ne 'bearer') {
         throw 'The app-owned installed service did not report bearer-authenticated health.'
     }
+    if ($StockReleaseTag -ceq '1.3.0' -and $healthJson.version -cne $version) {
+        throw 'The installed app-owned HTTP runtime did not report the exact newer source version.'
+    }
     $discovery = @{
         jsonrpc = '2.0'
         id = 1
@@ -522,6 +539,19 @@ if ($ReleaseInput) {
     $installer = Join-Path $Work "Rel.AI-MCP-Setup-$version.exe"
 }
 
+$currentStockInventorySha = $null
+if ($CurrentStockInventory -or $StockReleaseTag -ceq '1.3.0') {
+    if ([version]$version -le [version]'1.3.0') {
+        throw 'A native replacement for published Electron 1.3.0 must have a strictly newer canonical version.'
+    }
+    Assert-ExecutableProductVersion $Binary $version
+    $currentManifest = Get-Content -LiteralPath (Join-Path $root 'vendor/windows-stock/electron-1.3.0-inventory-manifest.json') -Raw | ConvertFrom-Json
+    $currentStockInventorySha = $currentManifest.inventory.jsonSha256
+    if ($currentStockInventorySha -cne 'e22524ff7a0c64b6f80bfddd04a9210f4f9ce0b7677669561e07fd4d114693e1') {
+        throw 'Current stock inventory does not match the first-party audited receipt.'
+    }
+}
+
 function Convert-ToNsisPath([string] $Relative) {
     ($Relative -replace '/', '\').Replace('$', '$$').Replace('"', '$\"')
 }
@@ -647,6 +677,16 @@ if ($Mode -eq 'Package') {
         $migrationMembers['$PLUGINSDIR\relai-windows-migration.exe'] = $MigrationHelper
         $migrationMembers['$PLUGINSDIR\relai-stock-inventory.json'] = $MigrationInventory
         $migrationMembers['$PLUGINSDIR\relai-native-inventory.json'] = $nativeReceipt
+        if ($CurrentStockInventory) {
+            $current = Get-Item -LiteralPath $CurrentStockInventory -Force
+            if ($current.PSIsContainer -or ($current.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                $current.Length -ne $currentManifest.inventory.jsonBytes -or
+                (Get-Sha $current.FullName) -cne $currentStockInventorySha) {
+                throw 'Current stock inventory failed the pinned exact-file check.'
+            }
+            $migrationMembers['$PLUGINSDIR\relai-stock-current-inventory.json'] = $current.FullName
+            $arguments += "/DRELAI_MIGRATION_CURRENT_INVENTORY=$($current.FullName)"
+        }
         $arguments += @('/DRELAI_MIGRATION_HELPER', "/DRELAI_MIGRATION_HELPER_BINARY=$MigrationHelper",
                        "/DRELAI_MIGRATION_INVENTORY=$MigrationInventory", "/DRELAI_MIGRATION_UNINSTALLER=$packagedUninstaller",
                        "/DRELAI_NATIVE_INVENTORY=$nativeReceipt", "/DRELAI_NATIVE_INVENTORY_SHA256=$receiptHash")
@@ -655,6 +695,7 @@ if ($Mode -eq 'Package') {
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $installer -PathType Leaf)) {
         throw 'NSIS did not produce the branch-only installer.'
     }
+    if ($CurrentStockInventory) { Assert-ExecutableProductVersion $installer $version }
     $zip = Join-Path $env:ProgramFiles '7-Zip/7z.exe'
     $listing = & $zip 'l' '-slt' '--' $installer
     if ($LASTEXITCODE -ne 0 -or -not ($listing -match '^Type = Nsis$')) {
@@ -709,6 +750,9 @@ if ($Mode -eq 'Package') {
     if ($migration) {
         $uninstallerHash = Get-Sha $packagedUninstaller
         [IO.File]::WriteAllText((Join-Path $Work 'migration-archive-verified'), $uninstallerHash)
+        if ($CurrentStockInventory) {
+            [IO.File]::WriteAllText((Join-Path $Work 'migration-current-archive-verified'), $currentStockInventorySha)
+        }
         Write-Host "RELAI_WINDOWS_MIGRATION_INSTALLER_ARCHIVE_VERIFIED=version=$version inventory=exact helper=exact"
     } elseif ($ReleaseInput) {
         Write-Host "RELAI_WINDOWS_RELEASE_INPUT_VERIFIED=per-user identity=com.relai.mcp version=$version pack-only upgrade=unverified"
@@ -720,10 +764,26 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
     $env:RUNNER_OS -ne 'Windows') {
     throw 'Installed UI testing requires the disposable interactive hosted Windows runner.'
 }
-if ($upgrade -and ($env:GITHUB_REF -cne 'refs/heads/rust-port' -or
-    $env:GITHUB_REPOSITORY -cne 'Kyne0328/rel-ai-chatgpt-web-harness' -or
-    -not (Test-Path -LiteralPath (Join-Path $Work 'migration-archive-verified') -PathType Leaf))) {
-    throw 'In-place upgrade proof requires the verified migration archive on first-party disposable Windows CI.'
+if ($upgrade) {
+    $repo = 'Kyne0328/rel-ai-chatgpt-web-harness'
+    $proofRef = "$repo/.github/workflows/rust-native-desktop-windows-upgrade.yml@refs/heads/rust-port"
+    if ($env:GITHUB_REF -cne 'refs/heads/rust-port' -or $env:GITHUB_REPOSITORY -cne $repo -or
+        $env:GITHUB_WORKFLOW_REF -cne $proofRef -or $env:GITHUB_EVENT_NAME -cnotin @('push', 'workflow_dispatch')) {
+        throw 'In-place upgrade proof requires its exact first-party disposable Windows workflow.'
+    }
+    $proof = Get-Item -LiteralPath (Join-Path $Work 'migration-archive-verified') -Force
+    if ($proof.PSIsContainer -or ($proof.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'The migration archive proof must be a regular file.'
+    }
+    $uninstallerHash = [IO.File]::ReadAllText($proof.FullName)
+    if ($uninstallerHash -cnotmatch '^[0-9a-f]{64}$') { throw 'The migration archive proof is malformed.' }
+}
+if ($StockReleaseTag -ceq '1.3.0') {
+    $proof = Get-Item -LiteralPath (Join-Path $Work 'migration-current-archive-verified') -Force
+    if ($proof.PSIsContainer -or ($proof.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        [IO.File]::ReadAllText($proof.FullName) -cne $currentStockInventorySha) {
+        throw 'The tested release archive is not verified for current Electron 1.3.0.'
+    }
 }
 $recorded = @(Get-Content -LiteralPath (Join-Path $Work 'sha256.txt'))
 if ($recorded.Count -ne 3 -or $recorded[0] -ne (Get-Sha $Binary) -or
@@ -938,12 +998,17 @@ public static class RelaiInstalledWindow {
 }
 '@
 if ($upgrade) {
-    $stockManifest = Get-Content -LiteralPath (Join-Path $root 'vendor/windows-stock/manifest.json') -Raw | ConvertFrom-Json
-    $stockAsset = Join-Path $Work $stockManifest.source.asset
-    $stockUrl = "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/releases/download/$($stockManifest.source.releaseTag)/$($stockManifest.source.asset)"
+    $stockSource = if ($StockReleaseTag -ceq '1.3.0') {
+        Get-Content -LiteralPath (Join-Path $root 'vendor/windows-stock/electron-1.3.0-source.json') -Raw | ConvertFrom-Json
+    } else {
+        (Get-Content -LiteralPath (Join-Path $root 'vendor/windows-stock/manifest.json') -Raw | ConvertFrom-Json).source
+    }
+    if ($stockSource.releaseTag -cne $StockReleaseTag) { throw 'The audited stock archive has the wrong release tag.' }
+    $stockAsset = Join-Path $Work $stockSource.asset
+    $stockUrl = "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/releases/download/$($stockSource.releaseTag)/$($stockSource.asset)"
     Invoke-WebRequest -Uri $stockUrl -OutFile $stockAsset -UseBasicParsing
-    if ((Get-Item -LiteralPath $stockAsset).Length -ne $stockManifest.source.byteLength -or
-        (Get-Sha $stockAsset) -cne $stockManifest.source.sha256) {
+    if ((Get-Item -LiteralPath $stockAsset).Length -ne $stockSource.byteLength -or
+        (Get-Sha $stockAsset) -cne $stockSource.sha256) {
         throw 'The old Windows installer is not the audited release asset.'
     }
     Invoke-InstallerProcess $stockAsset 0 '/S /currentuser'
@@ -952,16 +1017,22 @@ if ($upgrade) {
     }
     $record = Get-ItemProperty -LiteralPath $key
     $location = (Get-ItemProperty -LiteralPath $compatKey).InstallLocation
-    if ($record.DisplayVersion -cne $stockManifest.source.releaseTag -or $location.TrimEnd([char]92) -ine $install -or
+    if ($record.DisplayVersion -cne $stockSource.releaseTag -or $location.TrimEnd([char]92) -ine $install -or
         -not (Test-Path -LiteralPath (Join-Path $install 'resources/app.asar') -PathType Leaf) -or
         (Get-Sha $exactExe) -ceq (Get-Sha $Binary)) {
         throw 'The exact historical per-user stock installation did not land.'
     }
-    Write-Host 'RELAI_WINDOWS_STOCK_INSTALL_PRESENT=version=1.2.0 same-default-location electron-installed'
+    Write-Host "RELAI_WINDOWS_STOCK_INSTALL_PRESENT=version=$StockReleaseTag same-default-location electron-installed"
 }
 # The old installation remains registered and in place for this direct call.
-# Never launch the stock app or invoke the old uninstaller.
-Invoke-InstallerProcess $installer
+# Never launch the stock app or invoke the old uninstaller. Both audited stock
+# versions use the historical Windows updater's exact argument pair.
+$nativeInstallArguments = if ($upgrade) { '--updated /S' } else { '/S' }
+if ($upgrade -and $nativeInstallArguments -cne '--updated /S') {
+    throw 'The stock migration must use the historical silent updater handoff.'
+}
+if ($upgrade) { Write-Host "RELAI_WINDOWS_UPGRADE_HANDOFF=$nativeInstallArguments" }
+Invoke-InstallerProcess $installer 0 $nativeInstallArguments
 $verificationFailure = $null
 try {
     $rootItems = @(Get-ChildItem -LiteralPath $install -Force)
@@ -993,6 +1064,10 @@ try {
             throw "Installed bytes did not match: $($entry.Key)."
         }
     }
+    if ($StockReleaseTag -ceq '1.3.0') {
+        Assert-ExecutableProductVersion $installer $version
+        Assert-ExecutableProductVersion $exactExe $version
+    }
     $exactNode = Join-Path $install 'resources/node-runtime/node.exe'
     $exactEntry = Join-Path $install 'resources/bin/rel-ai-mcp-http.js'
     if (-not (Test-Path -LiteralPath $exactNode -PathType Leaf) -or
@@ -1002,7 +1077,6 @@ try {
     Write-Host "RELAI_WINDOWS_INSTALLED_NODE_RUNTIME=$((Get-Sha $exactNode))"
     Write-Host "RELAI_WINDOWS_INSTALLED_HTTP_ENTRY=$((Get-Sha $exactEntry))"
     if ($upgrade) {
-        $uninstallerHash = [IO.File]::ReadAllText((Join-Path $Work 'migration-archive-verified'))
         if ((Get-Sha (Join-Path $install $uninstallExecutable)) -cne $uninstallerHash) {
             throw 'The installed native uninstaller differs from the compiled, verified package payload.'
         }
@@ -1026,8 +1100,10 @@ try {
         # .NET; keep Windows PowerShell for the independent UI Automation.
         $pwsh = Join-Path $env:ProgramFiles 'PowerShell/7/pwsh.exe'
         $mcpSmoke = Join-Path $PSScriptRoot 'verify-installed-native-mcp-windows.ps1'
+        $releaseVersionCheck = @()
+        if ($StockReleaseTag -ceq '1.3.0') { $releaseVersionCheck = @('-ExpectedReleaseVersion', $version) }
         & $pwsh -NoLogo -NoProfile -NonInteractive -File $mcpSmoke -Exe $exactMcp -Config $config `
-            -Directory $mcpCwd -GrantedFile $grantedFile -DecoyFile $decoyFile -WorkspaceAlias $workspaceAlias
+            -Directory $mcpCwd -GrantedFile $grantedFile -DecoyFile $decoyFile -WorkspaceAlias $workspaceAlias @releaseVersionCheck
         if ($LASTEXITCODE -ne 0) { throw "Installed MCP pipe check exited $LASTEXITCODE." }
     } catch {
         # A failed sidecar assertion must not hide the independent installed UI result.
@@ -1127,7 +1203,11 @@ try {
     }
     if ($null -ne $mcpFailure) { throw $mcpFailure }
     if ($upgrade) {
-        Write-Host 'RELAI_WINDOWS_IN_PLACE_UPGRADE=1.2.0-to-native same-per-user-identity stock-electron-removed no-recovery-tree authorized-mcp profile-unchanged'
+        if ((Get-Sha $installer) -cne $recorded[2]) { throw 'The installer bytes changed during upgrade proof.' }
+        if ($StockReleaseTag -ceq '1.3.0') {
+            Write-Host "RELAI_WINDOWS_INSTALLED_NEWER_VERSION=$version installer=$($recorded[2]) desktop=$($recorded[0]) mcp=$($recorded[1]) exact-registration owned-http released-stdio"
+        }
+        Write-Host "RELAI_WINDOWS_IN_PLACE_UPGRADE=${StockReleaseTag}-to-native same-per-user-identity stock-electron-removed no-recovery-tree authorized-mcp profile-unchanged"
     }
 } catch {
     # Still prove normal cleanup; any prior installed check stays a CI failure.

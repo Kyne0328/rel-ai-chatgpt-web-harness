@@ -1,5 +1,5 @@
 ; Native x64 payload. Release-input mode uses the historical default per-user
-; identity. Only the migration build accepts the verified stock 1.2.0 install.
+; identity. Only the migration build accepts an exact, verified stock install.
 ; No mode elevates,
 ; signs, contacts the network, or changes updater state. Never recursively
 ; delete anything. The uninstaller pins each exact directory before cleanup.
@@ -35,6 +35,12 @@ RequestExecutionLevel user
     !error "The Windows migration helper is restricted to stock-identity packaging."
   !endif
   Var MigrationMode
+  Var MigrationStockReceipt
+!endif
+!ifdef RELAI_MIGRATION_CURRENT_INVENTORY
+  !ifndef RELAI_MIGRATION_HELPER
+    !error "A current stock receipt requires the migration helper."
+  !endif
 !endif
 Name "${APP_NAME}"
 OutFile "${CANDIDATE_EXE}"
@@ -138,6 +144,15 @@ Function .onInit
         StrCpy $MigrationMode "1"
         Goto done
       ${EndIf}
+      !ifdef RELAI_MIGRATION_CURRENT_INVENTORY
+        ${If} $0 == "1.3.0"
+          ${VersionCompare} "${APP_VERSION}" "1.3.0" $1
+          StrCmp $1 1 +2
+          Goto already_present
+          StrCpy $MigrationMode "2"
+          Goto done
+        ${EndIf}
+      !endif
     !endif
     ReadRegStr $0 HKCU "${INSTALL_KEY}" "InstallLocation"
     StrCmp $0 "" +2
@@ -172,20 +187,31 @@ Section "Native dashboard"
   WriteUninstaller "${RELAI_UNINSTALLER_OUTPUT}"
 !else
   !ifdef RELAI_MIGRATION_HELPER
-    ${If} $MigrationMode == "1"
+    ${If} $MigrationMode != "0"
       InitPluginsDir
       SetOutPath "$PLUGINSDIR"
       File "/oname=relai-windows-migration.exe" "${RELAI_MIGRATION_HELPER_BINARY}"
-      File "/oname=relai-stock-inventory.json" "${RELAI_MIGRATION_INVENTORY}"
+      ${If} $MigrationMode == "1"
+        File "/oname=relai-stock-inventory.json" "${RELAI_MIGRATION_INVENTORY}"
+        StrCpy $MigrationStockReceipt "$PLUGINSDIR\relai-stock-inventory.json"
+      !ifdef RELAI_MIGRATION_CURRENT_INVENTORY
+      ${ElseIf} $MigrationMode == "2"
+        File "/oname=relai-stock-current-inventory.json" "${RELAI_MIGRATION_CURRENT_INVENTORY}"
+        StrCpy $MigrationStockReceipt "$PLUGINSDIR\relai-stock-current-inventory.json"
+      !endif
+      ${EndIf}
       File "/oname=relai-native-inventory.json" "${RELAI_NATIVE_INVENTORY}"
       ClearErrors
-      ExecWait '"$PLUGINSDIR\relai-windows-migration.exe" reserve-stage "$PLUGINSDIR\relai-stock-inventory.json"' $0
+      ExecWait '"$PLUGINSDIR\relai-windows-migration.exe" reserve-stage "$MigrationStockReceipt" "${APP_VERSION}"' $0
       ${If} ${Errors}
       ${OrIf} $0 != 0
         SetErrorLevel 11
         Abort "The original installation is not eligible for native replacement, or an existing staging directory was retained."
       ${EndIf}
       StrCpy $INSTDIR "$LOCALAPPDATA\Programs\Rel.AI MCP.native-stage"
+      ; Keep the verified stage root open without delete-sharing while NSIS
+      ; writes payload files. The helper reopens and validates it after close.
+      !insertmacro PinUninstallDirectory "$INSTDIR" "$R6"
     ${EndIf}
   !endif
   SetOutPath "$INSTDIR"
@@ -201,11 +227,17 @@ Section "Native dashboard"
   SetOutPath "$INSTDIR"
   !ifdef RELAI_MIGRATION_HELPER
     File "/oname=${UNINSTALL_EXE}" "${RELAI_MIGRATION_UNINSTALLER}"
-    ${If} $MigrationMode == "1"
-      ; Release the installer working directory before renaming the stage.
+    ${If} $MigrationMode != "0"
+      ; Release both the working directory and held stage root immediately
+      ; before the helper pins and verifies the exact staged tree.
       SetOutPath "$PLUGINSDIR"
+      System::Call 'kernel32::CloseHandle(p $R6) i .r0'
+      ${If} $0 = 0
+        SetErrorLevel 12
+        Abort "The verified native stage could not be released for activation."
+      ${EndIf}
       ClearErrors
-      ExecWait '"$PLUGINSDIR\relai-windows-migration.exe" publish-installed "$PLUGINSDIR\relai-stock-inventory.json" "$PLUGINSDIR\relai-native-inventory.json" "${RELAI_NATIVE_INVENTORY_SHA256}" "${APP_VERSION}"' $0
+      ExecWait '"$PLUGINSDIR\relai-windows-migration.exe" publish-installed "$MigrationStockReceipt" "$PLUGINSDIR\relai-native-inventory.json" "${RELAI_NATIVE_INVENTORY_SHA256}" "${APP_VERSION}"' $0
       ${If} ${Errors}
         SetErrorLevel 12
         Abort "The native activation helper could not run."

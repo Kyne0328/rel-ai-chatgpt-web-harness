@@ -23,6 +23,7 @@ pub enum ActivationError {
     Receipt(CheckError),
     RecoveryAlreadyExists,
     DirectoryOperation(io::Error),
+    RegistrationChangedBeforeActivation,
     RestoredAfterCommitFailure,
     /// The trees are retained. Do not delete either location automatically.
     RecoveryRequired(io::Error),
@@ -166,6 +167,7 @@ pub fn activate_staged(
     programs: &Path,
     stock: &Inventory,
     native: &Inventory,
+    check_registration: impl FnOnce() -> Result<(), ()>,
     publish_registration: impl FnOnce() -> Result<(), ()>,
 ) -> Result<(), ActivationError> {
     fixed_programs_folder(programs)?;
@@ -182,6 +184,7 @@ pub fn activate_staged(
     let new = open_source(&stage)?;
     verify_pinned_tree(&canonical, stock, Vec::new())?;
     verify_pinned_tree(&stage, native, Vec::new())?;
+    check_registration().map_err(|_| ActivationError::RegistrationChangedBeforeActivation)?;
     rename_no_replace(&old, &backup)?;
     if let Err(error) = rename_no_replace(&new, &canonical) {
         rename_no_replace(&old, &canonical).map_err(ActivationError::RecoveryRequired)?;
@@ -204,7 +207,7 @@ mod tests {
     fn receipt(data: &[u8]) -> Inventory {
         crate::parse(format!(r#"{{"schemaVersion":1,"directories":[],"files":[{{"path":"fixture.txt","size":{},"sha256":"{:x}"}}]}}"#, data.len(), Sha256::digest(data)).as_bytes()).unwrap()
     }
-    fn exercise(publish: bool) {
+    fn exercise(preflight: bool, publish: bool) {
         let fixture = Fixture::new();
         let parent = fixture.0.join("Programs");
         let old = parent.join(DEFAULT_FOLDER);
@@ -215,9 +218,13 @@ mod tests {
         fs::create_dir(&new).unwrap();
         fs::write(old.join("fixture.txt"), b"stock").unwrap();
         fs::write(new.join("fixture.txt"), b"native").unwrap();
-        let result = activate_staged(&parent, &receipt(b"stock"), &receipt(b"native"), || {
-            if publish { Ok(()) } else { Err(()) }
-        });
+        let result = activate_staged(
+            &parent,
+            &receipt(b"stock"),
+            &receipt(b"native"),
+            || if preflight { Ok(()) } else { Err(()) },
+            || if publish { Ok(()) } else { Err(()) },
+        );
         let old_contents = fs::read(old.join("fixture.txt")).unwrap();
         let backup_contents = fs::read(backup.join("fixture.txt")).ok();
         let stage_contents = fs::read(new.join("fixture.txt")).ok();
@@ -226,7 +233,18 @@ mod tests {
             let _ = fs::remove_dir(child);
         }
         fs::remove_dir(parent).unwrap();
-        if publish {
+        if !preflight {
+            assert!(
+                matches!(
+                    result,
+                    Err(ActivationError::RegistrationChangedBeforeActivation)
+                ),
+                "{result:?}"
+            );
+            assert_eq!(old_contents, b"stock");
+            assert_eq!(stage_contents.as_deref(), Some(&b"native"[..]));
+            assert!(backup_contents.is_none());
+        } else if publish {
             assert!(result.is_ok(), "{result:?}");
             assert_eq!(old_contents, b"native");
             assert_eq!(backup_contents.as_deref(), Some(&b"stock"[..]));
@@ -243,10 +261,60 @@ mod tests {
     }
     #[test]
     fn activates_and_retains_stock_recovery() {
-        exercise(true);
+        exercise(true, true);
     }
     #[test]
     fn restores_stock_if_registration_does_not_publish() {
-        exercise(false);
+        exercise(true, false);
+    }
+    #[test]
+    fn leaves_both_trees_in_place_if_registration_changes_before_activation() {
+        exercise(false, true);
+    }
+
+    #[test]
+    fn blocked_rollback_keeps_the_original_recovery_and_the_unowned_blocker() {
+        let fixture = Fixture::new();
+        let parent = fixture.0.join("Programs");
+        let live = parent.join(DEFAULT_FOLDER);
+        let stage = parent.join(STAGE_FOLDER);
+        let backup = parent.join(RECOVERY_FOLDER);
+        fs::create_dir(&parent).unwrap();
+        fs::create_dir(&live).unwrap();
+        fs::create_dir(&stage).unwrap();
+        fs::write(live.join("fixture.txt"), b"stock").unwrap();
+        fs::write(stage.join("fixture.txt"), b"native").unwrap();
+        let result = activate_staged(
+            &parent,
+            &receipt(b"stock"),
+            &receipt(b"native"),
+            || Ok(()),
+            || {
+                // A different process occupied the original stage name after
+                // the swap. The rollback must not replace or remove it.
+                fs::create_dir(&stage).unwrap();
+                fs::write(stage.join("blocker.txt"), b"unowned").unwrap();
+                Err(())
+            },
+        );
+        let preserved = fs::read(backup.join("fixture.txt")).unwrap();
+        let native = fs::read(live.join("fixture.txt")).unwrap();
+        let sentinel = fs::read(stage.join("blocker.txt")).unwrap();
+        for (directory, file) in [
+            (&live, "fixture.txt"),
+            (&backup, "fixture.txt"),
+            (&stage, "blocker.txt"),
+        ] {
+            fs::remove_file(directory.join(file)).unwrap();
+            fs::remove_dir(directory).unwrap();
+        }
+        fs::remove_dir(parent).unwrap();
+        assert!(
+            matches!(result, Err(ActivationError::RecoveryRequired(_))),
+            "{result:?}"
+        );
+        assert_eq!(preserved, b"stock");
+        assert_eq!(native, b"native");
+        assert_eq!(sentinel, b"unowned");
     }
 }

@@ -6,10 +6,73 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const STOCK_FORMAT_BYTES: usize = 2_947_031;
-const STOCK_SHA: &str = "c07c671720ae07946f6e9cf2b6281032598bf10c3471fd19b46d977011988c2e";
-const STOCK_FILE_COUNT: usize = 12_896;
-const STOCK_DIR_COUNT: usize = 2_436;
+struct StockPin {
+    version: StockVersion,
+    schema: u32,
+    bytes: usize,
+    sha256: &'static str,
+    files: usize,
+    directories: usize,
+}
+
+const STOCK_PINS: [StockPin; 2] = [
+    StockPin {
+        version: StockVersion::V1_2_0,
+        schema: 1,
+        bytes: 2_947_031,
+        sha256: "c07c671720ae07946f6e9cf2b6281032598bf10c3471fd19b46d977011988c2e",
+        files: 12_896,
+        directories: 2_436,
+    },
+    StockPin {
+        version: StockVersion::V1_3_0,
+        schema: 2,
+        bytes: 2_795_803,
+        sha256: "e22524ff7a0c64b6f80bfddd04a9210f4f9ce0b7677669561e07fd4d114693e1",
+        files: 12_289,
+        directories: 2_310,
+    },
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StockVersion {
+    V1_2_0,
+    V1_3_0,
+}
+
+impl StockVersion {
+    pub fn version_text(self) -> &'static str {
+        match self {
+            Self::V1_2_0 => "1.2.0",
+            Self::V1_3_0 => "1.3.0",
+        }
+    }
+
+    pub fn allows_target(self, version: &str) -> bool {
+        let minimum = match self {
+            Self::V1_2_0 => [1, 2, 0],
+            Self::V1_3_0 => [1, 3, 0],
+        };
+        let mut values = [0; 3];
+        let mut parts = version.split('.');
+        for value in &mut values {
+            let Some(part) = parts.next() else {
+                return false;
+            };
+            if part.is_empty()
+                || !part.bytes().all(|b| b.is_ascii_digit())
+                || (part.len() > 1 && part.starts_with('0'))
+            {
+                return false;
+            }
+            let Ok(n) = part.parse::<u16>() else {
+                return false;
+            };
+            *value = n;
+        }
+        parts.next().is_none() && values > minimum
+    }
+}
 const REPARSE_POINT: u32 = 0x400;
 
 #[derive(Debug)]
@@ -53,23 +116,44 @@ pub struct Inventory {
     files: BTreeMap<String, (u64, String)>,
 }
 
-pub fn read_stock_inventory(path: &Path) -> Result<Inventory, CheckError> {
+/// The predecessor identity comes only from a pinned byte digest, not from a
+/// registry value, a caller version, or an inventory's self-description.
+pub struct StockInventory {
+    version: StockVersion,
+    ownership: Inventory,
+}
+
+impl StockInventory {
+    pub fn version(&self) -> StockVersion {
+        self.version
+    }
+
+    pub fn ownership(&self) -> &Inventory {
+        &self.ownership
+    }
+}
+
+pub fn read_stock_inventory(path: &Path) -> Result<StockInventory, CheckError> {
     use std::io::Read;
     let file = open_file_no_reparse(path)?;
-    if file.metadata()?.len() != STOCK_FORMAT_BYTES as u64 {
+    let size = file.metadata()?.len();
+    let pin = STOCK_PINS
+        .iter()
+        .find(|pin| pin.bytes as u64 == size)
+        .ok_or(CheckError::InvalidInventory)?;
+    let mut raw = Vec::with_capacity(pin.bytes);
+    file.take((pin.bytes + 1) as u64).read_to_end(&mut raw)?;
+    if raw.len() != pin.bytes || format!("{:x}", Sha256::digest(&raw)) != pin.sha256 {
         return Err(CheckError::InvalidInventory);
     }
-    let mut raw = Vec::with_capacity(STOCK_FORMAT_BYTES);
-    file.take((STOCK_FORMAT_BYTES + 1) as u64)
-        .read_to_end(&mut raw)?;
-    if raw.len() != STOCK_FORMAT_BYTES || format!("{:x}", Sha256::digest(&raw)) != STOCK_SHA {
+    let ownership = parse_schema(&raw, pin.schema)?;
+    if ownership.files.len() != pin.files || ownership.directories.len() != pin.directories {
         return Err(CheckError::InvalidInventory);
     }
-    let inventory = parse(&raw)?;
-    if inventory.files.len() != STOCK_FILE_COUNT || inventory.directories.len() != STOCK_DIR_COUNT {
-        return Err(CheckError::InvalidInventory);
-    }
-    Ok(inventory)
+    Ok(StockInventory {
+        version: pin.version,
+        ownership,
+    })
 }
 
 /// A build-time digest from the native installer authenticates this receipt.
@@ -138,9 +222,14 @@ fn path_key(text: &str) -> Option<String> {
     Some(text.to_ascii_lowercase())
 }
 
+#[cfg(any(windows, test))]
 fn parse(raw: &[u8]) -> Result<Inventory, CheckError> {
+    parse_schema(raw, 1)
+}
+
+fn parse_schema(raw: &[u8], schema: u32) -> Result<Inventory, CheckError> {
     let data: Wire = serde_json::from_slice(raw).map_err(|_| CheckError::InvalidInventory)?;
-    if data.schema_version != 1 {
+    if data.schema_version != schema {
         return Err(CheckError::InvalidInventory);
     }
     let mut directories = BTreeSet::new();
@@ -365,6 +454,43 @@ mod tests {
             Err(CheckError::UnknownMember)
         ));
         assert_eq!(fs::read(root.0.join("extra")).unwrap(), b"leave me");
+    }
+
+    #[test]
+    fn predecessor_requires_a_strictly_newer_bounded_target() {
+        for denied in ["1.2.0", "1.1.9", "1.3", "1.2.0-rc1", "1.2.65536", "01.3.0"] {
+            assert!(!StockVersion::V1_2_0.allows_target(denied));
+        }
+        assert!(StockVersion::V1_2_0.allows_target("1.2.1"));
+        assert!(StockVersion::V1_2_0.allows_target("1.3.0"));
+        assert!(!StockVersion::V1_3_0.allows_target("1.3.0"));
+        assert!(StockVersion::V1_3_0.allows_target("1.3.1"));
+        assert!(StockVersion::V1_3_0.allows_target("1.10.0"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn redirected_content_refuses_the_entire_closed_tree() {
+        let root = Fixture::new();
+        let outside = Fixture::new();
+        let content = outside.0.join("extra");
+        fs::write(&content, b"abc").unwrap();
+        fs::create_dir(root.0.join("payload")).unwrap();
+        let link = root.0.join("payload/item.txt");
+        std::os::unix::fs::symlink(&content, &link).unwrap();
+        let json = serde_json::json!({
+            "schemaVersion": 2,
+            "directories": ["payload"],
+            "files": [{"path": "payload/item.txt", "size": 3, "sha256": format!("{:x}", Sha256::digest(b"abc"))}],
+        })
+        .to_string();
+        let receipt = parse_schema(json.as_bytes(), 2).unwrap();
+        assert!(matches!(
+            verify_tree(&root.0, &receipt),
+            Err(CheckError::InvalidLayout)
+        ));
+        assert_eq!(fs::read(&content).unwrap(), b"abc");
+        fs::remove_file(&link).unwrap();
     }
 
     #[test]

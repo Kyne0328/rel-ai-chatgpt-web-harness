@@ -7,6 +7,13 @@ on:
     paths:
       - '.github/workflows/rust-native-desktop-windows-upgrade.yml'
       - 'crates/relai-windows-migration/**'
+      - 'crates/relai-mcp/build.rs'
+      - 'crates/relai-mcp/src/wire.rs'
+      - 'release-manifest.json'
+      - 'scripts/release-bump.mjs'
+      - 'scripts/release-surfaces.mjs'
+      - 'scripts/verify-installed-native-mcp-windows.ps1'
+      - 'test/windows-stock-current-inventory-contract-unit.mjs'
       - 'crates/relai-desktop/packaging/windows/**'
       - 'scripts/verify-installed-native-desktop-windows.ps1'
       - 'scripts/materialize-windows-stock-inventory.mjs'
@@ -19,8 +26,13 @@ permissions:
 jobs:
   native-stock-upgrade:
     if: github.ref == 'refs/heads/rust-port' && github.repository == 'Kyne0328/rel-ai-chatgpt-web-harness'
+    name: Stock ${{ matrix.stock_tag }} native upgrade test (not a release)
     runs-on: windows-2025
     timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        stock_tag: ['1.2.0', '1.3.0']
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -30,17 +42,70 @@ jobs:
           node-version-file: .node-version
           cache: npm
       - uses: ./.github/actions/work-history-toolchain
+      - name: Verify stock custody, historical handoff and verifier syntax
+        shell: pwsh
+        run: |
+          foreach ($path in @('scripts/verify-installed-native-desktop-windows.ps1', 'scripts/verify-installed-native-mcp-windows.ps1')) {
+            $tokens = $null
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $path).Path, [ref]$tokens, [ref]$errors)
+            if ($errors.Count -ne 0) { throw ($errors | Out-String) }
+          }
+          node test/windows-stock-current-inventory-contract-unit.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Install the pinned NSIS compiler
         shell: pwsh
         run: |
           choco install nsis --version=3.13.0 --yes --no-progress --require-checksums
           exit $LASTEXITCODE
-      - name: Build the normal native desktop and stock migration helper
+      - name: Install the pinned build dependencies
         shell: bash
         run: |
           set -euo pipefail
           node scripts/ensure-package-manager.mjs
           npm ci --ignore-scripts --no-audit --no-fund
+      - name: Prepare a disposable higher target without changing the repository version
+        if: matrix.stock_tag == '1.3.0'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $repo = 'Kyne0328/rel-ai-chatgpt-web-harness'
+          if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+              $env:RUNNER_OS -cne 'Windows' -or $env:GITHUB_REPOSITORY -cne $repo -or
+              $env:GITHUB_REF -cne 'refs/heads/rust-port' -or
+              $env:GITHUB_WORKFLOW_REF -cne "$repo/.github/workflows/rust-native-desktop-windows-upgrade.yml@refs/heads/rust-port" -or
+              $env:GITHUB_EVENT_NAME -cnotin @('push', 'workflow_dispatch')) {
+            throw 'The higher-version fixture only runs in this first-party disposable Windows job.'
+          }
+          if ((Test-Path Env:REL_AI_RELEASE_ROOT) -or (Test-Path Env:TAURI_CONFIG)) {
+            throw 'A release-root or Tauri configuration override is not permitted.'
+          }
+          $head = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { throw 'The fixture requires its exact source commit.' }
+          $existing = @(git status --porcelain)
+          if ($LASTEXITCODE -ne 0 -or $existing.Count -ne 0) { throw 'The source checkout must be clean before the test-only version change.' }
+          $target = '1.3.65535'
+          node scripts/release-bump.mjs $target --date 2000-01-01 --headline 'Disposable Windows upgrade proof, not a release' --note 'Test-only higher version for Windows installer verification'
+          if ($LASTEXITCODE -ne 0) { throw 'The canonical fixture version surfaces did not validate.' }
+          $allowed = @(
+            'CHANGELOG.md', 'package.json', 'package-lock.json', 'release-manifest.json',
+            'electron/package.json', 'electron/package-lock.json',
+            'src/contracts/package.json', 'src/core/package.json',
+            'src/repository/intelligence/package.json', 'src/ui/package.json',
+            'crates/relai-desktop/Cargo.toml', 'crates/relai-desktop/Cargo.lock',
+            'crates/relai-desktop/tauri.conf.json'
+          )
+          $changed = @(git diff --name-only)
+          if ($LASTEXITCODE -ne 0 -or (Compare-Object -CaseSensitive ($changed | Sort-Object) ($allowed | Sort-Object))) {
+            throw 'Test-only version preparation touched an unexpected source surface.'
+          }
+          $version = (Get-Content -LiteralPath 'release-manifest.json' -Raw | ConvertFrom-Json).applicationVersion
+          if ($version -cne $target) { throw 'The fixture release manifest does not match its fixed test version.' }
+          Write-Host "RELAI_WINDOWS_UPGRADE_TEST_ONLY_TARGET=$target source=$head not-a-release no-upload"
+      - name: Build the normal native desktop and stock migration helper
+        shell: bash
+        run: |
+          set -euo pipefail
           npm run build:frontend
           node scripts/prepare-native-dashboard.mjs
           npm run build:desktop-runtime
@@ -50,6 +115,8 @@ jobs:
           cargo +1.95.0 build --locked --release --target x86_64-pc-windows-msvc --manifest-path crates/relai-windows-migration/Cargo.toml
       - name: Build and inspect the stock-identity migration installer
         shell: powershell
+        env:
+          RELAI_STOCK_PROOF_TAG: ${{ matrix.stock_tag }}
         run: |
           $target = Join-Path $env:RUNNER_TEMP 'relai-upgrade-target'
           $desktop = Join-Path $target 'release/relai-desktop.exe'
@@ -59,13 +126,22 @@ jobs:
           $work = Join-Path $env:RUNNER_TEMP 'relai-windows-upgrade-proof'
           node scripts/materialize-windows-stock-inventory.mjs $inventory
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & scripts/verify-installed-native-desktop-windows.ps1 -Mode Package -ReleaseInput -Binary $desktop -McpBinary $mcp -Work $work -MigrationHelper $helper -MigrationInventory $inventory
-      - name: Upgrade the real stock install and launch the replacement
+          $currentStock = @{}
+          if ($env:RELAI_STOCK_PROOF_TAG -ceq '1.3.0') {
+            $current = Join-Path $env:RUNNER_TEMP 'relai-verified-stock-1.3.0.json'
+            node scripts/materialize-windows-stock-inventory.mjs $current --stock-release 1.3.0
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $currentStock.CurrentStockInventory = $current
+          }
+          & scripts/verify-installed-native-desktop-windows.ps1 -Mode Package -ReleaseInput -Binary $desktop -McpBinary $mcp -Work $work -MigrationHelper $helper -MigrationInventory $inventory @currentStock
+      - name: Upgrade the real stock install and launch the exact versioned replacement
         shell: powershell
         timeout-minutes: 12
+        env:
+          RELAI_STOCK_PROOF_TAG: ${{ matrix.stock_tag }}
         run: |
           $target = Join-Path $env:RUNNER_TEMP 'relai-upgrade-target'
           $desktop = Join-Path $target 'release/relai-desktop.exe'
           $mcp = Join-Path $target 'x86_64-pc-windows-msvc/release/relai-mcp.exe'
           $work = Join-Path $env:RUNNER_TEMP 'relai-windows-upgrade-proof'
-          & scripts/verify-installed-native-desktop-windows.ps1 -Mode InstalledUpgrade -ReleaseInput -Binary $desktop -McpBinary $mcp -Work $work
+          & scripts/verify-installed-native-desktop-windows.ps1 -Mode InstalledUpgrade -ReleaseInput -Binary $desktop -McpBinary $mcp -Work $work -StockReleaseTag $env:RELAI_STOCK_PROOF_TAG
