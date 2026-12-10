@@ -9,6 +9,7 @@ on:
       - 'scripts/collect-windows-stock-inventory.ps1'
       - 'scripts/materialize-windows-stock-inventory.mjs'
       - 'vendor/windows-stock/**'
+      - 'test/windows-stock-current-inventory-contract-unit.mjs'
       - 'crates/relai-windows-migration/**'
 
 permissions:
@@ -18,18 +19,40 @@ jobs:
   windows-stock-ownership-inventory:
     if: github.ref == 'refs/heads/rust-port' && github.repository == 'Kyne0328/rel-ai-chatgpt-web-harness'
     runs-on: windows-2025
+    name: Observe stock Windows ${{ matrix.stock_tag }}
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - stock_tag: '1.2.0'
+            work_directory: relai-stock-windows-inventory
+          - stock_tag: '1.3.0'
+            work_directory: relai-stock-windows-inventory-1.3.0
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-      - name: Collect the exact pinned stock Electron install closure
-        shell: pwsh
-        run: ./scripts/collect-windows-stock-inventory.ps1
       - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
         with:
           node-version-file: .node-version
-      - name: Admit the installed stock tree with the native ownership check
+      - name: Check the current-stock observation contract before installation
+        if: matrix.stock_tag == '1.3.0'
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'scripts/collect-windows-stock-inventory.ps1').Path, [ref]$tokens, [ref]$errors)
+          if ($errors.Count -ne 0) { throw ($errors | Out-String) }
+          node test/windows-stock-current-inventory-contract-unit.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Collect the exact pinned stock Electron install closure
+        shell: pwsh
+        env:
+          STOCK_TAG: ${{ matrix.stock_tag }}
+        run: ./scripts/collect-windows-stock-inventory.ps1 -ReleaseTag $env:STOCK_TAG
+      - name: Admit the audited 1.2.0 stock tree with the unchanged native ownership check
+        if: matrix.stock_tag == '1.2.0'
         shell: pwsh
         run: |
           rustup toolchain install 1.95.0 --profile minimal --target x86_64-pc-windows-msvc
@@ -46,7 +69,9 @@ jobs:
       - name: Upload only the inventory and digest
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: relai-windows-stock-1.2.0-inventory
-          path: ${{ runner.temp }}/relai-stock-windows-inventory/windows-stock-1.2.0-inventory.json*
+          name: relai-windows-stock-${{ matrix.stock_tag }}-inventory
+          path: |
+            ${{ runner.temp }}/${{ matrix.work_directory }}/windows-stock-${{ matrix.stock_tag }}-inventory.json
+            ${{ runner.temp }}/${{ matrix.work_directory }}/windows-stock-${{ matrix.stock_tag }}-inventory.json.sha256
           if-no-files-found: error
           retention-days: 14
