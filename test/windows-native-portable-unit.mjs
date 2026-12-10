@@ -17,13 +17,17 @@ assert.match(portableScript, /native-portable-zip/,
   'the native portable artifact must carry an explicit package type');
 assert.match(portableScript, /relai-service-runtime\.json/,
   'the native portable artifact must consume the verified service receipt');
+assert.match(portableScript, /\$entryRelative\s*=\s*'Rel\.AI MCP\.exe'/,
+  'the native portable entry must match the canonical Windows producer path');
+assert.doesNotMatch(portableScript, /Rel\. AI MCP\.exe/,
+  'the portable recipe must not use the non-canonical spaced product path');
 assert.match(portableScript, /electronImports/,
   'portable packaging must reject a receipt that does not prove Electron-free resources');
 assert.match(portableScript, /selfContained\s*=\s*\$true/,
   'the native portable manifest must assert self-contained contents');
 assert.match(portableScript, /updater\s*=\s*\$false[\s\S]*legacyUpgrade\s*=\s*\$false/,
   'the native portable artifact must not claim updater or in-place upgrade semantics');
-assert.match(portableScript, /ZipFile\]\:\:CreateFromDirectory/,
+assert.match(portableScript, /ZipFile\]::CreateFromDirectory/,
   'the native portable recipe must produce a real ZIP archive');
 assert.match(portableScript, /Native-Portable-\$Version\.zip/,
   'the native portable recipe must fail closed on a non-distinct archive name');

@@ -20,7 +20,7 @@ $manifestName = 'relai-native-portable.json'
 $readmeName = 'README-PORTABLE.txt'
 $serviceReceiptRelative = 'resources/relai-service-runtime.json'
 $serviceEntryRelative = 'resources/bin/rel-ai-mcp-http.js'
-$entryRelative = 'Rel. AI MCP.exe'
+$entryRelative = 'Rel.AI MCP.exe'
 $mcpRelative = 'mcp/relai-mcp.exe'
 
 function Get-Sha256([string] $Path) {
@@ -151,7 +151,7 @@ function Write-PortableReadme([string] $Path, [string] $Version) {
 Rel.AI MCP native Windows portable archive
 Version: $Version
 
-Extract this complete archive to a writable directory and launch "Rel. AI MCP.exe".
+Extract this complete archive to a writable directory and launch "Rel.AI MCP.exe".
 This archive contains the native Windows desktop executable, MCP executable, pinned
 Node service runtime, and the verified service-resource receipt. It contains no
 Electron runtime, updater metadata, blockmap, legacy installer, profile, or bearer
