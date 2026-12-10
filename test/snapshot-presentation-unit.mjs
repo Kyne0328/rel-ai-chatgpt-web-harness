@@ -82,7 +82,7 @@ try{
   for(const [name,content] of Object.entries(expected))fs.writeFileSync(path.join(workspace,name),content);
   // A sparse 16 MiB synthetic lockfile must not be loaded wholesale. Count
   // the bytes on its exact descriptor, independent of unrelated FS traffic.
-  const large=path.join(workspace,'pnpm-lock.yaml');
+  const large=path.join(fs.realpathSync(workspace),'pnpm-lock.yaml');
   fs.writeFileSync(large,Buffer.from('雪'.repeat(19999)+'😀suffix'));
   fs.truncateSync(large,16*1024*1024);
   const originalOpen=fs.openSync, originalRead=fs.readSync, originalStat=fs.fstatSync;
