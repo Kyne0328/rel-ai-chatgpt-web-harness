@@ -108,8 +108,32 @@ def smoke(executable, root):
     require(answer.returncode == 1 and not answer.stdout
             and b"--fix is not available" in answer.stderr, "Doctor admitted --fix")
     cases.append({"case": "mutation-refused", "exit": 1})
+    if sys.platform == "linux":
+        for command in (["init"], ["setup"], ["state", "import"], ["workspace", "add"]):
+            answer = observe(command)
+            require(answer.returncode == 1 and not answer.stdout
+                    and b"Usage: relai-mcp-config doctor" in answer.stderr,
+                    "Native Doctor admitted a developer configuration command")
+        cases.append({"case": "developer-mutations-refused", "exit": 1})
+        # A saved legacy profile can be inspected in memory, not upgraded.
+        # A valid backup must not be restored for a missing or malformed primary.
+        backup = config.with_suffix(config.suffix + ".bak")
+        backup.write_text(json.dumps(cfg) + "\n", encoding="utf-8")
+        backup.chmod(0o600)
+        original_backup = snapshot(root)[backup.relative_to(root)]
+        config.write_text(json.dumps({**cfg, "version": 6}) + "\n", encoding="utf-8")
+        health_case("legacy-config-with-backup", ["doctor"], 0, ["config_legacy"])
+        config.write_text("not valid JSON: synthetic-private-input\n", encoding="utf-8")
+        malformed = observe(["doctor"])
+        require(malformed.returncode == 1 and not malformed.stdout and
+                malformed.stderr == b"The primary Rel.AI configuration could not be checked.\n",
+                "Malformed primary was recovered or exposed private diagnostics")
+        cases.append({"case": "malformed-primary-with-backup-refused", "exit": 1})
     config.unlink()
     health_case("missing-config", ["doctor"], 2, ["config_missing"])
+    if sys.platform == "linux":
+        require(snapshot(root)[backup.relative_to(root)] == original_backup,
+                "Doctor changed the saved backup during a fixture case")
     return cases
 
 

@@ -10,6 +10,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,6 +28,10 @@ DOC = f"usr/share/doc/{PACKAGE}"
 RESOURCE_ROOT = f"usr/libexec/{PACKAGE}/resources"
 RESOURCE_STAGE_SCRIPT = ROOT / "scripts/stage-node-service-resources.mjs"
 RESOURCE_VERIFY_SCRIPT = ROOT / "scripts/verify-node-service-resources.mjs"
+DOCTOR_COMMAND = "usr/bin/relai-mcp-config"
+DOCTOR_CRATE = ROOT / "crates/relai-config-doctor"
+DOCTOR_BINARY = "relai-mcp-config-doctor"
+DOCTOR_TARGET = "x86_64-unknown-linux-gnu"
 
 # Named runtime packages available on the explicitly supported Ubuntu 24.04
 # candidate target. Check every directly needed ELF library against this map.
@@ -76,7 +81,7 @@ def sha256(file):
         return hashlib.file_digest(body, "sha256").hexdigest()
 
 
-def dependencies(binary, *, desktop):
+def dependencies(binary, *, desktop, headless_role="The canonical stdio executable"):
     header = run("readelf", "-hW", binary)
     require("Advanced Micro Devices X86-64" in header and "ELF64" in header,
             "Linux package expects the native x86-64 ELF executable.")
@@ -89,7 +94,7 @@ def dependencies(binary, *, desktop):
     if desktop:
         require("libwebkit2gtk-4.1.so.0" in required, "Desktop must use the system WebKitGTK.")
     else:
-        require(required <= HEADLESS_LIBS, "The canonical stdio executable must not link a GUI runtime.")
+        require(required <= HEADLESS_LIBS, f"{headless_role} must not link a GUI runtime.")
     # Absence of the separate feature-gated smoke entry, in addition to the
     # workflow building from scratch with only custom-protocol enabled.
     data = binary.read_bytes()
@@ -146,6 +151,31 @@ def stage_service_resources(directory, resource_root):
     require(files and f"{resource_root}/relai-service-runtime.json" in files,
             "Native service resource staging produced no verified receipt.")
     return files
+
+
+def build_config_doctor(target_dir):
+    """Build only the locked, dependency-closed read-only config command."""
+    manifest = DOCTOR_CRATE / "Cargo.toml"
+    lock = DOCTOR_CRATE / "Cargo.lock"
+    require(manifest.resolve(strict=True) == manifest and lock.resolve(strict=True) == lock,
+            "Config Doctor must build from the canonical crate and adjacent lockfile.")
+    manifest_stamp, lock_stamp = sha256(manifest), sha256(lock)
+    rustc = run("rustc", "--version", "--verbose").splitlines()
+    require("release: 1.95.0" in rustc and f"host: {DOCTOR_TARGET}" in rustc and
+            run("cargo", "--version").split()[1] == "1.95.0",
+            "Config Doctor requires the pinned native Rust 1.95.0 toolchain.")
+    closure = json.loads(run(sys.executable, ROOT / "scripts/check-canonical-rust-closure.py", "--root", ROOT))
+    require(closure["passed"] and "crates/relai-config-doctor" in closure["checkedCanonicalCrates"]
+            and "crates/relai-config-domain" in closure["checkedCanonicalCrates"],
+            "Config Doctor failed the canonical Rust dependency-closure check.")
+    run("cargo", "build", "--locked", "--release", "--manifest-path", manifest, "--bin", DOCTOR_BINARY,
+        "--target", DOCTOR_TARGET, "--target-dir", target_dir)
+    require(sha256(manifest) == manifest_stamp and sha256(lock) == lock_stamp,
+            "Config Doctor's canonical build inputs changed.")
+    binary = target_dir / DOCTOR_TARGET / "release" / DOCTOR_BINARY
+    require(binary.is_file() and not binary.is_symlink() and os.access(binary, os.X_OK),
+            "The canonical build did not produce the Config Doctor executable.")
+    return binary
 
 
 def release_contract():
@@ -256,6 +286,8 @@ def main():
             desktop_tmp = build_root / "desktop"
             desktop_tmp.mkdir()
             sources[contract["desktop"]] = write_release_desktop(desktop_tmp, contract)
+        if contract["release"]:
+            sources[DOCTOR_COMMAND] = build_config_doctor(build_root / "doctor-target")
         resource_sources = stage_service_resources(service_tmp, contract["resource_root"])
         sources.update(resource_sources)
         _build_package(args, version, sources, epoch=epoch, contract=contract)
@@ -265,13 +297,20 @@ def _build_package(args, version, sources, *, epoch, contract):
     desktop_glibc, desktop_deps = dependencies(args.binary, desktop=True)
     mcp_glibc, mcp_deps = dependencies(args.mcp, desktop=False)
     resource_glibc, resource_deps = resource_elf_requirements(sources, contract["resource_root"])
-    glibc_versions = [desktop_glibc, mcp_glibc, *( [resource_glibc] if resource_glibc else [] )]
+    glibc_versions = [desktop_glibc, mcp_glibc, *([resource_glibc] if resource_glibc else [])]
+    doctor_deps = set()
+    if contract["release"]:
+        doctor_glibc, doctor_deps = dependencies(sources[DOCTOR_COMMAND], desktop=False,
+                                                headless_role="The read-only Config Doctor")
+        glibc_versions.append(doctor_glibc)
     glibc = max(glibc_versions, key=lambda v: tuple(map(int, v.split("."))))
-    depends = ", ".join([f"libc6 (>= {glibc})", *sorted(desktop_deps | mcp_deps | resource_deps)])
+    depends = ", ".join([f"libc6 (>= {glibc})", *sorted(desktop_deps | mcp_deps | resource_deps | doctor_deps)])
     executables = {contract["binary"], contract["mcp_binary"]} | {
         relative for relative, source in sources.items()
         if relative.startswith(f"{contract['resource_root']}/") and stat.S_IMODE(source.stat().st_mode) & 0o111
     }
+    if contract["release"]:
+        executables.add(DOCTOR_COMMAND)
     installed_size = math.ceil(sum(file.stat().st_size for file in sources.values()) / 1024)
     package_version = version if contract["release"] else f"{version}~native2"
     control = (
@@ -325,6 +364,8 @@ def _build_package(args, version, sources, *, epoch, contract):
         os.link(candidate, args.output)  # atomic and never replaces an existing artifact
     print(f"SHA256 {sha256(args.binary)}  ./{contract['binary']}")
     print(f"SHA256 {sha256(args.mcp)}  ./{contract['mcp_binary']}")
+    if contract["release"]:
+        print(f"SHA256 {sha256(sources[DOCTOR_COMMAND])}  ./{DOCTOR_COMMAND}")
     print(f"SHA256 {sha256(args.output)}  {args.output.name}")
     print(f"Verified native-only payload, pinned service resources, and explicit system dependencies: {depends}")
 

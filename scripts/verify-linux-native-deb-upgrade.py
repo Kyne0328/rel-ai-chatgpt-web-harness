@@ -35,11 +35,13 @@ STOCK_DEB_URL = (
 EXPECTED_REPOSITORY = "Kyne0328/rel-ai-chatgpt-web-harness"
 NATIVE_MCP = Path("/usr/libexec/rel-ai-mcp-launcher/relai-mcp")
 NATIVE_DESKTOP = Path("/usr/bin/rel-ai-mcp")
+NATIVE_DOCTOR = Path("/usr/bin/relai-mcp-config")
 OLD_ELECTRON_ROOT = Path("/opt/Rel.AI MCP")
 OLD_CANDIDATE_PACKAGE = "relai-mcp-native-cutover"
 BACKEND_SMOKE = ROOT / "rust-port/backend/tests/backend-smoke.py"
 GRANTED_READ_SMOKE = ROOT / "rust-port/backend/tests/backend-granted-read-smoke.py"
 INSTALLED_DESKTOP_SMOKE = ROOT / "scripts/smoke-installed-native-desktop-linux.py"
+DOCTOR_SMOKE = ROOT / "scripts/check-config-doctor-platform.py"
 
 
 class UpgradeFailure(RuntimeError):
@@ -143,6 +145,7 @@ def verify_ci_guard():
     require(runner_temp_value, "RUNNER_TEMP is unavailable")
     runner_temp = Path(runner_temp_value)
     require(runner_temp.is_dir() and not runner_temp.is_symlink(), "RUNNER_TEMP is unavailable")
+    require(not os.path.lexists(NATIVE_DOCTOR), "Config Doctor is already installed; refusing a non-disposable proof")
     command("sudo", "-n", "true")
     return runner_temp.resolve()
 
@@ -226,6 +229,7 @@ def old_electron_payload(extracted):
 def native_payload(extracted):
     required = (
         ("usr/bin/rel-ai-mcp", True),
+        (NATIVE_DOCTOR.relative_to("/").as_posix(), True),
         ("usr/libexec/rel-ai-mcp-launcher/relai-mcp", True),
         ("usr/libexec/rel-ai-mcp-launcher/resources/node-runtime/node", True),
         ("usr/libexec/rel-ai-mcp-launcher/resources/node-runtime/LICENSE", False),
@@ -278,6 +282,16 @@ def verify_installed_payload(manifest):
             stat.S_IMODE(installed.stat().st_mode) == expected_mode,
             f"Installed payload mode changed: /{relative}",
         )
+
+    doctor_path = NATIVE_DOCTOR.relative_to("/").as_posix()
+    doctor_sha, doctor_mode = manifest[doctor_path]
+    require(doctor_mode == 0o755 and NATIVE_DOCTOR.stat().st_uid == 0,
+            "The installed Config Doctor is not a root-owned ordinary executable")
+    package_files = command("dpkg-query", "-L", PACKAGE).splitlines()
+    require(str(NATIVE_DOCTOR) in package_files, "The release DEB does not own the installed Config Doctor path")
+    receipt = command(sys.executable, DOCTOR_SMOKE, "--expect", "linux",
+                      "--binary", NATIVE_DOCTOR, "--sha256", doctor_sha)
+    print(f"RELAI_INSTALLED_DEB_CONFIG_DOCTOR={receipt.strip()}", flush=True)
 
 
 def package_record_exists(package):

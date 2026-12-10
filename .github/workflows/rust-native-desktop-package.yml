@@ -9,6 +9,9 @@ on:
       - '.github/actions/work-history-toolchain/**'
       - 'crates/relai-desktop/**'
       - 'crates/relai-config-domain/**'
+      - 'crates/relai-config-doctor/**'
+      - 'scripts/check-canonical-rust-closure.py'
+      - 'scripts/check-config-doctor-platform.py'
       - 'crates/relai-mcp/**'
       - 'crates/relai-work/**'
       - 'crates/relai-read-action/**'
@@ -117,6 +120,7 @@ jobs:
           mkdir "$inspect"
           dpkg-deb --extract "$release" "$inspect"
           test -x "$inspect/usr/bin/rel-ai-mcp"
+          test -x "$inspect/usr/bin/relai-mcp-config"
           test -x "$inspect/usr/libexec/rel-ai-mcp-launcher/relai-mcp"
           test -f "$inspect/usr/libexec/rel-ai-mcp-launcher/resources/node-runtime/node"
           test -f "$inspect/usr/libexec/rel-ai-mcp-launcher/resources/node-runtime/LICENSE"
@@ -151,7 +155,7 @@ jobs:
           # the replacement so the existing clean-install checks remain clean.
           sudo apt-get purge --yes rel-ai-mcp-launcher
           test "$(dpkg-query -W -f='${db:Status-Status}' rel-ai-mcp-launcher 2>/dev/null || true)" != installed
-          for file in /usr/bin/rel-ai-mcp /usr/libexec/rel-ai-mcp-launcher/relai-mcp '/opt/Rel.AI MCP/rel-ai-mcp'; do
+          for file in /usr/bin/rel-ai-mcp /usr/bin/relai-mcp-config /usr/libexec/rel-ai-mcp-launcher/relai-mcp '/opt/Rel.AI MCP/rel-ai-mcp'; do
             test ! -e "$file"
             test ! -L "$file"
           done
@@ -181,6 +185,10 @@ jobs:
             exit 1
           fi
           sudo apt-get install --yes --no-install-recommends "$RUNNER_TEMP/relai-native-release-input.deb"
+          doctor_sha="$(sha256sum "$RUNNER_TEMP/relai-native-release-input-inspect/usr/bin/relai-mcp-config" | cut -d ' ' -f1)"
+          dpkg-query -L rel-ai-mcp-launcher | grep -Fx /usr/bin/relai-mcp-config
+          /usr/bin/python3 scripts/check-config-doctor-platform.py --expect linux \
+            --binary /usr/bin/relai-mcp-config --sha256 "$doctor_sha"
           GSETTINGS_BACKEND=memory dbus-run-session -- xvfb-run --auto-servernum \
             --server-args='-screen 0 1280x900x24 -nolisten tcp' \
             /usr/bin/python3 scripts/smoke-installed-native-desktop-linux.py --release-input "$NORMAL_BINARY_SHA"
