@@ -9,6 +9,7 @@ import { makeOperationId, appendOperation } from "./journal.js";
 import { resolveSafePath } from "./safety.js";
 import { runEnvOperation } from "./envOperations.js";
 import { MAX_BATCH_EDITS, MAX_BATCH_REPLACEMENTS, MAX_BATCH_INPUT_BYTES, MAX_BATCH_SNAPSHOT_BYTES, BATCH_RESULT_COMPACT_THRESHOLD } from "./editLimits.js";
+import { appendEditBudget, projectBatchEditShape } from './bridge/exactReplaceProjection.js';
 import { classifyWorkflowRisk } from "./workflow/risk.js";
 import { repositoryIntelligence } from './repository/intelligence/service.js';
 import { resolveSymbolEdit } from './semanticEdit.js';
@@ -122,10 +123,12 @@ async function applyOneEdit(workspace: PlannerWorkspace, config: PlannerConfig, 
 }
 
 function validateBatchEdits(workspace: PlannerWorkspace, edits: PlannerEdit[]): PlannerRecord {
-  if (!Array.isArray(edits) || edits.length === 0) {
+  const shape = projectBatchEditShape(Array.isArray(edits) ? edits.length : 0,
+    MAX_BATCH_EDITS, BATCH_RESULT_COMPACT_THRESHOLD);
+  if (shape === 'empty') {
     throw new TypeError('relai_edit edits must contain at least one structured edit.');
   }
-  if (edits.length > MAX_BATCH_EDITS) {
+  if (shape === 'too-many') {
     throw new Error(`relai_edit accepts at most ${MAX_BATCH_EDITS} structured batch edits. Keep a larger repository-wide change together as one updateText patch when it fits the request limit; otherwise split it at a coherent file or feature boundary.`);
   }
 
@@ -138,22 +141,25 @@ function validateBatchEdits(workspace: PlannerWorkspace, edits: PlannerEdit[]): 
       { cause: error }
     );
   }
-  const inputBytes = Buffer.byteLength(serialized, 'utf8');
-  if (inputBytes > MAX_BATCH_INPUT_BYTES) {
+  const input = appendEditBudget(0, Buffer.byteLength(serialized, 'utf8'), MAX_BATCH_INPUT_BYTES);
+  const inputBytes = input.total;
+  if (input.exceeded) {
     throw new Error(`relai_edit structured batch input is ${inputBytes} bytes; max is ${MAX_BATCH_INPUT_BYTES}. Keep a repository-wide change together as updateText when it fits the request limit; otherwise split it at a coherent file or feature boundary.`);
   }
 
   let replacementCount = 0;
   for (const edit of edits) {
-    if (Array.isArray(edit?.replacements)) replacementCount += edit.replacements.length;
-    else if (edit && (Object.hasOwn(edit, 'oldText') || Object.hasOwn(edit, 'newText'))) replacementCount += 1;
-    if (replacementCount > MAX_BATCH_REPLACEMENTS) {
+    const observed = Array.isArray(edit?.replacements) ? edit.replacements.length
+      : Number(Boolean(edit && (Object.hasOwn(edit, 'oldText') || Object.hasOwn(edit, 'newText'))));
+    const next = appendEditBudget(replacementCount, observed, MAX_BATCH_REPLACEMENTS);
+    replacementCount = next.total;
+    if (next.exceeded) {
       throw new Error(`relai_edit structured batches accept at most ${MAX_BATCH_REPLACEMENTS} total replacement operations.`);
     }
   }
 
   const snapshotBytes = estimateBatchSnapshotBytes(workspace, edits);
-  return { inputBytes, replacementCount, snapshotBytes };
+  return { inputBytes, replacementCount, snapshotBytes, compactResults:shape === 'compact' };
 }
 
 function estimateBatchSnapshotBytes(workspace: PlannerWorkspace, edits: PlannerEdit[]): number {
@@ -176,8 +182,9 @@ function estimateBatchSnapshotBytes(workspace: PlannerWorkspace, edits: PlannerE
       continue;
     }
     if (!stat.isFile()) continue;
-    bytes += stat.size;
-    if (bytes > MAX_BATCH_SNAPSHOT_BYTES) {
+    const next = appendEditBudget(bytes, stat.size, MAX_BATCH_SNAPSHOT_BYTES);
+    bytes = next.total;
+    if (next.exceeded) {
       throw new Error(`relai_edit rollback snapshots would require ${bytes} bytes; max is ${MAX_BATCH_SNAPSHOT_BYTES}. Split the batch or use updateText.`);
     }
   }
@@ -423,7 +430,7 @@ async function handleStagedEdit(workspace: PlannerWorkspace, config: PlannerConf
 
 async function _handleBatchEdits(workspace: PlannerWorkspace, config: PlannerConfig, args: PlannerArgs, signal?: AbortSignal): Promise<PlannerResult> {
   const metrics = validateBatchEdits(workspace, args.edits);
-  const compactResults = args.edits.length > BATCH_RESULT_COMPACT_THRESHOLD;
+  const { compactResults } = metrics;
   const preflight = await preflightBatchEdits(workspace, config, args.edits, Boolean(args.dryRun));
   if (!preflight.ok || args.dryRun) {
     const failure = preflight.ok ? null : batchFailureDetails(preflight.results, {

@@ -3,6 +3,8 @@
 //! path authority, textual replacement, and any filesystem effects.
 #![forbid(unsafe_code)]
 
+pub mod batch_preflight;
+
 pub const MAX_FIRST_MATCHES: usize = 8;
 
 mod sealed {

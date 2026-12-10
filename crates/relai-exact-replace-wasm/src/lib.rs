@@ -1,5 +1,6 @@
 //! Streaming UTF-16 spans for a single already admitted exact edit.
-//! This module cannot authorize, read, replace, or write any file.
+//! Also supplies read-only structured batch budgeting from numeric custody
+//! observations. This module cannot authorize, read, replace, or write any file.
 #![cfg(any(test, target_arch = "wasm32"))]
 
 use relai_exact_replace::{MAX_FIRST_MATCHES, Observation, Span, Utf16Matcher};
@@ -113,6 +114,7 @@ fn receipt(result: &Observation) -> [u32; RECEIPT_WORDS] {
 mod wasm {
     use super::{CHUNK_UNITS, DENIED, NEEDLE_UNITS, RECEIPT_WORDS, State};
     use core::{cell::RefCell, ptr, slice};
+    use relai_exact_replace::batch_preflight::{self, Budget};
 
     static mut NEEDLE: [u16; NEEDLE_UNITS] = [0; NEEDLE_UNITS];
     static mut CHUNK: [u16; CHUNK_UNITS] = [0; CHUNK_UNITS];
@@ -135,6 +137,23 @@ mod wasm {
     #[unsafe(no_mangle)]
     pub extern "C" fn receipt_ptr() -> u32 {
         (&raw mut RECEIPT).cast::<u32>() as u32
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn batch_shape(rows: u32, maximum: u32, compact_after: u32) -> i32 {
+        batch_preflight::shape(rows, maximum, compact_after) as i32
+    }
+
+    /// The sign encodes the decision without another scratch buffer. NaN
+    /// means an invalid observation; an excess is strictly negative because
+    /// the supplied maximum must be nonnegative.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn batch_budget(used: f64, observed: f64, maximum: f64) -> f64 {
+        match batch_preflight::extend(used, observed, maximum) {
+            Some(Budget::Available(total)) => total,
+            Some(Budget::Exceeded(total)) => -total,
+            None => f64::NAN,
+        }
     }
 
     #[unsafe(no_mangle)]

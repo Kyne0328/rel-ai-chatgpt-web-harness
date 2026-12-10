@@ -8,7 +8,7 @@ const NEEDLE = 50000;
 const CHUNK = 4096;
 const RECEIPT = 160;
 const ABI = new Map([['abi_version',0],['needle_ptr',0],['chunk_ptr',0],['receipt_ptr',0],
-  ['begin',3],['feed',2],['finish',1],['reset',0]]);
+  ['begin',3],['feed',2],['finish',1],['reset',0],['batch_shape',3],['batch_budget',3]]);
 let runtime;
 
 function unavailable() {
@@ -79,4 +79,24 @@ export function matchExactUtf16(needle, source, occurrence = 1) {
       try { if (api.reset() !== 0) runtime = undefined; } catch { runtime = undefined; }
     }
   }
+}
+
+// The structured planner sends only counts/byte observations. Invalid or
+// unavailable projector output cannot fall back to a second JS budget owner.
+const SHAPES = new Map([[-2,'too-many'],[-1,'empty'],[0,'detailed'],[1,'compact']]);
+export function projectBatchEditShape(rows, maximum, compactAfter) {
+  try {
+    check([rows, maximum, compactAfter].every(n => Number.isInteger(n) && n >= 0 && n <= 0xffffffff));
+    const shape = SHAPES.get(loadProjection().api.batch_shape(rows, maximum, compactAfter));
+    check(shape !== undefined);
+    return shape;
+  } catch { throw unavailable(); }
+}
+
+export function appendEditBudget(used, observed, maximum) {
+  try {
+    const signed = loadProjection().api.batch_budget(used, observed, maximum);
+    check(Number.isFinite(signed));
+    return { exceeded:signed < 0, total:Math.abs(signed) };
+  } catch { throw unavailable(); }
 }

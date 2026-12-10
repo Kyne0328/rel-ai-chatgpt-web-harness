@@ -85,7 +85,8 @@ const EXACT_REPLACE = {
   label:'Exact Replace WASM', crate:'relai-exact-replace-wasm', assetPath:EXACT_REPLACE_WASM_PATH,
   maxBytes:MAX_EXACT_REPLACE_WASM_BYTES, maxMemory:8 * 1024 * 1024, exactMemoryPages:128,
   buffers:{ needle_ptr:[100000, 2], chunk_ptr:[8192, 2], receipt_ptr:[160, 4] },
-  functions:{ abi_version:0, needle_ptr:0, chunk_ptr:0, receipt_ptr:0, begin:3, feed:2, finish:1, reset:0 }
+  functions:{ abi_version:0, needle_ptr:0, chunk_ptr:0, receipt_ptr:0, begin:3, feed:2, finish:1, reset:0,
+    batch_shape:3, batch_budget:3 }
 };
 
 export const SEARCH_RANKING_WASM_PATH = 'bin/relai-native/search-ranking/project.wasm';
