@@ -4,7 +4,7 @@ use std::{
     ffi::OsString,
     fs,
     io::{self, Read},
-    os::unix::ffi::{OsStrExt, OsStringExt},
+    os::unix::ffi::OsStringExt,
     path::{Path, PathBuf},
 };
 
@@ -76,10 +76,7 @@ fn mounted_layout(executable: &Path, mountinfo: &[u8]) -> io::Result<(PathBuf, P
                 return Err(rejected());
             }
             admitted = true;
-        } else if target
-            .strip_prefix(root)
-            .is_some_and(|suffix| suffix.as_os_str().as_bytes().first() == Some(&b'/'))
-        {
+        } else if target.starts_with(root) {
             // No subordinate mount can replace a piece of either payload.
             return Err(rejected());
         }
