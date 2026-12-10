@@ -556,6 +556,14 @@ function verifyWorkflowContracts() {
   assert.match(publication, /name: linux-deb-release-\$\{\{ needs\.preflight\.outputs\.version \}\}/);
   assert.match(publication, /DEB_SHA256: \$\{\{ needs\.linux-deb\.outputs\.archive_sha256 \}\}[\s\S]*sha256sum[\s\S]*npm run prepare:release-assets/,
     'publication must verify the exact DEB whose fresh install and upgrade passed');
+  const legacySbom = publication.slice(publication.indexOf('Attest legacy release SBOM'),
+    publication.indexOf('Attest the native Linux DEB SBOM'));
+  assert.match(legacySbom, /sbom-path: dist\/sbom\.cdx\.json/);
+  assert.doesNotMatch(legacySbom, /\.deb/, 'the old Electron SBOM must not be attested against the native Debian package');
+  assert.match(debRelease, /--sbom-out "\$deb\.cdx\.json"/);
+  assert.match(publication, /DEB_SBOM_SHA256: \$\{\{ needs\.linux-deb\.outputs\.sbom_sha256 \}\}/);
+  assert.match(publication, /Attest the native Linux DEB SBOM[\s\S]*subject-path: \$\{\{ needs\.linux-deb\.outputs\.archive_path \}\}[\s\S]*sbom-path: \$\{\{ needs\.linux-deb\.outputs\.archive_path \}\}\.cdx\.json/,
+    'the native Debian SBOM must be bound to that exact release artifact');
   assert.doesNotMatch(workflow, /actions\/(?:checkout|setup-node|upload-artifact|download-artifact|attest-build-provenance|attest-sbom)@v\d+/);
 
   const fuseWrapper = fs.readFileSync(path.join(tmp, 'scripts', 'verify-fuses.mjs'), 'utf8');

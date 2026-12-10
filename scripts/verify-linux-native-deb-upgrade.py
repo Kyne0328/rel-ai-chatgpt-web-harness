@@ -604,8 +604,11 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--inspect", action="store_true", help="verify the archive and receipt without installing")
     mode.add_argument("--fresh-install", action="store_true", help="prove a clean install in hosted CI")
+    parser.add_argument("--sbom-out", type=Path, help="write the exact archive inventory during inspection")
     parser.add_argument("native_deb", type=Path, help="the exact native release DEB")
     args = parser.parse_args()
+    if args.sbom_out and not args.inspect:
+        parser.error("--sbom-out requires --inspect")
     try:
         runner_temp = None if args.inspect else verify_ci_guard()
         require_regular(args.native_deb)
@@ -621,6 +624,15 @@ def main():
             extract_deb(native_deb, native_extract)
             manifest = native_payload(native_extract)
             if args.inspect:
+                if args.sbom_out:
+                    command("node", ROOT / "scripts/verify-node-service-resources.mjs", "--root",
+                            native_extract / NATIVE_MCP.parent.relative_to("/") / "resources",
+                            "--platform", "linux", "--arch", "x64", timeout=180)
+                    make_sbom = runpy.run_path(str(ROOT / "scripts/native-linux-deb-sbom.py"))["native_deb_sbom"]
+                    sbom = make_sbom(native_deb, native_extract, version, deb_field(native_deb, "Depends"))
+                    with args.sbom_out.open("x", encoding="utf-8") as output:
+                        json.dump(sbom, output, indent=2)
+                        output.write("\n")
                 print(f"RELAI_LINUX_DEB_NATIVE_ARCHIVE=package={PACKAGE} version={version} sha256={sha256(native_deb)}")
             elif args.fresh_install:
                 prove_fresh_deb(native_deb, manifest, version, work)
