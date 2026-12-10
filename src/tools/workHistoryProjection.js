@@ -30,12 +30,12 @@ function loadProjection() {
     const module = new WebAssembly.Module(bytes);
     check(WebAssembly.Module.imports(module).length === 0);
     const api = new WebAssembly.Instance(module).exports;
-    const functions = ['abi_version','input_ptr','output_ptr','project'];
+    const functions = new Map([['abi_version',0],['input_ptr',0],['output_ptr',0],['project',2],['recovery_step',2]]);
     // The pinned Rust linker also emits two immutable i32 boundary globals.
     const globals = ['__data_end','__heap_base'];
-    const names = new Set(['memory', ...functions, ...globals]);
+    const names = new Set(['memory', ...functions.keys(), ...globals]);
     check(Object.keys(api).every(name => names.has(name)) && api.memory instanceof WebAssembly.Memory
-      && functions.every(name => typeof api[name] === 'function' && api[name].length === (name === 'project' ? 2 : 0))
+      && [...functions].every(([name, arity]) => typeof api[name] === 'function' && api[name].length === arity)
       && globals.every(name => api[name] instanceof WebAssembly.Global && Number.isInteger(api[name].value))
       && api.abi_version() === 1);
     for (const name of globals) {
@@ -95,4 +95,16 @@ function historyProjector(kind) {
   };
 }
 
-export { historyProjector };
+// Advancing a recovery cursor transfers only coverage flags to Rust; the
+// materialized display values never enter this receipt path.
+function recoveryProjector() {
+  const { api } = loadProjection();
+  return (cursor, facts) => {
+    check(Number.isInteger(cursor) && cursor >= 0 && cursor <= 9);
+    const step = api.recovery_step(cursor, facts);
+    check(Number.isInteger(step) && step >= 0 && (step & 15) <= 9 && step <= 25);
+    return { cursor: step & 15, keep: (step & 16) !== 0 };
+  };
+}
+
+export { historyProjector, recoveryProjector };

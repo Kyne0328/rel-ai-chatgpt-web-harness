@@ -42,4 +42,22 @@ assert.doesNotMatch(JSON.stringify(session), /raw log output/);
 assert.doesNotMatch(JSON.stringify(session), /secret-bearing command/);
 assert.doesNotMatch(JSON.stringify(session), /obsolete advisory state/);
 
+// Newest visible activity wins. Ignore running/control rows before the
+// horizon, but retain the workflow horizon's physical empty positions.
+const rows = Array.from({ length: 5 }, (_, i) => ({ summary: `event-${i}` }));
+const compacted = compactSessionSummary({
+  events: [...rows, { summary: 'background activity', status: 'running' },
+    { summary: 'control event', metadata: { internalOperation: 'work.status' } },
+    { stdout: 'private log' }],
+  workflowEvidence: [{ kind: 'unneeded workflow' }]
+});
+assert.deepEqual(compacted.recentEvidence.map(item => item.summary), ['event-2', 'event-3', 'event-4']);
+assert(!JSON.stringify(compacted).includes('private log'));
+const fallback = compactSessionSummary({
+  events: [{ status: 'running' }, { metadata: { internalOperation: 'work.begin' } }],
+  workflowEvidence: [{ kind: 'outside window' }, undefined, { kind: 'retained workflow' }, {}]
+});
+assert.deepEqual(fallback.recentEvidence, [{ kind: 'retained workflow' }]);
+assert.deepEqual(compactSessionSummary({}), {});
+
 console.log('Session compaction retains factual recovery evidence without advisory workflow state.');

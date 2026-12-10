@@ -128,6 +128,11 @@ mod wasm {
     }
 
     #[unsafe(no_mangle)]
+    pub extern "C" fn recovery_step(cursor: u32, facts: u32) -> i32 {
+        relai_work_summary::recovery_window::advance(cursor, facts).map_or(-1, |step| step as i32)
+    }
+
+    #[unsafe(no_mangle)]
     pub extern "C" fn input_ptr() -> u32 {
         (&raw mut INPUT).cast::<u16>() as u32
     }

@@ -1,9 +1,10 @@
+import { recoveryProjector } from '../tools/workHistoryProjection.js';
+
 function compactSessionSummary(session = {}, options = {}) {
   const changedFiles = unique(session.changedFiles);
   const summary = String(session.resultSummary || session.summary || '').trim();
   const current = compactCurrentState(session);
-  const recentActivity = compactRecoveryActivity(session.events);
-  const recentEvidence = recentActivity.length ? recentActivity : compactRecoveryEvidence(session.workflowEvidence);
+  const recentEvidence = compactRecentEvidence(session.events, session.workflowEvidence);
   return prune({
     goal: String(session.objective || session.title || '').trim() || undefined,
     summary: summary || undefined,
@@ -44,41 +45,60 @@ function compactCurrentState(session) {
   });
 }
 
-function compactRecoveryActivity(values) {
-  if (!Array.isArray(values)) return [];
-  return values.map(item => {
-    const operation = String(item?.metadata?.internalOperation || '').trim();
-    const outcome = String(item?.status || '').trim();
-    if (operation === 'work.begin' || operation === 'work.status' || outcome === 'running') return null;
-    const tool = String(item?.tool?.name || item?.tool || '').trim();
-    const summary = String(item?.summary || item?.message || '').trim();
-    const paths = unique([
-      item?.target?.workspaceRelativePath,
-      ...(Array.isArray(item?.metadata?.changedFiles) ? item.metadata.changedFiles : [])
-    ]).slice(0, 5);
-    if (!tool && !summary && !outcome && !paths.length) return null;
-    return prune({
+function compactRecentEvidence(events, workflow) {
+  const observations = [events, workflow].map(value => Array.isArray(value) ? value : []);
+  const advance = recoveryProjector();
+  const recent = [];
+  let cursor = 0, read = 0;
+  // The Rust cursor chooses which source to consume, whether to retain the
+  // observed row, and when the bounded evidence window is complete.
+  while ((cursor & 3) !== 2) {
+    const source = cursor & 3, rows = observations[source];
+    const exhausted = read >= rows.length;
+    const row = exhausted ? undefined : rows[rows.length - ++read];
+    const capture = exhausted ? null : (source === 0 ? observeActivity(row) : observeWorkflow(row));
+    const facts = exhausted ? 8 : capture?.facts || 0;
+    const step = advance(cursor, facts);
+    if (step.keep) recent.unshift(capture.value);
+    if ((step.cursor & 3) !== source) read = 0;
+    cursor = step.cursor;
+  }
+  return recent;
+}
+
+function observeActivity(item) {
+  const operation = String(item?.metadata?.internalOperation || '').trim();
+  const outcome = String(item?.status || '').trim();
+  const tool = String(item?.tool?.name || item?.tool || '').trim();
+  const summary = String(item?.summary || item?.message || '').trim();
+  const paths = unique([
+    item?.target?.workspaceRelativePath,
+    ...(Array.isArray(item?.metadata?.changedFiles) ? item.metadata.changedFiles : [])
+  ]).slice(0, 5);
+  const present = Boolean(tool || summary || outcome || paths.length);
+  const control = operation === 'work.begin' || operation === 'work.status';
+  return {
+    facts: (present ? 1 : 0) | (control ? 2 : 0) | (outcome === 'running' ? 4 : 0),
+    value: prune({
       kind: String(item?.category || 'activity').trim() || 'activity',
       outcome: outcome || undefined,
       tool: tool || undefined,
       summary: summary || undefined,
       paths: paths.length ? paths : undefined
-    });
-  }).filter(Boolean).slice(-3);
+    })
+  };
 }
 
-function compactRecoveryEvidence(values) {
-  if (!Array.isArray(values)) return [];
-  return values.slice(-3).map(item => {
-    const paths = unique(item?.paths).slice(0, 5);
-    return prune({
-      kind: String(item?.kind || '').trim() || undefined,
-      outcome: String(item?.outcome || '').trim() || undefined,
-      tool: String(item?.sourceTool || '').trim() || undefined,
-      check: String(item?.commandId || '').trim() || undefined,
-      paths: paths.length ? paths : undefined
-    });
-  }).filter(item => Object.keys(item).length);
+function observeWorkflow(item) {
+  const paths = unique(item?.paths).slice(0, 5);
+  const value = prune({
+    kind: String(item?.kind || '').trim() || undefined,
+    outcome: String(item?.outcome || '').trim() || undefined,
+    tool: String(item?.sourceTool || '').trim() || undefined,
+    check: String(item?.commandId || '').trim() || undefined,
+    paths: paths.length ? paths : undefined
+  });
+  return { facts: Object.keys(value).length ? 1 : 0, value };
 }
 
 function compactValidation(session) {

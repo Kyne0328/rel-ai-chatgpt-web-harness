@@ -25,7 +25,7 @@ try {
   put('bin/rel-ai-mcp.js', '#!/usr/bin/env node\nthrow Error("test never runs the installed CLI");\n');
   fs.mkdirSync(path.join(source, 'node_modules'));
   // Even this synthetic package must compile the real, dependency-closed WASM modules.
-  for (const crate of ['relai-work-history', 'relai-work-history-wasm',
+  for (const crate of ['relai-work-history', 'relai-work-history-wasm', 'relai-work-summary',
     'relai-review-presentation', 'relai-review-presentation-wasm',
     'relai-diagnostics-presentation', 'relai-diagnostics-presentation-wasm',
     'relai-exact-replace', 'relai-exact-replace-wasm', 'relai-config-domain', 'relai-ordinary-read', 'relai-read-action', 'relai-read-selection-wasm', 'relai-snapshot', 'relai-process-records', 'relai-process-records-wasm']) {

@@ -10,6 +10,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 relai-work-history = { path = "../relai-work-history" }
+relai-work-summary = { path = "../relai-work-summary" }
 
 [profile.release]
 panic = "abort"

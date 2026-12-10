@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 mod input;
+pub mod recovery_window;
 use input::{Object, Session};
 use serde::Serialize;
 use std::collections::HashSet;
@@ -123,7 +124,18 @@ fn plan(p: input::Plan) -> Option<Plan> {
 }
 fn activity(Object(e): Object<input::Event>) -> Option<Recovery> {
     let outcome = trim(&e.status);
-    if matches!(trim(&e.internal_operation), "work.begin" | "work.status") || outcome == "running" {
+    let facts = recovery_window::PRESENT
+        | if matches!(trim(&e.internal_operation), "work.begin" | "work.status") {
+            recovery_window::CONTROL
+        } else {
+            0
+        }
+        | if outcome == "running" {
+            recovery_window::RUNNING
+        } else {
+            0
+        };
+    if !recovery_window::eligible_activity(facts) {
         return None;
     }
     let evidence = Recovery {
@@ -178,25 +190,10 @@ pub fn compact_session_json(bytes: &[u8]) -> Option<Summary> {
         tool: trim(&s.last_tool).to_owned(),
         outcome: trim(&s.last_outcome).to_owned(),
     };
-    // For events the stock contract removes ineligible items BEFORE taking the last
-    // three; for fallback evidence it takes the last three BEFORE removing empties.
-    let mut recent = s
-        .events
-        .into_iter()
-        .rev()
-        .filter_map(activity)
-        .take(3)
-        .collect::<Vec<_>>();
-    if recent.is_empty() {
-        recent = s
-            .workflow_evidence
-            .into_iter()
-            .rev()
-            .take(3)
-            .filter_map(evidence)
-            .collect();
-    }
-    recent.reverse();
+    let recent = recovery_window::collect(
+        s.events.into_iter().rev().map(activity),
+        s.workflow_evidence.into_iter().rev().map(evidence),
+    );
     Some(Summary {
         goal: fallback(&s.objective, &s.title).to_owned(),
         summary: fallback(&s.result_summary, &s.summary).to_owned(),
