@@ -1,11 +1,14 @@
-"""Synthetic receipt/hash tests for the native macOS DMG CycloneDX input."""
+"""Synthetic receipt/hash and macOS command-shape tests for the native DMG SBOM."""
 
 import hashlib
 import importlib.util
 import json
 from pathlib import Path
 import plistlib
+import shutil
 import tempfile
+from types import SimpleNamespace
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -79,6 +82,34 @@ def fixture():
     return root, app
 
 
+def check_lipo_arguments(app, dmg_path, output):
+    mounted_app = None
+    binaries = []
+
+    def run(*argv):
+        nonlocal mounted_app
+        if argv[:2] == ("/usr/bin/hdiutil", "attach"):
+            mounted_app = argv[argv.index("-mountpoint") + 1] / MODULE.APP_NAME
+            shutil.copytree(app, mounted_app)
+        elif argv[:2] == ("/usr/bin/hdiutil", "detach"):
+            assert mounted_app.parent == argv[-1]
+            shutil.rmtree(mounted_app)
+        elif argv[0] == "/usr/bin/codesign":
+            return SimpleNamespace(stdout="Identifier=com.relai.mcp\nSignature=adhoc\n", stderr="")
+        else:
+            assert argv[0] == "/usr/bin/lipo"
+            # Both positional file arguments must precede the architecture list.
+            assert isinstance(argv[1], Path) and argv[2:] == ("-verify_arch", "arm64"), argv
+            binaries.append(argv[1].relative_to(mounted_app))
+
+    with patch.object(MODULE, "_run", side_effect=run), \
+            patch.object(MODULE.platform, "system", return_value="Darwin"), \
+            patch.object(MODULE.platform, "machine", return_value="arm64"):
+        MODULE.build_sbom_from_dmg(dmg_path, output=output, version="1.3.0", arch="arm64")
+    assert binaries == [MODULE.APP_BINARY, MODULE.MCP_BINARY]
+    MODULE.verify_receipt(dmg_path, output, version="1.3.0", arch="arm64")
+
+
 def main():
     root, app = fixture()
     try:
@@ -100,6 +131,7 @@ def main():
         write(dmg_path, dmg)
         write(sbom_path, json.dumps(document).encode())
         assert MODULE.verify_receipt(dmg_path, sbom_path, version="1.3.0", arch="arm64") == document
+        check_lipo_arguments(app, dmg_path, root / "command-shape" / sbom_path.name)
         write(dmg_path, dmg + b"x")
         try:
             MODULE.verify_receipt(dmg_path, sbom_path, version="1.3.0", arch="arm64")
@@ -139,9 +171,8 @@ def main():
         finally:
             (app / "Contents/Resources/electron-marker").unlink()
     finally:
-        import shutil
         shutil.rmtree(root, ignore_errors=True)
-    print("Native macOS DMG SBOM receipt tamper tests passed.")
+    print("Native macOS DMG SBOM receipt tamper and lipo argv tests passed.")
 
 
 if __name__ == "__main__":

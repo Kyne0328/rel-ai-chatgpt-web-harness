@@ -286,8 +286,9 @@ def build_sbom_from_dmg(dmg, *, output, version, arch):
             require("Identifier=com.relai.mcp" in text and "Signature=adhoc" in text,
                     "The native DMG does not carry the expected ad-hoc same-ID seal.")
             _run("/usr/bin/codesign", "--verify", "--deep", "--strict", "--verbose=2", app)
-            _run("/usr/bin/lipo", "-verify_arch", platform.machine(), app / APP_BINARY)
-            _run("/usr/bin/lipo", "-verify_arch", platform.machine(), app / MCP_BINARY)
+            # cctools lipo takes everything after -verify_arch as architecture names.
+            _run("/usr/bin/lipo", app / APP_BINARY, "-verify_arch", platform.machine())
+            _run("/usr/bin/lipo", app / MCP_BINARY, "-verify_arch", platform.machine())
             document = build_sbom_from_app(app, dmg_name=dmg.name, dmg_sha=digest,
                                            dmg_bytes=byte_length, version=version, arch=arch,
                                            signing="adhoc")
