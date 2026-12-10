@@ -18,8 +18,21 @@ mcp_sha=$3
 work=$(mktemp -d "${RUNNER_TEMP:?}/relai-runtime.XXXXXXXX")
 image="relai-native-runtime:${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}"
 cleanup() {
-  docker image rm "$image" >/dev/null 2>&1 || true
+  timeout --kill-after=3s 10s docker image rm "$image" >/dev/null 2>&1 || true
   rm -rf -- "$work"
+}
+
+# Keep a phase-specific failure in the job log even if Docker or the archive
+# stalls. The workflow step has a slightly larger backstop than these budgets.
+runtime_phase() {
+  local phase=$1 budget=$2 status=0
+  shift 2
+  printf 'RELAI_DEB_CLEAN_RUNTIME_PHASE phase=%s budget=%s archive=%s\n' "$phase" "$budget" "$archive_sha"
+  timeout --kill-after=10s "$budget" "$@" || status=$?
+  if ((status != 0)); then
+    printf 'RELAI_DEB_CLEAN_RUNTIME_BLOCKED phase=%s exit=%s archive=%s\n' "$phase" "$status" "$archive_sha" >&2
+    return "$status"
+  fi
 }
 trap cleanup EXIT
 install -Dm644 "$1" "$work/build/relai-native.deb"
@@ -31,7 +44,8 @@ install -Dm644 rust-port/backend/tests/backend-granted-read-smoke.py "$work/smok
 install -Dm644 scripts/smoke-installed-native-desktop-linux.py "$work/smoke/desktop-smoke.py"
 # The only image build inputs are these two verified package/bootstrap files.
 # The bind-mounted archive and CA never enter the image filesystem layers.
-DOCKER_BUILDKIT=1 docker build --platform linux/amd64 --no-cache --tag "$image" \
+runtime_phase image-build 15m env DOCKER_BUILDKIT=1 docker build \
+  --platform linux/amd64 --progress=plain --no-cache --tag "$image" \
   --build-arg "ARCHIVE_SHA=$archive_sha" \
   --build-arg "DESKTOP_SHA=$desktop_sha" --build-arg "MCP_SHA=$mcp_sha" \
   -f - "$work/build" <<'DOCKERFILE'
@@ -42,6 +56,8 @@ ARG DESKTOP_SHA
 ARG MCP_SHA
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 # Reject SDKs, not the pinned systemd-dev dependency (D-Bus and unit metadata only).
+# Prefetch via the signed snapshot before each install. Apt then uses its verified
+# local cache and the original local DEB pathname, with no second retry loop.
 RUN --mount=type=bind,source=relai-native.deb,target=/tmp/relai-native.deb,readonly \
     --mount=type=bind,source=archive-ca.pem,target=/tmp/archive-ca.pem,readonly \
     export DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8; \
@@ -50,7 +66,16 @@ RUN --mount=type=bind,source=relai-native.deb,target=/tmp/relai-native.deb,reado
     printf '%s\n' "Types: deb" "URIs: $origin" "Suites: noble noble-updates noble-security" \
         "Components: main universe" "Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg" \
         "Snapshot: no" > /etc/apt/sources.list.d/ubuntu.sources; \
-    apt=(apt-get -o Acquire::Retries=6 -o Acquire::https::CaInfo=/tmp/archive-ca.pem); \
+    apt=(apt-get -o Acquire::Retries=2 -o Acquire::https::Timeout=20 -o Acquire::https::CaInfo=/tmp/archive-ca.pem); \
+    apt_phase() { \
+        local phase=$1 budget=$2 status=0; shift 2; \
+        printf 'RELAI_DEB_APT_PHASE phase=%s budget=%s archive=%s snapshot=%s\n' "$phase" "$budget" "$ARCHIVE_SHA" "$snapshot"; \
+        timeout --kill-after=5s "$budget" "${apt[@]}" "$@" || status=$?; \
+        if ((status != 0)); then \
+            printf 'RELAI_DEB_APT_BLOCKED phase=%s exit=%s archive=%s snapshot=%s\n' "$phase" "$status" "$ARCHIVE_SHA" "$snapshot" >&2; \
+            return "$status"; \
+        fi; \
+    }; \
     package=relai-mcp-native-cutover; \
     desktop=/usr/bin/relai-desktop; \
     mcp=/usr/libexec/relai-mcp-native-cutover/relai-mcp; \
@@ -69,14 +94,16 @@ RUN --mount=type=bind,source=relai-native.deb,target=/tmp/relai-native.deb,reado
     test "$(dpkg-deb -f /tmp/relai-native.deb Architecture)" = amd64; \
     plan=$("${apt[@]}" --print-uris update); \
     test "$(grep -Fc "$origin" <<<"$plan")" = "$(wc -l <<<"$plan")"; \
-    "${apt[@]}" -o APT::Update::Error-Mode=any update; \
+    apt_phase signed-index-update 90s -o APT::Update::Error-Mode=any update; \
     metadata="/var/lib/apt/lists/snapshot.ubuntu.com_ubuntu_${snapshot}_dists"; \
     printf '%s  %s\n' \
         cdb2f31d809f589719a53c6ad15f255b27569c4059542ada282aaa21b8e164b0 "${metadata}_noble_InRelease" \
         b0ae47091527db697b68d30f8cb95fec49bd2d0e8db39543ef206a3394aaae47 "${metadata}_noble-updates_InRelease" \
         58485edbf4b1f531eda35ab6533a1bab5d2425bd0bf9661bb58b35d4faccb281 "${metadata}_noble-security_InRelease" \
         | sha256sum --check; \
-    "${apt[@]}" install --yes --no-install-recommends /tmp/relai-native.deb; \
+    printf 'RELAI_DEB_PINNED_INDEX archive=%s snapshot=%s\n' "$ARCHIVE_SHA" "$snapshot"; \
+    apt_phase declared-download 7m install --yes --no-install-recommends --download-only /tmp/relai-native.deb; \
+    apt_phase declared-install 2m -o Acquire::Retries=0 install --yes --no-install-recommends /tmp/relai-native.deb; \
     test "$(dpkg-query -W -f='${db:Status-Status}' "$package")" = installed; \
     test -z "$(dpkg --audit)"; \
     no_sdk; \
@@ -87,8 +114,9 @@ RUN --mount=type=bind,source=relai-native.deb,target=/tmp/relai-native.deb,reado
     printf '%s  %s\n%s  %s\n' "$DESKTOP_SHA" "$desktop" "$MCP_SHA" "$mcp" | sha256sum --check; \
     printf 'RELAI_DEB_DECLARED_RUNTIME_ONLY archive=%s ubuntu=24.04 snapshot=%s\n' "$ARCHIVE_SHA" "$snapshot"; \
     dpkg-query -W -f='${binary:Package}=${Version}\n' "$package" libwebkit2gtk-4.1-0; \
-    "${apt[@]}" install --yes --no-install-recommends \
-        xvfb xauth dbus-x11 at-spi2-core gir1.2-atspi-2.0 libglib2.0-bin python3-gi openbox wmctrl; \
+    display=(xvfb xauth dbus-x11 at-spi2-core gir1.2-atspi-2.0 libglib2.0-bin python3-gi openbox wmctrl); \
+    apt_phase display-download 2m install --yes --no-install-recommends --download-only "${display[@]}"; \
+    apt_phase display-install 1m -o Acquire::Retries=0 install --yes --no-install-recommends "${display[@]}"; \
     no_sdk; \
     groupadd --gid 10001 relai-ci; \
     useradd --uid 10001 --gid 10001 --home-dir /home/relai-ci --create-home relai-ci; \
@@ -97,7 +125,7 @@ DOCKERFILE
 
 # No access to the hosted runner's profile, X11 socket, checkout, or network.
 # Run the same normal installed executable and existing behavioral checks.
-docker run --rm --platform linux/amd64 --network none --cap-drop ALL \
+runtime_phase installed-smoke 4m docker run --rm --platform linux/amd64 --network none --cap-drop ALL \
   --security-opt no-new-privileges --shm-size 256m --user 10001:10001 \
   --mount "type=bind,source=$work/build/relai-native.deb,target=/inputs/relai-native.deb,readonly" \
   --mount "type=bind,source=$work/smoke,target=/proof,readonly" \
