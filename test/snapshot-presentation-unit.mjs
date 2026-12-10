@@ -126,13 +126,28 @@ try{
   }
   fs.writeFileSync(large,expected['pnpm-lock.yaml']);
   const secondary = path.join(temp, 'secondary');
+  const tertiary = path.join(temp, 'tertiary');
   fs.mkdirSync(secondary);
-  fs.writeFileSync(path.join(secondary, 'secondary.txt'), 'secondary fixture');
+  fs.mkdirSync(tertiary);
+  const secondaryBody = 'secondary fixture';
+  fs.writeFileSync(path.join(workspace, 'secondary.txt'), 'different primary fixture');
+  fs.writeFileSync(path.join(secondary, 'secondary.txt'), secondaryBody);
+  fs.writeFileSync(path.join(tertiary, 'tertiary.txt'), 'tertiary fixture');
+  // An alias deliberately gives the configured primary a different spelling
+  // from the admitted real path, even on hosts with a canonical temp path.
+  const configuredPrimary = path.join(temp, 'configured-primary');
+  const configuredSecondary = path.join(temp, 'configured-secondary');
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+  fs.symlinkSync(workspace, configuredPrimary, linkType);
+  fs.symlinkSync(secondary, configuredSecondary, linkType);
+  assert.equal(fs.realpathSync.native(configuredPrimary), fs.realpathSync.native(workspace));
+  assert.notEqual(configuredPrimary, fs.realpathSync.native(configuredPrimary));
+  const sourceFiles = ['source:2/secondary.txt', 'source:3/tertiary.txt'];
   fs.writeFileSync(path.join(workspace, '.relaiignore'), 'ignored.txt\n');
   fs.writeFileSync(path.join(workspace, 'ignored.txt'), 'must not be inventoried');
   fs.writeFileSync(path.join(workspace, '.env'), 'fixture only');
   const configPath=path.join(temp,'config.json');
-  fs.writeFileSync(configPath,JSON.stringify({version:7,stateDir:path.join(temp,'state'),telemetry:{usageReportingEnabled:false,diagnosticsEnabled:false,endpoint:''},workspaces:{fixture:{path:workspace,sourcePaths:[secondary],context:{snapshotMaxFiles:90},commands:{},testCommands:{}}}}));
+  fs.writeFileSync(configPath,JSON.stringify({version:7,stateDir:path.join(temp,'state'),telemetry:{usageReportingEnabled:false,diagnosticsEnabled:false,endpoint:''},workspaces:{fixture:{path:configuredPrimary,sourcePaths:[configuredPrimary,configuredSecondary,tertiary],context:{snapshotMaxFiles:90},commands:{},testCommands:{}}}}));
   client=startMcpClient({root:path.join(import.meta.dirname,'..'),configPath,timeoutMs:20000,env:{HOME:temp,USERPROFILE:temp}});
   client.initialize(1);await client.waitFor(1);
   client.call(2,'relai_snapshot',{workspace:'fixture',includeFiles:true});
@@ -143,7 +158,8 @@ try{
   assert.equal(result.fileCount,result.files.length);
   assert.equal(result.effectiveMaxEntries, 90);
   assert.equal(result.budgetMultiplied, false);
-  assert.ok(result.files.includes('source:2/secondary.txt'));
+  assert.deepEqual(result.files.filter(file => file.startsWith('source:')), sourceFiles,
+    'a canonicalized primary must not consume the configured secondary source number');
   assert.ok(!result.files.includes('ignored.txt') && !result.files.includes('.env'));
   assert.ok(result.skipped.some(row => row.path === 'ignored.txt' && row.reason === 'excluded by context policy'));
   assert.ok(result.skipped.some(row => row.path === '.env' && row.reason === 'blocked sensitive path'));
@@ -163,16 +179,31 @@ try{
   assert.deepEqual(limited.files, result.files.slice(0, 2));
   assert.equal(limited.truncated, true);
   fs.writeFileSync(large,expected['pnpm-lock.yaml']);
-  // Exercise the actual HTTP launcher and authenticated tools/call. Populate
-  // enough short physical names to exhaust the 4 KiB list independently of
-  // the stock tree limit. No external endpoints or user workspace are used.
-  for(let i=0;i<100;i++){
-    fs.writeFileSync(path.join(workspace,String(i).padStart(3,'0')+'-'+'x'.repeat(50)+'.txt'),'fixture\n');
-  }
+  // Snapshot's qualified label must round-trip through the authenticated Read
+  // path to the configured secondary, not the duplicate-named primary file.
   const token='synthetic-local-snapshot-token';
   server=await startHttpTestServer({root:path.join(import.meta.dirname,'..'),configPath,token,
     stateDir:path.join(temp,'http-state'),env:{HOME:temp,USERPROFILE:temp}});
   const http=await createHttpMcpSession(server.base,{token});
+  const connectorSnapshot=await http.request('tools/call',{name:'relai_snapshot',arguments:{workspace:'fixture',includeFiles:true}});
+  assert.equal(connectorSnapshot.response.status,200);
+  assert.equal(connectorSnapshot.body.result?.isError,false,JSON.stringify(connectorSnapshot.body));
+  const returnedSources = connectorSnapshot.body.result.structuredContent.files.filter(file => file.startsWith('source:'));
+  assert.deepEqual(returnedSources, sourceFiles);
+  const sourceRead=await http.request('tools/call',{name:'relai_read',arguments:{workspace:'fixture',paths:[returnedSources[0]],guidanceMode:'compact'}});
+  assert.equal(sourceRead.response.status,200);
+  assert.equal(sourceRead.body.result?.isError,false,JSON.stringify(sourceRead.body));
+  const {items, skipped}=sourceRead.body.result.structuredContent;
+  assert.deepEqual(skipped ?? [], []);
+  assert.equal(items.length,1);
+  assert.equal(items[0].path,sourceFiles[0]);
+  assert.equal(items[0].content,secondaryBody);
+  assert.match(items[0].writeHint,/read-only context/i);
+
+  // Exhaust the 4 KiB list independently of the tree limit using fixture files.
+  for(let i=0;i<100;i++){
+    fs.writeFileSync(path.join(workspace,String(i).padStart(3,'0')+'-'+'x'.repeat(50)+'.txt'),'fixture\n');
+  }
   const response=await http.request('tools/call',{name:'relai_snapshot',arguments:{workspace:'fixture',includeFiles:true}});
   assert.equal(response.response.status,200);
   assert.equal(response.body.result?.isError,false,JSON.stringify(response.body));

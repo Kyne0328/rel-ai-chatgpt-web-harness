@@ -477,7 +477,9 @@ function resolveWorkspace(config, alias) {
   return {
     alias: resolvedAlias,
     path: realRoot,
-    sourcePaths: normalizeWorkspaceSourcePaths(entry),
+    // Keep the admitted primary in its configured slot. Keeping both spellings
+    // would make a symlink, junction or short path consume a secondary source ID.
+    sourcePaths: [realRoot, ...normalizeWorkspaceSourcePaths(entry).slice(1)],
     repoSlug: entry.repoSlug || "",
     context: normalizeContextConfig(entry.context),
     validationRules: entry.validationRules && typeof entry.validationRules === "object" ? entry.validationRules : {}
