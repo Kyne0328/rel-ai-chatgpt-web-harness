@@ -12,6 +12,7 @@ LINUX_TARGET = "x86_64-unknown-linux-gnu"
 WASM_TARGET = "wasm32-unknown-unknown"
 SERVICE = "usr/libexec/rel-ai-mcp-launcher/resources"
 RUST_ARTIFACTS = {
+    "usr/bin/relai-mcp-config": ("relai-config-doctor", LINUX_TARGET, ()),
     "usr/bin/rel-ai-mcp": ("relai-desktop", LINUX_TARGET, ("--no-default-features", "--features", "custom-protocol")),
     "usr/libexec/rel-ai-mcp-launcher/relai-mcp": ("relai-mcp", LINUX_TARGET, ()),
     f"{SERVICE}/bin/relai-native/desktop-backend/relai-mcp": (
@@ -21,6 +22,7 @@ RUST_ARTIFACTS = {
     **{f"{SERVICE}/bin/relai-native/{directory}/project.wasm": (crate, WASM_TARGET, ())
        for directory, crate in (
         ("snapshot", "relai-snapshot"),
+        ("process-list", "relai-process-records-wasm"),
         ("tunnel-recovery", "relai-tunnel-recovery"),
         ("read-selection", "relai-read-selection-wasm"),
         ("work-history", "relai-work-history-wasm"),
