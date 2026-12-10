@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { publicConfigSummary, resolveWorkspace } from "./config.js";
 import { runProcess, summarizeCommand } from "./process.js";
 import { discoverCommands } from "./commandDiscovery.js";
+import { projectCheckHintKeys } from "./bridge/snapshotProjection.js";
 import { packageMetadata as pkg, packageRoot } from './packageMetadata.js';
 import { getVersion } from "./version.js";
 import { resolveGitExecutable } from "./gitExecutable.js";
@@ -74,7 +75,6 @@ async function workspacePreflight(config, args = {}) {
   }
 
   const discoveredCommands = discoverCommands(workspace.path);
-  const discoveredTestKeys = Object.keys(discoveredCommands).filter((key) => /test|analy[sz]e|lint|check|vet|build/.test(key + " " + discoveredCommands[key]));
 
   return {
     ok: !findings.some((item) => item.severity === "error"),
@@ -83,7 +83,7 @@ async function workspacePreflight(config, args = {}) {
     path: workspace.path,
     generatedAt: new Date().toISOString(),
     discoveredCommandKeys: Object.keys(discoveredCommands).sort((a, b) => a.localeCompare(b)),
-    discoveredTestCommandKeys: [...discoveredTestKeys].sort((a, b) => a.localeCompare(b)),
+    discoveredTestCommandKeys: projectCheckHintKeys(discoveredCommands),
     checks,
     findings,
     nextActions: nextActions(findings)

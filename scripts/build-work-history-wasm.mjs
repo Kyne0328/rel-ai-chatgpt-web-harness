@@ -26,7 +26,8 @@ const SNAPSHOT = {
   label:'Snapshot WASM', crate:'relai-snapshot', assetPath:SNAPSHOT_WASM_PATH,
   maxBytes:MAX_SNAPSHOT_WASM_BYTES, maxMemory:2 * 1024 * 1024, exactMemoryPages:32, buffers:{input_ptr:[60003,1],output_ptr:[40000,2],receipt_ptr:[4096,1]},
   functions:{ input_ptr:0, output_ptr:0, manifest_units:1, abi_version:0, manifest_count:0, label_ptr:1, label_len:1,
-    page_start:0, page_offer:2, receipt_ptr:0, stock_plan:4, stock_receipt:8, connector_receipt:6 }
+    page_start:0, page_offer:2, receipt_ptr:0, stock_plan:4, stock_receipt:8, connector_receipt:6,
+    profile_hint_count:0, profile_hint_mask:1, check_hint_term_count:0, check_hint_selected:1 }
 };
 export const buildSnapshotWasm = options => buildWasm(SNAPSHOT, options);
 

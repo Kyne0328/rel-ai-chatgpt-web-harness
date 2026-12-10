@@ -3,6 +3,7 @@
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod action;
 pub mod manifest;
+pub mod project_profile;
 pub mod stock;
 
 pub const MANIFESTS: [&str; 10] = [
@@ -75,7 +76,14 @@ mod wasm {
     static mut RECEIPT: [u8; RECEIPT_BYTES] = [0; RECEIPT_BYTES];
 
     fn label(id: u32) -> Option<&'static str> {
-        MANIFESTS.get(id as usize).copied()
+        let index = id as usize;
+        MANIFESTS.get(index).copied().or_else(|| {
+            let index = index.checked_sub(MANIFESTS.len())?;
+            project_profile::hint_label(index).or_else(|| {
+                let index = index.checked_sub(project_profile::PROFILE_HINT_COUNT)?;
+                project_profile::CHECK_HINT_TERMS.get(index).copied()
+            })
+        })
     }
     fn write_receipt(value: impl FnOnce(&mut [u8]) -> i32) -> i32 {
         // No callback, threads, or aliased borrows. Host decodes each receipt
@@ -109,6 +117,22 @@ mod wasm {
     #[unsafe(no_mangle)]
     pub extern "C" fn label_len(id: u32) -> u32 {
         label(id).map_or(0, |s| s.len() as u32)
+    }
+    #[unsafe(no_mangle)]
+    pub extern "C" fn profile_hint_count() -> u32 {
+        project_profile::PROFILE_HINT_COUNT as u32
+    }
+    #[unsafe(no_mangle)]
+    pub extern "C" fn profile_hint_mask(observed: u32) -> u32 {
+        project_profile::hint_mask(observed)
+    }
+    #[unsafe(no_mangle)]
+    pub extern "C" fn check_hint_term_count() -> u32 {
+        project_profile::CHECK_HINT_TERMS.len() as u32
+    }
+    #[unsafe(no_mangle)]
+    pub extern "C" fn check_hint_selected(observed: u32) -> u32 {
+        u32::from(project_profile::check_hint_selected(observed))
     }
     #[unsafe(no_mangle)]
     pub extern "C" fn page_start() -> u32 {

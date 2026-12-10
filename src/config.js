@@ -7,6 +7,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { realRootOf, clearRealRootCache } from './safety.js';
 import { discoverCommands } from './commandDiscovery.js';
+import { projectCheckHintKeys } from './bridge/snapshotProjection.js';
 import { readProjectInstructions, summarizeProjectInstructions } from './projectInstructions.js';
 import { normalizeAllowedKeys } from './processEnvironment.js';
 import { readJsonFile, writeJsonAtomic } from './durableState.ts';
@@ -538,7 +539,7 @@ function publicConfigSummary(config) {
         discoveredCommands: discovered,
         validationCommands,
         projectInstructions,
-        discoveredTestCommandKeys: Object.keys(discovered).filter((key) => /test|analy[sz]e|lint|check|vet|build/.test(key + " " + discovered[key])).sort((a, b) => a.localeCompare(b))
+        discoveredTestCommandKeys: projectCheckHintKeys(discovered)
       };
     }).sort((a, b) => a.alias.localeCompare(b.alias))
   };

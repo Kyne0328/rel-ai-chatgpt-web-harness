@@ -1,4 +1,5 @@
 import * as fs from 'node:fs';
+import { workspaceProfileHints } from '../bridge/snapshotProjection.js';
 import * as path from 'node:path';
 import { packageMetadata, packageRoot } from '../packageMetadata.js';
 import { resolveWorkspace, allWorkspaceAliases } from '../config.js';
@@ -323,22 +324,13 @@ function workspaceProfile(config, args = {}) {
       debugSwallow("resolve-manifest", error);
     }
   }
-  const hints = [];
-  if (present.includes("package.json")) hints.push("Node/JavaScript/TypeScript project");
-  if (present.includes("pnpm-lock.yaml")) hints.push("Likely package manager: pnpm");
-  else if (present.includes("yarn.lock")) hints.push("Likely package manager: yarn");
-  else if (present.includes("package-lock.json")) hints.push("Likely package manager: npm");
-  if (present.includes("pyproject.toml") || present.includes("requirements.txt")) hints.push("Python project");
-  if (present.includes("Cargo.toml")) hints.push("Rust project");
-  if (present.includes("go.mod")) hints.push("Go project");
-  if (present.includes("pubspec.yaml")) hints.push("Flutter/Dart project");
   const discovered = discoverCommands(workspace.path);
   const projectInstructions = summarizeProjectInstructions(readProjectInstructions(workspace));
   return {
     workspace: workspace.alias,
     root: workspace.path,
     manifests: present,
-    hints,
+    hints: workspaceProfileHints(present),
     discoveredCommands: discovered,
     discoveredCommandCount: Object.keys(discovered).length,
     projectInstructions

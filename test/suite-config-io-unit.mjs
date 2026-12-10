@@ -66,6 +66,122 @@ async function case_alias_consistency_unit() {
 }
 await case_alias_consistency_unit();
 
+
+async function case_ordinary_project_configuration_projection() {
+  const { default: assert } = await import('node:assert/strict');
+  const { default: fs } = await import('node:fs');
+  const { default: os } = await import('node:os');
+  const { default: path } = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const { createHttpMcpSession, postMcp } = await import('./helpers/http-mcp.mjs');
+  const { localHttpFetch, startHttpTestServer, stopHttpTestServer } = await import('./helpers/http-test-server.mjs');
+
+  const root = fileURLToPath(new URL('../', import.meta.url));
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-project-config-resource-'));
+  let server;
+  try {
+    const project = path.join(temp, 'project');
+    const stateDir = path.join(temp, 'state');
+    const configPath = path.join(temp, 'config.json');
+    const token = 'synthetic-project-config-resource-token';
+    const neverReturned = 'synthetic-undisclosed-script-contents';
+    const sources = new Map([
+      ['package.json', JSON.stringify({
+        name: 'profile-resource-fixture', workspaces: ['packages/*'],
+        scripts: { analyse: 'echo ' + neverReturned, ANALYZE: 'echo no', status: 'echo no',
+          'test:unit': 'echo no', autocheck: 'echo no' }
+      })],
+      ['pnpm-lock.yaml', 'lockfileVersion: 9.0\n'],
+      ['yarn.lock', '# synthetic\n'],
+      ['package-lock.json', '{"lockfileVersion":3}\n'],
+      ['requirements.txt', '# synthetic\n'],
+      ['Cargo.toml', '[package]\nname = "fixture"\nversion = "0.1.0"\n'],
+      ['go.mod', 'module example.invalid/fixture\n'],
+      ['pubspec.yaml', 'name: fixture\n'],
+      ['packages/build-support/package.json', '{"name":"build-support","scripts":{"serve":"echo no"}}\n'],
+      ['.env', 'PRIVATE_FIXTURE=' + neverReturned]
+    ]);
+    fs.mkdirSync(path.join(project, 'packages', 'build-support'), { recursive: true });
+    fs.mkdirSync(stateDir);
+    for (const [name, contents] of sources) fs.writeFileSync(path.join(project, name), contents);
+    fs.writeFileSync(configPath, JSON.stringify({
+      version: 7, stateDir, auditLogPath: path.join(stateDir, 'audit.jsonl'),
+      telemetry: { diagnosticsEnabled: false, usageReportingEnabled: false, endpoint: '' },
+      workspaces: { fixture: { path: project } }
+    }), { mode: 0o600 });
+
+    const fileReceipt = file => {
+      const stat = fs.lstatSync(file, { bigint: true });
+      return { dev: stat.dev, ino: stat.ino, mode: stat.mode, modified: stat.mtimeNs,
+        bytes: fs.readFileSync(file) };
+    };
+    const projectReceipt = () => fs.readdirSync(project, { recursive: true }).sort();
+    const inventoryBefore = projectReceipt();
+    const protectedFiles = [configPath, ...[...sources.keys()].map(name => path.join(project, name))];
+    const inputsBefore = protectedFiles.map(fileReceipt);
+
+    server = await startHttpTestServer({
+      root, configPath, token, stateDir,
+      env: { HOME: temp, USERPROFILE: temp, REL_AI_MCP_ISOLATED: '1', REL_AI_OTEL_SAMPLE_RATIO: '0' }
+    });
+    const client = await createHttpMcpSession(server.base, { token });
+    const configUri = 'relai://server/config';
+    const { response: denied } = await postMcp(server.base, {
+      id: 99, method: 'resources/read', name: configUri, params: { uri: configUri }
+    });
+    assert.equal(denied.status, 401);
+    const read = async uri => {
+      const { body, response } = await client.request('resources/read', { uri });
+      assert.equal(response.status, 200);
+      assert.equal(body.error, undefined, JSON.stringify(body.error));
+      assert.doesNotMatch(JSON.stringify(body), new RegExp(neverReturned + '|' + token));
+      const resource = body.result.contents[0];
+      assert.equal(resource.uri, uri);
+      return JSON.parse(resource.text);
+    };
+
+    // The ordinary HTTP transport can open SQLite's shared WAL bookkeeping.
+    // Neither resource should create any other app state or change project/config files.
+    const stateReceipt = () => fs.readdirSync(stateDir, { recursive: true })
+      .filter(name => name !== 'durable-state.sqlite-shm' && name !== 'durable-state.sqlite-wal').sort();
+    const stateBeforeRead = stateReceipt();
+    const summary = await read(configUri);
+    const profile = await read('relai://workspace/fixture/profile');
+    const expected = [
+      'cargo:build', 'cargo:test', 'dart:analyze', 'flutter:analyze', 'flutter:test',
+      'go:build', 'go:test', 'go:vet', 'npm:analyse', 'npm:autocheck',
+      'npm:packages/build-support:serve', 'npm:test:unit', 'pytest', 'python:lint'
+    ].sort((left, right) => left.localeCompare(right));
+    assert.deepEqual(summary.workspaces[0].discoveredTestCommandKeys, expected);
+    assert.deepEqual(profile.hints, [
+      'Node/JavaScript/TypeScript project', 'Likely package manager: pnpm', 'Python project',
+      'Rust project', 'Go project', 'Flutter/Dart project'
+    ]);
+    assert.equal(profile.workspace, 'fixture');
+    assert.equal(profile.discoveredCommands['npm:ANALYZE'], 'npm run ANALYZE');
+    assert.deepEqual(stateReceipt(), stateBeforeRead,
+      'read-only MCP resources must not create project-configuration state entries');
+
+    const login = await localHttpFetch(server.base + '/dashboard?token=' + encodeURIComponent(token));
+    assert.equal(login.status, 200);
+    const cookie = login.headers.get('set-cookie').split(';', 1)[0];
+    const preflight = await localHttpFetch(server.base + '/api/workspace/preflight?workspace=fixture', {
+      headers: { cookie }
+    });
+    assert.equal(preflight.status, 200);
+    assert.deepEqual((await preflight.json()).discoveredTestCommandKeys, expected);
+    assert.deepEqual(projectReceipt(), inventoryBefore);
+    assert.deepEqual(protectedFiles.map(fileReceipt), inputsBefore,
+      'config, project metadata and private fixture bytes, identity and mode must be unchanged');
+    await client.close();
+  } finally {
+    await stopHttpTestServer(server?.child);
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+  console.log('Ordinary authenticated MCP config/profile and dashboard preflight preserve project metadata.');
+}
+await case_ordinary_project_configuration_projection();
+
 // Formerly artifact-resource-unit.mjs
 async function case_artifact_resource_unit() {
   const __m0 = await import("node:assert/strict");
