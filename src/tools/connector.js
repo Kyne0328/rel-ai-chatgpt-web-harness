@@ -1,4 +1,4 @@
-import { snapshotFilePage } from '../bridge/snapshotProjection.js';
+import { compactSnapshot } from '../bridge/snapshotProjection.js';
 import { isDeepStrictEqual } from 'node:util';
 
 import { fallbackOperationReceipt } from '../mcp/fallbackExecutions.js';
@@ -278,28 +278,8 @@ function compactForConnector(name, value, args = {}) {
       };
     case OP.PROCESS_READ:
       return pruneEmpty({ ...compactProcessMetadata(value), stdout: value.stdout, stderr: value.stderr });
-    case OP.SNAPSHOT: {
-      const files = snapshotFilePage(value.files, value.truncated);
-      return pruneEmpty({
-        ok: value.ok,
-        workspace: value.workspace,
-        manifests: value.manifests,
-        discoveredCommands: value.discoveredCommands,
-        projectInstructions: value.projectInstructions,
-        skills: value.skills,
-        skillDiscovery: value.skillDiscovery,
-        fileCount: value.fileCount,
-        files: files.values,
-        returnedFileCount: files.count,
-        omittedFiles: files.omitted,
-        skippedCount: Array.isArray(value.skipped) ? value.skipped.length : undefined,
-        truncated: files.truncated,
-        next: files.omitted > 0 ? 'Use relai_search or targeted relai_read calls for omitted repository paths.' : undefined,
-        hints: value.hints,
-        git: value.git,
-        recommendedFlow: value.recommendedFlow
-      });
-    }
+    case OP.SNAPSHOT:
+      return compactSnapshot(value);
     default:
       return value;
   }

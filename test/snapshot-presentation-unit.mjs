@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {readSnapshotManifests} from '../src/bridge/snapshotManifests.js';
-import {snapshotManifestBody,snapshotManifestCatalog,snapshotHints} from '../src/bridge/snapshotProjection.js';
+import {finishStockSnapshot,planStockSnapshot,snapshotManifestBody,snapshotManifestCatalog} from '../src/bridge/snapshotProjection.js';
 import {compactForConnector} from '../src/tools/connector.js';
 import {OPERATION_IDS as OP} from '../src/tools/operationIds.js';
 import {startMcpClient,structuredContentOf} from './helpers/mcp-client.mjs';
@@ -17,10 +17,22 @@ const labels=['package.json','pnpm-lock.yaml','yarn.lock','package-lock.json','p
 const rules=[[0,'Node/JavaScript/TypeScript project'],[4,'Python project'],[6,'Rust project'],[7,'Go project'],[8,'Flutter/Dart project']];
 assert.deepEqual(snapshotManifestCatalog(new Set(labels)),labels);
 assert.throws(()=>snapshotManifestCatalog(new Set(['.unlisted',...labels.slice(1)])),/Snapshot presentation unavailable/);
+const normalPlan = planStockSnapshot(undefined, undefined, false, {});
+assert.equal(normalPlan.maxEntries, 3000);
+assert.equal(normalPlan.budgetMultiplied, false);
+assert.deepEqual(planStockSnapshot('20000', undefined, true, { trustedBudgetMultiplier: '3' }), {
+  ...normalPlan, maxEntries: 60000, budgetMultiplied: true
+});
+assert.equal(planStockSnapshot('20000', 1.5, true, { trustedBudgetMultiplier: '3' }).maxEntries, 1.5);
 for(let mask=0;mask<1024;mask++){
   const observed=labels.filter((_,i)=>(mask & (1<<i))!==0);
   const want=rules.filter(([i])=>(mask & (1<<i))!==0 || i===4 && (mask & (1<<5))!==0).map(([,v])=>v);
-  assert.deepEqual(snapshotHints(observed),want);
+  const stock = finishStockSnapshot(normalPlan, false, false, {
+    manifestContents: Object.fromEntries(observed.map(name => [name, ''])),
+    files: [], skipped: []
+  });
+  assert.deepEqual(stock.manifests, observed);
+  assert.deepEqual(stock.hints, want);
 }
 for(const files of [undefined,[],[''],['a'.repeat(4092),'later'],['a'.repeat(4093),'fits-alone'],Array(2400).fill(''),
   Array(800).fill('é'),Array(750).fill('\ud800'),Array(500).fill('雪"\\\u0000')]){
@@ -62,8 +74,8 @@ try{
   const isolated=await import(pathToFileURL(path.join(src,'snapshotProjection.js')));
   for(const bytes of [null,Buffer.from('not a wasm')]){
     if(bytes)fs.writeFileSync(path.join(assets,'project.wasm'),bytes);
-    assert.throws(()=>isolated.snapshotHints(['go.mod']),/Snapshot presentation unavailable/);
-    assert.throws(()=>isolated.snapshotFilePage([],false),/Snapshot presentation unavailable/);
+    assert.throws(()=>isolated.planStockSnapshot(5, undefined, false, {}),/Snapshot presentation unavailable/);
+    assert.throws(()=>isolated.compactSnapshot({ files: [] }),/Snapshot presentation unavailable/);
   }
   const workspace=path.join(temp,'project');fs.mkdirSync(workspace);
   const expected={'pnpm-lock.yaml':'# synthetic lock\n','Cargo.toml':'# synthetic cargo\n','go.mod':'// synthetic go\n',Makefile:'# synthetic marker\n'};
@@ -113,8 +125,14 @@ try{
     fs.unlinkSync(path.join(workspace,'yarn.lock'));
   }
   fs.writeFileSync(large,expected['pnpm-lock.yaml']);
+  const secondary = path.join(temp, 'secondary');
+  fs.mkdirSync(secondary);
+  fs.writeFileSync(path.join(secondary, 'secondary.txt'), 'secondary fixture');
+  fs.writeFileSync(path.join(workspace, '.relaiignore'), 'ignored.txt\n');
+  fs.writeFileSync(path.join(workspace, 'ignored.txt'), 'must not be inventoried');
+  fs.writeFileSync(path.join(workspace, '.env'), 'fixture only');
   const configPath=path.join(temp,'config.json');
-  fs.writeFileSync(configPath,JSON.stringify({version:7,stateDir:path.join(temp,'state'),telemetry:{usageReportingEnabled:false,diagnosticsEnabled:false,endpoint:''},workspaces:{fixture:{path:workspace,commands:{},testCommands:{}}}}));
+  fs.writeFileSync(configPath,JSON.stringify({version:7,stateDir:path.join(temp,'state'),telemetry:{usageReportingEnabled:false,diagnosticsEnabled:false,endpoint:''},workspaces:{fixture:{path:workspace,sourcePaths:[secondary],context:{snapshotMaxFiles:90},commands:{},testCommands:{}}}}));
   client=startMcpClient({root:path.join(import.meta.dirname,'..'),configPath,timeoutMs:20000,env:{HOME:temp,USERPROFILE:temp}});
   client.initialize(1);await client.waitFor(1);
   client.call(2,'relai_snapshot',{workspace:'fixture',includeFiles:true});
@@ -123,6 +141,12 @@ try{
   assert.deepEqual(result.manifests,Object.keys(expected));assert.deepEqual(result.hints,['Rust project','Go project']);
   assert.deepEqual(result.manifestContents,expected);
   assert.equal(result.fileCount,result.files.length);
+  assert.equal(result.effectiveMaxEntries, 90);
+  assert.equal(result.budgetMultiplied, false);
+  assert.ok(result.files.includes('source:2/secondary.txt'));
+  assert.ok(!result.files.includes('ignored.txt') && !result.files.includes('.env'));
+  assert.ok(result.skipped.some(row => row.path === 'ignored.txt' && row.reason === 'excluded by context policy'));
+  assert.ok(result.skipped.some(row => row.path === '.env' && row.reason === 'blocked sensitive path'));
   // The normal launcher must preserve the exact JS slice when a scalar crosses
   // the response boundary. JSON's escaped lone surrogate round-trips intact.
   fs.writeFileSync(large,Buffer.from('x'.repeat(19999)+'😀after'));
@@ -130,6 +154,14 @@ try{
   client.call(3,'relai_snapshot',{workspace:'fixture',includeFiles:false});
   const big=structuredContentOf(await client.waitFor(3));
   assert.equal(big.manifestContents['pnpm-lock.yaml'],'x'.repeat(19999)+'\ud83d');
+  assert.equal(big.files, undefined);
+  assert.equal(big.fileCount, result.fileCount);
+  client.call(4,'relai_snapshot',{workspace:'fixture',includeFiles:true,maxEntries:1.5});
+  const limited=structuredContentOf(await client.waitFor(4));
+  assert.equal(limited.effectiveMaxEntries, 1.5);
+  assert.equal(limited.fileCount, 2);
+  assert.deepEqual(limited.files, result.files.slice(0, 2));
+  assert.equal(limited.truncated, true);
   fs.writeFileSync(large,expected['pnpm-lock.yaml']);
   // Exercise the actual HTTP launcher and authenticated tools/call. Populate
   // enough short physical names to exhaust the 4 KiB list independently of
@@ -147,6 +179,10 @@ try{
   const compact=response.body.result.structuredContent;
   assert.deepEqual(compact.manifests,Object.keys(expected));assert.deepEqual(compact.hints,['Rust project','Go project']);
   assert.equal(compact.manifestContents,undefined);
+  assert.equal(compact.root, undefined);
+  assert.equal(compact.operationJournal, undefined);
+  assert.equal(compact.budgetMultiplied, undefined);
+  assert.equal(compact.fileCount, 90);
   assert.equal(compact.truncated,true);
   assert(compact.omittedFiles>0);
   assert.equal(compact.fileCount,compact.returnedFileCount+compact.omittedFiles);

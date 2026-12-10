@@ -1,14 +1,12 @@
 import { writeJsonAtomic } from './durableState.ts';
 import { captureNativeMutationPaths } from './taskIntegrity.ts';
-import { readGitObservation } from './repo/gitObservation.js';
 import fs from 'node:fs';
 import * as path from "node:path";
 import * as crypto from "node:crypto";
 import { collectTextFiles, collectOptionsFromWorkspace, writeTextFileSafe, resolveSafePath, fileSha256, looksBinary } from "./safety.js";
-import { collectWorkspaceTextFiles, resolveWorkspaceSourcePath } from './workspaceSources.js';
-import { discoverCommands } from "./commandDiscovery.js";
+import { resolveWorkspaceSourcePath } from './workspaceSources.js';
 import { getStateDir } from './statePaths.js';
-import { appendOperation, makeOperationId, summarizeOperations } from "./journal.js";
+import { appendOperation, makeOperationId } from "./journal.js";
 import { resolvePolicy } from "./policyResolver.js";
 import { resolveBudget } from "./budgetResolver.ts";
 import * as sessionCache from "./sessionCache.js";
@@ -19,18 +17,15 @@ import { clampNumber } from "./bridge/limits.js";
 import { relaiVerify } from "./bridge/validation.js";
 import { relaiHttpProbe } from "./bridge/httpProbe.js";
 import { relaiDiff } from "./bridge/review.js";
-import { readSnapshotManifests } from './bridge/snapshotManifests.js';
-import { snapshotHints } from './bridge/snapshotProjection.js';
+import { repoSnapshot } from './bridge/snapshot.js';
 import { readAuthorizedRetainedCursor } from './bridge/readCursor.js';
 import { createReadSelection, selectReadContent } from './bridge/readSelection.js';
 import { matchExactUtf16 } from './bridge/exactReplaceProjection.js';
 import { relaiRestorePaths } from "./bridge/restore.js";
 import { workspaceTidyPlan, workspaceTidyRun as relaiWorkspaceTidyRun } from "./bridge/tidy.js";
 import { relaiApplyPatch, normalizeOpenAIPatchFormat } from "./bridge/patch.js";
-import { readProjectInstructions } from "./projectInstructions.js";
-import { discoverSkillInventory, readDiscoveredSkillAsync } from './skillDiscovery.js';
-import { discoverRepositoryTopology } from "./workflow/topology.js";
-import { STAGED_WRITE_BYTE_THRESHOLD, STAGED_WRITE_LINE_THRESHOLD, workspaceWriteGuidance, analyzeFileShape, fileWriteGuidance } from "./bridge/writeGuidance.js";
+import { readDiscoveredSkillAsync } from './skillDiscovery.js';
+import { STAGED_WRITE_BYTE_THRESHOLD, STAGED_WRITE_LINE_THRESHOLD, analyzeFileShape, fileWriteGuidance } from "./bridge/writeGuidance.js";
 import { readAdmittedNativeDirectory, readAdmittedNativeOrdinaryFiles, readAdmittedNativeProjectSkill, readAdmittedNativeRetainedOutput, withPinnedRetainedSource } from './nativeOrdinaryRead.js';
 
 type BridgeRecord = Record<string, any>;
@@ -56,73 +51,11 @@ const DEFAULT_MAX_READ_BYTES = 1024 * 1024;
 const DEFAULT_CONNECTOR_READ_BYTES = 128 * 1024;
 const DEFAULT_MAX_TOTAL_READ_BYTES = 16 * 1024 * 1024;
 const DEFAULT_CONNECTOR_TOTAL_READ_BYTES = 1024 * 1024;
-const DEFAULT_MAX_SNAPSHOT_FILES = 3000;
 const LARGE_RANGE_STREAM_THRESHOLD = 512 * 1024;
 const RANGE_READ_CHUNK_BYTES = 64 * 1024;
 const EXACT_REPLACE_TEXT_BYTE_LIMIT = 50000;
 const EXACT_REPLACE_MAX_OPERATIONS = 50;
 const READ_IO_CONCURRENCY = 12;
-
-async function repoSnapshot(workspace: BridgeWorkspace, config: BridgeConfig, args: BridgeArgs = {}, context: BridgeContext = {}) {
-  context.signal?.throwIfAborted?.();
-  const policy = resolvePolicy(workspace, config || {});
-  const configuredDefault = clampNumber(workspace.context?.snapshotMaxFiles, 1, 20000, DEFAULT_MAX_SNAPSHOT_FILES);
-  const effectiveDefault = resolveBudget(configuredDefault, policy, config || {});
-  const maxEntries = clampNumber(args.maxEntries, 1, 20000, effectiveDefault);
-  const includeFiles = args.includeFiles === true;
-  // The git summary is a child process; start it before the synchronous tree walk and
-  // manifest reads so the spawn overlaps them instead of adding to them.
-  const gitSummary = snapshotGitSummary(workspace, config);
-  const tree = collectWorkspaceTextFiles(workspace, { maxEntries });
-  const manifests = readSnapshotManifests(workspace.path);
-  const topology = discoverRepositoryTopology(workspace.path);
-  const discoveredCommands = discoverCommands(workspace.path, { topology });
-  const projectInstructions = readProjectInstructions(workspace, { targetPath: args.instructionPath });
-  const { skills, discovery: skillDiscovery } = discoverSkillInventory(workspace, { config, signal: context.signal, deadlineAt: context.deadlineAtMs });
-  const git = await gitSummary;
-  context.signal?.throwIfAborted?.();
-  return {
-    ok: true,
-    workspace: workspace.alias,
-    root: workspace.path,
-    manifests: Object.keys(manifests),
-    manifestContents: manifests,
-    discoveredCommands,
-    projectInstructions,
-    skills,
-    skillDiscovery,
-    fileCount: tree.files.length,
-    effectiveMaxEntries: maxEntries,
-    budgetMultiplied: effectiveDefault !== configuredDefault,
-    ...(includeFiles ? { files: tree.files } : {}),
-    skipped: tree.skipped.slice(0, 200),
-    truncated: tree.truncated,
-    hints: snapshotHints(Object.keys(manifests)),
-    ...(git ? { git } : {}),
-    recommendedFlow: ["Use the minimum tool calls needed", "relai_search when the code location is unknown; adaptive context is included by default", "relai_read only when a wider range or complete file is needed before editing", "relai_edit for coherent repository changes; implement related code and tests first, then validate together at the end (except essential safety checks); after a failed check rerun the affected scope", "Use work_id only when durable task attribution, recovery, or task-scoped ownership is useful"],
-    writeGuidance: workspaceWriteGuidance(),
-    operationJournal: summarizeOperations(config, workspace, args.journalLimit || 10)
-  };
-}
-
-// One bounded git status keeps snapshot+status a single round trip. Failure
-// (non-git workspace, git missing) is silent: the snapshot stays useful without it.
-async function snapshotGitSummary(workspace: BridgeWorkspace, config: BridgeConfig) {
-  try {
-    const stat = await readGitObservation(workspace.path, config, { coalesce: true });
-    if (stat.exitCode !== 0 || stat.stdoutTruncated) return null;
-    const ownership = classifyStatusOwnership(workspace, config, stat.stdout || "");
-    return {
-      branch: ownership.branch,
-      aheadBehind: ownership.aheadBehind,
-      unborn: ownership.unborn,
-      dirtyFiles: ownership.entries.length,
-      ...(ownership.entries.length ? { changedFiles: ownership.entries.slice(0, 20).map((entry) => entry.path) } : {})
-    };
-  } catch {
-    return null;
-  }
-}
 
 async function relaiReadAsync(workspace: BridgeWorkspace, config: BridgeConfig, args: BridgeArgs = {}, context: BridgeContext = {}) {
   if (args.byteOffset !== undefined && (!args.outputRef || args.asResource === true)) {

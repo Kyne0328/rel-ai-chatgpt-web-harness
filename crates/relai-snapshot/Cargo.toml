@@ -9,10 +9,12 @@ description = "Grant-scoped native Snapshot action and portable manifest/file-li
 [lib]
 crate-type = ["rlib", "cdylib"]
 
-# Only native Snapshot consumes file capabilities; Wasm has no dependencies.
+[dependencies]
+serde_json = "1"
+
+# Only native Snapshot consumes file capabilities.
 [target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dependencies]
 relai-read-action = { path = "../relai-read-action" }
-serde_json = "1"
 
 [profile.release]
 panic = "abort"

@@ -3,6 +3,7 @@
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod action;
 pub mod manifest;
+pub mod stock;
 
 pub const MANIFESTS: [&str; 10] = [
     "package.json",
@@ -70,12 +71,28 @@ pub fn page(total: u32, kept: u32, tree_truncated: bool) -> Option<FilePage> {
 ))]
 mod wasm {
     use super::*;
+    const RECEIPT_BYTES: usize = 4096;
+    static mut RECEIPT: [u8; RECEIPT_BYTES] = [0; RECEIPT_BYTES];
+
     fn label(id: u32) -> Option<&'static str> {
-        let id = id as usize;
-        MANIFESTS
-            .get(id)
-            .copied()
-            .or_else(|| HINTS.get(id.checked_sub(MANIFESTS.len())?).map(|(s, _)| *s))
+        MANIFESTS.get(id as usize).copied()
+    }
+    fn write_receipt(value: impl FnOnce(&mut [u8]) -> i32) -> i32 {
+        // No callback, threads, or aliased borrows. Host decodes each receipt
+        // synchronously before calling another export.
+        value(unsafe {
+            core::slice::from_raw_parts_mut((&raw mut RECEIPT).cast::<u8>(), RECEIPT_BYTES)
+        })
+    }
+    fn encode(value: &serde_json::Value) -> i32 {
+        write_receipt(|out| {
+            let cap = out.len();
+            let mut tail = out;
+            if serde_json::to_writer(&mut tail, value).is_err() {
+                return -1;
+            }
+            (cap - tail.len()) as i32
+        })
     }
     #[unsafe(no_mangle)]
     pub extern "C" fn abi_version() -> u32 {
@@ -86,20 +103,12 @@ mod wasm {
         MANIFESTS.len() as u32
     }
     #[unsafe(no_mangle)]
-    pub extern "C" fn hint_count() -> u32 {
-        HINTS.len() as u32
-    }
-    #[unsafe(no_mangle)]
     pub extern "C" fn label_ptr(id: u32) -> u32 {
         label(id).map_or(0, |s| s.as_ptr() as u32)
     }
     #[unsafe(no_mangle)]
     pub extern "C" fn label_len(id: u32) -> u32 {
         label(id).map_or(0, |s| s.len() as u32)
-    }
-    #[unsafe(no_mangle)]
-    pub extern "C" fn hint_mask(observed: u32) -> u32 {
-        hints_mask(observed)
     }
     #[unsafe(no_mangle)]
     pub extern "C" fn page_start() -> u32 {
@@ -110,16 +119,65 @@ mod wasm {
     pub extern "C" fn page_offer(used: u32, encoded: u32) -> u32 {
         offer(used, encoded).unwrap_or(0)
     }
-    // Twice the omission count plus the truncation bit is exact through
-    // the maximum JS array length (2^32 - 1).
     #[unsafe(no_mangle)]
-    pub extern "C" fn page_receipt(total: u32, kept: u32, truncated: u32) -> f64 {
-        if truncated > 1 {
-            return -1.0;
+    pub extern "C" fn receipt_ptr() -> u32 {
+        (&raw mut RECEIPT).cast::<u8>() as u32
+    }
+    #[unsafe(no_mangle)]
+    pub extern "C" fn stock_plan(
+        configured: f64,
+        requested: f64,
+        active: u32,
+        multiplier: f64,
+    ) -> i32 {
+        encode(&stock::observation_plan(
+            configured,
+            requested,
+            active != 0,
+            multiplier,
+        ))
+    }
+    #[unsafe(no_mangle)]
+    pub extern "C" fn stock_receipt(
+        max_entries: f64,
+        budget_multiplied: u32,
+        include_files: u32,
+        tree_truncated: u32,
+        manifest_mask: u32,
+        files: u32,
+        skipped: u32,
+        has_git: u32,
+    ) -> i32 {
+        encode(&serde_json::Value::Array(stock::local_receipt(
+            stock::Observed {
+                max_entries,
+                budget_multiplied: budget_multiplied != 0,
+                include_files: include_files != 0,
+                tree_truncated: tree_truncated != 0,
+                manifest_mask,
+                files,
+                skipped,
+                has_git: has_git != 0,
+            },
+        )))
+    }
+    #[unsafe(no_mangle)]
+    pub extern "C" fn connector_receipt(
+        has_files: u32,
+        total: u32,
+        kept: u32,
+        has_skipped: u32,
+        skipped: u32,
+        truncated: u32,
+    ) -> i32 {
+        match stock::connector_receipt(
+            (has_files != 0).then_some((total, kept)),
+            (has_skipped != 0).then_some(skipped),
+            truncated != 0,
+        ) {
+            Some(rows) => encode(&serde_json::Value::Array(rows)),
+            None => -1,
         }
-        page(total, kept, truncated == 1).map_or(-1.0, |p| {
-            f64::from(p.omitted) * 2.0 + f64::from(p.truncated)
-        })
     }
 }
 #[cfg(test)]
