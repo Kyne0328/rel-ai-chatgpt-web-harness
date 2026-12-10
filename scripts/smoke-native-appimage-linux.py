@@ -21,6 +21,9 @@ EWMH_CLIENT_LIST_ERROR = "cannot get client list properties."
 APP_LOG_LIMIT = 16 * 1024
 APP_FAILURE_CATEGORIES = (
     "FUSE helper",
+    "FUSE device access",
+    "FUSE mount permission",
+    "FUSE mount argument",
     "FUSE mount",
     "AppRun exec",
     "Tauri setup",
@@ -31,6 +34,10 @@ APP_FAILURE_CATEGORIES = (
 )
 APP_FAILURE_MARKERS = (
     ("FUSE helper", (b"no suitable fusermount", b"failed to exec $fusermount_prog")),
+    ("FUSE device access", (b"failed to open /dev/fuse", b"cannot open /dev/fuse")),
+    ("FUSE mount permission", (b"mount failed: operation not permitted",
+                               b"mount failed: permission denied")),
+    ("FUSE mount argument", (b"mount failed: invalid argument",)),
     ("FUSE mount", (b"failed to mount", b"cannot mount appimage", b"squashfuse", b"/dev/fuse", b"libfuse.so")),
     ("AppRun exec", (b"execv error", b"cannot run apprun")),
     ("missing library", (b"error while loading shared libraries", b"cannot open shared object file")),

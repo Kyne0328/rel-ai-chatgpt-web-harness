@@ -78,6 +78,9 @@ assert "fixture-secret" not in truncated
 
 for payload, expected in (
     (b"No suitable fusermount binary found on the $PATH\nexecv error: no entry", "FUSE helper"),
+    (b"fuse: failed to open /dev/fuse: Operation not permitted\n", "FUSE device access"),
+    (b"fusermount3: mount failed: Operation not permitted\n", "FUSE mount permission"),
+    (b"fuse: mount failed: Invalid argument\n", "FUSE mount argument"),
     (b"Cannot mount AppImage, please check your FUSE setup.\nexecv error: no entry", "FUSE mount"),
     (b"execv error: no entry", "AppRun exec"),
     (b"opaque standalone failure", "unknown startup failure"),

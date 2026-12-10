@@ -45,7 +45,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
             libwebkit2gtk-4.1-dev libfreerdp3-3 libwinpr3-3 desktop-file-utils \
-            squashfs-tools fuse3 xvfb xauth dbus-x11 openbox wmctrl
+            squashfs-tools squashfuse fuse3 xvfb xauth dbus-x11 openbox wmctrl
           test -c /dev/fuse && test -r /dev/fuse && test -w /dev/fuse
           # The pinned Type 2 runtime accepts an explicit packaged FUSE helper.
           fusermount=
@@ -59,6 +59,86 @@ jobs:
           test -n "$fusermount" || { echo "No packaged root-owned setuid FUSE mount helper"; exit 1; }
           "$fusermount" --version
           printf 'FUSERMOUNT_PROG=%s\n' "$fusermount" >> "$GITHUB_ENV"
+          # Prove the runner can perform an ordinary unprivileged FUSE mount
+          # before spending time on the AppImage build.  This is an inert
+          # SquashFS fixture, not an extraction/run fallback for the artifact.
+          fuse_probe="$(mktemp -d "$RUNNER_TEMP/relai-fuse-probe.XXXXXX")"
+          mkdir "$fuse_probe/source" "$fuse_probe/mount"
+          cleanup_fuse_probe() {
+            local exit_status=$? cleanup_failed=false
+            if test -n "${fuse_probe_pid:-}"; then
+              for _ in $(seq 1 20); do
+                if ! mountpoint -q "$fuse_probe/mount"; then break; fi
+                "$fusermount" -u -q -z -- "$fuse_probe/mount" 2>/dev/null || true
+                sleep 0.1
+              done
+              kill "$fuse_probe_pid" 2>/dev/null || true
+              for _ in $(seq 1 20); do
+                if ! kill -0 "$fuse_probe_pid" 2>/dev/null; then break; fi
+                sleep 0.1
+              done
+              kill -KILL "$fuse_probe_pid" 2>/dev/null || true
+              wait "$fuse_probe_pid" 2>/dev/null || true
+              for _ in $(seq 1 20); do
+                if ! mountpoint -q "$fuse_probe/mount"; then break; fi
+                "$fusermount" -u -q -z -- "$fuse_probe/mount" 2>/dev/null || true
+                sleep 0.1
+              done
+            fi
+            if mountpoint -q "$fuse_probe/mount"; then
+              cleanup_failed=true
+            else
+              rm -f -- "$fuse_probe/source/payload" "$fuse_probe/probe.squashfs" \
+                "$fuse_probe/squashfuse.log" || cleanup_failed=true
+              rmdir -- "$fuse_probe/source" "$fuse_probe/mount" "$fuse_probe" 2>/dev/null || cleanup_failed=true
+            fi
+            if test "$cleanup_failed" = true; then
+              echo 'RELAI_FUSE_SANITY=cleanup-failed' >&2
+              if test "$exit_status" -eq 0; then exit_status=1; fi
+            fi
+            exit "$exit_status"
+          }
+          trap cleanup_fuse_probe EXIT
+          printf 'Rel.AI native AppImage FUSE probe\n' > "$fuse_probe/source/payload"
+          mksquashfs "$fuse_probe/source" "$fuse_probe/probe.squashfs" \
+            -noappend -all-root -no-xattrs -mkfs-time 0 -all-time 0 \
+            -comp xz -processors 1 -no-progress
+          test -x /usr/bin/squashfuse
+          PATH=/usr/bin:/bin FUSERMOUNT_PROG="$fusermount" \
+            /usr/bin/squashfuse -f -o ro "$fuse_probe/probe.squashfs" "$fuse_probe/mount" \
+            > "$fuse_probe/squashfuse.log" 2>&1 &
+          fuse_probe_pid=$!
+          mounted=false
+          for _ in $(seq 1 50); do
+            if mountpoint -q "$fuse_probe/mount"; then mounted=true; break; fi
+            if ! kill -0 "$fuse_probe_pid" 2>/dev/null; then break; fi
+            sleep 0.1
+          done
+          if test "$mounted" != true; then
+            if grep -Eiq 'failed to open /dev/fuse|permission denied|operation not permitted' "$fuse_probe/squashfuse.log"; then
+              echo 'RELAI_FUSE_SANITY=blocked-device-or-mount-permission'
+            else
+              echo 'RELAI_FUSE_SANITY=mount-failed'
+            fi
+            exit 1
+          fi
+          test "$(timeout 5s cat "$fuse_probe/mount/payload")" = 'Rel.AI native AppImage FUSE probe'
+          "$fusermount" -u -q -z -- "$fuse_probe/mount"
+          for _ in $(seq 1 20); do
+            if ! kill -0 "$fuse_probe_pid" 2>/dev/null; then break; fi
+            sleep 0.1
+          done
+          if kill -0 "$fuse_probe_pid" 2>/dev/null; then
+            echo 'RELAI_FUSE_SANITY=probe-process-did-not-exit' >&2
+            exit 1
+          fi
+          wait "$fuse_probe_pid" || true
+          if mountpoint -q "$fuse_probe/mount"; then
+            echo 'RELAI_FUSE_SANITY=cleanup-failed'
+            exit 1
+          fi
+          unset fuse_probe_pid
+          echo 'RELAI_FUSE_SANITY=mounted-and-read'
       - uses: ./.github/actions/work-history-toolchain
       - name: Build the native AppImage and inspect the archive
         run: |
