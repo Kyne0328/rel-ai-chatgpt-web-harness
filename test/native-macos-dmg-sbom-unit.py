@@ -94,6 +94,19 @@ def main():
         assert document["compositions"] == [{"aggregate": "incomplete", "assemblies": [subject["purl"]]}]
         assert all("electron" not in json.dumps(item).lower() for item in document["components"])
 
+        assert document["serialNumber"].startswith("urn:uuid:")
+        dmg_path = root / "Rel.AI-MCP-1.3.0-mac-arm64.dmg"
+        sbom_path = root / "Rel.AI-MCP-1.3.0-mac-arm64.sbom.cdx.json"
+        write(dmg_path, dmg)
+        write(sbom_path, json.dumps(document).encode())
+        assert MODULE.verify_receipt(dmg_path, sbom_path, version="1.3.0", arch="arm64") == document
+        write(dmg_path, dmg + b"x")
+        try:
+            MODULE.verify_receipt(dmg_path, sbom_path, version="1.3.0", arch="arm64")
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Tampered publication DMG was accepted.")
         entry = app / "Contents/Resources/relai-service/bin/rel-ai-mcp-http.js"
         original = entry.read_bytes()
         entry.write_bytes(b"tampered")

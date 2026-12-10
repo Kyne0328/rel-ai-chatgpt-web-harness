@@ -197,7 +197,7 @@ def _inspect_app(app, version, arch, *, signing="unknown"):
     # cannot silently describe a different DMG.
     uuid_hex = hashlib.sha256(subject_purl.encode("ascii") + b"UNBOUND-DMG-HASH").hexdigest()[:32]
     uuid_hex = uuid_hex[:12] + "4" + uuid_hex[13:16] + "8" + uuid_hex[17:]
-    serial = "urn:uuid-" + "-".join((uuid_hex[:8], uuid_hex[8:12], uuid_hex[12:16], uuid_hex[16:20], uuid_hex[20:]))
+    serial = "urn:uuid:" + "-".join((uuid_hex[:8], uuid_hex[8:12], uuid_hex[12:16], uuid_hex[16:20], uuid_hex[20:]))
     digest = sha256(app / APP_BINARY)
     # The DMG hash is supplied by build_sbom_from_dmg after hashing the exact
     # archive, never reconstructed from the app contents.
@@ -244,7 +244,7 @@ def _bind_subject(document, *, dmg_name, dmg_sha, dmg_bytes):
     subject_purl = component["purl"]
     uuid_hex = hashlib.sha256(subject_purl.encode("ascii") + dmg_sha.encode("ascii")).hexdigest()[:32]
     uuid_hex = uuid_hex[:12] + "4" + uuid_hex[13:16] + "8" + uuid_hex[17:]
-    document["serialNumber"] = "urn:uuid-" + "-".join((uuid_hex[:8], uuid_hex[8:12], uuid_hex[12:16], uuid_hex[16:20], uuid_hex[20:]))
+    document["serialNumber"] = "urn:uuid:" + "-".join((uuid_hex[:8], uuid_hex[8:12], uuid_hex[12:16], uuid_hex[16:20], uuid_hex[20:]))
     document["metadata"]["properties"].extend([
         prop("archive", dmg_name), prop("dmgSha256", dmg_sha), prop("dmgBytes", dmg_bytes),
     ])
@@ -299,22 +299,52 @@ def build_sbom_from_dmg(dmg, *, output, version, arch):
     return document
 
 
+def verify_receipt(dmg, receipt, *, version, arch):
+    """Check the exact published bytes against the producer's archive-bound SBOM."""
+    require(VERSION_PATTERN.fullmatch(version) and arch in ("x64", "arm64"),
+            "Invalid publication version or architecture.")
+    expected_stem = f"Rel.AI-MCP-{version}-mac-{arch}"
+    require(dmg.name == expected_stem + ".dmg" and receipt.name == expected_stem + ".sbom.cdx.json",
+            "Unexpected native Mac publication filename.")
+    require(all(item.is_file() and not item.is_symlink() and item.stat().st_size > 0
+                for item in (dmg, receipt)) and receipt.stat().st_size <= 32 * 1024 * 1024,
+            "Missing or unsupported native Mac publication file.")
+    document = json.loads(receipt.read_text(encoding="utf-8"))
+    subject = document["metadata"]["component"]
+    properties = {entry["name"]: entry["value"] for entry in subject["properties"]}
+    digest = sha256(dmg)
+    require(document["bomFormat"] == "CycloneDX" and document["specVersion"] == "1.6"
+            and subject["version"] == version and subject["hashes"] == [hash_record(digest)]
+            and len(properties) == len(subject["properties"])
+            and properties["rel.ai.file"] == dmg.name and properties["rel.ai.arch"] == arch
+            and properties["rel.ai.dmgSha256"] == digest
+            and properties["rel.ai.dmgBytes"] == str(dmg.stat().st_size)
+            and properties["rel.ai.inventoryComplete"] == "false"
+            and document["compositions"] == [{"aggregate": "incomplete", "assemblies": [subject["bom-ref"]]}],
+            "Native Mac SBOM is not bound to this exact archive and architecture.")
+    return document
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dmg", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--version", required=True)
     parser.add_argument("--arch", choices=("x64", "arm64"), required=True)
+    parser.add_argument("--verify-receipt-only", action="store_true")
     args = parser.parse_args(argv)
     try:
-        document = build_sbom_from_dmg(args.dmg, output=args.output,
-                                       version=args.version, arch=args.arch)
+        if args.verify_receipt_only:
+            document = verify_receipt(args.dmg, args.output, version=args.version, arch=args.arch)
+        else:
+            document = build_sbom_from_dmg(args.dmg, output=args.output,
+                                           version=args.version, arch=args.arch)
         properties = {item["name"]: item["value"] for item in document["metadata"]["component"]["properties"]}
         print("RELAI_MACOS_NATIVE_SBOM_VERIFIED "
               f"file={properties['rel.ai.file']} "
               f"sha256={document['metadata']['component']['hashes'][0]['content']} "
               f"arch={args.arch} inventoryComplete=false", flush=True)
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+    except (KeyError, TypeError, OSError, ValueError, subprocess.CalledProcessError) as error:
         raise SystemExit(str(error)) from None
 
 

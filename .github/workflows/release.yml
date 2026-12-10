@@ -685,6 +685,19 @@ jobs:
           deb="$(node scripts/release-artifacts.mjs --artifact linuxDeb --version "$VERSION")"
           test "$(sha256sum "$deb" | cut -d ' ' -f1)" = "$DEB_SHA256"
           test "$(sha256sum "$deb.cdx.json" | cut -d ' ' -f1)" = "$DEB_SBOM_SHA256"
+      - name: Verify exact native macOS SBOM subjects
+        id: native-mac-receipts
+        shell: bash
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+        run: |
+          set -euo pipefail
+          for arch in x64 arm64; do
+            stem="dist/Rel.AI-MCP-$VERSION-mac-$arch"
+            python3 scripts/native-macos-dmg-sbom.py --verify-receipt-only \
+              --dmg "$stem.dmg" --output "$stem.sbom.cdx.json" --version "$VERSION" --arch "$arch"
+            printf '%s_dmg=%s\n%s_sbom=%s\n' "$arch" "$stem.dmg" "$arch" "$stem.sbom.cdx.json" >> "$GITHUB_OUTPUT"
+          done
       - name: Prepare release assets
         run: npm run prepare:release-assets
       - name: Prepare release notes
@@ -729,13 +742,22 @@ jobs:
           subject-path: |
             dist/*.exe
             dist/*.AppImage
-            dist/*.dmg
           sbom-path: dist/sbom.cdx.json
       - name: Attest the native Linux DEB SBOM
         uses: actions/attest-sbom@4651f806c01d8637787e274ac3bdf724ef169f34 # v3.0.0
         with:
           subject-path: ${{ needs.linux-deb.outputs.archive_path }}
           sbom-path: ${{ needs.linux-deb.outputs.archive_path }}.cdx.json
+      - name: Attest the native macOS x64 DMG SBOM
+        uses: actions/attest-sbom@4651f806c01d8637787e274ac3bdf724ef169f34 # v3.0.0
+        with:
+          subject-path: ${{ steps.native-mac-receipts.outputs.x64_dmg }}
+          sbom-path: ${{ steps.native-mac-receipts.outputs.x64_sbom }}
+      - name: Attest the native macOS arm64 DMG SBOM
+        uses: actions/attest-sbom@4651f806c01d8637787e274ac3bdf724ef169f34 # v3.0.0
+        with:
+          subject-path: ${{ steps.native-mac-receipts.outputs.arm64_dmg }}
+          sbom-path: ${{ steps.native-mac-receipts.outputs.arm64_sbom }}
       - name: Publish GitHub release
         shell: bash
         env:
