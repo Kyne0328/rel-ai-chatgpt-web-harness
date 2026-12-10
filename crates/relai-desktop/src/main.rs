@@ -270,6 +270,14 @@ async fn desktop_stop_local_service(
     }
 }
 
+#[cfg(all(target_os = "linux", feature = "linux-appimage"))]
+fn report_appimage_startup_failure(stage: &'static str) {
+    eprintln!("RELAI_APPIMAGE_STARTUP_FAILURE_STAGE={stage}");
+}
+
+#[cfg(not(all(target_os = "linux", feature = "linux-appimage")))]
+fn report_appimage_startup_failure(_stage: &'static str) {}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let builder = tauri::Builder::default();
     #[cfg(any(windows, target_os = "linux"))]
@@ -318,7 +326,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if require_installed_service {
                     #[cfg(target_os = "linux")]
                     let resource_root = service_runtime::installed_resource_root()
-                        .map_err(std::io::Error::other)?;
+                        .map_err(std::io::Error::other)
+                        .inspect_err(|_| report_appimage_startup_failure("resource-root"))?;
                     #[cfg(windows)]
                     let resource_root = service_runtime::windows_installed_resource_root()
                         .map_err(std::io::Error::other)?;
@@ -329,8 +338,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         &resource_root,
                         source,
                     )
-                    .map_err(std::io::Error::other)?
+                    .map_err(std::io::Error::other)
+                    .inspect_err(|_| report_appimage_startup_failure("package-verification"))?
                     .ok_or_else(|| {
+                        report_appimage_startup_failure("package-verification");
                         std::io::Error::other("native HTTP service package payload is unavailable")
                     })?;
                     #[cfg(any(
@@ -354,7 +365,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         {
                             service_resources = Some(resources.clone());
                         }
-                        service.start(resources).map_err(std::io::Error::other)?;
+                        service
+                            .start(resources)
+                            .map_err(std::io::Error::other)
+                            .inspect_err(|_| report_appimage_startup_failure("owned-service-start"))?;
                     } else {
                         eprintln!(
                             "[relai-desktop] native HTTP service is unconfigured; local service remains stopped"
@@ -412,6 +426,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .on_document_title_changed(smoke::on_title);
             let window = window.build().inspect_err(|_| {
                 app.state::<Backend>().close();
+                report_appimage_startup_failure("window-build");
             })?;
             #[cfg(all(windows, feature = "windows-primary-credential"))]
             primary_settings::attach(app, &window, credential_profile).inspect_err(|_| {

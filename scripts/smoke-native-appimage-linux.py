@@ -19,6 +19,11 @@ MCP_PATH = "usr/libexec/rel-ai-mcp-launcher/relai-mcp"
 BACKEND_TESTS = Path(__file__).resolve().parents[1] / "rust-port/backend/tests"
 EWMH_CLIENT_LIST_ERROR = "cannot get client list properties."
 APP_LOG_LIMIT = 16 * 1024
+APPIMAGE_STARTUP_STAGE_PREFIX = b"RELAI_APPIMAGE_STARTUP_FAILURE_STAGE="
+APPIMAGE_STARTUP_STAGE_RE = re.compile(
+    rb"(?m)^RELAI_APPIMAGE_STARTUP_FAILURE_STAGE="
+    rb"(resource-root|package-verification|owned-service-start|window-build)\n"
+)
 APP_FAILURE_CATEGORIES = (
     "FUSE helper",
     "FUSE device access",
@@ -57,6 +62,16 @@ def _app_failure_category(payload):
     return APP_FAILURE_CATEGORIES[-1]
 
 
+def _appimage_startup_failure_stage(payload):
+    bounded = payload[:APP_LOG_LIMIT]
+    if bounded.count(APPIMAGE_STARTUP_STAGE_PREFIX) != 1:
+        return None
+    matches = APPIMAGE_STARTUP_STAGE_RE.findall(bounded)
+    if len(matches) != 1:
+        return None
+    return matches[0].decode("ascii")
+
+
 def app_exit_diagnostic(log, *, phase, returncode):
     """Return bounded metadata without echoing arbitrary child output."""
     if returncode is None:
@@ -71,9 +86,11 @@ def app_exit_diagnostic(log, *, phase, returncode):
     truncated = len(payload) > APP_LOG_LIMIT
     scanned_bytes = min(len(payload), APP_LOG_LIMIT)
     category = _app_failure_category(payload)
+    startup_stage = None if truncated else _appimage_startup_failure_stage(payload)
+    stage_detail = f", startup_stage={startup_stage}" if startup_stage else ""
     return (
         "AppImage exited before the mounted GUI could be verified "
-        f"(phase={phase}, {exit_detail}, category={category}, "
+        f"(phase={phase}, {exit_detail}, category={category}{stage_detail}, "
         f"scanned_bytes={scanned_bytes}, truncated={'true' if truncated else 'false'})."
     )
 
