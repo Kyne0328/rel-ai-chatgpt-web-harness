@@ -6,9 +6,10 @@ import { readSessionPolicy } from "../policyResolver.js";
 import { taskOwnedChangedFiles, taskCommitOwnership, readTaskIntegrity } from "../taskIntegrity.ts";
 import { runProcess, runReadOnlyProcess, summarizeCommand } from "../process.js";
 import { resolveSafePath, isSecretPath } from "../safety.js";
-import { INTERNAL_STATUS_MAX_BYTES, parseGitStatus, formatGitStatus, gitStatusEntryPaths } from "./gitStatus.js";
+import { INTERNAL_STATUS_MAX_BYTES, parseGitStatus, gitStatusEntryPaths } from "./gitStatus.js";
 import type { GitStatusEntry, GitStatusOwner, ParsedGitStatus } from "./gitStatus.ts";
 import { checkGitRepository, readGitStatus } from './gitClient.ts';
+import { gitStatusReceiptBudget, makeGitStatusReceipt } from './gitStatusReceipt.js';
 
 type RepoConfig = Record<string, any>;
 type RepoArgs = Record<string, any>;
@@ -52,12 +53,6 @@ function clampNumber(value: unknown, min: number, max: number, fallback: number)
   const n = Number(value);
   if (!Number.isFinite(n)) return fallback;
   return Math.min(Math.max(n, min), max);
-}
-
-function truncateUtf8(text: unknown, maxBytes: number, label: string): string {
-  const value = String(text || "");
-  if (Buffer.byteLength(value, "utf8") <= maxBytes) return value;
-  return Buffer.from(value, 'utf8').subarray(0, maxBytes).toString('utf8').replace(/\uFFFD+$/u, '') + `\n[rel-ai-mcp ${label} truncated at ${maxBytes} bytes]`;
 }
 
 // ---- Patch bounds -----------------------------------------------------------
@@ -400,7 +395,7 @@ function buildPrBodyFromFiles(changedFiles: string[]): string {
 // ---- Git operations ----------------------------------------------------------
 
 async function workspaceGitStatus(workspace: RepoWorkspace, config: RepoConfig, args: RepoArgs = {}) {
-  const maxBytes = clampNumber(args.maxBytes, 1000, 5 * 1024 * 1024, DEFAULT_MAX_GIT_OUTPUT_BYTES);
+  const maxBytes = gitStatusReceiptBudget(args.maxBytes);
   let parsed: ParsedGitStatus;
   let statusError = '';
   try {
@@ -430,30 +425,10 @@ async function workspaceGitStatus(workspace: RepoWorkspace, config: RepoConfig, 
     parsed = { ...parsed, entries: [...entries.values()] };
   }
   const ownership = classifyStatusOwnership(workspace, config, parsed, args.work_id);
-  const taskScoped = Boolean(String(args.work_id || '').trim());
-  const sessionChangedFiles = taskScoped ? ownership.sessionTouched : ownership.sessionChanged;
-  const scopedSessionSet = new Set(sessionChangedFiles);
-  const untrackedSessionFiles = taskScoped
-    ? ownership.untrackedSession.filter(file => scopedSessionSet.has(file))
-    : ownership.untrackedSession;
-  return {
-    ok: !statusError,
-    workspace: workspace.alias,
-    branch: ownership.branch,
-    aheadBehind: ownership.aheadBehind,
-    unborn: ownership.unborn,
-    ...(parsed.repositoryHead !== undefined ? { repositoryHead: parsed.repositoryHead } : {}),
-    status: truncateUtf8(formatGitStatus(ownership), maxBytes, "git status"),
-    statusEntries: ownership.entries,
-    changedFiles: [...new Set(ownership.entries.flatMap(gitStatusEntryPaths))],
-    untrackedFiles: ownership.entries.filter((entry) => entry.untracked).map((entry) => entry.path),
-    sessionChangedFiles,
-    baselineChangedFiles: ownership.baselineChanged,
-    untrackedSessionFiles,
-    untrackedBaselineFiles: ownership.untrackedBaseline,
-    ...(ownership.baselineSource ? { baselineSource: ownership.baselineSource } : {}),
-    ...(statusError ? { stderr: truncateUtf8(statusError, maxBytes, "git status stderr") } : {})
-  };
+  return makeGitStatusReceipt({
+    workspace, parsed, ownership, maxBytes,
+    taskScoped: Boolean(String(args.work_id || '').trim()), statusError
+  });
 }
 
 async function relaiGitCommit(workspace: RepoWorkspace, config: RepoConfig, args: RepoArgs = {}, context: RepoArgs = {}) {

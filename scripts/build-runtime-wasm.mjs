@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import {
   buildDiagnosticsPresentationWasm, buildExactReplaceWasm,
   buildReviewReplayWasm, REVIEW_REPLAY_WASM_PATH, MAX_REVIEW_REPLAY_WASM_BYTES,
+  buildGitStatusWasm, GIT_STATUS_WASM_PATH, MAX_GIT_STATUS_WASM_BYTES,
   buildSnapshotWasm, SNAPSHOT_WASM_PATH, MAX_SNAPSHOT_WASM_BYTES,
   buildProcessListWasm, PROCESS_LIST_WASM_PATH, MAX_PROCESS_LIST_WASM_BYTES,
   buildReadSelectionWasm, buildReviewPresentationWasm, buildWorkHistoryWasm, buildTunnelRecoveryWasm,
@@ -22,7 +23,8 @@ const common = [
   ['snapshotWasm', SNAPSHOT_WASM_PATH, 'Snapshot', buildSnapshotWasm, MAX_SNAPSHOT_WASM_BYTES],
   ['processListWasm', PROCESS_LIST_WASM_PATH, 'Process List', buildProcessListWasm, MAX_PROCESS_LIST_WASM_BYTES],
   ['searchRankingWasm', SEARCH_RANKING_WASM_PATH, 'Search Ranking', buildSearchRankingWasm, MAX_SEARCH_RANKING_WASM_BYTES],
-  ['reviewReplayWasm', REVIEW_REPLAY_WASM_PATH, 'Review Replay', buildReviewReplayWasm, MAX_REVIEW_REPLAY_WASM_BYTES]
+  ['reviewReplayWasm', REVIEW_REPLAY_WASM_PATH, 'Review Replay', buildReviewReplayWasm, MAX_REVIEW_REPLAY_WASM_BYTES],
+  ['gitStatusWasm', GIT_STATUS_WASM_PATH, 'Git Status', buildGitStatusWasm, MAX_GIT_STATUS_WASM_BYTES]
 ];
 const desktop = [...common,
   ['tunnelRecoveryWasm', TUNNEL_RECOVERY_WASM_PATH, 'Tunnel Recovery', buildTunnelRecoveryWasm]

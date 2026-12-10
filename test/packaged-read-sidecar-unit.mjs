@@ -28,8 +28,8 @@ try {
   for (const crate of ['relai-work-history', 'relai-work-history-wasm', 'relai-work-summary',
     'relai-review-presentation', 'relai-review-presentation-wasm', 'relai-review-replay', 'relai-review-replay-wasm',
     'relai-diagnostics-presentation', 'relai-diagnostics-presentation-wasm',
-    'relai-exact-replace', 'relai-exact-replace-wasm', 'relai-config-domain', 'relai-ordinary-read', 'relai-read-action', 'relai-read-selection-wasm', 'relai-snapshot', 'relai-process-records', 'relai-process-records-wasm', 'relai-search-ranking-wasm']) {
-    const inputs = ['Cargo.toml', 'Cargo.lock', 'src', ...(crate.endsWith('-wasm') || crate === 'relai-snapshot' ? ['build.rs'] : [])];
+    'relai-exact-replace', 'relai-exact-replace-wasm', 'relai-config-domain', 'relai-ordinary-read', 'relai-read-action', 'relai-read-selection-wasm', 'relai-snapshot', 'relai-process-records', 'relai-process-records-wasm', 'relai-search-ranking-wasm', 'relai-git-status-receipt']) {
+    const inputs = ['Cargo.toml', 'Cargo.lock', 'src', ...(crate.endsWith('-wasm') || ['relai-snapshot', 'relai-git-status-receipt'].includes(crate) ? ['build.rs'] : [])];
     for (const input of inputs) fs.cpSync(new URL(`../crates/${crate}/${input}`, import.meta.url),
       path.join(source, 'crates', crate, input), { recursive: true });
   }
@@ -49,7 +49,7 @@ try {
   const ordinary = packPlugin({ rootDir: source, destination: path.join(temp, 'ordinary') });
   assert.equal(ordinary.nativeRead, undefined);
   for (const receipt of [ordinary.workHistoryWasm, ordinary.reviewPresentationWasm, ordinary.diagnosticsPresentationWasm,
-    ordinary.exactReplaceWasm, ordinary.readSelectionWasm, ordinary.snapshotWasm, ordinary.processListWasm, ordinary.searchRankingWasm, ordinary.reviewReplayWasm]) {
+    ordinary.exactReplaceWasm, ordinary.readSelectionWasm, ordinary.snapshotWasm, ordinary.processListWasm, ordinary.searchRankingWasm, ordinary.reviewReplayWasm, ordinary.gitStatusWasm]) {
     assert.equal(receipt.abiVersion, 1);
     assert.match(receipt.sha256, /^[a-f0-9]{64}$/);
     assert.equal(ordinary.files.filter(f => f.path === receipt.assetPath && f.size === receipt.size).length, 1);

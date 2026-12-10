@@ -74,6 +74,7 @@ export const EVERYDAY_TEST_FILES = [
   "resource-diagnostics-unit.mjs",
   "git-mutation-accounting-unit.mjs",
   "git-observation-tiered-unit.mjs",
+  "git-status-receipt-unit.mjs",
   "extension-conda-prefix-unit.mjs",
   "extension-extraction-failure-unit.mjs",
   "extension-source-concurrency-unit.mjs",

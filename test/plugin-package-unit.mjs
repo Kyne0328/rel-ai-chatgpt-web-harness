@@ -43,6 +43,7 @@ try {
   const modules = [[metadata.workHistoryWasm, 'bin/relai-native/work-history/project.wasm'],
     [metadata.reviewPresentationWasm, 'bin/relai-native/git-review/project.wasm'],
     [metadata.reviewReplayWasm, 'bin/relai-native/review-replay/project.wasm'],
+    [metadata.gitStatusWasm, 'bin/relai-native/git-status/project.wasm'],
     [metadata.diagnosticsPresentationWasm, 'bin/relai-native/diagnostics/project.wasm'],
     [metadata.exactReplaceWasm, 'bin/relai-native/exact-replace/project.wasm'],
     [metadata.readSelectionWasm, 'bin/relai-native/read-selection/project.wasm'],
