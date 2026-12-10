@@ -1,0 +1,123 @@
+name: Rust native desktop Windows portable ZIP
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [rust-port]
+    paths:
+      - '.github/workflows/rust-native-desktop-windows-portable.yml'
+      - '.github/actions/work-history-toolchain/**'
+      - 'crates/relai-desktop/**'
+      - 'crates/relai-config-domain/**'
+      - 'crates/relai-mcp/**'
+      - 'crates/relai-read-action/**'
+      - 'crates/relai-ordinary-read/**'
+      - 'crates/relai-snapshot/**'
+      - 'scripts/package-native-desktop-windows-portable.ps1'
+      - 'test/windows-native-portable-unit.mjs'
+      - 'scripts/verify-installed-native-desktop-windows.ps1'
+      - 'scripts/stage-node-service-resources.mjs'
+      - 'scripts/verify-node-service-resources.mjs'
+      - 'scripts/node-runtime-utils.mjs'
+      - 'scripts/fetch-node-runtime.mjs'
+      - 'scripts/verify-node-runtime.mjs'
+      - 'vendor/node-runtime/**'
+      - 'crates/relai-desktop/packaging/windows/candidate.nsi'
+      - 'scripts/prepare-native-dashboard.mjs'
+      - 'scripts/dashboard-*.mjs'
+      - 'scripts/generate-color-tokens.mjs'
+      - 'scripts/generate-ui-contracts.mjs'
+      - 'src/ui/**'
+      - 'public/**'
+      - 'vite.config.mjs'
+      - 'package*.json'
+      - 'release-manifest.json'
+      - '.node-version'
+      - 'LICENSE'
+      - 'NOTICE'
+
+permissions:
+  contents: read
+
+jobs:
+  windows-native-portable:
+    if: github.ref == 'refs/heads/rust-port'
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      npm_config_update_notifier: 'false'
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - uses: ./.github/actions/work-history-toolchain
+      - name: Parse the native portable recipe
+        shell: pwsh
+        run: |
+          $source = (Resolve-Path 'scripts/package-native-desktop-windows-portable.ps1').Path
+          $tokens = $null
+          $parseErrors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile($source, [ref]$tokens, [ref]$parseErrors) | Out-Null
+          if ($parseErrors.Count -gt 0) {
+            throw ($parseErrors | ForEach-Object { $_.ToString() } | Out-String)
+          }
+      - name: Run portable recipe unit gate
+        shell: bash
+        run: node test/windows-native-portable-unit.mjs
+      - name: Install the pinned NSIS build tool
+        shell: pwsh
+        run: |
+          choco install nsis --version=3.13.0 --yes --no-progress --require-checksums
+          if ($LASTEXITCODE -ne 0) { throw 'Could not install the pinned NSIS compiler.' }
+      - name: Build the verified native Windows payload
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/ensure-package-manager.mjs
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build:frontend
+          node scripts/prepare-native-dashboard.mjs
+          npm run build:desktop-runtime
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/relai-native-windows-portable-target"
+          cargo +1.95.0 build --locked --release --manifest-path crates/relai-desktop/Cargo.toml \
+            --no-default-features --features custom-protocol,windows-local-setup
+          cargo +1.95.0 build --locked --release --target x86_64-pc-windows-msvc \
+            --manifest-path crates/relai-mcp/Cargo.toml
+          cargo +1.95.0 test --locked --release --manifest-path crates/relai-desktop/Cargo.toml \
+            --no-default-features --features custom-protocol,windows-local-setup windows_local_setup::tests
+      - name: Package and verify the native portable ZIP
+        shell: pwsh
+        run: |
+          $target = Join-Path $env:RUNNER_TEMP 'relai-native-windows-portable-target'
+          $binary = Join-Path $target 'release/relai-desktop.exe'
+          $mcp = Join-Path $target 'x86_64-pc-windows-msvc/release/relai-mcp.exe'
+          $work = Join-Path $env:RUNNER_TEMP 'relai-native-windows-portable-package'
+          & scripts/verify-installed-native-desktop-windows.ps1 -Mode Package -ReleaseInput `
+            -Binary $binary -McpBinary $mcp -Work $work
+          if ($LASTEXITCODE -ne 0) { throw 'Verified native Windows payload packaging failed.' }
+          $version = [string](Get-Content -LiteralPath 'release-manifest.json' -Raw | ConvertFrom-Json).applicationVersion
+          $payload = Join-Path $work 'payload'
+          $portableWork = Join-Path $env:RUNNER_TEMP 'relai-native-windows-portable-zip'
+          $archive = Join-Path $env:RUNNER_TEMP "Rel.AI-MCP-Native-Portable-$version.zip"
+          & scripts/package-native-desktop-windows-portable.ps1 -Mode Package `
+            -Payload $payload -Version $version -Output $archive -Work $portableWork
+          if ($LASTEXITCODE -ne 0) { throw 'Native portable ZIP packaging failed.' }
+          & scripts/package-native-desktop-windows-portable.ps1 -Mode Verify -Archive $archive -Version $version
+          if ($LASTEXITCODE -ne 0) { throw 'Native portable ZIP verification failed.' }
+          if (Test-Path -LiteralPath (Join-Path $env:RUNNER_TEMP "Rel.AI-MCP-Portable-$version.exe")) {
+            throw 'The native portable workflow must not produce or replace the public Electron portable EXE.'
+          }
+          "path=$archive" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+        id: portable
+      - name: Upload native portable ZIP sidecar
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: relai-mcp-native-portable-${{ github.run_number }}
+          path: ${{ steps.portable.outputs.path }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
