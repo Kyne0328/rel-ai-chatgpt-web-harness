@@ -1,5 +1,6 @@
 ; Native x64 payload. Release-input mode uses the historical default per-user
-; identity, but refuses existing or upgraded installs. Neither mode elevates,
+; identity. Only the migration build accepts the verified stock 1.2.0 install.
+; No mode elevates,
 ; signs, contacts the network, or changes updater state. Never recursively
 ; delete anything. The uninstaller pins each exact directory before cleanup.
 Unicode true
@@ -206,12 +207,17 @@ Section "Native dashboard"
       ClearErrors
       ExecWait '"$PLUGINSDIR\relai-windows-migration.exe" publish-installed "$PLUGINSDIR\relai-stock-inventory.json" "$PLUGINSDIR\relai-native-inventory.json" "${RELAI_NATIVE_INVENTORY_SHA256}" "${APP_VERSION}"' $0
       ${If} ${Errors}
-      ${OrIf} $0 != 0
+        SetErrorLevel 12
+        Abort "The native activation helper could not run."
+      ${ElseIf} $0 == 4
+        SetErrorLevel 13
+        Abort "The native app was installed, but old Electron files may remain at Rel.AI MCP.electron-backup."
+      ${ElseIf} $0 != 0
         SetErrorLevel 12
         Abort "Windows native activation did not complete. The original files were not deleted."
       ${EndIf}
       StrCpy $INSTDIR "${APP_HOME}"
-      DetailPrint "Native installation activated. The previous stock files were kept at Rel.AI MCP.electron-backup."
+      DetailPrint "Native installation activated and verified stock Electron files removed."
       Goto migration_done
     ${EndIf}
   !else

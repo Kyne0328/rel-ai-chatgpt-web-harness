@@ -1120,14 +1120,14 @@ try {
         Assert-UninstallerRefusesJunction $install $homeDir 'resources\node_modules\node-pty'
     } else {
         if (Test-Path -LiteralPath "$install.native-stage") { throw 'The active native tree was not fully moved out of staging.' }
-        $recovery = Join-Path "$install.electron-backup" 'resources/app.asar'
-        if (-not (Test-Path -LiteralPath $recovery -PathType Leaf)) {
-            throw 'The safe stock recovery tree was not retained during the Windows cutover.'
+        $recovery = Get-Item -LiteralPath "$install.electron-backup" -Force -ErrorAction SilentlyContinue
+        if ($null -ne $recovery -or (Test-Path -LiteralPath "$install.electron-backup")) {
+            throw 'The Windows cutover retained a stock Electron recovery directory.'
         }
     }
     if ($null -ne $mcpFailure) { throw $mcpFailure }
     if ($upgrade) {
-        Write-Host 'RELAI_WINDOWS_IN_PLACE_UPGRADE=1.2.0-to-native same-per-user-identity no-active-electron recovery-retained authorized-mcp profile-unchanged'
+        Write-Host 'RELAI_WINDOWS_IN_PLACE_UPGRADE=1.2.0-to-native same-per-user-identity stock-electron-removed no-recovery-tree authorized-mcp profile-unchanged'
     }
 } catch {
     # Still prove normal cleanup; any prior installed check stays a CI failure.

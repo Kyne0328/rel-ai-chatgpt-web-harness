@@ -3,6 +3,7 @@
 use crate::{
     Inventory,
     activate::{ActivationError, DEFAULT_FOLDER, activate_staged},
+    retirement::{RetirementError, retire_verified_stock},
 };
 use std::{
     ffi::{OsStr, OsString},
@@ -234,11 +235,20 @@ fn supported_target(version: &str) -> bool {
 
 /// Called only once a complete native payload has been staged. The native
 /// inventory must be authenticated by the installer that supplies it.
-pub fn publish_staged(
+#[derive(Debug)]
+pub enum PublishedMigration {
+    StockRemoved,
+    // Activation is committed. Never move the old install back after cleanup
+    // might have removed part of it.
+    StockCleanupIncomplete(RetirementError),
+    RegistrationChangedBeforeCleanup,
+}
+
+pub fn publish_staged_and_retire(
     stock: &Inventory,
     native: &Inventory,
     version: &str,
-) -> Result<(), RegistrationError> {
+) -> Result<PublishedMigration, RegistrationError> {
     if !supported_target(version) {
         return Err(RegistrationError::UnexpectedRegistration);
     }
@@ -284,10 +294,22 @@ pub fn publish_staged(
         Ok(())
     });
     if restore_failed {
-        Err(RegistrationError::RestoreWasIncomplete)
-    } else {
-        result.map_err(RegistrationError::Activation)
+        return Err(RegistrationError::RestoreWasIncomplete);
     }
+    result.map_err(RegistrationError::Activation)?;
+
+    // The native tree and registration were published. Refuse retirement if
+    // the committed registration can no longer be confirmed.
+    if !fields
+        .iter()
+        .all(|(name, value)| matches!(key.read(name), Ok(Some(current)) if &current == value))
+    {
+        return Ok(PublishedMigration::RegistrationChangedBeforeCleanup);
+    }
+    Ok(match retire_verified_stock(&programs, stock, native) {
+        Ok(()) => PublishedMigration::StockRemoved,
+        Err(error) => PublishedMigration::StockCleanupIncomplete(error),
+    })
 }
 
 #[cfg(test)]

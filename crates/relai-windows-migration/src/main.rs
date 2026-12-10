@@ -1,9 +1,12 @@
 #[cfg(windows)]
 fn main() -> std::process::ExitCode {
+    use registration::PublishedMigration;
     use relai_windows_migration::{
         activate, read_native_inventory, read_stock_inventory, registration, verify_tree,
     };
     use std::{ffi::OsString, path::Path};
+
+    let mut activated = false;
 
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let admitted = |stock: &OsString| {
@@ -44,9 +47,20 @@ fn main() -> std::process::ExitCode {
                 }
                 let native = read_native_inventory(Path::new(native), digest)
                     .map_err(|e| format!("{e:?}"))?;
-                registration::publish_staged(&receipt, &native, version)
+                let outcome = registration::publish_staged_and_retire(&receipt, &native, version)
                     .map_err(|e| format!("{e:?}"))?;
-                Ok("RELAI_WINDOWS_NATIVE_ACTIVATED=stock-recovery-retained")
+                activated = true;
+                match outcome {
+                    PublishedMigration::StockRemoved => {
+                        Ok("RELAI_WINDOWS_NATIVE_ACTIVATED=stock-electron-removed")
+                    }
+                    PublishedMigration::StockCleanupIncomplete(error) => {
+                        Err(format!("Stock file cleanup did not complete: {error:?}"))
+                    }
+                    PublishedMigration::RegistrationChangedBeforeCleanup => {
+                        Err("Native registration could not be confirmed before cleanup.".to_owned())
+                    }
+                }
             }
             _ => Err("Invalid Windows package migration command.".to_owned()),
         }
@@ -55,6 +69,10 @@ fn main() -> std::process::ExitCode {
         Ok(line) => {
             println!("{line}");
             std::process::ExitCode::SUCCESS
+        }
+        Err(error) if activated => {
+            eprintln!("Native activation committed, but retirement did not complete: {error}");
+            std::process::ExitCode::from(4)
         }
         Err(error) => {
             eprintln!("Windows package migration refused: {error}");
