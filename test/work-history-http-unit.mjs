@@ -23,12 +23,6 @@ try {
   fs.writeFileSync(configPath, JSON.stringify({
     version:7, stateDir, workspaces:{ history:{ path:workspace } }
   }), { mode:0o600 });
-  server = await startHttpTestServer({ root, configPath, stateDir, token, env:{
-    HOME:fixture, USERPROFILE:fixture, XDG_CONFIG_HOME:fixture, XDG_STATE_HOME:stateDir,
-    REL_AI_MCP_ISOLATED:'1', REL_AI_MCP_DISABLE_UPDATE_CHECK:'1', REL_AI_REDUCED_BACKGROUND_WORK:'1'
-  } });
-  const publicSession = await createHttpMcpSession(server.base, { token, clientName:'Work History HTTP fixture' });
-  const call = args => publicSession.request('tools/call', { name:'relai_work', arguments:{ workspace:'history', ...args } });
   // Seed only inert prior Work records under the actual fixture principal.
   // The status calls below must leave these exact durable payloads intact.
   const auth = createLocalMcpAuthorization(MCP_AUTH_MODE.STATIC_BEARER, 'secure-tunnel');
@@ -61,6 +55,13 @@ try {
   }
   const before = readFixtureRows();
   assert.equal(before.length, 2);
+  // Seed the fixture before the server opens the same SQLite database.
+  server = await startHttpTestServer({ root, configPath, stateDir, token, env:{
+    HOME:fixture, USERPROFILE:fixture, XDG_CONFIG_HOME:fixture, XDG_STATE_HOME:stateDir,
+    REL_AI_MCP_ISOLATED:'1', REL_AI_MCP_DISABLE_UPDATE_CHECK:'1', REL_AI_REDUCED_BACKGROUND_WORK:'1'
+  } });
+  const publicSession = await createHttpMcpSession(server.base, { token, clientName:'Work History HTTP fixture' });
+  const call = args => publicSession.request('tools/call', { name:'relai_work', arguments:{ workspace:'history', ...args } });
   const firstStatus = await call({ action: 'status', detail: 'compact', work_id: first });
   assert.equal(firstStatus.body.result?.isError, false, JSON.stringify(firstStatus.body));
   const primary = firstStatus.body.result.structuredContent.task;
