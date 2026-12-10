@@ -1164,6 +1164,9 @@ async function case_release_distribution_unit() {
         .map(command => workflow.indexOf(command))
         .filter(index => index >= 0)
     );
+    const nativeDebIndex = workflow.indexOf('scripts/package-native-desktop-linux.py --release');
+    assert.ok(consistencyIndex >= 0 && nativeDebIndex > consistencyIndex,
+      'release consistency must fail before a native Debian release can build');
     assert.ok(consistencyIndex >= 0 && consistencyIndex < firstPackageIndex,
       'release consistency must fail before platform packaging starts');
     assert.match(workflow, /Recovering unpublished release from existing tag/,

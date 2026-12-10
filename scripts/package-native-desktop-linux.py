@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and inspect a private amd64 Debian candidate or release input; never install or publish it."""
+"""Build and inspect the amd64 Debian release or development candidate without installing it."""
 import argparse
 import hashlib
 import json
@@ -168,7 +168,7 @@ def release_contract():
         "icon": "usr/share/icons/hicolor/192x192/apps/com.relai.mcp.png",
         "desktop_exec": "/usr/bin/rel-ai-mcp",
         "icon_name": APP_ID,
-        "description": "Rel.AI MCP native desktop release input",
+        "description": "Rel.AI MCP native desktop",
         "release": True,
         "desktop_entry": entry,
     }
@@ -216,8 +216,8 @@ def write_release_desktop(directory, contract):
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("--release-input", action="store_true",
-                     help="build the stock-compatible release input without installing it")
+    cli.add_argument("--release", "--release-input", action="store_true",
+                     help="build the native DEB with the published package and launcher identity")
     cli.add_argument("binary", type=Path, help="optimized executable built without desktop-smoke")
     cli.add_argument("mcp", type=Path, help="optimized canonical relai-mcp executable")
     cli.add_argument("output", type=Path, help="new .deb filename in an existing output directory")
@@ -233,8 +233,8 @@ def main():
     require(config["identifier"] == APP_ID and
             re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", config["version"]),
             "Canonical Rust product identity or version has changed.")
-    contract = release_contract() if args.release_input else candidate_contract()
-    version = release_version(config) if args.release_input else config["version"]
+    contract = release_contract() if args.release else candidate_contract()
+    version = release_version(config) if args.release else config["version"]
     artwork = ROOT / "public/assets"
     desktop_source = APP / "packaging/linux" / f"{LAUNCHER}.desktop"
     icon_source = artwork / "relai-logo-192.png"
@@ -252,7 +252,7 @@ def main():
         build_root = Path(build_tmp)
         service_tmp = build_root / "service"
         service_tmp.mkdir()
-        if args.release_input:
+        if args.release:
             desktop_tmp = build_root / "desktop"
             desktop_tmp.mkdir()
             sources[contract["desktop"]] = write_release_desktop(desktop_tmp, contract)
@@ -282,8 +282,7 @@ def _build_package(args, version, sources, *, epoch, contract):
         f"Description: {contract['description']}\n"
         " A read-only WebKitGTK dashboard, an opt-in scoped stdio MCP executable,\n"
         " and a hash-receipted pinned Node service closure for the native host.\n"
-        + (" This is a build-only release input; installation and upgrade remain separately gated.\n"
-           if contract["release"] else
+        + ("" if contract["release"] else
            " This is a branch test artifact, not a replacement for a released installation.\n")
     )
     with tempfile.TemporaryDirectory(prefix=".relai-native-deb-", dir=args.output.parent) as tmp:

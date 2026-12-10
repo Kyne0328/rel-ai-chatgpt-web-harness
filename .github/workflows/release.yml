@@ -320,20 +320,13 @@ jobs:
         id: release-artifacts
         shell: bash
         run: |
-          node scripts/release-artifacts.mjs --platform linux --github-output paths
-          node scripts/release-artifacts.mjs --artifact linuxDeb --github-output deb
-      - name: Verify Linux DEB upgrade metadata
-        shell: bash
-        run: |
           set -euo pipefail
-          version='${{ needs.preflight.outputs.version }}'
-          deb='${{ steps.release-artifacts.outputs.deb }}'
-          package_name="$(node -p "require('./electron/package.json').build.deb.packageName")"
-          test -f "$deb"
-          test "$(dpkg-deb --field "$deb" Package)" = "$package_name"
-          test "$(dpkg-deb --field "$deb" Version)" = "$version"
-          test "$(dpkg-deb --field "$deb" Architecture)" = 'amd64'
-          dpkg --compare-versions "$(dpkg-deb --field "$deb" Version)" eq "$version"
+          {
+            echo 'paths<<RELAI_LINUX_APPIMAGE'
+            node scripts/release-artifacts.mjs --artifact linuxAppImage
+            node scripts/release-artifacts.mjs --artifact linuxMetadata
+            echo RELAI_LINUX_APPIMAGE
+          } >> "$GITHUB_OUTPUT"
       - name: Resolve current unpacked application
         id: unpacked
         shell: bash
@@ -358,6 +351,82 @@ jobs:
         with:
           name: linux-release-${{ needs.preflight.outputs.version }}
           path: ${{ steps.release-artifacts.outputs.paths }}
+          if-no-files-found: error
+          retention-days: 7
+
+  linux-deb:
+    name: Build native Linux DEB release
+    needs:
+      - preflight
+      - release-gate
+    if: needs.preflight.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      archive_sha256: ${{ steps.deb.outputs.archive_sha256 }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      RUSTUP_TOOLCHAIN: '1.95.0'
+      npm_config_update_notifier: 'false'
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - name: Install Linux native build requirements
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends libwebkit2gtk-4.1-dev desktop-file-utils
+      - uses: ./.github/actions/work-history-toolchain
+      - name: Build the native desktop and its locked service resources
+        run: |
+          set -euo pipefail
+          node scripts/ensure-package-manager.mjs
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm_config_build_from_source=true npm rebuild node-pty --no-audit --no-fund
+          npm run build:frontend
+          node scripts/prepare-native-dashboard.mjs
+          npm run build:desktop-runtime
+          node test/native-service-resource-bundle-unit.mjs
+          node test/native-local-setup-unit.mjs
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/relai-native-deb-target"
+          cargo build --locked --release --manifest-path crates/relai-desktop/Cargo.toml \
+            --no-default-features --features custom-protocol
+          cargo build --locked --release --manifest-path crates/relai-mcp/Cargo.toml
+      - name: Build and verify the canonical Linux DEB
+        id: deb
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+        run: |
+          set -euo pipefail
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          deb="$(node scripts/release-artifacts.mjs --artifact linuxDeb --version "$VERSION")"
+          target="$RUNNER_TEMP/relai-native-deb-target/release"
+          mkdir -p dist
+          /usr/bin/python3 scripts/package-native-desktop-linux.py --release \
+            "$target/relai-desktop" "$target/relai-mcp" "$deb"
+          test "$(dpkg-deb --field "$deb" Version)" = "$VERSION"
+          (
+            cd "$(dirname "$deb")"
+            name="$(basename "$deb")"
+            sha256sum "$name" > "$name.sha256"
+          )
+          /usr/bin/python3 scripts/verify-linux-native-deb-upgrade.py --inspect "$deb"
+          printf 'path=%s\narchive_sha256=%s\n' "$deb" "$(sha256sum "$deb" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Upload native Linux DEB release bundle
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: linux-deb-release-${{ needs.preflight.outputs.version }}
+          path: |
+            ${{ steps.deb.outputs.path }}
+            ${{ steps.deb.outputs.path }}.sha256
           if-no-files-found: error
           retention-days: 7
 
@@ -487,38 +556,59 @@ jobs:
         run: node scripts/validate-installed-release.mjs
 
   linux-install-upgrade:
-    name: Validate Linux install and upgrade
+    name: Validate native Linux DEB (${{ matrix.lifecycle }})
     needs:
       - preflight
-      - linux
+      - linux-deb
     if: needs.preflight.outputs.publish == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        lifecycle: [fresh, upgrade]
     steps:
       - name: Check out repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-      - name: Set up Node.js
+        with:
+          persist-credentials: false
+      - name: Set up Node.js for release artifact naming
         uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
         with:
           node-version-file: .node-version
-          cache: npm
-      - name: Use declared npm
-        run: node scripts/ensure-package-manager.mjs
-      - name: Install release validation dependencies
+      - name: Install Linux native validation dependencies
+        shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends xvfb xauth
-          npm ci --ignore-scripts --no-audit --no-fund
-      - name: Download Linux release bundle
+          sudo apt-get install --yes --no-install-recommends xvfb xauth dbus-x11 \
+            at-spi2-core gir1.2-atspi-2.0 libglib2.0-bin python3-gi openbox wmctrl
+      - name: Download Linux native DEB bundle
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: linux-release-${{ needs.preflight.outputs.version }}
+          name: linux-deb-release-${{ needs.preflight.outputs.version }}
           path: dist
-      - name: Validate fresh install and in-place upgrade
+      - name: Validate the exact release DEB on a disposable runner
+        shell: bash
         env:
-          GITHUB_TOKEN: ${{ github.token }}
-          REL_AI_RELEASE_INSTALL_TEST: '1'
-        run: node scripts/validate-installed-release.mjs
+          HOME: ${{ runner.temp }}/relai-release-deb-home
+          TMPDIR: ${{ runner.temp }}/relai-release-deb-tmp
+          VERSION: ${{ needs.preflight.outputs.version }}
+          DEB_SHA256: ${{ needs.linux-deb.outputs.archive_sha256 }}
+          LIFECYCLE: ${{ matrix.lifecycle }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME" "$TMPDIR"
+          deb="$(node scripts/release-artifacts.mjs --artifact linuxDeb --version "$VERSION")"
+          test "$(sha256sum "$deb" | cut -d ' ' -f1)" = "$DEB_SHA256"
+          mode=()
+          case "$LIFECYCLE" in
+            fresh) mode+=(--fresh-install) ;;
+            upgrade) ;;
+            *) exit 2 ;;
+          esac
+          GSETTINGS_BACKEND=memory dbus-run-session -- xvfb-run --auto-servernum \
+            --server-args='-screen 0 1280x900x24 -nolisten tcp' \
+            /usr/bin/python3 scripts/verify-linux-native-deb-upgrade.py "${mode[@]}" "$deb"
 
   publish:
     name: Publish combined release
@@ -526,6 +616,7 @@ jobs:
       - preflight
       - windows
       - linux
+      - linux-deb
       - mac
       - windows-install-upgrade
       - linux-install-upgrade
@@ -554,12 +645,26 @@ jobs:
         with:
           name: linux-release-${{ needs.preflight.outputs.version }}
           path: dist
+      - name: Download the validated native DEB release bundle
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: linux-deb-release-${{ needs.preflight.outputs.version }}
+          path: dist
       - name: Download macOS release bundles
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           pattern: macos-release-${{ needs.preflight.outputs.version }}-*
           path: dist
           merge-multiple: true
+      - name: Confirm the exact validated Linux release DEB
+        shell: bash
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+          DEB_SHA256: ${{ needs.linux-deb.outputs.archive_sha256 }}
+        run: |
+          set -euo pipefail
+          deb="$(node scripts/release-artifacts.mjs --artifact linuxDeb --version "$VERSION")"
+          test "$(sha256sum "$deb" | cut -d ' ' -f1)" = "$DEB_SHA256"
       - name: Prepare release assets
         run: npm run prepare:release-assets
       - name: Prepare release notes

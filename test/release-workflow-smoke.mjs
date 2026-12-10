@@ -371,7 +371,8 @@ function verifyWorkflowContracts() {
   const releaseGateStart = workflow.indexOf('release-gate:');
   const windowsReleaseStart = workflow.indexOf('\n  windows:', releaseGateStart);
   const linuxReleaseStart = workflow.indexOf('\n  linux:', windowsReleaseStart);
-  const macReleaseStart = workflow.indexOf('\n  mac:', linuxReleaseStart);
+  const debReleaseStart = workflow.indexOf('\n  linux-deb:', linuxReleaseStart);
+  const macReleaseStart = workflow.indexOf('\n  mac:', debReleaseStart);
   const releaseGate = workflow.slice(releaseGateStart, windowsReleaseStart);
   const sharedCiSourceGate = ciWorkflow.slice(ciWorkflow.indexOf('  test:'), ciWorkflow.indexOf('\n  packaged-windows:'));
   for (const [name, sourceGate] of [['CI', sharedCiSourceGate], ['release', releaseGate]]) {
@@ -380,7 +381,12 @@ function verifyWorkflowContracts() {
     assert.ok(sourceGate.indexOf(baselineFetch) < sourceGate.indexOf('npm run test:'), `${name} must make the legacy tag available before migration tests`);
   }
   const windowsRelease = workflow.slice(windowsReleaseStart, linuxReleaseStart);
-  const linuxRelease = workflow.slice(linuxReleaseStart, macReleaseStart);
+  const linuxRelease = workflow.slice(linuxReleaseStart, debReleaseStart);
+  const debRelease = workflow.slice(debReleaseStart, macReleaseStart);
+  const debValidationStart = workflow.indexOf('\n  linux-install-upgrade:');
+  const publishStart = workflow.indexOf('\n  publish:', debValidationStart);
+  const debValidation = workflow.slice(debValidationStart, publishStart);
+  const publication = workflow.slice(publishStart);
   const macRelease = workflow.slice(macReleaseStart, workflow.indexOf('\n  windows-install-upgrade:', macReleaseStart));
   const releaseSourceGateIndex = releaseGate.indexOf('npm run test:release');
   const windowsBuildIndex = windowsRelease.indexOf('npm run electron:dist:windows');
@@ -430,7 +436,7 @@ function verifyWorkflowContracts() {
   assert.match(macRelease, /node test\/process-cancellation-unit\.mjs/, 'macOS release packaging must exercise process-tree cancellation on macOS');
   assert.match(macRelease, /node test\/process-output-pipe-stall-unit\.mjs/, 'macOS release packaging must exercise descendant output-pipe shutdown on macOS');
   assert.doesNotMatch(windowsRelease, /npm run test:release|npm run test:frontend|benchmark:/, 'Windows release packaging must keep only platform-specific validation');
-  for (const platformSection of [windowsRelease, linuxRelease, macRelease]) {
+  for (const platformSection of [windowsRelease, linuxRelease, debRelease, macRelease]) {
     assert.match(platformSection, /- release-gate/, 'every platform release build must wait for the shared release gate');
   }
   assert.doesNotMatch(workflow, /Install gateway test dependencies|gateway\/package\.json/i, 'public release workflow must not depend on the private gateway workspace');
@@ -473,9 +479,7 @@ function verifyWorkflowContracts() {
     /npm run verify:fuses -- --platform win32/,
     /npm run verify:fuses -- --platform linux/,
     /release-artifacts\.mjs --platform win32 --github-output paths/,
-    /release-artifacts\.mjs --platform linux --github-output paths/,
     /release-artifacts\.mjs --platform darwin --arch '[^']+' --github-output paths/,
-    /release-artifacts\.mjs --artifact linuxDeb --github-output deb/,
     /path: \$\{\{ steps\.release-artifacts\.outputs\.paths \}\}/,
     /windows-install-upgrade:/,
     /linux-install-upgrade:/,
@@ -532,11 +536,26 @@ function verifyWorkflowContracts() {
   assert.match(promotionWorkflow, /workflow_dispatch:[\s\S]*version:/, 'stable promotion must be an explicit versioned manual action');
   assert.match(promotionWorkflow, /run:\s*node scripts\/promote-release\.mjs "\$VERSION"/, 'manual promotion must use the tested CLI');
   assert.doesNotMatch(promotionWorkflow, /\bgh\s+release\s+edit\b/, 'the workflow must not bypass the shared preflight');
-  assert.match(
-    workflow,
-    /linux-install-upgrade:[\s\S]*apt-get install --yes --no-install-recommends xvfb xauth[\s\S]*Validate fresh install and in-place upgrade/,
-    'Linux installed-release validation must explicitly provision Xvfb and xauth on its fresh runner'
-  );
+  assert.ok(debReleaseStart > linuxReleaseStart && macReleaseStart > debReleaseStart,
+    'the ordinary release must have a dedicated native Debian producer');
+  assert.match(debRelease, /release-artifacts\.mjs --artifact linuxDeb --version "\$VERSION"/);
+  assert.match(debRelease, /package-native-desktop-linux\.py --release[\s\S]*verify-linux-native-deb-upgrade\.py --inspect/);
+  assert.match(debRelease, /name: linux-deb-release-\$\{\{ needs\.preflight\.outputs\.version \}\}/);
+  assert.doesNotMatch(debRelease, /npm run electron:|working-directory: electron|electron\/node_modules/,
+    'the native Debian producer must not build or load the Electron desktop');
+  assert.doesNotMatch(linuxRelease, /--artifact linuxDeb|--platform linux --github-output paths/,
+    'the separate AppImage producer must not supply a competing Debian archive to publication');
+  assert.match(debValidation, /needs:[\s\S]*- linux-deb[\s\S]*lifecycle: \[fresh, upgrade\]/);
+  assert.match(debValidation, /apt-get install --yes --no-install-recommends xvfb xauth/);
+  assert.match(debValidation, /name: linux-deb-release-\$\{\{ needs\.preflight\.outputs\.version \}\}/);
+  assert.match(debValidation, /DEB_SHA256: \$\{\{ needs\.linux-deb\.outputs\.archive_sha256 \}\}/);
+  assert.match(debValidation, /fresh\) mode\+=\(--fresh-install\)[\s\S]*verify-linux-native-deb-upgrade\.py/);
+  assert.doesNotMatch(debValidation, /validate-installed-release\.mjs/,
+    'the native DEB must run its own installed lifecycle, not the stock asar checks');
+  assert.match(publication, /needs:[\s\S]*- linux-deb[\s\S]*- linux-install-upgrade/);
+  assert.match(publication, /name: linux-deb-release-\$\{\{ needs\.preflight\.outputs\.version \}\}/);
+  assert.match(publication, /DEB_SHA256: \$\{\{ needs\.linux-deb\.outputs\.archive_sha256 \}\}[\s\S]*sha256sum[\s\S]*npm run prepare:release-assets/,
+    'publication must verify the exact DEB whose fresh install and upgrade passed');
   assert.doesNotMatch(workflow, /actions\/(?:checkout|setup-node|upload-artifact|download-artifact|attest-build-provenance|attest-sbom)@v\d+/);
 
   const fuseWrapper = fs.readFileSync(path.join(tmp, 'scripts', 'verify-fuses.mjs'), 'utf8');

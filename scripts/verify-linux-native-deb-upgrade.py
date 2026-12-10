@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
-"""Prove one isolated upgrade from the owned stock Linux DEB to native.
+"""Inspect the native DEB or prove its fresh/upgrade lifecycle on hosted CI.
 
-This is deliberately CI-only.  It downloads one immutable, older official
-release, proves that its payload is the real Electron application, installs it
-without launching it, upgrades the same Debian package name to the supplied
-native input, and runs the existing local MCP smoke against the installed
-native service.  No production profile or connector is ever selected.
+The upgrade installs one pinned, owned stock Electron release without launching
+it, then upgrades the same package identity to the exact supplied native DEB.
+Neither lifecycle proof uses a production profile or connector.
 """
 
 import argparse
@@ -127,11 +125,19 @@ def verify_ci_guard():
     require(sys.platform.startswith("linux"), "The in-place DEB proof targets Linux only")
     require(os.environ.get("GITHUB_ACTIONS") == "true", "This proof is CI-only")
     require(os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted", "The proof requires a hosted runner")
-    require(os.environ.get("GITHUB_REF") == "refs/heads/rust-port", "The proof is branch-scoped")
     require(
         os.environ.get("GITHUB_REPOSITORY") == EXPECTED_REPOSITORY,
         "The proof is restricted to the first-party repository",
     )
+    ref = os.environ.get("GITHUB_REF", "")
+    manual_release = (
+        ref.startswith("refs/heads/")
+        and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+        and os.environ.get("GITHUB_WORKFLOW_REF")
+        == f"{EXPECTED_REPOSITORY}/.github/workflows/release.yml@{ref}"
+    )
+    require(ref == "refs/heads/rust-port" or manual_release,
+            "The proof requires the rust-port candidate or the manually dispatched release workflow")
     require(os.geteuid() != 0, "Run the proof as the hosted runner user, not root")
     runner_temp_value = os.environ.get("RUNNER_TEMP", "")
     require(runner_temp_value, "RUNNER_TEMP is unavailable")
@@ -233,16 +239,17 @@ def native_payload(extracted):
         file = extracted / relative
         require_regular(file, executable=executable)
         manifest[relative] = (sha256(file), stat.S_IMODE(file.stat().st_mode))
-    forbidden_names = {
-        "electron.asar",
-        "chrome-sandbox",
-        "LICENSE.electron.txt",
-        "LICENSES.chromium.html",
-        "resources.pak",
-        "chrome_crashpad_handler",
+    forbidden_files = {
+        "electron", "electron.exe", "chrome", "chromium", "chrome-sandbox",
+        "license.electron.txt", "licenses.chromium.html", "resources.pak", "chrome_crashpad_handler",
     }
+    require(not (extracted / OLD_ELECTRON_ROOT.relative_to("/")).exists(), "Stock Electron install root in native DEB")
     for path in extracted.rglob("*"):
-        if path.name in forbidden_names or path.name in {"electron", "@electron"}:
+        require(not path.is_symlink(), f"Unexpected archive symlink: {path}")
+        name = path.name.casefold()
+        if name in {"@electron", "app.asar.unpacked"} or (
+            path.is_file() and (name in forbidden_files or name.endswith(".asar"))
+        ) or (path.is_dir() and name == "electron"):
             raise UpgradeFailure(f"Electron application payload remained in native DEB: {path}")
     return manifest
 
@@ -525,88 +532,102 @@ def run_saved_profile_desktop_smoke(home, state, before_profile):
         smoke["terminate"](wm)
 
 
+def verify_disposable_install_paths():
+    for package in (PACKAGE, OLD_CANDIDATE_PACKAGE):
+        require(not package_record_exists(package),
+                f"{package} already has a package record; refusing a non-disposable install")
+    for path in (NATIVE_DESKTOP, NATIVE_MCP.parent, OLD_ELECTRON_ROOT):
+        require(not os.path.lexists(path), f"Install path already exists; refusing a non-disposable install: {path}")
+
+
+def install_package(deb):
+    command("sudo", "apt-get", "install", "--yes", "--no-install-recommends", deb, timeout=600)
+
+
+def verify_installed_native(manifest, version):
+    require(installed_version() == version, "apt did not select the exact native DEB version")
+    verify_installed_payload(manifest)
+    require(not os.path.lexists(OLD_ELECTRON_ROOT / "rel-ai-mcp"), "Old Electron launcher survived installation")
+    require(not os.path.lexists(OLD_ELECTRON_ROOT / "chrome-sandbox"), "Old Chromium sandbox survived installation")
+    audit = command("dpkg", "--audit").strip()
+    require(not audit, f"dpkg reports an incomplete installation: {audit}")
+
+
+def prove_fresh_deb(native_deb, manifest, version, work):
+    install_package(native_deb)
+    verify_installed_native(manifest, version)
+    # The outside observer uses a disposable HOME and also exercises the
+    # previously unconfigured profile through the actual installed dashboard.
+    print(command(sys.executable, INSTALLED_DESKTOP_SMOKE, "--release-input",
+                  manifest[NATIVE_DESKTOP.relative_to("/").as_posix()][0],
+                  env={"HOME": str(work), "TMPDIR": str(work)}, timeout=300), end="", flush=True)
+    home, state, before_profile = seed_profile(work)
+    run_installed_smoke(home, state, version)
+    require_profile_unchanged(state, before_profile, "Installed native stdio smoke")
+    print(f"RELAI_LINUX_DEB_FRESH=native-{version} package={PACKAGE} launch=normal installed-mcp=authenticated-discovery",
+          flush=True)
+
+
+def prove_deb_upgrade(native_deb, manifest, version, work):
+    verify_stock_tag_ref()
+    stock_deb = work / f"relai-stock-{STOCK_VERSION}.deb"
+    download_stock(stock_deb)
+    verify_deb_metadata(stock_deb, STOCK_VERSION)
+    old_extract = work / "old"
+    extract_deb(stock_deb, old_extract)
+    old_files = old_electron_payload(old_extract)
+    stock_launcher = OLD_ELECTRON_ROOT / "rel-ai-mcp"
+    expected_stock_launcher = sha256(old_extract / stock_launcher.relative_to("/"))
+    # Create the profile before installing either artifact, so the proof
+    # measures preservation rather than writing a replacement on upgrade.
+    home, state, before_profile = seed_profile(work)
+
+    install_package(stock_deb)
+    require(installed_version() == STOCK_VERSION, "Pinned stock DEB did not install at its declared version")
+    require_regular(stock_launcher, executable=True)
+    require(sha256(stock_launcher) == expected_stock_launcher,
+            "Installed stock Electron launcher differs from the verified release archive")
+
+    install_package(native_deb)
+    assert_old_files_removed(old_files)
+    verify_installed_native(manifest, version)
+    require_profile_unchanged(state, before_profile, "Same-package apt upgrade")
+    run_saved_profile_desktop_smoke(home, state, before_profile)
+    run_installed_smoke(home, state, version)
+    require_profile_unchanged(state, before_profile, "Installed native stdio smoke")
+    print(f"RELAI_LINUX_DEB_IN_PLACE_UPGRADE=stock-{STOCK_VERSION}-electron-to-native-"
+          f"{version} same-package={PACKAGE} installed-mcp=authenticated-discovery", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("native_deb", type=Path, help="the exact native release-input DEB to install")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--inspect", action="store_true", help="verify the archive and receipt without installing")
+    mode.add_argument("--fresh-install", action="store_true", help="prove a clean install in hosted CI")
+    parser.add_argument("native_deb", type=Path, help="the exact native release DEB")
     args = parser.parse_args()
     try:
-        runner_temp = verify_ci_guard()
+        runner_temp = None if args.inspect else verify_ci_guard()
+        require_regular(args.native_deb)
         native_deb = args.native_deb.resolve(strict=True)
-        native_version = release_version()
-        verify_stock_tag_ref()
+        version = release_version()
         verify_build_artifact(native_deb)
-        require(
-            not package_record_exists(PACKAGE),
-            "The stock package already exists; refusing to alter a non-disposable install",
-        )
-        require(
-            not package_record_exists(OLD_CANDIDATE_PACKAGE),
-            "A native candidate package already exists; refusing a non-disposable upgrade proof",
-        )
-        require(not NATIVE_DESKTOP.exists() and not NATIVE_DESKTOP.is_symlink(), "Stock launcher path already exists")
-        require(
-            not OLD_ELECTRON_ROOT.exists() and not OLD_ELECTRON_ROOT.is_symlink(),
-            "The stock Electron installation root already exists; refusing a non-disposable proof",
-        )
-        with tempfile.TemporaryDirectory(prefix="relai-linux-upgrade-", dir=runner_temp) as directory:
+        verify_deb_metadata(native_deb, version)
+        if not args.inspect:
+            verify_disposable_install_paths()
+        with tempfile.TemporaryDirectory(prefix="relai-linux-deb-proof-", dir=runner_temp) as directory:
             work = Path(directory)
-            stock_deb = work / f"relai-stock-{STOCK_VERSION}.deb"
-            download_stock(stock_deb)
-            verify_deb_metadata(stock_deb, STOCK_VERSION)
-            old_extract = work / "old"
-            extract_deb(stock_deb, old_extract)
-            old_files = old_electron_payload(old_extract)
-            stock_launcher = OLD_ELECTRON_ROOT / "rel-ai-mcp"
-            expected_stock_launcher = sha256(old_extract / stock_launcher.relative_to("/"))
             native_extract = work / "native"
             extract_deb(native_deb, native_extract)
-            verify_deb_metadata(native_deb, native_version)
-            native_manifest = native_payload(native_extract)
-            home, state, before_profile = seed_profile(work)
-
-            command(
-                "sudo",
-                "apt-get",
-                "install",
-                "--yes",
-                "--no-install-recommends",
-                stock_deb,
-                timeout=600,
-            )
-            require(installed_version() == STOCK_VERSION, "Pinned stock DEB did not install at its declared version")
-            require_regular(stock_launcher, executable=True)
-            require(
-                sha256(stock_launcher) == expected_stock_launcher,
-                "Installed stock Electron launcher differs from the verified release archive",
-            )
-
-            command(
-                "sudo",
-                "apt-get",
-                "install",
-                "--yes",
-                "--no-install-recommends",
-                native_deb,
-                timeout=600,
-            )
-            require(installed_version() == native_version, "Same-identity apt upgrade did not select native version")
-            assert_old_files_removed(old_files)
-            verify_installed_payload(native_manifest)
-            require(not Path("/opt/Rel.AI MCP/rel-ai-mcp").exists(), "Old Electron launcher survived upgrade")
-            require(not Path("/opt/Rel.AI MCP/chrome-sandbox").exists(), "Old Chromium sandbox survived upgrade")
-            audit = command("dpkg", "--audit").strip()
-            require(not audit, f"dpkg reports an incomplete upgrade: {audit}")
-            require_profile_unchanged(state, before_profile, "Same-package apt upgrade")
-            run_saved_profile_desktop_smoke(home, state, before_profile)
-            run_installed_smoke(home, state, native_version)
-            require_profile_unchanged(state, before_profile, "Installed native stdio smoke")
-            print(
-                f"RELAI_LINUX_DEB_IN_PLACE_UPGRADE=stock-{STOCK_VERSION}-electron-to-native-"
-                f"{native_version} same-package=rel-ai-mcp-launcher installed-mcp=authenticated-discovery",
-                flush=True,
-            )
+            manifest = native_payload(native_extract)
+            if args.inspect:
+                print(f"RELAI_LINUX_DEB_NATIVE_ARCHIVE=package={PACKAGE} version={version} sha256={sha256(native_deb)}")
+            elif args.fresh_install:
+                prove_fresh_deb(native_deb, manifest, version, work)
+            else:
+                prove_deb_upgrade(native_deb, manifest, version, work)
     except (RuntimeError, OSError, subprocess.SubprocessError, TimeoutError, ValueError) as error:
-        print(f"Linux native DEB upgrade proof failed: {error}", file=sys.stderr)
+        print(f"Linux native DEB proof failed: {error}", file=sys.stderr)
         return 1
     return 0
 
