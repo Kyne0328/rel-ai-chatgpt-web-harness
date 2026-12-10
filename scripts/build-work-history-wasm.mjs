@@ -74,9 +74,11 @@ const DIAGNOSTICS = {
   label:'Diagnostics WASM', crate:'relai-diagnostics-presentation-wasm', assetPath:DIAGNOSTICS_WASM_PATH,
   maxBytes:MAX_DIAGNOSTICS_PRESENTATION_WASM_BYTES, maxMemory:8 * 1024 * 1024, exactMemoryPages:128,
   buffers:{ digest_ptr:[32, 1], earlier_ptr:[4096, 2], incoming_ptr:[4096, 2],
-    request_ptr:[24, 4], positions_ptr:[20000, 4] },
+    request_ptr:[24, 4], positions_ptr:[20000, 4], validation_rows_ptr:[4096, 2],
+    validation_facts_ptr:[20, 4] },
   functions:{ abi_version:0, begin:1, digest_ptr:0, offer:2, earlier_ptr:0, incoming_ptr:0,
-    request_ptr:0, compare:1, finish:1, positions_ptr:0, truncated:0, reset:0 }
+    request_ptr:0, compare:1, finish:1, positions_ptr:0, truncated:0, reset:0,
+    validation_rows_ptr:0, validation_facts_ptr:0, validation_fold:1, validation_outcome:4 }
 };
 
 const EXACT_REPLACE = {

@@ -23,10 +23,10 @@ import { buildCheckExecutionStages } from '../workflow/checkExecution.js';
 import { hasRequestedChecks, normalizeVerifyChecks } from './validationChecks.js';
 import { noChecksValidationResult } from './validationNoChecks.js';
 import { OPERATION_IDS as OP } from '../tools/operationIds.js';
+import { observeValidationResults } from './diagnosticProjection.js';
 import {
   boundCheckOutput,
   checkResultStatus,
-  completedValidationUnits,
   publishValidationProgress
 } from './validationProgress.js';
 
@@ -263,31 +263,34 @@ async function relaiVerify(workspace, config, args = {}, context = {}) {
   const reusedChecks = reusedCheckIds.filter(Boolean);
 
   const interrupted = signal?.aborted === true;
-  const admissionFailure = results.find(item => item.executed === false && item.admissionBlocked === true);
-  const queueTimedOut = results.some(item => item.queueTimedOut === true);
-  const timedOut = isTimeoutAbort(signal) || queueTimedOut || results.some(item => item.timedOut === true);
-  const cancelled = (interrupted && !isTimeoutAbort(signal)) || results.some(item => item.cancelled === true);
-  const finalFingerprint = interrupted || cancelled
+  const observations = observeValidationResults(results);
+  const contextFacts = {
+    total:checks.length, executed:executedUnits, reused:reusedUnits,
+    interrupted, deadlineExpired:isTimeoutAbort(signal), durable:Boolean(currentTaskId)
+  };
+  const provisional = observations.conclude(contextFacts);
+  const finalFingerprint = interrupted || provisional.cancelled
     ? currentFingerprint
     : await createValidationFingerprint(workspace, config, { paths: fingerprintScope, signal });
-  const scopeChanged = !interrupted && !cancelled && finalFingerprint.fingerprint !== currentFingerprint.fingerprint;
-  if (scopeChanged && complete && !cancelled && completionRetryCount < 1) {
+  const scopeChanged = !interrupted && !provisional.cancelled && finalFingerprint.fingerprint !== currentFingerprint.fingerprint;
+  if (scopeChanged && complete && !provisional.cancelled && completionRetryCount < 1) {
     return relaiVerify(workspace, config, args, {
       ...context,
       completionRetryCount: completionRetryCount + 1
     });
   }
-  const ok = !interrupted && !timedOut && !cancelled && !scopeChanged && results.length === checks.length && results.every(item => item.ok);
-  if (currentTaskId && !scopeChanged && !interrupted && !timedOut && !cancelled) {
+  const verdict = scopeChanged ? observations.conclude({ ...contextFacts, scopeChanged }) : provisional;
+  const { ok, timedOut, queueTimedOut, cancelled, validationStatus } = verdict;
+  const { admissionFailure, completedUnits } = observations;
+  if (verdict.shouldRecord) {
     recordWorkflowEvidenceBatch(config, currentTaskId, evidenceReceipts.filter(Boolean), { defer: true });
   }
-  const unconfirmedTermination = results.some(item => item.terminationConfirmed === false || item.terminationConfirmed === null);
-  const failedCheck = results.find(item => !item.ok)?.command || '';
-  const validationStatus = cancelled ? 'cancelled' : scopeChanged ? 'stale' : ok ? 'passed' : 'failed';
+  const failedCheck = observations.failedCheck?.command || '';
   publishValidationProgress({
     checks,
     skippedChecks,
     results,
+    observations,
     currentCheck: failedCheck ? sanitizeDisplayText(failedCheck, 300) : checks.at(-1),
     currentIndex: Math.min(results.length, checks.length),
     resultStatus: validationStatus,
@@ -295,19 +298,7 @@ async function relaiVerify(workspace, config, args = {}, context = {}) {
     activeChecks: []
   });
 
-  const nextAction = ok
-    ? (currentTaskId
-      ? 'Validation passed for the current repository state and was recorded for this durable work session.'
-      : 'Validation passed for the current repository state.')
-    : cancelled
-      ? 'Validation was cancelled; partial results are preserved as evidence.'
-      : unconfirmedTermination
-        ? 'Validation is inconclusive because process-tree termination could not be confirmed. Recover the owned process before rerunning checks.'
-      : admissionFailure
-        ? `${executedUnits ? 'Some validation checks' : 'Validation checks'} did not start because host resource admission was blocked. ${admissionFailure.resourceReason || ''} Wait for an execution slot to become available, then retry validation.`
-      : scopeChanged
-        ? 'Validation became stale because relevant repository content changed while checks were running.'
-        : 'One or more requested validation checks failed; review the failing validation results, correct the checks or code, then rerun validation.';
+  const nextAction = validationNextAction(verdict.recovery, admissionFailure?.resourceReason || '');
   const validationFingerprint = finalFingerprint.fingerprint;
   const validationResult = {
     ok,
@@ -322,7 +313,7 @@ async function relaiVerify(workspace, config, args = {}, context = {}) {
     validationLevelReason,
     changedFiles,
     policy,
-    validated: executedUnits + reusedUnits > 0,
+    validated: verdict.validated,
     ...(admissionFailure ? {
       admissionBlocked: true, errorCode: admissionFailure.errorCode,
       blockedResource: admissionFailure.blockedResource, resourceReason: admissionFailure.resourceReason,
@@ -334,7 +325,7 @@ async function relaiVerify(workspace, config, args = {}, context = {}) {
     validationFingerprint,
     validationScope: finalFingerprint.scopePaths || fingerprintScope,
     cancelled,
-    completedUnits: completedValidationUnits(results),
+    completedUnits,
     executedUnits,
     reusedUnits,
     reusedChecks,
@@ -348,6 +339,25 @@ async function relaiVerify(workspace, config, args = {}, context = {}) {
   if (!ok) return validationResult;
   if (!complete) return validationResult;
   return finalizeValidationResult(config, workspace, validationResult, completionSummary, { ...context, signal });
+}
+
+// Render the Rust-selected recovery code without forwarding resource details
+// or the original check text through the projection.
+const VALIDATION_NEXT_ACTION = Object.freeze({
+  passed: 'Validation passed for the current repository state.',
+  passed_durable: 'Validation passed for the current repository state and was recorded for this durable work session.',
+  cancelled: 'Validation was cancelled; partial results are preserved as evidence.',
+  unconfirmed: 'Validation is inconclusive because process-tree termination could not be confirmed. Recover the owned process before rerunning checks.',
+  stale: 'Validation became stale because relevant repository content changed while checks were running.',
+  failed: 'One or more requested validation checks failed; review the failing validation results, correct the checks or code, then rerun validation.'
+});
+function validationNextAction(code, resourceReason) {
+  if (code === 'blocked' || code === 'partially_blocked') {
+    const title = code === 'blocked' ? 'Validation checks' : 'Some validation checks';
+    return title + ' did not start because host resource admission was blocked. ' + resourceReason
+      + ' Wait for an execution slot to become available, then retry validation.';
+  }
+  return VALIDATION_NEXT_ACTION[code];
 }
 
 function resolveCompletionSummary(args = {}, context = {}) {

@@ -1,5 +1,6 @@
 import { updateCurrentToolActivity } from '../toolActivity.js';
 import { sanitizeDisplayText } from '../taskObservability.js';
+import { observeValidationResults } from './diagnosticProjection.js';
 
 function publishValidationProgress({
   checks,
@@ -9,13 +10,14 @@ function publishValidationProgress({
   currentIndex = 0,
   resultStatus = 'pending',
   final = false,
-  activeChecks = []
+  activeChecks = [],
+  observations = observeValidationResults(results)
 }) {
   const total = checks.length;
-  const completed = Math.min(completedValidationUnits(results), total);
+  const completed = Math.min(observations.completedUnits, total);
   const passed = results.filter(item => item.ok).length;
   const failed = results.filter(item => !item.ok && !item.cancelled).length;
-  const cancelled = results.some(item => item.cancelled === true) || resultStatus === 'cancelled';
+  const cancelled = observations.cancelledCheck || resultStatus === 'cancelled';
   const current = sanitizeDisplayText(currentCheck, 300);
   const running = [...new Set(activeChecks.map(value => sanitizeDisplayText(value, 120)).filter(Boolean))].slice(0, 3);
   const active = running.length;
@@ -90,10 +92,6 @@ function publishValidationProgress({
   });
 }
 
-function completedValidationUnits(results) {
-  return results.filter(item => item.cancelled !== true && (item.executed !== false || item.reused === true)).length;
-}
-
 function checkResultStatus(summary) {
   if (summary.cancelled) return 'cancelled';
   if (summary.timedOut || summary.queueTimedOut) return 'timed_out';
@@ -113,4 +111,4 @@ function boundCheckOutput(summary, maxChars) {
   return bounded;
 }
 
-export { boundCheckOutput, checkResultStatus, completedValidationUnits, publishValidationProgress };
+export { boundCheckOutput, checkResultStatus, publishValidationProgress };

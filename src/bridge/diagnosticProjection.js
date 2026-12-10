@@ -7,10 +7,14 @@ import { diagnosticKeyDigest, writeDiagnosticKeyWindow } from './diagnosticKey.j
 const FIELDS = new Map([
   ['abi_version',0], ['begin',1], ['digest_ptr',0], ['offer',2], ['earlier_ptr',0],
   ['incoming_ptr',0], ['request_ptr',0], ['compare',1], ['finish',1],
-  ['positions_ptr',0], ['truncated',0], ['reset',0]
+  ['positions_ptr',0], ['truncated',0], ['reset',0], ['validation_rows_ptr',0],
+  ['validation_facts_ptr',0], ['validation_fold',1], ['validation_outcome',4]
 ]);
 const LIMIT = 5000;
 const WORDS = 2048;
+const FACT_BYTES = 20;
+const CANCELLED = 8;
+const ROLLUP_FLAGS = CANCELLED | 16 | 32 | 128;
 const MAX_MEMORY = 8 * 1024 * 1024;
 const MAX_MODULE = 256 * 1024;
 const ASSET = new URL('../../bin/relai-native/diagnostics/project.wasm', import.meta.url);
@@ -63,12 +67,14 @@ function loadProjection() {
   check([...FIELDS].every(([name,arity]) => api[name].length === arity) && api.abi_version() === 1);
   const digest = api.digest_ptr(), earlier = api.earlier_ptr(), incoming = api.incoming_ptr(),
     request = api.request_ptr(), positions = api.positions_ptr();
-  const buffers = [[digest,32,1],[earlier,WORDS*2,2],[incoming,WORDS*2,2],[request,24,4],[positions,LIMIT*4,4]]
+  const validationRows = api.validation_rows_ptr(), validationFacts = api.validation_facts_ptr();
+  const buffers = [[digest,32,1],[earlier,WORDS*2,2],[incoming,WORDS*2,2],[request,24,4],[positions,LIMIT*4,4],
+    [validationRows,WORDS*2,2],[validationFacts,FACT_BYTES,4]]
     .sort((a,b) => a[0] - b[0]);
   check(api.memory.buffer.byteLength === pages * 65536 && buffers.every(([offset,size,alignment], i) =>
     Number.isSafeInteger(offset) && offset >= 0 && offset % alignment === 0 && offset + size <= pages * 65536
     && (i === 0 || buffers[i-1][0] + buffers[i-1][1] <= offset)));
-  return (runtime = { api,digest,earlier,incoming,request,positions });
+  return (runtime = { api,digest,earlier,incoming,request,positions,validationRows,validationFacts });
 }
 
 export function projectDiagnostics(rows, limit) {
@@ -115,4 +121,84 @@ export function projectDiagnostics(rows, limit) {
       try { if (api.reset() !== 0) runtime = undefined; } catch { runtime = undefined; }
     }
   }
+}
+
+const STATUSES = ['', 'failed', 'passed', 'cancelled', 'stale'];
+const NEXT = ['', 'passed', 'passed_durable', 'cancelled', 'unconfirmed',
+  'blocked', 'partially_blocked', 'stale', 'failed'];
+
+function validationUnavailable() {
+  return Object.assign(new Error('Validation outcome projection is unavailable.'), {
+    code: 'VALIDATION_PROJECTION_UNAVAILABLE', retryable: false
+  });
+}
+
+function uint32(value) {
+  return Number.isInteger(value) && value >= 0 && value <= 0xffffffff;
+}
+
+function validationWord(row) {
+  // Encode observations without sending command text, payloads or identities.
+  return (row.ok ? 1 : 0) | (row.executed === false ? 2 : 0)
+    | (row.reused === true ? 4 : 0) | (row.cancelled === true ? CANCELLED : 0)
+    | (row.timedOut === true ? 16 : 0) | (row.queueTimedOut === true ? 32 : 0)
+    | (row.admissionBlocked === true ? 64 : 0)
+    | (row.terminationConfirmed === false || row.terminationConfirmed === null ? 128 : 0);
+}
+
+export function observeValidationResults(results) {
+  let rt, words;
+  const factsView = () => new DataView(rt.api.memory.buffer, rt.validationFacts, FACT_BYTES);
+  const clearFacts = () => new Uint8Array(rt.api.memory.buffer, rt.validationFacts, FACT_BYTES).fill(0);
+  try {
+    check(Array.isArray(results) && uint32(results.length));
+    rt = loadProjection();
+    clearFacts();
+    for (let start = 0; start < results.length; start += WORDS) {
+      const length = Math.min(WORDS, results.length - start);
+      const input = new DataView(rt.api.memory.buffer, rt.validationRows, length * 2);
+      try {
+        for (let i = 0; i < length; i++) input.setUint16(i * 2, validationWord(results[start + i]), true);
+        check(rt.api.validation_fold(length) === 0);
+      } finally {
+        new Uint8Array(rt.api.memory.buffer, rt.validationRows, length * 2).fill(0);
+      }
+    }
+    const facts = factsView();
+    words = Array.from({ length:FACT_BYTES / 4 }, (_, index) => facts.getUint32(index * 4, true));
+    check(words[0] === results.length && words.slice(1,4).every(value => value <= results.length)
+      && (words[4] & ~ROLLUP_FLAGS) === 0);
+  } catch {
+    throw validationUnavailable();
+  } finally {
+    if (rt) clearFacts();
+  }
+  const [, completedUnits, failed, blocked, flags] = words;
+  return {
+    completedUnits,
+    cancelledCheck: Boolean(flags & CANCELLED),
+    failedCheck: failed ? results[failed - 1] : undefined,
+    admissionFailure: blocked ? results[blocked - 1] : undefined,
+    conclude({ total, executed, reused, interrupted, deadlineExpired, scopeChanged, durable }) {
+      // Restore only fixed statistics across the host's asynchronous fingerprint
+      // observation. No mutable WASM state belongs to a request across awaits.
+      try {
+        check([total, executed, reused].every(uint32));
+        const facts = factsView();
+        words.forEach((word, index) => facts.setUint32(index * 4, word, true));
+        const context = (interrupted ? 1 : 0) | (deadlineExpired ? 2 : 0)
+          | (scopeChanged ? 4 : 0) | (durable ? 8 : 0);
+        const outcome = rt.api.validation_outcome(total, context, executed, reused);
+        const validationStatus = STATUSES[(outcome >>> 8) & 15], recovery = NEXT[outcome >>> 12];
+        check(outcome >= 0 && (outcome & 192) === 0 && validationStatus && recovery);
+        return { validationStatus, recovery, ok:Boolean(outcome & 1), timedOut:Boolean(outcome & 2),
+          queueTimedOut:Boolean(outcome & 4), cancelled:Boolean(outcome & 8),
+          shouldRecord:Boolean(outcome & 16), validated:Boolean(outcome & 32) };
+      } catch {
+        throw validationUnavailable();
+      } finally {
+        clearFacts();
+      }
+    }
+  };
 }

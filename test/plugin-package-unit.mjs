@@ -138,6 +138,22 @@ try {
     });
     const validation = structuredContentOf(await client.waitFor(5, 45_000));
     assert.equal(validation.ok, true, 'consolidated validation must receive work_id in the extracted artifact');
+    assert.equal(validation.validationStatus, 'passed');
+    assert.equal(validation.completedUnits, 1);
+
+    const failValidation = 'node -e "process.exit(7)"';
+    client.call(42, 'relai_validate', {
+      action:'checks',work_id:started.work_id,checks:[failValidation,'node -e "process.exit(0)"'],
+      stopOnFailure:true,complete:false
+    });
+    const failedResponse = await client.waitFor(42);
+    const failedValidation = failedResponse.result?.structuredContent;
+    assert.equal(failedResponse.result?.isError, true);
+    assert.deepEqual([failedValidation?.ok,failedValidation?.validationStatus,failedValidation?.failedCheck,
+      failedValidation?.completedUnits,failedValidation?.totalUnits],[false,'failed',failValidation,1,2]);
+    assert.equal(failedValidation.results.length,1);
+    assert.equal(failedValidation.results[0].exitCode,7);
+
 
     client.call(6, 'relai_process', { action: 'list', work_id: started.work_id });
     const processes = structuredContentOf(await client.waitFor(6));

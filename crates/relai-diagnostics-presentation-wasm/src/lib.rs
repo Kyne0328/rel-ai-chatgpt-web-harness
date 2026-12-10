@@ -98,13 +98,21 @@ impl State {
 mod wasm {
     use super::{KeyHint, REFUSED, State};
     use core::{cell::RefCell, ptr, slice};
-    use relai_diagnostics_presentation::{MAX_COMPARE_UNITS, MAX_RESULTS};
+    use relai_diagnostics_presentation::{
+        MAX_COMPARE_UNITS, MAX_RESULTS,
+        validation::{OBSERVATION_WORDS, Observations},
+    };
 
     static mut DIGEST: [u8; 32] = [0; 32];
     static mut EARLIER: [u16; MAX_COMPARE_UNITS] = [0; MAX_COMPARE_UNITS];
     static mut INCOMING: [u16; MAX_COMPARE_UNITS] = [0; MAX_COMPARE_UNITS];
     static mut REQUEST: [u32; 6] = [0; 6];
     static mut POSITIONS: [u32; MAX_RESULTS] = [0; MAX_RESULTS];
+
+    // Validation uses separate scratch. It cannot overwrite an in-flight
+    // diagnostic comparison or retain host data besides scalar observations.
+    static mut VALIDATION_ROWS: [u16; MAX_COMPARE_UNITS] = [0; MAX_COMPARE_UNITS];
+    static mut VALIDATION_FACTS: [u32; OBSERVATION_WORDS] = [0; OBSERVATION_WORDS];
 
     thread_local! { static STATE: RefCell<State> = RefCell::new(State::default()); }
 
@@ -168,6 +176,54 @@ mod wasm {
     #[unsafe(no_mangle)]
     pub extern "C" fn positions_ptr() -> u32 {
         (&raw mut POSITIONS).cast::<u32>() as u32
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn validation_rows_ptr() -> u32 {
+        (&raw mut VALIDATION_ROWS).cast::<u16>() as u32
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn validation_facts_ptr() -> u32 {
+        (&raw mut VALIDATION_FACTS).cast::<u32>() as u32
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn validation_fold(size: u32) -> i32 {
+        let len = size as usize;
+        if !(1..=MAX_COMPARE_UNITS).contains(&len) {
+            return REFUSED;
+        }
+        let row = (&raw mut VALIDATION_ROWS).cast::<u16>();
+        // SAFETY: the fixed distinct buffers cannot move, and the host
+        // cannot access them concurrently. No borrow survives this call.
+        let facts = unsafe {
+            let previous = Observations::from_words((&raw const VALIDATION_FACTS).read());
+            let merged =
+                previous.and_then(|previous| previous.fold(slice::from_raw_parts(row, len)));
+            ptr::write_bytes(row, 0, len);
+            merged
+        };
+        let Some(facts) = facts else {
+            return REFUSED;
+        };
+        unsafe {
+            (&raw mut VALIDATION_FACTS).write(facts.words());
+        }
+        0
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn validation_outcome(
+        total: u32,
+        context: u32,
+        executed: u32,
+        reused: u32,
+    ) -> i32 {
+        let input = unsafe { (&raw const VALIDATION_FACTS).read() };
+        Observations::from_words(input)
+            .and_then(|facts| facts.outcome(total, context, executed, reused))
+            .map_or(REFUSED, |outcome| outcome.encode() as i32)
     }
 
     #[unsafe(no_mangle)]

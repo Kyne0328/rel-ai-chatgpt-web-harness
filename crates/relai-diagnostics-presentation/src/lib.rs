@@ -5,6 +5,8 @@
 //! slices. A fingerprint is only a lookup hint; equality is checked here.
 #![forbid(unsafe_code)]
 
+pub mod validation;
+
 use std::collections::BTreeMap;
 
 pub const MAX_RESULTS: usize = 5_000;
