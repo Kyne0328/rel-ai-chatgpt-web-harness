@@ -41,7 +41,10 @@ assert.doesNotMatch(workflow, /electron:dist|electron-builder|release\.yml/);
 
 assert.match(packager, /Rel\.AI-MCP-\{version\}-linux-x64\.AppImage/);
 assert.match(packager, /runtime-x86_64/);
+assert.match(packager, /"-comp", "zstd"/);
+assert.doesNotMatch(packager, /"-comp", "xz"/);
 assert.match(packager, /run\("unsquashfs", "-offset", str\(len\(runtime\)\)/);
+assert.match(packager, /source, actual = image_files\(stage\), image_files\(extracted\)/);
 assert.match(packager, /"launchMode": "mounted AppImage, not extract-and-run"/);
 assert.match(packager, /public\/assets\/relai-logo-192\.png/);
 assert.match(packager, /os\.link\(candidate, args\.output\)/);

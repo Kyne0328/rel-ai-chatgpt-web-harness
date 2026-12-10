@@ -62,7 +62,7 @@ def image_files(root):
 def write_image(stage, candidate, runtime, work, run, sha256, *, epoch):
     squashfs = work / "payload.squashfs"
     run("env", "-u", "SOURCE_DATE_EPOCH", "mksquashfs", stage, squashfs, "-noappend", "-all-root", "-no-xattrs",
-        "-mkfs-time", epoch, "-all-time", epoch, "-comp", "xz", "-processors", "2", "-no-progress")
+        "-mkfs-time", epoch, "-all-time", epoch, "-comp", "zstd", "-processors", "2", "-no-progress")
     with candidate.open("xb") as out, squashfs.open("rb") as contents:
         out.write(runtime)
         shutil.copyfileobj(contents, out)
