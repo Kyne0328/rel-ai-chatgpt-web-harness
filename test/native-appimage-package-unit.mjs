@@ -40,6 +40,9 @@ assert.equal(
 );
 
 assert.match(smoke, /stat\.S_ISCHR\(Path\("\/dev\/fuse"\)\.stat\(\)\.st_mode\)/);
+assert.match(smoke, /def managed_windows_when_ready\(/);
+assert.match(smoke, /cannot get client list properties\./);
+assert.match(smoke, /def wait_for_ewmh\(/);
 assert.match(smoke, /AppImage payload is not mounted read-only/);
 assert.match(smoke, /request_normal_close/);
 assert.match(smoke, /not os\.path\.ismount\(mount\)/);

@@ -17,6 +17,57 @@ RESOURCE_PATH = "usr/libexec/rel-ai-mcp-launcher/resources"
 DESKTOP_PATH = "usr/bin/rel-ai-mcp"
 MCP_PATH = "usr/libexec/rel-ai-mcp-launcher/relai-mcp"
 BACKEND_TESTS = Path(__file__).resolve().parents[1] / "rust-port/backend/tests"
+EWMH_CLIENT_LIST_ERROR = "cannot get client list properties."
+
+
+def managed_windows_when_ready(env, *, run=subprocess.run):
+    """Read the EWMH client list, distinguishing startup from hard failures.
+
+    Openbox can report its name before it has published _NET_CLIENT_LIST.  In
+    that short window wmctrl exits 1 with this specific diagnostic.  Do not
+    turn other wmctrl failures into an empty window list: those are real test
+    failures and must remain visible to the bounded caller.
+    """
+    result = run(["wmctrl", "-lp"], env=env, text=True, capture_output=True,
+                 timeout=5, check=False)
+    if result.returncode:
+        diagnostic = f"{result.stdout}\n{result.stderr}".lower()
+        if result.returncode == 1 and EWMH_CLIENT_LIST_ERROR in diagnostic:
+            return None
+        detail = (result.stderr or result.stdout).strip() or f"exit {result.returncode}"
+        raise RuntimeError(f"wmctrl -lp failed: {detail}")
+    windows = []
+    for row in result.stdout.splitlines():
+        parts = row.split(maxsplit=4)
+        if (len(parts) >= 4 and re.fullmatch(r"0x[0-9a-fA-F]+", parts[0])
+                and parts[2].isdigit()):
+            windows.append((int(parts[0], 16), int(parts[2])))
+    return windows
+
+
+def wait_for_ewmh(env, *, process=None, run=subprocess.run, sleep=time.sleep,
+                  timeout=5):
+    """Wait until Openbox and its EWMH client-list property are both usable."""
+    deadline = time.monotonic() + timeout
+    last_detail = "window manager properties were not ready"
+    while time.monotonic() < deadline:
+        if process is not None and process.poll() is not None:
+            raise RuntimeError("Openbox exited before its EWMH properties were ready.")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        manager = run(["wmctrl", "-m"], env=env, text=True,
+                      capture_output=True, timeout=min(5, max(0.1, remaining)), check=False)
+        if manager.returncode == 0 and "Name: Openbox" in manager.stdout:
+            windows = managed_windows_when_ready(env, run=run)
+            if windows is not None:
+                return windows
+            last_detail = "Openbox is running but _NET_CLIENT_LIST is not published yet"
+        else:
+            last_detail = (manager.stderr or manager.stdout).strip() or \
+                f"wmctrl -m exit {manager.returncode}"
+        sleep(0.1)
+    raise RuntimeError(f"Openbox/EWMH readiness timed out: {last_detail}")
 
 
 def mounted_executable(pid, expected_sha, mount_parent):
@@ -63,20 +114,21 @@ def verify(image, expected_sha, mcp_sha):
             wm = subprocess.Popen(["openbox"], env=env, cwd=home, stdout=log, stderr=log)
             app = pidfd = None
             try:
-                for _ in range(50):
-                    probe = subprocess.run(["wmctrl", "-m"], env=env, capture_output=True, timeout=5)
-                    if probe.returncode == 0 and b"Name: Openbox" in probe.stdout:
-                        break
-                    time.sleep(0.1)
-                else:
-                    raise RuntimeError("Openbox did not start.")
+                # Openbox can answer `wmctrl -m` before publishing its EWMH
+                # client list.  Wait for both properties before launching the
+                # AppImage; the same bounded helper handles that race after
+                # launch without hiding unrelated wmctrl failures.
+                wait_for_ewmh(env, process=wm)
                 app = subprocess.Popen([image.resolve()], env=env, cwd=home, stdin=subprocess.DEVNULL,
                                        stdout=log, stderr=log)
                 pidfd = os.pidfd_open(app.pid)
                 deadline = time.monotonic() + 60
                 while time.monotonic() < deadline:
                     require(app.poll() is None, "AppImage exited before the mounted GUI could be verified.")
-                    windows = smoke["managed_windows"](env)
+                    windows = managed_windows_when_ready(env)
+                    if windows is None:
+                        time.sleep(0.1)
+                        continue
                     if len(windows) == 1 and windows[0][1] == app.pid:
                         mount = mounted_executable(app.pid, expected_sha, home / "mounts")
                         if mount:
@@ -103,7 +155,15 @@ def verify(image, expected_sha, mcp_sha):
                                       ("backend-granted-read-smoke.py", [])):
                     subprocess.run([sys.executable, str(BACKEND_TESTS / script), str(canonical_mcp),
                                     "--sha256", mcp_sha, *flags], check=True, timeout=50, env=env, cwd=home)
-                windows = smoke["managed_windows"](env)
+                deadline = time.monotonic() + 5
+                windows = None
+                while time.monotonic() < deadline:
+                    windows = managed_windows_when_ready(env)
+                    if windows is not None:
+                        break
+                    time.sleep(0.1)
+                require(windows is not None,
+                        "Openbox lost its EWMH client-list property before the close request.")
                 require(len(windows) == 1 and windows[0][1] == app.pid,
                         "Expected exactly one mounted AppImage window before the close request.")
                 smoke["request_normal_close"](app.pid, pidfd, env, windows[0][0])
