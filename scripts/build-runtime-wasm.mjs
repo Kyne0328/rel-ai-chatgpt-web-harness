@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import {
   buildDiagnosticsPresentationWasm, buildExactReplaceWasm,
   buildSnapshotWasm, SNAPSHOT_WASM_PATH, MAX_SNAPSHOT_WASM_BYTES,
+  buildProcessListWasm, PROCESS_LIST_WASM_PATH, MAX_PROCESS_LIST_WASM_BYTES,
   buildReadSelectionWasm, buildReviewPresentationWasm, buildWorkHistoryWasm, buildTunnelRecoveryWasm,
   TUNNEL_RECOVERY_WASM_PATH, DIAGNOSTICS_WASM_PATH, EXACT_REPLACE_WASM_PATH, READ_SELECTION_WASM_PATH,
   MAX_WORK_HISTORY_WASM_BYTES, MAX_REVIEW_PRESENTATION_WASM_BYTES, MAX_DIAGNOSTICS_PRESENTATION_WASM_BYTES,
@@ -16,7 +17,8 @@ const common = [
   ['diagnosticsPresentationWasm', DIAGNOSTICS_WASM_PATH, 'Diagnostics', buildDiagnosticsPresentationWasm, MAX_DIAGNOSTICS_PRESENTATION_WASM_BYTES],
   ['exactReplaceWasm', EXACT_REPLACE_WASM_PATH, 'Exact Replace', buildExactReplaceWasm, MAX_EXACT_REPLACE_WASM_BYTES],
   ['readSelectionWasm', READ_SELECTION_WASM_PATH, 'Read Selection', buildReadSelectionWasm, MAX_READ_SELECTION_WASM_BYTES],
-  ['snapshotWasm', SNAPSHOT_WASM_PATH, 'Snapshot', buildSnapshotWasm, MAX_SNAPSHOT_WASM_BYTES]
+  ['snapshotWasm', SNAPSHOT_WASM_PATH, 'Snapshot', buildSnapshotWasm, MAX_SNAPSHOT_WASM_BYTES],
+  ['processListWasm', PROCESS_LIST_WASM_PATH, 'Process List', buildProcessListWasm, MAX_PROCESS_LIST_WASM_BYTES]
 ];
 const desktop = [...common,
   ['tunnelRecoveryWasm', TUNNEL_RECOVERY_WASM_PATH, 'Tunnel Recovery', buildTunnelRecoveryWasm]

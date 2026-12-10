@@ -98,6 +98,7 @@ export const EVERYDAY_TEST_FILES = [
   "operation-timeline-unit.mjs",
   "output-spill-failure-unit.mjs",
   "patch-update-smoke.mjs",
+  "process-list-projection-unit.mjs",
   "process-manager-unit.mjs",
   "process-lifetime-unit.mjs",
   "process-root-memory-unit.mjs",

@@ -14,11 +14,14 @@ extern crate std;
 mod evidence;
 mod process_list_projection;
 mod process_roster_lifecycle;
+mod stock_list;
 
 pub use evidence::{Phase, Record, Row, Scope};
 pub use process_list_projection::{
-    Projection, Selection, Snapshot, project as project_process_list,
+    MAX_LIST_LIMIT, Projection, Selection, Snapshot, project as project_process_list,
 };
 pub use process_roster_lifecycle::{
     Batch, Change, Completeness, Event, Fence, Fold, Roster, fold as fold_process_roster,
 };
+
+pub use stock_list::{StockList, StockOrder, StockSelection};

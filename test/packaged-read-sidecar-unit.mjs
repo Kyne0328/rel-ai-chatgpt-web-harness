@@ -28,7 +28,7 @@ try {
   for (const crate of ['relai-work-history', 'relai-work-history-wasm',
     'relai-review-presentation', 'relai-review-presentation-wasm',
     'relai-diagnostics-presentation', 'relai-diagnostics-presentation-wasm',
-    'relai-exact-replace', 'relai-exact-replace-wasm', 'relai-config-domain', 'relai-ordinary-read', 'relai-read-action', 'relai-read-selection-wasm', 'relai-snapshot']) {
+    'relai-exact-replace', 'relai-exact-replace-wasm', 'relai-config-domain', 'relai-ordinary-read', 'relai-read-action', 'relai-read-selection-wasm', 'relai-snapshot', 'relai-process-records', 'relai-process-records-wasm']) {
     const inputs = ['Cargo.toml', 'Cargo.lock', 'src', ...(crate.endsWith('-wasm') || crate === 'relai-snapshot' ? ['build.rs'] : [])];
     for (const input of inputs) fs.cpSync(new URL(`../crates/${crate}/${input}`, import.meta.url),
       path.join(source, 'crates', crate, input), { recursive: true });
@@ -44,10 +44,11 @@ try {
   put('bin/relai-native/unowned-fixture/stale.bin', 'not owned by any active builder');
   put('bin/relai-native/read-selection/project.wasm', 'not the compiled selection module');
   put('bin/relai-native/snapshot/project.wasm', 'not the compiled snapshot module');
+  put('bin/relai-native/process-list/project.wasm', 'not the compiled process list module');
   const ordinary = packPlugin({ rootDir: source, destination: path.join(temp, 'ordinary') });
   assert.equal(ordinary.nativeRead, undefined);
   for (const receipt of [ordinary.workHistoryWasm, ordinary.reviewPresentationWasm, ordinary.diagnosticsPresentationWasm,
-    ordinary.exactReplaceWasm, ordinary.readSelectionWasm, ordinary.snapshotWasm]) {
+    ordinary.exactReplaceWasm, ordinary.readSelectionWasm, ordinary.snapshotWasm, ordinary.processListWasm]) {
     assert.equal(receipt.abiVersion, 1);
     assert.match(receipt.sha256, /^[a-f0-9]{64}$/);
     assert.equal(ordinary.files.filter(f => f.path === receipt.assetPath && f.size === receipt.size).length, 1);
@@ -94,6 +95,13 @@ try {
   assert.throws(() => packPlugin({ rootDir: source, destination: path.join(temp, 'missing-snapshot') }),
     /Required Snapshot module missing from npm archive/);
   assert.equal(fs.existsSync(path.join(temp, 'missing-snapshot')), false);
+  put('package.json', JSON.stringify({ ...JSON.parse(manifest),
+    files: ['bin/rel-ai-mcp.js', ...[ordinary.workHistoryWasm, ordinary.reviewPresentationWasm,
+      ordinary.diagnosticsPresentationWasm, ordinary.exactReplaceWasm, ordinary.readSelectionWasm,
+      ordinary.snapshotWasm].map(item => item.assetPath)] }));
+  assert.throws(() => packPlugin({ rootDir: source, destination: path.join(temp, 'missing-process-list') }),
+    /Required Process List module missing from npm archive/);
+  assert.equal(fs.existsSync(path.join(temp, 'missing-process-list')), false);
   put('package.json', manifest);
 
   put(`${archivedPath}/${name}`, 'not a trusted built native artifact');

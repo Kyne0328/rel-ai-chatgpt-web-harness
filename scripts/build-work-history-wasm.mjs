@@ -30,6 +30,16 @@ const SNAPSHOT = {
 };
 export const buildSnapshotWasm = options => buildWasm(SNAPSHOT, options);
 
+export const PROCESS_LIST_WASM_PATH = 'bin/relai-native/process-list/project.wasm';
+export const MAX_PROCESS_LIST_WASM_BYTES = 64 * 1024;
+const PROCESS_LIST = {
+  label:'Process List WASM', crate:'relai-process-records-wasm', assetPath:PROCESS_LIST_WASM_PATH,
+  maxBytes:MAX_PROCESS_LIST_WASM_BYTES, maxMemory:2 * 1024 * 1024, exactMemoryPages:32,
+  buffers:{ output_ptr:[500 * 4,4] },
+  functions:{ abi_version:0, output_ptr:0, begin:4, observe:4, finish:0, matches:1, reset:0 }
+};
+export const buildProcessListWasm = options => buildWasm(PROCESS_LIST, options);
+
 const TUNNEL_RECOVERY = {
   label:'Tunnel recovery WASM', crate:'relai-tunnel-recovery', assetPath:TUNNEL_RECOVERY_WASM_PATH,
   maxBytes:64 * 1024, maxMemory:2 * 1024 * 1024, buffers:{ input_ptr:[384,1] },
@@ -260,12 +270,12 @@ function buildWasm(spec, { rootDir = ROOT, outputRoot = rootDir, toolchainBin } 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const opts = {};
   const keys = new Map([['--output-root','outputRoot'], ['--toolchain-bin','toolchainBin'], ['--asset','asset']]);
-  const assetBuilders = new Map([['snapshot', buildSnapshotWasm], ['read-selection', buildReadSelectionWasm], ['review', buildReviewPresentationWasm], ['diagnostics', buildDiagnosticsPresentationWasm],
+  const assetBuilders = new Map([['process-list', buildProcessListWasm], ['snapshot', buildSnapshotWasm], ['read-selection', buildReadSelectionWasm], ['review', buildReviewPresentationWasm], ['diagnostics', buildDiagnosticsPresentationWasm],
     ['exact-replace', buildExactReplaceWasm], ['tunnel-recovery', buildTunnelRecoveryWasm]]);
   for (let i=2; i<process.argv.length; i+=2) {
     const key = keys.get(process.argv[i]), value = process.argv[i+1];
     check(key && !Object.hasOwn(opts, key) && value && (key === 'asset' ? assetBuilders.has(value) : path.isAbsolute(value)),
-      'expected optional --output-root /directory, --toolchain-bin /directory, or --asset snapshot|read-selection|review|diagnostics|exact-replace|tunnel-recovery');
+      'expected optional --output-root /directory, --toolchain-bin /directory, or --asset process-list|snapshot|read-selection|review|diagnostics|exact-replace|tunnel-recovery');
     opts[key] = value;
   }
   const build = opts.asset === undefined ? buildWorkHistoryWasm : assetBuilders.get(opts.asset);

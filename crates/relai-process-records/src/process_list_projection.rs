@@ -8,7 +8,7 @@ use alloc::{collections::BTreeSet, vec::Vec};
 use core::cmp::Reverse;
 
 const DEFAULT_LIMIT: usize = 100;
-const MAX_LIMIT: usize = 500;
+pub const MAX_LIST_LIMIT: usize = 500;
 #[derive(Clone, Copy)]
 pub enum Snapshot<'a> {
     Unavailable,
@@ -27,6 +27,28 @@ pub struct Selection {
     // Internal selector only; not a claim that terminalOnly is a public argument.
     pub terminal_only: bool,
     pub limit: Option<usize>,
+}
+
+impl Selection {
+    pub fn admits(self, phase: Phase) -> bool {
+        let include_terminal =
+            self.include_terminal || self.terminal_only || self.phase.is_some_and(Phase::terminal);
+        self.phase.is_none_or(|wanted| phase == wanted)
+            && (!self.terminal_only || phase.terminal())
+            && (include_terminal || !phase.terminal())
+    }
+
+    pub fn order_stamp<T>(self, started: T, ended: Option<T>) -> T {
+        if self.terminal_only {
+            ended.unwrap_or(started)
+        } else {
+            started
+        }
+    }
+
+    pub fn page_limit(self) -> usize {
+        self.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIST_LIMIT)
+    }
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -81,26 +103,14 @@ pub fn project<'a>(
     if now_ms >= expires_ms {
         return Projection::Stale;
     }
-    let include_terminal = selection.include_terminal
-        || selection.terminal_only
-        || selection.phase.is_some_and(Phase::terminal);
     let mut rows = records
         .iter()
         .map(|entry| entry.row)
-        .filter(|row| selection.phase.is_none_or(|phase| row.phase == phase))
-        .filter(|row| !selection.terminal_only || row.phase.terminal())
-        .filter(|row| include_terminal || !row.phase.terminal())
+        .filter(|row| selection.admits(row.phase))
         .collect::<Vec<_>>();
-    // Stable ties preserve owner-supplied record order. Stock uses startedAt
-    // except in the terminal-only view, which favors endedAt when known.
-    rows.sort_by_key(|row| {
-        Reverse(if selection.terminal_only {
-            row.ended_ms.unwrap_or(row.started_ms)
-        } else {
-            row.started_ms
-        })
-    });
-    rows.truncate(selection.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT));
+    // Stable ties preserve owner-supplied record order.
+    rows.sort_by_key(|row| Reverse(selection.order_stamp(row.started_ms, row.ended_ms)));
+    rows.truncate(selection.page_limit());
     Projection::Observed { observed_ms, rows }
 }
 

@@ -11,7 +11,12 @@ has no process manager, filesystem access, network API, or MCP registration.
 The staged backend uses it in contract tests. The pinned Linux local stdio
 helper uses its list projection for bounded, already-authorized Process
 List snapshots. The host still owns process lifecycle, access checks and
-the public process record. This does not migrate other Process actions.
+the public process record. The ordinary in-process caller also uses the same
+phase and limit contract through the packaged Process List WASM module, which
+receives only observed phase and timestamp metadata. It ranks complete input
+into a bounded page; in the legacy malformed-date case the host preserves its
+previous sort behavior after Rust selects rows and determines the result cap.
+This does not migrate process authority, recovery, log access or other actions.
 
 ```sh
 cargo test --offline --locked --manifest-path crates/relai-process-records/Cargo.toml

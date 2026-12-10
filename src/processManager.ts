@@ -17,6 +17,7 @@ import { extensionCommandPathEntries } from './extensions/paths.js';
 import { createHttpPrincipal, principalFingerprint } from './mcp/principal.ts';
 import { getStateDir } from './statePaths.js';
 import { nativeProcessListAvailable, projectNativeProcessList } from './nativeOrdinaryRead.js';
+import { projectProcessPositions } from './bridge/processListProjection.js';
 import { currentMutationBootIdentity } from './mutationBootIdentity.js';
 import { readTaskHistorySession } from './taskHistoryStore.ts';
 import { runSpan, addSpanEvent, traceContextEnvironment } from './telemetry.ts';
@@ -1307,31 +1308,21 @@ function admittedProcessListRecords(config: ManagedProcessConfig, args: ManagedP
 }
 
 function listManagedProcesses(config: ManagedProcessConfig, args: ManagedProcessArgs = {}, context: ManagedProcessContext = {}) {
-  return buildLegacyProcessList(admittedProcessListRecords(config, args, context), args);
+  return buildProcessList(admittedProcessListRecords(config, args, context), args);
 }
 
-function buildLegacyProcessList(records: ManagedProcessRecord[], args: ManagedProcessArgs) {
-  const status = String(args.status || '').trim();
-  const explicitTerminalStatus = TERMINAL_STATUSES.has(status);
-  const terminalOnly = args.terminalOnly === true;
-  const includeTerminal = args.includeTerminal === true || terminalOnly || explicitTerminalStatus;
-  const activeOnly = !terminalOnly && args.activeOnly !== false && !includeTerminal;
-  const items = records
-    .filter(item => !status || item.status === status)
-    .filter(item => !activeOnly || ACTIVE_STATUSES.has(item.status) || item.status === 'orphaned')
-    .filter(item => !terminalOnly || TERMINAL_STATUSES.has(item.status))
-    .filter(item => includeTerminal || !TERMINAL_STATUSES.has(item.status))
-    .sort((left, right) => terminalOnly
-      ? Date.parse(String(right.endedAt || right.startedAt || '')) - Date.parse(String(left.endedAt || left.startedAt || ''))
-      : Date.parse(right.startedAt) - Date.parse(left.startedAt))
-    .slice(0, clampNumber(args.limit, 1, 500, 100))
-    .map(item => processSnapshot(item, args.includeTail === true
+function buildProcessList(records: ManagedProcessRecord[], args: ManagedProcessArgs) {
+  const items = projectProcessPositions(records, args).map((position: number) => {
+    const record = records[position];
+    if (!record) throw new Error('Native process list unavailable.');
+    return processSnapshot(record, args.includeTail === true
       ? {
           includeTail: true,
           includeTailOffsets: args.includeTailOffsets === true,
           tailBytes: clampNumber(args.tailBytes, 1024, 64 * 1024, 8192)
         }
-      : {}));
+      : {});
+  });
   return createManagedProcessList(items);
 }
 
@@ -1341,7 +1332,8 @@ const NATIVE_PROCESS_LIST_OPTIONS = new Set(['workspace', 'status', 'limit', 'ac
 
 function nativeProcessListOptions(config: ManagedProcessConfig, args: ManagedProcessArgs, context: ManagedProcessContext) {
   // Work-derived workspaces, dashboard internals, terminal views and log
-  // tails retain their original implementation.
+  // tails select through the in-process projector instead of crossing
+  // the detached helper's deliberately narrower custody boundary.
   if (context.internal || context.workspaceOverride || context.taskId || args.work_id || args.taskId
     || typeof args.workspace !== 'string' || !Object.hasOwn(asRecord(config.workspaces), args.workspace)
     || !Object.keys(args).every(key => NATIVE_PROCESS_LIST_OPTIONS.has(key))
@@ -1363,7 +1355,7 @@ async function listManagedProcessesAsync(config: ManagedProcessConfig, args: Man
   const records = admittedProcessListRecords(config, args, context);
   const options = nativeProcessListOptions(config, args, context);
   if (!options || records.length > NATIVE_PROCESS_LIST_MAX_ROWS || !nativeProcessListAvailable(config, context)) {
-    return buildLegacyProcessList(records, args);
+    return buildProcessList(records, args);
   }
   const observedMs = Date.now();
   const rows: { phase: ProcessState; startedMs: number; endedMs: number | null }[] = [];
@@ -1374,7 +1366,7 @@ async function listManagedProcessesAsync(config: ManagedProcessConfig, args: Man
       || startedMs === null || startedMs > observedMs || (record.endedAt && endedMs === null)
       || (endedMs !== null && (!TERMINAL_STATUSES.has(record.status) || endedMs < startedMs || endedMs > observedMs))
       || !record.environmentKeys.every(key => typeof key === 'string')) {
-      return buildLegacyProcessList(records, args);
+      return buildProcessList(records, args);
     }
     rows.push({ phase: record.status, startedMs, endedMs });
   }
