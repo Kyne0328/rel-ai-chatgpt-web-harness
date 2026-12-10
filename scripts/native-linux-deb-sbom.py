@@ -23,6 +23,9 @@ RUST_ARTIFACTS = {
        for directory, crate in (
         ("snapshot", "relai-snapshot"),
         ("process-list", "relai-process-records-wasm"),
+        ("search-ranking", "relai-search-ranking-wasm"),
+        ("review-replay", "relai-review-replay-wasm"),
+        ("git-status", "relai-git-status-receipt"),
         ("tunnel-recovery", "relai-tunnel-recovery"),
         ("read-selection", "relai-read-selection-wasm"),
         ("work-history", "relai-work-history-wasm"),
