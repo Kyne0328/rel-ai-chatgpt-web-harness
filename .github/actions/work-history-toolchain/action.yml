@@ -8,4 +8,9 @@ runs:
       run: |
         rustup toolchain install 1.95.0 --profile minimal --target wasm32-unknown-unknown
         cargo +1.95.0 fetch --locked --manifest-path crates/relai-read-selection-wasm/Cargo.toml
+        # Each standalone runtime projection owns its lockfile. Warm those
+        # exact registries here; the package build itself stays offline.
+        cargo +1.95.0 fetch --locked --manifest-path crates/relai-snapshot/Cargo.toml
+        cargo +1.95.0 fetch --locked --manifest-path crates/relai-work-history-wasm/Cargo.toml
+        cargo +1.95.0 fetch --locked --manifest-path crates/relai-review-replay-wasm/Cargo.toml
         cargo +1.95.0 fetch --locked --manifest-path crates/relai-mcp/Cargo.toml
