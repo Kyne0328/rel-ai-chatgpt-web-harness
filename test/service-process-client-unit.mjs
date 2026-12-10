@@ -404,7 +404,10 @@ async function verifyServiceNativeRequestLifecycle() {
   let serverOptions;
   let browserOperation;
   let goalOperation;
+  let projectBridgeConfigPath = '';
   const resumedAccounts = [];
+  const previousProjectConfig = process.env.REL_AI_MCP_CONFIG;
+  process.env.REL_AI_MCP_CONFIG = '/fixture/config.json';
   const server = {
     listening: true,
     address: () => ({ port: 4567 }),
@@ -415,6 +418,15 @@ async function verifyServiceNativeRequestLifecycle() {
   globalThis.__relaiNativeRequestModules = {
     'src/httpServer.ts': { startHttpServer: options => { serverOptions = options; return server; } },
     'src/http/close-server.js': await import('../src/http/close-server.js'),
+    'src/http/desktop-project-rust-bridge.js': {
+      createDesktopProjectRustBridge: options => {
+        projectBridgeConfigPath = options.configPath;
+        return {
+          openFolder: async alias => ({ state: alias === 'fixture' ? 'opened' : 'notFound' }),
+          readFileAccess: async () => ({ state: 'on' })
+        };
+      }
+    },
     'src/toolActivity.js': { getToolActivity: () => ({}), onToolActivity: () => () => {} },
     'src/desktopManager.ts': { configureDesktopNativeBridge() {} },
     'src/browser/nativeBridge.ts': { configureBrowserNativeBridge: operation => { browserOperation = operation; } },
@@ -443,18 +455,12 @@ async function verifyServiceNativeRequestLifecycle() {
     await yieldTurn();
     assert.ok(serverOptions, 'the production service must install its native callbacks on HTTP startup');
 
-    const projectOpen = serverOptions.openProjectFolder('fixture');
-    const projectOpenRequest = messages.at(-1);
-    assert.equal(projectOpenRequest.method, 'openProjectFolder');
-    assert.deepEqual(projectOpenRequest.payload, { alias:'fixture' });
-    parentPort.emit('message', { data: { type:'native-response', id:projectOpenRequest.id, ok:true, result:{ state:'opened' } } });
-    assert.deepEqual(await projectOpen, { state:'opened' });
-
-    const fileAccess = serverOptions.getProjectFileAccess();
-    const fileAccessRequest = messages.at(-1);
-    assert.equal(fileAccessRequest.method, 'projectFileAccess');
-    parentPort.emit('message', { data: { type:'native-response', id:fileAccessRequest.id, ok:true, result:{ state:'on' } } });
-    assert.deepEqual(await fileAccess, { state:'on' });
+    const projectMessageCount = messages.length;
+    assert.deepEqual(await serverOptions.openProjectFolder('fixture'), { state:'opened' });
+    assert.deepEqual(await serverOptions.getProjectFileAccess(), { state:'on' });
+    assert.equal(projectBridgeConfigPath, '/fixture/config.json');
+    assert.equal(messages.length, projectMessageCount,
+      'project folder and file-access reads must not bounce through Electron main');
     assert.equal(Object.hasOwn(serverOptions, 'openFolder'), false);
     parentPort.emit('message', { data: { type: 'context', context: { tunnelConnections: [
       { tunnelId: 'tunnel_accountA12345', enabled: true }, { tunnelId: 'tunnel_accountB12345', enabled: false }
@@ -532,6 +538,8 @@ async function verifyServiceNativeRequestLifecycle() {
     if (originalParentPort === undefined) delete process.parentPort;
     else process.parentPort = originalParentPort;
     delete globalThis.__relaiNativeRequestModules;
+    if (previousProjectConfig === undefined) delete process.env.REL_AI_MCP_CONFIG;
+    else process.env.REL_AI_MCP_CONFIG = previousProjectConfig;
   }
 }
 

@@ -14,6 +14,7 @@ let toolActivityPromise = null;
 let dashboardSessionsPromise = null;
 let coreDesktopOperationsPromise = null;
 let desktopManagerPromise = null;
+let desktopProjectBridgePromise = null;
 let browserDriverPromise = null;
 let browserBridgePromise = null;
 let loadedToolActivity = null;
@@ -108,9 +109,10 @@ async function startService(payload = {}) {
   const token = String(payload.token || '');
   let server = null;
   try {
-    const [httpModule, toolActivity] = await Promise.all([
+    const [httpModule, toolActivity, desktopProjects] = await Promise.all([
       loadHttpModule(),
       loadToolActivity(),
+      loadDesktopProjectBridge(),
       loadDesktopManager(),
       loadBrowserBridge()
     ]);
@@ -129,8 +131,8 @@ async function startService(payload = {}) {
       exitOnError: false,
       writeProfile: false,
       pickFolder: () => callNative('pickFolder'),
-      getProjectFileAccess: () => callNative('projectFileAccess'),
-      openProjectFolder: alias => callNative('openProjectFolder', { alias }),
+      getProjectFileAccess: () => desktopProjects.readFileAccess(),
+      openProjectFolder: alias => desktopProjects.openFolder(alias),
       getBrowserPreview: () => callNative('browserPreview'),
       getTaskActivity: () => toolActivity.getToolActivity(),
       getDesktopStatus: () => desktopContext.status,
@@ -390,6 +392,18 @@ function loadDashboardSessions() {
 function loadCoreDesktopOperations() {
   coreDesktopOperationsPromise ||= importResourceModule('src/core/desktop-operations.ts');
   return coreDesktopOperationsPromise;
+}
+
+function loadDesktopProjectBridge() {
+  desktopProjectBridgePromise ||= importResourceModule('src/http/desktop-project-rust-bridge.js')
+    .then(({ createDesktopProjectRustBridge }) => createDesktopProjectRustBridge({
+      executable: resolveResourcePath(path.join(
+        'bin', 'relai-native', 'desktop-backend', process.platform === 'win32' ? 'relai-mcp.exe' : 'relai-mcp'
+      )),
+      configPath: process.env.REL_AI_MCP_CONFIG,
+      environment: process.env
+    }));
+  return desktopProjectBridgePromise;
 }
 
 function loadDesktopManager() {

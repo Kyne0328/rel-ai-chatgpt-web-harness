@@ -2,34 +2,29 @@ import { execFile } from 'node:child_process';
 import * as path from 'node:path';
 import { promisify } from 'node:util';
 
-import { resolveResourcePath } from './resource-path.js';
-
 const runFile = promisify(execFile);
 const PROJECT_FOLDER_STATES = new Set(['opened', 'notFound', 'unavailable', 'unsupported']);
 const PROJECT_ACCESS_STATES = new Set(['on', 'off', 'missing', 'unavailable', 'unsupported']);
 
-function createDesktopProjectBridge({ app, serviceCwd, execute = runFile } = {}) {
-  if (!app || typeof app.getPath !== 'function') throw new TypeError('Electron app is required.');
-  if (!path.isAbsolute(serviceCwd || '')) throw new TypeError('Service working directory is required.');
+function createDesktopProjectRustBridge({
+  executable,
+  configPath,
+  environment = process.env,
+  execute = runFile
+} = {}) {
+  if (!path.isAbsolute(executable || '')) throw new TypeError('Rust desktop backend path is required.');
+  if (!path.isAbsolute(configPath || '')) throw new TypeError('Absolute desktop config path is required.');
   let opening = false;
   let accessPending = null;
 
   async function run(args, graphical) {
-    const executable = resolveResourcePath(path.join(
-      'bin', 'relai-native', 'desktop-backend', process.platform === 'win32' ? 'relai-mcp.exe' : 'relai-mcp'
-    ));
-    // Relative overrides must select the same config as the utility service.
-    const env = {
-      REL_AI_MCP_CONFIG: path.resolve(
-        serviceCwd, process.env.REL_AI_MCP_CONFIG || path.join(app.getPath('home'), '.rel-ai-mcp', 'config.json')
-      )
-    };
+    const env = { REL_AI_MCP_CONFIG: configPath };
     const keys = ['HOME', 'USERPROFILE', 'SystemRoot', 'WINDIR', 'LOCALAPPDATA', 'APPDATA'];
     if (graphical) keys.push(
       'DISPLAY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME',
       'XDG_CONFIG_DIRS', 'XDG_DATA_DIRS', 'DBUS_SESSION_BUS_ADDRESS'
     );
-    for (const key of keys) if (process.env[key]) env[key] = process.env[key];
+    for (const key of keys) if (environment[key]) env[key] = environment[key];
     const { stdout } = await execute(executable, args, {
       cwd: path.dirname(executable),
       env,
@@ -76,4 +71,4 @@ function createDesktopProjectBridge({ app, serviceCwd, execute = runFile } = {})
   return Object.freeze({ openFolder, readFileAccess });
 }
 
-export { createDesktopProjectBridge };
+export { createDesktopProjectRustBridge };
