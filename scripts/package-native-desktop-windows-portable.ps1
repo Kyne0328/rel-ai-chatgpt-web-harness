@@ -241,7 +241,7 @@ function Assert-PortableArchive([string] $ArchivePath, [string] $ExpectedVersion
             throw 'Native portable manifest has no unique file receipt.'
         }
         if ($recordNames -contains $manifestName -or $recordNames.Count -ne ($names.Count - 1) -or
-            (@($names | Where-Object { $_ -ne $manifestName } | Sort-Object) -cjoin '|') -cne (@($recordNames | Sort-Object) -cjoin '|')) {
+            (@($names | Where-Object { $_ -ne $manifestName } | Sort-Object) -join '|') -cne (@($recordNames | Sort-Object) -join '|')) {
             throw 'Native portable archive entries differ from its exact file receipt.'
         }
         Assert-NoForbiddenPayloadPath $records
