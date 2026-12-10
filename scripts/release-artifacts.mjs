@@ -7,12 +7,22 @@ const root = process.env.REL_AI_RELEASE_ROOT
   ? path.resolve(process.env.REL_AI_RELEASE_ROOT)
   : path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const VERSION_PATTERN = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
-let cachedElectronPackage = null;
+
+// These are the stable public release names.  The normal resolver must not
+// read Electron's package metadata just to identify artifacts.  The optional
+// electronPackage argument below remains an explicit compatibility seam for
+// legacy Electron validation/build callers while that builder is retired.
+const RELEASE_BUILD = Object.freeze({
+  nsis: Object.freeze({ artifactName: 'Rel.AI-MCP-Setup-${version}.${ext}' }),
+  portable: Object.freeze({ artifactName: 'Rel.AI-MCP-Portable-${version}.${ext}' }),
+  appImage: Object.freeze({ artifactName: 'Rel.AI-MCP-${version}-linux-x64.${ext}' }),
+  deb: Object.freeze({ artifactName: 'Rel.AI-MCP-${version}-linux-x64.${ext}' }),
+  dmg: Object.freeze({ artifactName: 'Rel.AI-MCP-${version}-mac-${arch}.${ext}' })
+});
 
 function releaseArtifactNames(version, options = {}) {
   const normalizedVersion = normalizeVersion(version);
-  const electronPackage = options.electronPackage || readElectronPackage();
-  const build = electronPackage?.build || {};
+  const build = options.electronPackage ? options.electronPackage.build || {} : RELEASE_BUILD;
   const installer = renderBuilderArtifactName(requiredArtifactTemplate(build.nsis, 'NSIS'), {
     version: normalizedVersion,
     arch: 'x64',
@@ -86,22 +96,15 @@ function platformReleaseArtifactNames(version, platform, architecture = 'x64', o
 function renderBuilderArtifactName(template, values) {
   const rendered = String(template || '').replace(/\$\{(version|arch|ext)\}/g, (_match, key) => String(values[key] || ''));
   if (!rendered || /\$\{[^}]+\}/.test(rendered)) {
-    throw new Error(`Unsupported Electron artifact template: ${template || '(empty)'}.`);
+    throw new Error(`Unsupported release artifact template: ${template || '(empty)'}.`);
   }
   return exactBasename(rendered);
 }
 
 function requiredArtifactTemplate(config, label) {
   const template = String(config?.artifactName || '').trim();
-  if (!template) throw new Error(`electron/package.json is missing build.${String(label).toLowerCase()}.artifactName.`);
+  if (!template) throw new Error(`Release artifact configuration is missing build.${String(label).toLowerCase()}.artifactName.`);
   return template;
-}
-
-function readElectronPackage() {
-  if (!cachedElectronPackage) {
-    cachedElectronPackage = JSON.parse(fs.readFileSync(path.join(root, 'electron', 'package.json'), 'utf8'));
-  }
-  return cachedElectronPackage;
 }
 
 function normalizeVersion(version) {
