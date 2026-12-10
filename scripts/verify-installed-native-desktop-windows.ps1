@@ -1106,34 +1106,83 @@ if ($releaseFresh) {
     Add-Type -TypeDefinition @'
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
 using Microsoft.Win32.SafeHandles;
 
 public static class RelaiEmptyWebviewScaffold {
+    private const uint ListDirectory = 1, ReadAttributes = 0x80, DeleteAccess = 0x10000;
+    private const uint ShareRead = 1, ShareWrite = 2, GenericRead = 0x80000000;
+    private const uint OpenExisting = 3, OpenReparsePoint = 0x00200000, BackupSemantics = 0x02000000;
+    private const uint DirectoryAttribute = 0x10, ReparseAttribute = 0x400;
+    private const int FileStandardInfo = 1, FileRenameInfo = 3, FileDispositionInfo = 4;
+    private const int FileStreamInfo = 7, FileAttributeTagInfo = 9;
+    private const int FileFullDirectoryInfo = 14, FileFullDirectoryRestartInfo = 15;
+    private const int MaxStateBytes = 4096;
+    private const string WindowFileName = "dashboard-window-state.json";
+
     [StructLayout(LayoutKind.Sequential)]
     private struct AttributeTag {
         public uint Attributes;
-        public uint ReparseTag;
+        public uint Tag;
     }
 
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    [StructLayout(LayoutKind.Sequential)]
+    private struct StandardInfo {
+        public long AllocationSize;
+        public long EndOfFile;
+        public uint NumberOfLinks;
+        public byte DeletePending;
+        public byte Directory;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RenameInfo {
+        public uint ReplaceOrFlags;
+        public IntPtr RootDirectory;
+        public uint FileNameLength;
+        public ushort FileName;
+    }
+
+    [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern SafeFileHandle CreateFileW(string path, uint access, uint share,
-        IntPtr security, uint disposition, uint flags, IntPtr template);
+        IntPtr security, uint creation, uint flags, IntPtr template);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool GetFileInformationByHandleEx(SafeFileHandle handle, int kind,
-        out AttributeTag info, uint size);
+        out AttributeTag buffer, uint size);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetFileInformationByHandleEx(SafeFileHandle handle, int kind,
+        out StandardInfo buffer, uint size);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetFileInformationByHandleEx(SafeFileHandle handle, int kind,
+        IntPtr buffer, uint size);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool SetFileInformationByHandle(SafeFileHandle handle, int kind,
-        ref byte info, uint size);
+        ref byte buffer, uint size);
 
-    public static bool RemovePinnedEmptyDirectory(string path) {
-        var directory = new DirectoryInfo(Path.GetFullPath(path));
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetFileInformationByHandle(SafeFileHandle handle, int kind,
+        IntPtr buffer, uint size);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool ReadFile(SafeFileHandle handle, [Out] byte[] buffer, uint length,
+        out uint bytesRead, IntPtr overlapped);
+
+    private static void ReleasePins(Stack<SafeFileHandle> pins) {
+        while (pins.Count > 0) pins.Pop().Dispose();
+    }
+
+    private static Stack<SafeFileHandle> PinDirectories(DirectoryInfo directory, uint ancestorSharing) {
         string root = directory.Root.FullName;
         if (root.Length != 3 || root[1] != ':' || root[2] != '\\' || directory.Parent == null) {
-            throw new IOException("Expected a local, non-root WebView scaffold path.");
+            throw new IOException("Expected a local, non-root fixture directory.");
         }
         var segments = new Stack<string>();
         for (var current = directory; current != null; current = current.Parent) {
@@ -1141,40 +1190,202 @@ public static class RelaiEmptyWebviewScaffold {
         }
 
         var pins = new Stack<SafeFileHandle>();
+        bool pinned = false;
         try {
-            // Open each ordinary directory before traversing the next path
-            // component. FILE_LIST_DIRECTORY participates in sharing checks;
-            // FILE_READ_ATTRIBUTES alone would not pin an ancestor's name.
+            // FILE_LIST_DIRECTORY participates in sharing checks. Acquire
+            // every ancestor before traversing the next path component, and
+            // never share delete (which includes renames).
             while (segments.Count > 0) {
                 bool leaf = segments.Count == 1;
-                const uint listDirectory = 1, readAttributes = 0x80, deleteAccess = 0x10000, shareRead = 1;
-                const uint openExisting = 3, openReparsePoint = 0x00200000, backupSemantics = 0x02000000;
-                var handle = CreateFileW(segments.Pop(), listDirectory | readAttributes | (leaf ? deleteAccess : 0),
-                    shareRead, IntPtr.Zero, openExisting, openReparsePoint | backupSemantics, IntPtr.Zero);
+                var handle = CreateFileW(segments.Pop(), ListDirectory | ReadAttributes | (leaf ? DeleteAccess : 0),
+                    leaf ? ShareRead : ancestorSharing, IntPtr.Zero, OpenExisting,
+                    OpenReparsePoint | BackupSemantics, IntPtr.Zero);
                 if (handle.IsInvalid) {
                     int error = Marshal.GetLastWin32Error();
                     handle.Dispose();
-                    if (leaf && error == 2) return false;
-                    throw new IOException("Could not pin the verified WebView scaffold path (Win32 " + error + ").");
+                    if (leaf && error == 2) return null;
+                    throw new IOException("Could not pin the verified fixture path (Win32 " + error + ").");
                 }
                 pins.Push(handle);
                 AttributeTag info;
-                if (!GetFileInformationByHandleEx(handle, 9, out info, 8)
-                    || (info.Attributes & 0x10) == 0 || (info.Attributes & 0x400) != 0) {
-                    throw new IOException("The WebView scaffold path contains a file or redirect; left untouched.");
+                if (!GetFileInformationByHandleEx(handle, FileAttributeTagInfo, out info, 8)
+                    || (info.Attributes & DirectoryAttribute) == 0 || (info.Attributes & ReparseAttribute) != 0) {
+                    throw new IOException("The fixture path contains a file or redirect; left untouched.");
                 }
             }
-            // FileDispositionInfo has a one-byte BOOLEAN. NTFS refuses a
-            // nonempty directory; this never enumerates or deletes children.
-            byte deleteEmpty = 1;
-            if (!SetFileInformationByHandle(pins.Peek(), 4, ref deleteEmpty, 1)) {
+            pinned = true;
+            return pins;
+        } finally {
+            if (!pinned) ReleasePins(pins);
+        }
+    }
+
+    private static void MarkEmptyDirectoryForRemoval(SafeFileHandle handle) {
+        // FileDispositionInfo takes a one-byte BOOLEAN. NTFS refuses a
+        // nonempty directory; this never removes a child.
+        byte deleteEmpty = 1;
+        if (!SetFileInformationByHandle(handle, FileDispositionInfo, ref deleteEmpty, 1)) {
+            int error = Marshal.GetLastWin32Error();
+            if (error == 145) throw new IOException("The fixture directory contains entries; left untouched.");
+            throw new IOException("Could not remove only the empty fixture directory (Win32 " + error + ").");
+        }
+    }
+
+    public static bool RemovePinnedEmptyDirectory(string path) {
+        var pins = PinDirectories(new DirectoryInfo(path), ShareRead);
+        if (pins == null) return false;
+        try {
+            MarkEmptyDirectoryForRemoval(pins.Peek());
+            return true;
+        } finally {
+            ReleasePins(pins);
+        }
+    }
+
+    private static void RequireOnlyWindowFile(SafeFileHandle profile, IntPtr buffer) {
+        // FILE_FULL_DIR_INFO: NextEntryOffset at 0, FileNameLength at 60,
+        // UTF-16 name at 68. Enumerate only this retained directory handle.
+        const int nameOffset = 68;
+        int kind = FileFullDirectoryRestartInfo;
+        bool found = false;
+        while (GetFileInformationByHandleEx(profile, kind, buffer, MaxStateBytes)) {
+            kind = FileFullDirectoryInfo;
+            int offset = 0;
+            for (;;) {
+                int length = Marshal.ReadInt32(buffer, offset + 60);
+                int next = Marshal.ReadInt32(buffer, offset);
+                if (length <= 0 || (length & 1) != 0 || length > MaxStateBytes - offset - nameOffset
+                    || (next != 0 && ((next & 7) != 0 || next < nameOffset + length
+                        || next > MaxStateBytes - offset - nameOffset))) {
+                    throw new IOException("Could not verify the window-placement directory listing.");
+                }
+                string name = Marshal.PtrToStringUni(IntPtr.Add(buffer, offset + nameOffset), length / 2);
+                if (name != "." && name != "..") {
+                    if (found || !string.Equals(name, WindowFileName, StringComparison.Ordinal)) {
+                        throw new IOException("The window-placement fixture contains an unexpected entry.");
+                    }
+                    found = true;
+                }
+                if (next == 0) break;
+                offset += next;
+            }
+        }
+        int error = Marshal.GetLastWin32Error();
+        if (error != 18 || !found) {
+            throw new IOException("The window-placement fixture is not exactly one known document.");
+        }
+    }
+
+    private static void RequireOnlyDefaultStream(SafeFileHandle handle, IntPtr buffer, bool isDirectory) {
+        // FILE_STREAM_INFO has its UTF-16 name after the two large integers.
+        // A directory with no named data streams reports ERROR_HANDLE_EOF.
+        const int nameOffset = 24;
+        bool listed = GetFileInformationByHandleEx(handle, FileStreamInfo, buffer, MaxStateBytes);
+        int error = listed ? 0 : Marshal.GetLastWin32Error();
+        if (isDirectory ? (!listed && error == 38) :
+            (listed && Marshal.ReadInt32(buffer, 0) == 0 && Marshal.ReadInt32(buffer, 4) == 14
+             && Marshal.PtrToStringUni(IntPtr.Add(buffer, nameOffset), 7) == "::$DATA")) {
+            return;
+        }
+        throw new IOException("The window-placement fixture has unexpected or unreadable streams.");
+    }
+
+    private static void RequireWindowStateDocument(byte[] bytes) {
+        // Match only the fixed serde_json pretty document emitted by
+        // desktop_window_session.rs, never arbitrary roaming-profile JSON.
+        const string number = @"(-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)";
+        string pattern = @"\A\{\n  ""version"": 2,\n  ""x"": " + number
+            + @",\n  ""y"": " + number + @",\n  ""width"": " + number
+            + @",\n  ""height"": " + number + @"\n\}\z";
+        try {
+            Match match = Regex.Match(new UTF8Encoding(false, true).GetString(bytes), pattern,
+                RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(250));
+            if (match.Success) {
+                bool valid = true;
+                for (int i = 1; i <= 4; i++) {
+                    double value;
+                    if (!Double.TryParse(match.Groups[i].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out value)
+                        || Double.IsNaN(value) || Double.IsInfinity(value) || (i >= 3 && value <= 0)) valid = false;
+                }
+                if (valid) return;
+            }
+        } catch (DecoderFallbackException) {
+        } catch (RegexMatchTimeoutException) {
+        }
+        throw new IOException("The window-placement document is not the expected version-2 geometry.");
+    }
+
+    private static void RenameNoReplace(SafeFileHandle source, string destination) {
+        // Destination is a new direct sibling file in the pinned parent,
+        // hence it is on the same volume; no replace or copy fallback.
+        byte[] name = Encoding.Unicode.GetBytes(destination);
+        int lengthOffset = Marshal.OffsetOf(typeof(RenameInfo), "FileNameLength").ToInt32();
+        int nameOffset = Marshal.OffsetOf(typeof(RenameInfo), "FileName").ToInt32();
+        var info = new byte[Marshal.SizeOf(typeof(RenameInfo)) + name.Length + 2];
+        // ReplaceOrFlags and RootDirectory stay zero: no replace, full path.
+        Array.Copy(BitConverter.GetBytes(name.Length), 0, info, lengthOffset, 4);
+        Array.Copy(name, 0, info, nameOffset, name.Length);
+        IntPtr buffer = Marshal.AllocHGlobal(info.Length);
+        try {
+            Marshal.Copy(info, 0, buffer, info.Length);
+            if (!SetFileInformationByHandle(source, FileRenameInfo, buffer, (uint)info.Length)) {
                 int error = Marshal.GetLastWin32Error();
-                if (error == 145) throw new IOException("The WebView scaffold contains entries; left untouched.");
-                throw new IOException("Could not remove only the empty WebView scaffold (Win32 " + error + ").");
+                throw new IOException("Window-placement fixture quarantine rename failed (Win32 " + error + ").");
+            }
+        } finally {
+            Marshal.FreeHGlobal(buffer);
+        }
+    }
+
+    public static bool PreserveFreshWindowState(string path, Guid quarantineId) {
+        var directory = new DirectoryInfo(path);
+        if (directory.Name != "com.relai.mcp" || quarantineId == Guid.Empty) {
+            throw new IOException("Expected the exact fresh native fixture identity.");
+        }
+        // Permit the kernel rename to open the parent to add a name, while
+        // leaving that directory and every ancestor pinned against renames.
+        var pins = PinDirectories(directory, ShareRead | ShareWrite);
+        if (pins == null) return false;
+        IntPtr buffer = IntPtr.Zero;
+        try {
+            buffer = Marshal.AllocHGlobal(MaxStateBytes);
+            SafeFileHandle profile = pins.Peek();
+            RequireOnlyDefaultStream(profile, buffer, true);
+            RequireOnlyWindowFile(profile, buffer);
+            using (SafeFileHandle source = CreateFileW(Path.Combine(directory.FullName, WindowFileName),
+                GenericRead | DeleteAccess, ShareRead, IntPtr.Zero, OpenExisting,
+                OpenReparsePoint | BackupSemantics, IntPtr.Zero)) {
+                AttributeTag file;
+                StandardInfo standard;
+                if (source.IsInvalid || !GetFileInformationByHandleEx(source, FileAttributeTagInfo, out file, 8)
+                    || (file.Attributes & (DirectoryAttribute | ReparseAttribute)) != 0
+                    || !GetFileInformationByHandleEx(source, FileStandardInfo, out standard,
+                        (uint)Marshal.SizeOf(typeof(StandardInfo)))
+                    || standard.Directory != 0 || standard.DeletePending != 0 || standard.NumberOfLinks != 1
+                    || standard.EndOfFile <= 0 || standard.EndOfFile > MaxStateBytes) {
+                    throw new IOException("The window-placement entry is not one bounded regular file.");
+                }
+                RequireOnlyDefaultStream(source, buffer, false);
+                var bytes = new byte[(int)standard.EndOfFile];
+                uint read;
+                if (!ReadFile(source, bytes, (uint)bytes.Length, out read, IntPtr.Zero) || read != (uint)bytes.Length) {
+                    throw new IOException("Could not read the pinned window-placement document.");
+                }
+                RequireWindowStateDocument(bytes);
+                RequireOnlyWindowFile(profile, buffer);
+                string name = "relai-ci-fresh-window-state-" + quarantineId.ToString("N") + ".json";
+                RenameNoReplace(source, Path.Combine(directory.Parent.FullName, name));
+                RequireOnlyDefaultStream(source, buffer, false);
+                // If an extra entry arrived, NTFS refuses removal of the
+                // original directory. Only the validated document has moved
+                // and remains preserved; the test does not issue a receipt.
+                RequireOnlyDefaultStream(profile, buffer, true);
+                MarkEmptyDirectoryForRemoval(profile);
             }
             return true;
         } finally {
-            while (pins.Count > 0) pins.Pop().Dispose();
+            if (buffer != IntPtr.Zero) Marshal.FreeHGlobal(buffer);
+            ReleasePins(pins);
         }
     }
 }
@@ -1215,6 +1426,84 @@ public static class RelaiEmptyWebviewScaffold {
         throw 'Scaffold cleanup changed a guarded fixture entry.'
     }
     Write-Host 'RELAI_WINDOWS_EMPTY_WEBVIEW_CLEANUP_BOUNDARY=empty-only nonempty-file-and-redirects-preserved'
+    # Run the quarantine implementation on inert fixtures before touching the
+    # actual hosted install. No test reads outside the disposable Work tree.
+    $windowFile = 'dashboard-window-state.json'
+    $windowText = @('{', '  "version": 2,', '  "x": -48.0,', '  "y": 2.3e+1,',
+        '  "width": 849.0,', '  "height": 660.0', '}') -join [char]10
+    $windowEncoding = [Text.UTF8Encoding]::new($false, $true)
+    $windowStatePath = Join-Path $fixtureRoot 'window-session\com.relai.mcp'
+    [void][IO.Directory]::CreateDirectory($windowStatePath)
+    $windowDocument = Join-Path $windowStatePath $windowFile
+    [IO.File]::WriteAllText($windowDocument, $windowText, $windowEncoding)
+    $windowSha = Get-Sha $windowDocument
+    $quarantineId = [Guid]::NewGuid()
+    $quarantineFile = Join-Path (Split-Path $windowStatePath -Parent) "relai-ci-fresh-window-state-$($quarantineId.ToString('N')).json"
+    if (-not [RelaiEmptyWebviewScaffold]::PreserveFreshWindowState($windowStatePath, $quarantineId) -or
+        (Test-Path -LiteralPath $windowStatePath) -or (Get-Sha $quarantineFile) -cne $windowSha -or
+        [RelaiEmptyWebviewScaffold]::PreserveFreshWindowState($windowStatePath, $quarantineId)) {
+        throw 'Hosted window-placement fixture quarantine did not preserve the exact document and restore absence.'
+    }
+    $linkedOriginal = Join-Path $outside 'window-hardlink-original.json'
+    [IO.File]::WriteAllText($linkedOriginal, $windowText, $windowEncoding)
+    $linkSha = Get-Sha $linkedOriginal
+    $actualAncestorRedirect = Join-Path $outsideInner 'com.relai.mcp'
+    [void][IO.Directory]::CreateDirectory($actualAncestorRedirect)
+    [IO.File]::WriteAllText((Join-Path $actualAncestorRedirect $windowFile), $windowText, $windowEncoding)
+    foreach ($case in @('extra', 'shape', 'stream', 'hardlink', 'leaf-redirect', 'ancestor-redirect', 'collision')) {
+        $fixture = Join-Path $fixtureRoot "$case\com.relai.mcp"
+        if ($case -ceq 'ancestor-redirect') {
+            $fixture = Join-Path $junction 'inner\com.relai.mcp'
+        } else {
+            [void][IO.Directory]::CreateDirectory($fixture)
+        }
+        $document = Join-Path $fixture $windowFile
+        $blockedId = [Guid]::NewGuid()
+        $blockedQuarantine = Join-Path (Split-Path $fixture -Parent) "relai-ci-fresh-window-state-$($blockedId.ToString('N')).json"
+        if ($case -ceq 'leaf-redirect') {
+            New-Item -ItemType Junction -Path $document -Value $outside | Out-Null
+        } elseif ($case -ceq 'hardlink') {
+            New-Item -ItemType HardLink -Path $document -Value $linkedOriginal | Out-Null
+        } elseif ($case -ceq 'shape') {
+            [IO.File]::WriteAllText($document, ($windowText -replace '"height"', '"unknown"'), $windowEncoding)
+        } elseif ($case -cne 'ancestor-redirect') {
+            [IO.File]::WriteAllText($document, $windowText, $windowEncoding)
+        }
+        $extra = Join-Path $fixture 'extra.txt'
+        if ($case -ceq 'extra') { [IO.File]::WriteAllText($extra, 'extra fixture', $windowEncoding) }
+        if ($case -ceq 'stream') { Set-Content -LiteralPath $document -Stream 'extra' -Value 'extra stream' -NoNewline }
+        if ($case -ceq 'collision') { [IO.File]::WriteAllText($blockedQuarantine, 'reserved fixture', $windowEncoding) }
+        $originalDocumentHash = if ($case -cnotin @('leaf-redirect', 'ancestor-redirect')) { Get-Sha $document } else { $null }
+        $expectedFailure = switch -CaseSensitive ($case) {
+            'extra' { 'unexpected entry' }
+            'shape' { 'expected version-2 geometry' }
+            'stream' { 'unexpected or unreadable streams' }
+            'hardlink' { 'bounded regular file' }
+            'leaf-redirect' { 'bounded regular file' }
+            'ancestor-redirect' { 'contains a file or redirect' }
+            'collision' { 'quarantine rename failed' }
+        }
+        $refused = $false
+        try { [void][RelaiEmptyWebviewScaffold]::PreserveFreshWindowState($fixture, $blockedId) } catch {
+            if ($_.Exception.GetBaseException().Message -notlike "*$expectedFailure*") { throw }
+            $refused = $true
+        }
+        if (-not $refused -or -not (Test-Path -LiteralPath $fixture -PathType Container) -or
+            ($null -ne $originalDocumentHash -and (Get-Sha $document) -cne $originalDocumentHash) -or
+            ($case -cne 'collision' -and (Test-Path -LiteralPath $blockedQuarantine)) -or
+            ($case -ceq 'extra' -and [IO.File]::ReadAllText($extra) -cne 'extra fixture') -or
+            ($case -ceq 'stream' -and (Get-Content -LiteralPath $document -Stream 'extra' -Raw) -cne 'extra stream') -or
+            ($case -ceq 'leaf-redirect' -and -not ((Get-Item -LiteralPath $document -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) -or
+            ($case -ceq 'collision' -and [IO.File]::ReadAllText($blockedQuarantine) -cne 'reserved fixture')) {
+            throw 'Hosted window-placement quarantine changed a guarded negative fixture.'
+        }
+    }
+    if ((Get-Sha $outsideSentinel) -cne $outsideOriginal -or (Get-Sha $linkedOriginal) -cne $linkSha -or
+        (Get-Sha (Join-Path $actualAncestorRedirect $windowFile)) -cne $windowSha -or
+        -not ((Get-Item -LiteralPath $junction -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Window-placement quarantine changed a redirected fixture target.'
+    }
+    Write-Host 'RELAI_WINDOWS_WINDOW_STATE_QUARANTINE_BOUNDARY=exact-document-only extras-shape-streams-links-redirects-collisions-preserved'
 }
 if ($upgrade) {
     $stockSource = if ($StockReleaseTag -ceq '1.3.0') {
@@ -1507,10 +1796,18 @@ if ($releaseFresh) {
         $null -ne (Get-Item -LiteralPath $defaultWebview -Force -ErrorAction SilentlyContinue)) {
         throw 'The fresh proof did not restore the absent default WebView directory before migration.'
     }
-    # Normal window placement can write through Tauri's RoamingAppData
-    # Known Folder even when the browser and service use isolated fixtures.
-    # Do not record fresh proof for a runner that cannot pass upgrade admission.
+    # The first-party fresh gate started with these Known Folder children
+    # absent. Closing the real dashboard may save placement despite the
+    # isolated service and browser profiles. Keep only that known document,
+    # on this runner, without deleting profile data or relaxing admission.
+    if ($appConfig.identifier -cne 'com.relai.mcp' -or
+        $roamingProfiles['native-roaming-profile'] -cne (Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'com.relai.mcp')) {
+        throw 'The fresh native RoamingAppData fixture is not the exact app-id Known Folder child.'
+    }
+    $quarantined = [RelaiEmptyWebviewScaffold]::PreserveFreshWindowState(
+        $roamingProfiles['native-roaming-profile'], [Guid]::NewGuid())
     Assert-GuardedInstallerEntriesAbsent $roamingProfiles 'fresh-receipt'
+    if ($quarantined) { Write-Host 'RELAI_WINDOWS_FRESH_WINDOW_STATE_QUARANTINED=known-document-preserved' }
     $output = [IO.File]::Open($freshProofPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
     try {
         $bytes = [Text.UTF8Encoding]::new($false).GetBytes(($freshProof | ConvertTo-Json -Compress) + [Environment]::NewLine)
