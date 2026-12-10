@@ -47,6 +47,18 @@ jobs:
             libwebkit2gtk-4.1-dev libfreerdp3-3 libwinpr3-3 desktop-file-utils \
             squashfs-tools fuse3 xvfb xauth dbus-x11 openbox wmctrl
           test -c /dev/fuse && test -r /dev/fuse && test -w /dev/fuse
+          # The pinned Type 2 runtime accepts an explicit packaged FUSE helper.
+          fusermount=
+          for candidate in /usr/bin/fusermount3 /usr/bin/fusermount /bin/fusermount3 /bin/fusermount; do
+            if test -f "$candidate" && test -x "$candidate" && test "$(stat -Lc '%u' "$candidate")" = 0 \
+              && test "$(stat -Lc '%A' "$candidate" | cut -c4)" = s; then
+              fusermount="$candidate"
+              break
+            fi
+          done
+          test -n "$fusermount" || { echo "No packaged root-owned setuid FUSE mount helper"; exit 1; }
+          "$fusermount" --version
+          printf 'FUSERMOUNT_PROG=%s\n' "$fusermount" >> "$GITHUB_ENV"
       - uses: ./.github/actions/work-history-toolchain
       - name: Build the native AppImage and inspect the archive
         run: |

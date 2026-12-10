@@ -76,4 +76,14 @@ assert "scanned_bytes=16384" in truncated
 assert "truncated=true" in truncated
 assert "fixture-secret" not in truncated
 
+for payload, expected in (
+    (b"No suitable fusermount binary found on the $PATH\nexecv error: no entry", "FUSE helper"),
+    (b"Cannot mount AppImage, please check your FUSE setup.\nexecv error: no entry", "FUSE mount"),
+    (b"execv error: no entry", "AppRun exec"),
+    (b"opaque standalone failure", "unknown startup failure"),
+):
+    result = app_exit_diagnostic(BytesIO(payload), phase="mounted GUI startup", returncode=127)
+    assert f"category={expected}," in result
+    assert payload.decode() not in result
+
 print("Native AppImage late-EWMH readiness passed.")

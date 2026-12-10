@@ -24,6 +24,9 @@ assert.match(workflow, /--no-default-features --features custom-protocol,linux-a
 assert.match(workflow, /package-native-desktop-appimage\.py/);
 assert.match(workflow, /smoke-native-appimage-linux\.py/);
 assert.match(workflow, /\/dev\/fuse/);
+assert.match(workflow, /for candidate in \/usr\/bin\/fusermount3/);
+assert.match(workflow, /stat -Lc '%u' "\$candidate"/);
+assert.match(workflow, /FUSERMOUNT_PROG=\%s/);
 assert.match(workflow, /image="\$RUNNER_TEMP\/Rel\.AI-MCP-\$version-linux-x64\.AppImage"/);
 assert.doesNotMatch(workflow, /electron:dist|electron-builder|release\.yml/);
 
@@ -45,6 +48,12 @@ assert.match(smoke, /cannot get client list properties\./);
 assert.match(smoke, /def wait_for_ewmh\(/);
 assert.match(smoke, /def app_exit_diagnostic\(/);
 assert.match(smoke, /APP_FAILURE_CATEGORIES/);
+assert.match(smoke, /FUSE helper/);
+assert.match(smoke, /FUSE mount/);
+assert.match(smoke, /AppRun exec/);
+assert.match(smoke, /no suitable fusermount/);
+assert.match(smoke, /cannot mount appimage/);
+assert.match(smoke, /execv error/);
 assert.match(smoke, /category=\{category\}/);
 assert.match(smoke, /scanned_bytes=\{scanned_bytes\}/);
 assert.match(smoke, /truncated=\{/);

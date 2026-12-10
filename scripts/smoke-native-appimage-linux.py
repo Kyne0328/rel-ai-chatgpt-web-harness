@@ -20,7 +20,9 @@ BACKEND_TESTS = Path(__file__).resolve().parents[1] / "rust-port/backend/tests"
 EWMH_CLIENT_LIST_ERROR = "cannot get client list properties."
 APP_LOG_LIMIT = 16 * 1024
 APP_FAILURE_CATEGORIES = (
-    "AppRun/FUSE",
+    "FUSE helper",
+    "FUSE mount",
+    "AppRun exec",
     "Tauri setup",
     "service resources",
     "missing library",
@@ -28,7 +30,9 @@ APP_FAILURE_CATEGORIES = (
     "unknown startup failure",
 )
 APP_FAILURE_MARKERS = (
-    ("AppRun/FUSE", (b"failed to mount", b"cannot mount appimage", b"cannot run apprun", b"squashfuse", b"fusermount", b"/dev/fuse", b"libfuse.so")),
+    ("FUSE helper", (b"no suitable fusermount", b"failed to exec $fusermount_prog")),
+    ("FUSE mount", (b"failed to mount", b"cannot mount appimage", b"squashfuse", b"/dev/fuse", b"libfuse.so")),
+    ("AppRun exec", (b"execv error", b"cannot run apprun")),
     ("missing library", (b"error while loading shared libraries", b"cannot open shared object file")),
     ("service resources", (b"relai-service-runtime.json", b"node-runtime", b"rel-ai-mcp-http.js",
                            b"native http service resource", b"resource root")),
