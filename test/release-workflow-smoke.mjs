@@ -69,6 +69,7 @@ function copyFixture() {
     'scripts/verify-fuses.mjs',
     'scripts/verify-macos-release.mjs',
     'scripts/verify-installed-native-desktop-macos.py',
+    'scripts/native-macos-dmg-sbom.py',
     'scripts/validate-installed-release.mjs',
     'scripts/current-unpacked.mjs',
     'scripts/active-controller-guard.mjs',
@@ -443,6 +444,8 @@ function verifyWorkflowContracts() {
   assert.match(macRelease, /cargo [\s\S]*crates\/relai-mcp\/Cargo\.toml/, 'macOS release packaging must build the canonical native MCP Cargo target');
   assert.match(macRelease, /Package and verify native same-ID macOS DMG/, 'macOS release packaging must verify the native same-ID DMG');
   assert.match(macRelease, /verify-installed-native-desktop-macos\.py release-input[\s\S]*--output-dmg/, 'macOS release packaging must run the private stock-profile replacement proof before upload');
+  assert.match(macRelease, /native-macos-dmg-sbom\.py[\s\S]*--dmg[\s\S]*--output[\s\S]*--arch/, 'macOS release packaging must emit an SBOM bound to the sealed native DMG');
+  assert.match(macRelease, /\.sbom\.cdx\.json/, 'macOS release packaging must upload the arch-specific native SBOM receipt');
   assert.doesNotMatch(macRelease, /electron/i, 'macOS release packaging must not fall back to the Electron launcher');
   assert.doesNotMatch(windowsRelease, /npm run test:release|npm run test:frontend|benchmark:/, 'Windows release packaging must keep only platform-specific validation');
   for (const platformSection of [windowsRelease, linuxRelease, debRelease, macRelease]) {
@@ -552,6 +555,20 @@ function verifyWorkflowContracts() {
     /same-bundle-id/,
     /no-electron-in-active-bundle/
   ]) assert.match(nativeMacVerifier, pattern);
+  const nativeMacSbom = fs.readFileSync(path.join(tmp, 'scripts', 'native-macos-dmg-sbom.py'), 'utf8');
+  for (const pattern of [
+    /CycloneDX/,
+    /specVersion.*1\.6/,
+    /aggregate.*incomplete/,
+    /dmgSha256/,
+    /inventoryComplete.*false/,
+    /electronImports/,
+    /hdiutil/,
+    /codesign/,
+    /com\.relai\.mcp/,
+    /RELAI_MACOS_NATIVE_SBOM_VERIFIED/
+  ]) assert.match(nativeMacSbom, pattern);
+  assert.doesNotMatch(nativeMacSbom, /name.*electron.*version/i, 'the native Mac SBOM must not invent an Electron component');
   assert.match(workflow, /publish:[\s\S]*needs:[\s\S]*- windows-install-upgrade[\s\S]*- linux-install-upgrade/,
     'publishing must wait for installed release lifecycle validation');
   assert.match(workflow, /release_draft[\s\S]*recover_draft=true[\s\S]*Recovering interrupted draft release/,

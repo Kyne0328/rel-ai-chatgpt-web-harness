@@ -480,6 +480,8 @@ jobs:
       - uses: ./.github/actions/work-history-toolchain
       - name: Install project dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Test native macOS SBOM receipt integrity
+        run: python3 test/native-macos-dmg-sbom-unit.py
       - name: Build native desktop runtime and production executables
         shell: bash
         run: |
@@ -511,9 +513,18 @@ jobs:
           python3 scripts/verify-installed-native-desktop-macos.py release-input "$work" \
             "$built/relai-desktop" --mcp-binary "$built/relai-mcp" --output-dmg "$output"
           test -s "$output"
+          sbom="$work/Rel.AI-MCP-${{ needs.preflight.outputs.version }}-mac-${{ matrix.arch }}.sbom.cdx.json"
+          python3 scripts/native-macos-dmg-sbom.py \
+            --dmg "$output" \
+            --output "$sbom" \
+            --version '${{ needs.preflight.outputs.version }}' \
+            --arch '${{ matrix.arch }}'
+          test -s "$sbom"
           mkdir -p dist
           cp -p "$output" "dist/Rel.AI-MCP-${{ needs.preflight.outputs.version }}-mac-${{ matrix.arch }}.dmg"
+          cp -p "$sbom" "dist/Rel.AI-MCP-${{ needs.preflight.outputs.version }}-mac-${{ matrix.arch }}.sbom.cdx.json"
           test -s "dist/Rel.AI-MCP-${{ needs.preflight.outputs.version }}-mac-${{ matrix.arch }}.dmg"
+          test -s "dist/Rel.AI-MCP-${{ needs.preflight.outputs.version }}-mac-${{ matrix.arch }}.sbom.cdx.json"
       - name: Resolve macOS release artifact path
         id: release-artifacts
         env:
@@ -523,7 +534,9 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: macos-release-${{ needs.preflight.outputs.version }}-${{ matrix.arch }}
-          path: ${{ steps.release-artifacts.outputs.paths }}
+          path: |
+            ${{ steps.release-artifacts.outputs.paths }}
+            dist/Rel.AI-MCP-${{ needs.preflight.outputs.version }}-mac-${{ matrix.arch }}.sbom.cdx.json
           if-no-files-found: error
           retention-days: 7
 
