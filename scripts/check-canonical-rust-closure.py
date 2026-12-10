@@ -179,6 +179,15 @@ def inspect(root):
         production = set((crate / "src").rglob("*.rs"))
         package = doc.get("package", {})
         build = package.get("build", "build.rs")
+        if crate == root / "crates/relai-mcp" and (crate / "build.rs").is_file():
+            # This fixed repository data input is read by the build script.
+            # It is not an exception for outside-crate Rust imports.
+            release_manifest = root / "release-manifest.json"
+            if release_manifest.is_symlink() or not release_manifest.is_file():
+                add("missing-release-metadata", cargo, release_manifest,
+                    "relai-mcp requires the canonical repository release-manifest.json")
+            else:
+                record(release_manifest)
         declared = [doc.get("lib", {}), *doc.get("bin", [])]
         if isinstance(build, str) and ("build" in package or (crate / build).is_file()):
             declared.append({"path": build})
