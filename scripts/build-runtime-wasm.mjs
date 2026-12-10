@@ -7,7 +7,8 @@ import {
   buildReadSelectionWasm, buildReviewPresentationWasm, buildWorkHistoryWasm, buildTunnelRecoveryWasm,
   TUNNEL_RECOVERY_WASM_PATH, DIAGNOSTICS_WASM_PATH, EXACT_REPLACE_WASM_PATH, READ_SELECTION_WASM_PATH,
   MAX_WORK_HISTORY_WASM_BYTES, MAX_REVIEW_PRESENTATION_WASM_BYTES, MAX_DIAGNOSTICS_PRESENTATION_WASM_BYTES,
-  MAX_EXACT_REPLACE_WASM_BYTES, MAX_READ_SELECTION_WASM_BYTES, WORK_HISTORY_WASM_PATH, WORK_REVIEW_WASM_PATH
+  MAX_EXACT_REPLACE_WASM_BYTES, MAX_READ_SELECTION_WASM_BYTES, WORK_HISTORY_WASM_PATH, WORK_REVIEW_WASM_PATH,
+  buildSearchRankingWasm, SEARCH_RANKING_WASM_PATH, MAX_SEARCH_RANKING_WASM_BYTES
 } from './build-work-history-wasm.mjs';
 
 // An installed MCP needs all the common projections, not the desktop-only window and tunnel modules.
@@ -18,7 +19,8 @@ const common = [
   ['exactReplaceWasm', EXACT_REPLACE_WASM_PATH, 'Exact Replace', buildExactReplaceWasm, MAX_EXACT_REPLACE_WASM_BYTES],
   ['readSelectionWasm', READ_SELECTION_WASM_PATH, 'Read Selection', buildReadSelectionWasm, MAX_READ_SELECTION_WASM_BYTES],
   ['snapshotWasm', SNAPSHOT_WASM_PATH, 'Snapshot', buildSnapshotWasm, MAX_SNAPSHOT_WASM_BYTES],
-  ['processListWasm', PROCESS_LIST_WASM_PATH, 'Process List', buildProcessListWasm, MAX_PROCESS_LIST_WASM_BYTES]
+  ['processListWasm', PROCESS_LIST_WASM_PATH, 'Process List', buildProcessListWasm, MAX_PROCESS_LIST_WASM_BYTES],
+  ['searchRankingWasm', SEARCH_RANKING_WASM_PATH, 'Search Ranking', buildSearchRankingWasm, MAX_SEARCH_RANKING_WASM_BYTES]
 ];
 const desktop = [...common,
   ['tunnelRecoveryWasm', TUNNEL_RECOVERY_WASM_PATH, 'Tunnel Recovery', buildTunnelRecoveryWasm]

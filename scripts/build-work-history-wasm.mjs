@@ -88,6 +88,16 @@ const EXACT_REPLACE = {
   functions:{ abi_version:0, needle_ptr:0, chunk_ptr:0, receipt_ptr:0, begin:3, feed:2, finish:1, reset:0 }
 };
 
+export const SEARCH_RANKING_WASM_PATH = 'bin/relai-native/search-ranking/project.wasm';
+export const MAX_SEARCH_RANKING_WASM_BYTES = 128 * 1024;
+const SEARCH_RANKING = {
+  label:'Search Ranking WASM', crate:'relai-search-ranking-wasm', assetPath:SEARCH_RANKING_WASM_PATH,
+  maxBytes:MAX_SEARCH_RANKING_WASM_BYTES, maxMemory:4 * 1024 * 1024,
+  buffers:{ input_ptr:[131072,1], positions_ptr:[4000,4] },
+  functions:{ abi_version:0, input_ptr:0, positions_ptr:0, begin:2, offer:4, finish:0 }
+};
+export const buildSearchRankingWasm = options => buildWasm(SEARCH_RANKING, options);
+
 function requireFact(condition, text) {
   if (!condition) throw new Error(text);
 }
@@ -273,11 +283,11 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const opts = {};
   const keys = new Map([['--output-root','outputRoot'], ['--toolchain-bin','toolchainBin'], ['--asset','asset']]);
   const assetBuilders = new Map([['process-list', buildProcessListWasm], ['snapshot', buildSnapshotWasm], ['read-selection', buildReadSelectionWasm], ['review', buildReviewPresentationWasm], ['diagnostics', buildDiagnosticsPresentationWasm],
-    ['exact-replace', buildExactReplaceWasm], ['tunnel-recovery', buildTunnelRecoveryWasm]]);
+    ['exact-replace', buildExactReplaceWasm], ['tunnel-recovery', buildTunnelRecoveryWasm], ['search-ranking', buildSearchRankingWasm]]);
   for (let i=2; i<process.argv.length; i+=2) {
     const key = keys.get(process.argv[i]), value = process.argv[i+1];
     check(key && !Object.hasOwn(opts, key) && value && (key === 'asset' ? assetBuilders.has(value) : path.isAbsolute(value)),
-      'expected optional --output-root /directory, --toolchain-bin /directory, or --asset process-list|snapshot|read-selection|review|diagnostics|exact-replace|tunnel-recovery');
+      'expected optional --output-root /directory, --toolchain-bin /directory, or --asset process-list|snapshot|read-selection|review|diagnostics|exact-replace|tunnel-recovery|search-ranking');
     opts[key] = value;
   }
   const build = opts.asset === undefined ? buildWorkHistoryWasm : assetBuilders.get(opts.asset);

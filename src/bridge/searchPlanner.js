@@ -85,51 +85,5 @@ function normalizeMode(value) {
   return mode;
 }
 
-function rankMatchGroups(groups, pattern, workflowContext = {}) {
-  const tokens = pathSearchTokens(pattern);
-  const combinedToken = tokens.join("");
-  return groups
-    .map((group, index) => ({
-      group,
-      index,
-      score: matchGroupScore(group, tokens, combinedToken) + workflowPathBoost(group.path, workflowContext)
-    }))
-    .sort((left, right) => right.score - left.score
-      || right.group.matches.length - left.group.matches.length
-      || left.index - right.index)
-    .map((entry) => entry.group);
-}
-
-function workflowPathBoost(filePath, context = {}) {
-  const target = normalizePath(filePath);
-  if (!target) return 0;
-  const taskOwned = new Set((context.taskOwnedPaths || []).map(normalizePath));
-  const impacted = new Set((context.impactedPaths || []).map(normalizePath));
-  const packagePaths = (context.packagePaths || []).map(normalizePath).filter(Boolean);
-  const graphScore = Number(context.graphPathScores?.[target] || 0);
-  let boost = Number.isFinite(graphScore) ? Math.max(0, Math.min(160, graphScore)) : 0;
-  if (taskOwned.has(target)) boost += 180;
-  if (impacted.has(target)) boost += 110;
-  if (packagePaths.some(packagePath => target === packagePath || target.startsWith(`${packagePath}/`))) boost += 50;
-  return boost;
-}
-
-function normalizePath(value) {
-  return String(value || '').trim().replaceAll('\\', '/').replace(/^\.\//, '').replace(/\/$/, '');
-}
-function pathSearchTokens(pattern) {
-  const expanded = String(pattern || "").replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase();
-  return [...new Set(expanded.match(/[a-z0-9]+/g) || [])].filter((token) => token.length >= 2);
-}
-
-function matchGroupScore(group, tokens, combinedToken) {
-  const pathText = String(group.path || "").toLowerCase();
-  const normalizedPath = pathText.replace(/[^a-z0-9]+/g, "");
-  const exactPathBoost = combinedToken && normalizedPath.includes(combinedToken) ? 1000 : 0;
-  const tokenHits = tokens.filter((token) => pathText.includes(token)).length;
-  const matchDensity = Math.min(group.matches.length, 20) * 10;
-  const pathDepth = pathText.split("/").length - 1;
-  return exactPathBoost + tokenHits * 100 + matchDensity - pathDepth;
-}
-
-export { rankMatchGroups, resolveSearchPlan };
+export { rankMatchGroups } from './searchRankingProjection.js';
+export { resolveSearchPlan };

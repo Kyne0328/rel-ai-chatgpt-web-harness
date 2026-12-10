@@ -111,6 +111,7 @@ export const EVERYDAY_TEST_FILES = [
   "result-serializer-regression-unit.mjs",
   "safety-paths.mjs",
   "search-filesystem-fallback-unit.mjs",
+  "search-ranking-route-unit.mjs",
   "sidebar-navigation-unit.mjs",
   "smoke.mjs",
   "staged-write-fallback-unit.mjs",

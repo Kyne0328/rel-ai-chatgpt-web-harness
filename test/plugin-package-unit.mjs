@@ -46,7 +46,8 @@ try {
     [metadata.exactReplaceWasm, 'bin/relai-native/exact-replace/project.wasm'],
     [metadata.readSelectionWasm, 'bin/relai-native/read-selection/project.wasm'],
     [metadata.snapshotWasm, 'bin/relai-native/snapshot/project.wasm'],
-    [metadata.processListWasm, 'bin/relai-native/process-list/project.wasm']];
+    [metadata.processListWasm, 'bin/relai-native/process-list/project.wasm'],
+    [metadata.searchRankingWasm, 'bin/relai-native/search-ranking/project.wasm']];
   for (const [receipt, assetPath] of modules) {
     const bytes = fs.readFileSync(path.join(builtRoot, assetPath));
     assert.equal(receipt.assetPath, assetPath);
