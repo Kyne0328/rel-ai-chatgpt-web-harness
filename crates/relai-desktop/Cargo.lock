@@ -2820,11 +2820,14 @@ dependencies = [
 name = "relai-desktop"
 version = "1.3.0"
 dependencies = [
+ "base64 0.22.1",
+ "getrandom 0.4.3",
  "glib",
  "relai-config-domain",
  "relai-git-system-probe",
  "relai-mcp",
  "relai-window-placement",
+ "rustix",
  "serde",
  "serde_json",
  "tauri",

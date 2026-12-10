@@ -1,0 +1,469 @@
+//! Debian's private first-run config/bearer transaction. The desktop owner
+//! still starts the existing authenticated HTTP service and publishes the
+//! connector profile only after readiness; this module never starts it.
+
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use rustix::fs::{self, AtFlags, FileType, Mode, OFlags, Stat};
+use rustix::io::Errno;
+use rustix::process::geteuid;
+use serde_json::json;
+use std::{
+    ffi::{OsStr, OsString},
+    fs::File,
+    io::{self, Write},
+    os::fd::{AsRawFd, OwnedFd},
+    path::{Component, Path, PathBuf},
+    sync::Arc,
+};
+use zeroize::Zeroizing;
+
+const FILE_MODE: Mode = Mode::from_raw_mode(0o600);
+const DIRECTORY_MODE: Mode = Mode::from_raw_mode(0o700);
+const TRAVERSE: OFlags = OFlags::PATH
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
+const PRIVATE: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileId {
+    device: u64,
+    inode: u64,
+}
+
+impl FileId {
+    fn from_stat(stat: &Stat) -> Self {
+        Self {
+            device: stat.st_dev as u64,
+            inode: stat.st_ino as u64,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Entry {
+    parent: Arc<OwnedFd>,
+    leaf: OsString,
+    identity: FileId,
+    directory: bool,
+}
+
+impl Entry {
+    fn new(parent: Arc<OwnedFd>, leaf: &OsStr, stat: &Stat, directory: bool) -> Self {
+        Self {
+            parent,
+            leaf: leaf.to_owned(),
+            identity: FileId::from_stat(stat),
+            directory,
+        }
+    }
+
+    fn observed(&self) -> io::Result<Stat> {
+        let stat = fs::statat(&*self.parent, &self.leaf, AtFlags::SYMLINK_NOFOLLOW)?;
+        let expected = if self.directory {
+            FileType::Directory
+        } else {
+            FileType::RegularFile
+        };
+        if FileId::from_stat(&stat) != self.identity
+            || stat.st_uid != geteuid().as_raw()
+            || FileType::from_raw_mode(stat.st_mode) != expected
+        {
+            return Err(io::Error::other("native local setup state changed"));
+        }
+        Ok(stat)
+    }
+
+    fn remove_owned(&self) -> io::Result<()> {
+        self.observed()?;
+        fs::unlinkat(
+            &*self.parent,
+            &self.leaf,
+            if self.directory {
+                AtFlags::REMOVEDIR
+            } else {
+                AtFlags::empty()
+            },
+        )?;
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct Transaction {
+    entries: Vec<Entry>,
+}
+
+impl Drop for Transaction {
+    fn drop(&mut self) {
+        // Keep any pre-existing or replaced inode. Only work still in this
+        // transaction can be rolled back; a successful handoff clears it.
+        for entry in self.entries.iter().rev() {
+            let _ = entry.remove_owned();
+        }
+    }
+}
+
+struct Directory {
+    path: PathBuf,
+    fd: Arc<OwnedFd>,
+}
+
+impl Directory {
+    fn verify(&self) -> io::Result<()> {
+        let named = open_directory(&self.path, None)?;
+        if FileId::from_stat(&fs::fstat(&*named.fd)?) != FileId::from_stat(&fs::fstat(&*self.fd)?) {
+            return Err(io::Error::other("native local setup directory changed"));
+        }
+        Ok(())
+    }
+}
+
+fn open_directory(path: &Path, mut transaction: Option<&mut Transaction>) -> io::Result<Directory> {
+    if !path.is_absolute() {
+        return Err(io::Error::other(
+            "native local setup requires absolute paths",
+        ));
+    }
+    let mut current = Arc::new(fs::open("/", TRAVERSE, Mode::empty())?);
+    for component in path.components() {
+        let leaf = match component {
+            Component::RootDir => continue,
+            Component::Normal(leaf) => leaf,
+            _ => {
+                return Err(io::Error::other(
+                    "native local setup path is not normalized",
+                ));
+            }
+        };
+        let next = match fs::openat(&*current, leaf, TRAVERSE, Mode::empty()) {
+            Ok(existing) => existing,
+            Err(Errno::NOENT) => {
+                let txn = transaction
+                    .as_deref_mut()
+                    .ok_or_else(|| io::Error::from(Errno::NOENT))?;
+                // A concurrent mkdir is not our directory. Refuse it rather
+                // than changing its mode or taking ownership of its cleanup.
+                fs::mkdirat(&*current, leaf, DIRECTORY_MODE)?;
+                let created = fs::openat(&*current, leaf, TRAVERSE, Mode::empty())?;
+                let stat = fs::fstat(&created)?;
+                if stat.st_uid != geteuid().as_raw() {
+                    return Err(io::Error::other(
+                        "native local setup directory owner changed",
+                    ));
+                }
+                txn.entries
+                    .push(Entry::new(current.clone(), leaf, &stat, true));
+                if stat.st_mode & 0o7777 != 0o700 {
+                    // The O_PATH fd pins exactly the directory just created.
+                    // Linux's own fd link permits correcting only that object's
+                    // mode when a restrictive umask or setgid parent affected it.
+                    fs::chmod(
+                        format!("/proc/self/fd/{}", created.as_raw_fd()),
+                        DIRECTORY_MODE,
+                    )?;
+                }
+                created
+            }
+            Err(error) => return Err(error.into()),
+        };
+        current = Arc::new(next);
+    }
+    let fd = fs::openat(&*current, ".", PRIVATE, Mode::empty())?;
+    let stat = fs::fstat(&fd)?;
+    if stat.st_uid != geteuid().as_raw() || stat.st_mode & 0o077 != 0 {
+        return Err(io::Error::other(
+            "native local setup directory is not private",
+        ));
+    }
+    Ok(Directory {
+        path: path.to_path_buf(),
+        fd: Arc::new(fd),
+    })
+}
+
+fn require_absent(directory: &Directory, leaf: &OsStr) -> io::Result<()> {
+    match fs::statat(&*directory.fd, leaf, AtFlags::SYMLINK_NOFOLLOW) {
+        Err(Errno::NOENT) => Ok(()),
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "native local setup has saved state",
+        )),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn os_random<const N: usize>() -> io::Result<Zeroizing<[u8; N]>> {
+    let mut bytes = Zeroizing::new([0_u8; N]);
+    getrandom::fill(&mut *bytes)
+        .map_err(|_| io::Error::other("native local setup randomness unavailable"))?;
+    Ok(bytes)
+}
+
+fn publish(
+    txn: &mut Transaction,
+    directory: &Directory,
+    leaf: &OsStr,
+    contents: &[u8],
+) -> io::Result<Entry> {
+    let nonce = os_random::<16>()?;
+    let name = OsString::from(format!(
+        ".relai-native-setup-{}-{}.tmp",
+        std::process::id(),
+        URL_SAFE_NO_PAD.encode(&*nonce)
+    ));
+    let opened = fs::openat(
+        &*directory.fd,
+        &name,
+        OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        FILE_MODE,
+    )?;
+    let stat = fs::fstat(&opened)?;
+    let staged = Entry::new(directory.fd.clone(), &name, &stat, false);
+    let staged_index = txn.entries.len();
+    txn.entries.push(staged.clone());
+    // Never rely on umask for the exact private file mode.
+    fs::fchmod(&opened, FILE_MODE)?;
+    let mut file = File::from(opened);
+    file.write_all(contents)?;
+    file.sync_all()?;
+    staged.observed()?;
+    fs::linkat(
+        &*directory.fd,
+        &name,
+        &*directory.fd,
+        leaf,
+        AtFlags::empty(),
+    )?;
+    let published = Entry::new(directory.fd.clone(), leaf, &stat, false);
+    txn.entries.push(published.clone());
+    staged.remove_owned()?;
+    txn.entries.remove(staged_index);
+    fs::fsync(&*directory.fd)?;
+    Ok(published)
+}
+
+pub(super) struct SetupReceipt {
+    config_dir: Directory,
+    config: Entry,
+    state_dir: Directory,
+    credentials: Entry,
+}
+
+impl SetupReceipt {
+    pub(super) fn verify(&self) -> io::Result<()> {
+        self.config_dir.verify()?;
+        self.state_dir.verify()?;
+        for entry in [&self.config, &self.credentials] {
+            let stat = entry.observed()?;
+            if stat.st_mode & 0o7777 != 0o600 || stat.st_nlink != 1 {
+                return Err(io::Error::other("native local setup file is not private"));
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn initialize(config_path: &Path, state: &Path) -> io::Result<SetupReceipt> {
+    let state_text = state
+        .to_str()
+        .filter(|_| state.is_absolute())
+        .ok_or_else(|| {
+            io::Error::other("native local setup requires an absolute Unicode state path")
+        })?;
+    let config_parent = config_path
+        .parent()
+        .filter(|_| config_path.is_absolute())
+        .ok_or_else(|| io::Error::other("native local setup requires an absolute config path"))?;
+    if config_path.to_str().is_none() {
+        return Err(io::Error::other(
+            "native local setup requires a Unicode config path",
+        ));
+    }
+    let config_leaf = config_path
+        .file_name()
+        .ok_or_else(|| io::Error::other("native local setup requires a config file"))?;
+    let mut backup = config_leaf.to_owned();
+    backup.push(".bak");
+
+    let mut default =
+        relai_config_domain::config::normalize(&json!({"stateDir": state_text}), state, state)
+            .map_err(|_| io::Error::other("native local setup defaults are invalid"))?;
+    // Match the existing pristine file: the reader derives the audit path
+    // from the current state directory when this field is blank.
+    default["auditLogPath"] = json!("");
+    let mut config_bytes = serde_json::to_vec_pretty(&default)?;
+    config_bytes.push(b'\n');
+
+    let mut txn = Transaction::default();
+    let state_dir = open_directory(state, Some(&mut txn))?;
+    let config_dir = open_directory(config_parent, Some(&mut txn))?;
+    for name in [config_leaf, backup.as_os_str()] {
+        require_absent(&config_dir, name)?;
+    }
+    for name in [".env", ".env.bak", "connection.json", "connection.json.bak"] {
+        require_absent(&state_dir, OsStr::new(name))?;
+    }
+
+    let random = os_random::<32>()?;
+    let token = Zeroizing::new(URL_SAFE_NO_PAD.encode(&*random));
+    let credentials = Zeroizing::new(format!(
+        "# Rel.AI MCP local launch secrets.\n# Keep this file private. It is generated by the Rel.AI MCP desktop app.\nREL_AI_MCP_PORT=3333\nREL_AI_MCP_TOKEN=\"{}\"\nREL_AI_MCP_LOCAL_ONLY=1\n",
+        &*token,
+    ));
+    let config = publish(&mut txn, &config_dir, config_leaf, &config_bytes)?;
+    let credentials = publish(
+        &mut txn,
+        &state_dir,
+        OsStr::new(".env"),
+        credentials.as_bytes(),
+    )?;
+    let receipt = SetupReceipt {
+        config_dir,
+        config,
+        state_dir,
+        credentials,
+    };
+    receipt.verify()?;
+    // Beyond the handoff the runtime never deletes the config or credential.
+    txn.entries.clear();
+    Ok(receipt)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs as std_fs;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+
+    fn private_directory(path: &Path) {
+        std_fs::create_dir(path).unwrap();
+        std_fs::set_permissions(path, std_fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    #[test]
+    fn pristine_default_and_private_bearer_keep_stock_shape() {
+        let work = tempfile::tempdir().unwrap();
+        let state = work.path().join("state");
+        let config_path = work.path().join("private").join("custom.json");
+        let receipt = initialize(&config_path, &state).unwrap();
+        receipt.verify().unwrap();
+        let config: serde_json::Value =
+            serde_json::from_slice(&std_fs::read(&config_path).unwrap()).unwrap();
+        assert_eq!(
+            config,
+            json!({
+                "version": 7, "stateDir": state, "auditLogPath": "",
+                "trustedBudgetMultiplier": 2, "productUx": {"staleHours":24,"enableStateExport":true},
+                "knowledge":{"maxBootstrapBytes":4096}, "computerControl":{"enabled":false},
+                "projectAccess":{"directFilesystem":false},
+                "release":{"minimumReadinessScore":80,"requireHttpToken":true},
+                "telemetry":{"diagnosticsEnabled":true,"endpoint":"","sampleRatio":1.0},
+                "processEnvironment":{"allow":[]}, "extensions":{"sources":[]}, "workspaces":{},
+            })
+        );
+        let env = std_fs::read_to_string(state.join(".env")).unwrap();
+        let token = env
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix("REL_AI_MCP_TOKEN=\"")
+                    .and_then(|v| v.strip_suffix('"'))
+            })
+            .unwrap();
+        assert_eq!(token.len(), 43);
+        assert_eq!(URL_SAFE_NO_PAD.decode(token).unwrap().len(), 32);
+        assert!(env.lines().any(|line| line == "REL_AI_MCP_LOCAL_ONLY=1"));
+        assert!(env.lines().any(|line| line == "REL_AI_MCP_PORT=3333"));
+        assert!(!state.join("connection.json").exists());
+        for path in [config_path.as_path(), &state.join(".env")] {
+            assert_eq!(std_fs::metadata(path).unwrap().mode() & 0o7777, 0o600);
+        }
+        for path in [config_path.parent().unwrap(), &state] {
+            assert_eq!(std_fs::metadata(path).unwrap().mode() & 0o7777, 0o700);
+        }
+        assert!(initialize(&config_path, &state).is_err());
+        receipt.verify().unwrap();
+        assert_eq!(std_fs::read_to_string(state.join(".env")).unwrap(), env);
+    }
+
+    #[test]
+    fn any_existing_profile_backup_or_redirect_refuses_without_config_or_token() {
+        let work = tempfile::tempdir().unwrap();
+        let state = work.path().join("state");
+        private_directory(&state);
+        let config = work.path().join("fresh").join("local.json");
+        let sentinel = state.join("connection.json.bak");
+        std_fs::write(&sentinel, b"saved profile sentinel").unwrap();
+        assert!(initialize(&config, &state).is_err());
+        assert!(!config.parent().unwrap().exists());
+        assert!(!state.join(".env").exists());
+        assert_eq!(std_fs::read(&sentinel).unwrap(), b"saved profile sentinel");
+        let linked = work.path().join("linked");
+        symlink(&state, &linked).unwrap();
+        assert!(initialize(&config, &linked).is_err());
+        assert!(!state.join(".env").exists());
+    }
+
+    #[test]
+    fn failed_second_publication_rolls_back_only_our_files() {
+        let work = tempfile::tempdir().unwrap();
+        let state = work.path().join("state");
+        private_directory(&state);
+        let preserved = state.join(".env");
+        let mut txn = Transaction::default();
+        let dir = open_directory(&state, Some(&mut txn)).unwrap();
+        let config = state.join("config.json");
+        publish(&mut txn, &dir, OsStr::new("config.json"), b"new config").unwrap();
+        // Model a second ordinary initializer winning the credential target.
+        std_fs::write(&preserved, b"foreign credential sentinel").unwrap();
+        assert!(publish(&mut txn, &dir, OsStr::new(".env"), b"new secret").is_err());
+        drop(txn);
+        assert!(!config.exists());
+        assert_eq!(
+            std_fs::read(&preserved).unwrap(),
+            b"foreign credential sentinel"
+        );
+        assert_eq!(std_fs::read_dir(&state).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn concurrent_pristine_requests_have_one_owner() {
+        let work = tempfile::tempdir().unwrap();
+        let state = work.path().join("state");
+        private_directory(&state);
+        let config = state.join("config.json");
+        let barrier = std::sync::Barrier::new(2);
+        let [first, second] = std::thread::scope(|scope| {
+            let run = || {
+                barrier.wait();
+                initialize(&config, &state)
+            };
+            let first = scope.spawn(run);
+            let second = scope.spawn(run);
+            [first.join().unwrap(), second.join().unwrap()]
+        });
+        match (first, second) {
+            (Ok(owner), Err(_)) | (Err(_), Ok(owner)) => owner.verify().unwrap(),
+            _ => panic!("the pristine pair must have exactly one owner"),
+        }
+        assert_eq!(std_fs::read_dir(&state).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn replacement_after_handoff_is_refused_without_removing_the_replacement() {
+        let work = tempfile::tempdir().unwrap();
+        let state = work.path().join("state");
+        let config = state.join("config.json");
+        let receipt = initialize(&config, &state).unwrap();
+        let previous = state.join("held");
+        std_fs::rename(&config, &previous).unwrap();
+        std_fs::write(&config, b"new owner's state").unwrap();
+        assert!(receipt.verify().is_err());
+        drop(receipt);
+        assert_eq!(std_fs::read(&config).unwrap(), b"new owner's state");
+        assert!(previous.is_file());
+    }
+}

@@ -38,6 +38,11 @@ relai-git-system-probe = { path = "../relai-git-system-probe" }
 [target.'cfg(target_os = "linux")'.dependencies]
 # Use the same main-context scheduler as the pinned GTK/Tao runtime.
 glib = { version = "=0.22.11", default-features = false }
+# Debian pristine local setup uses the kernel, not the Node initializer.
+base64 = "=0.22.1"
+getrandom = "=0.4.3"
+rustix = { version = "=1.1.6", features = ["fs", "process"] }
+zeroize = "1.9"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "=0.61.2", optional = true, features = [
