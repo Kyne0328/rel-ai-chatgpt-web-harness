@@ -8,6 +8,7 @@ mod directory_walk;
 #[cfg(target_os = "linux")]
 pub use directory_walk::call_admitted_directory;
 mod handler;
+pub mod file_projection;
 pub mod retained_cursor;
 #[cfg(target_os = "linux")]
 mod descriptor_files;
@@ -78,27 +79,29 @@ pub fn render_read_item(
     guidance: ReadHint,
 ) -> Result<(Value, usize, bool), &'static str> {
     let receipt = relai_ordinary_read::render_bytes(bytes, start, end, max).map_err(|_| REFUSED)?;
-    read_item_from_receipt(receipt, path, guidance)
+    Ok(read_item_from_receipt(receipt, path, guidance))
 }
 
 fn read_item_from_receipt(
     receipt: relai_ordinary_read::Receipt,
     path: &str,
     guidance: ReadHint,
-) -> Result<(Value, usize, bool), &'static str> {
+) -> (Value, usize, bool) {
     let truncated = receipt.truncated;
     let returned = receipt.returned_bytes;
     let line_count = receipt.line_count;
-    let mut item = serde_json::to_value(receipt).map_err(|_| REFUSED)?;
-    item["type"] = json!("file");
+    let mut item = file_projection::metadata(
+        receipt.bytes as u64,
+        returned as u64,
+        line_count,
+        truncated,
+        receipt.line_range.as_ref(),
+        guidance,
+    );
     item["path"] = json!(path);
-    if truncated {
-        item["hint"] = json!(format!(
-            "Content truncated. Re-call {} with startLine/endLine (file has {line_count} lines).",
-            guidance.tool()
-        ));
-    }
-    Ok((item, returned, truncated))
+    item["sha256"] = json!(receipt.sha256);
+    item["content"] = json!(receipt.content);
+    (item, returned, truncated)
 }
 
 /// Same bounded, display-safe alias grammar for private stdio resources and project skills.

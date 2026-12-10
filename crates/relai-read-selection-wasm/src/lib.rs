@@ -6,7 +6,12 @@
     target_os = "unknown",
     not(target_feature = "atomics")
 ))]
-use relai_ordinary_read::selection;
+use relai_ordinary_read::{LineRange, selection};
+use relai_read_action::{
+    ReadHint,
+    file_projection::{self, FileShape, Guidance},
+};
+use serde_json::Value;
 const UNITS: usize = 32768;
 const MAX_SAFE: f64 = 9_007_199_254_740_991.0;
 static mut BUFFER: [u16; UNITS] = [0; UNITS];
@@ -117,6 +122,111 @@ pub extern "C" fn cursor_finish(bytes: f64, at: f64, budget: u32, actual: u32) -
     let out = unsafe { core::slice::from_raw_parts_mut((&raw mut OUT).cast::<u8>(), OUT_BYTES) };
     let mut writer = std::io::Cursor::new(out);
     if serde_json::to_writer(&mut writer, &result).is_err() {
+        return -1;
+    }
+    writer.position() as i32
+}
+
+/// Observe one independently transported decoded UTF-8 chunk. The pending
+/// character and totals belong to this request, not to the WASM instance.
+#[unsafe(no_mangle)]
+pub extern "C" fn file_shape_chunk(size: u32, pending: u32) -> i32 {
+    if size as usize > UNITS * 2 || !matches!(pending, 0 | 36 | 123) {
+        return -1;
+    }
+    let data =
+        unsafe { core::slice::from_raw_parts((&raw const BUFFER).cast::<u8>(), size as usize) };
+    let (newlines, markers, next) = file_projection::measure_chunk(data, pending as u8);
+    unsafe {
+        (&raw mut RECEIPT).write([newlines as u32, markers as u32, next as u32]);
+    }
+    0
+}
+
+fn file_item(input: Value) -> Option<Value> {
+    let bounded = |value: &Value| value.as_u64().filter(|&n| n <= MAX_SAFE as u64);
+    let bytes = bounded(&input["bytes"])?;
+    let returned = bounded(&input["returnedBytes"])?;
+    let lines = bounded(&input["totalLines"])?;
+    let truncated = input["truncated"].as_bool()?;
+    let secondary = input["secondary"].as_bool()?;
+    let mode = match input["mode"].as_str()? {
+        "none" => Guidance::None,
+        "compact" => Guidance::Compact,
+        "full" => Guidance::Full,
+        _ => return None,
+    };
+    let range = match &input["lineRange"] {
+        Value::Null => None,
+        row => {
+            let first = bounded(&row["startLine"])?;
+            let last = bounded(&row["endLine"])?;
+            if bounded(&row["totalLines"])? != lines
+                || !(1..=10_000_000).contains(&first)
+                || last < first - 1
+                || last > lines.max(first - 1)
+            {
+                return None;
+            }
+            Some(LineRange {
+                start_line: first,
+                end_line: last,
+                total_lines: lines,
+            })
+        }
+    };
+    let mut item = file_projection::metadata(
+        bytes,
+        returned,
+        lines,
+        truncated,
+        range.as_ref(),
+        ReadHint::Public,
+    );
+    let shape = if secondary || matches!(mode, Guidance::None) {
+        None
+    } else {
+        let row = &input["shape"];
+        let bytes = bounded(&row["bytes"])?;
+        let newlines = bounded(&row["newlines"])?;
+        let markers = bounded(&row["markers"])?;
+        if newlines > bytes || markers > bytes / 2 {
+            return None;
+        }
+        Some(FileShape {
+            bytes,
+            lines: newlines + u64::from(bytes != 0),
+            markers,
+        })
+    };
+    file_projection::add_guidance(
+        &mut item,
+        input["extension"].as_str()?,
+        shape,
+        mode,
+        secondary,
+    );
+    if let Some(hit) = input["cacheHit"].as_bool() {
+        item["cacheHit"] = Value::Bool(hit);
+    }
+    Some(item)
+}
+
+/// Render the public metadata/advisory. No path, digest or selected content
+/// is present in the control packet or the WASM JSON output.
+#[unsafe(no_mangle)]
+pub extern "C" fn file_metadata(size: u32) -> i32 {
+    if !(1..=8192).contains(&size) {
+        return -1;
+    }
+    let data =
+        unsafe { core::slice::from_raw_parts((&raw const BUFFER).cast::<u8>(), size as usize) };
+    let Some(item) = serde_json::from_slice(data).ok().and_then(file_item) else {
+        return -1;
+    };
+    let out = unsafe { core::slice::from_raw_parts_mut((&raw mut OUT).cast::<u8>(), OUT_BYTES) };
+    let mut writer = std::io::Cursor::new(out);
+    if serde_json::to_writer(&mut writer, &item).is_err() {
         return -1;
     }
     writer.position() as i32

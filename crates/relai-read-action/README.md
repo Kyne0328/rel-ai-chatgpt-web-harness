@@ -36,6 +36,16 @@ Single whole-file reads retain the physical 16 KiB limit and enough response
 budget for lossy UTF-8. Large, ambiguous, or otherwise unsupported requests
 stay on their existing route.
 
+Ordinary files that use the portable package route (including larger files,
+sessions, and platforms without the Linux sidecar) also use the canonical
+Rust file metadata and edit-advisory projector. The mandatory Read WASM
+computes file shape, interpolation markers, guidance, and the receipt fields
+without retaining paths or content. The host still authorizes/opens the file,
+owns its cache, stats and raw digest, and binds the verified display label
+and selected content. A missing or invalid Read module does not re-enable
+the JavaScript projector. This is a presentation cut, not a replacement of
+the host filesystem authority.
+
 The installed Linux x64 stdio package also uses this crate's filesystem walk
 for an admitted ordinary directory beneath the primary workspace. It hands
 over only the pinned selected directory and bounded presentation and

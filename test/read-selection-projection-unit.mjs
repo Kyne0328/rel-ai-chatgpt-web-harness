@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {createReadSelection,selectReadContent} from '../src/bridge/readSelection.js';
+import {createReadSelection,projectReadFile,selectReadContent} from '../src/bridge/readSelection.js';
 
 function oracle(text,range,budget) {
   const rows=text.match(/[^\n]*\n|[^\n]+$/gu)||[];
@@ -28,6 +28,32 @@ const a=createReadSelection({startLine:2,endLine:2},5), b=createReadSelection(nu
 a.feed(Buffer.from([97,10,0xe2]));b.feed(Buffer.from('a\n'));a.feed(Buffer.from([0x82,0xac,0xff,0xff,98]));b.feed(Buffer.from('b'));
 assert.deepEqual(a.finish(undefined,true),{content:'€',returnedBytes:3,totalLines:2,truncated:true,lineRange:{startLine:2,endLine:2,totalLines:2}});
 assert.deepEqual(b.finish(),oracle('a\nb',null,1000));
+// One marker straddles the portable transport chunk, then three follow on
+// the next chunk. Rust sees the original decoded shape, not the clipped item.
+const pattern=['$', '{'].join('');
+const shaped='x'.repeat(16383)+pattern+'{{{{{{\r\nend';
+const input={label:'logical.TS',sha256:'a'.repeat(64),bytes:Buffer.byteLength(shaped),text:shaped,
+  range:{startLine:2,endLine:2},maxBytes:1000,mode:'full',secondary:false};
+const advised=projectReadFile(input);
+assert.deepEqual(advised.lineRange,{startLine:2,endLine:2,totalLines:2});
+assert.deepEqual([advised.path,advised.sha256,advised.content,advised.returnedBytes],[input.label,input.sha256,'end',3]);
+assert.deepEqual(advised.writeGuidance.fileShape,{bytes:input.bytes,lineCount:2,extension:'.ts',interpolationMarkers:4});
+assert.deepEqual(advised.writeGuidance.reasons,[
+  'file is '+input.bytes+' bytes','source contains dense template/interpolation syntax (4 markers)'
+]);
+assert.equal(advised.writeGuidance.recommendedMode,'exact-replace');
+assert(!Object.hasOwn(advised,'cacheHit'));
+const compact=projectReadFile({...input,range:null,mode:'compact',cacheHit:false});
+assert.equal(compact.hint,'Content truncated. Re-call relai_read with startLine/endLine (file has 2 lines).');
+assert.match(compact.writeHint,/prefer relai_edit/);
+assert.equal(compact.cacheHit,false);
+assert(!Object.hasOwn(compact,'lineRange') && !Object.hasOwn(compact,'writeGuidance'));
+const readonly=projectReadFile({...input,secondary:true,cacheHit:true});
+assert.equal(readonly.writeHint,'Secondary source folders are read-only context. Edit files in the primary repository only.');
+assert.equal(readonly.cacheHit,true);
+assert(!Object.hasOwn(readonly,'writeGuidance'));
+const none=projectReadFile({...input,secondary:true,mode:'none'});
+assert(!Object.hasOwn(none,'writeGuidance') && !Object.hasOwn(none,'writeHint'));
 const d=fs.mkdtempSync(path.join(os.tmpdir(),'relai-missing-selection-'));
 try {
   const bridge=path.join(d,'src','bridge');fs.mkdirSync(bridge,{recursive:true});
@@ -35,6 +61,7 @@ try {
   for(const file of ['readSelection.js','packagedProjection.js'])fs.copyFileSync(new URL('../src/bridge/'+file,import.meta.url),path.join(bridge,file));
   const missing=await import(pathToFileURL(path.join(bridge,'readSelection.js')));
   assert.throws(()=>missing.selectReadContent('do not return me',null,1000),{message:'Read content selection unavailable.'});
+  assert.throws(()=>missing.projectReadFile(input),{message:'Read content selection unavailable.'});
 } finally {fs.rmSync(d,{recursive:true,force:true});}
 console.log('Mandatory Rust Read selection differential and fail-closed tests passed.');
 

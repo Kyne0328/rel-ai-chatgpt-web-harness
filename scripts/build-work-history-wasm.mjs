@@ -41,7 +41,7 @@ const READ_SELECTION = {
   label:'Read Selection WASM', crate:'relai-read-selection-wasm', assetPath:READ_SELECTION_WASM_PATH,
   maxBytes:MAX_READ_SELECTION_WASM_BYTES, maxMemory:4 * 1024 * 1024, exactMemoryPages:64,
   buffers:{ input_ptr:[65536, 2], receipt_ptr:[12, 4], output_ptr:[524288, 1] },
-  functions:{ abi_version:0, input_ptr:0, receipt_ptr:0, scan:5, displayed_end:3, trim_tail:1, output_ptr:0, cursor_plan:3, cursor_finish:4 }
+  functions:{ abi_version:0, input_ptr:0, receipt_ptr:0, scan:5, displayed_end:3, trim_tail:1, output_ptr:0, cursor_plan:3, cursor_finish:4, file_shape_chunk:2, file_metadata:1 }
 };
 
 export const verifyReadSelectionWasm = bytes => verifyWasm(bytes, READ_SELECTION);

@@ -19,13 +19,13 @@ import { relaiHttpProbe } from "./bridge/httpProbe.js";
 import { relaiDiff } from "./bridge/review.js";
 import { repoSnapshot } from './bridge/snapshot.js';
 import { readAuthorizedRetainedCursor } from './bridge/readCursor.js';
-import { createReadSelection, selectReadContent } from './bridge/readSelection.js';
+import { createReadSelection, projectReadFile, selectReadContent } from './bridge/readSelection.js';
 import { matchExactUtf16 } from './bridge/exactReplaceProjection.js';
 import { relaiRestorePaths } from "./bridge/restore.js";
 import { workspaceTidyPlan, workspaceTidyRun as relaiWorkspaceTidyRun } from "./bridge/tidy.js";
 import { relaiApplyPatch, normalizeOpenAIPatchFormat } from "./bridge/patch.js";
 import { readDiscoveredSkillAsync } from './skillDiscovery.js';
-import { STAGED_WRITE_BYTE_THRESHOLD, STAGED_WRITE_LINE_THRESHOLD, analyzeFileShape, fileWriteGuidance } from "./bridge/writeGuidance.js";
+import { STAGED_WRITE_BYTE_THRESHOLD, STAGED_WRITE_LINE_THRESHOLD, workspaceWriteGuidance } from "./bridge/writeGuidance.js";
 import { readAdmittedNativeDirectory, readAdmittedNativeOrdinaryFiles, readAdmittedNativeProjectSkill, readAdmittedNativeRetainedOutput, withPinnedRetainedSource } from './nativeOrdinaryRead.js';
 
 type BridgeRecord = Record<string, any>;
@@ -293,7 +293,15 @@ async function readSingleItemAsync(workspace: BridgeWorkspace, config: BridgeCon
       const content = await readTextContentAsync(workspace, safe, stat, sessionActive, options, maxBytes);
       const after = await fs.promises.stat(safe.absolutePath);
       if (sessionCache.sameFileStat(stat, after)) {
-        return readFileResult(workspace, safe, stat, sessionActive, maxBytes, options, content);
+        const { data, text, cacheHit, sha256, selection } = content;
+        if (data === null && !cacheHit) {
+          return { skipped: { path: safe.relativePath, reason: "binary-looking file" } };
+        }
+        return { item: projectReadFile({
+          label:safe.relativePath, sha256, bytes:stat.size, text, selection,
+          range:options.lineRange, maxBytes, mode:options.guidanceMode,
+          secondary:!safe.primarySource, cacheHit:sessionActive ? cacheHit : undefined
+        }) };
       }
       sessionCache.invalidatePath(workspace.alias, safe.absolutePath);
     }
@@ -301,32 +309,6 @@ async function readSingleItemAsync(workspace: BridgeWorkspace, config: BridgeCon
   } catch (error) {
     return { skipped: { path: String(requested), reason: error instanceof Error ? error.message : String(error) } };
   }
-}
-
-function readFileResult(workspace: BridgeWorkspace, safe: BridgeRecord, stat: fs.Stats, sessionActive: boolean, maxBytes: number, options: BridgeRecord, content: BridgeRecord): BridgeRecord {
-  const { data, text, cacheHit, sha256 } = content;
-  if (data === null && !cacheHit) {
-    return { skipped: { path: safe.relativePath, reason: "binary-looking file" } };
-  }
-  const selection = content.selection || selectReadContent(text, options.lineRange, maxBytes);
-  return {
-    item: {
-      type: "file",
-      path: safe.relativePath,
-      sha256,
-      bytes: stat.size,
-      returnedBytes: selection.returnedBytes,
-      lineCount: selection.totalLines,
-      truncated: selection.truncated,
-      ...(selection.truncated ? { hint: `Content truncated. Re-call relai_read with startLine/endLine (file has ${selection.totalLines} lines).` } : {}),
-      ...(selection.lineRange ? { lineRange: selection.lineRange } : {}),
-      ...(safe.primarySource
-        ? readGuidanceFields(options.guidanceMode, safe.relativePath, text)
-        : options.guidanceMode === 'none' ? {} : { writeHint: 'Secondary source folders are read-only context. Edit files in the primary repository only.' }),
-      content: selection.content,
-      ...(sessionActive ? { cacheHit } : {})
-    }
-  };
 }
 
 function cachedReadContent(workspace: BridgeWorkspace, safe: BridgeRecord, stat: fs.Stats, sessionActive: boolean): BridgeRecord | null {
@@ -421,15 +403,6 @@ function normalizeReadGuidanceMode(value: unknown, fallback: string): string {
     throw new Error("relai_read guidanceMode must be one of: full, compact, none.");
   }
   return mode;
-}
-
-function readGuidanceFields(mode: string, relativePath: string, text: string): BridgeRecord {
-  if (mode === "none") return {};
-  if (mode === "full") return { writeGuidance: fileWriteGuidance(relativePath, text) };
-  const shape = analyzeFileShape(relativePath, text);
-  return shape.reasons.length
-    ? { writeHint: "Large or interpolation-heavy file — prefer relai_edit with oldText/newText over a full rewrite." }
-    : {};
 }
 
 const WRITE_STAGE_HANDLERS: Record<string, (workspace: BridgeWorkspace, config: BridgeConfig, args: BridgeArgs) => BridgeValue> = {

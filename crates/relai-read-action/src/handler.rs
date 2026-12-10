@@ -4,6 +4,7 @@
 mod directory;
 pub use directory::eligible_label as ordinary_navigation_label;
 use serde_json::{Map, Value, json};
+use crate::file_projection::{self, COMPACT_WRITE_HINT, FileShape, GUIDANCE_LARGE_FILE_BYTES, Guidance};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const NAME: &str = "relai_read";
@@ -14,8 +15,6 @@ const MAX_PATH_BYTES: usize = 1000;
 const MAX_ORDINARY_REQUEST_BYTES: u64 = 10 * 1024 * 1024;
 pub const MAX_TEXT_PER_CALL: usize = 96 * 1024;
 const MAX_STRUCTURED_RESPONSE: usize = 512 * 1024;
-const GUIDANCE_LARGE_FILE_BYTES: usize = 8000;
-const COMPACT_WRITE_HINT: &str = "Large or interpolation-heavy file — prefer relai_edit with oldText/newText over a full rewrite.";
 
 pub(crate) fn tool(connector: bool) -> Value {
     let path = json!({"type":"string","minLength":1,"maxLength":MAX_PATH_BYTES});
@@ -238,13 +237,6 @@ fn parse_lines(args: &Map<String, Value>) -> Result<Lines, Fault> {
         return Err(Fault::Invalid(RANGE_ORDER.to_owned()));
     }
     Ok(Lines { start, end })
-}
-
-#[derive(Clone, Copy)]
-enum Guidance {
-    Full,
-    Compact,
-    None,
 }
 
 enum Item {
@@ -472,27 +464,12 @@ fn plan<'a>(
     })
 }
 
-fn shape_marker_count(text: &str) -> usize {
-    let bytes = text.as_bytes();
-    let mut i = 0;
-    let mut count = 0;
-    while i + 1 < bytes.len() {
-        if matches!(&bytes[i..i + 2], b"\x24{" | b"{{") {
-            count += 1;
-            i += 2;
-        } else {
-            i += 1;
-        }
-    }
-    count
-}
-
 fn add_guidance(item: &mut Value, path: &str, text: &str, mode: Guidance) {
     if matches!(mode, Guidance::None) {
         return;
     }
     if crate::sources::qualified(path).is_some() {
-        item["writeHint"] = json!(crate::sources::READ_ONLY);
+        file_projection::add_guidance(item, "", None, mode, true);
         return;
     }
     let leaf = path.rsplit('/').next().unwrap_or_default();
@@ -501,82 +478,7 @@ fn add_guidance(item: &mut Value, path: &str, text: &str, mode: Guidance) {
         .filter(|&offset| offset > 0)
         .map_or("", |i| &leaf[i..])
         .to_lowercase();
-    let markers = shape_marker_count(text);
-    let lines = item["lineCount"].as_u64().unwrap_or(0);
-    let size = text.len();
-    let source_like = matches!(
-        ext.as_str(),
-        ".js"
-            | ".jsx"
-            | ".ts"
-            | ".tsx"
-            | ".mjs"
-            | ".cjs"
-            | ".dart"
-            | ".py"
-            | ".go"
-            | ".rs"
-            | ".java"
-            | ".kt"
-            | ".swift"
-            | ".cs"
-            | ".cpp"
-            | ".c"
-            | ".h"
-            | ".hpp"
-            | ".rb"
-            | ".php"
-            | ".css"
-            | ".scss"
-            | ".html"
-            | ".xml"
-            | ".yaml"
-            | ".yml"
-            | ".json"
-            | ".md"
-    );
-    let mut reasons = Vec::new();
-    if size >= GUIDANCE_LARGE_FILE_BYTES {
-        reasons.push(format!("file is {size} bytes"));
-    }
-    if lines >= 180 {
-        reasons.push(format!("file has {lines} lines"));
-    }
-    if source_like && (markers >= 4 || (markers >= 1 && size >= 4000)) {
-        reasons.push(format!(
-            "source contains dense template/interpolation syntax ({markers} markers)"
-        ));
-    }
-    let affected = !reasons.is_empty();
-    if matches!(mode, Guidance::Compact) {
-        if affected {
-            item["writeHint"] = json!(COMPACT_WRITE_HINT);
-        }
-        return;
-    }
-    let multi = json!({"recommendedMode":"apply-update","tool":"relai_edit",
-        "reason":"Use relai_edit with updateText (or edits: [...]) when the change spans multiple files."});
-    let shape =
-        json!({"bytes":size,"lineCount":lines,"extension":ext,"interpolationMarkers":markers});
-    // This static DTO mirrors the released advisory only. It never grants
-    // access to, calls, or advertises the operation named in the advice.
-    item["writeGuidance"] = if affected {
-        json!({"recommendedMode":"exact-replace","tool":"relai_edit","fallbackMode":"direct-write","fallbackTool":"relai_edit",
-            "alternatives":["direct-write","apply-update"],"fileShape":shape,"reasons":reasons,
-            "useWhen":"Use for localized edits inside this existing file.","wholeFileReplacement":{
-                "recommendedMode":"direct-write","tool":"relai_edit",
-                "reason":"Pass complete content in one request when the whole file genuinely needs replacement; Rel.AI stages large content internally."},
-            "multiFileChange":multi,
-            "next":"Use exact current text for localized changes, direct content for unavoidable whole-file replacement, or updateText/edits for coordinated changes. Use explicit staged mode only after a client payload limit blocks a one-call edit."})
-    } else {
-        json!({"recommendedMode":"direct-write","tool":"relai_edit","fallbackMode":"exact-replace","fallbackTool":"relai_edit",
-            "alternatives":["exact-replace","apply-update"],"fileShape":shape,"reasons":["normal-sized file"],
-            "useWhen":"Use for complete replacement of this small or normal-sized file.","localizedEdit":{
-                "recommendedMode":"exact-replace","tool":"relai_edit",
-                "reason":"Use oldText/newText or replacements when only a small block changes."},
-            "multiFileChange":multi,
-            "next":"Use relai_edit with content for full-file replacement, or exact replacement fields for localized edits."})
-    };
+    file_projection::add_guidance(item, &ext, Some(FileShape::from_text(text)), mode, false);
 }
 
 fn reply(payload: Value, failed: bool) -> Value {
@@ -712,8 +614,7 @@ pub(super) fn call_installed_files(
                         _ => "unavailable",
                     })?;
             let (mut item, _, clipped) =
-                super::read_item_from_receipt(receipt, path, super::ReadHint::Public)
-                    .map_err(|_| "unavailable")?;
+                super::read_item_from_receipt(receipt, path, super::ReadHint::Public);
             add_guidance(&mut item, path, &text, guidance);
             Ok((item, clipped))
         },
@@ -1175,7 +1076,6 @@ mod tests {
                 .get("writeHint")
                 .is_some()
         );
-        assert_eq!(shape_marker_count("\x24{{ \x24{ {{"), 3);
     }
 }
 
