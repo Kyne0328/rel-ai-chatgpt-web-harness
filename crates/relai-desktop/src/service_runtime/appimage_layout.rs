@@ -10,6 +10,13 @@ use std::{
 
 const BIN: &str = "usr/bin/rel-ai-mcp";
 const RESOURCES: &str = "usr/libexec/rel-ai-mcp-launcher/resources";
+// The pinned Type 2 runtime supplies the resolved archive as argv[0] and
+// no mount name. Its libfuse defaults both labels to that basename.
+const APPIMAGE_BASENAME: &str = concat!(
+    "Rel.AI-MCP-",
+    env!("CARGO_PKG_VERSION"),
+    "-linux-x64.AppImage"
+);
 const MAX_MOUNTINFO: usize = 4 * 1024 * 1024;
 
 fn rejected() -> io::Error {
@@ -67,8 +74,8 @@ fn mounted_layout(executable: &Path, mountinfo: &[u8]) -> io::Result<(PathBuf, P
             let kind = fields[separator + 1];
             if admitted
                 || fields[3] != b"/"
-                || kind != b"fuse.squashfuse"
-                || fields[separator + 2] != b"squashfuse"
+                || kind.strip_prefix(b"fuse.") != Some(APPIMAGE_BASENAME.as_bytes())
+                || fields[separator + 2] != APPIMAGE_BASENAME.as_bytes()
                 || !fields[5]
                     .split(|byte| *byte == b',')
                     .any(|option| option == b"ro")
@@ -115,8 +122,14 @@ mod tests {
     use super::*;
     const EXE: &str = "/tmp/mount RelAI/usr/bin/rel-ai-mcp";
     const HOST: &[u8] = b"1 0 8:1 / / rw,relatime - ext4 /dev/test rw\n";
-    const IMAGE: &[u8] =
-        b"2 1 0:5 / /tmp/mount\\040RelAI ro,nosuid,nodev - fuse.squashfuse squashfuse ro\n";
+    const IMAGE: &[u8] = concat!(
+        "2 1 0:5 / /tmp/mount\\040RelAI ro,nosuid,nodev - fuse.Rel.AI-MCP-",
+        env!("CARGO_PKG_VERSION"),
+        "-linux-x64.AppImage Rel.AI-MCP-",
+        env!("CARGO_PKG_VERSION"),
+        "-linux-x64.AppImage ro\n"
+    )
+    .as_bytes();
 
     fn proof(rows: &[&[u8]]) -> io::Result<(PathBuf, PathBuf)> {
         mounted_layout(Path::new(EXE), &rows.concat())
@@ -138,13 +151,29 @@ mod tests {
     #[test]
     fn rejects_extracted_writable_wrong_layout_and_nested_mounts() {
         assert!(proof(&[HOST]).is_err());
-        let rw = b"2 1 0:5 / /tmp/mount\\040RelAI rw,nosuid,nodev - fuse.squashfuse squashfuse ro\n";
-        assert!(proof(&[HOST, rw]).is_err());
+        let rw = std::str::from_utf8(IMAGE).unwrap().replacen(
+            " ro,nosuid,nodev ",
+            " rw,nosuid,nodev ",
+            1,
+        );
+        assert!(proof(&[HOST, rw.as_bytes()]).is_err());
         assert!(proof(&[HOST, IMAGE, IMAGE]).is_err());
         let nested = b"3 2 8:1 / /tmp/mount\\040RelAI/usr/libexec ro - ext4 /dev/test ro\n";
         assert!(proof(&[HOST, IMAGE, nested]).is_err());
         assert!(mounted_layout(Path::new("/usr/bin/rel-ai-mcp"), &[HOST, IMAGE].concat()).is_err());
-        let wrong_source = b"2 1 0:5 / /tmp/mount\\040RelAI ro,nosuid,nodev - fuse.squashfuse other ro\n";
+        let old_generic =
+            b"2 1 0:5 / /tmp/mount\\040RelAI ro,nosuid,nodev - fuse.squashfuse squashfuse ro\n";
+        assert!(proof(&[HOST, old_generic]).is_err());
+        let wrong_version = std::str::from_utf8(IMAGE)
+            .unwrap()
+            .replace(APPIMAGE_BASENAME, "Rel.AI-MCP-0.0.0-linux-x64.AppImage");
+        assert!(proof(&[HOST, wrong_version.as_bytes()]).is_err());
+        let wrong_source = concat!(
+            "2 1 0:5 / /tmp/mount\\040RelAI ro,nosuid,nodev - fuse.Rel.AI-MCP-",
+            env!("CARGO_PKG_VERSION"),
+            "-linux-x64.AppImage other ro\n"
+        )
+        .as_bytes();
         assert!(proof(&[HOST, wrong_source]).is_err());
     }
 }

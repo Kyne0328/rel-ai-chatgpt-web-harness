@@ -108,8 +108,11 @@ assert.match(smoke, /request_normal_close/);
 assert.match(smoke, /not os\.path\.ismount\(mount\)/);
 assert.doesNotMatch(smoke, /APPIMAGE_EXTRACT_AND_RUN|--appimage-extract/);
 
-assert.match(layout, /kind != b"fuse\.squashfuse"/);
-assert.match(layout, /fields\[separator \+ 2\] != b"squashfuse"/);
+assert.match(layout, /const APPIMAGE_BASENAME: &str\s*=\s*concat!\(\s*"Rel\.AI-MCP-"\s*,\s*env!\("CARGO_PKG_VERSION"\)/);
+assert.match(layout, /kind\.strip_prefix\(b"fuse\."\) != Some\(APPIMAGE_BASENAME\.as_bytes\(\)\)/);
+assert.match(layout, /fields\[separator \+ 2\] != APPIMAGE_BASENAME\.as_bytes\(\)/);
+assert.doesNotMatch(layout, /kind != b"fuse\.squashfuse"/);
+assert.doesNotMatch(layout, /fields\[separator \+ 2\] != b"squashfuse"/);
 assert.match(runtime, /native HTTP service resource root is not the mounted AppImage payload/);
 assert.match(desktopMain, /RELAI_APPIMAGE_STARTUP_FAILURE_STAGE=\{stage\}/);
 assert.match(desktopMain, /report_appimage_startup_failure\("resource-root"\)/);
