@@ -26,7 +26,7 @@ assert.match(workflow, /smoke-native-appimage-linux\.py/);
 assert.match(workflow, /\/dev\/fuse/);
 assert.match(workflow, /for candidate in \/usr\/bin\/fusermount3/);
 assert.match(workflow, /stat -Lc '%u' "\$candidate"/);
-assert.match(workflow, /FUSERMOUNT_PROG=\%s/);
+assert.match(workflow, /FUSERMOUNT_PROG=%s/);
 assert.match(workflow, /squashfs-tools squashfuse fuse3/);
 assert.match(workflow, /RELAI_FUSE_SANITY=mounted-and-read/);
 assert.match(workflow, /blocked-device-or-mount-permission/);
