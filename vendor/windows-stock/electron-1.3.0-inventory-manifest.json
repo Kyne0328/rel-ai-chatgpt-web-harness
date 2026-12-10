@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "sourceManifest": "electron-1.3.0-source.json",
+  "evidence": {
+    "producerCommit": "252137662e3d16f98a591129a0b426482d584564",
+    "runId": 48485239148,
+    "jobId": 148942362139,
+    "artifactId": 16373220135,
+    "artifactBytes": 605765,
+    "artifactSha256": "7be249eb0c74ac817ef923bae7bf8f654dda665dc620918197cc8c4991e2b7ca"
+  },
+  "inventory": {
+    "gzipFile": "windows-stock-1.3.0-inventory.json.gz",
+    "gzipBytes": 623172,
+    "gzipSha256": "7a3c426568c388705b27b596f0488566444d0d589ea7042621ae8440bf53edd9",
+    "jsonBytes": 2795803,
+    "jsonSha256": "e22524ff7a0c64b6f80bfddd04a9210f4f9ce0b7677669561e07fd4d114693e1",
+    "fileCount": 12289,
+    "directoryCount": 2310
+  }
+}
