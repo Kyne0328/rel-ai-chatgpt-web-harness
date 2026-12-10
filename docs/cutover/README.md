@@ -23,6 +23,48 @@ The separate bounded inventory has 15 current, 11 prior-only, and 75
 not-established rows. Catalog entries, negative fixtures, and prior-only
 witnesses do not promote a binding.
 
+## Hard-cutover scoreboard
+
+This ledger is the primary cutover scoreboard. The current score is **Stage 2 /
+101: 0 / 101**. The generated report records 15 bounded Stage-1
+implementations, 86 unverified bindings, and no Stage-2 receipt. A Rust helper,
+WASM projection, direct service invocation, synthetic fixture, candidate-only
+package, or passing platform package check does not change that score.
+
+Every promotion follows this order:
+
+1. Implement the canonical Rust action.
+2. Switch the real production caller.
+3. Verify the installed production default through `tools/call`.
+4. Delete the superseded Node/Electron owner.
+5. Delete obsolete fallbacks, tests, configuration, staging code, and
+   dependencies.
+6. Add the exact receipt and regenerate this ledger.
+
+Until the Stage-2 receipt exists, `relai_read:default` remains Stage 1 even
+where bounded Rust read implementations exist. The report is pinned to the
+candidate in `verified-build.json`; a newer checkout is not silently promoted.
+Use the `--head` comparison described below and re-run the installed default
+gate before changing the pinned candidate.
+
+### Current production ownership boundary
+
+The ownership table is deliberately separate from the 101 score. It records
+what still has to move; it is not evidence for a Stage-2 promotion.
+
+| Area | Current owner or release role | Required hard-cutover action |
+| --- | --- | --- |
+| MCP bindings | Node handlers remain the production owner for unverified rows; only the 15 linked rows have bounded Rust implementations | Switch one whole public action through the installed Rust service, then remove its Node owner and fallback before promoting its row |
+| Local service | `bin/rel-ai-mcp-http.js`, `scripts/stage-node-service-resources.mjs`, `scripts/verify-node-service-resources.mjs`, and `vendor/node-runtime/**` remain in native service packaging | Transfer each service responsibility to `relai-mcp`, verify the installed path, then delete the Node entrypoint, runtime resources, stager/verifier, and dependencies that no longer have a caller |
+| Windows release | The normal `release.yml` Windows job still runs `npm run electron:dist:windows`; native Windows workflows are separate qualification/manual paths | Switch the normal release producer and updater ownership only after native installed replacement and every required public action are verified |
+| Linux release | The public Linux AppImage job still runs `electron:dist:linux` and publishes the Electron updater feed; native Debian is a separate Rust release role | Replace the remaining public Electron AppImage role without colliding with its updater metadata, then remove the legacy producer and feed only after compatibility is verified |
+| macOS release | The ordinary macOS release job builds Rust/Tauri DMGs for both architectures; its native bundle still stages the Node runtime and `rel-ai-mcp-http.js` service | Keep the Rust desktop owner, then transfer the bundled service responsibilities to `relai-mcp` before deleting Node service resources and Electron compatibility paths |
+
+**This ledger update deletes no runtime owner, fallback, test, configuration, or
+dependency.** A docs-only scoreboard change is not a production route switch.
+Those deletions belong in the corresponding action commit and must be listed
+with their installed verification receipt.
+
 ## Reproduce and update
 
 Regenerate the committed report and run its checks from the repository root:
