@@ -1,5 +1,6 @@
 //! Synchronous wasm32 bridge for authorized Work History display fields.
 //! A frame is one row: `[length, UTF-16 units...]` repeated in receipt order.
+//! Also classifies scalar observations from existing read-only Exec receipts.
 //! No cursor, workspace, record, process, or system capability enters the ABI.
 
 #![cfg(any(test, target_arch = "wasm32"))]
@@ -140,6 +141,12 @@ mod wasm {
     #[unsafe(no_mangle)]
     pub extern "C" fn output_ptr() -> u32 {
         (&raw mut OUTPUT).cast::<u16>() as u32
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn exec_receipt(exit_code: f64, observed: u32) -> i32 {
+        relai_process_records::exec_receipt::project(exit_code, observed)
+            .map_or(-1, |receipt| receipt.word() as i32)
     }
 
     #[unsafe(no_mangle)]

@@ -89,6 +89,7 @@ fs.writeFileSync(path.join(workspace, 'scripts', 'emit.js'), [
   "process.stderr.write('warning-stream');"
 ].join('\n'));
 fs.writeFileSync(path.join(workspace, 'scripts', 'fail.js'), "process.stderr.write('expected failure'); process.exit(7);\n");
+fs.writeFileSync(path.join(workspace, 'scripts', 'syntax-error.js'), 'const incomplete = ;\n');
 fs.writeFileSync(path.join(workspace, 'scripts', 'large.js'), "process.stdout.write('x'.repeat(20000));\n");
 fs.writeFileSync(path.join(workspace, 'scripts', 'hang.js'), "if (process.argv[2]) require('node:fs').writeFileSync(process.argv[2], 'ready'); setInterval(() => {}, 1000);\n");
 fs.writeFileSync(path.join(workspace, 'scripts', 'delay.js'), "setTimeout(() => process.exit(0), 250);\n");
@@ -336,6 +337,16 @@ try {
     'safe inspection remains in the read lane regardless of hints');
   const directReadOnly = await execCall({ executable: process.execPath, argv: ['--version'] });
   assert.equal(directReadOnly.commandSucceeded, true);
+  assert.equal(directReadOnly.mutationTracking,'declared-read-only');
+  assert.deepEqual([directReadOnly.executed,directReadOnly.timedOut,directReadOnly.queueTimedOut,directReadOnly.cancelled],
+    [true,false,false,false]);
+  const syntaxFailure = await execCall({executable:process.execPath,argv:['--check','scripts/syntax-error.js']});
+  assert.equal(syntaxFailure.mutationTracking,'declared-read-only');
+  assert.deepEqual([syntaxFailure.ok,syntaxFailure.executed,syntaxFailure.commandSucceeded,syntaxFailure.exitCode],
+    [true,true,false,1]);
+  assert.match(syntaxFailure.stderr,/SyntaxError/);
+  assert.equal(fs.readFileSync(path.join(workspace,'scripts','syntax-error.js'),'utf8'),'const incomplete = ;\n');
+
 
   const directNpm = await execCall({ executable: 'npm', argv: ['--version'] });
   assert.equal(directNpm.commandSucceeded, true, 'direct npm mode must work without relying on Windows .cmd execution');

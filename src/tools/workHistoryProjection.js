@@ -30,7 +30,7 @@ function loadProjection() {
     const module = new WebAssembly.Module(bytes);
     check(WebAssembly.Module.imports(module).length === 0);
     const api = new WebAssembly.Instance(module).exports;
-    const functions = new Map([['abi_version',0],['input_ptr',0],['output_ptr',0],['project',2],['recovery_step',2]]);
+    const functions = new Map([['abi_version',0],['input_ptr',0],['output_ptr',0],['project',2],['recovery_step',2],['exec_receipt',2]]);
     // The pinned Rust linker also emits two immutable i32 boundary globals.
     const globals = ['__data_end','__heap_base'];
     const names = new Set(['memory', ...functions.keys(), ...globals]);
@@ -107,4 +107,21 @@ function recoveryProjector() {
   };
 }
 
-export { historyProjector, recoveryProjector };
+// Called only after the ordinary read-only process result is observed. An
+// unavailable projector is not a spawn failure and must not invite a rerun.
+function projectReadOnlyExecReceipt(result) {
+  try {
+    const { api } = loadProjection();
+    const exitCode = typeof result.exitCode === 'number' ? result.exitCode : NaN;
+    const observations = (result.executed === true ? 1 : 0) | (result.timedOut === true ? 2 : 0)
+      | (result.cancelled === true ? 4 : 0) | (result.queueTimedOut === true ? 8 : 0);
+    const receipt = api.exec_receipt(exitCode, observations);
+    check(Number.isInteger(receipt) && receipt >= 0 && receipt < 32);
+    return {
+      executed:Boolean(receipt & 1), timedOut:Boolean(receipt & 2), cancelled:Boolean(receipt & 4),
+      queueTimedOut:Boolean(receipt & 8), commandSucceeded:Boolean(receipt & 16)
+    };
+  } catch { return null; }
+}
+
+export { historyProjector, recoveryProjector, projectReadOnlyExecReceipt };

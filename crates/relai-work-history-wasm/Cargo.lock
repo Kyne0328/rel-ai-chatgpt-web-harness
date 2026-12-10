@@ -33,6 +33,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "relai-process-records"
+version = "0.1.0"
+
+[[package]]
 name = "relai-work-history"
 version = "0.1.0"
 
@@ -40,6 +44,7 @@ version = "0.1.0"
 name = "relai-work-history-wasm"
 version = "0.1.0"
 dependencies = [
+ "relai-process-records",
  "relai-work-history",
  "relai-work-summary",
 ]

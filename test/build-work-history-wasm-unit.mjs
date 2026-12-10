@@ -19,6 +19,11 @@ try {
   assert.deepEqual(receipt, { assetPath:WORK_HISTORY_WASM_PATH, abiVersion:1,
     sha256:createHash('sha256').update(bytes).digest('hex'), size:bytes.length });
   assert.deepEqual(verifyWorkHistoryWasm(bytes), receipt);
+  const execReceipt = new WebAssembly.Instance(new WebAssembly.Module(bytes)).exports.exec_receipt;
+  for (const [exitCode, observed, expected] of [[0,1,17],[1,1,1],[0,5,5],[0,7,3],[NaN,8,8],[0,16,-1]]) {
+    assert.equal(execReceipt(exitCode,observed),expected);
+  }
+
   assert.deepEqual(buildWorkHistoryWasm(options), receipt);
   assert.equal(fs.readdirSync(path.dirname(file)).length, 1);
   assert.throws(() => verifyWorkHistoryWasm(Buffer.alloc(MAX_WORK_HISTORY_WASM_BYTES + 1)), /module size/);

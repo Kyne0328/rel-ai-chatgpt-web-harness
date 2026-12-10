@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import { runProcess } from '../process.js';
 import { readGitObservation } from '../repo/gitObservation.js';
 import { executionOutcome } from '../executionOutcome.js';
+import { projectReadOnlyExecReceipt } from '../tools/workHistoryProjection.js';
 
 import { getCurrentTaskAbortSignal } from '../toolActivity.js';
 import { combineAbortSignals, isTimeoutAbort } from '../abortSignals.js';
@@ -391,17 +392,20 @@ async function relaiExec(workspace, config, args = {}, context = {}) {
   }
   if (changed.truncated) mutationUnknown = true;
   // Optional accounting expiry must never change the physical command outcome.
-  const deadlineTimedOut = result.timedOut === true;
-  const timedOut = result.timedOut === true || deadlineTimedOut;
-  const cancelled = result.cancelled === true && !deadlineTimedOut;
-  const commandSucceeded = result.exitCode === 0 && !timedOut && !cancelled;
+  const receipt = !trackMutation && !context.isolatedExecution
+    ? projectReadOnlyExecReceipt(result)
+    : existingTrackedExecReceipt(result);
+  const physicalFacts = executionOutcome(result);
+  // No alternate success classifier after the eligible Rust handoff. Preserve
+  // the independently observed host evidence without inferring a result or
+  // relabeling this as a spawn failure that could encourage a second run.
+  if (!receipt) delete physicalFacts.commandSucceeded;
   const changedSet = new Set(changed.files);
   const ephemeralChangedFiles = ephemeralPaths.filter(file => changedSet.has(file));
   return {
-    ok: true,
-    ...executionOutcome(result),
-    executed: result.executed === true,
-    commandSucceeded,
+    ok: Boolean(receipt),
+    ...physicalFacts,
+    ...(receipt || {}),
     workspace: workspace.alias,
     command: commandSummary,
     commandSummary,
@@ -409,10 +413,11 @@ async function relaiExec(workspace, config, args = {}, context = {}) {
     shell: executionLabel,
     stdout: result.stdout || '',
     stderr: result.stderr || '',
-    timedOut,
-    queueTimedOut: result.queueTimedOut === true,
-    cancelled,
-    ...(deadlineTimedOut
+    ...(!receipt ? {
+      errorCode: 'EXEC_RECEIPT_UNAVAILABLE',
+      error: 'The read-only command outcome could not be classified. The observed execution, exit and output details are preserved. Do not rerun solely to obtain a receipt.',
+      retryable: false
+    } : receipt.timedOut
       ? { error: `Timed out after ${Number(args.timeoutMs)}ms` }
       : {}),
     ...(Object.keys(requestedEnv).length ? { environmentKeys: Object.keys(requestedEnv).sort((left, right) => left.localeCompare(right)) } : {}),
@@ -423,6 +428,19 @@ async function relaiExec(workspace, config, args = {}, context = {}) {
     ...(context.isolatedExecution ? { sourceSnapshotOnly: true, currentWorkspaceValidated: false } : {}),
     ...(trackMutation ? { mutationTrackingDetails } : {}),
     ...(mutationUnknown ? { mutationUnknown: true } : {})
+  };
+}
+
+// Tracked and isolated process receipts are outside the read-only cut.
+function existingTrackedExecReceipt(result) {
+  const timedOut = result.timedOut === true;
+  const cancelled = result.cancelled === true && !timedOut;
+  return {
+    executed: result.executed === true,
+    timedOut,
+    cancelled,
+    queueTimedOut: result.queueTimedOut === true,
+    commandSucceeded: result.exitCode === 0 && !timedOut && !cancelled
   };
 }
 

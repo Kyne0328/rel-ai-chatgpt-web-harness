@@ -61,7 +61,7 @@ const WORK_HISTORY = {
   label:'Work History WASM', crate:'relai-work-history-wasm', assetPath:WORK_HISTORY_WASM_PATH,
   maxBytes:MAX_WORK_HISTORY_WASM_BYTES, maxMemory:2 * 1024 * 1024,
   buffers:{ input_ptr:[2048 * 2, 2], output_ptr:[2048 * 2, 2] },
-  functions:{ abi_version:0, input_ptr:0, output_ptr:0, project:2, recovery_step:2 }
+  functions:{ abi_version:0, input_ptr:0, output_ptr:0, project:2, recovery_step:2, exec_receipt:2 }
 };
 const REVIEW = {
   label:'Git Review WASM', crate:'relai-review-presentation-wasm', assetPath:WORK_REVIEW_WASM_PATH,

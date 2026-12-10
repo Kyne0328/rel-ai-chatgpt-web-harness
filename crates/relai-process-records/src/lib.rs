@@ -12,6 +12,7 @@ extern crate alloc;
 extern crate std;
 
 mod evidence;
+pub mod exec_receipt;
 mod process_list_projection;
 mod process_roster_lifecycle;
 mod stock_list;

@@ -9,6 +9,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
+relai-process-records = { path = "../relai-process-records" }
 relai-work-history = { path = "../relai-work-history" }
 relai-work-summary = { path = "../relai-work-summary" }
 
