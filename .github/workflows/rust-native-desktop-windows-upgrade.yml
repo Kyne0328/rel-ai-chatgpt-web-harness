@@ -134,6 +134,16 @@ jobs:
             $currentStock.CurrentStockInventory = $current
           }
           & scripts/verify-installed-native-desktop-windows.ps1 -Mode Package -ReleaseInput -Binary $desktop -McpBinary $mcp -Work $work -MigrationHelper $helper -MigrationInventory $inventory @currentStock
+      - name: Fresh install and uninstall the exact stock-identity migration installer
+        if: matrix.stock_tag == '1.3.0'
+        shell: powershell
+        timeout-minutes: 10
+        run: |
+          $target = Join-Path $env:RUNNER_TEMP 'relai-upgrade-target'
+          $desktop = Join-Path $target 'release/relai-desktop.exe'
+          $mcp = Join-Path $target 'x86_64-pc-windows-msvc/release/relai-mcp.exe'
+          $work = Join-Path $env:RUNNER_TEMP 'relai-windows-upgrade-proof'
+          & scripts/verify-installed-native-desktop-windows.ps1 -Mode InstalledSmoke -ReleaseInput -Binary $desktop -McpBinary $mcp -Work $work
       - name: Upgrade the real stock install and launch the exact versioned replacement
         shell: powershell
         timeout-minutes: 12

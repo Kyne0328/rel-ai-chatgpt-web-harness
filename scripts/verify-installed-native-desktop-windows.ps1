@@ -13,9 +13,10 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $upgrade = $Mode -eq 'InstalledUpgrade'
+$releaseFresh = $ReleaseInput -and $Mode -eq 'InstalledSmoke'
+$currentLifecycle = $releaseFresh -or ($StockReleaseTag -ceq '1.3.0')
 $migration = [bool]($MigrationHelper -and $MigrationInventory)
 if (($upgrade -and -not $ReleaseInput) -or
-    ($ReleaseInput -and $Mode -notin @('Package', 'InstalledUpgrade')) -or
     (($MigrationHelper -or $MigrationInventory) -and (-not $migration -or -not $ReleaseInput -or $Mode -ne 'Package'))) {
     throw 'Only the stock-identity Windows package may carry a migration helper and inventory.'
 }
@@ -50,6 +51,35 @@ $servicePort = 3333
 
 function Get-Sha([string] $Path) {
     (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+
+function Get-VerifiedNativeUninstaller([string] $Install, [string] $Name, [string] $ExpectedSha) {
+    $directory = Get-Item -LiteralPath $Install -Force
+    if (-not $directory.PSIsContainer -or ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'The verified native installation must be a real directory.'
+    }
+    $uninstaller = Get-Item -LiteralPath (Join-Path $directory.FullName $Name) -Force
+    if ($uninstaller.PSIsContainer -or ($uninstaller.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        (Get-Sha $uninstaller.FullName) -cne $ExpectedSha) {
+        throw 'The installed native uninstaller differs from the compiled, verified package payload.'
+    }
+    $uninstaller.FullName
+}
+
+function Assert-FreshReleaseProof([string] $Path, [Collections.IDictionary] $Expected) {
+    $item = Get-Item -LiteralPath $Path -Force
+    if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        $item.Length -le 0 -or $item.Length -gt 4096) {
+        throw 'The fresh native lifecycle proof must be a small regular file.'
+    }
+    # Both commands on this runner use the same ordered, write-once receipt.
+    # Compare its exact serialization, including every binding and field type.
+    $encoding = [Text.UTF8Encoding]::new($false, $true)
+    $expectedText = ($Expected | ConvertTo-Json -Compress) + [Environment]::NewLine
+    if ($item.Length -ne $encoding.GetByteCount($expectedText) -or
+        $encoding.GetString([IO.File]::ReadAllBytes($item.FullName)) -cne $expectedText) {
+        throw 'The fresh native lifecycle proof is not bound to this installer and workflow run.'
+    }
 }
 
 function Assert-CleanX64Binary([string] $Path) {
@@ -97,7 +127,7 @@ function Invoke-InstallerProcess([string] $File, [int] $ExpectedExit = 0, [strin
     $options.UseShellExecute = $false
     $proc = [Diagnostics.Process]::Start($options)
     try {
-        if (-not $proc.WaitForExit($(if ($upgrade) { 180000 } else { 45000 }))) { throw 'Installer process timed out.' }
+        if (-not $proc.WaitForExit($(if ($upgrade -or $releaseFresh) { 180000 } else { 45000 }))) { throw 'Installer process timed out.' }
         if ($proc.ExitCode -ne $ExpectedExit) {
             throw "Installer or uninstaller exited $($proc.ExitCode); expected $ExpectedExit."
         }
@@ -125,7 +155,7 @@ function Assert-UninstallerRefusesJunction([string] $Install, [string] $Fixture,
     [IO.File]::WriteAllText($sentinel, 'synthetic outside payload must survive')
     $hash = Get-Sha $sentinel
     $protected = @(
-        'relai-desktop.exe',
+        $mainExecutable,
         'mcp\relai-mcp.exe',
         'resources\node-runtime\node.exe',
         'resources\bin\rel-ai-mcp-http.js'
@@ -145,7 +175,10 @@ function Assert-UninstallerRefusesJunction([string] $Install, [string] $Fixture,
         }
         # NSIS _?= is deliberately last and unquoted. The direct process
         # exposes .onInit's refusal rather than the normal relaunch stub.
-        Invoke-InstallerProcess (Join-Path $Install 'Uninstall.exe') 7 ('/S _?=' + $Install)
+        $nativeUninstaller = if ($releaseFresh) {
+            Get-VerifiedNativeUninstaller $Install $uninstallExecutable $uninstallerHash
+        } else { Join-Path $Install $uninstallExecutable }
+        Invoke-InstallerProcess $nativeUninstaller 7 ('/S _?=' + $Install)
         foreach ($relativeFile in $protectedHashes.Keys) {
             $insideMoved = $relativeFile -eq $Relative -or
                 ([string]$relativeFile).StartsWith($Relative + '\', [StringComparison]::OrdinalIgnoreCase)
@@ -378,7 +411,7 @@ function Assert-InstalledNativeService([int] $ParentId, [string] $NodePath, [str
     if ($health.Status -ne 200 -or $healthJson.auth -ne 'bearer') {
         throw 'The app-owned installed service did not report bearer-authenticated health.'
     }
-    if ($StockReleaseTag -ceq '1.3.0' -and $healthJson.version -cne $version) {
+    if ($currentLifecycle -and $healthJson.version -cne $version) {
         throw 'The installed app-owned HTTP runtime did not report the exact newer source version.'
     }
     $discovery = @{
@@ -540,7 +573,7 @@ if ($ReleaseInput) {
 }
 
 $currentStockInventorySha = $null
-if ($CurrentStockInventory -or $StockReleaseTag -ceq '1.3.0') {
+if ($CurrentStockInventory -or $currentLifecycle) {
     if ([version]$version -le [version]'1.3.0') {
         throw 'A native replacement for published Electron 1.3.0 must have a strictly newer canonical version.'
     }
@@ -764,12 +797,12 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
     $env:RUNNER_OS -ne 'Windows') {
     throw 'Installed UI testing requires the disposable interactive hosted Windows runner.'
 }
-if ($upgrade) {
+if ($upgrade -or $releaseFresh) {
     $repo = 'Kyne0328/rel-ai-chatgpt-web-harness'
     $proofRef = "$repo/.github/workflows/rust-native-desktop-windows-upgrade.yml@refs/heads/rust-port"
     if ($env:GITHUB_REF -cne 'refs/heads/rust-port' -or $env:GITHUB_REPOSITORY -cne $repo -or
         $env:GITHUB_WORKFLOW_REF -cne $proofRef -or $env:GITHUB_EVENT_NAME -cnotin @('push', 'workflow_dispatch')) {
-        throw 'In-place upgrade proof requires its exact first-party disposable Windows workflow.'
+        throw 'Release-input installation proof requires its exact first-party disposable Windows workflow.'
     }
     $proof = Get-Item -LiteralPath (Join-Path $Work 'migration-archive-verified') -Force
     if ($proof.PSIsContainer -or ($proof.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
@@ -778,32 +811,73 @@ if ($upgrade) {
     $uninstallerHash = [IO.File]::ReadAllText($proof.FullName)
     if ($uninstallerHash -cnotmatch '^[0-9a-f]{64}$') { throw 'The migration archive proof is malformed.' }
 }
-if ($StockReleaseTag -ceq '1.3.0') {
+if ($currentLifecycle) {
     $proof = Get-Item -LiteralPath (Join-Path $Work 'migration-current-archive-verified') -Force
     if ($proof.PSIsContainer -or ($proof.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
         [IO.File]::ReadAllText($proof.FullName) -cne $currentStockInventorySha) {
         throw 'The tested release archive is not verified for current Electron 1.3.0.'
     }
 }
-$recorded = @(Get-Content -LiteralPath (Join-Path $Work 'sha256.txt'))
+if ($currentLifecycle) {
+    $archive = Get-Item -LiteralPath $installer -Force
+    if ($archive.PSIsContainer -or ($archive.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'The verified installer must be a regular file.'
+    }
+}
+$archiveReceipt = Get-Item -LiteralPath (Join-Path $Work 'sha256.txt') -Force
+if ($archiveReceipt.PSIsContainer -or ($archiveReceipt.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+    $archiveReceipt.Length -gt 4096) {
+    throw 'The verified archive digest receipt must be a small regular file.'
+}
+$recorded = @(Get-Content -LiteralPath $archiveReceipt.FullName)
 if ($recorded.Count -ne 3 -or $recorded[0] -ne (Get-Sha $Binary) -or
     $recorded[1] -ne (Get-Sha $McpBinary) -or $recorded[2] -ne (Get-Sha $installer)) {
     throw 'Installer or input executable changed after package verification.'
 }
+if ($currentLifecycle) {
+    if ($env:GITHUB_SHA -cnotmatch '^[0-9a-f]{40}$' -or $env:GITHUB_RUN_ID -cnotmatch '^[0-9]+$' -or
+        $env:GITHUB_RUN_ATTEMPT -cnotmatch '^[1-9][0-9]*$') {
+        throw 'The current native lifecycle proof requires an exact hosted commit, run and attempt.'
+    }
+    $freshProofPath = Join-Path $Work 'installed-fresh-proof.json'
+    $freshProof = [ordered]@{
+        schema = 'relai-windows-fresh-proof-v1'
+        sourceSha = $env:GITHUB_SHA
+        runId = $env:GITHUB_RUN_ID
+        runAttempt = $env:GITHUB_RUN_ATTEMPT
+        version = $version
+        installIdentity = $appConfig.identifier
+        installerSha256 = $recorded[2]
+        desktopSha256 = $recorded[0]
+        mcpSha256 = $recorded[1]
+        uninstallerSha256 = $uninstallerHash
+        invocation = '/S'
+        nativeUninstall = 'verified'
+    }
+    if ($releaseFresh) {
+        if (Test-Path -LiteralPath $freshProofPath) { throw 'The fresh native lifecycle proof must not exist yet.' }
+    } else {
+        Assert-FreshReleaseProof $freshProofPath $freshProof
+    }
+}
 Add-StagedResourceFiles $paths $resourceStage
 Assert-Evergreen
 $localAppData = [Environment]::GetFolderPath('LocalApplicationData')
-$install = if ($upgrade) { Join-Path $localAppData 'Programs\Rel.AI MCP' } else { Join-Path $localAppData $name }
-# Tauri's normal Windows composition resolves Known Folder LocalAppData
-# plus the actual app identifier. Only the throwaway hosted runner's
-# previously absent profile may be used, and the runner disposes of it.
-$webview = Join-Path $localAppData $appConfig.identifier
+$install = if ($ReleaseInput) { Join-Path $localAppData 'Programs\Rel.AI MCP' } else { Join-Path $localAppData $name }
+# The subsequent migration must still observe the normal default WebView path.
+$defaultWebview = Join-Path $localAppData $appConfig.identifier
 $link = Join-Path ([Environment]::GetFolderPath('Programs')) "$name.lnk"
+$desktopLink = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) "$name.lnk"
 $exactExe = Join-Path $install $mainExecutable
 $exactMcp = Join-Path $install 'mcp/relai-mcp.exe'
 $registrationBefore = Get-RegistrationState
-if ($upgrade -and (Test-Path -LiteralPath $compatKey)) { throw 'The stock compatibility registry key is not clean.' }
-foreach ($existing in @($install, $link, $key, $webview,
+if ($ReleaseInput -and (Test-Path -LiteralPath $compatKey)) { throw 'The stock compatibility registry key is not clean.' }
+if ($releaseFresh) {
+    foreach ($existing in @($desktopLink, "$install.native-stage", "$install.electron-backup")) {
+        if (Test-Path -LiteralPath $existing) { throw 'The runner already has stock-identity Windows package paths.' }
+    }
+}
+foreach ($existing in @($install, $link, $key, $defaultWebview,
     (Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'com.relai.mcp'),
     (Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'Rel.AI MCP'),
     (Join-Path ([Environment]::GetFolderPath('UserProfile')) '.rel-ai-mcp'))) {
@@ -820,6 +894,7 @@ foreach ($registry in @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninsta
 
 # Files and ACL changes below are restricted to one newly created synthetic fixture.
 $homeDir = Join-Path $Work ('profile-' + [Guid]::NewGuid().ToString('N'))
+$webview = if ($releaseFresh) { Join-Path $homeDir 'fresh-webview' } else { $defaultWebview }
 $state = Join-Path $homeDir 'state'
 $project = Join-Path $homeDir 'project'
 $config = Join-Path $state 'config.json'
@@ -1031,6 +1106,9 @@ $nativeInstallArguments = if ($upgrade) { '--updated /S' } else { '/S' }
 if ($upgrade -and $nativeInstallArguments -cne '--updated /S') {
     throw 'The stock migration must use the historical silent updater handoff.'
 }
+if ($ReleaseInput -and (Get-Sha $installer) -cne $recorded[2]) {
+    throw 'The installer bytes changed before the verified lifecycle launch.'
+}
 if ($upgrade) { Write-Host "RELAI_WINDOWS_UPGRADE_HANDOFF=$nativeInstallArguments" }
 Invoke-InstallerProcess $installer 0 $nativeInstallArguments
 $verificationFailure = $null
@@ -1064,7 +1142,7 @@ try {
             throw "Installed bytes did not match: $($entry.Key)."
         }
     }
-    if ($StockReleaseTag -ceq '1.3.0') {
+    if ($currentLifecycle) {
         Assert-ExecutableProductVersion $installer $version
         Assert-ExecutableProductVersion $exactExe $version
     }
@@ -1076,10 +1154,8 @@ try {
     }
     Write-Host "RELAI_WINDOWS_INSTALLED_NODE_RUNTIME=$((Get-Sha $exactNode))"
     Write-Host "RELAI_WINDOWS_INSTALLED_HTTP_ENTRY=$((Get-Sha $exactEntry))"
-    if ($upgrade) {
-        if ((Get-Sha (Join-Path $install $uninstallExecutable)) -cne $uninstallerHash) {
-            throw 'The installed native uninstaller differs from the compiled, verified package payload.'
-        }
+    if ($ReleaseInput) {
+        [void](Get-VerifiedNativeUninstaller $install $uninstallExecutable $uninstallerHash)
     }
     Assert-InstalledNodePty $exactNode (Join-Path $install 'resources')
     $shortcutMaker = New-Object -ComObject WScript.Shell
@@ -1091,6 +1167,16 @@ try {
     if ($registered.InstallLocation -ne $install -or $registered.DisplayVersion -ne $version) {
         throw 'Wrong isolated Windows installer registration.'
     }
+    if ($releaseFresh) {
+        $desktopShortcut = $shortcutMaker.CreateShortcut($desktopLink)
+        $compatRegistered = Get-ItemProperty -LiteralPath $compatKey
+        $quotedUninstaller = '"{0}"' -f (Join-Path $install $uninstallExecutable)
+        if (-not (Test-Path -LiteralPath $desktopLink -PathType Leaf) -or
+            $desktopShortcut.TargetPath -ine $exactExe -or $compatRegistered.InstallLocation -ine $install -or
+            $compatRegistered.ShortcutName -cne $name -or $registered.UninstallString -ine $quotedUninstaller) {
+            throw 'The fresh stock-identity package did not register its own shortcuts and native uninstaller.'
+        }
+    }
     Write-Host "RELAI_WINDOWS_INSTALLED_PAYLOAD_VERIFIED=$((Get-Sha $exactExe))"
     Write-Host "RELAI_WINDOWS_INSTALLED_MCP_PAYLOAD_VERIFIED=$((Get-Sha $exactMcp))"
     if ((Get-RegistrationState) -cne $registrationBefore) { throw 'Installation changed PATH.' }
@@ -1101,7 +1187,7 @@ try {
         $pwsh = Join-Path $env:ProgramFiles 'PowerShell/7/pwsh.exe'
         $mcpSmoke = Join-Path $PSScriptRoot 'verify-installed-native-mcp-windows.ps1'
         $releaseVersionCheck = @()
-        if ($StockReleaseTag -ceq '1.3.0') { $releaseVersionCheck = @('-ExpectedReleaseVersion', $version) }
+        if ($currentLifecycle) { $releaseVersionCheck = @('-ExpectedReleaseVersion', $version) }
         & $pwsh -NoLogo -NoProfile -NonInteractive -File $mcpSmoke -Exe $exactMcp -Config $config `
             -Directory $mcpCwd -GrantedFile $grantedFile -DecoyFile $decoyFile -WorkspaceAlias $workspaceAlias @releaseVersionCheck
         if ($LASTEXITCODE -ne 0) { throw "Installed MCP pipe check exited $LASTEXITCODE." }
@@ -1119,6 +1205,7 @@ try {
     }
     $launch.EnvironmentVariables['REL_AI_MCP_CONFIG'] = $config
     $launch.EnvironmentVariables['REL_AI_MCP_STATE_DIR'] = $state
+    if ($releaseFresh) { $launch.EnvironmentVariables['WEBVIEW2_USER_DATA_FOLDER'] = $webview }
     if (Test-Path -LiteralPath $webview) {
         throw 'Installed package created a WebView profile before the app was launched.'
     }
@@ -1164,9 +1251,13 @@ try {
             -not $browserProfile -or -not $browserProfile.PSIsContainer -or
             ($browserProfile.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
             @(Get-ChildItem -LiteralPath $browserData -Force).Count -eq 0) {
-            throw "The installed WebView2 did not populate the clean runner's default app profile (owned window observed: $observedWindow; missing labels: $($missing -join ', '))."
+            throw "The installed WebView2 did not populate the verified clean app profile (owned window observed: $observedWindow; missing labels: $($missing -join ', '))."
         }
-        Write-Host 'RELAI_WINDOWS_FRESH_DEFAULT_WEBVIEW_PROFILE_VERIFIED'
+        if ($releaseFresh) {
+            Write-Host 'RELAI_WINDOWS_FRESH_ISOLATED_WEBVIEW_PROFILE_VERIFIED'
+        } else {
+            Write-Host 'RELAI_WINDOWS_FRESH_DEFAULT_WEBVIEW_PROFILE_VERIFIED'
+        }
         if (-not $ready) {
             throw "The installed WebView2 profile exists, but UI Automation did not see the expected labels (owned window observed: $observedWindow; missing: $($missing -join ', '))."
         }
@@ -1206,6 +1297,7 @@ try {
         if ((Get-Sha $installer) -cne $recorded[2]) { throw 'The installer bytes changed during upgrade proof.' }
         if ($StockReleaseTag -ceq '1.3.0') {
             Write-Host "RELAI_WINDOWS_INSTALLED_NEWER_VERSION=$version installer=$($recorded[2]) desktop=$($recorded[0]) mcp=$($recorded[1]) exact-registration owned-http released-stdio"
+            Write-Host "RELAI_WINDOWS_SAME_INSTALLER_LIFECYCLE=sha256=$($recorded[2]) source=$env:GITHUB_SHA version=$version fresh-native-uninstall stock-1.3.0-migration"
         }
         Write-Host "RELAI_WINDOWS_IN_PLACE_UPGRADE=${StockReleaseTag}-to-native same-per-user-identity stock-electron-removed no-recovery-tree authorized-mcp profile-unchanged"
     }
@@ -1214,19 +1306,47 @@ try {
     $verificationFailure = $_
     Write-Warning "Installed candidate verification failed: $($_.Exception.Message)"
 } finally {
-    if (-not $upgrade) { Invoke-InstallerProcess (Join-Path $install $uninstallExecutable) }
+    if ($releaseFresh -and $null -eq $verificationFailure) {
+        # Never execute an unverified uninstaller to clean up a failed test.
+        # The disposable runner handles teardown on failure.
+        Invoke-InstallerProcess (Get-VerifiedNativeUninstaller $install $uninstallExecutable $uninstallerHash) 0 '/S'
+    } elseif (-not $ReleaseInput) {
+        Invoke-InstallerProcess (Join-Path $install $uninstallExecutable)
+    }
 }
 if ($upgrade) {
     # Keep the installed result in place for host teardown and diagnostics.
     if ($null -ne $verificationFailure) { throw $verificationFailure }
     return
 }
+if ($releaseFresh -and $null -ne $verificationFailure) { throw $verificationFailure }
+$removedPaths = @($install, $link, $key)
+if ($releaseFresh) { $removedPaths += @($desktopLink, $compatKey, "$install.native-stage", "$install.electron-backup") }
+# The NSIS launcher can exit before its uninstall child finishes. Wait for
+# all owned files and registration, not just the installation directory.
 $deadline = [Diagnostics.Stopwatch]::StartNew()
-while ((Test-Path -LiteralPath $install) -and $deadline.Elapsed.TotalSeconds -lt 15) { Start-Sleep -Milliseconds 200 }
-foreach ($removed in @($install, $link, $key)) {
-    if (Test-Path -LiteralPath $removed) { throw 'Candidate uninstaller left package-owned files or registration.' }
+while ($true) {
+    $remaining = @($removedPaths | Where-Object {
+        (Test-Path -LiteralPath $_) -or $null -ne (Get-Item -LiteralPath $_ -Force -ErrorAction SilentlyContinue)
+    })
+    if ($remaining.Count -eq 0) { break }
+    if ($deadline.Elapsed.TotalSeconds -ge 15) { throw 'Native uninstaller left package-owned files or registration.' }
+    Start-Sleep -Milliseconds 200
 }
 if ((Get-Sha $config) -ne $configHash) { throw 'Candidate uninstaller changed the synthetic configuration.' }
 if ((Get-RegistrationState) -cne $registrationBefore) { throw 'Uninstallation changed PATH.' }
-Write-Host 'RELAI_WINDOWS_CANDIDATE_UNINSTALL_VERIFIED'
 if ($null -ne $verificationFailure) { throw $verificationFailure }
+if ($releaseFresh) {
+    if ((Test-Path -LiteralPath $defaultWebview) -or (Get-Sha $envFile) -cne $envHash -or
+        (Test-Path -LiteralPath $connectionProfile) -or (Get-Sha $installer) -cne $recorded[2]) {
+        throw 'Fresh install or uninstall changed the isolated fixture or the verified installer bytes.'
+    }
+    $output = [IO.File]::Open($freshProofPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    try {
+        $bytes = [Text.UTF8Encoding]::new($false).GetBytes(($freshProof | ConvertTo-Json -Compress) + [Environment]::NewLine)
+        $output.Write($bytes, 0, $bytes.Length)
+    } finally { $output.Dispose() }
+    Write-Host "RELAI_WINDOWS_RELEASE_INPUT_FRESH_INSTALL_UNINSTALL_VERIFIED=$($recorded[2])"
+} else {
+    Write-Host 'RELAI_WINDOWS_CANDIDATE_UNINSTALL_VERIFIED'
+}
