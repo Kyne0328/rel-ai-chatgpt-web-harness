@@ -21,6 +21,38 @@ const expectedSkills = ['rel-ai-debugging', 'rel-ai-dev-process', 'rel-ai-invest
 fs.mkdirSync(packDir, { recursive: true });
 fs.mkdirSync(extractDir, { recursive: true });
 
+async function waitForValidationResult(client, id, workId, timeoutMs) {
+  const deadline = performance.now() + timeoutMs;
+  const first = await client.waitFor(id, timeoutMs);
+  const started = first.result?.structuredContent;
+  if (first.result?.isError !== false || started?.ok !== true || started.status !== 'running'
+    || started.validationStatus !== undefined || started.completedUnits !== undefined) return first;
+
+  assert.equal(started.work_id, workId, 'validation receipt must belong to this Work');
+  assert.match(started.operationId ?? '', /^fallback_[A-Za-z0-9_-]{20,160}$/);
+  for (let poll = 1; ; poll++) {
+    const remaining = Math.ceil(deadline - performance.now());
+    assert.ok(remaining > 0, 'Validation did not settle in the fixture budget.');
+    const resultId = `package-validation-${id}-result-${poll}`;
+    client.call(resultId, 'relai_work', {
+      action: 'result', work_id: started.work_id, operationId: started.operationId,
+      waitMs: Math.min(5000, remaining), maxResponseBytes: 524288
+    });
+    const reply = await client.waitFor(resultId, remaining);
+    const receipt = structuredContentOf(reply).backgroundOperation;
+    assert.equal(receipt?.operationId, started.operationId, 'Operation result must belong to this validation.');
+    assert.equal(receipt.work_id, started.work_id);
+    assert.equal(receipt.tool, 'relai_validate');
+    if (receipt.status === 'running') continue;
+
+    // Retained results store the original structuredContent and record MCP
+    // isError as completed/failed. Keep the terminal assertions shared.
+    assert.ok(['completed', 'failed'].includes(receipt.status), 'Expected a completed or failed validation operation.');
+    assert.ok(receipt.result && typeof receipt.result === 'object', 'Expected the retained validation result.');
+    return { result: { isError: receipt.status === 'failed', structuredContent: receipt.result } };
+  }
+}
+
 try {
   const sourceValidation = validatePlugin(root);
   assert.equal(sourceValidation.ok, true);
@@ -139,7 +171,7 @@ try {
       stopOnFailure: true,
       complete: false
     });
-    const validation = structuredContentOf(await client.waitFor(5, 45_000));
+    const validation = structuredContentOf(await waitForValidationResult(client, 5, started.work_id, 45_000));
     assert.equal(validation.ok, true, 'consolidated validation must receive work_id in the extracted artifact');
     assert.equal(validation.validationStatus, 'passed');
     assert.equal(validation.completedUnits, 1);
@@ -149,7 +181,7 @@ try {
       action:'checks',work_id:started.work_id,checks:[failValidation,'node -e "process.exit(0)"'],
       stopOnFailure:true,complete:false
     });
-    const failedResponse = await client.waitFor(42);
+    const failedResponse = await waitForValidationResult(client, 42, started.work_id, 30_000);
     const failedValidation = failedResponse.result?.structuredContent;
     assert.equal(failedResponse.result?.isError, true);
     assert.deepEqual([failedValidation?.ok,failedValidation?.validationStatus,failedValidation?.failedCheck,
