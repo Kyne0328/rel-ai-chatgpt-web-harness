@@ -292,18 +292,46 @@ test('global capacity spans principals and unsettled calls retain their lease af
   releases.forEach(resolve => resolve({ ok: true }));
   assert.ok((await Promise.all(runs)).every(result => result.ok));
 
-  let releasePending;
-  const unsettled = await isolated(`tools.relai_read({paths:['a']});`, async () => await new Promise(resolve => { releasePending = resolve; }));
-  assert.equal(unsettled.errorCode, 'COMPOSITION_UNAWAITED_CALLS');
-  assert.equal(unsettled.unsettledCalls, 1);
-  assert.equal(unsettled.calls[0].status, 'pending');
-  let releaseSecond, secondReady;
-  const secondStarted = new Promise(resolve => { secondReady = resolve; });
-  const second = isolated(`await tools.relai_read({paths:['a']});`, async () => await new Promise(resolve => { releaseSecond = resolve; secondReady(); }));
-  await secondStarted;
-  const stillBusy = await isolated('text(1);');
-  assert.equal(stillBusy.errorCode, 'COMPOSITION_BUSY');
-  releasePending({ ok: true }); releaseSecond({ ok: true });
+  let releasePending, releaseSecond, second;
+  try {
+    let notifyPendingStarted;
+    const pendingStarted = new Promise(resolve => { notifyPendingStarted = resolve; });
+    const unsettled = await isolated(`
+      void tools.relai_read({paths:['pending']});
+      await tools.relai_read({paths:['barrier']});
+    `, async (_name, { paths }) => {
+      // Let the Worker return only after the host dispatches the held call.
+      if (paths[0] === 'barrier') {
+        await pendingStarted;
+        return { ok: true };
+      }
+      assert.deepEqual(paths, ['pending']);
+      return await new Promise(resolve => {
+        releasePending = resolve;
+        notifyPendingStarted();
+      });
+    });
+    assert.equal(unsettled.errorCode, 'COMPOSITION_UNAWAITED_CALLS');
+    assert.equal(unsettled.unsettledCalls, 1);
+    assert.equal(unsettled.calls[0].status, 'pending');
+
+    let secondReady;
+    const secondStarted = new Promise(resolve => { secondReady = resolve; });
+    second = isolated(`await tools.relai_read({paths:['a']});`, async () => await new Promise(resolve => {
+      releaseSecond = resolve;
+      secondReady();
+    }));
+    await Promise.race([
+      secondStarted,
+      second.then(result => assert.fail(`Second run returned before dispatch: ${result.errorCode || 'no error code'}`)),
+    ]);
+    const stillBusy = await isolated('text(1);');
+    assert.equal(stillBusy.errorCode, 'COMPOSITION_BUSY');
+  } finally {
+    releasePending?.({ ok: true });
+    releaseSecond?.({ ok: true });
+    if (second) await Promise.allSettled([second]);
+  }
   assert.equal((await second).ok, true);
   assert.equal((await isolated('text(1);')).ok, true);
 });
