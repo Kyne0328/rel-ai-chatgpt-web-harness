@@ -28,19 +28,14 @@ async function checkHistory(rpc, foreignStatus, withoutWasm) {
     assert.match(b.work_id,uuid); titles.set(b.work_id,title);
   }
   assert.equal(titles.size,4);
-  // Begin first persists a work.begin audit event. Its final relai_work receipt
-  // is written asynchronously and moves the task in history's last-update order.
-  // Wait for these four writes before testing pagination on an unchanging set.
-  const deadline = performance.now() + 5000;
-  for (;;) {
-    const activity = await good(rpc,{...args,kind:'activity'});
-    const ready = new Set(activity.entries.filter(e => titles.has(e.work_id)
-      && e.tool === 'relai_work' && e.status === 'succeeded'
-      && e.summary === 'Started logical task “'+titles.get(e.work_id)+'”.').map(e => e.work_id));
-    if (ready.size === titles.size) break;
-    assert(performance.now() < deadline, `Only ${ready.size}/${titles.size} final Begin receipts reached history`);
-    await new Promise(resolve => setTimeout(resolve,20));
-  }
+  // Begin returns only after its final lifecycle receipt is committed. The
+  // history projection preserves work.begin across the tracker/audit merge;
+  // require all four final issuer receipts immediately before pagination.
+  const settled = await good(rpc,{...args,kind:'activity'});
+  const ready = new Set(settled.entries.filter(e => titles.has(e.work_id)
+    && e.workspace === workspace && e.tool === 'work.begin' && e.status === 'succeeded'
+    && e.summary === 'Started logical task “'+titles.get(e.work_id)+'”.').map(e => e.work_id));
+  assert.equal(ready.size,titles.size,`Only ${ready.size}/${titles.size} final Begin receipts reached history`);
   const full = await good(rpc,args);
   assert.equal(full.kind,'tasks'); assert.equal(full.workspace,workspace); assert.equal(full.hasMore,false);
   assert.deepEqual(new Set(full.tasks.map(row => row.work_id)),new Set(titles.keys()));
@@ -74,7 +69,7 @@ async function checkHistory(rpc, foreignStatus, withoutWasm) {
   assert.equal(activity.entries.length,1);
   const e = activity.entries[0];
   assert.match(e.eventId,uuid); assert(Number.isFinite(Date.parse(e.timestamp))); assert.match(e.cursor,/^[A-Za-z0-9_-]+$/);
-  assert.deepEqual(e,{eventId:e.eventId,operationId:e.eventId,work_id:id,workspace,timestamp:e.timestamp,tool:'relai_work',
+  assert.deepEqual(e,{eventId:e.eventId,operationId:e.eventId,work_id:id,workspace,timestamp:e.timestamp,tool:'work.begin',
     status:'succeeded',summary:'Started logical task “'+title+'”.',errorCode:'',cursor:e.cursor});
   const scoped = {...args,cursor:full.tasks[0].cursor};
   const denied = async (send, arg) => {
