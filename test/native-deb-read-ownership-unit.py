@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """No build/install/service: explicit DEB declaration and staged receipt tests."""
+import base64
 import copy
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from unittest import mock
 
@@ -66,6 +69,98 @@ class DebReadOwnership(unittest.TestCase):
 
     def apply(self, owner="rust", root=None):
         DECLARE(self.stage, root or self.resource_root, owner, self.binary, self.owner_receipt)
+
+    def test_candidate_workflow_selects_only_the_sealed_release_input(self):
+        workflow = (ROOT / '.github/workflows/rust-native-desktop-package.yml').read_text()
+
+        def package_commands(contents):
+            return [line.strip() for line in contents.replace("\\\n", " ").splitlines()
+                    if line.strip().startswith('/usr/bin/python3 scripts/package-native-desktop-linux.py ')]
+
+        commands = package_commands(workflow)
+        self.assertEqual(len(commands), 3)
+        selected = [command for command in commands if '--installed-read-owner' in command]
+        self.assertEqual(len(selected), 1)
+        self.assertIn('--release-input --installed-read-owner rust', selected[0])
+        self.assertTrue(selected[0].endswith('"$binary" "$mcp" "$release"'))
+        self.assertTrue(all('--installed-read-owner' not in command for command in commands[:2]))
+        self.assertIn("/usr/bin/python3 -B test/native-deb-read-ownership-unit.py", workflow)
+        for dependency in ('src/**', 'scripts/packaged-read-sidecar.mjs',
+                           'test/native-deb-read-ownership-unit.py'):
+            self.assertIn("      - '" + dependency + "'", workflow)
+        self.assertIn('scripts/verify-linux-native-deb-upgrade.py', workflow)
+        self.assertIn('scripts/smoke-installed-native-desktop-linux.py --release-input', workflow)
+        self.assertIn('sha256sum "$release" > "$release.sha256"', workflow)
+
+        match = re.search(r"(?ms)^          /usr/bin/python3 - \"\$inspect\" <<'PY'\n"
+                          r"(.*?)^          PY$", workflow)
+        self.assertIsNotNone(match, 'The extracted declaration must be a mandatory candidate gate.')
+        probe = textwrap.dedent(match.group(1))
+        archive = self.root / 'candidate-archive'
+        resources = archive / self.resource_root
+        (resources / MODULE).parent.mkdir(parents=True)
+
+        def observed():
+            (resources / MODULE).write_bytes(self.module.read_bytes())
+            (resources / 'relai-service-runtime.json').write_bytes(self.runtime.read_bytes())
+            return subprocess.run([sys.executable, '-B', '-c', probe, str(archive)], cwd=ROOT,
+                                  capture_output=True, text=True, check=False, timeout=15)
+
+        self.assertNotEqual(observed().returncode, 0, 'An unselected candidate must fail before installation.')
+        self.apply()
+        admitted = observed()
+        self.assertEqual(admitted.returncode, 0, admitted.stderr)
+        record = json.loads(self.runtime.read_bytes())
+        record['files'][0]['sha256'] = '0' * 64
+        self.runtime.write_text(json.dumps(record))
+        self.assertNotEqual(observed().returncode, 0, 'A selected but unsealed candidate must fail.')
+
+    def test_withheld_candidate_runs_on_push_only_for_the_two_release_input_lifecycles(self):
+        workflow = (ROOT / '.github/workflows/rust-native-desktop-package.yml').read_text()
+        guard = 'proof_args=()\n          if [[ "$GITHUB_EVENT_NAME" == push ]]; then\n' \
+                '            proof_args+=(--withheld-read-proof)\n          fi'
+        self.assertEqual(workflow.count('--withheld-read-proof'), 2)
+        self.assertEqual(workflow.count('"${proof_args[@]}"'), 2)
+        for name, call in (
+            ('Prove the stock Debian package upgrades in place before candidate installs',
+             'scripts/verify-linux-native-deb-upgrade.py "${proof_args[@]}"'),
+            ('Install and verify the exact native Debian release input on the disposable host',
+             'scripts/smoke-installed-native-desktop-linux.py --release-input "${proof_args[@]}"'),
+        ):
+            body = workflow.split('- name: ' + name + '\n', 1)[1].split('      - name: ', 1)[0]
+            self.assertLess(body.index(guard), body.index(call))
+        # Execute only argument selection, not the verifier, installer or observer.
+        for event, expected in (('push', '1:--withheld-read-proof'), ('workflow_dispatch', '0:')):
+            result = subprocess.run(['bash', '-eu', '-c',
+                guard + '\nprintf "%s:%s" "${#proof_args[@]}" "${proof_args[0]-}"'],
+                env=dict(os.environ, GITHUB_EVENT_NAME=event), capture_output=True, text=True, check=True, timeout=5)
+            self.assertEqual(result.stdout, expected)
+
+    def test_candidate_rechecks_built_mcp_and_fresh_archive_bytes(self):
+        workflow = (ROOT / '.github/workflows/rust-native-desktop-package.yml').read_text()
+        checks = [line.strip() for line in workflow.splitlines()
+                  if '| sha256sum --check --strict --status' in line]
+        self.assertEqual(len(checks), 2)
+        mcp = self.root / 'extract/usr/libexec/rel-ai-mcp-launcher/relai-mcp'
+        mcp.parent.mkdir(parents=True)
+        archive = self.root / 'candidate.deb'
+        for command, variable, file in zip(checks, ('NORMAL_MCP_SHA', 'RELEASE_INPUT_SHA256'),
+                                            (mcp, archive), strict=True):
+            with self.subTest(digest=variable):
+                original = b'bounded fixture for ' + variable.encode()
+                file.write_bytes(original)
+                env = dict(os.environ, inspect=str(self.root / 'extract'), release=str(archive))
+                env[variable] = hashlib.sha256(original).hexdigest()
+                def verify():
+                    return subprocess.run(['bash', '-euo', 'pipefail', '-c', command], env=env,
+                                          capture_output=True, check=False, timeout=5).returncode
+                self.assertEqual(verify(), 0)
+                file.write_bytes(bytes([original[0] ^ 1]) + original[1:])
+                self.assertNotEqual(verify(), 0)
+        fresh = workflow.split('name: Install and verify the exact native Debian release input', 1)[1]
+        self.assertLess(fresh.index(checks[1]), fresh.index('sudo apt-get install'))
+        self.assertIn('sudo apt-get install --yes --no-install-recommends "$release"', fresh)
+        self.assertIn('RELEASE_INPUT_SHA256=%s', workflow)
 
     def test_default_does_not_infer_from_owner_files(self):
         before = self.runtime.read_bytes()
@@ -298,6 +393,243 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("requires --release or --release-input", result.stderr)
         self.assertFalse((self.root / "absent.deb").exists())
+
+
+class RetainedDebRead(unittest.TestCase):
+    def test_only_a_real_producer_receipt_and_exact_scoped_cursor_pass(self):
+        alias, work, ref = SMOKE["PROJECT_ALIAS"], "fixture-work", "spill_" + "A" * 24
+        fixture = bytes(range(256)) * 12
+        expected = fixture[1000:2000]
+        producer = {"ok": True, "executed": True, "commandSucceeded": True, "exitCode": 0,
+                    "stdoutBytes": len(fixture), "stdoutTruncated": True, "stdoutOutputRef": ref}
+        item = {"type": "output", "outputRef": ref, "bytes": len(fixture), "byteOffset": 1000,
+                "returnedBytes": 1000, "nextOffset": 2000, "truncated": True, "encoding": "utf8", "invalidUtf8": True,
+                "content": expected.decode("utf-8", errors="replace"), "base64": base64.b64encode(expected).decode("ascii")}
+        def tool(name, arguments):
+            return {"name": name, "arguments": {"workspace": alias, **arguments}}
+        def exercise(produced, returned, workspace=alias):
+            call = mock.Mock(side_effect=[{"structuredContent": produced}, {"structuredContent": {
+                "ok": True, "workspace": workspace, "requestedCount": 1, "returnedCount": 1, "items": [returned]}}])
+            try:
+                SMOKE["prove_retained_deb_read"](call, tool, work, fixture)
+            finally:
+                self.assertEqual(call.call_args_list[0], mock.call(26, "tools/call", tool("relai_exec", {
+                    "work_id": work, "executable": "/usr/bin/cat", "argv": ["read-proof.bin"], "maxOutputBytes": 1000})))
+                if call.call_count > 1:
+                    self.assertEqual(call.call_args_list[1:], [mock.call(27, "tools/call", tool("relai_read", {
+                        "work_id": work, "outputRef": ref, "byteOffset": 1000, "maxBytes": 1000}), canonical=True)])
+            return call.call_count
+        self.assertEqual(exercise(producer, item), 2)
+        for field, wrong in (("stdoutOutputRef", "not-a-spill"), ("stdoutTruncated", False), ("commandSucceeded", False)):
+            with self.subTest(field=field), self.assertRaises(RuntimeError):
+                exercise({**producer, field: wrong}, item)
+        for field, wrong in (("outputRef", ref + "Z"), ("byteOffset", 0), ("nextOffset", 1999), ("truncated", False),
+                             ("base64", base64.b64encode(fixture[:1000]).decode("ascii")), ("content", "wrong")):
+            with self.subTest(field=field), self.assertRaises(RuntimeError):
+                exercise(producer, {**item, field: wrong})
+        with self.assertRaises(RuntimeError):
+            exercise(producer, item, workspace="another-project")
+
+
+class WithheldObserverTests(unittest.TestCase):
+    # These are guard/shape tests. No sudo, unshare, nsenter, mount, service
+    # launcher, or mutation of the installed filesystem is executed here.
+    root_row = b"21 1 8:1 / / rw - ext4 /dev/root rw\n"
+    mask_row = b"22 21 8:1 /mask /usr/libexec/rel-ai-mcp-launcher/relai-mcp rw - ext4 /dev/root rw\n"
+
+    def test_mount_table_only_accepts_private_expected_state(self):
+        check = SMOKE["private_mount_table"]
+        check(self.root_row)
+        check(self.root_row + self.mask_row, masked=True)
+        for payload, masked in [(self.mask_row, False), (self.root_row, True),
+                                (self.root_row + 2 * self.mask_row, True),
+                                (b"truncated", False), (b"x" * (4 * 1024 * 1024 + 1), False)]:
+            with self.assertRaises(RuntimeError):
+                check(payload, masked=masked)
+        for flag in (b"shared:3", b"master:9", b"propagate_from:10"):
+            with self.assertRaises(RuntimeError):
+                check(self.root_row.replace(b"rw -", b"rw " + flag + b" -"))
+
+    def test_only_explicit_github_hosted_push_can_enter(self):
+        guard = SMOKE["proof_ci_guard"]
+        repo, ref = "Kyne0328/rel-ai-chatgpt-web-harness", "refs/heads/rust-port"
+        env = {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted", "DISPLAY": ":99",
+               "DBUS_SESSION_BUS_ADDRESS": "unix:path=/stub", "GSETTINGS_BACKEND": "memory",
+               "GITHUB_REPOSITORY": repo, "GITHUB_REF": ref, "GITHUB_EVENT_NAME": "push",
+               "GITHUB_WORKFLOW_REF": f"{repo}/.github/workflows/rust-native-desktop-package.yml@{ref}"}
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(os, "geteuid", return_value=1001):
+            guard()
+            for key in env:
+                with mock.patch.dict(os.environ, {key: ""}), self.assertRaises(RuntimeError):
+                    guard()
+        body = SMOKE["withheld_deb_owner"]
+        command = mock.Mock(side_effect=AssertionError("unexpected command"))
+        for release, origin in ((False, "123"), (True, None)):
+            with mock.patch.dict(body.__wrapped__.__globals__, RELEASE_INPUT=release, WITHHELD_OBSERVER_ORIGIN=origin,
+                                 observer_mount_command=command), self.assertRaises(RuntimeError):
+                with body(2, (None, "hash")):
+                    self.fail("unselected observer entered")
+        command.assert_not_called()
+
+    def test_namespace_guard_rejects_sibling_stale_or_other_app(self):
+        guard = SMOKE["verify_withheld_observer"]
+        origin = "123:7:12:34:1001:1001"
+        namespaces = {123: (12, 34), "self": (12, 35), 125: (12, 35)}
+        def lookup(pid="self"):
+            return namespaces[pid]
+        ancestry = mock.Mock()
+        with mock.patch.dict(guard.__globals__, proof_ci_guard=lambda: None, require_observer_ancestry=ancestry,
+                             observer_namespace=lookup, observer_mount_table=lambda: self.root_row,
+                             process_identity=lambda _pid: (1, 7)), \
+             mock.patch.multiple(os, getuid=lambda: 1001, geteuid=lambda: 1001,
+                                 getgid=lambda: 1001, getegid=lambda: 1001):
+            self.assertEqual(guard(origin, [125]), Path("/proc/123/root/usr/libexec/rel-ai-mcp-launcher/relai-mcp"))
+            for invalid in (origin.replace(":7:", ":6:"), origin.replace(":34:", ":36:"),
+                            origin.replace("1001", "0"), "arbitrary"):
+                with self.assertRaises(RuntimeError):
+                    guard(invalid, [125])
+            for key, value in (("self", (12, 34)), (125, (12, 36))):
+                with mock.patch.dict(namespaces, {key: value}), self.assertRaises(RuntimeError):
+                    guard(origin, [125])
+            ancestry.side_effect = RuntimeError("outside PID is not our supervisor")
+            with self.assertRaises(RuntimeError):
+                guard(origin, [125])
+
+    def test_command_is_namespace_scoped_with_fixed_target(self):
+        command = SMOKE["observer_mount_command"]
+        target = str(SMOKE["CANONICAL_RELEASE_OWNER"])
+        with mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run:
+            command(Path("/inert/fixture"))
+            command()
+            prefix = ["/usr/bin/sudo", "-n", "--", "/usr/bin/nsenter", f"--mount=/proc/{os.getpid()}/ns/mnt", "--"]
+            self.assertEqual([c.args[0] for c in run.call_args_list], [
+                prefix + ["/usr/bin/mount", "--bind", "--", "/inert/fixture", target],
+                prefix + ["/usr/bin/umount", "--", target],
+            ])
+
+    def test_outside_witness_requires_ancestral_root_unshare_not_a_sibling(self):
+        ancestry = SMOKE["require_observer_ancestry"]
+        with tempfile.TemporaryDirectory(prefix="relai-mock-proc-") as tmp:
+            proc = Path(tmp)
+            for pid, arguments, owner in [(7, b"/usr/bin/unshare\x00--mount\x00--propagation\x00private\x00--fork\x00", 0),
+                                         (9, b"/usr/bin/python3\x00-I\x00fixture\x00", 1001)]:
+                process = proc / str(pid)
+                process.mkdir()
+                (process / "cmdline").write_bytes(arguments)
+                (process / "status").write_text(f"Name:\ttest\nUid:\t{owner}\t{owner}\t{owner}\t{owner}\n")
+            with mock.patch.dict(ancestry.__globals__, Path=lambda value: proc if value == "/proc" else Path(value),
+                                 process_identity=lambda pid: ({9: 7, 7: 3, 3: 1}[pid], 10)), \
+                 mock.patch.object(os, "getppid", return_value=9):
+                ancestry(3)
+                # The trace may read the mock outside PID while walking past
+                # it to look for the nonexistent wrong parent.
+                (proc / "3").mkdir()
+                (proc / "3/cmdline").write_bytes(b"outside\0")
+                with self.assertRaises(RuntimeError):
+                    ancestry(12)
+                with self.assertRaises(RuntimeError):
+                    ancestry(9)
+                (proc / "7/status").write_text("Uid:\t1001\t1001\t1001\t1001\n")
+                with self.assertRaises(RuntimeError):
+                    ancestry(3)
+                (proc / "7/status").write_text("Uid:\t0\t0\t0\t0\n")
+                (proc / "7/cmdline").write_bytes(b"/usr/bin/unshare\0--net\0")
+                with self.assertRaises(RuntimeError):
+                    ancestry(3)
+
+    def test_inert_mask_is_exact_non_executable_and_not_a_replaced_file(self):
+        check = SMOKE["require_masked_owner"]
+        with tempfile.TemporaryDirectory(prefix="relai-mock-owner-") as tmp:
+            inert, other = Path(tmp) / "inert", Path(tmp) / "other"
+            inert.touch(mode=0o000)
+            other.touch(mode=0o000)
+            with mock.patch.dict(check.__globals__, CANONICAL_RELEASE_OWNER=inert):
+                pin = inert.lstat()
+                check(pin)
+                with self.assertRaises(RuntimeError):
+                    check(other.lstat())
+                inert.chmod(0o700)
+                with self.assertRaises(RuntimeError):
+                    check(pin)
+
+    def test_private_mask_restores_on_request_error_or_ambiguous_timeout(self):
+        body = SMOKE["withheld_deb_owner"]
+        for case in ("success", "request-error", "timed-out-after-mount", "restore-fails"):
+            with self.subTest(case=case):
+                state = {"mask": False}
+                commands = []
+                def command(mask=None):
+                    commands.append("bind" if mask else "restore")
+                    if mask is None and case == "restore-fails":
+                        raise RuntimeError("cannot restore the exact owner")
+                    state["mask"] = mask is not None
+                    if mask is not None:
+                        self.assertEqual(mask.stat().st_mode & 0o777, 0)
+                        if case == "timed-out-after-mount":
+                            raise subprocess.TimeoutExpired("mock-only", 5)
+                def verify(_origin, _pids=(), *, masked=False):
+                    self.assertEqual(masked, state["mask"])
+                    return Path("/outside-fixed-owner")
+                def run():
+                    with body(13, (object(), "sha")):
+                        self.assertTrue(state["mask"])
+                        if case == "request-error":
+                            raise ValueError("refusal assertion did not pass")
+                inert_pin = mock.Mock()
+                with mock.patch.dict(body.__wrapped__.__globals__, RELEASE_INPUT=True, WITHHELD_OBSERVER_ORIGIN="fixture",
+                                     process_identity=lambda pid: (pid - 1, 10), verify_withheld_observer=verify,
+                                     require_masked_owner=inert_pin, same_owner_file=mock.Mock(),
+                                     observer_mount_command=command,
+                                     observer_mount_table=lambda: self.root_row + (self.mask_row if state["mask"] else b"")):
+                    if case == "success":
+                        run()
+                    else:
+                        error = {"request-error": ValueError, "timed-out-after-mount": subprocess.TimeoutExpired,
+                                 "restore-fails": RuntimeError}[case]
+                        with self.assertRaises(error):
+                            run()
+                self.assertEqual(commands, ["bind", "restore"])
+                self.assertEqual(state["mask"], case == "restore-fails")
+                self.assertGreaterEqual(inert_pin.call_count, 1)
+
+    def test_real_nested_contract_and_stable_work_fields(self):
+        refusal = SMOKE["require_withheld_reply"]
+        unavailable = {"ok": False, "errorCode": "NATIVE_ACTION_UNAVAILABLE", "error": SMOKE["NATIVE_UNAVAILABLE"]}
+        def tool(value):
+            return {"result": {"isError": True, "structuredContent": value,
+                               "content": [{"type": "text", "text": "refused"}]}}
+        refusal(tool(unavailable), "read")
+        refusal({"error": {"message": SMOKE["NATIVE_UNAVAILABLE"]}}, "resource")
+        for extra in ({"ok": True}, {"items": []}, {"resourceLink": {}}, {"errorCode": "LEGACY_READ_OWNER_REMOVED"}):
+            with self.assertRaises(RuntimeError):
+                refusal(tool({**unavailable, **extra}), "read")
+        with self.assertRaises(RuntimeError):
+            refusal({"result": {"contents": []}, "error": {"message": SMOKE["NATIVE_UNAVAILABLE"]}}, "resource")
+        nested = {"ok": False, "errorCode": "COMPOSITION_CHILD_FAILED", "calls": [
+            {"tool": "relai_read", "status": "failed", "ok": False, "errorCode": "NATIVE_ACTION_UNAVAILABLE"}],
+            "outputs": [{"type": "text", "text": json.dumps(unavailable)}]}
+        refusal(tool(nested), "compose")
+        with self.assertRaises(RuntimeError):
+            refusal(tool({**nested, "outputs": []}), "compose")
+        with self.assertRaises(RuntimeError):
+            refusal(tool({**nested, "outputs": [{"type": "text", "text": '{"ok":true}'}]}), "compose")
+        capture = SMOKE["compact_work_proof"]
+        plan = {"revision": 1, "steps": [{"id": "read", "status": "in_progress"}]}
+        value = {"ok": True, "work_id": "synthetic", "workspace": {"alias": SMOKE["PROJECT_ALIAS"]},
+                 "task": {"plan": plan, "status": "planning"}}
+        self.assertEqual(capture({"structuredContent": value}, "synthetic"), ("synthetic", "planning", plan))
+        projectless = {key: item for key, item in value.items() if key != "workspace"}
+        self.assertEqual(capture({"structuredContent": projectless}, "synthetic", expected_workspace=None),
+                         ("synthetic", "planning", plan))
+        with self.assertRaises(RuntimeError):
+            capture({"structuredContent": value}, "synthetic", expected_workspace=None)
+        with self.assertRaises(RuntimeError):
+            capture({"structuredContent": projectless}, "synthetic")
+        for change in ({"task": {}}, {"task": {"plan": {}, "status": "planning"}},
+                       {"work_id": "other"}, {"workspace": {"alias": "other"}},
+                       {"workspace": SMOKE["PROJECT_ALIAS"]}, {"workspace": None}, {"ok": False}):
+            with self.assertRaises(RuntimeError):
+                capture({"structuredContent": {**value, **change}}, "synthetic")
 
 
 if __name__ == "__main__":

@@ -3,6 +3,7 @@
 import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import ctypes
 import errno
 import hashlib
@@ -14,6 +15,7 @@ import re
 import select
 import secrets
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -23,6 +25,9 @@ BINARY = Path("/usr/bin/relai-desktop")
 LAUNCHER = Path("/usr/share/applications/com.relai.mcp.Native.desktop")
 PACKAGE = "relai-mcp-native-cutover"
 RELEASE_INPUT = False
+WITHHELD_OBSERVER_ORIGIN = None
+CANONICAL_RELEASE_OWNER = Path("/usr/libexec/rel-ai-mcp-launcher/relai-mcp")
+NATIVE_UNAVAILABLE = "The installed native action could not complete this request."
 SERVICE_ROOT = Path("/usr/libexec") / PACKAGE / "resources"
 SERVICE_NODE = SERVICE_ROOT / "node-runtime/node"
 SERVICE_ENTRY = SERVICE_ROOT / "bin/rel-ai-mcp-http.js"
@@ -71,6 +76,231 @@ def require_disposable_ci():
             and os.environ.get("DISPLAY") and os.environ.get("DBUS_SESSION_BUS_ADDRESS")
             and os.environ.get("GSETTINGS_BACKEND") == "memory",
             "This gate requires the disposable unprivileged hosted CI display and D-Bus session.")
+
+def observer_namespace(pid="self"):
+    info = Path(f"/proc/{pid}/ns/mnt").stat()
+    return info.st_dev, info.st_ino
+
+
+def private_mount_table(payload, *, masked=False):
+    require(0 < len(payload) <= 4 * 1024 * 1024, "The observer mount table is unavailable.")
+    targets = 0
+    for row in payload.splitlines():
+        fields = row.split()
+        require(b"-" in fields, "Malformed observer mount table.")
+        separator = fields.index(b"-")
+        require(separator >= 6 and len(fields) >= separator + 4,
+                "Malformed observer mount table.")
+        require(not any(value.startswith((b"shared:", b"master:", b"propagate_from:"))
+                        for value in fields[6:separator]),
+                "The observer mount namespace is not private.")
+        targets += fields[4] == os.fsencode(CANONICAL_RELEASE_OWNER)
+    require(targets == int(masked), "Unexpected mount at the canonical owner path.")
+
+
+def observer_mount_table():
+    with Path("/proc/self/mountinfo").open("rb") as source:
+        rows = source.read(4 * 1024 * 1024 + 1)
+    require(0 < len(rows) <= 4 * 1024 * 1024, "The observer mount table is unavailable.")
+    return rows
+
+
+def proof_ci_guard():
+    require_disposable_ci()
+    repo, ref = "Kyne0328/rel-ai-chatgpt-web-harness", "refs/heads/rust-port"
+    require(os.environ.get("GITHUB_REPOSITORY") == repo and os.environ.get("GITHUB_REF") == ref
+            and os.environ.get("GITHUB_EVENT_NAME") == "push"
+            and os.environ.get("GITHUB_WORKFLOW_REF") == f"{repo}/.github/workflows/rust-native-desktop-package.yml@{ref}",
+            "Canonical withholding is restricted to the first-party native DEB push job.")
+
+
+def require_observer_ancestry(outside):
+    # An arbitrary PID in a different namespace is NOT an outside witness.
+    # unshare --fork stays alive as the root parent of the unprivileged
+    # observer (or an ancestor of its explicitly delegated fresh smoke).
+    # Do not echo process arguments or accept name-only process identity.
+    parent = os.getppid()
+    saw_wrapper = False
+    for _ in range(32):
+        if parent == outside:
+            break
+        if parent < 2:
+            break
+        proc = Path("/proc") / str(parent)
+        with (proc / "cmdline").open("rb") as f:
+            prefix = f.read(80).split(b"\0")[:5]
+        if prefix == [b"/usr/bin/unshare", b"--mount", b"--propagation", b"private", b"--fork"]:
+            with (proc / "status").open("rb") as f:
+                saw_wrapper |= bool(re.search(rb"(?m)^Uid:\s+0\s+0\s+0\s+0$", f.read(64 * 1024)))
+        parent = process_identity(parent)[0]
+    require(parent == outside and saw_wrapper, "The private observer was not created by its outside custodian.")
+
+
+def verify_withheld_observer(origin, owned_pids=(), *, masked=False):
+    proof_ci_guard()
+    require(isinstance(origin, str) and re.fullmatch(r"[0-9]+(?::[0-9]+){5}", origin),
+            "Missing outside observer custody.")
+    pid, started, device, inode, uid, gid = map(int, origin.split(":"))
+    require(pid > 1 and started > 0 and inode > 0 and uid == os.getuid() == os.geteuid() > 0
+            and gid == os.getgid() == os.getegid() > 0,
+            "Observer credentials differ from the unprivileged CI runner.")
+    require(process_identity(pid)[1] == started and observer_namespace(pid) == (device, inode),
+            "The outside observer identity changed.")
+    require_observer_ancestry(pid)
+    inside = observer_namespace()
+    require(inside != (device, inode) and all(observer_namespace(item) == inside for item in owned_pids),
+            "Read withholding requires the same app in a separate observer mount namespace.")
+    private_mount_table(observer_mount_table(), masked=masked)
+    return Path(f"/proc/{pid}/root") / CANONICAL_RELEASE_OWNER.relative_to("/")
+
+
+def isolate_deb_observer(entry, arguments):
+    """Opt-in CI re-exec; never run by default or from the product launcher."""
+    proof_ci_guard()
+    entry = Path(entry).resolve(strict=True)
+    require(entry.parent == Path(__file__).resolve().parent and entry.name in {
+        "smoke-installed-native-desktop-linux.py", "verify-linux-native-deb-upgrade.py"},
+        "Unexpected DEB observer entrypoint.")
+    require("--withheld-read-proof" in arguments and "--withheld-observer-origin" not in arguments,
+            "Expected one outside observer entry.")
+    origin = ":".join(map(str, (os.getpid(), process_identity(os.getpid())[1],
+                               *observer_namespace(), os.getuid(), os.getgid())))
+    # No product selection/debug/auth variable or saved bearer enters this
+    # harness command. setpriv restores the ordinary runner before Python.
+    allowed = ("HOME", "TMPDIR", "PATH", "DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS",
+               "GSETTINGS_BACKEND", "LC_ALL", "GITHUB_ACTIONS", "RUNNER_ENVIRONMENT", "RUNNER_OS",
+               "GITHUB_REPOSITORY", "GITHUB_REF", "GITHUB_EVENT_NAME", "GITHUB_WORKFLOW_REF",
+               "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "RUNNER_TEMP")
+    environment = [f"{key}={os.environ[key]}" for key in allowed if key in os.environ]
+    command = ["/usr/bin/sudo", "-n", "--", "/usr/bin/unshare", "--mount", "--propagation", "private", "--fork",
+               "/usr/bin/setpriv", f"--reuid={os.getuid()}", f"--regid={os.getgid()}", "--init-groups",
+               "--inh-caps=-all", "--ambient-caps=-all", "/usr/bin/env", "-i", *environment,
+               "/usr/bin/python3", "-I", str(entry), *arguments, "--withheld-observer-origin", origin]
+    return subprocess.run(command, stdin=subprocess.DEVNULL, check=False, timeout=1500).returncode
+
+
+def enable_withheld_observer(origin):
+    global WITHHELD_OBSERVER_ORIGIN
+    verify_withheld_observer(origin)
+    WITHHELD_OBSERVER_ORIGIN = origin
+
+
+def same_owner_file(file, pin, sha256):
+    info = file.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_nlink == 1
+            and not info.st_mode & 0o022 and info.st_mode & 0o111
+            and (info.st_dev, info.st_ino, info.st_size, info.st_mode) ==
+                (pin.st_dev, pin.st_ino, pin.st_size, pin.st_mode)
+            and digest(file) == sha256,
+            "The canonical owner identity differs from the exact positive proof.")
+
+
+def observer_mount_command(mask=None):
+    # Always bind/unbind the single fixed target in THIS verified
+    # observer's namespace; there is no target/command input on the CLI.
+    arguments = (["/usr/bin/mount", "--bind", "--", str(mask), str(CANONICAL_RELEASE_OWNER)]
+                 if mask is not None else ["/usr/bin/umount", "--", str(CANONICAL_RELEASE_OWNER)])
+    result = subprocess.run(["/usr/bin/sudo", "-n", "--", "/usr/bin/nsenter",
+                             f"--mount=/proc/{os.getpid()}/ns/mnt", "--", *arguments],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            timeout=5, check=False)
+    require(result.returncode == 0, "The private observer mount operation failed.")
+
+
+def require_masked_owner(pin):
+    current = CANONICAL_RELEASE_OWNER.lstat()
+    require((current.st_dev, current.st_ino) == (pin.st_dev, pin.st_ino)
+            and stat.S_ISREG(current.st_mode) and current.st_size == 0 and current.st_nlink == 1
+            and current.st_uid == os.geteuid() and not current.st_mode & 0o777,
+            "The namespace-local owner is not the pinned inert fixture.")
+
+
+@contextmanager
+def withheld_deb_owner(node_pid, owner):
+    """Mask one file only in the verified test namespace; no package writes."""
+    require(RELEASE_INPUT and WITHHELD_OBSERVER_ORIGIN is not None,
+            "Canonical withholding requires an explicitly isolated release-input observer.")
+    pin, sha256 = owner
+    node_identity = process_identity(node_pid)
+    desktop_pid = node_identity[0]
+    desktop_identity = process_identity(desktop_pid)
+    owned = (desktop_pid, node_pid)
+    outside = verify_withheld_observer(WITHHELD_OBSERVER_ORIGIN, owned)
+    same_owner_file(CANONICAL_RELEASE_OWNER, pin, sha256)
+    same_owner_file(outside, pin, sha256)
+    with tempfile.TemporaryDirectory(prefix="relai-deb-owner-mask-") as temporary:
+        mask = Path(temporary) / "unavailable"
+        mask.touch(mode=0o000, exist_ok=False)
+        masked_pin = mask.lstat()
+        attempted = False
+        try:
+            attempted = True
+            observer_mount_command(mask)
+            verify_withheld_observer(WITHHELD_OBSERVER_ORIGIN, owned, masked=True)
+            require_masked_owner(masked_pin)
+            same_owner_file(outside, pin, sha256)
+            require(process_identity(node_pid) == node_identity and process_identity(desktop_pid) == desktop_identity,
+                    "The app-owned service changed before the withheld requests.")
+            yield
+        finally:
+            if attempted:
+                # A failed/timed-out mount may still have taken effect. Inspect
+                # the current private namespace, never guess from exit status.
+                payload = observer_mount_table()
+                target_rows = [row for row in payload.splitlines()
+                               if len(row.split()) > 4 and row.split()[4] == os.fsencode(CANONICAL_RELEASE_OWNER)]
+                if target_rows:
+                    # A dead app is a failed proof, not a reason to abandon
+                    # restoration of the mount we can independently identify.
+                    verify_withheld_observer(WITHHELD_OBSERVER_ORIGIN, masked=True)
+                    require_masked_owner(masked_pin)
+                    observer_mount_command()
+                verify_withheld_observer(WITHHELD_OBSERVER_ORIGIN)
+                same_owner_file(CANONICAL_RELEASE_OWNER, pin, sha256)
+                same_owner_file(outside, pin, sha256)
+                require(process_identity(node_pid) == node_identity and process_identity(desktop_pid) == desktop_identity,
+                        "The app-owned service changed during the withheld requests.")
+
+
+def require_withheld_reply(reply, kind):
+    require(kind in ("read", "compose", "resource"), "Unknown withheld proof shape.")
+    if kind == "resource":
+        require("result" not in reply and reply.get("error", {}).get("message") == NATIVE_UNAVAILABLE,
+                "Withheld artifact redemption did not fail at the canonical owner.")
+        return
+    result = reply.get("result", {})
+    value = result.get("structuredContent", {})
+    require("error" not in reply and result.get("isError") is True and value.get("ok") is False
+            and all(item.get("type") == "text" for item in result.get("content", [])),
+            "Withheld Read returned a successful body or resource.")
+    if kind == "compose":
+        calls, outputs = value.get("calls", []), value.get("outputs", [])
+        require(value.get("errorCode") == "COMPOSITION_CHILD_FAILED" and len(calls) == len(outputs) == 1
+                and calls[0].get("tool") == "relai_read" and calls[0].get("ok") is False
+                and calls[0].get("status") == "failed" and calls[0].get("errorCode") == "NATIVE_ACTION_UNAVAILABLE"
+                and outputs[0].get("type") == "text", "Compose did not retain the native Read refusal.")
+        value = json.loads(outputs[0]["text"])
+    require(value.get("ok") is False and value.get("errorCode") == "NATIVE_ACTION_UNAVAILABLE"
+            and value.get("error") == NATIVE_UNAVAILABLE
+            and not any(key in value for key in ("items", "contents", "blob", "resourceLink", "resourceUri")),
+            "Withheld Read used the wrong owner or returned data.")
+
+
+def compact_work_proof(result, work, *, expected_workspace=PROJECT_ALIAS):
+    # Public compact status puts plan and status inside task, not at the
+    # envelope level. Do not let two missing values compare as evidence.
+    value = result.get("structuredContent", {})
+    task = value.get("task", {})
+    plan = task.get("plan", {})
+    scope_matches = ("workspace" not in value if expected_workspace is None
+                     else value.get("workspace") == {"alias": expected_workspace})
+    require(value.get("ok") is True and value.get("work_id") == work and scope_matches
+            and isinstance(task.get("status"), str) and task["status"]
+            and type(plan.get("revision")) is int and plan["revision"] >= 1
+            and isinstance(plan.get("steps"), list) and len(plan["steps"]) == 1
+            and plan["steps"][0].get("id") == "read",
+            "The same authorized Work did not return its compact plan and status.")
+    return value["work_id"], task["status"], plan
 
 
 def become_subreaper():
@@ -341,6 +571,42 @@ def observe_owned_read_child(node_pid, pin, sha256, observed):
             continue  # Never infer a completed spawn from a vanished PID.
 
 
+def prove_retained_deb_read(call, tool, work, fixture):
+    # Reuse this disposable project's binary fixture; only the installed Exec
+    # may mint the reference. No spill directory, key or metadata is seeded.
+    size = 1000
+    produced = call(26, "tools/call", tool("relai_exec", {
+        "work_id": work, "executable": "/usr/bin/cat", "argv": ["read-proof.bin"], "maxOutputBytes": size,
+    })).get("structuredContent", {})
+    reference = produced.get("stdoutOutputRef")
+    require(produced.get("ok") is True and produced.get("executed") is True
+            and produced.get("commandSucceeded") is True and type(produced.get("exitCode")) is int
+            and produced["exitCode"] == 0 and produced.get("stdoutBytes") == len(fixture)
+            and produced.get("stdoutTruncated") is True and isinstance(reference, str)
+            and re.fullmatch(r"spill_[A-Za-z0-9_-]{20,80}", reference),
+            "The installed Exec did not create the expected retained stdout for this Work.")
+
+    # A non-zero cursor rules out simply returning the displayed prefix. The
+    # existing call observer fstats/hashes the direct child of this same service.
+    offset = size
+    value = call(27, "tools/call", tool("relai_read", {
+        "work_id": work, "outputRef": reference, "byteOffset": offset, "maxBytes": size,
+    }), canonical=True).get("structuredContent", {})
+    items = value.get("items", [])
+    require(value.get("ok") is True and value.get("workspace") == PROJECT_ALIAS
+            and value.get("requestedCount") == value.get("returnedCount") == len(items) == 1,
+            "The installed retained Read did not return a single output item for the configured workspace.")
+    item = items[0]
+    expected = fixture[offset:offset + size]
+    require(item.get("type") == "output" and item.get("outputRef") == reference
+            and item.get("bytes") == len(fixture) and item.get("byteOffset") == offset
+            and item.get("returnedBytes") == size and item.get("nextOffset") == offset + size
+            and item.get("truncated") is True and item.get("encoding") == "utf8" and item.get("invalidUtf8") is True
+            and item.get("base64") == base64.b64encode(expected).decode("ascii")
+            and item.get("content") == expected.decode("utf-8", errors="replace"),
+            "The canonical retained Read did not return the exact requested stdout byte window.")
+
+
 def prove_selected_deb_read(node_pid, token, project, owner):
     pin, sha256 = owner
     identity = process_identity(node_pid)
@@ -357,7 +623,7 @@ def prove_selected_deb_read(node_pid, token, project, owner):
     artifact = bytes(range(256)) * 576
     (project / "read-proof.bin").write_bytes(artifact)
 
-    def call(request_id, method, params, *, canonical=False, admitted=True):
+    def call(request_id, method, params, *, canonical=False, admitted=True, refusal=None):
         payload = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": {**params, "_meta": meta}}
         require(process_identity(node_pid) == identity, "The desktop-owned service changed before the request.")
         observed = {}
@@ -383,8 +649,15 @@ def prove_selected_deb_read(node_pid, token, project, owner):
             response = frames[0]
         reply = json.loads(response)
         label = params.get("name") if method == "tools/call" else method
-        require(status == 200 and reply.get("id") == request_id and "error" not in reply,
+        require(status == 200 and reply.get("id") == request_id,
                 f"The authenticated installed {label} request failed (HTTP {status}).")
+        if refusal is not None:
+            require_withheld_reply(reply, refusal)
+            framed = json.dumps(reply)
+            require(text.rstrip() not in framed and base64.b64encode(artifact[:48]).decode("ascii") not in framed,
+                    "The withheld failure included fixture bytes outside the expected result.")
+            return reply.get("result", {})
+        require("error" not in reply, f"The authenticated installed {label} request failed.")
         result = reply.get("result", {})
         require(isinstance(result, dict) and not result.get("isError"),
                 f"The selected installed {label} request {request_id} did not complete under normal profile rules.")
@@ -412,6 +685,8 @@ def prove_selected_deb_read(node_pid, token, project, owner):
 
     direct = call(13, "tools/call", tool("relai_read", {**read_args, "work_id": work}), canonical=True)
     require_read(direct.get("structuredContent", {}))
+    prove_retained_deb_read(call, tool, work, artifact)
+    print("RELAI_INSTALLED_DEB_RETAINED_READ=work-scoped installed-exec exact-byte-cursor canonical-child", flush=True)
     compose = call(14, "tools/call", tool("relai_compose", {"work_id": work, "code":
         "const read = await tools.relai_read(" + json.dumps(read_args) + "); text(read);"}),
         canonical=True).get("structuredContent", {})
@@ -438,6 +713,54 @@ def prove_selected_deb_read(node_pid, token, project, owner):
             and redeemed[0].get("mimeType") == "application/octet-stream"
             and base64.b64decode(redeemed[0].get("blob", ""), validate=True) == artifact,
             "The installed canonical resource route did not return the exact artifact bytes.")
+    if WITHHELD_OBSERVER_ORIGIN is not None:
+        # A same-app negative, not a productionDispatch or zero-process receipt.
+        status_args = tool("relai_work", {"action": "status", "work_id": work, "detail": "compact"})
+        before = compact_work_proof(call(17, "tools/call", status_args), work)
+        with withheld_deb_owner(node_pid, owner):
+            call(18, "tools/call", tool("relai_read", {**read_args, "work_id": work}), refusal="read")
+            call(19, "tools/call", tool("relai_compose", {"work_id": work, "code":
+                "const read = await tools.relai_read(" + json.dumps(read_args) + "); text(read);"}), refusal="compose")
+            call(20, "tools/call", tool("relai_read", {"independent": True, "asResource": True,
+                "paths": ["read-proof.bin"]}), refusal="read")
+            call(21, "resources/read", {"uri": uri}, refusal="resource")
+            prove_local_service_access(token)
+            after = compact_work_proof(call(22, "tools/call", status_args), work)
+            require(before == after,
+                    "Canonical withholding changed the Work's stable scope or plan.")
+        restored = call(23, "tools/call", tool("relai_read", {**read_args, "work_id": work}), canonical=True)
+        require_read(restored.get("structuredContent", {}))
+        require(digest(source) == source_sha and (project / "read-proof.bin").read_bytes() == artifact,
+                "The withheld Read proof changed its input files.")
+        print("RELAI_INSTALLED_DEB_OWNER_LOSS=same-app authenticated read compose artifact-denied restored "
+              "evidence=response-behavior-only", flush=True)
+    # A new post-adoption Work, deliberately not one recovered from stock.
+    # Begin and status must omit workspace; only the first public Read supplies it.
+    step = {"id": "read", "title": "Bind and read the project", "status": "pending"}
+    progress = {"id": "read", "status": "completed", "detail": "Read the installed project."}
+    started = call(30, "tools/call", {"name": "relai_work", "arguments": {
+        "action": "begin", "mode": "normal", "bootstrap": "none", "title": "Installed first-bind fixture",
+        "objective": "Bind the saved project on its first public Read.", "steps": [step],
+    }})["structuredContent"]
+    fresh = started.get("work_id")
+    require(started.get("ok") is True and re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", fresh or "")
+            and fresh != work and "workspace" not in started and started.get("status") == "planning",
+            "First-bind proof did not start a new projectless Work.")
+    status_args = {"name": "relai_work", "arguments": {"action": "status", "work_id": fresh,
+                   "detail": "compact", "maxResponseBytes": 262144}}
+    _, before_status, before_plan = compact_work_proof(call(31, "tools/call", status_args), fresh, expected_workspace=None)
+    require(before_status == started["status"] and before_plan["steps"] == [step],
+            "New projectless Work did not preserve its initial status and plan.")
+    first = call(32, "tools/call", tool("relai_read", {**read_args, "work_id": fresh, "taskProgress": progress}),
+                 canonical=True)["structuredContent"]
+    require_read(first)
+    require(first.get("workspace") == PROJECT_ALIAS, "The first Read did not return its authorized alias.")
+    _, after_status, after_plan = compact_work_proof(call(33, "tools/call", status_args), fresh)
+    require(after_status == before_status
+            and after_plan == {**before_plan, "revision": before_plan["revision"] + 1,
+                               "steps": [{**step, **progress}]},
+            "The first Read did not persist exactly one authorized binding and inline plan update.")
+    print("RELAI_INSTALLED_DEB_FIRST_WORK_READ=new-projectless-work explicit-workspace persisted-plan", flush=True)
     print(f"RELAI_INSTALLED_DEB_CANONICAL_READ=work read compose artifact-issue artifact-redeem sha256={sha256}",
           flush=True)
 
@@ -790,10 +1113,18 @@ def main():
     cli.add_argument("expected_sha256", help="sha256 of the pure production Rust executable")
     cli.add_argument("--release-input", action="store_true", help="verify the historical Debian package identity")
     cli.add_argument("--archive-extract", type=Path, help="already verified release DEB extraction for comparison only")
+    cli.add_argument("--withheld-read-proof", action="store_true", help="CI-only private-namespace owner-loss proof")
+    cli.add_argument("--withheld-observer-origin", help=argparse.SUPPRESS)
     args = cli.parse_args()
+    if (args.withheld_read_proof and not args.release_input) or (args.withheld_observer_origin and not args.withheld_read_proof):
+        cli.error("withheld proof requires the explicit release-input observer")
     if args.archive_extract is not None and not args.release_input:
         cli.error("--archive-extract requires --release-input")
     require_disposable_ci()
+    if args.withheld_read_proof:
+        if args.withheld_observer_origin is None:
+            return isolate_deb_observer(__file__, sys.argv[1:])
+        enable_withheld_observer(args.withheld_observer_origin)
     if args.release_input:
         use_release_input_layout()
     require(re.fullmatch(r"[0-9a-f]{64}", args.expected_sha256), "Expected an exact binary SHA-256.")
@@ -874,6 +1205,8 @@ def main():
                         wait_for_ui(pid, pidfd)
                         service_pid = prove_owned_http_service(pid, token)
                         read_owner = selected_deb_read_owner(home, args.archive_extract)
+                        require(read_owner is not None or WITHHELD_OBSERVER_ORIGIN is None,
+                                "Withheld proof requires the exact selected release DEB.")
                         if read_owner is not None:
                             prove_selected_deb_read(service_pid, token, project, read_owner)
                         prove_project_folder(pid, pidfd, project, folder_receipt)
@@ -917,4 +1250,4 @@ if __name__ == "__main__":
             use_release_input_layout()
         supervise_owned_desktop()
     else:
-        main()
+        sys.exit(main() or 0)

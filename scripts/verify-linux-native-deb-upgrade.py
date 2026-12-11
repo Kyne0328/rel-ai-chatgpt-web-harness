@@ -432,10 +432,13 @@ def run_installed_smoke(home, state, expected_version):
     require(sha256(NATIVE_MCP) == service_sha, "Installed native service changed during smoke")
 
 
-def run_saved_profile_desktop_smoke(home, state, before_profile, *, smoke, project, native_extract):
+def run_saved_profile_desktop_smoke(home, state, before_profile, *, smoke, project, native_extract,
+                                    withheld_origin=None):
     """Open the installed release executable with the profile saved before apt."""
     smoke["use_release_input_layout"]()
     smoke["require_disposable_ci"]()
+    if withheld_origin is not None:
+        smoke["enable_withheld_observer"](withheld_origin)
 
     # Keep all GUI and service state in the disposable profile made before the
     # stock install.  In particular, do not inherit a real user's REL_AI_* or
@@ -529,6 +532,8 @@ def run_saved_profile_desktop_smoke(home, state, before_profile, *, smoke, proje
                 time.sleep(0.25)
 
         owner = smoke["selected_deb_read_owner"](home, native_extract)
+        require(owner is not None or withheld_origin is None,
+                "Withheld proof requires the exact selected release DEB")
         if owner is not None:
             # Assert the ordinary route only. This does not create or edit a
             # readiness marker or prove that any pre-upgrade Work ID migrated.
@@ -588,12 +593,14 @@ def verify_installed_native(manifest, version):
     require(not audit, f"dpkg reports an incomplete installation: {audit}")
 
 
-def prove_fresh_deb(native_deb, manifest, version, work):
+def prove_fresh_deb(native_deb, manifest, version, work, *, withheld_origin=None):
     install_package(native_deb)
     verify_installed_native(manifest, version)
     # The outside observer uses a disposable HOME and also exercises the
     # previously unconfigured profile through the actual installed dashboard.
-    print(command(sys.executable, INSTALLED_DESKTOP_SMOKE, "--release-input",
+    proof_options = (["--withheld-read-proof", "--withheld-observer-origin", withheld_origin]
+                     if withheld_origin is not None else [])
+    print(command(sys.executable, INSTALLED_DESKTOP_SMOKE, "--release-input", *proof_options,
                   "--archive-extract", work / "native",
                   manifest[NATIVE_DESKTOP.relative_to("/").as_posix()][0],
                   env={"HOME": str(work), "TMPDIR": str(work)}, timeout=300), end="", flush=True)
@@ -604,7 +611,7 @@ def prove_fresh_deb(native_deb, manifest, version, work):
           flush=True)
 
 
-def prove_deb_upgrade(native_deb, manifest, version, work):
+def prove_deb_upgrade(native_deb, manifest, version, work, *, withheld_origin=None):
     verify_stock_tag_ref()
     stock_deb = work / f"relai-stock-{STOCK_VERSION}.deb"
     download_stock(stock_deb)
@@ -633,7 +640,7 @@ def prove_deb_upgrade(native_deb, manifest, version, work):
     verify_installed_native(manifest, version)
     require_profile_unchanged(state, before_profile, "Same-package apt upgrade")
     run_saved_profile_desktop_smoke(home, state, before_profile, smoke=smoke,
-                                    project=project, native_extract=work / "native")
+                                    project=project, native_extract=work / "native", withheld_origin=withheld_origin)
     run_installed_smoke(home, state, version)
     require_profile_unchanged(state, before_profile, "Installed native stdio smoke")
     print(f"RELAI_LINUX_DEB_IN_PLACE_UPGRADE=stock-{STOCK_VERSION}-electron-to-native-"
@@ -647,11 +654,20 @@ def main():
     mode.add_argument("--fresh-install", action="store_true", help="prove a clean install in hosted CI")
     parser.add_argument("--sbom-out", type=Path, help="write the exact archive inventory during inspection")
     parser.add_argument("native_deb", type=Path, help="the exact native release DEB")
+    parser.add_argument("--withheld-read-proof", action="store_true", help="CI-only private-namespace owner-loss proof")
+    parser.add_argument("--withheld-observer-origin", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if (args.withheld_read_proof and args.inspect) or (args.withheld_observer_origin and not args.withheld_read_proof):
+        parser.error("withheld proof requires an explicit installed lifecycle")
     if args.sbom_out and not args.inspect:
         parser.error("--sbom-out requires --inspect")
     try:
         runner_temp = None if args.inspect else verify_ci_guard()
+        if args.withheld_read_proof:
+            smoke = runpy.run_path(str(INSTALLED_DESKTOP_SMOKE))
+            if args.withheld_observer_origin is None:
+                return smoke["isolate_deb_observer"](__file__, sys.argv[1:])
+            smoke["verify_withheld_observer"](args.withheld_observer_origin)
         require_regular(args.native_deb)
         native_deb = args.native_deb.resolve(strict=True)
         version = release_version()
@@ -676,9 +692,9 @@ def main():
                         output.write("\n")
                 print(f"RELAI_LINUX_DEB_NATIVE_ARCHIVE=package={PACKAGE} version={version} sha256={sha256(native_deb)}")
             elif args.fresh_install:
-                prove_fresh_deb(native_deb, manifest, version, work)
+                prove_fresh_deb(native_deb, manifest, version, work, withheld_origin=args.withheld_observer_origin)
             else:
-                prove_deb_upgrade(native_deb, manifest, version, work)
+                prove_deb_upgrade(native_deb, manifest, version, work, withheld_origin=args.withheld_observer_origin)
     except (RuntimeError, OSError, subprocess.SubprocessError, TimeoutError, ValueError) as error:
         print(f"Linux native DEB proof failed: {error}", file=sys.stderr)
         return 1

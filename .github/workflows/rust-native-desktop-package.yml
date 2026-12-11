@@ -23,6 +23,8 @@ on:
       - 'rust-port/backend/stage/app-service/Cargo.*'
       - 'rust-port/backend/stage/app-service/src/bin/relai-history-session-fixture.rs'
       - 'scripts/package-native-desktop-linux.py'
+      - 'scripts/packaged-read-sidecar.mjs'
+      - 'test/native-deb-read-ownership-unit.py'
       - 'scripts/verify-linux-native-deb-upgrade.py'
       - 'release-manifest.json'
       - 'release-linux-identity.json'
@@ -40,7 +42,7 @@ on:
       - 'scripts/dashboard-*.mjs'
       - 'scripts/generate-color-tokens.mjs'
       - 'scripts/generate-ui-contracts.mjs'
-      - 'src/ui/**'
+      - 'src/**'
       - 'public/**'
       - 'vite.config.mjs'
       - 'package*.json'
@@ -81,6 +83,7 @@ jobs:
         run: |
           node scripts/ensure-package-manager.mjs
           npm ci --ignore-scripts --no-audit --no-fund
+          /usr/bin/python3 -B test/native-deb-read-ownership-unit.py
           npm_config_build_from_source=true npm rebuild node-pty --no-audit --no-fund
           npm run build:frontend
           node scripts/prepare-native-dashboard.mjs
@@ -113,7 +116,8 @@ jobs:
           binary="$RUNNER_TEMP/relai-native-package-target/release/relai-desktop"
           mcp="$RUNNER_TEMP/relai-native-package-target/release/relai-mcp"
           release="$RUNNER_TEMP/relai-native-release-input.deb"
-          /usr/bin/python3 scripts/package-native-desktop-linux.py --release-input \
+          # Select only this branch candidate; ordinary release.yml is unchanged.
+          /usr/bin/python3 scripts/package-native-desktop-linux.py --release-input --installed-read-owner rust \
             "$binary" "$mcp" "$release"
           test "$(dpkg-deb -f "$release" Package)" = rel-ai-mcp-launcher
           test "$(dpkg-deb -f "$release" Version)" = \
@@ -122,9 +126,24 @@ jobs:
           inspect="$RUNNER_TEMP/relai-native-release-input-inspect"
           mkdir "$inspect"
           dpkg-deb --extract "$release" "$inspect"
+          # A selected archive must not silently skip the shared fresh/saved
+          # installed Read proof if packaging accidentally leaves it unselected.
+          /usr/bin/python3 - "$inspect" <<'PY'
+          from pathlib import Path
+          import runpy
+          import sys
+          smoke = runpy.run_path('scripts/smoke-installed-native-desktop-linux.py')
+          resources = Path(sys.argv[1]) / 'usr/libexec/rel-ai-mcp-launcher/resources'
+          selected = smoke['declared_deb_read_owner'](
+              (resources / 'src/mcp/installedReadOwnership.js').read_bytes(),
+              (resources / 'relai-service-runtime.json').read_bytes())
+          if selected is not True:
+              raise SystemExit('The branch release-input candidate must select sealed Rust Read.')
+          PY
           test -x "$inspect/usr/bin/rel-ai-mcp"
           test -x "$inspect/usr/bin/relai-mcp-config"
           test -x "$inspect/usr/libexec/rel-ai-mcp-launcher/relai-mcp"
+          printf '%s  %s\n' "$NORMAL_MCP_SHA" "$inspect/usr/libexec/rel-ai-mcp-launcher/relai-mcp" | sha256sum --check --strict --status
           test -f "$inspect/usr/libexec/rel-ai-mcp-launcher/resources/node-runtime/node"
           test -f "$inspect/usr/libexec/rel-ai-mcp-launcher/resources/node-runtime/LICENSE"
           test -f "$inspect/usr/libexec/rel-ai-mcp-launcher/resources/bin/rel-ai-mcp-http.js"
@@ -144,15 +163,20 @@ jobs:
           printf 'RELAI_NATIVE_RELEASE_INPUT=build-only package=rel-ai-mcp-launcher version=%s upgrade=unverified\n' \
             "$(dpkg-deb -f "$release" Version)"
           sha256sum "$release" > "$release.sha256"
+          printf 'RELEASE_INPUT_SHA256=%s\n' "$(cut -d ' ' -f1 "$release.sha256")" >> "$GITHUB_ENV"
       - name: Prove the stock Debian package upgrades in place before candidate installs
         env:
           HOME: ${{ runner.temp }}/relai-upgrade-home
           TMPDIR: ${{ runner.temp }}/relai-upgrade-tmp
         run: |
           mkdir -p "$HOME" "$TMPDIR"
+          proof_args=()
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            proof_args+=(--withheld-read-proof)
+          fi
           GSETTINGS_BACKEND=memory dbus-run-session -- xvfb-run --auto-servernum \
             --server-args='-screen 0 1280x900x24 -nolisten tcp' \
-            /usr/bin/python3 scripts/verify-linux-native-deb-upgrade.py \
+            /usr/bin/python3 scripts/verify-linux-native-deb-upgrade.py "${proof_args[@]}" \
             "$RUNNER_TEMP/relai-native-release-input.deb"
           # The guarded upgrade passed on this disposable host. Purge just
           # the replacement so the existing clean-install checks remain clean.
@@ -187,14 +211,20 @@ jobs:
             echo 'Release input proof refuses to replace an existing stock installation.' >&2
             exit 1
           fi
-          sudo apt-get install --yes --no-install-recommends "$RUNNER_TEMP/relai-native-release-input.deb"
+          release="$RUNNER_TEMP/relai-native-release-input.deb"
+          printf '%s  %s\n' "$RELEASE_INPUT_SHA256" "$release" | sha256sum --check --strict --status
+          sudo apt-get install --yes --no-install-recommends "$release"
           doctor_sha="$(sha256sum "$RUNNER_TEMP/relai-native-release-input-inspect/usr/bin/relai-mcp-config" | cut -d ' ' -f1)"
           dpkg-query -L rel-ai-mcp-launcher | grep -Fx /usr/bin/relai-mcp-config
           /usr/bin/python3 scripts/check-config-doctor-platform.py --expect linux \
             --binary /usr/bin/relai-mcp-config --sha256 "$doctor_sha"
+          proof_args=()
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            proof_args+=(--withheld-read-proof)
+          fi
           GSETTINGS_BACKEND=memory dbus-run-session -- xvfb-run --auto-servernum \
             --server-args='-screen 0 1280x900x24 -nolisten tcp' \
-            /usr/bin/python3 scripts/smoke-installed-native-desktop-linux.py --release-input "$NORMAL_BINARY_SHA"
+            /usr/bin/python3 scripts/smoke-installed-native-desktop-linux.py --release-input "${proof_args[@]}" "$NORMAL_BINARY_SHA"
       - name: Observe Work on the exact installed MCP with a closed synthetic fixture
         run: |
           # The fixture generator requires a private direct child of /tmp.
