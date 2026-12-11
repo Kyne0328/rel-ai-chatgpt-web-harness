@@ -1,5 +1,6 @@
 // No native build or native execution: package declarations and owner custody only.
 import assert from 'node:assert/strict';
+import { invokeInstalledRustAction } from '../src/mcp/installedRustActions.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -42,6 +43,13 @@ function probe(source, expected = 0) {
 }
 
 try {
+  // The separate installed CLI fixture imports this private export from its
+  // compiled package. Exercise the source entry too: missing request authority
+  // must be refused before inspecting a profile or launching a native child.
+  await assert.rejects(invokeInstalledRustAction({}, {
+    method:'tools/call',tool:'relai_read',arguments:{}
+  }, {}), {code:'AUTHORIZATION_DENIED',retryable:false});
+
   // Observe the existing build plan with inert builder receipts only. No
   // compiler, native executable or WASM build runs in this unit fixture.
   const builders = await import('../scripts/build-work-history-wasm.mjs');

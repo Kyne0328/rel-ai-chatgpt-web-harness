@@ -94,7 +94,16 @@ try {
   const insert = db.prepare('INSERT INTO task_history(id,updated_at_ms,payload) VALUES(?,?,?)');
   for (let i = 0; i < 30; i += 1) {
     const id = `history-${i}`;
-    const session = { version: 3, id, taskId: id, sessionId: id, workspace: i === 1 ? 'other' : 'app', principalFingerprint: i === 2 ? 'other' : scope, title: `Task ${i} ${'🐱'.repeat(200)}`, status: 'completed', updatedAt: new Date(1700000000000 + i).toISOString(), events: [createActivityEvent({ eventId: `event-${i}`, taskId: id, timestamp: '2026-10-01T00:00:00Z', tool: { name: 'relai_exec', operation: 'exec' }, status: 'succeeded', summary: '🐱'.repeat(5000) })] };
+    const event = createActivityEvent({ eventId: `event-${i}`, taskId: id, timestamp: '2026-10-01T00:00:00Z',
+      tool: { name: i === 4 ? 'relai_work' : 'relai_exec', operation: 'exec' },
+      status: 'succeeded', summary: '🐱'.repeat(5000) });
+    // Exercise stored tracker metadata, including malformed/unknown legacy
+    // values that must not invent an operation name in the public projection.
+    if (i === 4) event.metadata.internalOperation = 'work.begin';
+    if (i === 5) event.metadata.internalOperation = { unexpected:'fixture' };
+    if (i === 6) event.metadata.internalOperation = 'unknown.fixture';
+    if (i === 7) { event.tool = 'read'; event.metadata.internalOperation = 'work.begin'; }
+    const session = { version: 3, id, taskId: id, sessionId: id, workspace: i === 1 ? 'other' : 'app', principalFingerprint: i === 2 ? 'other' : scope, title: `Task ${i} ${'🐱'.repeat(200)}`, status: 'completed', updatedAt: new Date(1700000000000 + i).toISOString(), events: [event] };
     insert.run(id, 1700000000000 + i, JSON.stringify(session));
   }
   const ids = new Set();
@@ -113,6 +122,18 @@ try {
   assert.equal(activity.entries[0].eventId, 'event-3');
   assert.equal(activity.entries[0].tool, 'relai_exec', 'modern structured tool identity must not become [object Object]');
   assert.equal(activity.entries[0].metadata, undefined, 'history returns a typed projection rather than arbitrary retained payloads');
+  const settled = workspaceHistory(config, { workspace:'app', kind:'activity', taskId:'history-4', maxResponseBytes:4096 }, { principal });
+  assert.equal(settled.entries.length, 1);
+  assert.equal(settled.entries[0].tool, 'work.begin', 'settled tracker activity must preserve its audit operation label');
+  assert.equal(settled.entries[0].metadata, undefined);
+  for (const [taskId, tool] of [['history-5','relai_exec'], ['history-6','relai_exec'], ['history-7','read']]) {
+    const legacy = workspaceHistory(config, { workspace:'app', kind:'activity', taskId, maxResponseBytes:4096 }, { principal });
+    assert.equal(legacy.entries[0].tool, tool, 'unrecognized metadata and string tool identities retain their prior labels');
+  }
+  for (const taskId of ['history-1', 'history-2']) {
+    const foreign = workspaceHistory(config, { workspace:'app', kind:'activity', taskId, maxResponseBytes:4096 }, { principal });
+    assert.deepEqual(foreign.entries, [], 'operation identity must not bypass workspace or principal visibility');
+  }
   assert.throws(() => workspaceHistory(config, { workspace: 'app', kind: 'activity', cursor: activity.cursor }, { principal: createStdioPrincipal() }), /Invalid history cursor/);
 } finally {
   db?.close(); resetFallbackExecutions(); fs.rmSync(stateDir, { recursive: true, force: true });

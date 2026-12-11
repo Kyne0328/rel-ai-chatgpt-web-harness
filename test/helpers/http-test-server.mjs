@@ -174,7 +174,7 @@ function escapeRegExp(value) {
 // canonical binary and that the canonical process emitted private dispatch
 // evidence on stderr. The evidence is never placed in a client response.
 const STAGE2_DISPATCH_PREFIX = 'REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH=';
-export function assertInstalledStage2Artifact({ packageRoot, archive, archiveSha256 }) {
+function assertInstalledStage2Artifact({ packageRoot, archive, archiveSha256 }) {
   assert(/^[a-f0-9]{64}$/.test(archiveSha256), 'Stage-2 evidence requires the exact release archive digest');
   const relative = 'bin/relai-native/linux-x64/relai-mcp';
   const binaryPath = path.join(packageRoot, relative);
@@ -236,7 +236,7 @@ export function observeInstalledExecutableDescriptors(owners) {
   };
 }
 
-export function assertInstalledStage2Dispatch(evidence, { transport, bindings, exactCount }) {
+function assertInstalledStage2Dispatch(evidence, { transport, bindings, exactCount }) {
   const lines = Array.isArray(evidence) ? evidence : String(evidence).split(/\r?\n/);
   const frames = lines.filter(line => line.startsWith(STAGE2_DISPATCH_PREFIX)).map(line => {
     let value;

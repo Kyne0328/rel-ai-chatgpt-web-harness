@@ -5,7 +5,8 @@
       "entry": [
         "bin/*.js",
         "scripts/*.mjs",
-        "test/*.mjs"
+        "test/*.mjs",
+        "test/helpers/installed-native-first-read.mjs"
       ],
       "project": [
         "bin/**/*.js",

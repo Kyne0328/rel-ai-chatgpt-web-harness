@@ -10,6 +10,7 @@ import { OPERATION_IDS as OP } from './operationIds.js';
 type HistoryArgs = { workspace: string; kind?: 'tasks' | 'activity'; taskId?: string; limit?: number; cursor?: string; maxResponseBytes?: number };
 type HistoryRecord = Record<string, any>;
 type HistoryContext = { principal?: any; connector?: boolean };
+const INTERNAL_OPERATIONS = new Set<string>(Object.values(OP));
 
 function workspaceHistory(config: Record<string, any>, args: HistoryArgs, context: HistoryContext = {}) {
   const workspace = String(args.workspace || '').trim();
@@ -28,7 +29,7 @@ function workspaceHistory(config: Record<string, any>, args: HistoryArgs, contex
     const project = historyProjector('activity');
     const entries = page.items.map((row: HistoryRecord) => project([
       row.eventId || row.id, row.operationId, row.taskId, row.timestamp || row.at,
-      typeof row.tool === 'object' ? row.tool?.name : row.tool, row.status,
+      activityOperation(row), row.status,
       row.summary || row.title || '', row.errorCode || row.metadata?.errorCode
     ], workspace, encodeCursor(row._pageCursor, scope)));
     return boundResponsePayload({ ok: true, workspace, kind, entries, cursor: encodeCursor(page.cursor, scope), hasMore: page.hasMore }, responseByteLimit(args.maxResponseBytes) - 1024);
@@ -39,6 +40,14 @@ function workspaceHistory(config: Record<string, any>, args: HistoryArgs, contex
     row.id || row.taskId, row.title || '', row.status, row.updatedAt || row.lastActivityAt, row.startedAt, row.endedAt
   ], workspace, encodeCursor(row._pageCursor, scope)));
   return boundResponsePayload({ ok: true, workspace, kind, tasks, cursor: encodeCursor(page.cursor, scope), hasMore: page.hasMore }, responseByteLimit(args.maxResponseBytes) - 1024);
+}
+// Settled tracker events retain the public tool name alongside the resolved
+// internal operation. Keep the audit label only for a known operation; older
+// string records and unrecognized metadata preserve their existing tool label.
+function activityOperation(row: HistoryRecord): unknown {
+  if (!row.tool || typeof row.tool !== 'object') return row.tool;
+  const operation = row.metadata?.internalOperation;
+  return typeof operation === 'string' && INTERNAL_OPERATIONS.has(operation) ? operation : row.tool.name;
 }
 function encodeCursor(cursor: unknown, scope: string): string { return cursor ? Buffer.from(JSON.stringify({ scope, cursor })).toString('base64url') : ''; }
 function decodeCursor(value: string | undefined, scope: string, kind: string): SessionPageCursor | EventPageCursor | null {

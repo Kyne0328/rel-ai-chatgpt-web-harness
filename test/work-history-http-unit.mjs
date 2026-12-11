@@ -8,7 +8,6 @@ import { createLocalMcpAuthorization } from '../src/core/mcp-runtime.ts';
 import { MCP_AUTH_MODE } from '../src/contracts/mcp.ts';
 import { createHttpPrincipal, principalFingerprint } from '../src/mcp/principal.ts';
 import { getTaskHistoryDir, writeSession } from '../src/taskHistoryStorage.ts';
-import { setTimeout as delay } from 'node:timers/promises';
 import { createHttpMcpSession, mcpBody, mcpHeaders } from './helpers/http-mcp.mjs';
 import { localHttpFetch, startHttpTestServer, stopHttpTestServer } from './helpers/http-test-server.mjs';
 
@@ -86,15 +85,11 @@ try {
   assert(own.cursor);
   const issuerEvent = row => row.work_id === workId && row.workspace === 'history'
     && row.tool === 'work.begin' && row.status === 'succeeded';
-  let payload;
-  // HTTP fallback completes Begin before its durable activity may be observed.
-  for (let i = 0; i < 10; i++) {
-    const activity = await call({ action:'history', kind:'activity', taskId:workId, limit:5, maxResponseBytes:4096 });
-    assert.equal(activity.body.result?.isError, false);
-    payload = activity.body.result.structuredContent;
-    if (payload.entries.some(issuerEvent)) break;
-    await delay(200);
-  }
+  // Begin now returns only after its final lifecycle activity is committed.
+  // Its internal operation must survive the tracker/audit merge immediately.
+  const activity = await call({ action:'history', kind:'activity', taskId:workId, limit:5, maxResponseBytes:4096 });
+  assert.equal(activity.body.result?.isError, false);
+  const payload = activity.body.result.structuredContent;
   assert(payload.entries.some(issuerEvent));
   assert(Buffer.byteLength(JSON.stringify(payload)) <= 4096);
   const mismatched = await call({ action:'history', kind:'activity', taskId:workId, cursor:own.cursor });
