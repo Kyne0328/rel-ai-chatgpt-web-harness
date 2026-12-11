@@ -99,6 +99,8 @@ export const EVERYDAY_TEST_FILES = [
   "onboarding-config-smoke.mjs",
   "operation-timeline-unit.mjs",
   "output-spill-failure-unit.mjs",
+  // Package-owner loader hooks, process.arch probes and startup caches require process isolation.
+  "packaged-read-ownership-unit.mjs",
   "patch-update-smoke.mjs",
   "process-list-projection-unit.mjs",
   "process-manager-unit.mjs",
