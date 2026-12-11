@@ -1,3 +1,4 @@
+import './packaged-read-ownership-unit.mjs';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -48,6 +49,7 @@ try {
   put('bin/relai-native/search-ranking/project.wasm', 'not the compiled search ranking module');
   const ordinary = packPlugin({ rootDir: source, destination: path.join(temp, 'ordinary') });
   assert.equal(ordinary.nativeRead, undefined);
+  assert.equal(ordinary.nativeAction, undefined);
   for (const receipt of [ordinary.workHistoryWasm, ordinary.reviewPresentationWasm, ordinary.diagnosticsPresentationWasm,
     ordinary.exactReplaceWasm, ordinary.readSelectionWasm, ordinary.snapshotWasm, ordinary.processListWasm, ordinary.searchRankingWasm, ordinary.reviewReplayWasm, ordinary.gitStatusWasm]) {
     assert.equal(receipt.abiVersion, 1);
@@ -114,9 +116,11 @@ try {
   if (toolchainBin) {
     // The packaging layer is checked with an inert synthetic crate; this test
     // never executes the binary or claims it is the product Read sidecar.
-    put(`crates/${name}/Cargo.toml`, '[package]\nname = "relai-mcp-read"\nversion = "0.0.0"\nedition = "2024"\n');
-    put(`crates/${name}/Cargo.lock`, 'version = 4\n\n[[package]]\nname = "relai-mcp-read"\nversion = "0.0.0"\n');
-    put(`crates/${name}/src/main.rs`, 'fn main() {}\n');
+    for (const binary of [name, 'relai-mcp']) {
+      put(`crates/${binary}/Cargo.toml`, `[package]\nname = "${binary}"\nversion = "0.0.0"\nedition = "2024"\n`);
+      put(`crates/${binary}/Cargo.lock`, `version = 4\n\n[[package]]\nname = "${binary}"\nversion = "0.0.0"\n`);
+      put(`crates/${binary}/src/main.rs`, 'fn main() {}\n');
+    }
     const candidate = packPlugin({ rootDir: source, destination: path.join(temp, 'native'), nativeReadToolchainBin: toolchainBin });
     assert.deepEqual(Object.keys(candidate.nativeRead).sort(),
       ['arch', 'binary', 'platform', 'protocol', 'schemaVersion', 'sha256', 'size']);
@@ -124,17 +128,21 @@ try {
     assert.equal(candidate.nativeRead.schemaVersion, 1);
     assert.equal(candidate.nativeRead.protocol, 6);
     assert.match(candidate.nativeRead.sha256, /^[0-9a-f]{64}$/);
+    assert.equal(candidate.nativeAction.binary, 'relai-mcp');
+    assert.equal(candidate.nativeAction.protocol, 2);
+    assert.match(candidate.nativeAction.sha256, /^[a-f0-9]{64}$/);
+    const receipts = { nativeRead: candidate.nativeRead, nativeAction: candidate.nativeAction };
     assert.deepEqual(candidate.files.filter(entry => entry.path.startsWith(archivedPath)).map(entry => entry.path).sort(),
-      [`${archivedPath}/manifest.json`, `${archivedPath}/${name}`]);
+      ['installed-actions.json', 'manifest.json', 'relai-mcp', name].map(entry => `${archivedPath}/${entry}`));
     assert.equal(candidate.files.some(entry => entry.path.includes('.native-read-target')), false);
-    verifyPackedReadSidecar(candidate.artifactPath, candidate.nativeRead);
+    verifyPackedReadSidecar(candidate.artifactPath, receipts);
     assert.throws(() => verifyPackedReadSidecar(candidate.artifactPath, null), /unexpected native Read/);
     assert.throws(() => verifyPackedReadSidecar(candidate.artifactPath,
-      { ...candidate.nativeRead, sha256: '0'.repeat(64) }), /SHA-256 mismatch/);
+      { ...receipts, nativeAction: { ...candidate.nativeAction, sha256: '0'.repeat(64) } }), /executable.*SHA-256 mismatch/);
     assert.throws(() => verifyPackedReadSidecar(candidate.artifactPath,
-      { ...candidate.nativeRead, protocol: 5 }), /manifest did not match/);
+      { ...receipts, nativeRead: { ...candidate.nativeRead, protocol: 5 } }), /manifest.*SHA-256 mismatch/);
     console.log(JSON.stringify({ nativePack: true, ordinaryPack: true, rejectedSourceArtifact: true,
-      tamperRejected: true, wrongProtocolRejected: true, archivedSidecar: candidate.nativeRead,
+      tamperRejected: true, wrongProtocolRejected: true, archivedSidecar: candidate.nativeRead, archivedCanonicalOwner: candidate.nativeAction,
       artifactSha256: crypto.createHash('sha256').update(fs.readFileSync(candidate.artifactPath)).digest('hex'),
       installed: false, executedSidecar: false }));
   } else {

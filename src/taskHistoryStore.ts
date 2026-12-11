@@ -1,5 +1,5 @@
 import type { TaskActivityDto, TaskDto } from './contracts/tasks.ts';
-import { DEFAULT_TASK_IDLE_MS } from './toolActivity.js';
+import { DEFAULT_TASK_IDLE_MS, installedWorkObservationOf, prepareCommittedWorkScope } from './toolActivity.js';
 import {
   completeProgress,
   normalizeTaskProgress,
@@ -8,6 +8,7 @@ import {
   sanitizeTaskRecord,
   sanitizeTaskRecordForProjection
 } from './taskObservability.js';
+import { bindDeferredWorkIntegrity } from './taskIntegrity.ts';
 import { isTerminalTaskStatus } from './taskState.js';
 import { canonicalTaskSnapshot, mergeTaskLifecycleSnapshots, reduceTaskLifecycleAuditEvent } from './taskLifecycle.js';
 import { ensureActivityEventIdentity } from './taskEventIdentity.js';
@@ -16,6 +17,7 @@ import { clamp, cleanTaskId, eventIdentityKey, eventTime, eventTimestampMs, isCu
 import {
   MAX_HISTORY_QUERY_SESSIONS,
   clearTaskHistory as clearStoredTaskHistory,
+  commitInstalledReadWorkScopeTransaction,
   ensureCurrentHistory,
   findSessionsContaining,
   findConversationSessions,
@@ -26,16 +28,21 @@ import {
   listSessionSummaryPage,
   listSessions,
   pruneSessionsAsync,
+  readCommittedTaskHistoryAuthority,
   readSession,
+  readSessionForWrite,
   removeSession,
   removeWorkspaceSessions,
   writeSession,
   writeSessionAsync,
+  type InstalledReadWorkScopeIntent,
+  type InstalledReadWorkScopeAck,
   type EventPageCursor,
   type SessionPageCursor,
   type StoredTaskSession,
   type TaskHistoryConfig
 } from './taskHistoryStorage.ts';
+import { WRITE_CONFLICT, type TaskHistoryWriteFence } from './taskHistoryPersistence.ts';
 import { OPERATION_IDS as OP } from './tools/operationIds.js';
 import { queryTaskSignature, taskEpisodeMatch } from './context/taskEpisodeRelevance.js';
 
@@ -56,6 +63,44 @@ type WorkflowReceipt = Record<string, any>;
 
 interface PersistenceOptions {
   defer?: boolean;
+  installedWorkObservation?: InstalledWorkObservation;
+}
+
+type InstalledWorkObservation = Readonly<{
+  workId: string;
+  principalFingerprint: string;
+  workspace: string;
+  clearRevision: number;
+  terminal: boolean;
+}>;
+
+function installedObservationUnavailable(): Error {
+  return Object.assign(new Error('The admitted Work changed before its activity could be observed.'), {
+    code: WRITE_CONFLICT, retryable: false
+  });
+}
+
+function checkInstalledWorkObservation(
+  previous: { session: TaskRecord | StoredTaskSession | null; fence: TaskHistoryWriteFence },
+  id: string,
+  observation?: InstalledWorkObservation
+): void {
+  if (!observation) return;
+  const { session } = previous;
+  if (id !== observation.workId || previous.fence.clearRevision !== String(observation.clearRevision)
+    || !session || session.id !== id || session.workspace !== observation.workspace
+    || session.principalFingerprint !== observation.principalFingerprint) throw installedObservationUnavailable();
+}
+
+// Work checks its actor and original clear epoch for observation/delivery,
+// never a Read action selector, capability or file path.
+function readInstalledWorkObservation(config: TaskHistoryConfig, observation: InstalledWorkObservation): StoredTaskSession {
+  const revision = String(observation.clearRevision);
+  const session = readCommittedTaskHistoryAuthority(config, observation.workId, revision);
+  checkInstalledWorkObservation({session,fence:{clearRevision:revision,stamp:null}}, observation.workId, observation);
+  if (!session || isTerminalTaskStatus(session.status) !== observation.terminal
+    || (!observation.terminal && session.cancellationRequestedAt)) throw installedObservationUnavailable();
+  return session;
 }
 
 interface ReadSessionOptions {
@@ -104,6 +149,7 @@ interface PendingSession {
   directory: string;
   session: TaskRecord;
   writing: boolean;
+  fence: TaskHistoryWriteFence;
   version: number;
   persistedVersion: number;
   retryCount: number;
@@ -132,13 +178,15 @@ const clearingDirectories = new Map<string, Promise<void>>();
 let activityPersistenceBound = false;
 let taskHistoryPersistenceState: PersistenceState = { lastError: '', lastFailureAt: null, retryCount: 0 };
 
-function recordTaskHistoryEvent(config: TaskHistoryConfig, event: HistoryEvent): TaskRecord | null {
+function recordTaskHistoryEvent(config: TaskHistoryConfig, event: HistoryEvent, observation?: InstalledWorkObservation): TaskRecord | null {
   if (!isCurrentTaskEvent(event)) return null;
   ensureCurrentHistory(config);
   const directory = getTaskHistoryDir(config);
   const taskId = cleanTaskId(event.taskId);
-  const session = reduceTaskLifecycleAuditEvent(readWorkingSession(directory, taskId) || emptySession(taskId), event, { eventsAlreadySanitized: true }) as TaskRecord;
-  persistSession(directory, session);
+  const previous = readWorkingSessionForWrite(directory, taskId);
+  checkInstalledWorkObservation(previous, taskId, observation);
+  const session = reduceTaskLifecycleAuditEvent(previous.session || emptySession(taskId), event, { eventsAlreadySanitized: true }) as TaskRecord;
+  persistSession(directory, session, previous.fence);
   return publicSession(session);
 }
 
@@ -151,7 +199,9 @@ function bindTaskHistoryActivityPersistence(
   onActivity((activity: TaskActivitySnapshot) => {
     if (activity?.phase === 'progress') return;
     try {
-      recordTaskActivityEvent(getConfig(), activity, { defer: true });
+      recordTaskActivityEvent(getConfig(), activity, {
+        defer:true, installedWorkObservation:installedWorkObservationOf(activity)
+      });
     } catch (error) {
       if (process.env.REL_AI_MCP_DEBUG) console.error('[rel-ai-mcp] live task history stage:', error);
     }
@@ -164,7 +214,9 @@ function recordTaskActivityEvent(config: TaskHistoryConfig, activity: TaskActivi
   if (!taskId) return null;
   ensureCurrentHistory(config);
   const directory = getTaskHistoryDir(config);
-  const existing = readWorkingSession(directory, taskId) || emptySession(taskId);
+  const previous = readWorkingSessionForWrite(directory, taskId);
+  checkInstalledWorkObservation(previous, taskId, options.installedWorkObservation);
+  const existing = previous.session || emptySession(taskId);
   const event = activity.activityEvent && typeof activity.activityEvent === 'object' ? activity.activityEvent as HistoryEvent : null;
   const live = canonicalTaskSnapshot({
     ...task,
@@ -178,7 +230,7 @@ function recordTaskActivityEvent(config: TaskHistoryConfig, activity: TaskActivi
     events: upsertActivityEvent(existing.events || [], event)
   }, { eventsAlreadySanitized: true }) as TaskRecord;
   const session = mergeTaskLifecycleSnapshots(existing, live, { eventsAlreadySanitized: true }) as TaskRecord;
-  persistSession(directory, session, options);
+  persistSession(directory, session, previous.fence, options);
   return publicSession(session);
 }
 
@@ -199,11 +251,11 @@ function recordWorkflowEvidenceBatch(
   if (!id || !validReceipts.length) return [];
   ensureCurrentHistory(config);
   const directory = getTaskHistoryDir(config);
-  const session = readWorkingSession(directory, id);
+  const { session, fence } = readWorkingSessionForWrite(directory, id);
   if (!session) return [];
   const evidence = [...(Array.isArray(session.workflowEvidence) ? session.workflowEvidence : []), ...validReceipts].slice(-100);
   const next = { ...session, workflowEvidence: evidence } as TaskRecord;
-  persistSession(directory, next, options);
+  persistSession(directory, next, fence, options);
   return validReceipts;
 }
 
@@ -212,7 +264,7 @@ function recordTaskBackgroundOperation(config: TaskHistoryConfig, taskId: unknow
   if (!id) return null;
   ensureCurrentHistory(config);
   const directory = getTaskHistoryDir(config);
-  const session = readWorkingSession(directory, id);
+  const { session, fence } = readWorkingSessionForWrite(directory, id);
   if (!session) return null;
   const next = { ...session } as TaskRecord;
   if (operation && typeof operation === 'object') {
@@ -226,7 +278,7 @@ function recordTaskBackgroundOperation(config: TaskHistoryConfig, taskId: unknow
     delete next.backgroundOperation;
     delete next.backgroundOperations;
   }
-  persistSession(directory, next, options);
+  persistSession(directory, next, fence, options);
   return (sanitizeTaskRecord({ status: 'planning', backgroundOperation: next.backgroundOperation }) as TaskRecord | null)?.backgroundOperation || null;
 }
 
@@ -251,7 +303,7 @@ async function reconcileTaskExecutionHistory(config: TaskHistoryConfig, taskId: 
   return withTaskHistoryPersistenceBarrier(config, taskId, () => {
     ensureCurrentHistory(config);
     const directory = getTaskHistoryDir(config);
-    const session = readWorkingSession(directory, taskId);
+    const { session, fence } = readWorkingSessionForWrite(directory, taskId);
     if (!session) return;
     const stopped = observation.status === 'stopped';
     const status = stopped ? 'interrupted' : observation.status === 'running' ? 'running' : 'unknown';
@@ -279,7 +331,7 @@ async function reconcileTaskExecutionHistory(config: TaskHistoryConfig, taskId: 
     const next = { ...session, events, backgroundOperations: operations } as TaskRecord;
     if (session.backgroundOperation) next.backgroundOperation = operations.find(operation => operation.operationId === session.backgroundOperation.operationId) || session.backgroundOperation;
     if (stopped) next.currentOperations = (session.currentOperations || []).filter((operation: HistoryEvent) => (operation.id || operation.operationId) !== operationId);
-    persistSession(directory, next);
+    persistSession(directory, next, fence);
   });
 }
 
@@ -322,13 +374,15 @@ function readTaskHistorySessionRecord(config: TaskHistoryConfig, taskId: unknown
   try {
     ensureCurrentHistory(config);
     const directory = getTaskHistoryDir(config);
-    const session = readWorkingSession(directory, id, options.strict === true);
+    const writable = options.reconcileInactive === true && options.persistReconciliation !== false
+      ? readWorkingSessionForWrite(directory, id) : null;
+    const session = writable ? writable.session : readWorkingSession(directory, id, options.strict === true);
     if (!session) return null;
     const activeIds = activeTaskIdSet(options.activeTaskIds);
     const reconciled = options.reconcileInactive === true
       ? reconcileInactiveStoredSession(session, activeIds)
       : session;
-    if (reconciled !== session && options.persistReconciliation !== false) persistSession(directory, reconciled, { defer: true });
+    if (reconciled !== session && writable) persistSession(directory, reconciled, writable.fence, { defer: true });
     return sanitizeTaskRecord(reconciled) as TaskRecord;
   } catch (error) {
     if (process.env.REL_AI_MCP_DEBUG) console.error('[rel-ai-mcp] task history session read:', error);
@@ -363,13 +417,22 @@ function readTaskHistory(config: TaskHistoryConfig, activity: TaskActivitySnapsh
         && session.status !== 'inactive'
         && !isTerminalTaskStatus(session.status);
       const current = pending || (needsFullRecord ? readSession(directory, session.id) : null) || session as TaskRecord;
-      if (isStoredSessionNoise(current, activeIds)) {
-        if (maintain) discardStoredSession(directory, current.id);
-        return null;
-      }
+      const noise = isStoredSessionNoise(current, activeIds);
       const reconciled = reconcileInactiveStoredSession(current, activeIds);
-      if (maintain && reconciled !== current) persistSession(directory, reconciled, { defer: true });
-      return reconciled;
+      if (maintain && (noise || reconciled !== current)) {
+        // List/index rows are not a write fence. Re-read and re-evaluate
+        // before making a maintenance change to an actual durable session.
+        const writable = readWorkingSessionForWrite(directory, current.id);
+        if (!writable.session) return null;
+        if (isStoredSessionNoise(writable.session, activeIds)) {
+          discardStoredSession(directory, current.id, writable.fence);
+          return null;
+        }
+        const observed = reconcileInactiveStoredSession(writable.session, activeIds);
+        if (observed !== writable.session) persistSession(directory, observed, writable.fence, { defer: true });
+        return observed;
+      }
+      return noise ? null : reconciled;
     }).filter((session: TaskRecord | null): session is TaskRecord => Boolean(session));
     const persistedIds = new Set(persisted.map((session: TaskRecord) => session.id));
     for (const session of pendingSessionsForDirectory(directory)) {
@@ -418,11 +481,10 @@ function readTaskHistoryPage(config: TaskHistoryConfig, options: TaskHistoryPage
     const tasks = page.items.map((summary: StoredTaskSession) => {
       const currentSummary = canonicalTaskSnapshot(summary, { eventsAlreadySanitized: true }) as TaskRecord;
       const needsFullRecord = currentSummary.status !== 'inactive' && !isTerminalTaskStatus(currentSummary.status);
-      const current = needsFullRecord
-        ? readWorkingSession(directory, currentSummary.id) || currentSummary
-        : currentSummary;
+      const writable = needsFullRecord ? readWorkingSessionForWrite(directory, currentSummary.id) : null;
+      const current = writable?.session || currentSummary;
       const reconciled = reconcileInactiveStoredSession(current, activeIds);
-      if (reconciled !== current) persistSession(directory, reconciled, { defer: true });
+      if (reconciled !== current && writable?.session) persistSession(directory, reconciled, writable.fence, { defer: true });
       return publicSession(canonicalTaskSnapshot(reconciled, { eventsAlreadySanitized: true }) as TaskRecord);
     });
     return {
@@ -652,11 +714,11 @@ function isStoredSessionNoise(session: TaskRecord, activeIds: Set<string>, times
   return Boolean(lastActivityMs && timestamp - lastActivityMs >= DEFAULT_TASK_STALE_MS);
 }
 
-function discardStoredSession(directory: string, id: string): void {
+function discardStoredSession(directory: string, id: string, fence: TaskHistoryWriteFence): void {
+  removeSession(directory, id, fence);
   const key = pendingSessionKey(directory, id);
   pendingSessions.delete(key);
   if (!pendingSessionEntriesForDirectory(directory).length) clearPendingDirectoryFlush(directory);
-  removeSession(directory, id);
 }
 
 function reconcileInactiveStoredSession(session: TaskRecord, activeIds: Set<string>, timestamp = Date.now()): TaskRecord {
@@ -773,6 +835,13 @@ function readWorkingSession(directory: string, id: string, strict = false): Task
   return readPendingSession(directory, id) || (clearingDirectories.has(directory) ? null : readSession(directory, id, { strict }) as TaskRecord | null);
 }
 
+function readWorkingSessionForWrite(directory: string, id: string): { session: TaskRecord | null; fence: TaskHistoryWriteFence } {
+  const pending = pendingSessions.get(pendingSessionKey(directory, id));
+  if (pending) return { session: pending.session, fence: pending.fence };
+  const observed = readSessionForWrite(directory, id);
+  return { session: clearingDirectories.has(directory) ? null : observed.session as TaskRecord | null, fence: observed.fence };
+}
+
 function pendingSessionEntriesForDirectory(directory: string): Array<[string, PendingSession]> {
   const prefix = `${directory}\u0000`;
   return [...pendingSessions.entries()].filter(([key]) => key.startsWith(prefix));
@@ -784,7 +853,9 @@ function pendingSessionsForDirectory(directory: string): TaskRecord[] {
     .filter(Boolean);
 }
 
-function persistSession(directory: string, session: TaskRecord, options: PersistenceOptions = {}): void {
+function persistSession(
+  directory: string, session: TaskRecord, fence: TaskHistoryWriteFence, options: PersistenceOptions = {}
+): void {
   if (!session?.id) return;
   const key = pendingSessionKey(directory, session.id);
   if (options.defer !== true && !clearingDirectories.has(directory)) {
@@ -796,7 +867,7 @@ function persistSession(directory: string, session: TaskRecord, options: Persist
       return;
     }
     try {
-      writeSession(directory, session);
+      writeSession(directory, session, fence);
     } catch (error) {
       recordTaskHistoryPersistenceFailure(error, 1);
       throw error;
@@ -811,12 +882,27 @@ function persistSession(directory: string, session: TaskRecord, options: Persist
 
   let pending = pendingSessions.get(key);
   if (!pending) {
-    pending = { directory, session, writing: false, version: 0, persistedVersion: 0, retryCount: 0, promise: Promise.resolve(true) };
+    pending = { directory, session, fence, writing: false, version: 0, persistedVersion: 0, retryCount: 0, promise: Promise.resolve(true) };
     pendingSessions.set(key, pending);
   }
   pending.session = session;
   pending.version += 1;
   schedulePendingDirectoryFlush(directory);
+}
+
+async function commitInstalledReadWorkScope(
+  config: TaskHistoryConfig, intent: InstalledReadWorkScopeIntent,
+  options: { signal?: AbortSignal; deadlineAtMs?: number } = {}
+): Promise<InstalledReadWorkScopeAck> {
+  return withTaskHistoryPersistenceBarrier(config, intent.workId, () => {
+    let adopt = () => {};
+    const ack = commitInstalledReadWorkScopeTransaction(config, intent, (db, previous, next) => {
+      adopt = prepareCommittedWorkScope(previous, next);
+      if (!previous.workspace && intent.targetAlias) bindDeferredWorkIntegrity(db, config, previous.id, intent.targetAlias);
+    });
+    adopt();
+    return ack;
+  }, options);
 }
 
 /**
@@ -938,10 +1024,18 @@ async function flushPendingSession(key: string, pending: PendingSession): Promis
   pending.writing = true;
   const version = pending.version;
   const snapshot = pending.session;
+  const fence = pending.fence;
   let succeeded = false;
   let failure: unknown = null;
-  pending.promise = writeSessionAsync(pending.directory, snapshot)
-    .then(() => {
+  pending.promise = writeSessionAsync(pending.directory, snapshot, fence)
+    .then(receipt => {
+      if (!receipt || receipt.clearRevision !== fence.clearRevision
+        || !Number.isSafeInteger(receipt.stamp) || receipt.stamp <= (fence.stamp ?? 0)) {
+        throw new Error('A queued task history write did not return its committed revision.');
+      }
+      // A later local snapshot was derived from this one. Only this worker's
+      // acknowledged commit can advance its base, never another DB read.
+      pending.fence = { clearRevision: receipt.clearRevision, stamp: receipt.stamp };
       succeeded = true;
       return true;
     })
@@ -954,6 +1048,12 @@ async function flushPendingSession(key: string, pending: PendingSession): Promis
       if (!succeeded) {
         pending.retryCount += 1;
         recordTaskHistoryPersistenceFailure(failure, pending.retryCount);
+        if (failure && typeof failure === 'object' && 'code' in failure && failure.code === WRITE_CONFLICT
+          && pendingSessions.get(key) === pending) {
+          // Do not retry or expose a stale in-process snapshot as live
+          // authority after another writer/clear committed.
+          pendingSessions.delete(key);
+        }
         if (process.env.REL_AI_MCP_DEBUG) console.error('[rel-ai-mcp] deferred task history write:', failure);
         return;
       }
@@ -1079,7 +1179,14 @@ function clearTaskHistory(config: TaskHistoryConfig): Promise<void> {
   // are queued separately and persist after this durable deletion completes.
   const clearing = Promise.all(writes).then(results => {
     if (results.some(succeeded => !succeeded)) throw new Error('Task history writes failed before cleanup could complete.');
-    clearStoredTaskHistory(config);
+    const clearRevision = clearStoredTaskHistory(config);
+    // All old pending entries were detached before we waited. The only
+    // entries here were created by fresh events after the local clear
+    // boundary (including new events for the same still-live Work). Their
+    // snapshots were built without the old durable history.
+    for (const [, pending] of pendingSessionEntriesForDirectory(directory)) {
+      pending.fence = { stamp: null, clearRevision };
+    }
     recordTaskHistoryPersistenceSuccess();
   }).catch(error => {
     // A rejected clear must not discard snapshots that have never reached disk.
@@ -1148,10 +1255,12 @@ export {
   bindTaskHistoryActivityPersistence,
   clearTaskHistory,
   clearWorkspaceTaskHistory,
+  commitInstalledReadWorkScope,
   findTaskReuseCandidates,
   flushTaskHistoryPersistence,
   getTaskHistoryDir,
   readConversationContinuity,
+  readInstalledWorkObservation,
   readCrossWorkspaceTaskEpisodes,
   readRecentTaskHistoryEvents,
   readRecentTaskHistoryEventsPage,
@@ -1173,4 +1282,4 @@ export {
   withTaskHistoryPersistenceBarrier
 };
 
-export type { TaskActivitySnapshot, TaskRecord };
+export type { InstalledWorkObservation, TaskActivitySnapshot, TaskRecord };

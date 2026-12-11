@@ -14,12 +14,14 @@ parentPort.on('message', message => {
     const result = message.action === 'prune'
       ? (pruneSessions(String(message.directory || ''), { timeoutMs: 5000 }), null)
       : withStateDatabase({ stateDir: String(message.stateDir || '') }, db =>
-        upsertTaskHistorySession(db, message.session, message.updatedAtMs), { transaction: true, timeoutMs: 5000 });
+        upsertTaskHistorySession(db, message.session, message.updatedAtMs, message.fence), { transaction: true, timeoutMs: 5000 });
     parentPort.postMessage({
       id,
       ok: true,
       action: message.action,
       bytes: Number(result?.bytes || 0),
+      stamp: result?.stamp,
+      clearRevision: result?.clearRevision,
       durationMs: performance.now() - started
     });
   } catch (error) {

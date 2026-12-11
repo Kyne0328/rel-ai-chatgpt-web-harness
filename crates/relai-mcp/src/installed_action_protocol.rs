@@ -1,0 +1,651 @@
+//! Fixed, private channel from the existing installed server to the canonical
+//! action owner. A wire request can select an action or a resource, never the
+//! transport class, configuration, profile, or granted filesystem roots.
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+use std::io::{BufRead, Write};
+
+pub const VERSION: u8 = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InstalledTransport {
+    Stdio,
+    AuthenticatedHttp,
+    DeveloperLoopbackHttp,
+}
+
+impl InstalledTransport {
+    pub fn from_parent_argument(value: &str) -> Option<Self> {
+        match value {
+            "stdio" => Some(Self::Stdio),
+            "authenticated-http" => Some(Self::AuthenticatedHttp),
+            "developer-loopback-http" => Some(Self::DeveloperLoopbackHttp),
+            _ => None,
+        }
+    }
+
+    pub fn connector(self) -> bool {
+        !matches!(self, Self::Stdio)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum InstalledTool {
+    #[serde(rename = "relai_read")]
+    Read,
+    #[serde(rename = "relai_snapshot")]
+    Snapshot,
+    #[serde(rename = "relai_search")]
+    Search,
+    #[serde(rename = "relai_changes")]
+    Changes,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "method", deny_unknown_fields)]
+pub enum InstalledRequest {
+    #[serde(rename = "tools/call")]
+    Call {
+        tool: InstalledTool,
+        arguments: Map<String, Value>,
+    },
+    #[serde(rename = "resources/read")]
+    Resource { uri: String },
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Frame {
+    version: u8,
+    request_id: String,
+    principal_fingerprint: String,
+    request: InstalledRequest,
+    // A private packaged-host observer only. This does not enter dispatch.
+    #[serde(default)]
+    trace_dispatch: bool,
+}
+
+impl Frame {
+    fn parse(input: &Value) -> Option<Self> {
+        let request: Self = serde_json::from_value(input.clone()).ok()?;
+        if request.version != VERSION
+            || !uuid(&request.request_id)
+            || request.principal_fingerprint.len() != 43
+            || !request
+                .principal_fingerprint
+                .bytes()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'-' | b'_'))
+        {
+            return None;
+        }
+        Some(request)
+    }
+}
+
+fn uuid(value: &str) -> bool {
+    value.len() == 36
+        && value.bytes().enumerate().all(|(i, byte)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                byte == b'-'
+            } else {
+                byte.is_ascii_digit() || matches!(byte, b'a'..=b'f')
+            }
+        })
+}
+
+pub type ActionResult = Result<Value, &'static str>;
+
+#[derive(Debug, Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkPhase {
+    Independent,
+    Active,
+    Terminal,
+}
+
+// Host scheduling sees only the canonical labels already admitted in Rust.
+// No raw request selector, chosen file path, or workspace grant is echoed.
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledPreparedScope {
+    pub workspace_alias: String,
+    pub work_id: Option<String>,
+    pub work_phase: WorkPhase,
+    pub clear_revision: Option<u64>,
+}
+
+type EffectStarted<'a> = &'a mut dyn FnMut() -> Result<(), &'static str>;
+// Correlation is the validated original frame ID, not a field from Go. The
+// owner can bind its short-lived Work handoff to this same invocation without
+// adding a caller-selected lease or a second wire token.
+type PreparedEffect = Box<dyn FnOnce(&str, EffectStarted<'_>) -> ActionResult>;
+
+pub struct InstalledPreparedAction {
+    pub scope: InstalledPreparedScope,
+    pub execute: PreparedEffect,
+}
+
+pub enum InstalledAction {
+    // resources/read is not a tools/call operation. A pre-effect tool
+    // refusal can also finish without entering the queue.
+    Complete(ActionResult),
+    Ready(InstalledPreparedAction),
+    WorkScope {
+        intent: Value,
+        settle: Box<dyn FnOnce(Value) -> Result<InstalledPreparedAction, &'static str>>,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SettlementFrame {
+    version: u8,
+    request_id: String,
+    work_scope_ack: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RunFrame {
+    version: u8,
+    request_id: String,
+    run_admitted: bool,
+}
+
+fn pre_effect_refusal(value: &Value) -> bool {
+    value.as_object().is_some_and(|body| {
+        body.len() == 3
+            && value["ok"] == false
+            && value["errorCode"].as_str().is_some_and(|code| {
+                !code.is_empty()
+                    && code.len() <= 80
+                    && code
+                        .bytes()
+                        .all(|ch| ch.is_ascii_uppercase() || ch.is_ascii_digit() || ch == b'_')
+            })
+            && value["error"]
+                .as_str()
+                .is_some_and(|error| !error.is_empty() && error.len() <= 3000)
+    })
+}
+
+fn action_reply(request_id: String, result: ActionResult) -> Value {
+    match result {
+        Ok(value) => {
+            json!({"version": VERSION, "requestId": request_id, "ok": true, "value": value})
+        }
+        Err(code) => {
+            let code = if !code.is_empty()
+                && code.len() <= 80
+                && code
+                    .bytes()
+                    .all(|ch| ch.is_ascii_uppercase() || ch == b'_' || ch.is_ascii_digit())
+            {
+                code
+            } else {
+                "NATIVE_ACTION_UNAVAILABLE"
+            };
+            json!({"version": VERSION, "requestId": request_id, "ok": false, "errorCode": code})
+        }
+    }
+}
+
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NativeReadDispatch {
+    method: &'static str,
+    routed_binding: &'static str,
+    transport: &'static str,
+}
+
+fn observed_read(
+    transport: InstalledTransport,
+    request: &InstalledRequest,
+) -> Option<NativeReadDispatch> {
+    let method = match request {
+        InstalledRequest::Call {
+            tool: InstalledTool::Read,
+            ..
+        } => "tools/call",
+        InstalledRequest::Resource { .. } => "resources/read",
+        _ => return None,
+    };
+    let transport = match transport {
+        InstalledTransport::Stdio => "stdio",
+        InstalledTransport::AuthenticatedHttp => "streamable-http",
+        InstalledTransport::DeveloperLoopbackHttp => return None,
+    };
+    Some(NativeReadDispatch {
+        method,
+        routed_binding: "relai_read:default",
+        transport,
+    })
+}
+
+fn write_finished(
+    output: &mut impl Write,
+    request_id: String,
+    result: ActionResult,
+    observation: Option<NativeReadDispatch>,
+    started: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::frames::write_stdio_reply;
+    if let (Some(observation), Ok(value)) = (observation, &result) {
+        let completed = if observation.method == "resources/read" {
+            value
+                .get("contents")
+                .and_then(Value::as_array)
+                .is_some_and(|items| !items.is_empty())
+        } else {
+            started && value.get("ok").and_then(Value::as_bool) == Some(true)
+        };
+        if completed
+            && !write_stdio_reply(
+                output,
+                &json!({
+                    "version": VERSION, "requestId": request_id, "dispatchReceipt": observation
+                }),
+                true,
+            )?
+        {
+            return Ok(());
+        }
+    }
+    write_stdio_reply(output, &action_reply(request_id, result), true)?;
+    Ok(())
+}
+
+/// One normal authenticated owner request per short-lived packaged child.
+/// After any matched Work receipt, Rust must produce an effect-free ready
+/// scope and wait for the real host queue lease before running the action.
+/// No continuation goes into a freestanding request, alternate route or retry.
+pub fn serve_installed_action(
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+    transport: InstalledTransport,
+    dispatch: impl FnOnce(InstalledTransport, &str, InstalledRequest) -> InstalledAction,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::frames::{read_stdio_frame, write_stdio_reply};
+    let mut bytes = Vec::new();
+    if !read_stdio_frame(input, &mut bytes, true)? {
+        return Ok(());
+    }
+    let frame = serde_json::from_slice::<Value>(&bytes)
+        .ok()
+        .and_then(|value| Frame::parse(&value));
+    let Some(frame) = frame else {
+        write_stdio_reply(
+            output,
+            &json!({
+                "version": VERSION, "ok": false, "errorCode": "INVALID_NATIVE_ACTION_FRAME"
+            }),
+            true,
+        )?;
+        return Ok(());
+    };
+    let observation = if frame.trace_dispatch {
+        observed_read(transport, &frame.request)
+    } else {
+        None
+    };
+    let prepared = match dispatch(transport, &frame.principal_fingerprint, frame.request) {
+        InstalledAction::Complete(result) => {
+            return write_finished(output, frame.request_id, result, observation, false);
+        }
+        InstalledAction::Ready(prepared) => Ok(prepared),
+        InstalledAction::WorkScope { intent, settle } => {
+            if !write_stdio_reply(
+                output,
+                &json!({
+                    "version": VERSION, "requestId": frame.request_id, "ok": false, "workScopeIntent": intent
+                }),
+                true,
+            )? {
+                return Ok(());
+            }
+            if !read_stdio_frame(input, &mut bytes, true)? {
+                return Ok(()); // Parent closed/cancelled before settlement.
+            }
+            match serde_json::from_slice::<SettlementFrame>(&bytes) {
+                Ok(commit)
+                    if commit.version == VERSION
+                        && commit.request_id == frame.request_id
+                        && commit.work_scope_ack.is_object() =>
+                {
+                    settle(commit.work_scope_ack)
+                }
+                _ => Err("NATIVE_WORK_SETTLEMENT_UNAVAILABLE"),
+            }
+        }
+    };
+    let InstalledPreparedAction { scope, execute } = match prepared {
+        Ok(prepared) => prepared,
+        Err(code) => {
+            write_stdio_reply(output, &action_reply(frame.request_id, Err(code)), true)?;
+            return Ok(());
+        }
+    };
+    if !write_stdio_reply(
+        output,
+        &json!({
+            "version": VERSION, "requestId": frame.request_id, "ready": scope
+        }),
+        true,
+    )? {
+        return Ok(());
+    }
+    if !read_stdio_frame(input, &mut bytes, true)? {
+        return Ok(()); // The real host lease was cancelled before the effect.
+    }
+    let valid_run = serde_json::from_slice::<RunFrame>(&bytes).is_ok_and(|run| {
+        run.version == VERSION && run.request_id == frame.request_id && run.run_admitted
+    });
+    let mut started = false;
+    let result = if valid_run {
+        let mut begin_effect = || {
+            if started {
+                return Err("NATIVE_ACTION_UNAVAILABLE");
+            }
+            if !write_stdio_reply(
+                output,
+                &json!({
+                    "version": VERSION, "requestId": frame.request_id, "running": true
+                }),
+                true,
+            )
+            .map_err(|_| "NATIVE_ACTION_UNAVAILABLE")?
+            {
+                return Err("NATIVE_ACTION_UNAVAILABLE");
+            }
+            started = true;
+            Ok(())
+        };
+        execute(&frame.request_id, &mut begin_effect)
+    } else {
+        Err("NATIVE_ACTION_LEASE_UNAVAILABLE")
+    };
+    let result = match result {
+        // Success is not a valid observation unless the canonical action
+        // called EffectStarted just before entering its actual body.
+        Ok(value) if !started && !pre_effect_refusal(&value) => Err("NATIVE_ACTION_UNAVAILABLE"),
+        result => result,
+    };
+    write_finished(output, frame.request_id, result, observation, started)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    fn request() -> Value {
+        json!({
+            "version": VERSION,
+            "requestId":"208cb257-3619-40ef-8a33-506ffd421746",
+            "principalFingerprint":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "request":{
+                "method":"tools/call","tool":"relai_read",
+                "arguments":{"workspace":"p","paths":["notes.txt"]}
+            }
+        })
+    }
+
+    #[test]
+    fn sends_one_public_selection_through_the_parents_fixed_transport() {
+        let data = format!("{}\n{}\n", request(), request());
+        let mut out = Vec::new();
+        serve_installed_action(
+            &mut Cursor::new(data),
+            &mut out,
+            InstalledTransport::AuthenticatedHttp,
+            |role, principal, req| {
+                assert!(role.connector());
+                assert_eq!(principal.len(), 43);
+                assert!(matches!(
+                    req,
+                    InstalledRequest::Call { tool: InstalledTool::Read, arguments }
+                    if arguments["paths"] == json!(["notes.txt"])
+                ));
+                InstalledAction::Complete(Ok(json!({"ok":true})))
+            },
+        )
+        .unwrap();
+        let reply: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(reply["requestId"], request()["requestId"]);
+        assert_eq!(reply["value"], json!({"ok": true}));
+    }
+
+    #[test]
+    fn dispatch_observation_requires_the_actual_effect_and_a_private_opt_in() {
+        for (trace, permit) in [(true, true), (false, true), (true, false)] {
+            let mut frame = request();
+            if trace {
+                frame["traceDispatch"] = json!(true);
+            }
+            let id = frame["requestId"].clone();
+            let run = json!({"version": VERSION, "requestId": id, "runAdmitted": permit});
+            let mut out = Vec::new();
+            serve_installed_action(
+                &mut Cursor::new(format!("{frame}\n{run}\n")),
+                &mut out,
+                InstalledTransport::Stdio,
+                |_, _, _| {
+                    InstalledAction::Ready(InstalledPreparedAction {
+                        scope: InstalledPreparedScope {
+                            workspace_alias: "test".into(),
+                            work_id: None,
+                            work_phase: WorkPhase::Independent,
+                            clear_revision: None,
+                        },
+                        execute: Box::new(|request_id, started| {
+                            assert_eq!(request_id, "208cb257-3619-40ef-8a33-506ffd421746");
+                            started()?;
+                            Ok(json!({"ok": true, "items": ["test file bytes"]}))
+                        }),
+                    })
+                },
+            )
+            .unwrap();
+            let frames: Vec<Value> = out
+                .split(|byte| *byte == b'\n')
+                .filter(|line| !line.is_empty())
+                .map(|line| serde_json::from_slice(line).unwrap())
+                .collect();
+            let witness = frames
+                .iter()
+                .find(|value| value.get("dispatchReceipt").is_some());
+            assert_eq!(witness.is_some(), trace && permit);
+            assert_eq!(frames.last().unwrap()["ok"], permit);
+            if let Some(witness) = witness {
+                assert_eq!(
+                    *witness,
+                    json!({"version": VERSION, "requestId":id, "dispatchReceipt":{
+                        "method": "tools/call", "transport":"stdio", "routedBinding":"relai_read:default"
+                    }})
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn completed_artifact_redemption_observes_the_distinct_method_without_uri_or_bytes() {
+        for transport in [
+            InstalledTransport::AuthenticatedHttp,
+            InstalledTransport::DeveloperLoopbackHttp,
+        ] {
+            let mut frame = request();
+            frame["traceDispatch"] = json!(true);
+            frame["request"] =
+                json!({"method":"resources/read","uri":"relai://artifact/test-token"});
+            let id = frame["requestId"].clone();
+            let mut out = Vec::new();
+            serve_installed_action(
+                &mut Cursor::new(format!("{frame}\n")),
+                &mut out,
+                transport,
+                |_, _, request| {
+                    assert!(matches!(request, InstalledRequest::Resource { .. }));
+                    InstalledAction::Complete(Ok(json!({"contents":[{"blob":"inert fixture"}]})))
+                },
+            )
+            .unwrap();
+            let frames: Vec<Value> = out
+                .split(|byte| *byte == b'\n')
+                .filter(|line| !line.is_empty())
+                .map(|line| serde_json::from_slice(line).unwrap())
+                .collect();
+            let witness = frames
+                .iter()
+                .find(|value| value.get("dispatchReceipt").is_some());
+            assert_eq!(
+                witness.is_some(),
+                transport == InstalledTransport::AuthenticatedHttp
+            );
+            assert_eq!(frames.last().unwrap()["ok"], true);
+            if let Some(witness) = witness {
+                assert_eq!(
+                    *witness,
+                    json!({"version": VERSION, "requestId":id, "dispatchReceipt":{
+                        "method":"resources/read", "transport":"streamable-http", "routedBinding":"relai_read:default"
+                    }})
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn refuses_a_wire_role_profile_or_unframed_tail() {
+        for (key, value) in [
+            ("version", json!(1)),
+            ("transport", json!("stdio")),
+            ("profile", json!("/tmp/other")),
+            ("workspaces", json!(["*"])),
+            ("traceDispatch", json!("not a private boolean")),
+        ] {
+            let mut frame = request();
+            frame[key] = value;
+            let mut output = Vec::new();
+            serve_installed_action(
+                &mut Cursor::new(format!("{frame}\n")),
+                &mut output,
+                InstalledTransport::Stdio,
+                |_, _, _| panic!("an invalid frame reached an action"),
+            )
+            .unwrap();
+            let response: Value = serde_json::from_slice(&output).unwrap();
+            assert_eq!(response["errorCode"], "INVALID_NATIVE_ACTION_FRAME");
+        }
+        let mut output = Vec::new();
+        serve_installed_action(
+            &mut Cursor::new(request().to_string()),
+            &mut output,
+            InstalledTransport::Stdio,
+            |_, _, _| panic!("an incomplete frame reached an action"),
+        )
+        .unwrap();
+        assert!(output.is_empty());
+    }
+    #[test]
+    fn work_ack_and_real_queue_permit_are_independently_required() {
+        use std::cell::Cell;
+
+        for (matching_ack, matching_run) in [(true, true), (true, false), (false, true)] {
+            let request = request();
+            let id = request["requestId"].as_str().unwrap();
+            let ack = json!({"version": VERSION, "requestId": if matching_ack { id } else { "unrelated" },
+                "workScopeAck": {"updatedAtMs": 9}});
+            let run = json!({"version":VERSION, "requestId":if matching_run { id } else { "unrelated" },
+                "runAdmitted":true});
+            let input = format!("{request}\n{ack}\n{run}\n");
+            let dispatched = std::rc::Rc::new(Cell::new(false));
+            let called = std::rc::Rc::clone(&dispatched);
+            let mut output = Vec::new();
+            serve_installed_action(
+                &mut Cursor::new(input),
+                &mut output,
+                InstalledTransport::Stdio,
+                move |_, _, _| InstalledAction::WorkScope {
+                    intent: json!({"clearRevision": 3, "updatedAtMs": 8}),
+                    settle: Box::new(move |receipt| {
+                        assert_eq!(receipt["updatedAtMs"], 9);
+                        Ok(InstalledPreparedAction {
+                            scope: InstalledPreparedScope {
+                                workspace_alias: "p".into(),
+                                work_id: Some("work".into()),
+                                work_phase: WorkPhase::Active,
+                                clear_revision: Some(3),
+                            },
+                            execute: Box::new(move |request_id, started| {
+                                assert_eq!(request_id, "208cb257-3619-40ef-8a33-506ffd421746");
+                                started()?;
+                                called.set(true);
+                                Ok(json!({"items": ["private result"]}))
+                            }),
+                        })
+                    }),
+                },
+            )
+            .unwrap();
+            let responses: Vec<Value> = std::str::from_utf8(&output)
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            assert_eq!(responses[0]["workScopeIntent"]["updatedAtMs"], 8);
+            assert!(!responses[0].to_string().contains("private result"));
+            assert_eq!(dispatched.get(), matching_ack && matching_run);
+            if matching_ack && matching_run {
+                assert_eq!(responses.len(), 4);
+                assert_eq!(responses[1]["ready"]["workspaceAlias"], "p");
+                assert_eq!(responses[2]["running"], true);
+                assert_eq!(responses[3]["value"]["items"][0], "private result");
+            } else if matching_ack {
+                assert_eq!(responses.len(), 3);
+                assert_eq!(responses[2]["errorCode"], "NATIVE_ACTION_LEASE_UNAVAILABLE");
+            } else {
+                assert_eq!(responses.len(), 2);
+                assert_eq!(
+                    responses[1]["errorCode"],
+                    "NATIVE_WORK_SETTLEMENT_UNAVAILABLE"
+                );
+            }
+        }
+    }
+    #[test]
+    fn prepared_denial_never_claims_started_and_unmarked_success_is_refused() {
+        for denial in [true, false] {
+            let request = request();
+            let run =
+                json!({"version":VERSION,"requestId":request["requestId"],"runAdmitted":true});
+            let mut output = Vec::new();
+            serve_installed_action(
+                &mut Cursor::new(format!("{request}\n{run}\n")), &mut output, InstalledTransport::Stdio,
+                move |_, _, _| InstalledAction::Ready(InstalledPreparedAction {
+                    scope: InstalledPreparedScope {
+                        workspace_alias:"p".to_owned(), work_id:None,
+                        work_phase:WorkPhase::Independent, clear_revision:None,
+                    },
+                    execute: Box::new(move |_, _| Ok(if denial {
+                        json!({"ok":false,"errorCode":"WORK_LOST","error":"The Work scope was revoked."})
+                    } else {
+                        json!({"ok":true,"items":["never disclose"]})
+                    })),
+                }),
+            ).unwrap();
+            let output = std::str::from_utf8(&output).unwrap();
+            assert!(!output.contains("running"));
+            assert!(!output.contains("never disclose"));
+            let rows: Vec<Value> = output
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            assert_eq!(rows.len(), 2);
+            if denial {
+                assert_eq!(rows[1]["value"]["errorCode"], "WORK_LOST");
+            } else {
+                assert_eq!(rows[1]["errorCode"], "NATIVE_ACTION_UNAVAILABLE");
+            }
+        }
+    }
+}

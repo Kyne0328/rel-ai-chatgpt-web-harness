@@ -172,6 +172,36 @@ async function recordTaskIntegrityEvent(config: IntegrityConfig, event: Integrit
   }
 }
 
+// Called only under the same BEGIN IMMEDIATE as a matched projectless
+// Work binding. Use the existing integrity owner and deferred baseline;
+// there is no repository observation or file mutation at Read admission.
+function bindDeferredWorkIntegrity(
+  db: DatabaseSync, config: IntegrityConfig, taskId: string, workspaceAlias: string
+): void {
+  // Don't let an unimported legacy row lose ownership to a new binding.
+  if (stateMetaValue(db, LEGACY_INTEGRITY_MIGRATION_KEY, '') !== '1'
+    && fs.existsSync(integrityDir(config))) {
+    throw new TaskIntegrityError('TASK_INTEGRITY_STATE_INVALID', 'Existing Work integrity must be recovered before binding.');
+  }
+  const workspace = resolveWorkspace(config, workspaceAlias);
+  if (workspace.alias !== workspaceAlias) throw new Error('The admitted Work project is no longer configured.');
+  const prior = readTaskRow(db, taskId);
+  if (prior) {
+    if (prior.workspace !== workspaceAlias || prior.workspacePath !== workspace.path
+      || prior.completedAt || prior.cancelledAt) {
+      throw new TaskIntegrityError('TASK_INTEGRITY_STATE_INVALID', 'Existing Work integrity cannot be rebound.');
+    }
+    return;
+  }
+  const event = { tool: OP.WORK_BEGIN, workspace: workspaceAlias, deferBaseline: true };
+  const authority = createAuthority(taskId, workspace, event,
+    { pending: true, branch: '', head: '', unborn: false, changedFiles: [] });
+  const workspaceState = readWorkspaceRow(db, workspaceAlias) || createWorkspaceState(workspaceAlias);
+  applyIntegrityEvent(authority, workspaceState, workspace, event);
+  writeTaskRow(db, taskId, authority);
+  writeWorkspaceRow(db, workspaceAlias, workspaceState);
+}
+
 // Capture the ownership baseline before the first operation can change files,
 // inside its workspace queue. Creating an identity must not wait on Git.
 async function ensureTaskBaseline(
@@ -1002,6 +1032,7 @@ function errorCode(error: unknown): string {
 export {
   TaskIntegrityError,
   assertTaskWorkspaceRoot,
+  bindDeferredWorkIntegrity,
   claimTaskChangedFiles,
   captureNativeMutationPaths,
   deliverableTaskOwnedFiles,

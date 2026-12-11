@@ -1,20 +1,28 @@
-//! Rel.AI 1.3.0 `relai_read`: ordinary files and a scoped, label-only
-//! directory projection. Authority comes only from the startup workspace/file
-//! grant. Direct filesystem, artifact, skill and task output are not admitted.
+//! Rel.AI 1.3.0 ordinary-file and directory Read planning and receipts.
+//! Callers supply already-admitted exact grants or live held roots. Nothing
+//! here grants access to a path, chooses a profile, or admits a resource.
 mod directory;
 pub use directory::eligible_label as ordinary_navigation_label;
 use serde_json::{Map, Value, json};
 use crate::file_projection::{self, COMPACT_WRITE_HINT, FileShape, GUIDANCE_LARGE_FILE_BYTES, Guidance};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 pub const NAME: &str = "relai_read";
 const REFUSED: &str = "Read denied or file unavailable.";
+#[cfg(target_os = "linux")]
+const SCAN_TIMEOUT: &str = "TIMEOUT";
 const RANGE_ORDER: &str = "relai_read endLine must be greater than or equal to startLine.";
 const MAX_PATHS: usize = 100;
 const MAX_PATH_BYTES: usize = 1000;
 const MAX_ORDINARY_REQUEST_BYTES: u64 = 10 * 1024 * 1024;
 pub const MAX_TEXT_PER_CALL: usize = 96 * 1024;
 const MAX_STRUCTURED_RESPONSE: usize = 512 * 1024;
+
+/// The stock configured Read default, before the existing total-response
+/// budget and any verified bound Work session multiplier apply.
+pub const fn configured_default_read_bytes(connector: bool) -> usize {
+    if connector { 128 * 1024 } else { 1024 * 1024 }
+}
 
 pub(crate) fn tool(connector: bool) -> Value {
     let path = json!({"type":"string","minLength":1,"maxLength":MAX_PATH_BYTES});
@@ -45,7 +53,7 @@ pub(crate) fn tool(connector: bool) -> Value {
     tool
 }
 
-fn unsafe_label(c: char) -> bool {
+pub(super) fn unsafe_label(c: char) -> bool {
     c.is_control()
         || matches!(c,'\u{061c}'|'\u{200e}'|'\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
 }
@@ -249,6 +257,16 @@ struct Planned<'a> {
     requests: Vec<(&'a str, Item)>,
     guidance: Guidance,
     max_each: usize,
+    configured_directory_limit: Option<usize>,
+}
+
+pub(super) fn range_key(value: &str) -> String {
+    let slashes = relai_config_trim(value).replace('\\', "/");
+    slashes.strip_prefix("./").unwrap_or(&slashes).to_owned()
+}
+
+fn relai_config_trim(value: &str) -> &str {
+    value.trim_matches(|c: char| c == '\u{feff}' || (c != '\u{0085}' && c.is_whitespace()))
 }
 
 fn workspace_matches(args: &Map<String, Value>, workspace: &str) -> bool {
@@ -264,6 +282,7 @@ fn plan<'a>(
     granted: &BTreeSet<String>,
     connector: bool,
     live_dirs: Option<&BTreeSet<String>>,
+    configured: bool,
 ) -> Result<Planned<'a>, Fault> {
     if args.keys().any(|k| {
         !matches!(
@@ -276,7 +295,7 @@ fn plan<'a>(
                 | "endLine"
                 | "guidanceMode"
                 | "asResource"
-        ) && !(k == "maxEntries" && !connector)
+        ) && !(k == "maxEntries" && (configured || !connector))
     }) || !matches!(args.get("asResource"), None | Some(Value::Bool(false)))
         || !workspace_matches(args, workspace)
     {
@@ -303,11 +322,11 @@ fn plan<'a>(
                 .collect::<Result<Vec<_>, _>>()
         })
         .transpose()?;
-    let has_directories = !connector
+    let has_directories = !configured && !connector
         && paths
             .as_ref()
             .is_some_and(|rows| rows.iter().any(|p| !granted.contains(*p)));
-    let directory_limit = if has_directories {
+    let directory_limit = if configured || has_directories {
         Some(directory::entry_limit(args.get("maxEntries")).ok_or(Fault::Refused)?)
     } else if args.contains_key("maxEntries") {
         // Stock ignores a directory limit for file items. Keep the option
@@ -326,6 +345,11 @@ fn plan<'a>(
         None
     };
     let ordinary_file = |path: &str| {
+        if configured {
+            // These are selectors only; the configured owner, not this planner,
+            // checks each physical path before any file or directory IO.
+            return (1..=MAX_PATH_BYTES).contains(&path.encode_utf16().count());
+        }
         granted.contains(path)
             && ((ordinary(path) && (!has_directories || directory::eligible_label(path)))
                 || (!connector && crate::sources::qualified(path).is_some()))
@@ -414,13 +438,17 @@ fn plan<'a>(
     // The release reports the first malformed per-file range before a
     // malformed batch default. All paths were already checked above.
     let default_range = parse_lines(args)?;
+    let key = |path: &str| {
+        if configured { range_key(path) } else { path.to_owned() }
+    };
     let requests: Vec<_> = match paths {
         None => ordered
             .into_iter()
             .map(|(path, lines)| (path, Item::File(lines)))
             .collect(),
         Some(paths) => {
-            let overrides = ordered.into_iter().collect::<BTreeMap<_, _>>();
+            let overrides = ordered.into_iter().map(|(p, lines)| (key(p), lines))
+                .collect::<BTreeMap<_, _>>();
             paths
                 .into_iter()
                 .map(|p| {
@@ -431,7 +459,7 @@ fn plan<'a>(
                                 directory_limit.expect("validated directory options"),
                             )
                         }
-                        None => Item::File(*overrides.get(p).unwrap_or(&default_range)),
+                        None => Item::File(*overrides.get(&key(p)).unwrap_or(&default_range)),
                     };
                     (p, item)
                 })
@@ -451,24 +479,35 @@ fn plan<'a>(
             .as_f64()
             .filter(|v| (1000.0..=MAX_ORDINARY_REQUEST_BYTES as f64).contains(v))
             .ok_or(Fault::Refused)? as usize,
+        None if configured => configured_default_read_bytes(connector),
         None => MAX_TEXT_PER_CALL,
     };
     // Release uses a uniform share of the response's total read budget rather
     // than consuming the whole limit on the first path. The scoped transport's
     // smaller fixed cap does not change that allocation order.
-    let max_each = max.min((MAX_TEXT_PER_CALL / requests.len()).max(1000));
+    let total = if configured {
+        if connector { 1024 * 1024 } else { 16 * 1024 * 1024 }
+    } else { MAX_TEXT_PER_CALL };
+    let max_each = max.min((total / requests.len()).max(1000));
     Ok(Planned {
         requests,
         guidance,
         max_each,
+        configured_directory_limit: directory_limit.filter(|_| configured),
     })
 }
 
 fn add_guidance(item: &mut Value, path: &str, text: &str, mode: Guidance) {
+    let shape = (!path.starts_with("source:") && !matches!(mode, Guidance::None))
+        .then(|| FileShape::from_text(text));
+    add_shape_guidance(item, path, shape, mode);
+}
+
+fn add_shape_guidance(item: &mut Value, path: &str, shape: Option<FileShape>, mode: Guidance) {
     if matches!(mode, Guidance::None) {
         return;
     }
-    if crate::sources::qualified(path).is_some() {
+    if path.starts_with("source:") {
         file_projection::add_guidance(item, "", None, mode, true);
         return;
     }
@@ -478,7 +517,7 @@ fn add_guidance(item: &mut Value, path: &str, text: &str, mode: Guidance) {
         .filter(|&offset| offset > 0)
         .map_or("", |i| &leaf[i..])
         .to_lowercase();
-    file_projection::add_guidance(item, &ext, Some(FileShape::from_text(text)), mode, false);
+    file_projection::add_guidance(item, &ext, shape, mode, false);
 }
 
 fn reply(payload: Value, failed: bool) -> Value {
@@ -591,34 +630,162 @@ fn strict_file(
     Ok((item, clipped))
 }
 
+// Both the installed descriptor entry and the canonical configured dispatcher
+// use the same stock text selection, raw SHA and guidance owner.
+#[cfg(target_os = "linux")]
+fn installed_file(
+    bytes: &[u8], path: &str, lines: Lines, max: usize, guidance: Guidance,
+) -> Result<(Value, bool), &'static str> {
+    let (receipt, text) =
+        relai_ordinary_read::render_installed_bytes(bytes, lines.start, lines.end, max)
+            .map_err(|e| match e {
+                relai_ordinary_read::ReadError::NonText => "binary-looking file",
+                _ => "unavailable",
+            })?;
+    let (mut item, _, clipped) =
+        super::read_item_from_receipt(receipt, path, super::ReadHint::Public);
+    add_guidance(&mut item, path, &text, guidance);
+    Ok((item, clipped))
+}
+
 #[cfg(target_os = "linux")]
 pub(super) fn call_installed_files(
     args: &Map<String, Value>,
     workspace: &str,
     granted: &BTreeSet<String>,
-    read: impl FnMut(&str) -> Result<Vec<u8>, &'static str>,
+    mut read: impl FnMut(&str) -> Result<Vec<u8>, &'static str>,
 ) -> Result<Value, &'static str> {
     call_rendered(
-        args,
-        workspace,
-        granted,
-        false,
-        read,
-        None,
-        |_, _| Err(REFUSED),
-        |bytes, path, lines, max, guidance| {
-            let (receipt, text) =
-                relai_ordinary_read::render_installed_bytes(bytes, lines.start, lines.end, max)
-                    .map_err(|e| match e {
-                        relai_ordinary_read::ReadError::NonText => "binary-looking file",
-                        _ => "unavailable",
-                    })?;
-            let (mut item, _, clipped) =
-                super::read_item_from_receipt(receipt, path, super::ReadHint::Public);
-            add_guidance(&mut item, path, &text, guidance);
-            Ok((item, clipped))
-        },
+        args, workspace, granted, false, false,
+        |p, _| read(p).map(Observed::fixed).map_err(|_| "unavailable"),
+        None, |_, _| Err(REFUSED), installed_file,
     )
+}
+
+#[cfg(target_os = "linux")]
+pub fn check_configured_arguments(
+    args: &Map<String, Value>, workspace: &str, connector: bool,
+) -> Result<(), &'static str> {
+    // Work bookkeeping must never make an otherwise inadmissible Read valid.
+    // Reuse the action's own plan validation without opening any file.
+    plan(args, workspace, &BTreeSet::new(), connector, None, true)
+        .map(|_| ()).map_err(|_| "INVALID_TOOL_ARGUMENTS")
+}
+
+// Portable configured consumers supply their existing already-admitted
+// bounded bytes; the Linux live root can observe its whole admitted window
+// group in one descriptor scan.
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
+pub(super) fn call_configured(
+    args: &Map<String, Value>,
+    workspace: &str,
+    connector: bool,
+    mut observe: impl FnMut(&str, usize) -> Result<Observed, &'static str>,
+) -> Result<Value, &'static str> {
+    call_rendered(
+        args, workspace, &BTreeSet::new(), connector, true,
+        |path, options| observe(path, options.directory_limit),
+        None, |_, _| Err(REFUSED), installed_file,
+    )
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn call_configured_streaming<E: AsRef<str>>(
+    args: &Map<String, Value>,
+    workspace: &str,
+    connector: bool,
+    observe: impl FnMut(&str, ObservationPlan<'_>) -> Result<Observed, E>,
+) -> Result<Value, &'static str> {
+    call_rendered(
+        args, workspace, &BTreeSet::new(), connector, true, observe,
+        None, |_, _| Err(REFUSED), installed_file,
+    )
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(super) struct ObservationPlan<'a> {
+    pub(super) directory_limit: usize,
+    windows: &'a [Lines],
+    max_each: usize,
+    guidance: Guidance,
+}
+
+#[cfg(target_os = "linux")]
+impl ObservationPlan<'_> {
+    pub(super) fn observe_stream(
+        &self,
+        reader: &mut impl std::io::Read,
+        bytes: usize,
+        label: String,
+        deadline: std::time::Instant,
+    ) -> Result<Observed, &'static str> {
+        let windows: Vec<_> = self
+            .windows
+            .iter()
+            .map(|range| (range.start, range.end))
+            .collect();
+        let full = matches!(self.guidance, Guidance::Full);
+        let measure_shape = full && !label.starts_with("source:");
+        let mut shape = FileShape {
+            bytes: 0,
+            lines: 0,
+            markers: 0,
+        };
+        let mut pending = 0;
+        let mut observe = |text: &str| {
+            if measure_shape {
+                let (lines, markers, next) =
+                    file_projection::measure_chunk(text.as_bytes(), pending);
+                shape.bytes += text.len() as u64;
+                shape.lines += lines;
+                shape.markers += markers;
+                pending = next;
+            }
+        };
+        let stream = if full {
+            relai_ordinary_read::StreamText::OrdinaryFull(&mut observe)
+        } else {
+            relai_ordinary_read::StreamText::OrdinaryRaw
+        };
+        let receipts = relai_ordinary_read::render_installed_stream(
+            reader,
+            bytes,
+            &windows,
+            self.max_each,
+            deadline,
+            stream,
+        )
+        .map_err(|error| match error {
+            relai_ordinary_read::ReadError::NonText => "binary-looking file",
+            relai_ordinary_read::ReadError::TimedOut => SCAN_TIMEOUT,
+            _ => "File unavailable.",
+        })?;
+        shape.lines += u64::from(shape.bytes > 0);
+        Ok(Observed::Streamed {
+            label,
+            receipts: receipts.into(),
+            full_shape: measure_shape.then_some(shape),
+        })
+    }
+}
+
+pub(super) enum Observed {
+    File { label: Option<String>, bytes: Vec<u8> },
+    #[cfg(target_os = "linux")]
+    Directory(Value),
+    #[cfg(target_os = "linux")]
+    Streamed {
+        label: String,
+        receipts: VecDeque<relai_ordinary_read::Receipt>,
+        full_shape: Option<FileShape>,
+    },
+}
+
+impl Observed {
+    fn fixed(bytes: Vec<u8>) -> Self {
+        Self::File { label: None, bytes }
+    }
 }
 
 pub(crate) fn call_with_directories(
@@ -626,7 +793,7 @@ pub(crate) fn call_with_directories(
     workspace: &str,
     granted: &BTreeSet<String>,
     connector: bool,
-    read: impl FnMut(&str) -> Result<Vec<u8>, &'static str>,
+    mut read: impl FnMut(&str) -> Result<Vec<u8>, &'static str>,
     live_dirs: Option<&BTreeSet<String>>,
     list: impl FnMut(&str, usize) -> Result<Value, &'static str>,
 ) -> Result<Value, &'static str> {
@@ -635,7 +802,8 @@ pub(crate) fn call_with_directories(
         workspace,
         granted,
         connector,
-        read,
+        false,
+        |p, _| read(p).map(Observed::fixed).map_err(|_| "unavailable"),
         live_dirs,
         list,
         strict_file,
@@ -643,12 +811,13 @@ pub(crate) fn call_with_directories(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn call_rendered(
+fn call_rendered<E: AsRef<str>>(
     args: &Map<String, Value>,
     workspace: &str,
     granted: &BTreeSet<String>,
     connector: bool,
-    mut read: impl FnMut(&str) -> Result<Vec<u8>, &'static str>,
+    configured: bool,
+    mut observe: impl FnMut(&str, ObservationPlan<'_>) -> Result<Observed, E>,
     live_dirs: Option<&BTreeSet<String>>,
     mut list: impl FnMut(&str, usize) -> Result<Value, &'static str>,
     render: impl Fn(&[u8], &str, Lines, usize, Guidance) -> Result<(Value, bool), &'static str>,
@@ -657,7 +826,8 @@ fn call_rendered(
         requests,
         guidance,
         max_each,
-    } = match plan(args, workspace, granted, connector, live_dirs) {
+        configured_directory_limit,
+    } = match plan(args, workspace, granted, connector, live_dirs, configured) {
         Ok(p) => p,
         Err(Fault::Invalid(msg)) => return Ok(reply(json!({"ok":false,"error":msg}), true)),
         Err(Fault::InvalidReadTypes(text)) => {
@@ -667,11 +837,12 @@ fn call_rendered(
         Err(Fault::Refused) => return Err(REFUSED),
     };
     let requested = requests.len();
+    let response_limit = if configured { 32 * 1024 * 1024 } else { MAX_STRUCTURED_RESPONSE };
     let mut reads = BTreeMap::new();
-    let mut pending = BTreeMap::<&str, usize>::new();
+    let mut pending = BTreeMap::<&str, VecDeque<Lines>>::new();
     for (p, item) in &requests {
-        if matches!(item, Item::File(_)) {
-            *pending.entry(p).or_default() += 1;
+        if let Item::File(lines) = item {
+            pending.entry(p).or_default().push_back(*lines);
         }
     }
     let mut items = Vec::new();
@@ -686,7 +857,7 @@ fn call_rendered(
                 match listed.entry(path).or_insert_with(|| list(path, limit)) {
                     Ok(item) => {
                         directory_bytes += serde_json::to_vec(item).map_err(|_| REFUSED)?.len();
-                        if directory_bytes > MAX_STRUCTURED_RESPONSE {
+                        if directory_bytes > response_limit {
                             return Ok(reply(
                                 json!({"ok":false,"workspace":workspace,
                                 "error":"Read response exceeds the local byte limit. Use fewer paths or lower maxEntries."}),
@@ -706,20 +877,64 @@ fn call_rendered(
                 continue;
             }
         };
-        *pending.get_mut(path).expect("validated request path") -= 1;
-        let bytes = reads.entry(path).or_insert_with(|| read(path));
-        let item = match bytes {
-            Ok(bytes) => render(bytes, path, lines, max_each, guidance),
-            Err(_) => Err("unavailable"),
+        let windows = pending.get_mut(path).expect("validated request path");
+        let entry = reads.entry(path).or_insert_with(|| {
+            observe(path, ObservationPlan {
+                directory_limit: configured_directory_limit.unwrap_or(1000),
+                windows: windows.make_contiguous(),
+                max_each,
+                guidance,
+            })
+        });
+        windows.pop_front().expect("validated request window");
+        let (result, display) = match entry {
+            Ok(Observed::File { label, bytes }) => {
+                let label = label.as_deref().unwrap_or(path);
+                (render(bytes, label, lines, max_each, guidance), label)
+            }
+            #[cfg(target_os = "linux")]
+            Ok(Observed::Directory(item)) => (Ok((item.clone(), item["truncated"] == true)), path),
+            #[cfg(target_os = "linux")]
+            Ok(Observed::Streamed {
+                label,
+                receipts,
+                full_shape,
+            }) => {
+                let receipt = receipts.pop_front().ok_or(REFUSED)?;
+                // Compact stock advice sees only the clipped decoded range.
+                // Full stock advice uses the shape of the entire source.
+                let shape = match guidance {
+                    Guidance::Full => *full_shape,
+                    Guidance::Compact if !label.starts_with("source:") => {
+                        Some(FileShape::from_text(&receipt.content))
+                    }
+                    _ => None,
+                };
+                let (mut item, _, cut) =
+                    super::read_item_from_receipt(receipt, label, super::ReadHint::Public);
+                add_shape_guidance(&mut item, label, shape, guidance);
+                (Ok((item, cut)), label.as_str())
+            }
+            #[cfg(target_os = "linux")]
+            Err(reason) if reason.as_ref() == SCAN_TIMEOUT => return Err(SCAN_TIMEOUT),
+            Err(reason) => (Err(E::as_ref(&*reason)), path),
         };
-        match item {
+        match result {
             Ok((item, clipped)) => {
+                if configured {
+                    // Bound actual serialized items, including repeated directory
+                    // entries and JSON escape growth, before accumulating them.
+                    directory_bytes += serde_json::to_vec(&item).map_err(|_| REFUSED)?.len();
+                    if directory_bytes > response_limit {
+                        return Err("Read response exceeds the local byte limit. Use fewer paths.");
+                    }
+                }
                 items.push(item);
                 truncated |= clipped;
             }
-            Err(reason) => skipped.push(json!({"path":path,"reason":reason})),
+            Err(reason) => skipped.push(json!({"path":display,"reason":reason})),
         }
-        if pending[path] == 0 {
+        if windows.is_empty() {
             reads.remove(path);
         }
     }
@@ -739,7 +954,7 @@ fn call_rendered(
             "None of the requested paths could be read. {missing} path(s) were skipped."
         ));
     }
-    if serde_json::to_vec(&payload).map_err(|_| REFUSED)?.len() > MAX_STRUCTURED_RESPONSE {
+    if serde_json::to_vec(&payload).map_err(|_| REFUSED)?.len() > response_limit {
         return Ok(reply(
             json!({"ok":false,"workspace":workspace,
             "error":"Read response exceeds the local byte limit. Use fewer paths or lower maxBytes."}),
@@ -1146,7 +1361,7 @@ pub(crate) fn capped_ranges(
         }
         _ => return None,
     }
-    let planned = plan(args, workspace, granted, false, None).ok()?;
+    let planned = plan(args, workspace, granted, false, None, false).ok()?;
     let compact = matches!(planned.guidance, Guidance::Compact);
     let path = granted.first()?.as_str();
     let bytes = args

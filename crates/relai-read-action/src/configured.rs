@@ -1,0 +1,504 @@
+//! The ordinary live Read dispatcher resolves source selectors inside the
+//! authenticated configured Workspace. Selectors can narrow that authority;
+//! they never supply a filesystem root or construct an exact-file grant.
+use crate::{
+    REFUSED,
+    directory_walk::{self, Budget, PrivateDirectory},
+    handler::{self, ObservationPlan, Observed},
+    linux::{self, ConfiguredAliases, EntryAccess},
+};
+use relai_config_domain::{config::trim, workspace_root};
+use serde_json::{Map, Value};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, File},
+    io::Read,
+    os::{fd::AsRawFd, unix::fs::MetadataExt},
+    path::{Path, PathBuf},
+};
+
+const OUTSIDE: &str = "Configured Read source unavailable.";
+const FILE_LIMIT: &str = "File exceeds the configured Read byte limit.";
+const MAX_BATCH_FILE_BYTES: usize = 32 * 1024 * 1024;
+
+fn profile_path(profile: &File) -> Result<PathBuf, &'static str> {
+    let on_disk =
+        fs::read_link(format!("/proc/self/fd/{}", profile.as_raw_fd())).map_err(|_| OUTSIDE)?;
+    let metadata = profile.metadata().map_err(|_| OUTSIDE)?;
+    if !on_disk.is_absolute() || !metadata.is_dir() {
+        return Err(OUTSIDE);
+    }
+    let current = linux::pin(&on_disk)
+        .and_then(|file| file.metadata())
+        .map_err(|_| OUTSIDE)?;
+    if (metadata.dev(), metadata.ino()) != (current.dev(), current.ino()) {
+        return Err(OUTSIDE);
+    }
+    Ok(on_disk)
+}
+
+fn overlap(a: &Path, b: &Path) -> bool {
+    a.starts_with(b) || b.starts_with(a)
+}
+
+fn roots(configured: &Value) -> Result<Vec<PathBuf>, &'static str> {
+    let primary = configured["path"].as_str().ok_or(OUTSIDE)?;
+    let mut paths = vec![workspace_root(primary, "Workspace path").map_err(|_| OUTSIDE)?];
+    let mut seen = BTreeSet::from([paths[0].clone()]);
+    if let Some(entries) = configured["sourcePaths"].as_array() {
+        for raw in entries {
+            let input = raw.as_str().ok_or(OUTSIDE)?;
+            if trim(input).is_empty() {
+                continue;
+            }
+            let normalized = workspace_root(input, "Workspace source").map_err(|_| OUTSIDE)?;
+            if seen.insert(normalized.clone()) {
+                paths.push(normalized);
+            }
+        }
+    }
+    Ok(paths)
+}
+
+/// Private retained stores must not be reachable from any configured
+/// workspace used by another operation. Recheck around retained reads.
+pub fn profile_is_exclusive_to_service(config: &Value, profile: &File) -> bool {
+    let Ok(profile) = profile_path(profile) else {
+        return false;
+    };
+    config["workspaces"].as_object().is_some_and(|workspaces| {
+        workspaces.values().all(|configured| {
+            roots(configured).is_ok_and(|roots| {
+                roots.iter().all(|root| {
+                    !overlap(root, &profile)
+                        && fs::canonicalize(root).map_or_else(
+                            |e| e.kind() == std::io::ErrorKind::NotFound,
+                            |physical| !overlap(&physical, &profile),
+                        )
+                })
+            })
+        })
+    })
+}
+
+fn selection(request: &str) -> Result<(usize, String, String), &'static str> {
+    let normalized = handler::range_key(request);
+    let (index, relative) = match normalized.strip_prefix("source:") {
+        Some(suffix) => {
+            let (digits, relative) = suffix.split_once('/').unwrap_or((suffix, ""));
+            if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return Err("Path must not contain a drive or stream separator.");
+            }
+            let index = digits
+                .parse::<usize>()
+                .ok()
+                .and_then(|n| n.checked_sub(1))
+                .ok_or("Unknown workspace source folder.")?;
+            (index, if relative.is_empty() { "." } else { relative })
+        }
+        None => (0, normalized.as_str()),
+    };
+    // trim and slash normalization match Read's existing exact consumer.
+    // No path chosen by the request expresses an absolute path, alternate
+    // stream, or traversal. Refuse display control characters on all systems.
+    let relative = trim(relative);
+    if relative.starts_with('/')
+        || relative.contains(':')
+        || relative.chars().any(handler::unsafe_label)
+        || !(1..=512).contains(&relative.encode_utf16().count())
+        || relative
+            .split('/')
+            .any(|part| part.is_empty() || part == "..")
+        || relative.starts_with("..")
+    {
+        return Err("Read path is outside the configured workspace or invalid.");
+    }
+    // Use the same protected-name classification as the stock collection
+    // policy, but do not open content to grant a sensitive-path exception.
+    if relative.split('/').any(|p| {
+        directory_walk::protected(p)
+            || matches!(
+                p.to_ascii_lowercase().as_str(),
+                ".relai" | ".rel-ai-mcp" | ".rel-ai-mcp-state"
+            )
+    }) || directory_walk::protected(relative)
+    {
+        return Err("Path touches a blocked sensitive path.");
+    }
+    let display = match (index, relative) {
+        (0, path) => path.to_owned(),
+        (n, ".") => format!("source:{}", n + 1),
+        (n, path) => format!("source:{}/{path}", n + 1),
+    };
+    Ok((index, relative.to_owned(), display))
+}
+
+struct HeldSource {
+    physical: PathBuf,
+    dir: File,
+}
+
+impl HeldSource {
+    fn open(raw: &Path, primary: Option<&Path>, profile: &Path) -> Result<Self, &'static str> {
+        let physical = fs::canonicalize(raw).map_err(|_| OUTSIDE)?;
+        if primary.is_some_and(|selected| selected != physical) || overlap(&physical, profile) {
+            return Err(OUTSIDE);
+        }
+        workspace_root(
+            physical.to_str().ok_or(OUTSIDE)?,
+            "Resolved Workspace source",
+        )
+        .map_err(|_| OUTSIDE)?;
+        Self::pin(&physical).map_err(|_| OUTSIDE)
+    }
+
+    fn pin(physical: &Path) -> std::io::Result<Self> {
+        Ok(Self {
+            physical: physical.to_owned(),
+            dir: linux::pin(physical)?,
+        })
+    }
+
+    fn configured_aliases<'a>(
+        &'a self,
+        raw: &'a Path,
+        profile: &'a Path,
+        private_paths: Option<&'a [PathBuf]>,
+    ) -> Option<ConfiguredAliases<'a>> {
+        Some(ConfiguredAliases {
+            raw_source: raw,
+            physical_source: &self.physical,
+            profile,
+            private_paths: private_paths.filter(|paths| !paths.is_empty())?,
+        })
+    }
+
+    fn still_names(&self, raw: &Path) -> bool {
+        let identity = |m: fs::Metadata| (m.dev(), m.ino());
+        fs::canonicalize(raw).is_ok_and(|now| now == self.physical)
+            && linux::pin(&self.physical)
+                .and_then(|dir| dir.metadata())
+                .map(identity)
+                .ok()
+                .zip(self.dir.metadata().map(identity).ok())
+                .is_some_and(|(now, held)| now == held)
+    }
+}
+
+/// The primary configured descriptor remains pinned from Rust admission
+/// through queueing, actual Read and disclosure. It cannot be reselected by
+/// the transport while an action waits for its execution permit.
+pub struct ConfiguredReadRoot {
+    raw: PathBuf,
+    profile: PathBuf,
+    primary: HeldSource,
+}
+
+impl ConfiguredReadRoot {
+    pub fn admit(
+        configured: &Value,
+        canonical_primary: &Path,
+        profile: &File,
+    ) -> Result<Self, &'static str> {
+        let raw = roots(configured)?.into_iter().next().ok_or(OUTSIDE)?;
+        let state = profile_path(profile)?;
+        let primary = HeldSource::open(&raw, Some(canonical_primary), &state)?;
+        let out = Self {
+            raw,
+            profile: state,
+            primary,
+        };
+        out.verify(profile)?;
+        Ok(out)
+    }
+
+    pub fn verify(&self, profile: &File) -> Result<(), &'static str> {
+        if self.primary.still_names(&self.raw) && profile_path(profile)? == self.profile {
+            Ok(())
+        } else {
+            Err(OUTSIDE)
+        }
+    }
+
+    /// Consume ordinary files/ranges, live directories, and secondary sources
+    /// through the one existing Read planner.
+    pub fn read_text(
+        &self,
+        args: &Map<String, Value>,
+        alias: &str,
+        configured: &Value,
+        profile: &File,
+        connector: bool,
+        private_paths: Option<&[PathBuf]>,
+    ) -> Result<Value, &'static str> {
+        self.verify(profile)?;
+        let source_paths = roots(configured)?;
+        if source_paths.first() != Some(&self.raw) {
+            return Err(OUTSIDE);
+        }
+        let exclusions: Vec<String> = configured["context"]["excludePaths"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|v| v.as_str().map(str::to_owned).ok_or(REFUSED))
+            .collect::<Result<_, _>>()?;
+        let mut sources = BTreeMap::new();
+        let mut budget = ReadBudget::default();
+        let result =
+            handler::call_configured_streaming(args, alias, connector, |requested, options| {
+                let (index, relative, label) = selection(requested)?;
+                let raw = source_paths
+                    .get(index)
+                    .ok_or_else(|| format!("Unknown workspace source folder {}.", index + 1))?;
+                let source: &HeldSource = if index == 0 {
+                    &self.primary
+                } else {
+                    match sources.entry(index) {
+                        std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+                        std::collections::btree_map::Entry::Vacant(e) => {
+                            e.insert(HeldSource::open(raw, None, &self.profile)?)
+                        }
+                    }
+                };
+                read_entry(
+                    source,
+                    &relative,
+                    label,
+                    options,
+                    &mut budget,
+                    Collection::Workspace {
+                        exclude: &exclusions,
+                        aliases: source.configured_aliases(raw, &self.profile, private_paths),
+                    },
+                )
+                .map_err(str::to_owned)
+            })?;
+        // All sources and the installed state-root identity are revalidated before
+        // releasing the batch. We never retry against a different source or owner.
+        if !sources
+            .iter()
+            .all(|(&index, source)| source.still_names(&source_paths[index]))
+        {
+            return Err(OUTSIDE);
+        }
+        self.verify(profile)?;
+        Ok(result)
+    }
+
+    /// Read one named skill through the stock project → verified extension →
+    /// approved user precedence. The roots are derived from the already-held
+    /// workspace/state descriptors and the process-selected home; no request
+    /// field can supply a catalog path or extension record.
+    pub fn read_named_skill(
+        &self,
+        args: &Map<String, Value>,
+        alias: &str,
+        profile: &File,
+        application_version: &str,
+    ) -> Result<Value, &'static str> {
+        self.verify(profile)?;
+        crate::validate_installed_skill_arguments(args, Some(alias), false)?;
+        let home = relai_config_domain::ConfigLocation::from_process()
+            .map_err(|_| OUTSIDE)?
+            .home()
+            .to_owned();
+        let requested = args
+            .get("skill")
+            .and_then(Value::as_str)
+            .ok_or("INVALID_TOOL_ARGUMENTS")?;
+        let max_bytes = args
+            .get("maxBytes")
+            .and_then(Value::as_f64)
+            .map(|value| value as usize)
+            .unwrap_or(crate::MAX_INSTALLED_NAMED_SKILL_BYTES);
+        let result = crate::call_installed_named_skill(
+            &self.primary.physical.join(".agents/skills"),
+            &self.profile.join("extensions"),
+            &home.join(".agents/skills"),
+            application_version,
+            alias,
+            requested,
+            max_bytes,
+        )?
+        .ok_or("Project skill unavailable.")?;
+        self.verify(profile)?;
+        Ok(result)
+    }
+}
+
+enum Collection<'a> {
+    Workspace {
+        exclude: &'a [String],
+        aliases: Option<ConfiguredAliases<'a>>,
+    },
+    Direct {
+        selected: &'a Path,
+        protected: &'a BTreeSet<PathBuf>,
+    },
+}
+
+struct ReadBudget {
+    directory: Budget,
+    buffered: usize,
+    scan_deadline: std::time::Instant,
+}
+
+impl Default for ReadBudget {
+    fn default() -> Self {
+        Self {
+            directory: Budget::default(),
+            buffered: MAX_BATCH_FILE_BYTES,
+            // The installed parent cancels at the actual request/queue
+            // deadline. Keep an outer monotonic ceiling for synchronous
+            // native callers which do not run in that child lifecycle.
+            scan_deadline: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        }
+    }
+}
+
+/// Render either an authorized project-relative or explicitly opted-in direct
+/// entry through the same stable descriptor, content and directory limits.
+fn read_entry(
+    source: &HeldSource,
+    relative: &str,
+    label: String,
+    options: ObservationPlan<'_>,
+    budget: &mut ReadBudget,
+    collection: Collection<'_>,
+) -> Result<Observed, &'static str> {
+    let (access, exclude, private) = match collection {
+        Collection::Workspace { exclude, aliases } => (EntryAccess::Workspace(aliases), exclude, None),
+        Collection::Direct {
+            selected,
+            protected,
+        } => (
+            EntryAccess::DirectLocal,
+            &[][..],
+            Some((selected, protected)),
+        ),
+    };
+    let direct_bases = private.map(|(base, _)| [base]);
+    let direct_private = private
+        .zip(direct_bases.as_ref())
+        .map(|((_, protected), bases)| PrivateDirectory { bases, protected });
+    linux::observe_configured_entry(&source.dir, relative, access, |open, info, alias_private| {
+        if info.is_dir() {
+            let item = directory_walk::list_configured(
+                open,
+                &label,
+                options.directory_limit,
+                exclude,
+                &mut budget.directory,
+                alias_private.or(direct_private),
+            )?;
+            return Ok(Observed::Directory(item));
+        }
+        let len = usize::try_from(info.len()).map_err(|_| FILE_LIMIT)?;
+        if len >= relai_ordinary_read::INSTALLED_STREAM_AT {
+            return options.observe_stream(&mut &*open, len, label, budget.scan_deadline);
+        }
+        if len > budget.buffered {
+            return Err(FILE_LIMIT);
+        }
+        budget.buffered -= len;
+        let mut bytes = Vec::with_capacity(len);
+        open.take(info.len() + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "File unavailable.")?;
+        if bytes.len() != len {
+            return Err("File changed while reading; retry for a consistent snapshot.");
+        }
+        Ok(Observed::File {
+            label: Some(label),
+            bytes,
+        })
+    })
+}
+
+#[path = "direct_filesystem.rs"]
+mod direct;
+pub use direct::{DIRECT_ALIAS, DirectReadScope};
+pub(super) use direct::{blocked, protected_paths};
+
+pub const MAX_CONFIGURED_ARTIFACT_BYTES: u64 = 100 * 1024 * 1024;
+
+pub enum ArtifactRequest<'a> {
+    Issue,
+    Redeem { bytes: u64, sha256: &'a str },
+}
+
+pub struct ConfiguredArtifact {
+    pub label: String,
+    pub bytes: u64,
+    pub sha256: String,
+    pub blob: Option<String>,
+}
+
+impl ConfiguredReadRoot {
+    /// Issue/redeem an exact file through the same descriptor authority as text.
+    pub fn artifact(
+        &self,
+        name: &str,
+        configured: &Value,
+        profile: &File,
+        request: ArtifactRequest<'_>,
+        private_paths: Option<&[PathBuf]>,
+    ) -> Result<ConfiguredArtifact, &'static str> {
+        use crate::{ARTIFACT_UNAVAILABLE, artifact_descriptor};
+        self.verify(profile)?;
+        let source_paths = roots(configured)?;
+        if source_paths.first() != Some(&self.raw) {
+            return Err(ARTIFACT_UNAVAILABLE);
+        }
+        let (index, relative, label) = selection(name)?;
+        let raw = source_paths.get(index).ok_or(OUTSIDE)?;
+        let secondary;
+        let source = if index == 0 {
+            &self.primary
+        } else {
+            secondary = HeldSource::open(raw, None, &self.profile)?;
+            &secondary
+        };
+        let (bytes, sha256, blob) = linux::observe_configured_entry(
+            &source.dir,
+            &relative,
+            EntryAccess::WorkspaceArtifact(source.configured_aliases(
+                raw, &self.profile, private_paths,
+            )),
+            |open, info, _| {
+                if !info.is_file() {
+                    return Err(ARTIFACT_UNAVAILABLE);
+                }
+                match request {
+                    ArtifactRequest::Issue => {
+                        let observed = artifact_descriptor::inspect(
+                            open,
+                            info.len(),
+                            MAX_CONFIGURED_ARTIFACT_BYTES,
+                        )?;
+                        Ok((observed.bytes, observed.sha256, None))
+                    }
+                    ArtifactRequest::Redeem { bytes, sha256 } => {
+                        let observed = artifact_descriptor::redeem(
+                            open,
+                            bytes,
+                            sha256,
+                            MAX_CONFIGURED_ARTIFACT_BYTES,
+                        )?;
+                        Ok((observed.bytes, observed.sha256, Some(observed.base64)))
+                    }
+                }
+            },
+        )?;
+        if !source.still_names(raw) {
+            return Err(ARTIFACT_UNAVAILABLE);
+        }
+        self.verify(profile)?;
+        Ok(ConfiguredArtifact {
+            label,
+            bytes,
+            sha256,
+            blob,
+        })
+    }
+}

@@ -11,7 +11,8 @@ import { getToolSchemas } from '../src/tools/schema.js';
 import { invokeRelaiTool } from '../src/mcp/toolInvocation.js';
 import { validateToolOutput } from '../src/tools/outputValidation.js';
 import { createConsentPolicy } from '../src/mcp/authorizationPolicy.ts';
-import { resetTaskHistoryCaches } from '../src/taskHistoryStorage.ts';
+import { observeTaskHistoryClearRevision, readCommittedTaskHistoryAuthority, resetTaskHistoryCaches } from '../src/taskHistoryStorage.ts';
+import { onToolActivity } from '../src/toolActivity.js';
 import { fallbackExecutionStatus, resetFallbackExecutions, startFallbackExecution } from '../src/mcp/fallbackExecutions.js';
 import { outputSpillOwner, readOutputSpill } from '../src/outputSpill.js';
 import { principalFingerprint } from '../src/mcp/principal.ts';
@@ -108,6 +109,39 @@ test('canonical reads and dependent edits keep one task and do not deadlock', as
   assert.equal(lifecycle.ok, false);
   const autoClose = await run(`await tools.relai_validate({complete:true});`, { work_id: task.work_id });
   assert.equal(autoClose.ok, false);
+  await callTool('relai_work', { action: 'finish', work_id: task.work_id, summary: 'Fixture complete' }, context);
+});
+
+test('first project and inline plan settle before the real nested Read begins', async () => {
+  const task = await callTool('relai_work', {
+    action: 'begin', mode: 'normal', bootstrap: 'none',
+    steps: [{ id: 'read', title: 'Read the first workspace', status: 'pending' }]
+  }, context);
+  const epoch = observeTaskHistoryClearRevision(config);
+  const starting = readCommittedTaskHistoryAuthority(config, task.work_id, epoch);
+  assert.equal(starting?.workspace || '', '', 'this goal must start without a project');
+  assert.equal(starting?.principalFingerprint, principalFingerprint(context.principal));
+
+  let childScope;
+  const stop = onToolActivity(activity => {
+    if (activity.taskId === task.work_id && activity.tool === 'relai_read'
+      && activity.activityEvent?.metadata?.timeline?.phase === 'running') {
+      childScope ||= readCommittedTaskHistoryAuthority(config, task.work_id, epoch);
+    }
+  });
+  let result;
+  try {
+    result = await run(`
+      const result = await tools.relai_read({paths:['a.txt'], taskProgress:{id:'read',status:'in_progress'}});
+      text(result);
+    `, { work_id: task.work_id, timeoutMs: 10000 });
+  } finally { stop(); }
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.ok(JSON.stringify(result.outputs).includes('alpha'));
+  assert.equal(childScope?.workspace, 'app', 'the actual child must already see the committed first binding');
+  assert.equal(childScope?.principalFingerprint, starting.principalFingerprint);
+  assert.equal(childScope?.plan?.revision, starting.plan.revision + 1);
+  assert.equal(childScope?.plan?.steps[0].status, 'in_progress');
   await callTool('relai_work', { action: 'finish', work_id: task.work_id, summary: 'Fixture complete' }, context);
 });
 

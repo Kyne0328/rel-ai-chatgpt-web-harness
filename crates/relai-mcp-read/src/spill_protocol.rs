@@ -7,6 +7,10 @@ use serde::{Deserialize, Serialize};
 use std::fs::File;
 
 const RESPONSE_CAP: usize = 8 * 1024 * 1024;
+const LEGACY_LINE_INPUT_CAP: u64 = 4 * 1024 * 1024;
+const LEGACY_LINE_REPLY_CAP: usize = 1024 * 1024;
+// Even the longest JSON escapes of this caller's legacy line result fit.
+const _: () = assert!(6 * LEGACY_LINE_REPLY_CAP + 16 * 1024 < RESPONSE_CAP);
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -67,6 +71,13 @@ impl Control {
 
     pub(super) fn response(self, file: &File) -> Option<Vec<u8>> {
         let selection = self.selection()?;
+        // The old helper's stdout budget is not the canonical backend's
+        // Read budget. Preserve the compatibility pipe's limits here.
+        if matches!(selection, RetainedSelection::Lines { .. })
+            && (self.bytes > LEGACY_LINE_INPUT_CAP || self.max_bytes > LEGACY_LINE_REPLY_CAP)
+        {
+            return None;
+        }
         let result = read_retained_output(
             file,
             &self.workspace,
@@ -76,9 +87,8 @@ impl Control {
             selection,
         )
         .ok()?;
-        // The canonical action bounds one text result at 1 MiB (64 KiB for a
-        // cursor), so even six-byte JSON escapes fit before framing. Do not
-        // clone the result through another Value. No other mode gains this cap.
+        // The compatibility line cap above and the unchanged cursor cap
+        // fit this wire. Do not clone the result through another Value.
         #[derive(Serialize)]
         struct Response {
             version: u8,

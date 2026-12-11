@@ -13,6 +13,7 @@ import {
   validateJsonRpcRequestEnvelope
 } from '../mcp/protocol.js';
 import { createHttpPrincipal, createStdioPrincipal, principalFingerprint } from '../mcp/principal.ts';
+import { bindInstalledHttpPrincipal, bindInstalledStdioPrincipal } from '../mcp/installedActionProtocol.ts';
 import { handleMcpEventRequest } from '../mcp/events.ts';
 import { buildToolManifest } from '../mcp/toolManifest.js';
 import { acknowledgeFallbackCompletionDelivery } from '../mcp/fallbackExecutions.js';
@@ -79,21 +80,22 @@ export function createMcpServerForRequest(
   era: string
 ): ReturnType<typeof createRelaiMcpServer> {
   const authMode = String(authInfo.authMode || MCP_AUTH_MODE.STATIC_BEARER);
+  const principal = createHttpPrincipal(authInfo, authMode);
+  bindInstalledHttpPrincipal(principal);
   return createRelaiMcpServer({
     config: readConfig(),
     publicHttpOnly: true,
     transportType: 'streamable-http',
     legacyCompatibility: era === 'legacy',
-    principal: createHttpPrincipal(authInfo, authMode),
+    principal,
     requestId: String(authInfo.relaiRequestId || '')
   });
 }
 
 export function createMcpRequestContext(authInfo: Record<string, unknown>, authMode: string): CoreMcpRequestContext {
-  return Object.freeze({
-    config: readConfig(),
-    principal: createHttpPrincipal(authInfo, authMode)
-  });
+  const principal = createHttpPrincipal(authInfo, authMode);
+  bindInstalledHttpPrincipal(principal);
+  return Object.freeze({ config: readConfig(), principal });
 }
 
 export function validateMcpRequestEnvelope(message: unknown): McpEnvelopeValidation {
@@ -198,10 +200,24 @@ export async function startMcpStdio(): Promise<unknown> {
   coreRuntime.start();
   const config = coreRuntime.config;
   const principal = createStdioPrincipal();
-  const transport: ReturnType<typeof createFallbackAwareStdioTransport> = createFallbackAwareStdioTransport({ config, principal });
+  bindInstalledStdioPrincipal(principal);
+  let acceptingRequests = true;
+  const admittedRequests = new Set<Promise<unknown>>();
+  const withAdmittedRequest = <T>(operation: () => T | Promise<T>): Promise<T> => {
+    if (!acceptingRequests) return Promise.reject(new Error('Stdio service is stopping.'));
+    // Track the callback itself, not just its abort signal or response delivery.
+    const request = Promise.resolve().then(operation);
+    admittedRequests.add(request);
+    void request.then(() => admittedRequests.delete(request), () => admittedRequests.delete(request));
+    return request;
+  };
+  const transport: ReturnType<typeof createFallbackAwareStdioTransport> = createFallbackAwareStdioTransport({
+    config, principal, withAdmittedRequest
+  });
   let cleanupPromise: Promise<void> | undefined;
   let stoppingOnSignal = false;
   const cleanup = (closeTransport = false): Promise<void> => {
+    acceptingRequests = false;
     // Publish the promise before closing the transport: its onclose handler
     // can call back into cleanup while stopping a still-connected client.
     cleanupPromise ??= Promise.resolve().then(async () => {
@@ -210,6 +226,9 @@ export async function startMcpStdio(): Promise<unknown> {
         try { await transport.close(); }
         catch { transportClosed = false; }
       }
+      // Closing the SDK transport aborts handlers but does not join them. A
+      // handler can still settle Work after abort; join before the final flush.
+      await Promise.allSettled([...admittedRequests, transport.drain()]);
       const result = await coreRuntime.shutdown();
       return transportClosed && result.clean === true;
     }).catch(() => false).then(clean => {
@@ -234,7 +253,8 @@ export async function startMcpStdio(): Promise<unknown> {
     () => createRelaiMcpServer({
       config,
       transportType: 'stdio',
-      principal
+      principal,
+      withAdmittedRequest
     }),
     {
       legacy: 'reject',

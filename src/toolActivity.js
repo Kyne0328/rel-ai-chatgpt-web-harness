@@ -28,6 +28,9 @@ import { publishActivityLifecycleEvent } from './core/lifecycleEvents.ts';
 const DEFAULT_TASK_IDLE_MS = DEFAULT_TASK_ACTIVITY_IDLE_MS;
 const MAX_TASK_CHANGED_FILE_PREVIEW = 200;
 const activityContext = new AsyncLocalStorage();
+// Private to the existing Work history writer, not part of a public activity.
+const installedObservationByEvent = new WeakMap();
+const installedWorkObservationOf = event => installedObservationByEvent.get(event);
 
 function createToolActivityTracker(options = {}) {
   const now = options.now || Date.now;
@@ -35,6 +38,7 @@ function createToolActivityTracker(options = {}) {
   const clearTimer = options.clearTimer || clearTimeout;
   const idleMs = resolveIdleMs(options.idleMs);
   const tasksById = new Map();
+  const inactiveObservationByTask = new WeakMap();
   const listeners = new Set();
   const lastEmittedTaskSnapshots = new Map();
   let activeToolCalls = 0;
@@ -70,6 +74,7 @@ function createToolActivityTracker(options = {}) {
 
     const connectorCall = details.connector !== false;
     const operationId = String(details.executionOperationId || '') || crypto.randomUUID();
+    const installedObservation = details.installedWorkObservation;
     const operationAbortController = new AbortController();
     const internalOperation = String(details.internalOperation || details.tool || '');
     if (task.cancellationRequestedAt && !isCancellationControlOperation(internalOperation, details.input)) {
@@ -141,7 +146,7 @@ function createToolActivityTracker(options = {}) {
       operation: operation.label,
       operationId,
       activityEvent: cloneActivityEvent(operation.activity)
-    });
+    }, installedObservation);
 
     let finish;
     let requestedCompletion = null;
@@ -302,7 +307,7 @@ function createToolActivityTracker(options = {}) {
       if (!terminalBeforeFinish && task.activeCalls === 0 && !task.completionRequest) {
         const rejectedTaskStart = current.internalOperation === OP.WORK_BEGIN && result.ok === false && !blockedResult;
         if (task.cancellationRequestedAt) {
-          if (task.cancellationExternalPending !== true) finalizeTaskCancellation(task, finishedAt);
+          if (task.cancellationExternalPending !== true) finalizeTaskCancellation(task, finishedAt, installedObservation);
         } else if (rejectedTaskStart) {
           transitionTaskStatus(task, 'failed');
           task.endReason = 'task_start_rejected';
@@ -342,13 +347,13 @@ function createToolActivityTracker(options = {}) {
         error: String(result.error || ''),
         durationMs: Math.max(0, finishedAt - startedAt),
         activityEvent: cloneActivityEvent(current.activity)
-      });
+      }, installedObservation);
       if (task.activeCalls === 0) {
         if (isTerminalTaskStatus(task.status)) {
           lastTask = buildTerminalTaskSnapshot(task);
           removeTask(task);
-        } else if (task.completionRequest) completeTask(task.id);
-        else scheduleInactivity(task);
+        } else if (task.completionRequest) completeTask(task.id, installedObservation);
+        else scheduleInactivity(task, installedObservation);
       }
     };
 
@@ -630,7 +635,7 @@ function createToolActivityTracker(options = {}) {
     return true;
   }
 
-  function finalizeTaskCancellation(task, endedAt = now()) {
+  function finalizeTaskCancellation(task, endedAt = now(), installedObservation) {
     if (task.status === 'cancelled') return buildTerminalTaskSnapshot(task);
     transitionTaskStatus(task, 'cancelled');
     const reason = task.cancellationReason || 'Task cancelled by request.';
@@ -649,7 +654,7 @@ function createToolActivityTracker(options = {}) {
       endReason: task.endReason,
       terminalReason: reason,
       initiator: task.cancellationInitiator
-    });
+    }, installedObservation);
     if (task.activeCalls === 0) removeTask(task);
     return lastTask;
   }
@@ -742,8 +747,10 @@ function createToolActivityTracker(options = {}) {
     return 'connector:default';
   }
 
-  function scheduleInactivity(task) {
+  function scheduleInactivity(task, installedObservation) {
     cancelCompletion(task);
+    if (installedObservation) inactiveObservationByTask.set(task, installedObservation);
+    else inactiveObservationByTask.delete(task);
     task.completionTimer = setTimer(() => closeInactiveSession(task.id), idleMs);
     task.completionTimer?.unref?.();
   }
@@ -797,10 +804,10 @@ function createToolActivityTracker(options = {}) {
       currentOperations: [],
       events: task.events
     });
-    notify('inactive', task, { task: lastTask });
+    notify('inactive', task, { task: lastTask }, inactiveObservationByTask.get(task));
   }
 
-  function completeTask(taskId) {
+  function completeTask(taskId, installedObservation) {
     const task = tasksById.get(taskId);
     if (!task || task.activeCalls > 0 || !task.completionRequest) return;
     cancelCompletion(task);
@@ -856,7 +863,7 @@ function createToolActivityTracker(options = {}) {
       terminalReason: 'Task completion was accepted explicitly.',
       events: task.events
     });
-    notify('completed', task, { task: lastTask, endReason: lastTask.endReason });
+    notify('completed', task, { task: lastTask, endReason: lastTask.endReason }, installedObservation);
   }
 
   function cancelCompletion(task) {
@@ -877,6 +884,34 @@ function createToolActivityTracker(options = {}) {
       .filter(task => task.activeCalls === 0 && !task.completionRequest && timestamp - task.lastActivityAt >= idleMs)
       .map(task => task.id);
     for (const taskId of inactiveTaskIds) closeInactiveSession(taskId);
+  }
+
+  // The existing live Work object adopts only the matched durable scope
+  // committed by its Work writer, never a competing progress/terminal update.
+  // This check is synchronous inside the DB transaction; the returned
+  // publisher runs only after COMMIT, before the event loop can schedule a writer.
+  function prepareCommittedWorkScope(previous, next) {
+    const task = tasksById.get(previous.id);
+    if (!task) return () => {};
+    if (task.principalFingerprint !== previous.principalFingerprint
+      || (task.workspace || '') !== (previous.workspace || '')
+      || Number(task.plan?.revision || 0) !== Number(previous.plan?.revision || 0)
+      || JSON.stringify(task.plan?.steps || []) !== JSON.stringify(previous.plan?.steps || [])
+      || task.cancellationRequestedAt || task.completionRequest || isTerminalTaskStatus(task.status)) {
+      throw taskError('TASK_HISTORY_WRITE_CONFLICT', 'Live Work changed before its committed scope could be installed.');
+    }
+    return () => {
+      task.workspace = next.workspace;
+      if (next.plan) {
+        task.plan = next.plan;
+        const details = taskPlanRuntimeState(task.plan);
+        if (details) {
+          task.currentStage = details.currentStage;
+          task.currentActivity = details.currentActivity;
+          task.progress = normalizeTaskProgress(details.progress, task.status);
+        }
+      }
+    };
   }
 
   function getToolActivity() {
@@ -957,7 +992,7 @@ function createToolActivityTracker(options = {}) {
     }, { eventsAlreadySanitized: true });
   }
 
-  function notify(phase, task, extras = {}) {
+  function notify(phase, task, extras = {}, installedObservation) {
     emitActivity({
       phase,
       taskId: task.id,
@@ -966,7 +1001,7 @@ function createToolActivityTracker(options = {}) {
       taskCalls: task.calls,
       taskFailures: task.failures,
       ...extras
-    }, task.id);
+    }, task.id, installedObservation);
   }
 
   function notifyObserved(phase, extras = {}) {
@@ -980,7 +1015,7 @@ function createToolActivityTracker(options = {}) {
     });
   }
 
-  function emitActivity(extras = {}, eventTaskId = '') {
+  function emitActivity(extras = {}, eventTaskId = '', installedObservation) {
     revision += 1;
     const liveTask = eventTaskId ? tasksById.get(eventTaskId) : null;
     const eventTask = extras.task
@@ -999,6 +1034,7 @@ function createToolActivityTracker(options = {}) {
       ...(eventTask ? { task: eventTask } : {}),
       ...extras
     });
+    if (installedObservation) installedObservationByEvent.set(snapshot, installedObservation);
     publishActivityLifecycleEvent(snapshot);
     for (const listener of listeners) {
       try {
@@ -1028,6 +1064,7 @@ function createToolActivityTracker(options = {}) {
     releaseTaskCancellationHold,
     stopTaskOperations,
     onToolActivity,
+    prepareCommittedWorkScope,
     getToolActivity,
     reset,
     idleMs
@@ -1226,6 +1263,7 @@ const defaultTracker = createToolActivityTracker();
 const beginConnectorToolCall = defaultTracker.beginConnectorToolCall;
 const onToolActivity = defaultTracker.onToolActivity;
 const getToolActivity = defaultTracker.getToolActivity;
+const prepareCommittedWorkScope = defaultTracker.prepareCommittedWorkScope;
 const resetToolActivity = defaultTracker.reset;
 
 export {
@@ -1234,7 +1272,9 @@ export {
   beginConnectorToolCall,
 
   onToolActivity,
+  prepareCommittedWorkScope,
   getToolActivity,
+  installedWorkObservationOf,
   resetToolActivity,  runWithToolActivity,
   updateCurrentToolActivity,
   requestCurrentTaskCancellation,

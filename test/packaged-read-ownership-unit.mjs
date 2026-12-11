@@ -1,0 +1,237 @@
+// No native build or native execution: package declarations and owner custody only.
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { registerHooks } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import { create as createTar } from 'tar';
+import { compilePackagedRuntimeTypeScript } from '../scripts/packaged-runtime-ts.mjs';
+import { stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar } from '../scripts/packaged-read-sidecar.mjs';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-read-owner-unit-'));
+const stage = path.join(temp, 'package');
+const modulePath = 'src/mcp/installedReadOwnership.js';
+const moduleFile = path.join(stage, modulePath);
+const original = fs.readFileSync(path.join(root, modulePath), 'utf8');
+const sha = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
+const directory = 'bin/relai-native/linux-x64';
+const receipts = {};
+const legacyReadSource = 'src/bridge/legacyRead.ts';
+const legacyEffects = ['src/bridge/legacyRead.runtime.js', 'src/artifactResources.js'];
+const removedBridges = ['src/bridge/readCursor.js', 'src/bridge/readSelection.js'];
+const removedProjection = 'bin/relai-native/read-selection/project.wasm';
+const archivedFiles = [modulePath, ...legacyEffects, ...removedBridges];
+
+function archive(label) {
+  const file = path.join(temp, label + '.tgz');
+  createTar({ file, cwd: temp, sync: true, gzip: true }, archivedFiles.map(name => 'package/' + name));
+  return file;
+}
+function probe(source, expected = 0) {
+  const home = fs.mkdtempSync(path.join(temp, 'home-'));
+  const result = spawnSync(process.execPath, ['--no-warnings', '--input-type=module', '-e', source], {
+    cwd: stage, encoding: 'utf8', timeout: 20_000,
+    env: { HOME: home, TMPDIR: home, PATH: path.dirname(process.execPath), LC_ALL: 'C' }
+  });
+  assert.equal(result.status, expected, result.stderr || result.error?.message);
+  return result;
+}
+
+try {
+  // Observe the existing build plan with inert builder receipts only. No
+  // compiler, native executable or WASM build runs in this unit fixture.
+  const builders = await import('../scripts/build-work-history-wasm.mjs');
+  const inertBuilders = 'data:text/javascript,' + encodeURIComponent(Object.entries(builders).map(([name, value]) =>
+    typeof value === 'function'
+      ? `export const ${name} = options => ({builder:${JSON.stringify(name)}, options});`
+      : `export const ${name} = ${JSON.stringify(value)};`).join('\n'));
+  const runtimeUrl = new URL('../scripts/build-runtime-wasm.mjs?selected-read-unit', import.meta.url).href;
+  const hooks = registerHooks({ resolve(specifier, context, nextResolve) {
+    if (context.parentURL === runtimeUrl && specifier === './build-work-history-wasm.mjs') {
+      return { url: inertBuilders, shortCircuit: true };
+    }
+    return nextResolve(specifier, context);
+  } });
+  try {
+    const { buildRuntimeWasm } = await import(runtimeUrl);
+    const options = { rootDir: '/inert-source', outputRoot: '/inert-stage', toolchainBin: '/inert-toolchain' };
+    const ordinary = buildRuntimeWasm('mcp', options);
+    assert.equal(ordinary.readSelectionWasm.builder, 'buildReadSelectionWasm');
+    const selected = buildRuntimeWasm('mcp', { ...options, installedReadOwner: 'rust' });
+    const { readSelectionWasm, ...unchanged } = ordinary;
+    assert(readSelectionWasm);
+    assert.deepEqual(selected, unchanged, 'selected npm omits only Read Selection; other builders and inputs stay exact');
+    assert.equal(buildRuntimeWasm('desktop', options).readSelectionWasm.builder, 'buildReadSelectionWasm');
+    assert.throws(() => buildRuntimeWasm('desktop', { ...options, installedReadOwner: 'rust' }), /explicit Linux x64 npm/);
+    assert.throws(() => buildRuntimeWasm('mcp', { ...options, installedReadOwner: true }), /explicit Linux x64 npm/);
+    const arch = Object.getOwnPropertyDescriptor(process, 'arch');
+    Object.defineProperty(process, 'arch', { ...arch, value: 'arm64' });
+    try {
+      assert.throws(() => buildRuntimeWasm('mcp', { ...options, installedReadOwner: 'rust' }), /explicit Linux x64 npm/);
+      assert.equal(buildRuntimeWasm('mcp', options).readSelectionWasm.builder, 'buildReadSelectionWasm');
+    } finally { Object.defineProperty(process, 'arch', arch); }
+  } finally { hooks.deregister(); }
+
+  // Materialize the real runtime, then use the same TS compiler as npm pack.
+  // The only binaries below are inert ELF-shaped fixture bytes and are never run.
+  fs.cpSync(path.join(root, 'src'), path.join(stage, 'src'), { recursive: true });
+  for (const file of ['package.json', 'release-manifest.json']) fs.copyFileSync(path.join(root, file), path.join(stage, file));
+  fs.symlinkSync(fs.realpathSync(path.join(root, 'node_modules')), path.join(stage, 'node_modules'), 'dir');
+  compilePackagedRuntimeTypeScript(stage);
+  const originalEffects = new Map(legacyEffects.map(name => [name, fs.readFileSync(path.join(stage, name))]));
+  const originalBridges = new Map(removedBridges.map(name => [name, fs.readFileSync(path.join(stage, name))]));
+  assert.equal(fs.existsSync(path.join(stage, legacyReadSource)), false);
+  assert.equal(fs.readFileSync(moduleFile, 'utf8'), original, 'compilation must not infer ownership');
+  assert.throws(() => stagePackagedReadSidecar({ root, stagingRoot: stage, installedReadOwner: 'rust' }),
+    /requires an explicit native build toolchain/);
+  assert.throws(() => stagePackagedReadOwnership({ stagingRoot: stage, installedReadOwner: true }),
+    /explicit rust release input/);
+  assert.throws(() => stagePackagedReadOwnership({ stagingRoot: stage, installedReadOwner: 'rust' }),
+    /requires the built Linux x64 canonical owner/);
+
+  fs.mkdirSync(path.join(stage, directory), { recursive: true });
+  for (const [key, binary, receipt, protocol] of [
+    ['nativeRead', 'relai-mcp-read', 'manifest.json', 6],
+    ['nativeAction', 'relai-mcp', 'installed-actions.json', 2]
+  ]) {
+    const bytes = Buffer.alloc(64);
+    bytes.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1]);
+    bytes.writeUInt16LE(2, 16); bytes.writeUInt16LE(62, 18);
+    receipts[key] = { schemaVersion: 1, platform: 'linux', arch: 'x64', binary, protocol,
+      sha256: sha(bytes), size: bytes.length };
+    fs.writeFileSync(path.join(stage, directory, binary), bytes, { mode: 0o755 });
+    fs.writeFileSync(path.join(stage, directory, receipt), JSON.stringify(receipts[key]) + '\n');
+    archivedFiles.push(directory + '/' + binary, directory + '/' + receipt);
+  }
+  const unselected = stagePackagedReadOwnership({ stagingRoot: stage, nativeAction: receipts.nativeAction });
+  assert.equal(unselected.selected, false, 'mere canonical binary presence cannot select Rust');
+  for (const [name, bytes] of [...originalEffects, ...originalBridges]) assert.deepEqual(fs.readFileSync(path.join(stage, name)), bytes,
+    'unselected staging must preserve the original legacy effects and bridges');
+  verifyPackedReadSidecar(archive('unselected'), { ...receipts, installedReadOwnership: unselected });
+  probe(`import assert from 'node:assert/strict';
+    const {isInstalledRustBinding} = await import('./src/mcp/installedRustActions.runtime.js');
+    assert.equal(isInstalledRustBinding('relai_read'), false);`);
+
+  fs.writeFileSync(moduleFile, "export const INSTALLED_READ_OWNER = 'linux-x64-npm-rust';\n");
+  assert.throws(() => stagePackagedReadOwnership({ stagingRoot: stage, installedReadOwner: 'rust', nativeAction: receipts.nativeAction }),
+    /source ownership declaration must be regular and unselected/);
+  fs.writeFileSync(moduleFile, original);
+
+  const ownership = stagePackagedReadOwnership({ stagingRoot: stage, installedReadOwner: 'rust', nativeAction: receipts.nativeAction });
+  assert.equal(ownership.selected, true);
+  for (const name of removedBridges) {
+    assert.equal(fs.existsSync(path.join(stage, name)), false, 'selected staging physically removes unused Read bridges');
+    archivedFiles.splice(archivedFiles.indexOf(name), 1);
+  }
+  assert.equal(ownership.sha256, sha(fs.readFileSync(moduleFile)));
+  const selected = { ...receipts, installedReadOwnership: ownership };
+  const selectedEffects = new Map(legacyEffects.map(name => [name, fs.readFileSync(path.join(stage, name))]));
+  assert.equal(sha(selectedEffects.get('src/artifactResources.js')),
+    'ef4bb96ea53b52df08e086e90745c724ef2beace94a865a13aadb6abbab2519f');
+  for (const [name, bytes] of selectedEffects) {
+    assert.notDeepEqual(bytes, originalEffects.get(name));
+    assert(!/\bimport\s*(?:[('"{*]|[A-Za-z_$])/.test(bytes.toString()), 'selected tripwires must be import-free');
+  }
+  probe(`import assert from 'node:assert/strict';
+    const {relaiReadAsync} = await import('./src/localRepoBridge.js');
+    const artifacts = await import('./src/artifactResources.js');
+    const refused = error => error.code === 'LEGACY_READ_OWNER_REMOVED' && error.retryable === false;
+    for (const args of [{paths:['file']}, {ranges:[{path:'file',startLine:1}]},
+      {paths:['directory']}, {skill:'named'}, {outputRef:'output'}, {paths:['file'],asResource:true}])
+      await assert.rejects(relaiReadAsync({alias:'fixture',path:'/not-an-input'}, {}, args), refused);
+    assert.equal(artifacts.ARTIFACT_RESOURCE_TEMPLATE, 'relai://artifact/{token}');
+    assert.equal(artifacts.isArtifactResourceUri('relai://artifact/fixture'), true);
+    assert.equal(artifacts.isArtifactResourceUri('relai://server/status'), false);
+    await assert.rejects(artifacts.createArtifactResourceLink(), refused);
+    await assert.rejects(artifacts.readArtifactResource(), refused);`);
+  verifyPackedReadSidecar(archive('selected'), selected);
+  for (const [name, bytes] of [...originalBridges, [removedProjection, Buffer.from('inert obsolete projection')]]) {
+    const file = path.join(stage, name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, bytes);
+    archivedFiles.push(name);
+    assert.throws(() => verifyPackedReadSidecar(archive('restored-' + path.basename(name)), selected),
+      /retained a legacy Read bridge or read-selection payload/);
+    archivedFiles.pop();
+    fs.unlinkSync(file);
+  }
+  assert.throws(() => verifyPackedReadSidecar(path.join(temp, 'selected.tgz'), receipts), /ownership declaration.*mismatch/,
+    'an unselected receipt cannot bless a selected declaration');
+  const selectedDeclaration = fs.readFileSync(moduleFile);
+  fs.writeFileSync(moduleFile, original);
+  assert.throws(() => verifyPackedReadSidecar(archive('unselected-declaration'), selected), /ownership declaration.*mismatch/);
+  fs.writeFileSync(moduleFile, selectedDeclaration);
+  assert.throws(() => verifyPackedReadSidecar(path.join(temp, 'selected.tgz'), {
+    ...selected, installedReadOwnership: { ...ownership, sha256: '0'.repeat(64) }
+  }), /invalid Read declaration receipt/);
+  const missing = archivedFiles.shift();
+  assert.throws(() => verifyPackedReadSidecar(archive('missing-declaration'), selected), /exactly the expected/);
+  archivedFiles.unshift(missing);
+
+  // The separate DEB packer uses this same declaration module, not a second
+  // selector. This checks selection only, not an installed DEB process proof.
+  const npmDeclaration = fs.readFileSync(moduleFile);
+  fs.writeFileSync(moduleFile, "export const INSTALLED_READ_OWNER = 'linux-x64-deb-rust';\n");
+  probe(`import assert from 'node:assert/strict';
+    const {isInstalledRustBinding} = await import('./src/mcp/installedRustActions.runtime.js');
+    assert.equal(isInstalledRustBinding('relai_read'), true);
+    assert.equal(isInstalledRustBinding('relai_snapshot'), false);`);
+  fs.writeFileSync(moduleFile, npmDeclaration);
+  for (const [index, name] of legacyEffects.entries()) {
+    const file = path.join(stage, name);
+    fs.writeFileSync(file, originalEffects.get(name));
+    assert.throws(() => verifyPackedReadSidecar(archive('restored-legacy-' + index), selected),
+      /oversized or empty native Read archive entry/, 'selected archives cannot retain a legacy effect body');
+    const changed = Buffer.from(selectedEffects.get(name)); changed[0] ^= 1;
+    fs.writeFileSync(file, changed);
+    assert.throws(() => verifyPackedReadSidecar(archive('changed-tripwire-' + index), selected), /tripwire.*mismatch/);
+    fs.writeFileSync(file, selectedEffects.get(name));
+  }
+  fs.copyFileSync(path.join(root, legacyReadSource), path.join(stage, legacyReadSource));
+  archivedFiles.push(legacyReadSource);
+  assert.throws(() => verifyPackedReadSidecar(archive('raw-legacy-read'), selected),
+    /retained a legacy Read TypeScript body/);
+  archivedFiles.pop();
+  fs.unlinkSync(path.join(stage, legacyReadSource));
+
+  // The selected flag survives binary loss after startup. Real production
+  // custody and the selected dispatcher refuse before any child can run.
+  probe(`import assert from 'node:assert/strict'; import fs from 'node:fs';
+    const actions = await import('./src/mcp/installedRustActions.runtime.js');
+    const custody = await import('./src/nativeOrdinaryRead.js');
+    const {createStdioPrincipal} = await import('./src/mcp/principal.runtime.js');
+    const {bindInstalledStdioPrincipal} = await import('./src/mcp/installedActionProtocol.runtime.js');
+    const config = {workspaces:{}};
+    for (const args of [{}, {paths:['file']}, {skill:'named'}, {outputRef:'output'}, {asResource:true}])
+      assert.equal(actions.isInstalledRustBinding('relai_read', args), true);
+    assert.equal(actions.isInstalledRustBinding('relai_search'), false);
+    custody.verifyInstalledActionOwnerAtStartup(config);
+    const handle = await custody.openInstalledActionOwner(config); await handle.close();
+    fs.unlinkSync('./${directory}/relai-mcp');
+    assert.equal(actions.isInstalledRustBinding('relai_read'), true);
+    assert.throws(() => custody.verifyInstalledActionOwnerAtStartup(config));
+    await assert.rejects(custody.openInstalledActionOwner(config));
+    const principal = createStdioPrincipal(); bindInstalledStdioPrincipal(principal);
+    const arch = Object.getOwnPropertyDescriptor(process, 'arch');
+    Object.defineProperty(process, 'arch', { ...arch, value: 'arm64' });
+    assert.equal(actions.isInstalledRustBinding('relai_read'), true);
+    await assert.rejects(actions.invokeInstalledDefaultAction(config,
+      {method:'tools/call',tool:'relai_read',arguments:{}}, {principal}),
+      error => error.code === 'NATIVE_ACTION_UNAVAILABLE');
+    Object.defineProperty(process, 'arch', arch);
+    await assert.rejects(actions.invokeInstalledDefaultAction(config,
+      {method:'tools/call',tool:'relai_read',arguments:{}}, {principal}),
+      error => error.code === 'NATIVE_ACTION_UNAVAILABLE');
+    await assert.rejects(actions.invokeInstalledDefaultAction(config,
+      {method:'resources/read',uri:'relai://artifact/fixture'}, {principal}),
+      error => error.code === 'NATIVE_ACTION_UNAVAILABLE');`);
+  assert.equal(fs.readFileSync(path.join(root, modulePath), 'utf8'), original,
+    'package selection must not edit the source declaration');
+  console.log('Dormant npm Read declaration, legacy-effect removal, archive integrity, selector and post-start owner-loss checks passed.');
+} finally {
+  fs.rmSync(temp, { recursive: true, force: true });
+}

@@ -102,7 +102,19 @@ function startHttpServer(options: HttpServerOptions = {}): RelaiHttpServer {
 
   const httpSetupStarted = performance.now();
   const app = createHttpApp(routeOptions);
-  const requestListener = getRequestListener(app.fetch, {
+  let acceptingRequests = true;
+  let prewarm: ReturnType<typeof setImmediate> | null = null;
+  let processPruning: Promise<unknown> = Promise.resolve();
+  const admittedRequests = new Set<Promise<Response>>();
+  const requestListener = getRequestListener((request, env) => {
+    if (!acceptingRequests) return new Response(null, { status: 503 });
+    const pending = Promise.resolve(app.fetch(request, env));
+    admittedRequests.add(pending);
+    // A disconnected socket is not proof that its admitted handler settled.
+    // The handler may still be publishing Work, so retain its actual promise.
+    void pending.then(() => admittedRequests.delete(pending), () => admittedRequests.delete(pending));
+    return pending;
+  }, {
     hostname: host,
     overrideGlobalObjects: false,
     autoCleanupIncoming: false
@@ -117,15 +129,27 @@ function startHttpServer(options: HttpServerOptions = {}): RelaiHttpServer {
     beforeListenMs: performance.now() - startupStarted
   };
 
-  let shutdownPromise: Promise<unknown> = Promise.resolve();
+  let resolveShutdown: (value: unknown) => void = () => {};
+  const shutdownPromise = new Promise<unknown>(resolve => { resolveShutdown = resolve; });
+  const closeServer = server.close.bind(server);
+  server.close = callback => {
+    acceptingRequests = false;
+    if (prewarm) clearImmediate(prewarm);
+    return closeServer(callback);
+  };
   server.on('close', () => {
-    shutdownPromise = (async () => {
+    acceptingRequests = false;
+    void (async () => {
+      const requests = await Promise.allSettled([...admittedRequests, processPruning]);
       const transportCleanup = await Promise.allSettled([
         shutdownHttpRoutes(),
         mcpConnectionManager.shutdown('http_server_closed')
       ]);
       const runtimeCleanup = await coreRuntime.shutdown();
       const errors = [...runtimeCleanup.errors];
+      for (const request of requests) {
+        if (request.status === 'rejected') errors.push({ step: 'httpRequest', error: shutdownErrorMessage(request.reason) });
+      }
       if (transportCleanup[0]?.status === 'rejected') {
         errors.push({ step: 'mcpTransport', error: shutdownErrorMessage(transportCleanup[0].reason) });
       }
@@ -135,8 +159,12 @@ function startHttpServer(options: HttpServerOptions = {}): RelaiHttpServer {
       return errors.length === runtimeCleanup.errors.length
         ? runtimeCleanup
         : { ...runtimeCleanup, clean: false, errors };
-    })();
+    })().then(resolveShutdown, error => resolveShutdown({
+      clean: false, errors: [{ step: 'httpShutdown', error: shutdownErrorMessage(error) }]
+    }));
   });
+  // Before close, this remains pending rather than issuing an implicit clean
+  // receipt. A forced socket close still joins the admitted handlers above.
   server.waitForShutdown = () => shutdownPromise;
 
   // Keep a finite total receive bound for slow clients, but scale it with the body
@@ -180,10 +208,12 @@ function startHttpServer(options: HttpServerOptions = {}): RelaiHttpServer {
     console.error(`[rel-ai-mcp] Dashboard: ${summary.dashboardUrl}`);
     console.error(`[rel-ai-mcp] Local MCP: ${summary.localMcpUrl}`);
     console.error('[rel-ai-mcp] ChatGPT connectivity is provided only by OpenAI Secure MCP Tunnel.');
-    setImmediate(() => {
+    prewarm = setImmediate(() => {
+      prewarm = null;
+      if (!acceptingRequests) return;
       void prewarmHttpRoutes().catch(error => debugStartupPrewarm('MCP transport', error));
       if (!isolated) {
-        void import('./processManager.js')
+        processPruning = import('./processManager.js')
           .then(module => module.pruneManagedProcesses(runtimeConfig))
           .catch(error => debugStartupPrewarm('managed-process cleanup', error));
       }

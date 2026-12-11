@@ -1,5 +1,5 @@
 import { callTool as rawCallTool } from "../src/tools.js";
-import { getToolActivity, resetToolActivity, runWithToolActivity } from "../src/toolActivity.js";
+import { getToolActivity, onToolActivity, resetToolActivity, runWithToolActivity } from "../src/toolActivity.js";
 import { readConfig } from "../src/config.js";
 import { flushAuditWrites, getAuditPath, readAudit } from "../src/audit.js";
 import { flushLocalAnalytics, readLocalUsageSnapshot } from "../src/localAnalytics.js";
@@ -15,6 +15,7 @@ import { readSessionPolicy } from "../src/policyResolver.js";
 import { readTaskIntegrity, recordTaskIntegrityEvent } from '../src/taskIntegrity.ts';
 import { taskEphemeralDirectory } from '../src/taskEphemeral.ts';
 import { stateDatabasePath, withStateDatabase } from '../src/stateDatabase.ts';
+import { observeTaskHistoryClearRevision, readCommittedTaskHistoryAuthority } from '../src/taskHistoryStorage.ts';
 import { DatabaseSync } from 'node:sqlite';
 import { HANDLERS } from '../src/tools/handlers.js';
 import assert from 'node:assert/strict';
@@ -95,11 +96,36 @@ try {
     writer.exec('ROLLBACK');
     assert.equal((await admission).modeAcknowledgement.effective, 'normal');
   } finally { writer.close(); }
-  const plainReadCompletion = await callTool('relai_work', {
-    action: 'finish', workspace: 'plain', work_id: plainReadTask.work_id,
-    summary: 'Read-only non-Git task completed.'
-  }, { publicHttpOnly: true });
+  const authorityConfig = readConfig();
+  const authorityEpoch = observeTaskHistoryClearRevision(authorityConfig);
+  const oldAuthority = readCommittedTaskHistoryAuthority(authorityConfig, plainReadTask.work_id, authorityEpoch);
+  assert.ok(oldAuthority && oldAuthority.status !== 'completed');
+  let sawOldRowRevoked = false;
+  const stopObserving = onToolActivity(activity => {
+    if (activity.task?.id !== plainReadTask.work_id && activity.taskId !== plainReadTask.work_id) return;
+    withStateDatabase(authorityConfig, connection => {
+      const row = connection.prepare('SELECT payload FROM task_history WHERE id=?').get(plainReadTask.work_id);
+      const pending = connection.prepare('SELECT value FROM state_meta WHERE key=?')
+        .get('task_history_read_pending_v1:' + plainReadTask.work_id);
+      if (pending && row && JSON.parse(row.payload).status !== 'completed'
+        && readCommittedTaskHistoryAuthority(authorityConfig, plainReadTask.work_id, authorityEpoch) === null) {
+        sawOldRowRevoked = true;
+      }
+    }, { readonly: true, transaction: true });
+  });
+  let plainReadCompletion;
+  try {
+    plainReadCompletion = await callTool('relai_work', {
+      action: 'finish', workspace: 'plain', work_id: plainReadTask.work_id,
+      summary: 'Read-only non-Git task completed.'
+    }, { publicHttpOnly: true });
+  } finally { stopObserving(); }
+  assert.ok(sawOldRowRevoked, 'the real terminal handler must revoke the settled active row before its effect');
   assert.equal(plainReadCompletion.completionKnown, true, 'read-only work in a non-Git project must finish normally');
+  const settled = readCommittedTaskHistoryAuthority(authorityConfig, plainReadTask.work_id, authorityEpoch);
+  assert.equal(settled?.status, 'completed', 'public Work finish must wait for its real SQLite authority to commit');
+  assert.equal(settled?.principalFingerprint, principalFingerprint('local:trusted'));
+  assert.equal(settled?.workspace, 'plain');
   assert.equal(plainReadCompletion.residualState, 'clean');
 
   // A real repository check with complete:true ends only the Loop iteration.

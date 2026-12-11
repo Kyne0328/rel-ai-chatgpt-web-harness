@@ -33,10 +33,19 @@ const desktop = [...common,
 export const desktopWasmPaths = desktop.map(([, assetPath]) => assetPath);
 export function buildRuntimeWasm(target, options) {
   if (!['mcp', 'desktop'].includes(target)) throw new Error('Expected an explicit mcp or desktop build target.');
-  return Object.fromEntries((target === 'desktop' ? desktop : common).map(([key, , label, build, cap]) => {
-    const receipt = build(options);
-    return [key, { ...receipt, label, cap }];
-  }));
+  const selectedRead = options?.installedReadOwner === 'rust';
+  if (options?.installedReadOwner !== undefined && (!selectedRead || target !== 'mcp'
+    || process.platform !== 'linux' || process.arch !== 'x64')) {
+    throw new Error('Read projection omission requires an explicit Linux x64 npm Rust Read owner.');
+  }
+  const members = target === 'desktop' ? desktop : common;
+  const buildOptions = selectedRead ? { ...options } : options;
+  if (selectedRead) delete buildOptions.installedReadOwner;
+  return Object.fromEntries(members.filter(([key]) => !selectedRead || key !== 'readSelectionWasm')
+    .map(([key, , label, build, cap]) => {
+      const receipt = build(buildOptions);
+      return [key, { ...receipt, label, cap }];
+    }));
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

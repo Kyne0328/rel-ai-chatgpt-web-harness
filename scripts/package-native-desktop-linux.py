@@ -138,10 +138,94 @@ def resource_elf_requirements(sources, resource_root):
     return floor, packages - {"libc6"}
 
 
-def stage_service_resources(directory, resource_root):
+def selected_read_effects():
+    """Reuse the npm packer's exact tripwires; no product process is started."""
+    source = (ROOT / "scripts/packaged-read-sidecar.mjs").as_uri()
+    program = (
+        "import { SELECTED_READ_EFFECTS } from " + json.dumps(source) + ";"
+        "process.stdout.write(JSON.stringify(SELECTED_READ_EFFECTS.map(effect => ({"
+        "path: effect.sourcePath || effect.modulePath, contents: effect.contents}))));"
+    )
+    effects = json.loads(run("node", "--input-type=module", "--eval", program))
+    require(isinstance(effects, list) and len(effects) == 2
+            and all(isinstance(effect, dict) and set(effect) == {"path", "contents"}
+                    and isinstance(effect["path"], str) and isinstance(effect["contents"], str)
+                    for effect in effects), "Selected Read effect declarations are invalid.")
+    replacements = {effect["path"]: effect["contents"].encode("utf-8") for effect in effects}
+    require(set(replacements) == {"src/bridge/legacyRead.ts", "src/artifactResources.js"}
+            and all(0 < len(data) <= 4096 and not re.search(rb"\bimport\s*(?:[('\"{*]|[A-Za-z_$])", data)
+                    for data in replacements.values()),
+            "Selected Read effects must be the exact import-free package tripwires.")
+    return replacements
+
+
+def declare_installed_read_owner(directory, resource_root, owner, binary=None, receipt=None):
+    """Select only this explicit release-DEB input; preserve all other roles."""
+    if owner is None:
+        return
+    require(owner == "rust" and resource_root == release_contract()["resource_root"],
+            "Installed Read ownership is only supported by the explicit release DEB role.")
+    require(binary is not None and receipt is not None and binary.is_file()
+            and not binary.is_symlink() and binary.name == "relai-mcp"
+            and receipt.is_file() and not receipt.is_symlink(),
+            "Selected Read requires the separate canonical executable and its custody seal.")
+    require(0 < binary.stat().st_size <= 32 * 1024 * 1024 and
+            json.loads(receipt.read_bytes()) == {
+                "schemaVersion": 1, "platform": "linux", "arch": "x64",
+                "binary": "relai-mcp", "protocol": 2, "sha256": sha256(binary),
+                "size": binary.stat().st_size,
+            }, "Selected Read canonical executable does not match its custody seal.")
+    root = Path(directory).resolve(strict=True)
+    relative = "src/mcp/installedReadOwnership.js"
+    module = root / relative
+    expected = b"export const INSTALLED_READ_OWNER = 'unselected';\n"
+    selected = b"export const INSTALLED_READ_OWNER = 'linux-x64-deb-rust';\n"
+    require(module.is_file() and not module.is_symlink() and module.resolve(strict=True) == module
+            and module.read_bytes() == expected,
+            "The staged Read ownership declaration must be regular and unselected.")
+    runtime_path = root / "relai-service-runtime.json"
+    require(runtime_path.is_file() and not runtime_path.is_symlink(),
+            "The staged service resource receipt is missing.")
+    runtime = json.loads(runtime_path.read_bytes())
+    require(isinstance(runtime, dict) and runtime.get("schemaVersion") == 1
+            and runtime.get("packageIdentity") == APP_ID and runtime.get("platform") == "linux"
+            and runtime.get("arch") == "x64" and isinstance(runtime.get("files"), list),
+            "The staged service resource receipt is not for the release DEB target.")
+    require(not os.path.lexists(root / "src/bridge/legacyRead.runtime.js"),
+            "Selected DEB cannot retain a second compiled legacy Read body.")
+    replacements = {relative: selected, **selected_read_effects()}
+    changes = []
+    for relative, data in replacements.items():
+        file = root / relative
+        require(file.is_file() and not file.is_symlink() and file.resolve(strict=True) == file
+                and not file.stat().st_mode & 0o111,
+                "Selected Read requires regular nonexecutable staged owner modules.")
+        before = file.read_bytes()
+        require(before == (ROOT / relative).read_bytes(),
+                "The staged unselected Read owner differs from the source input.")
+        entries = [entry for entry in runtime["files"] if isinstance(entry, dict)
+                   and entry.get("path") == relative]
+        require(len(entries) == 1 and entries[0].get("bytes") == len(before)
+                and entries[0].get("sha256") == hashlib.sha256(before).hexdigest()
+                and entries[0].get("executable") is False,
+                "The unselected Read owner does not match its staged receipt.")
+        changes.append((file, entries[0], data))
+    # Preflight every original before editing this private stage. Raw .ts is
+    # the desktop import target, so keep the target but remove its effect body.
+    # The unchanged verifier below checks the entire re-sealed inventory.
+    for file, entry, data in changes:
+        file.write_bytes(data)
+        entry.update(bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+    runtime_path.write_text(json.dumps(runtime, indent=2) + "\n", encoding="utf-8")
+
+
+def stage_service_resources(directory, resource_root, *, installed_read_owner=None,
+                            canonical_binary=None, canonical_receipt=None):
     """Stage the exact pinned Node + JS service closure used by the native host."""
     run("node", RESOURCE_STAGE_SCRIPT, "--destination", directory,
         "--platform", "linux", "--arch", "x64")
+    declare_installed_read_owner(directory, resource_root, installed_read_owner,
+                                canonical_binary, canonical_receipt)
     run("node", RESOURCE_VERIFY_SCRIPT, "--root", directory,
         "--platform", "linux", "--arch", "x64")
     files = {}
@@ -152,6 +236,20 @@ def stage_service_resources(directory, resource_root):
             "Native service resource staging produced no verified receipt.")
     return files
 
+
+
+def canonical_action_receipt(directory, binary):
+    # Seal the same headless relai-mcp DEB already installs. Do not add a
+    # second executable under Node's resource closure.
+    size = binary.stat().st_size
+    require(0 < size <= 32 * 1024 * 1024, "Canonical action executable exceeds its custody limit.")
+    receipt = directory / "installed-actions.json"
+    with receipt.open("x", encoding="utf-8") as stream:
+        stream.write(json.dumps({
+            "schemaVersion": 1, "platform": "linux", "arch": "x64",
+            "binary": "relai-mcp", "protocol": 2, "sha256": sha256(binary), "size": size,
+        }, separators=(",", ":")) + "\n")
+    return receipt
 
 def build_config_doctor(target_dir):
     """Build only the locked, dependency-closed read-only config command."""
@@ -254,10 +352,14 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--release", "--release-input", action="store_true",
                      help="build the native DEB with the published package and launcher identity")
+    cli.add_argument("--installed-read-owner", choices=("rust",),
+                     help="explicitly select Rust Read only in a release/release-input DEB")
     cli.add_argument("binary", type=Path, help="optimized executable built without desktop-smoke")
     cli.add_argument("mcp", type=Path, help="optimized canonical relai-mcp executable")
     cli.add_argument("output", type=Path, help="new .deb filename in an existing output directory")
     args = cli.parse_args()
+    require(args.installed_read_owner is None or args.release,
+            "--installed-read-owner requires --release or --release-input.")
     require(args.binary.is_file() and not args.binary.is_symlink(), "Supply the real Rust binary.")
     require(args.mcp.is_file() and not args.mcp.is_symlink() and args.mcp.name == "relai-mcp"
             and not args.mcp.samefile(args.binary), "Supply the separate canonical Rust MCP executable.")
@@ -292,9 +394,15 @@ def main():
             desktop_tmp = build_root / "desktop"
             desktop_tmp.mkdir()
             sources[contract["desktop"]] = write_release_desktop(desktop_tmp, contract)
+        canonical_receipt = None
         if contract["release"]:
             sources[DOCTOR_COMMAND] = build_config_doctor(build_root / "doctor-target")
-        resource_sources = stage_service_resources(service_tmp, contract["resource_root"])
+            owner_receipt = Path(contract["mcp_binary"]).with_name("installed-actions.json").as_posix()
+            canonical_receipt = canonical_action_receipt(build_root, args.mcp)
+            sources[owner_receipt] = canonical_receipt
+        resource_sources = stage_service_resources(service_tmp, contract["resource_root"],
+            installed_read_owner=args.installed_read_owner, canonical_binary=args.mcp,
+            canonical_receipt=canonical_receipt)
         sources.update(resource_sources)
         _build_package(args, version, sources, epoch=epoch, contract=contract)
 

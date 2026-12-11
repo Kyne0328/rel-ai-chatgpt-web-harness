@@ -366,6 +366,68 @@ async function case_core_runtime_boundary_unit() {
 }
 await case_core_runtime_boundary_unit();
 
+// Core shutdown joins background Work publishers before the final flush.
+async function case_core_runtime_publisher_drain_unit() {
+  const assert = (await import('node:assert/strict')).default;
+  const { registerHooks } = await import('node:module');
+  const moduleUrl = new URL('../src/core/runtime.ts?publisher-drain', import.meta.url).href;
+  const prefix = 'const f = () => globalThis.__relaiCoreDrain;\n';
+  const modules = {
+    '../config.js': 'export const readConfig = () => ({});',
+    '../stateDatabase.ts': `export const openStateDatabase = () => null;
+      export const initializeStateDatabase = (_config, retain) => {
+        retain?.({close:() => {f().viewClosed = true;f().events.push('view-close');}});return {ok:true};
+      };
+      export const maintainStateDatabase = () => {if (!f().viewClosed) throw new Error('journal view outlived drains');};`,
+    '../nativeOrdinaryRead.js': 'export const hasInstalledActionOwner = () => true;',
+    '../knowledgeStore.js': 'export const initializeKnowledgeDatabase = () => ({ok:true}); export const maintainKnowledgeDatabase = () => {};',
+    '../telemetry.js': 'export const initializeTelemetry = () => false; export const shutdownTelemetry = async () => {};',
+    '../chatgptGoalMode.js': 'export const startGoalMonitor = () => {}; export const stopGoalMonitor = () => f().goal.promise;',
+    '../mutationAutoRecovery.js': 'export const startAutomaticMutationRecovery = () => ({initial:Promise.resolve(),stop:() => f().recovery.promise});',
+    '../processManager.js': 'export const initializeManagedProcessRecovery = async () => {}; export const stopAllManagedProcesses = async () => ({complete:true});',
+    '../mcp/fallbackExecutions.js': 'export const stopFallbackExecutionsForShutdown = async () => {f().entered.resolve();return {pending:0};}; export const verifyFallbackDurabilityForShutdown = () => ({ok:true});',
+    '../audit.js': 'export const flushAuditWrites = async () => {f().events.push("audit");return {ok:true};};',
+    '../localAnalytics.js': 'export const flushLocalAnalytics = async () => {};',
+    '../browser/browserRuntime.ts': 'export const stopAllBrowserSessions = async () => {};',
+    '../repository/intelligence/service.js': 'export const repositoryIntelligence = {shutdown:async () => {}};',
+    '../taskHistoryStore.ts': 'export const flushTaskHistoryPersistence = async () => {f().events.push("history");return {ok:true,pending:0,failed:0};};',
+    '../webAutomationManager.js': 'export const stopAllUiSessions = async () => {};'
+  };
+  const hooks = registerHooks({ resolve(specifier, context, next) {
+    return context.parentURL === moduleUrl && Object.hasOwn(modules, specifier)
+      ? { url: 'data:text/javascript,' + encodeURIComponent(prefix + modules[specifier]), shortCircuit: true }
+      : next(specifier, context);
+  } });
+  try {
+    const { createRelaiCoreRuntime } = await import(moduleUrl);
+    for (const failure of [false, true]) {
+      const fixture = { goal: Promise.withResolvers(), recovery: Promise.withResolvers(), entered: Promise.withResolvers(), events: [], viewClosed: false };
+      globalThis.__relaiCoreDrain = fixture;
+      const runtime = createRelaiCoreRuntime({ config: {} });
+      runtime.start();
+      const stopping = runtime.shutdown();
+      assert.equal(runtime.shutdown(), stopping);
+      await fixture.entered.promise;
+      assert.deepEqual(fixture.events, [], 'neither audit nor history may flush while a publisher is active');
+      if (failure) fixture.goal.reject(new Error('synthetic unsettled goal receipt'));
+      else fixture.goal.resolve();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(fixture.events, [], 'one failed drain must still join the other producer');
+      fixture.recovery.resolve();
+      const result = await stopping;
+      assert.deepEqual(fixture.events, ['audit', 'history', 'view-close']);
+      assert.equal(fixture.viewClosed, true, 'the retained query-only view closes only after final persistence');
+      assert.equal(result.clean, !failure);
+      assert.deepEqual(result.errors.map(error => error.step), failure ? ['goalMonitor'] : []);
+    }
+  } finally {
+    hooks.deregister();
+    delete globalThis.__relaiCoreDrain;
+  }
+  console.log('Core shutdown joins Work publishers before final persistence and fails closed on a rejected drain.');
+}
+await case_core_runtime_publisher_drain_unit();
+
 // Formerly generated-assets-check-unit.mjs
 async function case_generated_assets_check_unit() {
   const __m0 = await import("node:assert/strict");

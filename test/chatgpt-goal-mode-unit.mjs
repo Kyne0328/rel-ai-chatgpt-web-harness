@@ -434,6 +434,58 @@ test('confirmed unsent continuations get five durable retries and then pause', a
   });
 });
 
+test('Goal shutdown joins an already accepted continuation before final persistence', async t => {
+  await withMonitoredGoal(t, async f => {
+    const entered = Promise.withResolvers(), settle = Promise.withResolvers();
+    const transport = f.deps.nativeTransport;
+    const poll = pollGoal(f.config, f.work_id, { nativeTransport: async payload => {
+      if (payload.action !== 'continue') return transport(payload);
+      entered.resolve();
+      await settle.promise; // Accepted transport completion can outlive abort.
+      return { ok: true, accepted: true };
+    } });
+    try {
+      await entered.promise;
+      let drained = false;
+      const stopping = stopGoalMonitor();
+      assert.equal(stopGoalMonitor(), stopping, 'repeated stop must join the same drain');
+      void stopping.then(() => { drained = true; });
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(drained, false, 'abort is not confirmation of settled Goal writes');
+      assert.throws(() => startGoalMonitor(f.config), /still draining/);
+      settle.resolve();
+      await Promise.all([poll, stopping]);
+      assert.equal(f.status().continuationCount, 1, 'the accepted receipt is saved before shutdown finishes');
+      assert.equal(loadGoal(f.config, f.work_id).pendingOutcome, 'accepted');
+      assert.equal(drained, true);
+    } finally {
+      settle.resolve();
+      await poll;
+      await stopGoalMonitor();
+    }
+  });
+});
+
+test('Goal shutdown closes queued monitor launches before creating another poll', async t => {
+  await withMonitoredGoal(t, async f => {
+    const now = Date.now();
+    t.mock.timers.reset();
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now });
+    let observations = 0;
+    configureGoalBrowserTransport(async payload => { observations++; return f.deps.nativeTransport(payload); });
+    try {
+      startGoalMonitor(f.config);
+      t.mock.timers.tick(30_000); // Queues a poll, but has not entered its microtask.
+      await stopGoalMonitor();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(observations, 0, 'a queued poll must not start after the monitor was stopped');
+    } finally {
+      await stopGoalMonitor();
+      configureGoalBrowserTransport(null);
+    }
+  });
+});
+
 test('persisted five-second retry wakes independently of the ordinary monitor cadence', async t => {
   await withMonitoredGoal(t, async f => {
     const now = Date.now();

@@ -71,10 +71,11 @@ try {
       // Use only an inert std-only fixture; this does not install or launch the Rust artifact.
       await assert.rejects(packLinuxStdioRelease(options), /Cargo.toml|ENOENT/);
       assert.deepEqual(fs.readdirSync(destination), []);
-      put('crates/relai-mcp-read/Cargo.toml',
-        '[package]\nname = "relai-mcp-read"\nversion = "0.0.0"\nedition = "2024"\n');
-      put('crates/relai-mcp-read/Cargo.lock', 'version = 4\n[[package]]\nname = "relai-mcp-read"\nversion = "0.0.0"\n');
-      put('crates/relai-mcp-read/src/main.rs', 'fn main() {}\n');
+      for (const binary of ['relai-mcp-read', 'relai-mcp']) {
+        put(`crates/${binary}/Cargo.toml`, `[package]\nname = "${binary}"\nversion = "0.0.0"\nedition = "2024"\n`);
+        put(`crates/${binary}/Cargo.lock`, `version = 4\n\n[[package]]\nname = "${binary}"\nversion = "0.0.0"\n`);
+        put(`crates/${binary}/src/main.rs`, 'fn main() {}\n');
+      }
       const receipt = await packLinuxStdioRelease(options);
       assert.equal(receipt.artifactPath, finalPath);
       assert.equal(receipt.filename, path.basename(finalPath));
@@ -85,7 +86,10 @@ try {
       assert.equal(receipt.nativeRead.platform, 'linux');
       assert.equal(receipt.nativeRead.arch, 'x64');
       assert.match(receipt.nativeRead.sha256, /^[a-f0-9]{64}$/);
-      verifyPackedReadSidecar(finalPath, receipt.nativeRead);
+      assert.equal(receipt.nativeAction.binary, 'relai-mcp');
+      assert.equal(receipt.nativeAction.protocol, 2);
+      assert.match(receipt.nativeAction.sha256, /^[a-f0-9]{64}$/);
+      verifyPackedReadSidecar(finalPath, receipt);
       assert.deepEqual(fs.readdirSync(destination), [receipt.filename], 'no ordinary or temporary artifact should remain');
       console.log('Linux stdio release synthetic native archive and receipt verified.');
     }

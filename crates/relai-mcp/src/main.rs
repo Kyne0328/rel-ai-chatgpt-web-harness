@@ -3,6 +3,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     use relai_mcp::{ReadConnection, frames, owner};
     use std::{env, io, path::Path};
     let args: Vec<_> = env::args_os().skip(1).collect();
+    #[cfg(target_os = "linux")]
+    if let [mode, transport] = args.as_slice()
+        && mode == "--installed-mcp-action"
+    {
+        return run_installed_action(transport.to_str().unwrap_or_default());
+    }
     #[cfg(all(windows, feature = "desktop-tunnel-vault"))]
     if matches!(args.as_slice(), [verb] if verb == "--desktop-tunnel-key") {
         return relai_mcp::serve_desktop_tunnel_key()
@@ -74,6 +80,178 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     )
 }
 
+#[cfg(target_os = "linux")]
+fn run_installed_action(transport: &str) -> Result<(), Box<dyn std::error::Error>> {
+    use relai_mcp::installed_action_protocol::{
+        InstalledAction, InstalledRequest, InstalledTool, InstalledTransport,
+        serve_installed_action,
+    };
+    use relai_mcp::live_read::{ReadPreparation, WorkSettlementAck};
+    use std::{collections::BTreeSet, io};
+
+    let transport = InstalledTransport::from_parent_argument(transport)
+        .ok_or("Installed native transport is unavailable.")?;
+    // The supported parent starts one bounded exchange with anonymous OS
+    // pipes. The ordinary standalone MCP CLI is not this private channel.
+    for descriptor in [libc::STDIN_FILENO, libc::STDOUT_FILENO] {
+        let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+        // SAFETY: fstat initializes the caller-owned object on success.
+        if unsafe { libc::fstat(descriptor, stat.as_mut_ptr()) } != 0 {
+            return Err("Installed native channel is unavailable.".into());
+        }
+        // SAFETY: fstat has succeeded above.
+        let kind = unsafe { stat.assume_init() }.st_mode & libc::S_IFMT;
+        if !matches!(kind, libc::S_IFIFO | libc::S_IFSOCK) {
+            return Err("Installed native channel requires owner pipes.".into());
+        }
+    }
+    serve_installed_action(
+        &mut io::stdin().lock(),
+        &mut io::stdout().lock(),
+        transport,
+        |mode, fingerprint, request| {
+            let prepare = || {
+                let source = relai_config_domain::ConfigLocation::from_process()
+                    .map_err(|_| "NATIVE_PROFILE_UNAVAILABLE")?;
+                let profile = relai_mcp::live_read::open_live_profile(&source)?;
+                // Only these existing local-admin roles are admitted by the
+                // transport factories (including explicit loopback developer
+                // mode). The saved native config must still opt in to direct
+                // filesystem access. Neither a path nor an alias grants it.
+                let profile = match mode {
+                    InstalledTransport::Stdio
+                    | InstalledTransport::AuthenticatedHttp
+                    | InstalledTransport::DeveloperLoopbackHttp => profile.with_local_admin_read(),
+                };
+                // Roles are minted from actual stock authenticated sessions.
+                // Their workspace policy is local admin; the private frame
+                // never supplies the grants, config, or any filesystem paths.
+                let aliases = profile
+                    .config()
+                    .get("workspaces")
+                    .and_then(serde_json::Value::as_object)
+                    .map(|rows| rows.keys().cloned().collect::<BTreeSet<String>>())
+                    .unwrap_or_default();
+                match request {
+                    InstalledRequest::Call {
+                        tool: InstalledTool::Read,
+                        arguments,
+                    } => match profile.prepare_read(
+                        &arguments,
+                        fingerprint,
+                        &aliases,
+                        mode.connector(),
+                    )? {
+                        ReadPreparation::Ready(effect) => Ok(InstalledAction::Ready(
+                            installed_prepared_read(profile, aliases, effect, mode.connector()),
+                        )),
+                        ReadPreparation::NeedsSettlement(prepared) => {
+                            Ok(InstalledAction::WorkScope {
+                                intent: prepared.work_intent().clone(),
+                                settle: Box::new(move |receipt| {
+                                    let ack = serde_json::from_value::<WorkSettlementAck>(receipt)
+                                        .map_err(|_| "NATIVE_WORK_SETTLEMENT_UNAVAILABLE")?;
+                                    let effect =
+                                        profile.prepare_settled_read(prepared, ack, &aliases)?;
+                                    Ok(installed_prepared_read(profile, aliases, effect, mode.connector()))
+                                }),
+                            })
+                        }
+                    },
+                    InstalledRequest::Resource { uri } => Ok(InstalledAction::Complete(
+                        profile.read_installed_resource(&uri, fingerprint, &aliases),
+                    )),
+                    _ => Err("NATIVE_ACTION_OWNER_UNAVAILABLE"),
+                }
+            };
+            prepare().unwrap_or_else(|code| InstalledAction::Complete(Err(code)))
+        },
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn installed_prepared_read(
+    profile: relai_mcp::live_read::LiveReadProfile,
+    aliases: std::collections::BTreeSet<String>,
+    effect: relai_mcp::live_read::PreparedReadEffect,
+    connector: bool,
+) -> relai_mcp::installed_action_protocol::InstalledPreparedAction {
+    use relai_mcp::installed_action_protocol::{
+        InstalledPreparedAction, InstalledPreparedScope, WorkPhase,
+    };
+    let scope = InstalledPreparedScope {
+        workspace_alias: effect.workspace().to_owned(),
+        work_id: effect.work_id().map(str::to_owned),
+        work_phase: if effect.work_id().is_none() {
+            WorkPhase::Independent
+        } else if effect.is_terminal_reference() {
+            WorkPhase::Terminal
+        } else {
+            WorkPhase::Active
+        },
+        clear_revision: effect.clear_revision(),
+    };
+    InstalledPreparedAction {
+        scope,
+        execute: Box::new(move |request_id, started| {
+            // The protocol has already validated this UUID and matched Go
+            // to it. The parent holds the corresponding durable Work claim
+            // until the final response and child close have been verified.
+            profile
+                .execute_installed_prepared_read(effect, &aliases, request_id, started)
+                .and_then(|response| installed_read_body(response, connector))
+        }),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn installed_read_body(
+    mut response: serde_json::Value,
+    connector: bool,
+) -> relai_mcp::installed_action_protocol::ActionResult {
+    // Native Read's direct stdio contract already returns its MCP envelope.
+    // The installed host's common tool/Compose caller takes only the action
+    // body; sending the envelope there would bury an action error or its link.
+    let failed = response
+        .get("isError")
+        .and_then(serde_json::Value::as_bool)
+        .ok_or("NATIVE_READ_RESPONSE_UNAVAILABLE")?;
+    let mut body = response
+        .get_mut("structuredContent")
+        .map(serde_json::Value::take)
+        .ok_or("NATIVE_READ_RESPONSE_UNAVAILABLE")?;
+    if body.get("ok").and_then(serde_json::Value::as_bool) != Some(!failed) {
+        return Err("NATIVE_READ_RESPONSE_UNAVAILABLE");
+    }
+    if connector {
+        // Match the existing connector's top-level Read projection. Keep
+        // real skips, false/zero facts, and every field of admitted items;
+        // stdio retains the ordinary uncompressed body.
+        body.as_object_mut()
+            .ok_or("NATIVE_READ_RESPONSE_UNAVAILABLE")?
+            .retain(|key, value| {
+                (!value.is_null() || matches!(key.as_str(), "exitCode" | "terminationConfirmed"))
+                    && !value.as_array().is_some_and(Vec::is_empty)
+            });
+    }
+    Ok(body)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn installed_scope_unwraps_only_consistent_canonical_tool_bodies() {
+    use serde_json::json;
+    for ok in [true, false] {
+        let body = json!({"ok":ok,"workspace":"project","items":[]});
+        assert_eq!(
+            installed_read_body(json!({"isError":!ok,"structuredContent":body}), false),
+            Ok(body.clone())
+        );
+        assert!(installed_read_body(json!({"isError":ok,"structuredContent":body}), false).is_err());
+    }
+    assert!(installed_read_body(json!({"isError":false,"value":{"items":[]}}), false).is_err());
+}
+
 fn main() -> std::process::ExitCode {
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     match run() {
@@ -88,4 +266,28 @@ fn main() -> std::process::ExitCode {
         eprintln!("Rel.AI local MCP is unsupported on this platform.");
         std::process::ExitCode::from(69)
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn installed_connector_read_omits_only_empty_top_level_fields() {
+    use serde_json::json;
+    let body = json!({
+        "ok":true, "items":[{"files":[],"content":"","truncated":false}],
+        "skipped":[], "requestedCount":1, "returnedCount":1, "nullable":null
+    });
+    let response = json!({"isError":false,"structuredContent":body});
+    assert_eq!(installed_read_body(response.clone(), false), Ok(body.clone()));
+    let connector = installed_read_body(response, true).unwrap();
+    assert_eq!(connector["items"], body["items"]);
+    assert_eq!(connector["returnedCount"], 1);
+    assert!(connector.get("skipped").is_none());
+    assert!(connector.get("nullable").is_none());
+    let skipped = json!({"ok":false, "items":[], "skipped":[{"path":"x","reason":"binary-looking file"}],
+        "returnedCount":0});
+    let connector = installed_read_body(json!({"isError":true,"structuredContent":skipped}), true)
+        .unwrap();
+    assert_eq!(connector["skipped"], skipped["skipped"]);
+    assert_eq!(connector["returnedCount"], 0);
+    assert!(connector.get("items").is_none());
 }

@@ -15,6 +15,7 @@ import { listResources, readResource, resourceCacheHint } from './resources.js';
 import { getPublicToolSchemas, getToolSurfaceManifest } from './tools/schema.ts';
 import { LOCAL_DEVELOPER_MODE } from './mcp/localDeveloperMode.js';
 import { ARTIFACT_RESOURCE_TEMPLATE } from './artifactResources.js';
+import { invokeInstalledDefaultAction, isInstalledRustBinding } from './mcp/installedRustActions.ts';
 import { CHAT_LINK_RESOURCE_TEMPLATE } from './chatgptChatLink.js';
 
 interface RelaiMcpServerOptions {
@@ -24,6 +25,7 @@ interface RelaiMcpServerOptions {
   publicHttpOnly?: boolean;
   transportType?: string;
   requestId?: string;
+  withAdmittedRequest?: <T>(operation: () => T | Promise<T>) => Promise<T>;
 }
 
 const MCP_SERVER_INFO = Object.freeze({
@@ -80,7 +82,8 @@ function createRelaiMcpServer(options: RelaiMcpServerOptions = {}): McpServer {
       description: resource.description,
       mimeType: resource.mimeType,
       cacheHint: resourceCacheHint(resource.uri)
-    }, async (uri: URL) => readResource(uri.href, { principal: options.principal }));
+    }, async (uri: URL) => withAdmittedRequest(options,
+      () => readResource(uri.href, { principal: options.principal })));
   }
   server.registerResource(
     'Rel.AI Artifact',
@@ -90,22 +93,26 @@ function createRelaiMcpServer(options: RelaiMcpServerOptions = {}): McpServer {
       mimeType: 'application/octet-stream',
       cacheHint: { ttlMs: 0, cacheScope: 'private' }
     },
-    async (uri: URL, _variables: Record<string, string>, context: any) => readResource(uri.href, {
-      principal: options.principal || context?.http?.authInfo,
-      // Native artifact reads only accept an identity supplied by the server
-      // that created this stdio session, never the template request.
-      ...(options.transportType === 'stdio' && options.principal
-        ? { transportType: 'stdio', connector: false, signal: context?.mcpReq?.signal }
-        : {})
+    async (uri: URL, _variables: Record<string, string>, context: any) => withAdmittedRequest(options, () => {
+      if (isInstalledRustBinding('relai_read')) {
+        return invokeInstalledDefaultAction(readConfig(), { method: 'resources/read', uri: uri.href }, toolContext(context, options));
+      }
+      return readResource(uri.href, {
+        principal: options.principal || context?.http?.authInfo,
+        // Native artifact reads only accept an identity supplied by the server
+        // that created this stdio session, never the template request.
+        ...(options.transportType === 'stdio' && options.principal
+          ? { transportType: 'stdio', connector: false, signal: context?.mcpReq?.signal }
+          : {})
+      });
     })
   );
   server.registerResource('Rel.AI Chat Linking Receipt',
     new ResourceTemplate(CHAT_LINK_RESOURCE_TEMPLATE, { list: undefined }),
     { description: 'Read the returned receipt once in the originating Goal/Loop chat.',
       mimeType: 'application/json', cacheHint: { ttlMs: 0, cacheScope: 'private' } },
-    async (uri: URL, _variables: Record<string, string>, context: any) => readResource(uri.href, {
-      principal: options.principal || context?.http?.authInfo
-    }));
+    async (uri: URL, _variables: Record<string, string>, context: any) => withAdmittedRequest(options,
+      () => readResource(uri.href, { principal: options.principal || context?.http?.authInfo })));
   return server as McpServer;
 }
 
@@ -115,17 +122,22 @@ function registerTool(
   definition: (typeof PUBLIC_TOOL_SCHEMAS)[number],
   options: RelaiMcpServerOptions
 ): void {
-  server.registerTool(definition.name, TOOL_REGISTRATIONS.get(definition.name), async (args: Record<string, unknown> | undefined, context: any) => {
-    const { invokeRelaiTool } = await import('./mcp/toolInvocation.js');
-    const input = args || {};
-    return invokeRelaiTool({
-      config,
-      name: definition.name,
-      args: input,
-      context: toolContext(context, options),
-      validateOutput: (output: unknown) => validateToolOutput(config, definition.name, input, output)
-    });
-  });
+  server.registerTool(definition.name, TOOL_REGISTRATIONS.get(definition.name),
+    async (args: Record<string, unknown> | undefined, context: any) => withAdmittedRequest(options, async () => {
+      const { invokeRelaiTool } = await import('./mcp/toolInvocation.js');
+      const input = args || {};
+      return invokeRelaiTool({
+        config,
+        name: definition.name,
+        args: input,
+        context: toolContext(context, options),
+        validateOutput: (output: unknown) => validateToolOutput(config, definition.name, input, output)
+      });
+    }));
+}
+
+function withAdmittedRequest<T>(options: RelaiMcpServerOptions, operation: () => T | Promise<T>): Promise<T> {
+  return options.withAdmittedRequest ? options.withAdmittedRequest(operation) : Promise.resolve().then(operation);
 }
 
 function toolRegistration(definition: (typeof PUBLIC_TOOL_SCHEMAS)[number]): Record<string, unknown> {

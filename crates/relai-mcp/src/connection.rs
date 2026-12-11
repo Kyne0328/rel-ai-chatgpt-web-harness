@@ -154,6 +154,31 @@ impl<'a> ReadConnection<'a> {
         cfg: &Value,
         host: impl FnOnce(&Value) -> Option<Value>,
     ) -> Option<Value> {
+        self.dispatch_routes(message, cfg, #[cfg(target_os = "linux")] None, host)
+    }
+
+    /// The usual transport may lend its live profile Work authority for Read
+    /// after authentication and current configured Workspace authorization.
+    /// Read is owned by that route, including any refusal; there is no
+    /// fallback to the finite-grant branch or to the legacy host.
+    #[cfg(target_os = "linux")]
+    pub fn dispatch_live_read(
+        &mut self,
+        message: &Value,
+        cfg: &Value,
+        live: &mut crate::live_read::LiveRead<'_>,
+        host: impl FnOnce(&Value) -> Option<Value>,
+    ) -> Option<Value> {
+        self.dispatch_routes(message, cfg, Some(live), host)
+    }
+
+    fn dispatch_routes(
+        &mut self,
+        message: &Value,
+        cfg: &Value,
+        #[cfg(target_os = "linux")] mut live_route: Option<&mut crate::live_read::LiveRead<'_>>,
+        host: impl FnOnce(&Value) -> Option<Value>,
+    ) -> Option<Value> {
         let id = match validate_stdio(message) {
             Ok(Some(id)) => id,
             Ok(None) => return None,
@@ -174,6 +199,37 @@ impl<'a> ReadConnection<'a> {
             self.modern_admitted = true;
         }
         let params = &message["params"];
+        #[cfg(target_os = "linux")]
+        if let Some(live) = live_route.as_deref_mut()
+            && message["method"] == "tools/call" && params["name"] == READ
+        {
+            let body = if !valid_params(params, &["name", "arguments"]) {
+                Err("Invalid Read parameters.")
+            } else {
+                params["arguments"].as_object().ok_or("Tool arguments must be an object.")
+                    .and_then(|args| live.call(args, cfg))
+            };
+            return Some(match body {
+                Ok(body) => complete(id, body, true),
+                Err(reason) => error(id, -32602, reason, None),
+            });
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(live) = live_route
+            && message["method"] == "resources/read"
+            && params.get("uri").and_then(Value::as_str)
+                .is_some_and(|uri| uri.starts_with(crate::live_read::ARTIFACT_PREFIX))
+        {
+            let body = if valid_params(params, &["uri"]) {
+                live.read_resource(params["uri"].as_str().expect("checked URI"), cfg, None)
+            } else {
+                Err("Invalid resource parameters.")
+            };
+            return Some(match body {
+                Ok(body) => complete(id, body, true),
+                Err(reason) => error(id, -32602, reason, None),
+            });
+        }
         let result: Option<Value> = match message["method"].as_str() {
             #[cfg(any(target_os = "macos", windows))]
             Some("tools/call") if params["name"] == READ => {

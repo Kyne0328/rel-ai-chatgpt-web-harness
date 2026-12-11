@@ -29,6 +29,8 @@ const RETRY_DELAYS_MS = [5_000, 5_000, 10_000, 15_000, 20_000];
 const MAX_RETRIES = RETRY_DELAYS_MS.length;
 const POLL_MS = 30_000;
 const activePolls = new Map();
+const activePollOperations = new Set();
+let stopPromise = null;
 const retryTimers = new Map();
 let monitorConfig = null;
 let timer = null;
@@ -45,6 +47,7 @@ function clearBackgroundGoal(workId) {
 }
 
 function runGoalBackground(config, workId, kind, deps = {}) {
+  if (monitorConfig !== config) return;
   const key = kind + ':' + workId;
   const previous = backgroundGoals.get(key);
   if (previous?.running || previous?.timer) return;
@@ -58,7 +61,12 @@ function runGoalBackground(config, workId, kind, deps = {}) {
   }
   // The promise chain itself is terminal: its rejection handler does not read
   // or write SQLite, and never resends a persisted uncertain continuation.
-  void Promise.resolve().then(() => pollGoal(config, workId, deps)).then(() => {
+  void Promise.resolve().then(() => {
+    // A queued launch must not start after stop cleared the monitor, including
+    // the gap between scheduling this microtask and creating its controller.
+    if (monitorConfig !== config || backgroundGoals.get(key) !== pending) return;
+    return pollGoal(config, workId, deps);
+  }).then(() => {
     if (backgroundGoals.get(key) === pending) backgroundGoals.delete(key);
   }, error => {
     if (backgroundGoals.get(key) !== pending) return; // Stop/shutdown won.
@@ -849,10 +857,21 @@ function unfinishedTurnUpdate(goal, snapshot, task, now = Date.now()) {
   return { ...goal, state: 'stalled', updatedAt: now };
 }
 
-async function pollGoal(config, workId, deps = {}) {
-  if (activePolls.has(workId)) return;
+function pollGoal(config, workId, deps = {}) {
+  if (stopPromise) {
+    if (activePollOperations.size) return Promise.reject(new Error('Goal monitor settlement is still draining.'));
+    stopPromise = null;
+  }
+  if (activePolls.has(workId)) return Promise.resolve();
   const controller = new AbortController();
   activePolls.set(workId, controller);
+  const operation = pollGoalObserved(config, workId, deps, controller);
+  activePollOperations.add(operation);
+  void operation.then(() => activePollOperations.delete(operation), () => activePollOperations.delete(operation));
+  return operation;
+}
+
+async function pollGoalObserved(config, workId, deps, controller) {
   try {
     let goal = loadGoal(config, workId);
     if (!goal?.active || !canMonitorGoal(goal, deps)) return;
@@ -1078,6 +1097,8 @@ function recoverAutomaticDiscovery(config) {
 
 function startGoalMonitor(config) {
   if (timer) return;
+  if (stopPromise && activePollOperations.size) throw new Error('Goal monitor settlement is still draining.');
+  stopPromise = null;
   monitorConfig = config;
   recoverAutomaticDiscovery(config);
   for (const goal of listGoals(config)) scheduleGoalRetry(config, pauseStaleUnlinkedGoal(config, goal));
@@ -1098,6 +1119,7 @@ function startGoalMonitor(config) {
 }
 
 function stopGoalMonitor() {
+  if (stopPromise) return stopPromise;
   if (timer) clearInterval(timer);
   timer = null;
   monitorConfig = null;
@@ -1106,6 +1128,14 @@ function stopGoalMonitor() {
   for (const wake of retryTimers.values()) clearTimeout(wake);
   retryTimers.clear();
   for (const controller of activePolls.values()) controller.abort();
+  // Aborting observation does not cancel an accepted asynchronous settlement.
+  // Join every poll, including entries evicted from backgroundGoals, before
+  // the core may flush Work persistence or report a clean ownership handoff.
+  stopPromise = Promise.allSettled([...activePollOperations]).then(results => {
+    const failed = results.filter(result => result.status === 'rejected');
+    if (failed.length) throw new AggregateError(failed.map(result => result.reason), 'Goal monitor did not drain cleanly.');
+  });
+  return stopPromise;
 }
 
 export { activateGoal, pauseGoal, resumeGoal, updateGoal, resolvedGoalPlan, unfinishedTurnUpdate, goalStatus, stopGoal, dashboardGoalStatus, stopDashboardGoal, resumeAuthenticatedGoals, pollGoal, startGoalMonitor, stopGoalMonitor, finishGoalMonitor };

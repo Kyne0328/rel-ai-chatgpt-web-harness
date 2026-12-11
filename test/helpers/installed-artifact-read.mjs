@@ -8,7 +8,7 @@ import { withInstalledReadFixture } from './installed-stdio-read-fixture.mjs';
 
 const sha = b => createHash('sha256').update(b).digest('hex');
 export async function checkInstalledArtifactRead(options) {
-  return withInstalledReadFixture(options, 'artifact', async ({workspace, project, open}) => {
+  return withInstalledReadFixture(options, 'artifact', async ({workspace, project, open, canonicalSelected}) => {
     const name = 'round-trip.bin', file = path.join(project, name);
     const bytes = Buffer.alloc(131 * 1024);
     for (let i = 0; i < bytes.length; i++) bytes[i] = i & 255;
@@ -37,7 +37,8 @@ export async function checkInstalledArtifactRead(options) {
     const denied = await peer.call('resources/read', {uri:link.uri});
     assert.match(denied.error?.message ?? '', /artifact resource is unavailable/i);
     assert.equal(denied.result, undefined);
-    assert.deepEqual(peer.launches, [], 'a different principal launched a child before refusal');
+    assert.deepEqual(peer.launches, canonicalSelected ? [true] : [],
+      'a different principal must be refused by the selected owner without fallback');
     const changed = Buffer.from(bytes); changed[changed.length - 1] ^= 1;
     fs.writeFileSync(file, changed); // same file, same length, only the digest changes.
     const stale = await owner.call('resources/read', {uri:link.uri});
@@ -47,6 +48,6 @@ export async function checkInstalledArtifactRead(options) {
     assert.deepEqual([afterIssue, afterRedeem, owner.launches.length], [1,2,3]);
     assert.deepEqual(owner.launches, [true,true,true], 'expected exactly three launches of the installed, pinned Rust binary');
     return {privateResourceLink:true, binaryRoundTripBytes:bytes.length, sameLengthChangeRejected:true,
-      foreignPrincipalDeniedBeforeSpawn:true, verifiedHelperDispatches:3};
+      foreignPrincipalDenied:true, foreignPrincipalDeniedBeforeSpawn:!canonicalSelected, verifiedHelperDispatches:3};
   });
 }

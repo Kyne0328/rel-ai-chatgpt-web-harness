@@ -5,7 +5,7 @@ use icu_collator::{Collator, CollatorBorrowed, options::CollatorOptions};
 use icu_locale_core::locale;
 use regex::{RegexSet, RegexSetBuilder};
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, fs::File, io};
+use std::{collections::BTreeSet, fs::File, io, path::{Path, PathBuf}};
 
 const MAX_IGNORE: u64 = 64 * 1024;
 const MAX_PATTERNS: usize = 512;
@@ -220,6 +220,7 @@ impl Grants {
             &self.exclusions,
             budget,
             Mode::Standalone,
+            None,
         )?;
         let current = linux::open_directory(root, selector).map_err(|_| FAILED)?;
         if linux::directory_stamp(&current).map_err(|_| FAILED)? != before {
@@ -268,6 +269,7 @@ pub fn call_admitted_directory(
         exclusions,
         &mut Budget::default(),
         Mode::Installed,
+        None,
     )?;
     let truncated = item["truncated"] == true;
     let mut result = json!({"ok":true,"workspace":workspace,"items":[item],"skipped":[],
@@ -278,6 +280,36 @@ pub fn call_admitted_directory(
     Ok(result)
 }
 
+/// Owner-derived directory bases used only to omit service-private names.
+/// No pathname here is used for file I/O; the walker stays on its held fd.
+#[derive(Clone, Copy)]
+pub(super) struct PrivateDirectory<'a> {
+    pub(super) bases: &'a [&'a Path],
+    pub(super) protected: &'a BTreeSet<PathBuf>,
+}
+
+impl PrivateDirectory<'_> {
+    fn blocks(&self, relative: &str) -> bool {
+        self.bases.iter().any(|base| {
+            let candidate = base.join(relative);
+            self.protected.iter().any(|root| candidate.starts_with(root))
+        })
+    }
+}
+
+/// Take the same installed policy/collection path for a directory already
+/// admitted by the native configured Read action.
+pub(super) fn list_configured(
+    dir: &File,
+    label: &str,
+    limit: usize,
+    exclusions: &[String],
+    budget: &mut Budget,
+    private: Option<PrivateDirectory<'_>>,
+) -> Result<Value, &'static str> {
+    list_selected(dir, label, limit, exclusions, budget, Mode::Installed, private)
+}
+
 fn list_selected(
     dir: &File,
     label: &str,
@@ -285,8 +317,12 @@ fn list_selected(
     exclusions: &[String],
     budget: &mut Budget,
     mode: Mode,
+    private: Option<PrivateDirectory<'_>>,
 ) -> Result<Value, &'static str> {
     let before = linux::directory_stamp(dir).map_err(|_| FAILED)?;
+    if private.is_some_and(|scope| scope.blocks(".relaiignore")) {
+        return Err(POLICY);
+    }
     let ignore = ignore_bytes(dir)?;
     let excluded = excludes(exclusions, &ignore, mode)?;
     let collator = Collator::try_new(locale!("en-US").into(), CollatorOptions::default())
@@ -299,6 +335,7 @@ fn list_selected(
         budget,
         limit,
         mode,
+        private,
         files: Vec::new(),
         skipped: Vec::new(),
         reply_bytes: 0,
@@ -416,7 +453,7 @@ fn js_space(c: char) -> bool {
     c == '\u{feff}' || (c != '\u{0085}' && c.is_whitespace())
 }
 
-fn protected(relative: &str) -> bool {
+pub(crate) fn protected(relative: &str) -> bool {
     let lower = relative.to_lowercase();
     if lower.split('/').any(|p| {
         matches!(
@@ -463,6 +500,7 @@ fn extension(name: &str) -> &str {
 
 struct Walk<'a> {
     mode: Mode,
+    private: Option<PrivateDirectory<'a>>,
     dir: &'a File,
     label: &'a str,
     excluded: RegexSet,
@@ -476,7 +514,11 @@ struct Walk<'a> {
 
 impl Walk<'_> {
     fn record(&mut self, relative: &str, reason: Option<(&str, bool)>) -> Result<(), &'static str> {
-        let label = format!("{}/{relative}", self.label);
+        let label = if self.label == "." {
+            relative.to_owned()
+        } else {
+            format!("{}/{relative}", self.label)
+        };
         let row = reason.map(|(reason, unavailable)| {
             let mut row = json!({"path":label,"reason":reason});
             if unavailable {
@@ -542,6 +584,12 @@ impl Walk<'_> {
             };
             if rel.len() > 4096 {
                 return Err(LIMIT);
+            }
+            // The current service's private paths are never enumerated or
+            // sniffed, even below a wider opted-in root. Do not disclose
+            // their profile-owned names in a skipped-path receipt.
+            if self.private.is_some_and(|scope| scope.blocks(&rel)) {
+                continue;
             }
             // Filter before attempting to read or traverse; only the label and
             // reason are observable in the explicitly granted listing.

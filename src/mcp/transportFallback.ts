@@ -456,14 +456,21 @@ async function waitForFallbackGrace(execution: any, graceMs: any, signal?: Abort
 }
 
 async function executeToolResult(config: any, name: any, args: any, options: any = {}) {
-  const { invokeRelaiTool } = await import('./toolInvocation.js');
-  return invokeRelaiTool({
-    config,
-    name,
-    args,
-    context: transportToolContext(options),
-    validateOutput: (output: any) => validateToolOutput(config, name, args || {}, output)
-  });
+  const execute = async () => {
+    const { invokeRelaiTool } = await import('./toolInvocation.js');
+    return invokeRelaiTool({
+      config,
+      name,
+      args,
+      context: transportToolContext(options),
+      validateOutput: (output: any) => validateToolOutput(config, name, args || {}, output)
+    });
+  };
+  // Detached fallback work already belongs to the core's stop/join registry.
+  // The bounded synchronous arm does not: its cleanup grace can end while the
+  // admitted callback is still settling, so the launcher must join that body.
+  return !options.backgroundFallbackExecution && typeof options.withAdmittedRequest === 'function'
+    ? options.withAdmittedRequest(execute) : execute();
 }
 
 async function validateToolArguments(_config: any, name: any, value: any) {
@@ -743,12 +750,18 @@ function createFallbackAwareStdioTransport(options: any = {}) {
   const transport = options.transport || new StdioServerTransport();
   const sessionController = new AbortController();
   const pending = new Map();
+  const admittedRequests = new Set<Promise<void>>();
   const wrapper: any = {
     onclose: undefined,
     onerror: undefined,
     onmessage: undefined,
     async start() {
-      transport.onmessage = (message: any) => { void intercept(message); };
+      transport.onmessage = (message: any) => {
+        if (sessionController.signal.aborted) return;
+        const request = intercept(message);
+        admittedRequests.add(request);
+        void request.then(() => admittedRequests.delete(request), () => admittedRequests.delete(request));
+      };
       transport.onerror = (error: any) => wrapper.onerror?.(error);
       transport.onclose = () => {
         sessionController.abort(new Error('Stdio connection closed.'));
@@ -763,6 +776,9 @@ function createFallbackAwareStdioTransport(options: any = {}) {
       for (const controller of pending.values()) controller.abort(new Error('Stdio connection closed.'));
       pending.clear();
       await transport.close();
+    },
+    async drain() {
+      await Promise.allSettled([...admittedRequests]);
     },
     async send(message: any, sendOptions: any) {
       const delivered = await transport.send(message, sendOptions);
@@ -797,7 +813,8 @@ function createFallbackAwareStdioTransport(options: any = {}) {
         envelope: objectValue(message?.params?._meta),
         signal: combineAbortSignals(sessionController.signal, controller?.signal),
         synchronousBounds: options.synchronousBounds,
-        synchronousFallback: options.synchronousFallback
+        synchronousFallback: options.synchronousFallback,
+        withAdmittedRequest: options.withAdmittedRequest
       });
       if (response) {
         if (response.body != null) {

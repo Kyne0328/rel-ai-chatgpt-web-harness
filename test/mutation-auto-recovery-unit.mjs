@@ -168,6 +168,61 @@ try {
       assert.equal(await runWorkspaceOperation('alpha', () => 'admitted', { taskId, scope: 'mutation' }), 'admitted');
     } finally { monitor.stop(); hooks.deregister(); delete globalThis.__relaiRecoveryContract; }
   }
+  // A real reconciliation may still be persisting after its timers stop.
+  // Join that publisher, and reject an override queued behind it, before flush.
+  {
+    const moduleUrl = new URL('../src/mutationAutoRecovery.js?shutdown-contract', import.meta.url).href;
+    const entered = Promise.withResolvers(), settle = Promise.withResolvers();
+    globalThis.__relaiRecoveryDrain = { entered, settle };
+    const executionStub = 'data:text/javascript,' + encodeURIComponent(
+      'export async function inspectOwnedExecution() { return {status:"stopped", reason:"verified-native-job-membership"}; }');
+    const historyStub = 'data:text/javascript,' + encodeURIComponent(`
+      import {reconcileTaskExecutionHistory as reconcile} from ${JSON.stringify(new URL('../src/taskHistoryStore.ts', import.meta.url).href)};
+      export async function reconcileTaskExecutionHistory(...args) {
+        const fixture = globalThis.__relaiRecoveryDrain;
+        fixture.entered.resolve();
+        await fixture.settle.promise;
+        return reconcile(...args);
+      }
+    `);
+    const hooks = registerHooks({ resolve(specifier, context, next) {
+      if (context.parentURL !== moduleUrl) return next(specifier, context);
+      if (specifier === './taskHistoryStore.ts') return { url: historyStub, shortCircuit: true };
+      if (specifier === './executionRecovery.js') return { url: executionStub, shortCircuit: true };
+      return next(specifier, context);
+    } });
+    const { startAutomaticMutationRecovery: start, verifyWorkspaceMutationRecovery: verify } = await import(moduleUrl);
+    const { config, file } = scenario();
+    const taskId = randomUUID(), operationId = 'fallback_' + randomUUID();
+    fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), taskId, operationId }));
+    writeSession(getTaskHistoryDir(config), { id: taskId, taskId, version: 3, status: 'planning', workspace: 'alpha',
+      events: [{ eventId: operationId, status: 'running', timestamp: new Date().toISOString() }],
+      backgroundOperations: [{ operationId, workId: taskId, workspace: 'alpha', status: 'running', revision: 1 }] });
+    const monitor = start(config, { bootIdentity: base, retryMs: [50] });
+    try {
+      await entered.promise;
+      const queuedOverride = assert.rejects(verify(config, 'alpha', { override: true, acknowledgement: 'alpha' }), /stopping/);
+      let drained = false;
+      const stopping = monitor.stop();
+      assert.equal(monitor.stop(), stopping, 'repeated stop joins the existing reconciliation');
+      void stopping.then(() => { drained = true; });
+      notifyRecoveryChange();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(drained, false);
+      assert.equal(readTaskHistorySessionRecord(config, taskId).backgroundOperations[0].status, 'running');
+      settle.resolve();
+      await Promise.all([stopping, queuedOverride]);
+      assert.equal(readTaskHistorySessionRecord(config, taskId).backgroundOperations[0].status, 'interrupted');
+      assert.equal(fs.existsSync(file), false);
+      await assert.rejects(verify(config, 'alpha'), /unavailable/);
+    } finally {
+      settle.resolve();
+      await monitor.stop();
+      hooks.deregister();
+      delete globalThis.__relaiRecoveryDrain;
+    }
+  }
+  console.log('Mutation recovery shutdown joins its publisher and refuses a queued override.');
   // The same boot and a missing original PID must NEVER unlock.
   {
     const { config, file } = scenario();

@@ -2,7 +2,10 @@ import { performance } from 'node:perf_hooks';
 
 import { readConfig } from '../config.js';
 import { initializeKnowledgeDatabase, maintainKnowledgeDatabase } from '../knowledgeStore.js';
-import { initializeStateDatabase, maintainStateDatabase } from '../stateDatabase.ts';
+import { initializeStateDatabase, maintainStateDatabase, openStateDatabase } from '../stateDatabase.ts';
+import { hasInstalledActionOwner, verifyInstalledActionOwnerAtStartup } from '../nativeOrdinaryRead.js';
+import { isInstalledRustBinding } from '../mcp/installedRustActions.ts';
+import { prepareInstalledWorkReadState } from '../installedWorkReadStartup.ts';
 import { initializeTelemetry } from '../telemetry.js';
 import { startGoalMonitor, stopGoalMonitor } from '../chatgptGoalMode.js';
 import { startAutomaticMutationRecovery } from '../mutationAutoRecovery.js';
@@ -40,11 +43,30 @@ export function createRelaiCoreRuntime(options: RelaiCoreRuntimeOptions = {}): R
   let recoveryMonitor: ReturnType<typeof startAutomaticMutationRecovery> | null = null;
   let bootWarmup: ReturnType<typeof setImmediate> | null = null;
   let processRecovery: Promise<void> = Promise.resolve();
+  let stateView: ReturnType<typeof openStateDatabase> = null;
+
+  function closeStateView(): void {
+    if (!stateView) return;
+    const view = stateView;
+    stateView = null;
+    view.close();
+  }
 
   function start(): Record<string, unknown> {
     if (startup) return startup;
+    try { return startOwnedServices(); }
+    catch (error) { closeStateView(); throw error; }
+  }
+
+  function startOwnedServices(): Record<string, unknown> {
     const stateStarted = performance.now();
-    const state = initializeStateDatabase(config);
+    const installedRead = !isolated && isInstalledRustBinding('relai_read');
+    // Metadata presence is not executable trust. Verify the same bounded
+    // descriptor/hash contract as a real installed action before state changes.
+    if (installedRead) verifyInstalledActionOwnerAtStartup(config);
+    const state = initializeStateDatabase(config, !isolated && hasInstalledActionOwner()
+      ? view => { stateView = view; }
+      : undefined, installedRead ? prepareInstalledWorkReadState : undefined);
     const stateDatabaseMs = performance.now() - stateStarted;
     // Install mutation barriers synchronously only for uncertain workspaces.
     recoveryMonitor = isolated ? null : startAutomaticMutationRecovery(config);
@@ -88,10 +110,13 @@ export function createRelaiCoreRuntime(options: RelaiCoreRuntimeOptions = {}): R
       shutdownPromise = Promise.resolve(emptyShutdownResult(isolated ? 'isolated' : 'not_started'));
       return shutdownPromise;
     }
-    stopGoalMonitor();
+    // Attach rejection handlers immediately, and join actual publishers before
+    // the final history flush. Cancelling only their timers is not quiescence.
+    const backgroundProducers = Promise.allSettled([stopGoalMonitor(), recoveryMonitor?.stop()]);
     if (bootWarmup) clearImmediate(bootWarmup);
-    recoveryMonitor?.stop();
-    shutdownPromise = processRecovery.then(() => shutdownCoreRuntime(config, { stopManagedProcessesOnShutdown }));
+    shutdownPromise = processRecovery.then(() => shutdownCoreRuntime(config, {
+      stopManagedProcessesOnShutdown, backgroundProducers, closeStateView
+    })).finally(closeStateView);
     return shutdownPromise;
   }
 
@@ -100,7 +125,11 @@ export function createRelaiCoreRuntime(options: RelaiCoreRuntimeOptions = {}): R
 
 async function shutdownCoreRuntime(
   config: Record<string, unknown>,
-  options: { stopManagedProcessesOnShutdown: boolean }
+  options: {
+    stopManagedProcessesOnShutdown: boolean;
+    backgroundProducers: Promise<PromiseSettledResult<unknown>[]>;
+    closeStateView: () => void;
+  }
 ): Promise<CoreShutdownResult> {
   try {
     const [
@@ -130,13 +159,13 @@ async function shutdownCoreRuntime(
       .then(() => ({ closed: true }));
     // Stop producers first: process/browser shutdown may enqueue final audit and
     // task-history writes. A concurrent flush cannot certify those later writes.
-    const producers = await Promise.allSettled([
+    const producers = [...await Promise.allSettled([
       stopFallbackExecutionsForShutdown(config),
       managedProcessesPromise,
       browserRuntimeModule.stopAllBrowserSessions(),
       webAutomationModule.stopAllUiSessions(),
       repositoryIntelligencePromise
-    ]);
+    ]), ...await options.backgroundProducers];
     const drains = await Promise.allSettled([
       auditModule.flushAuditWrites(),
       taskHistoryModule.flushTaskHistoryPersistence(),
@@ -144,6 +173,9 @@ async function shutdownCoreRuntime(
       telemetryModule.shutdownTelemetry()
     ]);
 
+    // Release the journal view after producers/drains and before normal
+    // checkpoint/maintenance; it is never an independent service lifetime.
+    options.closeStateView();
     const maintenance = await Promise.allSettled([
       Promise.resolve().then(() => maintainStateDatabase(config)),
       Promise.resolve().then(() => maintainKnowledgeDatabase(config))
@@ -156,7 +188,7 @@ async function shutdownCoreRuntime(
       producers[4],
       { closed: false, error: settledError(producers[4]) }
     );
-    const producerLabels = ['fallbackResults', 'managedProcesses', 'browserSessions', 'uiSessions', 'repositoryIntelligence'];
+    const producerLabels = ['fallbackResults', 'managedProcesses', 'browserSessions', 'uiSessions', 'repositoryIntelligence', 'goalMonitor', 'mutationRecovery'];
     const drainLabels = ['audit', 'taskHistory', 'analytics', 'telemetry'];
     const errors: Array<{ step: string; error: string }> = producers.flatMap((result, index) => result.status === 'rejected'
       ? [{ step: producerLabels[index] ?? `producer-${index}`, error: errorMessage(result.reason) }]

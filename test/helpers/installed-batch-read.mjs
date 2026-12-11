@@ -6,7 +6,7 @@ import path from 'node:path';
 import { withInstalledReadFixture } from './installed-stdio-read-fixture.mjs';
 
 export async function checkInstalledBatchRead(options) {
-  return withInstalledReadFixture(options, 'batch', async ({workspace, project, open}) => {
+  return withInstalledReadFixture(options, 'batch', async ({workspace, project, open, canonicalSelected}) => {
     const a = 'alpha.txt', b = 'beta.txt', binary = 'nul.txt', late = 'late.txt', invalid = 'invalid.txt';
     const data = new Map([
       [a, Buffer.from('A0\r\ncafé A1\r\nA2\r\n')], [b, Buffer.from('B0\n雪 B1\nB2')],
@@ -54,8 +54,9 @@ export async function checkInstalledBatchRead(options) {
     assert.deepEqual(repeated.items, [item(b,'雪 B1\n',3,2,2),item(b,'雪 B1\n',3,2,2)]);
     assert.deepEqual(repeated.skipped, []);
     for (const [file, bytes] of data) assert.deepEqual(fs.readFileSync(path.join(project, file)), bytes);
-    assert.deepEqual(dispatches, [[true],[true],[true],[],[]], 'one verified installed helper per admitted batch; none for excluded forms');
-    return {verifiedHelperDispatches:3, sharedAndPerFileWindows:true, exactBytesAndOrder:true, earlyNulSkipped:true,
-      invalidUtf8AndLateNulPreserved:true, missingAndDuplicateLegacy:true};
+    assert.deepEqual(dispatches, canonicalSelected ? Array(5).fill([true]) : [[true],[true],[true],[],[]],
+      'the selected installed owner must handle all batches, including missing names and duplicates');
+    return {verifiedHelperDispatches:canonicalSelected ? 5 : 3, sharedAndPerFileWindows:true, exactBytesAndOrder:true, earlyNulSkipped:true,
+      invalidUtf8AndLateNulPreserved:true, missingAndDuplicateHandled:true};
   });
 }

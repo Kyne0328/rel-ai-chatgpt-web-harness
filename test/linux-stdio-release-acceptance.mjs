@@ -1,7 +1,8 @@
 // Install the release archive with lock-verified local dependencies, then test its real npm launcher.
-// Usage: node test/linux-stdio-release-acceptance.mjs TARBALL TAR_SHA256 HELPER_SHA256 NPM_CLI NPM_CACHE
+// Usage: node test/linux-stdio-release-acceptance.mjs TARBALL TAR_SHA256 HELPER_SHA256 CANONICAL_SHA256 NPM_CLI NPM_CACHE [--expect-installed-read-owner rust]
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -13,11 +14,15 @@ import { checkInstalledDirectoryRead } from './helpers/installed-directory-read.
 import { checkInstalledBatchRead } from './helpers/installed-batch-read.mjs';
 import { checkInstalledArtifactRead } from './helpers/installed-artifact-read.mjs';
 import { checkPackagedHttpSpill } from './helpers/installed-retained-output-http.mjs';
+import { createHttpMcpSession } from './helpers/http-mcp.mjs';
+import { waitForInstalledStage2Dispatch, detectInstalledStage2Artifact, observeInstalledExecutableDescriptors,
+  reserveHttpTestPort, startHttpTestServer, stopHttpTestServer } from './helpers/http-test-server.mjs';
 
-const [tarball, archiveSha, helperSha, npmCli, cache, ...extra] = process.argv.slice(2);
-assert(!extra.length && [tarball, npmCli, cache].every(v => v && path.isAbsolute(v))
-  && [archiveSha, helperSha].every(v => /^[a-f0-9]{64}$/.test(v)),
-'expected absolute archive, archive SHA-256, helper SHA-256, absolute npm CLI and prehydrated npm cache');
+const [tarball, archiveSha, helperSha, canonicalSha, npmCli, cache, ...extra] = process.argv.slice(2);
+const requireRustRead = extra.length === 2 && extra[0] === '--expect-installed-read-owner' && extra[1] === 'rust';
+assert((extra.length === 0 || requireRustRead) && [tarball, npmCli, cache].every(v => v && path.isAbsolute(v))
+  && [archiveSha, helperSha, canonicalSha].every(v => /^[a-f0-9]{64}$/.test(v)),
+'expected absolute archive, all three pinned SHA-256 values, absolute npm CLI and prehydrated npm cache');
 assert.equal(process.platform, 'linux'); assert.equal(process.arch, 'x64');
 assert.equal(path.basename(npmCli), 'npm-cli.js');
 const project = path.resolve(import.meta.dirname, '..');
@@ -39,6 +44,121 @@ async function digest(file, algorithm, encoding) {
 }
 function archiveManifest(file) {
   return JSON.parse(run('/usr/bin/tar', ['-xOzf', file, 'package/package.json'], root, 30000));
+}
+
+async function checkInstalledLiveProfile(packageRoot, stage2Artifact) {
+  const nativeDir = path.join(packageRoot, 'bin', 'relai-native', 'linux-x64');
+  const canonical = path.join(nativeDir, 'relai-mcp');
+  const binary = fs.lstatSync(canonical);
+  assert(binary.isFile() && (binary.mode & 0o111) !== 0 && (binary.mode & 0o022) === 0);
+  assert.equal(await digest(canonical, 'sha256', 'hex'), canonicalSha);
+  assert.deepEqual(json(path.join(nativeDir, 'installed-actions.json')), {
+    schemaVersion:1, platform:'linux', arch:'x64', binary:'relai-mcp', protocol:2,
+    sha256:canonicalSha, size:binary.size
+  });
+
+  // Run the normal authenticated service (not the fixture's isolated mode).
+  // Do not open SQLite or seed readiness; only the installed normal owner
+  // can establish a real Work success and retain the live WAL companions.
+  const home = fs.mkdtempSync(path.join(root, 'live-profile-'));
+  const stateDir = path.join(home, 'state'), projectDir = path.join(home, 'project');
+  const configPath = path.join(home, 'config.json'), token = 'installed-live-profile-fixture-credential';
+  const workspace = 'profile-lifecycle';
+  for (const dir of [stateDir, projectDir]) fs.mkdirSync(dir, {mode:0o700});
+  fs.writeFileSync(path.join(projectDir, 'fixture.txt'), 'retained profile\n', {mode:0o600});
+  fs.writeFileSync(configPath, JSON.stringify({version:7, stateDir,
+    telemetry:{usageReportingEnabled:false, diagnosticsEnabled:false, endpoint:''},
+    workspaces:{[workspace]:{path:projectDir}}}), {mode:0o600});
+  const launches = [], stage2Frames = [], stage2Correlations = new Set();
+  const observe = stage2Artifact && observeInstalledExecutableDescriptors([{
+    binaryPath:canonical, sha256:canonicalSha, kind:'canonical'
+  }]);
+  const start = async () => startHttpTestServer({root:packageRoot, configPath, stateDir, token,
+    port:await reserveHttpTestPort(),
+    onStderrLine:observe ? (line,pid) => {
+      if (line.startsWith('REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH=')) stage2Frames.push(line);
+      if (/^\s*file: '[^']+',?$/u.test(line)) launches.push(observe(line,pid) ?? 'unverified');
+    } : undefined,
+    env:{HOME:home, TMPDIR:home, REL_AI_MCP_ISOLATED:'0', REL_AI_MCP_DISABLE_UPDATE_CHECK:'1',
+      REL_AI_REDUCED_BACKGROUND_WORK:'1',
+      ...(stage2Artifact ? {NODE_DEBUG:'child_process',REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH:'1'} : {NODE_DEBUG:''})}});
+  async function verifyWorkRead(call, args) {
+    const before = launches.length, dispatchStart = stage2Frames.length;
+    const result = await call('relai_read', args);
+    assert.equal(result.workspace, workspace);
+    assert.equal(result.items[0].content, 'retained profile\n');
+    if (stage2Artifact) {
+      assert.deepEqual(launches.slice(before),['canonical'], 'the default Work Read used an unexpected owner');
+      await waitForInstalledStage2Dispatch(stage2Frames, dispatchStart, {
+        transport:'streamable-http',label:'public Work Read',correlations:stage2Correlations
+      });
+    }
+  }
+  async function stopNormally(server) {
+    const closed = once(server.child, 'close');
+    const timer = setTimeout(() => server.child.kill('SIGKILL'), 10_000);
+    try {
+      server.child.kill('SIGTERM');
+      assert.deepEqual(await closed, [0, null], 'installed service did not close cleanly');
+    } finally { clearTimeout(timer); }
+  }
+  function journalInodes() {
+    return ['wal','shm'].map(kind => {
+      const st = fs.lstatSync(path.join(stateDir, `durable-state.sqlite-${kind}`), {bigint:true});
+      assert(st.isFile() && st.nlink === 1n, 'current private WAL companion required');
+      return st.ino;
+    });
+  }
+  let server;
+  try {
+    server = await start();
+    let session = await createHttpMcpSession(server.base, {token});
+    const call = async (name, args) => {
+      const reply = await session.request('tools/call', {name, arguments:args});
+      assert.equal(reply.response.status, 200);
+      assert.equal(reply.body.result?.isError, false, reply.body.result?.structuredContent?.error);
+      return reply.body.result.structuredContent;
+    };
+    const pendingStep = {id:'read', title:'Read fixture', status:'pending'};
+    const progress = {id:'read', status:'completed', detail:'Read the installed fixture.'};
+    const begin = await call('relai_work', {action:'begin', mode:'normal', bootstrap:'none',
+      title:'Installed first Read fixture', objective:'Read the fixture file.', steps:[pendingStep]});
+    const work_id = begin.work_id;
+    assert.match(work_id ?? '', /^[0-9a-f-]{36}$/);
+    assert.equal(begin.workspace, undefined, 'normal Work begin must not pre-bind this fixture');
+    const status = async () => call('relai_work', {action:'status', work_id, detail:'compact', maxResponseBytes:262144});
+    const beforePlan = (await status()).task.plan;
+    assert.deepEqual(beforePlan.steps, [pendingStep]);
+    const checkSettledPlan = async () => assert.deepEqual((await status()).task.plan, {
+      ...beforePlan, revision:beforePlan.revision + 1, steps:[{...pendingStep, ...progress}]
+    });
+    const before = journalInodes();
+    // Wait for an ordinary request with no Work DB handle of its own. Once
+    // Begin has returned, its short-lived writer must not be the keeper.
+    assert((await session.request('server/discover', {})).body.result);
+    await new Promise(resolve => setTimeout(resolve,250));
+    const args = {work_id, paths:['fixture.txt'], guidanceMode:'none'};
+    // A single public call must commit first workspace binding and inline
+    // progress through the real installed owner; the fixture never seeds it.
+    await verifyWorkRead(call,{...args, workspace, taskProgress:progress});
+    await checkSettledPlan();
+    assert.deepEqual(journalInodes(), before);
+    await stopNormally(server);
+    server = await start();
+    session = await createHttpMcpSession(server.base, {token});
+    journalInodes();
+    // No workspace argument after restart: the same Work binding must be
+    // recovered from normal persisted state, without applying progress again.
+    await verifyWorkRead(call,args);
+    await checkSettledPlan();
+    await stopNormally(server);
+    return {canonicalSha256:canonicalSha, journalRetained:true, sameOwnerAfterRestart:true,
+      publicFirstBindAndInlineProgress:true, persistedPlanAfterRestart:true,
+      productionRustReadVerified:Boolean(stage2Artifact)};
+  } finally {
+    if (server) await stopHttpTestServer(server.child);
+    fs.rmSync(home, {recursive:true, force:true});
+  }
 }
 
 try {
@@ -78,19 +198,40 @@ try {
   }), { mode:0o600, flag:'wx' });
   run(process.execPath, [npmCli, 'install', '--offline', '--ignore-scripts', '--no-audit', '--no-fund',
     '--omit=dev', '--omit=optional', '--prefix', install, '--cache', path.join(root,'npm-cache')], install, 120000);
+  const packageRoot = path.join(install, 'node_modules', 'rel-ai-mcp');
+  // This supplemental prerequisite owns a separate profile in another process.
+  // Selected packages use public calls with close observers, without seeding.
+  // Selector-off private imports/markers cannot bleed into public default gates.
+  const privatePrerequisite = JSON.parse(run(process.execPath, [
+    path.join(import.meta.dirname, 'helpers', 'installed-native-first-read.mjs'), packageRoot
+  ], root, 90000));
+  assert.equal(privatePrerequisite.productionDispatchProved,false);
   const receipt = JSON.parse(run(process.execPath, [path.join(import.meta.dirname, 'installed-read-acceptance.mjs'),
     install, archive, archiveSha, helperSha], root, 90000, { REL_AI_ACCEPTANCE_REPLAY_COVERAGE:'1' }));
   assert.equal(receipt.status, 'pass'); assert.equal(receipt.packageSha256, archiveSha);
   assert.equal(receipt.helperSha256, helperSha); assert.equal(receipt.legacyVerifierCallsChecked, true);
-  receipt.artifactRead = await checkInstalledArtifactRead({install, root, helperSha});
-  receipt.batchRead = await checkInstalledBatchRead({install, root, helperSha});
-  receipt.directoryRead = await checkInstalledDirectoryRead({install, root, helperSha});
-  receipt.singleRead = await checkInstalledSingleRead({install, root, helperSha});
-  receipt.projectSkillRead = await checkInstalledProjectSkillRead({install, root, helperSha});
-  receipt.configuredSourceRead = await checkInstalledConfiguredSourceRead({install, root, helperSha});
+  assert.equal(privatePrerequisite.installedBindingSelected,receipt.normalReadBinding);
+  receipt.canonicalFirstReadPrerequisite = privatePrerequisite;
+  const stage2Artifact = detectInstalledStage2Artifact({ packageRoot, archive, archiveSha256:archiveSha,
+    readBindingEnabled:receipt.normalReadBinding === true });
+  if (requireRustRead) {
+    assert(stage2Artifact && receipt.normalReadBinding === true,
+      'a release selected for Rust Read cannot pass by running the unselected baseline');
+  }
+  receipt.canonicalProfilePrerequisite = await checkInstalledLiveProfile(packageRoot,stage2Artifact);
+  const readFixtures = {install, root, helperSha, stage2Artifact};
+  receipt.artifactRead = await checkInstalledArtifactRead(readFixtures);
+  receipt.batchRead = await checkInstalledBatchRead(readFixtures);
+  receipt.directoryRead = await checkInstalledDirectoryRead(readFixtures);
+  receipt.singleRead = await checkInstalledSingleRead(readFixtures);
+  receipt.projectSkillRead = await checkInstalledProjectSkillRead(readFixtures);
+  receipt.configuredSourceRead = await checkInstalledConfiguredSourceRead(readFixtures);
   // Exercise the same installed artifact through its authenticated loopback
   // HTTP entry point too. This does not start or simulate a live tunnel.
-  receipt.retainedOutputHttp = await checkPackagedHttpSpill(path.join(install, 'node_modules', 'rel-ai-mcp'), {includeBatch:true,includeSingle:true,includeSources:true});
+  receipt.retainedOutputHttp = await checkPackagedHttpSpill(packageRoot, {
+    includeBatch:true, includeSingle:true, includeSources:true, includeCompose:true, includeWorkArtifact:true,
+    stage2Artifact
+  });
   console.log(JSON.stringify(receipt));
 } finally {
   fs.rmSync(root, { recursive:true, force:true });

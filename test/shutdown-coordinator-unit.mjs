@@ -103,4 +103,69 @@ function deferred() {
   return { promise, resolve };
 }
 
+// Exercise the real Node HTTP listener with one admitted asynchronous handler.
+// A lost response/socket does not join that handler's final Work publication.
+{
+  const { registerHooks } = await import('node:module');
+  const { once } = await import('node:events');
+  const http = await import('node:http');
+  const moduleUrl = new URL('../src/httpServer.ts?admission-drain', import.meta.url).href;
+  const prefix = 'const f = () => globalThis.__relaiHttpDrain;\n';
+  const modules = {
+    './connectionProfile.js': 'export const readLaunchEnv = () => ({}); export const readConnectionProfile = () => ({}); export const buildConnectionSummary = () => ({});',
+    './config.js': 'export const ensureConfig = () => {}; export const getConfigPath = () => "unused";',
+    './core/runtime.ts': `export const createRelaiCoreRuntime = () => ({
+      start:() => ({config:{}}), shutdown:async () => {f().events.push('runtime-flush');return {clean:true,errors:[]};}
+    });`,
+    './http/routes.ts': `export const createHttpApp = () => ({fetch:async () => {
+      const fixture = f(); fixture.entered.resolve(); await fixture.settle.promise;
+      fixture.events.push('handler-settled'); return new Response(null, {status:204});
+    }}); export const prewarmHttpRoutes = async () => {};
+    export const shutdownHttpRoutes = async () => {f().events.push('transport-close');};`,
+    './mcp/toolManifest.js': 'export const buildToolManifest = () => ({});',
+    './mcp/connectionGenerations.js': 'export const resolveConnectionGenerations = () => ({});',
+    './mcp/connectionManager.js': 'export const mcpConnectionManager = {configure(){},markReady(){},markFailed(){},shutdown:async()=>{}};',
+    './mcp/context.js': 'export const SERVER_INSTANCE_ID = "fixture";'
+  };
+  const hooks = registerHooks({ resolve(specifier, context, next) {
+    return context.parentURL === moduleUrl && Object.hasOwn(modules, specifier)
+      ? { url: 'data:text/javascript,' + encodeURIComponent(prefix + modules[specifier]), shortCircuit: true }
+      : next(specifier, context);
+  } });
+  const fixture = { entered: Promise.withResolvers(), settle: Promise.withResolvers(), events: [] };
+  globalThis.__relaiHttpDrain = fixture;
+  let server, request;
+  try {
+    const { startHttpServer } = await import(moduleUrl);
+    server = startHttpServer({ port:0, host:'127.0.0.1', token:'synthetic-fixture-token', exitOnError:false });
+    await once(server, 'listening');
+    let drained = false;
+    const stopping = server.waitForShutdown();
+    void stopping.then(() => { drained = true; });
+    request = http.request({ host:'127.0.0.1', port:server.address().port, path:'/mcp', method:'POST' });
+    request.on('error', () => {});
+    request.end();
+    await fixture.entered.promise;
+    assert.equal(drained, false, 'an open server cannot supply a resolved clean receipt');
+    const closed = once(server, 'close');
+    server.close();
+    server.closeAllConnections();
+    request.destroy();
+    await closed;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(fixture.events, [], 'socket close must not race ahead of admitted Work');
+    assert.equal(drained, false);
+    fixture.settle.resolve();
+    assert.equal((await stopping).clean, true);
+    assert.deepEqual(fixture.events, ['handler-settled', 'transport-close', 'runtime-flush']);
+  } finally {
+    fixture.settle.resolve();
+    request?.destroy();
+    if (server?.listening) server.close();
+    if (server) await server.waitForShutdown();
+    hooks.deregister();
+    delete globalThis.__relaiHttpDrain;
+  }
+}
+
 console.log('Desktop shutdown coordinator idempotency, clean-exit gating, and forced-close synchronization tests passed.');

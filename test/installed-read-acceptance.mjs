@@ -10,6 +10,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import { mcpBody } from './helpers/http-mcp.mjs';
 import { installedReadSelection } from './helpers/installed-read-selection.mjs';
 import { installedExactReplace } from './helpers/installed-exact-replace.mjs';
@@ -20,6 +21,8 @@ import { installedWorkSummary } from './helpers/installed-work-summary.mjs';
 import { installedHttpHealthProbe } from './helpers/installed-http-health-probe.mjs';
 import { installedProcessList, seedInstalledProcessList } from './helpers/installed-process-list.mjs';
 import { installedReviewReplay, assertReplayVerifierCalls } from './helpers/installed-review-replay.mjs';
+import { waitForInstalledStage2Dispatch, detectInstalledStage2Artifact,
+  observeInstalledExecutableDescriptors } from './helpers/http-test-server.mjs';
 
 const [prefixArg, archive, packageSha256, helperProof, ...extra] = process.argv.slice(2);
 const noNative = helperProof === '--no-native';
@@ -35,6 +38,86 @@ const packageRoot = path.join(modules, 'rel-ai-mcp');
 const entry = path.join(modules, '.bin', 'rel-ai-mcp');
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const sha256 = createHash('sha256'), sha512 = createHash('sha512');
+
+// This is assertion mode only. It never selects a Rust route or changes the
+// installed launcher. Ordinary Node packages return a deferred record, while
+// an actually switched package must fail closed when its canonical binary is
+// withheld rather than redeeming through the old JavaScript owner.
+async function checkInstalledCanonicalUnavailable({ rpc, project, stage2Artifact, observations, otherLaunches,
+  stage2DispatchEvidence = null, witnessedOwners, assertPerRequestStage2Dispatch }) {
+  const deferred = { status:'deferred', normalReadBinding:false,
+    reason:'installed public selector is not switched' };
+  if (!stage2Artifact) return deferred;
+  const canonical = stage2Artifact.binaryPath;
+  const withheld = `${canonical}.acceptance-withheld-${process.pid}`;
+  const canonicalInfo = fs.lstatSync(canonical, { bigint:true });
+  assert(canonicalInfo.isFile() && (canonicalInfo.mode & 0o111n) !== 0n
+    && (canonicalInfo.mode & 0o022n) === 0n,
+  'canonical executable must be a regular non-writable installed file');
+  const canonicalSha256 = digest(fs.readFileSync(canonical));
+  assert.equal(canonicalSha256, stage2Artifact.serviceSha256,
+    'canonical executable digest must match the independently measured release artifact');
+  assert(!fs.existsSync(withheld), 'canonical negative fixture path unexpectedly exists');
+
+  const artifactName = 'rust-issued-artifact.bin';
+  const artifactBytes = Buffer.from('Rust-issued private artifact\n', 'utf8');
+  const issueDispatchStart = stage2DispatchEvidence?.length ?? 0;
+  const artifactLaunchStart = witnessedOwners.length;
+  fs.writeFileSync(path.join(project, artifactName), artifactBytes, { mode:0o600, flag:'wx' });
+  const issued = await rpc(901, 'tools/call', { name:'relai_read', arguments:{
+    workspace:'acceptance', paths:[artifactName], asResource:true, guidanceMode:'none'
+  } });
+  assert.equal(issued.result?.isError, false,
+    'the active Rust Read owner must issue the artifact before the unavailable-owner negative');
+  const link = issued.result?.content?.find(item => item?.type === 'resource_link');
+  assert.ok(link?.uri, 'the active Rust Read owner did not issue a resource link');
+  assert.equal(issued.result?.structuredContent?.items?.[0]?.resourceUri, link.uri);
+  const issueDispatchEvidence = await assertPerRequestStage2Dispatch(issueDispatchStart, 'artifact issue');
+  const redeemDispatchStart = stage2DispatchEvidence.length;
+  const redeemed = await rpc(902, 'resources/read', { uri:link.uri });
+  assert.equal(redeemed.error, undefined, JSON.stringify(redeemed));
+  assert.deepEqual(Buffer.from(redeemed.result?.contents?.[0]?.blob || '', 'base64'), artifactBytes,
+    'the Rust-issued artifact did not redeem before withholding the canonical owner');
+  assert.deepEqual(witnessedOwners.slice(artifactLaunchStart),['canonical','canonical'],
+    'both artifact issue and redemption must use the measured canonical executable');
+
+  const redeemDispatchEvidence = await assertPerRequestStage2Dispatch(redeemDispatchStart, 'artifact redemption', 'resources/read');
+  const observationsBefore = observations.length;
+  const otherLaunchesBefore = otherLaunches.length;
+  fs.renameSync(canonical, withheld);
+  try {
+    const unavailable = await rpc(903, 'resources/read', { uri:link.uri });
+    assert.equal(unavailable.result, undefined,
+      'an issued Rust artifact must not be redeemed by the legacy JavaScript resource owner');
+    assert.equal(unavailable.error?.message,
+      'The installed native action could not complete this request.',
+      'canonical artifact loss must map to the installed native refusal');
+    const unavailableRead = await rpc(904, 'tools/call', { name:'relai_read', arguments:{
+      workspace:'acceptance', paths:[artifactName], asResource:true, guidanceMode:'none'
+    } });
+    assert(unavailableRead.error || unavailableRead.result?.isError,
+      'same-package public Read must deny when its canonical executable is withheld');
+    assert.equal(unavailableRead.result?.structuredContent?.resourceLink,undefined);
+    assert(!unavailableRead.result?.content?.some(item => item?.type === 'resource_link'));
+    const unavailableFile = await rpc(905, 'tools/call', { name:'relai_read', arguments:{
+      workspace:'acceptance', paths:[artifactName], guidanceMode:'none'
+    } });
+    assert(unavailableFile.error || unavailableFile.result?.isError);
+    assert.equal(unavailableFile.result?.structuredContent?.items,undefined);
+    assert.equal(observations.length, observationsBefore,
+      'Read and artifact redemption after canonical loss must not launch a fallback');
+    assert.equal(otherLaunches.length, otherLaunchesBefore,
+      'artifact redemption after canonical loss must not launch another legacy owner');
+    return { status:'passed', normalReadBinding:true, canonicalUnavailable:true,
+      canonicalSha256, usedLegacyFallback:false, rustArtifactIssued:true, readDenied:true,
+      rustArtifactRedeemDenied:true, artifactLegacyFallback:false,
+      artifactDispatchEvidence:{issue:issueDispatchEvidence, redeem:redeemDispatchEvidence} };
+  } finally {
+    if (fs.existsSync(withheld)) fs.renameSync(withheld, canonical);
+    assert.equal(digest(fs.readFileSync(canonical)), canonicalSha256,
+      'canonical negative fixture did not restore the measured executable');
+  }
+}
 for await (const bytes of fs.createReadStream(archive)) { sha256.update(bytes); sha512.update(bytes); }
 assert.equal(sha256.digest('hex'), packageSha256, 'candidate tar digest mismatch');
 const lock = JSON.parse(fs.readFileSync(path.join(modules, '.package-lock.json')));
@@ -43,12 +126,39 @@ assert(installed?.resolved?.startsWith('file:') && !installed.link, 'not a local
 assert.equal(installed.integrity, 'sha512-' + sha512.digest('base64'), 'npm installed archive integrity mismatch');
 assert(fs.lstatSync(entry).isSymbolicLink(), 'use the default npm launcher');
 assert.equal(fs.realpathSync(entry), path.join(packageRoot, 'bin', 'rel-ai-mcp.js'));
-const helper = path.join(packageRoot, 'bin', 'relai-native', 'linux-x64', 'relai-mcp-read');
-const manifestPath = path.join(path.dirname(helper), 'manifest.json');
-assert(fs.lstatSync(path.join(packageRoot, 'src', 'server.runtime.js')).isFile(), 'installed JavaScript server entry missing');
+let normalReadBinding = false;
+if (!noNative) {
+  const bindingModule = path.join(packageRoot, 'src', 'mcp', 'installedRustActions.runtime.js');
+  if (fs.lstatSync(bindingModule, { throwIfNoEntry:false })) {
+    try {
+      const installedBindings = await import(pathToFileURL(bindingModule).href);
+      normalReadBinding = installedBindings.isInstalledRustBinding?.('relai_read') === true;
+    } catch { normalReadBinding = false; }
+  }
+}
+const stage2Artifact = detectInstalledStage2Artifact({ packageRoot, archive, archiveSha256:packageSha256,
+  readBindingEnabled:normalReadBinding });
+// The generic Node launcher may remain for non-Read actions. Stage-2 is
+// proved by the canonical child-process receipt below, never by selecting a
+// test-only Rust executable.
+const helper = stage2Artifact ? stage2Artifact.binaryPath
+  : path.join(packageRoot, 'bin', 'relai-native', 'linux-x64', 'relai-mcp-read');
+const manifestPath = stage2Artifact
+  ? path.join(path.dirname(helper), 'installed-actions.json')
+  : path.join(path.dirname(helper), 'manifest.json');
+if (stage2Artifact) {
+  // The canonical digest is independently measured by the package/artifact
+  // verifier; the ordinary helperProof argument remains the old sidecar pin.
+} else {
+  assert(fs.lstatSync(path.join(packageRoot, 'src', 'server.runtime.js')).isFile(), 'installed JavaScript server entry missing');
+}
 assert(!fs.lstatSync(path.join(packageRoot, 'src', 'server.ts'), { throwIfNoEntry:false }), 'raw server.ts was packaged');
 const helperStat = fs.lstatSync(helper, { bigint:true, throwIfNoEntry:false });
-if (noNative) {
+if (stage2Artifact) {
+  assert(helperStat?.isFile() && (helperStat.mode & 0o111n) !== 0n);
+  assert.equal(digest(fs.readFileSync(helper)), stage2Artifact.serviceSha256,
+    'installed canonical service digest mismatch');
+} else if (noNative) {
   assert(!helperStat && !fs.lstatSync(manifestPath, { throwIfNoEntry:false }), 'ordinary build unexpectedly carries a native helper');
 } else {
   assert(helperStat?.isFile() && (helperStat.mode & 0o111n) !== 0n);
@@ -67,6 +177,7 @@ try {
   const workspaces = { acceptance:project, 'process-other':path.join(fixture, 'process-other'),
     'process-empty':path.join(fixture, 'process-empty'), 'edit-fixture':path.join(fixture, 'edit-fixture'), 'diagnostics-fixture':path.join(fixture, 'diagnostics-fixture'), 'review-fixture':path.join(fixture, 'review-fixture'), 'history-fixture':path.join(fixture, 'history-fixture'), 'work-fixture':path.join(fixture, 'work-fixture') };
   for (const dir of [home, state, ...Object.values(workspaces)]) fs.mkdirSync(dir, { mode:0o700 });
+  fs.writeFileSync(path.join(workspaces['work-fixture'], 'compose-read.txt'), 'Installed Compose Read fixture\n', { mode:0o600 });
   const processRecords = await seedInstalledProcessList({ packageRoot, state, workspaces });
   fs.writeFileSync(config, JSON.stringify({ version:7, stateDir:state,
     telemetry:{ usageReportingEnabled:false, diagnosticsEnabled:false, endpoint:'' },
@@ -88,8 +199,9 @@ try {
   if (coverage) fs.mkdirSync(coverage, { mode:0o700 });
   const options = { cwd:fixture, shell:false, stdio:['pipe','pipe','pipe'], env:{
     ...(coverage ? { NODE_V8_COVERAGE:coverage } : {}),
+    ...(stage2Artifact ? { REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH:'1' } : {}),
     HOME:home, TMPDIR:fixture, LC_ALL:'C', PATH:path.dirname(process.execPath) + ':/usr/bin:/bin',
-    REL_AI_MCP_CONFIG:config, REL_AI_MCP_STATE_DIR:state, REL_AI_MCP_ISOLATED:'1',
+    REL_AI_MCP_CONFIG:config, REL_AI_MCP_STATE_DIR:state, REL_AI_MCP_ISOLATED:stage2Artifact ? '0' : '1',
     REL_AI_MCP_DISABLE_UPDATE_CHECK:'1', REL_AI_REDUCED_BACKGROUND_WORK:'1', NODE_DEBUG:'child_process',
   } };
   child = spawn(entry, [], options);
@@ -99,26 +211,26 @@ try {
     child.once('close', status => resolve(status));
   });
   child.stdin.on('error', () => {});
-  const observations = [], otherLaunches = [];
-  const launch = new RegExp(`^\\s*file: '(/proc/${child.pid}/fd/[0-9]+)',?$`);
+  const observations = [], otherLaunches = [], stage2DispatchEvidence = [], witnessedOwners = [];
+  const legacyHelper = path.join(packageRoot,'bin','relai-native','linux-x64','relai-mcp-read');
+  const legacyManifest = path.join(path.dirname(legacyHelper),'manifest.json');
+  // Non-Read actions still own the other sidecar. Measure and distinguish both
+  // exact installed executables instead of misattributing those calls to Read.
+  const observeExecutable = observeInstalledExecutableDescriptors(noNative ? [] : [
+    ...(stage2Artifact ? [{binaryPath:helper,sha256:stage2Artifact.serviceSha256,kind:'canonical'}] : []),
+    {binaryPath:legacyHelper,sha256:helperSha256,kind:'legacy'},
+  ]);
   const diagnostics = readline.createInterface({ input:child.stderr });
   diagnostics.on('line', line => {
-    const match = launch.exec(line);
-    if (!match) {
+    if (line.startsWith('REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH=')) stage2DispatchEvidence.push(line);
+    const owner = observeExecutable(line,child.pid);
+    if (owner === null) {
       const other = /^\s*file: '([^']+)',?$/.exec(line);
       if (other) otherLaunches.push(other[1]);
       return;
     }
-    if (noNative) { observations.push(false); return; }
-    let fd;
-    try {
-      // Inspect only the held executable descriptor of our own installed child.
-      fd = fs.openSync(match[1], fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
-      const st = fs.fstatSync(fd, { bigint:true });
-      observations.push(st.isFile() && st.ino === helperStat.ino && st.dev === helperStat.dev
-        && st.size === helperStat.size && digest(fs.readFileSync(fd)) === helperSha256);
-    } catch { observations.push(false); }
-    finally { if (fd !== undefined) fs.closeSync(fd); }
+    witnessedOwners.push(owner);
+    observations.push(owner !== 'unverified');
   });
   function clientRpc(server) {
     const lines = readline.createInterface({ input:server.stdout })[Symbol.asyncIterator]();
@@ -135,8 +247,15 @@ try {
     };
   }
   const rpc = clientRpc(child);
+  const stage2Correlations = new Set();
+  const assertPerRequestStage2Dispatch = (start, label, method = 'tools/call') => stage2Artifact
+    ? waitForInstalledStage2Dispatch(stage2DispatchEvidence, start, {
+      transport:'stdio', method, label, correlations:stage2Correlations
+    }) : Promise.resolve([]);
   assert((await rpc(1, 'server/discover')).result?.capabilities?.tools);
+  const directReadDispatchEvidence = [];
   for (const [index, expected] of cases.entries()) {
+    const dispatchStart = stage2Artifact ? stage2DispatchEvidence.length : 0;
     const reply = await rpc(index + 2, 'tools/call', { name:'relai_read', arguments:{
       workspace:'acceptance', paths:[expected.file],
       ...(expected.whole ? {} : { startLine:2, endLine:2, maxBytes:1000, guidanceMode:'none' }),
@@ -166,11 +285,31 @@ try {
       returnedBytes:Buffer.byteLength(content), truncated:false, content,
       ...(expected.whole ? wholeReceipt : { lineCount:4, lineRange:{ startLine:2, endLine:2, totalLines:4 } }),
     }]);
-    assert.deepEqual(observations, noNative ? [] : Array(index + 1).fill(true), 'exact installed Rust helper was not observed once for this call');
+    assert.deepEqual(observations, noNative ? [] : Array(index + 1).fill(true), 'exact installed executable was not observed once for this call');
+    if (stage2Artifact) {
+      assert.deepEqual(witnessedOwners,Array(index + 1).fill('canonical'));
+      assert.deepEqual(otherLaunches,[]);
+      directReadDispatchEvidence.push(...await assertPerRequestStage2Dispatch(dispatchStart, `direct Read ${expected.file}`));
+    }
   }
   const beforeSelection = [observations.length,otherLaunches.length];
-  const readSelection = await installedReadSelection({rpc,project});
-  assert.deepEqual([observations.length,otherLaunches.length],beforeSelection,'portable Read selection spawned a subprocess');
+  const readSelectionRpc = async (id, method, params = {}) => {
+    const dispatchStart = stage2Artifact ? stage2DispatchEvidence.length : 0;
+    const reply = await rpc(id, method, params);
+    if (stage2Artifact && method === 'tools/call' && params?.name === 'relai_read'
+      && !reply.error && reply.result?.isError === false) {
+      directReadDispatchEvidence.push(...await assertPerRequestStage2Dispatch(dispatchStart, `Read selection ${id}`));
+    }
+    return reply;
+  };
+  const readSelection = await installedReadSelection({rpc:readSelectionRpc,project});
+  if (stage2Artifact) {
+    const selected = witnessedOwners.slice(beforeSelection[0]);
+    assert.deepEqual(selected,Array(4).fill('canonical'),
+      'each raw file, range, or protected-file request must use only the canonical installed executable');
+    assert.equal(otherLaunches.length,beforeSelection[1]);
+  } else assert.deepEqual([observations.length,otherLaunches.length],beforeSelection,'portable Read selection spawned a subprocess');
+  const selectionDispatches = observations.length-beforeSelection[0];
   const otherBeforeReplay = otherLaunches.length;
   const replay = await installedReviewReplay({ packageRoot, project, state, rpc, native:!noNative,
     launches:() => observations });
@@ -179,19 +318,24 @@ try {
   const processList = await installedProcessList({ rpc, native:!noNative, launches:() => observations,
     records:processRecords });
   assert.equal(otherLaunches.length, beforeProcessList, 'Process List spawned a non-helper executable');
-  const foreignStatus = async run => {
+  const foreignStatus = async (run, { nativeReadDenial = false } = {}) => {
     // A separate default launcher on the same private state creates a distinct stdio principal.
     const peer = spawn(entry, [], options);
     const exited = new Promise((resolve, reject) => { peer.once('error', reject); peer.once('close', resolve); });
     const limit = setTimeout(() => peer.kill('SIGKILL'), 12000);
-    const spawns = [];
-    readline.createInterface({ input:peer.stderr }).on('line', line => { if (/^\s*file: '/.test(line)) spawns.push(line); });
+    const spawns = [], dispatches = [];
+    readline.createInterface({ input:peer.stderr }).on('line', line => {
+      if (/^\s*file: '/.test(line)) spawns.push(observeExecutable(line,peer.pid));
+      if (line.startsWith('REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH=')) dispatches.push(line);
+    });
     peer.stdin.on('error', () => {});
     try {
       await run(clientRpc(peer));
       peer.stdin.end();
       assert.equal(await exited, 0);
-      assert.deepEqual(spawns, [], 'foreign-principal discovery or denial spawned a subprocess');
+      assert.deepEqual(spawns, stage2Artifact && nativeReadDenial ? ['canonical'] : [],
+        'foreign-principal denial must not fall back or execute anything outside its selected owner');
+      assert.deepEqual(dispatches, [], 'a denied foreign owner was reported as a successful effect');
     } finally {
       clearTimeout(limit);
       if (peer.exitCode === null && peer.signalCode === null) peer.kill('SIGKILL');
@@ -226,13 +370,15 @@ try {
   await foreignStatus(async send => {
     assert((await send(1, 'server/discover')).result?.capabilities?.tools);
     const denied = await readSpill(send, 2, { byteOffset:0 });
-    assert.equal(denied.result?.isError, true);
-    assert.match(JSON.stringify(denied.result), /not found for this authorized execution scope/i);
-    assert.equal(denied.result.structuredContent?.items, undefined);
-  }); // foreignStatus also asserts this peer launched no subprocess.
+    assert(denied.error || denied.result?.isError, 'a different stdio principal reused retained output');
+    if (!stage2Artifact) assert.match(JSON.stringify(denied.result), /not found for this authorized execution scope/i);
+    assert.equal(denied.result?.structuredContent?.items, undefined);
+  }, { nativeReadDenial:true });
   const perReadLaunches = [];
+  const retainedReadDispatchEvidence = [];
   const readItem = async (id, args) => {
     const before = observations.length;
+    const dispatchStart = stage2DispatchEvidence.length;
     const reply = await readSpill(rpc, id, args);
     const data = reply.result?.structuredContent;
     assert.equal(reply.result?.isError, false, data?.error);
@@ -240,6 +386,8 @@ try {
     assert.deepEqual([data.workspace, data.requestedCount, data.returnedCount, data.skipped, data.items.length],
       ['acceptance', 1, 1, [], 1]);
     perReadLaunches.push(observations.slice(before));
+    if (stage2Artifact) assert.deepEqual(witnessedOwners.slice(before),['canonical']);
+    retainedReadDispatchEvidence.push(...await assertPerRequestStage2Dispatch(dispatchStart, `retained Read ${id}`));
     return data.items[0];
   };
   const chunks = [];
@@ -259,14 +407,50 @@ try {
   const line = await readItem(813, { startLine:2, endLine:2 });
   assert.deepEqual(line, { type:'output', outputRef, bytes:spillBytes.length, returnedBytes:14, lineCount:3,
     truncated:false, lineRange:{ startLine:2, endLine:2, totalLines:3 }, content:'fixture tail\r\n' });
-  assert.deepEqual(perReadLaunches, noNative ? [[], [], []] : [[], [], [true]],
-    'byte cursors are in-process; only an eligible line receipt launches the pinned helper');
+  assert.deepEqual(perReadLaunches, stage2Artifact ? [[true],[true],[true]] : (noNative ? [[],[],[]] : [[],[],[true]]),
+    'each cursor or line receipt must use only its selected owner');
   assert.equal(otherLaunches.length, otherBeforeSpill, 'retained reads spawned a non-helper executable');
   assert.deepEqual(fs.readFileSync(path.join(project, spillName)), spillBytes);
-  const retainedOutput = { actualExec:true, inProcessByteCursor:true, splitAndInvalidUtf8:true, exactByteReconstruction:true,
-    lineRange:true, foreignPrincipalDeniedBeforeSpawn:true, verifiedHelperDispatches:observations.length-nativeBefore };
+  const retainedOutput = { actualExec:true, inProcessByteCursor:!stage2Artifact, splitAndInvalidUtf8:true, exactByteReconstruction:true,
+    lineRange:true, foreignPrincipalDenied:true, foreignPrincipalDeniedBeforeSpawn:!stage2Artifact,
+    verifiedHelperDispatches:observations.length-nativeBefore };
   const workSummary = await installedWorkSummary({ rpc, foreignStatus, state, native:!noNative,
     launches:observations, otherLaunches });
+  // Compose remains a coordinator during the migration. The nested public
+  // relai_read call must nevertheless use the same installed Read owner and
+  // retain the outer Work authority; a peer launcher cannot redeem its work.
+  const composeBefore = observations.length;
+  const composeStage2EvidenceStart = stage2DispatchEvidence.length;
+  const composed = await rpc(114, 'tools/call', { name:'relai_compose', arguments:{
+    workspace:'work-fixture', work_id:workSummary.work_id,
+    code:"const read = await tools.relai_read({paths:['compose-read.txt'], guidanceMode:'none'}); text(read);"
+  } });
+  assert.equal(composed.result?.isError, false, composed.result?.structuredContent?.error);
+  const composeBody = composed.result.structuredContent;
+  assert.equal(composeBody.ok, true);
+  assert.equal(composeBody.calls.length, 1);
+  assert.deepEqual([composeBody.calls[0].tool, composeBody.calls[0].status, composeBody.calls[0].ok],
+    ['relai_read','completed',true]);
+  const nestedRead = JSON.parse(composeBody.outputs[0].text);
+  assert.deepEqual([nestedRead.ok, nestedRead.workspace, nestedRead.returnedCount,
+    nestedRead.items[0].path, nestedRead.items[0].content],
+    [true,'work-fixture',1,'compose-read.txt','Installed Compose Read fixture\n']);
+  assert.deepEqual(observations.slice(composeBefore), noNative ? [] : [true],
+    'installed Compose Read did not use the expected production Read dispatch');
+  if (stage2Artifact) assert.deepEqual(witnessedOwners.slice(composeBefore),['canonical']);
+  const composeStage2Evidence = await assertPerRequestStage2Dispatch(composeStage2EvidenceStart, 'nested Compose Read');
+  await foreignStatus(async send => {
+    assert((await send(1, 'server/discover')).result?.capabilities?.tools);
+    const denied = await send(2, 'tools/call', { name:'relai_compose', arguments:{
+      workspace:'work-fixture', work_id:workSummary.work_id,
+      code:"const read = await tools.relai_read({paths:['compose-read.txt']}); text(read);"
+    } });
+    assert.equal(denied.result?.isError, true);
+    assert.equal(denied.result.structuredContent?.errorCode, 'TASK_NOT_FOUND');
+    assert.equal(denied.result.structuredContent?.outputs, undefined);
+  });
+  const composeRead = { sameInstalledStdio:true, nestedRead:true, nestedTool:'relai_read',
+    workScoped:true, foreignWorkDenied:true, verifiedHelperDispatches:observations.length-composeBefore };
   const beforeHistory = [observations.length, otherLaunches.length];
   const workHistory = await installedWorkHistory({ rpc, foreignStatus, packageRoot, archive });
   assert.deepEqual([observations.length, otherLaunches.length],beforeHistory,'Work History spawned a subprocess');
@@ -280,24 +464,45 @@ try {
   const invalidateNative = noNative ? undefined : async run => {
     // This prefix belongs to the disposable npm-install test. Alter only
     // its own manifest, after startup selected the originally pinned bytes.
-    const original = fs.readFileSync(manifestPath);
+    const probeManifest = stage2Artifact ? legacyManifest : manifestPath;
+    const original = fs.readFileSync(probeManifest);
     try {
-      fs.writeFileSync(manifestPath, JSON.stringify({ ...JSON.parse(original), sha256:'0'.repeat(64) }));
+      fs.writeFileSync(probeManifest, JSON.stringify({ ...JSON.parse(original), sha256:'0'.repeat(64) }));
       return await run();
-    } finally { fs.writeFileSync(manifestPath, original); }
+    } finally { fs.writeFileSync(probeManifest, original); }
   };
   const httpHealthProbe = await installedHttpHealthProbe({ state, rpc, native:!noNative,
     launches:() => observations, invalidateNative });
   assert.equal(otherLaunches.length, beforeProbe, 'HTTP probe spawned a non-helper executable');
+  // Keep this last: withholding the canonical binary must not disturb the
+  // remaining installed checks, and artifact redemption must fail closed
+  // rather than fall through to the legacy JavaScript owner.
+  const canonicalUnavailable = await checkInstalledCanonicalUnavailable({
+    rpc, project, stage2Artifact, observations, otherLaunches, stage2DispatchEvidence, witnessedOwners,
+    assertPerRequestStage2Dispatch
+  });
   child.stdin.end();
   assert.equal(await closed, 0, 'installed default did not shut down cleanly');
-  assert.deepEqual(observations, noNative ? [] : Array(cases.length + 9).fill(true), 'unexpected native spawn before EOF');
+  const expectedNativeSpawns = cases.length + 10 + (stage2Artifact ? 4 + selectionDispatches : 0);
+  assert.deepEqual(observations, noNative ? [] : Array(expectedNativeSpawns).fill(true), 'unexpected native spawn before EOF');
   if (coverage) assertReplayVerifierCalls(coverage, child.pid, packageRoot, noNative ? 2 : 0);
   for (const { file, text } of cases) assert.equal(fs.readFileSync(path.join(project, file), 'utf8'), text);
-  console.log(JSON.stringify({ status:'pass', scope:'local npm-installed bounded Read, workspace review replay, local HTTP health projection, scoped Process List, owned Work status, Work history, Git review, diagnostics, and exact Edit', packageSha256,
-    helperSha256, compiledJavaScriptEntrypoint:true, nativeHelperPresent:!noNative,
+  const artifactDispatchEvidence = stage2Artifact ? canonicalUnavailable.artifactDispatchEvidence : [];
+  if (stage2Artifact) delete canonicalUnavailable.artifactDispatchEvidence;
+  const stage2Dispatches = stage2Artifact ? {
+    // Compose itself may remain Node-owned; only its nested public Read must
+    // be Rust-owned with no fallback.
+    directRead:directReadDispatchEvidence,
+    retainedRead:retainedReadDispatchEvidence,
+    composeNestedRead:composeStage2Evidence,
+    artifactIssue:artifactDispatchEvidence.issue,
+    artifactRedeem:artifactDispatchEvidence.redeem
+  } : null;
+  console.log(JSON.stringify({ status:'pass', scope:'local npm-installed bounded Read, installed Compose Read authorization, workspace review replay, local HTTP health projection, scoped Process List, owned Work status, Work history, Git review, diagnostics, and exact Edit', packageSha256,
+    helperSha256, normalReadBinding, ...(stage2Artifact ? {} : { compiledJavaScriptEntrypoint:true }), nativeHelperPresent:!noNative,
+    canonicalUnavailable, ...(stage2Artifact ? { stage2Evidence:{ canonicalProcess:witnessedOwners.includes('canonical') && observations.every(Boolean), exactArchive:true, readFallbackAbsent:true, productionDispatches:stage2Dispatches } } : {}),
     paths:cases.map(row => row.file), sameDefaultStdioProcess:true, liveRustDispatches:observations.length,
-    implicitWholeDefaultChecked:!noNative, retainedOutput, readSelection, reviewReplay:replay, httpHealthProbe, processList, workSummary, workHistory, gitReview, diagnosticsAggregation, exactReplace, legacyVerifierCallsChecked:Boolean(coverage) }));
+    implicitWholeDefaultChecked:!noNative, retainedOutput, readSelection, reviewReplay:replay, httpHealthProbe, processList, workSummary, composeRead, workHistory, gitReview, diagnosticsAggregation, exactReplace, legacyVerifierCallsChecked:Boolean(coverage) }));
 } finally {
   clearTimeout(timer);
   if (child && child.exitCode === null && child.signalCode === null) {

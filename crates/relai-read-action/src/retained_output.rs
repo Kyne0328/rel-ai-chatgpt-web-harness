@@ -1,24 +1,22 @@
 //! Bounded projections of a retained execution log. Authorization, receipt lookup,
 //! namespace pinning and the final recheck before disclosure belong to the host.
 //! Neither the display alias nor the opaque reference is ever opened as a path.
+#[cfg(target_os = "linux")]
 use crate::descriptor_observation::Observation;
-#[cfg(test)]
-use base64::{Engine as _, engine::general_purpose::STANDARD};
-use serde_json::{Value, json};
-use std::{fs::File, os::unix::fs::FileExt};
 use crate::retained_cursor::Plan;
+use relai_ordinary_read::{Receipt, StreamText, render_installed_stream};
+use serde_json::{Value, json};
+#[cfg(target_os = "linux")]
+use std::{fs::File, os::unix::fs::FileExt};
+use std::{
+    io::{self, Read},
+    time::{Duration, Instant},
+};
 
 const UNAVAILABLE: &str = "Retained output unavailable.";
 const MIB: usize = 1024 * 1024;
-const CHUNK: usize = 64 * 1024;
+const MAX_SPILL_BYTES: u64 = 32 * MIB as u64;
 const MAX_LINE: u64 = 10_000_000;
-#[cfg(test)]
-use crate::retained_cursor::HINT as BYTE_HINT;
-
-// Worst case: six JSON escape bytes per byte of selected line content, or in
-// cursor mode three UTF-8 bytes per invalid input byte plus padded base64.
-// Allow room for workspace, reference, counters, hints, and the wire wrapper.
-const _: () = assert!(6 * MIB + 16 * 1024 < 8 * MIB && (6 + 4) * CHUNK + 16 * 1024 < 8 * MIB);
 
 #[derive(Debug, Clone, Copy)]
 pub enum RetainedSelection {
@@ -31,9 +29,51 @@ pub enum RetainedSelection {
     },
 }
 
+/// Open a retained output under the already-held runtime profile. The
+/// namespace is derived from the scope the Work owner actually admitted,
+/// or the established workspace/principal namespace for independent output.
+/// `owner_id` is supplied only by that caller, never by the MCP arguments.
+#[cfg(target_os = "linux")]
+pub fn read_profile_retained_output(
+    profile: &File,
+    owner_id: &str,
+    workspace: &str,
+    output_ref: &str,
+    max_bytes: usize,
+    selection: RetainedSelection,
+) -> Result<Value, &'static str> {
+    let owner_key = retained_owner_key(owner_id, output_ref)?;
+    crate::linux::observe_private_spill(profile, &owner_key, output_ref, |file, bytes| {
+        read_retained_output(file, workspace, output_ref, bytes, max_bytes, selection)
+            .map_err(io::Error::other)
+    })
+    .map_err(|_| UNAVAILABLE)
+}
+
+pub(super) fn retained_owner_key(owner_id: &str, output_ref: &str) -> Result<String, &'static str> {
+    use sha2::{Digest, Sha256};
+
+    if owner_id.is_empty() || owner_id.len() > 1200 || !valid_reference(output_ref) {
+        return Err(UNAVAILABLE);
+    }
+    let mut key = format!("{:x}", Sha256::digest(owner_id.as_bytes()));
+    key.truncate(32);
+    Ok(key)
+}
+
+pub fn valid_reference(output_ref: &str) -> bool {
+    output_ref.strip_prefix("spill_").is_some_and(|suffix| {
+        (20..=80).contains(&suffix.len())
+            && suffix
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+    })
+}
+
 /// Return the released Read structured body (not a second MCP envelope). The
 /// caller supplies an already-admitted descriptor and its observed byte count.
 /// Positional reads never disturb another owner's shared open-file cursor.
+#[cfg(target_os = "linux")]
 pub fn read_retained_output(
     file: &File,
     workspace: &str,
@@ -42,87 +82,134 @@ pub fn read_retained_output(
     max_bytes: usize,
     selection: RetainedSelection,
 ) -> Result<Value, &'static str> {
-    let suffix = output_ref.strip_prefix("spill_").ok_or(UNAVAILABLE)?;
-    if !(20..=80).contains(&suffix.len())
-        || !suffix.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
-        || workspace.is_empty() || workspace.len() > 1000 || matches!(workspace, "." | "..")
-        || workspace.contains(['/', '\\', ':']) || workspace.chars().any(|c| c.is_control() ||
-            matches!(c,'\u{061c}'|'\u{200e}'|'\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
-        || !(1_000..=10*MIB).contains(&max_bytes) { return Err(UNAVAILABLE); }
+    let observation = Observation::begin(file).ok_or(UNAVAILABLE)?;
+    if observation.bytes() != bytes {
+        return Err(UNAVAILABLE);
+    }
+    let response = render_observed_retained(
+        workspace,
+        output_ref,
+        bytes,
+        max_bytes,
+        selection,
+        |data, at| file.read_exact_at(data, at),
+    )?;
+    observation
+        .unchanged()
+        .then_some(response)
+        .ok_or(UNAVAILABLE)
+}
+
+/// Render positions from one verified spill. The platform must already hold
+/// its namespace and descriptor and recheck their identities before disclosure.
+pub(super) fn render_observed_retained(
+    workspace: &str,
+    output_ref: &str,
+    bytes: u64,
+    max_bytes: usize,
+    selection: RetainedSelection,
+    mut read_at: impl FnMut(&mut [u8], u64) -> io::Result<()>,
+) -> Result<Value, &'static str> {
+    if bytes > MAX_SPILL_BYTES
+        || !valid_reference(output_ref)
+        || workspace.is_empty()
+        || workspace.len() > 1000
+        || matches!(workspace, "." | "..")
+        || workspace.contains(['/', '\\', ':'])
+        || workspace.chars().any(|c| {
+            c.is_control()
+                || matches!(c,'\u{061c}'|'\u{200e}'|'\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+        })
+        || !(1_000..=10 * MIB).contains(&max_bytes)
+    {
+        return Err(UNAVAILABLE);
+    }
     match selection {
-        RetainedSelection::Bytes { offset }
-            if offset > (1_u64 << 53) - 1 || bytes > (32 * MIB) as u64 =>
-        {
+        RetainedSelection::Bytes { offset } if offset > (1_u64 << 53) - 1 => {
             return Err(UNAVAILABLE);
         }
         RetainedSelection::Lines { start, end }
-            if bytes > (4 * MIB) as u64
-                || max_bytes > MIB
-                || end.is_some() && start.is_none()
+            if end.is_some() && start.is_none()
                 || !start
                     .into_iter()
                     .chain(end)
                     .all(|n| (1..=MAX_LINE).contains(&n))
-                || matches!((start, end), (Some(a),Some(b)) if b<a) =>
+                || matches!((start, end), (Some(a), Some(b)) if b < a) =>
         {
             return Err(UNAVAILABLE);
         }
         _ => {}
     }
 
-    let observation = Observation::begin(file).ok_or(UNAVAILABLE)?;
-    if observation.bytes() != bytes {
-        return Err(UNAVAILABLE);
-    }
-
     let (mut item, truncated) = match selection {
         RetainedSelection::Bytes { offset } => {
-            let plan=Plan::new(bytes,offset,max_bytes).ok_or(UNAVAILABLE)?;
-            let mut data=vec![0;plan.length()];
-            file.read_exact_at(&mut data,plan.offset()).map_err(|_|UNAVAILABLE)?;
-            let result=plan.finish(&data,Some(workspace),Some(output_ref))?;
-            return observation.unchanged().then_some(result).ok_or(UNAVAILABLE);
+            let plan = Plan::new(bytes, offset, max_bytes).ok_or(UNAVAILABLE)?;
+            let mut data = vec![0; plan.length()];
+            read_at(&mut data, plan.offset()).map_err(|_| UNAVAILABLE)?;
+            return plan.finish(&data, Some(workspace), Some(output_ref));
         }
         RetainedSelection::Lines { start, end } => {
-            let mut data = vec![0; bytes as usize];
-            file.read_exact_at(&mut data, 0).map_err(|_| UNAVAILABLE)?;
-            line_item(&data, start, end, max_bytes)
+            let mut input = ObservedSpill {
+                bytes,
+                offset: 0,
+                read_at,
+            };
+            // The installed lease also aborts at the earlier request
+            // deadline. Synchronous/native callers have the same outer
+            // monotonic ceiling as ordinary configured text.
+            let deadline = Instant::now() + Duration::from_secs(60);
+            let mut selected = render_installed_stream(
+                &mut input,
+                bytes as usize,
+                &[(start, end)],
+                max_bytes,
+                deadline,
+                StreamText::Retained,
+            )
+            .map_err(|_| UNAVAILABLE)?;
+            line_item(selected.pop().ok_or(UNAVAILABLE)?)
         }
     };
-    if !observation.unchanged() {
-        return Err(UNAVAILABLE);
-    }
     item["type"] = json!("output");
     item["outputRef"] = json!(output_ref);
     item["bytes"] = json!(bytes);
-    let mut payload = json!({"ok":true,"workspace":workspace,"items":[item],
+    let mut payload = json!({"ok":true,"workspace":workspace,
         "skipped":[],"requestedCount":1,"returnedCount":1});
+    payload["items"] = Value::Array(vec![item]);
     if truncated {
         payload["truncated"] = json!(true);
     }
     Ok(payload)
 }
 
-fn line_item(data: &[u8], start: Option<u64>, end: Option<u64>, budget: usize) -> (Value, bool) {
-    // Count only LF. It cannot be part of a multibyte sequence, so decoding
-    // exactly the selected raw range matches decoding before slicing in JS.
-    let first = start.unwrap_or(1);
-    let selected = relai_ordinary_read::selection::scan(data, 0, first, end, usize::MAX);
-    let count = selected.lines;
-    let last = relai_ordinary_read::selection::displayed_end(first, end, count);
-    let raw = &data[selected.from..selected.from + selected.len];
-    let decoded = String::from_utf8_lossy(raw);
-    let truncated = decoded.len() > budget;
-    let content = if truncated {
-        // Node clips valid re-encoded UTF-8, decodes lossily, then removes
-        // *all* trailing U+FFFD, including genuine replacements at the edge.
-        relai_ordinary_read::selection::trim_utf8(&decoded[..decoded.floor_char_boundary(budget)])
-    } else {
-        decoded.as_ref()
-    };
-    let mut item = json!({"lineCount":count,"returnedBytes":content.len(),"truncated":truncated,"content":content});
-    if start.is_some() {
-        item["lineRange"] = json!({"startLine":first,"endLine":last,"totalLines":count});
+// A logical, bounded reader over exactly the already observed file bytes.
+// Every real read is positional; the platform's final observation checks
+// growth/replacement, including after consuming the last declared byte.
+struct ObservedSpill<F> {
+    bytes: u64,
+    offset: u64,
+    read_at: F,
+}
+
+impl<F: FnMut(&mut [u8], u64) -> io::Result<()>> Read for ObservedSpill<F> {
+    fn read(&mut self, data: &mut [u8]) -> io::Result<usize> {
+        let n = data.len().min((self.bytes - self.offset) as usize);
+        if n > 0 {
+            (self.read_at)(&mut data[..n], self.offset)?;
+            self.offset += n as u64;
+        }
+        Ok(n)
+    }
+}
+
+fn line_item(receipt: Receipt) -> (Value, bool) {
+    let count = receipt.line_count;
+    let truncated = receipt.truncated;
+    let mut item = json!({"lineCount":count,"returnedBytes":receipt.returned_bytes,
+        "truncated":truncated});
+    item["content"] = Value::String(receipt.content);
+    if let Some(range) = receipt.line_range {
+        item["lineRange"] = json!(range);
     }
     if truncated {
         item["hint"] = json!(format!(
@@ -132,13 +219,16 @@ fn line_item(data: &[u8], start: Option<u64>, end: Option<u64>, budget: usize) -
     (item, truncated)
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+    use crate::retained_cursor::HINT as BYTE_HINT;
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
     use std::{
         fs::{self, OpenOptions},
         io::{Seek, SeekFrom},
     };
+    const CHUNK: usize = 64 * 1024;
     const REFERENCE: &str = "spill_abcdefghijklmnopqrst";
     const BYTES: RetainedSelection = RetainedSelection::Bytes { offset: 0 };
     const ALL: RetainedSelection = RetainedSelection::Lines {
@@ -208,8 +298,10 @@ mod tests {
     #[test]
     fn line_windows_keep_bom_crlf_trailing_empty_and_decode_invalid_bytes() {
         let data = b"\xef\xbb\xbfalpha\r\n\xff\0\n";
-        let (_d, f) = pinned(data);
+        let (_d, mut f) = pinned(data);
+        f.seek(SeekFrom::Start(2)).unwrap();
         let all = read(&f, data.len(), 1000, ALL);
+        assert_eq!(f.stream_position().unwrap(), 2);
         let a = &all["items"][0];
         assert_eq!(a["content"], "\u{feff}alpha\r\n�\0\n");
         assert_eq!(a["lineCount"], 3);
@@ -288,7 +380,7 @@ mod tests {
             ),
             (999, BYTES),
             (10 * MIB + 1, BYTES),
-            (MIB + 1, ALL),
+            (10 * MIB + 1, ALL),
             (
                 1000,
                 RetainedSelection::Lines {
@@ -329,7 +421,7 @@ mod tests {
         assert!(read_retained_output(&writable, "demo", REFERENCE, 4, 1000, BYTES).is_err());
         writable.set_len((4 * MIB + 1) as u64).unwrap();
         assert!(
-            read_retained_output(&f, "demo", REFERENCE, (4 * MIB + 1) as u64, 1000, ALL).is_err()
+            read_retained_output(&f, "demo", REFERENCE, (4 * MIB + 1) as u64, 1000, ALL).is_ok()
         );
         assert!(
             read_retained_output(&f, "demo", REFERENCE, (4 * MIB + 1) as u64, 1000, BYTES).is_ok()
@@ -338,6 +430,9 @@ mod tests {
         assert!(
             read_retained_output(&f, "demo", REFERENCE, (32 * MIB + 1) as u64, 1000, BYTES)
                 .is_err()
+        );
+        assert!(
+            read_retained_output(&f, "demo", REFERENCE, (32 * MIB + 1) as u64, 1000, ALL).is_err()
         );
         writable.set_len(4).unwrap();
         fs::hard_link(&p, dir.path().join("elsewhere")).unwrap();

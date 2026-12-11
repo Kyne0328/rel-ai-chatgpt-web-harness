@@ -62,6 +62,7 @@ jobs:
           node scripts/ensure-package-manager.mjs
           npm ci --ignore-scripts --no-audit --no-fund --cache "$RUNNER_TEMP/relai-npm-cache"
           cargo +1.95.0 fetch --locked --manifest-path crates/relai-mcp-read/Cargo.toml
+          cargo +1.95.0 fetch --locked --manifest-path crates/relai-mcp/Cargo.toml
       - name: Build and test the installed default launcher
         shell: bash
         run: |
@@ -73,17 +74,18 @@ jobs:
           node test/packaged-runtime-ts-negative-unit.mjs
           node test/packaged-read-sidecar-unit.mjs "$rust_bin"
           node test/pack-linux-stdio-release-unit.mjs "$rust_bin"
-          node scripts/pack-linux-stdio-release.mjs --destination "$out" --native-read-toolchain-bin "$rust_bin" > "$out/package.json"
+          node scripts/pack-linux-stdio-release.mjs --destination "$out" --native-read-toolchain-bin "$rust_bin" --installed-read-owner rust > "$out/package.json"
           mapfile -t pins < <(node --input-type=module - "$out/package.json" <<'JS'
           import fs from 'node:fs';
           const receipt = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
           console.log(receipt.artifactPath);
           console.log(receipt.sha256);
           console.log(receipt.nativeRead.sha256);
+          console.log(receipt.nativeAction.sha256);
           JS
           )
-          test "${#pins[@]}" -eq 3
-          REL_AI_ACCEPTANCE_REPLAY_COVERAGE=1 node test/linux-stdio-release-acceptance.mjs "${pins[@]}" "$npm_cli" "$npm_cache" > "$out/acceptance.json"
+          test "${#pins[@]}" -eq 4
+          REL_AI_ACCEPTANCE_REPLAY_COVERAGE=1 node test/linux-stdio-release-acceptance.mjs "${pins[@]}" "$npm_cli" "$npm_cache" --expect-installed-read-owner rust > "$out/acceptance.json"
           mkdir "$RUNNER_TEMP/verified-linux-stdio"
           cp -- "${pins[0]}" "$out/package.json" "$out/acceptance.json" "$RUNNER_TEMP/verified-linux-stdio/"
       - name: Retain verified branch artifact

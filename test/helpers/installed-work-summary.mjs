@@ -55,6 +55,6 @@ export async function installedWorkSummary({ rpc, foreignStatus, state, native, 
   });
   assert.deepEqual(launches.slice(n), native ? [true] : []);
   assert.deepEqual(otherLaunches.slice(g), ['/usr/bin/git']);
-  return { cases:4, verifiedHelperDispatches:launches.length-n, persistedBegin:true, exactCompactTask:true,
+  return { work_id, cases:4, verifiedHelperDispatches:launches.length-n, persistedBegin:true, exactCompactTask:true,
     wrongWorkspaceDenied:true, wrongPrincipalDenied:true };
 }

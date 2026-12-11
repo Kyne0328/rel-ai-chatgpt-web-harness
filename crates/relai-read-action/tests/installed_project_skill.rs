@@ -1,6 +1,9 @@
 #![cfg(target_os = "linux")]
-use relai_read_action::call_installed_project_skill;
+use relai_read_action::{
+    call_installed_named_skill, call_installed_project_skill, validate_installed_skill_arguments,
+};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
     os::unix::fs::symlink,
@@ -145,5 +148,255 @@ fn bounded_catalog_never_reports_a_late_duplicate_as_a_hit() {
         get(&File::open(d.path()).unwrap(), "named", 1000)
             .unwrap()
             .is_none()
+    );
+}
+
+#[test]
+fn named_skill_uses_project_extension_user_precedence_and_local_names_skip_extensions() {
+    let project = tempfile::tempdir().unwrap();
+    let extensions = tempfile::tempdir().unwrap();
+    let user = tempfile::tempdir().unwrap();
+    put(
+        project.path(),
+        "shared",
+        b"---\nname: shared\ndescription: project\n---\nproject body",
+    );
+    put(
+        user.path(),
+        "shared",
+        b"---\nname: shared\ndescription: user\n---\nuser body",
+    );
+    let result = call_installed_named_skill(
+        project.path(),
+        &extensions.path().join("missing"),
+        user.path(),
+        "1.3.0",
+        "project",
+        "shared",
+        1000,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        result["structuredContent"]["items"][0]["source"],
+        "project"
+    );
+    assert_eq!(
+        result["structuredContent"]["items"][0]["path"],
+        ".agents/skills/shared/SKILL.md"
+    );
+
+    fs::remove_dir_all(project.path().join("shared")).unwrap();
+    let user_result = call_installed_named_skill(
+        project.path(),
+        &extensions.path().join("missing"),
+        user.path(),
+        "1.3.0",
+        "project",
+        "shared",
+        1000,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        user_result["structuredContent"]["items"][0]["source"],
+        "user"
+    );
+    assert_eq!(
+        user_result["structuredContent"]["items"][0]["path"],
+        "user:shared"
+    );
+
+    put(
+        user.path(),
+        "local_skill",
+        b"---\nname: local_skill\ndescription: underscore\n---\nlocal",
+    );
+    let local = call_installed_named_skill(
+        project.path(),
+        &extensions.path().join("missing"),
+        user.path(),
+        "1.3.0",
+        "project",
+        "local_skill",
+        1000,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        local["structuredContent"]["items"][0]["path"],
+        "user:local_skill"
+    );
+}
+
+#[test]
+fn exhausted_project_can_use_home_but_incomplete_project_cannot() {
+    let project = tempfile::tempdir().unwrap();
+    let extensions = tempfile::tempdir().unwrap();
+    let user = tempfile::tempdir().unwrap();
+    let missing_extensions = extensions.path().join("missing");
+    put(user.path(), "home-folder", b"---\nname: shared\n---\ninert home text");
+    let named = || {
+        call_installed_named_skill(
+            project.path(), &missing_extensions, user.path(), "1.3.0", "project", "shared", 1000,
+        )
+    };
+    let selected = || named().unwrap().unwrap()["structuredContent"]["items"][0].clone();
+    assert_eq!(selected()["source"], "user");
+
+    // The name comes from metadata, not its directory basename.
+    put(project.path(), "different-folder", b"---\nname: shared\n---\ninert project text");
+    assert_eq!(selected()["source"], "project");
+    assert_eq!(selected()["path"], ".agents/skills/different-folder/SKILL.md");
+    let earlier = |name| format!("---\nname: {name}\ndescription: {}🌍\n---\n", "x".repeat(499));
+    put(project.path(), "a-earlier-folder", earlier("shared").as_bytes());
+    // The earlier match's description would split a UTF-16 pair. A later
+    // matching project skill (as well as HOME) cannot replace that winner.
+    assert_eq!(named().unwrap_err(), "SKILL_DISCOVERY_INCOMPLETE");
+    put(project.path(), "a-earlier-folder", earlier("other").as_bytes());
+    assert_eq!(selected()["path"], ".agents/skills/different-folder/SKILL.md");
+
+    // The bounded project scan cannot prove precedence once its existing
+    // entry cap trips, even for an authored name absent as a basename.
+    for index in 0..63 {
+        fs::create_dir(project.path().join(format!("inert-{index:02}"))).unwrap();
+    }
+    assert_eq!(named().unwrap_err(), "SKILL_DISCOVERY_INCOMPLETE");
+    // Older optional-project consumers retain their existing miss ABI.
+    let held = File::open(project.path()).unwrap();
+    assert!(get(&held, "shared", 1000).unwrap().is_none());
+}
+
+#[test]
+fn whole_named_read_distinguishes_complete_misses_from_unverified_extensions() {
+    let project = tempfile::tempdir().unwrap();
+    let extensions = tempfile::tempdir().unwrap();
+    let user = tempfile::tempdir().unwrap();
+    let name = "fixture-missing";
+    let lookup = || {
+        call_installed_named_skill(
+            project.path(), extensions.path(), user.path(), "1.3.0", "project", name, 1000,
+        )
+    };
+    let missing = lookup().unwrap().unwrap();
+    assert_eq!(missing["isError"], true);
+    assert_eq!(
+        missing["structuredContent"],
+        json!({"ok":false,"error":"Unknown discovered skill: fixture-missing"})
+    );
+    fs::create_dir(extensions.path().join(name)).unwrap();
+    assert_eq!(lookup().unwrap_err(), "Project skill unavailable.");
+    put(user.path(), name, b"---\nname: fixture-missing\n---\ninert user's lower tier");
+    assert_eq!(lookup().unwrap_err(), "Project skill unavailable.");
+}
+
+#[test]
+fn absent_catalogs_report_only_validated_named_skill_misses() {
+    let fixture = tempfile::tempdir().unwrap();
+    let project = fixture.path().join("absent-project");
+    let extensions = fixture.path().join("absent-extensions");
+    let user = fixture.path().join("absent-user");
+    let lookup = |name| {
+        call_installed_named_skill(&project, &extensions, &user, "1.3.0", "project", name, 1000)
+    };
+    let missing = lookup("fixture-missing").unwrap().unwrap();
+    assert_eq!(missing["isError"], true);
+    assert_eq!(
+        missing["structuredContent"],
+        json!({"ok":false,"error":"Unknown discovered skill: fixture-missing"})
+    );
+    assert!(missing["structuredContent"].get("items").is_none());
+    for invalid in [
+        "",
+        "Fixture-missing",
+        "../fixture-missing",
+        "fixture missing",
+        "fixture-missing\nextra",
+    ] {
+        assert_eq!(lookup(invalid).unwrap_err(), "Project skill unavailable.");
+    }
+    assert_eq!(
+        lookup(&"a".repeat(81)).unwrap_err(),
+        "Project skill unavailable."
+    );
+    assert_eq!(fs::read_dir(fixture.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn tampered_named_extension_never_falls_through_to_same_name_home_skill() {
+    let project = tempfile::tempdir().unwrap();
+    let extensions = tempfile::tempdir().unwrap();
+    let user = tempfile::tempdir().unwrap();
+    let name = "fixture-extension";
+    put(
+        user.path(),
+        name,
+        b"---\nname: fixture-extension\n---\ninert lower-tier HOME text",
+    );
+    let lookup = || {
+        call_installed_named_skill(
+            project.path(),
+            extensions.path(),
+            user.path(),
+            "1.3.0",
+            "project",
+            name,
+            1000,
+        )
+    };
+    assert_eq!(
+        lookup().unwrap().unwrap()["structuredContent"]["items"][0]["source"],
+        "user"
+    );
+
+    let directory = extensions.path().join(name);
+    fs::create_dir(&directory).unwrap();
+    let skill = b"---\nname: fixture-extension\n---\ninert verified extension text";
+    fs::write(directory.join("SKILL.md"), skill).unwrap();
+    let digest = format!("{:x}", Sha256::digest(skill));
+    let manifest = json!({
+        "schemaVersion":1,"id":name,"name":"Fixture extension","version":"1.0.0",
+        "description":"Verified extension fixture.","kind":"skill",
+        "compatibility":{"relai":">=1.0.0 <2.0.0"},"publisher":{"name":"Rel.AI test"},
+        "repository":"https://example.invalid/fixture-extension","permissions":[],
+        "requires":{"commands":[],"platforms":[]},"entrypoints":{"skill":"SKILL.md"},
+        "files":[{"path":"SKILL.md","sha256":digest}]
+    });
+    fs::write(
+        directory.join("relai-extension.json"),
+        serde_json::to_vec(&manifest).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        lookup().unwrap().unwrap()["structuredContent"]["items"][0]["source"],
+        "extension"
+    );
+
+    fs::write(directory.join("SKILL.md"), b"inert changed fixture text").unwrap();
+    let policy = relai_read_action::InstalledExtensionPolicy::for_current_process(
+        extensions.path(),
+        "1.3.0",
+    );
+    // Catalog discovery retains its omission contract. Whole named Read may
+    // not reinterpret that omission as authority to use the lower HOME tier.
+    assert!(policy.verify_named(name).unwrap().is_none());
+    assert_eq!(lookup().unwrap_err(), "Project skill unavailable.");
+}
+
+#[test]
+fn named_skill_rejects_non_skill_fields_before_catalog_access() {
+    let mut args = serde_json::Map::new();
+    args.insert("workspace".into(), json!("project"));
+    args.insert("skill".into(), json!("known"));
+    args.insert("paths".into(), json!(["README.md"]));
+    assert_eq!(
+        validate_installed_skill_arguments(&args, Some("project"), false),
+        Err("INVALID_TOOL_ARGUMENTS")
+    );
+    args.remove("paths");
+    args.insert("outputRef".into(), json!("retained-1"));
+    assert_eq!(
+        validate_installed_skill_arguments(&args, Some("project"), false),
+        Err("INVALID_TOOL_ARGUMENTS")
     );
 }

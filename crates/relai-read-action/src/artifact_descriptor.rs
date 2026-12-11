@@ -2,9 +2,13 @@
 //! The caller owns namespace/principal policy, sealing claims, and MIME data.
 //! No path, token, or credential enters these functions.
 use crate::{ARTIFACT_UNAVAILABLE, descriptor_observation::Observation};
-use base64::{Engine as _, engine::general_purpose::STANDARD};
+use base64::engine::general_purpose::STANDARD;
 use sha2::{Digest, Sha256};
-use std::{fs::File, io::ErrorKind, os::unix::fs::FileExt};
+use std::{
+    fs::File,
+    io::{ErrorKind, Write},
+    os::unix::fs::FileExt,
+};
 use subtle::ConstantTimeEq;
 
 pub const MAX_ARTIFACT_DESCRIPTOR_BYTES: u64 = 4 * 1024 * 1024;
@@ -27,7 +31,15 @@ pub fn inspect_artifact_descriptor(
     file: &File,
     expected_bytes: u64,
 ) -> Result<ArtifactDigest, &'static str> {
-    if expected_bytes > MAX_ARTIFACT_DESCRIPTOR_BYTES {
+    inspect(file, expected_bytes, MAX_ARTIFACT_DESCRIPTOR_BYTES)
+}
+
+pub(super) fn inspect(
+    file: &File,
+    expected_bytes: u64,
+    ceiling: u64,
+) -> Result<ArtifactDigest, &'static str> {
+    if expected_bytes > ceiling {
         return Err(ARTIFACT_UNAVAILABLE);
     }
     let observation = Observation::begin(file).ok_or(ARTIFACT_UNAVAILABLE)?;
@@ -61,7 +73,21 @@ pub fn read_artifact_descriptor(
     expected_bytes: u64,
     expected_sha256: &str,
 ) -> Result<ArtifactBlob, &'static str> {
-    if expected_bytes > MAX_ARTIFACT_DESCRIPTOR_BYTES
+    redeem(
+        file,
+        expected_bytes,
+        expected_sha256,
+        MAX_ARTIFACT_DESCRIPTOR_BYTES,
+    )
+}
+
+pub(super) fn redeem(
+    file: &File,
+    expected_bytes: u64,
+    expected_sha256: &str,
+    ceiling: u64,
+) -> Result<ArtifactBlob, &'static str> {
+    if expected_bytes > ceiling
         || expected_sha256.len() != 64
         || !expected_sha256
             .bytes()
@@ -79,10 +105,29 @@ pub fn read_artifact_descriptor(
             ARTIFACT_UNAVAILABLE
         });
     }
-    let mut data = vec![0; expected_bytes as usize];
-    file.read_exact_at(&mut data, 0)
-        .map_err(|_| ARTIFACT_UNAVAILABLE)?;
-    let sha256 = format!("{:x}", Sha256::digest(&data));
+    // Encode while hashing into the one target buffer. A resource response
+    // does not retain a second whole unencoded copy of the issued file.
+    let encoded_length = usize::try_from(expected_bytes)
+        .map_err(|_| ARTIFACT_UNAVAILABLE)?
+        .div_ceil(3)
+        .checked_mul(4)
+        .ok_or(ARTIFACT_UNAVAILABLE)?;
+    let mut encoder =
+        base64::write::EncoderWriter::new(Vec::with_capacity(encoded_length), &STANDARD);
+    let mut hash = Sha256::new();
+    let mut offset = 0;
+    let mut buffer = [0u8; 16 * 1024];
+    while offset < expected_bytes {
+        let n = (expected_bytes - offset).min(buffer.len() as u64) as usize;
+        file.read_exact_at(&mut buffer[..n], offset)
+            .map_err(|_| ARTIFACT_UNAVAILABLE)?;
+        hash.update(&buffer[..n]);
+        encoder
+            .write_all(&buffer[..n])
+            .map_err(|_| ARTIFACT_UNAVAILABLE)?;
+        offset += n as u64;
+    }
+    let sha256 = format!("{:x}", hash.finalize());
     let matches = bool::from(sha256.as_bytes().ct_eq(expected_sha256.as_bytes()));
     if !ends_at(file, expected_bytes) || !observation.unchanged() {
         return Err(ARTIFACT_UNAVAILABLE);
@@ -93,7 +138,8 @@ pub fn read_artifact_descriptor(
     Ok(ArtifactBlob {
         bytes: expected_bytes,
         sha256,
-        base64: STANDARD.encode(&data),
+        base64: String::from_utf8(encoder.finish().map_err(|_| ARTIFACT_UNAVAILABLE)?)
+            .map_err(|_| ARTIFACT_UNAVAILABLE)?,
     })
 }
 

@@ -8,9 +8,15 @@ import type { TaskDto } from './contracts/tasks.ts';
 import { getStateDir } from './statePaths.js';
 import { setStateMeta, stateMetaValue, withStateDatabase } from './stateDatabase.ts';
 import { TASK_HISTORY_EVENT_SEARCH_SCHEMA_SQL } from './taskHistoryProjectionSchema.ts';
-import { normalizeTaskProgress, sanitizeTaskRecord } from './taskObservability.js';
+import { deriveTaskProgressPatch, normalizeTaskProgress, sanitizeTaskRecord } from './taskObservability.js';
+import { isTerminalTaskStatus } from './taskState.js';
 import { canonicalizeActivityEvents } from './taskEventIdentity.js';
-import { upsertTaskHistorySession } from './taskHistoryPersistence.ts';
+import {
+  advanceTaskHistoryClearRevision, assertTaskHistoryWriteFence, installTaskHistoryReadFences,
+  READ_PENDING_PREFIX, taskHistoryClearRevision, WRITE_CONFLICT,
+  taskHistoryReadAuthorityMatches, taskHistoryWriteFence, upsertTaskHistorySession,
+  type TaskHistoryWriteFence, type TaskHistoryWriteReceipt
+} from './taskHistoryPersistence.ts';
 
 const MAX_HISTORY_QUERY_SESSIONS = 500;
 const MAX_HISTORY_PAGE_SIZE = 500;
@@ -23,7 +29,9 @@ const migratedStateDirs = new Set<string>();
 const reportedRejectedHistory = new Set<string>();
 let writeWorker: Worker | null = null;
 let writeRequestSequence = 0;
-const pendingWriteRequests = new Map<number, { resolve: () => void; reject: (error: Error) => void }>();
+const pendingWriteRequests = new Map<number, {
+  resolve: (receipt: TaskHistoryWriteReceipt | undefined) => void; reject: (error: Error) => void
+}>();
 let storageMetrics = { writes: 0, bytes: 0, durationMs: 0 };
 
 type TaskHistoryConfig = Record<string, unknown> & { stateDir?: string };
@@ -392,11 +400,236 @@ function readSession(directory: string, id: unknown, options: { strict?: boolean
   return session;
 }
 
-function removeSession(directory: string, id: unknown): void {
+// A mutation must capture both values in one SQLite snapshot. Discovering a
+// revision later, after another process committed, would bless stale data.
+function readSessionForWrite(directory: string, id: string): { session: StoredTaskSession | null; fence: TaskHistoryWriteFence } {
+  const config = configForDirectory(directory);
+  migrateLegacyTaskHistory(config);
+  const revision = withStateDatabase(config, db => {
+    const fence = taskHistoryWriteFence(db, id);
+    if (fence.stamp === null) return { session: null, fence };
+    const row = db.prepare('SELECT payload FROM task_history WHERE id=?').get(id);
+    const session = parseStoredSession(row?.payload);
+    if (!session || session.id !== id) throw new Error('Durable task history record is invalid.');
+    return { session, fence };
+  }, { readonly: true, transaction: true });
+  if (!revision) throw new Error('Task history write state is unavailable.');
+  return revision;
+}
+
+function observeTaskHistoryClearRevision(config: TaskHistoryConfig): string {
+  return withStateDatabase(config, taskHistoryClearRevision, { readonly: true, missingValue: '0' });
+}
+
+function readCommittedTaskHistoryAuthority(
+  config: TaskHistoryConfig, id: string, clearRevision: string
+): StoredTaskSession | null {
+  return withStateDatabase(config, db => {
+    if (taskHistoryClearRevision(db) !== clearRevision || pendingReadAuthorityTokens(db, id).length) return null;
+    return readFencedTaskHistoryAuthority(db, id);
+  }, { readonly: true, transaction: true, missingValue: null });
+}
+
+function readSettledTaskHistoryRow(db: DatabaseSync, id: string): {
+  session: StoredTaskSession; stamp: number; payload: string;
+} | null {
+  const row = db.prepare(`SELECT h.payload, h.updated_at_ms, s.updated_at_ms AS summary_stamp
+    FROM task_history h JOIN task_history_summaries s ON s.id=h.id WHERE h.id=?`).get(id);
+  const stamp = Number(row?.updated_at_ms);
+  if (!row || typeof row.payload !== 'string' || Number(row.summary_stamp) !== stamp
+    || !Number.isSafeInteger(stamp) || stamp < 0) return null;
+  const session = parseStoredSession(row.payload);
+  return session?.id === id ? { session, stamp, payload: row.payload } : null;
+}
+
+function readFencedTaskHistoryAuthority(db: DatabaseSync, id: string): StoredTaskSession | null {
+  const row = readSettledTaskHistoryRow(db, id);
+  return row && taskHistoryReadAuthorityMatches(db, id, row.stamp, row.payload) ? row.session : null;
+}
+
+type WorkReadChange = Readonly<{
+  id: string; token: string; fence: TaskHistoryWriteFence; previousScope: string;
+  requiresReadAuthority: boolean; previousPayloadSha256: string | null;
+}>;
+
+function pendingReadAuthorityTokens(db: DatabaseSync, id: string): string[] {
+  const value = stateMetaValue(db, READ_PENDING_PREFIX + id, null);
+  if (value === null) return [];
+  if (typeof value !== 'string' || value.length > 3000) throw new Error('Work scope change state is unavailable.');
+  const tokens = JSON.parse(value);
+  if (!Array.isArray(tokens) || tokens.length === 0 || tokens.length > 64
+    || tokens.some(token => typeof token !== 'string' || !/^v1:[0-9a-f-]{36}$/.test(token))) {
+    throw new Error('Work scope change state is unavailable.');
+  }
+  return tokens;
+}
+
+function readAuthorityScope(snapshot: StoredTaskSession | null): string {
+  return snapshot ? JSON.stringify([
+    snapshot.principalFingerprint, snapshot.workspace || '', snapshot.status, snapshot.plan?.revision,
+    snapshot.plan?.steps?.length, snapshot.completionKnown, snapshot.cancellationRequestedAt,
+    snapshot.endedAt, snapshot.completedAt, snapshot.cancelledAt
+  ]) : '';
+}
+
+function reserveTaskHistoryReadChange(config: TaskHistoryConfig, id: string, clearRevision: string,
+  expected: { principalFingerprint: string; workspace: string } | null): WorkReadChange {
+  migrateLegacyTaskHistory(config);
+  const token = `v1:${randomUUID()}`;
+  const reserved = withStateDatabase(config, db => {
+    installTaskHistoryReadFences(db);
+    const fence = taskHistoryWriteFence(db, id);
+    const row = db.prepare('SELECT payload FROM task_history WHERE id=?').get(id);
+    const session = row ? parseStoredSession(row.payload) : null;
+    if (fence.clearRevision !== clearRevision || (row && !session)
+      || (expected ? !session || session.id !== id || session.principalFingerprint !== expected.principalFingerprint
+        || (session.workspace || '') !== expected.workspace : session !== null)) {
+      throw new Error('Work history changed before the scope transition was admitted.');
+    }
+    const tokens = pendingReadAuthorityTokens(db, id);
+    if (tokens.length >= 64) throw new Error('Work scope change queue is full.');
+    setStateMeta(db, READ_PENDING_PREFIX + id, JSON.stringify([...tokens, token]));
+    const payload = typeof row?.payload === 'string' ? row.payload : null;
+    return Object.freeze({ id, token, fence, previousScope: readAuthorityScope(session),
+      // A new Begin or already-attested Work must settle with its own seal.
+      // A pre-existing unsealed Work remains usable by its legacy owner.
+      requiresReadAuthority: fence.stamp === null || (payload !== null
+        && taskHistoryReadAuthorityMatches(db, id, fence.stamp, payload)),
+      previousPayloadSha256: payload === null ? null : createHash('sha256').update(payload, 'utf8').digest('hex')
+    });
+  }, { transaction: true });
+  if (!reserved) throw new Error('Work scope change could not be reserved.');
+  return reserved;
+}
+
+function settleTaskHistoryReadChange(config: TaskHistoryConfig, change: WorkReadChange,
+  matches: ((session: StoredTaskSession) => boolean) | 'unchanged'): void {
+  withStateDatabase(config, db => {
+    const tokens = pendingReadAuthorityTokens(db, change.id);
+    if (taskHistoryClearRevision(db) !== change.fence.clearRevision || !tokens.includes(change.token)) {
+      throw new Error('The Work scope change no longer owns its history fence.');
+    }
+    if (matches === 'unchanged') {
+      const row = db.prepare('SELECT payload FROM task_history WHERE id=?').get(change.id);
+      if ((row && change.previousScope === '') || (!row && change.previousScope !== '')
+        || readAuthorityScope(row ? parseStoredSession(row.payload) : null) !== change.previousScope) {
+        throw new Error('The rejected operation could not prove unchanged Work scope.');
+      }
+    } else {
+      const committed = readSettledTaskHistoryRow(db, change.id);
+      const before = change.fence.stamp;
+      // This acknowledges only the existing Work writer's ordinary result.
+      // It never supplies authority to the canonical Read/CAS routes, which
+      // independently require the exact seal and an unrevoked epoch.
+      if (!committed || (before !== null && (committed.stamp < before
+        || (committed.stamp === before && createHash('sha256').update(committed.payload, 'utf8').digest('hex') !== change.previousPayloadSha256)))
+        || (change.requiresReadAuthority && !taskHistoryReadAuthorityMatches(db, change.id, committed.stamp, committed.payload))
+        || !matches(committed.session)) throw new Error('The accepted Work scope was not committed.');
+    }
+    const remaining = tokens.filter(token => token !== change.token);
+    if (remaining.length) setStateMeta(db, READ_PENDING_PREFIX + change.id, JSON.stringify(remaining));
+    else db.prepare('DELETE FROM state_meta WHERE key=?').run(READ_PENDING_PREFIX + change.id);
+  }, { transaction: true });
+}
+
+type InstalledReadWorkScopeIntent = Readonly<{
+  workId: string;
+  principalFingerprint: string;
+  clearRevision: number;
+  updatedAtMs: number;
+  payloadSha256: string;
+  previousWorkspace: string | null;
+  targetAlias: string;
+  taskProgress?: Readonly<{ id: string; status: string; detail?: string }>;
+}>;
+type InstalledReadWorkScopeAck = Readonly<{
+  clearRevision: number;
+  updatedAtMs: number;
+  payloadSha256: string;
+  planRevision: number;
+}>;
+
+function installedReadScopeConflict(): Error {
+  return Object.assign(new Error('The admitted Work scope changed before settlement.'), {
+    code: WRITE_CONFLICT, retryable: false
+  });
+}
+
+// Work owns this effect, not the Read implementation. The caller supplies
+// only an intent from the pinned canonical Rust action, after draining the
+// actual per-Work writer. Neither this code nor the receipt selects a file.
+function commitInstalledReadWorkScopeTransaction(
+  config: TaskHistoryConfig, intent: InstalledReadWorkScopeIntent,
+  prepareWorkOwnerCommit: (db: DatabaseSync, previous: StoredTaskSession, next: StoredTaskSession) => void
+): InstalledReadWorkScopeAck {
+  const { workId, principalFingerprint, clearRevision, updatedAtMs, payloadSha256,
+    previousWorkspace, targetAlias, taskProgress } = intent;
+  if (typeof workId !== 'string' || !workId || workId.length > 200 || [...workId].some(ch => ch < ' ' || ch === String.fromCharCode(127))
+    || !/^[A-Za-z0-9_-]{43}$/u.test(principalFingerprint)
+    || !Number.isSafeInteger(clearRevision) || clearRevision < 0
+    || !Number.isSafeInteger(updatedAtMs) || updatedAtMs < 0
+    || !/^[0-9a-f]{64}$/u.test(payloadSha256) || typeof targetAlias !== 'string' || targetAlias === '@filesystem'
+    // Empty target is the native direct route's plan-only effect: confirm
+    // the original Work really was unbound and never admit a fake project.
+    || (!targetAlias && (previousWorkspace !== null || !taskProgress))
+    || (previousWorkspace !== null && (previousWorkspace !== targetAlias || !taskProgress))) {
+    throw installedReadScopeConflict();
+  }
+  if (taskProgress && (Object.keys(taskProgress).some(key => !['id', 'status', 'detail'].includes(key))
+    || typeof taskProgress.id !== 'string' || !taskProgress.id.trim() || [...taskProgress.id].length > 80
+    || !['pending', 'in_progress', 'completed', 'blocked', 'skipped'].includes(taskProgress.status)
+    || (taskProgress.detail !== undefined && (typeof taskProgress.detail !== 'string'
+      || [...taskProgress.detail].length > 500)))) {
+    throw installedReadScopeConflict();
+  }
+
+  return withStateDatabase(config, db => {
+    const observed = taskHistoryWriteFence(db, workId);
+    const expected = { clearRevision: String(clearRevision), stamp: updatedAtMs };
+    assertTaskHistoryWriteFence(observed, expected);
+    const raw = db.prepare('SELECT payload FROM task_history WHERE id=?').get(workId)?.payload;
+    const previous = readFencedTaskHistoryAuthority(db, workId);
+    if (stateMetaValue(db, 'task_history_read_settlement_v1', '') !== '1'
+      || pendingReadAuthorityTokens(db, workId).length || typeof raw !== 'string'
+      || createHash('sha256').update(raw, 'utf8').digest('hex') !== payloadSha256
+      || !previous || previous.principalFingerprint !== principalFingerprint
+      || (previous.workspace || null) !== previousWorkspace || isTerminalTaskStatus(previous.status)
+      || previous.cancellationRequestedAt || previous.endedAt || previous.completedAt || previous.cancelledAt) {
+      throw installedReadScopeConflict();
+    }
+
+    const plan = taskProgress ? deriveTaskProgressPatch(previous.plan, taskProgress)?.plan : previous.plan;
+    if (taskProgress && !plan) throw installedReadScopeConflict();
+    const canonical = normalizeStoredSession({ ...previous, workspace: targetAlias, ...(plan ? { plan } : {}) },
+      { forWrite: true });
+    if (!canonical || canonical.principalFingerprint !== principalFingerprint || canonical.workspace !== targetAlias) {
+      throw installedReadScopeConflict();
+    }
+    prepareWorkOwnerCommit(db, previous, canonical);
+
+    // A no-op on an already bound project retains its exact existing row
+    // version; it must not rewrite audit/counters merely to acknowledge.
+    const receipt = (previousWorkspace ?? '') === targetAlias && JSON.stringify(previous.plan) === JSON.stringify(canonical.plan)
+      ? { stamp:updatedAtMs, clearRevision:String(clearRevision) }
+      : upsertTaskHistorySession(db, canonical, undefined, expected);
+    const committed = readFencedTaskHistoryAuthority(db, workId);
+    const persisted = db.prepare('SELECT payload FROM task_history WHERE id=?').get(workId)?.payload;
+    if (!committed || committed.workspace !== targetAlias || typeof persisted !== 'string'
+      || JSON.stringify(committed.plan) !== JSON.stringify(canonical.plan)) throw installedReadScopeConflict();
+    const ack = Object.freeze({ clearRevision:Number(receipt.clearRevision), updatedAtMs:receipt.stamp,
+      payloadSha256:createHash('sha256').update(persisted, 'utf8').digest('hex'),
+      planRevision:Number(committed.plan?.revision || 0) });
+    return ack;
+  }, { transaction:true, timeoutMs:250 });
+}
+
+function removeSession(directory: string, id: unknown, fence?: TaskHistoryWriteFence): void {
   const config = configForDirectory(directory);
   migrateLegacyTaskHistory(config);
   withStateDatabase(config, (db: DatabaseSync) => {
-    db.prepare('DELETE FROM task_history WHERE id=?').run(String(id || ''));
+    const taskId = String(id || '');
+    if (fence) assertTaskHistoryWriteFence(taskHistoryWriteFence(db, taskId), fence);
+    db.prepare('DELETE FROM task_history WHERE id=?').run(taskId);
   }, { transaction: true });
 }
 
@@ -410,6 +643,7 @@ function removeWorkspaceSessions(config: TaskHistoryConfig = {}, workspaceValue:
   if (!workspace) return [];
   migrateLegacyTaskHistory(config);
   return withStateDatabase(config, (db: DatabaseSync) => {
+    advanceTaskHistoryClearRevision(db);
     const rows = db.prepare('SELECT id FROM task_history_summaries WHERE workspace=?').all(workspace) as unknown as Array<{ id: string }>;
     const removed: string[] = [];
     const remove = db.prepare('DELETE FROM task_history WHERE id=?');
@@ -445,24 +679,29 @@ function normalizeStoredSession(session: unknown, { forWrite = false }: { forWri
   } as StoredTaskSession;
 }
 
-function writeSession(directory: string, session: StoredTaskSession | Record<string, any>): void {
+function writeSession(directory: string, session: StoredTaskSession | Record<string, any>, fence?: TaskHistoryWriteFence): TaskHistoryWriteReceipt | undefined {
   if (!session?.id) return;
   const sanitized = normalizeStoredSession(session, { forWrite: true });
   if (!sanitized) throw new Error('Task history writes require a current session record.');
   const config = configForDirectory(directory);
   migrateLegacyTaskHistory(config);
   const started = Date.now();
-  const result = withStateDatabase(config, (db: DatabaseSync) => upsertTaskHistorySession(db, sanitized), { transaction: true });
+  const result = withStateDatabase(config, (db: DatabaseSync) => upsertTaskHistorySession(db, sanitized, undefined, fence), { transaction: true });
   recordStorageWrite(Number(result?.bytes || 0), Date.now() - started);
+  return result;
 }
 
-async function writeSessionAsync(directory: string, session: StoredTaskSession | Record<string, any>): Promise<void> {
+async function writeSessionAsync(
+  directory: string,
+  session: StoredTaskSession | Record<string, any>,
+  fence?: TaskHistoryWriteFence
+): Promise<TaskHistoryWriteReceipt | undefined> {
   if (!session?.id) return;
   const sanitized = normalizeStoredSession(session, { forWrite: true });
   if (!sanitized) throw new Error('Task history writes require a current session record.');
   const config = configForDirectory(directory);
   migrateLegacyTaskHistory(config);
-  await enqueueWorkerWrite(config, sanitized);
+  return enqueueWorkerRequest(config, { action: 'write', session: sanitized, fence });
 }
 
 function pruneSessions(directory: string, options: TaskHistoryRetentionOptions = {}): void {
@@ -519,8 +758,8 @@ function taskHistoryStorageBytes(db: DatabaseSync): number {
   return Math.max(0, Number(usage?.bytes || 0));
 }
 
-function pruneSessionsAsync(directory: string): Promise<void> {
-  return enqueueWorkerRequest(configForDirectory(directory), { action: 'prune', directory });
+async function pruneSessionsAsync(directory: string): Promise<void> {
+  await enqueueWorkerRequest(configForDirectory(directory), { action: 'prune', directory });
 }
 
 function retireObsoleteTaskIntegrity(db: DatabaseSync, prunedTaskIds: string[]): void {
@@ -572,10 +811,18 @@ function terminalIntegrityPayload(value: unknown): boolean {
   }
 }
 
-function clearTaskHistory(config: TaskHistoryConfig = {}): void {
+function clearTaskHistory(config: TaskHistoryConfig = {}): string {
   migrateLegacyTaskHistory(config);
-  withStateDatabase(config, (db: DatabaseSync) => db.exec('DELETE FROM task_history'), { transaction: true });
+  const revision = withStateDatabase(config, db => {
+    advanceTaskHistoryClearRevision(db);
+    db.exec('DELETE FROM task_history');
+    // A just-created Work can hold an intent before it has a row to delete.
+    db.prepare('DELETE FROM state_meta WHERE key GLOB ?').run(READ_PENDING_PREFIX + '*');
+    return taskHistoryClearRevision(db);
+  }, { transaction: true });
   removeLegacyHistoryFiles(config);
+  if (revision === undefined) throw new Error('Task history clear revision is unavailable.');
+  return revision;
 }
 
 function parseStoredSession(payload: unknown): StoredTaskSession | null {
@@ -700,11 +947,10 @@ function resetTaskHistoryStorageMetrics(): void {
   storageMetrics = { writes: 0, bytes: 0, durationMs: 0 };
 }
 
-function enqueueWorkerWrite(config: TaskHistoryConfig, session: StoredTaskSession): Promise<void> {
-  return enqueueWorkerRequest(config, { action: 'write', session });
-}
-
-function enqueueWorkerRequest(config: TaskHistoryConfig, payload: Record<string, unknown>): Promise<void> {
+function enqueueWorkerRequest(
+  config: TaskHistoryConfig,
+  payload: Record<string, unknown>
+): Promise<TaskHistoryWriteReceipt | undefined> {
   const worker = ensureWriteWorker();
   const id = ++writeRequestSequence;
   worker.ref();
@@ -735,7 +981,9 @@ function settleWorkerWrite(worker: Worker, message: Record<string, any>): void {
   pendingWriteRequests.delete(id);
   if (message.ok === true) {
     if (message.action !== 'prune') recordStorageWrite(Number(message.bytes || 0), Number(message.durationMs || 0));
-    pending.resolve();
+    pending.resolve(message.action === 'write' ? {
+      bytes: Number(message.bytes), stamp: Number(message.stamp), clearRevision: String(message.clearRevision)
+    } : undefined);
   } else {
     const error = new Error(String(message.error?.message || 'Task history write failed.')) as Error & { code?: string };
     if (message.error?.code) error.code = String(message.error.code);
@@ -776,9 +1024,15 @@ export {
   listSessions,
   pruneSessions,
   pruneSessionsAsync,
+  observeTaskHistoryClearRevision,
+  commitInstalledReadWorkScopeTransaction,
+  readCommittedTaskHistoryAuthority,
   readSession,
+  readSessionForWrite,
   removeSession,
   removeWorkspaceSessions,
+  reserveTaskHistoryReadChange,
+  settleTaskHistoryReadChange,
   resetTaskHistoryCaches,
   resetTaskHistoryStorageMetrics,
   taskHistoryStorageMetricsSnapshot,
@@ -786,4 +1040,5 @@ export {
   writeSessionAsync
 };
 
-export type { EventPageCursor, SessionPageCursor, StoredTaskSession, TaskHistoryConfig };
+export type { EventPageCursor, SessionPageCursor, StoredTaskSession, TaskHistoryConfig,
+  InstalledReadWorkScopeIntent, InstalledReadWorkScopeAck };

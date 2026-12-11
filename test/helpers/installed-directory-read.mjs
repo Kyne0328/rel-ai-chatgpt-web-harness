@@ -6,7 +6,7 @@ import path from 'node:path';
 import { withInstalledReadFixture } from './installed-stdio-read-fixture.mjs';
 
 export async function checkInstalledDirectoryRead(options) {
-  return withInstalledReadFixture(options, 'directory', async ({workspace, project, open}) => {
+  return withInstalledReadFixture(options, 'directory', async ({workspace, project, open, canonicalSelected}) => {
     // Set a normal workspace exclusion before this fixture's first server starts.
     const configPath = path.join(path.dirname(project), 'config.json');
     const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
@@ -61,8 +61,9 @@ export async function checkInstalledDirectoryRead(options) {
     assert.equal(mixed.truncated,undefined);
     assert.equal(fs.readlinkSync(path.join(project,'docs','alias.link')), 'alpha.txt');
     for (const [file,value] of files) assert.deepEqual(fs.readFileSync(path.join(project,file)), Buffer.from(value));
-    assert.deepEqual(dispatches, [[true],[true],[true],[]], 'exact installed helper must own each admitted directory read but not mixed reads');
-    return {verifiedHelperDispatches:3, selectedIgnoreAndConfiguredExcludes:true, nestedOrder:true,
-      knownTextAndUnknownBinary:true, symlinkAndSensitiveLabelSkipped:true, exactAndEarlyTruncation:true, mixedLegacy:true};
+    assert.deepEqual(dispatches, canonicalSelected ? Array(4).fill([true]) : [[true],[true],[true],[]],
+      'the selected installed owner must handle mixed directory and file requests too');
+    return {verifiedHelperDispatches:canonicalSelected ? 4 : 3, selectedIgnoreAndConfiguredExcludes:true, nestedOrder:true,
+      knownTextAndUnknownBinary:true, symlinkAndSensitiveLabelSkipped:true, exactAndEarlyTruncation:true, mixedSelectionPreserved:true};
   });
 }

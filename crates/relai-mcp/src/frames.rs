@@ -51,7 +51,7 @@ fn serve_stdio_frames(
     Ok(())
 }
 
-fn write_stdio_reply(
+pub(crate) fn write_stdio_reply(
     output: &mut impl Write,
     reply: &Value,
     ordinary: bool,
@@ -71,7 +71,7 @@ fn write_stdio_reply(
     Ok(true)
 }
 
-fn read_stdio_frame(
+pub(crate) fn read_stdio_frame(
     input: &mut impl BufRead,
     frame: &mut Vec<u8>,
     require_delimiter: bool,

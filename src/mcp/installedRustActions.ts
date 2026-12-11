@@ -1,0 +1,412 @@
+import { spawn } from 'node:child_process';
+import { INSTALLED_READ_OWNER } from './installedReadOwnership.js';
+import { writeSync } from 'node:fs';
+import type { DatabaseSync } from 'node:sqlite';
+import { createInstalledActionLifecycle } from '../tools/execution.js';
+import { OPERATION_IDS as OP } from '../tools/operationIds.js';
+import { commitInstalledReadWorkScope, withTaskHistoryPersistenceBarrier } from '../taskHistoryStore.ts';
+import { openStateDatabase, retryStateDatabaseBusy } from '../stateDatabase.ts';
+import { acquireWorkReadLease, assertWorkMutationAllowed, recoverAbandonedWorkReadLease, releaseWorkReadLease } from '../workReadHandoffStorage.ts';
+import { captureWorkReadProcessCustody } from '../workReadProcessCustody.ts';
+import type { InstalledReadWorkScopeIntent } from '../taskHistoryStorage.ts';
+import { openInstalledActionOwner } from '../nativeOrdinaryRead.js';
+import { INSTALLED_ACTION_VERSION, installedActionEnvelope, type InstalledRequest, type InstalledTool, type InstalledTransport } from './installedActionProtocol.ts';
+
+// This is only the release-owned binding table. Never choose an owner based
+// on an argument subset, a helper feature probe, an env flag, or a native
+// error. Source and other product roles remain unselected. Linux npm and DEB
+// packers declare this whole binding only through an explicit build input.
+if (!['unselected', 'linux-x64-npm-rust', 'linux-x64-deb-rust'].includes(INSTALLED_READ_OWNER)) {
+  throw new Error('Invalid installed Read ownership declaration.');
+}
+const INSTALL_OWNERS: ReadonlySet<InstalledTool> = new Set<InstalledTool>(
+  ['linux-x64-npm-rust', 'linux-x64-deb-rust'].includes(INSTALLED_READ_OWNER) ? ['relai_read'] : []
+);
+// An actual private artifact can be 100 MiB. Bound the encoded envelope,
+// not the raw blob, so a legitimate maximum-size resource is not truncated.
+const JSON_LIMIT = 4 * Math.ceil(100 * 1024 * 1024 / 3) + 16 * 1024;
+const WORK_INTENT_LIMIT = 16 * 1024;
+type Context = { principal?: unknown; signal?: AbortSignal; deadlineAtMs?: number };
+type ReadyScope = Readonly<{
+  workspaceAlias: string;
+  workId: string | null;
+  workPhase: 'independent' | 'active' | 'terminal';
+  clearRevision: number | null;
+}>;
+
+export function isInstalledRustBinding(name: string, args: Record<string, unknown> = {}): name is InstalledTool {
+  if (!INSTALL_OWNERS.has(name as InstalledTool)) return false;
+  if (name === 'relai_changes') {
+    return args.action === 'replay' || (!Object.hasOwn(args, 'action') && Object.hasOwn(args, 'checkpointId'));
+  }
+  return true;
+}
+
+const RESOURCE_REFUSALS = Object.freeze({
+  ARTIFACT_RESOURCE_UNAVAILABLE:'Rel.AI artifact resource is unavailable.',
+  ARTIFACT_RESOURCE_EXPIRED:'Rel.AI artifact resource has expired.',
+  ARTIFACT_RESOURCE_STALE:'Rel.AI artifact changed after the resource link was created. Request a fresh relai_read asResource link.'
+});
+function refusal(code = 'NATIVE_ACTION_UNAVAILABLE', method?: InstalledRequest['method']): Error {
+  const resourceMessage = method === 'resources/read' && Object.hasOwn(RESOURCE_REFUSALS,code)
+    ? RESOURCE_REFUSALS[code as keyof typeof RESOURCE_REFUSALS] : undefined;
+  return Object.assign(new Error(resourceMessage ?? (code === 'AUTHORIZATION_DENIED'
+    ? 'The installed native action did not authorize this request.'
+    : 'The installed native action could not complete this request.')), { code, retryable: false });
+}
+
+const OWNER_ENV = ['HOME', 'REL_AI_MCP_CONFIG', 'REL_AI_MCP_STATE_DIR', 'REL_AI_REQUEST_STATE_KEY'] as const;
+const startupDebug = Boolean(process.env.NODE_DEBUG);
+function profileEnvironment(): NodeJS.ProcessEnv {
+  // Node's spawn debugger can print envPairs. A real configured signing key
+  // must not be logged, or replaced with a different on-disk key.
+  if (process.env.REL_AI_REQUEST_STATE_KEY && (startupDebug || process.env.NODE_DEBUG)) throw refusal();
+  // These are the same owner-selected process startup values, never fields
+  // from a tool, resource URI, authorization header, or renderer operation.
+  return Object.fromEntries(OWNER_ENV.flatMap(key => process.env[key] === undefined ? [] : [[key, process.env[key]]]));
+}
+
+function object(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
+// Only a reply from the pinned child carries a Work intent. Confirm that it
+// addresses the same server principal and input-selected Work, but never
+// choose the workspace, plan or files for the native action here.
+function workIntent(
+  request: InstalledRequest, principalFingerprint: string, value: unknown
+): InstalledReadWorkScopeIntent {
+  if (request.method !== 'tools/call' || request.tool !== 'relai_read'
+    || !object(value) || typeof request.arguments.work_id !== 'string'
+    || value.workId !== request.arguments.work_id.trim() || value.principalFingerprint !== principalFingerprint
+    || ['workId', 'principalFingerprint', 'clearRevision', 'updatedAtMs', 'payloadSha256',
+      'previousWorkspace', 'targetAlias'].some(field => !Object.hasOwn(value, field))
+    || Object.keys(value).some(field => !['workId', 'principalFingerprint', 'clearRevision', 'updatedAtMs', 'payloadSha256',
+      'previousWorkspace', 'targetAlias', 'taskProgress'].includes(field))
+    || (value.taskProgress !== undefined && !object(value.taskProgress))) {
+    throw refusal('NATIVE_WORK_SETTLEMENT_UNAVAILABLE');
+  }
+  return value as unknown as InstalledReadWorkScopeIntent;
+}
+
+function preEffectRefusal(value: Record<string, unknown>): boolean {
+  return Object.keys(value).length === 3 && value.ok === false
+    && typeof value.errorCode === 'string' && /^[A-Z0-9_]{1,80}$/.test(value.errorCode)
+    && typeof value.error === 'string' && value.error.length > 0 && Buffer.byteLength(value.error) <= 3000;
+}
+
+function readyScope(request: InstalledRequest, value: unknown): ReadyScope {
+  if (request.method !== 'tools/call' || !object(value) || Object.keys(value).length !== 4
+    || typeof value.workspaceAlias !== 'string' || !value.workspaceAlias) throw refusal();
+  const workId = typeof request.arguments.work_id === 'string' ? request.arguments.work_id.trim() : '';
+  if (value.workPhase === 'independent' && value.workId === null && value.clearRevision === null && !workId) {
+    return value as unknown as ReadyScope;
+  }
+  if ((value.workPhase === 'active' || value.workPhase === 'terminal')
+    && value.workId === workId && workId && Number.isSafeInteger(value.clearRevision)
+    && Number(value.clearRevision) >= 0) {
+    return value as unknown as ReadyScope;
+  }
+  throw refusal('NATIVE_WORK_SETTLEMENT_UNAVAILABLE');
+}
+
+type NativeReadDispatch = Readonly<{
+  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default';
+}>;
+
+function readDispatchReceipt(value: unknown, request: InstalledRequest, role: InstalledTransport): NativeReadDispatch {
+  const transport = role === 'stdio' ? 'stdio' : role === 'authenticated-http' ? 'streamable-http' : null;
+  if (!transport || (request.method === 'tools/call' && request.tool !== 'relai_read')
+    || !object(value) || Object.keys(value).length !== 3 || value.method !== request.method
+    || value.transport !== transport || value.routedBinding !== 'relai_read:default') throw refusal();
+  return { method:request.method, transport, routedBinding:'relai_read:default' };
+}
+
+export function invokeInstalledDefaultAction(config: Record<string, unknown>, request: InstalledRequest, context: Context) {
+  // An observer cannot turn on a binding or ask the host to label a private
+  // fixture as production. Both actual public ingress paths use this table.
+  const selected = request.method === 'tools/call'
+    ? isInstalledRustBinding(request.tool, request.arguments) : isInstalledRustBinding('relai_read');
+  if (!selected) throw refusal('NATIVE_ACTION_OWNER_UNAVAILABLE');
+  const traceDispatch = process.env.REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH === '1'
+    && (request.method === 'resources/read' || request.tool === 'relai_read');
+  return invokeInstalledAction(config, request, context, traceDispatch);
+}
+
+export function invokeInstalledRustAction(config: Record<string, unknown>, request: InstalledRequest, context: Context) {
+  return invokeInstalledAction(config, request, context, false);
+}
+
+async function invokeInstalledAction(
+  config: Record<string, unknown>, request: InstalledRequest, context: Context, traceDispatch: boolean
+): Promise<Record<string, unknown>> {
+  const started = Date.now();
+  const frame = installedActionEnvelope(context.principal, request, traceDispatch);
+  if (!frame) throw refusal('AUTHORIZATION_DENIED');
+  const { requestId, principalFingerprint, role } = frame;
+  if (process.platform !== 'linux' || process.arch !== 'x64') throw refusal();
+  const binary = await openInstalledActionOwner(config).catch(() => { throw refusal(); });
+  try {
+    context.signal?.throwIfAborted();
+    const timeout = context.deadlineAtMs && context.deadlineAtMs > 0
+      ? Math.min(60_000, context.deadlineAtMs - Date.now()) : 60_000;
+    if (timeout <= 0) throw refusal('TIMEOUT');
+    const deadlineAtMs = Date.now() + timeout;
+    const lifecycle = request.method === 'tools/call' ? createInstalledActionLifecycle({
+      config, name:request.tool,
+      executionName:request.tool === 'relai_changes' ? OP.CHANGES_REPLAY : request.tool === 'relai_read' ? OP.READ : request.tool,
+      context, started, deadlineAtMs
+    }) : null;
+    const witnessed: { receipt: NativeReadDispatch | null } = { receipt:null };
+    const reply = await new Promise<Record<string, unknown>>((resolve, reject) => {
+      // Execute the descriptor verified at startup and hashed for this
+      // invocation. There is no PATH lookup, shell, or fallback child.
+      const child = spawn(`/proc/${process.pid}/fd/${binary.fd}`, ['--installed-mcp-action', role], {
+        env: profileEnvironment(), shell: false, stdio: ['pipe', 'pipe', 'ignore'],
+        signal: context.signal, timeout, killSignal: 'SIGKILL'
+      });
+      let closed = false;
+      const childClosed = new Promise<void>(done => {
+        child.once('close', () => {
+          closed = true;
+          done();
+        });
+      });
+      let size = 0;
+      let chunks: Buffer[] = [];
+      let final: Record<string, unknown> | null = null;
+      let writingWork = false;
+      let ownerOperationPending = false;
+      let seenIntent = false;
+      let seenReady = false;
+      let runAdmitted = false;
+      let running = false;
+      let resolveEffect: ((value: Record<string, unknown>) => void) | undefined;
+      let rejectEffect: ((error: Error) => void) | undefined;
+      const channelEnd = new AbortController();
+      const signal = context.signal ? AbortSignal.any([context.signal, channelEnd.signal]) : channelEnd.signal;
+      const stopChild = (error: Error) => {
+        if (channelEnd.signal.aborted) return false;
+        channelEnd.abort(error);
+        child.kill('SIGKILL');
+        return true;
+      };
+      const fail = (error: Error) => {
+        if (!stopChild(error)) return;
+        if (ownerOperationPending) {
+          // Preflight, settlement, the queue and the live effect share one
+          // terminal chain. In particular, Ready alone does not mean the
+          // effect promise exists yet. Let that chain unwind before reply.
+          rejectEffect?.(error);
+          return;
+        }
+        reject(lifecycle ? lifecycle.markFailure(error) : error);
+      };
+      const rejectOwnerOperation = async (error: unknown) => {
+        const failure = error instanceof Error ? error : refusal();
+        stopChild(failure);
+        await childClosed;
+        reject(lifecycle ? lifecycle.markFailure(failure) : failure);
+      };
+      const checkOpen = () => {
+        signal.throwIfAborted();
+        if (closed) throw refusal();
+        if (Date.now() >= deadlineAtMs) throw refusal('TIMEOUT');
+      };
+      const recoverScopedWork = async (workId: string) => {
+        checkOpen();
+        await retryStateDatabaseBusy(async () => {
+          checkOpen();
+          const db = openStateDatabase(config);
+          if (!db) throw refusal('TASK_HISTORY_UNAVAILABLE');
+          try {
+            await recoverAbandonedWorkReadLease(db, workId);
+            checkOpen();
+            // Refuse a retained/live/unknown claim before the ordinary
+            // lifecycle accepts an in-memory change. Its actual pending
+            // reservation still performs the same guard atomically.
+            db.exec('BEGIN IMMEDIATE');
+            try {
+              assertWorkMutationAllowed(db, workId);
+              db.exec('COMMIT');
+            } catch (error) {
+              if (db.isTransaction) db.exec('ROLLBACK');
+              throw error;
+            }
+          } finally { db.close(); }
+        }, {signal, deadlineAtMs});
+        checkOpen();
+      };
+      function finishFrame() {
+        const sizeOfFrame = size;
+        const value: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, size)));
+        size = 0;
+        chunks = [];
+        if (!object(value) || value.version !== INSTALLED_ACTION_VERSION || value.requestId !== requestId) throw refusal();
+        if (value.ok === false && Object.hasOwn(value, 'workScopeIntent')) {
+          if (writingWork || seenIntent || seenReady || sizeOfFrame > WORK_INTENT_LIMIT || Object.keys(value).length !== 4) {
+            throw refusal('NATIVE_WORK_SETTLEMENT_UNAVAILABLE');
+          }
+          const intent = workIntent(request, principalFingerprint, value.workScopeIntent);
+          seenIntent = writingWork = ownerOperationPending = true;
+          void (async () => {
+            // First-bind/inline settlement is a Work mutation, so recover
+            // only this already-authorized Work before invoking its writer.
+            await recoverScopedWork(intent.workId);
+            const ack = await commitInstalledReadWorkScope(config, intent, { signal, deadlineAtMs });
+            checkOpen();
+            writingWork = ownerOperationPending = false;
+            child.stdin.write(JSON.stringify({ version: INSTALLED_ACTION_VERSION, requestId, workScopeAck: ack }) + '\n');
+          })().catch(() => rejectOwnerOperation(refusal('NATIVE_WORK_SETTLEMENT_UNAVAILABLE')));
+          return;
+        }
+        if (writingWork) throw refusal();
+        if (Object.hasOwn(value, 'ready')) {
+          if (!lifecycle || seenReady || Object.keys(value).length !== 3 || sizeOfFrame > WORK_INTENT_LIMIT) {
+            throw refusal();
+          }
+          const scope = readyScope(request, value.ready);
+          seenReady = ownerOperationPending = true;
+          void (async () => {
+            checkOpen();
+            const workId = request.method === 'tools/call' && request.tool === 'relai_read' ? scope.workId : null;
+            if (workId) await recoverScopedWork(workId);
+            checkOpen();
+            // Capture the actual pinned child only after its matched Ready,
+            // before scheduling can write Work and before any Go is sent.
+            if (workId && child.pid === undefined) throw refusal('TASK_HISTORY_HANDOFF_UNAVAILABLE');
+            const custody = workId ? await captureWorkReadProcessCustody(child.pid!, requestId) : null;
+            checkOpen();
+            return lifecycle.schedule(scope, async (effectSignal?: AbortSignal) => {
+              effectSignal?.throwIfAborted();
+              let lease: DatabaseSync | null = null;
+              const result = new Promise<Record<string, unknown>>((done, stop) => {
+                resolveEffect = done;
+                rejectEffect = stop;
+              });
+              // The child can fail while acquisition waits. Observe rejection now
+              // and await the same original result after the Go write.
+              void result.catch(() => {});
+              const abort = () => fail(refusal('NATIVE_ACTION_CANCELLED'));
+              effectSignal?.addEventListener('abort', abort, {once:true});
+              try {
+                if (scope.workId && request.method === 'tools/call' && request.tool === 'relai_read') {
+                  const workId = scope.workId;
+                  const claimOptions = {signal:effectSignal ?? signal,deadlineAtMs};
+                  lease = await retryStateDatabaseBusy(() => withTaskHistoryPersistenceBarrier(
+                    config, workId, () => {
+                      checkOpen();
+                      effectSignal?.throwIfAborted();
+                      const db = openStateDatabase(config);
+                      if (!db) throw refusal('TASK_HISTORY_UNAVAILABLE');
+                      try {
+                        if (!acquireWorkReadLease(db, workId, requestId, custody)) {
+                          throw refusal('TASK_HISTORY_READ_IN_PROGRESS');
+                        }
+                        return db;
+                      } catch (error) {
+                        db.close();
+                        throw error;
+                      }
+                    }, claimOptions
+                  ), claimOptions);
+                }
+                checkOpen();
+                effectSignal?.throwIfAborted();
+                runAdmitted = true;
+                child.stdin.end(JSON.stringify({version:INSTALLED_ACTION_VERSION,requestId,runAdmitted:true}) + '\n');
+                return await result;
+              } catch (error) {
+                stopChild(error instanceof Error ? error : refusal());
+                throw error;
+              } finally {
+                effectSignal?.removeEventListener('abort', abort);
+                // The lease covers the actual process lifetime, including
+                // abort/kill and any final native postcondition. Do not retain
+                // a SQLite transaction through a subprocess effect.
+                await childClosed;
+                if (lease && scope.workId) {
+                  const db = lease;
+                  const workId = scope.workId;
+                  try {
+                    // A canceled/expired request still has to release its own
+                    // lease before generic Work activity/audit can write.
+                    const released = await retryStateDatabaseBusy(() => releaseWorkReadLease(db, workId, requestId));
+                    if (!released) throw refusal('TASK_HISTORY_HANDOFF_UNAVAILABLE');
+                  } finally {
+                    db.close();
+                  }
+                }
+              }
+            }, signal);
+          })().then(resolve, rejectOwnerOperation);
+          return;
+        }
+        if (Object.hasOwn(value, 'running')) {
+          if (!lifecycle || !runAdmitted || running || Object.keys(value).length !== 3 || value.running !== true) throw refusal();
+          running = true;
+          lifecycle.markRunning();
+          return;
+        }
+        if (Object.hasOwn(value, 'dispatchReceipt')) {
+          if (!traceDispatch || witnessed.receipt || Object.keys(value).length !== 3 || sizeOfFrame > 512
+            || (lifecycle && !running)) throw refusal();
+          witnessed.receipt = readDispatchReceipt(value.dispatchReceipt, request, role);
+          return;
+        }
+        final = value;
+        if (!child.stdin.writableEnded) child.stdin.end();
+      }
+      child.once('error', () => fail(refusal()));
+      child.stdin.once('error', () => fail(refusal()));
+      child.stdout.on('data', (chunk: Buffer) => {
+        try {
+          for (let start = 0; start < chunk.length;) {
+            if (final || writingWork) throw refusal();
+            const newline = chunk.indexOf(10, start);
+            const end = newline < 0 ? chunk.length : newline;
+            const part = chunk.subarray(start, end);
+            size += part.length;
+            if (size > JSON_LIMIT) throw refusal();
+            chunks.push(part);
+            if (newline < 0) return;
+            finishFrame();
+            start = newline + 1;
+          }
+        } catch { fail(refusal()); }
+      });
+      child.once('close', status => {
+        if (status !== 0 || size !== 0 || !final || Object.keys(final).length !== 4) {
+          fail(refusal()); return;
+        }
+        if (final.ok === false && typeof final.errorCode === 'string' && /^[A-Z0-9_]{1,80}$/.test(final.errorCode)) {
+          fail(refusal(final.errorCode,request.method)); return;
+        }
+        if (final.ok !== true || !object(final.value)) { fail(refusal()); return; }
+        if (lifecycle) {
+          if (!running) {
+            if (!preEffectRefusal(final.value)) { fail(refusal()); return; }
+            if (!seenReady) {
+              resolve(lifecycle.finishRefusal(final.value)); return;
+            }
+          }
+          if (!resolveEffect) { fail(refusal()); return; }
+          resolveEffect(final.value);
+        } else {
+          resolve(final.value);
+        }
+      });
+      child.stdin.write(frame.bytes);
+    });
+    if (witnessed.receipt && (request.method === 'resources/read' || reply.ok === true)) {
+      // Child stderr is still ignored. Forward only the validated fixed
+      // protocol evidence after the same operation's public success, never
+      // request data or hashes asserted by the child or its environment.
+      const productionDispatch = { entrypoint:'installed-production-default', ...witnessed.receipt,
+        handler:'rust', implementationCrate:'relai-mcp', usedLegacyFallback:false, correlation:requestId };
+      try { writeSync(2, 'REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH=' + JSON.stringify({ productionDispatch }) + '\n'); }
+      catch { /* The gate can report missing evidence; the user's result is unchanged. */ }
+    }
+    return reply;
+  } finally { await binary.close(); }
+}

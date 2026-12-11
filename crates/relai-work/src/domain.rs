@@ -274,6 +274,72 @@ fn normalize_steps(input: &Value) -> Result<Vec<Value>> {
     Ok(result)
 }
 
+/// The public flat checklist update accepted by Work and task-scoped Read.
+/// Fields are validated and normalized by the existing Work plan owner.
+pub struct InlineWorkProgress {
+    id: String,
+    status: String,
+    detail: Option<String>,
+}
+
+impl InlineWorkProgress {
+    pub fn parse(value: &Value) -> Result<Self> {
+        let fields = value.as_object().ok_or(Fault::InvalidInput)?;
+        if fields.keys().any(|k| !matches!(k.as_str(), "id" | "status" | "detail")) {
+            return Err(Fault::InvalidInput);
+        }
+        let id = fields.get("id").and_then(Value::as_str).filter(|s| {
+            (1..=80).contains(&s.encode_utf16().count())
+        }).ok_or(Fault::InvalidInput)?;
+        let status = fields.get("status").and_then(Value::as_str).filter(|s| {
+            STATUSES.contains(s)
+        }).ok_or(Fault::InvalidInput)?;
+        let detail = fields.get("detail").map(|v| {
+            let raw = v.as_str().filter(|s| s.encode_utf16().count() <= 500)
+                .ok_or(Fault::InvalidInput)?;
+            Ok(safe_text(raw, 500))
+        }).transpose()?;
+        Ok(Self {
+            id: id.trim_matches(|c: char| c == '\u{feff}' || (c != '\u{0085}' && c.is_whitespace())).into(),
+            status: status.to_owned(),
+            detail,
+        })
+    }
+
+    /// The private Work writer may only persist this known flat patch.
+    pub fn writer_patch(&self) -> Value {
+        let mut patch = json!({"id":self.id,"status":self.status});
+        if let Some(detail) = &self.detail { patch["detail"] = json!(detail); }
+        patch
+    }
+
+    pub fn expected_plan(&self, previous: &Value) -> Result<Value> {
+        let (revision, steps) = self.update(previous)?;
+        Ok(json!({"revision":revision,"steps":steps}))
+    }
+
+    fn update(&self, previous: &Value) -> Result<(u64, Vec<Value>)> {
+        let mut steps = normalize_steps(&previous["steps"])?;
+        let revision = previous["revision"].as_u64().filter(|n| *n <= MAX_REVISION)
+            .ok_or(Fault::InvalidTaskState)?;
+        let step = steps.iter_mut().find(|s| s["id"] == self.id).ok_or(Fault::InvalidInput)?;
+        let original = step.clone();
+        step["status"] = json!(self.status);
+        if let Some(detail) = &self.detail {
+            if detail.is_empty() {
+                step.as_object_mut().ok_or(Fault::Persistence)?.remove("detail");
+            } else {
+                step["detail"] = json!(detail);
+            }
+        }
+        let revision = if *step == original { revision } else {
+            revision.checked_add(1).filter(|n| *n <= MAX_REVISION)
+                .ok_or(Fault::InvalidTaskState)?
+        };
+        Ok((revision, steps))
+    }
+}
+
 fn progress(steps: &[Value]) -> (&'static str, String, Value) {
     let resolved = steps
         .iter()

@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import { fromJsonSchema } from '@modelcontextprotocol/server';
 import { toolArgumentError } from './validationGuidance.js';
 import { recordTransportTiming } from '../transportTiming.ts';
+import { invokeInstalledDefaultAction, isInstalledRustBinding } from '../mcp/installedRustActions.ts';
 
 import { safeLogAudit } from '../audit.js';
 import { createValidationFingerprint } from '../bridge/validationPlan.js';
@@ -13,7 +14,12 @@ import { PRINCIPAL_KIND } from '../mcp/contracts.ts';
 import { assertAuthorizedToolCall, authorizedWorkspaceAliases } from '../mcp/authorizationPolicy.ts';
 import { clearSessionPolicy } from '../policyResolver.js';
 import { readTaskIntegrity, recordTaskIntegrityEvent } from '../taskIntegrity.ts';
-import { bindTaskHistoryActivityPersistence, recordWorkflowEvidence } from '../taskHistoryStore.ts';
+import { isTerminalTaskStatus } from '../taskState.js';
+import { bindTaskHistoryActivityPersistence, recordWorkflowEvidence, withTaskHistoryPersistenceBarrier } from '../taskHistoryStore.ts';
+import { observeTaskHistoryClearRevision, reserveTaskHistoryReadChange, settleTaskHistoryReadChange } from '../taskHistoryStorage.ts';
+import { openStateDatabase, retryStateDatabaseBusy } from '../stateDatabase.ts';
+import { assertWorkMutationAllowed, recoverAbandonedWorkReadLease } from '../workReadHandoffStorage.ts';
+import { openInstalledActionOwner } from '../nativeOrdinaryRead.js';
 import { buildToolActivityDetails } from '../taskObservability.js';
 import { beginConnectorToolCall, getToolActivity, normalizeTaskId, onToolActivity, taskError } from '../toolActivity.js';
 import { serializeConnectorResult } from './connector.js';
@@ -55,6 +61,9 @@ const PUBLIC_INPUT_VALIDATORS = new Map(getToolSchemas().map(definition => [
 // may consume the one effect already selected for this invocation; neither a
 // JSON object nor an identically shaped internal function is an issuer ticket.
 const issuerReadInputs = new WeakMap();
+// These public successes can change ownership facts the native Read gate
+// needs on its next request. They cannot acknowledge a deferred snapshot.
+const READ_RELEVANT_WORK_WRITES = new Set([OP.WORK_BEGIN, OP.WORK_PLAN, OP.WORK_FINISH, OP.WORK_CANCEL]);
 function takeAdmittedReadInput(ticket, kind) {
   const entry = issuerReadInputs.get(ticket);
   if (!entry || entry.kind !== kind) throw new Error('Read authority is unavailable.');
@@ -63,6 +72,12 @@ function takeAdmittedReadInput(ticket, kind) {
 }
 
 async function callTool(name, args = {}, context = {}) {
+  // Compose recursively comes through this same selector. Once a binding
+  // belongs to Rust, even absence of the canonical packaged owner is final.
+  // Do not enter the Node tool gate or inspect paths before this dispatch.
+  if (isInstalledRustBinding(name, args)) {
+    return invokeInstalledDefaultAction(readConfig(), { method: 'tools/call', tool: name, arguments: args }, context);
+  }
   recordTransportTiming('call_tool_entry');
   try {
     const result = await withPerformanceBreakdownIfAbsent(() => callToolObserved(name, args, context));
@@ -93,6 +108,10 @@ async function callToolObserved(name, args = {}, context = {}) {
   let workspaceResolution, knownTask = null;
   let requestTaskContext = null;
   let finishActivity = null;
+  let finishedActivity = false;
+  let workAuthorityChange = null;
+  let workAuthorityEffectStarted = false;
+  let workAuthorityKnownUnchanged = false;
   let activityResult = { ok: true };
   let analyticsFailureCode = '';
   let sessionStart;
@@ -214,16 +233,45 @@ async function callToolObserved(name, args = {}, context = {}) {
         taskOwnerVerified = true;
       }
     }
+    const lifecycleWrite = READ_RELEVANT_WORK_WRITES.has(operationName)
+      || (operationName === OP.VALIDATE_CHECKS && effectiveArgs?.complete === true);
+    const activeKnownTask = knownTask && !isTerminalTaskStatus(knownTask.status);
+    const firstConfiguredWorkspaceBinding = Boolean(activeKnownTask && !knownTask.workspace && workspaceResolution?.alias
+      && context.trackTaskActivity !== false && taskOperationBindsProject(operationName));
+    const inlinePlanWrite = Boolean(activeKnownTask && taskProgressPatch !== null);
+    const preHandlerAuthorityWrite = !lifecycleWrite && (firstConfiguredWorkspaceBinding || inlinePlanWrite);
+    const authorityEpoch = lifecycleWrite || preHandlerAuthorityWrite ? observeTaskHistoryClearRevision(config) : null;
     if (knownTask) {
       // The task record/principal/state was already validated above. Workspace
       // resolution cannot change that record, so validate ownership against the
       // resolved alias without re-reading task history a second time.
       assertTaskWorkspaceOwnership(knownTask, effectiveArgs?.workspace);
       workspaceScopeVerified = true;
+      if (name === 'relai_work' && isInstalledRustBinding('relai_read')) {
+        const resumesStatus = operationName === OP.WORK_STATUS && knownTask.status === 'inactive'
+          && context?.conversationId
+          && String(knownTask.correlation?.conversationId || '') === String(context.conversationId);
+        const observationOnly = taskProgressPatch === null && !resumesStatus
+          && ([OP.WORK_STATUS, OP.WORK_RESULT, OP.WORK_HISTORY].includes(operationName)
+            || (operationName === OP.WORK_FINISH && knownTask.status === 'completed')
+            || (operationName === OP.WORK_CANCEL && knownTask.status === 'cancelled'));
+        await recoverKnownWorkReadClaim(config, requestedTaskId, context, observationOnly);
+      }
+      // Terminal duplicates are observations of already-completed Work. A
+      // real mutation must first revoke the old durable Read receipt before
+      // it can touch integrity, activate a task, or enter the handler.
+      if (authorityEpoch !== null && !(operationName === OP.WORK_FINISH && knownTask.status === 'completed')
+        && !(operationName === OP.WORK_CANCEL && knownTask.status === 'cancelled')) {
+        workAuthorityChange = await withWorkHistorySettlement(config, requestedTaskId, () =>
+          reserveTaskHistoryReadChange(config, requestedTaskId, authorityEpoch, {
+            principalFingerprint: knownTask.principalFingerprint, workspace: knownTask.workspace || ''
+          }), context);
+      }
       let integrity = readOptionalTaskIntegrity(config, requestedTaskId, effectiveArgs?.workspace, optionalIntegrity);
       const requestedWorkspace = String(effectiveArgs?.workspace || '').trim();
       const projectlessTask = !String(knownTask?.workspace || '').trim();
       if (!integrity && projectlessTask && requestedWorkspace && taskOperationBindsProject(operationName)) {
+        workAuthorityEffectStarted = true;
         try {
           await recordTaskIntegrityEvent(config, {
             taskId: requestedTaskId,
@@ -291,6 +339,7 @@ async function callToolObserved(name, args = {}, context = {}) {
       && knownTask?.status === 'inactive'
       && Boolean(context?.conversationId)
       && String(knownTask?.correlation?.conversationId || '') === String(context.conversationId);
+    workAuthorityEffectStarted = true;
     finishActivity = beginConnectorToolCall({
       tool: name,
       internalOperation: operationName,
@@ -321,7 +370,36 @@ async function callToolObserved(name, args = {}, context = {}) {
         ? knownTask?.principalFingerprint
         : principalFingerprint(effectivePrincipal)
     });
-    if (taskProgressPatch) await applyTaskProgressPatch(config, requestedTaskId, taskProgressPatch, finishActivity?.update, context);
+    if (operationName === OP.WORK_BEGIN && !knownTask && finishActivity?.taskId && authorityEpoch !== null) {
+      // The ID is server-minted at creation. Its activity write is deferred;
+      // reserve synchronously in the same turn, before any worker can flush it.
+      workAuthorityChange = reserveTaskHistoryReadChange(config, finishActivity.taskId, authorityEpoch, null);
+    }
+    const inlinePlan = taskProgressPatch
+      ? await applyTaskProgressPatch(config, requestedTaskId, taskProgressPatch, finishActivity?.update, context)
+      : null;
+    if (preHandlerAuthorityWrite && workAuthorityChange) {
+      // The workspace/plan already affected Work, but no selected tool body
+      // has run. Publish that exact pre-handler scope before the parent can
+      // dispatch an authorized Compose child back into this same path.
+      const owner = knownTask.principalFingerprint;
+      const expectedWorkspace = firstConfiguredWorkspaceBinding ? workspaceResolution.alias : knownTask.workspace || '';
+      try {
+        await withWorkHistorySettlement(config, requestedTaskId, () =>
+          settleTaskHistoryReadChange(config, workAuthorityChange, stored =>
+            stored.principalFingerprint === owner && (stored.workspace || '') === expectedWorkspace
+            && !isTerminalTaskStatus(stored.status)
+            && (!inlinePlan?.plan?.revision || stored.plan?.revision === inlinePlan.plan.revision)
+          ), context);
+        workAuthorityChange = null;
+      } catch (cause) {
+        const error = taskError('TASK_HISTORY_UNAVAILABLE',
+          'Task scope could not be committed before the tool ran. It was not executed.', { retryable: false });
+        error.executed = false;
+        error.cause = cause;
+        throw error;
+      }
+    }
     // This is the admission point shared by stdio, authenticated HTTP and
     // authorized compose children. File roots, issuer identities and task
     // scopes never come back from the Read implementation or its wire data.
@@ -456,6 +534,33 @@ async function callToolObserved(name, args = {}, context = {}) {
         taskIntent: knownTask?.intent || requestTaskContext?.session?.intent || 'auto'
       };
     }
+    if (valueOk && workId && workAuthorityChange) {
+      // Run the normal producer once, before waiting for its *physical*
+      // commit. The pending worker never enters callTool or this activity.
+      finishedActivity = true;
+      finishActivity?.(activityResult);
+      const live = getToolActivity();
+      const selected = live.tasks.find(task => task.id === workId)
+        || (live.lastTask?.id === workId ? live.lastTask : null);
+      const owner = selected?.principalFingerprint || knownTask?.principalFingerprint || principalFingerprint(effectivePrincipal);
+      const expectedWorkspace = selected?.workspace || effectiveArgs?.workspace || knownTask?.workspace || '';
+      try {
+        await withWorkHistorySettlement(config, workId, () => settleTaskHistoryReadChange(config, workAuthorityChange, stored =>
+          stored.principalFingerprint === owner && (stored.workspace || '') === expectedWorkspace
+          && (!selected?.status || stored.status === selected.status)
+          && (!selected?.plan?.revision || stored.plan?.revision === selected.plan.revision)
+          && (value?.completionKnown !== true || stored.status === 'completed')
+        ), context);
+        workAuthorityChange = null;
+      } catch (cause) {
+        // The handler already ran; use the existing non-retryable
+        // post-handler-integrity response rather than inviting a replay.
+        throw Object.assign(new Error('The Work result was handled, but its task history could not be committed.', { cause }), {
+          code: 'TASK_INTEGRITY_PERSISTENCE_FAILED'
+        });
+      }
+    }
+    if (!valueOk && value?.completionKnown !== true) workAuthorityKnownUnchanged = true;
     operationTimeline?.transition('result-ready');
     if (value && typeof value === 'object') value.timeline = operationTimeline?.finish();
     if (activityResult.activity && value?.timeline) activityResult.activity.metadata.timeline = value.timeline;
@@ -475,6 +580,9 @@ async function callToolObserved(name, args = {}, context = {}) {
       : responseValue;
     return ok(responseWithRepeatWarning);
   } catch (error) {
+    if (!handlerResultKnown && (error?.executed === false || error?.code === 'TASK_COMPLETION_IN_PROGRESS')) {
+      workAuthorityKnownUnchanged = true;
+    }
     const enhanced = restrictWorkspaceRecoveryErrorAliases(
       enhanceToolError(operationName, error),
       effectivePrincipal,
@@ -596,11 +704,65 @@ async function callToolObserved(name, args = {}, context = {}) {
       errorCode: analyticsFailureCode,
       errorMessage: activityResult.error || ''
     });
-    finishActivity?.(activityResult);
+    if (!finishedActivity) finishActivity?.(activityResult);
+    if (workAuthorityChange && (!workAuthorityEffectStarted || workAuthorityKnownUnchanged)) {
+      // Only a known no-effect branch can try to remove its token, and SQL
+      // also requires the original authorization facts/epoch still match.
+      // An ambiguous or lost operation must keep the old receipt revoked.
+      try {
+        await withWorkHistorySettlement(config, workAuthorityChange.id, () =>
+          settleTaskHistoryReadChange(config, workAuthorityChange, 'unchanged'), context);
+      } catch (error) {
+        if (process.env.REL_AI_MCP_DEBUG) console.error('[rel-ai-mcp] Unsettled Work scope change:', error);
+      }
+    }
     if (activityResult.ok === true && completedTaskAnalytics) {
       scheduleLocalTaskCompletion(config, completedTaskAnalytics);
     }
   }
+}
+
+// Recovery is scoped to an already-authorized Work request, not an age-based
+// sweep. Keep Work observations visible when custody is unknown; writers must still pass
+// the normal reservation/SQL guard before they can change the Work state.
+async function recoverKnownWorkReadClaim(config, workId, context, observationOnly) {
+  const options = { signal: context.signal, deadlineAtMs: context.deadlineAtMs };
+  try {
+    context.signal?.throwIfAborted();
+    // Selection alone is not executable trust. Reuse the installed descriptor
+    // check before reaping. An unavailable Read binary alone must not block
+    // ordinary Work; in that case leave claims intact and use the normal guard.
+    const owner = await openInstalledActionOwner(config).catch(() => null);
+    try {
+      await retryStateDatabaseBusy(async () => {
+        context.signal?.throwIfAborted();
+        const db = openStateDatabase(config);
+        if (!db) throw Object.assign(new Error('Work state is unavailable.'), {code:'TASK_HISTORY_HANDOFF_UNAVAILABLE'});
+        try {
+          // OS observations must not retain a SQLite writer transaction.
+          if (owner) await recoverAbandonedWorkReadLease(db, workId);
+          if (observationOnly) return;
+          context.signal?.throwIfAborted();
+          db.exec('BEGIN IMMEDIATE');
+          try {
+            assertWorkMutationAllowed(db, workId);
+            db.exec('COMMIT');
+          } catch (error) {
+            try { db.exec('ROLLBACK'); } catch {}
+            throw error;
+          }
+        } finally { db.close(); }
+      }, options);
+    } finally { await owner?.close(); }
+  } catch (error) {
+    if (!observationOnly) throw error;
+    context.signal?.throwIfAborted();
+  }
+}
+
+function withWorkHistorySettlement(config, workId, atomic, context) {
+  const options = { signal: context.signal, deadlineAtMs: context.deadlineAtMs };
+  return retryStateDatabaseBusy(() => withTaskHistoryPersistenceBarrier(config, workId, atomic, options), options);
 }
 
 async function validateCompletePublicInput(name, input) {

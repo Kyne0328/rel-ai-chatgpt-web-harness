@@ -11,7 +11,7 @@ import { compilePackagedRuntimeTypeScript } from './packaged-runtime-ts.mjs';
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-function packPlugin({ rootDir = repositoryRoot, destination = path.join(repositoryRoot, 'dist'), nativeReadToolchainBin } = {}) {
+function packPlugin({ rootDir = repositoryRoot, destination = path.join(repositoryRoot, 'dist'), nativeReadToolchainBin, installedReadOwner } = {}) {
   const root = path.resolve(rootDir);
   const outputDirectory = path.resolve(destination);
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
@@ -20,8 +20,9 @@ function packPlugin({ rootDir = repositoryRoot, destination = path.join(reposito
   try {
     for (const entry of manifest.files || []) copyPackageEntry(root, stagingRoot, entry);
     const packagedRuntime = compilePackagedRuntimeTypeScript(stagingRoot);
-    const nativeRead = stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin });
-    const wasmOptions = { rootDir: root, outputRoot: stagingRoot, toolchainBin: nativeReadToolchainBin };
+    const native = stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin, installedReadOwner });
+    const wasmOptions = { rootDir: root, outputRoot: stagingRoot, toolchainBin: nativeReadToolchainBin,
+      ...(native?.installedReadOwnership?.selected ? { installedReadOwner: 'rust' } : {}) };
     const wasm = buildRuntimeWasm('mcp', wasmOptions);
     const publishManifest = { ...manifest };
     delete publishManifest.overrides;
@@ -62,14 +63,14 @@ function packPlugin({ rootDir = repositoryRoot, destination = path.join(reposito
       throw new Error('npm pack returned an invalid artifact filename.');
     }
     const stagedArtifact = path.join(artifactStage, metadata.filename);
-    verifyPackedReadSidecar(stagedArtifact, nativeRead);
+    verifyPackedReadSidecar(stagedArtifact, native);
     verifyPackedWasm(stagedArtifact, Object.values(wasm));
     fs.mkdirSync(outputDirectory, { recursive: true });
     const artifactPath = path.join(outputDirectory, metadata.filename);
     fs.copyFileSync(stagedArtifact, artifactPath);
     const receipts = Object.fromEntries(Object.entries(wasm).map(([key, { assetPath, sha256, size, abiVersion }]) =>
       [key, { assetPath, sha256, size, abiVersion }]));
-    return { ...metadata, artifactPath, packagedRuntime, ...receipts, ...(nativeRead ? { nativeRead } : {}) };
+    return { ...metadata, artifactPath, packagedRuntime, ...receipts, ...native };
   } finally {
     fs.rmSync(stagingRoot, { recursive: true, force: true });
   }

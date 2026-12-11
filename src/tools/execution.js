@@ -1,6 +1,8 @@
 import * as path from 'node:path';
 import { isInternalReadOnlyProcessOutcome } from '../process.ts';
 import { createOperationTimeline } from '../operationTimeline.js';
+import { safeLogAudit } from '../audit.js';
+import { readInstalledWorkObservation, withTaskHistoryPersistenceBarrier } from '../taskHistoryStore.ts';
 import { principalFingerprint, principalForContext, principalKind } from '../mcp/principal.ts';
 import { PRINCIPAL_KIND } from '../mcp/contracts.ts';
 
@@ -13,7 +15,7 @@ import { fallbackExecutionsStatus, updateFallbackExecutionPhase } from '../mcp/f
 import { addSpanEvent, runSpan, setSpanAttributes, safeTelemetryErrorCode } from '../telemetry.js';
 import { failureCategoryFromCode } from '../analyticsFailureCategory.ts';
 import { assertTaskWorkspaceRoot, claimTaskChangedFiles, ensureTaskBaseline, captureNativeMutationPaths } from '../taskIntegrity.ts';
-import { getCurrentTaskAbortSignal, runWithToolActivity, updateCurrentToolActivity } from '../toolActivity.js';
+import { beginConnectorToolCall, getCurrentTaskAbortSignal, runWithToolActivity, updateCurrentToolActivity } from '../toolActivity.js';
 import { bindWorkspaceOperationIdentity, blockWorkspaceMutations, clearOwnedWorkspaceMutationBlock, runWorkspaceOperation } from '../workspaceOperationQueue.js';
 import { isCurrentLiveValidationProcessRecord, listMutationProcessRecords, runWithMutationProcessOwnership } from '../mutationProcessOwnership.js';
 import { mutationAutoRecoveryCheckpointInvalid } from '../mutationAutoRecovery.js';
@@ -25,6 +27,7 @@ import {
   recordPerformancePhase
 } from '../performanceObservability.js';
 import { maybeStartSession } from './session.js';
+import { taskAuditContext } from './task.js';
 import { OPERATION_IDS as OP } from './operationIds.js';
 import { beginCommandActivity } from '../commandActivity.js';
 import { prepareIsolatedCommand, releaseIsolatedCommand } from '../isolatedExecution.js';
@@ -32,6 +35,154 @@ import { prepareIsolatedCommand, releaseIsolatedCommand } from '../isolatedExecu
 const DEFAULT_FOREGROUND_WORKSPACE_QUEUE_TIMEOUT_MS = 30_000;
 const DEFAULT_MUTATION_WATCHDOG_MS = 5 * 60_000;
 const MUTATION_WATCHDOG_TERMINATION_GRACE_MS = 15_000;
+
+// Canonical actions join the *existing* Work and workspace scheduler only
+// after Rust returns the owner-issued, effect-free ready scope. This never
+// receives raw tool arguments, builds a path grant, or invokes a Node handler.
+function createInstalledActionLifecycle({ config, name, executionName = name, context, started = Date.now(), deadlineAtMs }) {
+  let activity = null;
+  let entered = false;
+  let admitted = false;
+  let finishedActivity = false;
+  const timeline = createOperationTimeline({
+    acceptedAtMs: started,
+    deadlineKind: Number(context.deadlineAtMs) > 0 ? 'operation' : 'admission',
+    onUpdate: snapshot => {
+      activity?.update?.({metadata:{timeline:snapshot}});
+      updateFallbackExecutionPhase(context.fallbackOperationId, snapshot.phase, config, snapshot);
+    }
+  });
+  const markFailure = error => {
+    const failed = timeline.finish({errorCode:error?.code});
+    if (error && typeof error === 'object' && Object.isExtensible(error)) {
+      error.timeline = failed;
+      error.executed = failed.executed;
+      error.deadlineKind = failed.deadlineKind;
+    }
+    return error;
+  };
+
+  function markRunning() {
+    if (!admitted || timeline.snapshot().phase !== 'preparing') {
+      throw Object.assign(new Error('The native action did not have a running workspace turn.'), {code:'NATIVE_ACTION_UNAVAILABLE'});
+    }
+    timeline.transition('running', {executed:true});
+  }
+
+  function finishRefusal(value) {
+    // Actual Rust pre-effect denial: never claim it entered the body or
+    // advanced a result/audit write just to fill the phase list.
+    timeline.transition('result-ready');
+    return { ...value, timeline:timeline.finish({errorCode:value.errorCode}) };
+  }
+
+  async function schedule(scope, execute, channelSignal) {
+    if (entered) throw Object.assign(new Error('The native action scope was already scheduled.'), {code:'NATIVE_ACTION_UNAVAILABLE'});
+    entered = true;
+    const workId = scope.workId ?? '';
+    const terminal = scope.workPhase === 'terminal';
+    const trackWork = scope.workPhase === 'active' && context.trackTaskActivity !== false;
+    const fingerprint = principalFingerprint(context.principal);
+    const leaseSignal = combineAbortSignals(context.signal, channelSignal);
+    try {
+      // The existing scheduler keys aliases by physical workspace identity.
+      // Here the only selector is the canonical alias Rust already admitted;
+      // rechecking it for scheduling cannot authorize the native effect.
+      const direct = scope.workspaceAlias === '@filesystem';
+      const workspace = direct ? {alias:'@filesystem'} : resolveWorkspace(config, scope.workspaceAlias);
+      if (workspace.alias !== scope.workspaceAlias) {
+        throw Object.assign(new Error('The canonical action workspace changed before scheduling.'), {code:'NATIVE_WORKSPACE_UNAVAILABLE'});
+      }
+      if (!direct) bindWorkspaceOperationIdentity(workspace.alias, workspace.path);
+      leaseSignal?.throwIfAborted();
+      const operation = executionName === OP.CHANGES_REPLAY ? 'Replaying a review checkpoint' : 'Reading project context';
+      // Like the existing direct route, queue under @filesystem but never
+      // write this display alias on a genuinely unbound Work row.
+      const workAlias = direct ? '' : workspace.alias;
+      const observation = workId ? Object.freeze({
+        workId, principalFingerprint:fingerprint, workspace:workAlias,
+        clearRevision:scope.clearRevision, terminal
+      }) : null;
+      const startActivity = () => {
+        const resume = observation ? readInstalledWorkObservation(config, observation) : null;
+        return beginConnectorToolCall({
+          tool:name, internalOperation:executionName, workspace:workAlias,
+          scopeId:workId ? `task:${workId}` : (context.publicHttpOnly ? 'mcp:request' : 'local:default'),
+          taskId:workId, principalFingerprint:fingerprint, trackTask:trackWork,
+          resumeTask:trackWork ? resume : null, connector:context.publicHttpOnly === true, operation,
+          installedWorkObservation:trackWork ? observation : undefined,
+          executionOperationId:context.fallbackOperationId,
+          correlation:{requestId:context.requestId, conversationId:context.conversationId}
+        });
+      };
+      activity = observation
+        ? await withTaskHistoryPersistenceBarrier(config, workId, startActivity, {signal:leaseSignal, deadlineAtMs})
+        : startActivity();
+      const signal = combineAbortSignals(leaseSignal, activity?.signal);
+      const scheduledTask = workId || detachedQueueTaskId(context, 'task');
+      return await runWithToolActivity(activity, async () => {
+        timeline.transition('queued');
+        const value = await runWorkspaceOperation(workspace.alias, async () => {
+          signal?.throwIfAborted();
+          admitted = true;
+          timeline.transition('admitted');
+          // The established queue lease now allows the already-authorized
+          // Rust request to recheck its scope and enter the actual effect.
+          timeline.transition('preparing');
+          return execute(signal);
+        }, queueOptions('read', 'task', scheduledTask, signal, Math.max(1, deadlineAtMs - Date.now()), {
+          taskId:workId,
+          operationId:activity?.operationId || '',
+          principalFingerprint:fingerprint,
+          operation,
+          startedAt:new Date(started).toISOString()
+        }, timeline));
+        if (!timeline.snapshot().executed) {
+          if (value.ok !== false) {
+            throw Object.assign(new Error('The canonical action did not confirm execution.'), {code:'NATIVE_ACTION_UNAVAILABLE'});
+          }
+          signal?.throwIfAborted();
+          activity?.({ok:false,error:'The canonical action was refused before execution.'});
+          finishedActivity = true;
+          if (observation) await withTaskHistoryPersistenceBarrier(config, workId,
+            () => readInstalledWorkObservation(config, observation), {signal,deadlineAtMs});
+          return finishRefusal(value);
+        }
+        signal?.throwIfAborted();
+        if (observation) await withTaskHistoryPersistenceBarrier(config, workId,
+          () => readInstalledWorkObservation(config, observation), {signal,deadlineAtMs});
+        timeline.transition('persisting');
+        const ok = value.ok !== false;
+        // This is the same generic task/audit lifecycle as other actions.
+        // Do not put paths, native file data, or a terminal result into Work.
+        const audit = await safeLogAudit(config, {
+          ...taskAuditContext(context, activity, workId, executionName, ok, value),
+          tool:executionName, publicTool:name, operation, workspace:workAlias, ok,
+          taskIntegrityEligible:false, taskResultFactsEligible:!terminal,
+          ...(ok ? {} : {errorCode: safeTelemetryErrorCode(value.errorCode || value.error?.code)}),
+          metadata:{timeline:timeline.snapshot()}
+        }, {strictHistory:Boolean(workId), optionalIntegrity:true, installedWorkObservation:observation});
+        if (workId && !audit) {
+          throw Object.assign(new Error('The native action outcome was not persisted.'), {code:'TASK_HISTORY_UNAVAILABLE'});
+        }
+        activity?.({ok,
+          ...(ok ? {} : {error:'The native action returned a failure.'})
+        });
+        finishedActivity = true;
+        if (observation) await withTaskHistoryPersistenceBarrier(config, workId,
+          () => readInstalledWorkObservation(config, observation), {signal,deadlineAtMs});
+        signal?.throwIfAborted();
+        timeline.transition('result-ready');
+        return { ...value, timeline:timeline.finish() };
+      });
+    } catch (error) {
+      throw markFailure(error);
+    } finally {
+      if (!finishedActivity) activity?.({ok:false,error:'The installed native action did not finish.'});
+    }
+  }
+  return {schedule,markRunning,markFailure,finishRefusal};
+}
 
 async function executeToolCall({ config, name, executionName = name, effectiveArgs, context, requestTaskContext = null, finishActivity, definition, started, workspaceOverride = null, activateReadInput = null }) {
   let sessionStart = { started: false, alias: '' };
@@ -599,4 +750,4 @@ function formatWait(waitMs) {
   return waitMs < 1000 ? `${Math.max(0, Math.round(waitMs))} ms` : `${(waitMs / 1000).toFixed(1)} seconds`;
 }
 
-export { assertNoRecoveredMutationProcess, executeToolCall, isClearlyReadOnlyExec, isExplicitBranchChange, queueModeFor, taskBaselineRequired };
+export { assertNoRecoveredMutationProcess, createInstalledActionLifecycle, executeToolCall, isClearlyReadOnlyExec, isExplicitBranchChange, queueModeFor, taskBaselineRequired };

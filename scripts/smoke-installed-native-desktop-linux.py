@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Observe the installed production binary using X11 and AT-SPI, not app test hooks."""
 import argparse
+import base64
+from concurrent.futures import ThreadPoolExecutor
 import ctypes
 import errno
 import hashlib
@@ -138,6 +140,9 @@ def local_service_request(method, route, *, token=None, payload=None):
     if payload is not None:
         headers.update({"Content-Type": "application/json", "MCP-Method": payload["method"],
                         "MCP-Protocol-Version": "2026-07-28"})
+        if payload["method"] in ("tools/call", "resources/read"):
+            field = "name" if payload["method"] == "tools/call" else "uri"
+            headers["MCP-Name"] = payload["params"][field]
         content = json.dumps(payload).encode()
     connection = HTTPConnection(LOOPBACK, SERVICE_PORT, timeout=5)
     try:
@@ -150,20 +155,23 @@ def local_service_request(method, route, *, token=None, payload=None):
         connection.close()
 
 
-def prove_owned_http_service(pid, token):
-    require(SERVICE_NODE.is_file() and SERVICE_ENTRY.is_file(),
-            "Installed package is missing the local service or its pinned runtime.")
-    owned_nodes = []
-    # /proc/<pid>/task/<tid>/children is per thread. Initial startup may spawn
-    # on the GUI thread; dashboard actions spawn on Tauri's blocking executor.
-    # Union all task lists, then independently verify the process parent below.
+def direct_children(pid):
+    # /proc/<pid>/task/<tid>/children is per thread; an owned child can have
+    # been spawned by any of the desktop/service threads.
     children = set()
     for task in Path(f"/proc/{pid}/task").iterdir():
         try:
             children.update((task / "children").read_text().split())
         except FileNotFoundError:
-            continue  # An unrelated task thread may have exited mid-snapshot.
-    for child in children:
+            continue  # A parent thread may have exited mid-snapshot.
+    return children
+
+
+def prove_owned_http_service(pid, token):
+    require(SERVICE_NODE.is_file() and SERVICE_ENTRY.is_file(),
+            "Installed package is missing the local service or its pinned runtime.")
+    owned_nodes = []
+    for child in direct_children(pid):
         require(child.isdecimal(), "Invalid child identity in the app process record.")
         proc = Path("/proc") / child
         try:
@@ -181,6 +189,7 @@ def prove_owned_http_service(pid, token):
 
     prove_local_service_access(token)
     print("RELAI_INSTALLED_DEB_NATIVE_SERVICE=owned-bundled-node bearer-required mcp-discover", flush=True)
+    return int(owned_nodes[0])
 
 
 def prove_local_service_access(token):
@@ -203,6 +212,234 @@ def prove_local_service_access(token):
     require(admitted == 200 and result.get("id") == 1 and
             "tools" in result.get("result", {}).get("capabilities", {}),
             "The installed service did not complete authorized MCP discovery.")
+
+
+def declared_deb_read_owner(declaration, receipt):
+    """Check package selection only; these bytes are not runtime dispatch proof."""
+    roles = {
+        b"export const INSTALLED_READ_OWNER = 'unselected';\n": False,
+        b"export const INSTALLED_READ_OWNER = 'linux-x64-deb-rust';\n": True,
+    }
+    require(declaration in roles, "The release DEB has an invalid Read ownership declaration.")
+    record = json.loads(receipt)
+    require(isinstance(record, dict) and record.get("schemaVersion") == 1
+            and record.get("packageIdentity") == "com.relai.mcp"
+            and record.get("platform") == "linux" and record.get("arch") == "x64"
+            and isinstance(record.get("files"), list),
+            "The release DEB Read declaration has no matching service receipt.")
+    entries = [entry for entry in record["files"] if isinstance(entry, dict)
+               and entry.get("path") == "src/mcp/installedReadOwnership.js"]
+    require(len(entries) == 1 and entries[0].get("bytes") == len(declaration)
+            and entries[0].get("sha256") == hashlib.sha256(declaration).hexdigest()
+            and entries[0].get("executable") is False,
+            "The release DEB Read declaration differs from its service receipt.")
+    return roles[declaration]
+
+
+def require_deb_read_selection(declared, observed):
+    require(observed in (b"true", b"false"),
+            "The installed canonical Read selector could not be determined.")
+    require((observed == b"true") == declared,
+            "The installed Read selector does not honor the exact release DEB declaration.")
+    return declared
+
+
+def selected_deb_read_owner(home, archive_extract=None):
+    if not RELEASE_INPUT:
+        return None
+    # Ask the actual installed selector, not the presence of a Rust file or an
+    # environment flag. The bundled Node only imports the selector in a fresh
+    # empty profile; it never starts a server or exercises the action itself.
+    module = SERVICE_ROOT / "src/mcp/installedRustActions.ts"
+    # The existing release-input job has already independently opened the
+    # archive here for its Config Doctor proof. Require its exact selector too.
+    inspected = archive_extract if archive_extract is not None else (
+        Path(os.environ["RUNNER_TEMP"]) / "relai-native-release-input-inspect"
+    )
+    archive_module = inspected / module.relative_to("/")
+    require(module.is_file() and not module.is_symlink() and module.stat().st_uid == 0
+            and not module.stat().st_mode & 0o022 and archive_module.is_file()
+            and not archive_module.is_symlink() and digest(module) == digest(archive_module),
+            "The installed Read selector differs from the exact release archive.")
+    # Both fresh and saved-profile upgrade gates use this same check. A
+    # selected package must not quietly skip the app-owned HTTP/child proof
+    # when a broken selector returns false. Compare the actual declaration
+    # and its seal to the independently extracted release archive first.
+    package_bytes = []
+    for relative in ("src/mcp/installedReadOwnership.js", "relai-service-runtime.json"):
+        artifact = SERVICE_ROOT / relative
+        archive_artifact = inspected / artifact.relative_to("/")
+        info = artifact.lstat()
+        require(artifact.is_file() and not artifact.is_symlink() and info.st_uid == 0
+                and info.st_nlink == 1 and not info.st_mode & 0o133
+                and archive_artifact.is_file() and not archive_artifact.is_symlink(),
+                "The installed Read declaration or service receipt is outside the package seal.")
+        data = artifact.read_bytes()
+        require(data == archive_artifact.read_bytes(),
+                "The installed Read declaration or service receipt differs from the exact release archive.")
+        package_bytes.append(data)
+    declared = declared_deb_read_owner(*package_bytes)
+    probe = home / "read-selector"
+    probe.mkdir(mode=0o700)
+    selected = subprocess.run([
+        SERVICE_NODE, "--no-warnings", "--input-type=module", "-e",
+        "import {isInstalledRustBinding} from './src/mcp/installedRustActions.ts';"
+        "process.stdout.write(String(isInstalledRustBinding('relai_read')));",
+    ], cwd=SERVICE_ROOT, env={"HOME": str(probe), "TMPDIR": str(probe), "LC_ALL": "C.UTF-8"},
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        timeout=15, check=True)
+    if not require_deb_read_selection(declared, selected.stdout):
+        return None
+
+    binary = SERVICE_ROOT.parent / "relai-mcp"
+    manifest = binary.with_name("installed-actions.json")
+    for artifact in (binary, manifest):
+        info = artifact.lstat()
+        require(artifact.is_file() and not artifact.is_symlink() and info.st_uid == 0
+                and info.st_nlink == 1 and not info.st_mode & 0o022,
+                "The installed canonical Read owner is outside the package seal.")
+    # This is the same exact .deb extraction already used by the hosted
+    # release-input install step, not a candidate binary or a lookup on PATH.
+    expected = inspected / binary.relative_to("/")
+    archive_manifest = expected.with_name(manifest.name)
+    require(all(item.is_file() and not item.is_symlink() for item in (expected, archive_manifest)),
+            "The release archive did not carry regular owner files.")
+    pin = binary.stat()
+    sha256 = digest(expected)
+    require(0 < pin.st_size <= 32 * 1024 * 1024 and pin.st_mode & 0o111
+            and pin.st_size == expected.stat().st_size and digest(binary) == sha256
+            and archive_manifest.read_bytes() == manifest.read_bytes()
+            and json.loads(manifest.read_bytes()) == {
+                "schemaVersion": 1, "platform": "linux", "arch": "x64", "binary": "relai-mcp",
+                "protocol": 2, "sha256": sha256, "size": pin.st_size,
+            }, "The installed canonical Read owner differs from the exact release archive.")
+    return pin, sha256
+
+
+def observe_owned_read_child(node_pid, pin, sha256, observed):
+    for child in direct_children(node_pid):
+        require(child.isdecimal(), "Invalid service child identity.")
+        child_pid = int(child)
+        proc = Path("/proc") / child
+        try:
+            parent, started = process_identity(child_pid)
+            if parent != node_pid or (child_pid, started) in observed:
+                continue
+            args = (proc / "cmdline").read_bytes().rstrip(b"\0").split(b"\0")
+            if not re.fullmatch(rb"/proc/" + str(node_pid).encode() + rb"/fd/[0-9]+", args[0]):
+                continue  # Normal background direct namespace is not a Read-owner receipt.
+            with (proc / "exe").open("rb") as executable:
+                info = os.fstat(executable.fileno())
+                if process_identity(child_pid) != (node_pid, started):
+                    continue
+                exact = ((info.st_dev, info.st_ino, info.st_size, info.st_mode) ==
+                         (pin.st_dev, pin.st_ino, pin.st_size, pin.st_mode)
+                         and args[1:] == [b"--installed-mcp-action", b"authenticated-http"]
+                         and hashlib.file_digest(executable, "sha256").hexdigest() == sha256)
+                observed[(child_pid, started)] = exact
+        except (FileNotFoundError, ProcessLookupError):
+            continue  # Never infer a completed spawn from a vanished PID.
+
+
+def prove_selected_deb_read(node_pid, token, project, owner):
+    pin, sha256 = owner
+    identity = process_identity(node_pid)
+    meta = {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientInfo": {"name": "native-installed-fixture", "version": "1.0.0"},
+            "io.modelcontextprotocol/clientCapabilities": {}}
+    text = "Rust-owned installed fixture\n"
+    source = project / "read-proof.txt"
+    # Prove the normal streaming effect as well as the small returned slice.
+    # A legitimate longer digest observation also leaves time to sample the
+    # live short-lived child; no debugger, stop signal or forced scheduling.
+    source.write_bytes(b"x" * (17 * 1024 * 1024) + b"\n" + text.encode())
+    source_sha = digest(source)
+    artifact = bytes(range(256)) * 576
+    (project / "read-proof.bin").write_bytes(artifact)
+
+    def call(request_id, method, params, *, canonical=False, admitted=True):
+        payload = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": {**params, "_meta": meta}}
+        require(process_identity(node_pid) == identity, "The desktop-owned service changed before the request.")
+        observed = {}
+        credential = token if admitted else None
+        if canonical or not admitted:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                pending = pool.submit(local_service_request, "POST", "/mcp", token=credential, payload=payload)
+                while not pending.done():
+                    observe_owned_read_child(node_pid, pin, sha256, observed)
+                    time.sleep(0.0005)
+                status, response = pending.result()
+            require(list(observed.values()) == ([True] if canonical else []),
+                    "Did not observe exactly the expected pinned native Read child for the actual request.")
+        else:
+            status, response = local_service_request("POST", "/mcp", token=credential, payload=payload)
+        require(process_identity(node_pid) == identity, "The desktop-owned service changed during the request.")
+        if not admitted:
+            require(status == 401, "Unauthenticated Read reached the installed service.")
+            return None
+        if not response.startswith(b"{"):
+            frames = [line[5:].strip() for line in response.splitlines() if line.startswith(b"data:")]
+            require(len(frames) == 1, "Unexpected MCP response framing in the default installed route.")
+            response = frames[0]
+        reply = json.loads(response)
+        label = params.get("name") if method == "tools/call" else method
+        require(status == 200 and reply.get("id") == request_id and "error" not in reply,
+                f"The authenticated installed {label} request failed (HTTP {status}).")
+        result = reply.get("result", {})
+        require(isinstance(result, dict) and not result.get("isError"),
+                f"The selected installed {label} request {request_id} did not complete under normal profile rules.")
+        return result
+
+    def tool(name, arguments):
+        return {"name": name, "arguments": {"workspace": PROJECT_ALIAS, **arguments}}
+
+    read_args = {"paths": [source.name], "startLine": 2, "endLine": 2, "guidanceMode": "none"}
+    call(11, "tools/call", tool("relai_read", read_args), admitted=False)
+    began = call(12, "tools/call", tool("relai_work", {
+        "action": "begin", "mode": "normal", "bootstrap": "none",
+        "title": "Installed Read route fixture", "objective": "Read the selected fixture without a fallback.",
+        "steps": [{"id": "read", "title": "Read the exact fixture", "status": "in_progress"}],
+    })).get("structuredContent", {})
+    work = began.get("work_id")
+    require(began.get("ok") is True and re.fullmatch(r"[0-9a-f-]{36}", work or ""),
+            "The real installed Work route did not create a task.")
+
+    def require_read(value):
+        items = value.get("items", [])
+        require(value.get("ok") is True and len(items) == 1 and items[0].get("path") == source.name
+                and items[0].get("content") == text and items[0].get("sha256") == source_sha,
+                "The canonical child did not return the exact requested bytes and descriptor digest.")
+
+    direct = call(13, "tools/call", tool("relai_read", {**read_args, "work_id": work}), canonical=True)
+    require_read(direct.get("structuredContent", {}))
+    compose = call(14, "tools/call", tool("relai_compose", {"work_id": work, "code":
+        "const read = await tools.relai_read(" + json.dumps(read_args) + "); text(read);"}),
+        canonical=True).get("structuredContent", {})
+    calls, outputs = compose.get("calls", []), compose.get("outputs", [])
+    require(compose.get("ok") is True and len(calls) == len(outputs) == 1
+            and calls[0].get("tool") == "relai_read" and calls[0].get("ok") is True,
+            "The normal installed Compose route did not complete its one nested Read.")
+    require_read(json.loads(outputs[0]["text"]))
+
+    issued = call(15, "tools/call", tool("relai_read", {
+        "independent": True, "asResource": True, "paths": ["read-proof.bin"],
+    }), canonical=True)
+    links = [item for item in issued.get("content", []) if item.get("type") == "resource_link"]
+    issue = issued.get("structuredContent", {})
+    items = issue.get("items", [])
+    require(len(links) == len(items) == 1
+            and re.fullmatch(r"relai://artifact/[A-Za-z0-9_-]{40,4096}", links[0].get("uri", ""))
+            and links[0] == issue.get("resourceLink") and items[0].get("resourceUri") == links[0]["uri"]
+            and items[0].get("bytes") == len(artifact) and items[0].get("sha256") == hashlib.sha256(artifact).hexdigest(),
+            "The installed canonical Read did not issue its exact private resource.")
+    uri = links[0]["uri"]
+    redeemed = call(16, "resources/read", {"uri": uri}, canonical=True).get("contents", [])
+    require(len(redeemed) == 1 and redeemed[0].get("uri") == uri
+            and redeemed[0].get("mimeType") == "application/octet-stream"
+            and base64.b64decode(redeemed[0].get("blob", ""), validate=True) == artifact,
+            "The installed canonical resource route did not return the exact artifact bytes.")
+    print(f"RELAI_INSTALLED_DEB_CANONICAL_READ=work read compose artifact-issue artifact-redeem sha256={sha256}",
+          flush=True)
 
 
 def app_is_alive(pidfd):
@@ -552,7 +789,10 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("expected_sha256", help="sha256 of the pure production Rust executable")
     cli.add_argument("--release-input", action="store_true", help="verify the historical Debian package identity")
+    cli.add_argument("--archive-extract", type=Path, help="already verified release DEB extraction for comparison only")
     args = cli.parse_args()
+    if args.archive_extract is not None and not args.release_input:
+        cli.error("--archive-extract requires --release-input")
     require_disposable_ci()
     if args.release_input:
         use_release_input_layout()
@@ -632,7 +872,10 @@ def main():
                         require(process_identity(pid) == (supervisor.pid, start_ticks) and app_is_alive(pidfd),
                                 "The installed process identity changed before observation.")
                         wait_for_ui(pid, pidfd)
-                        prove_owned_http_service(pid, token)
+                        service_pid = prove_owned_http_service(pid, token)
+                        read_owner = selected_deb_read_owner(home, args.archive_extract)
+                        if read_owner is not None:
+                            prove_selected_deb_read(service_pid, token, project, read_owner)
                         prove_project_folder(pid, pidfd, project, folder_receipt)
                         restored = prove_duplicate_activation(pid, pidfd, env, home)
                         wait_for_ui(pid, pidfd)

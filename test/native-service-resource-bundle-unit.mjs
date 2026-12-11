@@ -6,6 +6,9 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
+const ownership = spawnSync('python3', ['-B', join(root, 'test/native-deb-read-ownership-unit.py')],
+  { cwd: root, encoding: 'utf8' });
+assert.equal(ownership.status, 0, `${ownership.stdout}\n${ownership.stderr}`);
 const destination = await mkdtemp(join(tmpdir(), 'relai-native-service-bundle-'));
 try {
   const stage = spawnSync(process.execPath, [

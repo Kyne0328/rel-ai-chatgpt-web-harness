@@ -15,17 +15,19 @@ function requireFact(value, message) {
 
 function parseArgs(args) {
   const options = {};
-  const keys = new Map([['--destination', 'destination'], ['--native-read-toolchain-bin', 'nativeReadToolchainBin']]);
+  const keys = new Map([['--destination', 'destination'], ['--native-read-toolchain-bin', 'nativeReadToolchainBin'],
+    ['--installed-read-owner', 'installedReadOwner']]);
   for (let i = 0; i < args.length; i += 2) {
     const key = keys.get(args[i]);
-    requireFact(key && !Object.hasOwn(options, key) && path.isAbsolute(args[i + 1] ?? ''),
-      'use --destination and --native-read-toolchain-bin once, each with an absolute directory');
+    requireFact(key && !Object.hasOwn(options, key) &&
+      (key === 'installedReadOwner' ? args[i + 1] === 'rust' : path.isAbsolute(args[i + 1] ?? '')),
+    'use directory options once, each with an absolute directory; optional --installed-read-owner accepts only rust');
     options[key] = args[i + 1];
   }
   return options;
 }
 
-async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, rootDir = root } = {}) {
+async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, installedReadOwner, rootDir = root } = {}) {
   requireFact(process.platform === 'linux' && process.arch === 'x64', 'requires a native Linux x64 host');
   requireFact(typeof nativeReadToolchainBin === 'string' && path.isAbsolute(nativeReadToolchainBin),
     'requires an absolute Rust 1.95.0 toolchain bin directory');
@@ -43,15 +45,19 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, root
 
   const stage = fs.mkdtempSync(path.join(directory, '.relai-linux-stdio-'));
   try {
-    // packPlugin verifies the fixed crate, Rust 1.95.0, the locked/offline
-    // build, and the exact helper and manifest entries in the final npm tar.
-    const packed = packPlugin({ rootDir, destination: stage, nativeReadToolchainBin });
-    const nativeRead = packed.nativeRead;
+    // Both executables and their manifests come from the exact locked/offline
+    // Rust 1.95.0 builds and are verified against the final npm archive.
+    const packed = packPlugin({ rootDir, destination: stage, nativeReadToolchainBin, installedReadOwner });
+    const { nativeRead, nativeAction } = packed;
     const expectedPack = path.join(stage, `${PACKAGE}-${version}.tgz`);
-    requireFact(packed.name === PACKAGE && packed.version === version && packed.artifactPath === expectedPack
-      && nativeRead?.platform === 'linux' && nativeRead.arch === 'x64' && nativeRead.binary === 'relai-mcp-read'
-      && /^[a-f0-9]{64}$/.test(nativeRead.sha256) && Number.isSafeInteger(nativeRead.size) && nativeRead.size > 0,
-    'package or required native helper receipt missing or invalid');
+    requireFact(packed.name === PACKAGE && packed.version === version && packed.artifactPath === expectedPack,
+      'unexpected package output');
+    for (const [member, name, protocol] of [[nativeRead, 'relai-mcp-read', 6], [nativeAction, 'relai-mcp', 2]]) {
+      requireFact(member?.platform === 'linux' && member.arch === 'x64' && member.binary === name
+        && member.schemaVersion === 1 && member.protocol === protocol
+        && /^[a-f0-9]{64}$/.test(member.sha256) && Number.isSafeInteger(member.size) && member.size > 0,
+      `required native receipt missing or invalid: ${name}`);
+    }
 
     const sha256 = createHash('sha256');
     const sha512 = createHash('sha512');
@@ -63,7 +69,8 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, root
     }
     requireFact(size > 0 && size === packed.size && packed.integrity === `sha512-${sha512.digest('base64')}`,
       'packaged archive does not match npm size and integrity');
-    const receipt = { artifactPath, filename, version, size, sha256: sha256.digest('hex'), nativeRead };
+    const receipt = { artifactPath, filename, version, size, sha256: sha256.digest('hex'), nativeRead, nativeAction,
+      ...(packed.installedReadOwnership ? { installedReadOwnership: packed.installedReadOwnership } : {}) };
     // Publish only within this caller-owned directory. A hardlink provides
     // atomic no-overwrite even if another packaging job won the name after our check.
     fs.linkSync(expectedPack, artifactPath);

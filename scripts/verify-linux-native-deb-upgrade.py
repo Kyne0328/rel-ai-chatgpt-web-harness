@@ -34,6 +34,7 @@ STOCK_DEB_URL = (
 )
 EXPECTED_REPOSITORY = "Kyne0328/rel-ai-chatgpt-web-harness"
 NATIVE_MCP = Path("/usr/libexec/rel-ai-mcp-launcher/relai-mcp")
+NATIVE_ACTION_RECEIPT = NATIVE_MCP.with_name("installed-actions.json")
 NATIVE_DESKTOP = Path("/usr/bin/rel-ai-mcp")
 NATIVE_DOCTOR = Path("/usr/bin/relai-mcp-config")
 OLD_ELECTRON_ROOT = Path("/opt/Rel.AI MCP")
@@ -230,7 +231,8 @@ def native_payload(extracted):
     required = (
         ("usr/bin/rel-ai-mcp", True),
         (NATIVE_DOCTOR.relative_to("/").as_posix(), True),
-        ("usr/libexec/rel-ai-mcp-launcher/relai-mcp", True),
+        (NATIVE_MCP.relative_to("/").as_posix(), True),
+        (NATIVE_ACTION_RECEIPT.relative_to("/").as_posix(), False),
         ("usr/libexec/rel-ai-mcp-launcher/resources/node-runtime/node", True),
         ("usr/libexec/rel-ai-mcp-launcher/resources/node-runtime/LICENSE", False),
         ("usr/libexec/rel-ai-mcp-launcher/resources/bin/rel-ai-mcp-http.js", False),
@@ -243,6 +245,18 @@ def native_payload(extracted):
         file = extracted / relative
         require_regular(file, executable=executable)
         manifest[relative] = (sha256(file), stat.S_IMODE(file.stat().st_mode))
+    canonical = extracted / NATIVE_MCP.relative_to("/")
+    receipt = extracted / NATIVE_ACTION_RECEIPT.relative_to("/")
+    require(receipt.stat().st_size <= 2048, "Native action custody receipt is too large")
+    record = json.loads(receipt.read_text(encoding="utf-8"))
+    require(isinstance(record, dict)
+            and all(type(record.get(key)) is int for key in ("schemaVersion", "protocol", "size"))
+            and record == {
+        "schemaVersion": 1, "platform": "linux", "arch": "x64",
+        "binary": "relai-mcp", "protocol": 2,
+        "sha256": manifest[NATIVE_MCP.relative_to("/").as_posix()][0],
+        "size": canonical.stat().st_size,
+    }, "Native action custody seal is not bound to the canonical DEB executable")
     forbidden_files = {
         "electron", "electron.exe", "chrome", "chromium", "chrome-sandbox",
         "license.electron.txt", "licenses.chromium.html", "resources.pak", "chrome_crashpad_handler",
@@ -289,6 +303,9 @@ def verify_installed_payload(manifest):
             "The installed Config Doctor is not a root-owned ordinary executable")
     package_files = command("dpkg-query", "-L", PACKAGE).splitlines()
     require(str(NATIVE_DOCTOR) in package_files, "The release DEB does not own the installed Config Doctor path")
+    require(str(NATIVE_ACTION_RECEIPT) in package_files and str(NATIVE_MCP) in package_files
+            and NATIVE_ACTION_RECEIPT.stat().st_uid == NATIVE_MCP.stat().st_uid == 0,
+            "The installed canonical action executable and seal are not root-owned by the DEB")
     receipt = command(sys.executable, DOCTOR_SMOKE, "--expect", "linux",
                       "--binary", NATIVE_DOCTOR, "--sha256", doctor_sha)
     print(f"RELAI_INSTALLED_DEB_CONFIG_DOCTOR={receipt.strip()}", flush=True)
@@ -331,7 +348,7 @@ def require_profile_unchanged(root, expected, operation):
     require(not changed, f"{operation} changed the saved synthetic profile: {', '.join(changed)}")
 
 
-def seed_profile(work):
+def seed_profile(work, *, workspaces=None):
     home = work / "home"
     state = home / ".rel-ai-mcp"
     state.mkdir(mode=0o700, parents=True)
@@ -342,7 +359,7 @@ def seed_profile(work):
                 "version": 7,
                 "stateDir": str(state),
                 "telemetry": {"usageReportingEnabled": False, "diagnosticsEnabled": False, "endpoint": ""},
-                "workspaces": {},
+                "workspaces": workspaces or {},
             }
         )
         + "\n",
@@ -415,10 +432,8 @@ def run_installed_smoke(home, state, expected_version):
     require(sha256(NATIVE_MCP) == service_sha, "Installed native service changed during smoke")
 
 
-def run_saved_profile_desktop_smoke(home, state, before_profile):
+def run_saved_profile_desktop_smoke(home, state, before_profile, *, smoke, project, native_extract):
     """Open the installed release executable with the profile saved before apt."""
-    require(INSTALLED_DESKTOP_SMOKE.is_file(), "Installed desktop smoke helper is unavailable")
-    smoke = runpy.run_path(str(INSTALLED_DESKTOP_SMOKE))
     smoke["use_release_input_layout"]()
     smoke["require_disposable_ci"]()
 
@@ -506,12 +521,18 @@ def run_saved_profile_desktop_smoke(home, state, before_profile):
                 # This existing helper checks the exact app-owned bundled
                 # node.exe/node path, HTTP bearer refusal, and authorized MCP
                 # server/discover response. It never exposes the token.
-                smoke["prove_owned_http_service"](pid, token)
+                node_pid = smoke["prove_owned_http_service"](pid, token)
                 break
             except (RuntimeError, OSError, ValueError, json.JSONDecodeError):
                 if time.monotonic() >= deadline:
                     raise
                 time.sleep(0.25)
+
+        owner = smoke["selected_deb_read_owner"](home, native_extract)
+        if owner is not None:
+            # Assert the ordinary route only. This does not create or edit a
+            # readiness marker or prove that any pre-upgrade Work ID migrated.
+            smoke["prove_selected_deb_read"](node_pid, token, project, owner)
 
         deadline = time.monotonic() + 10
         while True:
@@ -573,6 +594,7 @@ def prove_fresh_deb(native_deb, manifest, version, work):
     # The outside observer uses a disposable HOME and also exercises the
     # previously unconfigured profile through the actual installed dashboard.
     print(command(sys.executable, INSTALLED_DESKTOP_SMOKE, "--release-input",
+                  "--archive-extract", work / "native",
                   manifest[NATIVE_DESKTOP.relative_to("/").as_posix()][0],
                   env={"HOME": str(work), "TMPDIR": str(work)}, timeout=300), end="", flush=True)
     home, state, before_profile = seed_profile(work)
@@ -592,9 +614,13 @@ def prove_deb_upgrade(native_deb, manifest, version, work):
     old_files = old_electron_payload(old_extract)
     stock_launcher = OLD_ELECTRON_ROOT / "rel-ai-mcp"
     expected_stock_launcher = sha256(old_extract / stock_launcher.relative_to("/"))
-    # Create the profile before installing either artifact, so the proof
-    # measures preservation rather than writing a replacement on upgrade.
-    home, state, before_profile = seed_profile(work)
+    # Create the profile and its legitimate test workspace before either
+    # install. The selected proof never rewrites those durable inputs.
+    require(INSTALLED_DESKTOP_SMOKE.is_file(), "Installed desktop smoke helper is unavailable")
+    smoke = runpy.run_path(str(INSTALLED_DESKTOP_SMOKE))
+    project = work / "saved-project"
+    project.mkdir(mode=0o700)
+    home, state, before_profile = seed_profile(work, workspaces={smoke["PROJECT_ALIAS"]: {"path": str(project)}})
 
     install_package(stock_deb)
     require(installed_version() == STOCK_VERSION, "Pinned stock DEB did not install at its declared version")
@@ -606,7 +632,8 @@ def prove_deb_upgrade(native_deb, manifest, version, work):
     assert_old_files_removed(old_files)
     verify_installed_native(manifest, version)
     require_profile_unchanged(state, before_profile, "Same-package apt upgrade")
-    run_saved_profile_desktop_smoke(home, state, before_profile)
+    run_saved_profile_desktop_smoke(home, state, before_profile, smoke=smoke,
+                                    project=project, native_extract=work / "native")
     run_installed_smoke(home, state, version)
     require_profile_unchanged(state, before_profile, "Installed native stdio smoke")
     print(f"RELAI_LINUX_DEB_IN_PLACE_UPGRADE=stock-{STOCK_VERSION}-electron-to-native-"

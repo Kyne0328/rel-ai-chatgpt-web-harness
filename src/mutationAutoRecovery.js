@@ -427,7 +427,19 @@ function startAutomaticMutationRecovery(config, options = {}) {
   const groups = new Map();
   const retryMs = options.retryMs || [5000, 15000, 60000, 300000];
   let stopped = false;
+  let stopPromise = null;
+  const activeOperations = new Set();
   let unsubscribe = () => {};
+  const trackOperation = operation => {
+    activeOperations.add(operation);
+    // Both handlers consume the bookkeeping promise; the original rejection
+    // remains available to the caller and shutdown's all-settled join.
+    void operation.then(() => activeOperations.delete(operation), () => activeOperations.delete(operation));
+    return operation;
+  };
+  const assertRunning = () => {
+    if (stopped) throw new Error('Recovery monitor is stopping. Restart the Rel.AI service to resume automatic checks.');
+  };
 
   const wakeGroup = group => {
     if (stopped || !group.pending || group.timer?.eventWake) return;
@@ -502,7 +514,7 @@ function startAutomaticMutationRecovery(config, options = {}) {
     if (stopped || !group.pending) return Promise.resolve();
     if (group.running) return group.running;
     if (group.timer) { clearTimeout(group.timer); group.timer = null; }
-    group.running = (async () => {
+    group.running = trackOperation((async () => {
       let pending = false;
       const errors = [];
       let released = 0;
@@ -540,25 +552,29 @@ function startAutomaticMutationRecovery(config, options = {}) {
         group.receiptWakePending = false;
         wakeGroup(group);
       }
-    });
+    }));
     return group.running;
   };
 
   const requestCheck = async alias => {
+    assertRunning();
     const workspace = config.workspaces?.[alias];
     if (!workspace?.path) throw new Error('Project is not configured.');
     const group = trackWorkspace(alias, workspace);
     return group ? recheck(group) : { released: 0, pending: false, errors: [] };
   };
   requestCheck.override = async alias => {
+    assertRunning();
     const workspace = config.workspaces?.[alias];
     if (!workspace?.path) throw new Error('Project is not configured.');
     const group = trackWorkspace(alias, workspace);
     if (!group) return { overridden: 0, riskAccepted: false, pending: false };
     if (group.running) await group.running;
+    // A queued override must not become a new publisher after stop's join.
+    assertRunning();
     if (group.timer) { clearTimeout(group.timer); group.timer = null; }
     const operation = archiveUnverifiedWorkspaceMutations(config, alias, workspace.path, options.bootIdentity);
-    group.running = operation.finally(() => { group.running = null; });
+    group.running = trackOperation(operation.finally(() => { group.running = null; }));
     let settlement;
     try { settlement = await group.running; }
     catch (error) { void recheck(group); throw error; }
@@ -592,6 +608,7 @@ function startAutomaticMutationRecovery(config, options = {}) {
     initial,
     pendingCount: () => [...groups.values()].filter(group => group.pending).length,
     stop() {
+      if (stopPromise) return stopPromise;
       stopped = true;
       if (activeRecoveryRequest === requestCheck) activeRecoveryRequest = null;
       unsubscribe();
@@ -601,6 +618,13 @@ function startAutomaticMutationRecovery(config, options = {}) {
         for (const watcher of group.receiptWatchers?.values() || []) watcher.close();
         group.receiptWatchers?.clear();
       }
+      // Stopping timers is not settlement. A running reconciliation can still
+      // publish Work history; retain it even if it removed its group already.
+      stopPromise = Promise.allSettled([...activeOperations]).then(results => {
+        const failed = results.filter(result => result.status === 'rejected');
+        if (failed.length) throw new AggregateError(failed.map(result => result.reason), 'Mutation recovery did not drain cleanly.');
+      });
+      return stopPromise;
     }
   };
 }

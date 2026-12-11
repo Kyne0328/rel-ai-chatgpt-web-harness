@@ -1868,6 +1868,158 @@ async function case_stdio_shutdown_persistence_unit() {
 }
 await case_stdio_shutdown_persistence_unit();
 
+// A real primary stdio child is stopped while an authorized handler is settling.
+// Only the fixture effect is substituted; SDK framing, launcher signals, core
+// shutdown and the final Task-history persistence are the production paths.
+async function case_stdio_admitted_shutdown_unit() {
+  const assert = (await import('node:assert/strict')).default;
+  const fs = (await import('node:fs')).default;
+  const os = (await import('node:os')).default;
+  const path = (await import('node:path')).default;
+  const { fileURLToPath } = await import('node:url');
+  const { spawn } = await import('node:child_process');
+  const { DatabaseSync } = await import('node:sqlite');
+  const { PROTOCOL_VERSION_META_KEY, CLIENT_INFO_META_KEY, CLIENT_CAPABILITIES_META_KEY } =
+    await import('@modelcontextprotocol/server');
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-stdio-admitted-drain-'));
+  const urls = Object.fromEntries(['core/mcp-runtime.ts', 'core/runtime.ts', 'mcpServer.ts',
+    'mcp/transportFallback.ts', 'taskHistoryStore.ts', 'config.js', 'resources.js']
+    .map(name => [name, new URL('../src/' + name, import.meta.url).href]));
+  const hook = path.join(temporary, 'fixture.mjs');
+  fs.writeFileSync(hook, `
+    import { registerHooks } from 'node:module';
+    const urls = ${JSON.stringify(urls)};
+    const effect = ${JSON.stringify(`
+      import { recordTaskActivityEvent } from '${urls['taskHistoryStore.ts']}';
+      import { readConfig } from '${urls['config.js']}';
+      globalThis.__stdioDrainSettled = false;
+      const release = new Promise(resolve => process.on('message', value => {
+        if (value === 'release') resolve();
+      }));
+      async function settle() {
+        process.once('SIGTERM', () => setImmediate(() => process.send({event:'stop-observed'})));
+        process.stdin.once('end', () => setImmediate(() => process.send({event:'stop-observed'})));
+        process.send({event:'entered'});
+        await release;
+        recordTaskActivityEvent(readConfig(), {
+          task:{id:'stdio-drain-fixture', workspace:'repo', status:'planning'},
+          activityEvent:{eventId:'after-stop', timestamp:new Date().toISOString(), summary:'Settled fixture Work after stop.'}
+        }, {defer:true});
+        globalThis.__stdioDrainSettled = true;
+        process.send({event:'settled'});
+      }
+      export async function invokeRelaiTool() {
+        await settle();
+        return {content:[{type:'text', text:'fixture settled'}], structuredContent:{ok:true}, isError:false};
+      }
+      export async function readResource(uri) {
+        await settle();
+        return {contents:[{uri, mimeType:'text/plain', text:'fixture settled'}]};
+      }
+    `)};
+    const effectUrl = 'data:text/javascript,' + encodeURIComponent(effect);
+    const runtimeUrl = 'data:text/javascript,' + encodeURIComponent(
+      'export * from ' + JSON.stringify(urls['core/runtime.ts']) + ';' +
+      'import {createRelaiCoreRuntime as create} from ' + JSON.stringify(urls['core/runtime.ts']) + ';' +
+      'export function createRelaiCoreRuntime(...args){const actual=create(...args);return {...actual,shutdown(){' +
+      'process.send({event:"core-shutdown",settled:globalThis.__stdioDrainSettled===true});return actual.shutdown();}};}');
+    const resourcesUrl = 'data:text/javascript,' + encodeURIComponent(
+      'export * from ' + JSON.stringify(urls['resources.js']) + ';' +
+      'export {readResource} from ' + JSON.stringify(effectUrl) + ';');
+    registerHooks({resolve(specifier, context, next) {
+      if (context.parentURL === urls['core/mcp-runtime.ts'] && specifier === './runtime.ts')
+        return {url:runtimeUrl,shortCircuit:true};
+      if ((context.parentURL === urls['mcpServer.ts'] && specifier === './mcp/toolInvocation.js') ||
+          (context.parentURL === urls['mcp/transportFallback.ts'] && specifier === './toolInvocation.js'))
+        return {url:effectUrl,shortCircuit:true};
+      if (context.parentURL === urls['mcpServer.ts'] && specifier === './resources.js')
+        return {url:resourcesUrl,shortCircuit:true};
+      return next(specifier,context);
+    }});
+  `);
+  try {
+    const stops = process.platform === 'win32' ? ['EOF'] : ['SIGTERM','EOF'];
+    for (const mode of ['tool', 'resource', 'bounded-fallback']) for (const stop of stops) {
+      const home = path.join(temporary, mode + '-' + stop), stateDir = path.join(home, 'state');
+      const project = path.join(home, 'project'), configPath = path.join(home, 'config.json');
+      fs.mkdirSync(project, {recursive:true});
+      fs.writeFileSync(configPath, JSON.stringify({version:7, stateDir,
+        telemetry:{diagnosticsEnabled:false, usageReportingEnabled:false, endpoint:''},
+        workspaces:{repo:{path:project, commands:{}, testCommands:{}}}}));
+      const child = spawn(process.execPath, ['--import', hook, path.join(root, 'bin/rel-ai-mcp.js')], {
+        cwd:root, stdio:['pipe','pipe','pipe','ipc'], env:{...process.env,
+          HOME:home, REL_AI_MCP_CONFIG:configPath, REL_AI_MCP_STATE_DIR:stateDir}
+      });
+      const events = [], replies = new Map(), pending = new Map();
+      let buffer = '', stderr = '';
+      const exited = Promise.withResolvers();
+      child.once('error', exited.reject);
+      child.once('exit', (code, signal) => exited.resolve({code,signal}));
+      const observe = key => { pending.get(key)?.(); pending.delete(key); };
+      child.on('message', value => {events.push(value); observe(value.event);});
+      child.stdout.on('data', value => {
+        buffer += value;
+        for (let end; (end = buffer.indexOf('\n')) !== -1;) {
+          const line = buffer.slice(0,end); buffer = buffer.slice(end + 1);
+          if (!line) continue;
+          const reply = JSON.parse(line); replies.set(reply.id,reply); observe('reply:' + reply.id);
+        }
+      });
+      child.stderr.on('data', value => {stderr = (stderr + value).slice(-16384);});
+      const until = async key => {
+        if (events.some(event => event.event === key) || (key.startsWith('reply:') && replies.has(Number(key.slice(6))))) return;
+        let timer;
+        try {
+          await Promise.race([
+            new Promise(resolve => pending.set(key,resolve)),
+            exited.promise.then(result => {throw new Error(mode + ' exited before ' + key + ': ' + JSON.stringify(result) + '\n' + stderr);}),
+            new Promise((_,reject) => {timer=setTimeout(() => reject(new Error(mode + ' timed out before ' + key + '\n' + stderr)),15000);})
+          ]);
+        } finally {clearTimeout(timer);pending.delete(key);}
+      };
+      const send = (id, method, params = {}) => child.stdin.write(JSON.stringify({jsonrpc:'2.0',id,method,
+        params:{...params,_meta:{[PROTOCOL_VERSION_META_KEY]:'2026-07-28',
+          [CLIENT_INFO_META_KEY]:{name:'stdio-drain-fixture',version:'1'},[CLIENT_CAPABILITIES_META_KEY]:{}}}}) + '\n');
+      try {
+        send(1,'server/discover'); await until('reply:1');
+        assert.equal(replies.get(1).error, undefined);
+        if (mode === 'resource') send(2,'resources/read',{uri:'relai://server/tool-surface'});
+        else send(2,'tools/call',mode === 'tool'
+          ? {name:'relai_work',arguments:{action:'status',workspace:'repo'}}
+          : {name:'relai_exec',arguments:{workspace:'repo',independent:true,command:'fixture-command',timeoutMs:20000}});
+        await until('entered');
+        if (stop === 'SIGTERM') child.kill('SIGTERM');
+        else child.stdin.end();
+        await until('stop-observed');
+        assert.equal(child.exitCode,null,'stop must not exit while an admitted callback is settling');
+        assert.equal(events.some(event => event.event === 'core-shutdown'),false,
+          'the real core drain must not start before the admitted callback settles');
+        child.send('release'); await until('settled');
+        await until('core-shutdown');
+        if (stop === 'EOF') child.disconnect();
+        let timeout;
+        const result = await Promise.race([exited.promise, new Promise((_,reject) => {
+          timeout=setTimeout(() => reject(new Error(mode + ' failed to drain\n' + stderr)),15000);
+        })]).finally(() => clearTimeout(timeout));
+        assert.deepEqual(result,{code:0,signal:null},stderr);
+        assert.deepEqual(events.filter(event => event.event === 'core-shutdown'),[{event:'core-shutdown',settled:true}]);
+        const db = new DatabaseSync(path.join(stateDir,'durable-state.sqlite'),{readOnly:true});
+        try {
+          const task = JSON.parse(db.prepare('SELECT payload FROM task_history WHERE id=?').get('stdio-drain-fixture').payload);
+          assert(task.events.some(event => event.eventId === 'after-stop'),
+            'Work published after stop must survive the final persistence drain');
+        } finally {db.close();}
+      } finally {
+        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+        await exited.promise.catch(() => {});
+      }
+    }
+  } finally {fs.rmSync(temporary,{recursive:true,force:true});}
+  console.log('Primary stdio stop joins tool, resource, and bounded-fallback Work publishers before the final core drain.');
+}
+await case_stdio_admitted_shutdown_unit();
+
 // Formerly usage-ui-contract-unit.mjs
 async function case_usage_ui_contract_unit() {
   const __m0 = await import("node:assert/strict");

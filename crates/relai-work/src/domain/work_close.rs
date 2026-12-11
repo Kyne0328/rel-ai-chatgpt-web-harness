@@ -1,6 +1,6 @@
 //! Explicit record-only closure for pre-authorized projectless normal Work.
 use super::{
-    ConfirmedClose, Fault, MAX_REVISION, MAX_ROW, Result, Retained, STATUSES, Scope,
+    ConfirmedClose, Fault, InlineWorkProgress, MAX_REVISION, MAX_ROW, Result, Retained, Scope,
     normalize_steps, progress, read_tx, retained, safe_text, work_begin::existing_mode,
 };
 #[cfg(target_os = "linux")]
@@ -29,14 +29,14 @@ impl From<Action> for TerminalEventAction {
     }
 }
 
-struct Close<'a> {
+struct Close {
     action: Action,
     summary_or_reason: String,
-    patch: Option<&'a Value>,
+    patch: Option<InlineWorkProgress>,
 }
 
-impl<'a> Close<'a> {
-    fn parse(scope: &Scope, args: &'a Value) -> Result<Self> {
+impl Close {
+    fn parse(scope: &Scope, args: &Value) -> Result<Self> {
         let obj = args.as_object().ok_or(Fault::InvalidInput)?;
         if args["work_id"] != scope.work {
             return Err(Fault::WorkUnavailable);
@@ -77,23 +77,7 @@ impl<'a> Close<'a> {
                 .filter(|v| !v.is_empty())
                 .ok_or(Fault::InvalidInput)?
         };
-        let patch = obj.get("taskProgress");
-        if let Some(value) = patch {
-            let p = value.as_object().ok_or(Fault::InvalidInput)?;
-            if p.keys()
-                .any(|k| !matches!(k.as_str(), "id" | "status" | "detail"))
-                || value["id"]
-                    .as_str()
-                    .is_none_or(|s| s.is_empty() || s.encode_utf16().count() > 80)
-                || value["status"]
-                    .as_str()
-                    .is_none_or(|s| !STATUSES.contains(&s))
-                || p.get("detail")
-                    .is_some_and(|v| v.as_str().is_none_or(|s| s.encode_utf16().count() > 500))
-            {
-                return Err(Fault::InvalidInput);
-            }
-        }
+        let patch = obj.get("taskProgress").map(InlineWorkProgress::parse).transpose()?;
         Ok(Self {
             action,
             summary_or_reason,
@@ -144,33 +128,12 @@ fn advance(revision: u64) -> Result<u64> {
         .ok_or(Fault::InvalidTaskState)
 }
 
-fn terminal_plan(row: &Value, patch: Option<&Value>) -> Result<(Value, Value)> {
-    let mut steps = normalize_steps(&row["plan"]["steps"])?;
-    let mut revision = row["plan"]["revision"]
-        .as_u64()
-        .ok_or(Fault::InvalidTaskState)?;
-    if let Some(p) = patch {
-        let id = p["id"].as_str().ok_or(Fault::InvalidInput)?.trim();
-        let step = steps
-            .iter_mut()
-            .find(|s| s["id"] == id)
-            .ok_or(Fault::InvalidInput)?;
-        let before = step.clone();
-        step["status"] = p["status"].clone();
-        if let Some(detail) = p["detail"].as_str() {
-            let detail = safe_text(detail, 500);
-            if detail.is_empty() {
-                step.as_object_mut()
-                    .ok_or(Fault::Persistence)?
-                    .remove("detail");
-            } else {
-                step["detail"] = json!(detail);
-            }
-        }
-        if *step != before {
-            revision = advance(revision)?;
-        }
-    }
+fn terminal_plan(row: &Value, patch: Option<&InlineWorkProgress>) -> Result<(Value, Value)> {
+    let (mut revision, mut steps) = match patch {
+        Some(patch) => patch.update(&row["plan"])?,
+        None => (row["plan"]["revision"].as_u64().ok_or(Fault::InvalidTaskState)?,
+            normalize_steps(&row["plan"]["steps"])?),
+    };
     let label = progress(&steps).2["label"].clone();
     let mut skipped = false;
     for step in &mut steps {
@@ -248,7 +211,7 @@ pub(super) fn terminal_progress(task: &Value) -> Option<Value> {
     }
 }
 
-fn duplicate(scope: &Scope, row: &Value, input: &Close<'_>) -> Result<Option<Value>> {
+fn duplicate(scope: &Scope, row: &Value, input: &Close) -> Result<Option<Value>> {
     if row["status"] == "planning" && row["completionKnown"] != true {
         return Ok(None);
     }
@@ -426,7 +389,7 @@ fn close_impl(
             cancel_result(scope, &input.summary_or_reason, &p, json!(now), false)
         }
         Action::Finish | Action::Complete => {
-            let (plan, p) = terminal_plan(&row.value, input.patch)?;
+            let (plan, p) = terminal_plan(&row.value, input.patch.as_ref())?;
             new["status"] = json!("completed");
             new["currentStage"] = json!("Completing task session");
             new["lastTool"] = json!("work.finish");

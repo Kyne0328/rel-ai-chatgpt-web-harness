@@ -24,6 +24,15 @@ const MAX_PATH = 512;
 const BASE = fileURLToPath(new URL('../bin/relai-native/linux-x64/', import.meta.url));
 const BINARY = path.join(BASE, 'relai-mcp-read');
 const MANIFEST = path.join(BASE, 'manifest.json');
+// Select by the installed module location, never by a workspace or an env
+// path. The ordinary Debian release already owns the canonical sibling.
+const DEB_OWNER_ROOT = '/usr/libexec/rel-ai-mcp-launcher';
+const RESOURCE_ROOT = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
+const installedDebService = RESOURCE_ROOT === path.join(DEB_OWNER_ROOT, 'resources');
+const CANONICAL_ROOT = installedDebService ? DEB_OWNER_ROOT : BASE;
+const CANONICAL_OWNER = path.join(CANONICAL_ROOT, 'relai-mcp');
+const CANONICAL_RECEIPT = path.join(CANONICAL_ROOT, 'installed-actions.json');
+const CANONICAL_FRAME_VERSION = 2;
 const MAX_BINARY = 32 * 1024 * 1024;
 const MAX_FILE = 96 * 1024;
 const MAX_WHOLE_BYTES = 16 * 1024;
@@ -91,18 +100,23 @@ function existingPackageEntry(file) {
   catch (error) { if (error?.code === 'ENOENT') return null; throw error; }
 }
 
-function pinPackageAtStartup() {
+function pinPackageAtStartup(binaryPath = BINARY, manifestPath = MANIFEST, protocol = VERSION, systemOwned = false) {
   if (!platformSupported) return { state: 'absent' };
   let fd;
   try {
-    const manifest = existingPackageEntry(MANIFEST);
-    const binary = existingPackageEntry(BINARY);
+    const manifest = existingPackageEntry(manifestPath);
+    const binary = existingPackageEntry(binaryPath);
     if (!manifest && !binary) return { state: 'absent' };
     if (!manifest || !binary || !packagedRegular(manifest, MAX_MANIFEST) || !packagedRegular(binary, MAX_BINARY)
       || (binary.mode & 0o111n) === 0n) throw generic();
-    const packageDir = path.resolve(BASE);
-    if (fs.realpathSync.native(packageDir) !== packageDir) throw generic();
-    fd = fs.openSync(MANIFEST, RO | O_NOFOLLOW);
+    const packageDir = path.dirname(binaryPath);
+    if (path.dirname(manifestPath) !== packageDir || fs.realpathSync.native(packageDir) !== packageDir) throw generic();
+    if (systemOwned) {
+      const directory = fs.lstatSync(packageDir, statOptions);
+      if (!directory.isDirectory() || directory.uid !== 0n || (directory.mode & 0o022n) !== 0n
+        || binary.uid !== 0n || manifest.uid !== 0n) throw generic();
+    }
+    fd = fs.openSync(manifestPath, RO | O_NOFOLLOW);
     if (!sameFile(manifest, fs.fstatSync(fd, statOptions))) throw generic();
     const buf = Buffer.alloc(MAX_MANIFEST + 1);
     let size = 0;
@@ -112,14 +126,14 @@ function pinPackageAtStartup() {
       size += n;
     }
     if (size !== Number(manifest.size) || !sameFile(manifest, fs.fstatSync(fd, statOptions))
-      || !sameFile(manifest, fs.lstatSync(MANIFEST, statOptions))) throw generic();
+      || !sameFile(manifest, fs.lstatSync(manifestPath, statOptions))) throw generic();
     const record = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(buf.subarray(0, size)));
     const fields = ['schemaVersion', 'platform', 'arch', 'binary', 'protocol', 'sha256', 'size'];
-    if (!exactFields(record, fields) || record.schemaVersion !== MANIFEST_SCHEMA_VERSION || record.protocol !== VERSION
-      || record.platform !== 'linux' || record.arch !== 'x64' || record.binary !== 'relai-mcp-read'
+    if (!exactFields(record, fields) || record.schemaVersion !== MANIFEST_SCHEMA_VERSION || record.protocol !== protocol
+      || record.platform !== 'linux' || record.arch !== 'x64' || record.binary !== path.basename(binaryPath)
       || !Number.isSafeInteger(record.size) || record.size !== Number(binary.size)
       || typeof record.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(record.sha256)) throw generic();
-    return { state: 'pinned', packageDir, manifest, binary, record };
+    return { state: 'pinned', packageDir, manifestPath, binaryPath, manifest, binary, record };
   } catch {
     return { state: 'broken' };
   } finally {
@@ -130,6 +144,50 @@ function pinPackageAtStartup() {
 // mcpServer preloads this module before registering any public tools. Never
 // establish executable trust from a mutable manifest after a tool can write.
 const startupPackage = pinPackageAtStartup();
+const startupCanonicalOwner = pinPackageAtStartup(CANONICAL_OWNER, CANONICAL_RECEIPT, CANONICAL_FRAME_VERSION, installedDebService);
+
+// Reuse the installed executable/manifest custody; this function carries no
+// operation authority. A failed canonical witness is not a reason to run an
+// action in the legacy helper.
+export function hasInstalledActionOwner() {
+  return startupCanonicalOwner.state === 'pinned';
+}
+
+// Startup can open the Work state before an asynchronous action exists. Verify
+// the frozen installed receipt against its executable before adopting state.
+export function verifyInstalledActionOwnerAtStartup(config) {
+  const startup = startupCanonicalOwner;
+  if (startup.state !== 'pinned') throw generic();
+  const { packageDir, manifestPath, binaryPath, manifest, binary, record } = startup;
+  const samePackage = () => fs.realpathSync.native(packageDir) === packageDir
+    && sameFile(manifest, fs.lstatSync(manifestPath, statOptions))
+    && sameFile(binary, fs.lstatSync(binaryPath, statOptions));
+  assertPackageOutsideConfiguredRoots(config, packageDir);
+  if (!samePackage()) throw generic();
+  const fd = fs.openSync(binaryPath, RO | O_NOFOLLOW);
+  try {
+    if (!sameFile(binary, fs.fstatSync(fd, statOptions))) throw generic();
+    const digest = createHash('sha256');
+    const buffer = Buffer.allocUnsafe(64 * 1024);
+    let size = 0;
+    for (;;) {
+      const count = fs.readSync(fd, buffer, 0, buffer.length, size);
+      if (!count) break;
+      size += count;
+      if (size > record.size) throw generic();
+      digest.update(buffer.subarray(0, count));
+    }
+    if (size !== record.size || digest.digest('hex') !== record.sha256
+      || !sameFile(binary, fs.fstatSync(fd, statOptions)) || !samePackage()) throw generic();
+    assertPackageOutsideConfiguredRoots(config, packageDir);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+export function openInstalledActionOwner(config) {
+  return verifyPackagedHelper(config, startupCanonicalOwner);
+}
 
 function contains(root, candidate) {
   const relative = path.relative(root, candidate);
@@ -159,16 +217,17 @@ function assertPackageOutsideConfiguredRoots(config, packageDir) {
   if (intersectsConfiguredRoots(config, packageDir)) throw generic();
 }
 
-async function verifyPackagedHelper(config) {
+async function verifyPackagedHelper(config, startup = startupPackage) {
   let binary;
   try {
-    const { packageDir, manifest, binary: initialBinary, record } = startupPackage;
+    if (startup.state !== 'pinned') throw generic();
+    const { packageDir, manifestPath, binaryPath, manifest, binary: initialBinary, record } = startup;
     assertPackageOutsideConfiguredRoots(config, packageDir);
     if (fs.realpathSync.native(packageDir) !== packageDir
-      || !sameFile(manifest, await fs.promises.lstat(MANIFEST, statOptions))
-      || !sameFile(initialBinary, await fs.promises.lstat(BINARY, statOptions))) throw generic();
+      || !sameFile(manifest, await fs.promises.lstat(manifestPath, statOptions))
+      || !sameFile(initialBinary, await fs.promises.lstat(binaryPath, statOptions))) throw generic();
     // Retain the inspected executable fd. Never re-open the path for launch.
-    binary = await open(BINARY, RO | O_NOFOLLOW);
+    binary = await open(binaryPath, RO | O_NOFOLLOW);
     if (!sameFile(initialBinary, await binary.stat(statOptions))) throw generic();
     const sha = createHash('sha256');
     let size = 0;
@@ -179,8 +238,8 @@ async function verifyPackagedHelper(config) {
     }
     if (size !== record.size || sha.digest('hex') !== record.sha256
       || !sameFile(initialBinary, await binary.stat(statOptions))
-      || !sameFile(initialBinary, await fs.promises.lstat(BINARY, statOptions))
-      || !sameFile(manifest, await fs.promises.lstat(MANIFEST, statOptions))
+      || !sameFile(initialBinary, await fs.promises.lstat(binaryPath, statOptions))
+      || !sameFile(manifest, await fs.promises.lstat(manifestPath, statOptions))
       || fs.realpathSync.native(packageDir) !== packageDir) throw generic();
     assertPackageOutsideConfiguredRoots(config, packageDir);
     const pinned = binary;

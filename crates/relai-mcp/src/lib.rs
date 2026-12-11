@@ -18,6 +18,7 @@ pub mod desktop_credential_owner;
 pub mod embedded;
 pub mod frames;
 pub mod http_auth;
+pub mod installed_action_protocol;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod owner;
 pub mod protocol;
@@ -44,3 +45,5 @@ pub mod search_context_ranges;
 
 #[cfg(target_os = "linux")]
 pub mod work;
+#[cfg(target_os = "linux")]
+pub mod live_read;

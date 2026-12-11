@@ -43,7 +43,7 @@ async function logAudit(config, event, options = {}) {
     if (process.env.REL_AI_MCP_DEBUG) console.error('[rel-ai-mcp] optional integrity enrichment:', error);
   }
   enqueueAuditWrite(auditPath, entry);
-  const project = () => recordTaskHistoryEvent(config, entry);
+  const project = () => recordTaskHistoryEvent(config, entry, options.installedWorkObservation);
   if (options.strictHistory === true) {
     // A newly returned work_id must be recoverable on the very next call.
     // A short WAL writer can transiently block its history projection.

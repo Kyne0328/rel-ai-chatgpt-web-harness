@@ -198,6 +198,9 @@ function mergeTaskLifecycleSnapshots(persisted, live, options = {}) {
   for (const field of DURABLE_FIELDS) {
     if (durable[field] !== undefined) merged[field] = durable[field];
   }
+  // A configured Work alias binds once. A stale running object in an
+  // independent transport must not clear or redirect the committed alias.
+  if (durable.workspace) merged.workspace = durable.workspace;
   if (durable.plan !== undefined || active.plan !== undefined) {
     const durableRevision = Number(durable.plan?.revision ?? -1);
     const activeRevision = Number(active.plan?.revision ?? -1);

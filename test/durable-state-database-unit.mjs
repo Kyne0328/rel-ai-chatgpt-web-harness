@@ -25,10 +25,12 @@ import {
 } from '../src/knowledgeStore.js';
 import { readTaskIntegrity, readWorkspaceIntegrity } from '../src/taskIntegrity.ts';
 import { readSessionPolicy, writeSessionPolicy } from '../src/policyResolver.js';
+import { checkInstalledWorkReadStartup } from './helpers/installed-work-read-startup.mjs';
 
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-durable-db-'));
 
 try {
+  checkInstalledWorkReadStartup();
   const contendedConfig = { stateDir: path.join(temp, 'contended') };
   const contendedFile = stateDatabasePath(contendedConfig);
   fs.mkdirSync(path.dirname(contendedFile), { recursive: true });

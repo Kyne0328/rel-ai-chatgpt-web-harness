@@ -11,7 +11,11 @@ pub fn epoch_millis() -> io::Result<u64> {
 
 #[cfg(unix)]
 pub fn iso_now() -> io::Result<String> {
-    let millis = epoch_millis()?;
+    iso_from_epoch_millis(epoch_millis()?)
+}
+
+#[cfg(unix)]
+pub fn iso_from_epoch_millis(millis: u64) -> io::Result<String> {
     let sec = libc::time_t::try_from(millis / 1000).map_err(io::Error::other)?;
     let mut out = std::mem::MaybeUninit::<libc::tm>::uninit();
     // SAFETY: gmtime_r receives valid input and writes out only on success.

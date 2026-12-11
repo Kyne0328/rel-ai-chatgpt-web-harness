@@ -6,6 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { DatabasePersistenceResult } from './contracts/persistence.ts';
 import { statePath } from './stateLayout.js';
 import { TASK_HISTORY_PROJECTION_SCHEMA_SQL } from './taskHistoryProjectionSchema.ts';
+import { registerWorkWriterConnection, verifyWorkWriterCompatibility } from './workReadHandoffStorage.ts';
 import {
   assertSqliteIntegrity,
   checkpointSqlite,
@@ -18,7 +19,8 @@ import {
 } from './sqliteDurability.ts';
 
 // Extensions are additive to the schema-2 contract shipped in 1.1.3.
-// Keep its compatibility marker stable so installing that release remains safe.
+// Keep historical data readable by that release. Explicitly adopted installed
+// Read profiles additionally fence old Work writers; opening never adopts one.
 const STATE_SCHEMA_VERSION = 2;
 const STATE_EXTENSION_VERSION = 6;
 const MAX_LEGACY_SCHEMA_VERSION = 5;
@@ -492,6 +494,7 @@ function openStateDatabase(config: StateDatabaseConfig = {}, options: OpenStateD
   const db = new DatabaseSync(file, { readOnly: readonly, timeout });
   try {
     db.enableLoadExtension(false);
+    registerWorkWriterConnection(db);
     db.exec('PRAGMA foreign_keys=ON');
     if (!readonly) {
       // Reasserting WAL requires more locking than opening an existing WAL
@@ -500,6 +503,7 @@ function openStateDatabase(config: StateDatabaseConfig = {}, options: OpenStateD
       if (mode?.toLowerCase() !== 'wal') db.exec('PRAGMA journal_mode=WAL');
       db.exec('PRAGMA synchronous=NORMAL');
       ensureStateSchema(db, file);
+      verifyWorkWriterCompatibility(db);
       try { fs.chmodSync(file, 0o600); } catch {}
     }
     return db;
@@ -563,17 +567,75 @@ function ensureStateSchema(db: DatabaseSync, file: string): void {
   }
 }
 
-function initializeStateDatabase(config: StateDatabaseConfig = {}): DatabasePersistenceResult {
+export interface StateOwnerStartupContext {
+  readonly recovered: boolean;
+  preserveBeforeOwnerAdoption(): void;
+}
+
+// This separate snapshot is a one-way witness of an attempted owner adoption.
+// Ordinary maintenance must never replace it with an already-adopted backup.
+function preservePreOwnerBackup(db: DatabaseSync, file: string): void {
+  const target = `${file}.before-installed-read-v1.bak`;
+  const staging = fs.mkdtempSync(path.join(path.dirname(file), '.installed-read-backup-'));
+  try {
+    const snapshot = path.join(staging, 'durable-state.sqlite');
+    createSqliteBackup(db, file, { backupPath: snapshot, label: 'Durable state database' });
+    const descriptor = fs.openSync(snapshot, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    try { fs.fsyncSync(descriptor); } finally { fs.closeSync(descriptor); }
+    // link is no-replace: a concurrent startup or a previous recovery cannot
+    // overwrite the original unadopted snapshot and make it look fresh again.
+    fs.linkSync(snapshot, target);
+    const directory = fs.openSync(path.dirname(file), fs.constants.O_RDONLY | fs.constants.O_DIRECTORY);
+    try { fs.fsyncSync(directory); } finally { fs.closeSync(directory); }
+  } catch (cause) {
+    throw Object.assign(new Error('Installed Work Read requires explicit state recovery.', { cause }), {
+      code: 'INSTALLED_WORK_READ_RECOVERY_REQUIRED'
+    });
+  } finally {
+    fs.rmSync(staging, { recursive: true, force: true });
+  }
+}
+
+function initializeStateDatabase(
+  config: StateDatabaseConfig = {}, retainOwnerView?: (db: DatabaseSync) => void,
+  prepareOwner?: (db: DatabaseSync, context: StateOwnerStartupContext) => void
+): DatabasePersistenceResult {
   const file = stateDatabasePath(config);
   const validated = isSqliteValidationCurrent(file, STATE_VALIDATION_KEY);
-  try {
+  function openInitializedView(checkIntegrity: boolean, recovered = false): void {
     const db = openStateDatabase(config);
     if (!db) throw new Error('Durable state database could not be opened.');
+    let handedOff = false;
     try {
-      if (!validated) assertSqliteIntegrity(db, 'Durable state database');
+      if (checkIntegrity) assertSqliteIntegrity(db, 'Durable state database');
+      // Only the package-selected startup supplies this function. Ordinary
+      // opens, maintenance, and unselected runtimes never adopt an owner.
+      prepareOwner?.(db, {
+        recovered,
+        preserveBeforeOwnerAdoption() {
+          if (recovered) throw Object.assign(new Error('Recovered state cannot acquire an owner implicitly.'), {
+            code: 'INSTALLED_WORK_READ_RECOVERY_REQUIRED'
+          });
+          preservePreOwnerBackup(db, file);
+        }
+      });
+      if (db.isTransaction) throw new Error('State owner preparation retained a transaction.');
+      if (retainOwnerView) {
+        // The normal setup connection has already established current WAL/SHM.
+        // A new readonly open can leave clean-restart companions absent. Keep
+        // this *same* handle query-only, outside a transaction, until drain.
+        db.exec('PRAGMA query_only=ON');
+        db.prepare("SELECT value FROM state_meta WHERE key='schema_version'").get();
+        if (db.isTransaction) throw new Error('The initialized state view unexpectedly retained a transaction.');
+        retainOwnerView(db);
+        handedOff = true;
+      }
     } finally {
-      db.close();
+      if (!handedOff) db.close();
     }
+  }
+  try {
+    openInitializedView(!validated);
     if (!validated) {
       try { writeSqliteValidationStamp(file, STATE_VALIDATION_KEY); } catch {}
     }
@@ -581,10 +643,7 @@ function initializeStateDatabase(config: StateDatabaseConfig = {}): DatabasePers
   } catch (error) {
     if (!isSqliteCorruptionError(error)) throw error;
     const recovery = restoreSqliteBackup(file, { label: 'Durable state database' });
-    const db = openStateDatabase(config);
-    if (!db) throw new Error('Recovered durable state database could not be opened.');
-    try { assertSqliteIntegrity(db, 'Durable state database'); }
-    finally { db.close(); }
+    openInitializedView(true, true);
     try { writeSqliteValidationStamp(file, STATE_VALIDATION_KEY); } catch {}
     return { path: file, ...recovery };
   }

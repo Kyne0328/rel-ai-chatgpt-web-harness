@@ -4,12 +4,65 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { list } from 'tar';
 
-const BINARY = 'relai-mcp-read';
 const TRIPLE = 'x86_64-unknown-linux-gnu';
 const DIRECTORY = path.join('bin', 'relai-native', 'linux-x64');
-const RECORD = 'manifest.json';
-// Version the private pipe contract independently of the archive manifest.
-const HELPER_PROTOCOL = 6;
+// Keep the two independently versioned pipe contracts distinct. Other still
+// Node-owned routes use the existing helper; it is not a canonical fallback.
+const nativeMembers = Object.freeze({
+  nativeRead: Object.freeze({ binary: 'relai-mcp-read', receipt: 'manifest.json', protocol: 6 }),
+  nativeAction: Object.freeze({ binary: 'relai-mcp', receipt: 'installed-actions.json', protocol: 2 })
+});
+const READ_OWNER_MODULE = 'src/mcp/installedReadOwnership.js';
+const UNSELECTED_READ_OWNER = "export const INSTALLED_READ_OWNER = 'unselected';\n";
+const SELECTED_READ_OWNER = "export const INSTALLED_READ_OWNER = 'linux-x64-npm-rust';\n";
+// These exact import-free replacements are emitted only after the selected
+// canonical executable is verified. No legacy Read effect body enters that npm
+// archive; unselected source/desktop packages retain their original modules.
+const SELECTED_READ_EFFECTS = Object.freeze([
+  { modulePath: 'src/bridge/legacyRead.runtime.js', sourcePath: 'src/bridge/legacyRead.ts', contents: `// Selected package only: canonical Rust owns every public Read effect.
+async function relaiReadAsync() {
+  throw Object.assign(new Error('Legacy Node Read owner is absent from this package.'), {
+    code: 'LEGACY_READ_OWNER_REMOVED', retryable: false
+  });
+}
+
+export { relaiReadAsync };
+` },
+  { modulePath: 'src/artifactResources.js', contents: `// Selected package only: canonical Rust owns Read artifact effects.
+const ARTIFACT_RESOURCE_TEMPLATE = 'relai://artifact/{token}';
+
+function isArtifactResourceUri(uri) {
+  return String(uri || '').startsWith('relai://artifact/');
+}
+
+function legacyReadOwnerRemoved() {
+  return Object.assign(new Error('Legacy Node Read artifact owner is absent from this package.'), {
+    code: 'LEGACY_READ_OWNER_REMOVED', retryable: false
+  });
+}
+
+async function createArtifactResourceLink() {
+  throw legacyReadOwnerRemoved();
+}
+
+async function readArtifactResource() {
+  throw legacyReadOwnerRemoved();
+}
+
+export {
+  ARTIFACT_RESOURCE_TEMPLATE,
+  createArtifactResourceLink,
+  isArtifactResourceUri,
+  readArtifactResource
+};
+` }
+]);
+// Only the removed legacy Read owner imported these bridge modules. The
+// selected npm build also omits their now-unreachable selection projection.
+const SELECTED_READ_REMOVED_BRIDGES = Object.freeze([
+  'src/bridge/readCursor.js', 'src/bridge/readSelection.js'
+]);
+const SELECTED_READ_REMOVED_PROJECTION = 'bin/relai-native/read-selection';
 const MAX_EXECUTABLE_BYTES = 32 * 1024 * 1024;
 const MAX_BUILD_LOG_BYTES = 4 * 1024 * 1024;
 
@@ -43,9 +96,9 @@ function executableBytes(file) {
   return bytes;
 }
 
-function toolchain(root, stagingRoot, toolchainBin) {
+function buildNativeMembers(root, stagingRoot, toolchainBin) {
   const hostSupported = process.platform === 'linux' && process.arch === 'x64';
-  requireFact(hostSupported, 'the candidate build is available only on a native Linux x64 host');
+  requireFact(hostSupported, 'the build is available only on a native Linux x64 host');
   requireFact(typeof toolchainBin === 'string' && path.isAbsolute(toolchainBin),
     'use an absolute installed Rust toolchain bin directory; PATH is not searched');
   const directory = fs.realpathSync(toolchainBin);
@@ -56,12 +109,16 @@ function toolchain(root, stagingRoot, toolchainBin) {
       'the selected toolchain must contain regular cargo and rustc executables, not symlinks');
     fs.accessSync(file, fs.constants.X_OK);
   }
-  const crate = path.join(root, 'crates', BINARY);
-  const manifest = path.join(crate, 'Cargo.toml');
-  const lock = path.join(crate, 'Cargo.lock');
-  for (const file of [manifest, lock]) {
-    requireFact(fs.lstatSync(file).isFile() && fs.realpathSync(file) === file,
-      'the fixed canonical crate requires regular checked-out Cargo.toml and Cargo.lock');
+  const inputs = [];
+  for (const [key, member] of Object.entries(nativeMembers)) {
+    const crate = path.join(root, 'crates', member.binary);
+    const manifest = path.join(crate, 'Cargo.toml');
+    const lock = path.join(crate, 'Cargo.lock');
+    for (const file of [manifest, lock]) {
+      requireFact(fs.lstatSync(file).isFile() && fs.realpathSync(file) === file,
+        'the fixed checked-out crates require regular Cargo.toml and Cargo.lock files');
+    }
+    inputs.push({ key, ...member, manifest });
   }
 
   // Keep only the local cache and toolchain/build-host essentials. In
@@ -86,14 +143,71 @@ function toolchain(root, stagingRoot, toolchainBin) {
   requireFact(version.includes('release: 1.95.0') && version.includes(`host: ${TRIPLE}`),
     'requires the native Linux x64 Rust 1.95.0 toolchain');
   const targetDir = path.join(stagingRoot, '.native-read-target');
-  call(cargo, [
-    'build', '--manifest-path', manifest, '--bin', BINARY, '--target-dir', targetDir,
-    '--target', TRIPLE, '--locked', '--offline', '--release'
-  ], 5 * 60_000);
-  return executableBytes(path.join(targetDir, TRIPLE, 'release', BINARY));
+  return inputs.map(({ key, manifest, binary, receipt, protocol }) => {
+    call(cargo, [
+      'build', '--manifest-path', manifest, '--bin', binary, '--target-dir', targetDir,
+      '--target', TRIPLE, '--locked', '--offline', '--release'
+    ], 5 * 60_000);
+    return { key, binary, receipt, protocol, bytes: executableBytes(path.join(targetDir, TRIPLE, 'release', binary)) };
+  });
 }
 
-function stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin }) {
+// An explicit release input selects ownership. Building or finding either
+// binary is never selection. This only writes the packer's private JS module;
+// it does not change source, unsupported products, runtime env, or receipts.
+function stagePackagedReadOwnership({ stagingRoot, installedReadOwner, nativeAction }) {
+  requireFact(installedReadOwner === undefined || installedReadOwner === 'rust',
+    'installed Read ownership requires the explicit rust release input');
+  const selected = installedReadOwner === 'rust';
+  const root = fs.realpathSync(stagingRoot);
+  const file = path.join(root, READ_OWNER_MODULE);
+  const info = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!info) {
+    requireFact(!selected, 'selected Read requires the checked-in ownership declaration');
+    return null; // Inert package test fixtures need not contain the runtime.
+  }
+  requireFact(info.isFile() && fs.realpathSync(file) === file &&
+    fs.readFileSync(file, 'utf8') === UNSELECTED_READ_OWNER,
+  'the source ownership declaration must be regular and unselected');
+  if (selected) {
+    requireFact(process.platform === 'linux' && process.arch === 'x64' &&
+      nativeAction?.platform === 'linux' && nativeAction.arch === 'x64' &&
+      nativeAction.schemaVersion === 1 && nativeAction.binary === 'relai-mcp' && nativeAction.protocol === 2,
+    'selected Read requires the built Linux x64 canonical owner');
+    const directory = path.join(root, DIRECTORY);
+    const bytes = executableBytes(path.join(directory, nativeAction.binary));
+    requireFact(bytes.length === nativeAction.size && sha256(bytes) === nativeAction.sha256 &&
+      fs.readFileSync(path.join(directory, 'installed-actions.json'), 'utf8') === JSON.stringify(nativeAction) + '\n',
+    'selected Read canonical executable and receipt do not match');
+    const effects = SELECTED_READ_EFFECTS.map(effect => {
+      const target = path.join(root, effect.modulePath);
+      const info = fs.lstatSync(target, { throwIfNoEntry: false });
+      requireFact(info?.isFile() && fs.realpathSync(target) === target,
+        'selected Read requires regular compiled legacy effect modules');
+      requireFact(!effect.sourcePath || absent(path.join(root, effect.sourcePath)),
+        'selected Read requires TypeScript compilation before legacy effect removal');
+      return [target, effect.contents];
+    });
+    const removedBridges = SELECTED_READ_REMOVED_BRIDGES.map(relative => {
+      const target = path.join(root, relative);
+      const info = fs.lstatSync(target, { throwIfNoEntry: false });
+      requireFact(info?.isFile() && fs.realpathSync(target) === target,
+        'selected Read requires regular legacy bridge modules before removal');
+      return target;
+    });
+    for (const [target, contents] of effects) fs.writeFileSync(target, contents);
+    for (const target of removedBridges) fs.unlinkSync(target);
+    fs.writeFileSync(file, SELECTED_READ_OWNER);
+  }
+  const bytes = Buffer.from(selected ? SELECTED_READ_OWNER : UNSELECTED_READ_OWNER);
+  return { modulePath: READ_OWNER_MODULE, selected, size: bytes.length, sha256: sha256(bytes) };
+}
+
+function stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin, installedReadOwner }) {
+  requireFact(installedReadOwner === undefined || installedReadOwner === 'rust',
+    'installed Read ownership requires the explicit rust release input');
+  requireFact(installedReadOwner === undefined || nativeReadToolchainBin !== undefined,
+    'selected Read requires an explicit native build toolchain');
   // Source copying skips the whole generated namespace. Keep an unexpected
   // source helper a hard error rather than silently ignoring it; do not look
   // through a symlink while checking the checkout.
@@ -112,46 +226,94 @@ function stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin })
       'sidecar destination crosses a symlink');
   }
   requireFact(absent(directory), 'refusing a sidecar copied from the source tree');
-  if (nativeReadToolchainBin === undefined) return null;
+  if (nativeReadToolchainBin === undefined) {
+    stagePackagedReadOwnership({ stagingRoot: realStage, installedReadOwner });
+    return null;
+  }
   requireFact(realRoot !== realStage, 'requires the packer’s private staging root');
   // Build exclusively into the private staging tree that packPlugin cleans.
   // No cached binary from a different invocation is an accepted input.
   requireFact(absent(path.join(realStage, '.native-read-target')), 'expected an empty private native target directory');
-  const bytes = toolchain(realRoot, realStage, nativeReadToolchainBin);
+  const members = buildNativeMembers(realRoot, realStage, nativeReadToolchainBin);
   fs.mkdirSync(path.join(realStage, DIRECTORY), { recursive: true });
   const output = path.join(realStage, DIRECTORY);
   requireFact(fs.realpathSync(output) === output, 'sidecar destination crosses a symlink');
-  fs.writeFileSync(path.join(output, BINARY), bytes, { flag: 'wx', mode: 0o755 });
-  fs.chmodSync(path.join(output, BINARY), 0o755);
-  const record = { schemaVersion: 1, platform: 'linux', arch: 'x64', binary: BINARY,
-    protocol: HELPER_PROTOCOL, sha256: sha256(bytes), size: bytes.length };
-  fs.writeFileSync(path.join(output, RECORD), `${JSON.stringify(record)}\n`, { flag: 'wx', mode: 0o644 });
+  const receipts = {};
+  for (const { key, binary, receipt, protocol, bytes } of members) {
+    fs.writeFileSync(path.join(output, binary), bytes, { flag: 'wx', mode: 0o755 });
+    fs.chmodSync(path.join(output, binary), 0o755);
+    const record = { schemaVersion: 1, platform: 'linux', arch: 'x64', binary,
+      protocol, sha256: sha256(bytes), size: bytes.length };
+    fs.writeFileSync(path.join(output, receipt), `${JSON.stringify(record)}\n`, { flag: 'wx', mode: 0o644 });
+    receipts[key] = record;
+  }
   // npm pack's files allowlist controls package content. Still remove the
   // build output now so nothing can accidentally publish a second copy.
   fs.rmSync(path.join(realStage, '.native-read-target'), { recursive: true });
-  return record;
+  const ownership = stagePackagedReadOwnership({ stagingRoot: realStage, installedReadOwner,
+    nativeAction: receipts.nativeAction });
+  if (ownership) receipts.installedReadOwnership = ownership;
+  return receipts;
 }
 
 function verifyPackedReadSidecar(artifact, expected) {
   const directory = ['package', ...DIRECTORY.split(path.sep)].join('/');
-  const executable = `${directory}/${BINARY}`;
-  const record = `${directory}/${RECORD}`;
+  const required = new Map();
+  for (const [key, { binary, receipt }] of Object.entries(nativeMembers)) {
+    if (expected === null) break;
+    const owner = expected[key];
+    requireFact(owner?.binary === binary, 'missing locally built native receipt');
+    required.set(`${directory}/${binary}`, { mode: 0o111, sha256: owner.sha256,
+      size: owner.size, cap: MAX_EXECUTABLE_BYTES, label: 'native executable' });
+    const manifest = Buffer.from(`${JSON.stringify(owner)}\n`);
+    required.set(`${directory}/${receipt}`, { mode: 0, sha256: sha256(manifest),
+      size: manifest.length, cap: 2048, label: 'native manifest' });
+  }
+  const declarationPath = 'package/' + READ_OWNER_MODULE;
+  const declaration = expected?.installedReadOwnership;
+  if (declaration) {
+    const bytes = Buffer.from(declaration.selected ? SELECTED_READ_OWNER : UNSELECTED_READ_OWNER);
+    requireFact(typeof declaration.selected === 'boolean' && declaration.modulePath === READ_OWNER_MODULE &&
+      declaration.size === bytes.length && declaration.sha256 === sha256(bytes), 'invalid Read declaration receipt');
+    required.set(declarationPath, { mode: 0, sha256: sha256(bytes), size: bytes.length,
+      cap: 256, label: 'Read ownership declaration' });
+  }
+  const removedSources = new Set();
+  const removedPayloads = declaration?.selected
+    ? [...SELECTED_READ_REMOVED_BRIDGES, SELECTED_READ_REMOVED_PROJECTION].map(name => 'package/' + name) : [];
+  const removedPayload = name => removedPayloads.some(prefix => name === prefix || name.startsWith(prefix + '/'));
+  if (declaration?.selected) {
+    for (const effect of SELECTED_READ_EFFECTS) {
+      const bytes = Buffer.from(effect.contents);
+      required.set('package/' + effect.modulePath, { mode: 0, sha256: sha256(bytes), size: bytes.length,
+        cap: 4096, label: 'selected Read legacy-effect tripwire' });
+      if (effect.sourcePath) removedSources.add('package/' + effect.sourcePath);
+    }
+  }
   const entries = new Map();
   list({
     file: artifact,
     sync: true,
     strict: true,
-    filter: name => name === directory || name.startsWith(`${directory}/`),
+    filter: name => name === declarationPath || required.has(name) || removedSources.has(name) || removedPayload(name)
+      || name === directory || name.startsWith(`${directory}/`),
     onReadEntry(entry) {
       const name = entry.path;
+      requireFact(!removedSources.has(name), 'selected npm archive retained a legacy Read TypeScript body');
+      requireFact(!removedPayload(name), 'selected npm archive retained a legacy Read bridge or read-selection payload');
       if (name === directory || name === `${directory}/`) {
         requireFact(expected !== null && entry.type === 'Directory', 'unexpected native Read directory in the npm artifact');
         return;
       }
-      requireFact(expected !== null && (name === executable || name === record),
-        `unexpected native Read archive entry ${name}`);
+      if (name === declarationPath && !declaration) {
+        const bytes = Buffer.from(UNSELECTED_READ_OWNER);
+        required.set(name, { mode: 0, sha256: sha256(bytes), size: bytes.length,
+          cap: 256, label: 'unselected Read ownership declaration' });
+      }
+      const wanted = required.get(name);
+      requireFact(wanted, `unexpected native Read archive entry ${name}`);
       requireFact(!entries.has(name) && entry.type === 'File', 'duplicate or non-regular native Read archive entry');
-      const cap = name === executable ? MAX_EXECUTABLE_BYTES : 2048;
+      const cap = wanted.cap;
       requireFact(entry.size > 0 && entry.size <= cap, 'oversized or empty native Read archive entry');
       const receiver = { bytes: 0, hash: crypto.createHash('sha256'), mode: entry.mode };
       entries.set(name, receiver);
@@ -162,15 +324,12 @@ function verifyPackedReadSidecar(artifact, expected) {
       });
     }
   });
-  if (expected === null) return;
-  requireFact(entries.size === 2, 'npm pack did not include exactly the expected executable and digest manifest');
-  const bin = entries.get(executable);
-  const meta = entries.get(record);
-  requireFact(bin.bytes === expected.size && (bin.mode & 0o111) !== 0 &&
-    bin.hash.digest('hex') === expected.sha256, 'packed native executable size, executable mode, or SHA-256 mismatch');
-  const manifestBytes = Buffer.from(`${JSON.stringify(expected)}\n`);
-  requireFact(meta.bytes === manifestBytes.length && meta.hash.digest('hex') === sha256(manifestBytes),
-    'packed native manifest did not match the locally built artifact receipt');
+  requireFact(entries.size === required.size, 'npm pack did not include exactly the expected executables and digest manifests');
+  for (const [name, wanted] of required) {
+    const entry = entries.get(name);
+    requireFact(entry.bytes === wanted.size && (!wanted.mode || (entry.mode & wanted.mode) !== 0) &&
+      entry.hash.digest('hex') === wanted.sha256, `packed ${wanted.label} size, mode, or SHA-256 mismatch`);
+  }
 }
 
-export { stagePackagedReadSidecar, verifyPackedReadSidecar };
+export { SELECTED_READ_EFFECTS, stagePackagedReadSidecar, stagePackagedReadOwnership, verifyPackedReadSidecar };

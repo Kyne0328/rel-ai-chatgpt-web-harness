@@ -5,5 +5,6 @@ mod display;
 pub use display::redact_display_text;
 
 pub mod domain;
+pub mod read_authority;
 #[cfg(target_os = "linux")]
 pub mod session;

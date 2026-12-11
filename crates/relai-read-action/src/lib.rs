@@ -24,14 +24,27 @@ pub use artifact_descriptor::{
 #[cfg(target_os = "linux")]
 mod retained_output;
 #[cfg(target_os = "linux")]
-pub use retained_output::{read_retained_output, RetainedSelection};
+pub use retained_output::{
+    RetainedSelection, read_profile_retained_output, read_retained_output,
+    valid_reference as valid_retained_output_ref,
+};
 #[cfg(target_os = "linux")]
 pub use descriptor_files::call_installed_descriptor_files;
 mod project_skill;
+mod installed_extension;
+pub use installed_extension::{
+    call_installed_extension_skill, ExtensionAuthorityError, InstalledExtensionPolicy,
+    VerifiedExtensionSkill,
+};
 #[cfg(target_os = "linux")]
 mod installed_project_skill;
 #[cfg(target_os = "linux")]
 pub use installed_project_skill::call_installed_project_skill;
+#[cfg(target_os = "linux")]
+pub use installed_project_skill::{
+    call_installed_local_skill_at, call_installed_named_skill, validate_installed_skill_arguments,
+    LocalCatalog,
+};
 mod sources;
 #[cfg(target_os = "linux")]
 pub use sources::installed_secondary_suffix;
@@ -39,13 +52,24 @@ pub use sources::installed_secondary_suffix;
 mod stdio;
 #[cfg(target_os = "linux")]
 mod workspace_selector;
-pub use handler::{MAX_TEXT_PER_CALL, NAME, ordinary, ordinary_navigation_label};
+#[cfg(target_os = "linux")]
+pub use handler::check_configured_arguments;
+pub use handler::{
+    MAX_TEXT_PER_CALL, NAME, configured_default_read_bytes, ordinary, ordinary_navigation_label,
+};
 #[cfg(target_os = "linux")]
 pub use stdio::{ARTIFACT_PREFIX, ARTIFACT_UNAVAILABLE, StdioReadSession};
 #[cfg(feature = "single-window-scan")]
 pub mod large_range_scan;
 #[cfg(not(feature = "single-window-scan"))]
 mod large_range_scan;
+#[cfg(target_os = "linux")]
+mod configured;
+#[cfg(target_os = "linux")]
+pub use configured::{
+    ArtifactRequest, ConfiguredReadRoot, DIRECT_ALIAS, DirectReadScope,
+    MAX_CONFIGURED_ARTIFACT_BYTES, profile_is_exclusive_to_service,
+};
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
@@ -55,6 +79,14 @@ pub use macos::{verify_local_macos_directory, with_resident_macos_io};
 #[cfg(target_os = "linux")]
 const MAX_BYTES: u64 = MAX_TEXT_PER_CALL as u64;
 const REFUSED: &str = "Read denied or file unavailable.";
+
+// The installed named action selects a raw SKILL.md prefix before lossy
+// decoding. This is separate from ordinary Read and the older sidecar.
+const MAX_INSTALLED_NAMED_SKILL_BYTES: usize = 512 * 1024;
+// One selected prefix can take six JSON bytes per raw byte. Reserve room
+// for bounded labels, metadata and the short preview; public compaction
+// still belongs to the common MCP formatter, not this private envelope.
+const MAX_INSTALLED_NAMED_SKILL_JSON_BYTES: usize = 6 * MAX_INSTALLED_NAMED_SKILL_BYTES + 16 * 1024;
 
 #[derive(Clone, Copy)]
 pub enum ReadHint {
