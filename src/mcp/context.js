@@ -1,6 +1,7 @@
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import {
   BAGGAGE_META_KEY,
   CLIENT_CAPABILITIES_META_KEY,
@@ -64,7 +65,6 @@ function httpHeaders(request) {
   return result;
 }
 
-const keyPublicationWait = new Int32Array(new SharedArrayBuffer(4));
 const KEY_UNAVAILABLE = 'Request state key is unavailable.';
 
 function sameStateFile(left, right) {
@@ -73,38 +73,56 @@ function sameStateFile(left, right) {
     && left.ctimeNs === right.ctimeNs && left.nlink === right.nlink;
 }
 
-function readPublishedRequestKey(file) {
-  for (let attempt = 0; attempt <= 12; attempt += 1) {
-    let named;
-    try { named = fs.lstatSync(file, { bigint: true }); }
-    catch (error) {
-      if (error?.code === 'ENOENT') return null;
-      throw error;
-    }
-    if (!named.isFile()
-      || (typeof process.geteuid === 'function' && (named.uid !== BigInt(process.geteuid()) || (named.mode & 0o077n)))) {
-      throw new Error(KEY_UNAVAILABLE);
-    }
-    if (named.nlink === 2n && named.size === 44n && attempt < 12) {
-      // The file is fully synced, but the writer has not unlinked its
-      // staging name yet. Never use a multiply-linked saved key.
-      Atomics.wait(keyPublicationWait, 0, 0, 5);
-      continue;
-    }
-    if (named.nlink !== 1n) throw new Error(KEY_UNAVAILABLE);
-    const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
-    try {
-      if (!sameStateFile(named, fs.fstatSync(fd, { bigint: true }))) throw new Error(KEY_UNAVAILABLE);
-      const existing = fs.readFileSync(fd, 'utf8').trim();
-      if (Buffer.byteLength(existing, 'utf8') < 32
-        || !sameStateFile(named, fs.fstatSync(fd, { bigint: true }))
-        || !sameStateFile(named, fs.lstatSync(file, { bigint: true }))) throw new Error(KEY_UNAVAILABLE);
-      return existing;
-    } finally {
-      fs.closeSync(fd);
-    }
+function readPublishedRequestKey(file, verifyDirectory) {
+  let named;
+  try { named = fs.lstatSync(file, { bigint: true }); }
+  catch (error) {
+    if (error?.code === 'ENOENT') return null;
+    throw error;
   }
-  throw new Error(KEY_UNAVAILABLE);
+  const publishing = named.nlink === 2n && named.size === 44n;
+  if (!named.isFile() || (named.nlink !== 1n && !publishing)
+    || (typeof process.geteuid === 'function' && (named.uid !== BigInt(process.geteuid()) || (named.mode & 0o077n)))) {
+    throw new Error(KEY_UNAVAILABLE);
+  }
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
+  const readSingle = (stat) => {
+    if (stat.nlink !== 1n || !sameStateFile(stat, fs.fstatSync(fd, { bigint: true }))) throw new Error(KEY_UNAVAILABLE);
+    const existing = fs.readFileSync(fd, 'utf8').trim();
+    if (Buffer.byteLength(existing, 'utf8') < 32
+      || !sameStateFile(stat, fs.fstatSync(fd, { bigint: true }))
+      || !sameStateFile(stat, fs.lstatSync(file, { bigint: true }))) throw new Error(KEY_UNAVAILABLE);
+    return existing;
+  };
+  let pending;
+  try {
+    if (!publishing) return readSingle(named);
+    // Keep both the directory and this exact file open. The only permitted
+    // transition is unlinking the publisher's staging name; never read two links.
+    const samePublication = stat => stat.dev === named.dev && stat.ino === named.ino && stat.uid === named.uid
+      && stat.mode === named.mode && stat.size === named.size && stat.mtimeNs === named.mtimeNs;
+    const observe = () => {
+      verifyDirectory();
+      const current = fs.lstatSync(file, { bigint: true });
+      if (!samePublication(current) || !samePublication(fs.fstatSync(fd, { bigint: true }))) throw new Error(KEY_UNAVAILABLE);
+      if (current.nlink === 1n) return readSingle(current);
+      if (current.nlink !== 2n) throw new Error(KEY_UNAVAILABLE);
+      return null;
+    };
+    const current = observe();
+    if (current !== null) return current;
+    pending = (async () => {
+      for (let attempt = 0; attempt < 12; attempt++) {
+        await delay(5);
+        const key = observe();
+        if (key !== null) return key;
+      }
+      throw new Error(KEY_UNAVAILABLE);
+    })();
+    return pending.finally(() => fs.closeSync(fd));
+  } finally {
+    if (!pending) fs.closeSync(fd);
+  }
 }
 
 function syncRequestKeyDirectory(directory, pinned) {
@@ -124,10 +142,13 @@ function syncRequestKeyDirectory(directory, pinned) {
   }
 }
 
+// Stable or newly created keys are synchronous. Only an observed in-flight
+// publication can return a Promise, so callers must settle it before use.
 function requestStateKey(config) {
   const explicit = String(process.env.REL_AI_REQUEST_STATE_KEY || '').trim();
   if (Buffer.byteLength(explicit, 'utf8') >= 32) return explicit;
   let pinned = null;
+  let pending;
   try {
     const selected = getStateDir(config);
     fs.mkdirSync(selected, { recursive: true, mode: 0o700 });
@@ -150,11 +171,18 @@ function requestStateKey(config) {
     };
     verifyDirectory();
     const file = path.join(rooted, 'request-state.key');
-    const current = readPublishedRequestKey(file);
-    if (current !== null) {
+    const confirmed = key => {
+      if (key instanceof Promise) {
+        pending = key;
+        return key.then(value => { verifyDirectory(); return value; })
+          .catch(() => { throw new Error(KEY_UNAVAILABLE); })
+          .finally(() => { if (pinned !== null) fs.closeSync(pinned); });
+      }
       verifyDirectory();
-      return current;
-    }
+      return key;
+    };
+    const current = readPublishedRequestKey(file, verifyDirectory);
+    if (current !== null) return confirmed(current);
     const stage = fs.mkdtempSync(path.join(rooted, '.relai-request-key-'));
     const candidate = path.join(stage, 'key');
     let created = false;
@@ -178,14 +206,13 @@ function requestStateKey(config) {
       fs.rmdirSync(stage);
     }
     syncRequestKeyDirectory(directory, pinned);
-    const winner = readPublishedRequestKey(file);
-    verifyDirectory();
-    if (winner !== null) return winner;
+    const winner = readPublishedRequestKey(file, verifyDirectory);
+    if (winner !== null) return confirmed(winner);
   } catch {
     // Paths, temp filenames, and key bytes are not part of the public error.
     throw new Error(KEY_UNAVAILABLE);
   } finally {
-    if (pinned !== null) fs.closeSync(pinned);
+    if (!pending && pinned !== null) fs.closeSync(pinned);
   }
   throw new Error(KEY_UNAVAILABLE);
 }

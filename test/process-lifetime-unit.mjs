@@ -8,7 +8,7 @@ import { registerHooks } from 'node:module';
 import { installDeterministicHostMemory } from './helpers/deterministic-host-memory.mjs';
 import { callTool as rawCallTool } from '../src/tools.js';
 import { readConfig } from '../src/config.js';
-import { activeProcessesForWorkSession, writeManagedProcess, cleanupTaskManagedProcesses, listManagedProcesses, readManagedProcess, startManagedProcess, stopAllManagedProcesses } from '../src/processManager.js';
+import { activeProcessesForWorkSession, writeManagedProcess, cleanupTaskManagedProcesses, listManagedProcesses, onManagedProcessChange, readManagedProcess, startManagedProcess, stopAllManagedProcesses } from '../src/processManager.js';
 import { isProcessTreeAlive } from '../src/process.js';
 import { flushAuditWrites } from '../src/audit.js';
 import { flushLocalAnalytics } from '../src/localAnalytics.js';
@@ -128,21 +128,33 @@ try {
   const startupTask = await callTool('relai_work', { mode: 'normal', action: 'begin', workspace: 'app', bootstrap: 'none', title: 'Startup race fixture' });
   const startupController = new AbortController();
   const startupContext = { ...ownerContext, taskId: startupTask.work_id, signal: startupController.signal };
-  const pendingStart = startManagedProcess(workspace, config, {
-    ...startArgs, lifecycle: 'task', purpose: 'Startup cancellation race.', startupWaitMs: 3000
-  }, startupContext);
-  // Observe rejection immediately to avoid an unhandled rejection during cleanup.
-  const startOutcome = pendingStart.then(value => ({ value }), error => ({ error }));
-  let starting;
-  // Host-capacity admission can wait under the parallel everyday test runner.
-  // This is an observation bound; the cancellation still targets the starting record.
-  const startupDeadline = Date.now() + 15_000;
-  while (!starting && Date.now() < startupDeadline) {
-    starting = listManagedProcesses(config, { workspace: 'app' }, startupContext).processes.find(item => item.workSessionId === startupContext.taskId);
-    if (!starting) await new Promise(resolve => setTimeout(resolve, 10));
+  // Observe the actual registration boundary before launching. Listing on a
+  // timer hid pre-registration errors and could first see an already-ready child.
+  const registered = Promise.withResolvers();
+  const unsubscribe = onManagedProcessChange(event => {
+    if (event.status === 'starting' && event.workId === startupContext.taskId && event.workspace === 'app') {
+      registered.resolve(event.processId);
+    }
+  });
+  const deadline = setTimeout(() => registered.reject(new Error('Startup race: no owned process registration within 15 seconds.')), 15_000);
+  let startOutcome, starting;
+  try {
+    const pendingStart = startManagedProcess(workspace, config, {
+      ...startArgs, lifecycle: 'task', purpose: 'Startup cancellation race.', startupWaitMs: 3000
+    }, startupContext);
+    startOutcome = pendingStart.then(value => ({ value }), error => ({ error }));
+    const processId = await Promise.race([registered.promise, pendingStart.then(() => {
+      throw new Error('Startup race: process start completed before its owned registration was observed.');
+    })]);
+    starting = listManagedProcesses(config, { workspace: 'app' }, startupContext).processes
+      .find(item => item.processId === processId && item.workSessionId === startupContext.taskId);
+    assert.ok(starting, 'the caller must see its registered task process');
+  } finally {
+    clearTimeout(deadline);
+    unsubscribe();
+    startupController.abort();
+    if (!starting) await startOutcome;
   }
-  assert.ok(starting, 'startup-race fixture must reach its owned process record');
-  startupController.abort();
   const raceCleanup = await cleanupTaskManagedProcesses(config, 'app', startupContext.taskId, startupContext);
   assert.equal((await startOutcome).error?.code, 'TASK_CANCELLED');
   assert.equal(raceCleanup.complete, true, JSON.stringify(raceCleanup));

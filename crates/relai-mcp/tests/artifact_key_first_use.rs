@@ -204,7 +204,7 @@ fn exact_cold_artifact_issuers_share_one_stock_key_and_never_rotate_existing() {
                 const config = JSON.parse(fs.readFileSync(process.argv[1], 'utf8'));
                 process.stdout.write('ready\n');
                 fs.readFileSync(0);
-                const loaded = requestStateKey(config);
+                const loaded = await requestStateKey(config);
                 process.stdout.write(crypto.createHash('sha256').update(loaded, 'utf8').digest('hex') + '\n');
             "#]).arg(&config_path).current_dir(checkout).env_clear().env("HOME", &home));
         assert_eq!(process.line().trim(), "ready");

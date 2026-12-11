@@ -379,7 +379,9 @@ async function case_core_runtime_publisher_drain_unit() {
         retain?.({close:() => {f().viewClosed = true;f().events.push('view-close');}});return {ok:true};
       };
       export const maintainStateDatabase = () => {if (!f().viewClosed) throw new Error('journal view outlived drains');};`,
-    '../nativeOrdinaryRead.js': 'export const hasInstalledActionOwner = () => true;',
+    // Only package presence is synthetic here; never stub executable verification.
+    '../nativeOrdinaryRead.js': `export { verifyInstalledActionOwnerAtStartup } from ${JSON.stringify(new URL('../src/nativeOrdinaryRead.js', import.meta.url).href)};
+      export const hasInstalledActionOwner = () => true;`,
     '../knowledgeStore.js': 'export const initializeKnowledgeDatabase = () => ({ok:true}); export const maintainKnowledgeDatabase = () => {};',
     '../telemetry.js': 'export const initializeTelemetry = () => false; export const shutdownTelemetry = async () => {};',
     '../chatgptGoalMode.js': 'export const startGoalMonitor = () => {}; export const stopGoalMonitor = () => f().goal.promise;',

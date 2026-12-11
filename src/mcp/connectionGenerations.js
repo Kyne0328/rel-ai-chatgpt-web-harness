@@ -6,8 +6,17 @@ import { requestStateKey } from './context.js';
 import { stableJson } from '../stableJson.js';
 
 function resolveConnectionGenerations(config, options = {}) {
-  const file = options.file || path.join(getStateDir(config), 'connection-generations.json');
   const key = options.key || requestStateKey(config);
+  if (key instanceof Promise) return key.then(value => {
+    // HTTP may already have closed while the publisher unlinked its stage.
+    if (options.cancelled?.()) return null;
+    return generationsFromKey(config, options, value);
+  });
+  return generationsFromKey(config, options, key);
+}
+
+function generationsFromKey(config, options, key) {
+  const file = options.file || path.join(getStateDir(config), 'connection-generations.json');
   const credentialFingerprint = fingerprint(key, `credential\0${String(options.token || '')}`);
   const configurationFingerprint = fingerprint(key, `configuration\0${stableJson({
     host: String(options.host || ''),

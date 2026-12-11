@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { flushLocalAnalytics } from '../src/localAnalytics.ts';
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-structured-error-'));
 const workspaceRoot = path.join(tmp, 'repo');
@@ -21,6 +22,7 @@ process.env.REL_AI_MCP_MAX_TOOL_RESULT_BYTES = '1200';
 const { callTool: rawCallTool } = await import('../src/tools.js');
 const { serializeToolError } = await import('../src/tools/errors.js');
 const { toolResult } = await import('../src/mcpServer.js');
+const { onToolActivity } = await import('../src/toolActivity.js');
 const callTool = (name, args, context = {}) => rawCallTool(name, args, { principal: 'local:trusted', ...context });
 
 let requestId = 0;
@@ -31,6 +33,49 @@ async function invoke(name, args, context = {}) {
     return toolResult(output, output?.ok === false);
   } catch (error) {
     return toolResult(serializeToolError(name, error), true);
+  }
+}
+
+// Reproduce a brief WAL write collision without relying on which timer the
+// runner schedules first. Only release the peer after a real SQLITE_BUSY.
+async function projectlessBeginDuringContention({ abort = false } = {}) {
+  const peer = new DatabaseSync(path.join(stateDir, 'durable-state.sqlite'));
+  const original = DatabaseSync.prototype.exec;
+  const controller = new AbortController();
+  const starts = [];
+  const unsubscribe = onToolActivity(event => {
+    if (event.phase === 'started' && event.tool === 'relai_work') starts.push(event.taskId);
+  });
+  let startsAtBusy;
+  try {
+    peer.exec('BEGIN IMMEDIATE');
+    DatabaseSync.prototype.exec = function(sql, ...args) {
+      try { return original.call(this, sql, ...args); }
+      catch (error) {
+        if (this !== peer && sql === 'BEGIN IMMEDIATE' && startsAtBusy === undefined
+          && (Number(error.errcode) & 0xff) === 5) {
+          startsAtBusy = starts.slice();
+          original.call(peer, 'ROLLBACK');
+          if (abort) controller.abort();
+        }
+        throw error;
+      }
+    };
+    const reply = await invoke('relai_work', {
+      mode: 'normal', action: 'begin', title: 'Projectless structured error probe'
+    }, { publicHttpOnly: true, signal: controller.signal });
+    const code = reply.structuredContent.errorCode;
+    assert.equal(reply.isError, abort,
+      `Unexpected projectless Begin outcome: ${/^[A-Z][A-Z0-9_]{1,63}$/.test(code) ? code : 'unclassified'}`);
+    assert.deepEqual(startsAtBusy, [], 'the busy reservation must precede every new Work activity');
+    assert.deepEqual(starts, abort ? [] : [reply.structuredContent.work_id],
+      'an interrupted reservation starts no task; a recovered reservation starts exactly one');
+    return reply;
+  } finally {
+    DatabaseSync.prototype.exec = original;
+    unsubscribe();
+    if (peer.isTransaction) peer.exec('ROLLBACK');
+    peer.close();
   }
 }
 
@@ -69,7 +114,10 @@ try {
   assert.equal(unknownPathResponse.isError, true);
   assert.equal(unknownPathResponse.structuredContent.errorCode, 'WORKSPACE_PATH_NOT_CONFIGURED');
 
-  const omittedWorkspaceResponse = await invoke('relai_work', { mode: 'normal', action: 'begin', title: 'Projectless structured error probe' }, { publicHttpOnly: true });
+  const cancelledReservation = await projectlessBeginDuringContention({ abort: true });
+  assert.equal(cancelledReservation.isError, true);
+  assert.equal(cancelledReservation.structuredContent.work_id, undefined);
+  const omittedWorkspaceResponse = await projectlessBeginDuringContention();
   assert.equal(omittedWorkspaceResponse.isError, false);
   assert.equal(omittedWorkspaceResponse.structuredContent.workspace, undefined, 'logical work may begin before a project is selected');
   assert.ok(omittedWorkspaceResponse.structuredContent.work_id);

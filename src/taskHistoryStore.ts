@@ -436,7 +436,7 @@ function readTaskHistory(config: TaskHistoryConfig, activity: TaskActivitySnapsh
     }).filter((session: TaskRecord | null): session is TaskRecord => Boolean(session));
     const persistedIds = new Set(persisted.map((session: TaskRecord) => session.id));
     for (const session of pendingSessionsForDirectory(directory)) {
-      if (!persistedIds.has(session.id)) persisted.push(session);
+      if (!persistedIds.has(session.id) && !isStoredSessionNoise(session, activeIds)) persisted.push(session);
     }
   } catch (error) {
     if (process.env.REL_AI_MCP_DEBUG) console.error('[rel-ai-mcp] session history read:', error);
@@ -715,10 +715,14 @@ function isStoredSessionNoise(session: TaskRecord, activeIds: Set<string>, times
 }
 
 function discardStoredSession(directory: string, id: string, fence: TaskHistoryWriteFence): void {
+  // Deleting even one row advances the shared clear revision. Do not
+  // invalidate already accepted writes merely to clean up a maintained list.
+  // A later maintained read rechecks the noise predicate and its write fence.
+  for (const pending of pendingSessions.values()) {
+    if (pending.directory === directory) return;
+  }
   removeSession(directory, id, fence);
-  const key = pendingSessionKey(directory, id);
-  pendingSessions.delete(key);
-  if (!pendingSessionEntriesForDirectory(directory).length) clearPendingDirectoryFlush(directory);
+  clearPendingDirectoryFlush(directory);
 }
 
 function reconcileInactiveStoredSession(session: TaskRecord, activeIds: Set<string>, timestamp = Date.now()): TaskRecord {

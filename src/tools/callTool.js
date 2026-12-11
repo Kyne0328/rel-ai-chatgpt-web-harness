@@ -1,4 +1,5 @@
 import { validateWorkMode } from '../goalCommands.js';
+import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fromJsonSchema } from '@modelcontextprotocol/server';
@@ -219,14 +220,29 @@ async function callToolObserved(name, args = {}, context = {}) {
       ...(resolved.action ? { action: resolved.action } : {}),
       ...(publicArgs?.taskProgress !== undefined ? { taskProgress: publicArgs.taskProgress } : {})
     });
+    let reservedBeginId;
     if (operationName === OP.WORK_BEGIN) {
-      const reusableTask = findReusableTask(
-        config,
-        effectiveArgs?.workspace,
-        effectiveArgs,
-        effectivePrincipal,
-        context?.conversationId
-      );
+      const reusable = () => findReusableTask(config, effectiveArgs?.workspace, effectiveArgs,
+        effectivePrincipal, context?.conversationId);
+      let reusableTask = reusable();
+      if (!reusableTask && context.trackTaskActivity !== false) {
+        // Reserve a server-minted ID before any activity or handler runs.
+        // A busy transaction was rolled back; only that transaction is retried.
+        const id = randomUUID();
+        const epoch = observeTaskHistoryClearRevision(config);
+        workAuthorityChange = await retryStateDatabaseBusy(
+          () => reserveTaskHistoryReadChange(config, id, epoch, null),
+          { signal: context.signal, deadlineAtMs: context.deadlineAtMs });
+        // Another Begin may have published a reusable session during the wait.
+        reusableTask = reusable();
+        if (reusableTask) {
+          await withWorkHistorySettlement(config, id, () =>
+            settleTaskHistoryReadChange(config, workAuthorityChange, 'unchanged'), context);
+          workAuthorityChange = null;
+        } else {
+          reservedBeginId = id;
+        }
+      }
       if (reusableTask) {
         requestedTaskId = normalizeTaskId(reusableTask.id || reusableTask.taskId);
         knownTask = reusableTask;
@@ -240,7 +256,8 @@ async function callToolObserved(name, args = {}, context = {}) {
       && context.trackTaskActivity !== false && taskOperationBindsProject(operationName));
     const inlinePlanWrite = Boolean(activeKnownTask && taskProgressPatch !== null);
     const preHandlerAuthorityWrite = !lifecycleWrite && (firstConfiguredWorkspaceBinding || inlinePlanWrite);
-    const authorityEpoch = lifecycleWrite || preHandlerAuthorityWrite ? observeTaskHistoryClearRevision(config) : null;
+    const authorityEpoch = !reservedBeginId && (lifecycleWrite || preHandlerAuthorityWrite)
+      ? observeTaskHistoryClearRevision(config) : null;
     if (knownTask) {
       // The task record/principal/state was already validated above. Workspace
       // resolution cannot change that record, so validate ownership against the
@@ -348,6 +365,7 @@ async function callToolObserved(name, args = {}, context = {}) {
       taskId: requestedTaskId,
       executionOperationId: context?.fallbackOperationId,
       createTask: operationName === OP.WORK_BEGIN && !knownTask,
+      reservedBeginId,
       trackTask: context?.trackTaskActivity !== false
         && (![OP.WORK_STATUS, OP.WORK_RESULT, OP.WORK_HISTORY].includes(operationName) || resumedStatusRead)
         && !duplicateTerminalCancellation
@@ -370,11 +388,6 @@ async function callToolObserved(name, args = {}, context = {}) {
         ? knownTask?.principalFingerprint
         : principalFingerprint(effectivePrincipal)
     });
-    if (operationName === OP.WORK_BEGIN && !knownTask && finishActivity?.taskId && authorityEpoch !== null) {
-      // The ID is server-minted at creation. Its activity write is deferred;
-      // reserve synchronously in the same turn, before any worker can flush it.
-      workAuthorityChange = reserveTaskHistoryReadChange(config, finishActivity.taskId, authorityEpoch, null);
-    }
     const inlinePlan = taskProgressPatch
       ? await applyTaskProgressPatch(config, requestedTaskId, taskProgressPatch, finishActivity?.update, context)
       : null;

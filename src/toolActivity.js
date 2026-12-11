@@ -56,7 +56,8 @@ function createToolActivityTracker(options = {}) {
     let task;
 
     if (details.createTask === true) {
-      task = createTask(scopeId, details, startedAt);
+      // Only the Work owner supplies this fresh reservation, never a public work_id.
+      task = createTask(scopeId, details, startedAt, details.reservedBeginId);
       tasksById.set(task.id, task);
     } else {
       if (!requestedTaskId) {

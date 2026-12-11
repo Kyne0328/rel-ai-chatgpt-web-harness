@@ -109,13 +109,16 @@ function deferred() {
   const { registerHooks } = await import('node:module');
   const { once } = await import('node:events');
   const http = await import('node:http');
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
   const moduleUrl = new URL('../src/httpServer.ts?admission-drain', import.meta.url).href;
   const prefix = 'const f = () => globalThis.__relaiHttpDrain;\n';
   const modules = {
     './connectionProfile.js': 'export const readLaunchEnv = () => ({}); export const readConnectionProfile = () => ({}); export const buildConnectionSummary = () => ({});',
     './config.js': 'export const ensureConfig = () => {}; export const getConfigPath = () => "unused";',
     './core/runtime.ts': `export const createRelaiCoreRuntime = () => ({
-      start:() => ({config:{}}), shutdown:async () => {f().events.push('runtime-flush');return {clean:true,errors:[]};}
+      start:() => ({config:f().config}), shutdown:async () => {f().events.push('runtime-flush');return {clean:true,errors:[]};}
     });`,
     './http/routes.ts': `export const createHttpApp = () => ({fetch:async () => {
       const fixture = f(); fixture.entered.resolve(); await fixture.settle.promise;
@@ -123,7 +126,6 @@ function deferred() {
     }}); export const prewarmHttpRoutes = async () => {};
     export const shutdownHttpRoutes = async () => {f().events.push('transport-close');};`,
     './mcp/toolManifest.js': 'export const buildToolManifest = () => ({});',
-    './mcp/connectionGenerations.js': 'export const resolveConnectionGenerations = () => ({});',
     './mcp/connectionManager.js': 'export const mcpConnectionManager = {configure(){},markReady(){},markFailed(){},shutdown:async()=>{}};',
     './mcp/context.js': 'export const SERVER_INSTANCE_ID = "fixture";'
   };
@@ -132,7 +134,10 @@ function deferred() {
       ? { url: 'data:text/javascript,' + encodeURIComponent(prefix + modules[specifier]), shortCircuit: true }
       : next(specifier, context);
   } });
-  const fixture = { entered: Promise.withResolvers(), settle: Promise.withResolvers(), events: [] };
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-http-key-publication-'));
+  const savedKey = process.env.REL_AI_REQUEST_STATE_KEY;
+  delete process.env.REL_AI_REQUEST_STATE_KEY;
+  const fixture = { entered: Promise.withResolvers(), settle: Promise.withResolvers(), events: [], config:{stateDir} };
   globalThis.__relaiHttpDrain = fixture;
   let server, request;
   try {
@@ -158,6 +163,40 @@ function deferred() {
     fixture.settle.resolve();
     assert.equal((await stopping).clean, true);
     assert.deepEqual(fixture.events, ['handler-settled', 'transport-close', 'runtime-flush']);
+
+    const keyFile = path.join(stateDir, 'request-state.key'), stage = path.join(stateDir, 'publisher-stage');
+    const generations = path.join(stateDir, 'connection-generations.json');
+    const before = fs.readFileSync(generations);
+    fs.linkSync(keyFile, stage);
+    const later = { port:0, host:'127.0.0.1', token:'different-synthetic-token', exitOnError:false };
+    server = startHttpServer(later);
+    assert.equal(server.listening, false, 'do not bind before the contended signing key is confirmed');
+    const earlyClose = closeHttpServer(server);
+    fs.unlinkSync(stage);
+    assert.deepEqual(await earlyClose, { closed:true, forced:false },
+      'parent-control shutdown must recognize its own not-yet-bound server');
+    assert.equal((await server.waitForShutdown()).clean, true);
+    assert.equal(server.address(), null, 'closing during publication must not reopen a listening socket');
+    assert.deepEqual(fs.readFileSync(generations), before, 'cancelled start must not advance connection generations');
+
+    fs.linkSync(keyFile, stage);
+    server = startHttpServer(later);
+    const lateListen = once(server, 'listening');
+    setImmediate(() => fs.unlinkSync(stage));
+    await lateListen;
+    assert.equal(server.listening, true);
+    assert.equal(JSON.parse(fs.readFileSync(generations)).credentialGeneration, 2);
+    assert.deepEqual(await closeHttpServer(server), { closed:true, forced:false });
+    assert.equal((await server.waitForShutdown()).clean, true);
+    assert.equal((await closeHttpServer(server)).closed, false,
+      'never mask a real NOT_RUNNING after the listener was started');
+
+    fs.linkSync(keyFile, stage);
+    server = startHttpServer(later);
+    const [error] = await once(server, 'error');
+    assert.match(error.message, /Request state key is unavailable/);
+    assert.equal((await server.waitForShutdown()).clean, true);
+    assert.equal(server.address(), null, 'a persistently linked signing key never opens a listener');
   } finally {
     fixture.settle.resolve();
     request?.destroy();
@@ -165,6 +204,9 @@ function deferred() {
     if (server) await server.waitForShutdown();
     hooks.deregister();
     delete globalThis.__relaiHttpDrain;
+    if (savedKey === undefined) delete process.env.REL_AI_REQUEST_STATE_KEY;
+    else process.env.REL_AI_REQUEST_STATE_KEY = savedKey;
+    fs.rmSync(stateDir, { recursive:true, force:true });
   }
 }
 

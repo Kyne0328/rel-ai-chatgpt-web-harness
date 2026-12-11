@@ -73,13 +73,15 @@ function startHttpServer(options: HttpServerOptions = {}): RelaiHttpServer {
   const runtimeConfig = coreStartup.config as Record<string, unknown>;
   const manifestStarted = performance.now();
   const manifest = buildToolManifest(runtimeConfig);
-  const generations = resolveConnectionGenerations(runtimeConfig, { token, host, port });
-  mcpConnectionManager.configure({
+  let acceptingRequests = true;
+  const generations = resolveConnectionGenerations(runtimeConfig, { token, host, port, cancelled: () => !acceptingRequests });
+  const configure = (value: { credentialGeneration: number; configurationGeneration: number }) => mcpConnectionManager.configure({
     serverInstanceId: SERVER_INSTANCE_ID,
-    credentialGeneration: generations.credentialGeneration,
-    configurationGeneration: generations.configurationGeneration,
+    credentialGeneration: value.credentialGeneration,
+    configurationGeneration: value.configurationGeneration,
     manifest
   });
+  if (!(generations instanceof Promise)) configure(generations);
   const manifestMs = performance.now() - manifestStarted;
   const routeOptions: ResolvedHttpServerOptions = {
     ...options,
@@ -102,7 +104,6 @@ function startHttpServer(options: HttpServerOptions = {}): RelaiHttpServer {
 
   const httpSetupStarted = performance.now();
   const app = createHttpApp(routeOptions);
-  let acceptingRequests = true;
   let prewarm: ReturnType<typeof setImmediate> | null = null;
   let processPruning: Promise<unknown> = Promise.resolve();
   const admittedRequests = new Set<Promise<Response>>();
@@ -132,14 +133,25 @@ function startHttpServer(options: HttpServerOptions = {}): RelaiHttpServer {
   let resolveShutdown: (value: unknown) => void = () => {};
   const shutdownPromise = new Promise<unknown>(resolve => { resolveShutdown = resolve; });
   const closeServer = server.close.bind(server);
+  let preListenKeyPending = generations instanceof Promise;
   server.close = callback => {
     acceptingRequests = false;
     if (prewarm) clearImmediate(prewarm);
+    // The CLI closes through the callback API. Only a cancelled, contended
+    // startup has intentionally never called listen(); all other errors stand.
+    if (callback && preListenKeyPending && !server.listening) {
+      return closeServer(error => {
+        if (error && 'code' in error && error.code === 'ERR_SERVER_NOT_RUNNING') return callback();
+        callback(error);
+      });
+    }
     return closeServer(callback);
   };
   server.on('close', () => {
     acceptingRequests = false;
     void (async () => {
+      // A closed, not-yet-listening server can still hold a key publication descriptor.
+      if (generations instanceof Promise) await generations.catch(() => {});
       const requests = await Promise.allSettled([...admittedRequests, processPruning]);
       const transportCleanup = await Promise.allSettled([
         shutdownHttpRoutes(),
@@ -190,7 +202,7 @@ function startHttpServer(options: HttpServerOptions = {}): RelaiHttpServer {
   });
 
   const listenStarted = performance.now();
-  server.listen(port, host, () => {
+  const listen = () => server.listen(port, host, () => {
     server.startupTimings.listenMs = performance.now() - listenStarted;
     server.startupTimings.localReadyMs = performance.now() - startupStarted;
     mcpConnectionManager.markReady();
@@ -222,6 +234,21 @@ function startHttpServer(options: HttpServerOptions = {}): RelaiHttpServer {
       console.error("[rel-ai-mcp] Notice: HTTP auth is disabled. Use only on a trusted local network.");
     }
   });
+  if (generations instanceof Promise) {
+    void generations.then(value => {
+      preListenKeyPending = false;
+      if (!acceptingRequests || !value) return;
+      configure(value);
+      listen();
+    }).catch(error => {
+      preListenKeyPending = false;
+      if (!acceptingRequests) return;
+      server.close();
+      server.emit('error', error);
+    });
+  } else {
+    listen();
+  }
 
   return server;
 }

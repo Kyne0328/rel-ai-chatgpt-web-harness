@@ -274,34 +274,58 @@ try {
     assert.equal(clearRuns, 0, 'a rejected clear cannot admit the handler or obscure not-started metadata');
   } finally { DatabaseSync.prototype.exec = originalExec; }
 
-  const syncFailureConfig = { ...config, stateDir: path.join(root, 'sync-admission-failure') };
-  history.writeSession(history.getTaskHistoryDir(syncFailureConfig), { id: 'sync-admission-task',
-    status: 'planning', workspace: 'app', events: [] });
   const originalPost = Worker.prototype.postMessage;
-  let syncInjected = false;
-  let syncRuns = 0;
-  Worker.prototype.postMessage = function(message, ...args) {
-    const sent = originalPost.call(this, message, ...args);
-    if (!syncInjected && message.session?.id === 'sync-admission-task') {
-      // Let real completion release handles, but exercise a synchronous enqueue
-      // exception before business-operation admission.
-      syncInjected = true;
-      throw new Error('fixture synchronous history dispatch failure');
+  for (const sentBeforeThrow of [false, true]) {
+    const id = sentBeforeThrow ? 'lost-ack-task' : 'unsent-task';
+    const failureConfig = { ...config, stateDir: path.join(root, id) };
+    const directory = history.getTaskHistoryDir(failureConfig);
+    const initial = history.writeSession(directory, { id, status: 'planning', workspace: 'app', events: [] });
+    let injected = false, runs = 0, writtenStamp;
+    Worker.prototype.postMessage = function(message, ...args) {
+      if (!injected && message.session?.id === id) {
+        injected = true;
+        if (sentBeforeThrow) {
+          // Only the test observes this commit; the original caller lost its
+          // acknowledgement and must never advance its fence from a DB read.
+          const observe = reply => {
+            if (reply.id !== message.id) return;
+            this.off('message', observe);
+            if (reply.ok) writtenStamp = reply.stamp;
+          };
+          this.on('message', observe);
+          originalPost.call(this, message, ...args);
+        }
+        throw new Error('fixture synchronous history dispatch failure');
+      }
+      return originalPost.call(this, message, ...args);
+    };
+    const barrier = () => withTaskHistoryPersistenceBarrier(failureConfig, id, () => ++runs);
+    const notStarted = error => error.code === 'FALLBACK_PERSISTENCE_FAILED' && error.executed === false;
+    try {
+      recordTaskActivityEvent(failureConfig, { task: { id, workspace: 'app',
+        status: 'planning', title: 'pending fixture' } }, { defer: true });
+      await assert.rejects(barrier(), notStarted);
+      assert.equal(injected, true);
+    } finally { Worker.prototype.postMessage = originalPost; }
+    if (sentBeforeThrow) {
+      // The worker receives messages FIFO. Re-submitting the old fence must
+      // fail closed; it cannot write the snapshot twice or admit the handler.
+      await assert.rejects(barrier(), notStarted);
+      assert.ok(Number.isSafeInteger(writtenStamp) && writtenStamp > initial.stamp);
+      assert.equal(history.readSessionForWrite(directory, id).fence.stamp, writtenStamp);
+    } else {
+      assert.equal(history.readSessionForWrite(directory, id).fence.stamp, initial.stamp);
     }
-    return sent;
-  };
-  try {
-    recordTaskActivityEvent(syncFailureConfig, { task: { id: 'sync-admission-task', workspace: 'app',
-      status: 'planning', title: 'synchronous failure' } }, { defer: true });
-    await assert.rejects(withTaskHistoryPersistenceBarrier(syncFailureConfig, 'sync-admission-task', () => { syncRuns++; }),
-      error => error.code === 'FALLBACK_PERSISTENCE_FAILED' && error.executed === false);
-    assert.equal(syncInjected, true);
-    assert.equal(syncRuns, 0);
-  } finally { Worker.prototype.postMessage = originalPost; }
-  await withTaskHistoryPersistenceBarrier(syncFailureConfig, 'sync-admission-task', () => true);
-  const afterAdmissionError = new Error('fixture admission callback error');
-  await assert.rejects(withTaskHistoryPersistenceBarrier(syncFailureConfig, 'sync-admission-task',
-    () => { throw afterAdmissionError; }), error => error === afterAdmissionError && !Object.hasOwn(error, 'executed'));
+    assert.equal(runs, 0);
+    assert.equal(await barrier(), 1);
+    const persisted = history.readSessionForWrite(directory, id);
+    assert.equal(persisted.session.title, 'pending fixture');
+    if (sentBeforeThrow) assert.equal(persisted.fence.stamp, writtenStamp);
+    else assert.ok(persisted.fence.stamp > initial.stamp);
+    const afterAdmissionError = new Error('fixture admission callback error');
+    await assert.rejects(withTaskHistoryPersistenceBarrier(failureConfig, id,
+      () => { throw afterAdmissionError; }), error => error === afterAdmissionError && !Object.hasOwn(error, 'executed'));
+  }
 
   const oneShot = `
     import { Worker } from 'node:worker_threads';

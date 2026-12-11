@@ -675,7 +675,7 @@ async function case_task_history_store_unit() {
     const { clearTaskHistory, flushTaskHistoryPersistence, getTaskHistoryDir, readCrossWorkspaceTaskEpisodes, readRecentTaskHistoryEvents, readRecentTaskHistoryEventsPage, readRecentWorkflowEvidence, readRelevantTaskEpisodes, readTaskHistory, readTaskHistoryPage, readTaskHistorySessionRecord, recordTaskActivityEvent, recordTaskHistoryEvent, recordWorkflowEvidenceBatch } = __m4;
   
     const __m5 = await import("../src/taskHistoryStorage.ts");
-    const { writeSession } = __m5;
+    const { readSession, writeSession } = __m5;
   
     const __m6 = await import("../src/stateDatabase.ts");
     const { withStateDatabase } = __m6;
@@ -894,7 +894,11 @@ async function case_task_history_store_unit() {
     sessions = readTaskHistory(config, { state: 'idle' }, { limit: 500 });
     assert.equal(sessions.some(session => session.id === 'legacy-event'), false);
     assert.equal(sessions.some(session => session.id === 'abandoned-start'), false);
-    assert.equal(readTaskHistorySessionRecord(config, 'abandoned-start'), null, 'start-only abandoned sessions must be deleted after the stale retention window');
+    assert.ok(readSession(historyDir, 'abandoned-start'), 'a maintained list must not evict a stale start while other Work writes are queued');
+    assert.equal((await flushTaskHistoryPersistence()).ok, true, 'a maintenance read must not invalidate pending Work through an unrelated deletion');
+    assert.equal(readSession(historyDir, 'task-250').status, 'inactive', 'the unrelated accepted reconciliation must reach SQLite');
+    assert.equal(readTaskHistory(config, { state: 'idle' }, { limit: 500 }).some(item => item.id === 'abandoned-start'), false);
+    assert.equal(readTaskHistorySessionRecord(config, 'abandoned-start'), null, 'the next maintained read must delete the stale start after the directory drains');
     const recoveredCompletion = sessions.find(session => session.id === 'inactive-explicit-completion');
     assert.equal(recoveredCompletion.status, 'completed', 'explicit completion evidence must outrank a stale inactive projection');
     assert.equal(recoveredCompletion.completionKnown, true, 'explicit completion evidence must be recovered instead of erased by inactivity');

@@ -956,7 +956,15 @@ function enqueueWorkerRequest(
   worker.ref();
   return new Promise((resolve, reject) => {
     pendingWriteRequests.set(id, { resolve, reject });
-    worker.postMessage({ ...payload, id, stateDir: getStateDir(config) });
+    try {
+      worker.postMessage({ ...payload, id, stateDir: getStateDir(config) });
+    } catch (error) {
+      // A synchronous dispatch failure has no acknowledgement to await.
+      // Keep the worker referenced for unrelated requests still in flight.
+      pendingWriteRequests.delete(id);
+      if (pendingWriteRequests.size === 0 && writeWorker === worker) worker.unref();
+      reject(error);
+    }
   });
 }
 

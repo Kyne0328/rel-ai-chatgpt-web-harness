@@ -35,7 +35,7 @@ async function createArtifactResourceLink(workspace, config, requestedPath, opti
   const mimeType = artifactMimeType(safe.relativePath);
   const name = path.basename(safe.relativePath) || 'artifact';
   const expiresAt = Date.now() + ARTIFACT_TOKEN_TTL_MS;
-  const token = sealArtifactClaims(config, {
+  const token = await sealArtifactClaims(config, {
     v: ARTIFACT_TOKEN_VERSION,
     w: workspace.alias,
     p: safe.relativePath,
@@ -63,7 +63,7 @@ async function createArtifactResourceLink(workspace, config, requestedPath, opti
 }
 
 async function readArtifactResource(config, uri, options = {}) {
-  const claims = openArtifactClaims(config, artifactTokenFromUri(uri));
+  const claims = await openArtifactClaims(config, artifactTokenFromUri(uri));
   if (claims.v !== ARTIFACT_TOKEN_VERSION || !claims.w || !claims.p || !claims.h || !claims.f) {
     throw new Error('Invalid Rel.AI artifact resource.');
   }
@@ -119,15 +119,15 @@ function artifactTokenFromUri(uri) {
   return token;
 }
 
-function sealArtifactClaims(config, claims) {
+async function sealArtifactClaims(config, claims) {
   const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', artifactKey(config), iv);
+  const cipher = crypto.createCipheriv('aes-256-gcm', await artifactKey(config), iv);
   const encrypted = Buffer.concat([cipher.update(JSON.stringify(claims), 'utf8'), cipher.final()]);
   const tag = cipher.getAuthTag();
   return Buffer.concat([iv, tag, encrypted]).toString('base64url');
 }
 
-function openArtifactClaims(config, token) {
+async function openArtifactClaims(config, token) {
   try {
     const encoded = Buffer.from(token, 'base64url');
     if (encoded.length < 29) throw new Error('short token');
@@ -135,7 +135,7 @@ function openArtifactClaims(config, token) {
     const iv = encoded.subarray(0, 12);
     const tag = encoded.subarray(12, 28);
     const encrypted = encoded.subarray(28);
-    const decipher = crypto.createDecipheriv('aes-256-gcm', artifactKey(config), iv);
+    const decipher = crypto.createDecipheriv('aes-256-gcm', await artifactKey(config), iv);
     decipher.setAuthTag(tag);
     const plaintext = Buffer.concat([decipher.update(encrypted), decipher.final()]).toString('utf8');
     return JSON.parse(plaintext);
@@ -144,9 +144,9 @@ function openArtifactClaims(config, token) {
   }
 }
 
-function artifactKey(config) {
+async function artifactKey(config) {
   return crypto.createHash('sha256')
-    .update(requestStateKey(config), 'utf8')
+    .update(await requestStateKey(config), 'utf8')
     .update('\0relai-artifact-resource-v1', 'utf8')
     .digest();
 }

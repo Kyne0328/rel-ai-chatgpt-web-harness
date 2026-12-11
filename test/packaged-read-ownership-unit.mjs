@@ -1,6 +1,5 @@
 // No native build or native execution: package declarations and owner custody only.
 import assert from 'node:assert/strict';
-import { invokeInstalledRustAction } from '../src/mcp/installedRustActions.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -8,9 +7,17 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { registerHooks } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { create as createTar } from 'tar';
-import { compilePackagedRuntimeTypeScript } from '../scripts/packaged-runtime-ts.mjs';
-import { stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar } from '../scripts/packaged-read-sidecar.mjs';
+
+// Only this isolated fixture exercises the Linux x64 package owner. Other
+// hosts must not create its staging tree or import its runtime graph.
+if (process.platform !== 'linux' || process.arch !== 'x64') {
+  console.log('Packaged Rust Read ownership is Linux x64-only; skipped on this host.');
+  process.exit(0);
+}
+const { invokeInstalledRustAction } = await import('../src/mcp/installedRustActions.ts');
+const { create: createTar } = await import('tar');
+const { compilePackagedRuntimeTypeScript } = await import('../scripts/packaged-runtime-ts.mjs');
+const { stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar } = await import('../scripts/packaged-read-sidecar.mjs');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-read-owner-unit-'));

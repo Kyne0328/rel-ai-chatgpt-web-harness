@@ -40,6 +40,8 @@ on:
       - 'test/native-*-unit.mjs'
       - 'test/plugin-package-unit.mjs'
       - 'test/work-history-http-unit.mjs'
+      - 'test/packaged-read-ownership-unit.mjs'
+      - 'test/suite-release-build-unit.mjs'
       - 'crates/relai-snapshot/**'
       - 'crates/relai-window-placement/**'
       - 'crates/relai-tunnel-recovery/**'

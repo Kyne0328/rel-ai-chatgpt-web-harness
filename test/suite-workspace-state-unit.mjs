@@ -1067,27 +1067,53 @@ async function case_request_state_key_unit() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-request-state-key-'));
   const config = { stateDir: root };
   const file = path.join(root, 'request-state.key');
-  
+  const savedKey = process.env.REL_AI_REQUEST_STATE_KEY;
+  delete process.env.REL_AI_REQUEST_STATE_KEY;
+
   try {
-    const generated = requestStateKey(config);
-    assert.ok(Buffer.byteLength(generated, 'utf8') >= 32);
-    assert.equal(requestStateKey(config), generated, 'request-state signing identity must survive repeated reads');
-  
+    assert.equal(fs.existsSync(file), false);
+    const generated = await requestStateKey(config);
+    assert.match(generated, /^[a-zA-Z0-9_-]{43}$/);
+    assert.equal(requestStateKey(config), generated, 'a fully published identity must stay synchronous and stable');
+    const stage = path.join(root, 'publisher-stage');
+    fs.linkSync(file, stage);
+    let callbackRan = false;
+    const contenders = Array.from({ length: 8 }, () => requestStateKey(config));
+    assert(contenders.every(result => result instanceof Promise), 'pending publication must yield the event loop');
+    setImmediate(() => { fs.unlinkSync(stage); callbackRan = true; });
+    assert.deepEqual(await Promise.all(contenders), Array(8).fill(generated));
+    assert(callbackRan, 'the staged name must be unlinked before any reader consumes key bytes');
+
+    fs.linkSync(file, stage);
+    await assert.rejects(requestStateKey(config), /Request state key is unavailable/);
+    assert.equal(fs.statSync(file).nlink, 2, 'a persistent second link must be neither used nor removed');
+    fs.unlinkSync(stage);
+    assert.equal(requestStateKey(config), generated);
+
+    fs.linkSync(file, stage);
+    const replaced = requestStateKey(config);
+    assert(replaced instanceof Promise);
+    fs.unlinkSync(file);
+    fs.writeFileSync(file, 'X'.repeat(43) + '\n', { flag: 'wx', mode: 0o600 });
+    await assert.rejects(replaced, /Request state key is unavailable/, 'do not follow a replacement inode while waiting');
+    fs.unlinkSync(stage);
+
     fs.writeFileSync(file, 'truncated', 'utf8');
-    const recovered = requestStateKey(config);
-    assert.notEqual(recovered, 'truncated');
-    assert.ok(Buffer.byteLength(recovered, 'utf8') >= 32);
-    assert.equal(fs.readFileSync(file, 'utf8').trim(), recovered);
-    assert.deepEqual(
-      fs.readdirSync(root).filter(name => /\.(?:tmp|old)$/.test(name)),
-      [],
-      'request-state key replacement must not leave promotion artifacts'
-    );
+    const before = fs.statSync(file, { bigint: true });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      assert.throws(() => requestStateKey(config), /Request state key is unavailable/);
+    }
+    assert.equal(fs.readFileSync(file, 'utf8'), 'truncated', 'a malformed saved identity must never be rotated');
+    const after = fs.statSync(file, { bigint: true });
+    assert.deepEqual([after.dev,after.ino,after.mtimeNs,after.ctimeNs], [before.dev,before.ino,before.mtimeNs,before.ctimeNs]);
+    assert.deepEqual(fs.readdirSync(root), ['request-state.key'], 'no key backup or staging residue');
   } finally {
+    if (savedKey === undefined) delete process.env.REL_AI_REQUEST_STATE_KEY;
+    else process.env.REL_AI_REQUEST_STATE_KEY = savedKey;
     fs.rmSync(root, { recursive: true, force: true });
   }
   
-  console.log('Request-state signing key durability and truncated-key recovery tests passed.');
+  console.log('Request-state key publication, concurrent readers, and malformed-key refusal tests passed.');
 }
 await case_request_state_key_unit();
 

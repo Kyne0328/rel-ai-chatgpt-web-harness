@@ -195,16 +195,17 @@ async function subscribeToEvent(config: JsonRecord, owner: string, params: JsonR
     verificationCache.set(verificationCacheKey(owner, callbackUrl.href), Date.now() + VERIFICATION_CACHE_MS);
   }
 
+  const key = await eventSecretKey(config);
   const store = readEventStore(config);
   const existing = store.subscriptions.find(item => item.id === id);
-  const rotation = rotatedSecretState(config, existing, secret, Date.now());
+  const rotation = rotatedSecretState(key, existing, secret, Date.now());
   const record: McpEventSubscription = {
     id,
     principalFingerprint: owner,
     name,
     arguments: args,
     callbackUrl: callbackUrl.href,
-    sealedSecret: sealSecret(config, secret),
+    sealedSecret: sealSecret(key, secret),
     ...rotation,
     refreshBefore,
     createdAt: existing?.createdAt || now,
@@ -272,7 +273,7 @@ async function deliverEvent(
   body: string
 ): Promise<boolean> {
   const url = await validateCallbackUrl(subscription.callbackUrl);
-  const secrets = deliverySecrets(config, subscription);
+  const secrets = deliverySecrets(await eventSecretKey(config), subscription);
   for (let attempt = 0; attempt < RETRY_DELAYS_MS.length; attempt += 1) {
     const delay = RETRY_DELAYS_MS[attempt] || 0;
     if (delay) await new Promise(resolve => setTimeout(resolve, delay));
@@ -544,14 +545,14 @@ function subscriptionExpired(subscription: McpEventSubscription, now = Date.now(
 }
 
 function rotatedSecretState(
-  config: JsonRecord,
+  key: Buffer,
   existing: McpEventSubscription | undefined,
   nextSecret: string,
   now = Date.now()
 ): Pick<McpEventSubscription, 'previousSealedSecret' | 'previousSecretValidUntil'> {
   if (!existing) return {};
   let currentSecret = '';
-  try { currentSecret = openSecret(config, existing.sealedSecret); } catch {}
+  try { currentSecret = openSecret(key, existing.sealedSecret); } catch {}
   if (currentSecret && !constantTimeEqual(currentSecret, nextSecret)) {
     return {
       previousSealedSecret: existing.sealedSecret,
@@ -569,11 +570,11 @@ function rotatedSecretState(
   return {};
 }
 
-function deliverySecrets(config: JsonRecord, subscription: McpEventSubscription, now = Date.now()): string[] {
-  const secrets = [openSecret(config, subscription.sealedSecret)];
+function deliverySecrets(key: Buffer, subscription: McpEventSubscription, now = Date.now()): string[] {
+  const secrets = [openSecret(key, subscription.sealedSecret)];
   const previousUntil = Date.parse(String(subscription.previousSecretValidUntil || ''));
   if (subscription.previousSealedSecret && Number.isFinite(previousUntil) && previousUntil > now) {
-    try { secrets.push(openSecret(config, subscription.previousSealedSecret)); } catch {}
+    try { secrets.push(openSecret(key, subscription.previousSealedSecret)); } catch {}
   }
   return secrets;
 }
@@ -643,28 +644,28 @@ function validStoredSubscription(value: unknown): value is McpEventSubscription 
     && (item.refreshBefore === null || typeof item.refreshBefore === 'string');
 }
 
-function sealSecret(config: JsonRecord, secret: string): string {
+function sealSecret(key: Buffer, secret: string): string {
   const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', eventSecretKey(config), iv);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
   const ciphertext = Buffer.concat([cipher.update(secret, 'utf8'), cipher.final()]);
   const tag = cipher.getAuthTag();
   return Buffer.concat([iv, tag, ciphertext]).toString('base64url');
 }
 
-function openSecret(config: JsonRecord, value: string): string {
+function openSecret(key: Buffer, value: string): string {
   const encoded = Buffer.from(String(value || ''), 'base64url');
   if (encoded.length < 29) throw new Error('Invalid MCP Events stored secret.');
   const iv = encoded.subarray(0, 12);
   const tag = encoded.subarray(12, 28);
   const ciphertext = encoded.subarray(28);
-  const decipher = crypto.createDecipheriv('aes-256-gcm', eventSecretKey(config), iv);
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
   decipher.setAuthTag(tag);
   return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
 }
 
-function eventSecretKey(config: JsonRecord): Buffer {
+async function eventSecretKey(config: JsonRecord): Promise<Buffer> {
   return crypto.createHash('sha256')
-    .update(requestStateKey(config), 'utf8')
+    .update(await requestStateKey(config), 'utf8')
     .update('\0relai-mcp-events-v1', 'utf8')
     .digest();
 }
