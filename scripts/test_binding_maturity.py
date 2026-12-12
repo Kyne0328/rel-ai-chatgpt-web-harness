@@ -21,7 +21,7 @@ class BindingMaturityTest(unittest.TestCase):
         self.registry = module.load(DATA / "tagged-bindings.json")
         self.build = module.load(DATA / "verified-build.json")
         self.key = "relai_read:default"
-        self.unknown = "relai_work:history"
+        self.unknown = "relai_work:result"
 
     def test_published_report_and_counts(self):
         with tempfile.TemporaryDirectory() as t:
@@ -40,10 +40,10 @@ class BindingMaturityTest(unittest.TestCase):
             self.assertEqual(actual.read_bytes(), (DATA / "binding-maturity.json").read_bytes())
         self.assertEqual(result["publicBindings"], 101)
         self.assertEqual(result["publicFamilies"], 16)
-        self.assertEqual(result["exactlyAtStage"], {0: 0, 1: 0, 2: 6, 3: 0, 4: 0, 5: 0})
-        self.assertEqual(result["cumulativeConfirmedAtLeast"], {0: 6, 1: 6, 2: 6, 3: 0, 4: 0, 5: 0})
-        self.assertEqual(result["unverifiedStageBindings"], 95)
-        self.assertEqual(result["scopedEvidenceCounts"], {"current": 6, "prior_only": 22, "not_established": 73})
+        self.assertEqual(result["exactlyAtStage"], {0: 0, 1: 0, 2: 7, 3: 0, 4: 0, 5: 0})
+        self.assertEqual(result["cumulativeConfirmedAtLeast"], {0: 7, 1: 7, 2: 7, 3: 0, 4: 0, 5: 0})
+        self.assertEqual(result["unverifiedStageBindings"], 94)
+        self.assertEqual(result["scopedEvidenceCounts"], {"current": 7, "prior_only": 22, "not_established": 72})
         self.assertEqual(result["bindings"][self.key]["stage"], 2)
         self.assertEqual(result["bindings"]["relai_work:begin"]["scopedEvidence"], "prior_only")
         self.assertIsNone(result["bindings"]["relai_work:begin"]["stage"])
@@ -86,7 +86,8 @@ class BindingMaturityTest(unittest.TestCase):
                     "relai_search:text": ("SEARCH", [50, 51, 52, 53]),
                     "relai_exec:default": ("EXEC", [26]),
                     "relai_process:list": ("PROCESS_LIST", [70, 71]),
-                    "relai_changes:replay": ("REPLAY", [60, 61])}
+                    "relai_changes:replay": ("REPLAY", [60, 61]),
+                    "relai_work:history": ("HISTORY", [80, 81, 82])}
         self.assertEqual([e["binding"] for e in entries], list(expected))
         lines = linked["measurements"]
         for entry in entries:
@@ -121,6 +122,7 @@ class BindingMaturityTest(unittest.TestCase):
         self.assertEqual(lines.count("RELAI_INSTALLED_DEB_REPLAY_OWNER_LOSS=same-app authenticated denied restored"), 2)
         self.assertIn("RELAI_NATIVE_DEB_REPLAY_PAYLOAD=rust-default no-legacy-verifier no-review-replay-wasm "
                       f"artifact_sha256={linked['releaseArtifactSha256']}", lines)
+        self.assertEqual(lines.count("RELAI_INSTALLED_DEB_HISTORY_OWNER_LOSS=same-app authenticated denied restored"), 2)
         self.assertIn("RELAI_NATIVE_DEB_READ_PAYLOAD=rust-default no-node-read-effects no-read-selection "
                       f"artifact_sha256={linked['releaseArtifactSha256']}", lines)
 
@@ -183,7 +185,7 @@ class BindingMaturityTest(unittest.TestCase):
             result = module.report(self.registry, self.build, index)
             self.assertEqual(result["bindings"][self.unknown]["stage"], 0)
             self.assertEqual(result["exactlyAtStage"][0], 1)
-            self.assertEqual(result["unverifiedStageBindings"], 94)
+            self.assertEqual(result["unverifiedStageBindings"], 93)
             contradictory = self.make_index(Path(t), self.key, [0])
             with self.assertRaisesRegex(ValueError, "contradictory"):
                 module.report(self.registry, self.build, contradictory)
@@ -199,7 +201,7 @@ class BindingMaturityTest(unittest.TestCase):
                 result = module.report(self.registry, self.build, index, directory)
                 guard.assert_called_once_with(directory, self.build["candidateCommit"])
             self.assertEqual(result["bindings"][self.key]["stage"], 5)
-            self.assertEqual([result["cumulativeConfirmedAtLeast"][i] for i in range(1, 6)], [6, 1, 1, 1, 1])
+            self.assertEqual([result["cumulativeConfirmedAtLeast"][i] for i in range(1, 6)], [7, 1, 1, 1, 1])
             row = module.load(index)["bindingMilestones"][0]
             (directory / "receipts" / (row["receiptSha256"] + ".json")).write_text("{}")
             with self.assertRaisesRegex(ValueError, "changed milestone receipt"):
