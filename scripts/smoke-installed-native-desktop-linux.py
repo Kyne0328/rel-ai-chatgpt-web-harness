@@ -264,7 +264,7 @@ def withheld_deb_owner(node_pid, owner):
 
 
 def require_withheld_reply(reply, kind):
-    require(kind in ("read", "compose", "resource", "snapshot", "search"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec"), "Unknown withheld proof shape.")
     if kind == "resource":
         require("result" not in reply and reply.get("error", {}).get("message") == NATIVE_UNAVAILABLE,
                 "Withheld artifact redemption did not fail at the canonical owner.")
@@ -283,6 +283,12 @@ def require_withheld_reply(reply, kind):
         require(not any(key in value for key in ("matches", "results", "files", "queries", "matchCount"))
                 and "InstalledSearchFixture" not in json.dumps(reply),
                 "Withheld text Search leaked a result or fixture content.")
+    if kind == "exec":
+        require(value.get("errorCode") == "NATIVE_ACTION_OWNER_UNAVAILABLE"
+                and value.get("executed") is False and value.get("retryable") is False
+                and not value.get("stdout") and not value.get("stdoutOutputRef"),
+                "Withheld Exec did not fail before starting the guest.")
+        return
     if kind == "compose":
         calls, outputs = value.get("calls", []), value.get("outputs", [])
         require(value.get("errorCode") == "COMPOSITION_CHILD_FAILED" and len(calls) == len(outputs) == 1
@@ -359,6 +365,7 @@ TRACE_BINDINGS = {
 # Register every additional successful request at its fixed position. A
 # missing action, extra dispatch or reused process must fail the entire proof.
 ADDITIONAL_ACTION_PROBES = {
+    26: "relai_exec:default",
     40: "relai_snapshot:default",
     41: "relai_snapshot:default",
     50: "relai_search:text",
@@ -666,7 +673,10 @@ def selected_deb_read_owner(home, archive_extract):
     return pin, sha256
 
 
-def observe_owned_read_child(node_pid, pin, sha256, observed):
+def observe_owned_read_child(node_pid, pin, sha256, observed, *, exec_owner=False):
+    expected = [b"--installed-mcp-action", b"authenticated-http"]
+    if exec_owner:
+        expected.append(b"--exec-stdio")
     for child in direct_children(node_pid):
         require(child.isdecimal(), "Invalid service child identity.")
         child_pid = int(child)
@@ -684,7 +694,7 @@ def observe_owned_read_child(node_pid, pin, sha256, observed):
                     continue
                 exact = ((info.st_dev, info.st_ino, info.st_size, info.st_mode) ==
                          (pin.st_dev, pin.st_ino, pin.st_size, pin.st_mode)
-                         and args[1:] == [b"--installed-mcp-action", b"authenticated-http"]
+                         and args[1:] == expected
                          and hashlib.file_digest(executable, "sha256").hexdigest() == sha256)
                 observed[(child_pid, started)] = exact
         except (FileNotFoundError, ProcessLookupError):
@@ -719,7 +729,7 @@ def prove_retained_deb_read(call, tool, work, fixture):
     size = 1000
     produced = call(26, "tools/call", tool("relai_exec", {
         "work_id": work, "executable": "/usr/bin/cat", "argv": ["read-proof.bin"], "maxOutputBytes": size,
-    })).get("structuredContent", {})
+    }), canonical=True).get("structuredContent", {})
     reference = produced.get("stdoutOutputRef")
     require(produced.get("ok") is True and produced.get("executed") is True
             and produced.get("commandSucceeded") is True and type(produced.get("exitCode")) is int
@@ -816,7 +826,8 @@ def prove_selected_deb_read(node_pid, token, project, owner):
             with ThreadPoolExecutor(max_workers=1) as pool:
                 pending = pool.submit(local_service_request, "POST", "/mcp", token=credential, payload=payload)
                 while not pending.done():
-                    observe_owned_read_child(node_pid, pin, sha256, observed)
+                    observe_owned_read_child(node_pid, pin, sha256, observed,
+                                             exec_owner=params.get("name") == "relai_exec")
                     if needs_ceiling and not budget_seen:
                         budget_seen = observed_search_ceiling(node_pid, observed)
                     time.sleep(0.0005)
@@ -883,6 +894,10 @@ def prove_selected_deb_read(node_pid, token, project, owner):
 
     direct = call(13, "tools/call", tool("relai_read", {**read_args, "work_id": work}), canonical=True)
     require_read(direct.get("structuredContent", {}))
+    exec_params = tool("relai_exec", {
+        "work_id": work, "executable": "/usr/bin/cat", "argv": ["read-proof.bin"], "maxOutputBytes": 1000,
+    })
+    call(25, "tools/call", exec_params, admitted=False)
     prove_retained_deb_read(call, tool, work, artifact)
     print("RELAI_INSTALLED_DEB_RETAINED_READ=work-scoped installed-exec exact-byte-cursor canonical-child", flush=True)
     compose = call(14, "tools/call", tool("relai_compose", {"work_id": work, "code":
@@ -922,6 +937,7 @@ def prove_selected_deb_read(node_pid, token, project, owner):
                 "const read = await tools.relai_read(" + json.dumps(read_args) + "); text(read);"}), refusal="compose")
             call(20, "tools/call", artifact_params, refusal="read")
             call(21, "resources/read", {"uri": uri}, refusal="resource")
+            call(24, "tools/call", exec_params, refusal="exec")
             call(42, "tools/call", tool("relai_snapshot", {"work_id": work, "includeFiles": True}),
                  refusal="snapshot")
             call(59, "tools/call", tool("relai_search", search_args), refusal="search")
@@ -934,6 +950,7 @@ def prove_selected_deb_read(node_pid, token, project, owner):
         require_read(restored.get("structuredContent", {}))
         require(digest(source) == source_sha and (project / "read-proof.bin").read_bytes() == artifact,
                 "The withheld Read proof changed its input files.")
+        print("RELAI_INSTALLED_DEB_EXEC_OWNER_LOSS=same-app authenticated exec-denied non-retryable", flush=True)
         print("RELAI_INSTALLED_DEB_OWNER_LOSS=same-app authenticated read compose artifact-denied restored "
               "evidence=response-behavior-only", flush=True)
     # A new post-adoption Work, deliberately not one recovered from stock.

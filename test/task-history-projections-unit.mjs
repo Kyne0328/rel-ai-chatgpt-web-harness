@@ -15,6 +15,7 @@ import {
   pruneSessionsAsync, readCommittedTaskHistoryAuthority, readSession, removeWorkspaceSessions,
   reserveTaskHistoryReadChange, settleTaskHistoryReadChange, writeSession
 } from '../src/taskHistoryStorage.ts';
+import { matchesDrainedExecCancellation } from '../src/tools/task.js';
 import { readTaskIntegrity } from '../src/taskIntegrity.ts';
 import { beginConnectorToolCall, createToolActivityTracker, getToolActivity, installedWorkObservationOf } from '../src/toolActivity.js';
 import { installTaskHistoryReadFences } from '../src/taskHistoryPersistence.ts';
@@ -476,6 +477,58 @@ try {
     assert.equal(readAuthority(), null, 'one successful operation cannot release a different pending operation');
     settleTaskHistoryReadChange(authorityConfig, secondPending, record => record.principalFingerprint === principalFingerprint);
     assert.equal(readAuthority()?.status, 'running');
+
+    // A normal cancellation can be overtaken by its own finite Exec drain.
+    // Exercise both writer encodings and the original reservation, not handler output.
+    {
+      const workId = 'exec-cancel-after-drain', now = Date.now() - 100;
+      const iso = delta => new Date(now + delta).toISOString();
+      const active = {...base, id:workId, sessionId:workId, createdAt:iso(0), updatedAt:iso(0),
+        currentOperations:[{id:'fixture-exec',internalOperation:'exec'}],activeCalls:1};
+      const request = {taskId:workId, taskIdentityVersion:2, taskIdExplicit:true, taskHistoryEligible:true,
+        eventId:'request-event',auditId:'request-audit',workspace:base.workspace,ok:true,
+        tool:'work.cancel', action:'work.cancel', eventType:'task.cancellation.requested',
+        taskCancellationStatus:'cancelling',ts:iso(1)};
+      const terminal = {...active,status:'cancelled',endReason:'explicit_cancellation',terminalReason:'Stop fixture',
+        activeCalls:0,currentOperations:[],cancellationInitiator:'connector_client',
+        cancelledAt:now+2,endedAt:now+2,updatedAt:iso(2)};
+      const committed = {...request,eventId:'commit-event',auditId:'commit-audit',ts:iso(3),action:'cancel',
+        eventType:'task.cancellation.committed',taskCancellationStatus:'cancelled',endReason:'explicit_cancellation'};
+      stageAuthority(active);
+      const reservation = reserveTaskHistoryReadChange(authorityConfig, workId, declaredEpoch, selectedOwner);
+      assert.equal(reservation.requiresReadAuthority,true);
+      recordTaskHistoryEvent(authorityConfig,request);
+      stageAuthority(terminal);
+      const accepts = (row, audit = request) => matchesDrainedExecCancellation(active,terminal,row,audit);
+      assert(accepts(readSession(authorityDir,workId)),'numeric terminal snapshot must match the exact live producer');
+      recordTaskHistoryEvent(authorityConfig,committed);
+      const row = readSession(authorityDir,workId);
+      assert.equal(row.endedAt,committed.ts);
+      assert(accepts(row),'the deferred commit must match its own exact ISO stamp');
+      for (const mismatch of [{eventId:'old-event'}, {auditId:'old-audit'}, {taskId:'other-task'}]) {
+        assert.equal(accepts(row,{...request,...mismatch}),false);
+      }
+      for (const mismatch of [{id:'other-task'}, {workspace:'elsewhere'}, {principalFingerprint:'other-owner'},
+        {createdAt:iso(-1)}, {plan:{...base.plan, revision:2}}, {plan:{...base.plan, steps:[]}},
+        {status:'completed',completedAt:iso(3)}, {completionKnown:true}, {endReason:'explicit_completion'},
+        {endedAt:iso(4),updatedAt:iso(4),cancelledAt:iso(4)}, {events:row.events.filter(e => e.eventId !== committed.eventId)},
+        {events:row.events.map(e => e.eventId === committed.eventId ? {...e,taskId:'other-task'} : e)}]) {
+        assert.equal(accepts({...row,...mismatch}),false);
+      }
+      const pending = () => authorityDb.prepare('SELECT value FROM state_meta WHERE key=?')
+        .get('task_history_read_pending_v1:' + workId)?.value;
+      const reject = change => assert.throws(() => settleTaskHistoryReadChange(authorityConfig,change,accepts),
+        /no longer owns its history fence|accepted Work scope was not committed/);
+      reject({...reservation,token:'v1:00000000-0000-4000-8000-000000000000'});
+      reject({...reservation,fence:{...reservation.fence,clearRevision:'invalid-epoch'}});
+      reject({...reservation,fence:{...reservation.fence,stamp:Number.MAX_SAFE_INTEGER}});
+      assert.deepEqual(JSON.parse(pending()),[reservation.token]);
+      assert.equal(readCommittedTaskHistoryAuthority(authorityConfig,workId,declaredEpoch),null);
+      settleTaskHistoryReadChange(authorityConfig,reservation,accepts);
+      assert.equal(pending(),undefined);
+      assert.equal(readCommittedTaskHistoryAuthority(authorityConfig,workId,declaredEpoch)?.status,'cancelled');
+      reject(reservation);
+    }
 
     stageAuthority({ ...base, title: 'queued before old writer' }, true);
     const before = legacyRow();

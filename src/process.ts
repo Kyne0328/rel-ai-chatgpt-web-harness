@@ -7,6 +7,7 @@ import { prepareWindowsProcessJob, type WindowsProcessJob } from './windowsProce
 import { prepareLinuxMutationCgroup, linuxMutationCgroupCommand, linuxMutationCgroupEmpty, settleLinuxMutationCgroup, cleanupLinuxMutationCgroup } from './linuxMutationCgroup.js';
 import { resolveGitExecutable } from './gitExecutable.js';
 import { isTimeoutAbort } from './abortSignals.js';
+import { takeInstalledExecLease } from './mcp/installedExec.js';
 import { executionOutcome } from './executionOutcome.js';
 import { makeProcessEnvironment } from './processEnvironment.js';
 import { extensionCommandPathEntries } from './extensions/paths.js';
@@ -561,6 +562,9 @@ async function runProcess(command: string, args: readonly string[] = [], options
       30000,
       DEFAULT_OUTPUT_FINALIZATION_TIMEOUT_MS
     );
+    // Only the exact options identity minted for a verified installed
+    // descriptor can obtain this one-use control stream. No public switch.
+    const execLease = takeInstalledExecLease(command, args, options);
     const isGit = command === 'git';
     if (isGit && options.shell) throw new Error('Rel.AI-owned Git commands must run without shell parsing.');
     const executable = isGit ? (resolveGitExecutable() || command) : command;
@@ -576,16 +580,16 @@ async function runProcess(command: string, args: readonly string[] = [], options
     const ownsWindowsTermination = process.platform === 'win32' && (timeoutMs > 0 || Boolean(options.signal));
     const execaOptions: ExecaOptions = {
       ...(options.cwd ? { cwd: options.cwd } : {}),
-      env: childEnvironment,
+      // Never load the native owner with the requested command environment.
+      env: execLease?.environment ?? childEnvironment,
       extendEnv: false,
       shell,
       windowsHide: true,
       detached: process.platform !== 'win32',
       reject: false,
       buffer: false,
-      stdin: 'pipe',
-      stdout: 'pipe',
-      stderr: 'pipe',
+      ...(execLease ? { stdio: ['pipe', 'pipe', 'pipe', 'pipe'] as const }
+        : { stdin: 'pipe' as const, stdout: 'pipe' as const, stderr: 'pipe' as const }),
       stripFinalNewline: false,
       timeout: ownsWindowsTermination ? 0 : timeoutMs,
       ...(!ownsWindowsTermination && options.signal ? { cancelSignal: options.signal } : {}),
@@ -654,7 +658,7 @@ async function runProcess(command: string, args: readonly string[] = [], options
     const subprocessClose = observeSubprocessClose(subprocess.nodeChildProcess);
     void subprocessClose.then(() => { ownedControllerClosed = true; });
     executed = processPid(subprocess) > 0;
-    if (executed) reportPhase('spawned');
+    if (executed && !execLease) reportPhase('spawned');
     const windowsTermination = {
       kind: '' as 'timeout' | 'cancel' | '',
       promise: null as Promise<ProcessTreeTerminationResult> | null
@@ -702,6 +706,12 @@ async function runProcess(command: string, args: readonly string[] = [], options
       if (timeoutMs > 0) windowsTimeoutTimer = setTimeout(() => requestWindowsTermination('timeout'), timeoutMs);
     }
     const mutationProcessRecorded = Boolean(recordCurrentMutationProcess(subprocess.pid, mutationProcessFile, execaOptions.detached ? subprocess.pid : 0));
+    // Go cannot be sent until the usual group/cgroup ownership (when
+    // applicable) is durable. Setup failure uses the existing failureCleanup.
+    if (executed && execLease) {
+      execLease.connect(Array.from(subprocess.nodeChildProcess?.stdio ?? [])[3],
+        childEnvironment, path.join(getStateDir(config), DISABLED_GIT_HOOKS_PATH), () => reportPhase('spawned'), processPid(subprocess));
+    }
     let drainingDurableOutput = false;
     const waitForDurableSpills = async () => {
       const options = drainingDurableOutput ? { timeoutMs: outputFinalizationTimeoutMs } : undefined;

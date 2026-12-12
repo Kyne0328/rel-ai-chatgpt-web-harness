@@ -9,6 +9,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     {
         return run_installed_action(transport.to_str().unwrap_or_default());
     }
+    #[cfg(target_os = "linux")]
+    if let [mode, transport, streams] = args.as_slice()
+        && mode == "--installed-mcp-action"
+        && streams == "--exec-stdio"
+    {
+        use relai_mcp::installed_action_protocol::{InstalledTransport, serve_installed_exec};
+        let role = InstalledTransport::from_parent_argument(transport.to_str().unwrap_or_default())
+            .ok_or("Installed native transport is unavailable.")?;
+        return serve_installed_exec(role);
+    }
     #[cfg(all(windows, feature = "desktop-tunnel-vault"))]
     if matches!(args.as_slice(), [verb] if verb == "--desktop-tunnel-key") {
         return relai_mcp::serve_desktop_tunnel_key()

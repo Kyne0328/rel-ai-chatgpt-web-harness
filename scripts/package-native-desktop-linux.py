@@ -159,6 +159,28 @@ def selected_read_effects():
     return replacements
 
 
+def selected_exec_effects():
+    """Use the npm producer's exact Exec bodies, preserving the host's setup/cleanup."""
+    source = (ROOT / "scripts/packaged-read-sidecar.mjs").as_uri()
+    program = (
+        "import { selectedExecEffects } from " + json.dumps(source) + ";"
+        "process.stdout.write(JSON.stringify(selectedExecEffects()));"
+    )
+    effects = json.loads(run("node", "--input-type=module", "--eval", program))
+    require(isinstance(effects, list) and len(effects) == 3
+            and all(isinstance(row, dict) and set(row) == {"modulePath", "contents"}
+                    and isinstance(row["modulePath"], str) and isinstance(row["contents"], str)
+                    for row in effects), "Selected Exec effect declarations are invalid.")
+    replacements = {row["modulePath"]: row["contents"].encode("utf-8") for row in effects}
+    require(set(replacements) == {"src/bridge/execOwner.js", "src/isolatedExecution.js",
+                                   "src/tools/workHistoryProjection.js"}
+            and all(0 < len(data) <= 16384 for data in replacements.values())
+            and replacements["src/bridge/execOwner.js"] ==
+                b"export { executeCommand, projectReceipt } from '../mcp/installedExec.js';\n",
+            "Selected Exec must use the canonical action owner without a fallback.")
+    return replacements
+
+
 READ_BRIDGES = ("src/bridge/readCursor.js", "src/bridge/readSelection.js")
 READ_PROJECTION = "bin/relai-native/read-selection/project.wasm"
 READ_MODULE = "src/mcp/installedReadOwnership.js"
@@ -205,7 +227,7 @@ def verify_released_read_payload(resources):
     retired = (*READ_BRIDGES, "src/bridge/legacyRead.runtime.js", Path(READ_PROJECTION).parent.as_posix())
     require(not any(os.path.lexists(resources / item) for item in retired),
             "The release archive still includes a retired Node Read payload.")
-    for name, expected in {READ_MODULE: DEB_READ, **selected_read_effects()}.items():
+    for name, expected in {READ_MODULE: DEB_READ, **selected_read_effects(), **selected_exec_effects()}.items():
         path = resources / name
         require(path.is_file() and not path.is_symlink() and path.read_bytes() == expected,
                 "The release archive did not contain only the selected Rust Read owner and exact tripwires.")
@@ -247,7 +269,7 @@ def declare_installed_read_owner(directory, resource_root, owner, binary=None, r
     # and their WASM projection. Omit all three in the selected DEB only;
     # other release roles still stage the ordinary, unmodified sources.
     removals = (*READ_BRIDGES, READ_PROJECTION)
-    replacements = {READ_MODULE: DEB_READ, **selected_read_effects(), **dict.fromkeys(removals)}
+    replacements = {READ_MODULE: DEB_READ, **selected_read_effects(), **selected_exec_effects(), **dict.fromkeys(removals)}
     changes = []
     for relative, data in replacements.items():
         file = root / relative

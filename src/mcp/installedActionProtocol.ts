@@ -8,7 +8,7 @@ import { principalFingerprint, principalKind } from './principal.ts';
 import { PRINCIPAL_KIND } from './contracts.ts';
 
 type InstalledTransport = 'stdio' | 'authenticated-http' | 'developer-loopback-http';
-type InstalledTool = 'relai_read' | 'relai_snapshot' | 'relai_search' | 'relai_changes';
+type InstalledTool = 'relai_read' | 'relai_snapshot' | 'relai_search' | 'relai_changes' | 'relai_exec';
 type InstalledRequest = Readonly<
   { method: 'tools/call'; tool: InstalledTool; arguments: Record<string, unknown>; snapshotBootstrap?: true }
   | { method: 'resources/read'; uri: string }
@@ -45,6 +45,13 @@ export function bindInstalledHttpPrincipal(principal: Readonly<PrincipalIdentity
   }
 }
 
+// Only the registered caller identity can select the private transport.
+// An Exec stream must select its role before reserving the process group.
+export function installedActionTransport(principal: unknown): InstalledTransport | null {
+  return principal && typeof principal === 'object'
+    ? sourcePrincipals.get(principal as PrincipalIdentity)?.role ?? null : null;
+}
+
 export function installedActionEnvelope(principal: unknown, request: InstalledRequest, traceDispatch = false): {
   role: InstalledTransport; requestId: string; principalFingerprint: string; bytes: Buffer;
 } | null {
@@ -56,7 +63,11 @@ export function installedActionEnvelope(principal: unknown, request: InstalledRe
     version: INSTALLED_ACTION_VERSION, requestId, principalFingerprint: receipt.fingerprint, request,
     ...(traceDispatch ? { traceDispatch:true } : {})
   }) + '\n');
-  if (bytes.length > MAX_FRAME_BYTES) return null;
+  // Exec's request carries the bounded command argv + host-approved environment,
+  // not command input/output. Those are raw streams. Do not widen ordinary MCP.
+  const limit = request.method === 'tools/call' && request.tool === 'relai_exec'
+    ? 32 * MAX_FRAME_BYTES : MAX_FRAME_BYTES;
+  if (bytes.length > limit) return null;
   return { role: receipt.role, requestId, principalFingerprint: receipt.fingerprint, bytes };
 }
 

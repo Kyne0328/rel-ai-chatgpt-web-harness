@@ -1,5 +1,6 @@
 
 import * as crypto from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { getCurrentToolActivityContext, getToolActivity, taskError } from '../toolActivity.js';
 import { findTaskReuseCandidates, readTaskHistory, readTaskHistorySessionRecord } from '../taskHistoryStore.ts';
@@ -274,6 +275,42 @@ function taskAuditContext(context, activity, requestedTaskId, toolName, ok, valu
   };
 }
 
+// This predicate receives the sealed history row inside the original writer
+// transaction, not a handler acknowledgement. Its request audit must be
+// present. Only the matching producer's commit event can advance the live
+// terminal stamp while the cancellation waits for the Exec to drain.
+function matchesDrainedExecCancellation(active, terminal, stored, request) {
+  if (active?.status !== 'running' || !active.currentOperations?.some(item => item.internalOperation === OP.EXEC)
+    || terminal?.status !== 'cancelled' || !active.id || !active.principalFingerprint
+    || request?.taskId !== active.id || request.workspace !== active.workspace
+    || request.eventType !== 'task.cancellation.requested' || !request.eventId || !request.auditId || !Array.isArray(stored.events)
+    || !stored.events.some(event => event.eventType === 'task.cancellation.requested'
+      && event.eventId === request.eventId && event.auditId === request.auditId
+      && event.taskId === active.id && event.workspace === active.workspace
+      && event.action === OP.WORK_CANCEL && event.ok === true)) return false;
+  return stored.id === active.id && terminal.id === active.id
+    && stored.sessionId === active.sessionId && terminal.sessionId === active.sessionId
+    && terminal.principalFingerprint === active.principalFingerprint && stored.principalFingerprint === active.principalFingerprint
+    && stored.workspace === active.workspace
+    && terminal.workspace === active.workspace && isDeepStrictEqual(terminal.plan, active.plan)
+    && isDeepStrictEqual(stored.plan, active.plan)
+    && Date.parse(active.createdAt) <= terminal.endedAt && terminal.createdAt === active.createdAt && stored.createdAt === active.createdAt
+    && stored.status === 'cancelled' && stored.endReason === 'explicit_cancellation'
+    && stored.activeCalls === 0 && !stored.completedAt && !stored.completionKnown
+    && terminal.endReason === stored.endReason && terminal.terminalReason === stored.terminalReason
+    && terminal.cancellationInitiator === 'connector_client' && stored.cancellationInitiator === terminal.cancellationInitiator
+    && Number.isSafeInteger(terminal.cancelledAt) && terminal.cancelledAt === terminal.endedAt
+    && stored.cancelledAt === stored.endedAt && Date.parse(terminal.updatedAt) === terminal.endedAt
+    // The live writer persists numeric milliseconds. The deferred audit
+    // reducer persists ISO strings tied to its exact commit event instead.
+    && ((stored.endedAt === terminal.endedAt && stored.updatedAt === terminal.updatedAt)
+      || (stored.updatedAt === stored.endedAt && stored.events.some(event =>
+        event.eventType === 'task.cancellation.committed' && event.action === 'cancel' && event.tool === OP.WORK_CANCEL
+        && event.taskId === active.id && event.workspace === active.workspace && event.ok === true
+        && event.endReason === 'explicit_cancellation' && event.ts === stored.endedAt
+        && Date.parse(event.ts) >= terminal.endedAt)));
+}
+
 function withTaskIdentity(value, taskId) {
   const identity = String(taskId || '').trim();
   if (!identity) return value;
@@ -281,4 +318,4 @@ function withTaskIdentity(value, taskId) {
   return { ok: true, value, work_id: identity };
 }
 
-export { startTask, taskBootstrapFromSnapshot, assertKnownTask, assertTaskWorkspaceOwnership, findReusableTask, taskAttributionHint, isTerminalTaskReference, taskAuditContext, withTaskIdentity };
+export { startTask, taskBootstrapFromSnapshot, assertKnownTask, assertTaskWorkspaceOwnership, findReusableTask, taskAttributionHint, isTerminalTaskReference, taskAuditContext, withTaskIdentity, matchesDrainedExecCancellation };

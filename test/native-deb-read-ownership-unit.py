@@ -30,6 +30,7 @@ SELECTED = b"export const INSTALLED_READ_OWNER = 'linux-x64-deb-rust';\n"
 EFFECT_PATHS = ("src/bridge/legacyRead.ts", "src/artifactResources.js")
 PROJECTION = "bin/relai-native/read-selection/project.wasm"
 REMOVED = ("src/bridge/readCursor.js", "src/bridge/readSelection.js", PROJECTION)
+EXEC_PATHS = ("src/bridge/execOwner.js", "src/isolatedExecution.js", "src/tools/workHistoryProjection.js")
 
 
 class DebReadOwnership(unittest.TestCase):
@@ -60,7 +61,7 @@ class DebReadOwnership(unittest.TestCase):
             self.receipt["files"].append({"path": relative, "bytes": len(data),
                 "sha256": hashlib.sha256(data).hexdigest(), "executable": False})
         self.original_effects = {}
-        for relative in EFFECT_PATHS:
+        for relative in (*EFFECT_PATHS, *EXEC_PATHS):
             data = (ROOT / relative).read_bytes()
             self.original_effects[relative] = data
             file = self.stage / relative
@@ -322,7 +323,7 @@ class DebReadOwnership(unittest.TestCase):
             self.assertFalse(os.path.lexists(self.stage / relative))
         self.assertFalse(os.path.lexists((self.stage / PROJECTION).parent))
         before["files"] = [entry for entry in before["files"] if entry["path"] not in REMOVED]
-        replacements = {MODULE: SELECTED, **PACKAGE["selected_read_effects"]()}
+        replacements = {MODULE: SELECTED, **PACKAGE["selected_read_effects"](), **PACKAGE["selected_exec_effects"]()}
         for entry in before["files"]:
             if entry["path"] in replacements:
                 data = replacements[entry["path"]]
@@ -538,7 +539,12 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         for relative, original in self.original_effects.items():
             changed = (self.stage / relative).read_bytes()
             self.assertNotEqual(changed, original)
-            self.assertNotIn(b"import ", changed)
+            if relative in EFFECT_PATHS:
+                self.assertNotIn(b"import ", changed)
+            else:
+                self.assertNotRegex(changed, rb"\b(?:runIsolatedCommand|isolatedDockerArguments|projectReadOnlyExecReceipt|existingTrackedExecReceipt)\b")
+                if relative == EXEC_PATHS[0]:
+                    self.assertEqual(changed, b"export { executeCommand, projectReceipt } from '../mcp/installedExec.js';\n")
             self.assertEqual((ROOT / relative).read_bytes(), original)
         self.assertEqual(hashlib.sha256((self.stage / EFFECT_PATHS[1]).read_bytes()).hexdigest(),
                          "ef4bb96ea53b52df08e086e90745c724ef2beace94a865a13aadb6abbab2519f")
@@ -649,6 +655,7 @@ class DebReadDispatch(unittest.TestCase):
         # Keep the original Read-only controls independent of the additional
         # selected routes; exercise their exact merged sequence below.
         self.actions = dict(SMOKE["ADDITIONAL_ACTION_PROBES"])
+        self.assertEqual(self.actions.get(26), "relai_exec:default")
         patch = mock.patch.dict(SMOKE["verify_read_dispatches"].__globals__, ADDITIONAL_ACTION_PROBES={})
         patch.start()
         self.addCleanup(patch.stop)
@@ -780,7 +787,7 @@ class RetainedDebRead(unittest.TestCase):
                 SMOKE["prove_retained_deb_read"](call, tool, work, fixture)
             finally:
                 self.assertEqual(call.call_args_list[0], mock.call(26, "tools/call", tool("relai_exec", {
-                    "work_id": work, "executable": "/usr/bin/cat", "argv": ["read-proof.bin"], "maxOutputBytes": 1000})))
+                    "work_id": work, "executable": "/usr/bin/cat", "argv": ["read-proof.bin"], "maxOutputBytes": 1000}), canonical=True))
                 if call.call_count > 1:
                     self.assertEqual(call.call_args_list[1:], [mock.call(27, "tools/call", tool("relai_read", {
                         "work_id": work, "outputRef": ref, "byteOffset": 1000, "maxBytes": 1000}), canonical=True)])
@@ -980,6 +987,13 @@ class WithheldObserverTests(unittest.TestCase):
                 refusal(tool({**unavailable, key: []}), "search")
         with self.assertRaises(RuntimeError):
             refusal(tool({**unavailable, "note": "InstalledSearchFixture chapter 14"}), "search")
+        exec_denied = {"ok": False, "errorCode": "NATIVE_ACTION_OWNER_UNAVAILABLE", "executed": False,
+                       "retryable": False}
+        refusal(tool(exec_denied), "exec")
+        for extra in ({"executed": True}, {"retryable": True}, {"stdout": "unexpected"}, {"stdoutOutputRef": "unexpected"},
+                      {"errorCode": "NATIVE_ACTION_UNAVAILABLE"}):
+            with self.assertRaises(RuntimeError):
+                refusal(tool({**exec_denied, **extra}), "exec")
         refusal({"error": {"message": SMOKE["NATIVE_UNAVAILABLE"]}}, "resource")
         for extra in ({"ok": True}, {"items": []}, {"resourceLink": {}}, {"errorCode": "LEGACY_READ_OWNER_REMOVED"}):
             with self.assertRaises(RuntimeError):

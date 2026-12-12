@@ -2,10 +2,9 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { runProcess } from '../process.js';
+import { executeCommand, projectReceipt } from './execOwner.js';
 import { readGitObservation } from '../repo/gitObservation.js';
 import { executionOutcome } from '../executionOutcome.js';
-import { projectReadOnlyExecReceipt } from '../tools/workHistoryProjection.js';
 
 import { getCurrentTaskAbortSignal } from '../toolActivity.js';
 import { combineAbortSignals, isTimeoutAbort } from '../abortSignals.js';
@@ -18,7 +17,6 @@ import { normalizeCommandEnv, normalizeExecutionInvocation, resolveCommandCwd } 
 import { statusMapFromOutput, parseGitStatus } from '../repo/gitStatus.js';
 import { redactCommandForAudit } from '../commandDisplay.js';
 import { withTaskEphemeralEnvironment } from '../taskEphemeral.ts';
-import { runIsolatedCommand } from '../isolatedExecution.js';
 import { clampNumber } from './limits.js';
 const MAX_CHANGED_FILES = 200;
 const MAX_FILESYSTEM_MUTATION_FILES = 50_000;
@@ -242,6 +240,7 @@ function resolveRequestedEphemeralPaths(workspace, values, workSessionId) {
 }
 
 async function relaiExec(workspace, config, args = {}, context = {}) {
+  const invocation = normalizeExecutionInvocation(args, 'relai_exec');
   const {
     command,
     executable,
@@ -250,7 +249,7 @@ async function relaiExec(workspace, config, args = {}, context = {}) {
     processExecutable,
     processArgv,
     executionLabel
-  } = normalizeExecutionInvocation(args, 'relai_exec');
+  } = invocation;
   if (!command && isPersistentProcessInvocation(processExecutable, processArgv)) {
     const error = processExecutionError(
       'PERSISTENT_PROCESS_REQUIRED',
@@ -323,37 +322,29 @@ async function relaiExec(workspace, config, args = {}, context = {}) {
     'relai.process.command': displayCommand,
     'relai.process.execution_mode': command ? 'shell' : 'direct',
 
-  }, () => context.isolatedExecution
-    ? runIsolatedCommand(workspace, config, args, context.isolatedExecution, {
-        cwd: cwd.relativePath === '.' ? '' : cwd.relativePath,
-        signal, timeoutMs, maxOutputBytes,
-        onPhase: event => context.onOperationPhase?.(event),
-        onOutput: context.onOperationOutput
-      })
-    : runProcess(
-    processExecutable,
-    processArgv,
-    {
-      cwd: cwd.absolutePath,
-      env,
-      timeout: timeoutMs,
+  }, () => executeCommand({
+    workspace, config, args, context, invocation, cwd,
+    options: {
+      signal, timeout: timeoutMs, maxOutputBytes,
       deadlineAtMs: context.deadlineAtMs,
-      preserveOutputWhitespace: true,
-      maxOutputBytes,
-      signal,
-      resourceClass: context.resourceClass === 'light' ? undefined : 'heavy',
+      resourceOwner: workspace.alias,
       onPhase: event => context.onOperationPhase?.(event),
       onOutput: context.onOperationOutput,
-      resourceOwner: workspace.alias,
-      outputSpillTaskId: outputSpillOwner({
-        taskId: context.taskId || args.work_id,
-        workspace: workspace.alias,
-        principal: context.principal
-      }),
-      ...(input !== undefined ? { input } : {})
-    },
-    config
-  ));
+      ...(context.isolatedExecution ? {
+        resourceClass: context.onOperationOutput ? 'heavy' : undefined
+      } : {
+        env,
+        preserveOutputWhitespace: true,
+        resourceClass: context.resourceClass === 'light' ? undefined : 'heavy',
+        outputSpillTaskId: outputSpillOwner({
+          taskId: context.taskId || args.work_id,
+          workspace: workspace.alias,
+          principal: context.principal
+        }),
+        ...(input !== undefined ? { input } : {})
+      })
+    }
+  }));
   if (result.spawnError) {
     const host = command ? executionLabel : executable;
     throw processExecutionError('PROCESS_SPAWN_FAILED', `Could not start ${host}: ${result.error || 'unknown spawn error'}`);
@@ -392,9 +383,7 @@ async function relaiExec(workspace, config, args = {}, context = {}) {
   }
   if (changed.truncated) mutationUnknown = true;
   // Optional accounting expiry must never change the physical command outcome.
-  const receipt = !trackMutation && !context.isolatedExecution
-    ? projectReadOnlyExecReceipt(result)
-    : existingTrackedExecReceipt(result);
+  const receipt = projectReceipt(result, trackMutation, context.isolatedExecution);
   const physicalFacts = executionOutcome(result);
   // No alternate success classifier after the eligible Rust handoff. Preserve
   // the independently observed host evidence without inferring a result or
@@ -428,19 +417,6 @@ async function relaiExec(workspace, config, args = {}, context = {}) {
     ...(context.isolatedExecution ? { sourceSnapshotOnly: true, currentWorkspaceValidated: false } : {}),
     ...(trackMutation ? { mutationTrackingDetails } : {}),
     ...(mutationUnknown ? { mutationUnknown: true } : {})
-  };
-}
-
-// Tracked and isolated process receipts are outside the read-only cut.
-function existingTrackedExecReceipt(result) {
-  const timedOut = result.timedOut === true;
-  const cancelled = result.cancelled === true && !timedOut;
-  return {
-    executed: result.executed === true,
-    timedOut,
-    cancelled,
-    queueTimedOut: result.queueTimedOut === true,
-    commandSucceeded: result.exitCode === 0 && !timedOut && !cancelled
   };
 }
 

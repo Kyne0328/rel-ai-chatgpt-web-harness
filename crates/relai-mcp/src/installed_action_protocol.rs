@@ -40,6 +40,8 @@ pub enum InstalledTool {
     Search,
     #[serde(rename = "relai_changes")]
     Changes,
+    #[serde(rename = "relai_exec")]
+    Exec,
 }
 
 #[derive(Debug, Deserialize)]
@@ -365,6 +367,10 @@ fn observed_read(
             arguments,
             ..
         } if is_text_action(arguments) => ("tools/call", "relai_search:text"),
+        InstalledRequest::Call {
+            tool: InstalledTool::Exec,
+            ..
+        } => ("tools/call", "relai_exec:default"),
         _ => return None,
     };
     let transport = match transport {
@@ -422,14 +428,44 @@ pub fn serve_installed_action(
     transport: InstalledTransport,
     dispatch: impl FnOnce(InstalledTransport, &str, InstalledRequest) -> InstalledAction,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use crate::frames::{read_stdio_frame, write_stdio_reply};
+    use crate::frames::read_stdio_frame;
     let mut bytes = Vec::new();
     if !read_stdio_frame(input, &mut bytes, true)? {
         return Ok(());
     }
+    serve_frame(input, output, transport, dispatch, bytes, false)
+}
+
+#[cfg(target_os = "linux")]
+mod exec;
+#[cfg(target_os = "linux")]
+pub use exec::serve as serve_installed_exec;
+
+// Exec uses the same lease, request correlation and evidence as other actions.
+// Its parent reserves the three standard streams for the physical command.
+// Never accept a command on a generic action pipe, or a generic request on
+// that dedicated, caller-authenticated owner channel.
+fn serve_frame(
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+    transport: InstalledTransport,
+    dispatch: impl FnOnce(InstalledTransport, &str, InstalledRequest) -> InstalledAction,
+    mut bytes: Vec<u8>,
+    command_streams: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::frames::{read_stdio_frame, write_stdio_reply};
     let frame = serde_json::from_slice::<Value>(&bytes)
         .ok()
-        .and_then(|value| Frame::parse(&value));
+        .and_then(|value| Frame::parse(&value))
+        .filter(|frame| {
+            matches!(
+                frame.request,
+                InstalledRequest::Call {
+                    tool: InstalledTool::Exec,
+                    ..
+                }
+            ) == command_streams
+        });
     let Some(frame) = frame else {
         write_stdio_reply(
             output,
@@ -557,6 +593,28 @@ mod tests {
         assert!(Frame::parse(&input).is_some());
         input["traceDispatch"] = json!(true);
         assert!(Frame::parse(&input).is_none());
+    }
+
+    #[test]
+    fn command_streams_and_generic_actions_are_disjoint() {
+        for command_streams in [false, true] {
+            let mut frame = request();
+            if !command_streams {
+                frame["request"]["tool"] = json!("relai_exec");
+            }
+            let mut output = Vec::new();
+            serve_frame(
+                &mut Cursor::new(Vec::new()),
+                &mut output,
+                InstalledTransport::Stdio,
+                |_, _, _| panic!("wrong channel must fail before dispatch"),
+                serde_json::to_vec(&frame).unwrap(),
+                command_streams,
+            )
+            .unwrap();
+            let refusal: Value = serde_json::from_slice(&output).unwrap();
+            assert_eq!(refusal["errorCode"], "INVALID_NATIVE_ACTION_FRAME");
+        }
     }
 
     #[test]

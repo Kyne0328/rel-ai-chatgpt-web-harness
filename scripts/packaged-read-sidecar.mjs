@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { list } from 'tar';
+import { parse } from 'acorn';
 
 const TRIPLE = 'x86_64-unknown-linux-gnu';
 const DIRECTORY = path.join('bin', 'relai-native', 'linux-x64');
@@ -292,6 +293,56 @@ function stagePackagedSearchOwnership({ stagingRoot, nativeAction, installedSear
   return {modulePath:SEARCH_OWNER_MODULE,selected:true,size:bytes.length,sha256:sha256(bytes)};
 }
 
+// Only the ordinary Linux x64 owners use these exact bytes. Keep shared
+// isolation setup/cleanup and Work history; omit the obsolete command planner,
+// launch and fallback classifier. Refuse a changed export shape rather than
+// blindly replacing a text range in service code.
+function selectedExecEffects() {
+  const isolated = 'src/isolatedExecution.js', history = 'src/tools/workHistoryProjection.js';
+  const original = name => fs.readFileSync(new URL('../' + name, import.meta.url), 'utf8');
+  const parseModule = source => parse(source, {ecmaVersion:'latest',sourceType:'module'}).body;
+  const source = original(isolated);
+  const removed = parseModule(source).filter(node => node.type === 'ExportNamedDeclaration'
+    && node.declaration?.type === 'FunctionDeclaration'
+    && ['isolatedDockerArguments','runIsolatedCommand'].includes(node.declaration.id.name));
+  requireFact(removed.length === 2, 'expected exactly the two old isolated Exec functions');
+  const runtime = removed.reverse().reduce((text,node) => text.slice(0,node.start) + text.slice(node.end),source);
+  const wasm = original(history);
+  const classifier = parseModule(wasm).find(node => node.type === 'FunctionDeclaration'
+    && node.id.name === 'projectReadOnlyExecReceipt');
+  const bindings = parseModule(wasm).find(node => node.type === 'ExportNamedDeclaration');
+  requireFact(classifier && bindings?.specifiers.map(item => item.local.name).join() ===
+    'historyProjector,recoveryProjector,projectReadOnlyExecReceipt' && classifier.end < bindings.start
+    && !wasm.slice(classifier.end,bindings.start).trim(),
+  'the shared history projection contract changed');
+  const projection = wasm.slice(0,classifier.start) + 'export { historyProjector, recoveryProjector };\n' + wasm.slice(bindings.end);
+  requireFact(!/\b(?:isolatedDockerArguments|runIsolatedCommand)\b/.test(runtime)
+    && !/\bprojectReadOnlyExecReceipt\b/.test(projection), 'legacy Exec effect survived');
+  parseModule(runtime);
+  parseModule(projection);
+  return [
+    {modulePath:'src/bridge/execOwner.js',contents:"export { executeCommand, projectReceipt } from '../mcp/installedExec.js';\n"},
+    {modulePath:isolated,contents:runtime},
+    {modulePath:history,contents:projection}
+  ];
+}
+
+function stagePackagedExecOwnership({stagingRoot,nativeAction}) {
+  const root = fs.realpathSync(stagingRoot);
+  const owner = path.join(root,DIRECTORY,'relai-mcp');
+  verifyPackagedOwner(root,nativeAction,'Exec');
+  requireFact(fs.realpathSync(owner) === owner,'selected Exec requires a canonical executable path');
+  const files = selectedExecEffects().map(({modulePath,contents}) => {
+    const file = path.join(root,modulePath);
+    requireFact(fs.lstatSync(file).isFile() && fs.realpathSync(file) === file
+      && fs.readFileSync(file).equals(fs.readFileSync(new URL('../' + modulePath, import.meta.url))),
+    'unexpected staged legacy Exec owner');
+    return {file,contents};
+  });
+  for (const {file,contents} of files) fs.writeFileSync(file,contents);
+  return {selected:true, modulePath:'src/bridge/execOwner.js', owner:'relai-mcp'};
+}
+
 function stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin, installedReadOwner, installedSearchOwner }) {
   requireFact(installedSearchOwner === undefined || (installedSearchOwner === 'rust' && nativeReadToolchainBin !== undefined),
     'selected Search requires an explicit native build toolchain');
@@ -348,6 +399,9 @@ function stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin, i
   if (snapshot) receipts.installedSnapshotOwnership = snapshot;
   const search = stagePackagedSearchOwnership({stagingRoot:realStage,installedSearchOwner,nativeAction:receipts.nativeAction});
   if (search) receipts.installedSearchOwnership = search;
+  // Linux native npm is an ordinary product role. No environment toggle,
+  // acceptance option or request flag can keep a Node command fallback.
+  receipts.installedExecOwnership = stagePackagedExecOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
   return receipts;
 }
 
@@ -363,6 +417,16 @@ function verifyPackedReadSidecar(artifact, expected) {
     const manifest = Buffer.from(`${JSON.stringify(owner)}\n`);
     required.set(`${directory}/${receipt}`, { mode: 0, sha256: sha256(manifest),
       size: manifest.length, cap: 2048, label: 'native manifest' });
+  }
+  if (expected?.installedExecOwnership) {
+    const declaration = expected.installedExecOwnership;
+    requireFact(declaration.selected === true && declaration.modulePath === 'src/bridge/execOwner.js'
+      && declaration.owner === 'relai-mcp' && expected.nativeAction, 'invalid Exec ownership receipt');
+    for (const {modulePath,contents} of selectedExecEffects()) {
+      const bytes = Buffer.from(contents);
+      required.set('package/' + modulePath, {mode:0,sha256:sha256(bytes),size:bytes.length,
+        cap:16 * 1024,label:'selected Exec effect'});
+    }
   }
   const declarationPath = 'package/' + READ_OWNER_MODULE;
   const declaration = expected?.installedReadOwnership;
@@ -460,6 +524,6 @@ function verifyPackedReadSidecar(artifact, expected) {
   }
 }
 
-export { SELECTED_SNAPSHOT_EFFECT, stagePackagedSnapshotOwnership,
+export { selectedExecEffects, stagePackagedExecOwnership, SELECTED_SNAPSHOT_EFFECT, stagePackagedSnapshotOwnership,
   SELECTED_SEARCH_REMOVED_BRIDGES, selectedSearchOwnership, stagePackagedSearchOwnership,
   SELECTED_READ_EFFECTS, stagePackagedReadSidecar, stagePackagedReadOwnership, verifyPackedReadSidecar };

@@ -33,7 +33,7 @@ import { describeToolOperation } from './operation.js';
 import { resolveExecutableToolCall, validateExecutableOperationInput } from './runtimeRegistry.js';
 import { getToolNames, getToolSchemas, isToolCallable } from './schema.js';
 import { applyCautionAudit, buildExtraAudit, invalidateSessionCacheForCall } from './session.js';
-import { assertKnownTask, assertTaskWorkspaceOwnership, findReusableTask, taskAttributionHint, isTerminalTaskReference, taskAuditContext, withTaskIdentity } from './task.js';
+import { assertKnownTask, assertTaskWorkspaceOwnership, findReusableTask, taskAttributionHint, isTerminalTaskReference, taskAuditContext, withTaskIdentity, matchesDrainedExecCancellation } from './task.js';
 import { deterministicActionId } from '../workflow/contracts.js';
 import { classifyTaskIntent } from '../workflow/intent.js';
 import { scheduleLocalTaskCompletion, scheduleLocalToolOutcome } from '../localAnalytics.js';
@@ -561,12 +561,22 @@ async function callToolObserved(name, args = {}, context = {}) {
       const owner = selected?.principalFingerprint || knownTask?.principalFingerprint || principalFingerprint(effectivePrincipal);
       const expectedWorkspace = selected?.workspace || effectiveArgs?.workspace || knownTask?.workspace || '';
       try {
-        await withWorkHistorySettlement(config, workId, () => settleTaskHistoryReadChange(config, workAuthorityChange, stored =>
-          stored.principalFingerprint === owner && (stored.workspace || '') === expectedWorkspace
-          && (!selected?.status || stored.status === selected.status)
-          && (!selected?.plan?.revision || stored.plan?.revision === selected.plan.revision)
-          && (value?.completionKnown !== true || stored.status === 'completed')
-        ), context);
+        // The finite Exec can finish draining while this cancellation waits
+        // for its producer. Only that same producer may advance the expected
+        // state. The reserved token, epoch, payload seal and plan still apply.
+        const drainingExec = workAuthorityChange.requiresReadAuthority && operationName === OP.WORK_CANCEL
+          && value?.status === 'cancelling' && value.work_id === workId
+          && selected?.status === 'running';
+        await withWorkHistorySettlement(config, workId, () => {
+          const terminal = drainingExec ? getToolActivity().lastTask : null;
+          return settleTaskHistoryReadChange(config, workAuthorityChange, stored =>
+            stored.principalFingerprint === owner && (stored.workspace || '') === expectedWorkspace
+            && (!selected?.status || stored.status === selected.status
+              || (drainingExec && matchesDrainedExecCancellation(selected, terminal, stored, auditEntry)))
+            && (!selected?.plan?.revision || stored.plan?.revision === selected.plan.revision)
+            && (value?.completionKnown !== true || stored.status === 'completed')
+          );
+        }, context);
         workAuthorityChange = null;
       } catch (cause) {
         // The handler already ran; use the existing non-retryable

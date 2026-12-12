@@ -49,7 +49,8 @@ try {
     const finalPath = path.join(destination, `rel-ai-mcp-${version}-linux-x64.tgz`);
     put('package.json', JSON.stringify({ name: 'rel-ai-mcp', version, private: true,
       bin: { 'rel-ai-mcp': 'bin/rel-ai-mcp.js' }, files: ['bin/','src/'] }));
-    for (const name of ['mcp/installedSnapshotOwnership','bridge/snapshot','bridge/snapshotManifests',
+    for (const name of ['bridge/execOwner','isolatedExecution','tools/workHistoryProjection',
+      'mcp/installedSnapshotOwnership','bridge/snapshot','bridge/snapshotManifests',
       'mcp/installedSearchOwnership','bridge/search','bridge/searchPlanner','bridge/searchContext',
       'bridge/searchRankingProjection','bridge/filesystemSearchCollectorWorker']) {
       put('src/' + name + '.js', fs.readFileSync(new URL('../src/' + name + '.js',import.meta.url)));
@@ -94,6 +95,8 @@ try {
       assert.equal(receipt.installedSnapshotOwnership.selected,true);
       assert.equal(receipt.installedSearchOwnership.selected,true);
       assert.equal(receipt.installedSearchOwnership.modulePath,'src/mcp/installedSearchOwnership.js');
+      assert.equal(receipt.installedExecOwnership.selected,true);
+      assert.equal(receipt.installedExecOwnership.modulePath,'src/bridge/execOwner.js');
       assert.equal(receipt.nativeAction.binary, 'relai-mcp');
       assert.equal(receipt.nativeAction.protocol, 2);
       assert.match(receipt.nativeAction.sha256, /^[a-f0-9]{64}$/);

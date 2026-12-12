@@ -1,0 +1,204 @@
+// A command can enter the installed control channel only with a lease minted
+// here for an already-authorized operation. No public argument, process
+// option, launch callback or environment variable can manufacture a lease.
+import fs from 'node:fs';
+import { constants } from 'node:os';
+import { Socket } from 'node:net';
+import { INSTALLED_READ_OWNER } from './installedReadOwnership.js';
+import { INSTALLED_ACTION_VERSION as version, installedActionEnvelope, installedActionTransport } from './installedActionProtocol.ts';
+
+const leases = new WeakMap();
+const MAX_OWNER_REPLY = 8192;
+
+function unavailable(code = 'NATIVE_ACTION_OWNER_UNAVAILABLE') {
+  return Object.assign(new Error('The installed command owner could not complete this request.'), {
+    code, retryable:false, source:'rel-ai-mcp-process', operation:'execute'
+  });
+}
+
+function identity(path) {
+  const stat = fs.statSync(path, {bigint:true});
+  if (!stat.isDirectory()) throw unavailable();
+  return [String(stat.dev),String(stat.ino)];
+}
+
+function fields(value, keys) {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value,key));
+}
+
+export function takeInstalledExecLease(file, args, options) {
+  const lease = leases.get(options);
+  if (!lease) return null;
+  leases.delete(options);
+  if (file !== lease.file || args !== lease.args || options.shell || options.cwd || options.commandString) throw unavailable();
+  return lease;
+}
+
+// The pinned Rust owner uses a private, close-on-exec socket. Guest streams
+// remain byte-for-byte stdin/stdout/stderr and cannot supply status or Go.
+function connect(socket, frame, scope, state, live, started) {
+  if (!(socket instanceof Socket) || !socket.writable || !socket.readable) throw unavailable();
+  const { requestId, role } = frame;
+  const transport = role === 'stdio' ? 'stdio' : role === 'authenticated-http' ? 'streamable-http' : null;
+  let pending = Buffer.alloc(0), remaining = MAX_OWNER_REPLY;
+  const fail = () => { state.invalid = true; socket.destroy(); };
+  function accept(reply) {
+    if (state.invalid || state.final || reply?.requestId !== requestId || reply.version !== version) return fail();
+    if (fields(reply,['version','requestId','ready'])) {
+      const ready = reply.ready;
+      if (state.admitted || !fields(ready,Object.keys(scope))
+        || !Object.entries(scope).every(([key,value]) => ready[key] === value) || !live()) return fail();
+      // Host queue admission has already completed. This single-use Go is
+      // sent only after the existing durable process registration barrier.
+      state.admitted = true;
+      socket.write(JSON.stringify({version,requestId,runAdmitted:true}) + '\n');
+    } else if (fields(reply,['version','requestId','running'])) {
+      if (!state.admitted || state.started || reply.running !== true) return fail();
+      state.started = true;
+      started();
+    } else if (fields(reply,['version','requestId','dispatchReceipt'])) {
+      const receipt = reply.dispatchReceipt;
+      if (!state.started || state.receipt || !state.observe || !transport || !fields(receipt,['transport','method','routedBinding'])
+        || receipt.transport !== transport || receipt.method !== 'tools/call' || receipt.routedBinding !== 'relai_exec:default') return fail();
+      state.receipt = receipt;
+    } else if (fields(reply,['version','requestId','ok','value']) && reply.ok === true && state.started) {
+      const result = reply.value;
+      const completed = fields(result, ['ok','executed','commandSucceeded','exitCode','signal'])
+        && result.ok === true && result.executed === true && typeof result.commandSucceeded === 'boolean'
+        && Number.isInteger(result.exitCode) && result.exitCode >= -1 && result.exitCode <= 255
+        && (result.signal === null || (Number.isSafeInteger(result.signal) && result.signal > 0));
+      const failed = result?.ok === false && (result.errorCode === 'NATIVE_PROFILE_CHANGED'
+        || (result.executed === false && result.errorCode === 'PROCESS_SPAWN_FAILED'));
+      if (!completed && !failed) return fail();
+      state.final = result;
+    } else if (fields(reply,['version','requestId','ok','errorCode']) && reply.ok === false
+      && typeof reply.errorCode === 'string' && /^[A-Z0-9_]{1,80}$/.test(reply.errorCode)) {
+      state.final = {ok:false,executed:state.started,errorCode:reply.errorCode};
+    } else fail();
+  }
+  socket.on('error',fail);
+  socket.on('data',chunk => {
+    remaining -= chunk.length;
+    if (remaining < 0) return fail();
+    pending = Buffer.concat([pending,chunk]);
+    try {
+      for (let end; !state.invalid && (end=pending.indexOf(10)) >= 0;) {
+        const line = pending.subarray(0,end);
+        pending = pending.subarray(end+1);
+        accept(JSON.parse(line.toString('utf8')));
+      }
+    } catch { fail(); }
+  });
+  socket.once('end',() => { state.complete = !pending.length && Boolean(state.final); });
+  socket.write(frame.bytes);
+}
+
+function observedOutcome(state, processResult, isolated) {
+  const result = { ...processResult };
+  const valid = state.complete && !state.invalid && result.exitCode === 0 && !result.signal;
+  const physical = valid && state.final;
+  if (isolated) isolated.safeToCleanup = result.terminationConfirmed === true;
+  if (result.timedOut || result.cancelled || result.executed === false) {
+    // A deadline or cancellation may terminate the whole group before
+    // receipt. Never claim the controller's exit status was the command's.
+    return { ...result, executed:state.started, commandSucceeded:false, exitCode:-1 };
+  }
+  if (physical && physical.errorCode === 'PROCESS_SPAWN_FAILED') {
+    if (isolated) throw unavailable('ISOLATION_RUNTIME_UNAVAILABLE');
+    return { ...result, executed:false, exitCode:-1, spawnError:true, error:'Could not start the requested executable.' };
+  }
+  if (!state.started && (!state.admitted || physical?.executed === false)) {
+    throw unavailable(physical?.errorCode);
+  }
+  if (!physical || physical.ok !== true) {
+    // A lost post-Go response is not a pre-effect failure. Keep the journal,
+    // output and uncertainty; no fallback invocation and no unsafe retry.
+    return { ...result, executed:true, exitCode:physical?.exitCode ?? -1, receiptMissing:true, retryable:false };
+  }
+  const signal = physical.signal && Object.keys(constants.signals).find(key => constants.signals[key] === physical.signal);
+  if (state.receipt) {
+    const productionDispatch = {entrypoint:'installed-production-default',...state.receipt,handler:'rust',
+      implementationCrate:'relai-mcp',usedLegacyFallback:false,correlation:state.requestId};
+    try { fs.writeSync(2,'REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH=' + JSON.stringify({productionDispatch,childPid:state.childPid}) + '\n'); }
+    catch { /* Evidence failure cannot turn a completed command into a retry. */ }
+  }
+  return { ...result, exitCode:physical.exitCode, commandSucceeded:physical.commandSucceeded, ...(signal ? {signal} : {}) };
+}
+
+// Non-zero exits are valid observations. The host supplies cancellation and
+// queue facts but never infers command success from the supervisor exit code.
+export function projectReceipt(result) {
+  if (result.receiptMissing || typeof result.commandSucceeded !== 'boolean') return null;
+  return {
+    executed:result.executed === true, timedOut:result.timedOut === true,
+    cancelled:result.cancelled === true && result.timedOut !== true,
+    queueTimedOut:result.queueTimedOut === true, commandSucceeded:result.commandSucceeded
+  };
+}
+
+export async function executeCommand({ workspace, config, args, context, invocation, cwd, options }) {
+  // A private source import cannot claim a production dispatch. Installed
+  // packaging replaces exactly the owner module, not the admission policy.
+  const registration = await import('../bridge/execOwner.js');
+  if (registration.executeCommand !== executeCommand) throw unavailable();
+  const role = installedActionTransport(context.principal);
+  if (!role || process.platform !== 'linux' || process.arch !== 'x64'
+    || !context.authorizedWorkspaces?.includes(workspace.alias)) throw unavailable('AUTHORIZATION_DENIED');
+  const workId = String(context.taskId || args.work_id || '').trim() || null;
+  const isolated = context.isolatedExecution;
+  if (isolated && (!workId || isolated.image !== args.containerImage || args.input != null || Object.keys(args.env || {}).length)) {
+    throw unavailable('ISOLATION_UNSUPPORTED_INPUT');
+  }
+  const {openInstalledActionOwner} = await import('../nativeOrdinaryRead.js');
+  const {runProcess} = await import('../process.js');
+  const {resolveGitExecutable} = await import('../gitExecutable.js');
+  const {observeTaskHistoryClearRevision} = await import('../taskHistoryStorage.ts');
+  const revision = () => workId ? Number(observeTaskHistoryClearRevision(config)) : null;
+  const clearRevision = revision();
+  if (workId && (!Number.isSafeInteger(clearRevision) || clearRevision < 0)) throw unavailable('TASK_HISTORY_UNAVAILABLE');
+  const scope = {workspaceAlias:workspace.alias,workId,workPhase:workId ? 'active' : 'independent',clearRevision};
+  const live = () => !options.signal?.aborted && !(options.deadlineAtMs > 0 && Date.now() >= options.deadlineAtMs)
+    && clearRevision === revision() && installedActionTransport(context.principal) === role;
+  if (!live()) throw unavailable();
+  const rootIdentity = identity(workspace.path), cwdIdentity = identity(cwd.absolutePath);
+  const observe = process.env.REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH === '1' && role !== 'developer-loopback-http';
+  const state = { observe, admitted:false, started:false, invalid:false, complete:false };
+  const binary = await openInstalledActionOwner(config).catch(() => { throw unavailable(); });
+  const file = '/proc/' + process.pid + '/fd/' + binary.fd;
+  const ownerArgs = Object.freeze(['--installed-mcp-action',role,'--exec-stdio']);
+  const owned = Object.freeze({...options,
+    ...(isolated ? {timeout:options.timeout || 10 * 60_000} : {})});
+  try {
+    const owner = Object.freeze({
+      file, args:ownerArgs,
+      environment:Object.freeze(Object.fromEntries(['HOME','REL_AI_MCP_CONFIG','REL_AI_MCP_STATE_DIR']
+        .flatMap(key => process.env[key] === undefined ? [] : [[key,process.env[key]]]))),
+      connect(socket,environment,hooksPath,started,childPid) {
+        if (observe && INSTALLED_READ_OWNER === 'linux-x64-deb-rust'
+          && process.env.REL_AI_MCP_PARENT_CONTROL === '1' && role === 'authenticated-http'
+          && Number.isSafeInteger(childPid) && childPid > 0) state.childPid = childPid;
+        const host = {workspaceAlias:workspace.alias,workId,clearRevision,rootIdentity,cwdIdentity,environment,
+          ...(invocation.command ? {shell:invocation.processExecutable} : {}),
+          ...(!isolated && invocation.executable === 'git' ? {git:{executable:resolveGitExecutable() || 'git',hooksPath}} : {}),
+          ...(isolated ? {volume:isolated.volume} : {}),
+          ...(options.deadlineAtMs > 0 ? {deadlineAtMs:Math.floor(options.deadlineAtMs)} : {})};
+        const frame = installedActionEnvelope(context.principal, {method:'tools/call',tool:'relai_exec',arguments:{
+          workspace:workspace.alias,workId,cwd:cwd.relativePath,host,
+          ...(invocation.command ? {command:invocation.command} : {executable:invocation.executable,argv:invocation.argv}),
+          ...(isolated ? {containerImage:isolated.image} : {})
+        }},observe);
+        if (!frame || frame.role !== role) throw unavailable();
+        state.requestId = frame.requestId;
+        connect(socket,frame,scope,state,live,started);
+      }
+    });
+    leases.set(owned,owner);
+    if (isolated) isolated.started = true;
+    const result = await runProcess(file,ownerArgs,owned,config);
+    return observedOutcome(state,result,isolated);
+  } finally {
+    leases.delete(owned);
+    await binary.close();
+  }
+}

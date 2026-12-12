@@ -4,19 +4,20 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { createHttpMcpSession, postMcp } from './http-mcp.mjs';
-import { waitForInstalledStage2Dispatch, observeInstalledExecutableDescriptors, reserveHttpTestPort,
+import { waitForInstalledStage2Dispatch, assertInstalledExecUnavailable, assertInstalledExecCancellation, observeInstalledExecutableDescriptors, reserveHttpTestPort,
   startHttpTestServer, stopHttpTestServer } from './http-test-server.mjs';
 
 export async function checkPackagedHttpSpill(packageRoot, {includeBatch = false, includeSingle = false, includeSources = false,
-  includeCompose = false, includeWorkArtifact = false, stage2Artifact = null} = {}) {
+  includeCompose = false, includeWorkArtifact = false, stage2Artifact = null, execArtifact = null} = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-retained-http-'));
   const state = path.join(home, 'state'), project = path.join(home, 'project'), secondary = path.join(home, 'secondary');
   const configPath = path.join(home, 'config.json'), token = randomBytes(32).toString('hex');
   let server;
   const stage2Frames = [], stage2Correlations = new Set(), stage2Dispatches = {};
   const witnessedOwners = [];
-  const watchExecutable = stage2Artifact && observeInstalledExecutableDescriptors([{
-    binaryPath:stage2Artifact.binaryPath, sha256:stage2Artifact.serviceSha256, kind:'canonical'
+  const service = stage2Artifact ?? execArtifact;
+  const watchExecutable = service && observeInstalledExecutableDescriptors([{
+    binaryPath:service.binaryPath, sha256:service.serviceSha256, kind:'canonical'
   }]);
   try {
     for (const dir of [state, project]) fs.mkdirSync(dir, { mode:0o700 });
@@ -46,14 +47,16 @@ export async function checkPackagedHttpSpill(packageRoot, {includeBatch = false,
     server = await startHttpTestServer({root:packageRoot, configPath, token, stateDir:state,
       // A zero port would force isolated mode even with the ordinary profile
       // flag. The selected default proof must run the real profile lifecycle.
-      port:stage2Artifact ? await reserveHttpTestPort() : 0,
+      port:service ? await reserveHttpTestPort() : 0,
       onStderrLine:watchExecutable ? (line,pid) => {
         if (line.startsWith('REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH=')) stage2Frames.push(line);
         const kind = watchExecutable(line,pid);
-        if (/^\s*file: '[^']+',?$/u.test(line)) witnessedOwners.push(kind ?? 'unverified');
+        const launch = /^\s*file: '([^']+)',?$/u.exec(line);
+        if (launch) witnessedOwners.push(kind ??
+          (['git','/usr/bin/git','/bin/git'].includes(launch[1]) ? 'git-observation' : 'unverified'));
       } : undefined,
-      env:{HOME:home,TMPDIR:home,REL_AI_MCP_ISOLATED:stage2Artifact ? '0' : '1',
-        ...(stage2Artifact ? { REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH:'1' } : {}),
+      env:{HOME:home,TMPDIR:home,REL_AI_MCP_ISOLATED:service ? '0' : '1',
+        ...(service ? { REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH:'1' } : {}),
         REL_AI_MCP_DISABLE_UPDATE_CHECK:'1',REL_AI_REDUCED_BACKGROUND_WORK:'1',NODE_DEBUG:'child_process'}});
     const launches = () => stage2Artifact ? witnessedOwners.length
       : server.getStderr().split('\n').filter(x => /^\s*file: '\/proc\/\d+\/fd\/\d+'/.test(x)).length;
@@ -71,12 +74,36 @@ export async function checkPackagedHttpSpill(packageRoot, {includeBatch = false,
       return reply;
     };
     const args = {workspace:'acceptance',independent:true};
-    const exec = await session.request('tools/call', {name:'relai_exec',arguments:{...args,
-      executable:'/usr/bin/cat',argv:['stdout-fixture.dat'],maxOutputBytes:1000}});
+    const execParams = {name:'relai_exec',arguments:{...args,
+      executable:'/usr/bin/cat',argv:['stdout-fixture.dat'],maxOutputBytes:1000}};
+    const execCounts = () => [witnessedOwners.length,stage2Frames.length];
+    const [execStart,frameStart] = execCounts();
+    if (execArtifact) {
+      const denied = await postMcp(server.base,{id:101,method:'tools/call',params:execParams,token:'foreign-synthetic'});
+      assert.equal(denied.response.status,401);
+      assert.deepEqual(execCounts(),[execStart,frameStart]);
+    }
+    const exec = await session.request('tools/call',execParams);
     assert.equal(exec.response.status, 200);
     const spill = exec.body.result?.structuredContent;
     assert.equal(exec.body.result?.isError, false, spill?.error);
     assert.match(spill.stdoutOutputRef, /^spill_[A-Za-z0-9_-]{20,80}$/);
+    assert.deepEqual([spill.executed,spill.commandSucceeded,spill.exitCode,spill.stdoutBytes,spill.stdoutTruncated],
+      [true,true,0,fixture.length,true]);
+    const execDispatches = execArtifact ? await waitForInstalledStage2Dispatch(stage2Frames,frameStart,{
+      transport:'streamable-http',routedBinding:'relai_exec:default',label:'HTTP Exec',correlations:stage2Correlations
+    }) : [];
+    if (execArtifact) assert.deepEqual(witnessedOwners.slice(execStart),['canonical']);
+    const checkExecLoss = async alreadyWithheld => {
+      if (!execArtifact) return;
+      await assertInstalledExecUnavailable({artifact:execArtifact,alreadyWithheld,counts:execCounts,
+        request:async () => {
+          const denied = await session.request('tools/call',execParams);
+          assert.equal(denied.response.status,200);
+          return denied.body;
+        }
+      });
+    };
     const params={name:'relai_read',arguments:{workspace:'acceptance',outputRef:spill.stdoutOutputRef,maxBytes:1000,byteOffset:0}};
     const before = launches();
     const denied=await postMcp(server.base,{id:2,method:'tools/call',params,name:'relai_read',token:'foreign-synthetic'});
@@ -280,6 +307,7 @@ export async function checkPackagedHttpSpill(packageRoot, {includeBatch = false,
             arguments:{...args, paths:['artifact.bin'], guidanceMode:'none'}});
           assert(readUnavailable.body?.error || readUnavailable.body?.result?.isError);
           assert.equal(readUnavailable.body?.result?.structuredContent?.items,undefined);
+          await checkExecLoss(true);
           assert.equal(launches(),beforeRedeemUnavailable,
             'HTTP Read and artifact redemption after canonical loss must not launch a fallback');
           httpArtifact.canonicalUnavailable = {status:'passed',normalReadBinding:true,readDenied:true,
@@ -294,6 +322,12 @@ export async function checkPackagedHttpSpill(packageRoot, {includeBatch = false,
         badBearerDeniedBeforeDispatch:true,workIdBound:true};
       receipt.httpArtifact = httpArtifact;
     }
+    if (execArtifact) {
+      if (!stage2Artifact || !includeWorkArtifact) await checkExecLoss(false);
+      receipt.execEvidence = {canonicalProcess:true,exactArchive:true,canonicalUnavailable:true,
+        badBearerDeniedBeforeDispatch:true,serviceSha256:execArtifact.serviceSha256,
+        releaseArtifactSha256:execArtifact.archiveSha256,productionDispatches:execDispatches};
+    }
     if (stage2Artifact) {
       assert(stage2Dispatches.directReadDispatches);
       assert(stage2Dispatches.composeNestedReadDispatches,
@@ -302,10 +336,18 @@ export async function checkPackagedHttpSpill(packageRoot, {includeBatch = false,
         'Stage-2 installed HTTP acceptance requires separate artifact issue and redemption evidence');
       receipt.stage2Evidence = {
         canonicalProcess:witnessedOwners.includes('canonical'), exactArchive:true, readFallbackAbsent:true,
-        canonicalReadLaunches:witnessedOwners.filter(owner => owner === 'canonical').length,
+        canonicalReadLaunches:witnessedOwners.filter(owner => owner === 'canonical').length - execDispatches.length,
         ...stage2Dispatches
       };
     }
+    if (execArtifact) receipt.execEvidence.cancellation = await assertInstalledExecCancellation({
+      artifact:execArtifact,project,state,owners:witnessedOwners,frames:stage2Frames,
+      request:async (id,params) => {
+        const {body,response}=await session.request('tools/call',params,{id});
+        assert.equal(response.status,200);
+        return body;
+      }
+    });
     return receipt;
   } finally {
     if (server) await stopHttpTestServer(server.child);

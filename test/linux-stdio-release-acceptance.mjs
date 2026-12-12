@@ -241,6 +241,13 @@ try {
   receipt.canonicalFirstReadPrerequisite = privatePrerequisite;
   const stage2Artifact = detectInstalledStage2Artifact({ packageRoot, archive, archiveSha256:archiveSha,
     readBindingEnabled:receipt.normalReadBinding === true });
+  const execArtifact = stage2Artifact ?? detectInstalledStage2Artifact({packageRoot,archive,archiveSha256:archiveSha,
+    bindingEnabled:receipt.execEvidence?.canonicalProcess === true});
+  assert(execArtifact);
+  assert.equal(execArtifact.serviceSha256,canonicalSha);
+  assert.equal(receipt.execEvidence?.serviceSha256,canonicalSha);
+  assert.equal(receipt.execEvidence?.releaseArtifactSha256,archiveSha);
+  assert.equal(receipt.execEvidence?.canonicalUnavailable,true);
   if (requireRustRead) {
     assert(stage2Artifact && receipt.normalReadBinding === true,
       'a release selected for Rust Read cannot pass by running the unselected baseline');
@@ -283,8 +290,13 @@ try {
   // HTTP entry point too. This does not start or simulate a live tunnel.
   receipt.retainedOutputHttp = await checkPackagedHttpSpill(packageRoot, {
     includeBatch:true, includeSingle:true, includeSources:true, includeCompose:true, includeWorkArtifact:true,
-    stage2Artifact
+    stage2Artifact, execArtifact
   });
+  assert.equal(receipt.retainedOutputHttp.execEvidence?.canonicalUnavailable,true);
+  for (const transport of [receipt,receipt.retainedOutputHttp]) {
+    assert.deepEqual(transport.execEvidence?.cancellation,
+      {guestAndOwnerReaped:true,terminalWorkSealed:true,writerReleased:true,replayDenied:true});
+  }
   console.log(JSON.stringify(receipt));
 } finally {
   fs.rmSync(root, { recursive:true, force:true });

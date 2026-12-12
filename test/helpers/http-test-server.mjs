@@ -304,4 +304,122 @@ export async function waitForInstalledStage2Dispatch(evidence, start, {
   return selected;
 }
 
+// Stop an actual finite command through the same public Work owner. The
+// cancelled call has no successful final frame; verify the live guest's
+// parent directly and check the Work writer after both requests unwind.
+export async function assertInstalledExecCancellation({artifact,project,state,request,owners,frames,workspace = 'acceptance'}) {
+  const { DatabaseSync } = await import('node:sqlite');
+  const file = 'exec-drain-observation.json', marker = path.join(project,file);
+  const call = (id,name,args) => request(id,{name,arguments:args});
+  const work = async (id, args) => {
+    const reply = await call(id,'relai_work',{workspace,...args});
+    assert.equal(reply.error,undefined);
+    assert.equal(reply.result?.isError,false,reply.result?.structuredContent?.errorCode);
+    assert.equal(reply.result.structuredContent.ok,true);
+    return reply.result.structuredContent;
+  };
+  const {work_id} = await work(911,{action:'begin',mode:'normal',bootstrap:'none',
+    title:'Finite Exec cancellation',objective:'Observe the installed command and cancellation.',
+    steps:[{id:'finite',title:'Stop one finite command',status:'pending'}]});
+  assert.match(work_id,/^[a-f0-9-]{36}$/);
+  const observed = owners.length, prior = frames.length;
+  const sample = [
+    "const fs=require('node:fs');",
+    "const file=" + JSON.stringify(file) + ";",
+    "fs.writeFileSync(file+'.tmp',JSON.stringify([process.pid,process.ppid]),{mode:0o600,flag:'wx'});",
+    "fs.renameSync(file+'.tmp',file);setTimeout(()=>{},8000);"
+  ].join('');
+  const running = call(912,'relai_exec',{workspace,work_id,executable:process.execPath,argv:['-e',sample],timeoutMs:11000});
+  // Observe an early transport failure even if the PID marker never appears.
+  void running.catch(() => {});
+  const wait = async (check, message) => {
+    const deadline = Date.now()+5000;
+    while (!check()) {
+      assert(Date.now()<deadline,message);
+      await new Promise(resolve => setTimeout(resolve,15));
+    }
+  };
+  let guest, owner, cancelled, command;
+  try {
+    await wait(() => fs.existsSync(marker),'the finite Exec did not publish its own PID');
+    [guest,owner] = JSON.parse(fs.readFileSync(marker,'utf8'));
+    for (const [pid,binary] of [[guest,process.execPath],[owner,artifact.binaryPath]]) {
+      assert(Number.isSafeInteger(pid) && pid>1);
+      const actual = fs.statSync('/proc/'+pid+'/exe',{bigint:true});
+      const expected = fs.statSync(binary,{bigint:true});
+      assert.deepEqual([actual.dev,actual.ino],[expected.dev,expected.ino]);
+    }
+    assert.equal(Number(/^PPid:\s+(\d+)$/m.exec(fs.readFileSync('/proc/'+guest+'/status','utf8'))?.[1]),owner);
+    [cancelled,command] = await Promise.all([work(913,{action:'cancel',work_id,reason:'Finish the finite fixture'}),running]);
+  } finally {
+    // Never leave an outstanding caller or let a probe failure mask its EOF.
+    await running.catch(() => {});
+  }
+  assert.equal(cancelled.work_id,work_id);
+  assert(['cancelling','cancelled'].includes(cancelled.status));
+  assert.equal(command.error,undefined);
+  assert.equal(command.result?.isError,false);
+  const effect = command.result.structuredContent;
+  assert.deepEqual([effect.executed,effect.cancelled,effect.timedOut,effect.terminationConfirmed,effect.commandSucceeded],
+    [true,true,false,true,false]);
+  await wait(() => !fs.existsSync('/proc/'+guest) && !fs.existsSync('/proc/'+owner),
+    'cancelled Exec guest and owner must both be reaped');
+  const db = new DatabaseSync(path.join(state,'durable-state.sqlite'),{readOnly:true,timeout:1000});
+  try {
+    const query = db.prepare('SELECT h.payload,h.updated_at_ms,s.updated_at_ms AS stamp,'
+      + "(SELECT value FROM state_meta WHERE key='task_history_read_authority_v1:'||h.id) AS seal,"
+      + "(SELECT value FROM state_meta WHERE key='task_history_read_pending_v1:'||h.id) AS pending,"
+      + 'EXISTS(SELECT 1 FROM work_read_handoff_leases_v1 WHERE work_id=h.id) AS leased '
+      + 'FROM task_history h JOIN task_history_summaries s ON s.id=h.id WHERE h.id=?');
+    await wait(() => {
+      const row=query.get(work_id);
+      if (!row || row.pending !== null || row.leased !== 0) return false;
+      const task = JSON.parse(row.payload);
+      if (task.status !== 'cancelled') return false;
+      assert.deepEqual([task.id,task.workspace,task.activeCalls,task.endReason],
+        [work_id,workspace,0,'explicit_cancellation']);
+      assert.equal(row.stamp,row.updated_at_ms);
+      assert.equal(row.seal,'v1:'+row.updated_at_ms+':'+createHash('sha256').update(row.payload).digest('hex'));
+      return true;
+    },'the original Work writer did not durably commit cancellation and release its reservation');
+  } finally { db.close(); }
+  const rejected = await call(914,'relai_exec',{workspace,work_id,executable:'/usr/bin/true'});
+  assert.equal(rejected.result?.isError,true);
+  assert.equal(rejected.result?.structuredContent?.errorCode,'INVALID_TASK_STATE');
+  // The marker is a real workspace mutation. The existing host takes Git
+  // status observations around it, but must never launch the guest itself.
+  assert.deepEqual(owners.slice(observed).filter(owner => owner !== 'git-observation'),['canonical'],
+    'no additional guest or owner after cancellation');
+  assert.equal(frames.length,prior,'a cancelled or denied operation cannot claim a successful Rust receipt');
+  return {guestAndOwnerReaped:true,terminalWorkSealed:true,writerReleased:true,replayDenied:true};
+}
+
+// Exercise exactly the same command as the positive spill call. When Read
+// is selected this runs inside its existing same-process owner-loss window.
+export async function assertInstalledExecUnavailable({ artifact, alreadyWithheld, request, counts }) {
+  const before = counts();
+  const file = artifact.binaryPath, temporary = file + '.exec-withheld-' + process.pid;
+  if (!alreadyWithheld) {
+    assert(!fs.existsSync(temporary));
+    assert.equal(createHash('sha256').update(fs.readFileSync(file)).digest('hex'), artifact.serviceSha256);
+    fs.renameSync(file, temporary);
+  }
+  try {
+    assert(!fs.existsSync(file));
+    const reply = await request();
+    assert.equal(reply.error, undefined);
+    assert.equal(reply.result?.isError, true);
+    const data = reply.result?.structuredContent;
+    assert.deepEqual([data?.ok,data?.executed,data?.retryable,data?.errorCode],
+      [false,false,false,'NATIVE_ACTION_OWNER_UNAVAILABLE']);
+    assert(!data.stdout && !data.stdoutOutputRef);
+    assert.deepEqual(counts(),before,'missing Exec owner must not launch or report a fallback');
+  } finally {
+    if (!alreadyWithheld) {
+      fs.renameSync(temporary,file);
+      assert.equal(createHash('sha256').update(fs.readFileSync(file)).digest('hex'), artifact.serviceSha256);
+    }
+  }
+}
+
 export { localHttpFetch, reserveHttpTestPort, startHttpTestServer, stopHttpTestServer };

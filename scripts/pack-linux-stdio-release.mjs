@@ -75,6 +75,7 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
     const receipt = { artifactPath, filename, version, size, sha256: sha256.digest('hex'), nativeRead, nativeAction,
       ...(packed.installedSnapshotOwnership ? { installedSnapshotOwnership: packed.installedSnapshotOwnership } : {}),
       installedSearchOwnership:packed.installedSearchOwnership,
+      installedExecOwnership: packed.installedExecOwnership,
       ...(packed.installedReadOwnership ? { installedReadOwnership: packed.installedReadOwnership } : {}) };
     // Publish only within this caller-owned directory. A hardlink provides
     // atomic no-overwrite even if another packaging job won the name after our check.

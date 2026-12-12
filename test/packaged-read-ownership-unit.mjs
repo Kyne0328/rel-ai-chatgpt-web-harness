@@ -17,7 +17,7 @@ if (process.platform !== 'linux' || process.arch !== 'x64') {
 const { invokeInstalledRustAction } = await import('../src/mcp/installedRustActions.ts');
 const { create: createTar } = await import('tar');
 const { compilePackagedRuntimeTypeScript } = await import('../scripts/packaged-runtime-ts.mjs');
-const { stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
+const { stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
   stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -190,7 +190,23 @@ try {
     archivedFiles.splice(archivedFiles.indexOf(name), 1);
   }
   assert.equal(ownership.sha256, sha(fs.readFileSync(moduleFile)));
-  const selected = { ...receipts, installedReadOwnership: ownership };
+  const execFiles = ['src/bridge/execOwner.js','src/isolatedExecution.js','src/tools/workHistoryProjection.js'];
+  const oldExec = execFiles.map(name => fs.readFileSync(path.join(stage,name)));
+  assert.throws(() => stagePackagedExecOwnership({stagingRoot:stage,nativeAction:{...receipts.nativeAction,sha256:'0'.repeat(64)}}),
+    /selected Exec canonical executable and receipt do not match/);
+  const installedExecOwnership = stagePackagedExecOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
+  archivedFiles.push(...execFiles);
+  const selected = { ...receipts, installedReadOwnership: ownership, installedExecOwnership };
+  for (const [index, name] of execFiles.entries()) {
+    const file = path.join(stage,name), bytes = fs.readFileSync(file);
+    assert.notDeepEqual(bytes,oldExec[index]);
+    assert.doesNotMatch(bytes.toString(),/\b(?:runIsolatedCommand|isolatedDockerArguments|projectReadOnlyExecReceipt|existingTrackedExecReceipt)\b/);
+    if (index === 0) assert.equal(bytes.toString(),"export { executeCommand, projectReceipt } from '../mcp/installedExec.js';\n");
+    fs.writeFileSync(file,oldExec[index]);
+    assert.throws(() => verifyPackedReadSidecar(archive('restored-exec-' + index),selected),
+      /selected Exec effect.*mismatch|oversized or empty/);
+    fs.writeFileSync(file,bytes);
+  }
   const selectedEffects = new Map(legacyEffects.map(name => [name, fs.readFileSync(path.join(stage, name))]));
   assert.equal(sha(selectedEffects.get('src/artifactResources.js')),
     'ef4bb96ea53b52df08e086e90745c724ef2beace94a865a13aadb6abbab2519f');
