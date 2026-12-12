@@ -202,6 +202,42 @@ impl Artifact {
 enum Target {
     Linux { include_deb: bool },
     WindowsNsis,
+    MacDmg,
+}
+
+// Both already-verified release DMGs are present only at final assembly.
+// Keep the legacy Intel primary, the exact architecture order, and no date.
+// Unlike a fresh packager staging directory, release assembly may be rerun;
+// replace the previous feed only after both inputs and all output bytes pass.
+fn mac_feed(dir: &Path, version: &Version) -> Result<()> {
+    let intel = Artifact::inspect(dir, format!("Rel.AI-MCP-{version}-mac-x64.dmg"))?;
+    let arm = Artifact::inspect(dir, format!("Rel.AI-MCP-{version}-mac-arm64.dmg"))?;
+    let contents = format!(
+        "version: {version}\nfiles:\n{}{}path: {}\nsha512: {}\n",
+        intel.entry(),
+        arm.entry(),
+        intel.name,
+        intel.sha512
+    );
+    let target = dir.join("latest-mac.yml");
+    match target.symlink_metadata() {
+        Ok(meta) if !meta.is_file() => return Err("expected a regular macOS feed".into()),
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
+        _ => {}
+    }
+    let temporary = dir.join(format!(".latest-mac.yml.{}.tmp", std::process::id()));
+    let mut output = File::create_new(&temporary)?;
+    let result = (|| {
+        output.write_all(contents.as_bytes())?;
+        output.sync_all()?;
+        drop(output);
+        std::fs::rename(&temporary, target)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(temporary);
+    }
+    result?;
+    Ok(())
 }
 
 fn generate(dir: &Path, version: &Version, target: &Target) -> Result<()> {
@@ -209,6 +245,7 @@ fn generate(dir: &Path, version: &Version, target: &Target) -> Result<()> {
     let (name, metadata) = match target {
         Target::Linux { .. } => (format!("{stem}.AppImage"), "latest-linux.yml"),
         Target::WindowsNsis => (format!("Rel.AI-MCP-Setup-{version}.exe"), "latest.yml"),
+        Target::MacDmg => return mac_feed(dir, version),
     };
     let image = Artifact::inspect(dir, name)?;
     let mut contents = format!("version: {version}\nfiles:\n{}", image.entry());
@@ -244,9 +281,10 @@ fn main() -> Result<()> {
         [_, _] => Target::Linux { include_deb: false },
         [_, _, flag] if flag == "--include-deb" => Target::Linux { include_deb: true },
         [_, _, flag] if flag == "--windows-nsis" => Target::WindowsNsis,
+        [_, _, flag] if flag == "--macos-dmg" => Target::MacDmg,
         _ => {
             return Err(
-                "usage: relai-appimage-feed DIRECTORY VERSION [--include-deb|--windows-nsis]"
+                "usage: relai-appimage-feed DIRECTORY VERSION [--include-deb|--windows-nsis|--macos-dmg]"
                     .into(),
             );
         }
@@ -259,6 +297,9 @@ fn main() -> Result<()> {
         }
         Target::WindowsNsis => {
             println!("RELAI_WINDOWS_UPDATER_FEED=rust version={version} nsis=true")
+        }
+        Target::MacDmg => {
+            println!("RELAI_MACOS_UPDATER_FEED=rust version={version} arches=x64,arm64")
         }
     }
     Ok(())

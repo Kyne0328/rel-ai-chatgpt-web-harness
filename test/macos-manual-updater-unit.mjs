@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { generateMacUpdaterFeed } from '../scripts/prepare-release-assets.mjs';
+import { releaseArtifactNames } from '../scripts/release-artifacts.mjs';
+import { verifyUpdaterArtifacts } from '../scripts/verify-updater-artifacts.mjs';
 
 import {
   CHECKSUM_ASSET_NAME,
@@ -29,15 +34,6 @@ function releaseFixture(version, arch, bytes, overrides = {}) {
     assetName,
     assetUrl,
     checksumUrl,
-    metadata: [
-      `version: ${version}`,
-      'files:',
-      `  - url: ${assetName}`,
-      `    sha512: ${crypto.createHash('sha512').update(bytes).digest('base64')}`,
-      `    size: ${bytes.length}`,
-      `path: ${assetName}`,
-      ''
-    ].join('\n'),
     payload: {
       tag_name: version,
       draft: false,
@@ -52,6 +48,65 @@ function releaseFixture(version, arch, bytes, overrides = {}) {
     }
   };
 }
+
+function dualArchFeed(version, intel, arm) {
+  const directory = tempRoot();
+  const names = releaseArtifactNames(version);
+  fs.writeFileSync(path.join(directory, names.macDmgX64), intel);
+  fs.writeFileSync(path.join(directory, names.macDmgArm64), arm);
+  generateMacUpdaterFeed(directory, version);
+  assert.deepEqual(fs.readdirSync(directory).sort(), [names.macDmgX64, names.macDmgArm64, names.macMetadata].sort());
+  return fs.readFileSync(path.join(directory, names.macMetadata), 'utf8');
+}
+
+// Use the ordinary combined-release command on inert files, not a second writer.
+function checkReleaseAssembly() {
+  const directory = tempRoot();
+  const { version } = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  const names = releaseArtifactNames(version);
+  const file = name => path.join(directory, name);
+  const sha512 = name => crypto.createHash('sha512').update(fs.readFileSync(file(name))).digest('base64');
+  for (const name of Object.values(names)) {
+    if (name !== names.macMetadata && name !== names.checksums) fs.writeFileSync(file(name), 'fixture: ' + name);
+  }
+  // Windows and Linux arrive already assembled; the Mac writer may not touch either.
+  for (const [feed, artifact] of [[names.metadata, names.installer], [names.linuxMetadata, names.linuxAppImage]]) {
+    fs.writeFileSync(file(feed), `version: ${version}\npath: ${artifact}\nsha512: ${sha512(artifact)}\n`);
+  }
+  const foreign = [names.metadata, names.linuxMetadata].map(sha512);
+  const assemble = () => execFileSync(process.execPath, [
+    fileURLToPath(new URL('../scripts/prepare-release-assets.mjs', import.meta.url)), '--dir', directory
+  ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  assert.match(assemble(), /RELAI_MACOS_UPDATER_FEED=rust version=\S+ arches=x64,arm64/);
+  const intel = names.macDmgX64;
+  const arm = names.macDmgArm64;
+  const expected = [
+    'version: ' + version, 'files:',
+    '  - url: ' + intel, '    sha512: ' + sha512(intel), '    size: ' + fs.statSync(file(intel)).size,
+    '  - url: ' + arm, '    sha512: ' + sha512(arm), '    size: ' + fs.statSync(file(arm)).size,
+    'path: ' + intel, 'sha512: ' + sha512(intel), ''
+  ].join('\n');
+  assert.equal(fs.readFileSync(file(names.macMetadata), 'utf8'), expected);
+  assert.match(assemble(), /Prepared and verified/);
+  assert.deepEqual([names.metadata, names.linuxMetadata].map(sha512), foreign);
+  const verify = () => verifyUpdaterArtifacts({
+    directory, assetList: file('release-assets.txt'), metadata: names.macMetadata, checksums: names.checksums, requireBlockmaps: false
+  });
+  assert.deepEqual(verify().referencedArtifacts, [intel, arm]);
+  fs.writeFileSync(file(arm), 'changed bytes');
+  assert.throws(verify, /SHA-512 mismatch/);
+  fs.truncateSync(file(arm));
+  assert.throws(assemble, /nonempty regular updater artifact/);
+  assert.equal(fs.readFileSync(file(names.macMetadata), 'utf8'), expected, 'failed assembly must retain the prior feed');
+  if (process.platform !== 'win32') {
+    fs.unlinkSync(file(arm));
+    fs.symlinkSync(file(intel), file(arm));
+    assert.throws(assemble, /--macos-dmg/);
+    assert.equal(fs.readFileSync(file(names.macMetadata), 'utf8'), expected);
+  }
+}
+
+checkReleaseAssembly();
 
 function rangeResponse(bytes, options = {}) {
   const range = String(options?.headers?.Range || '');
@@ -73,6 +128,8 @@ const root = tempRoot();
 const version = '0.28.0';
 const bytes = Buffer.from('verified fake dmg bytes');
 const fixture = releaseFixture(version, 'x64', bytes);
+const armBytes = Buffer.from('verified Apple Silicon fixture');
+const stableMetadata = dualArchFeed(version, bytes, armBytes);
 const digest = crypto.createHash('sha256').update(bytes).digest('hex');
 const checksumBody = `${digest}  ${fixture.assetName}\n`;
 const fetchCalls = [];
@@ -84,7 +141,7 @@ const updater = createMacManualUpdater({
   arch: 'x64',
   fetchImpl: async (url, options) => {
     fetchCalls.push({ url: String(url), range: String(options?.headers?.Range || '') });
-    if (url === LATEST_MAC_URL) return new Response(fixture.metadata, { status: 200 });
+    if (url === LATEST_MAC_URL) return new Response(stableMetadata, { status: 200 });
     if (url === fixture.checksumUrl) return new Response(checksumBody, { status: 200 });
     if (url === fixture.assetUrl) return rangeResponse(bytes, options);
     return new Response('not found', { status: 404 });
@@ -131,7 +188,21 @@ await updater.downloadUpdate({ version });
 assert.equal((await updater.openDownloaded(version)).ok, true, 'downloading verified bytes again restores opening');
 assert.equal(openedPath, expectedPath);
 
-const armFixture = releaseFixture(version, 'arm64', bytes);
+const armFixture = releaseFixture(version, 'arm64', armBytes);
+const armUpdater = createMacManualUpdater({
+  app: { getPath: () => root },
+  arch: 'arm64',
+  fetchImpl: async (url, options) => {
+    if (url === LATEST_MAC_URL) return new Response(stableMetadata);
+    if (url === armFixture.checksumUrl) return new Response(crypto.createHash('sha256').update(armBytes).digest('hex') + '  ' + armFixture.assetName + '\n');
+    assert.equal(url, armFixture.assetUrl);
+    return rangeResponse(armBytes, options);
+  },
+  openPath: async () => ''
+});
+assert.equal((await armUpdater.checkForUpdates()).assetName, armFixture.assetName);
+await armUpdater.downloadUpdate({ version });
+assert.deepEqual(fs.readFileSync(path.join(updateDirectory, armFixture.assetName)), armBytes);
 assert.equal(parseRelease(armFixture.payload, 'arm64').assetName, armFixture.assetName, 'Apple Silicon must select the arm64 DMG');
 assert.equal(checksumFor(checksumBody, fixture.assetName), digest);
 
@@ -139,12 +210,13 @@ const betaRoot = tempRoot();
 const betaFixture = releaseFixture('0.29.0-beta.1', 'x64', bytes, { prerelease: true });
 const betaMetadataUrl = `https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/releases/download/${betaFixture.payload.tag_name}/latest-mac.yml`;
 const betaFeed = `<feed><entry><link rel="alternate" href="https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/releases/tag/${betaFixture.payload.tag_name}" /></entry></feed>`;
+const betaMetadata = dualArchFeed(betaFixture.payload.tag_name, bytes, armBytes);
 const betaUpdater = createMacManualUpdater({
   app: { getPath: () => betaRoot },
   arch: 'x64',
   fetchImpl: async url => {
     if (url === RELEASES_FEED_URL) return new Response(betaFeed, { status: 200 });
-    if (url === betaMetadataUrl) return new Response(betaFixture.metadata, { status: 200 });
+    if (url === betaMetadataUrl) return new Response(betaMetadata, { status: 200 });
     return new Response('not found', { status: 404 });
   },
   openPath: async () => ''
@@ -153,11 +225,12 @@ assert.equal((await betaUpdater.checkForUpdates({ channel: 'beta' })).version, '
 
 const badRoot = tempRoot();
 const badFixture = releaseFixture('0.28.1', 'x64', bytes);
+const badMetadata = dualArchFeed(badFixture.payload.tag_name, bytes, armBytes);
 const badUpdater = createMacManualUpdater({
   app: { getPath: () => badRoot },
   arch: 'x64',
   fetchImpl: async (url, options) => {
-    if (url === LATEST_MAC_URL) return new Response(badFixture.metadata, { status: 200 });
+    if (url === LATEST_MAC_URL) return new Response(badMetadata, { status: 200 });
     if (url === badFixture.checksumUrl) return new Response(`${'0'.repeat(64)}  ${badFixture.assetName}\n`, { status: 200 });
     if (url === badFixture.assetUrl) return rangeResponse(bytes, options);
     return new Response('not found', { status: 404 });

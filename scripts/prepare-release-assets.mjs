@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -13,7 +14,7 @@ function prepareReleaseAssets(directory = path.join(root, 'dist')) {
   const builtAssets = Object.values(names).filter(name => name !== names.macMetadata && name !== names.checksums);
   for (const name of builtAssets) requireFile(path.join(directory, name), `Required release output ${name}`);
 
-  writeMacUpdaterMetadata(directory, names, version);
+  generateMacUpdaterFeed(directory, version);
   const publicAssets = [...builtAssets, names.macMetadata];
   const checksums = publicAssets.slice().sort().map(name => {
     const digest = crypto.createHash('sha256').update(fs.readFileSync(path.join(directory, name))).digest('hex');
@@ -52,29 +53,12 @@ function prepareReleaseAssets(directory = path.join(root, 'dist')) {
   };
 }
 
-function writeMacUpdaterMetadata(directory, names, version) {
-  const records = [names.macDmgX64, names.macDmgArm64].map(name => {
-    const file = path.join(directory, name);
-    return {
-      name,
-      size: fs.statSync(file).size,
-      sha512: crypto.createHash('sha512').update(fs.readFileSync(file)).digest('base64')
-    };
-  });
-  const primary = records[0];
-  const lines = [
-    `version: ${version}`,
-    'files:',
-    ...records.flatMap(record => [
-      `  - url: ${record.name}`,
-      `    sha512: ${record.sha512}`,
-      `    size: ${record.size}`
-    ]),
-    `path: ${primary.name}`,
-    `sha512: ${primary.sha512}`,
-    ''
-  ];
-  fs.writeFileSync(path.join(directory, names.macMetadata), lines.join('\n'), 'utf8');
+function generateMacUpdaterFeed(directory, version) {
+  execFileSync('cargo', [
+    '+1.95.0', 'run', '--quiet', '--release', '--locked', '--offline',
+    '--manifest-path', 'crates/relai-appimage-feed/Cargo.toml',
+    '--', path.resolve(directory), version, '--macos-dmg'
+  ], { cwd: root, stdio: ['ignore', 'inherit', 'inherit'] });
 }
 
 function requireFile(file, label) {
@@ -93,4 +77,4 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   }
 }
 
-export { prepareReleaseAssets, writeMacUpdaterMetadata };
+export { prepareReleaseAssets, generateMacUpdaterFeed };

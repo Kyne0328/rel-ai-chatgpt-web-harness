@@ -29,6 +29,8 @@ jobs:
       - name: Use declared npm
         run: node scripts/ensure-package-manager.mjs
       - uses: ./.github/actions/work-history-toolchain
+      - name: Prepare the locked macOS feed producer for source tests
+        run: cargo +1.95.0 fetch --locked --manifest-path crates/relai-appimage-feed/Cargo.toml
       - name: Build canonical desktop runtime
         run: npm run build:desktop-runtime
       - run: npm ci --ignore-scripts --no-audit --no-fund

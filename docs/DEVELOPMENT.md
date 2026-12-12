@@ -154,6 +154,12 @@ Rel.AI discovers validation commands from the project's current manifests. Use `
 
 ## Packaging
 
+The macOS updater tests and combined release assembly use the locked Rust feed producer. Before running `npm run test:electron`, `npm run test:all`, or `npm run prepare:release-assets`, warm its cache once. The producer runs offline and writes `latest-mac.yml` from both verified DMGs, with x64 as the legacy primary. The release verifier still checks both hashes and the public asset list.
+
+```bash
+cargo +1.95.0 fetch --locked --manifest-path crates/relai-appimage-feed/Cargo.toml
+```
+
 Build unpacked applications:
 
 ```powershell
