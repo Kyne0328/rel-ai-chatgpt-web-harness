@@ -1,5 +1,6 @@
 //! Build the platform updater feed from the final, immutable staging artifacts.
 //! This build-time tool never modifies a package or contacts a provider.
+mod manifests;
 mod nsis;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -203,6 +204,7 @@ enum Target {
     Linux { include_deb: bool },
     WindowsNsis,
     MacDmg,
+    ReleaseManifests,
 }
 
 // Both already-verified release DMGs are present only at final assembly.
@@ -219,16 +221,22 @@ fn mac_feed(dir: &Path, version: &Version) -> Result<()> {
         intel.name,
         intel.sha512
     );
-    let target = dir.join("latest-mac.yml");
+    write_assembled(dir, "latest-mac.yml", contents.as_bytes())
+}
+
+// Only fixed release roles reach this function. Replace an existing generated
+// file, never an input, and never follow a link at the destination.
+fn write_assembled(dir: &Path, name: &'static str, contents: &[u8]) -> Result<()> {
+    let target = dir.join(name);
     match target.symlink_metadata() {
-        Ok(meta) if !meta.is_file() => return Err("expected a regular macOS feed".into()),
+        Ok(meta) if !meta.is_file() => return Err("expected a regular assembly output".into()),
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
         _ => {}
     }
-    let temporary = dir.join(format!(".latest-mac.yml.{}.tmp", std::process::id()));
+    let temporary = dir.join(format!(".{name}.{}.tmp", std::process::id()));
     let mut output = File::create_new(&temporary)?;
     let result = (|| {
-        output.write_all(contents.as_bytes())?;
+        output.write_all(contents)?;
         output.sync_all()?;
         drop(output);
         std::fs::rename(&temporary, target)
@@ -246,6 +254,7 @@ fn generate(dir: &Path, version: &Version, target: &Target) -> Result<()> {
         Target::Linux { .. } => (format!("{stem}.AppImage"), "latest-linux.yml"),
         Target::WindowsNsis => (format!("Rel.AI-MCP-Setup-{version}.exe"), "latest.yml"),
         Target::MacDmg => return mac_feed(dir, version),
+        Target::ReleaseManifests => return manifests::generate(dir, version),
     };
     let image = Artifact::inspect(dir, name)?;
     let mut contents = format!("version: {version}\nfiles:\n{}", image.entry());
@@ -282,9 +291,10 @@ fn main() -> Result<()> {
         [_, _, flag] if flag == "--include-deb" => Target::Linux { include_deb: true },
         [_, _, flag] if flag == "--windows-nsis" => Target::WindowsNsis,
         [_, _, flag] if flag == "--macos-dmg" => Target::MacDmg,
+        [_, _, flag] if flag == "--release-manifests" => Target::ReleaseManifests,
         _ => {
             return Err(
-                "usage: relai-appimage-feed DIRECTORY VERSION [--include-deb|--windows-nsis|--macos-dmg]"
+                "usage: relai-appimage-feed DIRECTORY VERSION [--include-deb|--windows-nsis|--macos-dmg|--release-manifests]"
                     .into(),
             );
         }
@@ -300,6 +310,9 @@ fn main() -> Result<()> {
         }
         Target::MacDmg => {
             println!("RELAI_MACOS_UPDATER_FEED=rust version={version} arches=x64,arm64")
+        }
+        Target::ReleaseManifests => {
+            println!("RELAI_RELEASE_MANIFESTS=rust version={version}")
         }
     }
     Ok(())

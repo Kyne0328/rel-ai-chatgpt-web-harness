@@ -1,30 +1,47 @@
 import { execFileSync } from 'node:child_process';
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { releaseArtifactNames } from './release-artifacts.mjs';
+import { parseAssetList, parseChecksumManifest, releaseArtifactNames } from './release-artifacts.mjs';
 import { verifyUpdaterArtifacts } from './verify-updater-artifacts.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 function prepareReleaseAssets(directory = path.join(root, 'dist')) {
-  const version = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version;
-  const names = releaseArtifactNames(version);
-  const builtAssets = Object.values(names).filter(name => name !== names.macMetadata && name !== names.checksums);
-  for (const name of builtAssets) requireFile(path.join(directory, name), `Required release output ${name}`);
-
-  generateMacUpdaterFeed(directory, version);
-  const publicAssets = [...builtAssets, names.macMetadata];
-  const checksums = publicAssets.slice().sort().map(name => {
-    const digest = crypto.createHash('sha256').update(fs.readFileSync(path.join(directory, name))).digest('hex');
-    return `${digest}  ${name}`;
-  });
-  fs.writeFileSync(path.join(directory, names.checksums), `${checksums.join('\n')}\n`, 'ascii');
-  const listed = [...publicAssets, names.checksums];
+  if (!fs.lstatSync(directory).isDirectory()) throw new Error('Expected an ordinary release staging directory.');
+  // The workflow consumes only this fixed publication marker. Withdraw the old
+  // decision before assembly, and fail closed even if a later verifier rejects.
   const assetList = path.join(directory, 'release-assets.txt');
-  fs.writeFileSync(assetList, `${listed.join('\n')}\n`, 'utf8');
+  fs.rmSync(assetList, { force: true });
+  try {
+    const version = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version;
+    const names = releaseArtifactNames(version);
+    for (const name of Object.values(names)) {
+      if (name !== names.macMetadata && name !== names.checksums) {
+        requireFile(path.join(directory, name), `Required release output ${name}`);
+      }
+    }
+    generateMacUpdaterFeed(directory, version);
+    runProducer(directory, version, '--release-manifests');
+    return verifyAssembly(directory, version, names, assetList);
+  } catch (error) {
+    fs.rmSync(assetList, { force: true });
+    throw error;
+  }
+}
 
+function verifyAssembly(directory, version, names, assetList) {
+  // Do not let the producer define its own approval policy: require the entire
+  // public set, with no private receipts, duplicate names or checksum self-entry.
+  const expected = Object.values(names);
+  const text = fs.readFileSync(assetList, 'utf8');
+  const listed = parseAssetList(text);
+  const sums = parseChecksumManifest(fs.readFileSync(path.join(directory, names.checksums), 'utf8'));
+  if (listed.size !== expected.length || sums.size !== expected.length - 1
+      || text !== [...listed].join('\n') + '\n'
+      || expected.some(name => !listed.has(name) || (name !== names.checksums && !sums.has(name)))) {
+    throw new Error('Release manifests do not match the exact public release roles.');
+  }
   const windowsVerification = verifyUpdaterArtifacts({
     directory,
     assetList,
@@ -48,16 +65,20 @@ function prepareReleaseAssets(directory = path.join(root, 'dist')) {
   });
   return {
     version,
-    assets: listed,
+    assets: [...listed],
     verification: { windows: windowsVerification, linux: linuxVerification, mac: macVerification }
   };
 }
 
 function generateMacUpdaterFeed(directory, version) {
+  runProducer(directory, version, '--macos-dmg');
+}
+
+function runProducer(directory, version, mode) {
   execFileSync('cargo', [
     '+1.95.0', 'run', '--quiet', '--release', '--locked', '--offline',
     '--manifest-path', 'crates/relai-appimage-feed/Cargo.toml',
-    '--', path.resolve(directory), version, '--macos-dmg'
+    '--', path.resolve(directory), version, mode
   ], { cwd: root, stdio: ['ignore', 'inherit', 'inherit'] });
 }
 

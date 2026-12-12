@@ -74,10 +74,32 @@ function checkReleaseAssembly() {
     fs.writeFileSync(file(feed), `version: ${version}\npath: ${artifact}\nsha512: ${sha512(artifact)}\n`);
   }
   const foreign = [names.metadata, names.linuxMetadata].map(sha512);
-  const assemble = () => execFileSync(process.execPath, [
+  const privateNames = [names.linuxDeb + '.cdx.json', ...[names.macDmgX64, names.macDmgArm64].map(name => name.replace(/\.dmg$/, '.sbom.cdx.json'))];
+  for (const name of privateNames) fs.writeFileSync(file(name), 'private receipt');
+  const assemble = (env = process.env) => execFileSync(process.execPath, [
     fileURLToPath(new URL('../scripts/prepare-release-assets.mjs', import.meta.url)), '--dir', directory
-  ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-  assert.match(assemble(), /RELAI_MACOS_UPDATER_FEED=rust version=\S+ arches=x64,arm64/);
+  ], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const output = assemble();
+  assert.match(output, /RELAI_MACOS_UPDATER_FEED=rust version=\S+ arches=x64,arm64/);
+  assert.ok(output.includes('RELAI_RELEASE_MANIFESTS=rust version=' + version));
+  const uploads = [
+    names.installer, names.portable, names.blockmap, names.metadata,
+    names.linuxAppImage, names.linuxDeb, names.linuxMetadata,
+    names.macDmgX64, names.macDmgArm64, names.sbom, names.macMetadata
+  ];
+  const marker = file('release-assets.txt');
+  const checksums = file(names.checksums);
+  const list = [...uploads, names.checksums, ''].join('\n');
+  const sums = uploads.slice().sort().map(name =>
+    crypto.createHash('sha256').update(fs.readFileSync(file(name))).digest('hex') + '  ' + name + '\n'
+  ).join('');
+  assert.equal(fs.readFileSync(marker, 'utf8'), list);
+  assert.equal(fs.readFileSync(checksums, 'utf8'), sums);
+  for (const name of privateNames) assert.equal(fs.readFileSync(file(name), 'utf8'), 'private receipt');
+  const emitted = fs.readFileSync(checksums, 'utf8');
+  for (const name of [names.macDmgX64, names.macDmgArm64]) {
+    assert.equal(checksumFor(emitted, name), crypto.createHash('sha256').update(fs.readFileSync(file(name))).digest('hex'));
+  }
   const intel = names.macDmgX64;
   const arm = names.macDmgArm64;
   const expected = [
@@ -93,15 +115,51 @@ function checkReleaseAssembly() {
     directory, assetList: file('release-assets.txt'), metadata: names.macMetadata, checksums: names.checksums, requireBlockmaps: false
   });
   assert.deepEqual(verify().referencedArtifacts, [intel, arm]);
+  const rejected = (failure, run = assemble) => {
+    assert.throws(run, failure);
+    assert.equal(fs.existsSync(marker), false, 'rejected assembly must withdraw its public upload list');
+    assert.throws(verify, /Release asset list is missing/);
+  };
+  // Simulate each failure with an already successful pair in the same directory.
+  rejected(/cargo.*ENOENT/, () => assemble({ PATH: directory }));
+  assert.equal(fs.readFileSync(checksums, 'utf8'), sums, 'old checksums alone must never authorize publication');
+  assemble();
+  fs.renameSync(checksums, file('prior-checksums'));
+  fs.mkdirSync(checksums);
+  rejected(/expected a regular assembly output/);
+  fs.rmdirSync(checksums);
+  fs.renameSync(file('prior-checksums'), checksums);
+  assemble();
+  const windows = fs.readFileSync(file(names.metadata), 'utf8');
+  fs.writeFileSync(file(names.metadata), windows.replace(sha512(names.installer), sha512(names.portable)));
+  rejected(/SHA-512 mismatch/);
+  assert.ok(fs.statSync(checksums).isFile(), 'a new checksum manifest alone cannot approve a bad feed');
+  fs.writeFileSync(file(names.metadata), windows);
+  assemble();
+  fs.renameSync(file(names.sbom), file('prior-sbom'));
+  rejected(/Required release output sbom\.cdx\.json is missing/);
+  fs.renameSync(file('prior-sbom'), file(names.sbom));
+  if (process.platform !== 'win32') {
+    assemble();
+    fs.renameSync(file(names.portable), file('prior-portable'));
+    fs.symlinkSync(file('prior-portable'), file(names.portable));
+    rejected(/--release-manifests/);
+    fs.unlinkSync(file(names.portable));
+    fs.renameSync(file('prior-portable'), file(names.portable));
+  }
+  assemble();
+  assert.equal(fs.readFileSync(marker, 'utf8'), list);
+  assert.equal(fs.readFileSync(checksums, 'utf8'), sums);
+  console.log('Combined Rust release manifests verified: exact 12 uploads, 11 SHA-256 entries, no stale publish list.');
   fs.writeFileSync(file(arm), 'changed bytes');
   assert.throws(verify, /SHA-512 mismatch/);
   fs.truncateSync(file(arm));
-  assert.throws(assemble, /nonempty regular updater artifact/);
+  rejected(/nonempty regular updater artifact/);
   assert.equal(fs.readFileSync(file(names.macMetadata), 'utf8'), expected, 'failed assembly must retain the prior feed');
   if (process.platform !== 'win32') {
     fs.unlinkSync(file(arm));
     fs.symlinkSync(file(intel), file(arm));
-    assert.throws(assemble, /--macos-dmg/);
+    rejected(/--macos-dmg/);
     assert.equal(fs.readFileSync(file(names.macMetadata), 'utf8'), expected);
   }
 }
