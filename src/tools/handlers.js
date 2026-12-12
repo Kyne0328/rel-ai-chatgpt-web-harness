@@ -243,10 +243,10 @@ const HANDLERS = Object.freeze({
   search: selectSearchHandler({ inWorkspace, withWorkflowTaskContext, scheduleIntelligenceWarmup }),
   codeInspect: inWorkspace((workspace, config, args, context) => relaiCodeInspect(workspace, config, withWorkflowTaskContext(config, workspace, args, context), context)),
   exec: inWorkspace((workspace, config, args, context) => relaiExec(workspace, config, args, context)),
-  processStart: inWorkspace((workspace, config, args, context) => startManagedProcess(workspace, config, args, context)),
-  processRead: (config, args, context) => readManagedProcessAsync(config, args, context),
+  processStart: inWorkspace((workspace, config, args, context) => publicProcessResult(startManagedProcess(workspace, config, args, context))),
+  processRead: (config, args, context) => publicProcessResult(readManagedProcessAsync(config, args, context)),
   processWrite: (config, args, context) => writeManagedProcess(config, args, context),
-  processStop: (config, args, context) => stopManagedProcess(config, args, context),
+  processStop: (config, args, context) => publicProcessResult(stopManagedProcess(config, args, context)),
   processList: (config, args, context) => listManagedProcessesAsync(config, args, context),
   ui: inWorkspace((workspace, config, args, context) => runUiAction(workspace, config, args, context)),
   browser: inWorkspace((workspace, config, args, context) => runLocalBrowserAction(workspace, config, args, context)),
@@ -401,6 +401,13 @@ function requestTaskState(context, taskId) {
   const state = context?.requestTaskContext;
   return state && state.taskId === taskId ? state : null;
 }
+// Archiving recovery is a dashboard-only control, not a field in any of
+// the closed public start, read or stop output schemas.
+async function publicProcessResult(result) {
+  const { canArchiveRecovery: _dashboardOnly, ...response } = await result;
+  return response;
+}
+
 /**
  * @param {(workspace: any, config: Record<string, any>, args: Record<string, any>, context: { connector?: boolean, taskId?: string, requestHeaders?: Record<string, string> }) => any} handler
  */
