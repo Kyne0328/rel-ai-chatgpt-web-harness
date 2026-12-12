@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { isTimeoutAbort } from '../abortSignals.ts';
 import { assertAuthorizedToolCall } from './authorizationPolicy.ts';
 import { INSTALLED_GOAL_STATUS_OWNER } from './installedGoalStatusOwnership.js';
 import { INSTALLED_WORK_HISTORY_OWNER } from './installedWorkHistoryOwnership.js';
@@ -240,6 +241,14 @@ function preEffectRefusal(value: Record<string, unknown>): boolean {
 function readyScope(request: InstalledRequest, value: unknown): ReadyScope {
   if (request.method !== 'tools/call' || !object(value) || Object.keys(value).length !== 4
     || typeof value.workspaceAlias !== 'string') throw refusal();
+  if (request.tool === 'relai_validate') {
+    const args = request.arguments;
+    if (args.action !== 'diagnostics' || value.workspaceAlias !== args.workspace || !value.workspaceAlias
+      || value.workId !== args.work_id || value.clearRevision !== args.clearRevision || value.workPhase !== 'host') {
+      throw refusal('NATIVE_DIAGNOSTICS_UNAVAILABLE');
+    }
+    return value as unknown as ReadyScope;
+  }
   if (request.tool === 'relai_process' || isGoalStatus(request)) {
     const work = String(request.arguments.work_id || '').trim();
     if (value.workspaceAlias !== String(request.arguments.workspace || '').trim() || value.workId !== (work || null)
@@ -260,19 +269,21 @@ function readyScope(request: InstalledRequest, value: unknown): ReadyScope {
 }
 
 type NativeReadDispatch = Readonly<{
-  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_process:list' | 'relai_process:read' | 'relai_changes:replay' | 'relai_work:history' | 'relai_work:goal_status';
+  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_process:list' | 'relai_process:read' | 'relai_changes:replay' | 'relai_work:history' | 'relai_work:goal_status' | 'relai_validate:diagnostics';
 }>;
 
 function readDispatchReceipt(value: unknown, request: InstalledRequest, role: InstalledTransport): NativeReadDispatch {
   const transport = role === 'stdio' ? 'stdio' : role === 'authenticated-http' ? 'streamable-http' : null;
   const processList = request.method === 'tools/call' && request.tool === 'relai_process' && request.arguments.action === 'list';
+  const diagnostics = request.method === 'tools/call' && request.tool === 'relai_validate'
+    && request.arguments.action === 'diagnostics';
   const processRead = request.method === 'tools/call' && request.tool === 'relai_process' && request.arguments.action === 'read';
-  const routedBinding = processRead ? 'relai_process:read' : processList ? 'relai_process:list' : isHistory(request) ? 'relai_work:history'
+  const routedBinding = diagnostics ? 'relai_validate:diagnostics' : processRead ? 'relai_process:read' : processList ? 'relai_process:list' : isHistory(request) ? 'relai_work:history'
     : isGoalStatus(request) ? 'relai_work:goal_status'
     : isTextSearch(request) ? 'relai_search:text'
     : request.method === 'tools/call' && request.tool === 'relai_changes' ? 'relai_changes:replay'
     : request.method === 'tools/call' && request.tool === 'relai_snapshot' ? 'relai_snapshot:default' : 'relai_read:default';
-  if (!transport || (request.method === 'tools/call' && !processList && !processRead && !isHistory(request) && !isGoalStatus(request) && !isWorkLeasedAction(request))
+  if (!transport || (request.method === 'tools/call' && !processList && !processRead && !diagnostics && !isHistory(request) && !isGoalStatus(request) && !isWorkLeasedAction(request))
     || !object(value) || Object.keys(value).length !== 3 || value.method !== request.method
     || value.transport !== transport || value.routedBinding !== routedBinding) throw refusal();
   return { method:request.method, transport, routedBinding };
@@ -365,6 +376,58 @@ export async function invokeInstalledGoalStatus(
       default: throw error;
     }
   }
+}
+
+type DiagnosticTurn = Readonly<{
+  inputs(): unknown;
+  plan(value: Record<string, unknown>, signal: AbortSignal): Promise<Iterable<unknown>>;
+  rows(value: Record<string, unknown>): void;
+  finish(body: Record<string, unknown>): Record<string, unknown>;
+  drain(): Promise<void>;
+}>;
+
+// Diagnostics is a single public, already-admitted Work command operation.
+// It must not acquire a Read lease, create a second turn, or publish Exec
+// receipts for individual check units.
+export function invokeInstalledDiagnostics(
+  config: Record<string, unknown>, args: Record<string, unknown>,
+  context: Context & {taskId?: string; authorizedWorkspaces?: string[]}, host: DiagnosticTurn
+) {
+  if (INSTALLED_READ_OWNER === 'unselected' || args.action !== 'diagnostics'
+    || typeof args.workspace !== 'string' || !context.authorizedWorkspaces?.includes(args.workspace)
+    || (String(context.taskId || '').trim() || null) !== args.work_id) throw refusal('AUTHORIZATION_DENIED');
+  // Before the first admitted unit (and again after a normal plan), the
+  // caller can kill the interpreter directly. During the plan it must abort
+  // the journalled commands, not the interpreter that reports their drain.
+  const caller = context.signal;
+  const coordinator = new AbortController();
+  const abort = () => coordinator.abort(caller?.reason);
+  const detach = () => caller?.removeEventListener('abort', abort);
+  let admitted = false, terminal: 'timedOut' | 'cancelled' | undefined;
+  if (caller?.aborted) abort();
+  else caller?.addEventListener('abort', abort, {once:true});
+  const turn: DiagnosticTurn = {
+    ...host,
+    async plan(value, channel) {
+      if (admitted) throw refusal();
+      channel.throwIfAborted();
+      admitted = true;
+      detach();
+      const observations = await host.plan(value, caller ? AbortSignal.any([caller, channel]) : channel);
+      channel.throwIfAborted();
+      if (caller?.aborted) terminal = isTimeoutAbort(caller) ? 'timedOut' : 'cancelled';
+      else caller?.addEventListener('abort', abort, {once:true});
+      return observations;
+    },
+    finish(body) {
+      if (terminal && (body.ok !== false || body.timedOut !== (terminal === 'timedOut')
+        || body.cancelled !== (terminal === 'cancelled'))) throw refusal('NATIVE_DIAGNOSTICS_UNAVAILABLE');
+      return host.finish(body);
+    }
+  };
+  return invokeInstalledAction(config, { method:'tools/call', tool:'relai_validate', arguments:args },
+    {...context, signal:coordinator.signal}, process.env.REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH === '1',
+    undefined, undefined, turn).finally(detach);
 }
 
 function invalidHistory(message: string): Error {
@@ -477,8 +540,10 @@ function admittedObservation(alias: unknown, history?: {config: Record<string, u
 
 async function invokeInstalledAction(
   config: Record<string, unknown>, request: InstalledRequest, context: Context, traceDispatch: boolean,
-  bootstrapTaskId?: string, rosterSource?: (childClosed: Promise<void>) => ManagedProcessObservation | Promise<ManagedProcessObservation>
+  bootstrapTaskId?: string, rosterSource?: (childClosed: Promise<void>) => ManagedProcessObservation | Promise<ManagedProcessObservation>,
+  diagnostics?: DiagnosticTurn
 ): Promise<Record<string, unknown>> {
+  if (Boolean(diagnostics) !== (request.method === 'tools/call' && request.tool === 'relai_validate')) throw refusal();
   if (Boolean(rosterSource) !== (request.method === 'tools/call' && request.tool === 'relai_process')) throw refusal();
   const processRead = request.method === 'tools/call' && request.tool === 'relai_process' && request.arguments.action === 'read';
   const processFailure = processRead ? 'PROCESS_READ_UNAVAILABLE' : 'PROCESS_LIST_UNAVAILABLE';
@@ -497,7 +562,9 @@ async function invokeInstalledAction(
     const lifecycle = request.method !== 'tools/call' ? null
       : isHistory(request) ? admittedObservation(request.arguments.workspace, {config,budget:request.arguments.maxResponseBytes})
       : isGoalStatus(request) ? admittedObservation(request.arguments.workspace, undefined, undefined, {config,workId:request.arguments.work_id})
-      : bootstrapTaskId || rosterSource ? admittedObservation(request.arguments.workspace, undefined, rosterSource ? processFailure : undefined) : createInstalledActionLifecycle({
+      : bootstrapTaskId || rosterSource || diagnostics
+        ? admittedObservation(request.arguments.workspace, undefined, diagnostics ? 'NATIVE_DIAGNOSTICS_UNAVAILABLE' : rosterSource ? processFailure : undefined)
+        : createInstalledActionLifecycle({
       config, name:request.tool,
       executionName:request.tool === 'relai_changes' ? OP.CHANGES_REPLAY : request.tool === 'relai_read' ? OP.READ
         : request.tool === 'relai_snapshot' ? OP.SNAPSHOT : isTextSearch(request) ? OP.SEARCH_TEXT : request.tool,
@@ -511,7 +578,7 @@ async function invokeInstalledAction(
       // invocation. There is no PATH lookup, shell, or fallback child.
       const child = spawn(`/proc/${process.pid}/fd/${binary.fd}`, ['--installed-mcp-action', role], {
         env: profileEnvironment(), shell: false, stdio: ['pipe', 'pipe', 'ignore'],
-        signal: context.signal, timeout, killSignal: 'SIGKILL'
+        signal: context.signal, timeout:diagnostics ? 0 : timeout, killSignal: 'SIGKILL'
       });
       let closed = false;
       const childClosed = new Promise<void>(done => {
@@ -562,6 +629,20 @@ async function invokeInstalledAction(
         await childClosed;
         reject(lifecycle ? lifecycle.markFailure(failure) : failure);
       };
+      // The normal 60s protocol watchdog must not replace a diagnostic
+      // unit's own deadline (up to 24h), nor allow an idle owner to hang.
+      // Suspend only while the journalled plan runs. The host's abort signal
+      // and actual per-command timeout remain active throughout that interval.
+      let diagnosticWatch: ReturnType<typeof setTimeout> | undefined;
+      const watchDiagnostics = (ms: number) => {
+        clearTimeout(diagnosticWatch);
+        diagnosticWatch = setTimeout(() => fail(refusal('TIMEOUT')), ms);
+        diagnosticWatch.unref();
+      };
+      if (diagnostics) {
+        watchDiagnostics(timeout);
+        child.once('close', () => clearTimeout(diagnosticWatch));
+      }
       const checkOpen = () => {
         signal.throwIfAborted();
         if (closed) throw refusal();
@@ -691,7 +772,7 @@ async function invokeInstalledAction(
                     searchDeadline.unref();
                   }
                   child.stdin.write(permit);
-                } else if (rosterSource) child.stdin.write(permit);
+                } else if (rosterSource || diagnostics) child.stdin.write(permit);
                 else child.stdin.end(permit);
                 const body = await result;
                 complete = body.ok === true && !effectSignal?.aborted;
@@ -706,6 +787,7 @@ async function invokeInstalledAction(
                 // abort/kill and any final native postcondition. Do not retain
                 // a SQLite transaction through a subprocess effect.
                 await childClosed;
+                if (diagnostics) await diagnostics.drain();
                 snapshot?.finish(complete, snapshotProgress);
                 if (lease && scope.workId) {
                   const db = lease;
@@ -728,6 +810,13 @@ async function invokeInstalledAction(
           if (!lifecycle || !runAdmitted || running || Object.keys(value).length !== 3 || value.running !== true) throw refusal();
           running = true;
           lifecycle.markRunning();
+          if (diagnostics) {
+            checkOpen();
+            const message = JSON.stringify({version:INSTALLED_ACTION_VERSION, requestId,
+              diagnostics:diagnostics.inputs()}) + '\n';
+            if (Buffer.byteLength(message) > 8 * 1024 * 1024) throw refusal('NATIVE_DIAGNOSTICS_UNAVAILABLE');
+            child.stdin.write(message);
+          }
           if (rosterSource) {
             checkOpen();
             // Bound the reader's hold on BOTH stream write queues. They
@@ -759,6 +848,35 @@ async function invokeInstalledAction(
               Readable.from(stream()).on('error', () => fail(refusal(processFailure))).pipe(child.stdin);
             })().catch(error => fail(error instanceof Error ? error : refusal(processFailure)));
           }
+          return;
+        }
+        if (Object.hasOwn(value, 'diagnosticPlan')) {
+          if (!diagnostics || !running || witnessed.receipt || sizeOfFrame > 64 * 1024
+            || Object.keys(value).length !== 3 || !object(value.diagnosticPlan)) throw refusal();
+          clearTimeout(diagnosticWatch);
+          writingHints = true;
+          const host = diagnostics;
+          void host.plan(value.diagnosticPlan, signal).then(observations => {
+            signal.throwIfAborted();
+            if (closed) throw refusal();
+            writingHints = false;
+            watchDiagnostics(60_000);
+            function* stream() {
+              for (const observation of observations) {
+                const message = JSON.stringify({version:INSTALLED_ACTION_VERSION, requestId, diagnostics:observation}) + '\n';
+                if (Buffer.byteLength(message) > 96 * 1024 * 1024 + 16 * 1024) throw refusal();
+                yield message;
+              }
+            }
+            Readable.from(stream()).on('error', () => fail(refusal('NATIVE_DIAGNOSTICS_UNAVAILABLE'))).pipe(child.stdin);
+          }).catch(() => fail(refusal('NATIVE_DIAGNOSTICS_UNAVAILABLE')));
+          return;
+        }
+        if (Object.hasOwn(value, 'diagnosticRows')) {
+          if (!diagnostics || !running || witnessed.receipt || Object.keys(value).length !== 3
+            || !object(value.diagnosticRows)) throw refusal();
+          diagnostics.rows(value.diagnosticRows);
+          watchDiagnostics(60_000);
           return;
         }
         if (Object.hasOwn(value, 'snapshotProgress')) {
@@ -861,6 +979,11 @@ async function invokeInstalledAction(
             try {
               if (!roster || !roster.current() || Date.now() >= rosterExpires) throw refusal(processFailure);
             } catch { fail(refusal(processFailure)); return; }
+          }
+          if (diagnostics) {
+            try { resolveEffect(diagnostics.finish(final.value)); }
+            catch { fail(refusal('NATIVE_DIAGNOSTICS_UNAVAILABLE')); }
+            return;
           }
           resolveEffect(final.value);
         } else {

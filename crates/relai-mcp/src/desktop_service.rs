@@ -446,6 +446,7 @@ const OBSERVED_SNAPSHOT: &str = "RELAI_DEB_SNAPSHOT_DISPATCH=";
 const OBSERVED_PROCESS_LIST: &str = "RELAI_DEB_PROCESS_LIST_DISPATCH=";
 const OBSERVED_PROCESS_READ: &str = "RELAI_DEB_PROCESS_READ_DISPATCH=";
 const OBSERVED_REPLAY: &str = "RELAI_DEB_REPLAY_DISPATCH=";
+const OBSERVED_DIAGNOSTICS: &str = "RELAI_DEB_DIAGNOSTICS_DISPATCH=";
 
 // Exactly the existing host's successful installed action receipt plus the
 // direct child PID. Never forward arbitrary child stderr, even on parse errors.
@@ -496,6 +497,7 @@ fn deb_action_observation(frame: &[u8]) -> Option<String> {
         ("relai_process:list", "tools/call") => OBSERVED_PROCESS_LIST,
         ("relai_process:read", "tools/call") => OBSERVED_PROCESS_READ,
         ("relai_changes:replay", "tools/call") => OBSERVED_REPLAY,
+        ("relai_validate:diagnostics", "tools/call") => OBSERVED_DIAGNOSTICS,
         _ => return None,
     };
     Some(format!(
@@ -869,6 +871,7 @@ mod tests {
             ("relai_process:list", OBSERVED_PROCESS_LIST),
             ("relai_process:read", OBSERVED_PROCESS_READ),
             ("relai_changes:replay", OBSERVED_REPLAY),
+            ("relai_validate:diagnostics", OBSERVED_DIAGNOSTICS),
         ] {
             let valid = line.replace("relai_read:default", binding);
             assert_eq!(

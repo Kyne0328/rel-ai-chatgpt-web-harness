@@ -45,6 +45,7 @@ relai-work-history = { path = "../relai-work-history" }
 regex = "=1.13.1"
 regress = { version = "=0.12.0", default-features = false, features = ["std", "utf16", "prohibit-unsafe"] }
 relai-search-ranking-wasm = { path = "../relai-search-ranking-wasm" }
+relai-diagnostics-presentation = { path = "../relai-diagnostics-presentation" }
 relai-process-records = { path = "../relai-process-records" }
 ring = "=0.17.14"
 sha2 = "0.10"

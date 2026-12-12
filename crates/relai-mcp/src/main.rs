@@ -170,6 +170,9 @@ fn run_installed_action(transport: &str) -> Result<(), Box<dyn std::error::Error
                         }
                     },
                     InstalledRequest::Call {
+                        tool: InstalledTool::Validate, arguments, ..
+                    } => profile.prepare_installed_diagnostics(arguments, fingerprint, aliases),
+                    InstalledRequest::Call {
                         tool: InstalledTool::Process,
                         arguments,
                         ..

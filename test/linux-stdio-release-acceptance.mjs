@@ -11,6 +11,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { checkInstalledStdioReplay, verifyPublicReviewReplay } from './helpers/installed-review-replay.mjs';
 import { checkInstalledSnapshot, checkHttpSnapshot } from './helpers/installed-snapshot.mjs';
+import { checkHttpDiagnostics } from './helpers/installed-diagnostics.mjs';
 import { checkHttpProcessList, checkInstalledProcessRead, seedInstalledProcessList } from './helpers/installed-process-list.mjs';
 import { checkInstalledConfiguredSourceRead, checkInstalledStdioTextSearch,
   prepareInstalledTextSearch, verifyInstalledTextSearch } from './helpers/installed-configured-source-read.mjs';
@@ -218,6 +219,8 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
         return result.body.result;
       }
     });
+    const {verifyLoss:verifyDiagnosticLoss,...diagnostics} = stage2Artifact
+      ? await checkHttpDiagnostics({session,workspace,work_id,peer}) : {};
     const snapshot = await checkHttpSnapshot({session,call,workspace,work_id,canonical,peer,
       checkHistoryUnavailable:async () => {
         await goalProof.checkWithheld();
@@ -228,7 +231,11 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
         assert.equal(data.errorCode,'NATIVE_ACTION_UNAVAILABLE');
         assert(!data.entries && !data.tasks);
       },
-      verifyListLoss:async () => { await verifyLoss(); await verifyReadLoss(); },beforeWithdrawal:async () => {
+      verifyListLoss:async () => {
+        await verifyLoss();
+        await verifyReadLoss();
+        if (verifyDiagnosticLoss) await verifyDiagnosticLoss();
+      },beforeWithdrawal:async () => {
         const request = async (name,args) => {
           const reply = await session.request('tools/call',{name,arguments:args});
           assert.equal(reply.response.status,200);
@@ -240,6 +247,11 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
         return proof.assertWithheld;
       }});
     assert.equal(reviewReplay.canonicalWithheld,true);
+    if (stage2Artifact) {
+      diagnostics.canonicalUnavailable = true;
+      diagnostics.serviceSha256 = stage2Artifact.serviceSha256;
+      diagnostics.releaseArtifactSha256 = stage2Artifact.archiveSha256;
+    }
     processList.canonicalUnavailable = true;
     processRead.canonicalUnavailable = true;
     await checkSettledPlan();
@@ -247,7 +259,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
     return {...(textSearch ? {textSearch}:{}),
       goalStatus:goalProof.receipt,
       workHistory:{dispatches:historyDispatches,canonicalWithheld:true,persistedAfterRestart:true},
-      canonicalSha256:canonicalSha, snapshot, processList, processRead, reviewReplay, journalRetained:true, sameOwnerAfterRestart:true,
+      canonicalSha256:canonicalSha, snapshot, processList, processRead, reviewReplay, ...(stage2Artifact ? {diagnostics} : {}), journalRetained:true, sameOwnerAfterRestart:true,
       publicFirstBindAndInlineProgress:true, persistedPlanAfterRestart:true,
       productionRustReadVerified:Boolean(stage2Artifact)};
   } finally {
@@ -392,6 +404,16 @@ try {
     assert.equal(proof.serviceSha256,canonicalSha);
     assert.equal(proof.releaseArtifactSha256,archiveSha);
     assert.equal(proof.dispatches.length,2);
+  }
+  if (stage2Artifact) {
+    assert.equal(fs.readFileSync(path.join(packageRoot,'src/bridge/diagnosticsRunner.js'),'utf8'),
+      "export { relaiDiagnosticsRun } from '../mcp/installedDiagnostics.js';\n");
+    for (const proof of [receipt.diagnosticsAggregation,receipt.canonicalProfilePrerequisite.diagnostics]) {
+      assert.equal(proof.dispatches.length,2);
+      assert.equal(proof.canonicalUnavailable,true);
+      assert.equal(proof.serviceSha256,canonicalSha);
+      assert.equal(proof.releaseArtifactSha256,archiveSha);
+    }
   }
   receipt.installedSnapshot = await checkInstalledSnapshot({install,root,helperSha,stage2Artifact:snapshotArtifact});
   const readFixtures = {install, root, helperSha, stage2Artifact};

@@ -264,7 +264,7 @@ def withheld_deb_owner(node_pid, owner):
 
 
 def require_withheld_reply(reply, kind):
-    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "process-list", "process-read", "history", "goal-status"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "process-list", "process-read", "history", "diagnostics", "goal-status"), "Unknown withheld proof shape.")
     if kind == "resource":
         require("result" not in reply and reply.get("error", {}).get("message") == NATIVE_UNAVAILABLE,
                 "Withheld artifact redemption did not fail at the canonical owner.")
@@ -278,6 +278,10 @@ def require_withheld_reply(reply, kind):
         require(not any(key in value for key in ("stdout", "stderr", "metadataRevision", "stdoutBytes", "stderrBytes"))
                 and "managed-log-tail" not in json.dumps(reply),
                 "Withheld Process Read returned manager data.")
+    if kind == "diagnostics":
+        require(not any(key in value for key in ("diagnostics", "results", "commands", "diagnosticCount"))
+                and "InstalledDiagnosticFixture" not in json.dumps(reply),
+                "Withheld Diagnostics returned command output or findings.")
     if kind == "process-list":
         require("processes" not in value and "count" not in value,
                 "Withheld Process List returned manager data.")
@@ -384,6 +388,7 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_PROCESS_LIST_DISPATCH=": ("relai_process:list", 10),
     b"RELAI_DEB_PROCESS_READ_DISPATCH=": ("relai_process:read", 10),
     b"RELAI_DEB_HISTORY_DISPATCH=": ("relai_work:history", 3),
+    b"RELAI_DEB_DIAGNOSTICS_DISPATCH=": ("relai_validate:diagnostics", 2),
     b"RELAI_DEB_GOAL_STATUS_DISPATCH=": ("relai_work:goal_status", 2),
 }
 # Register every additional successful request at its fixed position. A
@@ -406,6 +411,8 @@ ADDITIONAL_ACTION_PROBES = {
     80: "relai_work:history",
     81: "relai_work:history",
     82: "relai_work:history",
+    90: "relai_validate:diagnostics",
+    91: "relai_validate:diagnostics",
     110: "relai_work:goal_status",
     111: "relai_work:goal_status",
 }
@@ -456,6 +463,7 @@ def verify_read_dispatches(observations, frames, *, withheld):
                 or (70 <= number < 74 and binding == "relai_process:list")
                 or (74 <= number < 80 and binding == "relai_process:read")
                 or (80 <= number < 90 and binding == "relai_work:history")
+                or (90 <= number < 100 and binding == "relai_validate:diagnostics")
                 or (110 <= number < 120 and binding == "relai_work:goal_status")
                 for number, binding in actions.items()), "Invalid installed action probe assignments.")
     scheduled = [13, *([26] if 26 in actions else []), *probes[1:], *sorted(set(actions) - {26})]
@@ -714,7 +722,7 @@ def selected_deb_read_owner(home, archive_extract):
     return pin, sha256
 
 
-def observe_owned_read_child(node_pid, pin, sha256, observed, *, exec_owner=False):
+def observe_owned_read_child(node_pid, pin, sha256, observed, *, exec_owner=False, diagnostic_units=None):
     expected = [b"--installed-mcp-action", b"authenticated-http"]
     if exec_owner:
         expected.append(b"--exec-stdio")
@@ -724,7 +732,8 @@ def observe_owned_read_child(node_pid, pin, sha256, observed, *, exec_owner=Fals
         proc = Path("/proc") / child
         try:
             parent, started = process_identity(child_pid)
-            if parent != node_pid or (child_pid, started) in observed:
+            if (parent != node_pid or (child_pid, started) in observed
+                    or (diagnostic_units is not None and (child_pid, started) in diagnostic_units)):
                 continue
             args = (proc / "cmdline").read_bytes().rstrip(b"\0").split(b"\0")
             if not re.fullmatch(rb"/proc/" + str(node_pid).encode() + rb"/fd/[0-9]+", args[0]):
@@ -733,11 +742,18 @@ def observe_owned_read_child(node_pid, pin, sha256, observed, *, exec_owner=Fals
                 info = os.fstat(executable.fileno())
                 if process_identity(child_pid) != (node_pid, started):
                     continue
+                # A Diagnostics request has two distinct, exact roles. A unit
+                # may never satisfy the public interpreter's PID/UUID join.
+                target = observed
+                expected_argv = expected
+                if diagnostic_units is not None and args[1:] == [*expected, b"--exec-stdio"]:
+                    target = diagnostic_units
+                    expected_argv = [*expected, b"--exec-stdio"]
                 exact = ((info.st_dev, info.st_ino, info.st_size, info.st_mode) ==
                          (pin.st_dev, pin.st_ino, pin.st_size, pin.st_mode)
-                         and args[1:] == expected
+                         and args[1:] == expected_argv
                          and hashlib.file_digest(executable, "sha256").hexdigest() == sha256)
-                observed[(child_pid, started)] = exact
+                target[(child_pid, started)] = exact
         except (FileNotFoundError, ProcessLookupError):
             continue  # Never infer a completed spawn from a vanished PID.
 
@@ -1004,6 +1020,7 @@ def prove_selected_deb_read(node_pid, token, project, owner):
         payload = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": {**params, "_meta": meta}}
         require(process_identity(node_pid) == identity, "The desktop-owned service changed before the request.")
         observed = {}
+        diagnostic_units = {} if params.get("name") == "relai_validate" else None
         needs_ceiling = request_id in (51, 53)  # real single and batched non-Git regex effects
         budget_seen = False
         credential = token if admitted else None
@@ -1012,7 +1029,8 @@ def prove_selected_deb_read(node_pid, token, project, owner):
                 pending = pool.submit(local_service_request, "POST", "/mcp", token=credential, payload=payload)
                 while not pending.done():
                     observe_owned_read_child(node_pid, pin, sha256, observed,
-                                             exec_owner=params.get("name") == "relai_exec")
+                                             exec_owner=params.get("name") == "relai_exec",
+                                             diagnostic_units=diagnostic_units)
                     if needs_ceiling and not budget_seen:
                         budget_seen = observed_search_ceiling(node_pid, observed)
                     time.sleep(0.0005)
@@ -1021,6 +1039,10 @@ def prove_selected_deb_read(node_pid, token, project, owner):
                     f"Missing the installed Search child address-space ceiling for request {request_id}.")
             require(list(observed.values()) == ([True] if canonical else []),
                     "Did not observe exactly the expected pinned native Read child for the actual request.")
+            if diagnostic_units is not None:
+                require(list(diagnostic_units.values()) == ([True] if canonical else [])
+                        and not ({pid for pid, _ in diagnostic_units} & {pid for pid, _ in observed}),
+                        "Diagnostics did not have exactly one separate pinned check process.")
         else:
             status, response = local_service_request("POST", "/mcp", token=credential, payload=payload)
         require(process_identity(node_pid) == identity, "The desktop-owned service changed during the request.")
@@ -1062,6 +1084,11 @@ def prove_selected_deb_read(node_pid, token, project, owner):
     call(58, "tools/call", tool("relai_search", search_args), admitted=False)
     history_args = {"action": "history", "kind": "tasks", "limit": 1, "maxResponseBytes": 65536}
     call(88, "tools/call", tool("relai_work", history_args), admitted=False)
+    diagnostic_args = {
+        "command": "printf '%s\\n' 'src/fixture.ts(7,3): warning TS100: InstalledDiagnosticFixture'",
+        "timeoutMs": 11000,
+    }
+    call(98, "tools/call", tool("relai_validate", diagnostic_args), admitted=False)
     read_args = {"paths": [source.name], "startLine": 2, "endLine": 2, "guidanceMode": "none"}
     call(11, "tools/call", tool("relai_read", read_args), admitted=False)
     began = call(12, "tools/call", tool("relai_work", {
@@ -1136,6 +1163,7 @@ def prove_selected_deb_read(node_pid, token, project, owner):
             }), refusal="replay")
             call(72, "tools/call", tool("relai_process", {"action": "list"}), refusal="process-list")
             call(89, "tools/call", tool("relai_work", history_args), refusal="history")
+            call(99, "tools/call", tool("relai_validate", diagnostic_args), refusal="diagnostics")
             call(119, "tools/call", projectless_goal[0], refusal="goal-status")
             require(digest(search_file) == search_sha, "Withheld canonical owner changed the Search fixture.")
             prove_local_service_access(token)
@@ -1236,6 +1264,21 @@ def prove_selected_deb_read(node_pid, token, project, owner):
             "The installed Work history altered the admitted plan or Work.")
     if WITHHELD_OBSERVER_ORIGIN is not None:
         print("RELAI_INSTALLED_DEB_HISTORY_OWNER_LOSS=same-app authenticated denied restored", flush=True)
+        print("RELAI_INSTALLED_DEB_DIAGNOSTICS_OWNER_LOSS=same-app authenticated denied restored", flush=True)
+    for number, scope in ((90, {"workspace": PROJECT_ALIAS, "action": "diagnostics"}), (91, {"work_id": fresh})):
+        body = call(number, "tools/call", {"name": "relai_validate", "arguments": {
+            **scope, **diagnostic_args,
+        }}, canonical=True)["structuredContent"]
+        require(body.get("ok") is True and body.get("workspace") == PROJECT_ALIAS
+                and body.get("commands") == [diagnostic_args["command"]]
+                and body.get("diagnosticCount") == body.get("completedUnits") == body.get("totalUnits") == 1
+                and body.get("timedOut") is False and body.get("cancelled") is False
+                and body.get("truncated") is False and body.get("diagnostics") == [{
+                    "path": "src/fixture.ts", "line": 7, "column": 3, "severity": "warning", "code": "TS100",
+                    "message": "InstalledDiagnosticFixture", "source": "command",
+                }], "The installed Diagnostics action did not interpret its authorized check.")
+    require(compact_work_proof(call(92, "tools/call", status_args), fresh) == (fresh, after_status, after_plan),
+            "Diagnostics changed the bound Work scope or plan.")
     prove_selected_deb_goal_status(call, projectless_goal)
     if WITHHELD_OBSERVER_ORIGIN is not None:
         print("RELAI_INSTALLED_DEB_GOAL_STATUS_OWNER_LOSS=same-app authenticated denied restored", flush=True)

@@ -44,6 +44,8 @@ pub enum InstalledTool {
     Changes,
     #[serde(rename = "relai_exec")]
     Exec,
+    #[serde(rename = "relai_validate")]
+    Validate,
     #[serde(rename = "relai_process")]
     Process,
 }
@@ -140,6 +142,10 @@ pub trait EffectChannel {
     fn process_roster(&mut self) -> Result<crate::process_list::Roster, &'static str> {
         Err("PROCESS_LIST_UNAVAILABLE")
     }
+    #[cfg(target_os = "linux")]
+    fn diagnostics(&mut self, _alias: &str, _root: &str, _limit: usize, _stop: bool) -> ActionResult {
+        Err("NATIVE_DIAGNOSTICS_UNAVAILABLE")
+    }
     fn snapshot_progress(&self) -> Option<&str> { None }
     fn park_snapshot(&mut self, _progress: String) -> Result<(), &'static str> {
         Err("SNAPSHOT_CONTINUATION_UNAVAILABLE")
@@ -170,6 +176,8 @@ struct HostChannel<'a, R, W> {
     input: &'a mut R,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     process_observation: Option<ProcessObservation>,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    diagnostics: bool,
     output: &'a mut W,
     request_id: &'a str,
     search: bool,
@@ -212,6 +220,14 @@ impl<R: BufRead, W: Write> EffectChannel for HostChannel<'_, R, W> {
         }
         let observation = self.process_observation.take().ok_or("PROCESS_LIST_UNAVAILABLE")?;
         crate::process_list::read_roster(self.input, self.request_id, matches!(observation, ProcessObservation::Read))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn diagnostics(&mut self, alias: &str, root: &str, limit: usize, stop: bool) -> ActionResult {
+        if !self.started || !std::mem::take(&mut self.diagnostics) {
+            return Err("NATIVE_DIAGNOSTICS_UNAVAILABLE");
+        }
+        diagnostics::run(self.input, self.output, self.request_id, alias, root, limit, stop)
     }
 
     fn snapshot_progress(&self) -> Option<&str> {
@@ -414,6 +430,10 @@ fn observed_read(
         } if arguments.get("action").and_then(Value::as_str) == Some("history") => {
             ("tools/call", "relai_work:history")
         }
+        InstalledRequest::Call {
+            tool: InstalledTool::Validate, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("diagnostics") =>
+            ("tools/call", "relai_validate:diagnostics"),
         InstalledRequest::Resource { .. } => ("resources/read", "relai_read:default"),
         InstalledRequest::Call {
             tool: InstalledTool::Search,
@@ -490,6 +510,8 @@ pub fn serve_installed_action(
 }
 
 #[cfg(target_os = "linux")]
+mod diagnostics;
+#[cfg(target_os = "linux")]
 mod exec;
 #[cfg(target_os = "linux")]
 pub use exec::serve as serve_installed_exec;
@@ -540,6 +562,9 @@ fn serve_frame(
     let search = matches!(&frame.request,
         InstalledRequest::Call { tool: InstalledTool::Search, arguments, .. }
             if is_text_action(arguments));
+    let diagnostics = matches!(&frame.request, InstalledRequest::Call {
+        tool: InstalledTool::Validate, arguments, ..
+    } if arguments.get("action").and_then(Value::as_str) == Some("diagnostics"));
     let process_observation = match &frame.request {
         InstalledRequest::Call { tool: InstalledTool::Process, arguments, .. } =>
             match arguments.get("action").and_then(Value::as_str) {
@@ -606,6 +631,7 @@ fn serve_frame(
     let mut channel = HostChannel {
         input,
         process_observation,
+        diagnostics,
         output,
         request_id: &frame.request_id,
         search,

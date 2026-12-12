@@ -18,7 +18,7 @@ const { hasInstalledGoalStatus, hasInstalledWorkHistory, invokeInstalledGoalStat
   invokeInstalledRustAction, invokeInstalledWorkHistory } = await import('../src/mcp/installedRustActions.ts');
 const { create: createTar } = await import('tar');
 const { compilePackagedRuntimeTypeScript } = await import('../scripts/packaged-runtime-ts.mjs');
-const { stagePackagedProcessReadOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
+const { stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
   stagePackagedGoalStatusOwnership, stagePackagedHistoryOwnership, stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -41,6 +41,177 @@ function archive(label) {
   createTar({ file, cwd: temp, sync: true, gzip: true }, archivedFiles.map(name => 'package/' + name));
   return file;
 }
+// The inert package has no runnable binary. Only this separate unit probe
+// substitutes a pipe pair for the coordinator; neither commands nor guests
+// are executed, and none of this data can become installed dispatch evidence.
+async function checkDiagnosticDrains() {
+  const {default:assert} = await import('node:assert/strict');
+  const {once} = await import('node:events');
+  const {registerHooks} = await import('node:module');
+  const {pathToFileURL} = await import('node:url');
+  const {statSync} = await import('node:fs');
+  // This function is serialized into the disposable probe whose cwd is
+  // the generated package. Never resolve its imports against source test/.
+  const staged = file => pathToFileURL(process.cwd() + '/src/' + file).href;
+  const runtime = staged('mcp/installedRustActions.runtime.js');
+  const inert = 'data:text/javascript,' + encodeURIComponent([
+    "import {EventEmitter} from 'node:events';",
+    "import {PassThrough} from 'node:stream';",
+    'export const calls = new EventEmitter();',
+    'export function spawn(file,args,options) {',
+    '  const child = Object.assign(new EventEmitter(), {stdin:new PassThrough(),stdout:new PassThrough(),kill(){return false;}});',
+    "  calls.emit('owner',{args,options,child});",
+    '  return child;',
+    '}'
+  ].join('\n'));
+  const {calls} = await import(inert);
+  let linked = 0;
+  const hooks = registerHooks({resolve(specifier,context,next) {
+    if (specifier === 'node:child_process' && context.parentURL === runtime) {
+      linked++;
+      return {url:inert,shortCircuit:true};
+    }
+    return next(specifier,context);
+  }});
+  const {invokeInstalledDiagnostics} = await import(runtime).finally(() => hooks.deregister());
+  assert.equal(linked,1,'must bind the inert pipe pair before entering the unit test');
+  const {createStdioPrincipal} = await import(staged('mcp/principal.runtime.js'));
+  const {bindInstalledStdioPrincipal} = await import(staged('mcp/installedActionProtocol.runtime.js'));
+  const {verifyInstalledActionOwnerAtStartup} = await import(staged('nativeOrdinaryRead.js'));
+  const {runDiagnosticPlan} = await import(staged('bridge/diagnosticsPlan.js'));
+  const project = {alias:'fixture',path:process.env.HOME};
+  const config = {workspaces:{fixture:project}};
+  verifyInstalledActionOwnerAtStartup(config);
+  const principal = createStdioPrincipal();
+  bindInstalledStdioPrincipal(principal);
+  const stat = statSync(project.path,{bigint:true});
+  const scope = {workspace:project.alias,work_id:null,rootIdentity:[String(stat.dev),String(stat.ino)],
+    clearRevision:null,maxResults:2,stopOnFailure:true,action:'diagnostics'};
+  const context = {principal,authorizedWorkspaces:[project.alias]};
+  const preAborted = AbortSignal.abort(new DOMException('before admission','AbortError'));
+  const unexpected = () => assert.fail('already-cancelled work launched an interpreter');
+  calls.on('owner',unexpected);
+  await assert.rejects(invokeInstalledDiagnostics(config,scope,{...context,signal:preAborted},{}),
+    error => error === preAborted.reason);
+  calls.off('owner',unexpected);
+
+  const terminations = [];
+  for (const phase of ['before','during','cancel','timeout','success','wrong','missing','after']) {
+    const during = phase !== 'before', byCaller = !['before','during'].includes(phase);
+    const caller = new AbortController();
+    const requested = {...context,signal:caller.signal,deadlineAtMs:Date.now()+90000};
+    const state = {cancelled:byCaller && phase !== 'timeout' && phase !== 'after',timedOut:phase === 'timeout'};
+    const events = [];
+    const started = Promise.withResolvers(), release = Promise.withResolvers();
+    let pending, requestOptions;
+    const commands = ['pwd','ls'];
+    const host = {
+      inputs() { events.push('inputs'); return {explicit:true,candidates:commands}; },
+      async plan(plan,signal) {
+        events.push('plan');
+        assert.deepEqual(plan,{positions:[0,1],stopOnFailure:true});
+        pending = runDiagnosticPlan(project,config,{timeoutMs:86400000,_transportMaxOutputBytes:4096},
+          {...requested,signal},commands,true,async (name,options) => {
+            events.push(name);
+            requestOptions = options;
+            const aborted = () => events.push('abort');
+            options.signal.addEventListener('abort',aborted,{once:true});
+            started.resolve();
+            await release.promise;
+            options.signal.removeEventListener('abort',aborted);
+            events.push('reaped');
+            return {exitCode:-1,executed:true,terminationConfirmed:true,...(byCaller ? state : {cancelled:true})};
+          });
+        const outcome = await pending;
+        if (!byCaller) return [];
+        assert.equal(outcome.signal.reason,caller.signal.reason);
+        assert.deepEqual(outcome.results.map(row=>[row.command,row.cancelled,row.timedOut]),
+          [['pwd',state.cancelled,state.timedOut]]);
+        return [{count:1,...state},{index:0,ok:false,...state,stdout:'',stderr:''}];
+      },
+      rows() { events.push('rows'); },
+      finish(value) { events.push('finish'); return value; },
+      async drain() { await pending; events.push('drained'); }
+    };
+    const owner = once(calls,'owner');
+    const result = invokeInstalledDiagnostics(config,scope,requested,host).finally(()=>events.push('settled'));
+    const settled = byCaller ? result.catch(error=>error.code)
+      : assert.rejects(result,{code:'NATIVE_ACTION_UNAVAILABLE',retryable:false});
+    const [{child,args,options}] = await owner;
+    assert.deepEqual(args,['--installed-mcp-action','stdio']);
+    assert.equal(options.timeout,0);
+    const {version,requestId} = JSON.parse(child.stdin.read().toString());
+    const reply = fields => child.stdout.write(JSON.stringify({version,requestId,...fields})+'\n');
+    reply({ready:{workspaceAlias:project.alias,workPhase:'host',workId:null,clearRevision:null}});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(JSON.parse(child.stdin.read().toString()),{version,requestId,runAdmitted:true});
+    reply({running:true});
+    assert.deepEqual(JSON.parse(child.stdin.read().toString()).diagnostics.candidates,commands);
+    if (during) {
+      reply({diagnosticPlan:{positions:[0,1],stopOnFailure:true}});
+      await started.promise;
+      assert.equal(requestOptions.maxOutputBytes,4096);
+      assert(requestOptions.timeout > 60000 && requestOptions.timeout <= 90000);
+    }
+    if (phase === 'after') release.resolve();
+    else if (byCaller) caller.abort(new DOMException(phase,state.timedOut ? 'TimeoutError' : 'AbortError'));
+    else child.emit('close',1);
+    if (during && phase !== 'after') {
+      await new Promise(resolve=>setImmediate(resolve));
+      assert.deepEqual(events,['inputs','plan','pwd','abort']);
+      assert(requestOptions.signal.aborted);
+      if (byCaller) assert.equal(requestOptions.signal.reason,caller.signal.reason);
+      release.resolve();
+    }
+    if (byCaller) {
+      await new Promise(resolve=>setImmediate(resolve));
+      assert.equal(options.signal.aborted,false,'coordinator killed before reporting drain');
+      const written = (await Array.fromAsync(child.stdin)).join('');
+      assert.deepEqual(written.trim().split('\n').map(line=>JSON.parse(line).diagnostics),
+        [{count:1,...state},{index:0,ok:false,...state,stdout:'',stderr:''}]);
+      if (phase === 'after') {
+        caller.abort();
+        assert(options.signal.aborted,'coordinator cancellation was not restored after the plan');
+        child.emit('close',1);
+        assert.equal(await settled,'NATIVE_ACTION_CANCELLED');
+        assert.deepEqual(events,['inputs','plan','pwd','reaped','drained','settled']);
+        continue;
+      }
+      reply({diagnosticRows:{ordinal:0,index:0,count:0,rows:[]}});
+      const value = {ok:false,...state};
+      if (phase === 'success') value.ok = true;
+      if (phase === 'wrong') { value.cancelled = false; value.timedOut = true; }
+      if (phase === 'missing') delete value.timedOut;
+      reply({ok:true,value});
+      child.emit('close',0);
+      if (['cancel','timeout'].includes(phase)) terminations.push({phase,result:await settled,events});
+      else {
+        assert.equal(await settled,'NATIVE_DIAGNOSTICS_UNAVAILABLE');
+        assert.deepEqual(events,['inputs','plan','pwd','abort','reaped','rows','drained','settled']);
+      }
+      continue;
+    }
+    await settled;
+    assert.deepEqual(events,during
+      ? ['inputs','plan','pwd','abort','reaped','drained','settled']
+      : ['inputs','drained','settled']);
+  }
+  assert.deepEqual(terminations,['cancel','timeout'].map(phase=>({
+    phase,result:{ok:false,cancelled:phase==='cancel',timedOut:phase==='timeout'},
+    events:['inputs','plan','pwd','abort','reaped','rows','finish','drained','settled']
+  })));
+  for (const [args,expected] of [[{},180000],[{timeoutMs:1000},1000],[{timeoutMs:86400000},86400000]]) {
+    let seen;
+    const {results} = await runDiagnosticPlan(project,config,args,context,['pwd'],true,async (_,options) => {
+      seen = options;
+      return {exitCode:0,executed:true,stdout:'bounded',stdoutOutputRef:'fixture-spill',stdoutTruncated:true};
+    });
+    assert.equal(seen.timeout,expected);
+    assert.equal(seen.maxOutputBytes,8*1024*1024);
+    assert.deepEqual(results.map(row=>[row.stdout,row.stdoutOutputRef,row.stdoutTruncated]),[['bounded','fixture-spill',true]]);
+  }
+}
+
 function probe(source, expected = 0) {
   const home = fs.mkdtempSync(path.join(temp, 'home-'));
   const result = spawnSync(process.execPath, ['--no-warnings', '--input-type=module', '-e', source], {
@@ -473,6 +644,29 @@ try {
   fs.writeFileSync(path.join(stage,replayEffect), originalReplay);
   assert.throws(() => verifyPackedReadSidecar(archive('legacy-replay'),withReplay), /tripwire|oversized/);
   fs.writeFileSync(path.join(stage,replayEffect), replayStub);
+
+  const diagnosticFile = 'src/bridge/diagnosticsRunner.js';
+  const originalDiagnostic = fs.readFileSync(path.join(stage, diagnosticFile));
+  assert.throws(() => stagePackagedDiagnosticsOwnership({stagingRoot:stage,
+    nativeAction:{...receipts.nativeAction, sha256:'0'.repeat(64)}}), /canonical/);
+  assert.deepEqual(fs.readFileSync(path.join(stage, diagnosticFile)), originalDiagnostic);
+  const installedDiagnosticsOwnership = stagePackagedDiagnosticsOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
+  const withDiagnostics = {...withReplay, installedDiagnosticsOwnership};
+  const registeredDiagnostic = fs.readFileSync(path.join(stage, diagnosticFile));
+  assert.equal(registeredDiagnostic.toString(), "export { relaiDiagnosticsRun } from '../mcp/installedDiagnostics.js';\n");
+  archivedFiles.push(diagnosticFile);
+  verifyPackedReadSidecar(archive('diagnostics'), withDiagnostics);
+  fs.writeFileSync(path.join(stage, diagnosticFile), originalDiagnostic);
+  assert.throws(() => verifyPackedReadSidecar(archive('diagnostics-restored'), withDiagnostics), /Diagnostics action|oversized/);
+  fs.writeFileSync(path.join(stage, diagnosticFile), registeredDiagnostic);
+  probe(`import assert from 'node:assert/strict';
+    const bridge = await import('./src/bridge/diagnosticsRunner.js');
+    const owner = await import('./src/mcp/installedDiagnostics.js');
+    assert.equal(bridge.relaiDiagnosticsRun, owner.relaiDiagnosticsRun);
+    await assert.rejects(bridge.relaiDiagnosticsRun({alias:'app'}, {}, {}, {}),
+      {code:'NATIVE_DIAGNOSTICS_UNAVAILABLE', retryable:false});`);
+
+  probe('await (' + checkDiagnosticDrains.toString() + ')();');
 
   // The selected flag survives binary loss after startup. Real production
   // custody and the selected dispatcher refuse before any child can run.

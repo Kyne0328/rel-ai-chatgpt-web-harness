@@ -2,6 +2,7 @@
 // here for an already-authorized operation. No public argument, process
 // option, launch callback or environment variable can manufacture a lease.
 import fs from 'node:fs';
+import path from 'node:path';
 import { constants } from 'node:os';
 import { Socket } from 'node:net';
 import { INSTALLED_READ_OWNER } from './installedReadOwnership.js';
@@ -137,7 +138,33 @@ export function projectReceipt(result) {
   };
 }
 
-export async function executeCommand({ workspace, config, args, context, invocation, cwd, options }) {
+export async function executeCommand(details) {
+  return runAdmittedCommand(details, null);
+}
+
+// A diagnostic unit is an already-selected shell check, not a second public
+// Exec request. Preserve the stock /bin/sh -c (never login-shell) semantics
+// and use the same pinned native owner, descriptor lease and journalled group.
+// There is no public command hook or receipt for a nested guest.
+export async function executeDiagnosticUnit({ workspace, config, context, command, options, clearRevision, rootIdentity }) {
+  const { relaiDiagnosticsRun } = await import('./installedDiagnostics.js');
+  const registration = await import('../bridge/diagnosticsRunner.js');
+  if (registration.relaiDiagnosticsRun !== relaiDiagnosticsRun || context.isolatedExecution
+    || command === 'git' || typeof command !== 'string' || !command.trim()) throw unavailable();
+  const { cwd, timeout, signal, maxOutputBytes } = options;
+  const relative = path.relative(workspace.path, cwd);
+  if (path.isAbsolute(relative) || relative.split(path.sep).includes('..')) throw unavailable();
+  const outcome = await runAdmittedCommand({ workspace, config, context, args:{},
+    invocation:{executable:'/bin/sh',argv:['-c',command]},
+    cwd:{absolutePath:cwd,relativePath:relative || '.'},
+    options:{ timeout, signal, maxOutputBytes, resourceClass:'heavy', resourceOwner:workspace.alias }
+  }, {clearRevision, rootIdentity});
+  if (outcome.receiptMissing) throw unavailable('PROCESS_TERMINATION_UNCERTAIN');
+  return { ...outcome, ok:outcome.commandSucceeded === true && outcome.executed !== false
+    && !outcome.timedOut && !outcome.cancelled && outcome.terminationConfirmed === true };
+}
+
+async function runAdmittedCommand({ workspace, config, args, context, invocation, cwd, options }, unit) {
   // A private source import cannot claim a production dispatch. Installed
   // packaging replaces exactly the owner module, not the admission policy.
   const registration = await import('../bridge/execOwner.js');
@@ -162,7 +189,9 @@ export async function executeCommand({ workspace, config, args, context, invocat
     && clearRevision === revision() && installedActionTransport(context.principal) === role;
   if (!live()) throw unavailable();
   const rootIdentity = identity(workspace.path), cwdIdentity = identity(cwd.absolutePath);
-  const observe = process.env.REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH === '1' && role !== 'developer-loopback-http';
+  if (unit && (unit.clearRevision !== clearRevision
+    || rootIdentity.some((value, i) => value !== unit.rootIdentity[i]))) throw unavailable('TASK_HISTORY_UNAVAILABLE');
+  const observe = !unit && process.env.REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH === '1' && role !== 'developer-loopback-http';
   const state = { observe, admitted:false, started:false, invalid:false, complete:false };
   const binary = await openInstalledActionOwner(config).catch(() => { throw unavailable(); });
   const file = '/proc/' + process.pid + '/fd/' + binary.fd;

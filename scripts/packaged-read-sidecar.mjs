@@ -423,6 +423,23 @@ function selectedExecEffects() {
   ];
 }
 
+const DIAGNOSTICS_ACTION = 'src/bridge/diagnosticsRunner.js';
+const SELECTED_DIAGNOSTICS = "export { relaiDiagnosticsRun } from '../mcp/installedDiagnostics.js';\n";
+
+// The same registered handler receives explicit and inferred diagnostics.
+// Replace the entire historical selection, launch and parser implementation.
+function stagePackagedDiagnosticsOwnership({stagingRoot, nativeAction}) {
+  const root = fs.realpathSync(stagingRoot);
+  verifyPackagedOwner(root, nativeAction, 'Diagnostics');
+  const target = path.join(root, DIAGNOSTICS_ACTION);
+  const before = fs.lstatSync(target);
+  requireFact(before.isFile() && before.nlink === 1 && !(before.mode & 0o111) && fs.realpathSync(target) === target
+    && fs.readFileSync(target).equals(fs.readFileSync(new URL('../' + DIAGNOSTICS_ACTION, import.meta.url))),
+  'unexpected staged Diagnostics owner');
+  fs.writeFileSync(target, SELECTED_DIAGNOSTICS);
+  return { selected:true, modulePath:DIAGNOSTICS_ACTION, owner:'relai-mcp' };
+}
+
 function stagePackagedExecOwnership({stagingRoot,nativeAction}) {
   const root = fs.realpathSync(stagingRoot);
   const owner = path.join(root,DIRECTORY,'relai-mcp');
@@ -579,6 +596,9 @@ function stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin, i
   receipts.installedWorkHistoryOwnership = stagePackagedHistoryOwnership({
     stagingRoot:realStage, nativeAction:receipts.nativeAction
   });
+  if (ownership?.selected) {
+    receipts.installedDiagnosticsOwnership = stagePackagedDiagnosticsOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
+  }
   return receipts;
 }
 
@@ -604,6 +624,16 @@ function verifyPackedReadSidecar(artifact, expected) {
       required.set('package/' + modulePath, {mode:0,sha256:sha256(bytes),size:bytes.length,
         cap:16 * 1024,label:'selected Exec effect'});
     }
+  }
+  if (expected?.installedDiagnosticsOwnership) {
+    const declaration = expected.installedDiagnosticsOwnership;
+    requireFact(declaration.selected === true && declaration.owner === 'relai-mcp'
+      && declaration.modulePath === DIAGNOSTICS_ACTION && expected.installedExecOwnership?.selected
+      && expected.installedReadOwnership?.selected,
+    'invalid Diagnostics ownership receipt');
+    const bytes = Buffer.from(SELECTED_DIAGNOSTICS);
+    required.set('package/' + DIAGNOSTICS_ACTION, {mode:0, sha256:sha256(bytes),
+      size:bytes.length, cap:256, label:'selected Diagnostics action'});
   }
   const declarationPath = 'package/' + READ_OWNER_MODULE;
   const declaration = expected?.installedReadOwnership;
@@ -788,6 +818,7 @@ function verifyPackedReadSidecar(artifact, expected) {
 
 export { SELECTED_PROCESS_LIST_EFFECT, stagePackagedProcessListOwnership,
   SELECTED_PROCESS_READ_EFFECT, stagePackagedProcessReadOwnership,
+  stagePackagedDiagnosticsOwnership,
   SELECTED_REPLAY_EFFECTS, stagePackagedReplayOwnership,
   selectedExecEffects, stagePackagedExecOwnership, SELECTED_SNAPSHOT_EFFECT, stagePackagedSnapshotOwnership,
   stagePackagedGoalStatusOwnership,

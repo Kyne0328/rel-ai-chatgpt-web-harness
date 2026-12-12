@@ -431,6 +431,16 @@ def verify_released_snapshot_payload(resources):
                     "The release archive does not contain the exact selected Snapshot module.")
 
 
+DIAGNOSTICS_MODULE = "src/bridge/diagnosticsRunner.js"
+DEB_DIAGNOSTICS = b"export { relaiDiagnosticsRun } from '../mcp/installedDiagnostics.js';\n"
+
+
+def verify_released_diagnostics_payload(resources):
+    target = resources / DIAGNOSTICS_MODULE
+    require(target.is_file() and not target.is_symlink() and target.read_bytes() == DEB_DIAGNOSTICS,
+            "The installed Diagnostics owner must be the canonical action.")
+
+
 PROCESS_LIST_MODULE = "src/mcp/installedProcessListOwnership.js"
 PROCESS_LIST_ADAPTER = "src/bridge/legacyProcessList.js"
 DEB_PROCESS_LIST = b"export const INSTALLED_PROCESS_LIST_OWNER = 'linux-x64-deb-rust';\n"
@@ -536,6 +546,8 @@ def stage_service_resources(directory, resource_root, *, package_role,
                                      history_release_modules())
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
                                      goal_status_release_modules())
+        apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
+                                     {DIAGNOSTICS_MODULE: DEB_DIAGNOSTICS})
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
                                      selected_search_modules())
     run("node", RESOURCE_VERIFY_SCRIPT, "--root", directory,
@@ -790,6 +802,7 @@ def _build_package(args, version, sources, *, epoch, contract):
             verify_released_process_payload(extracted / contract["resource_root"])
             verify_released_history_payload(extracted / contract["resource_root"])
             verify_released_goal_status_payload(extracted / contract["resource_root"])
+            verify_released_diagnostics_payload(extracted / contract["resource_root"])
             verify_released_search_payload(extracted / contract["resource_root"])
             verify_released_replay_payload(extracted / contract["resource_root"])
         os.link(candidate, args.output)  # atomic and never replaces an existing artifact
