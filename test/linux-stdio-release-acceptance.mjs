@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { checkInstalledStdioReplay, verifyPublicReviewReplay } from './helpers/installed-review-replay.mjs';
 import { checkInstalledSnapshot, checkHttpSnapshot } from './helpers/installed-snapshot.mjs';
 import { checkHttpProcessList, seedInstalledProcessList } from './helpers/installed-process-list.mjs';
 import { checkInstalledConfiguredSourceRead, checkInstalledStdioTextSearch,
@@ -180,13 +181,26 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
     // recovered from normal persisted state, without applying progress again.
     await verifyWorkRead(call,args);
     await checkSettledPlan();
+    let reviewReplay;
     const peer = {launches,stage2Frames,stage2Correlations};
     const {verifyLoss,...processList} = await checkHttpProcessList({session,workspace,work_id,records,peer});
-    const snapshot = await checkHttpSnapshot({session,call,workspace,work_id,canonical,peer,verifyListLoss:verifyLoss});
+    const snapshot = await checkHttpSnapshot({session,call,workspace,work_id,canonical,peer,
+      verifyListLoss:verifyLoss,beforeWithdrawal:async () => {
+        const request = async (name,args) => {
+          const reply = await session.request('tools/call',{name,arguments:args});
+          assert.equal(reply.response.status,200);
+          return reply.body.result;
+        };
+        const proof = await verifyPublicReviewReplay({workspace,project:projectDir,state:stateDir,
+          work_id,peer,request,transport:'streamable-http'});
+        reviewReplay = proof.receipt;
+        return proof.assertWithheld;
+      }});
+    assert.equal(reviewReplay.canonicalWithheld,true);
     processList.canonicalUnavailable = true;
     await checkSettledPlan();
     await stopNormally(server);
-    return {...(textSearch ? {textSearch}:{}),canonicalSha256:canonicalSha, snapshot, processList, journalRetained:true, sameOwnerAfterRestart:true,
+    return {...(textSearch ? {textSearch}:{}),canonicalSha256:canonicalSha, snapshot, processList, reviewReplay, journalRetained:true, sameOwnerAfterRestart:true,
       publicFirstBindAndInlineProgress:true, persistedPlanAfterRestart:true,
       productionRustReadVerified:Boolean(stage2Artifact)};
   } finally {
@@ -274,6 +288,24 @@ try {
   assert.equal(receipt.processList.releaseArtifactSha256,archiveSha);
   assert.equal(receipt.processList.dispatches.length,7);
   assert.equal(receipt.processList.canonicalUnavailable,true);
+  assert.equal(receipt.normalReplayBinding,true);
+  assert.equal(isInstalledRustBinding('relai_changes',{action:'replay'}),true);
+  assert.equal(isInstalledRustBinding('relai_changes',{checkpointId:'review_'+'x'.repeat(32)}),true);
+  assert.equal(isInstalledRustBinding('relai_changes',{action:'checkpoint'}),false);
+  assert.equal(isInstalledRustBinding('relai_changes',{action:'diff'}),false);
+  const replayArtifact = detectInstalledStage2Artifact({packageRoot,archive,archiveSha256:archiveSha,
+    bindingEnabled:receipt.normalReplayBinding});
+  assert.equal(replayArtifact.serviceSha256,canonicalSha);
+  assert.equal(fs.readFileSync(path.join(packageRoot,'src/mcp/installedReplayOwnership.js'),'utf8'),
+    "export const INSTALLED_REPLAY_OWNER = 'linux-x64-npm-rust';\n");
+  for (const relative of ['src/bridge/reviewReplayChecksum.js','bin/relai-native/review-replay'])
+    assert.equal(fs.lstatSync(path.join(packageRoot,relative),{throwIfNoEntry:false}),undefined);
+  for (const relative of ['src/legacyReviewReplay.js','src/bridge/legacyNativeReplay.js']) {
+    const effect = fs.readFileSync(path.join(packageRoot,relative),'utf8');
+    assert.match(effect,/LEGACY_REPLAY_OWNER_REMOVED/);
+    assert.doesNotMatch(effect,/import|projectLegacyCheckpoint/);
+  }
+  receipt.stdioReviewReplay = await checkInstalledStdioReplay({install,root,helperSha,stage2Artifact:replayArtifact});
   receipt.normalSnapshotBinding = isInstalledRustBinding('relai_snapshot');
   assert.equal(receipt.normalSnapshotBinding,true);
   const snapshotArtifact = detectInstalledStage2Artifact({packageRoot,archive,archiveSha256:archiveSha,

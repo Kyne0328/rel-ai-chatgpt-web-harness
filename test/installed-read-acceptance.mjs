@@ -133,7 +133,7 @@ assert(installed?.resolved?.startsWith('file:') && !installed.link, 'not a local
 assert.equal(installed.integrity, 'sha512-' + sha512.digest('base64'), 'npm installed archive integrity mismatch');
 assert(fs.lstatSync(entry).isSymbolicLink(), 'use the default npm launcher');
 assert.equal(fs.realpathSync(entry), path.join(packageRoot, 'bin', 'rel-ai-mcp.js'));
-let normalReadBinding = false, normalListBinding = false;
+let normalReadBinding = false, normalListBinding = false, normalReplayBinding = false;
 if (!noNative) {
   const bindingModule = path.join(packageRoot, 'src', 'mcp', 'installedRustActions.runtime.js');
   if (fs.lstatSync(bindingModule, { throwIfNoEntry:false })) {
@@ -141,6 +141,7 @@ if (!noNative) {
       const installedBindings = await import(pathToFileURL(bindingModule).href);
       normalReadBinding = installedBindings.isInstalledRustBinding?.('relai_read') === true;
       normalListBinding = installedBindings.isInstalledRustBinding?.('relai_process',{action:'list'}) === true;
+      normalReplayBinding = installedBindings.isInstalledRustBinding?.('relai_changes',{action:'replay'}) === true;
     } catch { normalReadBinding = false; }
   }
 }
@@ -344,8 +345,15 @@ try {
   } else assert.deepEqual([observations.length,otherLaunches.length],beforeSelection,'portable Read selection spawned a subprocess');
   const selectionDispatches = observations.length-beforeSelection[0];
   const otherBeforeReplay = otherLaunches.length;
+  const beforeReplay = witnessedOwners.length, beforeReplayFrames = stage2DispatchEvidence.length;
   const replay = await installedReviewReplay({ packageRoot, project, state, rpc, native:!noNative,
-    launches:() => observations });
+    launches:() => observations, canonical:normalReplayBinding });
+  if (normalReplayBinding) {
+    assert.deepEqual(witnessedOwners.slice(beforeReplay),Array(3).fill('canonical'));
+    await waitForInstalledStage2Dispatch(stage2DispatchEvidence,beforeReplayFrames,{
+      transport:'stdio',label:'synthetic Replay',routedBinding:'relai_changes:replay',correlations:stage2Correlations
+    });
+  }
   assert.equal(otherLaunches.length, otherBeforeReplay, 'replay spawned a non-helper executable');
   const beforeProcessList = otherLaunches.length;
   const listPeer = normalListBinding && {launches:witnessedOwners, stage2Frames:stage2DispatchEvidence, stage2Correlations};
@@ -555,9 +563,10 @@ try {
   });
   child.stdin.end();
   assert.equal(await closed, 0, 'installed default did not shut down cleanly');
-  const expectedNativeSpawns = cases.length + 10 + (listPeer ? 3 : 0) + execDispatches.length + (execArtifact ? 1 : 0) + (stage2Artifact ? 4 + selectionDispatches : 0);
+  const expectedNativeSpawns = cases.length + 10 + (listPeer ? 3 : 0) + (normalReplayBinding ? 1 : 0) + execDispatches.length + (execArtifact ? 1 : 0) + (stage2Artifact ? 4 + selectionDispatches : 0);
   assert.deepEqual(observations, noNative ? [] : Array(expectedNativeSpawns).fill(true), 'unexpected native spawn before EOF');
-  if (coverage) assertReplayVerifierCalls(coverage, child.pid, packageRoot, noNative ? 2 : 0);
+  if (coverage) assertReplayVerifierCalls(coverage, child.pid, packageRoot, noNative ? 2 : 0,
+    normalReplayBinding ? 'removed' : 'projectLegacyCheckpoint');
   for (const { file, text } of cases) assert.equal(fs.readFileSync(path.join(project, file), 'utf8'), text);
   const artifactDispatchEvidence = stage2Artifact ? canonicalUnavailable.artifactDispatchEvidence : [];
   if (stage2Artifact) delete canonicalUnavailable.artifactDispatchEvidence;
@@ -571,7 +580,7 @@ try {
     artifactRedeem:artifactDispatchEvidence.redeem
   } : null;
   console.log(JSON.stringify({ status:'pass', scope:'local npm-installed bounded Read, installed Compose Read authorization, workspace review replay, local HTTP health projection, scoped Process List, owned Work status, Work history, Git review, diagnostics, and exact Edit', packageSha256,
-    helperSha256, normalReadBinding, ...(stage2Artifact ? {} : { compiledJavaScriptEntrypoint:true }), nativeHelperPresent:!noNative,
+    helperSha256, normalReadBinding, normalReplayBinding, ...(stage2Artifact ? {} : { compiledJavaScriptEntrypoint:true }), nativeHelperPresent:!noNative,
     ...(execArtifact ? {execEvidence:{canonicalProcess:true,exactArchive:true,canonicalUnavailable:true,
       serviceSha256:execArtifact.serviceSha256,releaseArtifactSha256:execArtifact.archiveSha256,
       productionDispatches:execDispatches,cancellation}} : {}),

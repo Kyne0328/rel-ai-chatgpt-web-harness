@@ -38,17 +38,24 @@ export function buildRuntimeWasm(target, options) {
     || process.platform !== 'linux' || process.arch !== 'x64')) {
     throw new Error('Read projection omission requires an explicit Linux x64 npm Rust Read owner.');
   }
+  const selectedReplay = options?.installedReplayOwner === 'rust';
+  if (options?.installedReplayOwner !== undefined && (!selectedReplay || target !== 'mcp'
+    || process.platform !== 'linux' || process.arch !== 'x64')) {
+    throw new Error('Replay projection omission requires the sealed Linux x64 npm Replay owner.');
+  }
   const selectedSearch = options?.installedSearchOwner === 'rust';
   if (options?.installedSearchOwner !== undefined && (!selectedSearch || target !== 'mcp'
     || process.platform !== 'linux' || process.arch !== 'x64')) {
     throw new Error('Search ranking omission requires an explicit Linux x64 npm Rust Search owner.');
   }
   const members = target === 'desktop' ? desktop : common;
-  const buildOptions = selectedRead || selectedSearch ? { ...options } : options;
+  const buildOptions = selectedRead || selectedSearch || selectedReplay ? { ...options } : options;
+  if (selectedReplay) delete buildOptions.installedReplayOwner;
   if (selectedSearch) delete buildOptions.installedSearchOwner;
   if (selectedRead) delete buildOptions.installedReadOwner;
   return Object.fromEntries(members.filter(([key]) => (!selectedRead || key !== 'readSelectionWasm')
-    && (!selectedSearch || key !== 'searchRankingWasm'))
+    && (!selectedSearch || key !== 'searchRankingWasm')
+    && (!selectedReplay || key !== 'reviewReplayWasm'))
     .map(([key, , label, build, cap]) => {
       const receipt = build(buildOptions);
       return [key, { ...receipt, label, cap }];

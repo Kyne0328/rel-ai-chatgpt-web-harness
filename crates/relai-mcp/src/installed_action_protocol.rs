@@ -384,6 +384,10 @@ fn observed_read(
             tool: InstalledTool::Process, arguments, ..
         } if arguments.get("action").and_then(Value::as_str) == Some("list") =>
             ("tools/call", "relai_process:list"),
+        InstalledRequest::Call {
+            tool: InstalledTool::Changes,
+            ..
+        } => ("tools/call", "relai_changes:replay"),
         InstalledRequest::Resource { .. } => ("resources/read", "relai_read:default"),
         InstalledRequest::Call {
             tool: InstalledTool::Search,

@@ -1,15 +1,14 @@
 //! Whole configured Snapshot over the installed profile. Work's host remains
 //! the only writer. Its Ready/Go scope and read claim also fence Snapshot.
 use super::{
-    LiveRead, LiveReadProfile, PreparePolicy, PreparedReadEffect, ReadPreparation, ReadTarget,
-    WorkSettlementAck, profile::verify_work_read_handoff, workspace_arguments,
+    LiveReadProfile, PreparePolicy, PreparedReadEffect, ReadPreparation, ReadTarget,
+    WorkSettlementAck, effect::leased_work_stamp, workspace_arguments,
 };
 use crate::installed_action_protocol::{
     InstalledAction, InstalledPreparedAction, InstalledPreparedScope, WorkPhase,
 };
 use relai_read_action::InstalledExtensionPolicy;
 use relai_snapshot::normal::{self, SnapshotAdmission, SnapshotRequest, SnapshotWorkspace};
-use relai_work::read_authority::{ActiveWorkPolicy, ReadWorkError, admit_active_work};
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 
@@ -23,33 +22,6 @@ fn validate(args: &Map<String, Value>, alias: &str, _: bool) -> Result<(), &'sta
     SnapshotRequest::parse(alias, &workspace_arguments(args, alias))
         .map(|_| ())
         .map_err(|_| "INVALID_TOOL_ARGUMENTS")
-}
-
-// The lease is scheduling evidence, not Work authority. A changed row at
-// the same plan revision must withhold data just like a revoked claim.
-fn stamp(
-    actor: &mut LiveRead<'_>,
-    effect: &PreparedReadEffect,
-    request_id: &str,
-) -> Result<Option<(u64, String)>, &'static str> {
-    let Some(id) = effect.work_id() else {
-        return Ok(None);
-    };
-    let db = actor.work_db.as_deref_mut().ok_or(STALE)?;
-    verify_work_read_handoff(db, id, request_id)?;
-    let work = admit_active_work(
-        db,
-        id,
-        &effect.fingerprint,
-        ActiveWorkPolicy::Bound {
-            selected_workspace: Some(effect.workspace()),
-        },
-    )
-    .map_err(ReadWorkError::code)?;
-    Ok(Some((
-        work.updated_at_ms(),
-        work.payload_sha256().to_owned(),
-    )))
 }
 
 impl LiveReadProfile {
@@ -143,7 +115,7 @@ impl LiveReadProfile {
                     &aliases,
                     effect.connector,
                     |actor, config| {
-                        let before = stamp(actor, &effect, request_id)?;
+                        let before = leased_work_stamp(actor, &effect, request_id)?;
                         let active = effect.verify(actor, config, true)?;
                         started.started()?;
                         let answer = self.observe_snapshot(
@@ -156,7 +128,7 @@ impl LiveReadProfile {
                             bootstrap,
                         );
                         let still_active = effect.verify(actor, config, true)?;
-                        if stamp(actor, &effect, request_id)? != before || (active && !still_active)
+                        if leased_work_stamp(actor, &effect, request_id)? != before || (active && !still_active)
                         {
                             return Err(STALE);
                         }

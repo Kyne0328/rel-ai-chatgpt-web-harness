@@ -23,6 +23,7 @@ function packPlugin({ rootDir = repositoryRoot, destination = path.join(reposito
     const native = stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin, installedReadOwner, installedSearchOwner });
     const wasmOptions = { rootDir: root, outputRoot: stagingRoot, toolchainBin: nativeReadToolchainBin,
       ...(native?.installedSearchOwnership?.selected ? { installedSearchOwner: 'rust' } : {}),
+      ...(native?.installedReplayOwnership?.selected ? { installedReplayOwner: 'rust' } : {}),
       ...(native?.installedReadOwnership?.selected ? { installedReadOwner: 'rust' } : {}) };
     const wasm = buildRuntimeWasm('mcp', wasmOptions);
     const publishManifest = { ...manifest };

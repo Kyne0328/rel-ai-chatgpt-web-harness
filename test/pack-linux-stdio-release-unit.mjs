@@ -52,6 +52,8 @@ try {
     for (const name of ['bridge/execOwner','isolatedExecution','tools/workHistoryProjection',
       'mcp/installedSnapshotOwnership','bridge/snapshot','bridge/snapshotManifests',
       'mcp/installedProcessListOwnership','bridge/legacyProcessList',
+      'mcp/installedReplayOwnership','legacyReviewReplay','bridge/legacyNativeReplay',
+      'reviewCheckpointIssuer','bridge/reviewReplayChecksum',
       'mcp/installedSearchOwnership','bridge/search','bridge/searchPlanner','bridge/searchContext',
       'bridge/searchRankingProjection','bridge/filesystemSearchCollectorWorker']) {
       put('src/' + name + '.js', fs.readFileSync(new URL('../src/' + name + '.js',import.meta.url)));
@@ -96,6 +98,8 @@ try {
       assert.equal(receipt.installedSnapshotOwnership.selected,true);
       assert.equal(receipt.installedProcessListOwnership.selected,true);
       assert.equal(receipt.installedProcessListOwnership.modulePath,'src/mcp/installedProcessListOwnership.js');
+      assert.equal(receipt.installedReplayOwnership.selected,true);
+      assert.equal(receipt.installedReplayOwnership.modulePath,'src/mcp/installedReplayOwnership.js');
       assert.equal(receipt.installedSearchOwnership.selected,true);
       assert.equal(receipt.installedSearchOwnership.modulePath,'src/mcp/installedSearchOwnership.js');
       assert.equal(receipt.installedExecOwnership.selected,true);

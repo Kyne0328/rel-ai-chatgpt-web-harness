@@ -494,6 +494,7 @@ dependencies = [
  "relai-config-domain",
  "relai-process-records",
  "relai-read-action",
+ "relai-review-replay",
  "relai-search-ranking-wasm",
  "relai-snapshot",
  "relai-window-placement",
@@ -534,6 +535,16 @@ dependencies = [
  "relai-config-domain",
  "relai-ordinary-read",
  "rustix",
+ "serde_json",
+ "sha2",
+ "subtle",
+]
+
+[[package]]
+name = "relai-review-replay"
+version = "0.1.0"
+dependencies = [
+ "serde",
  "serde_json",
  "sha2",
  "subtle",

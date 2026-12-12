@@ -120,3 +120,74 @@ fn bound_applies_before_hashing_and_includes_all_projected_metadata() {
         Err(ReplayError::InvalidInput)
     );
 }
+
+const KEY: &str = "aaabbbcccdddeeefff12345678ed4930";
+
+fn saved_record(payload: &str, digest: &str) -> String {
+    format!(
+        r#"{{
+            "schemaVersion": 1,
+            "checkpointId": "{ID}",
+            "workspaceKey": "{KEY}",
+            "workspace": "old-alias",
+            "createdAt": "{DATE}",
+            "payloadSha256": "{digest}",
+            "payload": {payload}
+        }}"#
+    )
+}
+
+#[test]
+fn installed_replay_uses_the_physical_workspace_and_exact_issuer_bytes() {
+    use relai_review_replay::{RecordError, project_saved_record};
+    let compact =
+        r#"{"ok":true,"workspace":"old-alias","diff":"     \"x  y\"  \\ \n \ud800","n":1e+21}"#;
+    let pretty = r#"{
+        "ok": true,
+        "workspace": "old-alias",
+        "diff": "     \"x  y\"  \\ \n \ud800",
+        "n": 1e+21
+    }"#;
+    let sha = stored_sha(compact.as_bytes());
+    let record = saved_record(pretty, &sha);
+    let projected = project_saved_record(record.as_bytes(), KEY, ID).unwrap();
+    assert_eq!(
+        projected.as_bytes(),
+        verify_and_project(compact.as_bytes(), &sha, ID, DATE).unwrap()
+    );
+    assert_eq!(
+        project_saved_record(record.as_bytes(), "00000000000000000000000000000000", ID),
+        Err(RecordError::WrongWorkspace)
+    );
+    let changed = record.replace("x  y", "x a ");
+    assert_eq!(
+        project_saved_record(changed.as_bytes(), KEY, ID),
+        Err(RecordError::IntegrityMismatch)
+    );
+    assert_eq!(
+        project_saved_record(record.as_bytes(), KEY, "../elsewhere"),
+        Err(RecordError::Invalid)
+    );
+    assert_eq!(
+        project_saved_record(saved_record("null", &sha).as_bytes(), KEY, ID),
+        Err(RecordError::Invalid)
+    );
+}
+
+#[test]
+fn full_issuer_review_and_legacy_array_never_fall_back_to_the_finite_helper() {
+    use relai_review_replay::project_saved_record;
+    let data = "x".repeat(5 * 1024 * 1024);
+    let payload = format!(r#"{{"ok":true,"diff":"{data}"}}"#);
+    let digest = stored_sha(payload.as_bytes());
+    let record = saved_record(&payload, &digest);
+    assert!(verify_and_project(payload.as_bytes(), &digest, ID, DATE).is_err());
+    let receipt = project_saved_record(record.as_bytes(), KEY, ID).unwrap();
+    assert!(receipt.contains(&data) && receipt.ends_with(r#""replayed":true}"#));
+    let array = r#"["one",{"a":1}]"#;
+    let digest = stored_sha(array.as_bytes());
+    let record = saved_record(array, &digest);
+    assert!(verify_and_project(array.as_bytes(), &digest, ID, DATE).is_err());
+    let receipt = project_saved_record(record.as_bytes(), KEY, ID).unwrap();
+    assert!(receipt.starts_with(r#"{"0":"one","1":{"a":1},"checkpointId":"#));
+}

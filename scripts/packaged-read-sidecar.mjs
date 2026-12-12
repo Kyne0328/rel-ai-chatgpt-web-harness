@@ -91,6 +91,49 @@ const SELECTED_PROCESS_LIST_EFFECT = Object.freeze({
     + "    code: 'LEGACY_PROCESS_LIST_OWNER_REMOVED', retryable: false\n"
     + "  });\n}\n"
 });
+
+const REPLAY_OWNER = 'src/mcp/installedReplayOwnership.js';
+const UNSELECTED_REPLAY = "export const INSTALLED_REPLAY_OWNER = 'unselected';\n";
+const SELECTED_REPLAY = "export const INSTALLED_REPLAY_OWNER = 'linux-x64-npm-rust';\n";
+const REPLAY_CHECKSUM = 'src/bridge/reviewReplayChecksum.js';
+const REPLAY_PROJECTION = 'bin/relai-native/review-replay';
+const replayRemoved = "function removed() {\n"
+  + "  throw Object.assign(new Error('Legacy review replay owner is absent from this package.'), {\n"
+  + "    code: 'LEGACY_REPLAY_OWNER_REMOVED', retryable: false\n"
+  + "  });\n}\n";
+const SELECTED_REPLAY_EFFECTS = Object.freeze([
+  { modulePath: 'src/legacyReviewReplay.js', contents: replayRemoved
+    + 'export { removed as replayReviewCheckpoint, removed as replayReviewCheckpointAsync };\n' },
+  { modulePath: 'src/bridge/legacyNativeReplay.js', contents: replayRemoved
+    + 'export function bindReplayProjection() { return removed; }\n' }
+]);
+
+// The canonical Linux service, not a flag, owns this one Changes action.
+// It retains the issuer but ships neither the verifier nor its WASM input.
+function stagePackagedReplayOwnership({stagingRoot, nativeAction}) {
+  const root = fs.realpathSync(stagingRoot);
+  if (absent(path.join(root, 'src'))) return null; // inert packaging fixture
+  const checked = relative => {
+    const file = path.join(root, relative);
+    const status = fs.lstatSync(file, {throwIfNoEntry:false});
+    requireFact(status?.isFile() && fs.realpathSync(file) === file && status.nlink === 1,
+      'selected Replay requires regular staged modules');
+    return file;
+  };
+  const marker = checked(REPLAY_OWNER);
+  const checksum = checked(REPLAY_CHECKSUM);
+  const effects = SELECTED_REPLAY_EFFECTS.map(({modulePath,contents}) => [checked(modulePath),contents]);
+  checked('src/reviewCheckpointIssuer.js');
+  requireFact(fs.readFileSync(marker,'utf8') === UNSELECTED_REPLAY, 'Replay declaration must be unselected');
+  checked(path.join(DIRECTORY,'installed-actions.json'));
+  verifyPackagedOwner(root, nativeAction, 'Replay');
+  for (const [file,contents] of effects) fs.writeFileSync(file,contents);
+  fs.unlinkSync(checksum);
+  fs.writeFileSync(marker,SELECTED_REPLAY);
+  const bytes = Buffer.from(SELECTED_REPLAY);
+  return {modulePath:REPLAY_OWNER,selected:true,size:bytes.length,sha256:sha256(bytes)};
+}
+
 const MAX_EXECUTABLE_BYTES = 32 * 1024 * 1024;
 const MAX_BUILD_LOG_BYTES = 4 * 1024 * 1024;
 
@@ -437,6 +480,8 @@ function stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin, i
   // Linux native npm is an ordinary product role. No environment toggle,
   // acceptance option or request flag can keep a Node command fallback.
   receipts.installedExecOwnership = stagePackagedExecOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
+  const replay = stagePackagedReplayOwnership({stagingRoot:realStage, nativeAction:receipts.nativeAction});
+  if (replay) receipts.installedReplayOwnership = replay;
   return receipts;
 }
 
@@ -495,6 +540,20 @@ function verifyPackedReadSidecar(artifact, expected) {
       if (effect.sourcePath) removedSources.add('package/' + effect.sourcePath);
     }
   }
+  const replayPath = 'package/' + REPLAY_OWNER;
+  const replay = expected?.installedReplayOwnership;
+  if (replay) {
+    const bytes = Buffer.from(SELECTED_REPLAY);
+    requireFact(replay.selected === true && replay.modulePath === REPLAY_OWNER &&
+      replay.size === bytes.length && replay.sha256 === sha256(bytes), 'invalid Replay declaration receipt');
+    required.set(replayPath, {mode:0,sha256:sha256(bytes),size:bytes.length,cap:256,label:'Replay ownership declaration'});
+    for (const {modulePath,contents} of SELECTED_REPLAY_EFFECTS) {
+      const effect = Buffer.from(contents);
+      required.set('package/' + modulePath, {mode:0,sha256:sha256(effect),size:effect.length,cap:4096,
+        label:'selected Replay legacy-effect tripwire'});
+    }
+    removedPayloads.push('package/' + REPLAY_CHECKSUM, 'package/' + REPLAY_PROJECTION);
+  }
   const snapshotPath = 'package/' + SNAPSHOT_OWNER;
   const snapshot = expected?.installedSnapshotOwnership;
   if (snapshot) {
@@ -523,13 +582,15 @@ function verifyPackedReadSidecar(artifact, expected) {
     file: artifact,
     sync: true,
     strict: true,
-    filter: name => name === processListPath || name === snapshotPath || name === declarationPath || required.has(name) || removedSources.has(name) || removedPayload(name)
+    filter: name => name === replayPath || name === processListPath || name === snapshotPath || name === declarationPath || required.has(name) || removedSources.has(name) || removedPayload(name)
       || name === directory || name.startsWith(`${directory}/`),
     onReadEntry(entry) {
       const name = entry.path;
       requireFact(!removedSources.has(name), 'selected npm archive retained a legacy Read TypeScript body');
       requireFact(!snapshot || name !== 'package/' + SNAPSHOT_MANIFESTS,
         'selected npm archive retained the legacy Snapshot manifest owner');
+      requireFact(!replay || !(name === 'package/' + REPLAY_CHECKSUM || name.startsWith('package/' + REPLAY_PROJECTION + '/')),
+        'selected npm archive retained a legacy Replay verifier');
       requireFact(!removedPayload(name), searchDeclaration && (name.startsWith('package/bin/relai-native/search-ranking')
         || SELECTED_SEARCH_REMOVED_BRIDGES.some(file => name.startsWith('package/' + file)))
         ? 'selected npm archive retained a legacy text Search bridge or ranking payload'
@@ -537,6 +598,11 @@ function verifyPackedReadSidecar(artifact, expected) {
       if (name === directory || name === `${directory}/`) {
         requireFact(expected !== null && entry.type === 'Directory', 'unexpected native Read directory in the npm artifact');
         return;
+      }
+      if (name === replayPath && !replay) {
+        const bytes = Buffer.from(UNSELECTED_REPLAY);
+        required.set(name, {mode:0,sha256:sha256(bytes),size:bytes.length,cap:256,
+          label:'unselected Replay ownership declaration'});
       }
       if (name === snapshotPath && !snapshot) {
         const bytes = Buffer.from(UNSELECTED_SNAPSHOT);
@@ -576,6 +642,7 @@ function verifyPackedReadSidecar(artifact, expected) {
 }
 
 export { SELECTED_PROCESS_LIST_EFFECT, stagePackagedProcessListOwnership,
+  SELECTED_REPLAY_EFFECTS, stagePackagedReplayOwnership,
   selectedExecEffects, stagePackagedExecOwnership, SELECTED_SNAPSHOT_EFFECT, stagePackagedSnapshotOwnership,
   SELECTED_SEARCH_REMOVED_BRIDGES, selectedSearchOwnership, stagePackagedSearchOwnership,
   SELECTED_READ_EFFECTS, stagePackagedReadSidecar, stagePackagedReadOwnership, verifyPackedReadSidecar };

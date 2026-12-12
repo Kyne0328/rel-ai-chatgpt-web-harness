@@ -16,6 +16,7 @@ use std::{collections::BTreeSet, fs::File, path::PathBuf};
 mod artifact;
 mod effect;
 mod profile;
+mod replay;
 mod settlement;
 mod snapshot;
 mod search;

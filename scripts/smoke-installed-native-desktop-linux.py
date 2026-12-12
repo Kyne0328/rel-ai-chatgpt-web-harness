@@ -264,7 +264,7 @@ def withheld_deb_owner(node_pid, owner):
 
 
 def require_withheld_reply(reply, kind):
-    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "process-list"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "process-list"), "Unknown withheld proof shape.")
     if kind == "resource":
         require("result" not in reply and reply.get("error", {}).get("message") == NATIVE_UNAVAILABLE,
                 "Withheld artifact redemption did not fail at the canonical owner.")
@@ -282,6 +282,10 @@ def require_withheld_reply(reply, kind):
                                                   "manifestContents", "skills", "projectInstructions"))
                 and "read-proof." not in json.dumps(reply),
                 "Withheld Snapshot returned project data.")
+    if kind == "replay":
+        require(not any(key in value for key in ("diff", "reviewedFiles", "payloadSha256", "replayJson", "replayed"))
+                and "ReplayFixture" not in json.dumps(reply),
+                "Withheld Replay returned a saved review.")
     if kind == "search":
         require(not any(key in value for key in ("matches", "results", "files", "queries", "matchCount"))
                 and "InstalledSearchFixture" not in json.dumps(reply),
@@ -364,6 +368,7 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_EXEC_DISPATCH=": ("relai_exec:default", 1),
     b"RELAI_DEB_SNAPSHOT_DISPATCH=": ("relai_snapshot:default", 10),
     b"RELAI_DEB_SEARCH_DISPATCH=": ("relai_search:text", 10),
+    b"RELAI_DEB_REPLAY_DISPATCH=": ("relai_changes:replay", 2),
     b"RELAI_DEB_PROCESS_LIST_DISPATCH=": ("relai_process:list", 10),
 }
 # Register every additional successful request at its fixed position. A
@@ -376,6 +381,8 @@ ADDITIONAL_ACTION_PROBES = {
     51: "relai_search:text",
     52: "relai_search:text",
     53: "relai_search:text",
+    60: "relai_changes:replay",
+    61: "relai_changes:replay",
     70: "relai_process:list",
     71: "relai_process:list",
 }
@@ -422,6 +429,7 @@ def verify_read_dispatches(observations, frames, *, withheld):
     require(all((number == 26 and binding == "relai_exec:default")
                 or (40 <= number < 50 and binding == "relai_snapshot:default")
                 or (50 <= number < 60 and binding == "relai_search:text")
+                or (60 <= number < 70 and binding == "relai_changes:replay")
                 or (70 <= number < 80 and binding == "relai_process:list")
                 for number, binding in actions.items()), "Invalid installed action probe assignments.")
     scheduled = [13, *([26] if 26 in actions else []), *probes[1:], *sorted(set(actions) - {26})]
@@ -804,6 +812,58 @@ def prove_selected_deb_search(call, tool, work, search_file, search_sha, search_
             "Installed batched text Search lost a query, emitted a duplicate or changed the fixture.")
 
 
+def issue_deb_review(call, tool, project):
+    # A genuine public checkpoint of one disposable tracked file. The working
+    # tree is then changed and our temporary Git metadata parked outside the
+    # workspace, preserving the existing non-Git Search and Read fixtures.
+    repository = project / ".git"
+    require(not os.path.lexists(repository), "Expected a private non-Git smoke workspace.")
+    file = project / "replay-notes.txt"
+    saved = 'ReplayFixture "café 雪"'
+    current = b"Working tree changed after checkpoint issuance.\n"
+    with tempfile.TemporaryDirectory(prefix="relai-review-", dir=project.parent) as temporary:
+        def git(*args):
+            completed = subprocess.run(
+                ["/usr/bin/git", *args], cwd=project, timeout=10, stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+                env={"HOME": temporary, "PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1",
+                     "GIT_CONFIG_GLOBAL": "/dev/null", "LC_ALL": "C"})
+            require(completed.returncode == 0, "Could not prepare the isolated review fixture.")
+
+        git("init", "--initial-branch=main", "--template=")
+        with file.open("xb") as stream:
+            stream.write(b"Review baseline.\n")
+        git("add", "--", file.name)
+        git("-c", "user.name=Replay Fixture", "-c", "user.email=fixture@example.invalid",
+            "commit", "--no-gpg-sign", "-m", "Baseline")
+        file.write_bytes((saved + "\n").encode())
+        issued = call(64, "tools/call", tool("relai_changes", {
+            "action": "checkpoint", "path": file.name, "scope": "workspace",
+        }))["structuredContent"]
+        require(issued.get("ok") is True and issued.get("workspace") == PROJECT_ALIAS
+                and issued.get("replayed") is False and "+" + saved in issued.get("diff", "")
+                and re.fullmatch(r"review_[A-Za-z0-9_-]{32}", issued.get("checkpointId", ""))
+                and re.fullmatch(r"[a-f0-9]{64}", issued.get("payloadSha256", ""))
+                and issued.get("createdAt"), "The installed public issuer did not save the tracked review.")
+        file.write_bytes(current)
+        repository.rename(Path(temporary) / "metadata")
+    return issued, file, current
+
+
+def prove_selected_deb_replay(call, tool, fresh, fixture):
+    issued, file, current = fixture
+    checkpoint = issued["checkpointId"]
+    explicit = tool("relai_changes", {"action": "replay", "checkpointId": checkpoint})
+    inferred = {"name": "relai_changes", "arguments": {"work_id": fresh, "checkpointId": checkpoint}}
+    call(63, "tools/call", explicit, admitted=False)
+    for number, params in ((60, explicit), (61, inferred)):
+        value = call(number, "tools/call", params, canonical=True)["structuredContent"]
+        require(value.get("ok") is True and value.get("replayed") is True
+                and all(value.get(key) == issued[key] for key in ("workspace", "createdAt", "payloadSha256", "diff"))
+                and not any(key in value for key in ("workspaceKey", "replayJson", "work_id", "checkpointId"))
+                and file.read_bytes() == current, "The installed Replay did not return the saved public review.")
+
+
 def prove_selected_deb_read(node_pid, token, project, owner):
     pin, sha256 = owner
     identity = process_identity(node_pid)
@@ -934,6 +994,7 @@ def prove_selected_deb_read(node_pid, token, project, owner):
             and redeemed[0].get("mimeType") == "application/octet-stream"
             and base64.b64decode(redeemed[0].get("blob", ""), validate=True) == artifact,
             "The installed canonical resource route did not return the exact artifact bytes.")
+    review = issue_deb_review(call, tool, project)
     if WITHHELD_OBSERVER_ORIGIN is not None:
         # A same-app negative, not a productionDispatch or zero-process receipt.
         status_args = tool("relai_work", {"action": "status", "work_id": work, "detail": "compact"})
@@ -948,6 +1009,9 @@ def prove_selected_deb_read(node_pid, token, project, owner):
             call(42, "tools/call", tool("relai_snapshot", {"work_id": work, "includeFiles": True}),
                  refusal="snapshot")
             call(59, "tools/call", tool("relai_search", search_args), refusal="search")
+            call(62, "tools/call", tool("relai_changes", {
+                "action": "replay", "checkpointId": review[0]["checkpointId"],
+            }), refusal="replay")
             call(72, "tools/call", tool("relai_process", {"action": "list"}), refusal="process-list")
             require(digest(search_file) == search_sha, "Withheld canonical owner changed the Search fixture.")
             prove_local_service_access(token)
@@ -1005,7 +1069,11 @@ def prove_selected_deb_read(node_pid, token, project, owner):
     require(compact_work_proof(call(43, "tools/call", status_args), fresh) == (fresh, after_status, after_plan),
             "The installed Snapshot changed the Work's stable scope or plan.")
     prove_selected_deb_search(call, tool, fresh, search_file, search_sha, search_args)
+    prove_selected_deb_replay(call, tool, fresh, review)
+    require(compact_work_proof(call(65, "tools/call", status_args), fresh) == (fresh, after_status, after_plan),
+            "The installed Replay changed the Work's stable scope or plan.")
     if WITHHELD_OBSERVER_ORIGIN is not None:
+        print("RELAI_INSTALLED_DEB_REPLAY_OWNER_LOSS=same-app authenticated denied restored", flush=True)
         print("RELAI_INSTALLED_DEB_SEARCH_OWNER_LOSS=same-app authenticated denied restored", flush=True)
     for number, scope in ((70, {"workspace": PROJECT_ALIAS}), (71, {"work_id": fresh})):
         body = call(number, "tools/call", {"name": "relai_process", "arguments": {

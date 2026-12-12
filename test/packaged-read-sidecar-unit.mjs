@@ -122,11 +122,13 @@ try {
       put(`crates/${binary}/src/main.rs`, 'fn main() {}\n');
     }
     // Native staging always selects Exec. The presence of src/ also brings
-    // the Snapshot and Process List selectors into scope. Supply the exact
+    // the Snapshot, Process List and Replay selectors into scope. Supply the exact
     // checked-in inputs without executing anything from this inert package.
     const effects = ['src/bridge/execOwner.js', 'src/isolatedExecution.js', 'src/tools/workHistoryProjection.js',
       'src/mcp/installedSnapshotOwnership.js', 'src/bridge/snapshot.js', 'src/bridge/snapshotManifests.js',
-      'src/mcp/installedProcessListOwnership.js', 'src/bridge/legacyProcessList.js'];
+      'src/mcp/installedProcessListOwnership.js', 'src/bridge/legacyProcessList.js',
+      'src/mcp/installedReplayOwnership.js', 'src/reviewCheckpointIssuer.js', 'src/legacyReviewReplay.js',
+      'src/bridge/legacyNativeReplay.js', 'src/bridge/reviewReplayChecksum.js'];
     for (const file of effects) put(file, fs.readFileSync(new URL('../' + file, import.meta.url)));
     put('package.json', JSON.stringify({ ...JSON.parse(manifest), files: ['bin/', 'src/'] }));
     const candidate = packPlugin({ rootDir: source, destination: path.join(temp, 'native'), nativeReadToolchainBin: toolchainBin });
@@ -142,9 +144,14 @@ try {
     assert.equal(candidate.installedExecOwnership.selected, true);
     assert.equal(candidate.installedSnapshotOwnership.selected, true);
     assert.equal(candidate.installedProcessListOwnership.selected, true);
+    assert.equal(candidate.installedReplayOwnership.selected, true);
+    assert.equal(candidate.reviewReplayWasm, undefined);
+    assert(!candidate.files.some(({path}) => path === 'src/bridge/reviewReplayChecksum.js' ||
+      path.startsWith('bin/relai-native/review-replay/')));
     const receipts = { nativeRead: candidate.nativeRead, nativeAction: candidate.nativeAction,
       installedExecOwnership: candidate.installedExecOwnership, installedSnapshotOwnership: candidate.installedSnapshotOwnership,
-      installedProcessListOwnership: candidate.installedProcessListOwnership };
+      installedProcessListOwnership: candidate.installedProcessListOwnership,
+      installedReplayOwnership: candidate.installedReplayOwnership };
     assert.deepEqual(candidate.files.filter(entry => entry.path.startsWith(archivedPath)).map(entry => entry.path).sort(),
       ['installed-actions.json', 'manifest.json', 'relai-mcp', name].map(entry => `${archivedPath}/${entry}`));
     assert.equal(candidate.files.some(entry => entry.path.includes('.native-read-target')), false);

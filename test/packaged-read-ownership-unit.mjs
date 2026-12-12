@@ -17,7 +17,7 @@ if (process.platform !== 'linux' || process.arch !== 'x64') {
 const { invokeInstalledRustAction } = await import('../src/mcp/installedRustActions.ts');
 const { create: createTar } = await import('tar');
 const { compilePackagedRuntimeTypeScript } = await import('../scripts/packaged-runtime-ts.mjs');
-const { stagePackagedProcessListOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
+const { stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
   stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -331,6 +331,41 @@ try {
   assert.throws(() => verifyPackedReadSidecar(archive('process-list-restored'), withList), /tripwire|oversized/);
   fs.writeFileSync(path.join(stage, processBridge), listTripwire);
 
+  const replayMarker = 'src/mcp/installedReplayOwnership.js';
+  const replayEffect = 'src/legacyReviewReplay.js';
+  const replayHelper = 'src/bridge/legacyNativeReplay.js';
+  const checksum = 'src/bridge/reviewReplayChecksum.js';
+  const originalChecksum = fs.readFileSync(path.join(stage, checksum));
+  const originalReplay = fs.readFileSync(path.join(stage, replayEffect));
+  const issuerPath = path.join(stage, 'src/reviewCheckpointIssuer.js');
+  const issuerBytes = fs.readFileSync(issuerPath);
+  assert.throws(() => stagePackagedReplayOwnership({stagingRoot:stage,
+    nativeAction:{...receipts.nativeAction,sha256:'0'.repeat(64)}}), /canonical/);
+  assert.deepEqual(fs.readFileSync(path.join(stage, replayEffect)), originalReplay);
+  const installedReplayOwnership = stagePackagedReplayOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
+  const withReplay = {...withList, installedReplayOwnership};
+  assert.deepEqual(fs.readFileSync(issuerPath), issuerBytes);
+  assert(!fs.existsSync(path.join(stage, checksum)));
+  archivedFiles.push(replayMarker, replayEffect, replayHelper);
+  verifyPackedReadSidecar(archive('replay-owned'), withReplay);
+  for (const relative of [replayEffect,replayHelper]) {
+    const bytes = fs.readFileSync(path.join(stage,relative),'utf8');
+    assert.match(bytes, /LEGACY_REPLAY_OWNER_REMOVED/);
+    assert.doesNotMatch(bytes, /import|verifyReviewReplayChecksum|runHelper/);
+  }
+  for (const name of [checksum, 'bin/relai-native/review-replay/project.wasm']) {
+    fs.mkdirSync(path.dirname(path.join(stage,name)), {recursive:true});
+    fs.writeFileSync(path.join(stage,name), originalChecksum);
+    archivedFiles.push(name);
+    assert.throws(() => verifyPackedReadSidecar(archive('restored-replay'), withReplay), /legacy Replay/);
+    archivedFiles.pop();
+    fs.unlinkSync(path.join(stage,name));
+  }
+  const replayStub = fs.readFileSync(path.join(stage,replayEffect));
+  fs.writeFileSync(path.join(stage,replayEffect), originalReplay);
+  assert.throws(() => verifyPackedReadSidecar(archive('legacy-replay'),withReplay), /tripwire|oversized/);
+  fs.writeFileSync(path.join(stage,replayEffect), replayStub);
+
   // The selected flag survives binary loss after startup. Real production
   // custody and the selected dispatcher refuse before any child can run.
   probe(`import assert from 'node:assert/strict'; import fs from 'node:fs';
@@ -348,6 +383,14 @@ try {
       assert.equal(actions.isInstalledRustBinding('relai_process',{action}), false);
     const {legacyProcessList} = await import('./src/bridge/legacyProcessList.js');
     await assert.rejects(legacyProcessList(), error => error.code === 'LEGACY_PROCESS_LIST_OWNER_REMOVED');
+    const checkpointId = 'review_abcdefghijklmnopqrstuvwx';
+    for (const args of [{action:'replay'}, {checkpointId}, {action:'  ',checkpointId}])
+      assert.equal(actions.isInstalledRustBinding('relai_changes', args), true);
+    for (const args of [{action:'checkpoint'}, {action:'diff',checkpointId}, {paths:['x']}, {}])
+      assert.equal(actions.isInstalledRustBinding('relai_changes', args), false);
+    const legacy = await import('./src/reviewCheckpoints.js');
+    assert.equal(typeof legacy.createReviewCheckpoint, 'function');
+    assert.throws(() => legacy.replayReviewCheckpoint({}, {}, checkpointId), {code:'LEGACY_REPLAY_OWNER_REMOVED'});
     assert.throws(() => actions.invokeInstalledDefaultAction(config,
       {method:'tools/call',tool:'relai_snapshot',snapshotBootstrap:true,arguments:{}}, {}),
       error => error.code === 'NATIVE_ACTION_UNAVAILABLE');

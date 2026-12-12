@@ -538,6 +538,47 @@ pub(crate) fn observe_private_spill<T>(
     reference: &str,
     consume: impl FnOnce(&File, u64) -> io::Result<T>,
 ) -> io::Result<T> {
+    observe_private_record(profile, owner_hex, reference, Shelf::Output, consume)
+}
+
+/// A checkpoint key is derived from the authorized physical workspace by the
+/// owner. No caller can choose a store, relative path, root, or alternate fd.
+/// The successful projection is returned only after every pin is rechecked.
+pub fn with_review_checkpoint<T>(
+    profile: &File,
+    workspace_key: &str,
+    checkpoint_id: &str,
+    project: impl FnOnce(&[u8]) -> T,
+) -> io::Result<T> {
+    if !checkpoint_id.strip_prefix("review_").is_some_and(|s| (24..=160).contains(&s.len())) {
+        return Err(unstable());
+    }
+    observe_private_record(profile, workspace_key, checkpoint_id, Shelf::Review, |file, size| {
+        let mut bytes = Vec::with_capacity(size as usize);
+        file.take(size + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 != size {
+            return Err(unstable());
+        }
+        Ok(project(&bytes))
+    })
+}
+
+enum Shelf {
+    Output,
+    Review,
+}
+
+fn observe_private_record<T>(
+    profile: &File,
+    owner_hex: &str,
+    reference: &str,
+    store: Shelf,
+    consume: impl FnOnce(&File, u64) -> io::Result<T>,
+) -> io::Result<T> {
+    let (directory, extension, limit) = match store {
+        Shelf::Output => ("output-spills", "log", 32 * 1024 * 1024),
+        Shelf::Review => ("review-checkpoints", "json", 64 * 1024 * 1024),
+    };
     if owner_hex.len() != 32 || !owner_hex.bytes().all(|b| b.is_ascii_hexdigit())
         || !reference.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b)) {
         return Err(unstable());
@@ -549,23 +590,23 @@ pub(crate) fn observe_private_spill<T>(
     if !state.is_dir() || !private(&state) {
         return Err(unstable());
     }
-    let shelf = open_directory(profile, "output-spills")?;
+    let shelf = open_directory(profile, directory)?;
     let owner = open_directory(&shelf, owner_hex)?;
     let shelf_before = shelf.metadata()?;
     let owner_before = owner.metadata()?;
     if !private(&shelf_before) || !private(&owner_before) { return Err(unstable()); }
-    let leaf = format!("{reference}.log");
+    let leaf = format!("{reference}.{extension}");
     let pin = || open_at(owner.as_raw_fd(), leaf.as_bytes(), libc::O_PATH | libc::O_CLOEXEC,
         NO_XDEV | NO_SYMLINKS | BENEATH);
     let held = pin()?;
     let before = held.metadata()?;
-    if !before.is_file() || before.nlink() != 1 || !private(&before) || before.len() > 32 * 1024 * 1024 {
+    if !before.is_file() || before.nlink() != 1 || !private(&before) || before.len() > limit {
         return Err(unstable());
     }
     let file = File::open(format!("/proc/self/fd/{}", held.as_raw_fd()))?;
     if stable(&file.metadata()?) != stable(&before) { return Err(unstable()); }
     let result = consume(&file, before.len())?;
-    let current_shelf = open_directory(profile, "output-spills")?;
+    let current_shelf = open_directory(profile, directory)?;
     let current_owner = open_directory(&current_shelf, owner_hex)?;
     let directory_identity = |m: &fs::Metadata| (m.dev(), m.ino(), m.uid(), m.gid(), m.mode());
     if directory_identity(&profile.metadata()?) != directory_identity(&state)
@@ -582,6 +623,48 @@ pub(crate) fn observe_private_spill<T>(
 mod alias_tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn private_checkpoint_requires_same_owner_only_shelf_and_regular_leaf_after_projection() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        let shelf = state.join("review-checkpoints");
+        let key = "0123456789abcdef0123456789abcdef";
+        let id = "review_0123456789abcdef0123456789abcdef";
+        let bucket = shelf.join(key);
+        fs::create_dir_all(&bucket).unwrap();
+        for path in [&state, &shelf, &bucket] {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let profile = pin(&state).unwrap();
+        let leaf = bucket.join(format!("{id}.json"));
+        fs::write(&leaf, b"saved").unwrap();
+        let mode = |bits| fs::set_permissions(&leaf, fs::Permissions::from_mode(bits)).unwrap();
+        mode(0o600);
+        assert_eq!(with_review_checkpoint(&profile, key, id, |v| v.to_vec()).unwrap(), b"saved");
+        let read = || with_review_checkpoint(&profile, key, id, |_| ());
+        mode(0o644);
+        assert!(read().is_err());
+        mode(0o600);
+        let alternate = bucket.join("copy");
+        fs::hard_link(&leaf, &alternate).unwrap();
+        assert!(read().is_err());
+        fs::remove_file(&alternate).unwrap();
+        let changed = with_review_checkpoint(&profile, key, id, |_| {
+            fs::rename(&leaf, &alternate).unwrap();
+            symlink(&alternate, &leaf).unwrap();
+        });
+        assert!(changed.is_err() && read().is_err());
+        fs::remove_file(&leaf).unwrap();
+        fs::rename(&alternate, &leaf).unwrap();
+        let outside = state.join("renamed");
+        assert!(with_review_checkpoint(&profile, key, id, |_| {
+            fs::rename(&bucket, &outside).unwrap();
+            symlink(&outside, &bucket).unwrap();
+        }).is_err());
+        assert!(read().is_err());
+    }
 
     #[test]
     fn configured_alias_does_not_disclose_if_any_link_changes_during_the_read() {

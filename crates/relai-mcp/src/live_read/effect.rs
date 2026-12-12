@@ -13,6 +13,33 @@ use std::{fs::File, os::unix::fs::MetadataExt, path::PathBuf};
 
 const STALE: &str = "TASK_HISTORY_UNAVAILABLE";
 
+// The lease is scheduling evidence, not Work authority. A changed row at
+// the same plan revision must withhold data just like a revoked claim.
+pub(super) fn leased_work_stamp(
+    actor: &mut LiveRead<'_>,
+    effect: &PreparedReadEffect,
+    request_id: &str,
+) -> Result<Option<(u64, String)>, &'static str> {
+    let Some(id) = effect.work_id() else {
+        return Ok(None);
+    };
+    let db = actor.work_db.as_deref_mut().ok_or(STALE)?;
+    super::profile::verify_work_read_handoff(db, id, request_id)?;
+    let work = admit_active_work(
+        db,
+        id,
+        &effect.fingerprint,
+        ActiveWorkPolicy::Bound {
+            selected_workspace: Some(effect.workspace()),
+        },
+    )
+    .map_err(ReadWorkError::code)?;
+    Ok(Some((
+        work.updated_at_ms(),
+        work.payload_sha256().to_owned(),
+    )))
+}
+
 pub(super) enum ReadTarget {
     Configured {
         workspace: Workspace,

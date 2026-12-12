@@ -24,7 +24,6 @@ RUST_ARTIFACTS = {
        for directory, crate in (
         ("snapshot", "relai-snapshot"),
         ("process-list", "relai-process-records-wasm"),
-        ("review-replay", "relai-review-replay-wasm"),
         ("git-status", "relai-git-status-receipt"),
         ("tunnel-recovery", "relai-tunnel-recovery"),
         ("work-history", "relai-work-history-wasm"),
@@ -138,6 +137,10 @@ def native_deb_sbom(deb, extracted, version, depends):
     require(not os.path.lexists(resource / ranking)
             and not any(path == ranking or path.startswith(ranking + "/") for path in paths),
             "The release must not contain the retired text Search ranking projection")
+    for old in ("bin/relai-native/review-replay", "src/bridge/reviewReplayChecksum.js"):
+        require(not os.path.lexists(resource / old)
+                and not any(path == old or path.startswith(old + "/") for path in paths),
+                "The release must not contain a retired Replay verifier")
     npm = list(npm_items(resource, paths))
     require(any(component["name"] == "node-pty" for component in npm),
             "The installed npm inventory is missing the native PTY owner")

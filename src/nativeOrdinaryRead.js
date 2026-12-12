@@ -8,6 +8,7 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { legacyProcessList } from './bridge/legacyProcessList.js';
 import { classifySensitivePath, collectOptionsFromWorkspace } from './safety.js';
+import { bindReplayProjection } from './bridge/legacyNativeReplay.js';
 import { clampNumber } from './bridge/limits.js';
 import { matchConfiguredReadSource } from './workspaceSources.js';
 import { getStateDir } from './statePaths.js';
@@ -49,7 +50,6 @@ const MAX_RETAINED_LINE_FILE = 4 * 1024 * 1024;
 const MAX_RETAINED_LINE_BUDGET = 1024 * 1024;
 const MAX_MANIFEST = 4096;
 const MAX_REPLAY_BYTES = 120 * 1024;
-const MAX_REPLAY_METADATA = 1024;
 const MAX_HEALTH_BODY = 20 * 1024;
 const MAX_WORK_SUMMARY_BYTES = 64 * 1024;
 const WORK_SUMMARY_KEYS = new Set(['goal', 'summary', 'changes', 'plan', 'validation', 'hostContextSummary', 'current', 'recentEvidence', 'status']);
@@ -996,43 +996,11 @@ function nativeReplayAvailable(config, context) {
     && !context.workspaceOverride && config?.projectAccess?.directFilesystem !== true;
 }
 
-async function projectNativeReplay(record, config, context) {
-  const unavailable = () => Error('Native review checkpoint replay unavailable.');
-  const { payloadBytes, expectedSha256, requestedId, createdAt, workspaceKey, recordWorkspaceKey } = record;
-  if (!nativeReplayAvailable(config, context) || active >= MAX_ACTIVE
-    || !Buffer.isBuffer(payloadBytes) || payloadBytes.length < 2 || payloadBytes.length > MAX_REPLAY_BYTES
-    || typeof expectedSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(expectedSha256)
-    || typeof requestedId !== 'string' || !/^review_[A-Za-z0-9_-]{24,160}$/.test(requestedId)
-    || typeof createdAt !== 'string' || Buffer.byteLength(createdAt) > 64
-    || typeof workspaceKey !== 'string' || !/^[a-f0-9]{32}$/.test(workspaceKey)
-    || workspaceKey !== recordWorkspaceKey) throw unavailable();
-  const metadata = Buffer.from(JSON.stringify({ expectedSha256, requestedId, createdAt, workspaceKey, recordWorkspaceKey }));
-  if (metadata.length === 0 || metadata.length > MAX_REPLAY_METADATA) throw unavailable();
-  let helper, response;
-  active++;
-  try {
-    assertLive(context);
-    helper = await verifyPackagedHelper(config);
-    const control = { version: VERSION, mode: 'replay', metadataBytes: metadata.length, payloadBytes: payloadBytes.length };
-    response = await runHelper(helper, null, control, context.signal, Number(context.deadlineAtMs) || 0,
-      Buffer.concat([metadata, payloadBytes]));
-    assertLive(context);
-  } catch {
-    throw unavailable();
-  } finally {
-    if (helper) await Promise.allSettled([helper.close()]);
-    active--;
-  }
-  if (response?.version !== VERSION || response.mode !== 'replay') throw unavailable();
-  if (exactFields(response, ['version', 'mode', 'error']) && response.error === 'integrityMismatch') {
-    throw Error(`Review checkpoint ${requestedId} failed its integrity check.`);
-  }
-  const projected = response.receipt;
-  if (!exactFields(response, ['version', 'mode', 'receipt']) || !projected || typeof projected !== 'object'
-    || Array.isArray(projected) || projected.checkpointId !== requestedId || projected.createdAt !== createdAt
-    || projected.payloadSha256 !== expectedSha256 || projected.replayed !== true) throw unavailable();
-  return projected;
-}
+const projectNativeReplay = bindReplayProjection({
+  VERSION, MAX_REPLAY_BYTES, nativeReplayAvailable, canAdmit: () => active < MAX_ACTIVE,
+  takeSlot: () => { active++; }, releaseSlot: () => { active--; },
+  assertLive, verifyPackagedHelper, runHelper, exactFields
+});
 
 // The HTTP caller owns target permission, request, redirects and cancellation.
 // The helper sees only an already-received, complete bounded response body.

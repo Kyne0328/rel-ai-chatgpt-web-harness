@@ -79,7 +79,17 @@ async function callTool(name, args = {}, context = {}) {
   // Process List uses the ordinary shared Process Manager and Work queue.
   // Its fixed installed owner is invoked once in that admitted handler.
   if (name !== 'relai_process' && isInstalledRustBinding(name, args)) {
-    return invokeInstalledDefaultAction(readConfig(), { method: 'tools/call', tool: name, arguments: args }, context);
+    const value = await invokeInstalledDefaultAction(readConfig(), { method: 'tools/call', tool: name, arguments: args }, context);
+    if (name !== 'relai_changes') return value;
+    // The Rust Replay result uses the stock review serializer, just like
+    // checkpoint issuance. Connector privacy is not a second effect owner.
+    const workId = String(args.work_id || '').trim();
+    // The review compactor handles successful payloads. Applying it to
+    // a native refusal would discard its error and recovery details.
+    return ok(context?.publicHttpOnly && value.ok === true
+      ? serializeConnectorResult({ publicName:name, action:'replay', operationName:OP.CHANGES_REPLAY,
+          value, args, workId })
+      : withTaskIdentity(value, workId));
   }
   recordTransportTiming('call_tool_entry');
   try {

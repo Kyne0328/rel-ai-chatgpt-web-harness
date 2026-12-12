@@ -6,6 +6,7 @@ import type { ManagedProcessObservation } from '../processManager.ts';
 import { INSTALLED_PROCESS_LIST_OWNER } from './installedProcessListOwnership.js';
 import { INSTALLED_READ_OWNER } from './installedReadOwnership.js';
 import { INSTALLED_SNAPSHOT_OWNER } from './installedSnapshotOwnership.js';
+import { INSTALLED_REPLAY_OWNER } from './installedReplayOwnership.js';
 import { writeSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import { createInstalledActionLifecycle } from '../tools/execution.js';
@@ -35,13 +36,17 @@ if (!['unselected', 'linux-x64-npm-rust', 'linux-x64-deb-rust'].includes(INSTALL
 if (!['unselected', 'linux-x64-npm-rust', 'linux-x64-deb-rust'].includes(INSTALLED_PROCESS_LIST_OWNER)) {
   throw new Error('Invalid installed Process List ownership declaration.');
 }
+if (!['unselected', 'linux-x64-npm-rust', 'linux-x64-deb-rust'].includes(INSTALLED_REPLAY_OWNER)) {
+  throw new Error('Invalid installed Replay ownership declaration.');
+}
 const INSTALL_OWNERS: ReadonlySet<InstalledTool> = new Set<InstalledTool>([
   ...(['linux-x64-npm-rust', 'linux-x64-deb-rust'].includes(INSTALLED_READ_OWNER) ? ['relai_read' as const] : []),
-  ...(['linux-x64-npm-rust', 'linux-x64-deb-rust'].includes(INSTALLED_SNAPSHOT_OWNER) ? ['relai_snapshot' as const] : [])
+  ...(['linux-x64-npm-rust', 'linux-x64-deb-rust'].includes(INSTALLED_SNAPSHOT_OWNER) ? ['relai_snapshot' as const] : []),
+  ...(['linux-x64-npm-rust', 'linux-x64-deb-rust'].includes(INSTALLED_REPLAY_OWNER) ? ['relai_changes' as const] : [])
 ]);
 
 function usesReadHandoff(tool: InstalledTool): boolean {
-  return tool === 'relai_read' || tool === 'relai_snapshot';
+  return tool === 'relai_read' || tool === 'relai_snapshot' || tool === 'relai_changes';
 }
 
 export function hasInstalledWorkReader(): boolean {
@@ -89,9 +94,7 @@ export function isInstalledRustBinding(name: string, args: Record<string, unknow
   }
   if (name === 'relai_process') return args.action === 'list' && INSTALLED_PROCESS_LIST_OWNER !== 'unselected';
   if (!INSTALL_OWNERS.has(name as InstalledTool)) return false;
-  if (name === 'relai_changes') {
-    return args.action === 'replay' || (!Object.hasOwn(args, 'action') && Object.hasOwn(args, 'checkpointId'));
-  }
+  if (name === 'relai_changes') return getCatalogAction(name, args)?.action === 'replay';
   return true;
 }
 
@@ -221,13 +224,14 @@ function readyScope(request: InstalledRequest, value: unknown): ReadyScope {
 }
 
 type NativeReadDispatch = Readonly<{
-  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_process:list';
+  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_process:list' | 'relai_changes:replay';
 }>;
 
 function readDispatchReceipt(value: unknown, request: InstalledRequest, role: InstalledTransport): NativeReadDispatch {
   const transport = role === 'stdio' ? 'stdio' : role === 'authenticated-http' ? 'streamable-http' : null;
   const processList = request.method === 'tools/call' && request.tool === 'relai_process' && request.arguments.action === 'list';
   const routedBinding = processList ? 'relai_process:list' : isTextSearch(request) ? 'relai_search:text'
+    : request.method === 'tools/call' && request.tool === 'relai_changes' ? 'relai_changes:replay'
     : request.method === 'tools/call' && request.tool === 'relai_snapshot' ? 'relai_snapshot:default' : 'relai_read:default';
   if (!transport || (request.method === 'tools/call' && !processList && !isWorkLeasedAction(request))
     || !object(value) || Object.keys(value).length !== 3 || value.method !== request.method
@@ -604,7 +608,8 @@ async function invokeInstalledAction(
             || (lifecycle && !running)) throw refusal();
           witnessed.receipt = readDispatchReceipt(value.dispatchReceipt, request, role);
           const owner = rosterSource ? INSTALLED_PROCESS_LIST_OWNER : request.method === 'tools/call' && request.tool === 'relai_snapshot'
-            ? INSTALLED_SNAPSHOT_OWNER : isTextSearch(request) ? INSTALLED_SEARCH_OWNER : INSTALLED_READ_OWNER;
+            ? INSTALLED_SNAPSHOT_OWNER : request.method === 'tools/call' && request.tool === 'relai_changes'
+              ? INSTALLED_REPLAY_OWNER : isTextSearch(request) ? INSTALLED_SEARCH_OWNER : INSTALLED_READ_OWNER;
           if (owner === 'linux-x64-deb-rust' && process.env.REL_AI_MCP_PARENT_CONTROL === '1'
             && role === 'authenticated-http' && child.pid !== undefined) witnessed.childPid = child.pid;
           return;
@@ -612,6 +617,18 @@ async function invokeInstalledAction(
         if (request.method === 'tools/call' && request.tool === 'relai_snapshot'
           && value.ok === true && object(value.value) && value.value.ok === true) {
           decodeSnapshotPrefixes(value.value);
+        }
+        if (request.method === 'tools/call' && request.tool === 'relai_changes'
+          && value.ok === true && object(value.value) && value.value.ok === true) {
+          // Decode the canonical private wire without re-projecting, reading
+          // state, checking the digest here, or reserializing saved JSON.
+          if (Object.keys(value.value).length !== 2 || typeof value.value.replayJson !== 'string') throw refusal();
+          const replay: unknown = JSON.parse(value.value.replayJson);
+          if (!object(replay) || replay.replayed !== true
+            || replay.checkpointId !== request.arguments.checkpointId
+            || typeof replay.createdAt !== 'string' || typeof replay.payloadSha256 !== 'string'
+            || !/^[a-f0-9]{64}$/.test(replay.payloadSha256)) throw refusal();
+          value.value = replay;
         }
         final = value;
         if (!child.stdin.writableEnded) child.stdin.end();

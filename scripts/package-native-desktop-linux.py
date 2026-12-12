@@ -328,7 +328,7 @@ def apply_release_action_modules(directory, resource_root, binary, receipt, repl
     changes = []
     for relative, data in replacements.items():
         file = root / relative
-        generated = relative == "bin/relai-native/search-ranking/project.wasm"
+        generated = relative in ("bin/relai-native/search-ranking/project.wasm", REPLAY_PROJECTION)
         require(file.is_relative_to(root) and file.resolve(strict=True) == file and file.is_file()
                 and file.stat().st_nlink == 1 and not file.stat().st_mode & 0o111
                 and (generated or (relative.startswith("src/") and file.suffix in (".js", ".ts")))
@@ -337,7 +337,9 @@ def apply_release_action_modules(directory, resource_root, binary, receipt, repl
         previous = file.read_bytes()
         if generated:
             require(data is None and previous.startswith(b"\0asm\1\0\0\0")
-                    and list(file.parent.iterdir()) == [file], "Unexpected staged Search projection.")
+                    and list(file.parent.iterdir()) == [file],
+                    "Unexpected staged Replay projection." if relative == REPLAY_PROJECTION
+                    else "Unexpected staged Search projection.")
         else:
             require(previous == (ROOT / relative).read_bytes(), "The staged action module differs from its source.")
         matches = [entry for entry in runtime["files"] if isinstance(entry, dict) and entry.get("path") == relative]
@@ -419,6 +421,49 @@ def verify_released_process_list_payload(resources):
                 "The release archive does not contain the exact selected Process List module.")
 
 
+REPLAY_MODULE = "src/mcp/installedReplayOwnership.js"
+REPLAY_CHECKSUM = "src/bridge/reviewReplayChecksum.js"
+REPLAY_PROJECTION = "bin/relai-native/review-replay/project.wasm"
+REPLAY_EFFECTS = ("src/legacyReviewReplay.js", "src/bridge/legacyNativeReplay.js")
+DEB_REPLAY = b"export const INSTALLED_REPLAY_OWNER = 'linux-x64-deb-rust';\n"
+
+
+def replay_release_modules():
+    source = (ROOT / "scripts/packaged-read-sidecar.mjs").as_uri()
+    program = ("import { SELECTED_REPLAY_EFFECTS } from " + json.dumps(source) + ";"
+               "process.stdout.write(JSON.stringify(SELECTED_REPLAY_EFFECTS));")
+    stubs = json.loads(run("node", "--input-type=module", "--eval", program))
+    require(isinstance(stubs, list) and len(stubs) == len(REPLAY_EFFECTS) and
+            all(isinstance(item, dict) and item.get("modulePath") == path
+                and isinstance(item.get("contents"), str) and "import" not in item["contents"]
+                and "LEGACY_REPLAY_OWNER_REMOVED" in item["contents"]
+                for item, path in zip(stubs, REPLAY_EFFECTS)), "Unexpected Replay package tripwire.")
+    return {REPLAY_MODULE: DEB_REPLAY, REPLAY_CHECKSUM: None, REPLAY_PROJECTION: None,
+            **{item["modulePath"]: item["contents"].encode() for item in stubs}}
+
+
+def declare_installed_replay_owner(directory, resource_root, binary, receipt):
+    require((ROOT / REPLAY_MODULE).read_bytes() == b"export const INSTALLED_REPLAY_OWNER = 'unselected';\n",
+            "Replay requires the unselected source declaration.")
+    apply_release_action_modules(directory, resource_root, binary, receipt, replay_release_modules())
+
+
+def verify_released_replay_payload(resources):
+    require(not os.path.lexists((resources / REPLAY_PROJECTION).parent),
+            "The release archive still contains the old Replay projection.")
+    issuer = resources / "src/reviewCheckpointIssuer.js"
+    require(issuer.is_file() and not issuer.is_symlink()
+            and issuer.read_bytes() == (ROOT / "src/reviewCheckpointIssuer.js").read_bytes(),
+            "The release archive must preserve the public checkpoint issuer.")
+    for relative, expected in replay_release_modules().items():
+        file = resources / relative
+        if expected is None:
+            require(not os.path.lexists(file), "The release archive still contains a superseded Replay verifier.")
+        else:
+            require(not file.is_symlink() and file.is_file() and file.read_bytes() == expected,
+                    "The release archive does not contain the exact selected Replay module.")
+
+
 def stage_service_resources(directory, resource_root, *, package_role,
                             canonical_binary=None, canonical_receipt=None):
     """The mounted AppImage and release DEB share a layout, not an action owner."""
@@ -436,6 +481,7 @@ def stage_service_resources(directory, resource_root, *, package_role,
         declare_installed_read_owner(directory, resource_root, "rust", canonical_binary, canonical_receipt)
         declare_installed_snapshot_owner(directory, resource_root, canonical_binary, canonical_receipt)
         declare_installed_process_list_owner(directory, resource_root, canonical_binary, canonical_receipt)
+        declare_installed_replay_owner(directory, resource_root, canonical_binary, canonical_receipt)
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
                                      selected_search_modules())
     run("node", RESOURCE_VERIFY_SCRIPT, "--root", directory,
@@ -689,6 +735,7 @@ def _build_package(args, version, sources, *, epoch, contract):
             verify_released_snapshot_payload(extracted / contract["resource_root"])
             verify_released_process_list_payload(extracted / contract["resource_root"])
             verify_released_search_payload(extracted / contract["resource_root"])
+            verify_released_replay_payload(extracted / contract["resource_root"])
         os.link(candidate, args.output)  # atomic and never replaces an existing artifact
     print(f"SHA256 {sha256(args.binary)}  ./{contract['binary']}")
     print(f"SHA256 {sha256(args.mcp)}  ./{contract['mcp_binary']}")
@@ -697,6 +744,8 @@ def _build_package(args, version, sources, *, epoch, contract):
         print("RELAI_NATIVE_DEB_SEARCH_PAYLOAD=rust-text no-node-text-effect semantic-preserved "
               f"artifact_sha256={sha256(args.output)}")
         print("RELAI_NATIVE_DEB_READ_PAYLOAD=rust-default no-node-read-effects no-read-selection "
+              f"artifact_sha256={sha256(args.output)}")
+        print("RELAI_NATIVE_DEB_REPLAY_PAYLOAD=rust-default no-legacy-verifier no-review-replay-wasm "
               f"artifact_sha256={sha256(args.output)}")
     print(f"SHA256 {sha256(args.output)}  {args.output.name}")
     print(f"Verified native-only payload, pinned service resources, and explicit system dependencies: {depends}")

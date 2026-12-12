@@ -293,6 +293,19 @@ class DebReadOwnership(unittest.TestCase):
                 inspect()
             receipt["files"].pop()
             runtime.write_text(json.dumps(receipt))
+            self.assertNotIn("relai-review-replay-wasm", names)
+            for path in (PACKAGE["REPLAY_PROJECTION"], PACKAGE["REPLAY_CHECKSUM"]):
+                put(path, b"retired verifier")
+                with self.assertRaisesRegex(ValueError, "retired Replay"):
+                    inspect()
+                runtime.write_text(json.dumps(receipt))
+                (resources / path).unlink()
+                if path == PACKAGE["REPLAY_PROJECTION"]:
+                    (resources / path).parent.rmdir()
+                with self.assertRaisesRegex(ValueError, "retired Replay"):
+                    inspect()
+                receipt["files"].pop()
+                runtime.write_text(json.dumps(receipt))
             put(PROJECTION, b"unexpected projection")
             with self.assertRaisesRegex(ValueError, "retired Read"):
                 inspect()
@@ -631,6 +644,17 @@ await assert.rejects(artifact.readArtifactResource(), refused);
                 "sha256": hashlib.sha256(data).hexdigest(), "executable": False})
         self.write_runtime()
 
+    def seed_replay(self):
+        for relative in (PACKAGE["REPLAY_MODULE"], PACKAGE["REPLAY_CHECKSUM"], *PACKAGE["REPLAY_EFFECTS"],
+                         "src/reviewCheckpointIssuer.js", PACKAGE["REPLAY_PROJECTION"]):
+            data = (ROOT / relative).read_bytes() if relative.endswith(".js") else b"\0asm\1\0\0\0"
+            file = self.stage / relative
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(data)
+            self.receipt["files"].append({"path": relative, "bytes": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(), "executable": False})
+        self.write_runtime()
+
     def test_process_list_reseals_the_fixed_owner_without_a_legacy_effect(self):
         self.seed_process_list()
         select = PACKAGE["declare_installed_process_list_owner"]
@@ -653,10 +677,44 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         with self.assertRaises(SystemExit):
             verify(self.stage)
 
+    def test_normal_replay_uses_one_sealed_package_with_real_issuer_and_no_verifier(self):
+        self.seed_replay()
+        select = PACKAGE["declare_installed_replay_owner"]
+        verify = PACKAGE["verify_released_replay_payload"]
+        adapter = self.stage / PACKAGE["REPLAY_EFFECTS"][0]
+        native = self.stage / PACKAGE["REPLAY_EFFECTS"][1]
+        old = adapter.read_bytes()
+        native.write_bytes(b"unsealed")
+        with self.assertRaises(SystemExit):
+            select(self.stage, self.resource_root, self.binary, self.owner_receipt)
+        self.assertEqual(adapter.read_bytes(), old)
+        native.write_bytes((ROOT / PACKAGE["REPLAY_EFFECTS"][1]).read_bytes())
+        with self.assertRaises(SystemExit):
+            select(self.stage, PACKAGE["RESOURCE_ROOT"], self.binary, self.owner_receipt)
+        select(self.stage, self.resource_root, self.binary, self.owner_receipt)
+        self.assertEqual(self.module.read_bytes(), UNSELECTED)
+        self.assertEqual((self.stage / PACKAGE["REPLAY_MODULE"]).read_bytes(), PACKAGE["DEB_REPLAY"])
+        verify(self.stage)
+        entries = {row["path"]: row for row in json.loads(self.runtime.read_bytes())["files"]}
+        for name in [PACKAGE["REPLAY_CHECKSUM"], PACKAGE["REPLAY_PROJECTION"]]:
+            self.assertNotIn(name, entries)
+            self.assertFalse((self.stage / name).exists())
+        for file in (adapter, native):
+            self.assertNotIn(b"import", file.read_bytes())
+            self.assertIn(b"LEGACY_REPLAY_OWNER_REMOVED", file.read_bytes())
+            self.assertEqual(entries[file.relative_to(self.stage).as_posix()]["sha256"],
+                             hashlib.sha256(file.read_bytes()).hexdigest())
+        issuer = self.stage / "src/reviewCheckpointIssuer.js"
+        self.assertEqual(issuer.read_bytes(), (ROOT / "src/reviewCheckpointIssuer.js").read_bytes())
+        adapter.write_bytes(old)
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
+
     def test_same_layout_appimage_keeps_unselected_payload_and_cannot_disable_deb_verification(self):
         self.seed_snapshot()
         self.seed_process_list()
         self.seed_search()
+        self.seed_replay()
         def inventory():
             return {p.relative_to(self.stage): p.read_bytes() for p in self.stage.rglob("*") if p.is_file()}
         before = inventory()
@@ -686,6 +744,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.seed_snapshot()
         self.seed_process_list()
         self.seed_search()
+        self.seed_replay()
         events = []
         previous = STAGE.__globals__["run"]
 
@@ -710,6 +769,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         PACKAGE["verify_released_snapshot_payload"](self.stage)
         PACKAGE["verify_released_process_list_payload"](self.stage)
         PACKAGE["verify_released_search_payload"](self.stage)
+        PACKAGE["verify_released_replay_payload"](self.stage)
 
     def test_cli_rejects_obsolete_candidate_owner_override(self):
         result = subprocess.run([sys.executable, "-B", str(PACKAGER), "--installed-read-owner", "rust",
@@ -726,6 +786,7 @@ class DebReadDispatch(unittest.TestCase):
         # selected routes; exercise their exact merged sequence below.
         self.actions = dict(SMOKE["ADDITIONAL_ACTION_PROBES"])
         self.assertEqual(self.actions.get(26), "relai_exec:default")
+        self.assertEqual([key for key, name in self.actions.items() if name == "relai_changes:replay"], [60, 61])
         patch = mock.patch.dict(SMOKE["verify_read_dispatches"].__globals__, ADDITIONAL_ACTION_PROBES={})
         patch.start()
         self.addCleanup(patch.stop)
@@ -748,6 +809,8 @@ class DebReadDispatch(unittest.TestCase):
                 label = actions.get(number, "relai_read:default").split(":")[0].removeprefix("relai_").upper()
                 if actions.get(number) == "relai_process:list":
                     label = "PROCESS_LIST"
+                if actions.get(number) == "relai_changes:replay":
+                    label = "REPLAY"
                 lines.append(f"RELAI_DEB_{label}_DISPATCH={pid} {method} 00000000-0000-4000-8000-{number:012d}\n".encode())
             frames = parse(b"".join(lines) + self.end)
             with mock.patch.dict(verify.__globals__, ADDITIONAL_ACTION_PROBES=actions):
@@ -1053,6 +1116,10 @@ class WithheldObserverTests(unittest.TestCase):
         leaked["result"]["content"][0]["text"] = "read-proof.txt"
         with self.assertRaises(RuntimeError):
             refusal(leaked, "snapshot")
+        refusal(tool(unavailable), "replay")
+        for key in ("diff", "replayed", "reviewedFiles", "payloadSha256", "replayJson"):
+            with self.assertRaises(RuntimeError):
+                refusal(tool({**unavailable, key: "fixture"}), "replay")
         refusal(tool(unavailable), "search")
         for key in ("matches", "results", "files", "queries", "matchCount"):
             with self.assertRaises(RuntimeError):
