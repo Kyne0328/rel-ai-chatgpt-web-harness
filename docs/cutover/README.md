@@ -8,24 +8,24 @@ only to the last fully verified candidate and binary pinned in
 
 | Stage | Requirement | Exactly at stage | Confirmed at this stage or above |
 | --- | --- | ---: | ---: |
-| 0 | Unimplemented, verified explicitly | 0 | 3 |
-| 1 | Rust implementation exists | 0 | 3 |
-| 2 | Production route uses Rust | 3 | 3 |
+| 0 | Unimplemented, verified explicitly | 0 | 4 |
+| 1 | Rust implementation exists | 0 | 4 |
+| 2 | Production route uses Rust | 4 | 4 |
 | 3 | Positive production-shaped smoke passes | 0 | 0 |
 | 4 | Differential parity passes | 0 | 0 |
 | 5 | Production-certified | 0 | 0 |
 
-**98 bindings are unverified**, not confirmed absent. This build has three
-current bounded Rust witness rows, 23 prior-only rows, and 75 not established.
-Earlier builds retain their own indexes, including the Read and Snapshot milestones.
+**97 bindings are unverified**, not confirmed absent. This build has four
+current bounded Rust witness rows, 23 prior-only rows, and 74 not established.
+Earlier builds retain their own indexes, including the first three milestones.
 Earlier positive results do not transfer to a new executable.
 
 ## Hard-cutover scoreboard
 
-**Stage 2: 3 / 101.** The verified bindings are `relai_read:default`,
-`relai_snapshot:default` and `relai_search:text` on the normal Linux x64 Debian
-release role at commit `07876ae26aff027df02b387b158da8ee7e725501`.
-[Hosted build, upgrade and fresh install](https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/48935354585/job/150507235932)
+**Stage 2: 4 / 101.** The verified bindings are `relai_read:default`,
+`relai_snapshot:default`, `relai_search:text` and `relai_exec:default` on the
+normal Linux x64 Debian release role at commit `98c6bd9b4d4fd52780b0be0773e6204d1fa3aebc`.
+[Hosted build, upgrade and fresh install](https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/48936815554/job/150512001637)
 used the same `--release` and `--inspect --sbom-out` paths as the release
 workflow. No package was published. This is not a claim about other OSes,
 the separate npm artifact, the developer CLI, or certification.
@@ -34,13 +34,16 @@ the separate npm artifact, the developer CLI, or certification.
   line and the full-file digest. Probe 40 listed the expected project source
   without the excluded binary or private fields. Probe 50 inferred text
   Search and matched the exact file, line and text without truncation.
+  Probe 26 ran `/usr/bin/cat` under Work, verified the exit code and stdout
+  length, then probe 27 read back the exact requested bytes from the
+  retained output.
 * The complete installed proof joined the independently measured ELF and
   archive to the app's unique, drained child dispatches. It covers direct,
   retained and nested Compose Read, artifact issue and `resources/read`,
   restoration and first-use workspace binding with inline Work progress.
   Snapshot ran both independently and with a workspace inferred from Work.
   Text Search also handled Work-scoped regex context with a file digest,
-  nested Compose and batched queries. The same app refused all three actions
+  nested Compose and batched queries. The same app refused all four actions
   when the canonical executable was withheld, without falling back.
   The Work scope and plan remained unchanged.
 * Under the shipped service's `resources/`, the archive omits
@@ -52,9 +55,13 @@ the separate npm artifact, the developer CLI, or certification.
   replaces `src/bridge/snapshot.js` with an import-free refusal stub.
   For text Search, the package omits the five legacy text bridges listed in
   its receipt and the separate ranking WASM. Semantic Search remains separate.
-  Other platform roles still need the shared sources.
-* The [measured job lines](receipts/f04ba7b8021f53e2feb53d53bb9d05df733cc0870e3c94a847f1d7a95b7d8a35.json)
-  retain the emitted crate name. All three milestones resolve it to
+  For Exec, the service replaces `src/bridge/execOwner.js` with a direct
+  export of the installed adapter. It removes the old isolated-command
+  functions from `src/isolatedExecution.js` and the fallback receipt classifier
+  from `src/tools/workHistoryProjection.js`. Shared setup, cleanup and history
+  functions remain. Other platform roles still need the shared sources.
+* The [measured job lines](receipts/c936478fdd38d7b3e41eab21b395240dcea6111514c8b26c18b7321ce8c1e656.json)
+  retain the emitted crate name. All four milestones resolve it to
   `crates/relai-mcp` using the verified Cargo manifest and closure.
 
 Every promotion follows this order:
@@ -77,7 +84,7 @@ what still has to move; it is not evidence for a Stage-2 promotion.
 
 | Area | Current owner or release role | Required hard-cutover action |
 | --- | --- | --- |
-| MCP bindings | Canonical Rust owns Read, Snapshot and text Search in the verified Linux DEB. Node still brokers authentication, Work settlement and the HTTP transport. | Verify each following whole action and remove its previous owner before recording a milestone. |
+| MCP bindings | Canonical Rust owns Read, Snapshot, text Search and Exec in the verified Linux DEB. Node still brokers authentication, Work settlement and the HTTP transport. | Verify each following whole action and remove its previous owner before recording a milestone. |
 | Local service | `bin/rel-ai-mcp-http.js`, `scripts/stage-node-service-resources.mjs`, `scripts/verify-node-service-resources.mjs`, and `vendor/node-runtime/**` remain in native service packaging | Transfer each service responsibility to `relai-mcp`, verify the installed path, then delete the Node entrypoint, runtime resources, stager/verifier, and dependencies that no longer have a caller |
 | Windows release | Rust generates `latest.yml` for the ordinary Windows release. Electron still builds the NSIS installer, sibling block map and portable EXE and owns the installed update client. Native Windows packaging is separate. | Switch the normal release producer and updater ownership only after native installed replacement and every required public action are verified |
 | Linux release | Rust generates `latest-linux.yml` from the final AppImage. Electron still builds the AppImage and owns the installed update client. Native Debian is a separate Rust release role. | Verify the existing client can upgrade to the native AppImage and that the native client can install the next update before replacing the Electron AppImage and client. |

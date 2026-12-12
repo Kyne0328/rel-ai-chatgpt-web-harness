@@ -1,0 +1,364 @@
+{
+  "bindings": {
+    "relai_browser": {
+      "close_tab": {
+        "status": "not_established"
+      },
+      "download": {
+        "status": "not_established"
+      },
+      "handoff": {
+        "status": "not_established"
+      },
+      "interact": {
+        "status": "not_established"
+      },
+      "navigate": {
+        "status": "not_established"
+      },
+      "open_tab": {
+        "status": "not_established"
+      },
+      "resume": {
+        "status": "not_established"
+      },
+      "screenshot": {
+        "status": "not_established"
+      },
+      "snapshot": {
+        "status": "not_established"
+      },
+      "start": {
+        "status": "not_established"
+      },
+      "status": {
+        "status": "not_established"
+      },
+      "stop": {
+        "status": "not_established"
+      },
+      "tabs": {
+        "status": "not_established"
+      },
+      "upload": {
+        "status": "not_established"
+      }
+    },
+    "relai_changes": {
+      "checkpoint": {
+        "status": "not_established"
+      },
+      "diff": {
+        "status": "prior_only_scoped_positive"
+      },
+      "replay": {
+        "status": "prior_only_scoped_positive"
+      },
+      "restore": {
+        "status": "prior_only_scoped_positive"
+      },
+      "tidy_plan": {
+        "status": "not_established"
+      },
+      "tidy_run": {
+        "status": "not_established"
+      }
+    },
+    "relai_compose": {
+      "default": {
+        "status": "not_established"
+      }
+    },
+    "relai_computer": {
+      "activate": {
+        "status": "not_established"
+      },
+      "approve_app": {
+        "status": "not_established"
+      },
+      "batch": {
+        "status": "not_established"
+      },
+      "click": {
+        "status": "not_established"
+      },
+      "displays": {
+        "status": "not_established"
+      },
+      "double_click": {
+        "status": "not_established"
+      },
+      "drag": {
+        "status": "not_established"
+      },
+      "hotkey": {
+        "status": "not_established"
+      },
+      "key": {
+        "status": "not_established"
+      },
+      "move": {
+        "status": "not_established"
+      },
+      "observe": {
+        "status": "not_established"
+      },
+      "revoke_app": {
+        "status": "not_established"
+      },
+      "right_click": {
+        "status": "not_established"
+      },
+      "screenshot": {
+        "status": "not_established"
+      },
+      "scroll": {
+        "status": "not_established"
+      },
+      "set_value": {
+        "status": "not_established"
+      },
+      "status": {
+        "status": "not_established"
+      },
+      "stop": {
+        "status": "not_established"
+      },
+      "type": {
+        "status": "not_established"
+      },
+      "wait_for_change": {
+        "status": "not_established"
+      },
+      "wait_for_stable": {
+        "status": "not_established"
+      }
+    },
+    "relai_desktop": {
+      "clipboard_read": {
+        "status": "not_established"
+      },
+      "clipboard_write": {
+        "status": "not_established"
+      },
+      "launch_application": {
+        "status": "not_established"
+      },
+      "open_path": {
+        "status": "not_established"
+      },
+      "open_uri": {
+        "status": "not_established"
+      },
+      "reveal_path": {
+        "status": "not_established"
+      }
+    },
+    "relai_edit": {
+      "default": {
+        "status": "prior_only_scoped_positive"
+      }
+    },
+    "relai_exec": {
+      "default": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-retained-exec-26",
+          "installed-deb-upgrade-retained-exec-26"
+        ],
+        "status": "current_scoped_positive"
+      }
+    },
+    "relai_inspect": {
+      "architecture": {
+        "status": "prior_only_scoped_positive"
+      },
+      "audit": {
+        "status": "prior_only_scoped_positive"
+      },
+      "definition": {
+        "status": "prior_only_scoped_positive"
+      },
+      "diagnostics": {
+        "status": "prior_only_scoped_positive"
+      },
+      "hover": {
+        "status": "prior_only_scoped_positive"
+      },
+      "impact": {
+        "status": "prior_only_scoped_positive"
+      },
+      "implementation": {
+        "status": "prior_only_scoped_positive"
+      },
+      "references": {
+        "status": "prior_only_scoped_positive"
+      },
+      "related": {
+        "status": "prior_only_scoped_positive"
+      },
+      "symbol": {
+        "status": "prior_only_scoped_positive"
+      },
+      "trace": {
+        "status": "prior_only_scoped_positive"
+      }
+    },
+    "relai_process": {
+      "list": {
+        "status": "not_established"
+      },
+      "read": {
+        "status": "not_established"
+      },
+      "start": {
+        "status": "not_established"
+      },
+      "stop": {
+        "status": "not_established"
+      },
+      "write": {
+        "status": "not_established"
+      }
+    },
+    "relai_publish": {
+      "commit": {
+        "status": "not_established"
+      },
+      "draft_pr": {
+        "status": "not_established"
+      },
+      "push": {
+        "status": "not_established"
+      }
+    },
+    "relai_read": {
+      "default": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-work-read-13",
+          "installed-deb-upgrade-work-read-13"
+        ],
+        "status": "current_scoped_positive"
+      }
+    },
+    "relai_search": {
+      "semantic": {
+        "status": "prior_only_scoped_positive"
+      },
+      "text": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-inferred-text-search-50",
+          "installed-deb-upgrade-inferred-text-search-50"
+        ],
+        "status": "current_scoped_positive"
+      }
+    },
+    "relai_snapshot": {
+      "default": {
+        "linkedWitnessGates": [
+          "installed-deb-fresh-configured-snapshot-40",
+          "installed-deb-upgrade-configured-snapshot-40"
+        ],
+        "status": "current_scoped_positive"
+      }
+    },
+    "relai_ui": {
+      "console": {
+        "status": "not_established"
+      },
+      "interact": {
+        "status": "not_established"
+      },
+      "navigate": {
+        "status": "not_established"
+      },
+      "network": {
+        "status": "not_established"
+      },
+      "reload": {
+        "status": "not_established"
+      },
+      "screenshot": {
+        "status": "not_established"
+      },
+      "snapshot": {
+        "status": "not_established"
+      },
+      "start": {
+        "status": "not_established"
+      },
+      "stop": {
+        "status": "not_established"
+      },
+      "viewport": {
+        "status": "not_established"
+      }
+    },
+    "relai_validate": {
+      "checks": {
+        "status": "not_established"
+      },
+      "diagnostics": {
+        "status": "not_established"
+      },
+      "http": {
+        "status": "not_established"
+      }
+    },
+    "relai_work": {
+      "begin": {
+        "status": "prior_only_scoped_positive"
+      },
+      "cancel": {
+        "status": "prior_only_scoped_positive"
+      },
+      "complete": {
+        "status": "prior_only_scoped_positive"
+      },
+      "context": {
+        "status": "prior_only_scoped_positive"
+      },
+      "finish": {
+        "status": "prior_only_scoped_positive"
+      },
+      "goal_pause": {
+        "status": "not_established"
+      },
+      "goal_resume": {
+        "status": "not_established"
+      },
+      "goal_status": {
+        "status": "not_established"
+      },
+      "goal_stop": {
+        "status": "not_established"
+      },
+      "goal_update": {
+        "status": "not_established"
+      },
+      "history": {
+        "status": "not_established"
+      },
+      "plan": {
+        "status": "prior_only_scoped_positive"
+      },
+      "result": {
+        "status": "not_established"
+      },
+      "status": {
+        "status": "prior_only_scoped_positive"
+      },
+      "stop": {
+        "status": "not_established"
+      }
+    }
+  },
+  "candidateCommit": "98c6bd9b4d4fd52780b0be0773e6204d1fa3aebc",
+  "countsByStatus": {
+    "current_scoped_positive": 4,
+    "not_established": 74,
+    "prior_only_scoped_positive": 23
+  },
+  "linuxServiceSha256": "6ab8ebe9f4d78a89dd19943d5510fc41a422977bb2efef1d2d29f419d5684517",
+  "priorVerifiedBuildSha256": "882934c664df6d1c3659ad06243507bdbcbba1ba6cc2177d25549c8cec18743b",
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376"
+}

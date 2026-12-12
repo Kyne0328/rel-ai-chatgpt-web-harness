@@ -1,0 +1,54 @@
+{
+  "binding": "relai_exec:default",
+  "candidateCommit": "98c6bd9b4d4fd52780b0be0773e6204d1fa3aebc",
+  "canonicalClosureSha256": "bd0cd1c327e5bff0acf70a5803714af0b2787832ff5de7e85ad0ed223e8c5642",
+  "evidenceVersion": 1,
+  "gate": "installed-deb-production-exec",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "98147ea33476f43b985c9d7e1ed77046037ec50ae2d1961f71dfecf267e138e4",
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/48936815554/job/150512001637",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      26
+    ],
+    "upgrade": [
+      26
+    ]
+  },
+  "linkedVerificationSha256": "c936478fdd38d7b3e41eab21b395240dcea6111514c8b26c18b7321ce8c1e656",
+  "linuxServiceSha256": "6ab8ebe9f4d78a89dd19943d5510fc41a422977bb2efef1d2d29f419d5684517",
+  "passed": true,
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "f477cb4a55dc6a1a9edf73590009f72659d0085f950b9de9955029aa23a45814",
+    "routedBinding": "relai_exec:default",
+    "serviceSha256": "6ab8ebe9f4d78a89dd19943d5510fc41a422977bb2efef1d2d29f419d5684517",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "replacedOwner": "src/bridge/execOwner.js",
+  "resourceRoot": "/usr/libexec/rel-ai-mcp-launcher/resources",
+  "retainedReadProbe": 27,
+  "retiredFunctions": {
+    "src/isolatedExecution.js": [
+      "isolatedDockerArguments",
+      "runIsolatedCommand"
+    ],
+    "src/tools/workHistoryProjection.js": [
+      "projectReadOnlyExecReceipt"
+    ]
+  },
+  "role": "Linux x64 rel-ai-mcp-launcher DEB, normal --release recipe; authenticated app-owned streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "exec": 24,
+    "workUnchanged": 22
+  },
+  "selectedAdapter": "src/mcp/installedExec.js",
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "unauthenticatedDenied": 25
+}
