@@ -1,0 +1,57 @@
+{
+  "binding": "relai_search:text",
+  "candidateCommit": "f519535c9ba3b7990582adcf80ffcb86d983e224",
+  "canonicalClosureSha256": "84bde14a57a9a081f675776d2d353515c0e15e0ab15275a1f742014c0788e5f9",
+  "evidenceVersion": 1,
+  "gate": "installed-deb-production-text-search",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "62bec6eedddddeaf279f94aa7162eb3d7509db9d396cc9db7b8edee96f9015d5",
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/48938776873/job/150518415409",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      50,
+      51,
+      52,
+      53
+    ],
+    "upgrade": [
+      50,
+      51,
+      52,
+      53
+    ]
+  },
+  "linkedVerificationSha256": "6efd5621b70276769b5889e932bdfe719230dc17914bc60bea973a00dc2023a7",
+  "linuxServiceSha256": "dafab4fc083152a0989f95652a60fe17ebebf28920e00df0bc7fe72ce91e36f8",
+  "passed": true,
+  "preservedSeparateAction": "relai_search:semantic",
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "9e455a8cf7acba49ea1378d11dd4bcc7aade7a9cbdda2b26b82ef118c55316b6",
+    "routedBinding": "relai_search:text",
+    "serviceSha256": "dafab4fc083152a0989f95652a60fe17ebebf28920e00df0bc7fe72ce91e36f8",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "resourceRoot": "/usr/libexec/rel-ai-mcp-launcher/resources",
+  "retiredFiles": [
+    "src/bridge/search.js",
+    "src/bridge/searchPlanner.js",
+    "src/bridge/searchContext.js",
+    "src/bridge/searchRankingProjection.js",
+    "src/bridge/filesystemSearchCollectorWorker.js",
+    "bin/relai-native/search-ranking/project.wasm"
+  ],
+  "role": "Linux x64 rel-ai-mcp-launcher DEB, normal --release recipe; authenticated app-owned streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "textSearch": 59,
+    "workUnchanged": 22
+  },
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "unauthenticatedDenied": 58
+}

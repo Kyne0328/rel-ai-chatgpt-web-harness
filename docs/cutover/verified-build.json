@@ -4,6 +4,10 @@
       "installed-deb-fresh-retained-exec-26",
       "installed-deb-upgrade-retained-exec-26"
     ],
+    "relai_process:list": [
+      "installed-deb-fresh-configured-process-list-70",
+      "installed-deb-upgrade-configured-process-list-70"
+    ],
     "relai_read:default": [
       "installed-deb-fresh-work-read-13",
       "installed-deb-upgrade-work-read-13"
@@ -42,13 +46,13 @@
     "relai_work:plan",
     "relai_work:status"
   ],
-  "candidateCommit": "98c6bd9b4d4fd52780b0be0773e6204d1fa3aebc",
+  "candidateCommit": "f519535c9ba3b7990582adcf80ffcb86d983e224",
   "evidenceVersion": 1,
-  "linuxServiceSha256": "6ab8ebe9f4d78a89dd19943d5510fc41a422977bb2efef1d2d29f419d5684517",
+  "linuxServiceSha256": "dafab4fc083152a0989f95652a60fe17ebebf28920e00df0bc7fe72ce91e36f8",
   "sourceArtifactsSha256": {
-    "boundedLedger": "b1e88b25b714b27928846439c57b628164146e1c2798cc51c903e9d22f4222bb",
-    "linkedVerification": "c936478fdd38d7b3e41eab21b395240dcea6111514c8b26c18b7321ce8c1e656"
+    "boundedLedger": "ecb9dd47aa7c078fb0d3fca902ea27fda1a94daf4f15a613fd9d3983c7efce60",
+    "linkedVerification": "6efd5621b70276769b5889e932bdfe719230dc17914bc60bea973a00dc2023a7"
   },
   "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
-  "verifiedGateCount": 8
+  "verifiedGateCount": 10
 }

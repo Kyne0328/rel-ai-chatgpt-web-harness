@@ -4,33 +4,40 @@
       "binding": "relai_read:default",
       "gate": "installed-deb-production-read",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "ae417993410635c6ad7e0e6e1ff95ea4ad47b27bfbf4735215e5e09f53aacbb2",
+      "receiptSha256": "838852d73f3dd044abf349fa10f16bd247e3d629259a7ef10722e20cc2f67a6e",
       "stage": 2
     },
     {
       "binding": "relai_snapshot:default",
       "gate": "installed-deb-production-snapshot",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "02345f9f5f6d0bba25f725a6bec20f7e99a61cd0fc4781848f1cff22c4a2b63b",
+      "receiptSha256": "0cb064e8bbdd5e6f1f2850d84a41ba305a8d8b84aab43dc9db2918ca2c5960fd",
       "stage": 2
     },
     {
       "binding": "relai_search:text",
       "gate": "installed-deb-production-text-search",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "b17abe9503ffa6246855608230c86667a4e6857ae509744727b3ab3f8904bf9a",
+      "receiptSha256": "229b214b4f91c77e7cef8d56d7240735872bdb63c07c75341db6f56e5c5d5190",
       "stage": 2
     },
     {
       "binding": "relai_exec:default",
       "gate": "installed-deb-production-exec",
       "kind": "canonical-production-rust-route",
-      "receiptSha256": "1f097751ee7c520aec7dc5391b68dc3e464c365d7ac0cbb60c8b580d4901aaab",
+      "receiptSha256": "f547dea592ff36c0083ea93973878207578eb7296a887e28f323eb282770edd4",
+      "stage": 2
+    },
+    {
+      "binding": "relai_process:list",
+      "gate": "installed-deb-production-process-list",
+      "kind": "canonical-production-rust-route",
+      "receiptSha256": "f6bc5e4ba656372e6fad542b69553e08cc1d47960a5766d05883d941ce5e4bf9",
       "stage": 2
     }
   ],
-  "candidateCommit": "98c6bd9b4d4fd52780b0be0773e6204d1fa3aebc",
+  "candidateCommit": "f519535c9ba3b7990582adcf80ffcb86d983e224",
   "evidenceVersion": 1,
-  "linuxServiceSha256": "6ab8ebe9f4d78a89dd19943d5510fc41a422977bb2efef1d2d29f419d5684517",
+  "linuxServiceSha256": "dafab4fc083152a0989f95652a60fe17ebebf28920e00df0bc7fe72ce91e36f8",
   "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376"
 }
