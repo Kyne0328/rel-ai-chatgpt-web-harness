@@ -382,6 +382,25 @@ def declare_installed_snapshot_owner(directory, resource_root, binary, receipt):
     apply_release_action_modules(directory, resource_root, binary, receipt, snapshot_release_modules())
 
 
+GOAL_STATUS_MODULE = "src/mcp/installedGoalStatusOwnership.js"
+GOAL_STATUS_RETIRED = "src/tools/legacyGoalStatus.js"
+DEB_GOAL_STATUS = (b"export const INSTALLED_GOAL_STATUS_OWNER = 'linux-x64-deb-rust';\n"
+                   b"export async function goalStatus(config, args, context) {\n"
+                   b"  const { invokeInstalledGoalStatus } = await import('./installedRustActions.ts');\n"
+                   b"  return invokeInstalledGoalStatus(config, args, context);\n}\n")
+
+
+def goal_status_release_modules():
+    return {GOAL_STATUS_MODULE: DEB_GOAL_STATUS, GOAL_STATUS_RETIRED: None}
+
+
+def verify_released_goal_status_payload(resources):
+    marker = resources / GOAL_STATUS_MODULE
+    require(marker.is_file() and not marker.is_symlink() and marker.read_bytes() == DEB_GOAL_STATUS
+            and not os.path.lexists(resources / GOAL_STATUS_RETIRED),
+            "The extracted Goal Status package retained a superseded owner.")
+
+
 HISTORY_MODULE = "src/mcp/installedWorkHistoryOwnership.js"
 HISTORY_RETIRED = ("src/tools/history.ts", "src/tools/legacyHistoryProjection.js")
 DEB_HISTORY = (b"export const INSTALLED_WORK_HISTORY_OWNER = 'linux-x64-deb-rust';\n"
@@ -515,6 +534,8 @@ def stage_service_resources(directory, resource_root, *, package_role,
         declare_installed_replay_owner(directory, resource_root, canonical_binary, canonical_receipt)
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
                                      history_release_modules())
+        apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
+                                     goal_status_release_modules())
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
                                      selected_search_modules())
     run("node", RESOURCE_VERIFY_SCRIPT, "--root", directory,
@@ -768,6 +789,7 @@ def _build_package(args, version, sources, *, epoch, contract):
             verify_released_snapshot_payload(extracted / contract["resource_root"])
             verify_released_process_payload(extracted / contract["resource_root"])
             verify_released_history_payload(extracted / contract["resource_root"])
+            verify_released_goal_status_payload(extracted / contract["resource_root"])
             verify_released_search_payload(extracted / contract["resource_root"])
             verify_released_replay_payload(extracted / contract["resource_root"])
         os.link(candidate, args.output)  # atomic and never replaces an existing artifact

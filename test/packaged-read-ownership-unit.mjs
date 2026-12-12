@@ -14,11 +14,12 @@ if (process.platform !== 'linux' || process.arch !== 'x64') {
   console.log('Packaged Rust Read ownership is Linux x64-only; skipped on this host.');
   process.exit(0);
 }
-const { hasInstalledWorkHistory, invokeInstalledRustAction, invokeInstalledWorkHistory } = await import('../src/mcp/installedRustActions.ts');
+const { hasInstalledGoalStatus, hasInstalledWorkHistory, invokeInstalledGoalStatus,
+  invokeInstalledRustAction, invokeInstalledWorkHistory } = await import('../src/mcp/installedRustActions.ts');
 const { create: createTar } = await import('tar');
 const { compilePackagedRuntimeTypeScript } = await import('../scripts/packaged-runtime-ts.mjs');
 const { stagePackagedProcessReadOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
-  stagePackagedHistoryOwnership, stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
+  stagePackagedGoalStatusOwnership, stagePackagedHistoryOwnership, stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-read-owner-unit-'));
@@ -139,6 +140,43 @@ try {
   probe(`import assert from 'node:assert/strict';
     const {isInstalledRustBinding} = await import('./src/mcp/installedRustActions.runtime.js');
     assert.equal(isInstalledRustBinding('relai_read'), false);`);
+
+  const goalMarker = 'src/mcp/installedGoalStatusOwnership.js';
+  const goalLegacy = 'src/tools/legacyGoalStatus.js';
+  const originalGoal = new Map([goalMarker, goalLegacy].map(name => [name, fs.readFileSync(path.join(stage, name))]));
+  const selectGoal = () => stagePackagedGoalStatusOwnership({stagingRoot:stage, nativeAction:receipts.nativeAction});
+  const stockGoal = {...receipts, installedReadOwnership:unselected};
+  archivedFiles.push(goalMarker);
+  verifyPackedReadSidecar(archive('stock-goal-status'), stockGoal);
+  assert.equal(hasInstalledGoalStatus(), false);
+  await assert.rejects(invokeInstalledGoalStatus({}, {work_id:'w'}, {}), {code:'NATIVE_ACTION_OWNER_UNAVAILABLE'});
+  fs.writeFileSync(path.join(stage,goalLegacy), 'tampered');
+  assert.throws(selectGoal, /does not match its owner/);
+  assert.deepEqual(fs.readFileSync(path.join(stage,goalMarker)),originalGoal.get(goalMarker));
+  fs.writeFileSync(path.join(stage,goalLegacy),originalGoal.get(goalLegacy));
+  const goalDeclaration = selectGoal();
+  assert.equal(goalDeclaration.modulePath,goalMarker);
+  assert(!fs.existsSync(path.join(stage,goalLegacy)));
+  const goalExpected = {...stockGoal,installedGoalStatusOwnership:goalDeclaration};
+  const goalOnly = archive('selected-goal-status');
+  verifyPackedReadSidecar(goalOnly,goalExpected);
+  assert.throws(() => verifyPackedReadSidecar(goalOnly,stockGoal), /unselected Goal Status ownership declaration/);
+  probe(`import assert from 'node:assert/strict';
+    const {hasInstalledGoalStatus,isInstalledRustBinding} = await import('./src/mcp/installedRustActions.runtime.js');
+    const {goalStatus,stopGoal} = await import('./src/chatgptGoalMode.js');
+    assert.equal(hasInstalledGoalStatus(), true);
+    assert.equal(isInstalledRustBinding('relai_work',{action:'goal_status'}),false);
+    assert.equal(typeof stopGoal,'function');
+    await assert.rejects(goalStatus({}, {work_id:'w'}, {}),{code:'AUTHORIZATION_DENIED'});
+    await assert.rejects(goalStatus({}, {work_id:'w'}, {taskId:'w',requestTaskContext:{taskId:'other',session:{}}}),
+      {code:'AUTHORIZATION_DENIED'});
+    await import('./src/tools/handlers.js');`);
+  fs.writeFileSync(path.join(stage,goalLegacy),originalGoal.get(goalLegacy));
+  archivedFiles.push(goalLegacy);
+  assert.throws(() => verifyPackedReadSidecar(archive('legacy-goal-retained'),goalExpected));
+  archivedFiles.pop();
+  archivedFiles.pop();
+  fs.writeFileSync(path.join(stage,goalMarker),originalGoal.get(goalMarker));
 
   const historyMarker = 'src/mcp/installedWorkHistoryOwnership.js';
   const historyFiles = [historyMarker, 'src/tools/history.runtime.js', 'src/tools/legacyHistoryProjection.js'];

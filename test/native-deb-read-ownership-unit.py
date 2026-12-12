@@ -752,7 +752,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
             self.assertEqual(inventory(), before)
 
     def seed_history(self):
-        for relative in PACKAGE["history_release_modules"]():
+        for relative in (*PACKAGE["history_release_modules"](), *PACKAGE["goal_status_release_modules"]()):
             data = (ROOT / relative).read_bytes()
             file = self.stage / relative
             file.parent.mkdir(parents=True, exist_ok=True)
@@ -760,6 +760,31 @@ await assert.rejects(artifact.readArtifactResource(), refused);
             self.receipt["files"].append({"path": relative, "bytes": len(data),
                 "sha256": hashlib.sha256(data).hexdigest(), "executable": False})
         self.write_runtime()
+
+    def test_goal_status_retires_only_its_public_effect(self):
+        self.seed_history()
+        apply = PACKAGE["apply_release_action_modules"]
+        verify = PACKAGE["verify_released_goal_status_payload"]
+        marker = self.stage / PACKAGE["GOAL_STATUS_MODULE"]
+        legacy = self.stage / PACKAGE["GOAL_STATUS_RETIRED"]
+        original = legacy.read_bytes()
+        args = (self.stage, self.resource_root, self.binary, self.owner_receipt,
+                PACKAGE["goal_status_release_modules"]())
+        legacy.write_bytes(b"wrong bytes")
+        with self.assertRaises(SystemExit):
+            apply(*args)
+        self.assertEqual(marker.read_bytes(), (ROOT / PACKAGE["GOAL_STATUS_MODULE"]).read_bytes())
+        legacy.write_bytes(original)
+        apply(*args)
+        verify(self.stage)
+        rows = {item["path"]: item for item in json.loads(self.runtime.read_bytes())["files"]}
+        self.assertEqual(rows[PACKAGE["GOAL_STATUS_MODULE"]]["sha256"], hashlib.sha256(marker.read_bytes()).hexdigest())
+        self.assertNotIn(PACKAGE["GOAL_STATUS_RETIRED"], rows)
+        self.assertFalse(os.path.lexists(legacy))
+        self.assertEqual((self.stage / PACKAGE["HISTORY_MODULE"]).read_bytes(), (ROOT / PACKAGE["HISTORY_MODULE"]).read_bytes())
+        legacy.write_bytes(original)
+        with self.assertRaisesRegex(SystemExit, "retained a superseded owner"):
+            verify(self.stage)
 
     def test_work_history_retires_only_the_selected_action(self):
         self.seed_history()
@@ -817,6 +842,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         PACKAGE["verify_released_process_payload"](self.stage)
         PACKAGE["verify_released_search_payload"](self.stage)
         PACKAGE["verify_released_replay_payload"](self.stage)
+        PACKAGE["verify_released_goal_status_payload"](self.stage)
 
     def test_cli_rejects_obsolete_candidate_owner_override(self):
         result = subprocess.run([sys.executable, "-B", str(PACKAGER), "--installed-read-owner", "rust",
@@ -862,6 +888,8 @@ class DebReadDispatch(unittest.TestCase):
                     label = "REPLAY"
                 if actions.get(number) == "relai_work:history":
                     label = "HISTORY"
+                if actions.get(number) == "relai_work:goal_status":
+                    label = "GOAL_STATUS"
                 lines.append(f"RELAI_DEB_{label}_DISPATCH={pid} {method} 00000000-0000-4000-8000-{number:012d}\n".encode())
             frames = parse(b"".join(lines) + self.end)
             with mock.patch.dict(verify.__globals__, ADDITIONAL_ACTION_PROBES=actions):
@@ -897,6 +925,9 @@ class DebReadDispatch(unittest.TestCase):
         for missing in (b"", limit * 2, limit.replace(b"805306368", b"unlimited"),
                         limit.replace(b"805306368", b"805306369"), limit.replace(b"805306368", b"1024", 1)):
             self.assertFalse(check(missing))
+
+    def test_installed_goal_status_only_promotes_public_observations(self):
+        self.assertEqual([k for k, v in self.actions.items() if v == "relai_work:goal_status"], [110, 111])
 
     def test_installed_history_registers_only_successful_page_probes(self):
         self.assertEqual([k for k, v in self.actions.items() if v == "relai_work:history"], [80, 81, 82])
@@ -1161,6 +1192,10 @@ class WithheldObserverTests(unittest.TestCase):
             return {"result": {"isError": True, "structuredContent": value,
                                "content": [{"type": "text", "text": "refused"}]}}
         refusal(tool(unavailable), "read")
+        refusal(tool(unavailable), "goal-status")
+        for key in ("goalActive", "modeAcknowledgement", "chatLink", "historyRevision"):
+            with self.assertRaises(RuntimeError):
+                refusal(tool({**unavailable, key: "fixture"}), "goal-status")
         refusal(tool(unavailable), "snapshot")
         for extra in ({"files": []}, {"manifestContents": {}}, {"skills": []},
                       {"errorCode": "LEGACY_SNAPSHOT_OWNER_REMOVED"}):

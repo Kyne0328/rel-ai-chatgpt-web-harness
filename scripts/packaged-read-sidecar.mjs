@@ -475,6 +475,39 @@ function stagePackagedHistoryOwnership({ stagingRoot, nativeAction }) {
   return {modulePath:HISTORY_MODULE,selected:true,size:bytes.length,sha256:sha256(bytes)};
 }
 
+const GOAL_STATUS_MODULE = 'src/mcp/installedGoalStatusOwnership.js';
+const GOAL_STATUS_RETIRED = 'src/tools/legacyGoalStatus.js';
+const GOAL_STATUS_UNSELECTED = "export const INSTALLED_GOAL_STATUS_OWNER = 'unselected';\n"
+  + "export { goalStatus } from '../tools/legacyGoalStatus.js';\n";
+const GOAL_STATUS_SELECTED = "export const INSTALLED_GOAL_STATUS_OWNER = 'linux-x64-npm-rust';\n"
+  + "export async function goalStatus(config, args, context) {\n"
+  + "  const { invokeInstalledGoalStatus } = await import('./installedRustActions.runtime.js');\n"
+  + "  return invokeInstalledGoalStatus(config, args, context);\n}\n";
+
+// Goal begin, stop and the monitor retain the shared controller. Only the
+// public status effect disappears; the selected queue has no fallback.
+function stagePackagedGoalStatusOwnership({stagingRoot,nativeAction}) {
+  const root = fs.realpathSync(stagingRoot);
+  verifyPackagedOwner(root,nativeAction,'Goal Status');
+  const regular = name => {
+    const file = path.join(root,name);
+    const info = fs.lstatSync(file,{throwIfNoEntry:false});
+    requireFact(info?.isFile() && info.nlink === 1 && (info.mode & 0o111) === 0 && fs.realpathSync(file) === file,
+      'selected Goal Status requires regular staged modules');
+    return file;
+  };
+  const marker = regular(GOAL_STATUS_MODULE);
+  const legacy = regular(GOAL_STATUS_RETIRED);
+  requireFact(fs.readFileSync(marker,'utf8') === GOAL_STATUS_UNSELECTED
+    && fs.readFileSync(legacy).equals(fs.readFileSync(new URL('../' + GOAL_STATUS_RETIRED,import.meta.url)))
+    && fs.readFileSync(regular('src/mcp/installedRustActions.runtime.js'),'utf8').includes('function invokeInstalledGoalStatus('),
+  'staged Goal Status receipt does not match its owner');
+  const bytes = Buffer.from(GOAL_STATUS_SELECTED);
+  fs.unlinkSync(legacy);
+  fs.writeFileSync(marker,bytes);
+  return {modulePath:GOAL_STATUS_MODULE,selected:true,size:bytes.length,sha256:sha256(bytes)};
+}
+
 function stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin, installedReadOwner, installedSearchOwner }) {
   requireFact(installedSearchOwner === undefined || (installedSearchOwner === 'rust' && nativeReadToolchainBin !== undefined),
     'selected Search requires an explicit native build toolchain');
@@ -540,6 +573,9 @@ function stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin, i
   receipts.installedExecOwnership = stagePackagedExecOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
   const replay = stagePackagedReplayOwnership({stagingRoot:realStage, nativeAction:receipts.nativeAction});
   if (replay) receipts.installedReplayOwnership = replay;
+  receipts.installedGoalStatusOwnership = stagePackagedGoalStatusOwnership({
+    stagingRoot:realStage, nativeAction:receipts.nativeAction
+  });
   receipts.installedWorkHistoryOwnership = stagePackagedHistoryOwnership({
     stagingRoot:realStage, nativeAction:receipts.nativeAction
   });
@@ -581,6 +617,16 @@ function verifyPackedReadSidecar(artifact, expected) {
   const removedSources = new Set();
   const removedPayloads = declaration?.selected
     ? [...SELECTED_READ_REMOVED_BRIDGES, SELECTED_READ_REMOVED_PROJECTION].map(name => 'package/' + name) : [];
+  const goalStatusPath = 'package/' + GOAL_STATUS_MODULE;
+  const goalStatus = expected?.installedGoalStatusOwnership;
+  if (goalStatus) {
+    const bytes = Buffer.from(GOAL_STATUS_SELECTED);
+    requireFact(goalStatus.selected === true && goalStatus.modulePath === GOAL_STATUS_MODULE &&
+      goalStatus.size === bytes.length && goalStatus.sha256 === sha256(bytes), 'invalid Goal Status declaration receipt');
+    required.set(goalStatusPath, {mode:0,size:bytes.length,sha256:sha256(bytes),cap:4096,
+      label:'installed Goal Status ownership declaration'});
+    removedPayloads.push('package/' + GOAL_STATUS_RETIRED);
+  }
   const historyPath = 'package/' + HISTORY_MODULE;
   const history = expected?.installedWorkHistoryOwnership;
   if (history) {
@@ -664,7 +710,7 @@ function verifyPackedReadSidecar(artifact, expected) {
     file: artifact,
     sync: true,
     strict: true,
-    filter: name => name === replayPath || name === processReadPath || name === processListPath || name === historyPath || name === snapshotPath || name === declarationPath || required.has(name) || removedSources.has(name) || removedPayload(name)
+    filter: name => name === replayPath || name === processReadPath || name === processListPath || name === historyPath || name === goalStatusPath || name === snapshotPath || name === declarationPath || required.has(name) || removedSources.has(name) || removedPayload(name)
       || name === directory || name.startsWith(`${directory}/`),
     onReadEntry(entry) {
       const name = entry.path;
@@ -685,6 +731,11 @@ function verifyPackedReadSidecar(artifact, expected) {
         const bytes = Buffer.from(UNSELECTED_REPLAY);
         required.set(name, {mode:0,sha256:sha256(bytes),size:bytes.length,cap:256,
           label:'unselected Replay ownership declaration'});
+      }
+      if (name === goalStatusPath && !goalStatus) {
+        const bytes = Buffer.from(GOAL_STATUS_UNSELECTED);
+        required.set(name, {mode:0,sha256:sha256(bytes),size:bytes.length,cap:4096,
+          label:'unselected Goal Status ownership declaration'});
       }
       if (name === historyPath && !history) {
         // Ordinary non-native archives may carry the original compiled alias.
@@ -739,6 +790,7 @@ export { SELECTED_PROCESS_LIST_EFFECT, stagePackagedProcessListOwnership,
   SELECTED_PROCESS_READ_EFFECT, stagePackagedProcessReadOwnership,
   SELECTED_REPLAY_EFFECTS, stagePackagedReplayOwnership,
   selectedExecEffects, stagePackagedExecOwnership, SELECTED_SNAPSHOT_EFFECT, stagePackagedSnapshotOwnership,
+  stagePackagedGoalStatusOwnership,
   stagePackagedHistoryOwnership,
   SELECTED_SEARCH_REMOVED_BRIDGES, selectedSearchOwnership, stagePackagedSearchOwnership,
   SELECTED_READ_EFFECTS, stagePackagedReadSidecar, stagePackagedReadOwnership, verifyPackedReadSidecar };

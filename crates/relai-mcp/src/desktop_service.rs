@@ -440,6 +440,7 @@ const DISPATCH_LINE: &[u8] = b"REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH=";
 const OBSERVED_READ: &str = "RELAI_DEB_READ_DISPATCH=";
 const OBSERVED_EXEC: &str = "RELAI_DEB_EXEC_DISPATCH=";
 const OBSERVED_HISTORY: &str = "RELAI_DEB_HISTORY_DISPATCH=";
+const OBSERVED_GOAL_STATUS: &str = "RELAI_DEB_GOAL_STATUS_DISPATCH=";
 const OBSERVED_SEARCH: &str = "RELAI_DEB_SEARCH_DISPATCH=";
 const OBSERVED_SNAPSHOT: &str = "RELAI_DEB_SNAPSHOT_DISPATCH=";
 const OBSERVED_PROCESS_LIST: &str = "RELAI_DEB_PROCESS_LIST_DISPATCH=";
@@ -489,6 +490,7 @@ fn deb_action_observation(frame: &[u8]) -> Option<String> {
         ("relai_read:default", "tools/call" | "resources/read") => OBSERVED_READ,
         ("relai_exec:default", "tools/call") => OBSERVED_EXEC,
         ("relai_work:history", "tools/call") => OBSERVED_HISTORY,
+        ("relai_work:goal_status", "tools/call") => OBSERVED_GOAL_STATUS,
         ("relai_search:text", "tools/call") => OBSERVED_SEARCH,
         ("relai_snapshot:default", "tools/call") => OBSERVED_SNAPSHOT,
         ("relai_process:list", "tools/call") => OBSERVED_PROCESS_LIST,
@@ -861,6 +863,7 @@ mod tests {
         );
         for (binding, tag) in [
             ("relai_work:history", OBSERVED_HISTORY),
+            ("relai_work:goal_status", OBSERVED_GOAL_STATUS),
             ("relai_search:text", OBSERVED_SEARCH),
             ("relai_snapshot:default", OBSERVED_SNAPSHOT),
             ("relai_process:list", OBSERVED_PROCESS_LIST),

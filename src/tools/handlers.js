@@ -13,7 +13,7 @@ import { workspaceHistory } from '../mcp/installedWorkHistoryOwnership.js';
 import { relaiStatus } from './status.js';
 import { completeTask } from './completion.js';
 import { cancelTask, stopTaskOperations } from './cancellation.js';
-import { activateGoal, goalStatus, stopGoal, pauseGoal, resumeGoal, updateGoal } from '../chatgptGoalMode.js';
+import { activateGoal, goalControllerSummary, goalStatus, stopGoal, pauseGoal, resumeGoal, updateGoal } from '../chatgptGoalMode.js';
 import { acceptNormalWorkMode, ensureChatLink, loadGoal } from '../chatgptGoalState.js';
 import { chatPairingMarker } from '../chatgptChatLink.js';
 import { validateWorkMode } from '../goalCommands.js';
@@ -66,7 +66,7 @@ const startTaskHandler = async (config, args = {}, context = {}) => {
   if (mode !== 'normal') {
     const existing = loadGoal(config, task.work_id);
     if (existing && existing.mode !== mode) throw new Error('Use goal_update with this exact work_id to change its monitoring mode.');
-    const goal = existing ? goalStatus(config, { work_id: task.work_id }, context) : activateGoal(config,
+    const goal = existing ? goalControllerSummary(config, { work_id: task.work_id }, context) : activateGoal(config,
       { ...args, work_id: task.work_id, objective: args.objective || current?.objective || args.title,
         ...(!args.strategy ? { strategy: args.goal === true ? 'fixed' : 'adaptive' } : {}) },
       { ...context, requestTaskContext: { session: current || { ...task, status: 'planning', workspace: workspace?.alias || '', objective: args.objective || args.title } } });
@@ -201,7 +201,7 @@ const taskPlanHandler = async (config, args, context) => {
   if (plan.steps.length && plan.steps.some(step => step.status === 'completed')
     && plan.steps.every(step => ['completed', 'blocked', 'skipped'].includes(step.status))) {
     let goal = null;
-    try { goal = goalStatus(config, { work_id: taskId }, context); } catch {}
+    try { goal = goalControllerSummary(config, { work_id: taskId }, context); } catch {}
     const current = getToolActivity().tasks.find(item => String(item.id || item.taskId) === taskId);
     if (goal?.goalActive && goal.mode !== 'loop' && goal.strategy !== 'adaptive'
       && Number(current?.activeCalls || 0) === 1) {

@@ -404,6 +404,13 @@ fn observed_read(
             tool: InstalledTool::Work,
             arguments,
             ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("goal_status") => {
+            ("tools/call", "relai_work:goal_status")
+        }
+        InstalledRequest::Call {
+            tool: InstalledTool::Work,
+            arguments,
+            ..
         } if arguments.get("action").and_then(Value::as_str) == Some("history") => {
             ("tools/call", "relai_work:history")
         }

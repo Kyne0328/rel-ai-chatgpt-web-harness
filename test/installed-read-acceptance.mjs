@@ -4,6 +4,7 @@
 // For the ordinary package built without a native helper, use --no-native in place of HELPER_SHA256.
 // This test only reads the installed package; it creates and owns its separate fixture profile.
 import assert from 'node:assert/strict';
+import { installedGoalStatus } from './helpers/installed-goal-status.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -133,6 +134,7 @@ assert(installed?.resolved?.startsWith('file:') && !installed.link, 'not a local
 assert.equal(installed.integrity, 'sha512-' + sha512.digest('base64'), 'npm installed archive integrity mismatch');
 assert(fs.lstatSync(entry).isSymbolicLink(), 'use the default npm launcher');
 assert.equal(fs.realpathSync(entry), path.join(packageRoot, 'bin', 'rel-ai-mcp.js'));
+let normalGoalStatus = false;
 let normalReadBinding = false, normalListBinding = false, normalProcessReadBinding = false, normalReplayBinding = false, normalHistoryBinding = false;
 if (!noNative) {
   const bindingModule = path.join(packageRoot, 'src', 'mcp', 'installedRustActions.runtime.js');
@@ -144,6 +146,7 @@ if (!noNative) {
       normalProcessReadBinding = installedBindings.isInstalledRustBinding?.('relai_process',{action:'read'}) === true;
       normalReplayBinding = installedBindings.isInstalledRustBinding?.('relai_changes',{action:'replay'}) === true;
       normalHistoryBinding = installedBindings.hasInstalledWorkHistory?.() === true;
+      normalGoalStatus = installedBindings.hasInstalledGoalStatus?.() === true;
     } catch { normalReadBinding = false; }
   }
 }
@@ -156,6 +159,8 @@ const execArtifact = noNative ? null : stage2Artifact ?? detectInstalledStage2Ar
 });
 const historyArtifact = normalHistoryBinding ? execArtifact : null;
 if (!noNative) {
+  assert(normalGoalStatus && execArtifact,'installed Linux Goal Status must select the canonical owner');
+  assert(!fs.existsSync(path.join(packageRoot,'src/tools/legacyGoalStatus.js')));
   assert(historyArtifact,'installed Linux Work History must select the canonical owner');
   for (const file of ['history.ts','history.runtime.js','legacyHistoryProjection.js']) {
     assert(!fs.existsSync(path.join(packageRoot,'src/tools',file)),'installed legacy History file: '+file);
@@ -561,6 +566,13 @@ try {
     Object.assign(workHistory,{dispatches:historyDispatches,canonicalProcess:true,exactArchive:true,
       serviceSha256:historyArtifact.serviceSha256,releaseArtifactSha256:historyArtifact.archiveSha256});
   }
+  let goalCallId = 11000;
+  const goalProof = normalGoalStatus && await installedGoalStatus({
+    workspace:'work-fixture',transport:'stdio',
+    serviceSha256:execArtifact.serviceSha256,releaseArtifactSha256:execArtifact.archiveSha256,
+    peer:{launches:witnessedOwners,stage2Frames:stage2DispatchEvidence,stage2Correlations},
+    request:async args => (await rpc(++goalCallId,'tools/call',{name:'relai_work',arguments:args})).result
+  });
   const gitReview = await installedGitReview({ rpc, repo:workspaces['review-fixture'], home,
     otherLaunches, nativeLaunches:observations });
   const diagnosticsAggregation = await installedDiagnostics({ rpc, repo:workspaces['diagnostics-fixture'], home,
@@ -619,6 +631,7 @@ try {
             assert(!data.tasks && !data.entries);
             workHistory.canonicalWithheld = true;
           }
+          if (goalProof) await goalProof.checkWithheld();
           return rpc(906,'tools/call',execParams);
         },
         counts:() => [observations.length,otherLaunches.length,stage2DispatchEvidence.length]
@@ -627,7 +640,7 @@ try {
   });
   child.stdin.end();
   assert.equal(await closed, 0, 'installed default did not shut down cleanly');
-  const expectedNativeSpawns = cases.length + 10 + (listPeer ? 3 : 0) + (processRead ? 3 : 0) + (normalReplayBinding ? 1 : 0) + historySpawns + execDispatches.length + (execArtifact ? 1 : 0) + (stage2Artifact ? 4 + selectionDispatches : 0);
+  const expectedNativeSpawns = (goalProof ? 2 : 0) + cases.length + 10 + (listPeer ? 3 : 0) + (processRead ? 3 : 0) + (normalReplayBinding ? 1 : 0) + historySpawns + execDispatches.length + (execArtifact ? 1 : 0) + (stage2Artifact ? 4 + selectionDispatches : 0);
   assert.deepEqual(observations, noNative ? [] : Array(expectedNativeSpawns).fill(true), 'unexpected native spawn before EOF');
   if (coverage) assertReplayVerifierCalls(coverage, child.pid, packageRoot, noNative ? 2 : 0,
     normalReplayBinding ? 'removed' : 'projectLegacyCheckpoint');
@@ -649,6 +662,7 @@ try {
       serviceSha256:execArtifact.serviceSha256,releaseArtifactSha256:execArtifact.archiveSha256,
       productionDispatches:execDispatches,cancellation}} : {}),
     canonicalUnavailable, ...(stage2Artifact ? { stage2Evidence:{ canonicalProcess:witnessedOwners.includes('canonical') && observations.every(Boolean), exactArchive:true, readFallbackAbsent:true, productionDispatches:stage2Dispatches } } : {}),
+    ...(goalProof ? {goalStatus:goalProof.receipt} : {}),
     paths:cases.map(row => row.file), sameDefaultStdioProcess:true, liveRustDispatches:observations.length,
     implicitWholeDefaultChecked:!noNative, retainedOutput, readSelection, reviewReplay:replay, httpHealthProbe, processList, processRead, workSummary, composeRead, workHistory, gitReview, diagnosticsAggregation, exactReplace, legacyVerifierCallsChecked:Boolean(coverage) }));
 } finally {

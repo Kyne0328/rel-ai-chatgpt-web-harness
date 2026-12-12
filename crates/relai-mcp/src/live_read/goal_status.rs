@@ -1,0 +1,619 @@
+//! Public Work.goal_status is a read-only observation inside the host's
+//! existing authenticated control turn. It grants no filesystem capability,
+//! never starts a Goal monitor and never writes, adopts or repairs a Work.
+use super::{LiveReadProfile, requested_work, work_history::revision};
+use crate::installed_action_protocol::{
+    InstalledAction, InstalledPreparedAction, InstalledPreparedScope, WorkPhase,
+};
+use relai_work::read_authority::{Connection, PENDING_PREFIX, fingerprint_valid};
+use serde_json::{Map, Value, json};
+use std::collections::BTreeSet;
+
+const STALE: &str = "TASK_HISTORY_UNAVAILABLE";
+const MISSING: &str = "GOAL_NOT_FOUND";
+const INVALID: &str = "INVALID_TASK_INPUT";
+const MAX_SAFE: u64 = 9_007_199_254_740_991;
+const ROW_BYTES: i64 = 16 * 1024 * 1024;
+
+struct Status {
+    id: String,
+    alias: String,
+    principal: String,
+    mode: Option<String>,
+    connector: bool,
+}
+
+impl LiveReadProfile {
+    pub fn prepare_goal_status(
+        self,
+        args: &Map<String, Value>,
+        principal: &str,
+        aliases: BTreeSet<String>,
+        connector: bool,
+    ) -> Result<InstalledAction, &'static str> {
+        let status = Status::parse(args, principal, &aliases, connector)?;
+        let scope = InstalledPreparedScope {
+            workspace_alias: status.alias.clone(),
+            work_phase: WorkPhase::Host,
+            work_id: Some(status.id.clone()),
+            clear_revision: None,
+        };
+        Ok(InstalledAction::Ready(InstalledPreparedAction {
+            scope,
+            execute: Box::new(move |_, channel| {
+                self.with_actor(true, &status.principal, &aliases, connector, |actor, _| {
+                    let db = actor.work_db.as_deref_mut().ok_or(STALE)?;
+                    channel.started()?;
+                    status.read(db)
+                })
+            }),
+        }))
+    }
+}
+
+// Compare the authorization, plan and Goal/link generation, not volatile
+// activity counters written by the surrounding Work audit.
+#[derive(PartialEq)]
+struct Observation {
+    epoch: String,
+    terminal: bool,
+    plan: Value,
+    goal: Value,
+    link: Value,
+}
+
+impl Status {
+    fn parse(
+        args: &Map<String, Value>,
+        principal: &str,
+        aliases: &BTreeSet<String>,
+        connector: bool,
+    ) -> Result<Self, &'static str> {
+        if args
+            .keys()
+            .any(|k| !matches!(k.as_str(), "action" | "workspace" | "work_id" | "mode"))
+            || args.get("action").and_then(Value::as_str) != Some("goal_status")
+        {
+            return Err(INVALID);
+        }
+        let id = requested_work(args)?.ok_or(INVALID)?;
+        if id.encode_utf16().count() > 200 || id.chars().any(|c| c <= '\u{1f}' || c == '\u{7f}') {
+            return Err(INVALID);
+        }
+        let alias = args
+            .get("workspace")
+            .and_then(Value::as_str)
+            .ok_or(INVALID)?;
+        if !fingerprint_valid(principal) || (!alias.is_empty() && !aliases.contains(alias)) {
+            return Err("AUTHORIZATION_DENIED");
+        }
+        let mode = args
+            .get("mode")
+            .map(|value| {
+                value
+                    .as_str()
+                    .filter(|m| matches!(*m, "goal" | "loop"))
+                    .map(str::to_owned)
+                    .ok_or(INVALID)
+            })
+            .transpose()?;
+        Ok(Self {
+            id: id.into(),
+            alias: alias.into(),
+            principal: principal.into(),
+            mode,
+            connector,
+        })
+    }
+
+    fn observe(&self, db: &mut Connection) -> Result<Observation, &'static str> {
+        let tx = db.transaction().map_err(|_| STALE)?;
+        let epoch = revision(&tx)?;
+        // Read the same Work and current Goal/link together. Both projectless
+        // and terminal Work support this operation; no live Read seal is minted.
+        let (task, summary, status, raw, link) = tx
+            .query_row(
+                "SELECT h.payload, s.payload, s.status, g.value, l.value
+             FROM task_history h JOIN task_history_summaries s ON s.id=h.id
+             LEFT JOIN state_meta g ON g.key='chatgpt_goal:' || h.id
+             LEFT JOIN state_meta l ON l.key='chatgpt_goal_link:' || h.id
+             WHERE h.id=?1 AND s.workspace=?2 AND h.updated_at_ms=s.updated_at_ms
+               AND NOT EXISTS (SELECT 1 FROM state_meta WHERE key=?3)
+               AND length(CAST(h.payload AS BLOB)) BETWEEN 1 AND ?4
+               AND length(CAST(s.payload AS BLOB)) BETWEEN 1 AND ?4
+               AND (g.value IS NULL OR length(CAST(g.value AS BLOB)) BETWEEN 1 AND ?4)
+               AND (l.value IS NULL OR length(CAST(l.value AS BLOB)) BETWEEN 1 AND ?4)",
+                (
+                    &self.id,
+                    &self.alias,
+                    format!("{PENDING_PREFIX}{}", self.id),
+                    ROW_BYTES,
+                ),
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, Option<String>>(3)?,
+                        r.get::<_, Option<String>>(4)?,
+                    ))
+                },
+            )
+            .map_err(|_| STALE)?;
+        let parse = |s: &str| serde_json::from_str::<Value>(s).map_err(|_| STALE);
+        let task = parse(&task)?;
+        let summary = parse(&summary)?;
+        for row in [&task, &summary] {
+            if row["principalFingerprint"] != self.principal
+                || row["workspace"] != self.alias
+                || row["status"] != status
+                || row["id"] != self.id
+                || ["taskId", "sessionId"]
+                    .iter()
+                    .any(|key| row.get(*key).is_some_and(|v| *v != self.id))
+            {
+                return Err(STALE);
+            }
+        }
+        if task["plan"] != summary["plan"] {
+            return Err(STALE);
+        }
+        let goal = parse(raw.as_deref().ok_or(MISSING)?)?;
+        if goal["owner"] != self.principal
+            || goal["workId"] != self.id
+            || goal["workspace"]
+                .as_str()
+                .is_some_and(|alias| !alias.is_empty() && alias != self.alias)
+        {
+            return Err(MISSING);
+        }
+        let link = link
+            .as_deref()
+            .map(parse)
+            .transpose()?
+            .unwrap_or(Value::Null);
+        tx.commit().map_err(|_| STALE)?;
+        Ok(Observation {
+            epoch,
+            terminal: matches!(status.as_str(), "completed" | "failed" | "cancelled"),
+            plan: task["plan"].clone(),
+            goal,
+            link,
+        })
+    }
+
+    fn read(&self, db: &mut Connection) -> Result<Value, &'static str> {
+        let before = self.observe(db)?;
+        let goal = before.public(self)?;
+        self.finish(db, before, goal)
+    }
+
+    fn finish(
+        &self,
+        db: &mut Connection,
+        before: Observation,
+        goal: Value,
+    ) -> Result<Value, &'static str> {
+        if self.observe(db)? != before {
+            return Err(STALE);
+        }
+        Ok(json!({"ok":true,"historyRevision":before.epoch,"goal":goal}))
+    }
+}
+
+fn present(v: &Value) -> bool {
+    match v {
+        Value::Null => false,
+        Value::Bool(v) => *v,
+        Value::String(s) => !s.is_empty(),
+        Value::Number(n) => n.as_f64() != Some(0.0),
+        _ => true,
+    }
+}
+
+fn count(v: &Value) -> u64 {
+    let n = v
+        .as_f64()
+        .or_else(|| v.as_str()?.trim().parse().ok())
+        .unwrap_or_default();
+    if n.fract() == 0.0 && (0.0..=MAX_SAFE as f64).contains(&n) {
+        n as u64
+    } else {
+        0
+    }
+}
+
+fn finished_plan(plan: &Value) -> bool {
+    plan["steps"].as_array().is_some_and(|steps| {
+        steps.iter().any(|s| s["status"] == "completed")
+            && steps
+                .iter()
+                .all(|s| s["status"] == "completed" || s["status"] == "skipped")
+    })
+}
+
+impl Observation {
+    fn public(&self, request: &Status) -> Result<Value, &'static str> {
+        let g = &self.goal;
+        let active = g["active"].as_bool().ok_or(STALE)?;
+        let state = g["state"].as_str().ok_or(STALE)?;
+        let pause = g["pauseReason"].as_str().unwrap_or_default();
+        let mode = if g["mode"] == "loop" { "loop" } else { "goal" };
+        if request.mode.as_ref().is_some_and(|m| m != mode) {
+            return Err("GOAL_MODE_MISMATCH");
+        }
+        let adaptive = g["strategy"] == "adaptive";
+        let tunnel = g["tunnelId"].as_str().unwrap_or_default();
+        let link = &self.link;
+        let scoped_link = link["owner"] == g["owner"] && link["tunnelId"] == tunnel;
+        let binding = &g["binding"];
+        // Old bindings may omit version/verifiedAt. Never echo an object from a
+        // malformed record into a public identifier or link receipt.
+        if !g["conversationId"].is_null() && !g["conversationId"].is_string()
+            || !binding.is_null() && !binding.is_object()
+            || binding
+                .get("version")
+                .is_some_and(|v| !matches!(v.as_u64(), Some(0 | 1)))
+        {
+            return Err(STALE);
+        }
+        let mismatch = binding["version"] == 1
+            && !(present(&binding["conversationId"])
+                && binding["conversationId"] == g["conversationId"]
+                && binding["owner"] == g["owner"]
+                && binding["tunnelId"] == tunnel
+                && binding["messageId"]
+                    .as_str()
+                    .is_some_and(|id| !id.is_empty())
+                && binding["receiptMessageId"]
+                    .as_str()
+                    .is_some_and(|id| !id.is_empty())
+                && binding["verifiedAt"].is_number()
+                && count(&binding["verifiedAt"]) > 0
+                && scoped_link
+                && present(&link["linkId"]));
+        let revalidate = binding["revalidationRequired"] == true;
+        let rechecking = active && revalidate && !mismatch;
+        let invalid =
+            mismatch || revalidate || matches!(pause, "binding_invalid" | "missing_original_chat");
+        let linked = !invalid && present(binding);
+        let readiness = if rechecking && state == "monitoring" {
+            "linking"
+        } else if invalid && active && !rechecking {
+            "needs_user"
+        } else if active && linked && state == "monitoring" {
+            "ready"
+        } else {
+            state
+        };
+        let chat_state = if state == "needs_user" && pause == "binding_ambiguous" {
+            "conflicting_matches"
+        } else if invalid && !rechecking {
+            "needs_attention"
+        } else if linked {
+            "linked"
+        } else if present(&g["authRequired"]) || state == "needs_auth" {
+            "waiting_for_account"
+        } else if state == "rate_limited" {
+            "rate_limited"
+        } else if active {
+            "finding_chat"
+        } else if matches!(
+            state,
+            "stopped" | "finished" | "cancelled" | "completed_unverified"
+        ) || (state == "paused" && pause == "user")
+        {
+            "inactive"
+        } else {
+            "needs_attention"
+        };
+        let mut chat = json!({"state":chat_state});
+        if state == "rate_limited" {
+            chat["rateLimitReason"] = if present(&g["rateLimitReason"]) {
+                g["rateLimitReason"].clone()
+            } else {
+                json!("upstream")
+            };
+        }
+        if linked {
+            if binding
+                .get("verifiedAt")
+                .is_some_and(|v| v.as_u64().is_none_or(|n| !(1..=MAX_SAFE).contains(&n)))
+            {
+                return Err(STALE);
+            }
+            for k in ["version", "verifiedAt"] {
+                if let Some(value) = binding.get(k) {
+                    chat[k] = value.clone();
+                }
+            }
+            chat["conversationUrl"] = json!(format!(
+                "https://chatgpt.com/c/{}",
+                binding["conversationId"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .ok_or(STALE)?
+            ));
+        }
+        let mut out = json!({
+            "ok":true, "work_id":request.id, "goalActive":active,
+            "modeAcknowledgement":{"requested":mode,"effective":mode,"readiness":readiness},
+            "state":state, "mode":mode, "strategy":if adaptive {"adaptive"} else {"fixed"},
+            "objective":g["objective"].as_str().unwrap_or_default(),
+            "successCriteria":g["successCriteria"].as_array().map(Vec::as_slice).unwrap_or_default(),
+            "brief":g["brief"].as_str().unwrap_or_default(),
+            "objectiveAchieved":g["objectiveAchieved"] == true,
+            "evaluatorState":if present(&g["evaluatorState"]) {g["evaluatorState"].clone()}
+                else if adaptive {json!("pending")} else {json!("fixed")},
+            "lastDecision":if present(&g["lastDecision"]) {&g["lastDecision"]} else {&Value::Null},
+            "conversationId":if present(&g["conversationId"]) {&g["conversationId"]} else {&Value::Null},
+            "chatLink":chat, "maxRetries":5,
+        });
+        for k in [
+            "revision",
+            "continuationCount",
+            "iterationCount",
+            "helperFailureCount",
+            "noProgressCount",
+            "retryCount",
+        ] {
+            out[k] = json!(count(&g[k]));
+        }
+        for k in ["tunnelId", "error", "nextAttemptAt", "challenge"] {
+            if present(&g[k]) {
+                out[k] = g[k].clone();
+            }
+        }
+        if present(&g["authRequired"]) {
+            out["authRequired"] = json!(true);
+        }
+        if request.connector && active && !present(binding) && scoped_link {
+            let marker = |s: &str| {
+                s.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+            };
+            let link_id = link["linkId"].as_str().unwrap_or_default();
+            if !marker(&request.id)
+                || request.id.len() > 128
+                || !marker(link_id)
+                || link_id.len() != 32
+            {
+                return Err("INVALID_GOAL_PAIRING");
+            }
+            out["pairingMarker"] = json!(format!("Rel.AI Goal pairing: {}:{link_id}", request.id));
+            out["nextAction"] = json!(
+                "Include pairingMarker exactly once as a plain-text line in your next normal reply to this chat. No file read or materialization is needed. Chat linking is not ready until verified."
+            );
+        } else if state != "needs_user" || pause != "connection_unavailable" {
+            if mode == "loop" && !self.terminal && finished_plan(&self.plan) {
+                out["nextAction"] = json!(
+                    "The iteration plan is complete, but this Loop task is still open. If its objective is verified, call relai_work action \"complete\" with this work_id and a factual summary; otherwise plan the next necessary iteration."
+                );
+            } else if mode == "goal"
+                && g["objectiveAchieved"] == true
+                && state == "needs_finalization"
+            {
+                out["nextAction"] = json!(
+                    "Achievement evidence is accepted. Call relai_work action \"complete\" with this work_id and a factual summary."
+                );
+            }
+        }
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OWNER: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    const OTHER: &str = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA";
+    const LINK: &str = "0123456789ABCDEF0123456789ABCDEF";
+
+    fn fixture(alias: &str) -> (Connection, Status) {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE state_meta(key TEXT PRIMARY KEY,value TEXT);
+             INSERT INTO state_meta VALUES ('schema_version','2'),('extension_schema_version','6'),
+                ('task_history_legacy_migrated_v1','1'),('task_history_clear_revision_v1','0'),
+                ('task_history_read_settlement_v1','1');
+             CREATE TABLE task_history(id TEXT PRIMARY KEY,updated_at_ms INTEGER,payload TEXT);
+             CREATE TABLE task_history_summaries(id TEXT PRIMARY KEY,workspace TEXT,status TEXT,updated_at_ms INTEGER,payload TEXT);"
+        ).unwrap();
+        let task=json!({"version":3,"id":"w","sessionId":"w","taskId":"w","principalFingerprint":OWNER,
+            "workspace":alias,"status":"running","plan":{"steps":[{"status":"completed"},{"status":"skipped"}]}}).to_string();
+        db.execute("INSERT INTO task_history VALUES ('w',4,?1)", [&task])
+            .unwrap();
+        db.execute(
+            "INSERT INTO task_history_summaries VALUES ('w',?1,'running',4,?2)",
+            (alias, &task),
+        )
+        .unwrap();
+        let goal = json!({"workId":"w","workspace":alias,"owner":OWNER,"active":false,
+            "state":"stopped","mode":"goal","strategy":"fixed","objective":"fixture",
+            "revision":3,"continuationCount":"2","pendingPrompt":"private","lease":{"token":"private"}});
+        let link = json!({"owner":OWNER,"tunnelId":"","linkId":LINK});
+        db.execute(
+            "INSERT INTO state_meta VALUES ('chatgpt_goal:w',?1),('chatgpt_goal_link:w',?2)",
+            (goal.to_string(), link.to_string()),
+        )
+        .unwrap();
+        let status = Status::parse(
+            json!({"workspace":alias,"action":"goal_status","work_id":"w"})
+                .as_object()
+                .unwrap(),
+            OWNER,
+            &BTreeSet::from(["project".into()]),
+            false,
+        )
+        .unwrap();
+        (db, status)
+    }
+
+    #[test]
+    fn stopped_projectless_and_bound_keep_only_public_fields() {
+        for alias in ["", "project"] {
+            let (mut db, mut req) = fixture(alias);
+            db.execute_batch("PRAGMA query_only=ON").unwrap();
+            let result = req.read(&mut db).unwrap();
+            assert_eq!(
+                result,
+                json!({"ok":true,"historyRevision":"0","goal":{
+                "ok":true,"work_id":"w","goalActive":false,"state":"stopped",
+                "modeAcknowledgement":{"requested":"goal","effective":"goal","readiness":"stopped"},
+                "mode":"goal","strategy":"fixed","objective":"fixture","brief":"","successCriteria":[],
+                "revision":3,"objectiveAchieved":false,"evaluatorState":"fixed","lastDecision":null,
+                "iterationCount":0,"noProgressCount":0,"helperFailureCount":0,
+                "conversationId":null,"chatLink":{"state":"inactive"},"continuationCount":2,
+                "retryCount":0,"maxRetries":5}})
+            );
+            req.mode = Some("loop".into());
+            assert_eq!(req.read(&mut db), Err("GOAL_MODE_MISMATCH"));
+            req.principal = OTHER.into();
+            assert_eq!(req.read(&mut db), Err(STALE));
+        }
+    }
+
+    #[test]
+    fn legacy_binding_is_bounded_and_malformed_fields_do_not_escape() {
+        let (mut db, req) = fixture("");
+        let mut view = req.observe(&mut db).unwrap();
+        view.goal["conversationId"] = json!("fixture");
+        view.goal["binding"] = json!({"version":0, "conversationId":"fixture", "owner":OWNER,
+            "messageId":"old", "receiptMessageId":"receipt", "ignored":"private"});
+        assert_eq!(
+            view.public(&req).unwrap()["chatLink"],
+            json!({"state":"linked",
+            "version":0, "conversationUrl":"https://chatgpt.com/c/fixture"})
+        );
+        view.goal["binding"]
+            .as_object_mut()
+            .unwrap()
+            .remove("version");
+        view.goal["binding"]["verifiedAt"] = json!(42);
+        assert_eq!(
+            view.public(&req).unwrap()["chatLink"],
+            json!({"state":"linked",
+            "verifiedAt":42, "conversationUrl":"https://chatgpt.com/c/fixture"})
+        );
+        let original = view.goal.clone();
+        for key in ["version", "verifiedAt", "conversationId"] {
+            view.goal["binding"][key] = json!({"private":"never"});
+            assert_eq!(view.public(&req), Err(STALE));
+            view.goal = original.clone();
+        }
+        view.goal["binding"] = json!("broken");
+        assert_eq!(view.public(&req), Err(STALE));
+        view.goal = original;
+        view.goal["conversationId"] = json!(["private"]);
+        assert_eq!(view.public(&req), Err(STALE));
+    }
+
+    #[test]
+    fn link_scope_revalidation_pairing_and_ceiling() {
+        let (mut db, mut req) = fixture("project");
+        let mut view = req.observe(&mut db).unwrap();
+        view.goal["active"] = json!(true);
+        view.goal["state"] = json!("monitoring");
+        assert!(view.public(&req).unwrap().get("pairingMarker").is_none());
+        req.connector = true;
+        assert_eq!(
+            view.public(&req).unwrap()["pairingMarker"],
+            format!("Rel.AI Goal pairing: w:{LINK}")
+        );
+        view.goal["conversationId"] = json!("fixture");
+        view.goal["binding"] = json!({"version":1,"conversationId":"fixture","owner":OWNER,
+            "tunnelId":"","messageId":"a","receiptMessageId":"b","verifiedAt":1});
+        let linked = view.public(&req).unwrap();
+        assert_eq!(linked["modeAcknowledgement"]["readiness"], "ready");
+        assert_eq!(
+            linked["chatLink"],
+            json!({"state":"linked","version":1,"verifiedAt":1,
+            "conversationUrl":"https://chatgpt.com/c/fixture"})
+        );
+        assert!(linked.get("pairingMarker").is_none());
+        view.goal["binding"]["revalidationRequired"] = json!(true);
+        assert_eq!(
+            view.public(&req).unwrap()["modeAcknowledgement"]["readiness"],
+            "linking"
+        );
+        view.link["owner"] = json!(OTHER);
+        let denied = view.public(&req).unwrap();
+        assert_eq!(denied["modeAcknowledgement"]["readiness"], "needs_user");
+        assert_eq!(denied["chatLink"], json!({"state":"needs_attention"}));
+        view.goal["binding"] = Value::Null;
+        assert!(view.public(&req).unwrap().get("pairingMarker").is_none());
+        view.link["owner"] = json!(OWNER);
+        view.link["linkId"] = json!("wrong");
+        assert_eq!(view.public(&req), Err("INVALID_GOAL_PAIRING"));
+    }
+
+    #[test]
+    fn loop_completion_terminal_blocked_and_finalization_hints() {
+        let (mut db, req) = fixture("");
+        let mut view = req.observe(&mut db).unwrap();
+        view.goal["mode"] = json!("loop");
+        view.goal["active"] = json!(true);
+        view.goal["state"] = json!("rate_limited");
+        let iteration = view.public(&req).unwrap();
+        assert_eq!(
+            iteration["chatLink"],
+            json!({"state":"rate_limited","rateLimitReason":"upstream"})
+        );
+        assert!(
+            iteration["nextAction"]
+                .as_str()
+                .unwrap()
+                .contains("Loop task is still open")
+        );
+        view.terminal = true;
+        assert!(view.public(&req).unwrap().get("nextAction").is_none());
+        view.terminal = false;
+        view.plan["steps"][1]["status"] = json!("blocked");
+        assert!(view.public(&req).unwrap().get("nextAction").is_none());
+        view.goal["mode"] = json!("goal");
+        view.goal["objectiveAchieved"] = json!(true);
+        view.goal["state"] = json!("needs_finalization");
+        assert!(
+            view.public(&req).unwrap()["nextAction"]
+                .as_str()
+                .unwrap()
+                .contains("Achievement evidence")
+        );
+    }
+
+    #[test]
+    fn stale_epoch_pending_or_changed_goal_refuses_before_disclosure() {
+        for sql in [
+            "UPDATE state_meta SET value='1' WHERE key='task_history_clear_revision_v1'",
+            "INSERT INTO state_meta VALUES ('task_history_read_pending_v1:w','[]')",
+            "UPDATE state_meta SET value=json_set(value,'$.revision',4) WHERE key='chatgpt_goal:w'",
+            "DELETE FROM state_meta WHERE key='chatgpt_goal_link:w'",
+            "UPDATE task_history_summaries SET workspace='foreign'",
+        ] {
+            let (mut db, req) = fixture("project");
+            let before = req.observe(&mut db).unwrap();
+            let result = before.public(&req).unwrap();
+            db.execute_batch(sql).unwrap();
+            assert_eq!(req.finish(&mut db, before, result), Err(STALE));
+        }
+        let (mut db, req) = fixture("");
+        db.execute(
+            "UPDATE state_meta SET value=json_set(value,'$.owner',?1) WHERE key='chatgpt_goal:w'",
+            [OTHER],
+        )
+        .unwrap();
+        assert_eq!(req.read(&mut db), Err(MISSING));
+        assert!(
+            Status::parse(
+                json!({"workspace":"other","action":"goal_status","work_id":"w"})
+                    .as_object()
+                    .unwrap(),
+                OWNER,
+                &BTreeSet::new(),
+                true
+            )
+            .is_err()
+        );
+    }
+}

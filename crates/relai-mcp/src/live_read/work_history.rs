@@ -326,7 +326,7 @@ impl History {
     }
 }
 
-fn revision(db: &Connection) -> Result<String, &'static str> {
+pub(super) fn revision(db: &Connection) -> Result<String, &'static str> {
     let stamp:String=db.query_row(
         "SELECT value FROM state_meta WHERE key=?1
          AND (SELECT value FROM state_meta WHERE key='schema_version')='2'

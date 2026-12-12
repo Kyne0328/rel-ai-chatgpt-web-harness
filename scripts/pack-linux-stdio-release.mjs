@@ -51,6 +51,8 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
       installedSearchOwner:'rust' });
     requireFact(packed.installedProcessListOwnership?.selected === true, 'Process List must be native in the Linux x64 archive');
     requireFact(packed.installedProcessReadOwnership?.selected === true, 'Process Read must be native in the Linux x64 archive');
+    requireFact(packed.installedGoalStatusOwnership?.selected === true,
+      'the normal Linux package must select the canonical Goal Status owner');
     requireFact(packed.installedWorkHistoryOwnership?.selected === true,
       'the normal Linux package must select the canonical Work History owner');
     requireFact(packed.installedSearchOwnership?.selected === true && !packed.searchRankingWasm,
@@ -83,6 +85,7 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
       ...(packed.installedSnapshotOwnership ? { installedSnapshotOwnership: packed.installedSnapshotOwnership } : {}),
       installedProcessListOwnership:packed.installedProcessListOwnership,
       installedProcessReadOwnership:packed.installedProcessReadOwnership,
+      installedGoalStatusOwnership:packed.installedGoalStatusOwnership,
       installedWorkHistoryOwnership:packed.installedWorkHistoryOwnership,
       installedSearchOwnership:packed.installedSearchOwnership,
       installedExecOwnership: packed.installedExecOwnership,

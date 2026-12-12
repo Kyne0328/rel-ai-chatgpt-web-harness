@@ -512,17 +512,11 @@ function activateGoal(config, args, context) {
   return callerGoal(config, goal, context);
 }
 
-function goalStatus(config, args, context) {
-  const goal = requireOwnedGoal(config, args, context);
-  const result = callerGoal(config, goal, context);
-  if (result.pairingMarker || (goal.state === 'needs_user' && goal.pauseReason === 'connection_unavailable')) return result;
-  const task = statusForTask(config, goal);
-  if (goal.mode === 'loop' && !isTerminalTaskStatus(task?.status)
-    && resolvedGoalPlan(task) === 'finished') return { ...result,
-    nextAction: 'The iteration plan is complete, but this Loop task is still open. If its objective is verified, call relai_work action "complete" with this work_id and a factual summary; otherwise plan the next necessary iteration.' };
-  if (goal.mode === 'goal' && goal.objectiveAchieved && goal.state === 'needs_finalization') return { ...result,
-    nextAction: 'Achievement evidence is accepted. Call relai_work action "complete" with this work_id and a factual summary.' };
-  return result;
+// Begin reuse and plan completion only inspect the controller's own state.
+// Neither enters another public handler or borrows a Goal Status receipt.
+function goalControllerSummary(config, args, context) {
+  const { goalActive, mode, strategy, modeAcknowledgement } = callerGoal(config, requireOwnedGoal(config, args, context), context);
+  return { goalActive, mode, strategy, modeAcknowledgement };
 }
 
 function stopGoalRecord(config, goal) {
@@ -1138,4 +1132,6 @@ function stopGoalMonitor() {
   return stopPromise;
 }
 
-export { activateGoal, pauseGoal, resumeGoal, updateGoal, resolvedGoalPlan, unfinishedTurnUpdate, goalStatus, stopGoal, dashboardGoalStatus, stopDashboardGoal, resumeAuthenticatedGoals, pollGoal, startGoalMonitor, stopGoalMonitor, finishGoalMonitor };
+export { activateGoal, pauseGoal, resumeGoal, updateGoal, resolvedGoalPlan, unfinishedTurnUpdate, goalControllerSummary, stopGoal, dashboardGoalStatus, stopDashboardGoal, resumeAuthenticatedGoals, pollGoal, startGoalMonitor, stopGoalMonitor, finishGoalMonitor };
+export { requireOwnedGoal, callerGoal, statusForTask };
+export { goalStatus } from './mcp/installedGoalStatusOwnership.js';

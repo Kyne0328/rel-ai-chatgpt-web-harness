@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { assertAuthorizedToolCall } from './authorizationPolicy.ts';
+import { INSTALLED_GOAL_STATUS_OWNER } from './installedGoalStatusOwnership.js';
 import { INSTALLED_WORK_HISTORY_OWNER } from './installedWorkHistoryOwnership.js';
 import { taskHistoryClearRevision } from '../taskHistoryPersistence.ts';
 import { ensureCurrentHistory } from '../taskHistoryStorage.ts';
@@ -33,6 +34,9 @@ if (!['unselected', 'linux-x64-npm-rust', 'linux-x64-deb-rust'].includes(INSTALL
   throw new Error('Invalid installed Read ownership declaration.');
 }
 const searchOwners = ['linux-x64-npm-rust', 'linux-x64-deb-rust'];
+if (!['unselected', ...searchOwners].includes(INSTALLED_GOAL_STATUS_OWNER)) {
+  throw new Error('Invalid installed Goal Status ownership declaration.');
+}
 if (!['unselected', ...searchOwners].includes(INSTALLED_WORK_HISTORY_OWNER)) {
   throw new Error('Invalid installed Work History ownership declaration.');
 }
@@ -62,7 +66,7 @@ function usesReadHandoff(tool: InstalledTool): boolean {
 }
 
 export function hasInstalledWorkReader(): boolean {
-  return hasInstalledWorkHistory() || searchOwners.includes(INSTALLED_SEARCH_OWNER)
+  return hasInstalledWorkHistory() || hasInstalledGoalStatus() || searchOwners.includes(INSTALLED_SEARCH_OWNER)
     || [...INSTALL_OWNERS].some(usesReadHandoff);
 }
 
@@ -123,6 +127,14 @@ export function hasInstalledWorkHistory(): boolean {
 function isHistory(request: InstalledRequest): boolean {
   return request.method === 'tools/call' && request.tool === 'relai_work'
     && request.arguments.action === 'history' && hasInstalledWorkHistory();
+}
+
+export function hasInstalledGoalStatus(): boolean {
+  return searchOwners.includes(INSTALLED_GOAL_STATUS_OWNER);
+}
+function isGoalStatus(request: InstalledRequest): boolean {
+  return request.method === 'tools/call' && request.tool === 'relai_work'
+    && request.arguments.action === 'goal_status' && hasInstalledGoalStatus();
 }
 
 function isTextSearch(request: InstalledRequest): boolean {
@@ -228,7 +240,7 @@ function preEffectRefusal(value: Record<string, unknown>): boolean {
 function readyScope(request: InstalledRequest, value: unknown): ReadyScope {
   if (request.method !== 'tools/call' || !object(value) || Object.keys(value).length !== 4
     || typeof value.workspaceAlias !== 'string') throw refusal();
-  if (request.tool === 'relai_process') {
+  if (request.tool === 'relai_process' || isGoalStatus(request)) {
     const work = String(request.arguments.work_id || '').trim();
     if (value.workspaceAlias !== String(request.arguments.workspace || '').trim() || value.workId !== (work || null)
       || value.clearRevision !== null || value.workPhase !== 'host') throw refusal();
@@ -248,7 +260,7 @@ function readyScope(request: InstalledRequest, value: unknown): ReadyScope {
 }
 
 type NativeReadDispatch = Readonly<{
-  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_process:list' | 'relai_process:read' | 'relai_changes:replay' | 'relai_work:history';
+  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_process:list' | 'relai_process:read' | 'relai_changes:replay' | 'relai_work:history' | 'relai_work:goal_status';
 }>;
 
 function readDispatchReceipt(value: unknown, request: InstalledRequest, role: InstalledTransport): NativeReadDispatch {
@@ -256,10 +268,11 @@ function readDispatchReceipt(value: unknown, request: InstalledRequest, role: In
   const processList = request.method === 'tools/call' && request.tool === 'relai_process' && request.arguments.action === 'list';
   const processRead = request.method === 'tools/call' && request.tool === 'relai_process' && request.arguments.action === 'read';
   const routedBinding = processRead ? 'relai_process:read' : processList ? 'relai_process:list' : isHistory(request) ? 'relai_work:history'
+    : isGoalStatus(request) ? 'relai_work:goal_status'
     : isTextSearch(request) ? 'relai_search:text'
     : request.method === 'tools/call' && request.tool === 'relai_changes' ? 'relai_changes:replay'
     : request.method === 'tools/call' && request.tool === 'relai_snapshot' ? 'relai_snapshot:default' : 'relai_read:default';
-  if (!transport || (request.method === 'tools/call' && !processList && !processRead && !isHistory(request) && !isWorkLeasedAction(request))
+  if (!transport || (request.method === 'tools/call' && !processList && !processRead && !isHistory(request) && !isGoalStatus(request) && !isWorkLeasedAction(request))
     || !object(value) || Object.keys(value).length !== 3 || value.method !== request.method
     || value.transport !== transport || value.routedBinding !== routedBinding) throw refusal();
   return { method:request.method, transport, routedBinding };
@@ -322,6 +335,36 @@ export function invokeInstalledProcessRead(
     || String(args.work_id || '').trim() !== String(context.taskId || '').trim()) throw refusal('AUTHORIZATION_DENIED');
   return invokeInstalledAction(config, {method:'tools/call',tool:'relai_process',arguments:{...args,action:'read'}},
     context, process.env.REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH === '1', undefined, observe);
+}
+
+// The ordinary Work queue has already checked the Work owner and applied
+// any inline plan. A public caller cannot supply this session or principal.
+export async function invokeInstalledGoalStatus(
+  config: Record<string, unknown>, args: Record<string, unknown>,
+  context: Context & {taskId?: unknown; authorizedWorkspaces?: string[];
+    requestTaskContext?: {taskId?: unknown; session?: {workspace?: unknown}}}
+) {
+  if (!hasInstalledGoalStatus()) throw refusal('NATIVE_ACTION_OWNER_UNAVAILABLE');
+  const workId = String(args.work_id || '').trim();
+  const admitted = context.requestTaskContext;
+  if (!workId || workId !== context.taskId || workId !== admitted?.taskId || !admitted.session) {
+    throw refusal('AUTHORIZATION_DENIED');
+  }
+  const workspace = String(admitted.session.workspace || '').trim();
+  if (workspace && !context.authorizedWorkspaces?.includes(workspace)) throw refusal('AUTHORIZATION_DENIED');
+  assertAuthorizedToolCall({principal:context.principal, operationName:OP.GOAL_STATUS, workspace});
+  try {
+    return await invokeInstalledAction(config, {
+      method:'tools/call', tool:'relai_work', arguments:{action:'goal_status',workspace,work_id:workId,mode:args.mode}
+    }, context, process.env.REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH === '1');
+  } catch (error) {
+    switch ((error as {code?: string})?.code) {
+      case 'GOAL_NOT_FOUND': throw new Error('Goal Mode record not found for this authorized task.');
+      case 'GOAL_MODE_MISMATCH': throw new Error('The requested command mode does not match this work session.');
+      case 'INVALID_GOAL_PAIRING': throw new Error('Invalid chat pairing marker.');
+      default: throw error;
+    }
+  }
 }
 
 function invalidHistory(message: string): Error {
@@ -393,19 +436,30 @@ function existingHistoryRevision(config: Record<string, unknown>): string {
   return value;
 }
 
-function admittedObservation(alias: unknown, history?: {config: Record<string, unknown>; budget: unknown}, processFailure?: string) {
+function admittedObservation(alias: unknown, history?: {config: Record<string, unknown>; budget: unknown}, processFailure?: string,
+  goal?: {config: Record<string, unknown>; workId: unknown}) {
   return {
     async schedule(scope: ReadyScope, observe: (signal: AbortSignal) => Promise<Record<string, unknown>>, signal: AbortSignal) {
-      if (processFailure ? scope.workPhase !== 'host' : (scope.workspaceAlias !== alias || scope.workPhase !== 'independent'
+      if (processFailure || goal ? scope.workPhase !== 'host' : (scope.workspaceAlias !== alias || scope.workPhase !== 'independent'
         || scope.workId !== null || scope.clearRevision !== null)) throw refusal();
       signal.throwIfAborted();
       // Existing migration is a host writer capability, invoked only in
       // this authenticated turn after Rust has admitted scope and cursor.
       if (history) ensureCurrentHistory(history.config);
-      const revision = history && existingHistoryRevision(history.config);
+      // Flush only this Work's already-pending audit before Go; Rust
+      // independently checks the owner, Work, Goal/link and clear generation.
+      const revision = goal ? await withTaskHistoryPersistenceBarrier(goal.config, goal.workId,
+        () => existingHistoryRevision(goal.config), {signal}) : history && existingHistoryRevision(history.config);
       signal.throwIfAborted();
       const body = await observe(signal);
       signal.throwIfAborted();
+      if (goal) {
+        if (body.ok !== true || body.historyRevision !== revision || !object(body.goal)
+          || body.goal.ok !== true || body.goal.work_id !== goal.workId || existingHistoryRevision(goal.config) !== revision) {
+          throw refusal('TASK_HISTORY_UNAVAILABLE');
+        }
+        return body.goal;
+      }
       if (!history) return body;
       if (body.ok !== true || typeof revision !== 'string' || body.historyRevision !== revision) {
         throw refusal('TASK_HISTORY_UNAVAILABLE');
@@ -417,7 +471,7 @@ function admittedObservation(alias: unknown, history?: {config: Record<string, u
     },
     markRunning() { /* The outer authenticated operation is already running. */ },
     markFailure(error: unknown) { return error; },
-    finishRefusal() { throw refusal(processFailure ?? (history ? 'TASK_HISTORY_UNAVAILABLE' : 'SNAPSHOT_UNAVAILABLE')); }
+    finishRefusal() { throw refusal(processFailure ?? (history || goal ? 'TASK_HISTORY_UNAVAILABLE' : 'SNAPSHOT_UNAVAILABLE')); }
   };
 }
 
@@ -442,6 +496,7 @@ async function invokeInstalledAction(
     const deadlineAtMs = Date.now() + timeout;
     const lifecycle = request.method !== 'tools/call' ? null
       : isHistory(request) ? admittedObservation(request.arguments.workspace, {config,budget:request.arguments.maxResponseBytes})
+      : isGoalStatus(request) ? admittedObservation(request.arguments.workspace, undefined, undefined, {config,workId:request.arguments.work_id})
       : bootstrapTaskId || rosterSource ? admittedObservation(request.arguments.workspace, undefined, rosterSource ? processFailure : undefined) : createInstalledActionLifecycle({
       config, name:request.tool,
       executionName:request.tool === 'relai_changes' ? OP.CHANGES_REPLAY : request.tool === 'relai_read' ? OP.READ
@@ -743,7 +798,8 @@ async function invokeInstalledAction(
           const owner = processRead ? INSTALLED_PROCESS_READ_OWNER : rosterSource ? INSTALLED_PROCESS_LIST_OWNER : request.method === 'tools/call' && request.tool === 'relai_snapshot'
             ? INSTALLED_SNAPSHOT_OWNER : request.method === 'tools/call' && request.tool === 'relai_changes'
               ? INSTALLED_REPLAY_OWNER : isTextSearch(request) ? INSTALLED_SEARCH_OWNER
-              : isHistory(request) ? INSTALLED_WORK_HISTORY_OWNER : INSTALLED_READ_OWNER;
+              : isHistory(request) ? INSTALLED_WORK_HISTORY_OWNER
+              : isGoalStatus(request) ? INSTALLED_GOAL_STATUS_OWNER : INSTALLED_READ_OWNER;
           if (owner === 'linux-x64-deb-rust' && process.env.REL_AI_MCP_PARENT_CONTROL === '1'
             && role === 'authenticated-http' && child.pid !== undefined) witnessed.childPid = child.pid;
           return;

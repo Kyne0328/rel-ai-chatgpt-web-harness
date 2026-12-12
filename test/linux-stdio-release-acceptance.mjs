@@ -1,6 +1,7 @@
 // Install the release archive with lock-verified local dependencies, then test its real npm launcher.
 // Usage: node test/linux-stdio-release-acceptance.mjs TARBALL TAR_SHA256 HELPER_SHA256 CANONICAL_SHA256 NPM_CLI NPM_CACHE [--expect-installed-read-owner rust]
 import assert from 'node:assert/strict';
+import { installedGoalStatus } from './helpers/installed-goal-status.mjs';
 import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { createHash } from 'node:crypto';
@@ -100,6 +101,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
       if (/^\s*file: '[^']+',?$/u.test(line)) launches.push(observe(line,pid) ?? 'unverified');
     } : undefined,
     env:{HOME:home, TMPDIR:home, REL_AI_MCP_ISOLATED:'0', REL_AI_MCP_DISABLE_UPDATE_CHECK:'1',
+      REL_AI_CHATGPT_WEB_BEARER:'', REL_AI_CHATGPT_WEB_COOKIE:'',
       REL_AI_REDUCED_BACKGROUND_WORK:'1',
       ...(observe ? {NODE_DEBUG:'child_process',REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH:'1'} : {NODE_DEBUG:''})}});
   async function verifyWorkRead(call, args) {
@@ -208,8 +210,17 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
       assert(rows.length > 0 && rows.every(row => row.workspace === workspace && row.work_id === work_id));
       assert.doesNotMatch(JSON.stringify(page),/"(?:historyRevision|principalFingerprint|utf16)":/);
     }
+    const goalProof = await installedGoalStatus({
+      workspace,peer,transport:'streamable-http',serviceSha256:canonicalSha,releaseArtifactSha256:archiveSha,
+      request:async args => {
+        const result = await session.request('tools/call',{name:'relai_work',arguments:args});
+        assert.equal(result.response.status,200);
+        return result.body.result;
+      }
+    });
     const snapshot = await checkHttpSnapshot({session,call,workspace,work_id,canonical,peer,
       checkHistoryUnavailable:async () => {
+        await goalProof.checkWithheld();
         const denied = await session.request('tools/call',{name:'relai_work',arguments:historyArgs});
         assert.equal(denied.response.status,200);
         assert.equal(denied.body.result?.isError,true);
@@ -234,6 +245,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
     await checkSettledPlan();
     await stopNormally(server);
     return {...(textSearch ? {textSearch}:{}),
+      goalStatus:goalProof.receipt,
       workHistory:{dispatches:historyDispatches,canonicalWithheld:true,persistedAfterRestart:true},
       canonicalSha256:canonicalSha, snapshot, processList, processRead, reviewReplay, journalRetained:true, sameOwnerAfterRestart:true,
       publicFirstBindAndInlineProgress:true, persistedPlanAfterRestart:true,
@@ -375,6 +387,12 @@ try {
     receipt.stdioTextSearch = await checkInstalledStdioTextSearch({install,root,helperSha,stage2Artifact:searchArtifact});
   }
   receipt.canonicalProfilePrerequisite = await checkInstalledLiveProfile(packageRoot,stage2Artifact,snapshotArtifact,searchArtifact);
+  for (const proof of [receipt.goalStatus,receipt.canonicalProfilePrerequisite.goalStatus]) {
+    assert.equal(proof?.canonicalWithheld,true);
+    assert.equal(proof.serviceSha256,canonicalSha);
+    assert.equal(proof.releaseArtifactSha256,archiveSha);
+    assert.equal(proof.dispatches.length,2);
+  }
   receipt.installedSnapshot = await checkInstalledSnapshot({install,root,helperSha,stage2Artifact:snapshotArtifact});
   const readFixtures = {install, root, helperSha, stage2Artifact};
   receipt.artifactRead = await checkInstalledArtifactRead(readFixtures);
