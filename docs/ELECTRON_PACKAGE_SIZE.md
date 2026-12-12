@@ -50,6 +50,7 @@ Electron/Chromium remains the dominant installed payload. Removing ICU, graphics
 Windows:
 
 ```powershell
+cargo +1.95.0 fetch --locked --manifest-path crates/relai-appimage-feed/Cargo.toml
 npm run electron:dist:windows
 npm run electron:size:windows
 ```

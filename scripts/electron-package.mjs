@@ -8,7 +8,7 @@ import { assertSafeControllerOperation } from './active-controller-guard.mjs';
 import { electronPlatformSpec, normalizeElectronArch, normalizeElectronPlatform } from './electron-platform.mjs';
 import { invalidateDerivedReleaseEvidence, releaseArtifactNames } from './release-artifacts.mjs';
 import { writeWindowsUpdaterConfig } from './electron-updater-config.mjs';
-import { verifyLinuxFeedConsumer } from './verify-updater-artifacts.mjs';
+import { verifyLinuxFeedConsumer, verifyWindowsFeedConsumer } from './verify-updater-artifacts.mjs';
 import { buildRuntimeWasm } from './build-runtime-wasm.mjs';
 import { buildDesktopBackend, verifyDesktopBackend } from './build-desktop-backend.mjs';
 import {
@@ -176,6 +176,17 @@ async function packageWindowsRelease(electronBuilder, builderArgs, spec) {
     const version = readVersion();
     const canonical = releaseArtifactNames(version);
     const requiredArtifacts = [canonical.installer, canonical.portable, canonical.blockmap, canonical.metadata];
+    // NSIS still owns the final installer and its differential sidecar.
+    // Only the Rust producer may create latest.yml; a stale feed is an error.
+    runExecutable('Rust Windows updater feed', 'cargo', [
+      '+1.95.0', 'run', '--release', '--locked', '--offline',
+      '--manifest-path', path.join(root, 'crates', 'relai-appimage-feed', 'Cargo.toml'),
+      '--target-dir', path.join(targetRoot, 'feed-target'),
+      '--', nsisOutput, version, '--windows-nsis'
+    ]);
+    await verifyWindowsFeedConsumer({
+      directory: nsisOutput, resources: path.join(prepackaged, 'resources'), version, manifest: electronManifest
+    });
     collectArtifactFiles(nsisOutput, stagingRoot, [canonical.installer, canonical.blockmap, canonical.metadata]);
     collectArtifactFiles(portableOutput, stagingRoot, [canonical.portable]);
     removeDirectory(targetRoot);

@@ -23,3 +23,35 @@ export function resolveLinuxFeed({ directory, resources, version, metadataName, 
   if (selected !== files[0]) throw new Error('Linux updater did not select the AppImage.');
   return { files, selected };
 }
+
+// Select the actual per-user NSIS package (never the portable executable)
+// and resolve the sidecar exactly as the installed client will.
+export async function resolveWindowsFeed({ directory, resources, version, names, expected }) {
+  const config = parseUpdateInfo(fs.readFileSync(path.join(resources, 'app-update.yml'), 'utf8'), 'app-update.yml');
+  const provider = new GitHubProvider(config, {}, { platform: 'win32' });
+  if (Object.entries(expected).some(([key, value]) => config[key] !== value)
+      || provider.channel + '.yml' !== names.metadata) {
+    throw new Error('Packaged Windows GitHub updater configuration or channel changed.');
+  }
+  const info = parseUpdateInfo(fs.readFileSync(path.join(directory, names.metadata), 'utf8'), names.metadata);
+  if (info.version !== version || info.path !== names.installer || info.files?.length !== 1
+      || info.sha512 !== info.files[0].sha512 || new Date(info.releaseDate).toISOString() !== info.releaseDate) {
+    throw new Error('Malformed Windows update feed or legacy fields.');
+  }
+  const files = provider.resolveFiles({ ...info, tag: version });
+  const selected = findFile(files, 'exe');
+  const base = 'https://github.com/' + expected.owner + '/' + expected.repo + '/releases/download/' + version + '/';
+  if (selected !== files[0] || selected.url.href !== base + names.installer
+      || selected.info.url !== names.installer || selected.info.blockMapSize != null
+      || selected.packageInfo != null || info.isAdminRightsRequired === true) {
+    throw new Error('The Windows updater did not select the ordinary full per-user NSIS installer.');
+  }
+  const [, sidecar] = await provider.getBlockMapFiles(selected.url, version, version);
+  if (sidecar.href !== base + names.blockmap) throw new Error('Unexpected Windows updater block map URL.');
+  // Use the same BLAKE2b-144 implementation pinned by app-builder-lib.
+  const { blake2b } = await import('@noble/hashes/blake2.js');
+  return {
+    info: selected.info,
+    blockChecksum: (chunk) => Buffer.from(blake2b(chunk, { dkLen: 18 })).toString('base64')
+  };
+}

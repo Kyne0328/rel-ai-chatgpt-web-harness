@@ -164,6 +164,7 @@ npm run electron:build:linux
 Build Windows release artifacts:
 
 ```powershell
+cargo +1.95.0 fetch --locked --manifest-path crates/relai-appimage-feed/Cargo.toml
 npm run electron:dist:windows
 ```
 

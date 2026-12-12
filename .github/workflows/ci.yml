@@ -137,7 +137,16 @@ jobs:
       - name: Verify Windows dashboard visual baseline
         run: npm run test:visual-regression
       - name: Build unpacked Windows application
+        if: github.ref != 'refs/heads/rust-port'
         run: npm run electron:build:windows
+      - name: Build the ordinary Windows installer and verify the Rust updater feed
+        if: github.ref == 'refs/heads/rust-port'
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npm run electron:dist:windows
+      - name: Check the promoted NSIS updater artifacts
+        if: github.ref == 'refs/heads/rust-port'
+        run: node scripts/verify-updater-artifacts.mjs --platform win32 --dir dist
       - name: Resolve current unpacked application
         id: unpacked
         shell: pwsh

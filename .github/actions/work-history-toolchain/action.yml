@@ -14,3 +14,7 @@ runs:
         cargo +1.95.0 fetch --locked --manifest-path crates/relai-work-history-wasm/Cargo.toml
         cargo +1.95.0 fetch --locked --manifest-path crates/relai-review-replay-wasm/Cargo.toml
         cargo +1.95.0 fetch --locked --manifest-path crates/relai-mcp/Cargo.toml
+    - name: Prepare the Windows updater feed producer
+      if: runner.os == 'Windows'
+      shell: bash
+      run: cargo +1.95.0 fetch --locked --manifest-path crates/relai-appimage-feed/Cargo.toml

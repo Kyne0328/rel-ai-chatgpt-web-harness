@@ -1,16 +1,19 @@
-//! Build the Linux updater feed from the final, immutable staging artifacts.
+//! Build the platform updater feed from the final, immutable staging artifacts.
 //! This build-time tool never modifies a package or contacts a provider.
+mod nsis;
+
 use base64::{Engine, engine::general_purpose::STANDARD};
 use flate2::bufread::DeflateDecoder;
 use semver::Version;
 use serde_json::Value;
 use sha2::{Digest, Sha512};
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::{
     env,
     error::Error,
-    fs::{self, File, Metadata, OpenOptions},
+    fs::{File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
 };
 use time::OffsetDateTime;
@@ -44,13 +47,18 @@ fn block_map_size(file: &mut File, size: u64) -> Result<u32> {
     if json.len() as u64 > MAX_JSON || decoder.total_in() != u64::from(length) {
         return Err("invalid embedded AppImage block map".into());
     }
-    let map: Value = serde_json::from_slice(&json)?;
+    verify_map(&json, body)?;
+    Ok(length)
+}
+
+fn verify_map(json: &[u8], body: u64) -> Result<()> {
+    let map: Value = serde_json::from_slice(json)?;
     let [entry] = map["files"]
         .as_array()
         .ok_or("missing block map files")?
         .as_slice()
     else {
-        return Err("expected a single AppImage block map entry".into());
+        return Err("expected a single updater block map entry".into());
     };
     let sizes = entry["sizes"].as_array().ok_or("missing block sizes")?;
     let checksums = entry["checksums"]
@@ -69,19 +77,73 @@ fn block_map_size(file: &mut File, size: u64) -> Result<u32> {
                 .is_some_and(|s| s.len() == 24 && STANDARD.decode(s).is_ok_and(|b| b.len() == 18))
         })
     {
-        return Err("block map does not describe the complete AppImage".into());
+        return Err("block map does not describe the complete artifact".into());
     }
-    Ok(length)
+    Ok(())
 }
 
-fn identity(meta: &Metadata) -> (u64, u64, u64, i64, i64) {
-    (
+#[cfg(unix)]
+fn open_input(path: &Path) -> Result<File> {
+    Ok(OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?)
+}
+
+#[cfg(windows)]
+fn open_input(path: &Path) -> Result<File> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+    };
+    // Hold each final artifact against replacement and modification while
+    // reading it, including during independent sidecar-map verification.
+    let file = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err("expected an ordinary non-reparse staging artifact".into());
+    }
+    Ok(file)
+}
+
+#[cfg(windows)]
+fn identity(file: &File) -> Result<(u32, u32, u32, u64, u64)> {
+    use std::os::windows::{fs::MetadataExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: file stays open throughout; info is an initialized OS record.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    if info.nNumberOfLinks != 1 {
+        return Err("expected a single-link staging artifact".into());
+    }
+    let meta = file.metadata()?;
+    Ok((
+        info.dwVolumeSerialNumber,
+        info.nFileIndexHigh,
+        info.nFileIndexLow,
+        meta.len(),
+        meta.last_write_time(),
+    ))
+}
+
+#[cfg(unix)]
+fn identity(file: &File) -> Result<(u64, u64, u64, i64, i64)> {
+    let meta = file.metadata()?;
+    Ok((
         meta.dev(),
         meta.ino(),
         meta.len(),
         meta.ctime(),
         meta.ctime_nsec(),
-    )
+    ))
 }
 
 struct Artifact {
@@ -94,27 +156,28 @@ struct Artifact {
 impl Artifact {
     fn inspect(dir: &Path, name: String) -> Result<Self> {
         let path = dir.join(&name);
-        let mut file = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(&path)?;
-        let before = file.metadata()?;
-        if !before.is_file() || before.len() == 0 {
-            return Err("expected a nonempty regular Linux artifact".into());
+        let mut file = open_input(&path)?;
+        let before = identity(&file)?;
+        let meta = file.metadata()?;
+        if !meta.is_file() || meta.len() == 0 {
+            return Err("expected a nonempty regular updater artifact".into());
         }
         let block_map = if name.ends_with(".AppImage") {
-            Some(block_map_size(&mut file, before.len())?)
+            Some(block_map_size(&mut file, meta.len())?)
         } else {
+            if name.ends_with(".exe") {
+                nsis::check(dir, &name, &mut file, meta.len())?;
+            }
             None
         };
         file.rewind()?;
         let mut digest = Sha512::new();
         let size = io::copy(&mut file, &mut digest)?;
-        if before.len() != size
-            || identity(&before) != identity(&file.metadata()?)
-            || identity(&before) != identity(&fs::symlink_metadata(path)?)
+        if meta.len() != size
+            || before != identity(&file)?
+            || before != identity(&open_input(&path)?)?
         {
-            return Err("Linux updater input changed while hashing".into());
+            return Err("updater input changed while hashing".into());
         }
         Ok(Self {
             name,
@@ -136,13 +199,22 @@ impl Artifact {
     }
 }
 
-fn generate(dir: &Path, version: &Version, include_deb: bool) -> Result<()> {
+enum Target {
+    Linux { include_deb: bool },
+    WindowsNsis,
+}
+
+fn generate(dir: &Path, version: &Version, target: &Target) -> Result<()> {
     let stem = format!("Rel.AI-MCP-{version}-linux-x64");
-    let image = Artifact::inspect(dir, format!("{stem}.AppImage"))?;
+    let (name, metadata) = match target {
+        Target::Linux { .. } => (format!("{stem}.AppImage"), "latest-linux.yml"),
+        Target::WindowsNsis => (format!("Rel.AI-MCP-Setup-{version}.exe"), "latest.yml"),
+    };
+    let image = Artifact::inspect(dir, name)?;
     let mut contents = format!("version: {version}\nfiles:\n{}", image.entry());
     // Only the combined local/stock-CI package still includes an Electron DEB.
     // The independent native DEB never enters the ordinary release feed.
-    if include_deb {
+    if matches!(target, Target::Linux { include_deb: true }) {
         contents.push_str(&Artifact::inspect(dir, format!("{stem}.deb"))?.entry());
     }
     let now = OffsetDateTime::now_utc();
@@ -160,7 +232,7 @@ fn generate(dir: &Path, version: &Version, include_deb: bool) -> Result<()> {
     ));
     // The caller promotes this private staging directory only on success.
     // A second producer (or stale metadata) must fail, not silently win.
-    let mut output = File::create_new(dir.join("latest-linux.yml"))?;
+    let mut output = File::create_new(dir.join(metadata))?;
     output.write_all(contents.as_bytes())?;
     output.sync_all()?;
     Ok(())
@@ -168,13 +240,26 @@ fn generate(dir: &Path, version: &Version, include_deb: bool) -> Result<()> {
 
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
-    let include_deb = match args.as_slice() {
-        [_, _] => false,
-        [_, _, flag] if flag == "--include-deb" => true,
-        _ => return Err("usage: relai-appimage-feed DIRECTORY VERSION [--include-deb]".into()),
+    let target = match args.as_slice() {
+        [_, _] => Target::Linux { include_deb: false },
+        [_, _, flag] if flag == "--include-deb" => Target::Linux { include_deb: true },
+        [_, _, flag] if flag == "--windows-nsis" => Target::WindowsNsis,
+        _ => {
+            return Err(
+                "usage: relai-appimage-feed DIRECTORY VERSION [--include-deb|--windows-nsis]"
+                    .into(),
+            );
+        }
     };
     let version = Version::parse(args[1].to_str().ok_or("invalid release version")?)?;
-    generate(Path::new(&args[0]), &version, include_deb)?;
-    println!("RELAI_LINUX_UPDATER_FEED=rust version={version} include-deb={include_deb}");
+    generate(Path::new(&args[0]), &version, &target)?;
+    match target {
+        Target::Linux { include_deb } => {
+            println!("RELAI_LINUX_UPDATER_FEED=rust version={version} include-deb={include_deb}")
+        }
+        Target::WindowsNsis => {
+            println!("RELAI_WINDOWS_UPDATER_FEED=rust version={version} nsis=true")
+        }
+    }
     Ok(())
 }

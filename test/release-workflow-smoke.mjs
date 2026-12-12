@@ -73,6 +73,7 @@ function copyFixture() {
     'scripts/validate-installed-release.mjs',
     'scripts/current-unpacked.mjs',
     'scripts/active-controller-guard.mjs',
+    '.github/actions/work-history-toolchain/action.yml',
     '.github/workflows/ci.yml',
     '.github/workflows/release.yml',
     '.github/workflows/rust-native-desktop-macos-package.yml',
@@ -302,6 +303,11 @@ function verifyPackageContracts() {
   assert.deepEqual(electronPackage.build.electronLanguages, ['en-US']);
   assert.deepEqual(electronPackage.build.win.target, ['nsis', 'portable']);
   assert.equal(electronPackage.build.win.icon, 'build/icon.png');
+  assert.equal(electronPackage.build.nsis.publish, null, 'only Rust may create the Windows updater feed');
+  assert.notEqual(electronPackage.build.nsis.differentialPackage, false, 'NSIS still produces the sibling differential map');
+  const windowsPackaging = packageSource.slice(packageSource.indexOf('async function packageWindowsRelease('), packageSource.indexOf('async function packageLinuxRelease('));
+  assert.match(windowsPackaging, /runNodeAsync\('NSIS artifact packaging'[\s\S]*runExecutable\('Rust Windows updater feed', 'cargo'[\s\S]*'--locked', '--offline'[\s\S]*'relai-appimage-feed'[\s\S]*nsisOutput, version, '--windows-nsis'[\s\S]*await verifyWindowsFeedConsumer\([\s\S]*collectArtifactFiles\(nsisOutput/,
+    'the ordinary Windows release must generate and verify latest.yml on the final setup and map before promotion');
   assert.equal(electronPackage.build.nsis.installerIcon, 'build/installer-icon.ico');
   assert.equal(electronPackage.build.nsis.include, 'build/installer.nsh');
   assert.ok(electronPackage.build.files.includes('update-install-marker.js'), 'packaged desktop builds must include the update-install launch guard');
@@ -361,6 +367,9 @@ function verifyPackageContracts() {
 }
 
 function verifyWorkflowContracts() {
+  const toolchain = fs.readFileSync(path.join(tmp, '.github', 'actions', 'work-history-toolchain', 'action.yml'), 'utf8');
+  assert.match(toolchain, /if: runner\.os == 'Windows'\s+shell: bash\s+run: cargo \+1\.95\.0 fetch --locked --manifest-path crates\/relai-appimage-feed\/Cargo\.toml/,
+    'the Windows host must warm the locked feed crate before offline packaging');
   const ciWorkflow = fs.readFileSync(path.join(tmp, '.github', 'workflows', 'ci.yml'), 'utf8');
   const workflow = fs.readFileSync(path.join(tmp, '.github', 'workflows', 'release.yml'), 'utf8');
   const candidateMacWorkflow = fs.readFileSync(path.join(tmp, '.github', 'workflows', 'rust-native-desktop-macos-package.yml'), 'utf8');
@@ -413,12 +422,16 @@ function verifyWorkflowContracts() {
   assert.match(windowsCi, /needs:\s+test/, 'Windows packaging must wait for the shared CI gate');
   assert.doesNotMatch(windowsCi, /npm run test:all/, 'Windows packaging must not rerun the cross-platform source suite');
   assert.ok(windowsPackageIndex >= 0, 'normal Windows CI must keep packaging after its platform checks');
+  assert.match(windowsCi, /if: github\.ref == 'refs\/heads\/rust-port'[\s\S]*npm run electron:dist:windows[\s\S]*node scripts\/verify-updater-artifacts\.mjs --platform win32 --dir dist[\s\S]*Resolve current unpacked application/,
+    'the rust-port Windows gate must prove the normal NSIS feed and retain its unpacked checks');
   assert.doesNotMatch(ciWorkflow, /benchmark:mutation-accounting:strict/,
     'CI must not enforce machine-dependent mutation accounting latency on shared runners');
   assert.doesNotMatch(workflow, /benchmark:mutation-accounting:strict/,
     'release builds must not enforce machine-dependent mutation accounting latency on shared runners');
   for (const [name, platformGate] of [['normal CI', windowsCi], ['release', windowsRelease]]) {
     assert.match(platformGate, /runs-on: windows-latest/);
+    assert.match(platformGate, /uses: \.\/\.github\/actions\/work-history-toolchain[\s\S]*npm run electron:dist:windows/,
+      name + ' must fetch the Rust feed dependencies before building the ordinary Windows installer');
     assert.match(platformGate, /pwsh -NoLogo -NoProfile -NonInteractive -File test\/windows-bookkeeping-ownership-runner\.ps1\s+if \(\$LASTEXITCODE -ne 0\) \{ exit \$LASTEXITCODE \}/,
       `${name} must execute the native Windows bookkeeping regression and propagate its failure`);
     assert.match(platformGate, /node test\/windows-process-job-native-unit\.mjs\s+if \(\$LASTEXITCODE -ne 0\) \{ exit \$LASTEXITCODE \}/,

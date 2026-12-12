@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { gunzipSync } from 'node:zlib';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -57,6 +58,53 @@ function verifyPlatformUpdaterArtifacts(options) {
   }
   if (platform === 'win32') requireFile(path.join(options.directory, names.blockmap), 'Updater blockmap');
   return { platform, referencedArtifacts: [reference.basename] };
+}
+
+// The Windows client selects a full NSIS installer, then requests the
+// adjacent gzip block map. Verify both against the bytes actually promoted.
+// No Settings action, update download or installer execution occurs here.
+export async function verifyWindowsFeedConsumer({ directory, resources, version, manifest }) {
+  const { resolveWindowsFeed } = await import('../electron/scripts/resolve-updater-feed.js');
+  const { createWindowsUpdaterConfig } = await import('./electron-updater-config.mjs');
+  const expected = createWindowsUpdaterConfig(manifest);
+  const names = releaseArtifactNames(version);
+  const { info, blockChecksum } = await resolveWindowsFeed({ directory, resources, version, names, expected });
+  verifyInstallerMap(directory, names, info, blockChecksum);
+}
+
+function verifyInstallerMap(directory, names, info, blockChecksum) {
+  const file = path.join(directory, names.installer);
+  const sidecar = path.join(directory, names.blockmap);
+  if (fs.statSync(sidecar).size > 4 * 1024 * 1024 || fs.statSync(file).size !== info.size) {
+    throw new Error('Unexpected Windows installer or map length.');
+  }
+  const map = JSON.parse(gunzipSync(fs.readFileSync(sidecar), { maxOutputLength: 16 * 1024 * 1024 }));
+  const part = map.files?.[0];
+  if (map.version !== '2' || map.files?.length !== 1 || part?.name !== 'file' || part.offset !== 0
+      || !Array.isArray(part.sizes) || !Array.isArray(part.checksums) || part.sizes.length !== part.checksums.length) {
+    throw new Error('Invalid Windows differential update map.');
+  }
+  const sha512 = crypto.createHash('sha512');
+  const buffer = Buffer.alloc(1024 * 1024);
+  const fd = fs.openSync(file, 'r');
+  let offset = 0;
+  try {
+    for (const [index, length] of part.sizes.entries()) {
+      if (!Number.isSafeInteger(length) || length < 1 || length > buffer.length || offset + length > info.size
+          || fs.readSync(fd, buffer, 0, length, offset) !== length) {
+        throw new Error('Invalid Windows differential update chunk.');
+      }
+      const chunk = buffer.subarray(0, length);
+      if (blockChecksum(chunk) !== part.checksums[index]) {
+        throw new Error('Windows differential block map does not describe the final installer.');
+      }
+      sha512.update(chunk);
+      offset += length;
+    }
+  } finally { fs.closeSync(fd); }
+  if (offset !== info.size || !constantTimeEqual(sha512.digest('base64'), info.sha512)) {
+    throw new Error('Windows updater installer size or SHA-512 mismatch.');
+  }
 }
 
 // Use the packaged client's locked parser, GitHub resolver and AppImage selection

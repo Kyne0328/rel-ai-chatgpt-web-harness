@@ -13,3 +13,6 @@ semver = "=1.0.28"
 serde_json = "=1.0.154"
 sha2 = "=0.10.9"
 time = "=0.3.55"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
