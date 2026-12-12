@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -7,6 +8,7 @@ import { BUNDLE_INVENTORY_NAME, RENDERER_REFERENCE, verifyBundleInventory } from
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const output = path.join(root, 'dist', 'sbom.cdx.json');
+const limit = 32 * 1024 * 1024;
 
 function nativeReleaseComponents(tunnelManifest, zoektManifest, windowsProcessJobManifest) {
   return [
@@ -100,27 +102,6 @@ function windowsProcessJobComponents(manifest) {
   ];
 }
 
-function appendNativeReleaseComponents(document, components) {
-  const byReference = new Map((document.components || []).map(component => [component['bom-ref'], component]));
-  for (const component of components) byReference.set(component['bom-ref'], component);
-  document.components = [...byReference.values()];
-
-  const dependencies = new Map((document.dependencies || []).map(dependency => [dependency.ref, {
-    ...dependency,
-    dependsOn: [...(dependency.dependsOn || [])]
-  }]));
-  for (const component of components) {
-    const parent = component.properties?.find(property => property.name === 'rel.ai.bundledIn')?.value
-      || document.metadata?.component?.['bom-ref'];
-    if (!parent) continue;
-    const dependency = dependencies.get(parent) || { ref: parent, dependsOn: [] };
-    dependency.dependsOn = [...new Set([...dependency.dependsOn, component['bom-ref']])];
-    dependencies.set(parent, dependency);
-  }
-  document.dependencies = [...dependencies.values()];
-  return document;
-}
-
 function platformArtifacts(platforms) {
   const results = [];
   for (const [platform, platformSpec] of Object.entries(platforms || {})) {
@@ -156,44 +137,6 @@ function normalizeManifestArch(value) {
   return arch || 'x64';
 }
 
-function mergeSbomGraph(document, addition, { rootReference } = {}) {
-  const rootComponent = addition.metadata?.component;
-  if (!rootComponent?.['bom-ref'] || !Array.isArray(addition.components) || !Array.isArray(addition.dependencies)) {
-    throw new Error('SBOM input is missing component or dependency evidence.');
-  }
-  const references = new Map();
-  const components = new Map((document.components || []).map(component => [component['bom-ref'], component]));
-  const all = [rootComponent, ...addition.components];
-  for (const component of all) {
-    const reference = component === rootComponent && rootReference
-      ? rootReference : component.purl || component['bom-ref'];
-    if (!reference || (component.purl && !component.version)) throw new Error('SBOM component lacks version-qualified identity.');
-    references.set(component['bom-ref'], reference);
-    if (reference !== document.metadata?.component?.['bom-ref']) components.set(reference, { ...component, 'bom-ref': reference });
-  }
-  document.components = [...components.values()];
-  const dependencies = new Map((document.dependencies || []).map(entry => [entry.ref, new Set(entry.dependsOn || [])]));
-  for (const entry of addition.dependencies) {
-    const ref = references.get(entry.ref);
-    if (!ref) throw new Error(`SBOM dependency owner is absent: ${entry.ref}`);
-    const targets = dependencies.get(ref) || new Set();
-    for (const target of entry.dependsOn || []) {
-      if (!references.has(target)) throw new Error(`SBOM dependency target is absent: ${target}`);
-      targets.add(references.get(target));
-    }
-    dependencies.set(ref, targets);
-  }
-  const parent = document.metadata?.component?.['bom-ref'];
-  const child = references.get(rootComponent['bom-ref']);
-  if (parent !== child) {
-    const targets = dependencies.get(parent) || new Set();
-    targets.add(child);
-    dependencies.set(parent, targets);
-  }
-  document.dependencies = [...dependencies].map(([ref, targets]) => ({ ref, dependsOn: [...targets].sort() }));
-  return document;
-}
-
 function assertShippedInventory(document, { rootLock, electronLock, bundleInventory, nativeComponents }) {
   const components = document.components || [];
   const byReference = new Map(components.map(component => [component['bom-ref'], component]));
@@ -219,7 +162,7 @@ function assertShippedInventory(document, { rootLock, electronLock, bundleInvent
 
 function npmRuntimeGraph(cwd) {
   const result = runNpm(['sbom', '--sbom-format', 'cyclonedx', '--omit', 'dev', '--package-lock-only', '--offline'], {
-    cwd, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024
+    cwd, encoding: 'utf8', maxBuffer: limit
   });
   if (result.error || result.signal || result.status !== 0) {
     throw new Error(`npm sbom failed: ${result.error?.message || result.stderr || result.signal || result.status}`);
@@ -227,7 +170,24 @@ function npmRuntimeGraph(cwd) {
   return JSON.parse(result.stdout);
 }
 
-function assembleShippedSbom() {
+// Inputs are the pinned npm graphs and verified inventory facts, never a
+// caller-selected command or output path. Rust owns the graph and its bytes.
+function composeShippedSbom({ root: rootGraph, desktop, renderer, native, electronVersion }) {
+  const input = Buffer.from(JSON.stringify({
+    root: rootGraph, desktop, renderer, rendererReference: RENDERER_REFERENCE, native, electronVersion
+  }));
+  if (input.length > limit) throw new Error('SBOM input exceeds 32 MiB.');
+  const result = spawnSync('cargo', [
+    '+1.95.0', 'run', '--quiet', '--release', '--locked', '--offline',
+    '--manifest-path', 'crates/relai-appimage-feed/Cargo.toml', '--', '--shipped-sbom'
+  ], { cwd: root, input, maxBuffer: limit, windowsHide: true });
+  if (result.error || result.signal || result.status !== 0) {
+    throw new Error(`Rust shipped SBOM assembly failed: ${result.error?.message || result.stderr?.toString().trim() || result.signal || result.status}`);
+  }
+  return { document: JSON.parse(result.stdout), bytes: result.stdout };
+}
+
+function verifiedShippedSbom() {
   const declaredVersion = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).packageManager.split('@').at(-1);
   const version = runNpm(['--version'], { cwd: root, encoding: 'utf8' });
   if (version.status !== 0 || version.stdout.trim() !== declaredVersion) {
@@ -238,42 +198,33 @@ function assembleShippedSbom() {
   const electronLock = readJson('electron/package-lock.json');
   const publicRoot = path.join(root, 'public');
   const bundleInventory = verifyBundleInventory(publicRoot, readJson(`public/${BUNDLE_INVENTORY_NAME}`));
-  const rootGraph = npmRuntimeGraph(root);
-  const document = { ...rootGraph, components: [], dependencies: [] };
-  const rootReference = rootGraph.metadata.component.purl || rootGraph.metadata.component['bom-ref'];
-  document.metadata = { ...rootGraph.metadata, component: { ...rootGraph.metadata.component, 'bom-ref': rootReference } };
-  mergeSbomGraph(document, rootGraph);
-  mergeSbomGraph(document, npmRuntimeGraph(path.join(root, 'electron')), { rootReference: 'rel.ai:desktop-package' });
-  mergeSbomGraph(document, {
-    metadata: { component: { type: 'application', name: 'Rel.AI dashboard renderer', 'bom-ref': RENDERER_REFERENCE } },
-    components: bundleInventory.components, dependencies: bundleInventory.dependencies
-  });
   const electronVersion = electronLock.packages?.['node_modules/electron']?.version;
   if (!electronVersion) throw new Error('Electron distribution version is unresolved.');
-  const electronReference = `pkg:generic/electron@${electronVersion}`;
-  const electronComponent = {
-    type: 'application', name: 'electron', version: electronVersion, purl: electronReference, 'bom-ref': electronReference,
-    licenses: [{ license: { id: 'MIT' } }],
-    externalReferences: [{ type: 'vcs', url: 'https://github.com/electron/electron' }],
-    properties: [{ name: 'rel.ai.shippedAs', value: 'Electron desktop runtime distribution' }]
-  };
   const nativeComponents = nativeReleaseComponents(
     readJson('vendor/tunnel-client/manifest.json'), readJson('vendor/zoekt/manifest.json'),
     readJson('src/windows-process-job-host.manifest.json')
   );
-  appendNativeReleaseComponents(document, [...nativeComponents, electronComponent]);
-  assertShippedInventory(document, { rootLock, electronLock, bundleInventory, nativeComponents });
-  return document;
+  const result = composeShippedSbom({
+    root: npmRuntimeGraph(root), desktop: npmRuntimeGraph(path.join(root, 'electron')),
+    renderer: bundleInventory, native: nativeComponents, electronVersion
+  });
+  assertShippedInventory(result.document, { rootLock, electronLock, bundleInventory, nativeComponents });
+  return result;
+}
+
+function assembleShippedSbom() {
+  return verifiedShippedSbom().document;
 }
 
 function generateSbom() {
-  const document = assembleShippedSbom();
+  const { document, bytes } = verifiedShippedSbom();
+  console.log(`RELAI_SHIPPED_SBOM=rust components=${document.components.length} dependencies=${document.dependencies.length}`);
   if (process.argv.includes('--check')) {
     console.log(`Verified shipped SBOM: ${document.components.length} components with desktop runtime, updater, renderer, and native inventory.`);
     return;
   }
   fs.mkdirSync(path.dirname(output), { recursive: true });
-  fs.writeFileSync(output, `${JSON.stringify(document, null, 2)}\n`);
+  fs.writeFileSync(output, bytes);
   console.log(`Generated ${path.relative(root, output)} with ${document.components.length} shipped components.`);
 }
 
@@ -284,4 +235,4 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   }
 }
 
-export { appendNativeReleaseComponents, assembleShippedSbom, assertShippedInventory, mergeSbomGraph, nativeReleaseComponents, normalizeManifestArch, platformArtifacts, zoektArtifacts };
+export { assembleShippedSbom, assertShippedInventory, composeShippedSbom, nativeReleaseComponents, normalizeManifestArch, platformArtifacts, zoektArtifacts };

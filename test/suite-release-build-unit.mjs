@@ -1079,7 +1079,7 @@ async function case_release_distribution_unit() {
     const { assertPromotableCandidate, platformReleaseArtifactNames, releaseArtifactNames } = __m7;
   
     const __m8 = await import("../scripts/generate-sbom.mjs");
-    const { appendNativeReleaseComponents, nativeReleaseComponents } = __m8;
+    const { composeShippedSbom, nativeReleaseComponents } = __m8;
   
     const __m9 = await import("../scripts/validate-installed-release.mjs");
     const { assertDisposableReleaseRunner, findPreviousReleaseAsset, parseStableVersion, verifyDownloadedAssetBytes } = __m9;
@@ -1119,21 +1119,36 @@ async function case_release_distribution_unit() {
   verifyNativeSbomCoverage();
   // The assembled graph must retain distinct versions and reconnect original
   // npm references to version-qualified identities across independent installs.
-  const { mergeSbomGraph, assertShippedInventory, assembleShippedSbom } = await import('../scripts/generate-sbom.mjs');
+  const { assertShippedInventory, assembleShippedSbom } = await import('../scripts/generate-sbom.mjs');
   const npmRoot = { type: 'application', name: 'fixture', version: '1.0.0', 'bom-ref': 'root' };
-  const merged = { metadata: { component: npmRoot }, components: [], dependencies: [] };
   const graph = (version, rootRef) => ({
     metadata: { component: { ...npmRoot, 'bom-ref': rootRef } },
     components: [{ name: 'shared', version, purl: `pkg:npm/shared@${version}`, 'bom-ref': 'local-shared' }],
     dependencies: [{ ref: rootRef, dependsOn: ['local-shared'] }, { ref: 'local-shared', dependsOn: [] }]
   });
-  mergeSbomGraph(merged, graph('1.0.0', 'root'));
-  mergeSbomGraph(merged, graph('2.0.0', 'desktop'), { rootReference: 'desktop' });
+  const graphs = {
+    root: graph('1.0.0', 'root'), desktop: graph('2.0.0', 'desktop'), renderer: { components: [], dependencies: [] },
+    native: [], electronVersion: '1.2.3'
+  };
+  const { document: merged, bytes } = composeShippedSbom(graphs);
+  assert.equal(bytes.toString(), JSON.stringify(merged, null, 2) + '\n');
+  assert.deepEqual(merged.components.map(row => row['bom-ref']), [
+    'pkg:npm/shared@1.0.0', 'rel.ai:desktop-package', 'pkg:npm/shared@2.0.0', 'rel.ai:dashboard-renderer', 'pkg:generic/electron@1.2.3'
+  ]);
+  assert.deepEqual(merged.dependencies.find(entry => entry.ref === 'root').dependsOn, [
+    'pkg:npm/shared@1.0.0', 'rel.ai:dashboard-renderer', 'rel.ai:desktop-package', 'pkg:generic/electron@1.2.3'
+  ]);
   assert.deepEqual(merged.components.filter(component => component.name === 'shared').map(component => component.version).sort(), ['1.0.0', '2.0.0']);
-  assert.ok(merged.dependencies.find(entry => entry.ref === 'desktop').dependsOn.includes('pkg:npm/shared@2.0.0'));
+  assert.ok(merged.dependencies.find(entry => entry.ref === 'rel.ai:desktop-package').dependsOn.includes('pkg:npm/shared@2.0.0'));
   const broken = graph('1.0.0', 'broken');
   broken.dependencies[0].dependsOn.push('not-in-inventory');
-  assert.throws(() => mergeSbomGraph(structuredClone(merged), broken), /dependency target is absent/);
+  assert.throws(() => composeShippedSbom({ ...graphs, desktop: broken }), /dependency target is absent/);
+  const badOwner = graph('2.0.0', 'desktop');
+  badOwner.dependencies[0].ref = 'missing';
+  assert.throws(() => composeShippedSbom({ ...graphs, desktop: badOwner }), /dependency owner is absent/);
+  const unversioned = graph('1.0.0', 'root');
+  delete unversioned.components[0].version;
+  assert.throws(() => composeShippedSbom({ ...graphs, root: unversioned }), /version-qualified identity/);
 
   const { BUNDLE_INVENTORY_NAME, dashboardBundleInventory, verifyBundleInventory } = await import('../scripts/dashboard-bundle-inventory.mjs');
   const bundleFixture = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-bundle-inventory-'));
@@ -1160,6 +1175,13 @@ async function case_release_distribution_unit() {
   } finally { fs.rmSync(bundleFixture, { recursive: true, force: true }); }
 
   const assembled = assembleShippedSbom();
+  const { spawnSync } = await import('node:child_process');
+  const noOwner = spawnSync(process.execPath, [path.join(root, 'scripts/generate-sbom.mjs'), '--check'], {
+    cwd: root, encoding: 'utf8', env: { ...process.env, PATH: path.join(root, 'missing-sbom-compiler') }, windowsHide: true
+  });
+  assert.equal(noOwner.error, undefined);
+  assert.equal(noOwner.status, 1);
+  assert.match(noOwner.stderr, /Rust shipped SBOM assembly failed: spawnSync cargo ENOENT/);
   const rootLock = JSON.parse(read('package-lock.json'));
   const electronLock = JSON.parse(read('electron/package-lock.json'));
   const bundleInventory = JSON.parse(read('public/dashboard-bundle-dependencies.json'));
@@ -1336,16 +1358,22 @@ async function case_release_distribution_unit() {
       'build tools and fallback framework references are not shipped runtime inventory');
 
     const npmComponent = { type: 'library', name: 'fixture-package', 'bom-ref': 'npm-fixture' };
-    const document = {
-      metadata: { component: { 'bom-ref': 'root-fixture' } },
-      components: [npmComponent],
-      dependencies: [{ ref: 'root-fixture', dependsOn: ['npm-fixture'] }, { ref: 'npm-fixture', dependsOn: [] }]
+    const fixture = {
+      root: {
+        metadata: { component: { 'bom-ref': 'root-fixture' } },
+        components: [npmComponent],
+        dependencies: [{ ref: 'root-fixture', dependsOn: ['npm-fixture'] }, { ref: 'npm-fixture', dependsOn: [] }]
+      },
+      desktop: { metadata: { component: { 'bom-ref': 'desktop' } }, components: [], dependencies: [] },
+      renderer: { components: [], dependencies: [] }, native: components, electronVersion: '1.2.3'
     };
-    appendNativeReleaseComponents(document, components);
-    const once = structuredClone(document);
-    appendNativeReleaseComponents(document, components);
-    assert.deepEqual(document, once, 'native inventory merging must be idempotent');
-    assert.equal(document.components[0], npmComponent, 'npm inventory must be preserved');
+    const { document } = composeShippedSbom(fixture);
+    const twice = composeShippedSbom({ ...fixture, native: [...components, ...components] });
+    assert.deepEqual(twice.document, document, 'native inventory merging must be idempotent');
+    assert.deepEqual(document.components[0], npmComponent, 'npm inventory must be preserved');
+    for (const component of components) {
+      assert.deepEqual(document.components.find(row => row['bom-ref'] === component['bom-ref']), component);
+    }
     assert.ok(document.dependencies.find(entry => entry.ref === 'root-fixture').dependsOn.includes(helper['bom-ref']));
     assert.deepEqual(document.dependencies.find(entry => entry.ref === helper['bom-ref']).dependsOn, [runtime['bom-ref']],
       'the dependency graph must identify the runtime embedded in the helper');

@@ -10,7 +10,7 @@ base64 = "=0.22.1"
 flate2 = { version = "=1.1.10", default-features = false, features = ["rust_backend"] }
 libc = "=0.2.191"
 semver = "=1.0.28"
-serde_json = "=1.0.154"
+serde_json = { version = "=1.0.154", features = ["preserve_order"] }
 sha2 = "=0.10.9"
 time = "=0.3.55"
 
