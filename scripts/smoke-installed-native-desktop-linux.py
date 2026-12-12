@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import select
 import secrets
 import socket
@@ -336,6 +337,75 @@ def process_identity(pid):
     return int(stat[1]), int(stat[19])
 
 
+READ_LOG_LIMIT = 1024 * 1024
+READ_TRACE_PREFIX = b"RELAI_DEB_READ_DISPATCH="
+READ_TRACE = re.compile(
+    rb"([1-9][0-9]{0,9}) (tools/call|resources/read) "
+    rb"([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\n"
+)
+
+
+def private_read_dispatches(log):
+    # Read once, after the real owner and its log reader have drained. A cap,
+    # malformed line, missing EOF or second stream cannot become a partial pass.
+    require(len(log) <= READ_LOG_LIMIT, "The installed desktop log exceeded its proof bound.")
+    frames = []
+    ended = False
+    for line in log.splitlines(keepends=True):
+        if READ_TRACE_PREFIX not in line:
+            continue
+        require(not ended and line.startswith(READ_TRACE_PREFIX),
+                "The installed Read observation stream was ambiguous.")
+        payload = line[len(READ_TRACE_PREFIX):]
+        if payload == b"end\n":
+            ended = True
+            continue
+        hit = READ_TRACE.fullmatch(payload)
+        require(hit and len(frames) < 7 and int(hit[1]) <= 2147483647,
+                "The installed Read dispatch frame was invalid.")
+        frames.append([int(hit[1]), hit[2].decode("ascii"), hit[3].decode("ascii")])
+    require(ended, "The installed Read observation stream did not drain.")
+    return frames
+
+
+def verify_read_dispatches(observations, frames, *, withheld):
+    # Each serialized call already witnessed one fstat/hash-verified child.
+    # Bind the host's independently validated private receipt to that exact
+    # process, not just to a total or an elapsed-time stderr slice.
+    probes = [13, 27, 14, 15, 16] + ([23] if withheld else []) + [32]
+    require([row[0] for row in observations] == probes
+            and isinstance(frames, list) and len(frames) == len(probes),
+            "The installed Read proof is missing a required request or private dispatch.")
+    pids, correlations = set(), set()
+    for (probe, method, pid), (child, emitted_method, correlation) in zip(observations, frames, strict=True):
+        require(pid == child and pid not in pids and correlation not in correlations
+                and emitted_method == method == ("resources/read" if probe == 16 else "tools/call"),
+                f"Read probe {probe} did not have a unique matching canonical dispatch.")
+        pids.add(pid)
+        correlations.add(correlation)
+    return probes
+
+
+def report_installed_read(observations, receipt, owner, archive, lifecycle):
+    probes = verify_read_dispatches(observations, receipt.get("read_frames"),
+                                   withheld=WITHHELD_OBSERVER_ORIGIN is not None)
+    pin, service_sha = owner
+    same_owner_file(CANONICAL_RELEASE_OWNER, pin, service_sha)
+    verifier = runpy.run_path(str(Path(__file__).with_name("verify-linux-native-deb-upgrade.py")))
+    archive_sha = verifier["verify_build_artifact"](archive)
+    # The Rust supervisor reduced each complete, exact-schema dispatch to
+    # its method and join keys. Those private keys never enter CI output.
+    dispatch = {"entrypoint": "installed-production-default", "method": observations[0][1],
+                "transport": "streamable-http", "routedBinding": "relai_read:default",
+                "handler": "rust", "implementationCrate": "relai-mcp", "usedLegacyFallback": False,
+                "serviceSha256": service_sha, "releaseArtifactSha256": archive_sha}
+    print("RELAI_INSTALLED_DEB_READ_DISPATCH=" + json.dumps({
+        "lifecycle": lifecycle, "verifiedProbes": probes, "productionDispatch": dispatch,
+    }, separators=(",", ":")), flush=True)
+    print(f"RELAI_INSTALLED_DEB_CANONICAL_READ=work read compose artifact-issue artifact-redeem sha256={service_sha}",
+          flush=True)
+
+
 def supervise_owned_desktop():
     require_disposable_ci()
     become_subreaper()
@@ -346,12 +416,16 @@ def supervise_owned_desktop():
         print(json.dumps({"pid": process.pid, "start_ticks": start_ticks}), flush=True)
         exit_code = process.wait(timeout=115)
         exited_at = time.monotonic()
+        reaped, drain_ms = drain_adopted_children(DRAIN_TIMEOUT_S)
         log.seek(0)
         owner_marker = b"[relai-desktop] pristine local setup committed by Rust"
-        bootstrap_count = log.read(64 * 1024).splitlines().count(owner_marker)
-    reaped, drain_ms = drain_adopted_children(DRAIN_TIMEOUT_S)
+        payload = log.read(READ_LOG_LIMIT + 1)
+        bootstrap_count = payload[:64 * 1024].splitlines().count(owner_marker)
+        frames = None
+        if RELEASE_INPUT and os.environ.get("REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH") == "1":
+            frames = private_read_dispatches(payload)
     print(json.dumps({"code": exit_code, "exited_at": exited_at, "reaped": reaped,
-                      "drain_ms": drain_ms, "rust_bootstraps": bootstrap_count},
+                      "drain_ms": drain_ms, "rust_bootstraps": bootstrap_count, "read_frames": frames},
                      sort_keys=True), flush=True)
 
 
@@ -474,7 +548,7 @@ def require_deb_read_selection(declared, observed):
     return declared
 
 
-def selected_deb_read_owner(home, archive_extract=None):
+def selected_deb_read_owner(home, archive_extract):
     if not RELEASE_INPUT:
         return None
     # Ask the actual installed selector, not the presence of a Rust file or an
@@ -483,9 +557,7 @@ def selected_deb_read_owner(home, archive_extract=None):
     module = SERVICE_ROOT / "src/mcp/installedRustActions.ts"
     # The existing release-input job has already independently opened the
     # archive here for its Config Doctor proof. Require its exact selector too.
-    inspected = archive_extract if archive_extract is not None else (
-        Path(os.environ["RUNNER_TEMP"]) / "relai-native-release-input-inspect"
-    )
+    inspected = archive_extract
     archive_module = inspected / module.relative_to("/")
     require(module.is_file() and not module.is_symlink() and module.stat().st_uid == 0
             and not module.stat().st_mode & 0o022 and archive_module.is_file()
@@ -623,6 +695,8 @@ def prove_selected_deb_read(node_pid, token, project, owner):
     artifact = bytes(range(256)) * 576
     (project / "read-proof.bin").write_bytes(artifact)
 
+    observations = []
+
     def call(request_id, method, params, *, canonical=False, admitted=True, refusal=None):
         payload = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": {**params, "_meta": meta}}
         require(process_identity(node_pid) == identity, "The desktop-owned service changed before the request.")
@@ -661,6 +735,8 @@ def prove_selected_deb_read(node_pid, token, project, owner):
         result = reply.get("result", {})
         require(isinstance(result, dict) and not result.get("isError"),
                 f"The selected installed {label} request {request_id} did not complete under normal profile rules.")
+        if canonical:
+            observations.append((request_id, method, next(iter(observed))[0]))
         return result
 
     def tool(name, arguments):
@@ -761,8 +837,7 @@ def prove_selected_deb_read(node_pid, token, project, owner):
                                "steps": [{**step, **progress}]},
             "The first Read did not persist exactly one authorized binding and inline plan update.")
     print("RELAI_INSTALLED_DEB_FIRST_WORK_READ=new-projectless-work explicit-workspace persisted-plan", flush=True)
-    print(f"RELAI_INSTALLED_DEB_CANONICAL_READ=work read compose artifact-issue artifact-redeem sha256={sha256}",
-          flush=True)
+    return observations
 
 
 def app_is_alive(pidfd):
@@ -1112,14 +1187,15 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("expected_sha256", help="sha256 of the pure production Rust executable")
     cli.add_argument("--release-input", action="store_true", help="verify the historical Debian package identity")
+    cli.add_argument("--archive", type=Path, help="exact DEB paired with --archive-extract")
     cli.add_argument("--archive-extract", type=Path, help="already verified release DEB extraction for comparison only")
     cli.add_argument("--withheld-read-proof", action="store_true", help="CI-only private-namespace owner-loss proof")
     cli.add_argument("--withheld-observer-origin", help=argparse.SUPPRESS)
     args = cli.parse_args()
     if (args.withheld_read_proof and not args.release_input) or (args.withheld_observer_origin and not args.withheld_read_proof):
         cli.error("withheld proof requires the explicit release-input observer")
-    if args.archive_extract is not None and not args.release_input:
-        cli.error("--archive-extract requires --release-input")
+    if (args.archive_extract is not None) != args.release_input or (args.archive is not None) != args.release_input:
+        cli.error("--archive-extract and --archive must be paired with --release-input")
     require_disposable_ci()
     if args.withheld_read_proof:
         if args.withheld_observer_origin is None:
@@ -1188,7 +1264,8 @@ def main():
                 require_service_port_closed()
                 with subprocess.Popen(
                     supervisor_command(),
-                    env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=None,
+                    env={**env, "REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH": "1"} if args.release_input else env,
+                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=None,
                     text=True, cwd=home,
                 ) as supervisor:
                     pidfd = None
@@ -1205,10 +1282,9 @@ def main():
                         wait_for_ui(pid, pidfd)
                         service_pid = prove_owned_http_service(pid, token)
                         read_owner = selected_deb_read_owner(home, args.archive_extract)
-                        require(read_owner is not None or WITHHELD_OBSERVER_ORIGIN is None,
-                                "Withheld proof requires the exact selected release DEB.")
-                        if read_owner is not None:
-                            prove_selected_deb_read(service_pid, token, project, read_owner)
+                        if args.release_input:
+                            require(read_owner is not None, "The ordinary DEB must select canonical Rust Read.")
+                            observations = prove_selected_deb_read(service_pid, token, project, read_owner)
                         prove_project_folder(pid, pidfd, project, folder_receipt)
                         restored = prove_duplicate_activation(pid, pidfd, env, home)
                         wait_for_ui(pid, pidfd)
@@ -1225,6 +1301,8 @@ def main():
                                 "A saved Debian launch unexpectedly ran the Rust bootstrap.")
                         require(not (config_dir / "connection.json").exists(),
                                 "The proof unexpectedly changed the saved connector profile.")
+                        if args.release_input:
+                            report_installed_read(observations, receipt, read_owner, args.archive, "fresh")
                         print("RELAI_INSTALLED_DEB_NATIVE_SERVICE_DRAIN=port-released", flush=True)
                         print("RELAI_INSTALLED_DEB_OWNED_DRAIN="
                               f"{receipt['drain_ms']}ms reaped={receipt['reaped']}")

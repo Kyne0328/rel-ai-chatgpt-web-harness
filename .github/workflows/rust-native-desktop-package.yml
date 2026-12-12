@@ -116,8 +116,8 @@ jobs:
           binary="$RUNNER_TEMP/relai-native-package-target/release/relai-desktop"
           mcp="$RUNNER_TEMP/relai-native-package-target/release/relai-mcp"
           release="$RUNNER_TEMP/relai-native-release-input.deb"
-          # Select only this branch candidate; ordinary release.yml is unchanged.
-          /usr/bin/python3 scripts/package-native-desktop-linux.py --release-input --installed-read-owner rust \
+          # Build exactly the ordinary release.yml role, without an owner override.
+          /usr/bin/python3 scripts/package-native-desktop-linux.py --release \
             "$binary" "$mcp" "$release"
           test "$(dpkg-deb -f "$release" Package)" = rel-ai-mcp-launcher
           test "$(dpkg-deb -f "$release" Version)" = \
@@ -224,7 +224,8 @@ jobs:
           fi
           GSETTINGS_BACKEND=memory dbus-run-session -- xvfb-run --auto-servernum \
             --server-args='-screen 0 1280x900x24 -nolisten tcp' \
-            /usr/bin/python3 scripts/smoke-installed-native-desktop-linux.py --release-input "${proof_args[@]}" "$NORMAL_BINARY_SHA"
+            /usr/bin/python3 scripts/smoke-installed-native-desktop-linux.py --release-input "${proof_args[@]}" \
+              --archive "$release" --archive-extract "$RUNNER_TEMP/relai-native-release-input-inspect" "$NORMAL_BINARY_SHA"
       - name: Observe Work on the exact installed MCP with a closed synthetic fixture
         run: |
           # The fixture generator requires a private direct child of /tmp.

@@ -3,6 +3,7 @@
 import base64
 import copy
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -88,11 +89,14 @@ class DebReadOwnership(unittest.TestCase):
 
         commands = package_commands(workflow)
         self.assertEqual(len(commands), 3)
-        selected = [command for command in commands if '--installed-read-owner' in command]
-        self.assertEqual(len(selected), 1)
-        self.assertIn('--release-input --installed-read-owner rust', selected[0])
-        self.assertTrue(selected[0].endswith('"$binary" "$mcp" "$release"'))
-        self.assertTrue(all('--installed-read-owner' not in command for command in commands[:2]))
+        shipping = package_commands((ROOT / '.github/workflows/release.yml').read_text())
+        self.assertEqual(len(shipping), 1)
+        self.assertIn('--release ', shipping[0])
+        self.assertNotIn('--installed-read-owner', workflow + shipping[0])
+        # Same normal producer and options; only the three input/output paths differ.
+        self.assertEqual(commands[2].split()[:-3], shipping[0].split()[:-3])
+        self.assertTrue(commands[2].endswith('"$binary" "$mcp" "$release"'))
+        self.assertTrue(all('--release' not in command for command in commands[:2]))
         self.assertIn("/usr/bin/python3 -B test/native-deb-read-ownership-unit.py", workflow)
         for dependency in ('src/**', 'scripts/packaged-read-sidecar.mjs',
                            'test/native-deb-read-ownership-unit.py'):
@@ -168,6 +172,7 @@ class DebReadOwnership(unittest.TestCase):
                 self.assertNotEqual(verify(), 0)
         fresh = workflow.split('name: Install and verify the exact native Debian release input', 1)[1]
         self.assertLess(fresh.index(checks[1]), fresh.index('sudo apt-get install'))
+        self.assertIn('--archive "$release" --archive-extract "$RUNNER_TEMP/relai-native-release-input-inspect"', fresh)
         self.assertIn('sudo apt-get install --yes --no-install-recommends "$release"', fresh)
         self.assertIn('RELEASE_INPUT_SHA256=%s', workflow)
 
@@ -206,6 +211,49 @@ class DebReadOwnership(unittest.TestCase):
             data = (self.stage / entry["path"]).read_bytes()
             self.assertEqual(len(data), entry["bytes"])
             self.assertEqual(hashlib.sha256(data).hexdigest(), entry["sha256"])
+
+    def test_release_archive_rejects_any_return_of_legacy_effects(self):
+        verify = PACKAGE["verify_released_read_payload"]
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
+        self.apply()
+        verify(self.stage)
+        for name in (*REMOVED, "src/bridge/legacyRead.runtime.js"):
+            file = self.stage / name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(b"retired payload")
+            with self.subTest(name=name), self.assertRaises(SystemExit):
+                verify(self.stage)
+            file.unlink()
+            if name == PROJECTION:
+                file.parent.rmdir()
+        for name, body in {MODULE: UNSELECTED, **self.original_effects}.items():
+            file = self.stage / name
+            old = file.read_bytes()
+            file.write_bytes(body)
+            with self.subTest(name=name), self.assertRaises(SystemExit):
+                verify(self.stage)
+            file.write_bytes(old)
+        verify(self.stage)
+
+    def test_normal_package_role_selects_read_without_an_override(self):
+        desktop = self.root / "desktop"
+        desktop.write_bytes(b"not an executable")
+        for options, selected in (([], None), (["--release"], "rust"), (["--release-input"], "rust")):
+            stage = mock.Mock(return_value={})
+            build = mock.Mock()
+            command = [str(PACKAGER), *options, str(desktop), str(self.binary), str(self.root / "fixture.deb")]
+            with self.subTest(options=options), mock.patch.object(sys, "argv", command), \
+                    mock.patch.dict(os.environ, SOURCE_DATE_EPOCH="1700000000"), \
+                    mock.patch.dict(PACKAGE["main"].__globals__, build_config_doctor=lambda _: desktop,
+                                    write_release_desktop=lambda *args: desktop,
+                                    stage_service_resources=stage, _build_package=build):
+                PACKAGE["main"]()
+            stage.assert_called_once()
+            build.assert_called_once()
+            self.assertEqual(stage.call_args.kwargs["installed_read_owner"], selected)
+            self.assertEqual(build.call_args.kwargs["contract"]["release"], selected == "rust")
+            self.assertEqual(stage.call_args.kwargs["canonical_receipt"] is not None, selected == "rust")
 
     def test_legacy_removal_is_preflighted_before_any_change(self):
         originals = {name: (self.stage / name).read_bytes() for name in (*EFFECT_PATHS, *REMOVED, MODULE)}
@@ -421,13 +469,74 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.assertIn(self.resource_root + "/" + MODULE, files)
         self.assertIn(self.resource_root + "/relai-service-runtime.json", files)
 
-    def test_cli_requires_release_role_before_inspecting_inputs(self):
+    def test_cli_rejects_obsolete_candidate_owner_override(self):
         result = subprocess.run([sys.executable, "-B", str(PACKAGER), "--installed-read-owner", "rust",
                                  "absent-desktop", "absent-mcp", str(self.root / "absent.deb")],
                                 capture_output=True, text=True, check=False)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("requires --release or --release-input", result.stderr)
+        self.assertIn("unrecognized arguments: --installed-read-owner", result.stderr)
         self.assertFalse((self.root / "absent.deb").exists())
+
+
+class DebReadDispatch(unittest.TestCase):
+    def setUp(self):
+        self.requests = [(request, "resources/read" if request == 16 else "tools/call", 50000 + request)
+                         for request in (13, 27, 14, 15, 16, 23, 32)]
+        self.lines = [f"RELAI_DEB_READ_DISPATCH={pid} {method} 00000000-0000-4000-8000-{request:012d}\n".encode()
+                      for request, method, pid in self.requests]
+        self.end = b"RELAI_DEB_READ_DISPATCH=end\n"
+
+    def test_ordered_unique_verified_read_children_and_eof(self):
+        for withheld in (True, False):
+            rows = [row for row in self.requests if row[0] != 23 or withheld]
+            lines = [line for row, line in zip(self.requests, self.lines, strict=True) if row[0] != 23 or withheld]
+            frames = SMOKE["private_read_dispatches"](b"private ignored log\n" + b"".join(lines) + self.end)
+            self.assertEqual(SMOKE["verify_read_dispatches"](rows, frames, withheld=withheld),
+                             [row[0] for row in rows])
+
+    def test_missing_duplicate_wrong_child_method_and_extra_frame_fail(self):
+        frames = SMOKE["private_read_dispatches"](b"".join(self.lines) + self.end)
+        bad = ([], frames[1:], frames + frames[:1], frames[::-1])
+        for rows in bad:
+            with self.assertRaises(RuntimeError):
+                SMOKE["verify_read_dispatches"](self.requests, rows, withheld=True)
+        for field, replacement in ((0, 99999), (0, frames[0][0]), (1, "resources/read"), (2, frames[0][2])):
+            altered = copy.deepcopy(frames)
+            altered[1][field] = replacement
+            with self.assertRaises(RuntimeError):
+                SMOKE["verify_read_dispatches"](self.requests, altered, withheld=True)
+        for bad in (b"", self.end[:-1], self.end * 2, self.end + self.lines[0], b"x" + self.lines[0] + self.end,
+                    self.lines[0] * 8 + self.end, self.lines[0].replace(b"tools/call", b"tools/list") + self.end,
+                    b"RELAI_DEB_READ_DISPATCH=invalid\n" + self.end,
+                    b"x" * SMOKE["READ_LOG_LIMIT"] + b"\n" + self.end):
+            with self.assertRaises(RuntimeError):
+                SMOKE["private_read_dispatches"](bad)
+
+    def test_sanitized_proof_binds_independent_hashes_and_no_private_join_keys(self):
+        report = SMOKE["report_installed_read"]
+        frames = SMOKE["private_read_dispatches"](b"".join(self.lines) + self.end)
+        service_hash = "1" * 64
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(report.__globals__,
+                WITHHELD_OBSERVER_ORIGIN="private-namespace", same_owner_file=mock.Mock()):
+            archive = Path(tmp) / "fixture.deb"
+            archive.write_bytes(b"inert fixture")
+            expected = hashlib.sha256(archive.read_bytes()).hexdigest()
+            archive.with_suffix(".deb.sha256").write_text(f"{expected}  {archive.name}\n")
+            output = io.StringIO()
+            with mock.patch.object(sys, "stdout", output):
+                report(self.requests, {"read_frames": frames}, (None, service_hash), archive, "upgrade")
+            sanitized = output.getvalue()
+            self.assertNotIn("childPid", sanitized)
+            self.assertNotIn("correlation", sanitized)
+            self.assertNotIn(frames[0][2], sanitized)
+            dispatch = json.loads(sanitized.splitlines()[0].split("=", 1)[1])["productionDispatch"]
+            self.assertEqual(dispatch["releaseArtifactSha256"], expected)
+            self.assertEqual(dispatch["serviceSha256"], service_hash)
+            self.assertFalse(dispatch["usedLegacyFallback"])
+            self.assertEqual(dispatch["routedBinding"], "relai_read:default")
+            archive.write_bytes(b"changed")
+            with self.assertRaises(RuntimeError):
+                report(self.requests, {"read_frames": frames}, (None, service_hash), archive, "upgrade")
 
 
 class RetainedDebRead(unittest.TestCase):

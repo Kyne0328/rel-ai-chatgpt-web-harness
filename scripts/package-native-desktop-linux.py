@@ -159,8 +159,25 @@ def selected_read_effects():
     return replacements
 
 
+READ_BRIDGES = ("src/bridge/readCursor.js", "src/bridge/readSelection.js")
+READ_PROJECTION = "bin/relai-native/read-selection/project.wasm"
+READ_MODULE = "src/mcp/installedReadOwnership.js"
+DEB_READ = b"export const INSTALLED_READ_OWNER = 'linux-x64-deb-rust';\n"
+
+
+def verify_released_read_payload(resources):
+    """Reopen the extracted archive, not the sources used to stage it."""
+    retired = (*READ_BRIDGES, "src/bridge/legacyRead.runtime.js", Path(READ_PROJECTION).parent.as_posix())
+    require(not any(os.path.lexists(resources / item) for item in retired),
+            "The release archive still includes a retired Node Read payload.")
+    for name, expected in {READ_MODULE: DEB_READ, **selected_read_effects()}.items():
+        path = resources / name
+        require(path.is_file() and not path.is_symlink() and path.read_bytes() == expected,
+                "The release archive did not contain only the selected Rust Read owner and exact tripwires.")
+
+
 def declare_installed_read_owner(directory, resource_root, owner, binary=None, receipt=None):
-    """Select only this explicit release-DEB input; preserve all other roles."""
+    """Select the ordinary release DEB; preserve all unrelated package roles."""
     if owner is None:
         return
     require(owner == "rust" and resource_root == release_contract()["resource_root"],
@@ -176,10 +193,8 @@ def declare_installed_read_owner(directory, resource_root, owner, binary=None, r
                 "size": binary.stat().st_size,
             }, "Selected Read canonical executable does not match its custody seal.")
     root = Path(directory).resolve(strict=True)
-    relative = "src/mcp/installedReadOwnership.js"
-    module = root / relative
+    module = root / READ_MODULE
     expected = b"export const INSTALLED_READ_OWNER = 'unselected';\n"
-    selected = b"export const INSTALLED_READ_OWNER = 'linux-x64-deb-rust';\n"
     require(module.is_file() and not module.is_symlink() and module.resolve(strict=True) == module
             and module.read_bytes() == expected,
             "The staged Read ownership declaration must be regular and unselected.")
@@ -196,9 +211,8 @@ def declare_installed_read_owner(directory, resource_root, owner, binary=None, r
     # The retired Node owner was the only consumer of these two modules
     # and their WASM projection. Omit all three in the selected DEB only;
     # other release roles still stage the ordinary, unmodified sources.
-    projection = "bin/relai-native/read-selection/project.wasm"
-    removals = ("src/bridge/readCursor.js", "src/bridge/readSelection.js", projection)
-    replacements = {relative: selected, **selected_read_effects(), **dict.fromkeys(removals)}
+    removals = (*READ_BRIDGES, READ_PROJECTION)
+    replacements = {READ_MODULE: DEB_READ, **selected_read_effects(), **dict.fromkeys(removals)}
     changes = []
     for relative, data in replacements.items():
         file = root / relative
@@ -206,7 +220,7 @@ def declare_installed_read_owner(directory, resource_root, owner, binary=None, r
                 and not file.stat().st_mode & 0o111,
                 "Selected Read requires regular nonexecutable staged owner modules.")
         before = file.read_bytes()
-        if relative == projection:
+        if relative == READ_PROJECTION:
             # Unlike the checked-in JS, this input is generated at build time.
             require(before.startswith(b"\0asm\1\0\0\0")
                     and list(file.parent.iterdir()) == [file],
@@ -231,7 +245,7 @@ def declare_installed_read_owner(directory, resource_root, owner, binary=None, r
         else:
             file.write_bytes(data)
             entry.update(bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
-    (root / projection).parent.rmdir()
+    (root / READ_PROJECTION).parent.rmdir()
     runtime_path.write_text(json.dumps(runtime, indent=2) + "\n", encoding="utf-8")
 
 
@@ -368,14 +382,10 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--release", "--release-input", action="store_true",
                      help="build the native DEB with the published package and launcher identity")
-    cli.add_argument("--installed-read-owner", choices=("rust",),
-                     help="explicitly select Rust Read only in a release/release-input DEB")
     cli.add_argument("binary", type=Path, help="optimized executable built without desktop-smoke")
     cli.add_argument("mcp", type=Path, help="optimized canonical relai-mcp executable")
     cli.add_argument("output", type=Path, help="new .deb filename in an existing output directory")
     args = cli.parse_args()
-    require(args.installed_read_owner is None or args.release,
-            "--installed-read-owner requires --release or --release-input.")
     require(args.binary.is_file() and not args.binary.is_symlink(), "Supply the real Rust binary.")
     require(args.mcp.is_file() and not args.mcp.is_symlink() and args.mcp.name == "relai-mcp"
             and not args.mcp.samefile(args.binary), "Supply the separate canonical Rust MCP executable.")
@@ -417,7 +427,7 @@ def main():
             canonical_receipt = canonical_action_receipt(build_root, args.mcp)
             sources[owner_receipt] = canonical_receipt
         resource_sources = stage_service_resources(service_tmp, contract["resource_root"],
-            installed_read_owner=args.installed_read_owner, canonical_binary=args.mcp,
+            installed_read_owner="rust" if contract["release"] else None, canonical_binary=args.mcp,
             canonical_receipt=canonical_receipt)
         sources.update(resource_sources)
         _build_package(args, version, sources, epoch=epoch, contract=contract)
@@ -491,11 +501,15 @@ def _build_package(args, version, sources, *, epoch, contract):
             require(sha256(file) == sha256(source), f"Archive changed {relative}.")
             require(stat.S_IMODE(file.stat().st_mode) == (0o755 if relative in executables else 0o644),
                     f"Wrong package permissions: {relative}.")
+        if contract["release"]:
+            verify_released_read_payload(extracted / contract["resource_root"])
         os.link(candidate, args.output)  # atomic and never replaces an existing artifact
     print(f"SHA256 {sha256(args.binary)}  ./{contract['binary']}")
     print(f"SHA256 {sha256(args.mcp)}  ./{contract['mcp_binary']}")
     if contract["release"]:
         print(f"SHA256 {sha256(sources[DOCTOR_COMMAND])}  ./{DOCTOR_COMMAND}")
+        print("RELAI_NATIVE_DEB_READ_PAYLOAD=rust-default no-node-read-effects no-read-selection "
+              f"artifact_sha256={sha256(args.output)}")
     print(f"SHA256 {sha256(args.output)}  {args.output.name}")
     print(f"Verified native-only payload, pinned service resources, and explicit system dependencies: {depends}")
 

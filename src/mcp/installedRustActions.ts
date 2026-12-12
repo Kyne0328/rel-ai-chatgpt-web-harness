@@ -157,7 +157,7 @@ async function invokeInstalledAction(
       executionName:request.tool === 'relai_changes' ? OP.CHANGES_REPLAY : request.tool === 'relai_read' ? OP.READ : request.tool,
       context, started, deadlineAtMs
     }) : null;
-    const witnessed: { receipt: NativeReadDispatch | null } = { receipt:null };
+    const witnessed: { receipt: NativeReadDispatch | null; childPid?: number } = { receipt:null };
     const reply = await new Promise<Record<string, unknown>>((resolve, reject) => {
       // Execute the descriptor verified at startup and hashed for this
       // invocation. There is no PATH lookup, shell, or fallback child.
@@ -352,6 +352,8 @@ async function invokeInstalledAction(
           if (!traceDispatch || witnessed.receipt || Object.keys(value).length !== 3 || sizeOfFrame > 512
             || (lifecycle && !running)) throw refusal();
           witnessed.receipt = readDispatchReceipt(value.dispatchReceipt, request, role);
+          if (INSTALLED_READ_OWNER === 'linux-x64-deb-rust' && process.env.REL_AI_MCP_PARENT_CONTROL === '1'
+            && role === 'authenticated-http' && child.pid !== undefined) witnessed.childPid = child.pid;
           return;
         }
         final = value;
@@ -404,7 +406,10 @@ async function invokeInstalledAction(
       // request data or hashes asserted by the child or its environment.
       const productionDispatch = { entrypoint:'installed-production-default', ...witnessed.receipt,
         handler:'rust', implementationCrate:'relai-mcp', usedLegacyFallback:false, correlation:requestId };
-      try { writeSync(2, 'REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH=' + JSON.stringify({ productionDispatch }) + '\n'); }
+      // Only an observed desktop child needs a join key. The host supplies
+      // it from the actual spawn, never from the wire or the child receipt.
+      const evidence = { productionDispatch, childPid:witnessed.childPid };
+      try { writeSync(2, 'REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH=' + JSON.stringify(evidence) + '\n'); }
       catch { /* The gate can report missing evidence; the user's result is unchanged. */ }
     }
     return reply;

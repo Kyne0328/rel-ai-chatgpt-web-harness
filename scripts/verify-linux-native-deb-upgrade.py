@@ -283,7 +283,9 @@ def verify_build_artifact(native_deb):
         and Path(fields[1]).name == native_deb.name,
         "The downloaded native DEB hash receipt is malformed",
     )
-    require(fields[0] == sha256(native_deb), "The downloaded native DEB failed its build hash receipt")
+    measured = sha256(native_deb)
+    require(fields[0] == measured, "The downloaded native DEB failed its build hash receipt")
+    return measured
 
 
 def verify_installed_payload(manifest):
@@ -432,7 +434,7 @@ def run_installed_smoke(home, state, expected_version):
     require(sha256(NATIVE_MCP) == service_sha, "Installed native service changed during smoke")
 
 
-def run_saved_profile_desktop_smoke(home, state, before_profile, *, smoke, project, native_extract,
+def run_saved_profile_desktop_smoke(home, state, before_profile, *, smoke, project, native_extract, native_deb,
                                     withheld_origin=None):
     """Open the installed release executable with the profile saved before apt."""
     smoke["use_release_input_layout"]()
@@ -497,7 +499,7 @@ def run_saved_profile_desktop_smoke(home, state, before_profile, *, smoke, proje
         smoke["require_service_port_closed"]()
         supervisor = subprocess.Popen(
             smoke["supervisor_command"](),
-            env=env,
+            env={**env, "REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH": "1"},
             cwd=home,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
@@ -532,12 +534,9 @@ def run_saved_profile_desktop_smoke(home, state, before_profile, *, smoke, proje
                 time.sleep(0.25)
 
         owner = smoke["selected_deb_read_owner"](home, native_extract)
-        require(owner is not None or withheld_origin is None,
-                "Withheld proof requires the exact selected release DEB")
-        if owner is not None:
-            # Assert the ordinary route only. This does not create or edit a
-            # readiness marker or prove that any pre-upgrade Work ID migrated.
-            smoke["prove_selected_deb_read"](node_pid, token, project, owner)
+        require(owner is not None, "The ordinary DEB must select canonical Rust Read.")
+        # New post-adoption Work only. Never reseal a pre-upgrade Work ID.
+        observations = smoke["prove_selected_deb_read"](node_pid, token, project, owner)
 
         deadline = time.monotonic() + 10
         while True:
@@ -564,6 +563,7 @@ def run_saved_profile_desktop_smoke(home, state, before_profile, *, smoke, proje
         )
         smoke["require_service_port_closed"]()
         require_profile_unchanged(state, before_profile, "Installed native GUI and local service")
+        smoke["report_installed_read"](observations, receipt, owner, native_deb, "upgrade")
     finally:
         if pidfd is not None:
             os.close(pidfd)
@@ -601,7 +601,7 @@ def prove_fresh_deb(native_deb, manifest, version, work, *, withheld_origin=None
     proof_options = (["--withheld-read-proof", "--withheld-observer-origin", withheld_origin]
                      if withheld_origin is not None else [])
     print(command(sys.executable, INSTALLED_DESKTOP_SMOKE, "--release-input", *proof_options,
-                  "--archive-extract", work / "native",
+                  "--archive-extract", work / "native", "--archive", native_deb,
                   manifest[NATIVE_DESKTOP.relative_to("/").as_posix()][0],
                   env={"HOME": str(work), "TMPDIR": str(work)}, timeout=300), end="", flush=True)
     home, state, before_profile = seed_profile(work)
@@ -640,7 +640,8 @@ def prove_deb_upgrade(native_deb, manifest, version, work, *, withheld_origin=No
     verify_installed_native(manifest, version)
     require_profile_unchanged(state, before_profile, "Same-package apt upgrade")
     run_saved_profile_desktop_smoke(home, state, before_profile, smoke=smoke,
-                                    project=project, native_extract=work / "native", withheld_origin=withheld_origin)
+                                    project=project, native_extract=work / "native", native_deb=native_deb,
+                                    withheld_origin=withheld_origin)
     run_installed_smoke(home, state, version)
     require_profile_unchanged(state, before_profile, "Installed native stdio smoke")
     print(f"RELAI_LINUX_DEB_IN_PLACE_UPGRADE=stock-{STOCK_VERSION}-electron-to-native-"

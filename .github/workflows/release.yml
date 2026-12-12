@@ -396,6 +396,7 @@ jobs:
           set -euo pipefail
           node scripts/ensure-package-manager.mjs
           npm ci --ignore-scripts --no-audit --no-fund
+          /usr/bin/python3 -B test/native-deb-read-ownership-unit.py
           npm_config_build_from_source=true npm rebuild node-pty --no-audit --no-fund
           npm run build:frontend
           node scripts/prepare-native-dashboard.mjs
@@ -416,6 +417,7 @@ jobs:
           deb="$(node scripts/release-artifacts.mjs --artifact linuxDeb --version "$VERSION")"
           target="$RUNNER_TEMP/relai-native-deb-target/release"
           mkdir -p dist
+          # Published package role: canonical Rust Read, no owner override.
           /usr/bin/python3 scripts/package-native-desktop-linux.py --release \
             "$target/relai-desktop" "$target/relai-mcp" "$deb"
           test "$(dpkg-deb --field "$deb" Version)" = "$VERSION"
@@ -629,6 +631,8 @@ jobs:
           GSETTINGS_BACKEND=memory dbus-run-session -- xvfb-run --auto-servernum \
             --server-args='-screen 0 1280x900x24 -nolisten tcp' \
             /usr/bin/python3 scripts/verify-linux-native-deb-upgrade.py "${mode[@]}" "$deb"
+          # Both installed lifecycle proofs must finish on the original archive.
+          test "$(sha256sum "$deb" | cut -d ' ' -f1)" = "$DEB_SHA256"
 
   publish:
     name: Publish combined release

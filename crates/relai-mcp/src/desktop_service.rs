@@ -220,11 +220,18 @@ impl ServiceSupervisor {
         if let Some(port) = options.port {
             launch.args(["--port", &port.to_string()]);
         }
+        // Observation only: it cannot select an owner or change the public
+        // protocol. Never forward an arbitrary environment value or log.
+        let observe_read = cfg!(target_os = "linux")
+            && command.entry
+                == Path::new("/usr/libexec/rel-ai-mcp-launcher/resources/bin/rel-ai-mcp-http.js")
+            && std::env::var(DISPATCH_FLAG).as_deref() == Ok("1");
         let mut child = launch
             .arg("--no-profile-write")
             .current_dir(&command.cwd)
             .env_clear()
             .envs(allowlisted_environment())
+            .envs(observe_read.then_some((DISPATCH_FLAG, "1")))
             // Credentials remain in the owner-controlled state file; neither
             // token nor auth-bypass state is ever placed on argv.
             .env("REL_AI_MCP_CONFIG", config_path)
@@ -245,7 +252,7 @@ impl ServiceSupervisor {
         };
         let stderr_reader = thread::Builder::new()
             .name("relai-http-service-log".into())
-            .spawn(move || read_ready_receipt(stderr, ready_tx))
+            .spawn(move || read_ready_receipt(stderr, ready_tx, observe_read.then(io::stderr)))
             .map_err(|_| {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -428,13 +435,116 @@ impl Drop for ServiceSupervisor {
     }
 }
 
-fn read_ready_receipt(stderr: impl io::Read, ready: mpsc::Sender<Option<u16>>) {
+const DISPATCH_FLAG: &str = "REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH";
+const DISPATCH_LINE: &[u8] = b"REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH=";
+const OBSERVED_READ: &str = "RELAI_DEB_READ_DISPATCH=";
+
+// Exactly the existing Node host's successful public Read receipt plus the
+// direct child PID. Never forward arbitrary child stderr, even on parse errors.
+fn deb_read_observation(frame: &[u8]) -> Option<String> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Trace<'a> {
+        child_pid: i32,
+        #[serde(borrow)]
+        production_dispatch: Dispatch<'a>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Dispatch<'a> {
+        entrypoint: &'a str,
+        handler: &'a str,
+        implementation_crate: &'a str,
+        used_legacy_fallback: bool,
+        routed_binding: &'a str,
+        transport: &'a str,
+        method: &'a str,
+        correlation: &'a str,
+    }
+    if frame.len() > 512 {
+        return None;
+    }
+    let trace: Trace<'_> = serde_json::from_slice(frame.strip_suffix(b"\n")?).ok()?;
+    let d = trace.production_dispatch;
+    if trace.child_pid <= 0
+        || d.entrypoint != "installed-production-default"
+        || d.handler != "rust"
+        || d.implementation_crate != "relai-mcp"
+        || d.used_legacy_fallback
+        || d.routed_binding != "relai_read:default"
+        || d.transport != "streamable-http"
+        || !matches!(d.method, "tools/call" | "resources/read")
+        || !crate::installed_action_protocol::uuid(d.correlation)
+        || d.correlation.as_bytes()[14] != b'4'
+        || !matches!(d.correlation.as_bytes()[19], b'8' | b'9' | b'a' | b'b')
+    {
+        return None;
+    }
+    Some(format!(
+        "{} {} {}",
+        trace.child_pid, d.method, d.correlation
+    ))
+}
+
+fn read_ready_receipt(
+    stderr: impl io::Read,
+    ready: mpsc::Sender<Option<u16>>,
+    mut observer: Option<impl Write>,
+) {
     let mut receipt_sent = false;
-    for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+    let mut reader = BufReader::new(stderr);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        // Keep the ordinary supervisor unchanged. In observation mode even
+        // a malformed line cannot grow the receipt accumulator without bound.
+        const MAX_OBSERVED_LINE: u64 = 16 * 1024;
+        let read = if observer.is_some() {
+            (&mut reader)
+                .take(MAX_OBSERVED_LINE)
+                .read_until(b'\n', &mut line)
+        } else {
+            reader.read_until(b'\n', &mut line)
+        };
+        match read {
+            Ok(0) => {
+                if let Some(sink) = &mut observer {
+                    let _ = writeln!(sink, "{OBSERVED_READ}end");
+                }
+                break;
+            }
+            Err(_) => break, // No end marker: incomplete evidence cannot pass.
+            Ok(_) => {}
+        }
+        if let Some(sink) = &mut observer {
+            if line.len() as u64 == MAX_OBSERVED_LINE && !line.ends_with(b"\n") {
+                let _ = writeln!(sink, "{OBSERVED_READ}invalid");
+                if reader.skip_until(b'\n').is_err() {
+                    break;
+                }
+                continue;
+            }
+            if let Some(frame) = line.strip_prefix(DISPATCH_LINE) {
+                let observation = if receipt_sent {
+                    deb_read_observation(frame)
+                } else {
+                    None
+                };
+                let _ = writeln!(
+                    sink,
+                    "{OBSERVED_READ}{}",
+                    observation.as_deref().unwrap_or("invalid")
+                );
+                continue;
+            }
+        }
         if receipt_sent {
             continue;
         }
-        let Some(port) = parse_ready_receipt(&line) else {
+        let Some(port) = std::str::from_utf8(&line)
+            .ok()
+            .and_then(parse_ready_receipt)
+        else {
             continue;
         };
         receipt_sent = true;
@@ -696,6 +806,63 @@ fn read_saved_auth(state_dir: &Path) -> Result<String, String> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn read_trace_is_opt_in_strict_and_drained_through_eof() {
+        let id = "d3151e7a-b506-45f1-bf9c-5c6b8f28dc73";
+        let frame = serde_json::json!({"childPid": 314, "productionDispatch": {
+            "entrypoint": "installed-production-default", "method": "tools/call",
+            "handler": "rust", "implementationCrate": "relai-mcp",
+            "routedBinding": "relai_read:default", "transport": "streamable-http",
+            "usedLegacyFallback": false, "correlation": id
+        }});
+        let line = format!("{DISPATCH_FLAG}={frame}\n");
+        let ready = format!("{READY_PREFIX}127.0.0.1:3333\n");
+        let input = [
+            ready.as_bytes(),
+            line.as_bytes(),
+            b"\xff ignored\n",
+            line.as_bytes(),
+        ]
+        .concat();
+        let sample = |data: &[u8], enabled: bool| {
+            let (tx, rx) = mpsc::channel();
+            let mut bytes = Vec::new();
+            read_ready_receipt(data, tx, enabled.then_some(&mut bytes));
+            assert_eq!(rx.recv().unwrap(), Some(3333));
+            String::from_utf8(bytes).unwrap()
+        };
+        assert_eq!(sample(&input, false), "");
+        let row = format!("{OBSERVED_READ}314 tools/call {id}\n");
+        assert_eq!(
+            sample(&input, true),
+            format!("{row}{row}{OBSERVED_READ}end\n")
+        );
+        let oversized = format!("{ready}{}{}", "x".repeat(32 * 1024), line);
+        assert_eq!(
+            sample(format!("{oversized}{line}").as_bytes(), true),
+            format!("{OBSERVED_READ}invalid\n{row}{OBSERVED_READ}end\n")
+        );
+        for bad in [
+            line.replace("false", "true"),
+            line.replace("relai_read:default", "foreign"),
+            line.replace("tools/call", "tools/list"),
+            line.replace(id, "private"),
+            line.replace(
+                "\"childPid\":314",
+                "\"childPid\":314,\"foreign\":\"private\"",
+            ),
+            line.replace("\"childPid\":314", "\"childPid\":314,\"childPid\":315"),
+            line.trim_end().to_owned(),
+            format!("{DISPATCH_FLAG}={}\n", "x".repeat(513)),
+        ] {
+            let log = format!("{line}{ready}{bad}");
+            assert_eq!(
+                sample(log.as_bytes(), true),
+                format!("{OBSERVED_READ}invalid\n{OBSERVED_READ}invalid\n{OBSERVED_READ}end\n")
+            );
+        }
+    }
 
     #[test]
     fn injected_command_starts_on_receipt_and_stops_through_parent_control() {
