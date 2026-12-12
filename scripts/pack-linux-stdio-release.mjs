@@ -50,6 +50,8 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
     const packed = packPlugin({ rootDir, destination: stage, nativeReadToolchainBin, installedReadOwner,
       installedSearchOwner:'rust' });
     requireFact(packed.installedProcessListOwnership?.selected === true, 'Process List must be native in the Linux x64 archive');
+    requireFact(packed.installedWorkHistoryOwnership?.selected === true,
+      'the normal Linux package must select the canonical Work History owner');
     requireFact(packed.installedSearchOwnership?.selected === true && !packed.searchRankingWasm,
       'the normal Linux x64 archive must contain only the canonical text Search owner');
     requireFact(packed.installedReplayOwnership?.selected === true && !packed.reviewReplayWasm,
@@ -79,6 +81,7 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
       ...(packed.installedReplayOwnership ? { installedReplayOwnership: packed.installedReplayOwnership } : {}),
       ...(packed.installedSnapshotOwnership ? { installedSnapshotOwnership: packed.installedSnapshotOwnership } : {}),
       installedProcessListOwnership:packed.installedProcessListOwnership,
+      installedWorkHistoryOwnership:packed.installedWorkHistoryOwnership,
       installedSearchOwnership:packed.installedSearchOwnership,
       installedExecOwnership: packed.installedExecOwnership,
       ...(packed.installedReadOwnership ? { installedReadOwnership: packed.installedReadOwnership } : {}) };

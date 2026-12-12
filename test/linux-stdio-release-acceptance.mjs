@@ -184,7 +184,32 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
     let reviewReplay;
     const peer = {launches,stage2Frames,stage2Correlations};
     const {verifyLoss,...processList} = await checkHttpProcessList({session,workspace,work_id,records,peer});
+    // Recover the same history from the ordinary installed state after the
+    // restart. No fixture opens, edits or seeds the live database.
+    const historyArgs = {workspace,action:'history',maxResponseBytes:65536};
+    const historyDispatches = [];
+    for (const scope of [{kind:'tasks'},{kind:'activity',taskId:work_id}]) {
+      const before = launches.length, start = stage2Frames.length;
+      const page = await call('relai_work',{...historyArgs,...scope});
+      historyDispatches.push(...await waitForInstalledStage2Dispatch(stage2Frames,start,{
+        transport:'streamable-http',routedBinding:'relai_work:history',
+        label:'HTTP Work History '+scope.kind,correlations:stage2Correlations
+      }));
+      assert.deepEqual(launches.slice(before),['canonical']);
+      assert.equal(page.kind,scope.kind);
+      const rows = scope.taskId ? page.entries : page.tasks;
+      assert(rows.length > 0 && rows.every(row => row.workspace === workspace && row.work_id === work_id));
+      assert.doesNotMatch(JSON.stringify(page),/"(?:historyRevision|principalFingerprint|utf16)":/);
+    }
     const snapshot = await checkHttpSnapshot({session,call,workspace,work_id,canonical,peer,
+      checkHistoryUnavailable:async () => {
+        const denied = await session.request('tools/call',{name:'relai_work',arguments:historyArgs});
+        assert.equal(denied.response.status,200);
+        assert.equal(denied.body.result?.isError,true);
+        const data = denied.body.result.structuredContent;
+        assert.equal(data.errorCode,'NATIVE_ACTION_UNAVAILABLE');
+        assert(!data.entries && !data.tasks);
+      },
       verifyListLoss:verifyLoss,beforeWithdrawal:async () => {
         const request = async (name,args) => {
           const reply = await session.request('tools/call',{name,arguments:args});
@@ -200,7 +225,9 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
     processList.canonicalUnavailable = true;
     await checkSettledPlan();
     await stopNormally(server);
-    return {...(textSearch ? {textSearch}:{}),canonicalSha256:canonicalSha, snapshot, processList, reviewReplay, journalRetained:true, sameOwnerAfterRestart:true,
+    return {...(textSearch ? {textSearch}:{}),
+      workHistory:{dispatches:historyDispatches,canonicalWithheld:true,persistedAfterRestart:true},
+      canonicalSha256:canonicalSha, snapshot, processList, reviewReplay, journalRetained:true, sameOwnerAfterRestart:true,
       publicFirstBindAndInlineProgress:true, persistedPlanAfterRestart:true,
       productionRustReadVerified:Boolean(stage2Artifact)};
   } finally {
@@ -269,6 +296,9 @@ try {
   assert.equal(receipt.execEvidence?.serviceSha256,canonicalSha);
   assert.equal(receipt.execEvidence?.releaseArtifactSha256,archiveSha);
   assert.equal(receipt.execEvidence?.canonicalUnavailable,true);
+  assert.equal(receipt.workHistory?.serviceSha256,canonicalSha);
+  assert.equal(receipt.workHistory?.releaseArtifactSha256,archiveSha);
+  assert.equal(receipt.workHistory?.canonicalWithheld,true);
   if (requireRustRead) {
     assert(stage2Artifact && receipt.normalReadBinding === true,
       'a release selected for Rust Read cannot pass by running the unselected baseline');

@@ -382,6 +382,26 @@ def declare_installed_snapshot_owner(directory, resource_root, binary, receipt):
     apply_release_action_modules(directory, resource_root, binary, receipt, snapshot_release_modules())
 
 
+HISTORY_MODULE = "src/mcp/installedWorkHistoryOwnership.js"
+HISTORY_RETIRED = ("src/tools/history.ts", "src/tools/legacyHistoryProjection.js")
+DEB_HISTORY = (b"export const INSTALLED_WORK_HISTORY_OWNER = 'linux-x64-deb-rust';\n"
+               b"export async function workspaceHistory(config, args, context) {\n"
+               b"  const { invokeInstalledWorkHistory } = await import('./installedRustActions.ts');\n"
+               b"  return invokeInstalledWorkHistory(config, args, context);\n}\n")
+
+
+def history_release_modules():
+    return {HISTORY_MODULE: DEB_HISTORY, **dict.fromkeys(HISTORY_RETIRED)}
+
+
+def verify_released_history_payload(resources):
+    marker = resources / HISTORY_MODULE
+    require(marker.is_file() and not marker.is_symlink() and marker.read_bytes() == DEB_HISTORY
+            and not any(os.path.lexists(resources / file)
+                        for file in (*HISTORY_RETIRED, "src/tools/history.runtime.js")),
+            "The extracted Work history package retained a superseded owner.")
+
+
 def verify_released_snapshot_payload(resources):
     for relative, expected in snapshot_release_modules().items():
         file = resources / relative
@@ -482,6 +502,8 @@ def stage_service_resources(directory, resource_root, *, package_role,
         declare_installed_snapshot_owner(directory, resource_root, canonical_binary, canonical_receipt)
         declare_installed_process_list_owner(directory, resource_root, canonical_binary, canonical_receipt)
         declare_installed_replay_owner(directory, resource_root, canonical_binary, canonical_receipt)
+        apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
+                                     history_release_modules())
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
                                      selected_search_modules())
     run("node", RESOURCE_VERIFY_SCRIPT, "--root", directory,
@@ -734,6 +756,7 @@ def _build_package(args, version, sources, *, epoch, contract):
             verify_released_read_payload(extracted / contract["resource_root"])
             verify_released_snapshot_payload(extracted / contract["resource_root"])
             verify_released_process_list_payload(extracted / contract["resource_root"])
+            verify_released_history_payload(extracted / contract["resource_root"])
             verify_released_search_payload(extracted / contract["resource_root"])
             verify_released_replay_payload(extracted / contract["resource_root"])
         os.link(candidate, args.output)  # atomic and never replaces an existing artifact

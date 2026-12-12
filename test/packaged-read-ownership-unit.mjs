@@ -18,7 +18,7 @@ const { invokeInstalledRustAction } = await import('../src/mcp/installedRustActi
 const { create: createTar } = await import('tar');
 const { compilePackagedRuntimeTypeScript } = await import('../scripts/packaged-runtime-ts.mjs');
 const { stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
-  stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
+  stagePackagedHistoryOwnership, stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-read-owner-unit-'));
@@ -139,6 +139,53 @@ try {
   probe(`import assert from 'node:assert/strict';
     const {isInstalledRustBinding} = await import('./src/mcp/installedRustActions.runtime.js');
     assert.equal(isInstalledRustBinding('relai_read'), false);`);
+
+  const historyMarker = 'src/mcp/installedWorkHistoryOwnership.js';
+  const historyFiles = [historyMarker, 'src/tools/history.runtime.js', 'src/tools/legacyHistoryProjection.js'];
+  const beforeHistory = new Map(historyFiles.map(name => [name,fs.readFileSync(path.join(stage,name))]));
+  const selectedHistory = {stagingRoot:stage,nativeAction:receipts.nativeAction};
+  const historyAdapter = path.join(stage,historyFiles[2]);
+  archivedFiles.push(historyMarker);
+  const stockHistory = { ...receipts, installedReadOwnership:unselected };
+  verifyPackedReadSidecar(archive('stock-history'),stockHistory);
+  archivedFiles.pop();
+  const hiddenSource = path.join(stage,'.src-withheld');
+  fs.renameSync(path.join(stage,'src'),hiddenSource);
+  try {
+    assert.throws(() => stagePackagedHistoryOwnership(selectedHistory),/requires regular staged modules/);
+  } finally { fs.renameSync(hiddenSource,path.join(stage,'src')); }
+  fs.writeFileSync(historyAdapter,'tampered');
+  assert.throws(() => stagePackagedHistoryOwnership(selectedHistory),/does not match its owner/);
+  fs.writeFileSync(historyAdapter,beforeHistory.get(historyFiles[2]));
+  for (const [file,bytes] of beforeHistory) assert.deepEqual(fs.readFileSync(path.join(stage,file)),bytes);
+  const declaration = stagePackagedHistoryOwnership(selectedHistory);
+  assert.equal(declaration.selected,true);
+  assert.equal(declaration.modulePath,historyMarker);
+  for (const name of historyFiles.slice(1)) assert(!fs.existsSync(path.join(stage,name)));
+  assert(fs.existsSync(path.join(stage,'src/tools/workHistoryProjection.js')));
+  probe(`import assert from 'node:assert/strict';
+    const {hasInstalledWorkHistory,isInstalledRustBinding} = await import('./src/mcp/installedRustActions.runtime.js');
+    assert.equal(hasInstalledWorkHistory(),true);
+    assert.equal(isInstalledRustBinding('relai_work',{action:'begin'}),false);
+    assert.equal(isInstalledRustBinding('relai_work',{action:'history'}),false,'must use the already authorized Work queue');
+    await import('./src/tools/handlers.js');`);
+  const historyExpected = {...receipts, installedReadOwnership:unselected, installedWorkHistoryOwnership:declaration};
+  archivedFiles.push(historyMarker);
+  const historyOnly = archive('history-only');
+  verifyPackedReadSidecar(historyOnly,historyExpected);
+  assert.throws(() => verifyPackedReadSidecar(historyOnly,stockHistory),
+    /unselected Work History ownership declaration/);
+  fs.writeFileSync(historyAdapter,beforeHistory.get(historyFiles[2]));
+  archivedFiles.push(historyFiles[2]);
+  assert.throws(() => verifyPackedReadSidecar(archive('history-retired'),historyExpected));
+  archivedFiles.pop();
+  archivedFiles.pop();
+  for (const [file,bytes] of beforeHistory) fs.writeFileSync(path.join(stage,file),bytes);
+  const {OPERATION_ID_VALUES} = await import('../src/tools/operationIds.js');
+  const auditList = fs.readFileSync(path.join(root,'crates/relai-mcp/src/live_read/work_history.rs'),'utf8')
+    .match(/const OPERATIONS:[^=]*=\s*\[?&\[([\s\S]*?)\];/);
+  assert(auditList);
+  assert.deepEqual([...auditList[1].matchAll(/"([^"]+)"/g)].map(m => m[1]),OPERATION_ID_VALUES);
 
   // An independently selected lexical action must leave semantic Search and
   // Read alone, with no retained Node collector, ranking or text owner.

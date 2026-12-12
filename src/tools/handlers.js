@@ -9,7 +9,7 @@ import { invokeInstalledWorkBootstrap, isInstalledRustBinding } from '../mcp/ins
 import { principalFingerprint } from '../mcp/principal.ts';
 import { repoSnapshot, relaiReadAsync, workspaceTidyPlan, workspaceTidyRun, relaiVerify, relaiHttpProbe, relaiDiff, relaiRestorePaths, relaiGitCommit, relaiGitPush, relaiGitDraftPr } from '../localRepoBridge.js';
 import { planEdit } from '../executionPlanner.js';
-import { workspaceHistory } from './history.ts';
+import { workspaceHistory } from '../mcp/installedWorkHistoryOwnership.js';
 import { relaiStatus } from './status.js';
 import { completeTask } from './completion.js';
 import { cancelTask, stopTaskOperations } from './cancellation.js';

@@ -41,6 +41,7 @@ relai-snapshot = { path = "../relai-snapshot" }
 [target.'cfg(target_os = "linux")'.dependencies]
 relai-review-replay = { path = "../relai-review-replay" }
 relai-work = { path = "../relai-work" }
+relai-work-history = { path = "../relai-work-history" }
 regex = "=1.13.1"
 regress = { version = "=0.12.0", default-features = false, features = ["std", "utf16", "prohibit-unsafe"] }
 relai-search-ranking-wasm = { path = "../relai-search-ranking-wasm" }

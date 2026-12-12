@@ -499,6 +499,7 @@ dependencies = [
  "relai-snapshot",
  "relai-window-placement",
  "relai-work",
+ "relai-work-history",
  "ring",
  "serde",
  "serde_json",
@@ -587,6 +588,10 @@ dependencies = [
  "subtle",
  "url",
 ]
+
+[[package]]
+name = "relai-work-history"
+version = "0.1.0"
 
 [[package]]
 name = "ring"

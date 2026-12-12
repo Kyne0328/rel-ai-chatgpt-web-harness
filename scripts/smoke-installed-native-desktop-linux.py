@@ -264,7 +264,7 @@ def withheld_deb_owner(node_pid, owner):
 
 
 def require_withheld_reply(reply, kind):
-    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "process-list"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "process-list", "history"), "Unknown withheld proof shape.")
     if kind == "resource":
         require("result" not in reply and reply.get("error", {}).get("message") == NATIVE_UNAVAILABLE,
                 "Withheld artifact redemption did not fail at the canonical owner.")
@@ -286,6 +286,10 @@ def require_withheld_reply(reply, kind):
         require(not any(key in value for key in ("diff", "reviewedFiles", "payloadSha256", "replayJson", "replayed"))
                 and "ReplayFixture" not in json.dumps(reply),
                 "Withheld Replay returned a saved review.")
+    if kind == "history":
+        require(not any(key in value for key in ("tasks", "entries", "cursor", "historyRevision"))
+                and "Installed Read route fixture" not in json.dumps(reply),
+                "Withheld history returned a task or activity.")
     if kind == "search":
         require(not any(key in value for key in ("matches", "results", "files", "queries", "matchCount"))
                 and "InstalledSearchFixture" not in json.dumps(reply),
@@ -370,6 +374,7 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_SEARCH_DISPATCH=": ("relai_search:text", 10),
     b"RELAI_DEB_REPLAY_DISPATCH=": ("relai_changes:replay", 2),
     b"RELAI_DEB_PROCESS_LIST_DISPATCH=": ("relai_process:list", 10),
+    b"RELAI_DEB_HISTORY_DISPATCH=": ("relai_work:history", 3),
 }
 # Register every additional successful request at its fixed position. A
 # missing action, extra dispatch or reused process must fail the entire proof.
@@ -385,6 +390,9 @@ ADDITIONAL_ACTION_PROBES = {
     61: "relai_changes:replay",
     70: "relai_process:list",
     71: "relai_process:list",
+    80: "relai_work:history",
+    81: "relai_work:history",
+    82: "relai_work:history",
 }
 READ_TRACE = re.compile(
     rb"([1-9][0-9]{0,9}) (tools/call|resources/read) "
@@ -431,6 +439,7 @@ def verify_read_dispatches(observations, frames, *, withheld):
                 or (50 <= number < 60 and binding == "relai_search:text")
                 or (60 <= number < 70 and binding == "relai_changes:replay")
                 or (70 <= number < 80 and binding == "relai_process:list")
+                or (80 <= number < 90 and binding == "relai_work:history")
                 for number, binding in actions.items()), "Invalid installed action probe assignments.")
     scheduled = [13, *([26] if 26 in actions else []), *probes[1:], *sorted(set(actions) - {26})]
     require([row[0] for row in observations] == scheduled
@@ -942,6 +951,8 @@ def prove_selected_deb_read(node_pid, token, project, owner):
     search_sha = digest(search_file)
     search_args = {"pattern": "InstalledSearchFixture", "glob": search_file.name, "fixed": True, "mode": "compact"}
     call(58, "tools/call", tool("relai_search", search_args), admitted=False)
+    history_args = {"action": "history", "kind": "tasks", "limit": 1, "maxResponseBytes": 65536}
+    call(88, "tools/call", tool("relai_work", history_args), admitted=False)
     read_args = {"paths": [source.name], "startLine": 2, "endLine": 2, "guidanceMode": "none"}
     call(11, "tools/call", tool("relai_read", read_args), admitted=False)
     began = call(12, "tools/call", tool("relai_work", {
@@ -1013,6 +1024,7 @@ def prove_selected_deb_read(node_pid, token, project, owner):
                 "action": "replay", "checkpointId": review[0]["checkpointId"],
             }), refusal="replay")
             call(72, "tools/call", tool("relai_process", {"action": "list"}), refusal="process-list")
+            call(89, "tools/call", tool("relai_work", history_args), refusal="history")
             require(digest(search_file) == search_sha, "Withheld canonical owner changed the Search fixture.")
             prove_local_service_access(token)
             after = compact_work_proof(call(22, "tools/call", status_args), work)
@@ -1085,6 +1097,32 @@ def prove_selected_deb_read(node_pid, token, project, owner):
                 "Process List did not preserve empty, authorized manager scope.")
     if WITHHELD_OBSERVER_ORIGIN is not None:
         print("RELAI_INSTALLED_DEB_PROCESS_LIST_OWNER_LOSS=same-app authenticated denied restored", flush=True)
+    # Reuse both real Work issuers and the existing observer, never a direct
+    # database seed, manufactured cursor, or inferred process identity.
+    first = call(80, "tools/call", tool("relai_work", history_args), canonical=True)["structuredContent"]
+    require(first.get("ok") is True and first.get("kind") == "tasks" and first.get("workspace") == PROJECT_ALIAS
+            and first.get("hasMore") is True and len(first.get("tasks", [])) == 1
+            and first.get("cursor") and first["cursor"] == first["tasks"][0].get("cursor"),
+            "The installed Work history first page did not preserve its cursor.")
+    second = call(81, "tools/call", tool("relai_work", {**history_args, "cursor": first["cursor"]}),
+                  canonical=True)["structuredContent"]
+    require(second.get("ok") is True and len(second.get("tasks", [])) == 1
+            and {first["tasks"][0].get("work_id"), second["tasks"][0].get("work_id")} == {work, fresh},
+            "The installed Work history cursor repeated or omitted a live issuer.")
+    activity = call(82, "tools/call", tool("relai_work", {
+        "action": "history", "kind": "activity", "taskId": work, "limit": 100, "maxResponseBytes": 65536,
+    }), canonical=True)["structuredContent"]
+    require(activity.get("ok") is True and activity.get("kind") == "activity"
+            and all(item.get("work_id") == work and item.get("workspace") == PROJECT_ALIAS
+                    for item in activity.get("entries", []))
+            and any(item.get("tool") == "work.begin" and item.get("status") == "succeeded"
+                    for item in activity.get("entries", []))
+            and not any(key in body for key in ("principalFingerprint", "historyRevision", "dispatchReceipt")
+                        for body in (first, second, activity)), "The installed history leaked scope or lost the issuer.")
+    require(compact_work_proof(call(83, "tools/call", status_args), fresh) == (fresh, after_status, after_plan),
+            "The installed Work history altered the admitted plan or Work.")
+    if WITHHELD_OBSERVER_ORIGIN is not None:
+        print("RELAI_INSTALLED_DEB_HISTORY_OWNER_LOSS=same-app authenticated denied restored", flush=True)
     return observations
 
 

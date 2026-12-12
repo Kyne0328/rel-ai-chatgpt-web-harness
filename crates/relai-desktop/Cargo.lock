@@ -2881,6 +2881,7 @@ dependencies = [
  "relai-search-ranking-wasm",
  "relai-snapshot",
  "relai-work",
+ "relai-work-history",
  "ring",
  "serde",
  "serde_json",
@@ -2969,6 +2970,10 @@ dependencies = [
  "subtle",
  "url",
 ]
+
+[[package]]
+name = "relai-work-history"
+version = "0.1.0"
 
 [[package]]
 name = "reqwest"

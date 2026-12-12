@@ -388,10 +388,10 @@ function selectedExecEffects() {
     && node.id.name === 'projectReadOnlyExecReceipt');
   const bindings = parseModule(wasm).find(node => node.type === 'ExportNamedDeclaration');
   requireFact(classifier && bindings?.specifiers.map(item => item.local.name).join() ===
-    'historyProjector,recoveryProjector,projectReadOnlyExecReceipt' && classifier.end < bindings.start
+    'loadProjection,check,unavailable,WORDS,MAX_MEMORY_BYTES,recoveryProjector,projectReadOnlyExecReceipt' && classifier.end < bindings.start
     && !wasm.slice(classifier.end,bindings.start).trim(),
   'the shared history projection contract changed');
-  const projection = wasm.slice(0,classifier.start) + 'export { historyProjector, recoveryProjector };\n' + wasm.slice(bindings.end);
+  const projection = wasm.slice(0,classifier.start) + 'export { loadProjection, check, unavailable, WORDS, MAX_MEMORY_BYTES, recoveryProjector };\n' + wasm.slice(bindings.end);
   requireFact(!/\b(?:isolatedDockerArguments|runIsolatedCommand)\b/.test(runtime)
     && !/\bprojectReadOnlyExecReceipt\b/.test(projection), 'legacy Exec effect survived');
   parseModule(runtime);
@@ -417,6 +417,42 @@ function stagePackagedExecOwnership({stagingRoot,nativeAction}) {
   });
   for (const {file,contents} of files) fs.writeFileSync(file,contents);
   return {selected:true, modulePath:'src/bridge/execOwner.js', owner:'relai-mcp'};
+}
+
+const HISTORY_MODULE = 'src/mcp/installedWorkHistoryOwnership.js';
+const HISTORY_UNSELECTED = "export const INSTALLED_WORK_HISTORY_OWNER = 'unselected';\n"
+  + 'export { workspaceHistory } from "../tools/history.runtime.js";\n';
+const HISTORY_REMOVED = ['src/tools/history.runtime.js', 'src/tools/legacyHistoryProjection.js'];
+const HISTORY_SELECTED = "export const INSTALLED_WORK_HISTORY_OWNER = 'linux-x64-npm-rust';\n"
+  + "export async function workspaceHistory(config, args, context) {\n"
+  + "  const { invokeInstalledWorkHistory } = await import('./installedRustActions.runtime.js');\n"
+  + "  return invokeInstalledWorkHistory(config, args, context);\n}\n";
+
+// Existing Work scheduling stays in the host. Neither the paginated query
+// implementation nor the action-specific Wasm adapter ships in this role.
+// Recovery and Exec still use the common Wasm asset and must keep it.
+function stagePackagedHistoryOwnership({ stagingRoot, nativeAction }) {
+  const root = fs.realpathSync(stagingRoot);
+  verifyPackagedOwner(root, nativeAction, 'Work History');
+  const regular = relative => {
+    const file = path.join(root,relative);
+    const info = fs.lstatSync(file,{throwIfNoEntry:false});
+    requireFact(info?.isFile() && info.nlink === 1 && (info.mode & 0o111) === 0 && fs.realpathSync(file) === file,
+      'selected Work History requires regular staged modules');
+    return file;
+  };
+  const marker = regular(HISTORY_MODULE);
+  const files = HISTORY_REMOVED.map(regular);
+  requireFact(fs.readFileSync(marker,'utf8') === HISTORY_UNSELECTED
+    && absent(path.join(root,'src/tools/history.ts'))
+    && fs.readFileSync(files[0],'utf8').includes('function workspaceHistory(')
+    && fs.readFileSync(files[1]).equals(fs.readFileSync(new URL('../' + HISTORY_REMOVED[1],import.meta.url)))
+    && fs.readFileSync(regular('src/mcp/installedRustActions.runtime.js'),'utf8').includes('function invokeInstalledWorkHistory('),
+  'staged Work History receipt does not match its owner');
+  for (const file of files) fs.unlinkSync(file);
+  const bytes = Buffer.from(HISTORY_SELECTED);
+  fs.writeFileSync(marker,bytes);
+  return {modulePath:HISTORY_MODULE,selected:true,size:bytes.length,sha256:sha256(bytes)};
 }
 
 function stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin, installedReadOwner, installedSearchOwner }) {
@@ -482,6 +518,9 @@ function stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin, i
   receipts.installedExecOwnership = stagePackagedExecOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
   const replay = stagePackagedReplayOwnership({stagingRoot:realStage, nativeAction:receipts.nativeAction});
   if (replay) receipts.installedReplayOwnership = replay;
+  receipts.installedWorkHistoryOwnership = stagePackagedHistoryOwnership({
+    stagingRoot:realStage, nativeAction:receipts.nativeAction
+  });
   return receipts;
 }
 
@@ -520,6 +559,16 @@ function verifyPackedReadSidecar(artifact, expected) {
   const removedSources = new Set();
   const removedPayloads = declaration?.selected
     ? [...SELECTED_READ_REMOVED_BRIDGES, SELECTED_READ_REMOVED_PROJECTION].map(name => 'package/' + name) : [];
+  const historyPath = 'package/' + HISTORY_MODULE;
+  const history = expected?.installedWorkHistoryOwnership;
+  if (history) {
+    const bytes = Buffer.from(HISTORY_SELECTED);
+    requireFact(history.selected === true && history.modulePath === HISTORY_MODULE &&
+      history.size === bytes.length && history.sha256 === sha256(bytes), 'invalid Work History declaration receipt');
+    required.set(historyPath, {mode:0,size:bytes.length,sha256:sha256(bytes),cap:4096,
+      label:'installed Work History ownership declaration'});
+    removedPayloads.push(...[...HISTORY_REMOVED,'src/tools/history.ts'].map(name => 'package/' + name));
+  }
   const searchDeclaration = expected?.installedSearchOwnership;
   if (searchDeclaration) {
     const bytes = Buffer.from(selectedSearchOwnership('linux-x64-npm-rust'));
@@ -582,7 +631,7 @@ function verifyPackedReadSidecar(artifact, expected) {
     file: artifact,
     sync: true,
     strict: true,
-    filter: name => name === replayPath || name === processListPath || name === snapshotPath || name === declarationPath || required.has(name) || removedSources.has(name) || removedPayload(name)
+    filter: name => name === replayPath || name === processListPath || name === historyPath || name === snapshotPath || name === declarationPath || required.has(name) || removedSources.has(name) || removedPayload(name)
       || name === directory || name.startsWith(`${directory}/`),
     onReadEntry(entry) {
       const name = entry.path;
@@ -603,6 +652,13 @@ function verifyPackedReadSidecar(artifact, expected) {
         const bytes = Buffer.from(UNSELECTED_REPLAY);
         required.set(name, {mode:0,sha256:sha256(bytes),size:bytes.length,cap:256,
           label:'unselected Replay ownership declaration'});
+      }
+      if (name === historyPath && !history) {
+        // Ordinary non-native archives may carry the original compiled alias.
+        // A selected declaration without its measured receipt is not stock.
+        const bytes = Buffer.from(HISTORY_UNSELECTED);
+        required.set(name, {mode:0,sha256:sha256(bytes),size:bytes.length,
+          cap:4096, label:'unselected Work History ownership declaration'});
       }
       if (name === snapshotPath && !snapshot) {
         const bytes = Buffer.from(UNSELECTED_SNAPSHOT);
@@ -644,5 +700,6 @@ function verifyPackedReadSidecar(artifact, expected) {
 export { SELECTED_PROCESS_LIST_EFFECT, stagePackagedProcessListOwnership,
   SELECTED_REPLAY_EFFECTS, stagePackagedReplayOwnership,
   selectedExecEffects, stagePackagedExecOwnership, SELECTED_SNAPSHOT_EFFECT, stagePackagedSnapshotOwnership,
+  stagePackagedHistoryOwnership,
   SELECTED_SEARCH_REMOVED_BRIDGES, selectedSearchOwnership, stagePackagedSearchOwnership,
   SELECTED_READ_EFFECTS, stagePackagedReadSidecar, stagePackagedReadOwnership, verifyPackedReadSidecar };

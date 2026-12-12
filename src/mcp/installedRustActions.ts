@@ -1,4 +1,9 @@
 import { spawn } from 'node:child_process';
+import { assertAuthorizedToolCall } from './authorizationPolicy.ts';
+import { INSTALLED_WORK_HISTORY_OWNER } from './installedWorkHistoryOwnership.js';
+import { taskHistoryClearRevision } from '../taskHistoryPersistence.ts';
+import { ensureCurrentHistory } from '../taskHistoryStorage.ts';
+import { boundResponsePayload, responseByteLimit } from '../tools/responseBudget.js';
 import { getCatalogAction } from '../tools/actionCatalog.ts';
 import { INSTALLED_SEARCH_OWNER } from './installedSearchOwnership.js';
 import { Readable } from 'node:stream';
@@ -12,7 +17,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { createInstalledActionLifecycle } from '../tools/execution.js';
 import { OPERATION_IDS as OP } from '../tools/operationIds.js';
 import { commitInstalledReadWorkScope, withTaskHistoryPersistenceBarrier } from '../taskHistoryStore.ts';
-import { openStateDatabase, retryStateDatabaseBusy } from '../stateDatabase.ts';
+import { openStateDatabase, retryStateDatabaseBusy, stateMetaValue, withStateDatabase } from '../stateDatabase.ts';
 import { acquireWorkReadLease, assertWorkMutationAllowed, recoverAbandonedWorkReadLease, releaseWorkReadLease } from '../workReadHandoffStorage.ts';
 import { captureWorkReadProcessCustody } from '../workReadProcessCustody.ts';
 import type { InstalledReadWorkScopeIntent } from '../taskHistoryStorage.ts';
@@ -27,6 +32,9 @@ if (!['unselected', 'linux-x64-npm-rust', 'linux-x64-deb-rust'].includes(INSTALL
   throw new Error('Invalid installed Read ownership declaration.');
 }
 const searchOwners = ['linux-x64-npm-rust', 'linux-x64-deb-rust'];
+if (!['unselected', ...searchOwners].includes(INSTALLED_WORK_HISTORY_OWNER)) {
+  throw new Error('Invalid installed Work History ownership declaration.');
+}
 if (!['unselected', ...searchOwners].includes(INSTALLED_SEARCH_OWNER)) {
   throw new Error('Invalid installed Search ownership declaration.');
 }
@@ -50,7 +58,8 @@ function usesReadHandoff(tool: InstalledTool): boolean {
 }
 
 export function hasInstalledWorkReader(): boolean {
-  return searchOwners.includes(INSTALLED_SEARCH_OWNER) || [...INSTALL_OWNERS].some(usesReadHandoff);
+  return hasInstalledWorkHistory() || searchOwners.includes(INSTALLED_SEARCH_OWNER)
+    || [...INSTALL_OWNERS].some(usesReadHandoff);
 }
 
 // The one-shot Rust process owns skill inspection, precedence, budgets and
@@ -100,6 +109,16 @@ export function isInstalledRustBinding(name: string, args: Record<string, unknow
 
 
 type InstalledCall = Extract<InstalledRequest, {method: 'tools/call'}>;
+
+// History enters through its existing authorized control-plane queue, not
+// through the early Read/Snapshot interception or a second Work lifecycle.
+export function hasInstalledWorkHistory(): boolean {
+  return searchOwners.includes(INSTALLED_WORK_HISTORY_OWNER);
+}
+function isHistory(request: InstalledRequest): boolean {
+  return request.method === 'tools/call' && request.tool === 'relai_work'
+    && request.arguments.action === 'history' && hasInstalledWorkHistory();
+}
 
 function isTextSearch(request: InstalledRequest): boolean {
   return request.method === 'tools/call' && request.tool === 'relai_search'
@@ -224,16 +243,17 @@ function readyScope(request: InstalledRequest, value: unknown): ReadyScope {
 }
 
 type NativeReadDispatch = Readonly<{
-  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_process:list' | 'relai_changes:replay';
+  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_process:list' | 'relai_changes:replay' | 'relai_work:history';
 }>;
 
 function readDispatchReceipt(value: unknown, request: InstalledRequest, role: InstalledTransport): NativeReadDispatch {
   const transport = role === 'stdio' ? 'stdio' : role === 'authenticated-http' ? 'streamable-http' : null;
   const processList = request.method === 'tools/call' && request.tool === 'relai_process' && request.arguments.action === 'list';
-  const routedBinding = processList ? 'relai_process:list' : isTextSearch(request) ? 'relai_search:text'
+  const routedBinding = processList ? 'relai_process:list' : isHistory(request) ? 'relai_work:history'
+    : isTextSearch(request) ? 'relai_search:text'
     : request.method === 'tools/call' && request.tool === 'relai_changes' ? 'relai_changes:replay'
     : request.method === 'tools/call' && request.tool === 'relai_snapshot' ? 'relai_snapshot:default' : 'relai_read:default';
-  if (!transport || (request.method === 'tools/call' && !processList && !isWorkLeasedAction(request))
+  if (!transport || (request.method === 'tools/call' && !processList && !isHistory(request) && !isWorkLeasedAction(request))
     || !object(value) || Object.keys(value).length !== 3 || value.method !== request.method
     || value.transport !== transport || value.routedBinding !== routedBinding) throw refusal();
   return { method:request.method, transport, routedBinding };
@@ -252,7 +272,7 @@ export function invokeInstalledDefaultAction(config: Record<string, unknown>, re
 }
 
 export function invokeInstalledRustAction(config: Record<string, unknown>, request: InstalledRequest, context: Context) {
-  if (request.method === 'tools/call' && request.snapshotBootstrap) throw refusal();
+  if (request.method === 'tools/call' && (request.snapshotBootstrap || request.tool === 'relai_work')) throw refusal();
   return invokeInstalledAction(config, request, context, false);
 }
 
@@ -288,19 +308,100 @@ export function invokeInstalledProcessList(
     context, process.env.REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH === '1', undefined, observe);
 }
 
-function admittedBootstrap(alias: unknown, processList = false) {
+function invalidHistory(message: string): Error {
+  return Object.assign(new Error(message), { code:'INVALID_HISTORY_REQUEST', retryable:true });
+}
+
+// Only this action's existing handler calls the installed owner. The public
+// router already validated the schema, classified work.history, established
+// the queue principal and applied its ordinary observation policy.
+export async function invokeInstalledWorkHistory(
+  config: Record<string, unknown>, args: Record<string, unknown>,
+  context: Context & {authorizedWorkspaces?: string[]}
+) {
+  if (!hasInstalledWorkHistory()) throw refusal('NATIVE_ACTION_OWNER_UNAVAILABLE');
+  const workspace = typeof args.workspace === 'string' ? args.workspace.trim() : '';
+  if (!workspace) throw invalidHistory('Workspace is required for history.');
+  assertAuthorizedToolCall({principal:context.principal, operationName:OP.WORK_HISTORY, workspace});
+  if (!context.authorizedWorkspaces?.includes(workspace)) throw refusal('AUTHORIZATION_DENIED');
+  if (args.taskId && args.kind !== 'activity') {
+    throw invalidHistory('taskId applies to kind activity. Omit taskId to list task summaries.');
+  }
+  const {kind,taskId,limit,cursor,maxResponseBytes} = args;
+  try {
+    return await invokeInstalledAction(config, {
+      method:'tools/call', tool:'relai_work', arguments:{action:'history',workspace,kind,taskId,limit,cursor,maxResponseBytes}
+    }, context, process.env.REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH === '1');
+  } catch (error) {
+    if ((error as {code?: string})?.code === 'INVALID_HISTORY_REQUEST') {
+      throw invalidHistory('Invalid history cursor for this principal, workspace, kind, or taskId. Start a new history page without cursor.');
+    }
+    throw error;
+  }
+}
+
+function decodeHistoryPage(value: unknown, alias: unknown) {
+  if (!object(value) || value.ok !== true || value.workspace !== alias
+    || (value.kind !== 'tasks' && value.kind !== 'activity') || typeof value.hasMore !== 'boolean'
+    || typeof value.cursor !== 'string') throw refusal();
+  const tasks = value.kind === 'tasks';
+  const items = tasks ? value.tasks : value.entries;
+  if (!Array.isArray(items) || items.length > 100) throw refusal();
+  // A Rust UTF-8 String cannot represent a lone JS surrogate. Only restore
+  // bounded display fields that the canonical projector encoded explicitly.
+  const fields = tasks ? ['work_id','title','status','updatedAt','startedAt','endedAt']
+    : ['eventId','operationId','work_id','timestamp','tool','status','summary','errorCode'];
+  for (const item of items) {
+    if (!object(item) || item.workspace !== alias || typeof item.cursor !== 'string'
+      || Object.keys(item).length !== fields.length + 2) throw refusal();
+    for (const key of fields) {
+      const field = item[key];
+      if (typeof field === 'string') continue;
+      if (!object(field) || Object.keys(field).length !== 1 || !Array.isArray(field.utf16)
+        || field.utf16.length > (key === 'summary' ? 600 : key === 'title' ? 400 : 200)
+        || !field.utf16.every(u => Number.isInteger(u) && u >= 0 && u <= 65535)) throw refusal();
+      item[key] = String.fromCharCode(...field.utf16);
+    }
+  }
+  return value;
+}
+
+// Unlike first startup, a live history observation must never equate a
+// missing database/epoch with an initialized revision of zero.
+function existingHistoryRevision(config: Record<string, unknown>): string {
+  const value = withStateDatabase(config, db => {
+    if (stateMetaValue(db,'task_history_clear_revision_v1',null) === null) throw refusal('TASK_HISTORY_UNAVAILABLE');
+    return taskHistoryClearRevision(db);
+  }, {readonly:true, transaction:true, missingValue:null});
+  if (value === null) throw refusal('TASK_HISTORY_UNAVAILABLE');
+  return value;
+}
+
+function admittedObservation(alias: unknown, history?: {config: Record<string, unknown>; budget: unknown}, processList = false) {
   return {
     async schedule(scope: ReadyScope, observe: (signal: AbortSignal) => Promise<Record<string, unknown>>, signal: AbortSignal) {
       if (processList ? scope.workPhase !== 'host' : (scope.workspaceAlias !== alias || scope.workPhase !== 'independent'
         || scope.workId !== null || scope.clearRevision !== null)) throw refusal();
       signal.throwIfAborted();
+      // Existing migration is a host writer capability, invoked only in
+      // this authenticated turn after Rust has admitted scope and cursor.
+      if (history) ensureCurrentHistory(history.config);
+      const revision = history && existingHistoryRevision(history.config);
+      signal.throwIfAborted();
       const body = await observe(signal);
       signal.throwIfAborted();
-      return body;
+      if (!history) return body;
+      if (body.ok !== true || typeof revision !== 'string' || body.historyRevision !== revision) {
+        throw refusal('TASK_HISTORY_UNAVAILABLE');
+      }
+      const page = decodeHistoryPage(body.page, alias);
+      const reply = boundResponsePayload(page, responseByteLimit(history.budget) - 1024);
+      if (existingHistoryRevision(history.config) !== revision) throw refusal('TASK_HISTORY_UNAVAILABLE');
+      return reply;
     },
     markRunning() { /* The outer authenticated operation is already running. */ },
     markFailure(error: unknown) { return error; },
-    finishRefusal() { throw refusal(processList ? 'PROCESS_LIST_UNAVAILABLE' : 'SNAPSHOT_UNAVAILABLE'); }
+    finishRefusal() { throw refusal(processList ? 'PROCESS_LIST_UNAVAILABLE' : history ? 'TASK_HISTORY_UNAVAILABLE' : 'SNAPSHOT_UNAVAILABLE'); }
   };
 }
 
@@ -322,7 +423,8 @@ async function invokeInstalledAction(
     if (timeout <= 0) throw refusal('TIMEOUT');
     const deadlineAtMs = Date.now() + timeout;
     const lifecycle = request.method !== 'tools/call' ? null
-      : bootstrapTaskId || rosterSource ? admittedBootstrap(request.arguments.workspace, Boolean(rosterSource)) : createInstalledActionLifecycle({
+      : isHistory(request) ? admittedObservation(request.arguments.workspace, {config,budget:request.arguments.maxResponseBytes})
+      : bootstrapTaskId || rosterSource ? admittedObservation(request.arguments.workspace, undefined, Boolean(rosterSource)) : createInstalledActionLifecycle({
       config, name:request.tool,
       executionName:request.tool === 'relai_changes' ? OP.CHANGES_REPLAY : request.tool === 'relai_read' ? OP.READ
         : request.tool === 'relai_snapshot' ? OP.SNAPSHOT : isTextSearch(request) ? OP.SEARCH_TEXT : request.tool,
@@ -609,7 +711,8 @@ async function invokeInstalledAction(
           witnessed.receipt = readDispatchReceipt(value.dispatchReceipt, request, role);
           const owner = rosterSource ? INSTALLED_PROCESS_LIST_OWNER : request.method === 'tools/call' && request.tool === 'relai_snapshot'
             ? INSTALLED_SNAPSHOT_OWNER : request.method === 'tools/call' && request.tool === 'relai_changes'
-              ? INSTALLED_REPLAY_OWNER : isTextSearch(request) ? INSTALLED_SEARCH_OWNER : INSTALLED_READ_OWNER;
+              ? INSTALLED_REPLAY_OWNER : isTextSearch(request) ? INSTALLED_SEARCH_OWNER
+              : isHistory(request) ? INSTALLED_WORK_HISTORY_OWNER : INSTALLED_READ_OWNER;
           if (owner === 'linux-x64-deb-rust' && process.env.REL_AI_MCP_PARENT_CONTROL === '1'
             && role === 'authenticated-http' && child.pid !== undefined) witnessed.childPid = child.pid;
           return;

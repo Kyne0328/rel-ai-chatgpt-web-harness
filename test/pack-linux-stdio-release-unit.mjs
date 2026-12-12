@@ -54,10 +54,13 @@ try {
       'mcp/installedProcessListOwnership','bridge/legacyProcessList',
       'mcp/installedReplayOwnership','legacyReviewReplay','bridge/legacyNativeReplay',
       'reviewCheckpointIssuer','bridge/reviewReplayChecksum',
+      'mcp/installedWorkHistoryOwnership','tools/legacyHistoryProjection',
       'mcp/installedSearchOwnership','bridge/search','bridge/searchPlanner','bridge/searchContext',
       'bridge/searchRankingProjection','bridge/filesystemSearchCollectorWorker']) {
       put('src/' + name + '.js', fs.readFileSync(new URL('../src/' + name + '.js',import.meta.url)));
     }
+    put('src/tools/history.ts', 'export function workspaceHistory() { throw Error("synthetic history must not run"); }\n');
+    put('src/mcp/installedRustActions.ts', 'export function invokeInstalledWorkHistory() { throw Error("synthetic owner must not run"); }\n');
     put('package-lock.json', JSON.stringify({ lockfileVersion: 3, packages: {} }));
     put('bin/rel-ai-mcp.js', '#!/usr/bin/env node\nthrow Error("synthetic CLI must not execute");\n');
     fs.mkdirSync(path.join(rootDir, 'node_modules'));
@@ -100,6 +103,8 @@ try {
       assert.equal(receipt.installedProcessListOwnership.modulePath,'src/mcp/installedProcessListOwnership.js');
       assert.equal(receipt.installedReplayOwnership.selected,true);
       assert.equal(receipt.installedReplayOwnership.modulePath,'src/mcp/installedReplayOwnership.js');
+      assert.equal(receipt.installedWorkHistoryOwnership.selected,true);
+      assert.equal(receipt.installedWorkHistoryOwnership.modulePath,'src/mcp/installedWorkHistoryOwnership.js');
       assert.equal(receipt.installedSearchOwnership.selected,true);
       assert.equal(receipt.installedSearchOwnership.modulePath,'src/mcp/installedSearchOwnership.js');
       assert.equal(receipt.installedExecOwnership.selected,true);

@@ -711,6 +711,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
             verify(self.stage)
 
     def test_same_layout_appimage_keeps_unselected_payload_and_cannot_disable_deb_verification(self):
+        self.seed_history()
         self.seed_snapshot()
         self.seed_process_list()
         self.seed_search()
@@ -740,7 +741,43 @@ await assert.rejects(artifact.readArtifactResource(), refused);
                       canonical_binary=self.binary, canonical_receipt=self.owner_receipt)
             self.assertEqual(inventory(), before)
 
+    def seed_history(self):
+        for relative in PACKAGE["history_release_modules"]():
+            data = (ROOT / relative).read_bytes()
+            file = self.stage / relative
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(data)
+            self.receipt["files"].append({"path": relative, "bytes": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(), "executable": False})
+        self.write_runtime()
+
+    def test_work_history_retires_only_the_selected_action(self):
+        self.seed_history()
+        apply = PACKAGE["apply_release_action_modules"]
+        verify = PACKAGE["verify_released_history_payload"]
+        changes = PACKAGE["history_release_modules"]()
+        marker = self.stage / PACKAGE["HISTORY_MODULE"]
+        target = self.stage / PACKAGE["HISTORY_RETIRED"][-1]
+        original = target.read_bytes()
+        target.write_bytes(b"wrong bytes")
+        args = (self.stage, self.resource_root, self.binary, self.owner_receipt, changes)
+        with self.assertRaises(SystemExit):
+            apply(*args)
+        self.assertEqual(marker.read_bytes(), (ROOT / PACKAGE["HISTORY_MODULE"]).read_bytes())
+        target.write_bytes(original)
+        apply(*args)
+        verify(self.stage)
+        receipt = {item["path"]: item for item in json.loads(self.runtime.read_bytes())["files"]}
+        self.assertEqual(receipt[PACKAGE["HISTORY_MODULE"]]["sha256"], hashlib.sha256(marker.read_bytes()).hexdigest())
+        for name in PACKAGE["HISTORY_RETIRED"]:
+            self.assertNotIn(name, receipt)
+            self.assertFalse(os.path.lexists(self.stage / name))
+        target.write_bytes(original)
+        with self.assertRaisesRegex(SystemExit, "retained a superseded owner"):
+            verify(self.stage)
+
     def test_pipeline_keeps_verifier_after_explicit_declaration(self):
+        self.seed_history()
         self.seed_snapshot()
         self.seed_process_list()
         self.seed_search()
@@ -811,6 +848,8 @@ class DebReadDispatch(unittest.TestCase):
                     label = "PROCESS_LIST"
                 if actions.get(number) == "relai_changes:replay":
                     label = "REPLAY"
+                if actions.get(number) == "relai_work:history":
+                    label = "HISTORY"
                 lines.append(f"RELAI_DEB_{label}_DISPATCH={pid} {method} 00000000-0000-4000-8000-{number:012d}\n".encode())
             frames = parse(b"".join(lines) + self.end)
             with mock.patch.dict(verify.__globals__, ADDITIONAL_ACTION_PROBES=actions):
@@ -846,6 +885,9 @@ class DebReadDispatch(unittest.TestCase):
         for missing in (b"", limit * 2, limit.replace(b"805306368", b"unlimited"),
                         limit.replace(b"805306368", b"805306369"), limit.replace(b"805306368", b"1024", 1)):
             self.assertFalse(check(missing))
+
+    def test_installed_history_registers_only_successful_page_probes(self):
+        self.assertEqual([k for k, v in self.actions.items() if v == "relai_work:history"], [80, 81, 82])
 
     def test_installed_text_search_registers_every_shipping_probe(self):
         self.assertEqual([key for key, action in self.actions.items() if action == "relai_search:text"], [50, 51, 52, 53])

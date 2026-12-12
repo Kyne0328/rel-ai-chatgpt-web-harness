@@ -201,6 +201,13 @@ fn run_installed_action(transport: &str) -> Result<(), Box<dyn std::error::Error
                     } => profile.prepare_installed_replay(
                         arguments, fingerprint, aliases, mode.connector(),
                     ),
+                    InstalledRequest::Call {
+                        tool: InstalledTool::Work,
+                        arguments,
+                        ..
+                    } => profile.prepare_work_history(
+                        &arguments, fingerprint, aliases, mode.connector(),
+                    ),
                     InstalledRequest::Resource { uri } => Ok(InstalledAction::Complete(
                         profile.read_installed_resource(&uri, fingerprint, &aliases),
                     )),

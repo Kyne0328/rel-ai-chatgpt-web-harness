@@ -133,7 +133,7 @@ assert(installed?.resolved?.startsWith('file:') && !installed.link, 'not a local
 assert.equal(installed.integrity, 'sha512-' + sha512.digest('base64'), 'npm installed archive integrity mismatch');
 assert(fs.lstatSync(entry).isSymbolicLink(), 'use the default npm launcher');
 assert.equal(fs.realpathSync(entry), path.join(packageRoot, 'bin', 'rel-ai-mcp.js'));
-let normalReadBinding = false, normalListBinding = false, normalReplayBinding = false;
+let normalReadBinding = false, normalListBinding = false, normalReplayBinding = false, normalHistoryBinding = false;
 if (!noNative) {
   const bindingModule = path.join(packageRoot, 'src', 'mcp', 'installedRustActions.runtime.js');
   if (fs.lstatSync(bindingModule, { throwIfNoEntry:false })) {
@@ -142,6 +142,7 @@ if (!noNative) {
       normalReadBinding = installedBindings.isInstalledRustBinding?.('relai_read') === true;
       normalListBinding = installedBindings.isInstalledRustBinding?.('relai_process',{action:'list'}) === true;
       normalReplayBinding = installedBindings.isInstalledRustBinding?.('relai_changes',{action:'replay'}) === true;
+      normalHistoryBinding = installedBindings.hasInstalledWorkHistory?.() === true;
     } catch { normalReadBinding = false; }
   }
 }
@@ -151,6 +152,15 @@ const stage2Artifact = detectInstalledStage2Artifact({ packageRoot, archive, arc
 const execArtifact = noNative ? null : stage2Artifact ?? detectInstalledStage2Artifact({
   packageRoot,archive,archiveSha256:packageSha256,bindingEnabled:!noNative
 });
+const historyArtifact = normalHistoryBinding ? execArtifact : null;
+if (!noNative) {
+  assert(historyArtifact,'installed Linux Work History must select the canonical owner');
+  for (const file of ['history.ts','history.runtime.js','legacyHistoryProjection.js']) {
+    assert(!fs.existsSync(path.join(packageRoot,'src/tools',file)),'installed legacy History file: '+file);
+  }
+  assert.doesNotMatch(fs.readFileSync(path.join(packageRoot,'src/tools/workHistoryProjection.js'),'utf8'),
+    /\bhistoryProjector\b/);
+}
 if (execArtifact) {
   assert.equal(fs.readFileSync(path.join(packageRoot,'src/bridge/execOwner.js'),'utf8'),
     "export { executeCommand, projectReceipt } from '../mcp/installedExec.js';\n");
@@ -365,7 +375,7 @@ try {
     processList.releaseArtifactSha256 = packageSha256;
   }
   assert.equal(otherLaunches.length, beforeProcessList, 'Process List spawned a non-helper executable');
-  const foreignStatus = async (run, { nativeReadDenial = false } = {}) => {
+  const foreignStatus = async (run, { nativeReadDenial = false, nativeHistoryDenial = false } = {}) => {
     // A separate default launcher on the same private state creates a distinct stdio principal.
     const peer = spawn(entry, [], options);
     const exited = new Promise((resolve, reject) => { peer.once('error', reject); peer.once('close', resolve); });
@@ -380,7 +390,8 @@ try {
       await run(clientRpc(peer));
       peer.stdin.end();
       assert.equal(await exited, 0);
-      assert.deepEqual(spawns, stage2Artifact && nativeReadDenial ? ['canonical'] : [],
+      assert.deepEqual(spawns, (stage2Artifact && nativeReadDenial) || (historyArtifact && nativeHistoryDenial)
+        ? ['canonical'] : [],
         'foreign-principal denial must not fall back or execute anything outside its selected owner');
       assert.deepEqual(dispatches, [], 'a denied foreign owner was reported as a successful effect');
     } finally {
@@ -508,8 +519,35 @@ try {
   const composeRead = { sameInstalledStdio:true, nestedRead:true, nestedTool:'relai_read',
     workScoped:true, foreignWorkDenied:true, verifiedHelperDispatches:observations.length-composeBefore };
   const beforeHistory = [observations.length, otherLaunches.length];
-  const workHistory = await installedWorkHistory({ rpc, foreignStatus, packageRoot, archive });
-  assert.deepEqual([observations.length, otherLaunches.length],beforeHistory,'Work History spawned a subprocess');
+  const historyDispatches = [];
+  const historyRpc = async (id,method,params) => {
+    const frames = stage2DispatchEvidence.length, launches = witnessedOwners.length;
+    const reply = await rpc(id,method,params);
+    if (historyArtifact && method === 'tools/call' && params?.name === 'relai_work'
+        && params.arguments?.action === 'history') {
+      if (reply.result?.isError === false) {
+        historyDispatches.push(...await waitForInstalledStage2Dispatch(stage2DispatchEvidence,frames,{
+          transport:'stdio',routedBinding:'relai_work:history',label:'stdio Work History '+id,correlations:stage2Correlations
+        }));
+      } else {
+        assert.equal(stage2DispatchEvidence.length,frames,'a denied History call claimed success');
+      }
+      assert.deepEqual(witnessedOwners.slice(launches),['canonical']);
+      assert.doesNotMatch(JSON.stringify(reply.result),/"(?:historyRevision|principalFingerprint|utf16)":/);
+    }
+    return reply;
+  };
+  const workHistory = await installedWorkHistory({rpc:historyRpc,packageRoot,archive,selected:Boolean(historyArtifact),
+    foreignStatus:run => foreignStatus(run,{nativeHistoryDenial:Boolean(historyArtifact)})});
+  // The one same-process wrong-workspace cursor is refused in the canonical
+  // child. The second, foreign-principal denial belongs to its own launcher.
+  const historySpawns = historyArtifact ? historyDispatches.length + 1 : 0;
+  assert.deepEqual([observations.length,otherLaunches.length],[beforeHistory[0]+historySpawns,beforeHistory[1]]);
+  if (historyArtifact) {
+    assert.equal(historyDispatches.length,workHistory.boundedPages + 3);
+    Object.assign(workHistory,{dispatches:historyDispatches,canonicalProcess:true,exactArchive:true,
+      serviceSha256:historyArtifact.serviceSha256,releaseArtifactSha256:historyArtifact.archiveSha256});
+  }
   const gitReview = await installedGitReview({ rpc, repo:workspaces['review-fixture'], home,
     otherLaunches, nativeLaunches:observations });
   const diagnosticsAggregation = await installedDiagnostics({ rpc, repo:workspaces['diagnostics-fixture'], home,
@@ -555,6 +593,15 @@ try {
             })).result,listPeer);
             processList.canonicalUnavailable = true;
           }
+          if (historyArtifact) {
+            const denied = await rpc(908,'tools/call',{name:'relai_work',
+              arguments:{workspace:'history-fixture',action:'history'}});
+            assert.equal(denied.result?.isError,true);
+            const data = denied.result.structuredContent;
+            assert.equal(data.errorCode,'NATIVE_ACTION_UNAVAILABLE');
+            assert(!data.tasks && !data.entries);
+            workHistory.canonicalWithheld = true;
+          }
           return rpc(906,'tools/call',execParams);
         },
         counts:() => [observations.length,otherLaunches.length,stage2DispatchEvidence.length]
@@ -563,7 +610,7 @@ try {
   });
   child.stdin.end();
   assert.equal(await closed, 0, 'installed default did not shut down cleanly');
-  const expectedNativeSpawns = cases.length + 10 + (listPeer ? 3 : 0) + (normalReplayBinding ? 1 : 0) + execDispatches.length + (execArtifact ? 1 : 0) + (stage2Artifact ? 4 + selectionDispatches : 0);
+  const expectedNativeSpawns = cases.length + 10 + (listPeer ? 3 : 0) + (normalReplayBinding ? 1 : 0) + historySpawns + execDispatches.length + (execArtifact ? 1 : 0) + (stage2Artifact ? 4 + selectionDispatches : 0);
   assert.deepEqual(observations, noNative ? [] : Array(expectedNativeSpawns).fill(true), 'unexpected native spawn before EOF');
   if (coverage) assertReplayVerifierCalls(coverage, child.pid, packageRoot, noNative ? 2 : 0,
     normalReplayBinding ? 'removed' : 'projectLegacyCheckpoint');

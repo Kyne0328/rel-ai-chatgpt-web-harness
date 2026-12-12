@@ -99,7 +99,7 @@ async function checkHistory(rpc, foreignStatus, withoutWasm) {
     workspaceCursorDenied:true,principalCursorDenied:true,missingModuleDenied:Boolean(withoutWasm) };
 }
 
-export async function installedWorkHistory({rpc,foreignStatus,packageRoot,archive}) {
+export async function installedWorkHistory({rpc,foreignStatus,packageRoot,archive,selected=false}) {
   const relative = 'bin/relai-native/work-history/project.wasm';
   const wasm = path.join(packageRoot,relative), dir = path.dirname(wasm);
   const bytes = fs.readFileSync(wasm);
@@ -116,5 +116,8 @@ export async function installedWorkHistory({rpc,foreignStatus,packageRoot,archiv
     } finally { fs.rmdirSync(hold); }
     assert.deepEqual(fs.readFileSync(wasm),bytes);
   };
-  return {...await checkHistory(rpc,foreignStatus,withoutWasm),wasmSha256:sha(bytes)};
+  // Recovery still ships this shared Wasm, but cannot be the installed
+  // History owner. Selected packages assert loss of the canonical executable
+  // instead, in the existing last-withdrawal block of the same launcher.
+  return {...await checkHistory(rpc,foreignStatus,selected ? null : withoutWasm),wasmSha256:sha(bytes)};
 }

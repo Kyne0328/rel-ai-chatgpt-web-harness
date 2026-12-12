@@ -20,6 +20,7 @@ mod replay;
 mod settlement;
 mod snapshot;
 mod search;
+mod work_history;
 pub(super) use artifact::PREFIX as ARTIFACT_PREFIX;
 pub use effect::PreparedReadEffect;
 use effect::{ReadTarget, ReadWorkEffect};

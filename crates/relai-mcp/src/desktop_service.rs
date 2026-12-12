@@ -439,6 +439,7 @@ const DISPATCH_FLAG: &str = "REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH";
 const DISPATCH_LINE: &[u8] = b"REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH=";
 const OBSERVED_READ: &str = "RELAI_DEB_READ_DISPATCH=";
 const OBSERVED_EXEC: &str = "RELAI_DEB_EXEC_DISPATCH=";
+const OBSERVED_HISTORY: &str = "RELAI_DEB_HISTORY_DISPATCH=";
 const OBSERVED_SEARCH: &str = "RELAI_DEB_SEARCH_DISPATCH=";
 const OBSERVED_SNAPSHOT: &str = "RELAI_DEB_SNAPSHOT_DISPATCH=";
 const OBSERVED_PROCESS_LIST: &str = "RELAI_DEB_PROCESS_LIST_DISPATCH=";
@@ -486,6 +487,7 @@ fn deb_action_observation(frame: &[u8]) -> Option<String> {
     let marker = match (d.routed_binding, d.method) {
         ("relai_read:default", "tools/call" | "resources/read") => OBSERVED_READ,
         ("relai_exec:default", "tools/call") => OBSERVED_EXEC,
+        ("relai_work:history", "tools/call") => OBSERVED_HISTORY,
         ("relai_search:text", "tools/call") => OBSERVED_SEARCH,
         ("relai_snapshot:default", "tools/call") => OBSERVED_SNAPSHOT,
         ("relai_process:list", "tools/call") => OBSERVED_PROCESS_LIST,
@@ -856,6 +858,7 @@ mod tests {
             format!("{row}{OBSERVED_EXEC}314 tools/call {id}\n{OBSERVED_READ}end\n")
         );
         for (binding, tag) in [
+            ("relai_work:history", OBSERVED_HISTORY),
             ("relai_search:text", OBSERVED_SEARCH),
             ("relai_snapshot:default", OBSERVED_SNAPSHOT),
             ("relai_process:list", OBSERVED_PROCESS_LIST),
@@ -880,6 +883,7 @@ mod tests {
         for bad in [
             line.replace("false", "true"),
             line.replace("relai_read:default", "foreign"),
+            line.replace("relai_read:default", "relai_work:begin"),
             line.replace("relai_read:default", "relai_search:semantic"),
             exec.replace("tools/call", "resources/read"),
             line.replace("tools/call", "tools/list"),

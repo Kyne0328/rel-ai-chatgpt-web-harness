@@ -4,7 +4,7 @@ import type { SessionPageCursor, EventPageCursor } from '../taskHistoryStorage.t
 import { principalFingerprint, principalForContext } from '../mcp/principal.ts';
 import { assertAuthorizedToolCall } from '../mcp/authorizationPolicy.ts';
 import { boundResponsePayload, responseByteLimit } from './responseBudget.js';
-import { historyProjector } from './workHistoryProjection.js';
+import { historyProjector } from './legacyHistoryProjection.js';
 import { OPERATION_IDS as OP } from './operationIds.js';
 
 type HistoryArgs = { workspace: string; kind?: 'tasks' | 'activity'; taskId?: string; limit?: number; cursor?: string; maxResponseBytes?: number };

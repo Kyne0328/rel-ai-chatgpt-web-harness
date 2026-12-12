@@ -38,6 +38,8 @@ pub enum InstalledTool {
     Snapshot,
     #[serde(rename = "relai_search")]
     Search,
+    #[serde(rename = "relai_work")]
+    Work,
     #[serde(rename = "relai_changes")]
     Changes,
     #[serde(rename = "relai_exec")]
@@ -388,6 +390,13 @@ fn observed_read(
             tool: InstalledTool::Changes,
             ..
         } => ("tools/call", "relai_changes:replay"),
+        InstalledRequest::Call {
+            tool: InstalledTool::Work,
+            arguments,
+            ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("history") => {
+            ("tools/call", "relai_work:history")
+        }
         InstalledRequest::Resource { .. } => ("resources/read", "relai_read:default"),
         InstalledRequest::Call {
             tool: InstalledTool::Search,
