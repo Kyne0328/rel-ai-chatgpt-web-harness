@@ -126,6 +126,7 @@ try {
     // checked-in inputs without executing anything from this inert package.
     const effects = ['src/mcp/installedWorkHistoryOwnership.js', 'src/tools/legacyHistoryProjection.js',
       'src/mcp/installedGoalStatusOwnership.js', 'src/tools/legacyGoalStatus.js',
+      'src/mcp/installedWorkResultOwnership.js', 'src/tools/legacyOperationResult.js',
       'src/bridge/execOwner.js', 'src/isolatedExecution.js', 'src/tools/workHistoryProjection.js',
       'src/mcp/installedSnapshotOwnership.js', 'src/bridge/snapshot.js', 'src/bridge/snapshotManifests.js',
       'src/mcp/installedProcessListOwnership.js', 'src/bridge/legacyProcessList.js',
@@ -134,7 +135,8 @@ try {
       'src/bridge/legacyNativeReplay.js', 'src/bridge/reviewReplayChecksum.js'];
     for (const file of effects) put(file, fs.readFileSync(new URL('../' + file, import.meta.url)));
     put('src/tools/history.ts', 'export function workspaceHistory() { throw Error("synthetic history must not run"); }\n');
-    put('src/mcp/installedRustActions.ts', 'export function invokeInstalledGoalStatus() { throw Error("synthetic owner must not run"); }\nexport function invokeInstalledWorkHistory() { throw Error("synthetic owner must not run"); }\n');
+    put('src/mcp/installedRustActions.ts', 'export function invokeInstalledGoalStatus() { throw Error("synthetic owner must not run"); }\nexport function invokeInstalledWorkHistory() { throw Error("synthetic owner must not run"); }\n'
+      + 'export function invokeInstalledWorkResult() { throw Error("synthetic owner must not run"); }\n');
     put('package.json', JSON.stringify({ ...JSON.parse(manifest), files: ['bin/', 'src/'] }));
     const candidate = packPlugin({ rootDir: source, destination: path.join(temp, 'native'), nativeReadToolchainBin: toolchainBin });
     assert.deepEqual(Object.keys(candidate.nativeRead).sort(),
@@ -150,6 +152,8 @@ try {
     assert.equal(candidate.installedSnapshotOwnership.selected, true);
     assert.equal(candidate.installedGoalStatusOwnership.selected, true);
     assert(!candidate.files.some(entry => entry.path === 'src/tools/legacyGoalStatus.js'));
+    assert.equal(candidate.installedWorkResultOwnership.selected, true);
+    assert.equal(candidate.files.some(({path}) => path === 'src/tools/legacyOperationResult.js'),false);
     assert.equal(candidate.installedWorkHistoryOwnership.selected, true);
     assert.equal(candidate.installedProcessListOwnership.selected, true);
     assert.equal(candidate.installedProcessReadOwnership.selected, true);
@@ -161,6 +165,7 @@ try {
       installedExecOwnership: candidate.installedExecOwnership, installedSnapshotOwnership: candidate.installedSnapshotOwnership,
       installedGoalStatusOwnership: candidate.installedGoalStatusOwnership,
       installedWorkHistoryOwnership: candidate.installedWorkHistoryOwnership,
+      installedWorkResultOwnership: candidate.installedWorkResultOwnership,
       installedProcessListOwnership: candidate.installedProcessListOwnership,
       installedProcessReadOwnership: candidate.installedProcessReadOwnership,
       installedReplayOwnership: candidate.installedReplayOwnership };

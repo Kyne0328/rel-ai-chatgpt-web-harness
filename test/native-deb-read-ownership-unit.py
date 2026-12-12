@@ -774,7 +774,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
             self.assertEqual(inventory(), before)
 
     def seed_history(self):
-        for relative in (*PACKAGE["history_release_modules"](), *PACKAGE["goal_status_release_modules"]()):
+        for relative in (*PACKAGE["history_release_modules"](), *PACKAGE["goal_status_release_modules"](), *PACKAGE["result_release_modules"]()):
             data = (ROOT / relative).read_bytes()
             file = self.stage / relative
             file.parent.mkdir(parents=True, exist_ok=True)
@@ -806,6 +806,38 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.assertEqual((self.stage / PACKAGE["HISTORY_MODULE"]).read_bytes(), (ROOT / PACKAGE["HISTORY_MODULE"]).read_bytes())
         legacy.write_bytes(original)
         with self.assertRaisesRegex(SystemExit, "retained a superseded owner"):
+            verify(self.stage)
+
+    def test_work_result_retires_only_its_authenticated_retriever(self):
+        self.seed_history()
+        apply = PACKAGE["apply_release_action_modules"]
+        verify = PACKAGE["verify_released_result_payload"]
+        args = (self.stage, self.resource_root, self.binary, self.owner_receipt, PACKAGE["result_release_modules"]())
+        marker = self.stage / PACKAGE["RESULT_MODULE"]
+        target = self.stage / PACKAGE["RESULT_RETIRED"]
+        history = self.stage / PACKAGE["HISTORY_MODULE"]
+        before = (marker.read_bytes(), history.read_bytes(), self.runtime.read_bytes())
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
+        legacy = target.read_bytes()
+        target.write_bytes(b"not the original owner")
+        with self.assertRaises(SystemExit):
+            apply(*args)
+        self.assertEqual(before, (marker.read_bytes(), history.read_bytes(), self.runtime.read_bytes()))
+        target.write_bytes(legacy)
+        apply(*args)
+        verify(self.stage)
+        receipt = {item["path"]: item for item in json.loads(self.runtime.read_bytes())["files"]}
+        self.assertEqual(receipt[PACKAGE["RESULT_MODULE"]]["sha256"], hashlib.sha256(marker.read_bytes()).hexdigest())
+        self.assertNotIn(PACKAGE["RESULT_RETIRED"], receipt)
+        self.assertFalse(os.path.lexists(target))
+        self.assertEqual(history.read_bytes(), before[1])
+        target.write_bytes(legacy)
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
+        target.unlink()
+        marker.write_bytes(before[0])
+        with self.assertRaises(SystemExit):
             verify(self.stage)
 
     def test_work_history_retires_only_the_selected_action(self):
@@ -867,6 +899,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         PACKAGE["verify_released_search_payload"](self.stage)
         PACKAGE["verify_released_replay_payload"](self.stage)
         PACKAGE["verify_released_goal_status_payload"](self.stage)
+        PACKAGE["verify_released_result_payload"](self.stage)
 
     def test_cli_rejects_obsolete_candidate_owner_override(self):
         result = subprocess.run([sys.executable, "-B", str(PACKAGER), "--installed-read-owner", "rust",
@@ -916,6 +949,8 @@ class DebReadDispatch(unittest.TestCase):
                     label = "GOAL_STATUS"
                 if actions.get(number) == "relai_validate:diagnostics":
                     label = "DIAGNOSTICS"
+                if actions.get(number) == "relai_work:result":
+                    label = "RESULT"
                 lines.append(f"RELAI_DEB_{label}_DISPATCH={pid} {method} 00000000-0000-4000-8000-{number:012d}\n".encode())
             frames = parse(b"".join(lines) + self.end)
             receipt = {"code": 0, "exited_at": 123456789.12345678, "reaped": 1000,
@@ -982,6 +1017,16 @@ class DebReadDispatch(unittest.TestCase):
 
     def test_installed_goal_status_only_promotes_public_observations(self):
         self.assertEqual([k for k, v in self.actions.items() if v == "relai_work:goal_status"], [110, 111])
+
+    def test_installed_result_requires_its_own_fresh_children(self):
+        self.assertEqual([k for k, v in self.actions.items() if v == "relai_work:result"], [101, 102])
+        fail = {"isError": True, "structuredContent": {"ok": False, "errorCode": "NATIVE_ACTION_UNAVAILABLE",
+                                                       "error": SMOKE["NATIVE_UNAVAILABLE"]}}
+        SMOKE["require_withheld_reply"]({"result": fail}, "result")
+        for name in ("backgroundOperation", "backgroundOperations", "stdoutOutputRef"):
+            with self.assertRaises(RuntimeError):
+                SMOKE["require_withheld_reply"]({"result": {**fail, "structuredContent": {
+                    **fail["structuredContent"], name: {}}}}, "result")
 
     def test_installed_history_registers_only_successful_page_probes(self):
         self.assertEqual([k for k, v in self.actions.items() if v == "relai_work:history"], [80, 81, 82])

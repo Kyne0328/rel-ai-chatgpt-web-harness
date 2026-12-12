@@ -57,13 +57,15 @@ try {
       'reviewCheckpointIssuer','bridge/reviewReplayChecksum',
       'mcp/installedWorkHistoryOwnership','tools/legacyHistoryProjection',
       'mcp/installedGoalStatusOwnership','tools/legacyGoalStatus',
+      'mcp/installedWorkResultOwnership','tools/legacyOperationResult',
       'mcp/installedSearchOwnership','bridge/search','bridge/searchPlanner','bridge/searchContext',
       'bridge/searchRankingProjection','bridge/filesystemSearchCollectorWorker']) {
       put('src/' + name + '.js', fs.readFileSync(new URL('../src/' + name + '.js',import.meta.url)));
     }
     put('src/durableState.ts', fs.readFileSync(new URL('../src/durableState.ts', import.meta.url)));
     put('src/tools/history.ts', 'export function workspaceHistory() { throw Error("synthetic history must not run"); }\n');
-    put('src/mcp/installedRustActions.ts', 'export function invokeInstalledGoalStatus() { throw Error("synthetic owner must not run"); }\nexport function invokeInstalledWorkHistory() { throw Error("synthetic owner must not run"); }\n');
+    put('src/mcp/installedRustActions.ts', 'export function invokeInstalledGoalStatus() { throw Error("synthetic owner must not run"); }\nexport function invokeInstalledWorkHistory() { throw Error("synthetic owner must not run"); }\n'
+      + 'export function invokeInstalledWorkResult() { throw Error("synthetic owner must not run"); }\n');
     put('package-lock.json', JSON.stringify({ lockfileVersion: 3, packages: {} }));
     put('bin/rel-ai-mcp.js', '#!/usr/bin/env node\nthrow Error("synthetic CLI must not execute");\n');
     fs.mkdirSync(path.join(rootDir, 'node_modules'));
@@ -110,6 +112,8 @@ try {
       assert.equal(receipt.installedReplayOwnership.modulePath,'src/mcp/installedReplayOwnership.js');
       assert.equal(receipt.installedGoalStatusOwnership.selected,true);
       assert.equal(receipt.installedGoalStatusOwnership.modulePath,'src/mcp/installedGoalStatusOwnership.js');
+      assert.equal(receipt.installedWorkResultOwnership.selected,true);
+      assert.equal(receipt.installedWorkResultOwnership.modulePath,'src/mcp/installedWorkResultOwnership.js');
       assert.equal(receipt.installedWorkHistoryOwnership.selected,true);
       assert.equal(receipt.installedWorkHistoryOwnership.modulePath,'src/mcp/installedWorkHistoryOwnership.js');
       assert.equal(receipt.installedSearchOwnership.selected,true);

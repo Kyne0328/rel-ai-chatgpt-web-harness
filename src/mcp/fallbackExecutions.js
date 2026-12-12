@@ -522,6 +522,11 @@ function canonicalizeFallbackWorkspace(record, config) {
 }
 
 function fallbackExecutionsStatus(reference, options = {}) {
+  const now = options.now || Date.now;
+  return authorizedFallbackRecords(reference, options).map(record => publicFallbackRecord(record, now));
+}
+
+function authorizedFallbackRecords(reference, options = {}) {
   const id = String(reference || '').trim();
   if (!id) return [];
   const now = options.now || Date.now;
@@ -531,10 +536,55 @@ function fallbackExecutionsStatus(reference, options = {}) {
     .map(record => canonicalizeFallbackWorkspace(record, options.config))
     .filter(record => !options.noticeScope || record.noticeScope === options.noticeScope)
     .filter(record => !options.workspace || record.workspace === options.workspace)
-    .filter(record => !options.workId || record.workId === options.workId)
-    .map(record => publicFallbackRecord(record, now));
+    .filter(record => !options.workId || record.workId === options.workId);
 }
 
+
+// The lifecycle owner is the sole source of live-only replies and durable
+// journal reconciliation. Expose one exact, scoped observation, never the
+// controller, process, execution signature, mutation owner or entire map.
+// Large result bodies remain in these same-request slots, not on the private
+// protocol. Rust receives presence/type facts and chooses the slot to return.
+export function observeFallbackOperation(operationId, options) {
+  const record = authorizedFallbackRecords(operationId, options).find(row => row.operationId === operationId);
+  if (!record || (record.stateRoot && record.stateRoot !== getStateDir(options.config))) return null;
+  const { workspace, noticeScope, workId, startedAt, stateRoot } = record;
+  const fields = Object.fromEntries([
+    'workId', 'tool', 'workspace', 'durability', 'persistenceError', 'noticePersistenceError',
+    'phase', 'timeline', 'executionRecovery', 'resultRetention', 'startedAt', 'updatedAt',
+    'cancellationRequestedAt', 'completedAt', 'error'
+  ].map(key => [key, record[key]]));
+  const output = record.tool === 'relai_exec' && stateRoot ? commandOutputActivity(operationId, stateRoot) : null;
+  const bodies = [record.result?.structuredContent, record.persistedResult, record.result?.result];
+  const observedMs = Date.now();
+  const deadline = Number(record.deadlineAtMs || 0);
+  const facts = {
+    operationId, workspace:workspace || '', workId:workId || '', noticeScope:noticeScope || '',
+    status:record.status, phase:record.phase || '', observedMs,
+    startedMs:Number(record.startedAtMs || Date.parse(record.startedAt) || observedMs),
+    completedMs:Number(record.completedAtMs || Date.parse(record.completedAt) || 0),
+    deadlineMs:deadline > 0 ? deadline : 0,
+    revision:Number(record.revision || 1), live:Boolean(record.result),
+    persistedCompacted:Boolean(record.persistedResultCompacted),
+    isError:record.isError === true || record.result?.isError === true,
+    hasOutput:Boolean(output), fields:Object.keys(fields).filter(key => fields[key]),
+    bodies:bodies.map(body => ({
+      present:Boolean(body), object:Boolean(body && typeof body === 'object'),
+      truncated:body?.truncated === true, compacted:body?.resultDetailsCompacted === true
+    }))
+  };
+  // A producer may legitimately finish or advance its revision during a
+  // notification. Its identity cannot move. Once the owner picks a body,
+  // retain that exact object for the rest of this presentation, never a
+  // mutable lookup of the then-latest slot or a superseding operation.
+  const current = (slot = null) => executionsByOperationId.get(operationId) === record
+    && record.operationId === operationId && record.startedAt === startedAt
+    && record.workspace === workspace && record.noticeScope === noticeScope
+    && record.workId === workId && record.stateRoot === stateRoot
+    && Number(record.revision || 1) >= facts.revision
+    && (slot === null || bodies[slot] === [record.result?.structuredContent, record.persistedResult, record.result?.result][slot]);
+  return { facts, current, fields, output, bodies };
+}
 
 // Deliberately omit retained results from list/status receipts. Detailed retrieval
 // remains a read of the exact same durable operation, never execution.
@@ -595,20 +645,17 @@ function fallbackExecutionStatus(reference, options = {}) {
   return records.findLast(record => record.status === FALLBACK_EXECUTION_STATUS.RUNNING) || records.at(-1) || null;
 }
 
-async function waitForFallbackExecution(reference, options = {}) {
-  // Resolve and authorize the existing record before handling a cancelled wait.
-  // Cancellation of result delivery never changes the operation's durable state.
-  const operation = fallbackExecutionStatus(reference, options);
-  if (!operation) return null;
-  if (options.signal?.aborted) return interruptedResultWait(operation);
-  const record = executionsByOperationId.get(operation.operationId);
+// Wait on an existing operation only. This is a notification subscription,
+// not permission to cancel the operation, inspect its result, or acknowledge it.
+async function waitForFallbackNotification(operationId, options = {}) {
+  const record = executionsByOperationId.get(operationId);
   const requestedWaitMs = Number(options.waitMs ?? MAX_FALLBACK_RESULT_WAIT_MS);
   const deadlineWaitMs = Number(options.deadlineAtMs) > 0
     ? Math.max(0, Number(options.deadlineAtMs) - Date.now()) : MAX_FALLBACK_RESULT_WAIT_MS;
   const waitMs = Math.min(MAX_FALLBACK_RESULT_WAIT_MS, deadlineWaitMs, Math.max(0, requestedWaitMs || 0));
   const waiterCount = [...fallbackResultWaiters.values()].reduce((count, listeners) => count + listeners.size, 0);
-  if (!record?.promise || operation.status !== FALLBACK_EXECUTION_STATUS.RUNNING
-    || waitMs <= 0 || waiterCount >= MAX_CONCURRENT_RESULT_WAITS) return operation;
+  if (!record?.promise || record.status !== FALLBACK_EXECUTION_STATUS.RUNNING
+    || waitMs <= 0 || waiterCount >= MAX_CONCURRENT_RESULT_WAITS) return false;
   await new Promise(resolve => {
     const listeners = fallbackResultWaiters.get(record.operationId) || new Set();
     fallbackResultWaiters.set(record.operationId, listeners);
@@ -624,18 +671,7 @@ async function waitForFallbackExecution(reference, options = {}) {
     options.signal?.addEventListener('abort', onSettled, { once: true });
     if (options.signal?.aborted) onSettled();
   });
-  const latest = fallbackExecutionStatus(reference, options);
-  return options.signal?.aborted ? interruptedResultWait(latest) : latest;
-}
-
-function interruptedResultWait(operation) {
-  if (!operation) return null;
-  return {
-    ...operation,
-    retrievalInterrupted: true,
-    recovery: { action: 'result', operationId: operation.operationId, retryOriginalOperation: false, respectUserStop: true },
-    nextAction: 'Result waiting was interrupted; the operation status and retained result above remain authoritative. Respect any explicit user stop. If still authorized and the result is needed, retrieve this same operationId; do not rerun the original operation.'
-  };
+  return true;
 }
 
 function publicFallbackRecord(record, now = Date.now) {
@@ -1599,7 +1635,7 @@ export {
   registerFallbackCompletionDelivery,
   enableFallbackCompletionNotice,
   fallbackExecutionStatus,
-  waitForFallbackExecution,
+  waitForFallbackNotification,
   fallbackExecutionsStatus,
   fallbackExecutionsPage,
   fallbackOperationReceipt,

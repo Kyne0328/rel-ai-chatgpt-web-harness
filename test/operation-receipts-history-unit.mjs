@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fallbackExecutionsPage, fallbackExecutionStatus, resetFallbackExecutions, startFallbackExecution, enableFallbackCompletionNotice, peekFallbackCompletionNotices, acknowledgeFallbackCompletionDelivery, waitForFallbackExecution, cancelFallbackExecution, updateFallbackExecutionPhase } from '../src/mcp/fallbackExecutions.js';
+import { fallbackExecutionsPage, fallbackExecutionStatus, resetFallbackExecutions, startFallbackExecution, enableFallbackCompletionNotice, peekFallbackCompletionNotices, acknowledgeFallbackCompletionDelivery, cancelFallbackExecution, updateFallbackExecutionPhase } from '../src/mcp/fallbackExecutions.js';
+import { installedResultSource } from '../src/mcp/installedResultSource.js';
+import { waitForFallbackExecution } from '../src/tools/legacyOperationResult.js';
 import { principalFingerprint, createStdioPrincipal } from '../src/mcp/principal.ts';
 import { enrichWithFallbackCompletions, registerReturnedFallbackCompletions } from '../src/mcp/toolInvocation.js';
 import { createActivityEvent } from '../src/taskObservability.js';
@@ -28,6 +30,7 @@ const scope = principalFingerprint(principal);
 let db;
 try {
   await testBoundedResultWaits();
+  await testOperationSlotLifetime();
   let executions = 0;
   const first = await admitAfterRecovery({ config, scopeId: 'authorized-workspace-fixture', noticeScope: scope, workspace: 'app', tool: 'relai_edit', signature: 'mutation-one', run: async () => { executions += 1; return toolResult({ ok: true, changed: true, stdout: '🐱'.repeat(1000) }, false); } });
   await first.record.promise;
@@ -242,4 +245,108 @@ async function testBoundedResultWaits() {
   const schema = getPublicToolSchemas().find(tool => tool.name === 'relai_work');
   assert.equal(schema.inputSchema.properties.waitMs.type, 'integer', 'waitMs must be discoverable');
   assert.equal(getToolSchemas().find(tool => tool.name === 'relai_work').inputSchema.properties.waitMs.maximum, 5000, 'the executable contract bounds waitMs');
+}
+
+// This is an observation/transport unit, not an installed-dispatch receipt.
+// Deliver one notification into the same request; body bytes stay out of it.
+async function testOperationSlotLifetime() {
+  const context = { connector:true, principal, authorizedWorkspaces:['app'], backgroundStatusMode:true };
+  const channel = new AbortController();
+  const options = {config, noticeScope:scope, workspace:'app', tool:'relai_exec'};
+  let runs = 0;
+  async function pending(label) {
+    let release;
+    const done = new Promise(resolve => { release = resolve; });
+    const {record} = await admitAfterRecovery({...options, scopeId:label, signature:label,
+      run:async () => {runs++; await done; return toolResult({ok:true,marker:'only-local-opaque-reply'},false);}});
+    return {record, release, args:{workspace:'app', operationId:record.operationId, waitMs:5000}};
+  }
+  const live = await pending('slot-live');
+  const observer = installedResultSource(config,live.args,context);
+  const initial = await observer.observe(1,0,channel.signal);
+  assert.equal(initial.record.status,'running');
+  const refreshed = observer.observe(2,5000,channel.signal);
+  live.release();
+  const fresh = await refreshed;
+  assert.equal(fresh.record.status,'completed');
+  assert(fresh.record.revision > initial.record.revision);
+  assert(!JSON.stringify(fresh).includes('only-local-opaque-reply'));
+  function plan(facts,sequence,slot) {
+    const {operationId,revision,status} = facts.record;
+    return {ok:true,sequence,operationId,operation:{operationId,revision,status},attach:[],summary:['ok'],slot};
+  }
+  const presented = await observer.finish(plan(fresh,2,0));
+  assert.equal(presented.backgroundOperation.result.marker,'only-local-opaque-reply');
+  await assert.rejects(observer.finish(plan(fresh,2,0)),{code:'FALLBACK_RECOVERY_UNAVAILABLE'});
+  for (const change of ['revision', 'replace', 'workspace']) {
+    const check = installedResultSource(config,live.args,{...context,getTaskActivity() {
+      if (change === 'revision') live.record.revision++;
+      if (change === 'replace') live.record.result = {...live.record.result, structuredContent:{ok:false}};
+      if (change === 'workspace') live.record.workspace = 'other';
+      return {};
+    }});
+    const body = await check.observe(1,0,channel.signal);
+    const prior = live.record.result;
+    if (change === 'revision') assert((await check.finish(plan(body,1,0))).backgroundOperation.result.ok);
+    else await assert.rejects(check.finish(plan(body,1,0)),{code:'FALLBACK_RECOVERY_UNAVAILABLE'});
+    live.record.result = prior;
+    live.record.workspace = 'app';
+  }
+  const original = live.record.result;
+  live.record.result = {...original,structuredContent:{ok:true,largeMarker:'O'.repeat(1024*1024 + 1)}};
+  for (const connector of [false,true]) {
+    const bounded = installedResultSource(config,connector ? {...live.args,maxResponseBytes:2048} : live.args,
+      {...context,connector});
+    const facts = await bounded.observe(1,0,channel.signal);
+    assert(Buffer.byteLength(JSON.stringify(facts)) < 65536);
+    const value = await bounded.finish(plan(facts,1,0));
+    if (connector) assert(Buffer.byteLength(JSON.stringify(value)) <= 2048);
+    else assert.equal(value.backgroundOperation.result.largeMarker.length, 1024*1024 + 1,
+      'a local result slot is not forced through the private metadata frame');
+  }
+  live.record.result = original;
+  resetFallbackExecutions();
+  const recovered = installedResultSource(config,live.args,context);
+  const retained = await recovered.observe(1,0,channel.signal);
+  assert.equal(retained.record.live,false);
+  assert.equal((await recovered.finish(plan(retained,1,1))).backgroundOperation.result.marker,'only-local-opaque-reply');
+  assert.equal(runs,1);
+  const held = await pending('slot-still-running');
+  for (const event of ['deadline','delivery','channel']) {
+    const delivery = new AbortController();
+    const stream = new AbortController();
+    const check = installedResultSource(config,held.args,{...context,resultWaitSignal:delivery.signal,
+      ...(event === 'deadline' ? {deadlineAtMs:Date.now()-1} : {})});
+    await check.observe(1,0,stream.signal);
+    const waiting = check.observe(2,5000,stream.signal);
+    if (event === 'channel') {
+      stream.abort();
+      await assert.rejects(waiting,{name:'AbortError'});
+    } else {
+      if (event === 'delivery') delivery.abort();
+      const final = await waiting;
+      assert.equal(final.record.status,'running');
+      assert.equal(final.interrupted,event === 'delivery');
+    }
+    assert.equal(held.record.controller.signal.aborted,false);
+  }
+  held.release();
+  await held.record.promise;
+  assert.equal(held.record.status,'completed');
+  for (const field of ['noticeScope','workspace','operationId','workId','object']) {
+    const pendingOp = await pending('slot-revoked-' + field);
+    const delivery = new AbortController();
+    const read = installedResultSource(config,pendingOp.args,{...context,resultWaitSignal:delivery.signal});
+    await read.observe(1,0,channel.signal);
+    const waiting = read.observe(2,5000,channel.signal);
+    const original = pendingOp.record[field];
+    if (field === 'object') resetFallbackExecutions();
+    else pendingOp.record[field] = 'different';
+    delivery.abort();
+    await assert.rejects(waiting,{code:'FALLBACK_RECOVERY_UNAVAILABLE'});
+    if (field !== 'object') pendingOp.record[field] = original;
+    pendingOp.release();
+    await pendingOp.record.promise;
+    assert.equal(pendingOp.record.status,'completed');
+  }
 }

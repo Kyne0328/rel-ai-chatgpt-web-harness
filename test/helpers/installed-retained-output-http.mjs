@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { createHttpMcpSession, postMcp } from './http-mcp.mjs';
-import { waitForInstalledStage2Dispatch, assertInstalledExecUnavailable, assertInstalledExecCancellation, observeInstalledExecutableDescriptors, reserveHttpTestPort,
+import { waitForInstalledStage2Dispatch, assertInstalledExecUnavailable, assertInstalledExecCancellation, assertInstalledWorkResult, observeInstalledExecutableDescriptors, reserveHttpTestPort,
   startHttpTestServer, stopHttpTestServer } from './http-test-server.mjs';
 
 export async function checkPackagedHttpSpill(packageRoot, {includeBatch = false, includeSingle = false, includeSources = false,
@@ -89,6 +89,20 @@ export async function checkPackagedHttpSpill(packageRoot, {includeBatch = false,
         return body;
       }
     }) : null;
+    const workResult = execArtifact ? await assertInstalledWorkResult({
+      artifact:execArtifact,project,owners:witnessedOwners,frames:stage2Frames,transport:'streamable-http',
+      correlations:stage2Correlations,request:async (id,params) => {
+        const {body,response}=await session.request('tools/call',params,{id});
+        assert.equal(response.status,200);
+        return body;
+      },
+      deny:async params => {
+        const before = execCounts();
+        const denied = await postMcp(server.base,{id:925,method:'tools/call',params,token:'foreign-synthetic'});
+        assert.equal(denied.response.status,401);
+        assert.deepEqual(execCounts(),before);
+      }
+    }) : null;
     const [execStart,frameStart] = execCounts();
     if (execArtifact) {
       const denied = await postMcp(server.base,{id:101,method:'tools/call',params:execParams,token:'foreign-synthetic'});
@@ -110,6 +124,7 @@ export async function checkPackagedHttpSpill(packageRoot, {includeBatch = false,
       if (!execArtifact) return;
       await assertInstalledExecUnavailable({artifact:execArtifact,alreadyWithheld,counts:execCounts,
         request:async () => {
+          await workResult.withheld();
           const denied = await session.request('tools/call',execParams);
           assert.equal(denied.response.status,200);
           return denied.body;
@@ -336,6 +351,7 @@ export async function checkPackagedHttpSpill(packageRoot, {includeBatch = false,
     }
     if (execArtifact) {
       if (!stage2Artifact || !includeWorkArtifact) await checkExecLoss(false);
+      receipt.workResult = workResult.receipt;
       receipt.execEvidence = {cancellation,canonicalProcess:true,exactArchive:true,canonicalUnavailable:true,
         badBearerDeniedBeforeDispatch:true,serviceSha256:execArtifact.serviceSha256,
         releaseArtifactSha256:execArtifact.archiveSha256,productionDispatches:execDispatches};

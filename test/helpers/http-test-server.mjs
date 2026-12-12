@@ -304,6 +304,125 @@ export async function waitForInstalledStage2Dispatch(evidence, start, {
   return selected;
 }
 
+// A dedicated finite operation, separate from the synchronous Exec cancellation
+// gate. Its one ordinary producer returns an operationId through the public
+// transport's normal grace policy. No record or result is injected.
+export async function assertInstalledWorkResult({
+  artifact, project, request, deny, owners, frames, transport, correlations, workspace = 'acceptance'
+}) {
+  const file = 'result-drain-observation.json', marker = path.join(project,file);
+  const params = args => ({name:'relai_work',arguments:{workspace,...args}});
+  const body = async (id,call) => {
+    const reply = await request(id,call);
+    assert.equal(reply.error,undefined);
+    assert.equal(reply.result?.isError,false,reply.result?.structuredContent?.errorCode);
+    assert.equal(reply.result.structuredContent.ok,true);
+    return reply.result.structuredContent;
+  };
+  const {work_id} = await body(920,params({action:'begin',mode:'normal',bootstrap:'none',
+    title:'Result observation',objective:'Observe a bounded operation without executing it twice.',
+    steps:[{id:'finite',title:'Observe existing operation',status:'pending'}]}));
+  assert.match(work_id,/^[a-f0-9-]{36}$/);
+  const observed = owners.length, prior = frames.length;
+  const sample = [
+    "const fs=require('node:fs');",
+    "const file=" + JSON.stringify(file) + ";",
+    "fs.writeFileSync(file+'.tmp',JSON.stringify([process.pid,process.ppid]),{mode:0o600,flag:'wx'});",
+    "fs.renameSync(file+'.tmp',file);setTimeout(()=>{},8000);"
+  ].join('');
+  const wait = async (check, message) => {
+    const deadline = Date.now()+5000;
+    while (!check()) {
+      assert(Date.now()<deadline,message);
+      await new Promise(resolve => setTimeout(resolve,15));
+    }
+  };
+  const dispatches = [];
+  const canonical = start => owners.slice(start).filter(owner => owner !== 'git-observation');
+  let guest, owner, operationId, pending;
+  const failures = [];
+  const observe = async (id,call) => {
+    const start = frames.length, before = owners.length;
+    const value = await body(id,call);
+    dispatches.push(...await waitForInstalledStage2Dispatch(frames,start,{
+      transport,routedBinding:'relai_work:result',label:'Work Result ' + id,correlations
+    }));
+    assert.deepEqual(canonical(before),['canonical']);
+    const row = value.backgroundOperation;
+    assert.deepEqual([row.operationId,row.work_id,row.workspace,row.tool],[operationId,work_id,workspace,'relai_exec']);
+    for (const name of ['noticeScope','signature','controller','executionKey']) assert(!Object.hasOwn(row,name));
+    return row;
+  };
+  try {
+    const live = await body(921,{name:'relai_exec',arguments:{workspace,work_id,
+      executable:process.execPath,argv:['-e',sample]}});
+    assert.equal(live.status,'running');
+    operationId = live.operationId;
+    assert.match(operationId,/^fallback_[A-Za-z0-9_-]{20,160}$/);
+    await wait(() => fs.existsSync(marker),'the sole finite Result producer did not publish its PID');
+    [guest,owner] = JSON.parse(fs.readFileSync(marker,'utf8'));
+    for (const [pid,binary] of [[guest,process.execPath],[owner,artifact.binaryPath]]) {
+      assert(Number.isSafeInteger(pid) && pid>1);
+      const actual = fs.statSync('/proc/'+pid+'/exe',{bigint:true});
+      const expected = fs.statSync(binary,{bigint:true});
+      assert.deepEqual([actual.dev,actual.ino],[expected.dev,expected.ino]);
+    }
+    assert.equal(Number(/^PPid:\s+(\d+)$/m.exec(fs.readFileSync('/proc/'+guest+'/status','utf8'))?.[1]),owner);
+    assert.deepEqual(canonical(observed),['canonical']);
+    assert.equal(frames.length,prior);
+    pending = await observe(922,params({action:'result',work_id,operationId,waitMs:50,maxResponseBytes:65536}));
+    assert.equal(pending.status,'running');
+    assert.equal(pending.resultAvailable,false);
+    assert.equal(pending.result,undefined);
+    assert(pending.pollAfterMs>0);
+    assert(fs.existsSync('/proc/'+guest) && fs.existsSync('/proc/'+owner),
+      'retrieval must not cancel or replace the live producer');
+  } catch (error) { failures.push(error); }
+  // Report the first failed assertion even if cancellation also fails. Still
+  // check both PIDs after an error reply, rather than skipping the drain.
+  try {
+    const cancelled = await body(923,params({action:'cancel',work_id,reason:'Finish the finite Result fixture'}));
+    assert(['cancelling','cancelled'].includes(cancelled.status));
+  } catch (error) { failures.push(error); }
+  try {
+    if (guest && owner) await wait(() => !fs.existsSync('/proc/'+guest) && !fs.existsSync('/proc/'+owner),
+      'Result fixture producer and owner were not reaped');
+  } catch (error) { failures.push(error); }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length) throw new AggregateError(failures,'Result observation and cleanup failed');
+  const target = params({action:'result',work_id,operationId,waitMs:5000,maxResponseBytes:65536});
+  // Local stdio also carries the full tool surface and may drop inline
+  // bodies at 64 KiB. Request its existing public cap only for this reply.
+  const terminal = await observe(924,transport === 'stdio'
+    ? params({...target.arguments,maxResponseBytes:524288}) : target);
+  assert.equal(terminal.status,'cancelled');
+  assert(terminal.revision > pending.revision);
+  assert.equal(terminal.resultAvailable,true);
+  assert.equal(terminal.result?.cancelled,true,'expected the complete cancelled result');
+  assert.equal(terminal.result.terminationConfirmed,true);
+  assert.equal(terminal.result.commandSucceeded,false);
+  await deny(target);
+  assert.deepEqual(canonical(observed),['canonical','canonical','canonical'],
+    'one and only one producer plus two exact Result calls');
+  assert.equal(frames.length,prior+2,'no other successful effect may cover a Result observation');
+  const receipt = {
+    exactArchive:true,serviceSha256:artifact.serviceSha256,releaseArtifactSha256:artifact.archiveSha256,
+    canonicalProcess:true,singleProducer:true,pendingWait:true,cancelledResult:true,guestAndOwnerReaped:true,
+    foreignDenied:true,dispatches
+  };
+  return {receipt,async withheld() {
+    assert(!fs.existsSync(artifact.binaryPath),'Result owner must be withheld in the same installed service');
+    const before = [owners.length,frames.length];
+    const reply = await request(929,target);
+    assert.equal(reply.result?.isError,true);
+    const data = reply.result.structuredContent;
+    assert.equal(data.errorCode,'NATIVE_ACTION_UNAVAILABLE');
+    assert(!data.backgroundOperation && !data.backgroundOperations);
+    assert.deepEqual([owners.length,frames.length],before);
+    receipt.canonicalWithheld = true;
+  }};
+}
+
 // Stop an actual finite command through the same public Work owner. The
 // cancelled call has no successful final frame; verify the live guest's
 // parent directly and check the Work writer after both requests unwind.

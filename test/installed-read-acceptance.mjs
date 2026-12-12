@@ -22,7 +22,7 @@ import { installedWorkSummary } from './helpers/installed-work-summary.mjs';
 import { installedHttpHealthProbe } from './helpers/installed-http-health-probe.mjs';
 import { assertListOwnerUnavailable, checkInstalledProcessRead, installedProcessList, seedInstalledProcessList } from './helpers/installed-process-list.mjs';
 import { installedReviewReplay, assertReplayVerifierCalls } from './helpers/installed-review-replay.mjs';
-import { waitForInstalledStage2Dispatch, detectInstalledStage2Artifact, assertInstalledExecUnavailable, assertInstalledExecCancellation,
+import { waitForInstalledStage2Dispatch, detectInstalledStage2Artifact, assertInstalledExecUnavailable, assertInstalledExecCancellation, assertInstalledWorkResult,
   observeInstalledExecutableDescriptors } from './helpers/http-test-server.mjs';
 
 const [prefixArg, archive, packageSha256, helperProof, ...extra] = process.argv.slice(2);
@@ -162,6 +162,9 @@ if (!noNative) {
   assert(normalGoalStatus && execArtifact,'installed Linux Goal Status must select the canonical owner');
   assert(!fs.existsSync(path.join(packageRoot,'src/tools/legacyGoalStatus.js')));
   assert(historyArtifact,'installed Linux Work History must select the canonical owner');
+  assert.match(fs.readFileSync(path.join(packageRoot,'src/mcp/installedWorkResultOwnership.js'),'utf8'),
+    /INSTALLED_WORK_RESULT_OWNER = 'linux-x64-npm-rust'/);
+  assert.equal(fs.lstatSync(path.join(packageRoot,'src/tools/legacyOperationResult.js'),{throwIfNoEntry:false}),undefined);
   for (const file of ['history.ts','history.runtime.js','legacyHistoryProjection.js']) {
     assert(!fs.existsSync(path.join(packageRoot,'src/tools',file)),'installed legacy History file: '+file);
   }
@@ -603,6 +606,17 @@ try {
     artifact:execArtifact,project,state,owners:witnessedOwners,frames:stage2DispatchEvidence,
     request:(id,params) => rpc(id,'tools/call',params)
   }) : null;
+  const workResult = execArtifact ? await assertInstalledWorkResult({
+    artifact:execArtifact,project,owners:witnessedOwners,frames:stage2DispatchEvidence,transport:'stdio',
+    correlations:stage2Correlations,request:(id,params) => rpc(id,'tools/call',params),
+    deny:params => foreignStatus(async send => {
+      assert((await send(1,'server/discover')).result?.capabilities?.tools);
+      const reply = await send(2,'tools/call',params);
+      assert.equal(reply.result?.isError,true);
+      assert.equal(reply.result.structuredContent.errorCode,'TASK_NOT_FOUND');
+      assert.equal(reply.result.structuredContent.backgroundOperation,undefined);
+    })
+  }) : null;
   for (const launch of otherLaunches.slice(beforeCancellation)) {
     assert(['git','/usr/bin/git','/bin/git'].includes(launch),'only existing Git observations may accompany the finite guest');
   }
@@ -641,6 +655,7 @@ try {
             await assertDiagnosticsOwnerUnavailable(diagnosticPeer,async params => (await rpc(909,'tools/call',params)).result);
             diagnosticsAggregation.canonicalUnavailable = true;
           }
+          await workResult.withheld();
           return rpc(906,'tools/call',execParams);
         },
         counts:() => [observations.length,otherLaunches.length,stage2DispatchEvidence.length]
@@ -649,7 +664,7 @@ try {
   });
   child.stdin.end();
   assert.equal(await closed, 0, 'installed default did not shut down cleanly');
-  const expectedNativeSpawns = (goalProof ? 2 : 0) + cases.length + 10 + (diagnosticPeer ? 6 : 0) + (listPeer ? 3 : 0) + (processRead ? 3 : 0) + (normalReplayBinding ? 1 : 0) + historySpawns + execDispatches.length + (execArtifact ? 1 : 0) + (stage2Artifact ? 4 + selectionDispatches : 0);
+  const expectedNativeSpawns = (goalProof ? 2 : 0) + cases.length + 10 + (diagnosticPeer ? 6 : 0) + (listPeer ? 3 : 0) + (processRead ? 3 : 0) + (normalReplayBinding ? 1 : 0) + historySpawns + (workResult ? 3 : 0) + execDispatches.length + (execArtifact ? 1 : 0) + (stage2Artifact ? 4 + selectionDispatches : 0);
   assert.deepEqual(observations, noNative ? [] : Array(expectedNativeSpawns).fill(true), 'unexpected native spawn before EOF');
   if (coverage) assertReplayVerifierCalls(coverage, child.pid, packageRoot, noNative ? 2 : 0,
     normalReplayBinding ? 'removed' : 'projectLegacyCheckpoint');
@@ -667,7 +682,7 @@ try {
   } : null;
   console.log(JSON.stringify({ status:'pass', scope:'local npm-installed bounded Read, installed Compose Read authorization, workspace review replay, local HTTP health projection, scoped Process List, owned Work status, Work history, Git review, diagnostics, and exact Edit', packageSha256,
     helperSha256, normalReadBinding, normalReplayBinding, ...(stage2Artifact ? {} : { compiledJavaScriptEntrypoint:true }), nativeHelperPresent:!noNative,
-    ...(execArtifact ? {execEvidence:{canonicalProcess:true,exactArchive:true,canonicalUnavailable:true,
+    ...(execArtifact ? {workResult:workResult.receipt,execEvidence:{canonicalProcess:true,exactArchive:true,canonicalUnavailable:true,
       serviceSha256:execArtifact.serviceSha256,releaseArtifactSha256:execArtifact.archiveSha256,
       productionDispatches:execDispatches,cancellation}} : {}),
     canonicalUnavailable, ...(stage2Artifact ? { stage2Evidence:{ canonicalProcess:witnessedOwners.includes('canonical') && observations.every(Boolean), exactArchive:true, readFallbackAbsent:true, productionDispatches:stage2Dispatches } } : {}),

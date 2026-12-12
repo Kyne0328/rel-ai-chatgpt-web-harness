@@ -223,6 +223,12 @@ fn run_installed_action(transport: &str) -> Result<(), Box<dyn std::error::Error
                         tool: InstalledTool::Work,
                         arguments,
                         ..
+                    } if arguments.get("action").and_then(serde_json::Value::as_str) == Some("result") =>
+                        profile.prepare_installed_result(arguments, fingerprint, aliases, mode.connector()),
+                    InstalledRequest::Call {
+                        tool: InstalledTool::Work,
+                        arguments,
+                        ..
                     } => profile.prepare_work_history(
                         &arguments, fingerprint, aliases, mode.connector(),
                     ),

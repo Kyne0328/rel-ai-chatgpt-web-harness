@@ -15,11 +15,11 @@ if (process.platform !== 'linux' || process.arch !== 'x64') {
   process.exit(0);
 }
 const { hasInstalledGoalStatus, hasInstalledWorkHistory, invokeInstalledGoalStatus,
-  invokeInstalledRustAction, invokeInstalledWorkHistory } = await import('../src/mcp/installedRustActions.ts');
+  invokeInstalledRustAction, invokeInstalledWorkHistory, invokeInstalledWorkResult } = await import('../src/mcp/installedRustActions.ts');
 const { create: createTar } = await import('tar');
 const { compilePackagedRuntimeTypeScript } = await import('../scripts/packaged-runtime-ts.mjs');
 const { stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
-  stagePackagedGoalStatusOwnership, stagePackagedHistoryOwnership, stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
+  stagePackagedGoalStatusOwnership, stagePackagedHistoryOwnership, stagePackagedResultOwnership, stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-read-owner-unit-'));
@@ -348,6 +348,39 @@ try {
   archivedFiles.pop();
   archivedFiles.pop();
   fs.writeFileSync(path.join(stage,goalMarker),originalGoal.get(goalMarker));
+
+  const resultMarker = 'src/mcp/installedWorkResultOwnership.js';
+  const resultLegacy = 'src/tools/legacyOperationResult.js';
+  const resultLegacyFile = path.join(stage,resultLegacy);
+  const legacyBytes = fs.readFileSync(resultLegacyFile);
+  const resultInputs = {stagingRoot:stage,nativeAction:receipts.nativeAction};
+  await assert.rejects(invokeInstalledWorkResult({}, {}, {}),
+    {code:'NATIVE_ACTION_OWNER_UNAVAILABLE',retryable:false});
+  fs.writeFileSync(resultLegacyFile,'tampered');
+  assert.throws(() => stagePackagedResultOwnership(resultInputs), /does not match its owner/);
+  fs.writeFileSync(resultLegacyFile,legacyBytes);
+  const resultDeclaration = stagePackagedResultOwnership(resultInputs);
+  assert.equal(resultDeclaration.selected,true);
+  assert.equal(resultDeclaration.modulePath,resultMarker);
+  assert(!fs.existsSync(resultLegacyFile));
+  probe(`import assert from 'node:assert/strict';
+    const {operationResult} = await import('./src/mcp/installedWorkResultOwnership.js');
+    await assert.rejects(operationResult({}, {}, {}), {code:'AUTHORIZATION_DENIED'});
+    const {isInstalledRustBinding} = await import('./src/mcp/installedRustActions.runtime.js');
+    assert.equal(isInstalledRustBinding('relai_work',{action:'result'}),false,'use authorized Work observation only');
+    await import('./src/tools/handlers.js');`);
+  const resultExpected = {...receipts, installedReadOwnership:unselected, installedWorkResultOwnership:resultDeclaration};
+  archivedFiles.push(resultMarker);
+  const resultArchive = archive('result-only');
+  verifyPackedReadSidecar(resultArchive,resultExpected);
+  assert.throws(() => verifyPackedReadSidecar(resultArchive,{...receipts,installedReadOwnership:unselected}),
+    /unselected Work Result ownership declaration/);
+  fs.writeFileSync(resultLegacyFile,legacyBytes);
+  archivedFiles.push(resultLegacy);
+  assert.throws(() => verifyPackedReadSidecar(archive('result-retired'),resultExpected));
+  archivedFiles.pop();
+  archivedFiles.pop();
+  fs.unlinkSync(resultLegacyFile);
 
   const historyMarker = 'src/mcp/installedWorkHistoryOwnership.js';
   const historyFiles = [historyMarker, 'src/tools/history.runtime.js', 'src/tools/legacyHistoryProjection.js'];

@@ -146,6 +146,11 @@ pub trait EffectChannel {
     fn diagnostics(&mut self, _alias: &str, _root: &str, _limit: usize, _stop: bool) -> ActionResult {
         Err("NATIVE_DIAGNOSTICS_UNAVAILABLE")
     }
+
+    #[cfg(target_os = "linux")]
+    fn operation_result(&mut self, _wait_ms: u64) -> ActionResult {
+        Err("FALLBACK_RECOVERY_UNAVAILABLE")
+    }
     fn snapshot_progress(&self) -> Option<&str> { None }
     fn park_snapshot(&mut self, _progress: String) -> Result<(), &'static str> {
         Err("SNAPSHOT_CONTINUATION_UNAVAILABLE")
@@ -178,6 +183,8 @@ struct HostChannel<'a, R, W> {
     process_observation: Option<ProcessObservation>,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     diagnostics: bool,
+    #[cfg(target_os = "linux")]
+    work_result: bool,
     output: &'a mut W,
     request_id: &'a str,
     search: bool,
@@ -185,6 +192,16 @@ struct HostChannel<'a, R, W> {
     snapshot: bool,
     snapshot_progress: Option<String>,
     sequence: usize,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct OperationFrame {
+    version: u8,
+    request_id: String,
+    sequence: usize,
+    operation_result: Value,
 }
 
 #[derive(Deserialize)]
@@ -228,6 +245,37 @@ impl<R: BufRead, W: Write> EffectChannel for HostChannel<'_, R, W> {
             return Err("NATIVE_DIAGNOSTICS_UNAVAILABLE");
         }
         diagnostics::run(self.input, self.output, self.request_id, alias, root, limit, stop)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn operation_result(&mut self, wait_ms: u64) -> ActionResult {
+        let fail = "FALLBACK_RECOVERY_UNAVAILABLE";
+        if !self.work_result || !self.started || self.sequence >= 2 || wait_ms > 5000
+            || (self.sequence == 0) != (wait_ms == 0)
+        {
+            return Err(fail);
+        }
+        self.sequence += 1;
+        let request = json!({
+            "version":VERSION, "requestId":self.request_id, "sequence":self.sequence,
+            "operationResult":{"waitMs":wait_ms}
+        });
+        // Keep the ordinary LF framing but bound the source *before*
+        // read_until. Missing LF at this tighter cap is a failed turn.
+        let mut limited = std::io::Read::take(&mut *self.input, 64 * 1024);
+        let mut bytes = Vec::with_capacity(64 * 1024);
+        if !crate::frames::write_stdio_reply(self.output, &request, true).map_err(|_| fail)?
+            || !crate::frames::read_stdio_frame(&mut limited, &mut bytes, true).map_err(|_| fail)?
+        {
+            return Err(fail);
+        }
+        let frame = serde_json::from_slice::<OperationFrame>(&bytes).map_err(|_| fail)?;
+        if frame.version != VERSION || frame.request_id != self.request_id
+            || frame.sequence != self.sequence || !frame.operation_result.is_object()
+        {
+            return Err(fail);
+        }
+        Ok(frame.operation_result)
     }
 
     fn snapshot_progress(&self) -> Option<&str> {
@@ -434,6 +482,10 @@ fn observed_read(
             tool: InstalledTool::Validate, arguments, ..
         } if arguments.get("action").and_then(Value::as_str) == Some("diagnostics") =>
             ("tools/call", "relai_validate:diagnostics"),
+        InstalledRequest::Call {
+            tool: InstalledTool::Work, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("result") =>
+            ("tools/call", "relai_work:result"),
         InstalledRequest::Resource { .. } => ("resources/read", "relai_read:default"),
         InstalledRequest::Call {
             tool: InstalledTool::Search,
@@ -574,6 +626,10 @@ fn serve_frame(
             },
         _ => None,
     };
+    #[cfg(target_os = "linux")]
+    let work_result = matches!(&frame.request, InstalledRequest::Call {
+        tool: InstalledTool::Work, arguments, ..
+    } if arguments.get("action").and_then(Value::as_str) == Some("result"));
     let prepared = match dispatch(transport, &frame.principal_fingerprint, frame.request) {
         InstalledAction::Complete(result) => {
             return write_finished(output, frame.request_id, result, observation, false);
@@ -632,6 +688,8 @@ fn serve_frame(
         input,
         process_observation,
         diagnostics,
+    #[cfg(target_os = "linux")]
+        work_result,
         output,
         request_id: &frame.request_id,
         search,

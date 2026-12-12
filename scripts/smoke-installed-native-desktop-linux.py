@@ -264,7 +264,7 @@ def withheld_deb_owner(node_pid, owner):
 
 
 def require_withheld_reply(reply, kind):
-    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "process-list", "process-read", "history", "diagnostics", "goal-status"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "process-list", "process-read", "history", "diagnostics", "goal-status", "result"), "Unknown withheld proof shape.")
     if kind == "resource":
         require("result" not in reply and reply.get("error", {}).get("message") == NATIVE_UNAVAILABLE,
                 "Withheld artifact redemption did not fail at the canonical owner.")
@@ -298,6 +298,9 @@ def require_withheld_reply(reply, kind):
         require(not any(key in value for key in ("goalActive", "modeAcknowledgement", "chatLink", "historyRevision"))
                 and "Observe the stopped installed" not in json.dumps(reply),
                 "Withheld Goal Status disclosed a saved goal.")
+    if kind == "result":
+        require(not any(key in value for key in ("backgroundOperation", "backgroundOperations", "stdoutOutputRef"))
+                and "spill_" not in json.dumps(reply), "Withheld Work Result returned an operation or output.")
     if kind == "history":
         require(not any(key in value for key in ("tasks", "entries", "cursor", "historyRevision"))
                 and "Installed Read route fixture" not in json.dumps(reply),
@@ -389,6 +392,7 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_PROCESS_READ_DISPATCH=": ("relai_process:read", 10),
     b"RELAI_DEB_HISTORY_DISPATCH=": ("relai_work:history", 3),
     b"RELAI_DEB_DIAGNOSTICS_DISPATCH=": ("relai_validate:diagnostics", 2),
+    b"RELAI_DEB_RESULT_DISPATCH=": ("relai_work:result", 2),
     b"RELAI_DEB_GOAL_STATUS_DISPATCH=": ("relai_work:goal_status", 2),
 }
 # Register every additional successful request at its fixed position. A
@@ -413,6 +417,8 @@ ADDITIONAL_ACTION_PROBES = {
     82: "relai_work:history",
     90: "relai_validate:diagnostics",
     91: "relai_validate:diagnostics",
+    101: "relai_work:result",
+    102: "relai_work:result",
     110: "relai_work:goal_status",
     111: "relai_work:goal_status",
 }
@@ -464,6 +470,7 @@ def verify_read_dispatches(observations, frames, *, withheld):
                 or (74 <= number < 80 and binding == "relai_process:read")
                 or (80 <= number < 90 and binding == "relai_work:history")
                 or (90 <= number < 100 and binding == "relai_validate:diagnostics")
+                or (100 <= number < 110 and binding == "relai_work:result")
                 or (110 <= number < 120 and binding == "relai_work:goal_status")
                 for number, binding in actions.items()), "Invalid installed action probe assignments.")
     scheduled = [13, *([26] if 26 in actions else []), *probes[1:], *sorted(set(actions) - {26})]
@@ -839,6 +846,46 @@ def prove_retained_deb_read(call, tool, work, fixture):
             and item.get("content") == expected.decode("utf-8", errors="replace"),
             "The canonical retained Read did not return the exact requested stdout byte window.")
 
+    return reference
+
+
+def deb_result_operation(call, tool, work, reference, number):
+    # The public list omits bodies, but the exact previously returned output
+    # reference ties the receipt to the sole #26 producer without direct SQL.
+    value = call(number, "tools/call", tool("relai_work", {
+        "action": "status", "detail": "compact", "work_id": work,
+        "operationLimit": 50, "maxResponseBytes": 65536,
+    }))["structuredContent"]
+    receipts = [row for row in value.get("backgroundOperations", [])
+                if row.get("tool") == "relai_exec" and row.get("resultSummary", {}).get("stdoutOutputRef") == reference]
+    require(value.get("ok") is True and not value.get("operationsHasMore") and len(receipts) == 1
+            and receipts[0].get("work_id") == work and receipts[0].get("status") == "completed"
+            and receipts[0].get("workspace") == PROJECT_ALIAS and "result" not in receipts[0]
+            and re.fullmatch(r"fallback_[A-Za-z0-9_-]{20,160}", receipts[0].get("operationId", "")),
+            "Expected exactly the original completed Exec receipt in public compact status.")
+    return receipts[0]["operationId"]
+
+
+def prove_selected_deb_result(call, tool, work, reference, operation, size):
+    for number, scope in ((101, {"work_id": work, "waitMs": 0}), (102, {})):
+        value = call(number, "tools/call", tool("relai_work", {
+            "action": "result", "operationId": operation, "maxResponseBytes": 65536, **scope,
+        }), canonical=True)["structuredContent"]
+        row = value.get("backgroundOperation", {})
+        result = row.get("result", {})
+        require(value.get("ok") is True and row.get("operationId") == operation
+                and row.get("work_id") == work and row.get("workspace") == PROJECT_ALIAS
+                and row.get("tool") == "relai_exec" and row.get("status") == "completed"
+                and row.get("resultAvailable") is True and row.get("resultSource") in ("live", "retained")
+                and result.get("executed") is True and result.get("commandSucceeded") is True
+                and result.get("exitCode") == 0 and result.get("stdoutOutputRef") == reference
+                and result.get("stdoutBytes") == size and result.get("stdoutTruncated") is True
+                and not any(key in row for key in ("noticeScope", "signature", "controller", "executionKey")),
+                "The installed Work Result failed to return the same authorized Exec output.")
+    require(deb_result_operation(call, tool, work, reference, 103) == operation,
+            "Result retrieval replaced or duplicated the original Exec operation.")
+
+
 
 def prove_selected_deb_search(call, tool, work, search_file, search_sha, search_args):
     """The real Tauri-owned service, not an isolated selector or a backend smoke."""
@@ -1136,7 +1183,11 @@ def prove_selected_deb_read(node_pid, token, project, owner):
         "work_id": work, "executable": "/usr/bin/cat", "argv": ["read-proof.bin"], "maxOutputBytes": 1000,
     })
     call(25, "tools/call", exec_params, admitted=False)
-    prove_retained_deb_read(call, tool, work, artifact)
+    output_ref = prove_retained_deb_read(call, tool, work, artifact)
+    operation = deb_result_operation(call, tool, work, output_ref, 100)
+    result_args = tool("relai_work", {"action": "result", "operationId": operation, "work_id": work,
+                                    "waitMs": 0, "maxResponseBytes": 65536})
+    call(108, "tools/call", result_args, admitted=False)
     print("RELAI_INSTALLED_DEB_RETAINED_READ=work-scoped installed-exec exact-byte-cursor canonical-child", flush=True)
     compose = call(14, "tools/call", tool("relai_compose", {"work_id": work, "code":
         "const read = await tools.relai_read(" + json.dumps(read_args) + "); text(read);"}),
@@ -1188,6 +1239,7 @@ def prove_selected_deb_read(node_pid, token, project, owner):
             call(72, "tools/call", tool("relai_process", {"action": "list"}), refusal="process-list")
             call(89, "tools/call", tool("relai_work", history_args), refusal="history")
             call(99, "tools/call", tool("relai_validate", diagnostic_args), refusal="diagnostics")
+            call(109, "tools/call", result_args, refusal="result")
             call(119, "tools/call", projectless_goal[0], refusal="goal-status")
             require(digest(search_file) == search_sha, "Withheld canonical owner changed the Search fixture.")
             prove_local_service_access(token)
@@ -1303,6 +1355,9 @@ def prove_selected_deb_read(node_pid, token, project, owner):
                 }], "The installed Diagnostics action did not interpret its authorized check.")
     require(compact_work_proof(call(92, "tools/call", status_args), fresh) == (fresh, after_status, after_plan),
             "Diagnostics changed the bound Work scope or plan.")
+    prove_selected_deb_result(call, tool, work, output_ref, operation, len(artifact))
+    if WITHHELD_OBSERVER_ORIGIN is not None:
+        print("RELAI_INSTALLED_DEB_RESULT_OWNER_LOSS=same-app authenticated denied restored", flush=True)
     prove_selected_deb_goal_status(call, projectless_goal)
     if WITHHELD_OBSERVER_ORIGIN is not None:
         print("RELAI_INSTALLED_DEB_GOAL_STATUS_OWNER_LOSS=same-app authenticated denied restored", flush=True)

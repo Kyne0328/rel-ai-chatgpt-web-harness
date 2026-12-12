@@ -401,6 +401,25 @@ def verify_released_goal_status_payload(resources):
             "The extracted Goal Status package retained a superseded owner.")
 
 
+RESULT_MODULE = "src/mcp/installedWorkResultOwnership.js"
+RESULT_RETIRED = "src/tools/legacyOperationResult.js"
+DEB_RESULT = (b"export const INSTALLED_WORK_RESULT_OWNER = 'linux-x64-deb-rust';\n"
+              b"export async function operationResult(config, args, context) {\n"
+              b"  const { invokeInstalledWorkResult } = await import('./installedRustActions.ts');\n"
+              b"  return invokeInstalledWorkResult(config, args, context);\n}\n")
+
+
+def result_release_modules():
+    return {RESULT_MODULE: DEB_RESULT, RESULT_RETIRED: None}
+
+
+def verify_released_result_payload(resources):
+    marker = resources / RESULT_MODULE
+    require(marker.is_file() and not marker.is_symlink() and marker.read_bytes() == DEB_RESULT
+            and not os.path.lexists(resources / RESULT_RETIRED),
+            "The extracted Work Result package retained a superseded owner.")
+
+
 HISTORY_MODULE = "src/mcp/installedWorkHistoryOwnership.js"
 HISTORY_RETIRED = ("src/tools/history.ts", "src/tools/legacyHistoryProjection.js")
 DEB_HISTORY = (b"export const INSTALLED_WORK_HISTORY_OWNER = 'linux-x64-deb-rust';\n"
@@ -548,6 +567,8 @@ def stage_service_resources(directory, resource_root, *, package_role,
                                      goal_status_release_modules())
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
                                      {DIAGNOSTICS_MODULE: DEB_DIAGNOSTICS})
+        apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
+                                     result_release_modules())
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
                                      selected_search_modules())
     run("node", RESOURCE_VERIFY_SCRIPT, "--root", directory,
@@ -803,6 +824,7 @@ def _build_package(args, version, sources, *, epoch, contract):
             verify_released_history_payload(extracted / contract["resource_root"])
             verify_released_goal_status_payload(extracted / contract["resource_root"])
             verify_released_diagnostics_payload(extracted / contract["resource_root"])
+            verify_released_result_payload(extracted / contract["resource_root"])
             verify_released_search_payload(extracted / contract["resource_root"])
             verify_released_replay_payload(extracted / contract["resource_root"])
         os.link(candidate, args.output)  # atomic and never replaces an existing artifact

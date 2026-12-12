@@ -11,6 +11,7 @@ import { repoSnapshot, relaiReadAsync, workspaceTidyPlan, workspaceTidyRun, rela
 import { planEdit } from '../executionPlanner.js';
 import { workspaceHistory } from '../mcp/installedWorkHistoryOwnership.js';
 import { relaiStatus } from './status.js';
+import { operationResult } from '../mcp/installedWorkResultOwnership.js';
 import { completeTask } from './completion.js';
 import { cancelTask, stopTaskOperations } from './cancellation.js';
 import { activateGoal, goalControllerSummary, goalStatus, stopGoal, pauseGoal, resumeGoal, updateGoal } from '../chatgptGoalMode.js';
@@ -272,9 +273,7 @@ const HANDLERS = Object.freeze({
   reviewReplay: inWorkspace((workspace, config, args, context) => replayReviewCheckpointAsync(workspace, config, args.checkpointId, context)),
   restorePaths: inWorkspace((workspace, config, args, context) => relaiRestorePaths(workspace, config, args, context)),
   status: relaiStatus,
-  operationResult: (config, args, context) => relaiStatus(config, { ...args, includeResult: true }, {
-    ...context, resultWaitMs: args.waitMs ?? (context?.connector ? 5000 : 0)
-  }),
+  operationResult,
   workspaceHistory,
   gitCommit: inWorkspace(async (workspace, config, args, context) => {
     const commitArgs = withTaskOwnedCommitContext(config, workspace, args, context);

@@ -431,6 +431,17 @@ try {
   });
   assert.equal(receipt.retainedOutputHttp.execEvidence?.canonicalUnavailable,true);
   for (const transport of [receipt,receipt.retainedOutputHttp]) {
+    const result = transport.workResult;
+    assert.equal(result.serviceSha256,canonicalSha);
+    assert.equal(result.releaseArtifactSha256,archiveSha);
+    for (const key of ['canonicalProcess','exactArchive','singleProducer','pendingWait','cancelledResult',
+      'guestAndOwnerReaped','canonicalWithheld','foreignDenied']) assert.equal(result[key],true,key);
+    assert.equal(result.dispatches.length,2);
+    for (const frame of result.dispatches) {
+      assert.equal(frame.routedBinding,'relai_work:result');
+      assert.equal(frame.transport,transport === receipt ? 'stdio' : 'streamable-http');
+      assert.equal(frame.usedLegacyFallback,false);
+    }
     assert.deepEqual(transport.execEvidence?.cancellation,
       {guestAndOwnerReaped:true,terminalWorkSealed:true,writerReleased:true,replayDenied:true});
   }

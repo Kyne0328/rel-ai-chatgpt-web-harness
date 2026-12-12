@@ -14,7 +14,7 @@ import { readProjectInstructions, summarizeProjectInstructions } from '../projec
 import { workspaceGitStatus } from '../repo/gitOps.js';
 import { runtimeCompatibility } from '../runtimeCompatibility.js';
 import { getToolActivity } from '../toolActivity.js';
-import { fallbackExecutionStatus, fallbackExecutionsPage, fallbackOperationReceipt, waitForFallbackExecution } from '../mcp/fallbackExecutions.js';
+import { fallbackExecutionStatus, fallbackExecutionsPage, fallbackOperationReceipt } from '../mcp/fallbackExecutions.js';
 import { boundResponsePayload, responseByteLimit } from './responseBudget.js';
 import { principalFingerprint } from '../mcp/principal.ts';
 import { authorizedWorkspaceAliases } from '../mcp/authorizationPolicy.ts';
@@ -120,30 +120,47 @@ async function nativeWorkTask(bytes, config, context, continuity) {
   return { ...rest, continuity, ...(status === undefined ? {} : { status }) };
 }
 
+function statusAliases(config, context) {
+  const configuredWorkspaceAliases = allWorkspaceAliases(config);
+  const workspaceAliases = context?.connector === true
+    ? authorizedWorkspaceAliases(context.principal, configuredWorkspaceAliases)
+    : configuredWorkspaceAliases;
+  return workspaceAliases;
+}
+
+function operationScope(config, args, context) {
+  return { config, workId: args.work_id, workspace: args.workspace,
+    ...(context.connector ? { noticeScope: principalFingerprint(context.principal) } : {}) };
+}
+
+export function observeStatusOperation(config, args, context) {
+  const workspaceAliases = statusAliases(config, context);
+  const backgroundReference = String(args.operationId || args.work_id || '').trim();
+  const operationOptions = operationScope(config, args, context);
+  const foundOperation = backgroundReference ? fallbackExecutionStatus(backgroundReference, operationOptions) : null;
+  const detailedOperation = context.connector && foundOperation && !workspaceAliases.includes(foundOperation.workspace) ? null : foundOperation;
+  return { detailedOperation, operationOptions };
+}
+
 async function relaiStatus(config, args = {}, context = {}) {
+  const { detailedOperation } = observeStatusOperation(config, args, context);
+  const backgroundOperation = args.operationId && args.includeResult !== false ? { ...fallbackOperationReceipt(detailedOperation), ...detailedOperation } : fallbackOperationReceipt(detailedOperation);
+  return presentControlStatus(config, args, context, detailedOperation ? backgroundOperation : null);
+}
+
+// Shared envelope only. A Result binding supplies its admitted operation;
+// presentation does not read it again or start a second result wait.
+export async function presentControlStatus(config, args, context, backgroundOperation) {
+  if (args.operationId && !backgroundOperation) return { ok: false, errorCode: 'OPERATION_NOT_FOUND', operationId: args.operationId, error: 'Operation is unavailable, expired, or outside this principal/workspace scope.', nextAction: 'Inspect authorized workspace history. Do not repeat a mutation only to recover its result.' };
   // The server's own scripts and the CI cross-check are local diagnostics: the
   // connector result strips both. Skipping them for connector calls avoids reading
   // package.json plus every .github/workflows file on a path ChatGPT hits constantly.
   const localDiagnostics = context?.connector !== true;
   const scripts = localDiagnostics ? (safeReadPackageJson().scripts || {}) : {};
   const ci = localDiagnostics ? ciScriptStatus(scripts) : null;
-  const configuredWorkspaceAliases = allWorkspaceAliases(config);
-  const workspaceAliases = context?.connector === true
-    ? authorizedWorkspaceAliases(context.principal, configuredWorkspaceAliases)
-    : configuredWorkspaceAliases;
-  const backgroundReference = String(args.operationId || args.work_id || '').trim();
-  const operationOptions = { config, workId: args.work_id, workspace: args.workspace, ...(context.connector ? { noticeScope: principalFingerprint(context.principal) } : {}) };
-  const foundOperation = backgroundReference ? fallbackExecutionStatus(backgroundReference, operationOptions) : null;
-  let detailedOperation = context.connector && foundOperation && !workspaceAliases.includes(foundOperation.workspace) ? null : foundOperation;
-  if (context.resultWaitMs > 0 && detailedOperation?.status === 'running') {
-    detailedOperation = await waitForFallbackExecution(args.operationId, {
-      ...operationOptions, waitMs: context.resultWaitMs, signal: context.resultWaitSignal || context.signal, deadlineAtMs: context.deadlineAtMs
-    });
-  }
-  const backgroundOperation = args.operationId && args.includeResult !== false ? { ...fallbackOperationReceipt(detailedOperation), ...detailedOperation } : fallbackOperationReceipt(detailedOperation);
-  const operationPage = args.work_id ? fallbackExecutionsPage(args.work_id, { ...operationOptions, limit: args.operationLimit, cursor: args.operationCursor }) : null;
+  const workspaceAliases = statusAliases(config, context);
+  const operationPage = args.work_id ? fallbackExecutionsPage(args.work_id, { ...operationScope(config, args, context), limit: args.operationLimit, cursor: args.operationCursor }) : null;
   const backgroundOperations = operationPage?.operations || [];
-  if (args.operationId && !detailedOperation) return { ok: false, errorCode: 'OPERATION_NOT_FOUND', operationId: args.operationId, error: 'Operation is unavailable, expired, or outside this principal/workspace scope.', nextAction: 'Inspect authorized workspace history. Do not repeat a mutation only to recover its result.' };
   // A response byte cap must not opt compact control-plane requests into repository inspection.
   const compactConnectorStatus = context?.connector === true && args.detail !== 'full';
   let selectedWorkspace = null;
