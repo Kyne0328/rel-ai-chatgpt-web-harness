@@ -59,6 +59,7 @@ try {
       'bridge/searchRankingProjection','bridge/filesystemSearchCollectorWorker']) {
       put('src/' + name + '.js', fs.readFileSync(new URL('../src/' + name + '.js',import.meta.url)));
     }
+    put('src/durableState.ts', fs.readFileSync(new URL('../src/durableState.ts', import.meta.url)));
     put('src/tools/history.ts', 'export function workspaceHistory() { throw Error("synthetic history must not run"); }\n');
     put('src/mcp/installedRustActions.ts', 'export function invokeInstalledWorkHistory() { throw Error("synthetic owner must not run"); }\n');
     put('package-lock.json', JSON.stringify({ lockfileVersion: 3, packages: {} }));
