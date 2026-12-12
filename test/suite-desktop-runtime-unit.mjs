@@ -993,6 +993,54 @@ async function case_electron_updater_config_unit() {
       const marker = path.join(resources, 'package-type');
       const options = { appDirectory, targetDirectory, version, manifest };
       fs.mkdirSync(resources, { recursive: true });
+      // afterPack runs once per Linux build, before the archive targets
+      // select their updater client from the same prepackaged resources.
+      const context = { electronPlatformName: 'linux', appOutDir: appDirectory, packager: { appInfo: { version } } };
+      const manifestPath = path.join(resources, 'package.json');
+      const receiptPath = path.join(resources, 'build-provenance.json');
+      const source = { version, sourceRevision: 'a'.repeat(mode === 'unpacked' ? 64 : 40),
+        sourceFingerprint: 'b'.repeat(64), dirty: mode === 'unpacked' };
+      const stage = (patch = {}, env = {}) => writeBuildProvenance(context, {
+        ...process.env, REL_AI_LINUX_BUILD_TARGET: targetDirectory,
+        REL_AI_BUILD_PROVENANCE: JSON.stringify({ ...source, ...patch }), ...env
+      });
+      if (mode === 'unpacked') {
+        fs.writeFileSync(manifestPath, JSON.stringify({ name: 'other', version }));
+        assert.throws(() => stage(), /Linux build package identity changed/);
+        fs.writeFileSync(manifestPath, JSON.stringify({ name: 'rel-ai-mcp', version: '0.0.0-wrong' }));
+        assert.throws(() => stage(), /Linux build package identity changed/);
+        assert.throws(() => stage({ version: '0.0.0-wrong' }), /does not match the packaged version/);
+        assert.throws(() => stage({ builtAt: '2026-01-01T00:00:00.000Z' }), /does not match the packaged version/);
+        assert.throws(() => stage({ sourceRevision: 'x'.repeat(40) }), /invalid source digest/);
+        assert.throws(() => stage({ sourceFingerprint: '0'.repeat(63) }), /invalid source digest/);
+        assert.throws(() => stage({ dirty: 'false' }), /missing checkout state/);
+        assert.throws(() => stage({}, { REL_AI_LINUX_BUILD_TARGET: '' }), /guarded Rel.AI Linux/);
+        assert.throws(() => stage({}, { PATH: path.join(temporaryRoot, 'missing-cargo') }), /ENOENT/);
+        if (process.platform === 'linux') {
+          fs.renameSync(manifestPath, manifestPath + '.old');
+          fs.writeFileSync(manifestPath + '.old', JSON.stringify({ name: 'rel-ai-mcp', version }));
+          fs.symlinkSync('package.json.old', manifestPath);
+          assert.throws(() => stage(), 'Linux provenance must reject a symlinked package identity');
+          fs.unlinkSync(manifestPath);
+        }
+        assert.equal(fs.existsSync(receiptPath), false, 'no Linux provenance fallback after owner failure');
+      }
+      fs.writeFileSync(manifestPath, JSON.stringify({ name: 'rel-ai-mcp', version }));
+      stage();
+      const bytes = fs.readFileSync(receiptPath, 'utf8');
+      const { builtAt } = JSON.parse(bytes);
+      assert.equal(new Date(builtAt).toISOString(), builtAt);
+      assert.equal(bytes, JSON.stringify({ schemaVersion: 1, version, builtAt, ...source }, null, 2) + '\n');
+      assert.throws(() => stage(), 'the next seal cannot replace an occupied Linux provenance slot');
+      const build = readBuildStatus({ app: { isPackaged: true, getVersion: () => version }, resourcesPath: resources });
+      const runtime = createRuntimeBuildIdentityReader({ packageRoot: resources, expectedVersion: version })();
+      for (const record of [build, runtime]) {
+        assert.equal(record.buildId, source.sourceFingerprint.slice(0, 12));
+        assert.equal(record.sourceRevision, source.sourceRevision);
+        assert.equal(record.sourceFingerprint, source.sourceFingerprint);
+      }
+      assert.equal(build.sourceDirty, source.dirty);
+      assert.equal(runtime.dirty, source.dirty);
       const verifyAppImage = await stageLinuxUpdaterConfig(options);
       assert.equal(fs.readFileSync(yaml, 'utf8'), linuxBytes);
       assert.equal(fs.existsSync(marker), false);
@@ -1015,7 +1063,9 @@ async function case_electron_updater_config_unit() {
         fs.writeFileSync(yaml, linuxBytes);
         assert.throws(verifyAppImage, /replaced/);
       }
+      assert.equal(fs.readFileSync(receiptPath, 'utf8'), bytes, 'target staging must preserve Linux build identity');
     }
+    console.log('Linux provenance verified: unpacked, AppImage only, dual target and both installed readers.');
     console.log('Linux updater identity verified: unpacked, AppImage only, AppImage before stock DEB.');
   } finally {
     fs.rmSync(temporaryRoot, { recursive: true, force: true });

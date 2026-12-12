@@ -29,23 +29,26 @@ export function writeBuildProvenance(context, env = process.env) {
   const raw = String(env.REL_AI_BUILD_PROVENANCE || '');
   const packageVersion = String(context.packager.appInfo.version || '').trim();
   const resources = resolveResourcesDirectory(context);
-  if (context.electronPlatformName === 'win32') {
-    const target = env.REL_AI_WINDOWS_BUILD_TARGET;
+  const windows = context.electronPlatformName === 'win32';
+  if (windows || context.electronPlatformName === 'linux') {
+    const platform = windows ? 'Windows' : 'Linux';
+    const target = windows ? env.REL_AI_WINDOWS_BUILD_TARGET : env.REL_AI_LINUX_BUILD_TARGET;
     if (!raw || !packageVersion || !target || !path.isAbsolute(target)) {
-      throw new Error('Use the guarded Rel.AI Windows packaging command.');
+      throw new Error(`Use the guarded Rel.AI ${platform} packaging command.`);
     }
     const root = path.resolve(import.meta.dirname, '../..');
     const receipt = execFileSync('cargo', [
       '+1.95.0', 'run', '--quiet', '--release', '--locked', '--offline',
       '--manifest-path', path.join(root, 'crates', 'relai-appimage-feed', 'Cargo.toml'),
-      '--target-dir', target, '--', resources, packageVersion, '--windows-provenance'
+      '--target-dir', target, '--', resources, packageVersion, windows ? '--windows-provenance' : '--linux-provenance'
     ], { cwd: root, env, input: raw, stdio: 'pipe', encoding: 'utf8', windowsHide: true });
-    if (receipt.trim() !== `RELAI_WINDOWS_BUILD_PROVENANCE=rust version=${packageVersion}`) {
-      throw new Error('The Rust Windows build provenance receipt is missing.');
+    if (receipt.trim() !== `RELAI_${platform.toUpperCase()}_BUILD_PROVENANCE=rust version=${packageVersion}`) {
+      throw new Error(`The Rust ${platform} build provenance receipt is missing.`);
     }
     console.log(receipt.trim());
     return;
   }
+  if (context.electronPlatformName !== 'darwin') throw new Error('Unsupported build provenance platform.');
   let provenance;
   try {
     provenance = normalizeBuildProvenance(JSON.parse(raw));

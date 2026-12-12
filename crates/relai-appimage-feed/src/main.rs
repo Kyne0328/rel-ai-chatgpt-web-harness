@@ -298,8 +298,18 @@ fn main() -> Result<()> {
         }
         [resources, version, flag] if flag == "--windows-provenance" => {
             let version = Version::parse(version.to_str().ok_or("invalid build version")?)?;
-            provenance::write(Path::new(resources), &version)?;
+            provenance::write(
+                Path::new(resources),
+                &version,
+                provenance::Platform::Windows,
+            )?;
             println!("RELAI_WINDOWS_BUILD_PROVENANCE=rust version={version}");
+            return Ok(());
+        }
+        [resources, version, flag] if flag == "--linux-provenance" => {
+            let version = Version::parse(version.to_str().ok_or("invalid build version")?)?;
+            provenance::write(Path::new(resources), &version, provenance::Platform::Linux)?;
+            println!("RELAI_LINUX_BUILD_PROVENANCE=rust version={version}");
             return Ok(());
         }
         [app, version, flag, manifest] if flag == "--windows-config" => {
@@ -325,7 +335,7 @@ fn main() -> Result<()> {
         [_, _, flag] if flag == "--release-manifests" => Target::ReleaseManifests,
         _ => {
             return Err(
-                "usage: relai-appimage-feed --shipped-sbom | --windows-desktop-backend ROOT SHA256 | DIRECTORY VERSION [--include-deb|--windows-nsis|--macos-dmg|--release-manifests|--windows-provenance|--windows-config MANIFEST|--linux-config MANIFEST|--linux-deb-config MANIFEST]"
+                "usage: relai-appimage-feed --shipped-sbom | --windows-desktop-backend ROOT SHA256 | DIRECTORY VERSION [--include-deb|--windows-nsis|--macos-dmg|--release-manifests|--windows-provenance|--linux-provenance|--windows-config MANIFEST|--linux-config MANIFEST|--linux-deb-config MANIFEST]"
                     .into(),
             );
         }

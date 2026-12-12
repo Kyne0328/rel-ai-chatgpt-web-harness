@@ -1,5 +1,5 @@
-//! Publish the Windows package's source snapshot once, before the NSIS and
-//! portable trees diverge. The checkout measurement remains the caller's.
+//! Record the measured source once, before the Windows or Linux package
+//! splits into its archive targets. The checkout measurement remains the caller's.
 use super::{Result, identity, open_input};
 use semver::Version;
 use serde_json::{Value, json};
@@ -22,11 +22,20 @@ fn hex(value: &Value, min: usize) -> Result<&str> {
     Ok(text)
 }
 
-pub(super) fn write(resources: &Path, version: &Version) -> Result<()> {
+pub(super) enum Platform {
+    Windows,
+    Linux,
+}
+
+pub(super) fn write(resources: &Path, version: &Version, platform: Platform) -> Result<()> {
+    let platform = match platform {
+        Platform::Windows => "Windows",
+        Platform::Linux => "Linux",
+    };
     let mut input = Vec::new();
     io::stdin().lock().take(4097).read_to_end(&mut input)?;
     if input.len() > 4096 || !resources.symlink_metadata()?.is_dir() {
-        return Err("invalid Windows provenance input".into());
+        return Err(format!("invalid {platform} provenance input").into());
     }
     let source: Value = serde_json::from_slice(&input)?;
     if source.as_object().is_none_or(|obj| obj.len() != 4)
@@ -43,7 +52,7 @@ pub(super) fn write(resources: &Path, version: &Version) -> Result<()> {
     let before = identity(&manifest)?;
     let metadata = manifest.metadata()?;
     if !metadata.is_file() || metadata.len() > 1024 * 1024 {
-        return Err("invalid packaged Windows manifest".into());
+        return Err(format!("invalid packaged {platform} manifest").into());
     }
     let package: Value = serde_json::from_reader((&manifest).take(1024 * 1024 + 1))?;
     if package["name"] != "rel-ai-mcp"
@@ -51,7 +60,7 @@ pub(super) fn write(resources: &Path, version: &Version) -> Result<()> {
         || before != identity(&manifest)?
         || before != identity(&open_input(&path)?)?
     {
-        return Err("Windows build package identity changed".into());
+        return Err(format!("{platform} build package identity changed").into());
     }
     let now = OffsetDateTime::now_utc();
     let built_at = format!(

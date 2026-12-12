@@ -72,9 +72,9 @@ runNode('OpenAI tunnel-client verification', verifyTunnelClient, [], { env: { ..
 ensureZoekt(platform, targetArch);
 runNode('Zoekt seed verification', verifyZoekt, [], { env: platformEnvironment });
 
-// Windows sends only measured source state and the source version. The
-// afterPack owner validates those inputs against the actual packaged app.
-const buildProvenance = platform === 'win32'
+// Windows and Linux send only measured source state and the source version.
+// Rust binds that measurement to the packaged manifest during afterPack.
+const buildProvenance = platform === 'win32' || platform === 'linux'
   ? { version: readVersion(), ...await readRepositoryBuildState(root) }
   : await createBuildProvenance(root, { version: readVersion() });
 const serializedBuildProvenance = JSON.stringify(buildProvenance);
@@ -83,8 +83,10 @@ process.env.REL_AI_BUILD_PROVENANCE = serializedBuildProvenance;
 console.log(`[electron-package] Build v${buildProvenance.version} (${buildIdFromFingerprint(buildProvenance.sourceFingerprint)})${buildProvenance.dirty ? ' with local changes' : ''}.`);
 
 if (mode === 'unpacked') {
-  const windowsTarget = platform === 'win32' ? fs.mkdtempSync(path.join(os.tmpdir(), 'rel-ai-mcp-win-build-')) : null;
-  if (windowsTarget) platformEnvironment.REL_AI_WINDOWS_BUILD_TARGET = windowsTarget;
+  const targetDirectory = platform === 'darwin' ? null : fs.mkdtempSync(path.join(os.tmpdir(),
+    platform === 'win32' ? 'rel-ai-mcp-win-build-' : 'rel-ai-mcp-updater-'));
+  if (platform === 'win32') platformEnvironment.REL_AI_WINDOWS_BUILD_TARGET = targetDirectory;
+  if (platform === 'linux') platformEnvironment.REL_AI_LINUX_BUILD_TARGET = targetDirectory;
   try {
     runNode(`Electron ${platform} unpacked packaging`, electronBuilderCli, [
       platformSpec.builderFlag,
@@ -96,13 +98,12 @@ if (mode === 'unpacked') {
       ...options.builderArgs
     ], { cwd: electronRoot, env: platformEnvironment });
   } catch (error) {
-    if (windowsTarget) removeDirectory(windowsTarget);
+    if (targetDirectory) removeDirectory(targetDirectory);
     throw error;
   }
   try {
     if (platformSpec.platform === 'win32' || platformSpec.platform === 'linux') {
       const unpackedDirectory = path.join(target, platformSpec.unpackedDirectory);
-      const targetDirectory = windowsTarget || fs.mkdtempSync(path.join(os.tmpdir(), 'rel-ai-mcp-updater-'));
       try {
         if (platformSpec.platform === 'win32') {
           stageWindowsUpdaterConfig({ appDirectory: unpackedDirectory, targetDirectory, version: readVersion() });
@@ -236,9 +237,11 @@ async function packageLinuxRelease(electronBuilder, builderArgs, spec) {
   const stagingOutputArg = `--config.directories.output=${stagingRoot}`;
   const prepackaged = path.join(stagingRoot, spec.unpackedDirectory);
   const artifactOutput = path.join(stagingRoot, '.artifact-targets', 'linux-output');
+  const targetDirectory = path.join(stagingRoot, '.artifact-targets', 'feed-target');
   const environment = {
     ...process.env,
     REL_AI_TARGET_PLATFORM: spec.platform,
+    REL_AI_LINUX_BUILD_TARGET: targetDirectory,
     ELECTRON_BUILDER_COMPRESSION_LEVEL: RELEASE_ARCHIVE_COMPRESSION_LEVEL
   };
   let completed = false;
@@ -258,6 +261,7 @@ async function packageLinuxRelease(electronBuilder, builderArgs, spec) {
     ], { cwd: electronRoot, env: environment });
     assertPrepackagedApp(prepackaged, spec);
     const resources = path.join(prepackaged, spec.resourcesDirectory);
+    const provenanceBytes = fs.readFileSync(path.join(resources, 'build-provenance.json'));
     copySystemGitProbeResources(probeRoot, resources);
     assertPrepackagedApp(prepackaged, spec, systemGitProbe);
     console.log(`[electron-package] Shared Linux unpacked application prepared in ${formatDuration(Date.now() - stagingStartedAt)}.`);
@@ -265,7 +269,6 @@ async function packageLinuxRelease(electronBuilder, builderArgs, spec) {
     const artifactStartedAt = Date.now();
     const version = readVersion();
     const canonical = releaseArtifactNames(version);
-    const targetDirectory = path.join(stagingRoot, '.artifact-targets', 'feed-target');
     // Seal the AppImage before adding the DEB-only package-type marker to
     // the shared prepackaged tree. Never build these two targets concurrently.
     const archiveTargets = options.appImageOnly ? ['AppImage'] : ['AppImage', 'deb'];
@@ -281,6 +284,9 @@ async function packageLinuxRelease(electronBuilder, builderArgs, spec) {
         ...builderArgs
       ], { cwd: electronRoot, env: environment });
       verifyConfig();
+      if (!provenanceBytes.equals(fs.readFileSync(path.join(resources, 'build-provenance.json')))) {
+        throw new Error('The Linux archive builder changed the staged build provenance.');
+      }
       if (!fs.lstatSync(path.join(artifactOutput, canonical.linuxAppImage)).isFile()) throw new Error('Missing sealed AppImage.');
     }
     console.log(`[electron-package] ${archiveTargets.join(' and ')} completed in ${formatDuration(Date.now() - artifactStartedAt)}.`);
@@ -649,10 +655,10 @@ function assertPrepackagedApp(directory, spec, systemGitProbe) {
     assertSystemGitProbeAbsent(resources);
   }
   verifyDesktopBackend(resources, desktopBackend);
-  if (spec.platform === 'win32') {
+  if (spec.platform === 'win32' || spec.platform === 'linux') {
     const record = normalizeBuildProvenance(JSON.parse(fs.readFileSync(path.join(resources, 'build-provenance.json'), 'utf8')));
     if (!record || ['version', 'sourceRevision', 'sourceFingerprint', 'dirty'].some(key => record[key] !== buildProvenance[key])) {
-      throw new Error('Windows package provenance does not match the measured source snapshot.');
+      throw new Error(`${spec.platform === 'win32' ? 'Windows' : 'Linux'} package provenance does not match the measured source snapshot.`);
     }
   }
   for (const { assetPath, size, sha256 } of builtWasmAssets) {
