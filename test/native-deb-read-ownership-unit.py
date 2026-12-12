@@ -27,6 +27,8 @@ MODULE = "src/mcp/installedReadOwnership.js"
 UNSELECTED = b"export const INSTALLED_READ_OWNER = 'unselected';\n"
 SELECTED = b"export const INSTALLED_READ_OWNER = 'linux-x64-deb-rust';\n"
 EFFECT_PATHS = ("src/bridge/legacyRead.ts", "src/artifactResources.js")
+PROJECTION = "bin/relai-native/read-selection/project.wasm"
+REMOVED = ("src/bridge/readCursor.js", "src/bridge/readSelection.js", PROJECTION)
 
 
 class DebReadOwnership(unittest.TestCase):
@@ -49,6 +51,13 @@ class DebReadOwnership(unittest.TestCase):
                  "executable": False},
             ],
         }
+        for relative in REMOVED:
+            data = b"\0asm\1\0\0\0" if relative == PROJECTION else (ROOT / relative).read_bytes()
+            file = self.stage / relative
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(data)
+            self.receipt["files"].append({"path": relative, "bytes": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(), "executable": False})
         self.original_effects = {}
         for relative in EFFECT_PATHS:
             data = (ROOT / relative).read_bytes()
@@ -168,6 +177,8 @@ class DebReadOwnership(unittest.TestCase):
         self.assertEqual(self.module.read_bytes(), UNSELECTED)
         self.assertEqual(self.runtime.read_bytes(), before)
         self.assertEqual((ROOT / MODULE).read_bytes(), UNSELECTED)
+        for relative in REMOVED:
+            self.assertTrue((self.stage / relative).is_file())
         for relative, original in self.original_effects.items():
             self.assertEqual((self.stage / relative).read_bytes(), original)
 
@@ -176,6 +187,10 @@ class DebReadOwnership(unittest.TestCase):
         self.apply()
         after = json.loads(self.runtime.read_bytes())
         self.assertEqual(self.module.read_bytes(), SELECTED)
+        for relative in REMOVED:
+            self.assertFalse(os.path.lexists(self.stage / relative))
+        self.assertFalse(os.path.lexists((self.stage / PROJECTION).parent))
+        before["files"] = [entry for entry in before["files"] if entry["path"] not in REMOVED]
         replacements = {MODULE: SELECTED, **PACKAGE["selected_read_effects"]()}
         for entry in before["files"]:
             if entry["path"] in replacements:
@@ -191,6 +206,26 @@ class DebReadOwnership(unittest.TestCase):
             data = (self.stage / entry["path"]).read_bytes()
             self.assertEqual(len(data), entry["bytes"])
             self.assertEqual(hashlib.sha256(data).hexdigest(), entry["sha256"])
+
+    def test_legacy_removal_is_preflighted_before_any_change(self):
+        originals = {name: (self.stage / name).read_bytes() for name in (*EFFECT_PATHS, *REMOVED, MODULE)}
+        before = self.runtime.read_bytes()
+        for name, data in originals.items():
+            if name not in REMOVED:
+                continue
+            target = self.stage / name
+            target.write_bytes(data + b"changed")
+            with self.subTest(name=name), self.assertRaises(SystemExit):
+                self.apply()
+            target.write_bytes(data)
+            self.assertEqual(self.runtime.read_bytes(), before)
+            self.assertEqual({key: (self.stage / key).read_bytes() for key in originals}, originals)
+        extra = (self.stage / PROJECTION).with_name("other.wasm")
+        extra.write_bytes(originals[PROJECTION])
+        with self.assertRaisesRegex(SystemExit, "only the generated Read projection"):
+            self.apply()
+        self.assertEqual(extra.read_bytes(), originals[PROJECTION])
+        self.assertEqual(self.runtime.read_bytes(), before)
 
     def test_invalid_selection_and_candidate_role_are_refused(self):
         before = self.module.read_bytes(), self.runtime.read_bytes()

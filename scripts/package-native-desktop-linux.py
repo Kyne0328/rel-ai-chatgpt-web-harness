@@ -193,7 +193,12 @@ def declare_installed_read_owner(directory, resource_root, owner, binary=None, r
             "The staged service resource receipt is not for the release DEB target.")
     require(not os.path.lexists(root / "src/bridge/legacyRead.runtime.js"),
             "Selected DEB cannot retain a second compiled legacy Read body.")
-    replacements = {relative: selected, **selected_read_effects()}
+    # The retired Node owner was the only consumer of these two modules
+    # and their WASM projection. Omit all three in the selected DEB only;
+    # other release roles still stage the ordinary, unmodified sources.
+    projection = "bin/relai-native/read-selection/project.wasm"
+    removals = ("src/bridge/readCursor.js", "src/bridge/readSelection.js", projection)
+    replacements = {relative: selected, **selected_read_effects(), **dict.fromkeys(removals)}
     changes = []
     for relative, data in replacements.items():
         file = root / relative
@@ -201,8 +206,14 @@ def declare_installed_read_owner(directory, resource_root, owner, binary=None, r
                 and not file.stat().st_mode & 0o111,
                 "Selected Read requires regular nonexecutable staged owner modules.")
         before = file.read_bytes()
-        require(before == (ROOT / relative).read_bytes(),
-                "The staged unselected Read owner differs from the source input.")
+        if relative == projection:
+            # Unlike the checked-in JS, this input is generated at build time.
+            require(before.startswith(b"\0asm\1\0\0\0")
+                    and list(file.parent.iterdir()) == [file],
+                    "Expected only the generated Read projection in the private stage.")
+        else:
+            require(before == (ROOT / relative).read_bytes(),
+                    "The staged unselected Read owner differs from the source input.")
         entries = [entry for entry in runtime["files"] if isinstance(entry, dict)
                    and entry.get("path") == relative]
         require(len(entries) == 1 and entries[0].get("bytes") == len(before)
@@ -214,8 +225,13 @@ def declare_installed_read_owner(directory, resource_root, owner, binary=None, r
     # the desktop import target, so keep the target but remove its effect body.
     # The unchanged verifier below checks the entire re-sealed inventory.
     for file, entry, data in changes:
-        file.write_bytes(data)
-        entry.update(bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+        if data is None:
+            file.unlink()
+            runtime["files"].remove(entry)
+        else:
+            file.write_bytes(data)
+            entry.update(bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+    (root / projection).parent.rmdir()
     runtime_path.write_text(json.dumps(runtime, indent=2) + "\n", encoding="utf-8")
 
 
