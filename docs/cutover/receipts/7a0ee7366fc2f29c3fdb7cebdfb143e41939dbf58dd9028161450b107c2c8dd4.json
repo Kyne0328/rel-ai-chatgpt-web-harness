@@ -1,0 +1,72 @@
+{
+  "boundedWitness": "Probe 13 in each lifecycle: authenticated Work-scoped tools/call, requested second-line bytes and full-file SHA-256 matched. Probe 40 in each lifecycle: independent configured Snapshot listed the requested project source and omitted the binary without disclosing private connector fields. Each observed child descriptor and Rust dispatch are joined before the result is reported.",
+  "candidateCommit": "b4a5a4163c98108f68f048e304d1dcf5f087d8d3",
+  "desktopSha256": "c1e79fc7129f4e902c197dabfccc16cbbe82180d990086f1527901b1dd189e53",
+  "evidenceVersion": 1,
+  "installedVerifier": "scripts/smoke-installed-native-desktop-linux.py",
+  "job": "debian-candidate",
+  "jobId": 150499860566,
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/48933090654/job/150499860566",
+  "lifecycleSteps": {
+    "fresh": 11,
+    "upgrade": 9
+  },
+  "linuxServiceSha256": "75394824853cff9d7fc2577354829188824e006aa1085d28ac5526085d61b8de",
+  "measurements": [
+    "SHA256 c1e79fc7129f4e902c197dabfccc16cbbe82180d990086f1527901b1dd189e53  ./usr/bin/rel-ai-mcp",
+    "SHA256 75394824853cff9d7fc2577354829188824e006aa1085d28ac5526085d61b8de  ./usr/libexec/rel-ai-mcp-launcher/relai-mcp",
+    "RELAI_NATIVE_DEB_READ_PAYLOAD=rust-default no-node-read-effects no-read-selection artifact_sha256=e5f4c976c278920e6a020a1d69211f3695ec75b5e9385f371a467a0b8441a90d",
+    "SHA256 e5f4c976c278920e6a020a1d69211f3695ec75b5e9385f371a467a0b8441a90d  relai-native-release-input.deb",
+    "RELAI_LINUX_DEB_NATIVE_ARCHIVE=package=rel-ai-mcp-launcher version=1.3.0 sha256=e5f4c976c278920e6a020a1d69211f3695ec75b5e9385f371a467a0b8441a90d",
+    "RELAI_INSTALLED_DEB_RETAINED_READ=work-scoped installed-exec exact-byte-cursor canonical-child",
+    "RELAI_INSTALLED_DEB_OWNER_LOSS=same-app authenticated read compose artifact-denied restored evidence=response-behavior-only",
+    "RELAI_INSTALLED_DEB_FIRST_WORK_READ=new-projectless-work explicit-workspace persisted-plan",
+    "RELAI_INSTALLED_DEB_READ_DISPATCH={\"lifecycle\":\"upgrade\",\"verifiedProbes\":[13,27,14,15,16,23,32],\"productionDispatch\":{\"entrypoint\":\"installed-production-default\",\"method\":\"tools/call\",\"transport\":\"streamable-http\",\"routedBinding\":\"relai_read:default\",\"handler\":\"rust\",\"implementationCrate\":\"relai-mcp\",\"usedLegacyFallback\":false,\"serviceSha256\":\"75394824853cff9d7fc2577354829188824e006aa1085d28ac5526085d61b8de\",\"releaseArtifactSha256\":\"e5f4c976c278920e6a020a1d69211f3695ec75b5e9385f371a467a0b8441a90d\"}}",
+    "RELAI_INSTALLED_DEB_SNAPSHOT_DISPATCH={\"lifecycle\":\"upgrade\",\"verifiedProbes\":[40,41],\"productionDispatch\":{\"entrypoint\":\"installed-production-default\",\"method\":\"tools/call\",\"transport\":\"streamable-http\",\"routedBinding\":\"relai_snapshot:default\",\"handler\":\"rust\",\"implementationCrate\":\"relai-mcp\",\"usedLegacyFallback\":false,\"serviceSha256\":\"75394824853cff9d7fc2577354829188824e006aa1085d28ac5526085d61b8de\",\"releaseArtifactSha256\":\"e5f4c976c278920e6a020a1d69211f3695ec75b5e9385f371a467a0b8441a90d\"}}",
+    "RELAI_INSTALLED_DEB_CANONICAL_READ=work read compose artifact-issue artifact-redeem sha256=75394824853cff9d7fc2577354829188824e006aa1085d28ac5526085d61b8de",
+    "RELAI_LINUX_DEB_IN_PLACE_UPGRADE=stock-1.2.0-electron-to-native-1.3.0 same-package=rel-ai-mcp-launcher installed-mcp=authenticated-discovery",
+    "RELAI_INSTALLED_DEB_RETAINED_READ=work-scoped installed-exec exact-byte-cursor canonical-child",
+    "RELAI_INSTALLED_DEB_OWNER_LOSS=same-app authenticated read compose artifact-denied restored evidence=response-behavior-only",
+    "RELAI_INSTALLED_DEB_FIRST_WORK_READ=new-projectless-work explicit-workspace persisted-plan",
+    "RELAI_INSTALLED_DEB_READ_DISPATCH={\"lifecycle\":\"fresh\",\"verifiedProbes\":[13,27,14,15,16,23,32],\"productionDispatch\":{\"entrypoint\":\"installed-production-default\",\"method\":\"tools/call\",\"transport\":\"streamable-http\",\"routedBinding\":\"relai_read:default\",\"handler\":\"rust\",\"implementationCrate\":\"relai-mcp\",\"usedLegacyFallback\":false,\"serviceSha256\":\"75394824853cff9d7fc2577354829188824e006aa1085d28ac5526085d61b8de\",\"releaseArtifactSha256\":\"e5f4c976c278920e6a020a1d69211f3695ec75b5e9385f371a467a0b8441a90d\"}}",
+    "RELAI_INSTALLED_DEB_SNAPSHOT_DISPATCH={\"lifecycle\":\"fresh\",\"verifiedProbes\":[40,41],\"productionDispatch\":{\"entrypoint\":\"installed-production-default\",\"method\":\"tools/call\",\"transport\":\"streamable-http\",\"routedBinding\":\"relai_snapshot:default\",\"handler\":\"rust\",\"implementationCrate\":\"relai-mcp\",\"usedLegacyFallback\":false,\"serviceSha256\":\"75394824853cff9d7fc2577354829188824e006aa1085d28ac5526085d61b8de\",\"releaseArtifactSha256\":\"e5f4c976c278920e6a020a1d69211f3695ec75b5e9385f371a467a0b8441a90d\"}}",
+    "RELAI_INSTALLED_DEB_CANONICAL_READ=work read compose artifact-issue artifact-redeem sha256=75394824853cff9d7fc2577354829188824e006aa1085d28ac5526085d61b8de"
+  ],
+  "passedGates": [
+    "installed-deb-fresh-configured-snapshot-40",
+    "installed-deb-fresh-work-read-13",
+    "installed-deb-upgrade-configured-snapshot-40",
+    "installed-deb-upgrade-work-read-13"
+  ],
+  "releaseArtifactSha256": "e5f4c976c278920e6a020a1d69211f3695ec75b5e9385f371a467a0b8441a90d",
+  "requiredAndPassed": 4,
+  "runId": 48933090654,
+  "runNumber": 104,
+  "source": "Selected complete non-secret build and installed verification lines from the GitHub Actions job. No package bytes are archived here.",
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "successfulSteps": [
+    {
+      "conclusion": "success",
+      "name": "Build the renderer, native desktop and canonical stdio MCP",
+      "number": 6
+    },
+    {
+      "conclusion": "success",
+      "name": "Build and inspect the stock-compatible Debian release input",
+      "number": 8
+    },
+    {
+      "conclusion": "success",
+      "name": "Prove the stock Debian package upgrades in place before candidate installs",
+      "number": 9
+    },
+    {
+      "conclusion": "success",
+      "name": "Install and verify the exact native Debian release input on the disposable host",
+      "number": 11
+    }
+  ],
+  "workflow": "Rust native desktop Debian candidate",
+  "workflowFile": ".github/workflows/rust-native-desktop-package.yml",
+  "workflowId": 444075161
+}

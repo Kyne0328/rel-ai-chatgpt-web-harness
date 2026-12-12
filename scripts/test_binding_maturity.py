@@ -40,16 +40,16 @@ class BindingMaturityTest(unittest.TestCase):
             self.assertEqual(actual.read_bytes(), (DATA / "binding-maturity.json").read_bytes())
         self.assertEqual(result["publicBindings"], 101)
         self.assertEqual(result["publicFamilies"], 16)
-        self.assertEqual(result["exactlyAtStage"], {0: 0, 1: 0, 2: 1, 3: 0, 4: 0, 5: 0})
-        self.assertEqual(result["cumulativeConfirmedAtLeast"], {0: 1, 1: 1, 2: 1, 3: 0, 4: 0, 5: 0})
-        self.assertEqual(result["unverifiedStageBindings"], 100)
-        self.assertEqual(result["scopedEvidenceCounts"], {"current": 1, "prior_only": 25, "not_established": 75})
+        self.assertEqual(result["exactlyAtStage"], {0: 0, 1: 0, 2: 2, 3: 0, 4: 0, 5: 0})
+        self.assertEqual(result["cumulativeConfirmedAtLeast"], {0: 2, 1: 2, 2: 2, 3: 0, 4: 0, 5: 0})
+        self.assertEqual(result["unverifiedStageBindings"], 99)
+        self.assertEqual(result["scopedEvidenceCounts"], {"current": 2, "prior_only": 24, "not_established": 75})
         self.assertEqual(result["bindings"][self.key]["stage"], 2)
         self.assertEqual(result["bindings"]["relai_work:begin"]["scopedEvidence"], "prior_only")
         self.assertIsNone(result["bindings"]["relai_work:begin"]["stage"])
         self.assertIsNone(result["bindings"][self.unknown]["stage"])
 
-    def test_published_build_matches_installed_read_measurements(self):
+    def test_published_build_matches_installed_read_and_snapshot_measurements(self):
         def receipt(pin):
             path = DATA / "receipts" / (pin + ".json")
             self.assertEqual(module.digest(path), pin)
@@ -80,28 +80,36 @@ class BindingMaturityTest(unittest.TestCase):
         self.assertEqual(sorted(prior - current.keys()), self.build["boundedPriorOnlyWitnesses"])
         self.assertEqual(sorted(k for k, row in rows.items() if row["status"] == "prior_only_scoped_positive"),
                          self.build["boundedPriorOnlyWitnesses"])
-        entry = next(row for row in module.load(DATA / "milestones.json")["bindingMilestones"]
-                     if row["binding"] == self.key and row["stage"] == 2)
-        observed = receipt(entry["receiptSha256"])
-        self.assertEqual(observed["linkedVerificationSha256"], pins["linkedVerification"])
-        dispatch = observed["productionDispatch"]
-        self.assertEqual(dispatch["releaseArtifactSha256"], linked["releaseArtifactSha256"])
-        self.assertEqual(dispatch["implementationCrate"], "crates/relai-mcp")
+        entries = module.load(DATA / "milestones.json")["bindingMilestones"]
+        expected = {self.key: ("READ", [13, 27, 14, 15, 16, 23, 32]),
+                    "relai_snapshot:default": ("SNAPSHOT", [40, 41])}
+        self.assertEqual([e["binding"] for e in entries], list(expected))
         lines = linked["measurements"]
-        self.assertIn(f"SHA256 {dispatch['serviceSha256']}  ./usr/libexec/rel-ai-mcp-launcher/relai-mcp", lines)
-        self.assertIn(f"SHA256 {dispatch['releaseArtifactSha256']}  relai-native-release-input.deb", lines)
+        for entry in entries:
+            self.assertEqual(entry["stage"], 2)
+            observed = receipt(entry["receiptSha256"])
+            self.assertEqual(observed["linkedVerificationSha256"], pins["linkedVerification"])
+            dispatch = observed["productionDispatch"]
+            self.assertEqual(dispatch["routedBinding"], entry["binding"])
+            self.assertEqual(dispatch["serviceSha256"], linked["linuxServiceSha256"])
+            self.assertEqual(dispatch["releaseArtifactSha256"], linked["releaseArtifactSha256"])
+            self.assertEqual(dispatch["implementationCrate"], "crates/relai-mcp")
+            marker, probes = expected[entry["binding"]]
+            prefix = f"RELAI_INSTALLED_DEB_{marker}_DISPATCH="
+            calls = [json.loads(line.removeprefix(prefix), object_pairs_hook=module.unique)
+                     for line in lines if line.startswith(prefix)]
+            self.assertEqual([call["lifecycle"] for call in calls], ["upgrade", "fresh"])
+            for call in calls:
+                self.assertEqual(call["verifiedProbes"], probes)
+                self.assertEqual(observed["lifecycleProbes"][call["lifecycle"]], probes)
+                self.assertEqual(call["productionDispatch"], {**dispatch, "implementationCrate": "relai-mcp"})
+        self.assertIn(f"SHA256 {linked['linuxServiceSha256']}  ./usr/libexec/rel-ai-mcp-launcher/relai-mcp", lines)
+        self.assertIn(f"SHA256 {linked['releaseArtifactSha256']}  relai-native-release-input.deb", lines)
         self.assertIn("RELAI_LINUX_DEB_NATIVE_ARCHIVE=package=rel-ai-mcp-launcher version=1.3.0 "
-                      f"sha256={dispatch['releaseArtifactSha256']}", lines)
-        lines_prefix = "RELAI_INSTALLED_DEB_READ_DISPATCH="
-        calls = [json.loads(line.removeprefix(lines_prefix), object_pairs_hook=module.unique)
-                 for line in lines if line.startswith(lines_prefix)]
-        self.assertEqual([call["lifecycle"] for call in calls], ["upgrade", "fresh"])
-        for call in calls:
-            self.assertEqual(call["verifiedProbes"], [13, 27, 14, 15, 16, 23, 32])
-            self.assertEqual(call["productionDispatch"], {**dispatch, "implementationCrate": "relai-mcp"})
+                      f"sha256={linked['releaseArtifactSha256']}", lines)
         self.assertEqual(sum(line.startswith("RELAI_INSTALLED_DEB_OWNER_LOSS=") for line in lines), 2)
         self.assertIn("RELAI_NATIVE_DEB_READ_PAYLOAD=rust-default no-node-read-effects no-read-selection "
-                      f"artifact_sha256={dispatch['releaseArtifactSha256']}", lines)
+                      f"artifact_sha256={linked['releaseArtifactSha256']}", lines)
 
     def test_duplicate_and_substituted_binding_rejected(self):
         altered = deepcopy(self.registry)
@@ -162,7 +170,7 @@ class BindingMaturityTest(unittest.TestCase):
             result = module.report(self.registry, self.build, index)
             self.assertEqual(result["bindings"][self.unknown]["stage"], 0)
             self.assertEqual(result["exactlyAtStage"][0], 1)
-            self.assertEqual(result["unverifiedStageBindings"], 99)
+            self.assertEqual(result["unverifiedStageBindings"], 98)
             contradictory = self.make_index(Path(t), self.key, [0])
             with self.assertRaisesRegex(ValueError, "contradictory"):
                 module.report(self.registry, self.build, contradictory)
@@ -178,7 +186,7 @@ class BindingMaturityTest(unittest.TestCase):
                 result = module.report(self.registry, self.build, index, directory)
                 guard.assert_called_once_with(directory, self.build["candidateCommit"])
             self.assertEqual(result["bindings"][self.key]["stage"], 5)
-            self.assertEqual([result["cumulativeConfirmedAtLeast"][i] for i in range(1, 6)], [1, 1, 1, 1, 1])
+            self.assertEqual([result["cumulativeConfirmedAtLeast"][i] for i in range(1, 6)], [2, 1, 1, 1, 1])
             row = module.load(index)["bindingMilestones"][0]
             (directory / "receipts" / (row["receiptSha256"] + ".json")).write_text("{}")
             with self.assertRaisesRegex(ValueError, "changed milestone receipt"):

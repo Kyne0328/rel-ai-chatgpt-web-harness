@@ -425,7 +425,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "e57ee66009e37252ed0523e7e8f27ec8720724ed8a9001c0b37ffb916ad5b0c3",
+            "canonicalClosureSha256": "958aca26434a26ced27504adfb548fa288fcf619437f3f9f85d41ee631afe3a2",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-read",
@@ -435,13 +435,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "1dec4171e719ed05f910e8b851e8faf9ae7b692c2c27d34253c009d8a49c38be",
+            "releaseArtifactSha256": "e5f4c976c278920e6a020a1d69211f3695ec75b5e9385f371a467a0b8441a90d",
             "routedBinding": "relai_read:default",
-            "serviceSha256": "f41b6590c2b2895cc2523089cf07acaff86e35ca649b947b62d24e611b84e97d",
+            "serviceSha256": "75394824853cff9d7fc2577354829188824e006aa1085d28ac5526085d61b8de",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "4bbf86cb397f5d1dab685e99dade7ca2a741279050450e5d24a2124c85da49d5"
+          "receiptSha256": "a331c8172baf2298c768f9efab2224d0385e4e89429fd521ce66593777c553b2"
         }
       },
       "scopedEvidence": "current",
@@ -461,10 +461,38 @@
       "state": "unverified"
     },
     "relai_snapshot:default": {
-      "milestones": {},
-      "scopedEvidence": "prior_only",
-      "stage": null,
-      "state": "unverified"
+      "milestones": {
+        "1": {
+          "gates": [
+            "installed-deb-fresh-configured-snapshot-40",
+            "installed-deb-upgrade-configured-snapshot-40"
+          ],
+          "kind": "bounded-linked-rust-implementation"
+        },
+        "2": {
+          "canonicalClosure": {
+            "canonicalClosureSha256": "958aca26434a26ced27504adfb548fa288fcf619437f3f9f85d41ee631afe3a2",
+            "implementationCrate": "crates/relai-mcp"
+          },
+          "gate": "installed-deb-production-snapshot",
+          "kind": "canonical-production-rust-route",
+          "productionDispatch": {
+            "entrypoint": "installed-production-default",
+            "handler": "rust",
+            "implementationCrate": "crates/relai-mcp",
+            "method": "tools/call",
+            "releaseArtifactSha256": "e5f4c976c278920e6a020a1d69211f3695ec75b5e9385f371a467a0b8441a90d",
+            "routedBinding": "relai_snapshot:default",
+            "serviceSha256": "75394824853cff9d7fc2577354829188824e006aa1085d28ac5526085d61b8de",
+            "transport": "streamable-http",
+            "usedLegacyFallback": false
+          },
+          "receiptSha256": "ca7dc827440263556263cf646362e03ef662d723a92f83661f50362f16289667"
+        }
+      },
+      "scopedEvidence": "current",
+      "stage": 2,
+      "state": "Production route uses Rust"
     },
     "relai_ui:console": {
       "milestones": {},
@@ -636,9 +664,9 @@
     }
   },
   "cumulativeConfirmedAtLeast": {
-    "0": 1,
-    "1": 1,
-    "2": 1,
+    "0": 2,
+    "1": 2,
+    "2": 2,
     "3": 0,
     "4": 0,
     "5": 0
@@ -646,7 +674,7 @@
   "exactlyAtStage": {
     "0": 0,
     "1": 0,
-    "2": 1,
+    "2": 2,
     "3": 0,
     "4": 0,
     "5": 0
@@ -659,17 +687,17 @@
     "4": "Differential parity passes",
     "5": "Production-certified"
   },
-  "linuxServiceSha256": "f41b6590c2b2895cc2523089cf07acaff86e35ca649b947b62d24e611b84e97d",
+  "linuxServiceSha256": "75394824853cff9d7fc2577354829188824e006aa1085d28ac5526085d61b8de",
   "publicBindings": 101,
   "publicFamilies": 16,
   "schemaVersion": 1,
   "scopedEvidenceCounts": {
-    "current": 1,
+    "current": 2,
     "not_established": 75,
-    "prior_only": 25
+    "prior_only": 24
   },
-  "sourceCandidateCommit": "7dabb495469a87c5feb671dc39be00ab1e1c4fff",
+  "sourceCandidateCommit": "b4a5a4163c98108f68f048e304d1dcf5f087d8d3",
   "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
-  "unverifiedStageBindings": 100,
-  "verifiedBoundedGateCount": 2
+  "unverifiedStageBindings": 99,
+  "verifiedBoundedGateCount": 4
 }

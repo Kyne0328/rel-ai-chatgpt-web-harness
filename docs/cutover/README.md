@@ -8,43 +8,49 @@ only to the last fully verified candidate and binary pinned in
 
 | Stage | Requirement | Exactly at stage | Confirmed at this stage or above |
 | --- | --- | ---: | ---: |
-| 0 | Unimplemented, verified explicitly | 0 | 1 |
-| 1 | Rust implementation exists | 0 | 1 |
-| 2 | Production route uses Rust | 1 | 1 |
+| 0 | Unimplemented, verified explicitly | 0 | 2 |
+| 1 | Rust implementation exists | 0 | 2 |
+| 2 | Production route uses Rust | 2 | 2 |
 | 3 | Positive production-shaped smoke passes | 0 | 0 |
 | 4 | Differential parity passes | 0 | 0 |
 | 5 | Production-certified | 0 | 0 |
 
-**100 bindings are unverified**, not confirmed absent. This build has one
-current bounded Rust witness row, 25 prior-only rows, and 75 not established.
-The earlier build's 15 current and 11 prior-only rows remain in its archived
-index. We do not apply those positive results to a new executable.
+**99 bindings are unverified**, not confirmed absent. This build has two
+current bounded Rust witness rows, 24 prior-only rows, and 75 not established.
+Earlier builds retain their own indexes, including the Read milestone.
+Earlier positive results do not transfer to a new executable.
 
 ## Hard-cutover scoreboard
 
-**Stage 2: 1 / 101.** The verified binding is `relai_read:default` on the
-normal Linux x64 Debian release role, commit `7dabb495469a87c5feb671dc39be00ab1e1c4fff`.
-[Hosted build, upgrade and fresh install](https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/48931435483/job/150494409326)
+**Stage 2: 2 / 101.** The verified bindings are `relai_read:default` and
+`relai_snapshot:default` on the normal Linux x64 Debian release role,
+commit `b4a5a4163c98108f68f048e304d1dcf5f087d8d3`.
+[Hosted build, upgrade and fresh install](https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/48933090654/job/150499860566)
 used the same `--release` and `--inspect --sbom-out` paths as the release
 workflow. No package was published. This is not a claim about other OSes,
 an opt-in npm build, the developer CLI, or certification.
 
 * On both installs, authenticated `tools/call` probe 13 matched the requested
-  line and the full-file digest. This is the bounded implementation witness.
+  line and the full-file digest. Probe 40 listed the expected project source
+  without the excluded binary or private fields. These are the bounded
+  implementation witnesses for Read and Snapshot, respectively.
 * The complete installed proof joined the independently measured ELF and
   archive to the app's unique, drained child dispatches. It covers direct,
   retained and nested Compose Read, artifact issue and `resources/read`,
   restoration and first-use workspace binding with inline Work progress.
-  With the executable held out of view, the same app refused requests
+  Snapshot ran both independently and with a workspace inferred from Work.
+  With the executable held out of view, the same app refused both actions
   instead of falling back. The Work scope and plan remained unchanged.
 * Under the shipped service's `resources/`, the archive omits
   `src/bridge/readCursor.js`, `src/bridge/readSelection.js` and
   `bin/relai-native/read-selection/project.wasm`. Import-free refusal stubs
   replace the effect bodies in `src/bridge/legacyRead.ts` and
   `src/artifactResources.js`. No compiled legacy Read copy is present.
+  For Snapshot, the package omits `src/bridge/snapshotManifests.js` and
+  replaces `src/bridge/snapshot.js` with an import-free refusal stub.
   Other platform roles still need the shared sources.
-* The [measured job lines](receipts/57bc79759a91cad02c33844b0a388ca64c4a7d4a40f63cf960accd6bf4b76917.json)
-  retain the emitted crate name. The milestone resolves it to
+* The [measured job lines](receipts/7a0ee7366fc2f29c3fdb7cebdfb143e41939dbf58dd9028161450b107c2c8dd4.json)
+  retain the emitted crate name. Both milestones resolve it to
   `crates/relai-mcp` using the verified Cargo manifest and closure.
 
 Every promotion follows this order:
@@ -67,7 +73,7 @@ what still has to move; it is not evidence for a Stage-2 promotion.
 
 | Area | Current owner or release role | Required hard-cutover action |
 | --- | --- | --- |
-| MCP bindings | Canonical Rust owns Read in the verified Linux DEB. Node still brokers authentication, Work settlement and the HTTP transport. | Verify each following whole action and remove its previous owner before recording a milestone. |
+| MCP bindings | Canonical Rust owns Read and Snapshot in the verified Linux DEB. Node still brokers authentication, Work settlement and the HTTP transport. | Verify each following whole action and remove its previous owner before recording a milestone. |
 | Local service | `bin/rel-ai-mcp-http.js`, `scripts/stage-node-service-resources.mjs`, `scripts/verify-node-service-resources.mjs`, and `vendor/node-runtime/**` remain in native service packaging | Transfer each service responsibility to `relai-mcp`, verify the installed path, then delete the Node entrypoint, runtime resources, stager/verifier, and dependencies that no longer have a caller |
 | Windows release | Rust generates `latest.yml` for the ordinary Windows release. Electron still builds the NSIS installer, sibling block map and portable EXE and owns the installed update client. Native Windows packaging is separate. | Switch the normal release producer and updater ownership only after native installed replacement and every required public action are verified |
 | Linux release | Rust generates `latest-linux.yml` from the final AppImage. Electron still builds the AppImage and owns the installed update client. Native Debian is a separate Rust release role. | Verify the existing client can upgrade to the native AppImage and that the native client can install the next update before replacing the Electron AppImage and client. |

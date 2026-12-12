@@ -3,6 +3,10 @@
     "relai_read:default": [
       "installed-deb-fresh-work-read-13",
       "installed-deb-upgrade-work-read-13"
+    ],
+    "relai_snapshot:default": [
+      "installed-deb-fresh-configured-snapshot-40",
+      "installed-deb-upgrade-configured-snapshot-40"
     ]
   },
   "boundedPriorOnlyWitnesses": [
@@ -23,7 +27,6 @@
     "relai_inspect:trace",
     "relai_search:semantic",
     "relai_search:text",
-    "relai_snapshot:default",
     "relai_work:begin",
     "relai_work:cancel",
     "relai_work:complete",
@@ -32,13 +35,13 @@
     "relai_work:plan",
     "relai_work:status"
   ],
-  "candidateCommit": "7dabb495469a87c5feb671dc39be00ab1e1c4fff",
+  "candidateCommit": "b4a5a4163c98108f68f048e304d1dcf5f087d8d3",
   "evidenceVersion": 1,
-  "linuxServiceSha256": "f41b6590c2b2895cc2523089cf07acaff86e35ca649b947b62d24e611b84e97d",
+  "linuxServiceSha256": "75394824853cff9d7fc2577354829188824e006aa1085d28ac5526085d61b8de",
   "sourceArtifactsSha256": {
-    "boundedLedger": "5c75b638e53da83d37c7bad76d25224425cf4d89587853b5e870ac29059a3d8b",
-    "linkedVerification": "57bc79759a91cad02c33844b0a388ca64c4a7d4a40f63cf960accd6bf4b76917"
+    "boundedLedger": "055cff0d72ddbe849207a987683c8ebd0c7fb5e3d645c72aa7914ae9d0c45213",
+    "linkedVerification": "7a0ee7366fc2f29c3fdb7cebdfb143e41939dbf58dd9028161450b107c2c8dd4"
   },
   "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
-  "verifiedGateCount": 2
+  "verifiedGateCount": 4
 }
