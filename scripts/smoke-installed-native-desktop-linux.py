@@ -696,9 +696,10 @@ def prove_selected_deb_read(node_pid, token, project, owner):
             "The normal installed Compose route did not complete its one nested Read.")
     require_read(json.loads(outputs[0]["text"]))
 
-    issued = call(15, "tools/call", tool("relai_read", {
-        "independent": True, "asResource": True, "paths": ["read-proof.bin"],
-    }), canonical=True)
+    # The public SDK schema hides independent. Omitting work_id selects
+    # workspace scope; reuse the exact same arguments for the owner-loss check.
+    artifact_params = tool("relai_read", {"asResource": True, "paths": ["read-proof.bin"]})
+    issued = call(15, "tools/call", artifact_params, canonical=True)
     links = [item for item in issued.get("content", []) if item.get("type") == "resource_link"]
     issue = issued.get("structuredContent", {})
     items = issue.get("items", [])
@@ -721,8 +722,7 @@ def prove_selected_deb_read(node_pid, token, project, owner):
             call(18, "tools/call", tool("relai_read", {**read_args, "work_id": work}), refusal="read")
             call(19, "tools/call", tool("relai_compose", {"work_id": work, "code":
                 "const read = await tools.relai_read(" + json.dumps(read_args) + "); text(read);"}), refusal="compose")
-            call(20, "tools/call", tool("relai_read", {"independent": True, "asResource": True,
-                "paths": ["read-proof.bin"]}), refusal="read")
+            call(20, "tools/call", artifact_params, refusal="read")
             call(21, "resources/read", {"uri": uri}, refusal="resource")
             prove_local_service_access(token)
             after = compact_work_proof(call(22, "tools/call", status_args), work)
