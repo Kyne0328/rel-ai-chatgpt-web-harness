@@ -23,6 +23,7 @@ const { callTool: rawCallTool } = await import('../src/tools.js');
 const { serializeToolError } = await import('../src/tools/errors.js');
 const { toolResult } = await import('../src/mcpServer.js');
 const { onToolActivity } = await import('../src/toolActivity.js');
+const { flushTaskHistoryPersistence } = await import('../src/taskHistoryStore.ts');
 const callTool = (name, args, context = {}) => rawCallTool(name, args, { principal: 'local:trusted', ...context });
 
 let requestId = 0;
@@ -39,6 +40,9 @@ async function invoke(name, args, context = {}) {
 // Reproduce a brief WAL write collision without relying on which timer the
 // runner schedules first. Only release the peer after a real SQLITE_BUSY.
 async function projectlessBeginDuringContention({ abort = false } = {}) {
+  // Drain earlier Work writes and prunes before the peer takes the lock.
+  // Only the new reservation below is supposed to encounter SQLITE_BUSY.
+  assert.deepEqual(await flushTaskHistoryPersistence(), { ok: true, failed: 0, pending: 0 });
   const peer = new DatabaseSync(path.join(stateDir, 'durable-state.sqlite'));
   const original = DatabaseSync.prototype.exec;
   const controller = new AbortController();
