@@ -13,7 +13,8 @@ import { isProcessTreeAlive } from '../src/process.js';
 import { flushAuditWrites } from '../src/audit.js';
 import { flushLocalAnalytics } from '../src/localAnalytics.js';
 import { flushTaskHistoryPersistence } from '../src/taskHistoryStore.ts';
-import { resetTaskHistoryCaches } from '../src/taskHistoryStorage.ts';
+import { openStateDatabase } from '../src/stateDatabase.ts';
+import { observeTaskHistoryClearRevision, resetTaskHistoryCaches } from '../src/taskHistoryStorage.ts';
 import { resetToolActivity } from '../src/toolActivity.js';
 import { repositoryIntelligence } from '../src/repository/intelligence/service.js';
 
@@ -43,7 +44,21 @@ try {
   const workspace = { alias: 'app', path: workspaceRoot };
   await assert.rejects(() => startManagedProcess(workspace, config, { ...startArgs, lifecycle: 'task' }),
     error => error.code === 'PROCESS_TASK_LIFETIME_REQUIRES_WORK_ID');
-  const projectless = await callTool('relai_work', { mode: 'normal', action: 'begin', bootstrap: 'none', title: 'Projectless process guard fixture' });
+  // The first Begin has not reserved an ID yet. A transient WAL lock must
+  // yield at the clear-revision read without replaying the Work operation.
+  const holder = openStateDatabase(config);
+  let release;
+  let projectless;
+  try {
+    holder.exec('PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE');
+    assert.throws(() => observeTaskHistoryClearRevision(config), error => (error.errcode & 0xff) === 5);
+    release = setTimeout(() => holder.close(), 0);
+    projectless = await callTool('relai_work', { mode: 'normal', action: 'begin', bootstrap: 'none', title: 'Projectless process guard fixture' });
+    assert.equal(holder.isOpen, false);
+  } finally {
+    clearTimeout(release);
+    if (holder.isOpen) holder.close();
+  }
   await assert.rejects(() => callTool('relai_process', { ...startArgs, work_id: projectless.work_id, lifecycle: 'task' }),
     error => error.code === 'PROCESS_TASK_WORKSPACE_REQUIRED');
   const first = await callTool('relai_work', { mode: 'normal', action: 'begin', workspace: 'app', bootstrap: 'none', title: 'Finish lifetime fixture' });

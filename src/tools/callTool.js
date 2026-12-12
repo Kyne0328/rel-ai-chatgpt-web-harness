@@ -229,7 +229,10 @@ async function callToolObserved(name, args = {}, context = {}) {
         // Reserve a server-minted ID before any activity or handler runs.
         // A busy transaction was rolled back; only that transaction is retried.
         const id = randomUUID();
-        const epoch = observeTaskHistoryClearRevision(config);
+        // Resolve the epoch once; reservation retries must not follow a clear.
+        const epoch = await retryStateDatabaseBusy(
+          () => observeTaskHistoryClearRevision(config),
+          { signal: context.signal, deadlineAtMs: context.deadlineAtMs });
         workAuthorityChange = await retryStateDatabaseBusy(
           () => reserveTaskHistoryReadChange(config, id, epoch, null),
           { signal: context.signal, deadlineAtMs: context.deadlineAtMs });
