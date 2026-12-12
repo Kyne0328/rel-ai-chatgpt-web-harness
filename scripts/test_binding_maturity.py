@@ -1,6 +1,8 @@
 """Unit tests for exact cutover counts; no live workspaces or tools are invoked."""
 from copy import deepcopy
 import importlib.util
+import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -22,19 +24,84 @@ class BindingMaturityTest(unittest.TestCase):
         self.unknown = "relai_work:history"
 
     def test_published_report_and_counts(self):
-        result = module.report(self.registry, self.build)
         with tempfile.TemporaryDirectory() as t:
+            # A ledger-only commit is newer than the measured executable.
+            # Use the explicitly supplied checkout, or only local Git objects.
+            checkout = os.environ.get("RELAI_VERIFIED_CHECKOUT")
+            if not checkout:
+                checkout = Path(t) / "candidate"
+                subprocess.run(["git", "clone", "--local", "--shared", "--quiet",
+                                "--no-checkout", str(ROOT), str(checkout)], check=True)
+                subprocess.run(["git", "-C", str(checkout), "checkout", "--quiet",
+                                "--detach", self.build["candidateCommit"]], check=True)
+            result = module.report(self.registry, self.build, DATA / "milestones.json", Path(checkout))
             actual = Path(t) / "generated.json"
             module.save(actual, result)
             self.assertEqual(actual.read_bytes(), (DATA / "binding-maturity.json").read_bytes())
         self.assertEqual(result["publicBindings"], 101)
         self.assertEqual(result["publicFamilies"], 16)
-        self.assertEqual(result["exactlyAtStage"], {0: 0, 1: 15, 2: 0, 3: 0, 4: 0, 5: 0})
-        self.assertEqual(result["cumulativeConfirmedAtLeast"], {0: 15, 1: 15, 2: 0, 3: 0, 4: 0, 5: 0})
-        self.assertEqual(result["unverifiedStageBindings"], 86)
+        self.assertEqual(result["exactlyAtStage"], {0: 0, 1: 0, 2: 1, 3: 0, 4: 0, 5: 0})
+        self.assertEqual(result["cumulativeConfirmedAtLeast"], {0: 1, 1: 1, 2: 1, 3: 0, 4: 0, 5: 0})
+        self.assertEqual(result["unverifiedStageBindings"], 100)
+        self.assertEqual(result["scopedEvidenceCounts"], {"current": 1, "prior_only": 25, "not_established": 75})
+        self.assertEqual(result["bindings"][self.key]["stage"], 2)
         self.assertEqual(result["bindings"]["relai_work:begin"]["scopedEvidence"], "prior_only")
         self.assertIsNone(result["bindings"]["relai_work:begin"]["stage"])
         self.assertIsNone(result["bindings"][self.unknown]["stage"])
+
+    def test_published_build_matches_installed_read_measurements(self):
+        def receipt(pin):
+            path = DATA / "receipts" / (pin + ".json")
+            self.assertEqual(module.digest(path), pin)
+            return module.load(path)
+
+        pins = self.build["sourceArtifactsSha256"]
+        linked = receipt(pins["linkedVerification"])
+        scoped = receipt(pins["boundedLedger"])
+        previous = receipt(scoped["priorVerifiedBuildSha256"])
+        for source in (linked, scoped):
+            for field in ("stockTagCommit", "candidateCommit", "linuxServiceSha256"):
+                self.assertEqual(source[field], self.build[field])
+        self.assertNotEqual(previous["linuxServiceSha256"], self.build["linuxServiceSha256"])
+        rows = {f"{name}:{action}": row for name, actions in scoped["bindings"].items()
+                for action, row in actions.items()}
+        self.assertEqual(sorted(rows), self.registry["bindings"])
+        self.assertEqual(scoped["countsByStatus"], {
+            kind: sum(row["status"] == kind for row in rows.values())
+            for kind in ("current_scoped_positive", "prior_only_scoped_positive", "not_established")
+        })
+        current = {key: row["linkedWitnessGates"] for key, row in rows.items()
+                   if row["status"] == "current_scoped_positive"}
+        self.assertEqual(current, self.build["boundedCurrentRustWitnesses"])
+        self.assertEqual(linked["passedGates"], sorted(gate for gates in current.values() for gate in gates))
+        self.assertEqual(linked["requiredAndPassed"], len(linked["passedGates"]))
+        self.assertEqual(linked["requiredAndPassed"], self.build["verifiedGateCount"])
+        prior = set(previous["boundedCurrentRustWitnesses"]) | set(previous["boundedPriorOnlyWitnesses"])
+        self.assertEqual(sorted(prior - current.keys()), self.build["boundedPriorOnlyWitnesses"])
+        self.assertEqual(sorted(k for k, row in rows.items() if row["status"] == "prior_only_scoped_positive"),
+                         self.build["boundedPriorOnlyWitnesses"])
+        entry = next(row for row in module.load(DATA / "milestones.json")["bindingMilestones"]
+                     if row["binding"] == self.key and row["stage"] == 2)
+        observed = receipt(entry["receiptSha256"])
+        self.assertEqual(observed["linkedVerificationSha256"], pins["linkedVerification"])
+        dispatch = observed["productionDispatch"]
+        self.assertEqual(dispatch["releaseArtifactSha256"], linked["releaseArtifactSha256"])
+        self.assertEqual(dispatch["implementationCrate"], "crates/relai-mcp")
+        lines = linked["measurements"]
+        self.assertIn(f"SHA256 {dispatch['serviceSha256']}  ./usr/libexec/rel-ai-mcp-launcher/relai-mcp", lines)
+        self.assertIn(f"SHA256 {dispatch['releaseArtifactSha256']}  relai-native-release-input.deb", lines)
+        self.assertIn("RELAI_LINUX_DEB_NATIVE_ARCHIVE=package=rel-ai-mcp-launcher version=1.3.0 "
+                      f"sha256={dispatch['releaseArtifactSha256']}", lines)
+        lines_prefix = "RELAI_INSTALLED_DEB_READ_DISPATCH="
+        calls = [json.loads(line.removeprefix(lines_prefix), object_pairs_hook=module.unique)
+                 for line in lines if line.startswith(lines_prefix)]
+        self.assertEqual([call["lifecycle"] for call in calls], ["upgrade", "fresh"])
+        for call in calls:
+            self.assertEqual(call["verifiedProbes"], [13, 27, 14, 15, 16, 23, 32])
+            self.assertEqual(call["productionDispatch"], {**dispatch, "implementationCrate": "relai-mcp"})
+        self.assertEqual(sum(line.startswith("RELAI_INSTALLED_DEB_OWNER_LOSS=") for line in lines), 2)
+        self.assertIn("RELAI_NATIVE_DEB_READ_PAYLOAD=rust-default no-node-read-effects no-read-selection "
+                      f"artifact_sha256={dispatch['releaseArtifactSha256']}", lines)
 
     def test_duplicate_and_substituted_binding_rejected(self):
         altered = deepcopy(self.registry)
@@ -95,7 +162,7 @@ class BindingMaturityTest(unittest.TestCase):
             result = module.report(self.registry, self.build, index)
             self.assertEqual(result["bindings"][self.unknown]["stage"], 0)
             self.assertEqual(result["exactlyAtStage"][0], 1)
-            self.assertEqual(result["unverifiedStageBindings"], 85)
+            self.assertEqual(result["unverifiedStageBindings"], 99)
             contradictory = self.make_index(Path(t), self.key, [0])
             with self.assertRaisesRegex(ValueError, "contradictory"):
                 module.report(self.registry, self.build, contradictory)
@@ -111,7 +178,7 @@ class BindingMaturityTest(unittest.TestCase):
                 result = module.report(self.registry, self.build, index, directory)
                 guard.assert_called_once_with(directory, self.build["candidateCommit"])
             self.assertEqual(result["bindings"][self.key]["stage"], 5)
-            self.assertEqual([result["cumulativeConfirmedAtLeast"][i] for i in range(1, 6)], [15, 1, 1, 1, 1])
+            self.assertEqual([result["cumulativeConfirmedAtLeast"][i] for i in range(1, 6)], [1, 1, 1, 1, 1])
             row = module.load(index)["bindingMilestones"][0]
             (directory / "receipts" / (row["receiptSha256"] + ".json")).write_text("{}")
             with self.assertRaisesRegex(ValueError, "changed milestone receipt"):

@@ -1,0 +1,67 @@
+{
+  "absentAlternate": "src/bridge/legacyRead.runtime.js",
+  "binding": "relai_read:default",
+  "candidateCommit": "7dabb495469a87c5feb671dc39be00ab1e1c4fff",
+  "canonicalClosureSha256": "e57ee66009e37252ed0523e7e8f27ec8720724ed8a9001c0b37ffb916ad5b0c3",
+  "evidenceVersion": 1,
+  "gate": "installed-deb-production-read",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "a03080d8ffd1e31e74faa587d017e5f70d862ff52b29174f31fd5a2d2bdef793",
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/48931435483/job/150494409326",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      13,
+      27,
+      14,
+      15,
+      16,
+      23,
+      32
+    ],
+    "upgrade": [
+      13,
+      27,
+      14,
+      15,
+      16,
+      23,
+      32
+    ]
+  },
+  "linkedVerificationSha256": "57bc79759a91cad02c33844b0a388ca64c4a7d4a40f63cf960accd6bf4b76917",
+  "linuxServiceSha256": "f41b6590c2b2895cc2523089cf07acaff86e35ca649b947b62d24e611b84e97d",
+  "passed": true,
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "1dec4171e719ed05f910e8b851e8faf9ae7b692c2c27d34253c009d8a49c38be",
+    "routedBinding": "relai_read:default",
+    "serviceSha256": "f41b6590c2b2895cc2523089cf07acaff86e35ca649b947b62d24e611b84e97d",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "replacedWithImportFreeTripwires": [
+    "src/bridge/legacyRead.ts",
+    "src/artifactResources.js"
+  ],
+  "resourceRoot": "/usr/libexec/rel-ai-mcp-launcher/resources",
+  "retiredFiles": [
+    "src/bridge/readCursor.js",
+    "src/bridge/readSelection.js",
+    "bin/relai-native/read-selection/project.wasm"
+  ],
+  "role": "Linux x64 rel-ai-mcp-launcher DEB, normal --release recipe; authenticated app-owned streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "artifactIssue": 20,
+    "artifactRedemption": 21,
+    "composeRead": 19,
+    "read": 18,
+    "restoredRead": 23,
+    "workUnchanged": 22
+  },
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376"
+}

@@ -8,28 +8,44 @@ only to the last fully verified candidate and binary pinned in
 
 | Stage | Requirement | Exactly at stage | Confirmed at this stage or above |
 | --- | --- | ---: | ---: |
-| 0 | Unimplemented, verified explicitly | 0 | 15 |
-| 1 | Rust implementation exists | 15 | 15 |
-| 2 | Production route uses Rust | 0 | 0 |
+| 0 | Unimplemented, verified explicitly | 0 | 1 |
+| 1 | Rust implementation exists | 0 | 1 |
+| 2 | Production route uses Rust | 1 | 1 |
 | 3 | Positive production-shaped smoke passes | 0 | 0 |
 | 4 | Differential parity passes | 0 | 0 |
 | 5 | Production-certified | 0 | 0 |
 
-**86 bindings are unverified**, not confirmed absent. Stage 0's cumulative
-column excludes unverified rows. The 15 stage-1 rows have positive, bounded
-implementation evidence on the linked Linux cutover base. They do not imply
-complete action coverage, production routing, production smoke, or parity.
-The separate bounded inventory has 15 current, 11 prior-only, and 75
-not-established rows. Catalog entries, negative fixtures, and prior-only
-witnesses do not promote a binding.
+**100 bindings are unverified**, not confirmed absent. This build has one
+current bounded Rust witness row, 25 prior-only rows, and 75 not established.
+The earlier build's 15 current and 11 prior-only rows remain in its archived
+index. We do not apply those positive results to a new executable.
 
 ## Hard-cutover scoreboard
 
-This ledger is the primary cutover scoreboard. The current score is **Stage 2 /
-101: 0 / 101**. The generated report records 15 bounded Stage-1
-implementations, 86 unverified bindings, and no Stage-2 receipt. A Rust helper,
-WASM projection, direct service invocation, synthetic fixture, candidate-only
-package, or passing platform package check does not change that score.
+**Stage 2: 1 / 101.** The verified binding is `relai_read:default` on the
+normal Linux x64 Debian release role, commit `7dabb495469a87c5feb671dc39be00ab1e1c4fff`.
+[Hosted build, upgrade and fresh install](https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/48931435483/job/150494409326)
+used the same `--release` and `--inspect --sbom-out` paths as the release
+workflow. No package was published. This is not a claim about other OSes,
+an opt-in npm build, the developer CLI, or certification.
+
+* On both installs, authenticated `tools/call` probe 13 matched the requested
+  line and the full-file digest. This is the bounded implementation witness.
+* The complete installed proof joined the independently measured ELF and
+  archive to the app's unique, drained child dispatches. It covers direct,
+  retained and nested Compose Read, artifact issue and `resources/read`,
+  restoration and first-use workspace binding with inline Work progress.
+  With the executable held out of view, the same app refused requests
+  instead of falling back. The Work scope and plan remained unchanged.
+* Under the shipped service's `resources/`, the archive omits
+  `src/bridge/readCursor.js`, `src/bridge/readSelection.js` and
+  `bin/relai-native/read-selection/project.wasm`. Import-free refusal stubs
+  replace the effect bodies in `src/bridge/legacyRead.ts` and
+  `src/artifactResources.js`. No compiled legacy Read copy is present.
+  Other platform roles still need the shared sources.
+* The [measured job lines](receipts/57bc79759a91cad02c33844b0a388ca64c4a7d4a40f63cf960accd6bf4b76917.json)
+  retain the emitted crate name. The milestone resolves it to
+  `crates/relai-mcp` using the verified Cargo manifest and closure.
 
 Every promotion follows this order:
 
@@ -41,11 +57,8 @@ Every promotion follows this order:
    dependencies.
 6. Add the exact receipt and regenerate this ledger.
 
-Until the Stage-2 receipt exists, `relai_read:default` remains Stage 1 even
-where bounded Rust read implementations exist. The report is pinned to the
-candidate in `verified-build.json`; a newer checkout is not silently promoted.
-Use the `--head` comparison described below and re-run the installed default
-gate before changing the pinned candidate.
+A newer checkout is not silently promoted. Use the `--head` comparison
+below and repeat the installed default gate before advancing the pin.
 
 ### Current production ownership boundary
 
@@ -54,27 +67,37 @@ what still has to move; it is not evidence for a Stage-2 promotion.
 
 | Area | Current owner or release role | Required hard-cutover action |
 | --- | --- | --- |
-| MCP bindings | Node handlers remain the production owner for unverified rows; only the 15 linked rows have bounded Rust implementations | Switch one whole public action through the installed Rust service, then remove its Node owner and fallback before promoting its row |
+| MCP bindings | Canonical Rust owns Read in the verified Linux DEB. Node still brokers authentication, Work settlement and the HTTP transport. | Verify each following whole action and remove its previous owner before recording a milestone. |
 | Local service | `bin/rel-ai-mcp-http.js`, `scripts/stage-node-service-resources.mjs`, `scripts/verify-node-service-resources.mjs`, and `vendor/node-runtime/**` remain in native service packaging | Transfer each service responsibility to `relai-mcp`, verify the installed path, then delete the Node entrypoint, runtime resources, stager/verifier, and dependencies that no longer have a caller |
 | Windows release | Rust generates `latest.yml` for the ordinary Windows release. Electron still builds the NSIS installer, sibling block map and portable EXE and owns the installed update client. Native Windows packaging is separate. | Switch the normal release producer and updater ownership only after native installed replacement and every required public action are verified |
 | Linux release | Rust generates `latest-linux.yml` from the final AppImage. Electron still builds the AppImage and owns the installed update client. Native Debian is a separate Rust release role. | Verify the existing client can upgrade to the native AppImage and that the native client can install the next update before replacing the Electron AppImage and client. |
 | macOS release | The ordinary macOS release job builds Rust/Tauri DMGs for both architectures; its native bundle still stages the Node runtime and `rel-ai-mcp-http.js` service | Keep the Rust desktop owner, then transfer the bundled service responsibilities to `relai-mcp` before deleting Node service resources and Electron compatibility paths |
 
-**This ledger update deletes no runtime owner, fallback, test, configuration, or
-dependency.** A docs-only scoreboard change is not a production route switch.
-Those deletions belong in the corresponding action commit and must be listed
-with their installed verification receipt.
+The installed package change, not this report, removes the old effects.
+The claim applies only to the normal package and entrypoint tested above.
 
 ## Reproduce and update
 
-Regenerate the committed report and run its checks from the repository root:
+Regenerate from the stored receipts and a clean checkout of the measured
+commit. In a shallow clone, obtain that commit first. Use an existing exact
+checkout for `RELAI_VERIFIED_CHECKOUT` or create one as follows:
 
 ```sh
+export RELAI_VERIFIED_CHECKOUT=../relai-cutover-verified
+verified=$(python3 -c "import json; print(json.load(open('docs/cutover/verified-build.json'))['candidateCommit'])")
+git worktree add --detach "$RELAI_VERIFIED_CHECKOUT" "$verified"
 python3 -B scripts/binding-maturity.py report \
   docs/cutover/tagged-bindings.json docs/cutover/verified-build.json \
-  docs/cutover/binding-maturity.json
+  docs/cutover/binding-maturity.json --milestone-index docs/cutover/milestones.json \
+  --closure-checkout "$RELAI_VERIFIED_CHECKOUT"
 python3 -B scripts/test_binding_maturity.py
 ```
+
+The archived verification index uses the packager, extracted archive,
+installed executable and per-request descriptor measurements from the
+hosted job. The job did not upload DEB bytes. Regeneration checks the
+recorded hashes and replays the exact source closure; it does not rebuild
+or remeasure the hosted binary locally.
 
 To compare the current checkout with the evidence, add `--head .` to the report
 command and write to a temporary output instead of the committed report. This

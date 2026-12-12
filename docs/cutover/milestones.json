@@ -1,0 +1,15 @@
+{
+  "bindingMilestones": [
+    {
+      "binding": "relai_read:default",
+      "gate": "installed-deb-production-read",
+      "kind": "canonical-production-rust-route",
+      "receiptSha256": "4bbf86cb397f5d1dab685e99dade7ca2a741279050450e5d24a2124c85da49d5",
+      "stage": 2
+    }
+  ],
+  "candidateCommit": "7dabb495469a87c5feb671dc39be00ab1e1c4fff",
+  "evidenceVersion": 1,
+  "linuxServiceSha256": "f41b6590c2b2895cc2523089cf07acaff86e35ca649b947b62d24e611b84e97d",
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376"
+}

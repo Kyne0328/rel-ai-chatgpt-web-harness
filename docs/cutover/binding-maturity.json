@@ -301,149 +301,70 @@
       "state": "unverified"
     },
     "relai_inspect:architecture": {
-      "milestones": {
-        "1": {
-          "gates": [
-            "architecture"
-          ],
-          "kind": "bounded-linked-rust-implementation"
-        }
-      },
-      "scopedEvidence": "current",
-      "stage": 1,
-      "state": "Rust implementation exists"
+      "milestones": {},
+      "scopedEvidence": "prior_only",
+      "stage": null,
+      "state": "unverified"
     },
     "relai_inspect:audit": {
-      "milestones": {
-        "1": {
-          "gates": [
-            "audit-display-order"
-          ],
-          "kind": "bounded-linked-rust-implementation"
-        }
-      },
-      "scopedEvidence": "current",
-      "stage": 1,
-      "state": "Rust implementation exists"
+      "milestones": {},
+      "scopedEvidence": "prior_only",
+      "stage": null,
+      "state": "unverified"
     },
     "relai_inspect:definition": {
-      "milestones": {
-        "1": {
-          "gates": [
-            "spaced-qualified-definition"
-          ],
-          "kind": "bounded-linked-rust-implementation"
-        }
-      },
-      "scopedEvidence": "current",
-      "stage": 1,
-      "state": "Rust implementation exists"
+      "milestones": {},
+      "scopedEvidence": "prior_only",
+      "stage": null,
+      "state": "unverified"
     },
     "relai_inspect:diagnostics": {
-      "milestones": {
-        "1": {
-          "gates": [
-            "inspect-diagnostics-language-count"
-          ],
-          "kind": "bounded-linked-rust-implementation"
-        }
-      },
-      "scopedEvidence": "current",
-      "stage": 1,
-      "state": "Rust implementation exists"
+      "milestones": {},
+      "scopedEvidence": "prior_only",
+      "stage": null,
+      "state": "unverified"
     },
     "relai_inspect:hover": {
-      "milestones": {
-        "1": {
-          "gates": [
-            "crate-visible-hover"
-          ],
-          "kind": "bounded-linked-rust-implementation"
-        }
-      },
-      "scopedEvidence": "current",
-      "stage": 1,
-      "state": "Rust implementation exists"
+      "milestones": {},
+      "scopedEvidence": "prior_only",
+      "stage": null,
+      "state": "unverified"
     },
     "relai_inspect:impact": {
-      "milestones": {
-        "1": {
-          "gates": [
-            "aliased-direct-impact"
-          ],
-          "kind": "bounded-linked-rust-implementation"
-        }
-      },
-      "scopedEvidence": "current",
-      "stage": 1,
-      "state": "Rust implementation exists"
+      "milestones": {},
+      "scopedEvidence": "prior_only",
+      "stage": null,
+      "state": "unverified"
     },
     "relai_inspect:implementation": {
-      "milestones": {
-        "1": {
-          "gates": [
-            "marker-implementation"
-          ],
-          "kind": "bounded-linked-rust-implementation"
-        }
-      },
-      "scopedEvidence": "current",
-      "stage": 1,
-      "state": "Rust implementation exists"
+      "milestones": {},
+      "scopedEvidence": "prior_only",
+      "stage": null,
+      "state": "unverified"
     },
     "relai_inspect:references": {
-      "milestones": {
-        "1": {
-          "gates": [
-            "parenthesized-references",
-            "references-workflow"
-          ],
-          "kind": "bounded-linked-rust-implementation"
-        }
-      },
-      "scopedEvidence": "current",
-      "stage": 1,
-      "state": "Rust implementation exists"
+      "milestones": {},
+      "scopedEvidence": "prior_only",
+      "stage": null,
+      "state": "unverified"
     },
     "relai_inspect:related": {
-      "milestones": {
-        "1": {
-          "gates": [
-            "js-workflow",
-            "related-alias"
-          ],
-          "kind": "bounded-linked-rust-implementation"
-        }
-      },
-      "scopedEvidence": "current",
-      "stage": 1,
-      "state": "Rust implementation exists"
+      "milestones": {},
+      "scopedEvidence": "prior_only",
+      "stage": null,
+      "state": "unverified"
     },
     "relai_inspect:symbol": {
-      "milestones": {
-        "1": {
-          "gates": [
-            "scalar-group"
-          ],
-          "kind": "bounded-linked-rust-implementation"
-        }
-      },
-      "scopedEvidence": "current",
-      "stage": 1,
-      "state": "Rust implementation exists"
+      "milestones": {},
+      "scopedEvidence": "prior_only",
+      "stage": null,
+      "state": "unverified"
     },
     "relai_inspect:trace": {
-      "milestones": {
-        "1": {
-          "gates": [
-            "rust-trace-to-read"
-          ],
-          "kind": "bounded-linked-rust-implementation"
-        }
-      },
-      "scopedEvidence": "current",
-      "stage": 1,
-      "state": "Rust implementation exists"
+      "milestones": {},
+      "scopedEvidence": "prior_only",
+      "stage": null,
+      "state": "unverified"
     },
     "relai_process:list": {
       "milestones": {},
@@ -497,61 +418,53 @@
       "milestones": {
         "1": {
           "gates": [
-            "bounded-prefix",
-            "http-read",
-            "http-snapshot-workflow",
-            "js-workflow",
-            "references-workflow",
-            "spaced-qualified-definition",
-            "two-file-read-receipts"
+            "installed-deb-fresh-work-read-13",
+            "installed-deb-upgrade-work-read-13"
           ],
           "kind": "bounded-linked-rust-implementation"
+        },
+        "2": {
+          "canonicalClosure": {
+            "canonicalClosureSha256": "e57ee66009e37252ed0523e7e8f27ec8720724ed8a9001c0b37ffb916ad5b0c3",
+            "implementationCrate": "crates/relai-mcp"
+          },
+          "gate": "installed-deb-production-read",
+          "kind": "canonical-production-rust-route",
+          "productionDispatch": {
+            "entrypoint": "installed-production-default",
+            "handler": "rust",
+            "implementationCrate": "crates/relai-mcp",
+            "method": "tools/call",
+            "releaseArtifactSha256": "1dec4171e719ed05f910e8b851e8faf9ae7b692c2c27d34253c009d8a49c38be",
+            "routedBinding": "relai_read:default",
+            "serviceSha256": "f41b6590c2b2895cc2523089cf07acaff86e35ca649b947b62d24e611b84e97d",
+            "transport": "streamable-http",
+            "usedLegacyFallback": false
+          },
+          "receiptSha256": "4bbf86cb397f5d1dab685e99dade7ca2a741279050450e5d24a2124c85da49d5"
         }
       },
       "scopedEvidence": "current",
-      "stage": 1,
-      "state": "Rust implementation exists"
+      "stage": 2,
+      "state": "Production route uses Rust"
     },
     "relai_search:semantic": {
-      "milestones": {
-        "1": {
-          "gates": [
-            "crate-header-search"
-          ],
-          "kind": "bounded-linked-rust-implementation"
-        }
-      },
-      "scopedEvidence": "current",
-      "stage": 1,
-      "state": "Rust implementation exists"
+      "milestones": {},
+      "scopedEvidence": "prior_only",
+      "stage": null,
+      "state": "unverified"
     },
     "relai_search:text": {
-      "milestones": {
-        "1": {
-          "gates": [
-            "batch-continuation",
-            "sole-context"
-          ],
-          "kind": "bounded-linked-rust-implementation"
-        }
-      },
-      "scopedEvidence": "current",
-      "stage": 1,
-      "state": "Rust implementation exists"
+      "milestones": {},
+      "scopedEvidence": "prior_only",
+      "stage": null,
+      "state": "unverified"
     },
     "relai_snapshot:default": {
-      "milestones": {
-        "1": {
-          "gates": [
-            "http-snapshot-workflow",
-            "snapshot"
-          ],
-          "kind": "bounded-linked-rust-implementation"
-        }
-      },
-      "scopedEvidence": "current",
-      "stage": 1,
-      "state": "Rust implementation exists"
+      "milestones": {},
+      "scopedEvidence": "prior_only",
+      "stage": null,
+      "state": "unverified"
     },
     "relai_ui:console": {
       "milestones": {},
@@ -723,17 +636,17 @@
     }
   },
   "cumulativeConfirmedAtLeast": {
-    "0": 15,
-    "1": 15,
-    "2": 0,
+    "0": 1,
+    "1": 1,
+    "2": 1,
     "3": 0,
     "4": 0,
     "5": 0
   },
   "exactlyAtStage": {
     "0": 0,
-    "1": 15,
-    "2": 0,
+    "1": 0,
+    "2": 1,
     "3": 0,
     "4": 0,
     "5": 0
@@ -746,17 +659,17 @@
     "4": "Differential parity passes",
     "5": "Production-certified"
   },
-  "linuxServiceSha256": "d41c42132db5e1d9cd4e6a1fbabbd0d0ebe4bf55fce43fda1c34253f98924a5f",
+  "linuxServiceSha256": "f41b6590c2b2895cc2523089cf07acaff86e35ca649b947b62d24e611b84e97d",
   "publicBindings": 101,
   "publicFamilies": 16,
   "schemaVersion": 1,
   "scopedEvidenceCounts": {
-    "current": 15,
+    "current": 1,
     "not_established": 75,
-    "prior_only": 11
+    "prior_only": 25
   },
-  "sourceCandidateCommit": "2249f62b9e311881bf9d14569f9b90c0b5c3c12c",
+  "sourceCandidateCommit": "7dabb495469a87c5feb671dc39be00ab1e1c4fff",
   "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
-  "unverifiedStageBindings": 86,
-  "verifiedBoundedGateCount": 21
+  "unverifiedStageBindings": 100,
+  "verifiedBoundedGateCount": 2
 }
