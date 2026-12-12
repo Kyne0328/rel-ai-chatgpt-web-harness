@@ -553,7 +553,7 @@ def run_saved_profile_desktop_smoke(home, state, before_profile, *, smoke, proje
             supervisor.wait(timeout=smoke["CLOSE_TIMEOUT_S"] + smoke["DRAIN_TIMEOUT_S"] + 1) == 0,
             "The installed desktop did not close and drain its owned service",
         )
-        receipt = json.loads(supervisor.stdout.read(2048))
+        receipt = smoke["read_supervisor_receipt"](supervisor.stdout)
         require(
             receipt.get("code") == 0
             and 0 <= receipt.get("exited_at", 0) - requested_at <= smoke["CLOSE_TIMEOUT_S"]

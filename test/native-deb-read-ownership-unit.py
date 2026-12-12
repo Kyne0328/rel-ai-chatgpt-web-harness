@@ -899,7 +899,7 @@ class DebReadDispatch(unittest.TestCase):
         for actions in ({26: "relai_exec:default", 40: "relai_snapshot:default", 50: "relai_search:text"},
                         self.actions):
             numbers = [13, *([26] if 26 in actions else []), 27, 14, 15, 16, 23, 32, *sorted(set(actions) - {26})]
-            rows = [(number, "resources/read" if number == 16 else "tools/call", 50000 + number)
+            rows = [(number, "resources/read" if number == 16 else "tools/call", 2147483647 - number)
                     for number in numbers]
             lines = []
             for number, method, pid in rows:
@@ -918,6 +918,19 @@ class DebReadDispatch(unittest.TestCase):
                     label = "DIAGNOSTICS"
                 lines.append(f"RELAI_DEB_{label}_DISPATCH={pid} {method} 00000000-0000-4000-8000-{number:012d}\n".encode())
             frames = parse(b"".join(lines) + self.end)
+            receipt = {"code": 0, "exited_at": 123456789.12345678, "reaped": 1000,
+                       "drain_ms": 9999, "rust_bootstraps": 0, "read_frames": frames}
+            if actions == self.actions:
+                # The full deployed matrix overflowed the old 2048-character
+                # read after a successful upgrade, before the hash/UUID join.
+                legacy = json.dumps(receipt, sort_keys=True) + "\n"
+                with self.assertRaises(json.JSONDecodeError):
+                    json.loads(io.StringIO(legacy).read(2048))
+            line = SMOKE["encode_supervisor_receipt"](receipt)
+            self.assertLessEqual(len(line.encode("ascii")), 4096)
+            decoded = SMOKE["read_supervisor_receipt"](io.StringIO(line))
+            self.assertEqual(decoded, receipt)
+            frames = decoded["read_frames"]
             with mock.patch.dict(verify.__globals__, ADDITIONAL_ACTION_PROBES=actions):
                 self.assertEqual(verify(rows, frames, withheld=True), [13, 27, 14, 15, 16, 23, 32])
                 for number in actions:
@@ -932,6 +945,21 @@ class DebReadDispatch(unittest.TestCase):
                         parse(lines[i].replace(b"tools/call", b"resources/read") + self.end)
                     with self.assertRaises(RuntimeError):
                         parse(self.end + lines[i])
+
+    def test_final_supervisor_receipt_requires_one_bounded_line_and_eof(self):
+        encode, read = SMOKE["encode_supervisor_receipt"], SMOKE["read_supervisor_receipt"]
+        limit = SMOKE["SUPERVISOR_RECEIPT_LIMIT"]
+        self.assertEqual(limit, 4096)
+        payload = "a" * (limit - len(encode({"field": ""})))
+        exact = encode({"field": payload})
+        self.assertEqual(len(exact), limit)
+        self.assertEqual(read(io.StringIO(exact)), {"field": payload})
+        with self.assertRaises(RuntimeError):
+            encode({"field": payload + "a"})
+        for bad in ("", exact[:-1], exact + "x", exact[:-1] + " \n", "{}\n{}\n", "{}\n ", "[]\n",
+                    "{\n", '{"a":1,"a":2}\n', '{"field":"é"}\n'):
+            with self.assertRaises((RuntimeError, ValueError)):
+                read(io.StringIO(bad))
 
     def test_text_search_ceiling_requires_the_same_bounded_pinned_child(self):
         observe = SMOKE["observed_search_ceiling"]

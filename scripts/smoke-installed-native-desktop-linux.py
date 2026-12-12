@@ -510,6 +510,29 @@ def report_installed_read(observations, receipt, owner, archive, lifecycle):
           flush=True)
 
 
+# The parent consumes the PID line before launch and waits for the supervisor
+# to exit before reading the final receipt. Keep that whole ASCII line (LF
+# included) within Linux PIPE_BUF, even as additional actions join the proof.
+SUPERVISOR_RECEIPT_LIMIT = 4096
+
+
+def encode_supervisor_receipt(receipt):
+    line = json.dumps(receipt, sort_keys=True, ensure_ascii=True, allow_nan=False, separators=(",", ":")) + "\n"
+    require(len(line) <= SUPERVISOR_RECEIPT_LIMIT, "The final supervisor receipt exceeded its proof bound.")
+    return line
+
+
+def read_supervisor_receipt(stream):
+    line = stream.read(SUPERVISOR_RECEIPT_LIMIT + 1)
+    require(len(line) <= SUPERVISOR_RECEIPT_LIMIT and line.isascii()
+            and line.endswith("\n") and line.count("\n") == 1,
+            "Expected one complete bounded supervisor receipt at EOF.")
+    receipt = json.loads(line)
+    require(isinstance(receipt, dict) and encode_supervisor_receipt(receipt) == line,
+            "The final supervisor receipt was not a canonical object.")
+    return receipt
+
+
 def supervise_owned_desktop():
     require_disposable_ci()
     become_subreaper()
@@ -528,9 +551,10 @@ def supervise_owned_desktop():
         frames = None
         if RELEASE_INPUT and os.environ.get("REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH") == "1":
             frames = private_read_dispatches(payload)
-    print(json.dumps({"code": exit_code, "exited_at": exited_at, "reaped": reaped,
-                      "drain_ms": drain_ms, "rust_bootstraps": bootstrap_count, "read_frames": frames},
-                     sort_keys=True), flush=True)
+    print(encode_supervisor_receipt({
+        "code": exit_code, "exited_at": exited_at, "reaped": reaped,
+        "drain_ms": drain_ms, "rust_bootstraps": bootstrap_count, "read_frames": frames,
+    }), end="", flush=True)
 
 
 def require_service_port_closed():
@@ -1614,7 +1638,7 @@ def prove_pristine_setup(home, env):
             requested_at = request_normal_close(pid, pidfd, env, windows[0][0])
             require(supervisor.wait(timeout=CLOSE_TIMEOUT_S + DRAIN_TIMEOUT_S + 1) == 0,
                     "The pristine installed desktop did not drain its owned children.")
-            receipt = json.loads(supervisor.stdout.read(2048))
+            receipt = read_supervisor_receipt(supervisor.stdout)
             require(receipt["code"] == 0 and 0 <= receipt["exited_at"] - requested_at <= CLOSE_TIMEOUT_S,
                     "The pristine installed executable did not exit normally.")
             require(receipt["rust_bootstraps"] == 1,
@@ -1737,7 +1761,7 @@ def main():
                         requested_at = request_normal_close(pid, pidfd, env, restored)
                         result = supervisor.wait(timeout=CLOSE_TIMEOUT_S + DRAIN_TIMEOUT_S + 1)
                         require(result == 0, "Owned process drain failed; see its bounded diagnostic.")
-                        receipt = json.loads(supervisor.stdout.read(2048))
+                        receipt = read_supervisor_receipt(supervisor.stdout)
                         require(receipt["code"] == 0 and
                                 0 <= receipt["exited_at"] - requested_at <= CLOSE_TIMEOUT_S,
                                 "The installed executable did not exit normally after the X11 close.")
