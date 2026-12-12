@@ -14,7 +14,7 @@ if (process.platform !== 'linux' || process.arch !== 'x64') {
   console.log('Packaged Rust Read ownership is Linux x64-only; skipped on this host.');
   process.exit(0);
 }
-const { invokeInstalledRustAction } = await import('../src/mcp/installedRustActions.ts');
+const { hasInstalledWorkHistory, invokeInstalledRustAction, invokeInstalledWorkHistory } = await import('../src/mcp/installedRustActions.ts');
 const { create: createTar } = await import('tar');
 const { compilePackagedRuntimeTypeScript } = await import('../scripts/packaged-runtime-ts.mjs');
 const { stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
@@ -158,6 +158,11 @@ try {
   assert.throws(() => stagePackagedHistoryOwnership(selectedHistory),/does not match its owner/);
   fs.writeFileSync(historyAdapter,beforeHistory.get(historyFiles[2]));
   for (const [file,bytes] of beforeHistory) assert.deepEqual(fs.readFileSync(path.join(stage,file)),bytes);
+  // The source registration refuses native History, but the generated one
+  // reaches the same authenticated queue guard before opening any profile.
+  assert.equal(hasInstalledWorkHistory(),false);
+  await assert.rejects(invokeInstalledWorkHistory({}, {workspace:'project'}, {}),
+    {code:'NATIVE_ACTION_OWNER_UNAVAILABLE',retryable:false});
   const declaration = stagePackagedHistoryOwnership(selectedHistory);
   assert.equal(declaration.selected,true);
   assert.equal(declaration.modulePath,historyMarker);
@@ -166,6 +171,8 @@ try {
   probe(`import assert from 'node:assert/strict';
     const {hasInstalledWorkHistory,isInstalledRustBinding} = await import('./src/mcp/installedRustActions.runtime.js');
     assert.equal(hasInstalledWorkHistory(),true);
+    const { workspaceHistory } = await import('./src/mcp/installedWorkHistoryOwnership.js');
+    await assert.rejects(workspaceHistory({}, {workspace:'project'}, {}), {code:'AUTHORIZATION_DENIED'});
     assert.equal(isInstalledRustBinding('relai_work',{action:'begin'}),false);
     assert.equal(isInstalledRustBinding('relai_work',{action:'history'}),false,'must use the already authorized Work queue');
     await import('./src/tools/handlers.js');`);
