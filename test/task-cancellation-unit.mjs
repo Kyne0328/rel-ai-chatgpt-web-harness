@@ -2,9 +2,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { installDeterministicHostMemory } from './helpers/deterministic-host-memory.mjs';
 import { flushAuditWrites } from '../src/audit.js';
 import { flushLocalAnalytics } from '../src/localAnalytics.js';
+import { clearCancelledSessionPolicy, clearSessionPolicy } from '../src/policyResolver.js';
+import { setStateMeta, stateDatabasePath, withStateDatabase } from '../src/stateDatabase.ts';
 import { isProcessTreeAlive } from '../src/process.ts';
 import { stopAllManagedProcesses } from '../src/processManager.js';
 import { repositoryIntelligence } from '../src/repository/intelligence/service.js';
@@ -105,7 +108,33 @@ process.env.REL_AI_MCP_CONFIG = configPath;
 // Assume 16 GiB total / 12 GiB available; test cancellation, not host pressure.
 const restoreMemory = installDeterministicHostMemory();
 
+async function checkCancellationMarkerContention() {
+  const config = { stateDir: path.join(temp, 'policy-contention') };
+  withStateDatabase(config, db => {
+    setStateMeta(db, 'session_policies_legacy_migrated_v1', '1');
+    const seed = db.prepare('INSERT INTO session_policies(workspace,task_id,updated_at_ms,payload) VALUES(?,?,?,?)');
+    for (const id of ['cancelled', 'other']) seed.run('app', id, Date.now(), '{}');
+  }, { transaction: true });
+  const holder = new DatabaseSync(stateDatabasePath(config));
+  const busy = error => (error.errcode & 0xff) === 5;
+  try {
+    holder.exec('PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE');
+    // A cold marker read really is BUSY, not an absent migration or a no-op.
+    assert.throws(() => clearSessionPolicy(config, 'app', 'cancelled'), busy);
+    await assert.rejects(clearCancelledSessionPolicy(config, 'app', 'cancelled'), busy);
+    assert.equal(holder.prepare('SELECT count(*) AS n FROM session_policies').get().n, 2);
+    const pending = clearCancelledSessionPolicy(config, 'app', 'cancelled');
+    holder.close();
+    assert.deepEqual(await pending, { cleared: true });
+    const kept = withStateDatabase(config, db => db.prepare('SELECT task_id FROM session_policies').all(), { readonly: true });
+    assert.deepEqual(kept.map(row => row.task_id), ['other']);
+  } finally {
+    if (holder.isOpen) holder.close();
+  }
+}
+
 try {
+  await checkCancellationMarkerContention();
   const { callTool: rawCallTool } = await import('../src/tools.js');
   const callTool = (name, args, context = {}) => rawCallTool(name, args, { principal: 'local:trusted', ...context });
   const { readTaskHistorySession } = await import('../src/taskHistoryStore.ts');

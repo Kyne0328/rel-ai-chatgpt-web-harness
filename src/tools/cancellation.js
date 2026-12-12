@@ -3,7 +3,7 @@
 import { cleanupTaskManagedProcesses } from '../processManager.js';
 import { safeLogAudit } from '../audit.js';
 import { cancelFallbackExecution } from '../mcp/fallbackExecutions.js';
-import { clearSessionPolicy } from '../policyResolver.js';
+import { clearCancelledSessionPolicy } from '../policyResolver.js';
 import { getCurrentToolActivityContext, getToolActivity, onToolActivity, releaseTaskCancellationHold, requestCurrentTaskCancellation, requestCurrentTaskOperationStop, taskError } from '../toolActivity.js';
 import { readTaskHistorySession } from '../taskHistoryStore.ts';
 import { sanitizeDisplayText } from '../taskObservability.js';
@@ -92,14 +92,17 @@ async function cancelTask(config, args = {}, handlerContext = {}) {
     auditCancellationWhenCommitted(config, { taskId, workspace, reason });
   }
   const cleanupPromise = workspace
-    ? cleanupCancelledTaskProcesses(config, workspace, taskId, handlerContext)
+    ? cleanupCancelledTaskProcesses(config, workspace, taskId, handlerContext).then(async result => {
+      await clearCancelledSessionPolicy(config, workspace, taskId);
+      return result;
+    })
     : Promise.resolve(null);
   const releaseCancellationHold = () => releaseTaskCancellationHold(taskId);
-  const settlement = Promise.all([fallbackSettlement, cleanupPromise]);
-  void settlement.then(releaseCancellationHold, releaseCancellationHold);
+  // A failed policy probe must still wait for any outstanding fallback
+  // before releasing its hold. The caller observes the original error below.
+  void Promise.allSettled([fallbackSettlement, cleanupPromise]).then(releaseCancellationHold);
   const processCleanup = await cleanupPromise;
   if (!fallbackSettlement) releaseCancellationHold();
-  if (workspace) clearSessionPolicy(config, workspace, taskId);
   const settledCancellation = fallbackSettlement ? cancellation : requestCurrentTaskCancellation({ reason, initiator: 'connector_client' });
 
   return {

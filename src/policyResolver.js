@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { parseGitStatus } from "./repo/gitStatus.js";
 import { getStateDir } from './statePaths.js';
 import {
+  retryStateDatabaseBusy,
   setStateMeta,
   stateDatabasePath,
   stateMetaValue,
@@ -50,17 +51,20 @@ function isExpiredPolicy(parsed, now = Date.now()) {
   return last !== null && now - last > SESSION_IDLE_TTL_MS;
 }
 
-function migrateLegacySessionPolicies(config = {}) {
-  const databaseKey = stateDatabasePath(config);
-  if (migratedSessionDatabases.has(databaseKey)) return;
-  const directory = sessionsDir(config);
+function sessionPolicyMigrationComplete(config) {
   // A completed migration must remain readable while an unrelated WAL writer
   // is active. Only an absent marker requires the legacy write transaction.
-  const migrated = withStateDatabase(config, db => {
+  return withStateDatabase(config, db => {
     const hasMeta = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='state_meta'").get();
     return Boolean(hasMeta) && stateMetaValue(db, LEGACY_SESSION_POLICY_MIGRATION_KEY, '') === '1';
   }, { readonly: true, missingValue: false });
-  if (!migrated) {
+}
+
+function migrateLegacySessionPolicies(config = {}, observed) {
+  const databaseKey = stateDatabasePath(config);
+  if (migratedSessionDatabases.has(databaseKey)) return;
+  const directory = sessionsDir(config);
+  if (!(observed ?? sessionPolicyMigrationComplete(config))) {
     withStateDatabase(config, db => {
       if (stateMetaValue(db, LEGACY_SESSION_POLICY_MIGRATION_KEY, '') === '1') return;
       const outcome = { version: 1, imported: 0, alreadyPresent: 0, rejected: 0, conflicting: 0, recoveryRequired: false, sourceFilesRetained: true };
@@ -269,6 +273,16 @@ async function ensureSessionStarted(config, alias, workspaceRoot, options = {}) 
   return true;
 }
 
+// Cancellation has already aborted its task signal. Bound only the first
+// read of the legacy marker; never replay a migration, DELETE or cancellation.
+async function clearCancelledSessionPolicy(config, alias, taskId) {
+  if (!migratedSessionDatabases.has(stateDatabasePath(config))) {
+    const migrated = await retryStateDatabaseBusy(() => sessionPolicyMigrationComplete(config));
+    migrateLegacySessionPolicies(config, migrated);
+  }
+  return clearSessionPolicy(config, alias, taskId);
+}
+
 function clearSessionPolicy(config, alias, taskId = '') {
   const resolved = resolvedTaskId(taskId);
   if (!resolved) return { cleared: false };
@@ -318,4 +332,4 @@ function resolvePolicy(workspace, config) {
   };
 }
 
-export { resolvePolicy, writeSessionPolicy, touchSessionPolicy, ensureSessionStarted, clearSessionPolicy, readSessionPolicy, captureBaselineDirty, SESSION_IDLE_TTL_MS, SESSION_TOUCH_PERSIST_INTERVAL_MS };
+export { resolvePolicy, writeSessionPolicy, touchSessionPolicy, ensureSessionStarted, clearSessionPolicy, clearCancelledSessionPolicy, readSessionPolicy, captureBaselineDirty, SESSION_IDLE_TTL_MS, SESSION_TOUCH_PERSIST_INTERVAL_MS };
