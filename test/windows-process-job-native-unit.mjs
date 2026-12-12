@@ -184,7 +184,7 @@ async function waitForBlockedReceipt(fixture, final, timeout = fixture.child.spa
 const detachedScript = path.join(root, 'detached-root.cjs');
 const heartbeatScript = path.join(root, 'heartbeat.cjs');
 await fs.writeFile(heartbeatScript, "const fs=require('fs'); const file=process.argv[2]; const until=Date.now()+Number(process.argv[3]); const timer=setInterval(()=>{fs.appendFileSync(file,'x');if(Date.now()>until||fs.existsSync(file+'.release')){clearInterval(timer);process.exit(0)}},40);");
-await fs.writeFile(detachedScript, "const {spawn}=require('child_process'); const fs=require('fs'); const child=spawn(process.execPath,[process.argv[2],process.argv[3],process.argv[4]],{detached:true,stdio:'ignore'}); fs.writeFileSync(process.argv[3]+'.pid',String(child.pid)); child.unref(); console.log('root-exit');process.exitCode=7;");
+await fs.writeFile(detachedScript, "const {spawn}=require('child_process'); const fs=require('fs'); const child=spawn(process.execPath,[process.argv[2],process.argv[3],process.argv[4]],{detached:true,stdio:'ignore'}); fs.writeFileSync(process.argv[3]+'.pid',String(child.pid)); child.unref(); console.log('root-exit');process.exitCode=Number(process.argv[5]??7);");
 async function detached(name, milliseconds = 12000) {
   const f = await prepare(name, process.execPath, []);
   f.request.args = [detachedScript, heartbeatScript, path.join(f.directory, 'heartbeat'), String(milliseconds)];
@@ -311,18 +311,25 @@ try {
       return { transientLockRecovered: true, targetStartedOnce: true };
     });
     await record('receipt-transient-final-lock-' + mode, async () => {
+      // Root exit and the Job's active count are sampled separately. Locking
+      // before root exit can block a legitimate intermediate receipt while
+      // this test waits for final. Leave only the last child exit outstanding.
       const f = await launch(await prepare('receipt-final-lock-' + mode, process.execPath,
-        ['-e', 'const fs=require("fs");setInterval(()=>{if(fs.existsSync("finish-target"))process.exit(0)},10)']), { companion });
-      await poll(async () => (await readJson(f.files.receipt))?.commandStarted,
-        'receipt before final-publication lock', companion ? 20000 : 90000);
+        [detachedScript, heartbeatScript, 'heartbeat', '60000', '0']), { companion });
+      const pending = await poll(async () => {
+        const receipt = await readJson(f.files.receipt);
+        return receipt?.commandStarted && receipt.rootExited && receipt.rootExitCode === 0
+          && receipt.activeProcesses === 1 && receipt.final === false && (await heartbeatSize(f)) > 0 && receipt;
+      }, 'root exited with one owned child before final-publication lock', companion ? 20000 : 90000);
       await withReceiptLock(f, async () => {
-        await fs.writeFile(path.join(f.directory, 'finish-target'), 'finish');
+        await fs.writeFile(path.join(f.directory, 'heartbeat.release'), '');
         await waitForBlockedReceipt(f, true);
-        assert.equal((await readJson(f.files.receipt)).final, false, 'old complete receipt survives blocked final publication');
+        assert.deepEqual(await readJson(f.files.receipt), pending, 'old complete receipt survives blocked final publication');
       });
       const done = await finish(f);
       assert.equal(done.outcome.code, 0, JSON.stringify(done.receipt));
       assert.equal(done.receipt.error, null);
+      assert.equal(done.receipt.sequence, pending.sequence + 1, 'the blocked publication must be the final receipt');
       assert.equal(done.receipt.activeProcesses, 0);
       assert.equal(done.receipt.cleanupConfirmed, true);
       return { transientLockRecovered: true, nativeZero: true };
