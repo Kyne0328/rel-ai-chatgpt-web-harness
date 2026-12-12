@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import path from 'node:path';
 import { parseUpdateInfo, findFile } from 'electron-updater/out/providers/Provider.js';
 import { GitHubProvider } from 'electron-updater/out/providers/GitHubProvider.js';
@@ -24,15 +25,24 @@ export function resolveLinuxFeed({ directory, resources, version, metadataName, 
   return { files, selected };
 }
 
+// Verify the packaged client config independently of the Rust writer.
+export function verifyWindowsUpdaterConfig({ resources, manifest }) {
+  const config = parseUpdateInfo(fs.readFileSync(path.join(resources, 'app-update.yml'), 'utf8'), 'app-update.yml');
+  const publish = Array.isArray(manifest.build.publish) ? manifest.build.publish[0] : manifest.build.publish;
+  const name = manifest.name?.trim();
+  if (!name || publish?.provider !== 'github'
+      || !isDeepStrictEqual(config, { ...publish, updaterCacheDirName: name.toLowerCase() + '-updater' })) {
+    throw new Error('Packaged Windows GitHub updater configuration changed.');
+  }
+  return config;
+}
+
 // Select the actual per-user NSIS package (never the portable executable)
 // and resolve the sidecar exactly as the installed client will.
-export async function resolveWindowsFeed({ directory, resources, version, names, expected }) {
-  const config = parseUpdateInfo(fs.readFileSync(path.join(resources, 'app-update.yml'), 'utf8'), 'app-update.yml');
+export async function resolveWindowsFeed({ directory, resources, version, names, manifest }) {
+  const config = verifyWindowsUpdaterConfig({ resources, manifest });
   const provider = new GitHubProvider(config, {}, { platform: 'win32' });
-  if (Object.entries(expected).some(([key, value]) => config[key] !== value)
-      || provider.channel + '.yml' !== names.metadata) {
-    throw new Error('Packaged Windows GitHub updater configuration or channel changed.');
-  }
+  if (provider.channel + '.yml' !== names.metadata) throw new Error('Unexpected Windows updater channel.');
   const info = parseUpdateInfo(fs.readFileSync(path.join(directory, names.metadata), 'utf8'), names.metadata);
   if (info.version !== version || info.path !== names.installer || info.files?.length !== 1
       || info.sha512 !== info.files[0].sha512 || new Date(info.releaseDate).toISOString() !== info.releaseDate) {
@@ -40,7 +50,7 @@ export async function resolveWindowsFeed({ directory, resources, version, names,
   }
   const files = provider.resolveFiles({ ...info, tag: version });
   const selected = findFile(files, 'exe');
-  const base = 'https://github.com/' + expected.owner + '/' + expected.repo + '/releases/download/' + version + '/';
+  const base = 'https://github.com/' + config.owner + '/' + config.repo + '/releases/download/' + version + '/';
   if (selected !== files[0] || selected.url.href !== base + names.installer
       || selected.info.url !== names.installer || selected.info.blockMapSize != null
       || selected.packageInfo != null || info.isAdminRightsRequired === true) {

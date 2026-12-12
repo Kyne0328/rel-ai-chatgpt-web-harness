@@ -813,47 +813,58 @@ async function case_electron_updater_config_unit() {
   assert.equal(fs.existsSync(helperPath), true,
     'Windows release packaging must provide a dedicated updater-config helper');
   
-  const { createWindowsUpdaterConfig, writeWindowsUpdaterConfig } = await import(pathToFileURL(helperPath));
+  const { stageWindowsUpdaterConfig } = await import(pathToFileURL(helperPath));
+  const { verifyWindowsUpdaterConfig } = await import('../electron/scripts/resolve-updater-feed.js');
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'electron', 'package.json'), 'utf8'));
-  const config = createWindowsUpdaterConfig(manifest);
-  assert.deepEqual(config, {
+  const expected = {
     provider: 'github',
     owner: 'Kyne0328',
     repo: 'rel-ai-chatgpt-web-harness',
     releaseType: 'prerelease',
     updaterCacheDirName: 'rel-ai-mcp-launcher-updater'
-  });
-  
+  };
+  const expectedBytes = [
+    'provider: github',
+    'owner: Kyne0328',
+    'repo: rel-ai-chatgpt-web-harness',
+    'releaseType: prerelease',
+    'updaterCacheDirName: rel-ai-mcp-launcher-updater',
+    ''
+  ].join('\n');
   const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-updater-config-'));
   try {
-    const appDirectory = path.join(temporaryRoot, 'win-unpacked');
-    const portableDirectory = path.join(temporaryRoot, 'portable-win-unpacked');
-    fs.mkdirSync(path.join(appDirectory, 'resources'), { recursive: true });
-    fs.cpSync(appDirectory, portableDirectory, { recursive: true });
-    const result = writeWindowsUpdaterConfig({ appDirectory, manifest });
-    assert.equal(result, path.join(appDirectory, 'resources', 'app-update.yml'));
-    assert.equal(fs.existsSync(path.join(portableDirectory, 'resources', 'app-update.yml')), false);
-    assert.equal(fs.readFileSync(result, 'utf8'), [
-      'provider: github',
-      'owner: Kyne0328',
-      'repo: rel-ai-chatgpt-web-harness',
-      'releaseType: prerelease',
-      'updaterCacheDirName: rel-ai-mcp-launcher-updater',
-      ''
-    ].join('\n'));
+    const targetDirectory = process.env.CARGO_TARGET_DIR || path.join(temporaryRoot, 'feed-target');
+    const portable = path.join(temporaryRoot, 'portable-win-unpacked');
+    const version = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version;
+    for (const mode of ['unpacked', 'release']) {
+      const appDirectory = path.join(temporaryRoot, mode, 'win-unpacked');
+      const resources = path.join(appDirectory, 'resources');
+      fs.mkdirSync(resources, { recursive: true });
+      if (mode === 'release') fs.cpSync(appDirectory, portable, { recursive: true });
+      const result = stageWindowsUpdaterConfig({ appDirectory, targetDirectory, version });
+      assert.equal(result, path.join(resources, 'app-update.yml'));
+      assert.equal(fs.readFileSync(result, 'utf8'), expectedBytes);
+      assert.deepEqual(verifyWindowsUpdaterConfig({ resources, manifest }), expected);
+      assert.equal(fs.existsSync(path.join(portable, 'resources', 'app-update.yml')), false);
+      fs.writeFileSync(result, expectedBytes.replace('prerelease', 'draft'));
+      assert.throws(() => verifyWindowsUpdaterConfig({ resources, manifest }), /configuration changed/);
+    }
   } finally {
     fs.rmSync(temporaryRoot, { recursive: true, force: true });
   }
-  
+
   const packageScript = fs.readFileSync(path.join(root, 'scripts', 'electron-package.mjs'), 'utf8');
+  const unpacked = packageScript.indexOf('stageWindowsUpdaterConfig({ appDirectory: unpackedDirectory');
   const portableClone = packageScript.indexOf('fs.cpSync(prepackaged, portablePrepackaged');
-  const updaterWrite = packageScript.indexOf('writeWindowsUpdaterConfig({ appDirectory: prepackaged');
+  const updaterWrite = packageScript.indexOf('stageWindowsUpdaterConfig({ appDirectory: prepackaged');
   const artifactBuild = packageScript.indexOf("runNodeAsync('NSIS artifact packaging'");
+  assert.ok(unpacked >= 0 && unpacked < portableClone,
+    'the ordinary unpacked Windows build must use the same Rust producer');
   assert.ok(portableClone >= 0 && updaterWrite > portableClone,
     'the portable working copy must be cloned before app-update.yml is added');
   assert.ok(artifactBuild > updaterWrite,
     'app-update.yml must be written before the NSIS artifact is built');
-  
+
   console.log('Windows updater configuration packaging tests passed.');
 }
 await case_electron_updater_config_unit();

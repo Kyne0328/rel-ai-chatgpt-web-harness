@@ -1,5 +1,5 @@
 //! Build the platform updater feed from the final, immutable staging artifacts.
-//! This build-time tool never modifies a package or contacts a provider.
+//! Also stage Windows client configuration before packaging, without network access.
 mod manifests;
 mod nsis;
 
@@ -287,6 +287,12 @@ fn generate(dir: &Path, version: &Version, target: &Target) -> Result<()> {
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let target = match args.as_slice() {
+        [app, version, flag, manifest] if flag == "--windows-config" => {
+            let version = Version::parse(version.to_str().ok_or("invalid release version")?)?;
+            nsis::stage_config(Path::new(app), &version, Path::new(manifest))?;
+            println!("RELAI_WINDOWS_UPDATER_CONFIG=rust version={version}");
+            return Ok(());
+        }
         [_, _] => Target::Linux { include_deb: false },
         [_, _, flag] if flag == "--include-deb" => Target::Linux { include_deb: true },
         [_, _, flag] if flag == "--windows-nsis" => Target::WindowsNsis,
@@ -294,7 +300,7 @@ fn main() -> Result<()> {
         [_, _, flag] if flag == "--release-manifests" => Target::ReleaseManifests,
         _ => {
             return Err(
-                "usage: relai-appimage-feed DIRECTORY VERSION [--include-deb|--windows-nsis|--macos-dmg|--release-manifests]"
+                "usage: relai-appimage-feed DIRECTORY VERSION [--include-deb|--windows-nsis|--macos-dmg|--release-manifests|--windows-config MANIFEST]"
                     .into(),
             );
         }

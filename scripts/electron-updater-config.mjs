@@ -1,40 +1,17 @@
-import fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-function createWindowsUpdaterConfig(manifest) {
-  const publish = Array.isArray(manifest?.build?.publish)
-    ? manifest.build.publish[0]
-    : manifest?.build?.publish;
-  if (!publish || publish.provider !== 'github') {
-    throw new Error('Windows automatic updates require a GitHub publish configuration.');
-  }
-  const name = String(manifest?.name || '').trim();
-  if (!name) throw new Error('Electron package name is required for the updater cache directory.');
-  return {
-    ...publish,
-    updaterCacheDirName: `${name.toLowerCase()}-updater`
-  };
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+// Both Windows package modes run the same producer. No Node YAML writer or
+// fallback: a missing toolchain, manifest mismatch or occupied slot fails.
+export function stageWindowsUpdaterConfig({ appDirectory, targetDirectory, version }) {
+  execFileSync('cargo', [
+    '+1.95.0', 'run', '--release', '--locked', '--offline',
+    '--manifest-path', path.join(root, 'crates', 'relai-appimage-feed', 'Cargo.toml'),
+    '--target-dir', targetDirectory,
+    '--', appDirectory, version, '--windows-config', path.join(root, 'electron', 'package.json')
+  ], { cwd: root, windowsHide: true, stdio: 'inherit' });
+  return path.join(appDirectory, 'resources', 'app-update.yml');
 }
-
-function writeWindowsUpdaterConfig({ appDirectory, manifest }) {
-  const resourcesDirectory = path.join(appDirectory, 'resources');
-  if (!fs.existsSync(resourcesDirectory) || !fs.statSync(resourcesDirectory).isDirectory()) {
-    throw new Error(`Packaged application resources are missing: ${resourcesDirectory}.`);
-  }
-  const destination = path.join(resourcesDirectory, 'app-update.yml');
-  const config = createWindowsUpdaterConfig(manifest);
-  const yaml = `${Object.entries(config)
-    .filter(([, value]) => value !== undefined && value !== null)
-    .map(([key, value]) => `${key}: ${yamlScalar(value)}`)
-    .join('\n')}\n`;
-  fs.writeFileSync(destination, yaml, 'utf8');
-  return destination;
-}
-
-function yamlScalar(value) {
-  if (typeof value === 'boolean' || typeof value === 'number') return String(value);
-  const text = String(value);
-  return /^[A-Za-z0-9._/-]+$/.test(text) ? text : JSON.stringify(text);
-}
-
-export { createWindowsUpdaterConfig, writeWindowsUpdaterConfig };

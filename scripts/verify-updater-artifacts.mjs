@@ -65,10 +65,8 @@ function verifyPlatformUpdaterArtifacts(options) {
 // No Settings action, update download or installer execution occurs here.
 export async function verifyWindowsFeedConsumer({ directory, resources, version, manifest }) {
   const { resolveWindowsFeed } = await import('../electron/scripts/resolve-updater-feed.js');
-  const { createWindowsUpdaterConfig } = await import('./electron-updater-config.mjs');
-  const expected = createWindowsUpdaterConfig(manifest);
   const names = releaseArtifactNames(version);
-  const { info, blockChecksum } = await resolveWindowsFeed({ directory, resources, version, names, expected });
+  const { info, blockChecksum } = await resolveWindowsFeed({ directory, resources, version, names, manifest });
   verifyInstallerMap(directory, names, info, blockChecksum);
 }
 

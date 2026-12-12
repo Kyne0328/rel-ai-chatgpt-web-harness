@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { assertSafeControllerOperation } from './active-controller-guard.mjs';
 import { electronPlatformSpec, normalizeElectronArch, normalizeElectronPlatform } from './electron-platform.mjs';
 import { invalidateDerivedReleaseEvidence, releaseArtifactNames } from './release-artifacts.mjs';
-import { writeWindowsUpdaterConfig } from './electron-updater-config.mjs';
+import { stageWindowsUpdaterConfig } from './electron-updater-config.mjs';
 import { verifyLinuxFeedConsumer, verifyWindowsFeedConsumer } from './verify-updater-artifacts.mjs';
 import { buildRuntimeWasm } from './build-runtime-wasm.mjs';
 import { buildDesktopBackend, verifyDesktopBackend } from './build-desktop-backend.mjs';
@@ -88,12 +88,17 @@ if (mode === 'unpacked') {
     '--publish', 'never',
     ...options.builderArgs
   ], { cwd: electronRoot, env: platformEnvironment });
-  if (platformSpec.platform === 'win32') {
-    const unpackedDirectory = path.join(target, platformSpec.unpackedDirectory);
-    writeWindowsUpdaterConfig({ appDirectory: unpackedDirectory, manifest: electronManifest });
-    assertWindowsUpdaterConfig(unpackedDirectory);
-  }
   try {
+    if (platformSpec.platform === 'win32') {
+      const unpackedDirectory = path.join(target, platformSpec.unpackedDirectory);
+      const targetDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'rel-ai-mcp-win-feed-'));
+      try {
+        stageWindowsUpdaterConfig({ appDirectory: unpackedDirectory, targetDirectory, version: readVersion() });
+        await assertWindowsUpdaterConfig(unpackedDirectory);
+      } finally {
+        removeDirectory(targetDirectory);
+      }
+    }
     assertPrepackagedApp(path.join(target, platformSpec.unpackedDirectory), platformSpec);
     await assertBuildSourceUnchanged(buildProvenance);
   } catch (error) {
@@ -145,8 +150,11 @@ async function packageWindowsRelease(electronBuilder, builderArgs, spec) {
     fs.mkdirSync(targetRoot, { recursive: true });
     fs.cpSync(prepackaged, portablePrepackaged, { recursive: true, force: true, dereference: true });
     assertPrepackagedApp(portablePrepackaged, spec);
-    writeWindowsUpdaterConfig({ appDirectory: prepackaged, manifest: electronManifest });
-    assertWindowsUpdaterConfig(prepackaged);
+    if (fs.existsSync(path.join(portablePrepackaged, 'resources', 'app-update.yml'))) {
+      throw new Error('The Windows portable application must not contain updater configuration.');
+    }
+    stageWindowsUpdaterConfig({ appDirectory: prepackaged, targetDirectory: path.join(targetRoot, 'feed-target'), version: readVersion() });
+    await assertWindowsUpdaterConfig(prepackaged);
     console.log(`[electron-package] Isolated portable working copy prepared in ${formatDuration(Date.now() - cloneStartedAt)}.`);
 
     const artifactStartedAt = Date.now();
@@ -625,11 +633,9 @@ function assertPrepackagedApp(directory, spec, systemGitProbe) {
   }
 }
 
-function assertWindowsUpdaterConfig(directory) {
-  const updateConfig = path.join(directory, 'resources', 'app-update.yml');
-  if (!fs.existsSync(updateConfig) || !fs.statSync(updateConfig).isFile()) {
-    throw new Error(`Windows package staging is missing ${updateConfig}.`);
-  }
+async function assertWindowsUpdaterConfig(directory) {
+  const { verifyWindowsUpdaterConfig } = await import('../electron/scripts/resolve-updater-feed.js');
+  verifyWindowsUpdaterConfig({ resources: path.join(directory, 'resources'), manifest: electronManifest });
 }
 
 function architectureArgs(spec) {
