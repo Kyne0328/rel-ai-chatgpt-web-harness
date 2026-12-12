@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -27,7 +28,6 @@ RUST_ARTIFACTS = {
         ("review-replay", "relai-review-replay-wasm"),
         ("git-status", "relai-git-status-receipt"),
         ("tunnel-recovery", "relai-tunnel-recovery"),
-        ("read-selection", "relai-read-selection-wasm"),
         ("work-history", "relai-work-history-wasm"),
         ("git-review", "relai-review-presentation-wasm"),
         ("diagnostics", "relai-diagnostics-presentation-wasm"),
@@ -128,6 +128,12 @@ def native_deb_sbom(deb, extracted, version, depends):
     require(len(paths) == len(receipt["files"]) and
             "bin/rel-ai-mcp-http.js" in paths and receipt["node"]["path"] == "node-runtime/node",
             "The extracted service runtime is incomplete")
+    # The ordinary --release package removed the Node Read selection bridge
+    # and its projection. Never silently omit an unexpected reintroduced copy.
+    retired = "bin/relai-native/read-selection"
+    require(not os.path.lexists(resource / retired)
+            and not any(path == retired or path.startswith(retired + "/") for path in paths),
+            "The release must not contain the retired Read selection projection")
     npm = list(npm_items(resource, paths))
     require(any(component["name"] == "node-pty" for component in npm),
             "The installed npm inventory is missing the native PTY owner")

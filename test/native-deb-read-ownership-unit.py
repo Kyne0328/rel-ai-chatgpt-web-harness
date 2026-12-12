@@ -99,11 +99,16 @@ class DebReadOwnership(unittest.TestCase):
         self.assertTrue(all('--release' not in command for command in commands[:2]))
         self.assertIn("/usr/bin/python3 -B test/native-deb-read-ownership-unit.py", workflow)
         for dependency in ('src/**', 'scripts/packaged-read-sidecar.mjs',
-                           'test/native-deb-read-ownership-unit.py'):
+                           'test/native-deb-read-ownership-unit.py', 'scripts/native-linux-deb-sbom.py'):
             self.assertIn("      - '" + dependency + "'", workflow)
         self.assertIn('scripts/verify-linux-native-deb-upgrade.py', workflow)
         self.assertIn('scripts/smoke-installed-native-desktop-linux.py --release-input', workflow)
-        self.assertIn('sha256sum "$release" > "$release.sha256"', workflow)
+        checksum = 'sha256sum "$release" > "$release.sha256"'
+        inspect_input = '/usr/bin/python3 scripts/verify-linux-native-deb-upgrade.py --inspect --sbom-out'
+        self.assertIn(inspect_input + ' "$deb.cdx.json" "$deb"', (ROOT / '.github/workflows/release.yml').read_text())
+        inspect_input += ' "$release.cdx.json" "$release"'
+        self.assertLess(workflow.index(checksum), workflow.index(inspect_input))
+        self.assertLess(workflow.index(inspect_input), workflow.index('name: Prove the stock Debian package upgrades'))
 
         match = re.search(r"(?ms)^          /usr/bin/python3 - \"\$inspect\" <<'PY'\n"
                           r"(.*?)^          PY$", workflow)
@@ -175,6 +180,65 @@ class DebReadOwnership(unittest.TestCase):
         self.assertIn('--archive "$release" --archive-extract "$RUNNER_TEMP/relai-native-release-input-inspect"', fresh)
         self.assertIn('sudo apt-get install --yes --no-install-recommends "$release"', fresh)
         self.assertIn('RELEASE_INPUT_SHA256=%s', workflow)
+
+    def test_normal_release_sbom_requires_canonical_read_without_retired_projection(self):
+        self.apply()
+        sbom = runpy.run_path(str(ROOT / "scripts/native-linux-deb-sbom.py"))
+        self.assertEqual(sbom["SERVICE"], self.resource_root)
+        extracted = self.root / "extracted"
+        resources = extracted / self.resource_root
+        resources.parent.mkdir(parents=True)
+        self.stage.rename(resources)
+        runtime = resources / self.runtime.name
+        receipt = json.loads(runtime.read_bytes())
+        receipt.update(electronImports=[], node={"path": "node-runtime/node", "version": "26.8.2"},
+                       nativeDependencies=[])
+
+        def put(relative, data):
+            target = resources / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            receipt["files"].append({"path": relative, "bytes": len(data),
+                                     "sha256": hashlib.sha256(data).hexdigest(), "executable": False})
+
+        put("bin/rel-ai-mcp-http.js", b"test service")
+        put("node-runtime/node", b"test node")
+        put("node_modules/node-pty/package.json", b'{"name":"node-pty","version":"1.0.0"}')
+        put("package-lock.json", b'{"packages":{"node_modules/node-pty":{"version":"1.0.0"}}}')
+        put("public/main.js", b"test renderer")
+        put("public/dashboard-bundle-dependencies.json", json.dumps({
+            "schemaVersion": 1, "outputs": {"main.js": hashlib.sha256(b"test renderer").hexdigest()},
+            "components": [{"bom-ref": "pkg:npm/renderer@1.0.0", "name": "renderer"}],
+        }).encode())
+        for relative in sbom["RUST_ARTIFACTS"]:
+            target = extracted / relative
+            if target == resources / PROJECTION:
+                continue  # The real --release stage deleted this before archiving.
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b"test rust artifact")
+        runtime.write_text(json.dumps(receipt))
+        generate = sbom["native_deb_sbom"]
+        with mock.patch.dict(generate.__globals__, {"cargo_runtime_graph": lambda crate, *_: [(crate, "1.0.0")]}):
+            def inspect():
+                return generate(self.binary, extracted, "1.3.0", "test-only")
+            names = {item["name"] for item in inspect()["components"]}
+            canonical = "usr/libexec/rel-ai-mcp-launcher/relai-mcp"
+            self.assertIn(canonical, names)
+            self.assertNotIn(self.resource_root + "/" + PROJECTION, names)
+            self.assertNotIn("relai-read-selection-wasm", names)
+            put(PROJECTION, b"unexpected projection")
+            with self.assertRaisesRegex(ValueError, "retired Read"):
+                inspect()
+            runtime.write_text(json.dumps(receipt))
+            (resources / PROJECTION).unlink()
+            (resources / PROJECTION).parent.rmdir()
+            with self.assertRaisesRegex(ValueError, "retired Read"):
+                inspect()
+            receipt["files"].pop()
+            runtime.write_text(json.dumps(receipt))
+            (extracted / canonical).unlink()
+            with self.assertRaisesRegex(ValueError, "Missing shipped component: " + canonical):
+                inspect()
 
     def test_default_does_not_infer_from_owner_files(self):
         before = self.runtime.read_bytes()

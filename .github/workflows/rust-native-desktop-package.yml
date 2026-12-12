@@ -23,6 +23,7 @@ on:
       - 'rust-port/backend/stage/app-service/Cargo.*'
       - 'rust-port/backend/stage/app-service/src/bin/relai-history-session-fixture.rs'
       - 'scripts/package-native-desktop-linux.py'
+      - 'scripts/native-linux-deb-sbom.py'
       - 'scripts/packaged-read-sidecar.mjs'
       - 'test/native-deb-read-ownership-unit.py'
       - 'scripts/verify-linux-native-deb-upgrade.py'
@@ -163,6 +164,7 @@ jobs:
           printf 'RELAI_NATIVE_RELEASE_INPUT=build-only package=rel-ai-mcp-launcher version=%s upgrade=unverified\n' \
             "$(dpkg-deb -f "$release" Version)"
           sha256sum "$release" > "$release.sha256"
+          /usr/bin/python3 scripts/verify-linux-native-deb-upgrade.py --inspect --sbom-out "$release.cdx.json" "$release"
           printf 'RELEASE_INPUT_SHA256=%s\n' "$(cut -d ' ' -f1 "$release.sha256")" >> "$GITHUB_ENV"
       - name: Prove the stock Debian package upgrades in place before candidate installs
         env:
