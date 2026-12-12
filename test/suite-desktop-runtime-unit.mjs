@@ -891,6 +891,76 @@ async function case_electron_updater_config_unit() {
       assert.throws(() => verifyWindowsUpdaterConfig({ resources, manifest }), /configuration changed/);
     }
 
+    // The same utility just used for the release configuration also owns
+    // Windows desktop-backend staging. Inert PE bytes are never executed.
+    {
+      const { execFileSync } = await import('node:child_process');
+      const { createHash } = await import('node:crypto');
+      const executable = path.resolve(targetDirectory, 'release', 'relai-appimage-feed' + (process.platform === 'win32' ? '.exe' : ''));
+      const work = fs.realpathSync(temporaryRoot);
+      const output = path.join(work, 'desktop output Ω');
+      const release = path.join(work, 'x86_64-pc-windows-msvc', 'release');
+      const cargoOutput = path.join(release, 'relai-mcp.exe');
+      const assetPath = 'bin/relai-native/desktop-backend/relai-mcp.exe';
+      const installed = path.join(output, assetPath);
+      fs.mkdirSync(release, { recursive: true });
+      fs.mkdirSync(output);
+      const pe = Buffer.alloc(512);
+      pe.write('MZ'); pe.writeUInt32LE(128, 60); pe.write('PE', 128); pe.writeUInt16LE(0x8664, 132);
+      const receipt = () => ({ assetPath, size: pe.length, sha256: createHash('sha256').update(pe).digest('hex') });
+      const stage = (root = output, sha = receipt().sha256) => JSON.parse(execFileSync(executable,
+        ['--windows-desktop-backend', root, sha], { cwd: work, encoding: 'utf8', stdio: 'pipe', windowsHide: true }));
+      fs.writeFileSync(cargoOutput, pe);
+      fs.linkSync(cargoOutput, path.join(release, 'cargo-deps-alias'));
+      assert.throws(() => stage(output, '0'.repeat(64)), /does not match the measured Cargo output/);
+      assert.equal(fs.existsSync(path.join(output, 'bin')), false, 'stale source cannot create the destination');
+      assert.deepEqual(stage(), receipt());
+      assert.deepEqual(fs.readFileSync(installed), pe);
+      assert.equal(fs.statSync(installed).nlink, 1);
+      const before = fs.statSync(installed, { bigint: true });
+      assert.deepEqual(stage(), receipt());
+      assert.equal(fs.statSync(installed, { bigint: true }).ino, before.ino, 'identical payload must not be replaced');
+      const previous = Buffer.from(pe);
+      pe[256] = 1;
+      fs.writeFileSync(cargoOutput, pe);
+      const link = path.join(work, 'linked-output');
+      fs.linkSync(installed, link);
+      assert.throws(() => stage(), /linked Windows backend slot|single-link staging artifact/);
+      fs.unlinkSync(link);
+      const extra = path.join(path.dirname(installed), '.build-1.tmp');
+      fs.writeFileSync(extra, 'unrelated temporary');
+      assert.throws(() => stage(), /unexpected Windows desktop backend resource/);
+      assert.equal(fs.readFileSync(extra, 'utf8'), 'unrelated temporary');
+      assert.deepEqual(fs.readFileSync(installed), previous);
+      fs.unlinkSync(extra);
+      pe.writeUInt16LE(0x014c, 132);
+      fs.writeFileSync(cargoOutput, pe);
+      assert.throws(() => stage(), /expected Windows x64/);
+      fs.truncateSync(cargoOutput, 64 * 1024 * 1024 + 1);
+      assert.throws(() => stage(), /invalid Windows backend size/);
+      assert.deepEqual(fs.readFileSync(installed), previous);
+      pe.writeUInt16LE(0x8664, 132);
+      fs.writeFileSync(cargoOutput, pe);
+      const other = path.join(work, 'linked-parents');
+      fs.mkdirSync(other);
+      fs.symlinkSync(path.join(output, 'bin'), path.join(other, 'bin'), 'junction');
+      assert.throws(() => stage(other));
+      if (process.platform !== 'win32') {
+        fs.renameSync(installed, link);
+        fs.symlinkSync(link, installed);
+        assert.throws(() => stage(), /invalid Windows backend slot/);
+        assert.deepEqual(fs.readFileSync(link), previous);
+        fs.unlinkSync(installed);
+        fs.renameSync(link, installed);
+      }
+      assert.deepEqual(fs.readdirSync(path.dirname(installed)), ['relai-mcp.exe']);
+      assert.deepEqual(fs.readFileSync(installed), previous);
+      assert.deepEqual(stage(), receipt());
+      assert.deepEqual(fs.readFileSync(installed), pe);
+      assert.deepEqual(fs.readdirSync(path.dirname(installed)), ['relai-mcp.exe']);
+      console.log('Windows desktop backend staging: Cargo links, unchanged, replacement, invalid input and output custody passed.');
+    }
+
     // electron-updater selects one singleton from process.resourcesPath.
     // Give each installed layout a fresh process. Only Electron's version
     // and packaged flag are supplied; never check, download or install.

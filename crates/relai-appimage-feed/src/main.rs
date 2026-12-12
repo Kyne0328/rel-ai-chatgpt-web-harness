@@ -4,6 +4,7 @@ mod manifests;
 mod nsis;
 mod provenance;
 mod sbom;
+mod windows_backend;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use flate2::bufread::DeflateDecoder;
@@ -290,6 +291,11 @@ fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let target = match args.as_slice() {
         [mode] if mode == "--shipped-sbom" => return sbom::run(),
+        [flag, root, sha] if flag == "--windows-desktop-backend" => {
+            let digest = sha.to_str().ok_or("invalid backend digest")?;
+            println!("{}", windows_backend::stage(Path::new(root), digest)?);
+            return Ok(());
+        }
         [resources, version, flag] if flag == "--windows-provenance" => {
             let version = Version::parse(version.to_str().ok_or("invalid build version")?)?;
             provenance::write(Path::new(resources), &version)?;
@@ -319,7 +325,7 @@ fn main() -> Result<()> {
         [_, _, flag] if flag == "--release-manifests" => Target::ReleaseManifests,
         _ => {
             return Err(
-                "usage: relai-appimage-feed --shipped-sbom | DIRECTORY VERSION [--include-deb|--windows-nsis|--macos-dmg|--release-manifests|--windows-provenance|--windows-config MANIFEST|--linux-config MANIFEST|--linux-deb-config MANIFEST]"
+                "usage: relai-appimage-feed --shipped-sbom | --windows-desktop-backend ROOT SHA256 | DIRECTORY VERSION [--include-deb|--windows-nsis|--macos-dmg|--release-manifests|--windows-provenance|--windows-config MANIFEST|--linux-config MANIFEST|--linux-deb-config MANIFEST]"
                     .into(),
             );
         }

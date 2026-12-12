@@ -89,7 +89,23 @@ export function buildDesktopBackend({ rootDir = ROOT, outputRoot = rootDir } = {
       '--target', triple, '--target-dir', tmp,
       '--locked', '--offline', '--release']);
     const built = path.join(tmp, triple, 'release', 'relai-mcp' + suffix);
-    const receipt = fingerprint(built), target = destination(outputRoot, true);
+    const receipt = fingerprint(built);
+    if (process.platform === 'win32') {
+      // The same sealed toolchain and private target stage the exact binary
+      // just built. Only Rust writes the Windows destination; independently
+      // compare its receipt and the published bytes to the Cargo output.
+      const owner = path.join(root, 'crates', 'relai-appimage-feed');
+      regular(path.join(owner, 'Cargo.toml')); regular(path.join(owner, 'Cargo.lock'));
+      const staged = JSON.parse(run(cargo, ['run', '--quiet', '--manifest-path', path.join(owner, 'Cargo.toml'),
+        '--target', triple, '--target-dir', tmp, '--locked', '--offline', '--release',
+        '--', '--windows-desktop-backend', fs.realpathSync(outputRoot), receipt.sha256]));
+      need(staged.assetPath === receipt.assetPath && staged.size === receipt.size && staged.sha256 === receipt.sha256,
+        'the Windows staging receipt does not match the locked canonical build');
+      verifyDesktopBackend(outputRoot, receipt);
+      console.error('RELAI_WINDOWS_DESKTOP_BACKEND=rust sha256=' + receipt.sha256);
+      return receipt;
+    }
+    const target = destination(outputRoot, true);
     const old = fs.lstatSync(target, { throwIfNoEntry:false });
     if (old) {
       need(old.isFile() && old.nlink === 1, 'refusing to overwrite an unrelated file or link');
