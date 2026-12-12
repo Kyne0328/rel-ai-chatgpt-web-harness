@@ -121,6 +121,13 @@ try {
       put(`crates/${binary}/Cargo.lock`, `version = 4\n\n[[package]]\nname = "${binary}"\nversion = "0.0.0"\n`);
       put(`crates/${binary}/src/main.rs`, 'fn main() {}\n');
     }
+    // Native staging always selects Exec. The presence of src/ also brings
+    // the native Snapshot selector into scope. Supply the exact checked-in
+    // inputs for both, without executing anything from this inert package.
+    const effects = ['src/bridge/execOwner.js', 'src/isolatedExecution.js', 'src/tools/workHistoryProjection.js',
+      'src/mcp/installedSnapshotOwnership.js', 'src/bridge/snapshot.js', 'src/bridge/snapshotManifests.js'];
+    for (const file of effects) put(file, fs.readFileSync(new URL('../' + file, import.meta.url)));
+    put('package.json', JSON.stringify({ ...JSON.parse(manifest), files: ['bin/', 'src/'] }));
     const candidate = packPlugin({ rootDir: source, destination: path.join(temp, 'native'), nativeReadToolchainBin: toolchainBin });
     assert.deepEqual(Object.keys(candidate.nativeRead).sort(),
       ['arch', 'binary', 'platform', 'protocol', 'schemaVersion', 'sha256', 'size']);
@@ -131,7 +138,10 @@ try {
     assert.equal(candidate.nativeAction.binary, 'relai-mcp');
     assert.equal(candidate.nativeAction.protocol, 2);
     assert.match(candidate.nativeAction.sha256, /^[a-f0-9]{64}$/);
-    const receipts = { nativeRead: candidate.nativeRead, nativeAction: candidate.nativeAction };
+    assert.equal(candidate.installedExecOwnership.selected, true);
+    assert.equal(candidate.installedSnapshotOwnership.selected, true);
+    const receipts = { nativeRead: candidate.nativeRead, nativeAction: candidate.nativeAction,
+      installedExecOwnership: candidate.installedExecOwnership, installedSnapshotOwnership: candidate.installedSnapshotOwnership };
     assert.deepEqual(candidate.files.filter(entry => entry.path.startsWith(archivedPath)).map(entry => entry.path).sort(),
       ['installed-actions.json', 'manifest.json', 'relai-mcp', name].map(entry => `${archivedPath}/${entry}`));
     assert.equal(candidate.files.some(entry => entry.path.includes('.native-read-target')), false);

@@ -57,6 +57,8 @@ export async function checkPackagedHttpSpill(packageRoot, {includeBatch = false,
       } : undefined,
       env:{HOME:home,TMPDIR:home,REL_AI_MCP_ISOLATED:service ? '0' : '1',
         ...(service ? { REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH:'1' } : {}),
+        // Match the stdio fixture's known system Git and Node paths.
+        ...(execArtifact ? { PATH:path.dirname(process.execPath) + ':/usr/bin:/bin' } : {}),
         REL_AI_MCP_DISABLE_UPDATE_CHECK:'1',REL_AI_REDUCED_BACKGROUND_WORK:'1',NODE_DEBUG:'child_process'}});
     const launches = () => stage2Artifact ? witnessedOwners.length
       : server.getStderr().split('\n').filter(x => /^\s*file: '\/proc\/\d+\/fd\/\d+'/.test(x)).length;
@@ -77,6 +79,16 @@ export async function checkPackagedHttpSpill(packageRoot, {includeBatch = false,
     const execParams = {name:'relai_exec',arguments:{...args,
       executable:'/usr/bin/cat',argv:['stdout-fixture.dat'],maxOutputBytes:1000}};
     const execCounts = () => [witnessedOwners.length,stage2Frames.length];
+    // Withholding the owner changes its startup-pinned ctime even after
+    // restoration. Complete cancellation before measuring the spill/Read calls.
+    const cancellation = execArtifact ? await assertInstalledExecCancellation({
+      artifact:execArtifact,project,state,owners:witnessedOwners,frames:stage2Frames,
+      request:async (id,params) => {
+        const {body,response}=await session.request('tools/call',params,{id});
+        assert.equal(response.status,200);
+        return body;
+      }
+    }) : null;
     const [execStart,frameStart] = execCounts();
     if (execArtifact) {
       const denied = await postMcp(server.base,{id:101,method:'tools/call',params:execParams,token:'foreign-synthetic'});
@@ -324,7 +336,7 @@ export async function checkPackagedHttpSpill(packageRoot, {includeBatch = false,
     }
     if (execArtifact) {
       if (!stage2Artifact || !includeWorkArtifact) await checkExecLoss(false);
-      receipt.execEvidence = {canonicalProcess:true,exactArchive:true,canonicalUnavailable:true,
+      receipt.execEvidence = {cancellation,canonicalProcess:true,exactArchive:true,canonicalUnavailable:true,
         badBearerDeniedBeforeDispatch:true,serviceSha256:execArtifact.serviceSha256,
         releaseArtifactSha256:execArtifact.archiveSha256,productionDispatches:execDispatches};
     }
@@ -336,18 +348,10 @@ export async function checkPackagedHttpSpill(packageRoot, {includeBatch = false,
         'Stage-2 installed HTTP acceptance requires separate artifact issue and redemption evidence');
       receipt.stage2Evidence = {
         canonicalProcess:witnessedOwners.includes('canonical'), exactArchive:true, readFallbackAbsent:true,
-        canonicalReadLaunches:witnessedOwners.filter(owner => owner === 'canonical').length - execDispatches.length,
+        canonicalReadLaunches:witnessedOwners.slice(execStart).filter(owner => owner === 'canonical').length - execDispatches.length,
         ...stage2Dispatches
       };
     }
-    if (execArtifact) receipt.execEvidence.cancellation = await assertInstalledExecCancellation({
-      artifact:execArtifact,project,state,owners:witnessedOwners,frames:stage2Frames,
-      request:async (id,params) => {
-        const {body,response}=await session.request('tools/call',params,{id});
-        assert.equal(response.status,200);
-        return body;
-      }
-    });
     return receipt;
   } finally {
     if (server) await stopHttpTestServer(server.child);
