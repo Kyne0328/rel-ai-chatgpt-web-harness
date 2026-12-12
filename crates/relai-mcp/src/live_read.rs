@@ -17,6 +17,7 @@ mod artifact;
 mod effect;
 mod profile;
 mod settlement;
+mod snapshot;
 pub(super) use artifact::PREFIX as ARTIFACT_PREFIX;
 pub use effect::PreparedReadEffect;
 use effect::{ReadTarget, ReadWorkEffect};
@@ -82,6 +83,14 @@ pub struct LiveRead<'a> {
     pub connector: bool,
 }
 
+/// Hooks for other installed read-only actions using the same owner,
+/// settlement, and verified root. No validator or capability crosses the wire.
+#[derive(Clone, Copy)]
+pub(super) struct PreparePolicy {
+    pub(super) configured: fn(&Map<String, Value>, &str, bool) -> Result<(), &'static str>,
+    pub(super) direct: Option<fn(&Map<String, Value>, &DirectReadScope, bool) -> Result<(), &'static str>>,
+}
+
 impl LiveRead<'_> {
     /// The direct native entrypoint shares admission and effect ownership
     /// with the queued production adapter. No filesystem effect happens in
@@ -100,6 +109,15 @@ impl LiveRead<'_> {
         args: &Map<String, Value>,
         config: &Value,
     ) -> Result<PreparedReadEffect, &'static str> {
+        self.prepare_for(args, config, None)
+    }
+
+    fn prepare_for(
+        &mut self,
+        args: &Map<String, Value>,
+        config: &Value,
+        policy: Option<PreparePolicy>,
+    ) -> Result<PreparedReadEffect, &'static str> {
         if !fingerprint_valid(self.principal_fingerprint) {
             return Err("AUTHORIZATION_DENIED");
         }
@@ -112,12 +130,13 @@ impl LiveRead<'_> {
         if workspace_input.is_some() && root_input.is_some() {
             return Err(DIRECT_CONFLICT);
         }
-        if workspace_input.is_none() && work_id.is_none() && direct_enabled(config) {
+        let allow_direct = direct_enabled(config) && policy.is_none_or(|p| p.direct.is_some());
+        if workspace_input.is_none() && work_id.is_none() && allow_direct {
             if args.contains_key("skill") {
                 validate_installed_skill_arguments(args, None, true)?;
             }
             let scope = self.admit_direct(args)?;
-            self.validate_before_direct_work_change(&scope, args)?;
+            self.validate_scoped_direct(&scope, args, policy)?;
             return PreparedReadEffect::new(args, ReadTarget::Direct(scope), None, self, config);
         }
         let requested = workspace_input
@@ -146,7 +165,7 @@ impl LiveRead<'_> {
             ) {
                 Ok(scope) => Some(scope),
                 Err(ReadWorkError::WorkspaceBindingRequired)
-                    if requested.is_none() && direct_enabled(config) =>
+                    if requested.is_none() && allow_direct =>
                 {
                     let owned = admit_active_work(
                         history,
@@ -156,7 +175,7 @@ impl LiveRead<'_> {
                     )
                     .map_err(ReadWorkError::code)?;
                     let scope = self.admit_direct(args)?;
-                    self.validate_before_direct_work_change(&scope, args)?;
+                    self.validate_scoped_direct(&scope, args, policy)?;
                     return PreparedReadEffect::new(
                         args,
                         ReadTarget::Direct(scope),
@@ -187,6 +206,9 @@ impl LiveRead<'_> {
             }
             (None, None) => return Err("WORKSPACE_INPUT_OMITTED"),
         };
+        if let Some(policy) = policy {
+            (policy.configured)(args, &workspace.alias, self.connector)?;
+        }
         let target = ReadTarget::configured(workspace, config, self.profile)?;
         PreparedReadEffect::new(
             args,
@@ -232,11 +254,15 @@ impl LiveRead<'_> {
         Ok(body)
     }
 
-    fn validate_before_direct_work_change(
+    fn validate_scoped_direct(
         &self,
         scope: &DirectReadScope,
         args: &Map<String, Value>,
+        policy: Option<PreparePolicy>,
     ) -> Result<(), &'static str> {
+        if let Some(policy) = policy {
+            return policy.direct.ok_or("AUTHORIZATION_DENIED")?(args, scope, self.connector);
+        }
         let normalized = workspace_arguments(args, DIRECT_ALIAS);
         if args.contains_key("outputRef") {
             retained_selection(&normalized, self.connector).map(|_| ())

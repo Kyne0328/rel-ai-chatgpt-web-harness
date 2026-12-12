@@ -5,7 +5,7 @@ import { initializeKnowledgeDatabase, maintainKnowledgeDatabase } from '../knowl
 import { initializeStateDatabase, maintainStateDatabase, openStateDatabase, retryStateDatabaseBusy } from '../stateDatabase.ts';
 import { SqliteCheckpointBusyError } from '../sqliteDurability.ts';
 import { hasInstalledActionOwner, verifyInstalledActionOwnerAtStartup } from '../nativeOrdinaryRead.js';
-import { isInstalledRustBinding } from '../mcp/installedRustActions.ts';
+import { hasInstalledWorkReader } from '../mcp/installedRustActions.ts';
 import { prepareInstalledWorkReadState } from '../installedWorkReadStartup.ts';
 import { initializeTelemetry } from '../telemetry.js';
 import { startGoalMonitor, stopGoalMonitor } from '../chatgptGoalMode.js';
@@ -61,7 +61,7 @@ export function createRelaiCoreRuntime(options: RelaiCoreRuntimeOptions = {}): R
 
   function startOwnedServices(): Record<string, unknown> {
     const stateStarted = performance.now();
-    const installedRead = !isolated && isInstalledRustBinding('relai_read');
+    const installedRead = !isolated && hasInstalledWorkReader();
     // Metadata presence is not executable trust. Verify the same bounded
     // descriptor/hash contract as a real installed action before state changes.
     if (installedRead) verifyInstalledActionOwnerAtStartup(config);

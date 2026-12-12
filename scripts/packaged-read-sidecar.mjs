@@ -63,6 +63,17 @@ const SELECTED_READ_REMOVED_BRIDGES = Object.freeze([
   'src/bridge/readCursor.js', 'src/bridge/readSelection.js'
 ]);
 const SELECTED_READ_REMOVED_PROJECTION = 'bin/relai-native/read-selection';
+const SNAPSHOT_OWNER = 'src/mcp/installedSnapshotOwnership.js';
+const UNSELECTED_SNAPSHOT = "export const INSTALLED_SNAPSHOT_OWNER = 'unselected';\n";
+const SELECTED_SNAPSHOT = "export const INSTALLED_SNAPSHOT_OWNER = 'linux-x64-npm-rust';\n";
+const SNAPSHOT_MANIFESTS = 'src/bridge/snapshotManifests.js';
+const SELECTED_SNAPSHOT_EFFECT = Object.freeze({
+  modulePath: 'src/bridge/snapshot.js',
+  contents: "export async function repoSnapshot() {\n"
+    + "  throw Object.assign(new Error('Legacy Node Snapshot owner is absent from this package.'), {\n"
+    + "    code: 'LEGACY_SNAPSHOT_OWNER_REMOVED', retryable: false\n"
+    + "  });\n}\n"
+});
 const MAX_EXECUTABLE_BYTES = 32 * 1024 * 1024;
 const MAX_BUILD_LOG_BYTES = 4 * 1024 * 1024;
 
@@ -152,6 +163,20 @@ function buildNativeMembers(root, stagingRoot, toolchainBin) {
   });
 }
 
+// Debian verifies its own separate executable. The npm roles share this
+// exact binary/receipt verification, never one another's selector.
+function verifyPackagedOwner(root, nativeAction, action) {
+  requireFact(process.platform === 'linux' && process.arch === 'x64' &&
+    nativeAction?.platform === 'linux' && nativeAction.arch === 'x64' &&
+    nativeAction.schemaVersion === 1 && nativeAction.binary === 'relai-mcp' && nativeAction.protocol === 2,
+  `selected ${action} requires the built Linux x64 canonical owner`);
+  const directory = path.join(root, DIRECTORY);
+  const bytes = executableBytes(path.join(directory, nativeAction.binary));
+  requireFact(bytes.length === nativeAction.size && sha256(bytes) === nativeAction.sha256 &&
+    fs.readFileSync(path.join(directory, 'installed-actions.json'), 'utf8') === JSON.stringify(nativeAction) + '\n',
+  `selected ${action} canonical executable and receipt do not match`);
+}
+
 // An explicit release input selects ownership. Building or finding either
 // binary is never selection. This only writes the packer's private JS module;
 // it does not change source, unsupported products, runtime env, or receipts.
@@ -170,15 +195,7 @@ function stagePackagedReadOwnership({ stagingRoot, installedReadOwner, nativeAct
     fs.readFileSync(file, 'utf8') === UNSELECTED_READ_OWNER,
   'the source ownership declaration must be regular and unselected');
   if (selected) {
-    requireFact(process.platform === 'linux' && process.arch === 'x64' &&
-      nativeAction?.platform === 'linux' && nativeAction.arch === 'x64' &&
-      nativeAction.schemaVersion === 1 && nativeAction.binary === 'relai-mcp' && nativeAction.protocol === 2,
-    'selected Read requires the built Linux x64 canonical owner');
-    const directory = path.join(root, DIRECTORY);
-    const bytes = executableBytes(path.join(directory, nativeAction.binary));
-    requireFact(bytes.length === nativeAction.size && sha256(bytes) === nativeAction.sha256 &&
-      fs.readFileSync(path.join(directory, 'installed-actions.json'), 'utf8') === JSON.stringify(nativeAction) + '\n',
-    'selected Read canonical executable and receipt do not match');
+    verifyPackagedOwner(root, nativeAction, 'Read');
     const effects = SELECTED_READ_EFFECTS.map(effect => {
       const target = path.join(root, effect.modulePath);
       const info = fs.lstatSync(target, { throwIfNoEntry: false });
@@ -201,6 +218,32 @@ function stagePackagedReadOwnership({ stagingRoot, installedReadOwner, nativeAct
   }
   const bytes = Buffer.from(selected ? SELECTED_READ_OWNER : UNSELECTED_READ_OWNER);
   return { modulePath: READ_OWNER_MODULE, selected, size: bytes.length, sha256: sha256(bytes) };
+}
+
+// The normal Linux distribution owns Snapshot. No runtime, test, or
+// Read-specific option can turn this on or fall back to the old adapter.
+function stagePackagedSnapshotOwnership({ stagingRoot, nativeAction }) {
+  const root = fs.realpathSync(stagingRoot);
+  if (absent(path.join(root, 'src'))) return null; // inert packaging fixture
+  const checked = relative => {
+    const file = path.join(root, relative);
+    const status = fs.lstatSync(file, {throwIfNoEntry:false});
+    requireFact(status?.isFile() && fs.realpathSync(file) === file && status.nlink === 1,
+      'selected Snapshot requires regular staged modules');
+    return file;
+  };
+  const marker = checked(SNAPSHOT_OWNER);
+  const effect = checked(SELECTED_SNAPSHOT_EFFECT.modulePath);
+  const manifests = checked(SNAPSHOT_MANIFESTS);
+  requireFact(fs.readFileSync(marker, 'utf8') === UNSELECTED_SNAPSHOT,
+    'Snapshot source declaration must be unselected');
+  checked(path.join(DIRECTORY, 'installed-actions.json'));
+  verifyPackagedOwner(root, nativeAction, 'Snapshot');
+  fs.writeFileSync(effect, SELECTED_SNAPSHOT_EFFECT.contents);
+  fs.unlinkSync(manifests);
+  fs.writeFileSync(marker, SELECTED_SNAPSHOT);
+  const bytes = Buffer.from(SELECTED_SNAPSHOT);
+  return {modulePath:SNAPSHOT_OWNER, selected:true, size:bytes.length, sha256:sha256(bytes)};
 }
 
 function stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin, installedReadOwner }) {
@@ -253,6 +296,8 @@ function stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin, i
   const ownership = stagePackagedReadOwnership({ stagingRoot: realStage, installedReadOwner,
     nativeAction: receipts.nativeAction });
   if (ownership) receipts.installedReadOwnership = ownership;
+  const snapshot = stagePackagedSnapshotOwnership({ stagingRoot:realStage, nativeAction:receipts.nativeAction });
+  if (snapshot) receipts.installedSnapshotOwnership = snapshot;
   return receipts;
 }
 
@@ -290,20 +335,39 @@ function verifyPackedReadSidecar(artifact, expected) {
       if (effect.sourcePath) removedSources.add('package/' + effect.sourcePath);
     }
   }
+  const snapshotPath = 'package/' + SNAPSHOT_OWNER;
+  const snapshot = expected?.installedSnapshotOwnership;
+  if (snapshot) {
+    const bytes = Buffer.from(SELECTED_SNAPSHOT);
+    requireFact(snapshot.selected === true && snapshot.modulePath === SNAPSHOT_OWNER &&
+      snapshot.size === bytes.length && snapshot.sha256 === sha256(bytes), 'invalid Snapshot declaration receipt');
+    required.set(snapshotPath, {mode:0, sha256:sha256(bytes), size:bytes.length, cap:256, label:'Snapshot ownership declaration'});
+    const effect = Buffer.from(SELECTED_SNAPSHOT_EFFECT.contents);
+    required.set('package/' + SELECTED_SNAPSHOT_EFFECT.modulePath, {mode:0, sha256:sha256(effect), size:effect.length,
+      cap:4096, label:'selected Snapshot legacy-effect tripwire'});
+    removedPayloads.push('package/' + SNAPSHOT_MANIFESTS);
+  }
   const entries = new Map();
   list({
     file: artifact,
     sync: true,
     strict: true,
-    filter: name => name === declarationPath || required.has(name) || removedSources.has(name) || removedPayload(name)
+    filter: name => name === snapshotPath || name === declarationPath || required.has(name) || removedSources.has(name) || removedPayload(name)
       || name === directory || name.startsWith(`${directory}/`),
     onReadEntry(entry) {
       const name = entry.path;
       requireFact(!removedSources.has(name), 'selected npm archive retained a legacy Read TypeScript body');
+      requireFact(!snapshot || name !== 'package/' + SNAPSHOT_MANIFESTS,
+        'selected npm archive retained the legacy Snapshot manifest owner');
       requireFact(!removedPayload(name), 'selected npm archive retained a legacy Read bridge or read-selection payload');
       if (name === directory || name === `${directory}/`) {
         requireFact(expected !== null && entry.type === 'Directory', 'unexpected native Read directory in the npm artifact');
         return;
+      }
+      if (name === snapshotPath && !snapshot) {
+        const bytes = Buffer.from(UNSELECTED_SNAPSHOT);
+        required.set(name, {mode:0, sha256:sha256(bytes), size:bytes.length,
+          cap:256, label:'unselected Snapshot ownership declaration'});
       }
       if (name === declarationPath && !declaration) {
         const bytes = Buffer.from(UNSELECTED_READ_OWNER);
@@ -332,4 +396,4 @@ function verifyPackedReadSidecar(artifact, expected) {
   }
 }
 
-export { SELECTED_READ_EFFECTS, stagePackagedReadSidecar, stagePackagedReadOwnership, verifyPackedReadSidecar };
+export { SELECTED_SNAPSHOT_EFFECT, stagePackagedSnapshotOwnership, SELECTED_READ_EFFECTS, stagePackagedReadSidecar, stagePackagedReadOwnership, verifyPackedReadSidecar };

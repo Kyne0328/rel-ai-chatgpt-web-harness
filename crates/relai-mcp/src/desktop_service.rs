@@ -438,10 +438,13 @@ impl Drop for ServiceSupervisor {
 const DISPATCH_FLAG: &str = "REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH";
 const DISPATCH_LINE: &[u8] = b"REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH=";
 const OBSERVED_READ: &str = "RELAI_DEB_READ_DISPATCH=";
+const OBSERVED_EXEC: &str = "RELAI_DEB_EXEC_DISPATCH=";
+const OBSERVED_SEARCH: &str = "RELAI_DEB_SEARCH_DISPATCH=";
+const OBSERVED_SNAPSHOT: &str = "RELAI_DEB_SNAPSHOT_DISPATCH=";
 
-// Exactly the existing Node host's successful public Read receipt plus the
+// Exactly the existing host's successful installed action receipt plus the
 // direct child PID. Never forward arbitrary child stderr, even on parse errors.
-fn deb_read_observation(frame: &[u8]) -> Option<String> {
+fn deb_action_observation(frame: &[u8]) -> Option<String> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     struct Trace<'a> {
@@ -471,17 +474,22 @@ fn deb_read_observation(frame: &[u8]) -> Option<String> {
         || d.handler != "rust"
         || d.implementation_crate != "relai-mcp"
         || d.used_legacy_fallback
-        || d.routed_binding != "relai_read:default"
         || d.transport != "streamable-http"
-        || !matches!(d.method, "tools/call" | "resources/read")
         || !crate::installed_action_protocol::uuid(d.correlation)
         || d.correlation.as_bytes()[14] != b'4'
         || !matches!(d.correlation.as_bytes()[19], b'8' | b'9' | b'a' | b'b')
     {
         return None;
     }
+    let marker = match (d.routed_binding, d.method) {
+        ("relai_read:default", "tools/call" | "resources/read") => OBSERVED_READ,
+        ("relai_exec:default", "tools/call") => OBSERVED_EXEC,
+        ("relai_search:text", "tools/call") => OBSERVED_SEARCH,
+        ("relai_snapshot:default", "tools/call") => OBSERVED_SNAPSHOT,
+        _ => return None,
+    };
     Some(format!(
-        "{} {} {}",
+        "{marker}{} {} {}",
         trace.child_pid, d.method, d.correlation
     ))
 }
@@ -526,15 +534,15 @@ fn read_ready_receipt(
             }
             if let Some(frame) = line.strip_prefix(DISPATCH_LINE) {
                 let observation = if receipt_sent {
-                    deb_read_observation(frame)
+                    deb_action_observation(frame)
                 } else {
                     None
                 };
-                let _ = writeln!(
-                    sink,
-                    "{OBSERVED_READ}{}",
-                    observation.as_deref().unwrap_or("invalid")
-                );
+                if let Some(observation) = observation {
+                    let _ = writeln!(sink, "{observation}");
+                } else {
+                    let _ = writeln!(sink, "{OBSERVED_READ}invalid");
+                }
                 continue;
             }
         }
@@ -838,6 +846,26 @@ mod tests {
             sample(&input, true),
             format!("{row}{row}{OBSERVED_READ}end\n")
         );
+        let exec = line.replace("relai_read:default", "relai_exec:default");
+        assert_eq!(
+            sample(format!("{ready}{line}{exec}").as_bytes(), true),
+            format!("{row}{OBSERVED_EXEC}314 tools/call {id}\n{OBSERVED_READ}end\n")
+        );
+        for (binding, tag) in [
+            ("relai_search:text", OBSERVED_SEARCH),
+            ("relai_snapshot:default", OBSERVED_SNAPSHOT),
+        ] {
+            let valid = line.replace("relai_read:default", binding);
+            assert_eq!(
+                sample(format!("{ready}{valid}").as_bytes(), true),
+                format!("{tag}314 tools/call {id}\n{OBSERVED_READ}end\n")
+            );
+            let invalid = valid.replace("tools/call", "resources/read");
+            assert_eq!(
+                sample(format!("{ready}{invalid}").as_bytes(), true),
+                format!("{OBSERVED_READ}invalid\n{OBSERVED_READ}end\n")
+            );
+        }
         let oversized = format!("{ready}{}{}", "x".repeat(32 * 1024), line);
         assert_eq!(
             sample(format!("{oversized}{line}").as_bytes(), true),
@@ -846,6 +874,8 @@ mod tests {
         for bad in [
             line.replace("false", "true"),
             line.replace("relai_read:default", "foreign"),
+            line.replace("relai_read:default", "relai_search:semantic"),
+            exec.replace("tools/call", "resources/read"),
             line.replace("tools/call", "tools/list"),
             line.replace(id, "private"),
             line.replace(

@@ -264,7 +264,7 @@ def withheld_deb_owner(node_pid, owner):
 
 
 def require_withheld_reply(reply, kind):
-    require(kind in ("read", "compose", "resource"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot"), "Unknown withheld proof shape.")
     if kind == "resource":
         require("result" not in reply and reply.get("error", {}).get("message") == NATIVE_UNAVAILABLE,
                 "Withheld artifact redemption did not fail at the canonical owner.")
@@ -274,6 +274,11 @@ def require_withheld_reply(reply, kind):
     require("error" not in reply and result.get("isError") is True and value.get("ok") is False
             and all(item.get("type") == "text" for item in result.get("content", [])),
             "Withheld Read returned a successful body or resource.")
+    if kind == "snapshot":
+        require(not any(key in value for key in ("root", "files", "fileCount", "skipped", "manifests",
+                                                  "manifestContents", "skills", "projectInstructions"))
+                and "read-proof." not in json.dumps(reply),
+                "Withheld Snapshot returned project data.")
     if kind == "compose":
         calls, outputs = value.get("calls", []), value.get("outputs", [])
         require(value.get("errorCode") == "COMPOSITION_CHILD_FAILED" and len(calls) == len(outputs) == 1
@@ -339,6 +344,20 @@ def process_identity(pid):
 
 READ_LOG_LIMIT = 1024 * 1024
 READ_TRACE_PREFIX = b"RELAI_DEB_READ_DISPATCH="
+# A single private, ordered stream and EOF under the existing supervisor.
+# These are opaque join keys, not an independent source of package identity.
+TRACE_BINDINGS = {
+    READ_TRACE_PREFIX: ("relai_read:default", 7),
+    b"RELAI_DEB_EXEC_DISPATCH=": ("relai_exec:default", 1),
+    b"RELAI_DEB_SNAPSHOT_DISPATCH=": ("relai_snapshot:default", 10),
+    b"RELAI_DEB_SEARCH_DISPATCH=": ("relai_search:text", 10),
+}
+# Register every additional successful request at its fixed position. A
+# missing action, extra dispatch or reused process must fail the entire proof.
+ADDITIONAL_ACTION_PROBES = {
+    40: "relai_snapshot:default",
+    41: "relai_snapshot:default",
+}
 READ_TRACE = re.compile(
     rb"([1-9][0-9]{0,9}) (tools/call|resources/read) "
     rb"([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\n"
@@ -350,20 +369,25 @@ def private_read_dispatches(log):
     # malformed line, missing EOF or second stream cannot become a partial pass.
     require(len(log) <= READ_LOG_LIMIT, "The installed desktop log exceeded its proof bound.")
     frames = []
-    ended = False
+    ended, counts = False, {}
     for line in log.splitlines(keepends=True):
-        if READ_TRACE_PREFIX not in line:
+        prefixes = [prefix for prefix in TRACE_BINDINGS if prefix in line]
+        if not prefixes:
             continue
-        require(not ended and line.startswith(READ_TRACE_PREFIX),
+        require(not ended and len(prefixes) == 1 and line.startswith(prefixes[0]),
                 "The installed Read observation stream was ambiguous.")
-        payload = line[len(READ_TRACE_PREFIX):]
-        if payload == b"end\n":
+        prefix = prefixes[0]
+        binding, limit = TRACE_BINDINGS[prefix]
+        payload = line[len(prefix):]
+        if prefix == READ_TRACE_PREFIX and payload == b"end\n":
             ended = True
             continue
         hit = READ_TRACE.fullmatch(payload)
-        require(hit and len(frames) < 7 and int(hit[1]) <= 2147483647,
-                "The installed Read dispatch frame was invalid.")
-        frames.append([int(hit[1]), hit[2].decode("ascii"), hit[3].decode("ascii")])
+        counts[binding] = counts.get(binding, 0) + 1
+        require(hit and counts[binding] <= limit and int(hit[1]) <= 2147483647
+                and (prefix == READ_TRACE_PREFIX or hit[2] == b"tools/call"),
+                "The installed action dispatch frame was invalid.")
+        frames.append([int(hit[1]), hit[2].decode("ascii"), hit[3].decode("ascii"), binding])
     require(ended, "The installed Read observation stream did not drain.")
     return frames
 
@@ -373,12 +397,20 @@ def verify_read_dispatches(observations, frames, *, withheld):
     # Bind the host's independently validated private receipt to that exact
     # process, not just to a total or an elapsed-time stderr slice.
     probes = [13, 27, 14, 15, 16] + ([23] if withheld else []) + [32]
-    require([row[0] for row in observations] == probes
-            and isinstance(frames, list) and len(frames) == len(probes),
+    actions = ADDITIONAL_ACTION_PROBES
+    require(all((number == 26 and binding == "relai_exec:default")
+                or (40 <= number < 50 and binding == "relai_snapshot:default")
+                or (50 <= number < 60 and binding == "relai_search:text")
+                for number, binding in actions.items()), "Invalid installed action probe assignments.")
+    scheduled = [13, *([26] if 26 in actions else []), *probes[1:], *sorted(set(actions) - {26})]
+    require([row[0] for row in observations] == scheduled
+            and isinstance(frames, list) and len(frames) == len(scheduled)
+            and all(isinstance(frame, list) and len(frame) == 4 for frame in frames),
             "The installed Read proof is missing a required request or private dispatch.")
     pids, correlations = set(), set()
-    for (probe, method, pid), (child, emitted_method, correlation) in zip(observations, frames, strict=True):
+    for (probe, method, pid), (child, emitted_method, correlation, binding) in zip(observations, frames, strict=True):
         require(pid == child and pid not in pids and correlation not in correlations
+                and binding == actions.get(probe, "relai_read:default")
                 and emitted_method == method == ("resources/read" if probe == 16 else "tools/call"),
                 f"Read probe {probe} did not have a unique matching canonical dispatch.")
         pids.add(pid)
@@ -402,6 +434,14 @@ def report_installed_read(observations, receipt, owner, archive, lifecycle):
     print("RELAI_INSTALLED_DEB_READ_DISPATCH=" + json.dumps({
         "lifecycle": lifecycle, "verifiedProbes": probes, "productionDispatch": dispatch,
     }, separators=(",", ":")), flush=True)
+    for prefix, (binding, _) in TRACE_BINDINGS.items():
+        verified = sorted(key for key, name in ADDITIONAL_ACTION_PROBES.items() if name == binding)
+        if verified:
+            marker = prefix.decode("ascii").replace("RELAI_DEB_", "RELAI_INSTALLED_DEB_")
+            print(marker + json.dumps({
+                "lifecycle": lifecycle, "verifiedProbes": verified,
+                "productionDispatch": {**dispatch, "method": "tools/call", "routedBinding": binding},
+            }, separators=(",", ":")), flush=True)
     print(f"RELAI_INSTALLED_DEB_CANONICAL_READ=work read compose artifact-issue artifact-redeem sha256={service_sha}",
           flush=True)
 
@@ -800,6 +840,8 @@ def prove_selected_deb_read(node_pid, token, project, owner):
                 "const read = await tools.relai_read(" + json.dumps(read_args) + "); text(read);"}), refusal="compose")
             call(20, "tools/call", artifact_params, refusal="read")
             call(21, "resources/read", {"uri": uri}, refusal="resource")
+            call(42, "tools/call", tool("relai_snapshot", {"work_id": work, "includeFiles": True}),
+                 refusal="snapshot")
             prove_local_service_access(token)
             after = compact_work_proof(call(22, "tools/call", status_args), work)
             require(before == after,
@@ -837,6 +879,22 @@ def prove_selected_deb_read(node_pid, token, project, owner):
                                "steps": [{**step, **progress}]},
             "The first Read did not persist exactly one authorized binding and inline plan update.")
     print("RELAI_INSTALLED_DEB_FIRST_WORK_READ=new-projectless-work explicit-workspace persisted-plan", flush=True)
+    # The same desktop-owned, authenticated transport must invoke the
+    # packaged Snapshot owner, independently and from the bound Work.
+    for number, scope in ((40, {"workspace": PROJECT_ALIAS}), (41, {"work_id": fresh})):
+        body = call(number, "tools/call", {"name": "relai_snapshot", "arguments": {
+            **scope, "includeFiles": True,
+        }}, canonical=True)["structuredContent"]
+        paths = body.get("files")
+        require(body.get("ok") is True and body.get("workspace") == PROJECT_ALIAS
+                and isinstance(paths, list) and source.name in paths and "read-proof.bin" not in paths
+                and type(body.get("returnedFileCount")) is int and body["returnedFileCount"] == len(paths)
+                and type(body.get("skippedCount")) is int and body["skippedCount"] >= 1
+                and not any(key in body for key in ("root", "manifestContents", "operationJournal",
+                                                   "skipped", "writeGuidance", "snapshotBootstrap", "snapshotProgress")),
+                "The installed Snapshot did not honor project scope or connector privacy.")
+    require(compact_work_proof(call(43, "tools/call", status_args), fresh) == (fresh, after_status, after_plan),
+            "The installed Snapshot changed the Work's stable scope or plan.")
     return observations
 
 

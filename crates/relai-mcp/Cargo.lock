@@ -526,8 +526,15 @@ dependencies = [
 name = "relai-snapshot"
 version = "0.1.0"
 dependencies = [
+ "icu_collator",
+ "icu_locale_core",
+ "libc",
+ "relai-config-domain",
  "relai-read-action",
+ "rustix",
+ "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]

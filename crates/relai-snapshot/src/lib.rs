@@ -5,6 +5,8 @@ pub mod action;
 pub mod manifest;
 pub mod project_profile;
 pub mod stock;
+#[cfg(target_os = "linux")]
+pub mod normal;
 
 pub const MANIFESTS: [&str; 10] = [
     "package.json",

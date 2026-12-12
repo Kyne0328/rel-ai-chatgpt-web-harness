@@ -10,7 +10,7 @@ import { PRINCIPAL_KIND } from './contracts.ts';
 type InstalledTransport = 'stdio' | 'authenticated-http' | 'developer-loopback-http';
 type InstalledTool = 'relai_read' | 'relai_snapshot' | 'relai_search' | 'relai_changes';
 type InstalledRequest = Readonly<
-  { method: 'tools/call'; tool: InstalledTool; arguments: Record<string, unknown> }
+  { method: 'tools/call'; tool: InstalledTool; arguments: Record<string, unknown>; snapshotBootstrap?: true }
   | { method: 'resources/read'; uri: string }
 >;
 export const INSTALLED_ACTION_VERSION = 2;

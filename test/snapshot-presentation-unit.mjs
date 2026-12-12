@@ -4,8 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {readSnapshotManifests} from '../src/bridge/snapshotManifests.js';
-import {finishStockSnapshot,planStockSnapshot,snapshotManifestBody,snapshotManifestCatalog} from '../src/bridge/snapshotProjection.js';
+import {readSnapshotManifests,finishStockSnapshot,planStockSnapshot,snapshotManifestBody,snapshotManifestCatalog} from '../src/bridge/snapshotManifests.js';
 import {compactForConnector} from '../src/tools/connector.js';
 import {OPERATION_IDS as OP} from '../src/tools/operationIds.js';
 import {startMcpClient,structuredContentOf} from './helpers/mcp-client.mjs';
@@ -74,7 +73,7 @@ try{
   const isolated=await import(pathToFileURL(path.join(src,'snapshotProjection.js')));
   for(const bytes of [null,Buffer.from('not a wasm')]){
     if(bytes)fs.writeFileSync(path.join(assets,'project.wasm'),bytes);
-    assert.throws(()=>isolated.planStockSnapshot(5, undefined, false, {}),/Snapshot presentation unavailable/);
+    assert.throws(()=>isolated.snapshotReceipt(api => api.stock_plan(5, NaN, 0, NaN)),/Snapshot presentation unavailable/);
     assert.throws(()=>isolated.compactSnapshot({ files: [] }),/Snapshot presentation unavailable/);
   }
   const workspace=path.join(temp,'project');fs.mkdirSync(workspace);

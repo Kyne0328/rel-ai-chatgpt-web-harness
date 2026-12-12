@@ -43,7 +43,7 @@ pub use installed_project_skill::call_installed_project_skill;
 #[cfg(target_os = "linux")]
 pub use installed_project_skill::{
     call_installed_local_skill_at, call_installed_named_skill, validate_installed_skill_arguments,
-    LocalCatalog,
+    LocalCatalog, snapshot_prefix_wire, snapshot_skill_fields,
 };
 mod sources;
 #[cfg(target_os = "linux")]
@@ -67,7 +67,7 @@ mod large_range_scan;
 mod configured;
 #[cfg(target_os = "linux")]
 pub use configured::{
-    ArtifactRequest, ConfiguredReadRoot, DIRECT_ALIAS, DirectReadScope,
+    ArtifactRequest, ConfiguredReadRoot, DIRECT_ALIAS, DirectReadScope, SnapshotPaths,
     MAX_CONFIGURED_ARTIFACT_BYTES, profile_is_exclusive_to_service,
 };
 #[cfg(target_os = "linux")]

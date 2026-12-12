@@ -49,6 +49,9 @@ pub enum InstalledRequest {
     Call {
         tool: InstalledTool,
         arguments: Map<String, Value>,
+        // An internal Work.context projection, never part of tool arguments.
+        #[serde(default, rename = "snapshotBootstrap")]
+        snapshot_bootstrap: bool,
     },
     #[serde(rename = "resources/read")]
     Resource { uri: String },
@@ -69,6 +72,11 @@ struct Frame {
 impl Frame {
     fn parse(input: &Value) -> Option<Self> {
         let request: Self = serde_json::from_value(input.clone()).ok()?;
+        if let InstalledRequest::Call { tool, snapshot_bootstrap: true, .. } = &request.request
+            && (!matches!(tool, InstalledTool::Snapshot) || request.trace_dispatch)
+        {
+            return None;
+        }
         if request.version != VERSION
             || !uuid(&request.request_id)
             || request.principal_fingerprint.len() != 43
@@ -115,7 +123,67 @@ pub struct InstalledPreparedScope {
     pub clear_revision: Option<u64>,
 }
 
-type EffectStarted<'a> = &'a mut dyn FnMut() -> Result<(), &'static str>;
+/// A single live effect remains bound to its original request and queue permit.
+pub trait EffectChannel {
+    fn started(&mut self) -> Result<(), &'static str>;
+    fn snapshot_progress(&self) -> Option<&str> { None }
+    fn park_snapshot(&mut self, _progress: String) -> Result<(), &'static str> {
+        Err("SNAPSHOT_CONTINUATION_UNAVAILABLE")
+    }
+}
+
+impl<F: FnMut() -> Result<(), &'static str>> EffectChannel for F {
+    fn started(&mut self) -> Result<(), &'static str> {
+        self()
+    }
+}
+
+struct HostChannel<'a, W> {
+    output: &'a mut W,
+    request_id: &'a str,
+    started: bool,
+    snapshot: bool,
+    snapshot_progress: Option<String>,
+}
+
+impl<W: Write> EffectChannel for HostChannel<'_, W> {
+    fn started(&mut self) -> Result<(), &'static str> {
+        let fail = "NATIVE_ACTION_UNAVAILABLE";
+        if self.started
+            || !crate::frames::write_stdio_reply(
+                self.output,
+                &json!({"version":VERSION, "requestId":self.request_id, "running":true}),
+                true,
+            )
+            .map_err(|_| fail)?
+        {
+            return Err(fail);
+        }
+        self.started = true;
+        Ok(())
+    }
+
+    fn snapshot_progress(&self) -> Option<&str> {
+        self.snapshot_progress.as_deref().filter(|_| self.started && self.snapshot)
+    }
+
+    fn park_snapshot(&mut self, progress: String) -> Result<(), &'static str> {
+        let fail = "SNAPSHOT_CONTINUATION_UNAVAILABLE";
+        if !self.started || !self.snapshot || progress.len() > 512 * 1024
+            || !crate::frames::write_stdio_reply(
+                self.output,
+                &json!({"version":VERSION,"requestId":self.request_id,"snapshotProgress":progress}),
+                true,
+            ).map_err(|_|fail)?
+        {
+            return Err(fail);
+        }
+        self.snapshot = false;
+        Ok(())
+    }
+}
+
+type EffectStarted<'a> = &'a mut dyn EffectChannel;
 // Correlation is the validated original frame ID, not a field from Go. The
 // owner can bind its short-lived Work handoff to this same invocation without
 // adding a caller-selected lease or a second wire token.
@@ -151,6 +219,8 @@ struct RunFrame {
     version: u8,
     request_id: String,
     run_admitted: bool,
+    #[serde(default)]
+    snapshot_progress: Option<String>,
 }
 
 fn pre_effect_refusal(value: &Value) -> bool {
@@ -203,12 +273,16 @@ fn observed_read(
     transport: InstalledTransport,
     request: &InstalledRequest,
 ) -> Option<NativeReadDispatch> {
-    let method = match request {
+    let (method, routed_binding) = match request {
         InstalledRequest::Call {
             tool: InstalledTool::Read,
             ..
-        } => "tools/call",
-        InstalledRequest::Resource { .. } => "resources/read",
+        } => ("tools/call", "relai_read:default"),
+        InstalledRequest::Call {
+            tool: InstalledTool::Snapshot,
+            ..
+        } => ("tools/call", "relai_snapshot:default"),
+        InstalledRequest::Resource { .. } => ("resources/read", "relai_read:default"),
         _ => return None,
     };
     let transport = match transport {
@@ -218,7 +292,7 @@ fn observed_read(
     };
     Some(NativeReadDispatch {
         method,
-        routed_binding: "relai_read:default",
+        routed_binding,
         transport,
     })
 }
@@ -289,6 +363,9 @@ pub fn serve_installed_action(
     } else {
         None
     };
+    let snapshot = matches!(&frame.request, InstalledRequest::Call {
+        tool: InstalledTool::Snapshot, ..
+    });
     let prepared = match dispatch(transport, &frame.principal_fingerprint, frame.request) {
         InstalledAction::Complete(result) => {
             return write_finished(output, frame.request_id, result, observation, false);
@@ -338,33 +415,24 @@ pub fn serve_installed_action(
     if !read_stdio_frame(input, &mut bytes, true)? {
         return Ok(()); // The real host lease was cancelled before the effect.
     }
-    let valid_run = serde_json::from_slice::<RunFrame>(&bytes).is_ok_and(|run| {
+    let run = serde_json::from_slice::<RunFrame>(&bytes).ok().filter(|run| {
         run.version == VERSION && run.request_id == frame.request_id && run.run_admitted
+            && run.snapshot_progress.as_ref().is_none_or(|value| snapshot && value.len() <= 512 * 1024)
     });
-    let mut started = false;
+    let valid_run = run.is_some();
+    let mut channel = HostChannel {
+        output,
+        request_id: &frame.request_id,
+        started: false,
+        snapshot,
+        snapshot_progress: run.and_then(|run| run.snapshot_progress),
+    };
     let result = if valid_run {
-        let mut begin_effect = || {
-            if started {
-                return Err("NATIVE_ACTION_UNAVAILABLE");
-            }
-            if !write_stdio_reply(
-                output,
-                &json!({
-                    "version": VERSION, "requestId": frame.request_id, "running": true
-                }),
-                true,
-            )
-            .map_err(|_| "NATIVE_ACTION_UNAVAILABLE")?
-            {
-                return Err("NATIVE_ACTION_UNAVAILABLE");
-            }
-            started = true;
-            Ok(())
-        };
-        execute(&frame.request_id, &mut begin_effect)
+        execute(&frame.request_id, &mut channel)
     } else {
         Err("NATIVE_ACTION_LEASE_UNAVAILABLE")
     };
+    let started = channel.started;
     let result = match result {
         // Success is not a valid observation unless the canonical action
         // called EffectStarted just before entering its actual body.
@@ -392,6 +460,18 @@ mod tests {
     }
 
     #[test]
+    fn bootstrap_is_a_private_snapshot_projection_not_an_observed_public_dispatch() {
+        let mut input = request();
+        input["request"]["snapshotBootstrap"] = json!(true);
+        assert!(Frame::parse(&input).is_none());
+        input["request"]["tool"] = json!("relai_snapshot");
+        input["request"]["arguments"] = json!({"workspace":"p","includeFiles":true});
+        assert!(Frame::parse(&input).is_some());
+        input["traceDispatch"] = json!(true);
+        assert!(Frame::parse(&input).is_none());
+    }
+
+    #[test]
     fn sends_one_public_selection_through_the_parents_fixed_transport() {
         let data = format!("{}\n{}\n", request(), request());
         let mut out = Vec::new();
@@ -404,7 +484,7 @@ mod tests {
                 assert_eq!(principal.len(), 43);
                 assert!(matches!(
                     req,
-                    InstalledRequest::Call { tool: InstalledTool::Read, arguments }
+                    InstalledRequest::Call { tool: InstalledTool::Read, arguments, .. }
                     if arguments["paths"] == json!(["notes.txt"])
                 ));
                 InstalledAction::Complete(Ok(json!({"ok":true})))
@@ -440,7 +520,7 @@ mod tests {
                         },
                         execute: Box::new(|request_id, started| {
                             assert_eq!(request_id, "208cb257-3619-40ef-8a33-506ffd421746");
-                            started()?;
+                            started.started()?;
                             Ok(json!({"ok": true, "items": ["test file bytes"]}))
                         }),
                     })
@@ -578,7 +658,7 @@ mod tests {
                             },
                             execute: Box::new(move |request_id, started| {
                                 assert_eq!(request_id, "208cb257-3619-40ef-8a33-506ffd421746");
-                                started()?;
+                                started.started()?;
                                 called.set(true);
                                 Ok(json!({"items": ["private result"]}))
                             }),

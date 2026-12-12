@@ -511,7 +511,46 @@ await assert.rejects(artifact.readArtifactResource(), refused);
                 self.assertEqual((self.module.read_bytes(), self.runtime.read_bytes(),
                                   (self.stage / EFFECT_PATHS[0]).read_bytes()), before)
 
+    def seed_snapshot(self):
+        for relative in ("src/mcp/installedSnapshotOwnership.js", "src/bridge/snapshot.js",
+                         "src/bridge/snapshotManifests.js"):
+            data = (ROOT / relative).read_bytes()
+            (self.stage / relative).write_bytes(data)
+            self.receipt["files"].append({"path": relative, "bytes": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(), "executable": False})
+        self.write_runtime()
+
+    def test_snapshot_has_no_read_dependency_and_no_legacy_body_in_sealed_release(self):
+        self.seed_snapshot()
+        select = PACKAGE["declare_installed_snapshot_owner"]
+        verify = PACKAGE["verify_released_snapshot_payload"]
+        manifest = self.stage / "src/bridge/snapshotManifests.js"
+        main = self.stage / "src/bridge/snapshot.js"
+        marker = self.stage / "src/mcp/installedSnapshotOwnership.js"
+        old = main.read_bytes()
+        manifest.write_bytes(b"unsealed")
+        with self.assertRaises(SystemExit):
+            select(self.stage, self.resource_root, self.binary, self.owner_receipt)
+        self.assertEqual(main.read_bytes(), old)
+        manifest.write_bytes((ROOT / "src/bridge/snapshotManifests.js").read_bytes())
+        select(self.stage, self.resource_root, self.binary, self.owner_receipt)
+        self.assertEqual(marker.read_bytes(), b"export const INSTALLED_SNAPSHOT_OWNER = 'linux-x64-deb-rust';\n")
+        self.assertEqual(self.module.read_bytes(), UNSELECTED)
+        self.assertFalse(manifest.exists())
+        self.assertNotIn(b"readSnapshotManifests", main.read_bytes())
+        self.assertIn(b"LEGACY_SNAPSHOT_OWNER_REMOVED", main.read_bytes())
+        verify(self.stage)
+        entries = {entry["path"]: entry for entry in json.loads(self.runtime.read_bytes())["files"]}
+        self.assertNotIn("src/bridge/snapshotManifests.js", entries)
+        for file in (main, marker):
+            entry = entries[file.relative_to(self.stage).as_posix()]
+            self.assertEqual((entry["bytes"], entry["sha256"]), (file.stat().st_size, hashlib.sha256(file.read_bytes()).hexdigest()))
+        main.write_bytes(old)
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
+
     def test_pipeline_keeps_verifier_after_explicit_declaration(self):
+        self.seed_snapshot()
         events = []
         previous = STAGE.__globals__["run"]
 
@@ -544,11 +583,45 @@ await assert.rejects(artifact.readArtifactResource(), refused);
 
 class DebReadDispatch(unittest.TestCase):
     def setUp(self):
+        # Keep the original Read-only controls independent of the additional
+        # selected routes; exercise their exact merged sequence below.
+        self.actions = dict(SMOKE["ADDITIONAL_ACTION_PROBES"])
+        patch = mock.patch.dict(SMOKE["verify_read_dispatches"].__globals__, ADDITIONAL_ACTION_PROBES={})
+        patch.start()
+        self.addCleanup(patch.stop)
         self.requests = [(request, "resources/read" if request == 16 else "tools/call", 50000 + request)
                          for request in (13, 27, 14, 15, 16, 23, 32)]
         self.lines = [f"RELAI_DEB_READ_DISPATCH={pid} {method} 00000000-0000-4000-8000-{request:012d}\n".encode()
                       for request, method, pid in self.requests]
         self.end = b"RELAI_DEB_READ_DISPATCH=end\n"
+
+    def test_other_routes_require_their_own_trace_and_never_satisfy_read(self):
+        verify = SMOKE["verify_read_dispatches"]
+        parse = SMOKE["private_read_dispatches"]
+        for actions in ({26: "relai_exec:default", 40: "relai_snapshot:default", 50: "relai_search:text"},
+                        self.actions):
+            numbers = [13, *([26] if 26 in actions else []), 27, 14, 15, 16, 23, 32, *sorted(set(actions) - {26})]
+            rows = [(number, "resources/read" if number == 16 else "tools/call", 50000 + number)
+                    for number in numbers]
+            lines = []
+            for number, method, pid in rows:
+                label = actions.get(number, "relai_read:default").split(":")[0].removeprefix("relai_").upper()
+                lines.append(f"RELAI_DEB_{label}_DISPATCH={pid} {method} 00000000-0000-4000-8000-{number:012d}\n".encode())
+            frames = parse(b"".join(lines) + self.end)
+            with mock.patch.dict(verify.__globals__, ADDITIONAL_ACTION_PROBES=actions):
+                self.assertEqual(verify(rows, frames, withheld=True), [13, 27, 14, 15, 16, 23, 32])
+                for number in actions:
+                    i = numbers.index(number)
+                    bad = copy.deepcopy(frames)
+                    bad[i][3] = "relai_read:default"
+                    with self.assertRaises(RuntimeError):
+                        verify(rows, bad, withheld=True)
+                    with self.assertRaises(RuntimeError):
+                        verify(rows[:i] + rows[i + 1:], frames[:i] + frames[i + 1:], withheld=True)
+                    with self.assertRaises(RuntimeError):
+                        parse(lines[i].replace(b"tools/call", b"resources/read") + self.end)
+                    with self.assertRaises(RuntimeError):
+                        parse(self.end + lines[i])
 
     def test_ordered_unique_verified_read_children_and_eof(self):
         for withheld in (True, False):
@@ -807,6 +880,15 @@ class WithheldObserverTests(unittest.TestCase):
             return {"result": {"isError": True, "structuredContent": value,
                                "content": [{"type": "text", "text": "refused"}]}}
         refusal(tool(unavailable), "read")
+        refusal(tool(unavailable), "snapshot")
+        for extra in ({"files": []}, {"manifestContents": {}}, {"skills": []},
+                      {"errorCode": "LEGACY_SNAPSHOT_OWNER_REMOVED"}):
+            with self.assertRaises(RuntimeError):
+                refusal(tool({**unavailable, **extra}), "snapshot")
+        leaked = tool(unavailable)
+        leaked["result"]["content"][0]["text"] = "read-proof.txt"
+        with self.assertRaises(RuntimeError):
+            refusal(leaked, "snapshot")
         refusal({"error": {"message": SMOKE["NATIVE_UNAVAILABLE"]}}, "resource")
         for extra in ({"ok": True}, {"items": []}, {"resourceLink": {}}, {"errorCode": "LEGACY_READ_OWNER_REMOVED"}):
             with self.assertRaises(RuntimeError):

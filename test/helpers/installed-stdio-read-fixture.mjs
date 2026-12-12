@@ -65,7 +65,7 @@ export async function withInstalledReadFixture({install, root, helperSha, stage2
         }
       }
     };
-    return {call, launches};
+    return {call, launches, stage2Frames, stage2Correlations};
   }
   try {
     for (const dir of [project, state]) fs.mkdirSync(dir, {mode:0o700});

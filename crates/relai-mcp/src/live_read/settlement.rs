@@ -106,6 +106,28 @@ impl LiveReadProfile {
         aliases: &BTreeSet<String>,
         connector: bool,
     ) -> Result<ReadPreparation, &'static str> {
+        self.prepare_scheduled(args, fingerprint, aliases, connector, None)
+    }
+
+    pub(super) fn prepare_with_policy(
+        &self,
+        args: &Map<String, Value>,
+        fingerprint: &str,
+        aliases: &BTreeSet<String>,
+        connector: bool,
+        policy: super::PreparePolicy,
+    ) -> Result<ReadPreparation, &'static str> {
+        self.prepare_scheduled(args, fingerprint, aliases, connector, Some(policy))
+    }
+
+    fn prepare_scheduled(
+        &self,
+        args: &Map<String, Value>,
+        fingerprint: &str,
+        aliases: &BTreeSet<String>,
+        connector: bool,
+        validation: Option<super::PreparePolicy>,
+    ) -> Result<ReadPreparation, &'static str> {
         if !fingerprint_valid(fingerprint) {
             return Err("AUTHORIZATION_DENIED");
         }
@@ -115,7 +137,7 @@ impl LiveReadProfile {
             .transpose()
             .map_err(|fault| fault.code())?;
         if update.is_none() {
-            match self.prepare_effect(args, fingerprint, aliases, connector) {
+            match self.prepare_effect(args, fingerprint, aliases, connector, validation) {
                 Err("WORKSPACE_BINDING_REQUIRED") => (),
                 answer => return answer.map(ReadPreparation::Ready),
             }
@@ -148,7 +170,8 @@ impl LiveReadProfile {
             let (work, direct) = match admit_active_work(history.connection(), work_id, fingerprint, policy) {
                 Ok(work) => (work, None),
                 Err(ReadWorkError::WorkspaceBindingRequired)
-                    if explicit.is_none() && direct_enabled(config) && update.is_some() =>
+                    if explicit.is_none() && direct_enabled(config) && update.is_some()
+                        && validation.is_none_or(|policy| policy.direct.is_some()) =>
                 {
                     let work = admit_active_work(history.connection(), work_id, fingerprint,
                         ActiveWorkPolicy::Unbound).map_err(ReadWorkError::code)?;
@@ -161,7 +184,7 @@ impl LiveReadProfile {
                         connector,
                     };
                     let scope = actor.admit_direct(&read_args)?;
-                    actor.validate_before_direct_work_change(&scope, &read_args)?;
+                    actor.validate_scoped_direct(&scope, &read_args, validation)?;
                     (work, Some(scope))
                 }
                 Err(fault) => return Err(fault.code()),
@@ -179,7 +202,8 @@ impl LiveReadProfile {
                 if selected.alias != work.workspace() {
                     return Err("TASK_OWNERSHIP_MISMATCH");
                 }
-                validate_before_work_change(&read_args, &selected.alias, connector)?;
+                let validate = validation.map_or(validate_before_work_change as _, |p| p.configured);
+                validate(&read_args, &selected.alias, connector)?;
                 let alias = selected.alias.clone();
                 (alias, ReadTarget::configured(selected, config, profile)?)
             };

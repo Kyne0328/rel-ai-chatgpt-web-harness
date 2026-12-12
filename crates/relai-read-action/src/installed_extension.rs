@@ -17,11 +17,11 @@ use sha2::{Digest, Sha256};
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::{
-    env,
-    fs::{self, File},
-    io::Read,
+    env, fs,
     path::{Path, PathBuf},
 };
+#[cfg(not(target_os = "linux"))]
+use std::{fs::File, io::Read};
 
 const MANIFEST_FILENAME: &str = "relai-extension.json";
 const MAX_MANIFEST_BYTES: usize = 256 * 1024;
@@ -84,6 +84,29 @@ pub struct InstalledExtensionPolicy {
 }
 
 impl InstalledExtensionPolicy {
+    /// Snapshot inspects a single directory at a time under its existing
+    /// per-page budget, using precisely the normal verified manifest parser.
+    pub fn inspect_catalog_item(
+        &self,
+        folder: &str,
+        admit: &dyn Fn(&Path) -> bool,
+    ) -> Option<VerifiedExtensionSkill> {
+        if !valid_extension_id(folder) {
+            return None;
+        }
+        let path = self.root.join(folder);
+        if !admit(&path) || !fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
+            return None;
+        }
+        self.verify_directory(&path, folder, admit)
+    }
+
+    pub fn pending_operation(name: &str) -> bool {
+        name.starts_with(".install-transaction-")
+            || name.starts_with(".operation-")
+            || name.starts_with(".backup-")
+    }
+
     /// Build the policy for the current native process.  The caller must pass
     /// the already-authorized state/extensions directory and app version; this
     /// constructor does not read catalogs, URLs, or install metadata.
@@ -135,6 +158,18 @@ impl InstalledExtensionPolicy {
     /// id order. Invalid, tampered, incompatible, unsupported, or not-ready
     /// packages are omitted exactly like the transitional registry scanner.
     pub fn verify_all(&self) -> Result<Vec<VerifiedExtensionSkill>, ExtensionAuthorityError> {
+        self.verify_all_where(&|_| true)
+    }
+
+    /// The owner may narrow the catalog (for example if its audit file is
+    /// inside state/extensions). It cannot grant any additional entry.
+    pub fn verify_all_where(
+        &self,
+        admit: &dyn Fn(&Path) -> bool,
+    ) -> Result<Vec<VerifiedExtensionSkill>, ExtensionAuthorityError> {
+        if !admit(&self.root) {
+            return Ok(Vec::new());
+        }
         if !self.root.is_absolute() {
             return Err(ExtensionAuthorityError(
                 "Extension root must be an absolute path.".into(),
@@ -156,6 +191,7 @@ impl InstalledExtensionPolicy {
             .filter(|entry| {
                 let name = entry.file_name().to_string_lossy().into_owned();
                 valid_extension_id(&name)
+                    && admit(&entry.path())
                     && fs::symlink_metadata(entry.path())
                         .is_ok_and(|stat| stat.is_dir() && !stat.file_type().is_symlink())
             })
@@ -164,7 +200,7 @@ impl InstalledExtensionPolicy {
         let mut verified = Vec::new();
         for entry in entries.into_iter().take(MAX_EXTENSIONS) {
             if let Some(skill) =
-                self.verify_directory(&entry.path(), &entry.file_name().to_string_lossy())
+                self.verify_directory(&entry.path(), &entry.file_name().to_string_lossy(), admit)
             {
                 verified.push(skill);
             }
@@ -212,7 +248,7 @@ impl InstalledExtensionPolicy {
             Err(error) => return Err(ExtensionAuthorityError(error.to_string())),
         };
         let verified = if stat.is_dir() && !stat.file_type().is_symlink() {
-            self.verify_directory(&directory, extension_id)
+            self.verify_directory(&directory, extension_id, &|_| true)
         } else {
             None
         };
@@ -228,8 +264,12 @@ impl InstalledExtensionPolicy {
         &self,
         directory: &Path,
         directory_name: &str,
+        admit: &dyn Fn(&Path) -> bool,
     ) -> Option<VerifiedExtensionSkill> {
         let manifest_path = safe_join(directory, MANIFEST_FILENAME)?;
+        if !admit(&manifest_path) {
+            return None;
+        }
         let bytes = stable_read(&manifest_path, MAX_MANIFEST_BYTES)?;
         let manifest = parse_manifest(&bytes, directory_name)?;
         if !version_satisfies(&self.application_version, &manifest.compatibility) {
@@ -246,7 +286,7 @@ impl InstalledExtensionPolicy {
         if !manifest
             .commands
             .iter()
-            .all(|command| self.command_available(command))
+            .all(|command| self.command_available(command, admit))
         {
             return None;
         }
@@ -255,6 +295,9 @@ impl InstalledExtensionPolicy {
         let mut total_bytes = 0_usize;
         for file in &manifest.files {
             let path = safe_join(directory, &file.path)?;
+            if !admit(&path) {
+                return None;
+            }
             let bytes = stable_read(&path, MAX_EXTENSION_FILE_BYTES)?;
             total_bytes = total_bytes.checked_add(bytes.len())?;
             if total_bytes > 8 * MAX_EXTENSION_FILE_BYTES {
@@ -283,7 +326,7 @@ impl InstalledExtensionPolicy {
         })
     }
 
-    fn command_available(&self, command: &str) -> bool {
+    fn command_available(&self, command: &str, admit: &dyn Fn(&Path) -> bool) -> bool {
         if self.command_paths.iter().any(|directory| {
             if same_path(directory, &self.managed_root) {
                 return false;
@@ -303,6 +346,9 @@ impl InstalledExtensionPolicy {
             "{}.relai-owner.json",
             managed_command_filename(command)
         ));
+        if !admit(&metadata) {
+            return false;
+        }
         let Some(bytes) = stable_read(&metadata, MAX_COMMAND_METADATA_BYTES) else {
             return false;
         };
@@ -341,7 +387,7 @@ impl InstalledExtensionPolicy {
         let Some(target) = safe_join(&tool_root, relative) else {
             return false;
         };
-        executable_file(&target)
+        admit(&target) && executable_file(&target)
     }
 }
 
@@ -418,7 +464,8 @@ pub fn call_installed_extension_skill(
             "Installed extension skill exceeds the named Read limit.".into(),
         ));
     }
-    let (prefix, truncated) = skill.skill_content(max_bytes.min(crate::MAX_INSTALLED_NAMED_SKILL_BYTES));
+    let (prefix, truncated) =
+        skill.skill_content(max_bytes.min(crate::MAX_INSTALLED_NAMED_SKILL_BYTES));
     // The full extension is already valid UTF-8; a raw requested cutoff
     // may split a code point, which stock reports as a replacement.
     let content = String::from_utf8_lossy(prefix);
@@ -450,9 +497,9 @@ pub fn call_installed_extension_skill(
         "structuredContent": structured,
         "isError": false,
     });
-    if serde_json::to_vec(&result)
-        .map_or(true, |encoded| encoded.len() > crate::MAX_INSTALLED_NAMED_SKILL_JSON_BYTES)
-    {
+    if serde_json::to_vec(&result).map_or(true, |encoded| {
+        encoded.len() > crate::MAX_INSTALLED_NAMED_SKILL_JSON_BYTES
+    }) {
         return Err(ExtensionAuthorityError(
             "Installed named skill response exceeds its private limit.".into(),
         ));
@@ -534,9 +581,7 @@ fn ensure_no_pending_operations(root: &Path) -> Result<(), ExtensionAuthorityErr
     })?;
     if entries.filter_map(Result::ok).any(|entry| {
         let name = entry.file_name().to_string_lossy().into_owned();
-        name.starts_with(".install-transaction-")
-            || name.starts_with(".operation-")
-            || name.starts_with(".backup-")
+        InstalledExtensionPolicy::pending_operation(&name)
     }) {
         return Err(ExtensionAuthorityError(
             "Extension installation recovery is pending.".into(),
@@ -617,14 +662,35 @@ fn stable_read(path: &Path, maximum: usize) -> Option<Vec<u8>> {
     if !before.is_file() || before.file_type().is_symlink() || before.len() > maximum as u64 {
         return None;
     }
-    let mut file = File::open(path).ok()?;
-    let mut bytes = Vec::with_capacity(before.len() as usize);
-    file.read_to_end(&mut bytes).ok()?;
-    let after = fs::symlink_metadata(path).ok()?;
-    if before.len() != after.len() || before.modified().ok() != after.modified().ok() {
-        return None;
+    #[cfg(target_os = "linux")]
+    {
+        let parent = crate::linux::pin(path.parent()?).ok()?;
+        return crate::linux::with_stable_read(
+            &parent,
+            path.file_name()?.to_str()?,
+            maximum as u64,
+            |reader, length| {
+                let mut bytes = Vec::with_capacity(length as usize);
+                reader.read_to_end(&mut bytes)?;
+                if length != bytes.len() as u64 {
+                    return Err(std::io::Error::other("Extension length changed."));
+                }
+                Ok(bytes)
+            },
+        )
+        .ok();
     }
-    Some(bytes)
+    #[cfg(not(target_os = "linux"))]
+    {
+        let mut file = File::open(path).ok()?;
+        let mut bytes = Vec::with_capacity(before.len() as usize);
+        file.read_to_end(&mut bytes).ok()?;
+        let after = fs::symlink_metadata(path).ok()?;
+        if before.len() != after.len() || before.modified().ok() != after.modified().ok() {
+            return None;
+        }
+        Some(bytes)
+    }
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {

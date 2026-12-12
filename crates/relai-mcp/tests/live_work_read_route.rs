@@ -301,8 +301,98 @@ fn compare_stock(
     );
 }
 
+// Keep this in the process-local owner fixture: another concurrent test must
+// not observe ProcessHomeGuard's disposable profile.
+fn configured_snapshot_omits_private_files() {
+    use relai_mcp::installed_action_protocol::InstalledAction;
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let root = temp.path().join("project");
+    let state = temp.path().join("state");
+    for directory in [&home, &root, &state] {
+        fs::DirBuilder::new().mode(0o700).create(directory).unwrap();
+    }
+    let config = root.join("package.json");
+    let audit = root.join("private-audit.txt");
+    let doc = root.join("ordinary.txt");
+    fs::write(&doc, "ordinary").unwrap();
+    fs::write(&audit, "private audit sentinel").unwrap();
+    let raw = json!({
+        "version":7, "stateDir":state, "auditLogPath":audit,
+        "scripts":{"private-sentinel":"not a project script"},
+        "workspaces":{"fixture":{"path":root}}
+    }).to_string();
+    fs::write(&config, &raw).unwrap();
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(std::process::Command::new("git").args(["init","-q"]).current_dir(&root)
+        .status().unwrap().success());
+    let location = relai_config_domain::ConfigLocation::from_parts(
+        home, temp.path().to_owned(), Some(config.clone().into_os_string()), None,
+    ).unwrap();
+    let prepare = |args: Value, connector| {
+        open_live_profile(&location).unwrap().prepare_installed_snapshot(
+            args.as_object().unwrap().clone(), OWNER, ["fixture".to_owned()].into(), connector, false,
+        )
+    };
+    for injected in [
+        json!({"snapshotBootstrap":true}), json!({"instructionPath":"ordinary.txt"}),
+        json!({"journalLimit":500}), json!({"maxEntries":0}), json!({"maxEntries":20001}),
+        json!({"snapshotProgress":"busy"}),
+    ] {
+        let mut args = json!({"workspace":"fixture"});
+        args.as_object_mut().unwrap().extend(injected.as_object().unwrap().clone());
+        assert!(prepare(args,true).is_err());
+    }
+    let bootstrap = |args: Value| open_live_profile(&location).unwrap().prepare_installed_snapshot(
+        args.as_object().unwrap().clone(), OWNER, ["fixture".to_owned()].into(), true, true,
+    );
+    assert!(bootstrap(json!({"workspace":"fixture","includeFiles":true,"work_id":WORK})).is_err());
+    let InstalledAction::Ready(nested) = bootstrap(json!({
+        "workspace":"fixture","includeFiles":false,"maxEntries":64,"instructionPath":"ordinary.txt"
+    })).unwrap() else { panic!("Work.context already owns its Work state") };
+    let raw_bootstrap = (nested.execute)("208cb257-3619-40ef-8a33-506ffd421748", &mut || Ok(())).unwrap();
+    assert_eq!(raw_bootstrap["workspace"], "fixture");
+    assert_eq!(raw_bootstrap["root"], json!(root));
+    assert!(raw_bootstrap.get("manifestContents").is_some());
+    assert!(!state.join("durable-state.sqlite").exists());
+    assert!(prepare(json!({"workspace":"fixture","paths":["ordinary.txt"]}), false).is_err());
+    assert!(prepare(json!({"workspace":"fixture","root":root}), false).is_err());
+    for connector in [false, true] {
+        let InstalledAction::Ready(op) =
+            prepare(json!({"workspace":"fixture","includeFiles":true}), connector).unwrap()
+        else {
+            panic!("independent Snapshot requires no history or settlement")
+        };
+        let mut calls = 0;
+        let value = (op.execute)("208cb257-3619-40ef-8a33-506ffd421746", &mut || {
+            calls += 1;
+            Ok(())
+        }).unwrap();
+        assert_eq!(calls, 1);
+        assert_eq!(value["workspace"], "fixture");
+        assert_eq!(value["files"], json!(["ordinary.txt"]));
+        assert_eq!(value["git"]["dirtyFiles"], 1);
+        for omitted in ["private-audit.txt","private-sentinel","package.json"] {
+            assert!(!value.to_string().contains(omitted), "exposed {omitted}");
+        }
+        if connector {
+            for field in ["root","manifestContents","operationJournal","skipped"] {
+                assert!(value.get(field).is_none(), "local field {field}");
+            }
+            assert_eq!(value["returnedFileCount"], 1);
+        } else {
+            assert_eq!(value["manifestContents"], json!({}));
+            assert_eq!(value["root"], json!(root));
+        }
+    }
+    assert_eq!(fs::read_to_string(&config).unwrap(), raw);
+    assert_eq!(fs::read_to_string(&audit).unwrap(), "private audit sentinel");
+    assert!(!state.join("durable-state.sqlite").exists());
+}
+
 #[test]
 fn canonical_read_owns_configured_paths_and_scoped_spills_without_fallback() {
+    configured_snapshot_omits_private_files();
     let owned = tempfile::tempdir().unwrap();
     let profile = owned.path().join("runtime");
     let home = owned.path().join("home");
@@ -1151,6 +1241,22 @@ fn canonical_read_owns_configured_paths_and_scoped_spills_without_fallback() {
             [WORK, REQUEST_ID],
         )
         .unwrap();
+        let snapshot = || {
+            use relai_mcp::installed_action_protocol::InstalledAction;
+            let InstalledAction::Ready(op) = open_live_profile(&location).unwrap()
+                .prepare_installed_snapshot(
+                    json!({"work_id":WORK,"includeFiles":true}).as_object().unwrap().clone(),
+                    OWNER, scope.clone(), false, false,
+                ).unwrap() else { panic!("bound Snapshot unexpectedly needs settlement") };
+            op
+        };
+        assert_eq!((snapshot().execute)("208cb257-3619-40ef-8a33-506ffd421740", &mut || {
+            panic!("Snapshot must have the authenticated request's claim before starting")
+        }), Err("NATIVE_WORK_HANDOFF_UNAVAILABLE"));
+        let snapshot_result = (snapshot().execute)(REQUEST_ID, &mut || Ok(())).unwrap();
+        assert_eq!(snapshot_result["workspace"], "fixture");
+        assert!(snapshot_result["files"].as_array().unwrap().contains(&json!("note.txt")));
+        assert!(!snapshot_result.to_string().contains("owner-audit.txt"));
         let args = json!({"work_id":WORK,"paths":["note.txt"],"guidanceMode":"none"});
         let ReadPreparation::Ready(effect) = opened
             .prepare_read(args.as_object().unwrap(), OWNER, &scope, false)
@@ -1181,6 +1287,14 @@ fn canonical_read_owns_configured_paths_and_scoped_spills_without_fallback() {
             retained, REQUEST_ID,
             "Rust must never release the parent's claim"
         );
+        assert_eq!((snapshot().execute)(REQUEST_ID, &mut || {
+            db.execute("DELETE FROM work_read_handoff_leases_v1 WHERE work_id=?1", [WORK]).unwrap();
+            Ok(())
+        }), Err("NATIVE_WORK_HANDOFF_UNAVAILABLE"), "never disclose after claim revocation");
+        assert_eq!((snapshot().execute)(REQUEST_ID, &mut || {
+            panic!("expired claim must not reach Snapshot")
+        }), Err("NATIVE_WORK_HANDOFF_UNAVAILABLE"));
+        db.execute("INSERT INTO work_read_handoff_leases_v1 VALUES(?1,?2)", [WORK, REQUEST_ID]).unwrap();
         assert_eq!(
             db.execute(
                 "DELETE FROM work_read_handoff_leases_v1 WHERE work_id=?1 AND token=?2",

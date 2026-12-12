@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { INSTALLED_READ_OWNER } from './installedReadOwnership.js';
+import { INSTALLED_SNAPSHOT_OWNER } from './installedSnapshotOwnership.js';
 import { writeSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import { createInstalledActionLifecycle } from '../tools/execution.js';
@@ -19,9 +20,45 @@ import { INSTALLED_ACTION_VERSION, installedActionEnvelope, type InstalledReques
 if (!['unselected', 'linux-x64-npm-rust', 'linux-x64-deb-rust'].includes(INSTALLED_READ_OWNER)) {
   throw new Error('Invalid installed Read ownership declaration.');
 }
-const INSTALL_OWNERS: ReadonlySet<InstalledTool> = new Set<InstalledTool>(
-  ['linux-x64-npm-rust', 'linux-x64-deb-rust'].includes(INSTALLED_READ_OWNER) ? ['relai_read'] : []
-);
+if (!['unselected', 'linux-x64-npm-rust', 'linux-x64-deb-rust'].includes(INSTALLED_SNAPSHOT_OWNER)) {
+  throw new Error('Invalid installed Snapshot ownership declaration.');
+}
+const INSTALL_OWNERS: ReadonlySet<InstalledTool> = new Set<InstalledTool>([
+  ...(['linux-x64-npm-rust', 'linux-x64-deb-rust'].includes(INSTALLED_READ_OWNER) ? ['relai_read' as const] : []),
+  ...(['linux-x64-npm-rust', 'linux-x64-deb-rust'].includes(INSTALLED_SNAPSHOT_OWNER) ? ['relai_snapshot' as const] : [])
+]);
+
+function usesReadHandoff(tool: InstalledTool): boolean {
+  return tool === 'relai_read' || tool === 'relai_snapshot';
+}
+
+export function hasInstalledWorkReader(): boolean {
+  return [...INSTALL_OWNERS].some(usesReadHandoff);
+}
+
+// The one-shot Rust process owns skill inspection, precedence, budgets and
+// revalidation. This transport holds only its private, size-limited cursor.
+// Never copy user arguments here or a cursor to a public response or audit.
+type SnapshotSlot = { expires: number; progress: string | undefined; busy: boolean };
+const snapshotScans = new Map<string, SnapshotSlot>();
+function snapshotTurn(key: string) {
+  const now = Date.now();
+  for (const [other, row] of snapshotScans) {
+    if (!row.busy && row.expires <= now) snapshotScans.delete(other);
+  }
+  const previous = snapshotScans.get(key);
+  if (previous?.busy || (!previous && snapshotScans.size >= 8)) {
+    return { progress:'busy', finish:(_ok: boolean, _progress?: string) => {} };
+  }
+  const slot = { expires:now + 60_000, progress:previous?.progress, busy:true };
+  snapshotScans.set(key,slot);
+  return { progress:slot.progress, finish:(ok: boolean, progress?: string) => {
+    if (snapshotScans.get(key) !== slot) return;
+    if (!ok && previous) snapshotScans.set(key,previous);
+    else if (ok && progress) snapshotScans.set(key,{ expires:Date.now() + 60_000, progress, busy:false });
+    else snapshotScans.delete(key);
+  } };
+}
 // An actual private artifact can be 100 MiB. Bound the encoded envelope,
 // not the raw blob, so a legitimate maximum-size resource is not truncated.
 const JSON_LIMIT = 4 * Math.ceil(100 * 1024 * 1024 / 3) + 16 * 1024;
@@ -70,13 +107,38 @@ function object(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value));
 }
 
+// Serialization only. Rust already chose the exact UTF-16 prefix. A cut
+// through a scalar cannot be encoded in a Rust UTF-8 String; restore just
+// that final code unit, never interpreting markers in arbitrary user data.
+function decodeSnapshotPrefixes(body: Record<string, unknown>) {
+  const restore = (value: unknown, cap: number) => {
+    if (typeof value === 'string') return value;
+    if (!object(value) || Object.keys(value).length !== 2 || typeof value.prefix !== 'string'
+      || value.prefix.length !== cap - 1 || typeof value.lastHighSurrogate !== 'number'
+      || !Number.isInteger(value.lastHighSurrogate)
+      || value.lastHighSurrogate < 0xd800 || value.lastHighSurrogate > 0xdbff) throw refusal();
+    return value.prefix + String.fromCharCode(value.lastHighSurrogate);
+  };
+  if (object(body.manifestContents)) {
+    for (const [name, prefix] of Object.entries(body.manifestContents)) {
+      body.manifestContents[name] = restore(prefix, 20_000);
+    }
+  }
+  if (Array.isArray(body.skills)) {
+    for (const skill of body.skills) {
+      if (!object(skill)) throw refusal();
+      skill.description = restore(skill.description, 500);
+    }
+  }
+}
+
 // Only a reply from the pinned child carries a Work intent. Confirm that it
 // addresses the same server principal and input-selected Work, but never
 // choose the workspace, plan or files for the native action here.
 function workIntent(
   request: InstalledRequest, principalFingerprint: string, value: unknown
 ): InstalledReadWorkScopeIntent {
-  if (request.method !== 'tools/call' || request.tool !== 'relai_read'
+  if (request.method !== 'tools/call' || !usesReadHandoff(request.tool)
     || !object(value) || typeof request.arguments.work_id !== 'string'
     || value.workId !== request.arguments.work_id.trim() || value.principalFingerprint !== principalFingerprint
     || ['workId', 'principalFingerprint', 'clearRevision', 'updatedAtMs', 'payloadSha256',
@@ -111,34 +173,74 @@ function readyScope(request: InstalledRequest, value: unknown): ReadyScope {
 }
 
 type NativeReadDispatch = Readonly<{
-  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default';
+  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default';
 }>;
 
 function readDispatchReceipt(value: unknown, request: InstalledRequest, role: InstalledTransport): NativeReadDispatch {
   const transport = role === 'stdio' ? 'stdio' : role === 'authenticated-http' ? 'streamable-http' : null;
-  if (!transport || (request.method === 'tools/call' && request.tool !== 'relai_read')
+  const routedBinding = request.method === 'tools/call' && request.tool === 'relai_snapshot'
+    ? 'relai_snapshot:default' : 'relai_read:default';
+  if (!transport || (request.method === 'tools/call' && !usesReadHandoff(request.tool))
     || !object(value) || Object.keys(value).length !== 3 || value.method !== request.method
-    || value.transport !== transport || value.routedBinding !== 'relai_read:default') throw refusal();
-  return { method:request.method, transport, routedBinding:'relai_read:default' };
+    || value.transport !== transport || value.routedBinding !== routedBinding) throw refusal();
+  return { method:request.method, transport, routedBinding };
 }
 
 export function invokeInstalledDefaultAction(config: Record<string, unknown>, request: InstalledRequest, context: Context) {
+  if (request.method === 'tools/call' && request.snapshotBootstrap) throw refusal();
   // An observer cannot turn on a binding or ask the host to label a private
   // fixture as production. Both actual public ingress paths use this table.
   const selected = request.method === 'tools/call'
     ? isInstalledRustBinding(request.tool, request.arguments) : isInstalledRustBinding('relai_read');
   if (!selected) throw refusal('NATIVE_ACTION_OWNER_UNAVAILABLE');
   const traceDispatch = process.env.REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH === '1'
-    && (request.method === 'resources/read' || request.tool === 'relai_read');
+    && (request.method === 'resources/read' || usesReadHandoff(request.tool));
   return invokeInstalledAction(config, request, context, traceDispatch);
 }
 
 export function invokeInstalledRustAction(config: Record<string, unknown>, request: InstalledRequest, context: Context) {
+  if (request.method === 'tools/call' && request.snapshotBootstrap) throw refusal();
   return invokeInstalledAction(config, request, context, false);
 }
 
+// Work.context already holds the authenticated workspace turn. It consumes
+// the full Snapshot internally, then applies its own public privacy projection.
+// Never acquire a second Work claim, emit a public receipt or recursively
+// schedule/run a second action inside that same turn.
+export async function invokeInstalledWorkBootstrap(
+  config: Record<string, unknown>, alias: string, taskId: string, full: boolean, instructionPath: unknown,
+  context: Context & {taskId?: string; authorizedWorkspaces?: string[]}
+) {
+  if (!isInstalledRustBinding('relai_snapshot') || !taskId || taskId !== context.taskId
+    || !context.authorizedWorkspaces?.includes(alias)) throw refusal('AUTHORIZATION_DENIED');
+  const body = await invokeInstalledAction(config, {
+    method: 'tools/call', tool: 'relai_snapshot', snapshotBootstrap: true,
+    arguments: { workspace:alias, includeFiles:full, ...(!full && {maxEntries:64}),
+      ...(instructionPath !== undefined && {instructionPath}) }
+  }, context, false, taskId);
+  if (body.ok !== true || body.workspace !== alias) throw refusal('SNAPSHOT_UNAVAILABLE');
+  return body;
+}
+
+function admittedBootstrap(alias: unknown) {
+  return {
+    async schedule(scope: ReadyScope, observe: (signal: AbortSignal) => Promise<Record<string, unknown>>, signal: AbortSignal) {
+      if (scope.workspaceAlias !== alias || scope.workPhase !== 'independent' || scope.workId !== null
+        || scope.clearRevision !== null) throw refusal();
+      signal.throwIfAborted();
+      const body = await observe(signal);
+      signal.throwIfAborted();
+      return body;
+    },
+    markRunning() { /* The outer Work.context operation is already running. */ },
+    markFailure(error: unknown) { return error; },
+    finishRefusal() { throw refusal('SNAPSHOT_UNAVAILABLE'); }
+  };
+}
+
 async function invokeInstalledAction(
-  config: Record<string, unknown>, request: InstalledRequest, context: Context, traceDispatch: boolean
+  config: Record<string, unknown>, request: InstalledRequest, context: Context, traceDispatch: boolean,
+  bootstrapTaskId?: string
 ): Promise<Record<string, unknown>> {
   const started = Date.now();
   const frame = installedActionEnvelope(context.principal, request, traceDispatch);
@@ -152,11 +254,13 @@ async function invokeInstalledAction(
       ? Math.min(60_000, context.deadlineAtMs - Date.now()) : 60_000;
     if (timeout <= 0) throw refusal('TIMEOUT');
     const deadlineAtMs = Date.now() + timeout;
-    const lifecycle = request.method === 'tools/call' ? createInstalledActionLifecycle({
+    const lifecycle = request.method !== 'tools/call' ? null
+      : bootstrapTaskId ? admittedBootstrap(request.arguments.workspace) : createInstalledActionLifecycle({
       config, name:request.tool,
-      executionName:request.tool === 'relai_changes' ? OP.CHANGES_REPLAY : request.tool === 'relai_read' ? OP.READ : request.tool,
+      executionName:request.tool === 'relai_changes' ? OP.CHANGES_REPLAY : request.tool === 'relai_read' ? OP.READ
+        : request.tool === 'relai_snapshot' ? OP.SNAPSHOT : request.tool,
       context, started, deadlineAtMs
-    }) : null;
+    });
     const witnessed: { receipt: NativeReadDispatch | null; childPid?: number } = { receipt:null };
     const reply = await new Promise<Record<string, unknown>>((resolve, reject) => {
       // Execute the descriptor verified at startup and hashed for this
@@ -179,6 +283,7 @@ async function invokeInstalledAction(
       let ownerOperationPending = false;
       let seenIntent = false;
       let seenReady = false;
+      let snapshotProgress: string | undefined;
       let runAdmitted = false;
       let running = false;
       let resolveEffect: ((value: Record<string, unknown>) => void) | undefined;
@@ -269,7 +374,7 @@ async function invokeInstalledAction(
           seenReady = ownerOperationPending = true;
           void (async () => {
             checkOpen();
-            const workId = request.method === 'tools/call' && request.tool === 'relai_read' ? scope.workId : null;
+            const workId = request.method === 'tools/call' && usesReadHandoff(request.tool) ? scope.workId : null;
             if (workId) await recoverScopedWork(workId);
             checkOpen();
             // Capture the actual pinned child only after its matched Ready,
@@ -280,6 +385,8 @@ async function invokeInstalledAction(
             return lifecycle.schedule(scope, async (effectSignal?: AbortSignal) => {
               effectSignal?.throwIfAborted();
               let lease: DatabaseSync | null = null;
+              let snapshot: ReturnType<typeof snapshotTurn> | undefined;
+              let complete = false;
               const result = new Promise<Record<string, unknown>>((done, stop) => {
                 resolveEffect = done;
                 rejectEffect = stop;
@@ -290,7 +397,7 @@ async function invokeInstalledAction(
               const abort = () => fail(refusal('NATIVE_ACTION_CANCELLED'));
               effectSignal?.addEventListener('abort', abort, {once:true});
               try {
-                if (scope.workId && request.method === 'tools/call' && request.tool === 'relai_read') {
+                if (scope.workId && request.method === 'tools/call' && usesReadHandoff(request.tool)) {
                   const workId = scope.workId;
                   const claimOptions = {signal:effectSignal ?? signal,deadlineAtMs};
                   lease = await retryStateDatabaseBusy(() => withTaskHistoryPersistenceBarrier(
@@ -313,9 +420,16 @@ async function invokeInstalledAction(
                 }
                 checkOpen();
                 effectSignal?.throwIfAborted();
+                if (request.method === 'tools/call' && request.tool === 'relai_snapshot') {
+                  snapshot = snapshotTurn(JSON.stringify([role, principalFingerprint, bootstrapTaskId, scope.workspaceAlias,
+                    scope.workId, scope.clearRevision]));
+                }
                 runAdmitted = true;
-                child.stdin.end(JSON.stringify({version:INSTALLED_ACTION_VERSION,requestId,runAdmitted:true}) + '\n');
-                return await result;
+                child.stdin.end(JSON.stringify({version:INSTALLED_ACTION_VERSION,requestId,runAdmitted:true,
+                  ...(snapshot?.progress && {snapshotProgress:snapshot.progress})}) + '\n');
+                const body = await result;
+                complete = body.ok === true && !effectSignal?.aborted;
+                return body;
               } catch (error) {
                 stopChild(error instanceof Error ? error : refusal());
                 throw error;
@@ -325,6 +439,7 @@ async function invokeInstalledAction(
                 // abort/kill and any final native postcondition. Do not retain
                 // a SQLite transaction through a subprocess effect.
                 await childClosed;
+                snapshot?.finish(complete, snapshotProgress);
                 if (lease && scope.workId) {
                   const db = lease;
                   const workId = scope.workId;
@@ -348,13 +463,27 @@ async function invokeInstalledAction(
           lifecycle.markRunning();
           return;
         }
+        if (Object.hasOwn(value, 'snapshotProgress')) {
+          if (request.method !== 'tools/call' || request.tool !== 'relai_snapshot' || !running
+            || snapshotProgress !== undefined || Object.keys(value).length !== 3
+            || typeof value.snapshotProgress !== 'string' || !value.snapshotProgress
+            || sizeOfFrame > 1024 * 1024 || Buffer.byteLength(value.snapshotProgress) > 512 * 1024) throw refusal();
+          snapshotProgress = value.snapshotProgress;
+          return;
+        }
         if (Object.hasOwn(value, 'dispatchReceipt')) {
           if (!traceDispatch || witnessed.receipt || Object.keys(value).length !== 3 || sizeOfFrame > 512
             || (lifecycle && !running)) throw refusal();
           witnessed.receipt = readDispatchReceipt(value.dispatchReceipt, request, role);
-          if (INSTALLED_READ_OWNER === 'linux-x64-deb-rust' && process.env.REL_AI_MCP_PARENT_CONTROL === '1'
+          const owner = request.method === 'tools/call' && request.tool === 'relai_snapshot'
+            ? INSTALLED_SNAPSHOT_OWNER : INSTALLED_READ_OWNER;
+          if (owner === 'linux-x64-deb-rust' && process.env.REL_AI_MCP_PARENT_CONTROL === '1'
             && role === 'authenticated-http' && child.pid !== undefined) witnessed.childPid = child.pid;
           return;
+        }
+        if (request.method === 'tools/call' && request.tool === 'relai_snapshot'
+          && value.ok === true && object(value.value) && value.value.ok === true) {
+          decodeSnapshotPrefixes(value.value);
         }
         final = value;
         if (!child.stdin.writableEnded) child.stdin.end();
@@ -411,6 +540,11 @@ async function invokeInstalledAction(
       const evidence = { productionDispatch, childPid:witnessed.childPid };
       try { writeSync(2, 'REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH=' + JSON.stringify(evidence) + '\n'); }
       catch { /* The gate can report missing evidence; the user's result is unchanged. */ }
+    }
+    if (!bootstrapTaskId && request.method === 'tools/call' && request.tool === 'relai_snapshot'
+      && reply.ok === true && typeof reply.workspace === 'string') {
+      const { scheduleInstalledIntelligenceWarmup } = await import('../tools/handlers.js');
+      scheduleInstalledIntelligenceWarmup(config, reply.workspace);
     }
     return reply;
   } finally { await binary.close(); }

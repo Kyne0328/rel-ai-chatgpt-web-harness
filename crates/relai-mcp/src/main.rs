@@ -136,6 +136,7 @@ fn run_installed_action(transport: &str) -> Result<(), Box<dyn std::error::Error
                     InstalledRequest::Call {
                         tool: InstalledTool::Read,
                         arguments,
+                        ..
                     } => match profile.prepare_read(
                         &arguments,
                         fingerprint,
@@ -158,6 +159,13 @@ fn run_installed_action(transport: &str) -> Result<(), Box<dyn std::error::Error
                             })
                         }
                     },
+                    InstalledRequest::Call {
+                        tool: InstalledTool::Snapshot,
+                        arguments,
+                        snapshot_bootstrap,
+                    } => profile.prepare_installed_snapshot(
+                        arguments, fingerprint, aliases, mode.connector(), snapshot_bootstrap,
+                    ),
                     InstalledRequest::Resource { uri } => Ok(InstalledAction::Complete(
                         profile.read_installed_resource(&uri, fingerprint, &aliases),
                     )),
@@ -198,7 +206,7 @@ fn installed_prepared_read(
             // to it. The parent holds the corresponding durable Work claim
             // until the final response and child close have been verified.
             profile
-                .execute_installed_prepared_read(effect, &aliases, request_id, started)
+                .execute_installed_prepared_read(effect, &aliases, request_id, &mut || started.started())
                 .and_then(|response| installed_read_body(response, connector))
         }),
     }

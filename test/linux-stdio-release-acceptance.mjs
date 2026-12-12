@@ -7,6 +7,8 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { checkInstalledSnapshot, checkHttpSnapshot } from './helpers/installed-snapshot.mjs';
 import { checkInstalledConfiguredSourceRead } from './helpers/installed-configured-source-read.mjs';
 import { checkInstalledProjectSkillRead } from './helpers/installed-project-skill-read.mjs';
 import { checkInstalledSingleRead } from './helpers/installed-single-read.mjs';
@@ -46,7 +48,7 @@ function archiveManifest(file) {
   return JSON.parse(run('/usr/bin/tar', ['-xOzf', file, 'package/package.json'], root, 30000));
 }
 
-async function checkInstalledLiveProfile(packageRoot, stage2Artifact) {
+async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotArtifact) {
   const nativeDir = path.join(packageRoot, 'bin', 'relai-native', 'linux-x64');
   const canonical = path.join(nativeDir, 'relai-mcp');
   const binary = fs.lstatSync(canonical);
@@ -70,7 +72,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact) {
     telemetry:{usageReportingEnabled:false, diagnosticsEnabled:false, endpoint:''},
     workspaces:{[workspace]:{path:projectDir}}}), {mode:0o600});
   const launches = [], stage2Frames = [], stage2Correlations = new Set();
-  const observe = stage2Artifact && observeInstalledExecutableDescriptors([{
+  const observe = (stage2Artifact || snapshotArtifact) && observeInstalledExecutableDescriptors([{
     binaryPath:canonical, sha256:canonicalSha, kind:'canonical'
   }]);
   const start = async () => startHttpTestServer({root:packageRoot, configPath, stateDir, token,
@@ -81,7 +83,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact) {
     } : undefined,
     env:{HOME:home, TMPDIR:home, REL_AI_MCP_ISOLATED:'0', REL_AI_MCP_DISABLE_UPDATE_CHECK:'1',
       REL_AI_REDUCED_BACKGROUND_WORK:'1',
-      ...(stage2Artifact ? {NODE_DEBUG:'child_process',REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH:'1'} : {NODE_DEBUG:''})}});
+      ...(observe ? {NODE_DEBUG:'child_process',REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH:'1'} : {NODE_DEBUG:''})}});
   async function verifyWorkRead(call, args) {
     const before = launches.length, dispatchStart = stage2Frames.length;
     const result = await call('relai_read', args);
@@ -151,8 +153,11 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact) {
     // recovered from normal persisted state, without applying progress again.
     await verifyWorkRead(call,args);
     await checkSettledPlan();
+    const snapshot = await checkHttpSnapshot({session,call,workspace,work_id,canonical,
+      peer:{launches,stage2Frames,stage2Correlations}});
+    await checkSettledPlan();
     await stopNormally(server);
-    return {canonicalSha256:canonicalSha, journalRetained:true, sameOwnerAfterRestart:true,
+    return {canonicalSha256:canonicalSha, snapshot, journalRetained:true, sameOwnerAfterRestart:true,
       publicFirstBindAndInlineProgress:true, persistedPlanAfterRestart:true,
       productionRustReadVerified:Boolean(stage2Artifact)};
   } finally {
@@ -218,7 +223,17 @@ try {
     assert(stage2Artifact && receipt.normalReadBinding === true,
       'a release selected for Rust Read cannot pass by running the unselected baseline');
   }
-  receipt.canonicalProfilePrerequisite = await checkInstalledLiveProfile(packageRoot,stage2Artifact);
+  assert.equal(fs.readFileSync(path.join(packageRoot,'src/mcp/installedSnapshotOwnership.js'),'utf8'),
+    "export const INSTALLED_SNAPSHOT_OWNER = 'linux-x64-npm-rust';\n");
+  assert(!fs.existsSync(path.join(packageRoot,'src/bridge/snapshotManifests.js')));
+  const {isInstalledRustBinding} = await import(pathToFileURL(path.join(packageRoot,'src/mcp/installedRustActions.runtime.js')).href);
+  receipt.normalSnapshotBinding = isInstalledRustBinding('relai_snapshot');
+  assert.equal(receipt.normalSnapshotBinding,true);
+  const snapshotArtifact = detectInstalledStage2Artifact({packageRoot,archive,archiveSha256:archiveSha,
+    bindingEnabled:receipt.normalSnapshotBinding});
+  assert.equal(snapshotArtifact.serviceSha256,canonicalSha);
+  receipt.canonicalProfilePrerequisite = await checkInstalledLiveProfile(packageRoot,stage2Artifact,snapshotArtifact);
+  receipt.installedSnapshot = await checkInstalledSnapshot({install,root,helperSha,stage2Artifact:snapshotArtifact});
   const readFixtures = {install, root, helperSha, stage2Artifact};
   receipt.artifactRead = await checkInstalledArtifactRead(readFixtures);
   receipt.batchRead = await checkInstalledBatchRead(readFixtures);

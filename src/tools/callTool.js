@@ -5,7 +5,7 @@ import * as path from 'node:path';
 import { fromJsonSchema } from '@modelcontextprotocol/server';
 import { toolArgumentError } from './validationGuidance.js';
 import { recordTransportTiming } from '../transportTiming.ts';
-import { invokeInstalledDefaultAction, isInstalledRustBinding } from '../mcp/installedRustActions.ts';
+import { hasInstalledWorkReader, invokeInstalledDefaultAction, isInstalledRustBinding } from '../mcp/installedRustActions.ts';
 
 import { safeLogAudit } from '../audit.js';
 import { createValidationFingerprint } from '../bridge/validationPlan.js';
@@ -264,7 +264,7 @@ async function callToolObserved(name, args = {}, context = {}) {
       // resolved alias without re-reading task history a second time.
       assertTaskWorkspaceOwnership(knownTask, effectiveArgs?.workspace);
       workspaceScopeVerified = true;
-      if (name === 'relai_work' && isInstalledRustBinding('relai_read')) {
+      if (name === 'relai_work' && hasInstalledWorkReader()) {
         const resumesStatus = operationName === OP.WORK_STATUS && knownTask.status === 'inactive'
           && context?.conversationId
           && String(knownTask.correlation?.conversationId || '') === String(context.conversationId);

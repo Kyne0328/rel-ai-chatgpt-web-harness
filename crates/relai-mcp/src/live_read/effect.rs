@@ -98,7 +98,7 @@ impl ReadWorkEffect {
 /// Single-use native continuation. No decoding or root/digest/plan getter
 /// exists. A frame only carries the four immutable scheduling fields below.
 pub struct PreparedReadEffect {
-    target: ReadTarget,
+    pub(super) target: ReadTarget,
     work: Option<ReadWorkEffect>,
     args: Map<String, Value>,
     profile_identity: (u64, u64),
@@ -151,7 +151,7 @@ impl PreparedReadEffect {
         self.work.as_ref().map(|work| work.clear_revision)
     }
 
-    fn verify(
+    pub(super) fn verify(
         &self,
         actor: &mut LiveRead<'_>,
         config: &Value,

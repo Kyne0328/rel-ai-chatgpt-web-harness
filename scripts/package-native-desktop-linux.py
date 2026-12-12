@@ -249,6 +249,90 @@ def declare_installed_read_owner(directory, resource_root, owner, binary=None, r
     runtime_path.write_text(json.dumps(runtime, indent=2) + "\n", encoding="utf-8")
 
 
+def apply_release_action_modules(directory, resource_root, binary, receipt, replacements):
+    """Preflight every changed Snapshot/Search module against its original sealed bytes."""
+    require(resource_root == release_contract()["resource_root"] and binary is not None and receipt is not None
+            and binary.is_file() and not binary.is_symlink() and binary.name == "relai-mcp"
+            and receipt.is_file() and not receipt.is_symlink()
+            and 0 < binary.stat().st_size <= 32 * 1024 * 1024
+            and json.loads(receipt.read_bytes()) == {
+                "schemaVersion": 1, "platform": "linux", "arch": "x64",
+                "binary": "relai-mcp", "protocol": 2, "sha256": sha256(binary),
+                "size": binary.stat().st_size,
+            }, "The Linux release action requires its exact canonical executable and seal.")
+    root = Path(directory).resolve(strict=True)
+    inventory = root / "relai-service-runtime.json"
+    require(inventory.is_file() and not inventory.is_symlink() and inventory.stat().st_nlink == 1,
+            "Missing private Linux release service inventory.")
+    runtime = json.loads(inventory.read_bytes())
+    require(isinstance(runtime, dict) and runtime.get("schemaVersion") == 1 and runtime.get("packageIdentity") == APP_ID
+            and runtime.get("platform") == "linux" and runtime.get("arch") == "x64"
+            and isinstance(runtime.get("files"), list), "Wrong Linux release service inventory.")
+    changes = []
+    for relative, data in replacements.items():
+        file = root / relative
+        generated = relative == "bin/relai-native/search-ranking/project.wasm"
+        require(file.is_relative_to(root) and file.resolve(strict=True) == file and file.is_file()
+                and file.stat().st_nlink == 1 and not file.stat().st_mode & 0o111
+                and (generated or (relative.startswith("src/") and file.suffix in (".js", ".ts")))
+                and (data is None or isinstance(data, bytes) and 0 < len(data) <= 4096),
+                "Expected a regular staged action module.")
+        previous = file.read_bytes()
+        if generated:
+            require(data is None and previous.startswith(b"\0asm\1\0\0\0")
+                    and list(file.parent.iterdir()) == [file], "Unexpected staged Search projection.")
+        else:
+            require(previous == (ROOT / relative).read_bytes(), "The staged action module differs from its source.")
+        matches = [entry for entry in runtime["files"] if isinstance(entry, dict) and entry.get("path") == relative]
+        require(len(matches) == 1 and matches[0].get("bytes") == len(previous)
+                and matches[0].get("sha256") == hashlib.sha256(previous).hexdigest()
+                and matches[0].get("executable") is False, "The staged action module differs from its receipt.")
+        changes.append((file, matches[0], data, generated))
+    for file, entry, data, generated in changes:
+        if data is None:
+            file.unlink()
+            runtime["files"].remove(entry)
+            if generated:
+                file.parent.rmdir()
+        else:
+            file.write_bytes(data)
+            entry.update(bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+    inventory.write_text(json.dumps(runtime, indent=2) + "\n", encoding="utf-8")
+
+
+SNAPSHOT_MODULE = "src/mcp/installedSnapshotOwnership.js"
+SNAPSHOT_MANIFESTS = "src/bridge/snapshotManifests.js"
+SNAPSHOT_ADAPTER = "src/bridge/snapshot.js"
+DEB_SNAPSHOT = b"export const INSTALLED_SNAPSHOT_OWNER = 'linux-x64-deb-rust';\n"
+
+
+def snapshot_release_modules():
+    source = (ROOT / "scripts/packaged-read-sidecar.mjs").as_uri()
+    program = ("import { SELECTED_SNAPSHOT_EFFECT } from " + json.dumps(source) + ";"
+               "process.stdout.write(JSON.stringify(SELECTED_SNAPSHOT_EFFECT));")
+    stub = json.loads(run("node", "--input-type=module", "--eval", program))
+    require(isinstance(stub, dict) and stub.get("modulePath") == SNAPSHOT_ADAPTER
+            and isinstance(stub.get("contents"), str) and "import" not in stub["contents"]
+            and "LEGACY_SNAPSHOT_OWNER_REMOVED" in stub["contents"], "Unexpected Snapshot package tripwire.")
+    return {SNAPSHOT_MODULE: DEB_SNAPSHOT, SNAPSHOT_ADAPTER: stub["contents"].encode(), SNAPSHOT_MANIFESTS: None}
+
+
+def declare_installed_snapshot_owner(directory, resource_root, binary, receipt):
+    require((ROOT / SNAPSHOT_MODULE).read_bytes() == b"export const INSTALLED_SNAPSHOT_OWNER = 'unselected';\n",
+            "Snapshot requires the unselected source declaration.")
+    apply_release_action_modules(directory, resource_root, binary, receipt, snapshot_release_modules())
+
+
+def verify_released_snapshot_payload(resources):
+    for relative, expected in snapshot_release_modules().items():
+        file = resources / relative
+        if expected is None:
+            require(not os.path.lexists(file), "The release archive still contains the old Snapshot manifest reader.")
+        else:
+            require(not file.is_symlink() and file.is_file() and file.read_bytes() == expected,
+                    "The release archive does not contain the exact selected Snapshot module.")
+
+
 def stage_service_resources(directory, resource_root, *, installed_read_owner=None,
                             canonical_binary=None, canonical_receipt=None):
     """Stage the exact pinned Node + JS service closure used by the native host."""
@@ -256,6 +340,8 @@ def stage_service_resources(directory, resource_root, *, installed_read_owner=No
         "--platform", "linux", "--arch", "x64")
     declare_installed_read_owner(directory, resource_root, installed_read_owner,
                                 canonical_binary, canonical_receipt)
+    if resource_root == release_contract()["resource_root"]:
+        declare_installed_snapshot_owner(directory, resource_root, canonical_binary, canonical_receipt)
     run("node", RESOURCE_VERIFY_SCRIPT, "--root", directory,
         "--platform", "linux", "--arch", "x64")
     files = {}
@@ -503,6 +589,7 @@ def _build_package(args, version, sources, *, epoch, contract):
                     f"Wrong package permissions: {relative}.")
         if contract["release"]:
             verify_released_read_payload(extracted / contract["resource_root"])
+            verify_released_snapshot_payload(extracted / contract["resource_root"])
         os.link(candidate, args.output)  # atomic and never replaces an existing artifact
     print(f"SHA256 {sha256(args.binary)}  ./{contract['binary']}")
     print(f"SHA256 {sha256(args.mcp)}  ./{contract['mcp_binary']}")

@@ -220,6 +220,30 @@ impl ConfiguredReadRoot {
         }
     }
 
+    /// Keep primary and secondary source directories pinned for the entire
+    /// installed Snapshot. No caller outside this closure receives a handle.
+    pub fn with_snapshot_sources<T>(
+        &self,
+        configured: &Value,
+        inspect: impl FnOnce(Vec<PathBuf>) -> Result<T, &'static str>,
+    ) -> Result<T, &'static str> {
+        let selected = roots(configured)?;
+        if selected.first() != Some(&self.raw) || !self.primary.still_names(&self.raw) {
+            return Err(OUTSIDE);
+        }
+        let held = selected.iter().skip(1)
+            .map(|path| HeldSource::open(path, None, &self.profile))
+            .collect::<Result<Vec<_>,_>>()?;
+        let paths = std::iter::once(&self.primary).chain(held.iter())
+            .map(|source| source.physical.clone()).collect();
+        let result = inspect(paths);
+        if !std::iter::once(&self.primary).chain(held.iter())
+            .zip(selected.iter()).all(|(source, raw)| source.still_names(raw)) {
+            return Err(OUTSIDE);
+        }
+        result
+    }
+
     /// Consume ordinary files/ranges, live directories, and secondary sources
     /// through the one existing Read planner.
     pub fn read_text(
@@ -414,6 +438,10 @@ fn read_entry(
         })
     })
 }
+
+#[path = "snapshot_paths.rs"]
+mod snapshot_paths;
+pub use snapshot_paths::SnapshotPaths;
 
 #[path = "direct_filesystem.rs"]
 mod direct;

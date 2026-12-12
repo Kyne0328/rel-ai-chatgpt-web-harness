@@ -17,7 +17,7 @@ if (process.platform !== 'linux' || process.arch !== 'x64') {
 const { invokeInstalledRustAction } = await import('../src/mcp/installedRustActions.ts');
 const { create: createTar } = await import('tar');
 const { compilePackagedRuntimeTypeScript } = await import('../scripts/packaged-runtime-ts.mjs');
-const { stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar } = await import('../scripts/packaged-read-sidecar.mjs');
+const { stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar } = await import('../scripts/packaged-read-sidecar.mjs');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-read-owner-unit-'));
@@ -213,6 +213,30 @@ try {
   archivedFiles.pop();
   fs.unlinkSync(path.join(stage, legacyReadSource));
 
+  const snapshotMarker = 'src/mcp/installedSnapshotOwnership.js';
+  const snapshotBridge = 'src/bridge/snapshot.js';
+  const snapshotManifests = 'src/bridge/snapshotManifests.js';
+  const originalManifest = fs.readFileSync(path.join(stage, snapshotManifests));
+  const originalSnapshot = fs.readFileSync(path.join(stage, snapshotBridge));
+  assert.throws(() => stagePackagedSnapshotOwnership({stagingRoot:stage, nativeAction:
+    {...receipts.nativeAction, sha256:'0'.repeat(64)}}), /canonical/);
+  assert.deepEqual(fs.readFileSync(path.join(stage, snapshotBridge)), originalSnapshot);
+  const installedSnapshotOwnership = stagePackagedSnapshotOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
+  const withSnapshot = {...selected, installedSnapshotOwnership};
+  assert(!fs.existsSync(path.join(stage, snapshotManifests)));
+  assert.match(fs.readFileSync(path.join(stage, snapshotBridge), 'utf8'), /LEGACY_SNAPSHOT_OWNER_REMOVED/);
+  archivedFiles.push(snapshotMarker, snapshotBridge);
+  verifyPackedReadSidecar(archive('snapshot'), withSnapshot);
+  fs.writeFileSync(path.join(stage, snapshotManifests), originalManifest);
+  archivedFiles.push(snapshotManifests);
+  assert.throws(() => verifyPackedReadSidecar(archive('snapshot-restored'), withSnapshot), /legacy Snapshot/);
+  archivedFiles.pop();
+  fs.unlinkSync(path.join(stage, snapshotManifests));
+  const tripwire = fs.readFileSync(path.join(stage, snapshotBridge));
+  fs.writeFileSync(path.join(stage, snapshotBridge), originalSnapshot);
+  assert.throws(() => verifyPackedReadSidecar(archive('snapshot-restored-owner'), withSnapshot), /tripwire|oversized/);
+  fs.writeFileSync(path.join(stage, snapshotBridge), tripwire);
+
   // The selected flag survives binary loss after startup. Real production
   // custody and the selected dispatcher refuse before any child can run.
   probe(`import assert from 'node:assert/strict'; import fs from 'node:fs';
@@ -224,6 +248,10 @@ try {
     for (const args of [{}, {paths:['file']}, {skill:'named'}, {outputRef:'output'}, {asResource:true}])
       assert.equal(actions.isInstalledRustBinding('relai_read', args), true);
     assert.equal(actions.isInstalledRustBinding('relai_search'), false);
+    assert.equal(actions.isInstalledRustBinding('relai_snapshot'), true);
+    assert.throws(() => actions.invokeInstalledDefaultAction(config,
+      {method:'tools/call',tool:'relai_snapshot',snapshotBootstrap:true,arguments:{}}, {}),
+      error => error.code === 'NATIVE_ACTION_UNAVAILABLE');
     custody.verifyInstalledActionOwnerAtStartup(config);
     const handle = await custody.openInstalledActionOwner(config); await handle.close();
     fs.unlinkSync('./${directory}/relai-mcp');
@@ -240,6 +268,9 @@ try {
     Object.defineProperty(process, 'arch', arch);
     await assert.rejects(actions.invokeInstalledDefaultAction(config,
       {method:'tools/call',tool:'relai_read',arguments:{}}, {principal}),
+      error => error.code === 'NATIVE_ACTION_UNAVAILABLE');
+    await assert.rejects(actions.invokeInstalledDefaultAction(config,
+      {method:'tools/call',tool:'relai_snapshot',arguments:{workspace:'fixture'}}, {principal}),
       error => error.code === 'NATIVE_ACTION_UNAVAILABLE');
     await assert.rejects(actions.invokeInstalledDefaultAction(config,
       {method:'resources/read',uri:'relai://artifact/fixture'}, {principal}),

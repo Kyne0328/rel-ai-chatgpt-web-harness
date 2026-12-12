@@ -201,11 +201,12 @@ function assertInstalledStage2Artifact({ packageRoot, archive, archiveSha256 }) 
 // Do not use a controller flag or sidecar absence to choose the Rust route.
 // The real installed binding table is only an activation hint; the canonical
 // receipt, public dispatch and fail-closed negative below remain mandatory.
-export function detectInstalledStage2Artifact({ packageRoot, archive, archiveSha256, readBindingEnabled = false }) {
-  if (!readBindingEnabled) return null;
+export function detectInstalledStage2Artifact({ packageRoot, archive, archiveSha256, readBindingEnabled = false,
+  bindingEnabled = false }) {
+  if (!readBindingEnabled && !bindingEnabled) return null;
   const canonical = path.join(packageRoot, 'bin', 'relai-native', 'linux-x64', 'relai-mcp');
   assert(fs.lstatSync(canonical, { throwIfNoEntry:false }),
-    'the installed Read selector is enabled without shipping canonical relai-mcp');
+    'an installed selector is enabled without shipping canonical relai-mcp');
   return assertInstalledStage2Artifact({ packageRoot, archive, archiveSha256 });
 }
 
@@ -286,16 +287,16 @@ function assertInstalledStage2Dispatch(evidence, { transport, bindings, exactCou
 // returning that response. Wait for pipe delivery, not an arbitrary quiet time.
 // Correlations are opaque native request IDs; this is not an MCP-ID mapping.
 export async function waitForInstalledStage2Dispatch(evidence, start, {
-  transport, method = 'tools/call', label, correlations
+  transport, method = 'tools/call', label, correlations, routedBinding = 'relai_read:default'
 }) {
   const deadline = Date.now() + 5_000;
   while (evidence.length < start + 1 && Date.now() < deadline) {
     await new Promise(resolve => setTimeout(resolve, 5));
   }
   const selected = assertInstalledStage2Dispatch(evidence.slice(start), {
-    transport, exactCount:1, bindings:[{routedBinding:'relai_read:default', method}]
+    transport, exactCount:1, bindings:[{routedBinding, method}]
   });
-  assert.equal(selected.length, 1, `${label} must match exactly one canonical Read dispatch`);
+  assert.equal(selected.length, 1, `${label} must match exactly one canonical ${routedBinding} dispatch`);
   if (correlations) {
     assert(!correlations.has(selected[0].correlation), `${label} reused another request's private correlation`);
     correlations.add(selected[0].correlation);

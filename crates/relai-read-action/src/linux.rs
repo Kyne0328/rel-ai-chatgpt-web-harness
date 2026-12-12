@@ -93,6 +93,26 @@ fn unstable() -> io::Error {
     io::Error::other("not a stable regular file within the grant limits")
 }
 
+/// Snapshot needs a bounded prefix or tail, even for longer files. Pin
+/// the named regular leaf first, just like the ordinary descriptor reader.
+pub(crate) fn snapshot_file(path: &Path) -> io::Result<File> {
+    let fd = open_at(
+        libc::AT_FDCWD,
+        path.as_os_str().as_bytes(),
+        libc::O_PATH | libc::O_CLOEXEC,
+        NO_SYMLINKS | NO_MAGICLINKS,
+    )?;
+    let before = fd.metadata()?;
+    if !before.is_file() || before.nlink() != 1 {
+        return Err(unstable());
+    }
+    let file = File::open(format!("/proc/self/fd/{}", fd.as_raw_fd()))?;
+    if stable(&before) != stable(&file.metadata()?) {
+        return Err(unstable());
+    }
+    Ok(file)
+}
+
 pub(crate) fn stable_manifest_length(root: &File, path: &str) -> io::Result<u64> {
     // Same exact path pin, regular file, single link and openability
     // checks as with_stable_read, without a byte-consumption callback.

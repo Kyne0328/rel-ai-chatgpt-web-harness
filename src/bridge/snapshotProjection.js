@@ -113,28 +113,6 @@ function materialize(rows, evidence, allowed) {
   return Object.fromEntries(fields);
 }
 
-// Rust does not grant path access. Confirm exact membership in the existing
-// independent host allowlist before passing a name to fs.
-export function snapshotManifestCatalog(allowed) {
-  const {manifests} = load();
-  check(manifests.length === allowed.size && manifests.every(path => allowed.has(path)));
-  return manifests;
-}
-
-export function planStockSnapshot(configured, requested, active, config) {
-  return receipt(api => api.stock_plan(Number(configured), Number(requested), active ? 1 : 0,
-    active ? Number(config?.trustedBudgetMultiplier) : NaN));
-}
-
-export function finishStockSnapshot(plan, includeFiles, treeTruncated, evidence) {
-  const mask = load().manifests.reduce((bits, name, i) =>
-    Object.hasOwn(evidence.manifestContents, name) ? bits | (1 << i) : bits, 0);
-  return materialize(receipt(api => api.stock_receipt(
-    plan.maxEntries, plan.budgetMultiplied ? 1 : 0, includeFiles ? 1 : 0, treeTruncated ? 1 : 0,
-    mask, evidence.files.length, evidence.skipped.length, evidence.git ? 1 : 0
-  )), evidence);
-}
-
 export function compactSnapshot(evidence) {
   const {api} = load(), present = Array.isArray(evidence.files);
   let used = api.page_start(), kept = 0;
@@ -155,18 +133,7 @@ export function compactSnapshot(evidence) {
   )), evidence, CONNECTOR_EVIDENCE);
 }
 
-// The host only fills a bounded buffer. Rust returns exact UTF-16 units,
-// including lone surrogates when the stock prefix ends mid-scalar.
-export function snapshotManifestBody(observe) {
-  const {api,input,output}=load();
-  const raw=new Uint8Array(api.memory.buffer,input,60003);
-  const body=Buffer.from(api.memory.buffer,output,40000);
-  try {
-    const size=observe(raw);
-    if (size===null) return null;
-    check(Number.isSafeInteger(size) && size>=0 && size<=raw.byteLength);
-    const units=api.manifest_units(size);
-    check(Number.isSafeInteger(units) && units>=0 && units*2<=body.length);
-    return body.toString('utf16le',0,units*2);
-  } finally { raw.fill(0); body.fill(0); }
-}
+// Shared profile/hint and connector projection primitives. Only the
+// unselected manifest adapter imports these helpers for the old stock plan.
+export { load as snapshotModule, check as checkSnapshot, receipt as snapshotReceipt,
+  materialize as materializeSnapshot };

@@ -5,6 +5,7 @@ import { setTimeout as setNodeTimeout } from 'node:timers';
 
 import { resolveWorkspace } from '../config.js';
 import { readProjectInstructions } from '../projectInstructions.js';
+import { invokeInstalledWorkBootstrap, isInstalledRustBinding } from '../mcp/installedRustActions.ts';
 import { principalFingerprint } from '../mcp/principal.ts';
 import { repoSnapshot, relaiReadAsync, workspaceTidyPlan, workspaceTidyRun, relaiVerify, relaiHttpProbe, relaiDiff, relaiRestorePaths, relaiGitCommit, relaiGitPush, relaiGitDraftPr } from '../localRepoBridge.js';
 import { planEdit } from '../executionPlanner.js';
@@ -124,11 +125,13 @@ const taskContextHandler = async (config, inputArgs = {}, context = {}) => {
     const projectInstructions = taskProjectInstructions(workspace, args);
     return projectInstructions ? { ...taskResult, bootstrap: { projectInstructions } } : taskResult;
   }
-  const snapshot = await repoSnapshot(workspace, config, {
-    maxEntries: bootstrapMode === 'full' ? undefined : 64,
-    includeFiles: bootstrapMode === 'full',
-    instructionPath: args.instructionPath
-  }, context);
+  const snapshot = isInstalledRustBinding('relai_snapshot')
+    ? await invokeInstalledWorkBootstrap(config, workspace.alias, task.work_id, bootstrapMode === 'full', args.instructionPath, context)
+    : await repoSnapshot(workspace, config, {
+      maxEntries: bootstrapMode === 'full' ? undefined : 64,
+      includeFiles: bootstrapMode === 'full',
+      instructionPath: args.instructionPath
+    }, context);
   const hostContextSummary = String(args.contextSummary || '').trim().slice(0, 3000);
   const taskQuery = [task.objective, task.title, hostContextSummary].filter(Boolean).join(' ');
   const recoveredSession = context?.requestTaskContext?.session;
@@ -173,6 +176,10 @@ const taskContextHandler = async (config, inputArgs = {}, context = {}) => {
   scheduleIntelligenceWarmup(workspace, config);
   return result;
 };
+
+export function scheduleInstalledIntelligenceWarmup(config, alias) {
+  if (alias && alias !== '@filesystem') scheduleIntelligenceWarmup(resolveWorkspace(config, alias), config);
+}
 
 function scheduleIntelligenceWarmup(workspace, config) {
   if (process.env.REL_AI_REDUCED_BACKGROUND_WORK === '1') return;

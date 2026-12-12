@@ -221,6 +221,34 @@ fn unquote(v: &str) -> Option<String> {
     Some(v.into())
 }
 
+/// Snapshot has two stock display bounds in UTF-16 code units. When one
+/// cuts a surrogate pair, keep the high unit separate on the private JSON
+/// channel; Rust strings cannot carry it, while the JavaScript transport can.
+pub fn snapshot_prefix_wire(units: &[u16]) -> Value {
+    if let Some((&last, prefix)) = units.split_last()
+        && (0xd800..=0xdbff).contains(&last)
+    {
+        json!({"prefix":String::from_utf16_lossy(prefix),"lastHighSurrogate":last})
+    } else {
+        Value::String(String::from_utf16_lossy(units))
+    }
+}
+
+/// Snapshot and named Read use the same front matter and alias rules.
+/// An explicit invalid alias never falls back to the directory name.
+pub fn snapshot_skill_fields(folder: &str, bytes: &[u8]) -> Option<(String, Value)> {
+    let text = String::from_utf8_lossy(bytes);
+    let (name, description) = metadata_fields(&text);
+    let authored = unquote(name.unwrap_or(""))?;
+    let name = if authored.is_empty() { trim_js(folder) } else { &authored }.to_lowercase();
+    if !canonical_name(&name) {
+        return None;
+    }
+    let description = unquote(description.unwrap_or(""))?;
+    let units = description.encode_utf16().take(500).collect::<Vec<_>>();
+    Some((name, snapshot_prefix_wire(&units)))
+}
+
 /// Some: exact project winner. None: no project winner, or a stable shape
 /// outside this bounded native implementation; the caller may resume its full
 /// authorized lookup. Any I/O/race/custody failure is Err, never None.

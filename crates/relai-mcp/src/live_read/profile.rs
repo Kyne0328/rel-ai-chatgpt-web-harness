@@ -22,7 +22,7 @@ const HANDOFF: &str = "NATIVE_WORK_HANDOFF_UNAVAILABLE";
 /// checks the sealed Work, principal, plan, clear revision, and live profile.
 /// The installed parent acquires it after settlement and holds it through
 /// final response delivery. Rust deliberately keeps this connection read-only.
-fn verify_work_read_handoff(db: &Connection, work_id: &str, token: &str) -> Result<(), &'static str> {
+pub(super) fn verify_work_read_handoff(db: &Connection, work_id: &str, token: &str) -> Result<(), &'static str> {
     let bytes = token.as_bytes();
     if bytes.len() != 36
         || bytes[14] != b'4'
@@ -78,6 +78,8 @@ pub struct LiveReadProfile {
     state: OwnedDirectory,
     direct_permissions: bool,
     private_paths: Vec<PathBuf>,
+    home: PathBuf,
+    audit: Option<PathBuf>,
 }
 
 /// Called by the running service with its normal startup configuration
@@ -112,7 +114,11 @@ pub fn open_live_profile(location: &ConfigLocation) -> Result<LiveReadProfile, &
             }
         }
     }
+    let audit = config["auditLogPath"].as_str().filter(|value| !value.is_empty())
+        .map(|value| lexical_absolute(&location.cwd().join(value)));
     let profile = LiveReadProfile {
+        home: location.home().to_owned(),
+        audit,
         config_dir,
         config_name,
         config_file,
@@ -144,6 +150,28 @@ impl LiveReadProfile {
     pub(super) fn direct_private_paths(&self) -> Option<&[PathBuf]> {
         self.direct_permissions
             .then_some(self.private_paths.as_slice())
+    }
+
+    pub(super) fn snapshot_identity(&self, effect: &PreparedReadEffect) -> Result<String, &'static str> {
+        let config = self.config_file.metadata();
+        let state = self.state.file.metadata().map_err(|_| NOT_READY)?;
+        let identity = (
+            effect.workspace(), effect.work_id(), effect.clear_revision(),
+            &effect.fingerprint, effect.connector, &self.home,
+            config.dev(), config.ino(), config.ctime(), config.ctime_nsec(),
+            state.dev(), state.ino(),
+        );
+        serde_json::to_string(&identity).map_err(|_| NOT_READY)
+    }
+
+    pub(super) fn snapshot_paths(&self) -> Result<(relai_read_action::SnapshotPaths, PathBuf, PathBuf), &'static str> {
+        let paths = relai_read_action::SnapshotPaths::from_profile(
+            &self.state.file,
+            &self.private_paths,
+            self.private_paths.first().ok_or(NOT_READY)?,
+            self.audit.as_deref(),
+        )?;
+        Ok((paths, self.state.path.clone(), self.home.join(".agents/skills")))
     }
 
     fn verify(&self) -> Result<(), &'static str> {
@@ -179,7 +207,7 @@ impl LiveReadProfile {
         Ok(result)
     }
 
-    fn with_actor<T>(
+    pub(super) fn with_actor<T>(
         &self,
         with_work: bool,
         principal_fingerprint: &str,
@@ -247,13 +275,14 @@ impl LiveReadProfile {
         fingerprint: &str,
         aliases: &BTreeSet<String>,
         connector: bool,
+        policy: Option<super::PreparePolicy>,
     ) -> Result<PreparedReadEffect, &'static str> {
         self.with_actor(
             requested_work(args)?.is_some(),
             fingerprint,
             aliases,
             connector,
-            |actor, config| actor.prepare(args, config),
+            |actor, config| actor.prepare_for(args, config, policy),
         )
     }
 

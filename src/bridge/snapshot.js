@@ -9,8 +9,7 @@ import { classifyStatusOwnership } from '../repo/gitOps.js';
 import { discoverSkillInventory } from '../skillDiscovery.js';
 import { discoverRepositoryTopology } from '../workflow/topology.js';
 import { collectWorkspaceTextFiles } from '../workspaceSources.js';
-import { readSnapshotManifests } from './snapshotManifests.js';
-import { finishStockSnapshot, planStockSnapshot } from './snapshotProjection.js';
+import { readSnapshotManifests, finishStockSnapshot, planStockSnapshot } from './snapshotManifests.js';
 import { workspaceWriteGuidance } from './writeGuidance.js';
 
 export async function repoSnapshot(workspace, config, args = {}, context = {}) {

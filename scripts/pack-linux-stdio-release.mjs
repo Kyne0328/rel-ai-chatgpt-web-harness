@@ -70,6 +70,7 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
     requireFact(size > 0 && size === packed.size && packed.integrity === `sha512-${sha512.digest('base64')}`,
       'packaged archive does not match npm size and integrity');
     const receipt = { artifactPath, filename, version, size, sha256: sha256.digest('hex'), nativeRead, nativeAction,
+      ...(packed.installedSnapshotOwnership ? { installedSnapshotOwnership: packed.installedSnapshotOwnership } : {}),
       ...(packed.installedReadOwnership ? { installedReadOwnership: packed.installedReadOwnership } : {}) };
     // Publish only within this caller-owned directory. A hardlink provides
     // atomic no-overwrite even if another packaging job won the name after our check.
