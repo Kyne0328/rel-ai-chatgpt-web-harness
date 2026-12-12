@@ -1,0 +1,58 @@
+{
+  "boundedCurrentRustWitnesses": {
+    "relai_exec:default": [
+      "installed-deb-fresh-retained-exec-26",
+      "installed-deb-upgrade-retained-exec-26"
+    ],
+    "relai_process:list": [
+      "installed-deb-fresh-configured-process-list-70",
+      "installed-deb-upgrade-configured-process-list-70"
+    ],
+    "relai_read:default": [
+      "installed-deb-fresh-work-read-13",
+      "installed-deb-upgrade-work-read-13"
+    ],
+    "relai_search:text": [
+      "installed-deb-fresh-inferred-text-search-50",
+      "installed-deb-upgrade-inferred-text-search-50"
+    ],
+    "relai_snapshot:default": [
+      "installed-deb-fresh-configured-snapshot-40",
+      "installed-deb-upgrade-configured-snapshot-40"
+    ]
+  },
+  "boundedPriorOnlyWitnesses": [
+    "relai_changes:diff",
+    "relai_changes:replay",
+    "relai_changes:restore",
+    "relai_edit:default",
+    "relai_inspect:architecture",
+    "relai_inspect:audit",
+    "relai_inspect:definition",
+    "relai_inspect:diagnostics",
+    "relai_inspect:hover",
+    "relai_inspect:impact",
+    "relai_inspect:implementation",
+    "relai_inspect:references",
+    "relai_inspect:related",
+    "relai_inspect:symbol",
+    "relai_inspect:trace",
+    "relai_search:semantic",
+    "relai_work:begin",
+    "relai_work:cancel",
+    "relai_work:complete",
+    "relai_work:context",
+    "relai_work:finish",
+    "relai_work:plan",
+    "relai_work:status"
+  ],
+  "candidateCommit": "f519535c9ba3b7990582adcf80ffcb86d983e224",
+  "evidenceVersion": 1,
+  "linuxServiceSha256": "dafab4fc083152a0989f95652a60fe17ebebf28920e00df0bc7fe72ce91e36f8",
+  "sourceArtifactsSha256": {
+    "boundedLedger": "ecb9dd47aa7c078fb0d3fca902ea27fda1a94daf4f15a613fd9d3983c7efce60",
+    "linkedVerification": "6efd5621b70276769b5889e932bdfe719230dc17914bc60bea973a00dc2023a7"
+  },
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "verifiedGateCount": 10
+}
