@@ -10,98 +10,6 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const output = path.join(root, 'dist', 'sbom.cdx.json');
 const limit = 32 * 1024 * 1024;
 
-function nativeReleaseComponents(tunnelManifest, zoektManifest, windowsProcessJobManifest) {
-  return [
-    ...platformArtifacts(tunnelManifest.platforms).map(({ platform, arch, artifact }) => ({
-      type: 'application',
-      'bom-ref': `pkg:generic/openai-tunnel-client@${tunnelManifest.version}?arch=${encodeURIComponent(arch)}&os=${encodeURIComponent(platform)}`,
-      name: 'OpenAI tunnel-client',
-      version: tunnelManifest.version,
-      supplier: { name: 'OpenAI' },
-      licenses: [{ license: { id: tunnelManifest.license } }],
-      hashes: [{ alg: 'SHA-256', content: artifact.sha256 }],
-      externalReferences: [
-        { type: 'distribution', url: `${tunnelManifest.baseUrl}/${artifact.archive}` },
-        { type: 'vcs', url: tunnelManifest.source }
-      ],
-      properties: [
-        { name: 'rel.ai.platform', value: platform },
-        { name: 'rel.ai.arch', value: arch },
-        { name: 'rel.ai.file', value: artifact.file }
-      ]
-    })),
-    ...zoektArtifacts(zoektManifest).map(({ platform, arch, role, artifact }) => ({
-      type: 'application',
-      'bom-ref': `pkg:generic/sourcegraph-zoekt@${zoektManifest.upstream.commit}?arch=${encodeURIComponent(arch)}&os=${encodeURIComponent(platform)}&role=${role}`,
-      name: role === 'search' ? 'Zoekt search' : 'Zoekt index',
-      version: zoektManifest.upstream.commit,
-      licenses: [{ license: { id: zoektManifest.upstream.license } }],
-      hashes: [{ alg: 'SHA-256', content: artifact.sha256 }],
-      externalReferences: [{ type: 'vcs', url: zoektManifest.upstream.repository }],
-      properties: [
-        { name: 'rel.ai.platform', value: platform },
-        { name: 'rel.ai.arch', value: arch },
-        { name: 'rel.ai.file', value: artifact.file },
-        { name: 'rel.ai.patchSet', value: zoektManifest.upstream.patchSet }
-      ]
-    })),
-    ...windowsProcessJobComponents(windowsProcessJobManifest)
-  ];
-}
-
-function windowsProcessJobComponents(manifest) {
-  const companion = manifest?.provenance?.companion;
-  if (manifest?.runtime !== 'nativeaot-win-x64' || companion?.runtimeIdentifier !== 'win-x64') {
-    throw new Error('Windows process-job SBOM requires nativeaot-win-x64 companion provenance.');
-  }
-  for (const field of ['binarySha256', 'nativeSourceSha256', 'hostSourceSha256', 'projectSourceSha256']) {
-    if (!/^[a-f0-9]{64}$/.test(manifest[field] || '')) {
-      throw new Error(`Windows process-job SBOM requires a valid ${field}.`);
-    }
-  }
-  for (const field of ['runtime', 'sdk']) {
-    if (typeof companion[field] !== 'string' || !companion[field].trim()) {
-      throw new Error(`Windows process-job SBOM requires companion ${field} provenance.`);
-    }
-  }
-
-  const helperReference = `rel.ai:windows-process-job-host:sha256:${manifest.binarySha256}`;
-  const runtimeReference = `pkg:generic/dotnet-nativeaot@${encodeURIComponent(companion.runtime)}?arch=x64&os=windows`;
-  return [
-    {
-      type: 'application',
-      'bom-ref': helperReference,
-      name: 'Rel.AI Windows process-job host',
-      hashes: [{ alg: 'SHA-256', content: manifest.binarySha256 }],
-      properties: [
-        { name: 'rel.ai.platform', value: 'win32' },
-        { name: 'rel.ai.arch', value: 'x64' },
-        { name: 'rel.ai.file', value: 'src/windows-process-job-host.exe' },
-        { name: 'rel.ai.manifest', value: 'src/windows-process-job-host.manifest.json' },
-        { name: 'rel.ai.runtime', value: manifest.runtime },
-        { name: 'rel.ai.buildSdk', value: companion.sdk },
-        ...['nativeSourceSha256', 'hostSourceSha256', 'projectSourceSha256']
-          .map(field => ({ name: `rel.ai.${field}`, value: manifest[field] }))
-      ]
-    },
-    {
-      type: 'library',
-      'bom-ref': runtimeReference,
-      purl: runtimeReference,
-      name: '.NET NativeAOT runtime',
-      version: companion.runtime,
-      licenses: [{ license: { id: 'MIT' } }],
-      externalReferences: [{ type: 'vcs', url: 'https://github.com/dotnet/runtime' }],
-      properties: [
-        { name: 'rel.ai.runtimeIdentifier', value: companion.runtimeIdentifier },
-        { name: 'rel.ai.bundledIn', value: helperReference },
-        { name: 'rel.ai.licenseFile', value: 'src/windows-process-job-licenses/LICENSE.TXT' },
-        { name: 'rel.ai.noticesFile', value: 'src/windows-process-job-licenses/THIRD-PARTY-NOTICES.TXT' }
-      ]
-    }
-  ];
-}
-
 function platformArtifacts(platforms) {
   const results = [];
   for (const [platform, platformSpec] of Object.entries(platforms || {})) {
@@ -137,7 +45,38 @@ function normalizeManifestArch(value) {
   return arch || 'x64';
 }
 
-function assertShippedInventory(document, { rootLock, electronLock, bundleInventory, nativeComponents }) {
+// Check the output against the unmodified manifest pins, not against the
+// Rust producer's component list. No CycloneDX rows are composed here.
+function verifyNativeInventory(byReference, dependencies, rootReference, { tunnel, zoekt, windows }) {
+  const roots = new Set(dependencies.find(row => row.ref === rootReference)?.dependsOn);
+  const requireBinary = (reference, digest) => {
+    const item = byReference.get(reference);
+    if (item?.type !== 'application' || !roots.has(reference) || !/^[a-f0-9]{64}$/.test(digest)
+        || item.hashes?.length !== 1 || item.hashes[0]?.alg !== 'SHA-256' || item.hashes[0].content !== digest) {
+      throw new Error('SBOM is missing shipped binary or has an incorrect digest: ' + reference);
+    }
+  };
+  for (const { platform, arch, artifact } of platformArtifacts(tunnel.platforms)) {
+    requireBinary('pkg:generic/openai-tunnel-client@' + tunnel.version +
+      '?arch=' + encodeURIComponent(arch) + '&os=' + encodeURIComponent(platform), artifact.sha256);
+  }
+  for (const { platform, arch, role, artifact } of zoektArtifacts(zoekt)) {
+    requireBinary('pkg:generic/sourcegraph-zoekt@' + zoekt.upstream.commit +
+      '?arch=' + encodeURIComponent(arch) + '&os=' + encodeURIComponent(platform) + '&role=' + role, artifact.sha256);
+  }
+  const helper = 'rel.ai:windows-process-job-host:sha256:' + windows.binarySha256;
+  requireBinary(helper, windows.binarySha256);
+  const version = windows.provenance.companion.runtime;
+  const runtime = 'pkg:generic/dotnet-nativeaot@' + encodeURIComponent(version) + '?arch=x64&os=windows';
+  const library = byReference.get(runtime);
+  if (library?.type !== 'library' || library.version !== version || library.hashes !== undefined
+      || library.properties?.find(p => p.name === 'rel.ai.bundledIn')?.value !== helper
+      || !dependencies.find(row => row.ref === helper)?.dependsOn?.includes(runtime) || roots.has(runtime)) {
+    throw new Error('SBOM must identify the NativeAOT runtime bundled in the Windows process-job host.');
+  }
+}
+
+function assertShippedInventory(document, { rootLock, electronLock, bundleInventory, native }) {
   const components = document.components || [];
   const byReference = new Map(components.map(component => [component['bom-ref'], component]));
   const rootReference = document.metadata?.component?.['bom-ref'];
@@ -154,9 +93,10 @@ function assertShippedInventory(document, { rootLock, electronLock, bundleInvent
       throw new Error(`SBOM is missing shipped ${name}@${version || 'unresolved'}.`);
     }
   }
-  for (const component of [...bundleInventory.components, ...nativeComponents]) {
+  for (const component of bundleInventory.components) {
     if (!byReference.has(component['bom-ref'])) throw new Error(`SBOM is missing shipped component: ${component['bom-ref']}`);
   }
+  verifyNativeInventory(byReference, document.dependencies, rootReference, native);
   return { components: components.length, dependencies: document.dependencies.length };
 }
 
@@ -200,15 +140,16 @@ function verifiedShippedSbom() {
   const bundleInventory = verifyBundleInventory(publicRoot, readJson(`public/${BUNDLE_INVENTORY_NAME}`));
   const electronVersion = electronLock.packages?.['node_modules/electron']?.version;
   if (!electronVersion) throw new Error('Electron distribution version is unresolved.');
-  const nativeComponents = nativeReleaseComponents(
-    readJson('vendor/tunnel-client/manifest.json'), readJson('vendor/zoekt/manifest.json'),
-    readJson('src/windows-process-job-host.manifest.json')
-  );
+  const native = {
+    tunnel: readJson('vendor/tunnel-client/manifest.json'),
+    zoekt: readJson('vendor/zoekt/manifest.json'),
+    windows: readJson('src/windows-process-job-host.manifest.json')
+  };
   const result = composeShippedSbom({
     root: npmRuntimeGraph(root), desktop: npmRuntimeGraph(path.join(root, 'electron')),
-    renderer: bundleInventory, native: nativeComponents, electronVersion
+    renderer: bundleInventory, native, electronVersion
   });
-  assertShippedInventory(result.document, { rootLock, electronLock, bundleInventory, nativeComponents });
+  assertShippedInventory(result.document, { rootLock, electronLock, bundleInventory, native });
   return result;
 }
 
@@ -235,4 +176,4 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   }
 }
 
-export { assembleShippedSbom, assertShippedInventory, composeShippedSbom, nativeReleaseComponents, normalizeManifestArch, platformArtifacts, zoektArtifacts };
+export { assembleShippedSbom, assertShippedInventory, composeShippedSbom };

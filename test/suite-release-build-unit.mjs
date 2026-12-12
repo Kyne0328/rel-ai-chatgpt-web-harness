@@ -1079,7 +1079,7 @@ async function case_release_distribution_unit() {
     const { assertPromotableCandidate, platformReleaseArtifactNames, releaseArtifactNames } = __m7;
   
     const __m8 = await import("../scripts/generate-sbom.mjs");
-    const { composeShippedSbom, nativeReleaseComponents } = __m8;
+    const { composeShippedSbom } = __m8;
   
     const __m9 = await import("../scripts/validate-installed-release.mjs");
     const { assertDisposableReleaseRunner, findPreviousReleaseAsset, parseStableVersion, verifyDownloadedAssetBytes } = __m9;
@@ -1116,7 +1116,12 @@ async function case_release_distribution_unit() {
       }), /requires one non-empty uploaded asset/);
     }
   }
-  verifyNativeSbomCoverage();
+  const native = {
+    tunnel: JSON.parse(read('vendor/tunnel-client/manifest.json')),
+    zoekt: JSON.parse(read('vendor/zoekt/manifest.json')),
+    windows: JSON.parse(read('src/windows-process-job-host.manifest.json'))
+  };
+  const nativeComponents = verifyNativeSbomCoverage(native);
   // The assembled graph must retain distinct versions and reconnect original
   // npm references to version-qualified identities across independent installs.
   const { assertShippedInventory, assembleShippedSbom } = await import('../scripts/generate-sbom.mjs');
@@ -1128,15 +1133,17 @@ async function case_release_distribution_unit() {
   });
   const graphs = {
     root: graph('1.0.0', 'root'), desktop: graph('2.0.0', 'desktop'), renderer: { components: [], dependencies: [] },
-    native: [], electronVersion: '1.2.3'
+    native, electronVersion: '1.2.3'
   };
   const { document: merged, bytes } = composeShippedSbom(graphs);
   assert.equal(bytes.toString(), JSON.stringify(merged, null, 2) + '\n');
   assert.deepEqual(merged.components.map(row => row['bom-ref']), [
-    'pkg:npm/shared@1.0.0', 'rel.ai:desktop-package', 'pkg:npm/shared@2.0.0', 'rel.ai:dashboard-renderer', 'pkg:generic/electron@1.2.3'
+    'pkg:npm/shared@1.0.0', 'rel.ai:desktop-package', 'pkg:npm/shared@2.0.0', 'rel.ai:dashboard-renderer',
+    ...nativeComponents.map(row => row['bom-ref']), 'pkg:generic/electron@1.2.3'
   ]);
   assert.deepEqual(merged.dependencies.find(entry => entry.ref === 'root').dependsOn, [
-    'pkg:npm/shared@1.0.0', 'rel.ai:dashboard-renderer', 'rel.ai:desktop-package', 'pkg:generic/electron@1.2.3'
+    'pkg:npm/shared@1.0.0', 'rel.ai:dashboard-renderer', 'rel.ai:desktop-package',
+    ...nativeComponents.filter(row => row.type === 'application').map(row => row['bom-ref']), 'pkg:generic/electron@1.2.3'
   ]);
   assert.deepEqual(merged.components.filter(component => component.name === 'shared').map(component => component.version).sort(), ['1.0.0', '2.0.0']);
   assert.ok(merged.dependencies.find(entry => entry.ref === 'rel.ai:desktop-package').dependsOn.includes('pkg:npm/shared@2.0.0'));
@@ -1185,13 +1192,15 @@ async function case_release_distribution_unit() {
   const rootLock = JSON.parse(read('package-lock.json'));
   const electronLock = JSON.parse(read('electron/package-lock.json'));
   const bundleInventory = JSON.parse(read('public/dashboard-bundle-dependencies.json'));
-  const nativeComponents = nativeReleaseComponents(
-    JSON.parse(read('vendor/tunnel-client/manifest.json')),
-    JSON.parse(read('vendor/zoekt/manifest.json')),
-    JSON.parse(read('src/windows-process-job-host.manifest.json'))
-  );
-  const inventoryInputs = { rootLock, electronLock, bundleInventory, nativeComponents };
+  const inventoryInputs = { rootLock, electronLock, bundleInventory, native };
   assert.doesNotThrow(() => assertShippedInventory(assembled, inventoryInputs));
+  const alteredBinary = structuredClone(assembled);
+  alteredBinary.components.find(row => row.name === 'Zoekt index').hashes[0].content = '0'.repeat(64);
+  assert.throws(() => assertShippedInventory(alteredBinary, inventoryInputs), /incorrect digest/);
+  const detachedRuntime = structuredClone(assembled);
+  const helperRef = detachedRuntime.components.find(row => row.name === 'Rel.AI Windows process-job host')['bom-ref'];
+  detachedRuntime.dependencies.find(row => row.ref === helperRef).dependsOn = [];
+  assert.throws(() => assertShippedInventory(detachedRuntime, inventoryInputs), /runtime bundled/);
   for (const missing of ['electron', 'electron-updater', 'react', 'react-dom']) {
     const incomplete = structuredClone(assembled);
     incomplete.components = incomplete.components.filter(component => component.name !== missing);
@@ -1323,11 +1332,29 @@ async function case_release_distribution_unit() {
     ]);
   }
   
-  function verifyNativeSbomCoverage() {
-    const tunnelManifest = JSON.parse(read('vendor/tunnel-client/manifest.json'));
-    const zoektManifest = JSON.parse(read('vendor/zoekt/manifest.json'));
-    const windowsManifest = JSON.parse(read('src/windows-process-job-host.manifest.json'));
-    const components = nativeReleaseComponents(tunnelManifest, zoektManifest, windowsManifest);
+  function verifyNativeSbomCoverage(native) {
+    const windowsManifest = native.windows;
+    const npmComponent = { type: 'library', name: 'fixture-package', 'bom-ref': 'npm-fixture' };
+    const fixture = {
+      root: {
+        metadata: { component: { 'bom-ref': 'root-fixture' } },
+        components: [npmComponent],
+        dependencies: [{ ref: 'root-fixture', dependsOn: ['npm-fixture'] }, { ref: 'npm-fixture', dependsOn: [] }]
+      },
+      desktop: { metadata: { component: { 'bom-ref': 'desktop' } }, components: [], dependencies: [] },
+      renderer: { components: [], dependencies: [] }, native, electronVersion: '1.2.3'
+    };
+    const { document } = composeShippedSbom(fixture);
+    // Exclude npm, desktop owner and renderer, then the final Electron row.
+    const components = document.components.slice(3, -1);
+    const property = (component, name) => component.properties.find(entry => entry.name === name)?.value;
+    const platforms = ['win32/x64', 'linux/x64', 'darwin/x64', 'darwin/arm64'];
+    assert.deepEqual(components.slice(0, 12).map(row =>
+      row.name + ':' + property(row, 'rel.ai.platform') + '/' + property(row, 'rel.ai.arch')), [
+      ...platforms.map(target => 'OpenAI tunnel-client:' + target),
+      ...platforms.flatMap(target => ['Zoekt search:' + target, 'Zoekt index:' + target])
+    ]);
+    assert.deepEqual(components.slice(12).map(row => row.name), ['Rel.AI Windows process-job host', '.NET NativeAOT runtime']);
     assert.equal(components.length, 14, 'SBOM must include tunnel-client, Zoekt, the Windows helper, and its bundled NativeAOT runtime');
     assert.equal(new Set(components.map(component => component['bom-ref'])).size, components.length, 'native SBOM references must be unique');
     assert.equal(components.filter(component => component.name === 'OpenAI tunnel-client').length, 4);
@@ -1339,7 +1366,6 @@ async function case_release_distribution_unit() {
 
     const helper = components.find(component => component.name === 'Rel.AI Windows process-job host');
     const runtime = components.find(component => component.name === '.NET NativeAOT runtime');
-    const property = (component, name) => component.properties.find(entry => entry.name === name)?.value;
     assert.equal(helper.hashes[0].content, windowsManifest.binarySha256);
     assert.equal(helper.version, undefined, 'the helper has no independently declared release version');
     assert.equal(property(helper, 'rel.ai.file'), 'src/windows-process-job-host.exe');
@@ -1357,23 +1383,17 @@ async function case_release_distribution_unit() {
     assert.equal(components.filter(component => /SDK|mscorlib|System[.]Core/.test(component.name)).length, 0,
       'build tools and fallback framework references are not shipped runtime inventory');
 
-    const npmComponent = { type: 'library', name: 'fixture-package', 'bom-ref': 'npm-fixture' };
-    const fixture = {
-      root: {
-        metadata: { component: { 'bom-ref': 'root-fixture' } },
-        components: [npmComponent],
-        dependencies: [{ ref: 'root-fixture', dependsOn: ['npm-fixture'] }, { ref: 'npm-fixture', dependsOn: [] }]
-      },
-      desktop: { metadata: { component: { 'bom-ref': 'desktop' } }, components: [], dependencies: [] },
-      renderer: { components: [], dependencies: [] }, native: components, electronVersion: '1.2.3'
-    };
-    const { document } = composeShippedSbom(fixture);
-    const twice = composeShippedSbom({ ...fixture, native: [...components, ...components] });
+    // A renderer that has already named any of these identities must
+    // not duplicate the native rows or their ownership edges.
+    const twice = composeShippedSbom({ ...fixture, renderer: { ...fixture.renderer, components } });
+    assert.throws(() => composeShippedSbom({ ...fixture, native: components }), /requires raw manifests/);
+    const aliases = structuredClone(native);
+    const darwin = aliases.zoekt.platforms.darwin.architectures;
+    darwin.amd64 = darwin.x64;
+    darwin.aarch64 = darwin.arm64;
+    assert.deepEqual(composeShippedSbom({ ...fixture, native: aliases }).document, document);
     assert.deepEqual(twice.document, document, 'native inventory merging must be idempotent');
     assert.deepEqual(document.components[0], npmComponent, 'npm inventory must be preserved');
-    for (const component of components) {
-      assert.deepEqual(document.components.find(row => row['bom-ref'] === component['bom-ref']), component);
-    }
     assert.ok(document.dependencies.find(entry => entry.ref === 'root-fixture').dependsOn.includes(helper['bom-ref']));
     assert.deepEqual(document.dependencies.find(entry => entry.ref === helper['bom-ref']).dependsOn, [runtime['bom-ref']],
       'the dependency graph must identify the runtime embedded in the helper');
@@ -1383,13 +1403,19 @@ async function case_release_distribution_unit() {
     changed.binarySha256 = '1'.repeat(64);
     changed.provenance.companion.runtime = '99.1.2';
     changed.provenance.companion.sdk = '99.1.300';
-    const updated = nativeReleaseComponents(tunnelManifest, zoektManifest, changed);
+    const withWindows = windows => composeShippedSbom({ ...fixture, native: { ...native, windows } }).document.components;
+    const updated = withWindows(changed);
     assert.equal(updated.find(component => component.name === helper.name).hashes[0].content, changed.binarySha256);
+    assert.equal(property(updated.find(component => component.name === helper.name), 'rel.ai.buildSdk'), '99.1.300');
     assert.equal(updated.find(component => component.name === runtime.name).version, '99.1.2',
       'inventory must follow current provenance rather than a hard-coded runtime version');
+    changed.provenance.companion.runtime = '99.1.2+fixture β';
+    assert.match(withWindows(changed).find(row => row.name === runtime.name).purl, /@99\.1\.2%2Bfixture%20%CE%B2\?/);
     delete changed.provenance.companion.runtime;
-    assert.throws(() => nativeReleaseComponents(tunnelManifest, zoektManifest, changed), /companion runtime provenance/);
-    assert.throws(() => nativeReleaseComponents(tunnelManifest, zoektManifest), /companion provenance/);
+    assert.throws(() => withWindows(changed), /companion runtime provenance/);
+    assert.throws(() => withWindows(undefined), /companion provenance/);
+    assert.throws(() => withWindows({ ...windowsManifest, nativeSourceSha256: 'bad' }), /valid nativeSourceSha256/);
+    return components;
   }
   
   async function verifyInstalledReleaseSafety() {

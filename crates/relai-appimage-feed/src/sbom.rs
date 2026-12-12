@@ -1,6 +1,8 @@
 //! Produce the shipped CycloneDX graph from the two locked npm graphs,
-//! the verified dashboard inventory and manifest-derived native components.
+//! the verified dashboard inventory and the pinned native manifests.
 //! No file names, commands, or output destinations are accepted here.
+mod native;
+
 use super::Result;
 use serde_json::{Map, Value, json};
 use std::{
@@ -147,9 +149,7 @@ fn assemble(mut input: Value) -> Result<Value> {
         });
         targets.dedup();
     }
-    for component in rows(&input, "native")? {
-        graph.append(component)?;
-    }
+    native::append(&mut graph, &input["native"])?;
     let version = field(&input, "electronVersion")?;
     let reference = format!("pkg:generic/electron@{version}");
     graph.append(&json!({
