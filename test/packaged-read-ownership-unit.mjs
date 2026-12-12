@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { registerHooks } from 'node:module';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 // Only this isolated fixture exercises the Linux x64 package owner. Other
 // hosts must not create its staging tree or import its runtime graph.
@@ -195,6 +195,20 @@ try {
   assert.throws(() => stagePackagedExecOwnership({stagingRoot:stage,nativeAction:{...receipts.nativeAction,sha256:'0'.repeat(64)}}),
     /selected Exec canonical executable and receipt do not match/);
   const installedExecOwnership = stagePackagedExecOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
+  // Only the generated registration can reach admission. Neither import may
+  // launch a child without authority or infer success from the supervisor.
+  const { executeCommand, projectReceipt } = await import('../src/mcp/installedExec.js');
+  const registered = await import(pathToFileURL(path.join(stage, execFiles[0])).href);
+  assert.deepEqual(Object.keys(registered), ['executeCommand', 'projectReceipt']);
+  await assert.rejects(executeCommand({ context: {} }), { code: 'NATIVE_ACTION_OWNER_UNAVAILABLE', retryable: false });
+  await assert.rejects(registered.executeCommand({ context: {} }), { code: 'AUTHORIZATION_DENIED', retryable: false });
+  for (const project of [projectReceipt, registered.projectReceipt]) {
+    assert.equal(project({ exitCode: 0 }), null);
+    assert.equal(project({ receiptMissing: true, commandSucceeded: true }), null);
+    assert.deepEqual(project({ executed: true, exitCode: 0, commandSucceeded: false }), {
+      executed: true, timedOut: false, cancelled: false, queueTimedOut: false, commandSucceeded: false
+    });
+  }
   archivedFiles.push(...execFiles);
   const selected = { ...receipts, installedReadOwnership: ownership, installedExecOwnership };
   for (const [index, name] of execFiles.entries()) {
