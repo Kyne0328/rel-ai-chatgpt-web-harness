@@ -457,6 +457,7 @@
       ]
     },
     "linux": {
+      "publish": null,
       "target": [
         "AppImage",
         "deb"

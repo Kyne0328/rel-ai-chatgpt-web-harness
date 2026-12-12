@@ -4,6 +4,26 @@ import path from 'node:path';
 import { parseUpdateInfo, findFile } from 'electron-updater/out/providers/Provider.js';
 import { GitHubProvider } from 'electron-updater/out/providers/GitHubProvider.js';
 
+// The Linux client defaults to AppImageUpdater and selects DebUpdater only
+// when this exact marker is present. Check both sides of each archive build.
+export function verifyLinuxUpdaterConfig({ resources, manifest, deb }) {
+  const yaml = path.join(resources, 'app-update.yml');
+  const marker = path.join(resources, 'package-type');
+  const configStat = fs.lstatSync(yaml, { bigint: true });
+  const typeStat = fs.lstatSync(marker, { bigint: true, throwIfNoEntry: false });
+  if (!configStat.isFile() || (deb ? !typeStat?.isFile() || fs.readFileSync(marker, 'utf8') !== 'deb' : typeStat)) {
+    throw new Error('Wrong Linux package-type or updater configuration file.');
+  }
+  const config = parseUpdateInfo(fs.readFileSync(yaml, 'utf8'), 'app-update.yml');
+  const publish = manifest.build.publish[0];
+  const name = manifest.name?.trim();
+  if (!name || publish?.provider !== 'github'
+      || !isDeepStrictEqual(config, { ...publish, updaterCacheDirName: name.toLowerCase() + '-updater' })) {
+    throw new Error('Packaged Linux GitHub updater configuration changed.');
+  }
+  return [configStat, typeStat].filter(Boolean).map(s => [s.dev, s.ino, s.mtimeNs].join(':')).join('/');
+}
+
 // Resolve with the same locked updater as the packaged client. No network executor.
 export function resolveLinuxFeed({ directory, resources, version, metadataName, expected, publish }) {
   const config = parseUpdateInfo(fs.readFileSync(path.join(resources, 'app-update.yml'), 'utf8'), 'app-update.yml');
@@ -22,6 +42,9 @@ export function resolveLinuxFeed({ directory, resources, version, metadataName, 
   const files = provider.resolveFiles({ ...info, tag: version });
   const selected = findFile(files, 'AppImage', ['rpm', 'deb', 'pacman']);
   if (selected !== files[0]) throw new Error('Linux updater did not select the AppImage.');
+  if (expected.length === 2 && findFile(files, 'deb', ['AppImage', 'rpm', 'pacman']) !== files[1]) {
+    throw new Error('Stock Linux updater did not select its DEB.');
+  }
   return { files, selected };
 }
 

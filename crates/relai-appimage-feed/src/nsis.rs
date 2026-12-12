@@ -1,4 +1,4 @@
-//! Windows client configuration and NSIS feed inputs. The external .blockmap
+//! Embedded GitHub client configuration and NSIS feed inputs. The external .blockmap
 //! adjacent to the installer is a gzip member, not an AppImage trailer.
 use super::{
     File, MAX_JSON, MAX_MAP, Path, Read, Result, Seek, SeekFrom, identity, open_input, verify_map,
@@ -11,6 +11,62 @@ use std::io::Write;
 /// Copy only the packaged application's GitHub publish settings, never the
 /// target-specific publish override that disables the external feed writer.
 pub(super) fn stage_config(app: &Path, version: &Version, manifest: &Path) -> Result<()> {
+    let yaml = github_yaml(version, manifest, false)?;
+    let mut output = File::create_new(app.join("resources").join("app-update.yml"))?;
+    output.write_all(yaml.as_bytes())?;
+    output.sync_all()?;
+    Ok(())
+}
+
+// The AppImage must be sealed before the optional stock DEB may select
+// DebUpdater. Never replace a staged YAML, or inherit a package-type marker.
+pub(super) fn stage_linux_config(
+    app: &Path,
+    version: &Version,
+    manifest: &Path,
+    deb: bool,
+) -> Result<()> {
+    let yaml = github_yaml(version, manifest, true)?;
+    let resources = app.join("resources");
+    if !app.symlink_metadata()?.is_dir() || !resources.symlink_metadata()?.is_dir() {
+        return Err("expected a private Linux staging directory".into());
+    }
+    let config = resources.join("app-update.yml");
+    let marker = resources.join("package-type");
+    if !deb {
+        match marker.symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return Err("unexpected package-type before AppImage packaging".into()),
+        }
+        let mut output = File::create_new(config)?;
+        output.write_all(yaml.as_bytes())?;
+        output.sync_all()?;
+        return Ok(());
+    }
+
+    let input = open_input(&config)?;
+    let before = identity(&input)?;
+    if !input.metadata()?.is_file() || input.metadata()?.len() != yaml.len() as u64 {
+        return Err("expected the staged Linux updater configuration".into());
+    }
+    let mut staged = Vec::new();
+    (&input)
+        .take(yaml.len() as u64 + 1)
+        .read_to_end(&mut staged)?;
+    if staged != yaml.as_bytes()
+        || before != identity(&input)?
+        || before != identity(&open_input(&config)?)?
+    {
+        return Err("Linux updater configuration changed before DEB packaging".into());
+    }
+    let mut output = File::create_new(marker)?;
+    output.write_all(b"deb")?;
+    output.sync_all()?;
+    Ok(())
+}
+
+fn github_yaml(version: &Version, manifest: &Path, linux: bool) -> Result<String> {
+    let platform = if linux { "Linux" } else { "Windows" };
     let input = open_input(manifest)?;
     let before = identity(&input)?;
     if !input.metadata()?.is_file() || input.metadata()?.len() > 1024 * 1024 {
@@ -21,22 +77,36 @@ pub(super) fn stage_config(app: &Path, version: &Version, manifest: &Path) -> Re
         || before != identity(&open_input(manifest)?)?
         || package["version"] != version.to_string()
     {
-        return Err("Windows package identity changed".into());
+        return Err(format!("{platform} package identity changed").into());
     }
     let name = package["name"]
         .as_str()
         .map(str::trim)
         .filter(|name| !name.is_empty())
-        .ok_or("package name is required for the Windows updater cache")?;
+        .ok_or_else(|| format!("package name is required for the {platform} updater cache"))?;
+    if linux
+        && ["linux", "appImage", "deb"]
+            .iter()
+            .any(|key| package["build"][*key].get("publish") != Some(&Value::Null))
+    {
+        return Err("the Linux builder must not generate updater configuration or feeds".into());
+    }
     let publish = &package["build"]["publish"];
     let provider = publish
         .get(0)
         .unwrap_or(publish)
         .as_object()
         .filter(|config| config.get("provider").and_then(Value::as_str) == Some("github"))
-        .ok_or("Windows automatic updates require a GitHub publish configuration")?;
+        .ok_or_else(|| {
+            format!("{platform} automatic updates require a GitHub publish configuration")
+        })?;
     let mut yaml = String::new();
-    let keys = ["provider", "owner", "repo", "releaseType"];
+    // The pinned Linux packager resolved owner and repo *before* provider.
+    let keys = if linux {
+        ["owner", "repo", "provider", "releaseType"]
+    } else {
+        ["provider", "owner", "repo", "releaseType"]
+    };
     for key in keys.into_iter().chain(
         provider
             .keys()
@@ -53,10 +123,7 @@ pub(super) fn stage_config(app: &Path, version: &Version, manifest: &Path) -> Re
     }
     let cache = Value::String(format!("{}-updater", name.to_lowercase()));
     yaml.push_str(&format!("updaterCacheDirName: {}\n", scalar(&cache)?));
-    let mut output = File::create_new(app.join("resources").join("app-update.yml"))?;
-    output.write_all(yaml.as_bytes())?;
-    output.sync_all()?;
-    Ok(())
+    Ok(yaml)
 }
 
 fn scalar(value: &Value) -> Result<String> {

@@ -813,7 +813,7 @@ async function case_electron_updater_config_unit() {
   assert.equal(fs.existsSync(helperPath), true,
     'Windows release packaging must provide a dedicated updater-config helper');
   
-  const { stageWindowsUpdaterConfig } = await import(pathToFileURL(helperPath));
+  const { stageLinuxUpdaterConfig, stageWindowsUpdaterConfig } = await import(pathToFileURL(helperPath));
   const { verifyWindowsUpdaterConfig } = await import('../electron/scripts/resolve-updater-feed.js');
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'electron', 'package.json'), 'utf8'));
   const expected = {
@@ -849,6 +849,63 @@ async function case_electron_updater_config_unit() {
       fs.writeFileSync(result, expectedBytes.replace('prerelease', 'draft'));
       assert.throws(() => verifyWindowsUpdaterConfig({ resources, manifest }), /configuration changed/);
     }
+
+    // electron-updater selects one singleton from process.resourcesPath.
+    // Give each installed layout a fresh process. Only Electron's version
+    // and packaged flag are supplied; never check, download or install.
+    const { execFileSync } = await import('node:child_process');
+    const inspectClient = (resources, client) => {
+      if (process.platform !== 'linux') return;
+      const result = execFileSync(process.execPath, ['--input-type=commonjs', '-e', `
+        process.resourcesPath = process.argv[1];
+        require.cache[require.resolve('electron')] = { exports: {
+          app: { isPackaged: true, getVersion: () => process.argv[2] }
+        } };
+        const { autoUpdater } = require('electron-updater');
+        autoUpdater.configOnDisk.value.then(config =>
+          console.log(JSON.stringify({ client: autoUpdater.constructor.name, config })));
+      `, resources, version], { cwd: path.join(root, 'electron'), encoding: 'utf8' });
+      assert.deepEqual(JSON.parse(result), { client, config: expected });
+    };
+    const linuxBytes = [
+      'owner: Kyne0328',
+      'repo: rel-ai-chatgpt-web-harness',
+      'provider: github',
+      'releaseType: prerelease',
+      'updaterCacheDirName: rel-ai-mcp-launcher-updater',
+      ''
+    ].join('\n');
+    for (const mode of ['unpacked', 'appimage-only', 'dual']) {
+      const appDirectory = path.join(temporaryRoot, mode, 'linux-unpacked');
+      const resources = path.join(appDirectory, 'resources');
+      const yaml = path.join(resources, 'app-update.yml');
+      const marker = path.join(resources, 'package-type');
+      const options = { appDirectory, targetDirectory, version, manifest };
+      fs.mkdirSync(resources, { recursive: true });
+      const verifyAppImage = await stageLinuxUpdaterConfig(options);
+      assert.equal(fs.readFileSync(yaml, 'utf8'), linuxBytes);
+      assert.equal(fs.existsSync(marker), false);
+      inspectClient(resources, 'AppImageUpdater');
+      verifyAppImage();
+      if (mode === 'dual') {
+        const verifyDeb = await stageLinuxUpdaterConfig({ ...options, deb: true });
+        assert.equal(fs.readFileSync(yaml, 'utf8'), linuxBytes);
+        assert.equal(fs.readFileSync(marker, 'utf8'), 'deb');
+        inspectClient(resources, 'DebUpdater');
+        verifyDeb();
+        assert.throws(verifyAppImage, /package-type/);
+        fs.writeFileSync(marker, 'rpm');
+        assert.throws(verifyDeb, /package-type/);
+      } else if (mode === 'unpacked') {
+        fs.writeFileSync(yaml, linuxBytes.replace('prerelease', 'draft'));
+        assert.throws(verifyAppImage, /configuration changed/);
+      } else {
+        fs.renameSync(yaml, yaml + '.previous');
+        fs.writeFileSync(yaml, linuxBytes);
+        assert.throws(verifyAppImage, /replaced/);
+      }
+    }
+    console.log('Linux updater identity verified: unpacked, AppImage only, AppImage before stock DEB.');
   } finally {
     fs.rmSync(temporaryRoot, { recursive: true, force: true });
   }

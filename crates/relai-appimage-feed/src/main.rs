@@ -1,5 +1,5 @@
 //! Build the platform updater feed from the final, immutable staging artifacts.
-//! Also stage Windows client configuration before packaging, without network access.
+//! Also stage client configuration before packaging, without network access.
 mod manifests;
 mod nsis;
 mod sbom;
@@ -295,6 +295,16 @@ fn main() -> Result<()> {
             println!("RELAI_WINDOWS_UPDATER_CONFIG=rust version={version}");
             return Ok(());
         }
+        [app, version, flag, manifest]
+            if flag == "--linux-config" || flag == "--linux-deb-config" =>
+        {
+            let version = Version::parse(version.to_str().ok_or("invalid release version")?)?;
+            let deb = flag == "--linux-deb-config";
+            nsis::stage_linux_config(Path::new(app), &version, Path::new(manifest), deb)?;
+            let client = if deb { "DebUpdater" } else { "AppImageUpdater" };
+            println!("RELAI_LINUX_UPDATER_CONFIG=rust version={version} client={client}");
+            return Ok(());
+        }
         [_, _] => Target::Linux { include_deb: false },
         [_, _, flag] if flag == "--include-deb" => Target::Linux { include_deb: true },
         [_, _, flag] if flag == "--windows-nsis" => Target::WindowsNsis,
@@ -302,7 +312,7 @@ fn main() -> Result<()> {
         [_, _, flag] if flag == "--release-manifests" => Target::ReleaseManifests,
         _ => {
             return Err(
-                "usage: relai-appimage-feed --shipped-sbom | DIRECTORY VERSION [--include-deb|--windows-nsis|--macos-dmg|--release-manifests|--windows-config MANIFEST]"
+                "usage: relai-appimage-feed --shipped-sbom | DIRECTORY VERSION [--include-deb|--windows-nsis|--macos-dmg|--release-manifests|--windows-config MANIFEST|--linux-config MANIFEST|--linux-deb-config MANIFEST]"
                     .into(),
             );
         }

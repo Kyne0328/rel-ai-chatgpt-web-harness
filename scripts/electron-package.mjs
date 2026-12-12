@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { assertSafeControllerOperation } from './active-controller-guard.mjs';
 import { electronPlatformSpec, normalizeElectronArch, normalizeElectronPlatform } from './electron-platform.mjs';
 import { invalidateDerivedReleaseEvidence, releaseArtifactNames } from './release-artifacts.mjs';
-import { stageWindowsUpdaterConfig } from './electron-updater-config.mjs';
+import { stageLinuxUpdaterConfig, stageWindowsUpdaterConfig } from './electron-updater-config.mjs';
 import { verifyLinuxFeedConsumer, verifyWindowsFeedConsumer } from './verify-updater-artifacts.mjs';
 import { buildRuntimeWasm } from './build-runtime-wasm.mjs';
 import { buildDesktopBackend, verifyDesktopBackend } from './build-desktop-backend.mjs';
@@ -89,12 +89,16 @@ if (mode === 'unpacked') {
     ...options.builderArgs
   ], { cwd: electronRoot, env: platformEnvironment });
   try {
-    if (platformSpec.platform === 'win32') {
+    if (platformSpec.platform === 'win32' || platformSpec.platform === 'linux') {
       const unpackedDirectory = path.join(target, platformSpec.unpackedDirectory);
-      const targetDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'rel-ai-mcp-win-feed-'));
+      const targetDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'rel-ai-mcp-updater-'));
       try {
-        stageWindowsUpdaterConfig({ appDirectory: unpackedDirectory, targetDirectory, version: readVersion() });
-        await assertWindowsUpdaterConfig(unpackedDirectory);
+        if (platformSpec.platform === 'win32') {
+          stageWindowsUpdaterConfig({ appDirectory: unpackedDirectory, targetDirectory, version: readVersion() });
+          await assertWindowsUpdaterConfig(unpackedDirectory);
+        } else {
+          await stageLinuxUpdaterConfig({ appDirectory: unpackedDirectory, targetDirectory, version: readVersion(), manifest: electronManifest });
+        }
       } finally {
         removeDirectory(targetDirectory);
       }
@@ -246,29 +250,38 @@ async function packageLinuxRelease(electronBuilder, builderArgs, spec) {
     console.log(`[electron-package] Shared Linux unpacked application prepared in ${formatDuration(Date.now() - stagingStartedAt)}.`);
 
     const artifactStartedAt = Date.now();
-    const archiveTargets = options.appImageOnly ? ['AppImage'] : ['AppImage', 'deb'];
-    runNode('Linux artifact packaging', electronBuilder, [
-      spec.builderFlag, ...archiveTargets,
-      ...architectureArgs(spec),
-      '--prepackaged', prepackaged,
-      `--config.directories.output=${artifactOutput}`,
-      '--publish', 'never',
-      ...builderArgs
-    ], { cwd: electronRoot, env: environment });
-    console.log(`[electron-package] ${archiveTargets.join(' and ')} completed in ${formatDuration(Date.now() - artifactStartedAt)}.`);
-
     const version = readVersion();
     const canonical = releaseArtifactNames(version);
+    const targetDirectory = path.join(stagingRoot, '.artifact-targets', 'feed-target');
+    // Seal the AppImage before adding the DEB-only package-type marker to
+    // the shared prepackaged tree. Never build these two targets concurrently.
+    const archiveTargets = options.appImageOnly ? ['AppImage'] : ['AppImage', 'deb'];
+    for (const archiveTarget of archiveTargets) {
+      const verifyConfig = await stageLinuxUpdaterConfig({
+        appDirectory: prepackaged, targetDirectory, version, manifest: electronManifest, deb: archiveTarget === 'deb'
+      });
+      runNode('Linux artifact packaging', electronBuilder, [
+        spec.builderFlag, archiveTarget, ...architectureArgs(spec),
+        '--prepackaged', prepackaged,
+        `--config.directories.output=${artifactOutput}`,
+        '--publish', 'never',
+        ...builderArgs
+      ], { cwd: electronRoot, env: environment });
+      verifyConfig();
+      if (!fs.lstatSync(path.join(artifactOutput, canonical.linuxAppImage)).isFile()) throw new Error('Missing sealed AppImage.');
+    }
+    console.log(`[electron-package] ${archiveTargets.join(' and ')} completed in ${formatDuration(Date.now() - artifactStartedAt)}.`);
+
     const requiredArtifacts = linuxArtifactNames(canonical);
     if (options.appImageOnly && fs.readdirSync(artifactOutput).some(isDebArtifact)) {
       throw new Error('The AppImage-only release unexpectedly built a DEB.');
     }
-    // The target-specific publish:null settings disable builder feed generation,
-    // not its in-package GitHub configuration or the embedded AppImage map.
+    // Rust owns both updater configuration and feeds. The archive builder
+    // still embeds the AppImage differential map.
     runExecutable('Rust Linux updater feed', 'cargo', [
       '+1.95.0', 'run', '--release', '--locked', '--offline',
       '--manifest-path', path.join(root, 'crates', 'relai-appimage-feed', 'Cargo.toml'),
-      '--target-dir', path.join(stagingRoot, '.artifact-targets', 'feed-target'),
+      '--target-dir', targetDirectory,
       '--', artifactOutput, version, ...(options.appImageOnly ? [] : ['--include-deb'])
     ]);
     await verifyLinuxFeedConsumer({

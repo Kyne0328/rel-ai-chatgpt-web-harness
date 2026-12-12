@@ -289,8 +289,8 @@ function verifyPackageContracts() {
   assert.match(generatedCheck, /verifyDashboardGeneratedState/, 'generated-asset verification must use the platform-independent source and output integrity manifest');
   assert.match(generatedCheck, /verifyGenerator\('generate-windows-process-job-native\.mjs'/, 'the generated gate must verify native artifacts without regeneration');
   const packageSource = fs.readFileSync(path.join(tmp, 'scripts', 'electron-package.mjs'), 'utf8');
-  assert.match(packageSource, /const archiveTargets = options\.appImageOnly \? \['AppImage'\] : \['AppImage', 'deb'\];[\s\S]*spec\.builderFlag, \.\.\.archiveTargets/,
-    'the transitional release must not ask electron-builder to build a DEB');
+  assert.match(packageSource, /const archiveTargets = options\.appImageOnly \? \['AppImage'\] : \['AppImage', 'deb'\];\s*for \(const archiveTarget of archiveTargets\) \{[\s\S]*?await stageLinuxUpdaterConfig\([\s\S]*?deb: archiveTarget === 'deb'[\s\S]*?runNode\('Linux artifact packaging'[\s\S]*?spec\.builderFlag, archiveTarget,[\s\S]*?verifyConfig\(\);/,
+    'only the stock dual build may select DebUpdater, after the synchronous AppImage packaging step');
   assert.match(packageSource, /appImageOnly && fs\.readdirSync\(artifactOutput\)\.some\(isDebArtifact\)/,
     'the wrapper must fail closed on an accidental Electron DEB output');
   const nativeGuard = packageSource.indexOf("runNode('Windows process-controller integrity'");
@@ -326,6 +326,8 @@ function verifyPackageContracts() {
   assert.match(updateStatusHelper, /Elapsed:/, 'the detached update-status UI must show elapsed time for long updates');
   assert.match(updateStatusHelper, /RelAiMcpUpdateStatus/, 'the detached update-status UI must enforce one visible helper window at a time');
   assert.deepEqual(electronPackage.build.linux.target, ['AppImage', 'deb']);
+  assert.equal(electronPackage.build.linux.publish, null, 'only Rust may create the Linux client updater identity');
+  assert.match(packageSource, /await stageLinuxUpdaterConfig\(\{ appDirectory: unpackedDirectory/);
   assert.equal(electronPackage.build.appImage.publish, null, 'only Rust may create the Linux updater feed');
   assert.equal(electronPackage.build.deb.publish, null, 'the stock test DEB must not produce a second feed');
   assert.equal(electronPackage.build.publish[0].provider, 'github', 'the existing installed updater must retain GitHub');
