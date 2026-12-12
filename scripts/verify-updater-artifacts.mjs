@@ -62,26 +62,12 @@ function verifyPlatformUpdaterArtifacts(options) {
 // Use the packaged client's locked parser, GitHub resolver and AppImage selection
 // before promotion. No update check, download, install or network executor.
 export async function verifyLinuxFeedConsumer({ directory, resources, version, includeDeb, publish }) {
-  const { parseUpdateInfo, findFile } = await import('../electron/node_modules/electron-updater/out/providers/Provider.js');
-  const { GitHubProvider } = await import('../electron/node_modules/electron-updater/out/providers/GitHubProvider.js');
+  const { resolveLinuxFeed } = await import('../electron/scripts/resolve-updater-feed.js');
   const names = releaseArtifactNames(version);
-  const config = parseUpdateInfo(fs.readFileSync(path.join(resources, 'app-update.yml'), 'utf8'), 'app-update.yml');
-  if (config.provider !== 'github' || config.owner !== publish.owner || config.repo !== publish.repo
-      || config.releaseType !== publish.releaseType) {
-    throw new Error('Packaged Linux GitHub updater configuration changed.');
-  }
-  const provider = new GitHubProvider(config, {}, { platform: 'linux' });
-  const metadata = provider.channel + '.yml';
-  if (metadata !== names.linuxMetadata) throw new Error('Unexpected Linux updater channel.');
-  const info = parseUpdateInfo(fs.readFileSync(path.join(directory, metadata), 'utf8'), metadata);
   const expected = includeDeb ? [names.linuxAppImage, names.linuxDeb] : [names.linuxAppImage];
-  if (info.version !== version || info.path !== expected[0] || info.files?.length !== expected.length
-      || info.sha512 !== info.files[0].sha512 || new Date(info.releaseDate).toISOString() !== info.releaseDate) {
-    throw new Error('Malformed Linux updater feed or legacy fields.');
-  }
-  const files = provider.resolveFiles({ ...info, tag: version });
-  const selected = findFile(files, 'AppImage', ['rpm', 'deb', 'pacman']);
-  if (selected !== files[0]) throw new Error('Linux updater did not select the AppImage.');
+  const { files, selected } = resolveLinuxFeed({
+    directory, resources, version, metadataName: names.linuxMetadata, expected, publish
+  });
   const base = 'https://github.com/' + publish.owner + '/' + publish.repo + '/releases/download/' + version + '/';
   for (const [index, name] of expected.entries()) {
     const file = path.join(directory, name);
