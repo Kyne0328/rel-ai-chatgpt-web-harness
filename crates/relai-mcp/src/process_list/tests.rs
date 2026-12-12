@@ -1,0 +1,332 @@
+use super::*;
+use sha2::{Digest, Sha256};
+use std::io::Cursor;
+
+const PRINCIPAL: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+const REQUEST: &str = "3a619d13-b329-445e-874b-2562caffb551";
+fn parsed(mut args: Value, connector: bool) -> Result<List, &'static str> {
+    args["action"] = json!("list");
+    List::parse(
+        args.as_object().unwrap(),
+        PRINCIPAL,
+        BTreeSet::from(["team".to_owned(), "other".to_owned()]),
+        connector,
+    )
+}
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+}
+fn roster(rows: Vec<Fact>) -> Roster {
+    let t = now();
+    Roster {
+        header: Header {
+            version: VERSION,
+            request_id: REQUEST.into(),
+            principal: PRINCIPAL.into(),
+            work_id: String::new(),
+            work_workspace: String::new(),
+            count: rows.len() as u32,
+            revision: 7,
+            observed_ms: t,
+            expires_ms: t + 3000,
+        },
+        rows,
+    }
+}
+fn fact(i: usize) -> Value {
+    json!({
+        "principalKey":PRINCIPAL,"workspaceId":"team","workspacePath":"/unused/team",
+        "processId":format!("proc_{i:024}"),"workSessionId":"prior","status":"orphaned","pid":null,
+        "startedAt":"2026-12-11T00:02:00.005Z","startedMs":1796947320005_i64,"endedAt":"",
+        "exitCode":null,"signal":"unobserved_restart","error":"","label":"restored café","kind":"service",
+        "purpose":"fixture","commandSummary":"redacted display","cwd":".","lifecycle":"task",
+        "metadataRevision":"observed","terminationConfirmed":null,"rootExitConfirmed":true,
+        "terminationError":"","windowsControllerUnavailable":false,"windowsRecovery":"","recoveryArchivedAt":"",
+        "executionRunning":false,"stdoutBytes":3,"stderrBytes":0,"stdoutDroppedBytes":0,"stderrDroppedBytes":0,
+        "stdoutStartOffset":0,"stderrStartOffset":0,"environmentKeys":["LANG"],"pty":false,"columns":80,"rows":24
+    })
+}
+fn row(i: usize) -> Fact {
+    serde_json::from_value(fact(i)).unwrap()
+}
+fn lines(n: u32) -> Vec<Value> {
+    let t = now();
+    let mut frames = vec![
+        json!({"version":VERSION,"requestId":REQUEST,"principal":PRINCIPAL,"workId":"",
+        "workWorkspace":"","count":n,"revision":12,"observedMs":t,"expiresMs":t+3000}),
+    ];
+    frames.extend((0..n).map(|i| fact(i as usize)));
+    frames.push(json!({"version":VERSION,"requestId":REQUEST,"count":n,"principal":PRINCIPAL,"revision":12,"observedMs":t}));
+    frames
+}
+fn read(rows: &[Value]) -> Result<Roster, &'static str> {
+    let data = rows.iter().map(|r| format!("{r}\n")).collect::<String>();
+    read_roster(&mut Cursor::new(data), REQUEST)
+}
+
+#[test]
+fn observed_empty_is_distinct_from_stale_foreign_or_incomplete() {
+    assert_eq!(read(&lines(0)).unwrap().rows.len(), 0);
+    assert_eq!(read(&lines(2)).unwrap().rows.len(), 2);
+    let mut f = lines(2);
+    assert!(read(&f[..3]).is_err());
+    f.push(json!({}));
+    assert!(read(&f).is_err());
+    let mut f = lines(2);
+    f[2] = f[1].clone();
+    assert!(read(&f).is_err());
+    for (key, invalid) in [
+        ("requestId", json!("different")),
+        ("principal", json!("other")),
+        ("count", json!(2)),
+        ("revision", json!(13)),
+        ("observedMs", json!(1)),
+    ] {
+        let mut f = lines(1);
+        f[2][key] = invalid;
+        assert!(read(&f).is_err(), "footer {key}");
+    }
+    let mut f = lines(1);
+    f[0]["expiresMs"] = json!(0);
+    assert!(read(&f).is_err());
+    let mut f = lines(1);
+    f[0]["observedMs"] = json!(1);
+    assert!(read(&f).is_err());
+    let mut f = lines(1);
+    f[1]["command"] = json!("not an observation");
+    assert!(read(&f).is_err());
+    let mut f = lines(1);
+    f[1]["stdoutPath"] = json!("/no");
+    assert!(read(&f).is_err());
+}
+
+#[test]
+fn authorized_scope_precedes_status_order_and_cap_and_never_reads_another_owners_rows() {
+    let mut foreign = row(1);
+    foreign.principal_key = "different".into();
+    let mut unowned = row(2);
+    unowned.principal_key.clear();
+    let mut outside = row(3);
+    outside.workspace_id = "other".into();
+    let mut stopped = row(4);
+    stopped.status = "stopped".into();
+    let mut newest = row(7);
+    newest.started_ms = Some(newest.started_ms.unwrap() + 1);
+    let body = parsed(json!({"workspace":"team","limit":2.9}), true)
+        .unwrap()
+        .call(roster(vec![
+            foreign,
+            unowned,
+            outside,
+            stopped,
+            row(5),
+            row(6),
+            newest,
+        ]))
+        .unwrap();
+    assert_eq!(body["count"], 2);
+    for (index, id) in [7, 5].into_iter().enumerate() {
+        let item = &body["processes"][index];
+        assert_eq!(item["processId"], fact(id)["processId"]);
+        assert_eq!(item["ok"], false);
+        assert_eq!(item["stdoutBytes"], 3);
+        for name in [
+            "principalKey",
+            "workspacePath",
+            "commandSummary",
+            "environmentKeys",
+            "workspaceId",
+            "pid",
+            "stderrBytes",
+        ] {
+            assert!(item.get(name).is_none(), "{name}");
+        }
+        assert_eq!(item.get("exitCode"), Some(&Value::Null));
+        assert_eq!(item.get("terminationConfirmed"), Some(&Value::Null));
+    }
+}
+
+#[test]
+fn direct_stdio_and_work_inference_preserve_terminal_and_session_rules() {
+    let mut record = row(4);
+    record.status = "stopped".into();
+    record.principal_key.clear();
+    let full = parsed(json!({"status":"stopped"}), false)
+        .unwrap()
+        .call(roster(vec![record, row(2)]))
+        .unwrap();
+    assert_eq!(full["count"], 1);
+    let entry = &full["processes"][0];
+    assert_eq!(entry["environmentKeys"], json!(["LANG"]));
+    assert_eq!(entry["workSessionId"], "prior");
+    assert_eq!(entry["commandSummary"], "redacted display");
+    for (args, expected) in [
+        (json!({"activeOnly":false}), 0),
+        (json!({"includeTerminal":true}), 1),
+        (json!({"status":"stopped"}), 1),
+    ] {
+        let mut data = roster(vec![row(1)]);
+        data.rows[0].status = "stopped".into();
+        data.header.work_id = "active-or-terminal".into();
+        data.header.work_workspace = "team".into();
+        let mut args = args;
+        args["work_id"] = json!("active-or-terminal");
+        let body = parsed(args, true).unwrap().call(data).unwrap();
+        assert_eq!(body["count"], expected);
+    }
+    let mut wrong = roster(vec![row(2)]);
+    wrong.header.work_id = "id".into();
+    wrong.header.work_workspace = "other".into();
+    assert_eq!(
+        parsed(json!({"workspace":"team","work_id":"id"}), true)
+            .unwrap()
+            .call(wrong),
+        Err("PROCESS_WORKSPACE_MISMATCH")
+    );
+    let mut foreign = roster(vec![row(3)]);
+    foreign.header.principal = "other".into();
+    assert_eq!(
+        parsed(json!({}), false).unwrap().call(foreign),
+        Err("AUTHORIZATION_DENIED")
+    );
+}
+#[test]
+fn rejects_forged_observations_and_unknown_arguments() {
+    assert!(parsed(json!({}), true).is_err());
+    for args in [
+        json!({"workspace":"not-configured"}),
+        json!({"status":"other"}),
+        json!({"work_id":"id","independent":true}),
+        json!({"limit":0}),
+        json!({"limit":501}),
+        json!({"cursor":"x"}),
+        json!({"includeTail":true}),
+        json!({"processRoster":[]}),
+        json!({"principal":PRINCIPAL}),
+        json!({"terminalOnly":true}),
+        json!({"rows":[]}),
+    ] {
+        assert!(parsed(args, false).is_err());
+    }
+}
+
+#[test]
+fn complete_observation_wins_after_legacy_helper_and_page_bounds() {
+    let mut rows = (0..5010).map(row).collect::<Vec<_>>();
+    rows[5009].started_ms = Some(1796947320006);
+    let body = parsed(json!({"workspace":"team","limit":2}), false)
+        .unwrap()
+        .call(roster(rows))
+        .unwrap();
+    assert_eq!(body["processes"][0]["processId"], fact(5009)["processId"]);
+    assert_eq!(body["processes"][1]["processId"], fact(0)["processId"]);
+}
+
+#[test]
+fn non_transitive_timestamp_order_matches_the_pinned_runtime() {
+    // Differential vectors from Node 26.8.2: Uint32 positions sorted by
+    // (keys[b] - keys[a]), with an unknown timestamp represented as NaN.
+    for (n, digest) in [
+        (
+            4,
+            "9e97865f268fbcc4190687a97d459d7ac09dfaded381b251528e2041ffe51739",
+        ),
+        (
+            63,
+            "7e2ed9b30d5aaadb175b2c65417e47365b7947788c9cd6a80206f4ae784570b1",
+        ),
+        (
+            64,
+            "6da4f0793f22dcfe9727265f350ece6f50922769755a177a4ac574f4ae400e5e",
+        ),
+        (
+            129,
+            "8a17765ab04a0f6527ac1d1cfb4bb046a2ad412a0d0575c53135c49fb20924cd",
+        ),
+        (
+            373,
+            "b27f80d812d13fa04cfed967419926ba38266c1d8d292f3cd06a3b0ab305e0c8",
+        ),
+        (
+            1100,
+            "e2e9823c8f29e91e8a6df5152a3d3a99919f1f3b7b43cb4eac004fd01aaeab80",
+        ),
+        (
+            5010,
+            "743aa211532b6194d5c186ce81e5f71237711b6e77bc0e6b4b25785d1719797c",
+        ),
+    ] {
+        let keys = (0_i64..n)
+            .map(|i| (i % 29 != 1 && i % 139 != 110).then_some((i * 73 + i * i * 47 + 31) % 3859))
+            .collect::<Vec<_>>();
+        let order = historical_order::ordered(&keys);
+        let bytes = order
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect::<Vec<_>>();
+        assert_eq!(format!("{:x}", Sha256::digest(bytes)), digest, "range {n}");
+    }
+}
+
+#[test]
+fn only_running_list_can_consume_one_private_observation_and_emit_a_trace() {
+    use crate::installed_action_protocol::{InstalledTransport, serve_installed_action};
+    for admitted in [false, true] {
+        let mut frames = vec![
+            json!({"version":VERSION,"requestId":REQUEST,"principalFingerprint":PRINCIPAL,
+                "traceDispatch":true,"request":{"method":"tools/call","tool":"relai_process",
+                    "arguments":{"action":"list","workspace":"team"}}}),
+            json!({"version":VERSION,"requestId":REQUEST,"runAdmitted":admitted}),
+        ];
+        frames.extend(lines(1));
+        let data = frames
+            .into_iter()
+            .map(|r| format!("{r}\n"))
+            .collect::<String>();
+        let mut out = vec![];
+        serve_installed_action(
+            &mut Cursor::new(data),
+            &mut out,
+            InstalledTransport::AuthenticatedHttp,
+            |_, _, _| {
+                InstalledAction::Ready(InstalledPreparedAction {
+                    scope: InstalledPreparedScope {
+                        workspace_alias: "team".into(),
+                        work_phase: WorkPhase::Host,
+                        work_id: None,
+                        clear_revision: None,
+                    },
+                    execute: Box::new(|_, channel| {
+                        assert!(channel.process_roster().is_err());
+                        channel.started()?;
+                        let roster = channel.process_roster()?;
+                        assert!(channel.process_roster().is_err());
+                        parsed(json!({"workspace":"team"}), true)?.call(roster)
+                    }),
+                })
+            },
+        )
+        .unwrap();
+        let replies = String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(|s| serde_json::from_str::<Value>(s).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(replies[0]["ready"]["workPhase"], "host");
+        if admitted {
+            assert_eq!(replies.len(), 4);
+            assert_eq!(replies[1]["running"], true);
+            assert_eq!(
+                replies[2]["dispatchReceipt"],
+                json!({"method":"tools/call","routedBinding":"relai_process:list","transport":"streamable-http"})
+            );
+            assert_eq!(replies[3]["value"]["count"], 1);
+        } else {
+            assert_eq!(replies.len(), 2);
+            assert_eq!(replies[1]["ok"], false);
+        }
+    }
+}

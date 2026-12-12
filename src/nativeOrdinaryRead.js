@@ -5,7 +5,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash } from 'node:crypto';
+import { legacyProcessList } from './bridge/legacyProcessList.js';
 import { classifySensitivePath, collectOptionsFromWorkspace } from './safety.js';
 import { clampNumber } from './bridge/limits.js';
 import { matchConfiguredReadSource } from './workspaceSources.js';
@@ -50,11 +51,8 @@ const MAX_MANIFEST = 4096;
 const MAX_REPLAY_BYTES = 120 * 1024;
 const MAX_REPLAY_METADATA = 1024;
 const MAX_HEALTH_BODY = 20 * 1024;
-const MAX_PROCESS_ROWS = 512;
 const MAX_WORK_SUMMARY_BYTES = 64 * 1024;
 const WORK_SUMMARY_KEYS = new Set(['goal', 'summary', 'changes', 'plan', 'validation', 'hostContextSummary', 'current', 'recentEvidence', 'status']);
-const PROCESS_PHASES = new Set(['starting', 'running', 'stopping', 'orphaned', 'exited', 'stopped', 'failed']);
-const PROCESS_ACTIVE_PHASES = new Set(['starting', 'running', 'stopping', 'orphaned']);
 const MAX_ACTIVE = 4;
 const MAX_MS = 3000;
 // Node does not expose O_PATH. This branch is Linux x64 only.
@@ -1067,60 +1065,14 @@ async function projectNativeHttpHealth(bodyBytes, config, context) {
   return response.receipt;
 }
 
-// The process owner admits and captures the snapshot before calling this.
-// Per-request scope keys correlate that snapshot; they are not credentials.
-function nativeProcessListAvailable(config, context) {
-  return nativeReplayAvailable(config, context);
-}
-
-async function projectNativeProcessList(rows, { status, limit }, config, context) {
-  const unavailable = () => Error('Native process list unavailable.');
-  const observedMs = Date.now();
-  const requestedDeadline = Number(context?.deadlineAtMs) || 0;
-  const expiresMs = Math.min(observedMs + MAX_MS, requestedDeadline > 0 ? requestedDeadline : Infinity);
-  const goodTime = value => Number.isSafeInteger(value) && value >= 0 && value <= observedMs;
-  const phase = status || null;
-  if (!nativeProcessListAvailable(config, context) || active >= MAX_ACTIVE || expiresMs <= observedMs
-    || !Number.isSafeInteger(limit) || limit < 1 || limit > 500
-    || (phase !== null && !PROCESS_ACTIVE_PHASES.has(phase))
-    || !Array.isArray(rows) || rows.length > MAX_PROCESS_ROWS
-    || rows.some(row => !exactFields(row, ['phase', 'startedMs', 'endedMs'])
-      || !PROCESS_PHASES.has(row.phase) || !goodTime(row.startedMs)
-      || (row.endedMs !== null && (!goodTime(row.endedMs) || row.endedMs < row.startedMs
-        || PROCESS_ACTIVE_PHASES.has(row.phase))))) throw unavailable();
-  const scope = { ownerKey: randomBytes(32).toString('hex'), workspaceKey: randomBytes(32).toString('hex') };
-  let helper, response;
-  active++;
-  try {
-    assertLive(context);
-    helper = await verifyPackagedHelper(config);
-    const nowMs = Date.now();
-    if (nowMs < observedMs || nowMs >= expiresMs) throw unavailable();
-    const body = Buffer.from(JSON.stringify({
-      admittedScope: scope, nowMs,
-      selection: { phase, includeTerminal:false, terminalOnly:false, limit },
-      observation: { state:'observed', scope, observedMs, expiresMs, rows }
-    }));
-    if (body.length === 0 || body.length > MAX_REPLAY_BYTES) throw unavailable();
-    response = await runHelper(helper, null, { version: VERSION, mode:'processList', bodyBytes:body.length },
-      context.signal, expiresMs, body);
-    assertLive(context);
-    const finishedMs = Date.now();
-    if (finishedMs < observedMs || finishedMs >= expiresMs) throw unavailable();
-  } catch {
-    throw unavailable();
-  } finally {
-    if (helper) await Promise.allSettled([helper.close()]);
-    active--;
-  }
-  const receipt = response?.receipt;
-  if (!exactFields(response, ['version', 'mode', 'receipt']) || response.version !== VERSION
-    || response.mode !== 'processList' || !exactFields(receipt, ['state', 'observedMs', 'count', 'positions'])
-    || receipt.state !== 'observed' || receipt.observedMs !== observedMs || !Array.isArray(receipt.positions)
-    || receipt.count !== receipt.positions.length || receipt.count > limit
-    || new Set(receipt.positions).size !== receipt.count
-    || receipt.positions.some(position => !Number.isSafeInteger(position) || position < 0 || position >= rows.length)) throw unavailable();
-  return receipt.positions;
+// Keep the shared launcher's internal authority out of module exports.
+// Only the unselected compatibility module contains a Process List effect.
+function listLegacyProcesses(config, args, context, manager) {
+  return legacyProcessList(config, args, context, manager, {
+    available: nativeReplayAvailable, capacity: () => active < MAX_ACTIVE,
+    enter: () => { active++; }, leave: () => { active--; },
+    MAX_MS, MAX_REPLAY_BYTES, VERSION, exactFields, assertLive, verifyPackagedHelper, runHelper
+  });
 }
 
 // Work authorization, storage recovery and continuity stay in the host.
@@ -1154,6 +1106,6 @@ async function projectNativeWorkSummary(dtoBytes, config, context) {
   return compact;
 }
 
-export { mountIdentity, nativeHttpHealthAvailable, nativeProcessListAvailable, nativeReplayAvailable,
-  nativeWorkSummaryAvailable, projectNativeHttpHealth, projectNativeProcessList, projectNativeReplay,
+export { mountIdentity, nativeHttpHealthAvailable, listLegacyProcesses, nativeReplayAvailable,
+  nativeWorkSummaryAvailable, projectNativeHttpHealth, projectNativeReplay,
   projectNativeWorkSummary, readAdmittedNativeArtifact, readAdmittedNativeDirectory, readAdmittedNativeOrdinaryFiles, readAdmittedNativeProjectSkill, readAdmittedNativeRetainedOutput, withPinnedRetainedSource, sameDirectory, sameFile };

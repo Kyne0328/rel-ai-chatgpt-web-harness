@@ -264,7 +264,7 @@ def withheld_deb_owner(node_pid, owner):
 
 
 def require_withheld_reply(reply, kind):
-    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "process-list"), "Unknown withheld proof shape.")
     if kind == "resource":
         require("result" not in reply and reply.get("error", {}).get("message") == NATIVE_UNAVAILABLE,
                 "Withheld artifact redemption did not fail at the canonical owner.")
@@ -274,6 +274,9 @@ def require_withheld_reply(reply, kind):
     require("error" not in reply and result.get("isError") is True and value.get("ok") is False
             and all(item.get("type") == "text" for item in result.get("content", [])),
             "Withheld Read returned a successful body or resource.")
+    if kind == "process-list":
+        require("processes" not in value and "count" not in value,
+                "Withheld Process List returned manager data.")
     if kind == "snapshot":
         require(not any(key in value for key in ("root", "files", "fileCount", "skipped", "manifests",
                                                   "manifestContents", "skills", "projectInstructions"))
@@ -361,6 +364,7 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_EXEC_DISPATCH=": ("relai_exec:default", 1),
     b"RELAI_DEB_SNAPSHOT_DISPATCH=": ("relai_snapshot:default", 10),
     b"RELAI_DEB_SEARCH_DISPATCH=": ("relai_search:text", 10),
+    b"RELAI_DEB_PROCESS_LIST_DISPATCH=": ("relai_process:list", 10),
 }
 # Register every additional successful request at its fixed position. A
 # missing action, extra dispatch or reused process must fail the entire proof.
@@ -372,6 +376,8 @@ ADDITIONAL_ACTION_PROBES = {
     51: "relai_search:text",
     52: "relai_search:text",
     53: "relai_search:text",
+    70: "relai_process:list",
+    71: "relai_process:list",
 }
 READ_TRACE = re.compile(
     rb"([1-9][0-9]{0,9}) (tools/call|resources/read) "
@@ -416,6 +422,7 @@ def verify_read_dispatches(observations, frames, *, withheld):
     require(all((number == 26 and binding == "relai_exec:default")
                 or (40 <= number < 50 and binding == "relai_snapshot:default")
                 or (50 <= number < 60 and binding == "relai_search:text")
+                or (70 <= number < 80 and binding == "relai_process:list")
                 for number, binding in actions.items()), "Invalid installed action probe assignments.")
     scheduled = [13, *([26] if 26 in actions else []), *probes[1:], *sorted(set(actions) - {26})]
     require([row[0] for row in observations] == scheduled
@@ -941,6 +948,7 @@ def prove_selected_deb_read(node_pid, token, project, owner):
             call(42, "tools/call", tool("relai_snapshot", {"work_id": work, "includeFiles": True}),
                  refusal="snapshot")
             call(59, "tools/call", tool("relai_search", search_args), refusal="search")
+            call(72, "tools/call", tool("relai_process", {"action": "list"}), refusal="process-list")
             require(digest(search_file) == search_sha, "Withheld canonical owner changed the Search fixture.")
             prove_local_service_access(token)
             after = compact_work_proof(call(22, "tools/call", status_args), work)
@@ -999,6 +1007,16 @@ def prove_selected_deb_read(node_pid, token, project, owner):
     prove_selected_deb_search(call, tool, fresh, search_file, search_sha, search_args)
     if WITHHELD_OBSERVER_ORIGIN is not None:
         print("RELAI_INSTALLED_DEB_SEARCH_OWNER_LOSS=same-app authenticated denied restored", flush=True)
+    for number, scope in ((70, {"workspace": PROJECT_ALIAS}), (71, {"work_id": fresh})):
+        body = call(number, "tools/call", {"name": "relai_process", "arguments": {
+            **scope, "action": "list", "includeTerminal": True, "limit": 2
+        }}, canonical=True)["structuredContent"]
+        require(body.get("ok") is True and type(body.get("count")) is int and body["count"] == 0
+                and body.get("processes", []) == []
+                and not any(key in body for key in ("rows", "principal", "revision", "observedMs")),
+                "Process List did not preserve empty, authorized manager scope.")
+    if WITHHELD_OBSERVER_ORIGIN is not None:
+        print("RELAI_INSTALLED_DEB_PROCESS_LIST_OWNER_LOSS=same-app authenticated denied restored", flush=True)
     return observations
 
 

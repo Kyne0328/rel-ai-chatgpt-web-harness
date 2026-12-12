@@ -16,10 +16,11 @@ import { makeProcessEnvironment } from './processEnvironment.js';
 import { extensionCommandPathEntries } from './extensions/paths.js';
 import { createHttpPrincipal, principalFingerprint } from './mcp/principal.ts';
 import { getStateDir } from './statePaths.js';
-import { nativeProcessListAvailable, projectNativeProcessList } from './nativeOrdinaryRead.js';
+import { listLegacyProcesses } from './nativeOrdinaryRead.js';
+import { INSTALLED_PROCESS_LIST_OWNER } from './mcp/installedProcessListOwnership.js';
 import { projectProcessPositions } from './bridge/processListProjection.js';
 import { currentMutationBootIdentity } from './mutationBootIdentity.js';
-import { readTaskHistorySession } from './taskHistoryStore.ts';
+import { readTaskHistorySession, readTaskHistorySessionRecord } from './taskHistoryStore.ts';
 import { runSpan, addSpanEvent, traceContextEnvironment } from './telemetry.ts';
 import { measurePerformancePhase, measurePerformancePhaseSync } from './performanceObservability.ts';
 import type { TelemetryConfig } from './telemetry.types.ts';
@@ -1326,69 +1327,85 @@ function buildProcessList(records: ManagedProcessRecord[], args: ManagedProcessA
   return createManagedProcessList(items);
 }
 
-// Bound the complete admitted snapshot, never take a host-side first page.
-const NATIVE_PROCESS_LIST_MAX_ROWS = 512;
-const NATIVE_PROCESS_LIST_OPTIONS = new Set(['workspace', 'status', 'limit', 'activeOnly']);
-
-function nativeProcessListOptions(config: ManagedProcessConfig, args: ManagedProcessArgs, context: ManagedProcessContext) {
-  // Work-derived workspaces, dashboard internals, terminal views and log
-  // tails select through the in-process projector instead of crossing
-  // the detached helper's deliberately narrower custody boundary.
-  if (context.internal || context.workspaceOverride || context.taskId || args.work_id || args.taskId
-    || typeof args.workspace !== 'string' || !Object.hasOwn(asRecord(config.workspaces), args.workspace)
-    || !Object.keys(args).every(key => NATIVE_PROCESS_LIST_OPTIONS.has(key))
-    || (args.activeOnly !== undefined && args.activeOnly !== true)) return null;
-  const status = normalizeProcessLifecycleStatus(args.status);
-  if (args.status !== undefined && (!status || status !== args.status || TERMINAL_STATUSES.has(status))) return null;
-  const limit = args.limit ?? 100;
-  if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1 || limit > 500) return null;
-  return { status: status || null, limit };
+// Read-only value snapshot from the same lifecycle owner used by start,
+// dashboard and retention. Never transfer handles, commands, log paths or
+// credentials. No ordering, status selection, public DTO or cap is applied.
+function managedProcessFact(record: ManagedProcessRecord, connector: boolean) {
+  return {
+    principalKey: record.principalKey, workspaceId: record.workspaceId,
+    workspacePath: record.workspacePath, processId: record.processId, workSessionId: record.workSessionId,
+    pid: record.windowsRootPid || record.pid || null, status: record.status, startedAt: record.startedAt,
+    startedMs: Date.parse(record.startedAt), endedAt: record.endedAt, exitCode: record.exitCode,
+    signal: record.signal || '', error: record.error || '', label: record.label, kind: record.kind,
+    // Only local stdio exposes the existing audit-redacted display summary.
+    purpose: record.purpose, commandSummary: connector ? '' : record.commandSummary, cwd: connector ? '' : record.cwd,
+    lifecycle: record.lifecycle, metadataRevision: processMetadataRevision(record),
+    terminationConfirmed: record.terminationConfirmed, rootExitConfirmed: record.rootExitConfirmed,
+    terminationError: record.terminationError || '', windowsControllerUnavailable: record.windowsControllerUnavailable === true,
+    windowsRecovery: record.windowsRecovery || '', recoveryArchivedAt: record.recoveryArchivedAt || '',
+    executionRunning: record.executionInspection?.status === 'running',
+    stdoutBytes: record.stdoutBytes || 0, stderrBytes: record.stderrBytes || 0,
+    stdoutDroppedBytes: record.stdoutDroppedBytes || 0, stderrDroppedBytes: record.stderrDroppedBytes || 0,
+    stdoutStartOffset: record.stdoutStartOffset || 0, stderrStartOffset: record.stderrStartOffset || 0,
+    environmentKeys: connector ? [] : [...record.environmentKeys],
+    pty: record.pty === true, columns: record.columns || 80, rows: record.rows || 24
+  };
 }
 
-function nativeProcessTimestamp(value: string): number | null {
-  if (typeof value !== 'string' || value.length !== 24) return null;
-  const ms = Date.parse(value);
-  return Number.isSafeInteger(ms) && ms >= 0 && new Date(ms).toISOString() === value ? ms : null;
+function observeProcessRoster(config: ManagedProcessConfig, context: ManagedProcessContext) {
+  const principal = principalKeyForContext(context);
+  if (!principal || context.internal || context.workspaceOverride) throw taskError('PROCESS_ACCESS_DENIED', 'Managed process list is unavailable.');
+  const workId = String(context.taskId || '').trim();
+  const session = workId ? readTaskHistorySessionRecord(config, workId, { strict: true }) : null;
+  if (workId && (!session || session.principalFingerprint !== principal)) {
+    throw taskError('TASK_NOT_FOUND', 'The supplied work_id is unknown or expired.');
+  }
+  hydrateProcessMetadata(config);
+  pruneManagedProcesses(config);
+  const root = processRoot(config);
+  // Restrict the private stream itself to this profile and this session's
+  // authority. Rust repeats the principal check and applies workspace scope.
+  const connector = context.connector === true;
+  const admitted = (record: ManagedProcessRecord) => path.dirname(path.dirname(record.stdoutPath)) === root
+    && (record.principalKey ? record.principalKey === principal : !connector);
+  const rows: ReturnType<typeof managedProcessFact>[] = [];
+  for (const record of processes.values()) {
+    if (admitted(record)) rows.push(managedProcessFact(record, connector));
+  }
+  const workWorkspace = String(session?.workspace || '').trim();
+  const observedVersion = processStateVersion;
+  const current = () => {
+    if (workId) {
+      const after = readTaskHistorySessionRecord(config, workId, { strict: true });
+      if (!after || after.principalFingerprint !== principal || String(after.workspace || '').trim() !== workWorkspace) return false;
+    }
+    // A stop/recovery during the turn cannot mix one generation's selected
+    // rows with another's details. Other profiles' activity is irrelevant.
+    // Recheck membership in insertion order too: a new, authorized process
+    // can take a place on the sorted page even if no prior record changed.
+    let index = 0;
+    for (const live of processes.values()) {
+      if (!admitted(live)) continue;
+      const item = rows[index++];
+      if (!item || item.processId !== live.processId || item.principalKey !== live.principalKey
+        || item.workspaceId !== live.workspaceId || item.workspacePath !== live.workspacePath
+        || item.startedAt !== live.startedAt || item.metadataRevision !== processMetadataRevision(live)) return false;
+    }
+    return index === rows.length;
+  };
+  return { principal, workId, workWorkspace, rows, current, revision: observedVersion };
 }
+
+export type ManagedProcessObservation = ReturnType<typeof observeProcessRoster>;
 
 async function listManagedProcessesAsync(config: ManagedProcessConfig, args: ManagedProcessArgs = {}, context: ManagedProcessContext = {}) {
-  const records = admittedProcessListRecords(config, args, context);
-  const options = nativeProcessListOptions(config, args, context);
-  if (!options || records.length > NATIVE_PROCESS_LIST_MAX_ROWS || !nativeProcessListAvailable(config, context)) {
-    return buildProcessList(records, args);
+  if (INSTALLED_PROCESS_LIST_OWNER === 'unselected') {
+    return listLegacyProcesses(config, args, context, {
+      admittedProcessListRecords, buildProcessList, processSnapshot, createManagedProcessList
+    });
   }
-  const observedMs = Date.now();
-  const rows: { phase: ProcessState; startedMs: number; endedMs: number | null }[] = [];
-  for (const record of records) {
-    const startedMs = nativeProcessTimestamp(record.startedAt);
-    const endedMs = record.endedAt ? nativeProcessTimestamp(record.endedAt) : null;
-    if (!record.status || normalizeProcessLifecycleStatus(record.status) !== record.status
-      || startedMs === null || startedMs > observedMs || (record.endedAt && endedMs === null)
-      || (endedMs !== null && (!TERMINAL_STATUSES.has(record.status) || endedMs < startedMs || endedMs > observedMs))
-      || !record.environmentKeys.every(key => typeof key === 'string')) {
-      return buildProcessList(records, args);
-    }
-    rows.push({ phase: record.status, startedMs, endedMs });
-  }
-  // Capture every authorized DTO while the records are still synchronous.
-  // No PID, path, process name, principal, log, or caller input is a row field.
-  const snapshots = records.map(record => {
-    const item = processSnapshot(record);
-    item.environmentKeys = [...item.environmentKeys];
-    Object.freeze(item.environmentKeys);
-    return Object.freeze(item);
-  });
-  Object.freeze(snapshots);
-  const positions: unknown = await projectNativeProcessList(rows, options, config, context);
-  if (!Array.isArray(positions) || positions.length > options.limit || new Set(positions).size !== positions.length
-    || !positions.every(index => Number.isSafeInteger(index) && index >= 0 && index < snapshots.length)) {
-    throw new Error('Native process list unavailable.');
-  }
-  return createManagedProcessList(positions.map(index => {
-    const snapshot = snapshots[index];
-    if (!snapshot) throw new Error('Native process list unavailable.');
-    return snapshot;
-  }));
+  const { invokeInstalledProcessList } = await import('./mcp/installedRustActions.ts');
+  return invokeInstalledProcessList(config, args, context, () => observeProcessRoster(config, context));
 }
 
 async function setManagedProcessRecoveryArchived(config: ManagedProcessConfig,

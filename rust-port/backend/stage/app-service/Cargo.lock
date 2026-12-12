@@ -805,6 +805,7 @@ dependencies = [
  "regex",
  "regress",
  "relai-config-domain",
+ "relai-process-records",
  "relai-read-action",
  "relai-search-ranking-wasm",
  "relai-snapshot",

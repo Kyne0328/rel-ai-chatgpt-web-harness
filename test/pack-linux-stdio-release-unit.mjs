@@ -51,6 +51,7 @@ try {
       bin: { 'rel-ai-mcp': 'bin/rel-ai-mcp.js' }, files: ['bin/','src/'] }));
     for (const name of ['bridge/execOwner','isolatedExecution','tools/workHistoryProjection',
       'mcp/installedSnapshotOwnership','bridge/snapshot','bridge/snapshotManifests',
+      'mcp/installedProcessListOwnership','bridge/legacyProcessList',
       'mcp/installedSearchOwnership','bridge/search','bridge/searchPlanner','bridge/searchContext',
       'bridge/searchRankingProjection','bridge/filesystemSearchCollectorWorker']) {
       put('src/' + name + '.js', fs.readFileSync(new URL('../src/' + name + '.js',import.meta.url)));
@@ -93,6 +94,8 @@ try {
       assert.equal(receipt.nativeRead.arch, 'x64');
       assert.match(receipt.nativeRead.sha256, /^[a-f0-9]{64}$/);
       assert.equal(receipt.installedSnapshotOwnership.selected,true);
+      assert.equal(receipt.installedProcessListOwnership.selected,true);
+      assert.equal(receipt.installedProcessListOwnership.modulePath,'src/mcp/installedProcessListOwnership.js');
       assert.equal(receipt.installedSearchOwnership.selected,true);
       assert.equal(receipt.installedSearchOwnership.modulePath,'src/mcp/installedSearchOwnership.js');
       assert.equal(receipt.installedExecOwnership.selected,true);

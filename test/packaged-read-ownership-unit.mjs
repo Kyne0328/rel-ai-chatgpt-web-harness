@@ -17,7 +17,7 @@ if (process.platform !== 'linux' || process.arch !== 'x64') {
 const { invokeInstalledRustAction } = await import('../src/mcp/installedRustActions.ts');
 const { create: createTar } = await import('tar');
 const { compilePackagedRuntimeTypeScript } = await import('../scripts/packaged-runtime-ts.mjs');
-const { stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
+const { stagePackagedProcessListOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
   stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -314,6 +314,23 @@ try {
   assert.throws(() => verifyPackedReadSidecar(archive('snapshot-restored-owner'), withSnapshot), /tripwire|oversized/);
   fs.writeFileSync(path.join(stage, snapshotBridge), tripwire);
 
+  const processMarker = 'src/mcp/installedProcessListOwnership.js';
+  const processBridge = 'src/bridge/legacyProcessList.js';
+  const originalList = fs.readFileSync(path.join(stage, processBridge));
+  assert.throws(() => stagePackagedProcessListOwnership({stagingRoot:stage,
+    nativeAction:{...receipts.nativeAction, sha256:'0'.repeat(64)}}), /canonical/);
+  assert.deepEqual(fs.readFileSync(path.join(stage, processBridge)), originalList);
+  const installedProcessListOwnership = stagePackagedProcessListOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
+  const withList = {...withSnapshot, installedProcessListOwnership};
+  const listTripwire = fs.readFileSync(path.join(stage, processBridge));
+  assert.match(listTripwire.toString(), /LEGACY_PROCESS_LIST_OWNER_REMOVED/);
+  assert.doesNotMatch(listTripwire.toString(), /projectNativeProcessList|buildProcessList|import /);
+  archivedFiles.push(processMarker, processBridge);
+  verifyPackedReadSidecar(archive('process-list'), withList);
+  fs.writeFileSync(path.join(stage, processBridge), originalList);
+  assert.throws(() => verifyPackedReadSidecar(archive('process-list-restored'), withList), /tripwire|oversized/);
+  fs.writeFileSync(path.join(stage, processBridge), listTripwire);
+
   // The selected flag survives binary loss after startup. Real production
   // custody and the selected dispatcher refuse before any child can run.
   probe(`import assert from 'node:assert/strict'; import fs from 'node:fs';
@@ -326,6 +343,11 @@ try {
       assert.equal(actions.isInstalledRustBinding('relai_read', args), true);
     assert.equal(actions.isInstalledRustBinding('relai_search'), false);
     assert.equal(actions.isInstalledRustBinding('relai_snapshot'), true);
+    assert.equal(actions.isInstalledRustBinding('relai_process',{action:'list'}), true);
+    for (const action of ['start','read','write','stop'])
+      assert.equal(actions.isInstalledRustBinding('relai_process',{action}), false);
+    const {legacyProcessList} = await import('./src/bridge/legacyProcessList.js');
+    await assert.rejects(legacyProcessList(), error => error.code === 'LEGACY_PROCESS_LIST_OWNER_REMOVED');
     assert.throws(() => actions.invokeInstalledDefaultAction(config,
       {method:'tools/call',tool:'relai_snapshot',snapshotBootstrap:true,arguments:{}}, {}),
       error => error.code === 'NATIVE_ACTION_UNAVAILABLE');
@@ -336,6 +358,9 @@ try {
     assert.throws(() => custody.verifyInstalledActionOwnerAtStartup(config));
     await assert.rejects(custody.openInstalledActionOwner(config));
     const principal = createStdioPrincipal(); bindInstalledStdioPrincipal(principal);
+    await assert.rejects(actions.invokeInstalledProcessList(config, {workspace:'fixture'}, {principal},
+      () => assert.fail('no manager effect before the canonical owner starts')),
+    error => error.code === 'NATIVE_ACTION_UNAVAILABLE');
     const arch = Object.getOwnPropertyDescriptor(process, 'arch');
     Object.defineProperty(process, 'arch', { ...arch, value: 'arm64' });
     assert.equal(actions.isInstalledRustBinding('relai_read'), true);

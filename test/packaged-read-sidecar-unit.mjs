@@ -122,10 +122,11 @@ try {
       put(`crates/${binary}/src/main.rs`, 'fn main() {}\n');
     }
     // Native staging always selects Exec. The presence of src/ also brings
-    // the native Snapshot selector into scope. Supply the exact checked-in
-    // inputs for both, without executing anything from this inert package.
+    // the Snapshot and Process List selectors into scope. Supply the exact
+    // checked-in inputs without executing anything from this inert package.
     const effects = ['src/bridge/execOwner.js', 'src/isolatedExecution.js', 'src/tools/workHistoryProjection.js',
-      'src/mcp/installedSnapshotOwnership.js', 'src/bridge/snapshot.js', 'src/bridge/snapshotManifests.js'];
+      'src/mcp/installedSnapshotOwnership.js', 'src/bridge/snapshot.js', 'src/bridge/snapshotManifests.js',
+      'src/mcp/installedProcessListOwnership.js', 'src/bridge/legacyProcessList.js'];
     for (const file of effects) put(file, fs.readFileSync(new URL('../' + file, import.meta.url)));
     put('package.json', JSON.stringify({ ...JSON.parse(manifest), files: ['bin/', 'src/'] }));
     const candidate = packPlugin({ rootDir: source, destination: path.join(temp, 'native'), nativeReadToolchainBin: toolchainBin });
@@ -140,8 +141,10 @@ try {
     assert.match(candidate.nativeAction.sha256, /^[a-f0-9]{64}$/);
     assert.equal(candidate.installedExecOwnership.selected, true);
     assert.equal(candidate.installedSnapshotOwnership.selected, true);
+    assert.equal(candidate.installedProcessListOwnership.selected, true);
     const receipts = { nativeRead: candidate.nativeRead, nativeAction: candidate.nativeAction,
-      installedExecOwnership: candidate.installedExecOwnership, installedSnapshotOwnership: candidate.installedSnapshotOwnership };
+      installedExecOwnership: candidate.installedExecOwnership, installedSnapshotOwnership: candidate.installedSnapshotOwnership,
+      installedProcessListOwnership: candidate.installedProcessListOwnership };
     assert.deepEqual(candidate.files.filter(entry => entry.path.startsWith(archivedPath)).map(entry => entry.path).sort(),
       ['installed-actions.json', 'manifest.json', 'relai-mcp', name].map(entry => `${archivedPath}/${entry}`));
     assert.equal(candidate.files.some(entry => entry.path.includes('.native-read-target')), false);

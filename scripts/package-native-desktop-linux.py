@@ -307,7 +307,7 @@ def declare_installed_read_owner(directory, resource_root, owner, binary=None, r
 
 
 def apply_release_action_modules(directory, resource_root, binary, receipt, replacements):
-    """Preflight every changed Snapshot/Search module against its original sealed bytes."""
+    """Preflight every changed release action module against its original sealed bytes."""
     require(resource_root == release_contract()["resource_root"] and binary is not None and receipt is not None
             and binary.is_file() and not binary.is_symlink() and binary.name == "relai-mcp"
             and receipt.is_file() and not receipt.is_symlink()
@@ -390,6 +390,35 @@ def verify_released_snapshot_payload(resources):
                     "The release archive does not contain the exact selected Snapshot module.")
 
 
+PROCESS_LIST_MODULE = "src/mcp/installedProcessListOwnership.js"
+PROCESS_LIST_ADAPTER = "src/bridge/legacyProcessList.js"
+DEB_PROCESS_LIST = b"export const INSTALLED_PROCESS_LIST_OWNER = 'linux-x64-deb-rust';\n"
+
+
+def process_list_release_modules():
+    source = (ROOT / "scripts/packaged-read-sidecar.mjs").as_uri()
+    program = ("import { SELECTED_PROCESS_LIST_EFFECT } from " + json.dumps(source) + ";"
+               "process.stdout.write(JSON.stringify(SELECTED_PROCESS_LIST_EFFECT));")
+    stub = json.loads(run("node", "--input-type=module", "--eval", program))
+    require(isinstance(stub, dict) and stub.get("modulePath") == PROCESS_LIST_ADAPTER
+            and isinstance(stub.get("contents"), str) and "import" not in stub["contents"]
+            and "LEGACY_PROCESS_LIST_OWNER_REMOVED" in stub["contents"], "Unexpected Process List package tripwire.")
+    return {PROCESS_LIST_MODULE: DEB_PROCESS_LIST, PROCESS_LIST_ADAPTER: stub["contents"].encode()}
+
+
+def declare_installed_process_list_owner(directory, resource_root, binary, receipt):
+    require((ROOT / PROCESS_LIST_MODULE).read_bytes() == b"export const INSTALLED_PROCESS_LIST_OWNER = 'unselected';\n",
+            "Process List requires the unselected source declaration.")
+    apply_release_action_modules(directory, resource_root, binary, receipt, process_list_release_modules())
+
+
+def verify_released_process_list_payload(resources):
+    for relative, expected in process_list_release_modules().items():
+        file = resources / relative
+        require(not file.is_symlink() and file.is_file() and file.read_bytes() == expected,
+                "The release archive does not contain the exact selected Process List module.")
+
+
 def stage_service_resources(directory, resource_root, *, package_role,
                             canonical_binary=None, canonical_receipt=None):
     """The mounted AppImage and release DEB share a layout, not an action owner."""
@@ -406,6 +435,7 @@ def stage_service_resources(directory, resource_root, *, package_role,
         # Read and Exec are sealed and selected together in this package.
         declare_installed_read_owner(directory, resource_root, "rust", canonical_binary, canonical_receipt)
         declare_installed_snapshot_owner(directory, resource_root, canonical_binary, canonical_receipt)
+        declare_installed_process_list_owner(directory, resource_root, canonical_binary, canonical_receipt)
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
                                      selected_search_modules())
     run("node", RESOURCE_VERIFY_SCRIPT, "--root", directory,
@@ -657,6 +687,7 @@ def _build_package(args, version, sources, *, epoch, contract):
         if contract["release"]:
             verify_released_read_payload(extracted / contract["resource_root"])
             verify_released_snapshot_payload(extracted / contract["resource_root"])
+            verify_released_process_list_payload(extracted / contract["resource_root"])
             verify_released_search_payload(extracted / contract["resource_root"])
         os.link(candidate, args.output)  # atomic and never replaces an existing artifact
     print(f"SHA256 {sha256(args.binary)}  ./{contract['binary']}")

@@ -492,6 +492,7 @@ dependencies = [
  "regex",
  "regress",
  "relai-config-domain",
+ "relai-process-records",
  "relai-read-action",
  "relai-search-ranking-wasm",
  "relai-snapshot",
@@ -515,6 +516,10 @@ dependencies = [
  "serde",
  "sha2",
 ]
+
+[[package]]
+name = "relai-process-records"
+version = "0.1.0"
 
 [[package]]
 name = "relai-read-action"

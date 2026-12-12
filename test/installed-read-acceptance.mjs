@@ -19,7 +19,7 @@ import { installedGitReview } from './helpers/installed-git-review.mjs';
 import { installedWorkHistory } from './helpers/installed-work-history.mjs';
 import { installedWorkSummary } from './helpers/installed-work-summary.mjs';
 import { installedHttpHealthProbe } from './helpers/installed-http-health-probe.mjs';
-import { installedProcessList, seedInstalledProcessList } from './helpers/installed-process-list.mjs';
+import { assertListOwnerUnavailable, installedProcessList, seedInstalledProcessList } from './helpers/installed-process-list.mjs';
 import { installedReviewReplay, assertReplayVerifierCalls } from './helpers/installed-review-replay.mjs';
 import { waitForInstalledStage2Dispatch, detectInstalledStage2Artifact, assertInstalledExecUnavailable, assertInstalledExecCancellation,
   observeInstalledExecutableDescriptors } from './helpers/http-test-server.mjs';
@@ -130,16 +130,18 @@ assert(installed?.resolved?.startsWith('file:') && !installed.link, 'not a local
 assert.equal(installed.integrity, 'sha512-' + sha512.digest('base64'), 'npm installed archive integrity mismatch');
 assert(fs.lstatSync(entry).isSymbolicLink(), 'use the default npm launcher');
 assert.equal(fs.realpathSync(entry), path.join(packageRoot, 'bin', 'rel-ai-mcp.js'));
-let normalReadBinding = false;
+let normalReadBinding = false, normalListBinding = false;
 if (!noNative) {
   const bindingModule = path.join(packageRoot, 'src', 'mcp', 'installedRustActions.runtime.js');
   if (fs.lstatSync(bindingModule, { throwIfNoEntry:false })) {
     try {
       const installedBindings = await import(pathToFileURL(bindingModule).href);
       normalReadBinding = installedBindings.isInstalledRustBinding?.('relai_read') === true;
+      normalListBinding = installedBindings.isInstalledRustBinding?.('relai_process',{action:'list'}) === true;
     } catch { normalReadBinding = false; }
   }
 }
+if (!noNative) assert(normalListBinding, 'the normal Linux archive must select Process List');
 const stage2Artifact = detectInstalledStage2Artifact({ packageRoot, archive, archiveSha256:packageSha256,
   readBindingEnabled:normalReadBinding });
 const execArtifact = noNative ? null : stage2Artifact ?? detectInstalledStage2Artifact({
@@ -343,8 +345,14 @@ try {
     launches:() => observations });
   assert.equal(otherLaunches.length, otherBeforeReplay, 'replay spawned a non-helper executable');
   const beforeProcessList = otherLaunches.length;
+  const listPeer = normalListBinding && {launches:witnessedOwners, stage2Frames:stage2DispatchEvidence, stage2Correlations};
   const processList = await installedProcessList({ rpc, native:!noNative, launches:() => observations,
-    records:processRecords });
+    records:processRecords,peer:listPeer });
+  if (listPeer) {
+    assert.equal(processList.dispatches.length,7);
+    processList.serviceSha256 = execArtifact.serviceSha256;
+    processList.releaseArtifactSha256 = packageSha256;
+  }
   assert.equal(otherLaunches.length, beforeProcessList, 'Process List spawned a non-helper executable');
   const foreignStatus = async (run, { nativeReadDenial = false } = {}) => {
     // A separate default launcher on the same private state creates a distinct stdio principal.
@@ -526,14 +534,23 @@ try {
     checkExecLoss:async () => {
       if (execArtifact) await assertInstalledExecUnavailable({
         artifact:execArtifact,alreadyWithheld:Boolean(stage2Artifact),
-        request:() => rpc(906,'tools/call',execParams),
+        request:async () => {
+          // The same exact binary is already withheld for the Exec negative.
+          if (listPeer) {
+            await assertListOwnerUnavailable(async () => (await rpc(907,'tools/call',{
+              name:'relai_process',arguments:{action:'list',workspace:'acceptance'}
+            })).result,listPeer);
+            processList.canonicalUnavailable = true;
+          }
+          return rpc(906,'tools/call',execParams);
+        },
         counts:() => [observations.length,otherLaunches.length,stage2DispatchEvidence.length]
       });
     }
   });
   child.stdin.end();
   assert.equal(await closed, 0, 'installed default did not shut down cleanly');
-  const expectedNativeSpawns = cases.length + 10 + execDispatches.length + (execArtifact ? 1 : 0) + (stage2Artifact ? 4 + selectionDispatches : 0);
+  const expectedNativeSpawns = cases.length + 10 + (listPeer ? 3 : 0) + execDispatches.length + (execArtifact ? 1 : 0) + (stage2Artifact ? 4 + selectionDispatches : 0);
   assert.deepEqual(observations, noNative ? [] : Array(expectedNativeSpawns).fill(true), 'unexpected native spawn before EOF');
   if (coverage) assertReplayVerifierCalls(coverage, child.pid, packageRoot, noNative ? 2 : 0);
   for (const { file, text } of cases) assert.equal(fs.readFileSync(path.join(project, file), 'utf8'), text);

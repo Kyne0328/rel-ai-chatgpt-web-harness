@@ -42,6 +42,8 @@ pub enum InstalledTool {
     Changes,
     #[serde(rename = "relai_exec")]
     Exec,
+    #[serde(rename = "relai_process")]
+    Process,
 }
 
 #[derive(Debug, Deserialize)]
@@ -112,6 +114,8 @@ pub enum WorkPhase {
     Independent,
     Active,
     Terminal,
+    // The generic Work and Process Manager host already holds the turn.
+    Host,
 }
 
 // Host scheduling sees only the canonical labels already admitted in Rust.
@@ -130,6 +134,10 @@ pub struct InstalledPreparedScope {
 /// it cannot carry a pathname, grant a root, run a query or choose the action.
 pub trait EffectChannel {
     fn started(&mut self) -> Result<(), &'static str>;
+    #[cfg(target_os = "linux")]
+    fn process_roster(&mut self) -> Result<crate::process_list::Roster, &'static str> {
+        Err("PROCESS_LIST_UNAVAILABLE")
+    }
     fn snapshot_progress(&self) -> Option<&str> { None }
     fn park_snapshot(&mut self, _progress: String) -> Result<(), &'static str> {
         Err("SNAPSHOT_CONTINUATION_UNAVAILABLE")
@@ -151,7 +159,10 @@ impl<F: FnMut() -> Result<(), &'static str>> EffectChannel for F {
 }
 
 struct HostChannel<'a, R, W> {
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     input: &'a mut R,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    process_list: bool,
     output: &'a mut W,
     request_id: &'a str,
     search: bool,
@@ -185,6 +196,14 @@ impl<R: BufRead, W: Write> EffectChannel for HostChannel<'_, R, W> {
         }
         self.started = true;
         Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn process_roster(&mut self) -> Result<crate::process_list::Roster, &'static str> {
+        if !self.started || !std::mem::take(&mut self.process_list) {
+            return Err("PROCESS_LIST_UNAVAILABLE");
+        }
+        crate::process_list::read_roster(self.input, self.request_id)
     }
 
     fn snapshot_progress(&self) -> Option<&str> {
@@ -361,6 +380,10 @@ fn observed_read(
             tool: InstalledTool::Snapshot,
             ..
         } => ("tools/call", "relai_snapshot:default"),
+        InstalledRequest::Call {
+            tool: InstalledTool::Process, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("list") =>
+            ("tools/call", "relai_process:list"),
         InstalledRequest::Resource { .. } => ("resources/read", "relai_read:default"),
         InstalledRequest::Call {
             tool: InstalledTool::Search,
@@ -487,6 +510,9 @@ fn serve_frame(
     let search = matches!(&frame.request,
         InstalledRequest::Call { tool: InstalledTool::Search, arguments, .. }
             if is_text_action(arguments));
+    let process_list = matches!(&frame.request, InstalledRequest::Call {
+        tool: InstalledTool::Process, arguments, ..
+    } if arguments.get("action").and_then(Value::as_str) == Some("list"));
     let prepared = match dispatch(transport, &frame.principal_fingerprint, frame.request) {
         InstalledAction::Complete(result) => {
             return write_finished(output, frame.request_id, result, observation, false);
@@ -543,6 +569,7 @@ fn serve_frame(
     let valid_run = run.is_some();
     let mut channel = HostChannel {
         input,
+        process_list,
         output,
         request_id: &frame.request_id,
         search,

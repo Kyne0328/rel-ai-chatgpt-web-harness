@@ -76,7 +76,9 @@ async function callTool(name, args = {}, context = {}) {
   // Compose recursively comes through this same selector. Once a binding
   // belongs to Rust, even absence of the canonical packaged owner is final.
   // Do not enter the Node tool gate or inspect paths before this dispatch.
-  if (isInstalledRustBinding(name, args)) {
+  // Process List uses the ordinary shared Process Manager and Work queue.
+  // Its fixed installed owner is invoked once in that admitted handler.
+  if (name !== 'relai_process' && isInstalledRustBinding(name, args)) {
     return invokeInstalledDefaultAction(readConfig(), { method: 'tools/call', tool: name, arguments: args }, context);
   }
   recordTransportTiming('call_tool_entry');

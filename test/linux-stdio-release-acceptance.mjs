@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { checkInstalledSnapshot, checkHttpSnapshot } from './helpers/installed-snapshot.mjs';
+import { checkHttpProcessList, seedInstalledProcessList } from './helpers/installed-process-list.mjs';
 import { checkInstalledConfiguredSourceRead, checkInstalledStdioTextSearch,
   prepareInstalledTextSearch, verifyInstalledTextSearch } from './helpers/installed-configured-source-read.mjs';
 import { checkInstalledProjectSkillRead } from './helpers/installed-project-skill-read.mjs';
@@ -69,7 +70,11 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
   const workspace = 'profile-lifecycle';
   for (const dir of [stateDir, projectDir]) fs.mkdirSync(dir, {mode:0o700});
   fs.writeFileSync(path.join(projectDir, 'fixture.txt'), 'retained profile\n', {mode:0o600});
-  const workspaces = {[workspace]:{path:projectDir}};
+  const otherDir = path.join(home,'process-other');
+  fs.mkdirSync(otherDir,{mode:0o700});
+  const workspaces = {[workspace]:{path:projectDir}, 'process-other':{path:otherDir}};
+  const records = await seedInstalledProcessList({packageRoot,state:stateDir,httpWorkspace:workspace,
+    workspaces:{[workspace]:projectDir,'process-other':otherDir}});
   if (searchArtifact) {
     const searchDir = path.join(home,'text-search');
     fs.mkdirSync(searchDir,{mode:0o700});
@@ -175,11 +180,13 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
     // recovered from normal persisted state, without applying progress again.
     await verifyWorkRead(call,args);
     await checkSettledPlan();
-    const snapshot = await checkHttpSnapshot({session,call,workspace,work_id,canonical,
-      peer:{launches,stage2Frames,stage2Correlations}});
+    const peer = {launches,stage2Frames,stage2Correlations};
+    const {verifyLoss,...processList} = await checkHttpProcessList({session,workspace,work_id,records,peer});
+    const snapshot = await checkHttpSnapshot({session,call,workspace,work_id,canonical,peer,verifyListLoss:verifyLoss});
+    processList.canonicalUnavailable = true;
     await checkSettledPlan();
     await stopNormally(server);
-    return {...(textSearch ? {textSearch}:{}),canonicalSha256:canonicalSha, snapshot, journalRetained:true, sameOwnerAfterRestart:true,
+    return {...(textSearch ? {textSearch}:{}),canonicalSha256:canonicalSha, snapshot, processList, journalRetained:true, sameOwnerAfterRestart:true,
       publicFirstBindAndInlineProgress:true, persistedPlanAfterRestart:true,
       productionRustReadVerified:Boolean(stage2Artifact)};
   } finally {
@@ -256,6 +263,17 @@ try {
     "export const INSTALLED_SNAPSHOT_OWNER = 'linux-x64-npm-rust';\n");
   assert(!fs.existsSync(path.join(packageRoot,'src/bridge/snapshotManifests.js')));
   const {isInstalledRustBinding} = await import(pathToFileURL(path.join(packageRoot,'src/mcp/installedRustActions.runtime.js')).href);
+  assert.equal(isInstalledRustBinding('relai_process',{action:'list'}),true);
+  assert.equal(isInstalledRustBinding('relai_process',{action:'read'}),false);
+  assert.equal(fs.readFileSync(path.join(packageRoot,'src/mcp/installedProcessListOwnership.js'),'utf8'),
+    "export const INSTALLED_PROCESS_LIST_OWNER = 'linux-x64-npm-rust';\n");
+  const listAdapter = fs.readFileSync(path.join(packageRoot,'src/bridge/legacyProcessList.js'),'utf8');
+  assert.match(listAdapter,/LEGACY_PROCESS_LIST_OWNER_REMOVED/);
+  assert.doesNotMatch(listAdapter,/projectNativeProcessList|buildProcessList|import /);
+  assert.equal(receipt.processList.serviceSha256,canonicalSha);
+  assert.equal(receipt.processList.releaseArtifactSha256,archiveSha);
+  assert.equal(receipt.processList.dispatches.length,7);
+  assert.equal(receipt.processList.canonicalUnavailable,true);
   receipt.normalSnapshotBinding = isInstalledRustBinding('relai_snapshot');
   assert.equal(receipt.normalSnapshotBinding,true);
   const snapshotArtifact = detectInstalledStage2Artifact({packageRoot,archive,archiveSha256:archiveSha,

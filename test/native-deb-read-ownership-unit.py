@@ -623,8 +623,39 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         with self.assertRaises(SystemExit):
             verify(self.stage)
 
+    def seed_process_list(self):
+        for relative in ("src/mcp/installedProcessListOwnership.js", "src/bridge/legacyProcessList.js"):
+            data = (ROOT / relative).read_bytes()
+            (self.stage / relative).write_bytes(data)
+            self.receipt["files"].append({"path": relative, "bytes": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(), "executable": False})
+        self.write_runtime()
+
+    def test_process_list_reseals_the_fixed_owner_without_a_legacy_effect(self):
+        self.seed_process_list()
+        select = PACKAGE["declare_installed_process_list_owner"]
+        verify = PACKAGE["verify_released_process_list_payload"]
+        bridge = self.stage / PACKAGE["PROCESS_LIST_ADAPTER"]
+        marker = self.stage / PACKAGE["PROCESS_LIST_MODULE"]
+        prior = bridge.read_bytes()
+        bridge.write_bytes(b"unsealed")
+        with self.assertRaises(SystemExit):
+            select(self.stage, self.resource_root, self.binary, self.owner_receipt)
+        self.assertIn(b"unselected", marker.read_bytes())
+        bridge.write_bytes(prior)
+        select(self.stage, self.resource_root, self.binary, self.owner_receipt)
+        self.assertEqual(marker.read_bytes(), b"export const INSTALLED_PROCESS_LIST_OWNER = 'linux-x64-deb-rust';\n")
+        self.assertIn(b"LEGACY_PROCESS_LIST_OWNER_REMOVED", bridge.read_bytes())
+        self.assertNotIn(b"projectNativeProcessList", bridge.read_bytes())
+        self.assertEqual(self.module.read_bytes(), UNSELECTED)
+        verify(self.stage)
+        bridge.write_bytes(prior)
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
+
     def test_same_layout_appimage_keeps_unselected_payload_and_cannot_disable_deb_verification(self):
         self.seed_snapshot()
+        self.seed_process_list()
         self.seed_search()
         def inventory():
             return {p.relative_to(self.stage): p.read_bytes() for p in self.stage.rglob("*") if p.is_file()}
@@ -653,6 +684,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
 
     def test_pipeline_keeps_verifier_after_explicit_declaration(self):
         self.seed_snapshot()
+        self.seed_process_list()
         self.seed_search()
         events = []
         previous = STAGE.__globals__["run"]
@@ -676,6 +708,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.assertIn(self.resource_root + "/relai-service-runtime.json", files)
         PACKAGE["verify_released_read_payload"](self.stage)
         PACKAGE["verify_released_snapshot_payload"](self.stage)
+        PACKAGE["verify_released_process_list_payload"](self.stage)
         PACKAGE["verify_released_search_payload"](self.stage)
 
     def test_cli_rejects_obsolete_candidate_owner_override(self):
@@ -713,6 +746,8 @@ class DebReadDispatch(unittest.TestCase):
             lines = []
             for number, method, pid in rows:
                 label = actions.get(number, "relai_read:default").split(":")[0].removeprefix("relai_").upper()
+                if actions.get(number) == "relai_process:list":
+                    label = "PROCESS_LIST"
                 lines.append(f"RELAI_DEB_{label}_DISPATCH={pid} {method} 00000000-0000-4000-8000-{number:012d}\n".encode())
             frames = parse(b"".join(lines) + self.end)
             with mock.patch.dict(verify.__globals__, ADDITIONAL_ACTION_PROBES=actions):

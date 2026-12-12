@@ -49,6 +49,7 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
     // Rust 1.95.0 builds and are verified against the final npm archive.
     const packed = packPlugin({ rootDir, destination: stage, nativeReadToolchainBin, installedReadOwner,
       installedSearchOwner:'rust' });
+    requireFact(packed.installedProcessListOwnership?.selected === true, 'Process List must be native in the Linux x64 archive');
     requireFact(packed.installedSearchOwnership?.selected === true && !packed.searchRankingWasm,
       'the normal Linux x64 archive must contain only the canonical text Search owner');
     const { nativeRead, nativeAction } = packed;
@@ -74,6 +75,7 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
       'packaged archive does not match npm size and integrity');
     const receipt = { artifactPath, filename, version, size, sha256: sha256.digest('hex'), nativeRead, nativeAction,
       ...(packed.installedSnapshotOwnership ? { installedSnapshotOwnership: packed.installedSnapshotOwnership } : {}),
+      installedProcessListOwnership:packed.installedProcessListOwnership,
       installedSearchOwnership:packed.installedSearchOwnership,
       installedExecOwnership: packed.installedExecOwnership,
       ...(packed.installedReadOwnership ? { installedReadOwnership: packed.installedReadOwnership } : {}) };

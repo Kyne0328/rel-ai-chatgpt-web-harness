@@ -150,7 +150,7 @@ export async function checkInstalledSnapshot(options) {
 
 // Called in the normal authenticated live-profile gate, with its real Work
 // after the existing restart and with the same server and launcher observer.
-export async function checkHttpSnapshot({session,call,workspace,work_id,canonical,peer}) {
+export async function checkHttpSnapshot({session,call,workspace,work_id,canonical,peer,verifyListLoss}) {
   const {invoke,dispatches} = observe(peer,'streamable-http',call);
   for (const scope of [{workspace},{work_id}]) {
     const body = await invoke({...scope,includeFiles:true});
@@ -167,6 +167,9 @@ export async function checkHttpSnapshot({session,call,workspace,work_id,canonica
   const forged = await request({workspace,snapshotBootstrap:true});
   assert.equal(forged?.isError,true);
   assert.equal(forged.structuredContent?.manifestContents,undefined);
-  await withheld(canonical,peer,()=>request({workspace}));
+  await withheld(canonical,peer,async () => {
+    if (verifyListLoss) await verifyListLoss();
+    return request({workspace});
+  });
   return {dispatches, privateBootstrapDenied:true, inferredWorkAfterRestart:true, canonicalWithheld:true};
 }
