@@ -59,6 +59,48 @@ function verifyPlatformUpdaterArtifacts(options) {
   return { platform, referencedArtifacts: [reference.basename] };
 }
 
+// Use the packaged client's locked parser, GitHub resolver and AppImage selection
+// before promotion. No update check, download, install or network executor.
+export async function verifyLinuxFeedConsumer({ directory, resources, version, includeDeb, publish }) {
+  const { parseUpdateInfo, findFile } = await import('../electron/node_modules/electron-updater/out/providers/Provider.js');
+  const { GitHubProvider } = await import('../electron/node_modules/electron-updater/out/providers/GitHubProvider.js');
+  const names = releaseArtifactNames(version);
+  const config = parseUpdateInfo(fs.readFileSync(path.join(resources, 'app-update.yml'), 'utf8'), 'app-update.yml');
+  if (config.provider !== 'github' || config.owner !== publish.owner || config.repo !== publish.repo
+      || config.releaseType !== publish.releaseType) {
+    throw new Error('Packaged Linux GitHub updater configuration changed.');
+  }
+  const provider = new GitHubProvider(config, {}, { platform: 'linux' });
+  const metadata = provider.channel + '.yml';
+  if (metadata !== names.linuxMetadata) throw new Error('Unexpected Linux updater channel.');
+  const info = parseUpdateInfo(fs.readFileSync(path.join(directory, metadata), 'utf8'), metadata);
+  const expected = includeDeb ? [names.linuxAppImage, names.linuxDeb] : [names.linuxAppImage];
+  if (info.version !== version || info.path !== expected[0] || info.files?.length !== expected.length
+      || info.sha512 !== info.files[0].sha512 || new Date(info.releaseDate).toISOString() !== info.releaseDate) {
+    throw new Error('Malformed Linux updater feed or legacy fields.');
+  }
+  const files = provider.resolveFiles({ ...info, tag: version });
+  const selected = findFile(files, 'AppImage', ['rpm', 'deb', 'pacman']);
+  if (selected !== files[0]) throw new Error('Linux updater did not select the AppImage.');
+  const base = 'https://github.com/' + publish.owner + '/' + publish.repo + '/releases/download/' + version + '/';
+  for (const [index, name] of expected.entries()) {
+    const file = path.join(directory, name);
+    const { info: item, url } = files[index];
+    if (item.url !== name || url.href !== base + name || item.size !== fs.statSync(file).size
+        || !constantTimeEqual(item.sha512, hashFile(file, 'sha512', 'base64'))) {
+      throw new Error('Linux updater target or digest mismatch: ' + name);
+    }
+  }
+  const fd = fs.openSync(path.join(directory, expected[0]), 'r');
+  try {
+    const length = Buffer.alloc(4);
+    if (fs.readSync(fd, length, 0, 4, selected.info.size - 4) !== 4
+        || !selected.info.blockMapSize || selected.info.blockMapSize !== length.readUInt32BE()) {
+      throw new Error('Linux updater embedded block map length mismatch.');
+    }
+  } finally { fs.closeSync(fd); }
+}
+
 function verifyUpdaterArtifacts(options) {
   requireFile(options.assetList, 'Release asset list');
   const assets = parseAssetList(fs.readFileSync(options.assetList, 'utf8'));

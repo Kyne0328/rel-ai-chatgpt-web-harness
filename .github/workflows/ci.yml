@@ -194,8 +194,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends x11-xserver-utils
-      - name: Prepare locked system Git probe sources
-        run: cargo +1.95.0 fetch --locked --manifest-path crates/relai-git-system-probe/Cargo.toml
+      - name: Prepare locked system Git probe and Linux updater feed sources
+        run: |
+          cargo +1.95.0 fetch --locked --manifest-path crates/relai-git-system-probe/Cargo.toml
+          cargo +1.95.0 fetch --locked --manifest-path crates/relai-appimage-feed/Cargo.toml
       - name: Build Linux release artifacts
         run: npm run electron:dist:linux
       - name: Resolve current unpacked application

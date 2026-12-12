@@ -54,9 +54,11 @@ npm run electron:dist:windows
 npm run electron:size:windows
 ```
 
-Linux:
+Linux x64: prepare the locked dependencies first. Packaging builds the system Git probe and updater feed offline.
 
 ```bash
+cargo +1.95.0 fetch --locked --manifest-path crates/relai-git-system-probe/Cargo.toml
+cargo +1.95.0 fetch --locked --manifest-path crates/relai-appimage-feed/Cargo.toml
 npm run electron:dist:linux
 npm run electron:size:linux
 ```

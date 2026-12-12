@@ -320,6 +320,13 @@ function verifyPackageContracts() {
   assert.match(updateStatusHelper, /Elapsed:/, 'the detached update-status UI must show elapsed time for long updates');
   assert.match(updateStatusHelper, /RelAiMcpUpdateStatus/, 'the detached update-status UI must enforce one visible helper window at a time');
   assert.deepEqual(electronPackage.build.linux.target, ['AppImage', 'deb']);
+  assert.equal(electronPackage.build.appImage.publish, null, 'only Rust may create the Linux updater feed');
+  assert.equal(electronPackage.build.deb.publish, null, 'the stock test DEB must not produce a second feed');
+  assert.equal(electronPackage.build.publish[0].provider, 'github', 'the existing installed updater must retain GitHub');
+  const linuxPackaging = packageSource.slice(packageSource.indexOf('async function packageLinuxRelease('),
+    packageSource.indexOf('async function packageMacRelease('));
+  assert.match(linuxPackaging, /runNode\('Linux artifact packaging'[\s\S]*runExecutable\('Rust Linux updater feed', 'cargo'[\s\S]*'--locked', '--offline'[\s\S]*'relai-appimage-feed'[\s\S]*options\.appImageOnly \? \[\] : \['--include-deb'\][\s\S]*await verifyLinuxFeedConsumer\([\s\S]*collectArtifactFiles\(/,
+    'the ordinary package must build and verify the Rust feed before promotion');
   assert.deepEqual(electronPackage.build.mac.target, ['dmg']);
   assert.equal(electronPackage.build.mac.identity, null);
   assert.match(electronPackage.build.dmg.artifactName, /\$\{version\}[\s\S]*\$\{arch\}[\s\S]*\$\{ext\}/);
@@ -603,6 +610,9 @@ function verifyWorkflowContracts() {
   assert.match(debRelease, /name: linux-deb-release-\$\{\{ needs\.preflight\.outputs\.version \}\}/);
   assert.doesNotMatch(debRelease, /npm run electron:|working-directory: electron|electron\/node_modules/,
     'the native Debian producer must not build or load the Electron desktop');
+  for (const section of [linuxRelease, linuxCi]) {
+    assert.match(section, /cargo \+1\.95\.0 fetch --locked --manifest-path crates\/relai-appimage-feed\/Cargo\.toml[\s\S]*npm run electron:dist:linux/);
+  }
   assert.match(linuxRelease, /npm run electron:dist:linux -- --appimage-only/);
   assert.match(linuxRelease, /node scripts\/verify-updater-artifacts\.mjs --platform linux --dir dist/);
   assert.match(linuxRelease, /npm run electron:size:linux -- --appimage-only/,

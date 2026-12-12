@@ -312,8 +312,10 @@ jobs:
           node test/current-unpacked-unit.mjs
           node test/app-updater-unit.mjs
           node test/installer-test-entrypoints-unit.mjs
-      - name: Prepare locked system Git probe sources
-        run: cargo +1.95.0 fetch --locked --manifest-path crates/relai-git-system-probe/Cargo.toml
+      - name: Prepare locked system Git probe and Linux updater feed sources
+        run: |
+          cargo +1.95.0 fetch --locked --manifest-path crates/relai-git-system-probe/Cargo.toml
+          cargo +1.95.0 fetch --locked --manifest-path crates/relai-appimage-feed/Cargo.toml
       - name: Build the legacy AppImage only
         run: npm run electron:dist:linux -- --appimage-only
       - name: Verify the AppImage updater artifact and feed

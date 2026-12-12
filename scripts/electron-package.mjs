@@ -8,6 +8,7 @@ import { assertSafeControllerOperation } from './active-controller-guard.mjs';
 import { electronPlatformSpec, normalizeElectronArch, normalizeElectronPlatform } from './electron-platform.mjs';
 import { invalidateDerivedReleaseEvidence, releaseArtifactNames } from './release-artifacts.mjs';
 import { writeWindowsUpdaterConfig } from './electron-updater-config.mjs';
+import { verifyLinuxFeedConsumer } from './verify-updater-artifacts.mjs';
 import { buildRuntimeWasm } from './build-runtime-wasm.mjs';
 import { buildDesktopBackend, verifyDesktopBackend } from './build-desktop-backend.mjs';
 import {
@@ -243,6 +244,18 @@ async function packageLinuxRelease(electronBuilder, builderArgs, spec) {
     if (options.appImageOnly && fs.readdirSync(artifactOutput).some(isDebArtifact)) {
       throw new Error('The AppImage-only release unexpectedly built a DEB.');
     }
+    // The target-specific publish:null settings disable builder feed generation,
+    // not its in-package GitHub configuration or the embedded AppImage map.
+    runExecutable('Rust Linux updater feed', 'cargo', [
+      '+1.95.0', 'run', '--release', '--locked', '--offline',
+      '--manifest-path', path.join(root, 'crates', 'relai-appimage-feed', 'Cargo.toml'),
+      '--target-dir', path.join(stagingRoot, '.artifact-targets', 'feed-target'),
+      '--', artifactOutput, version, ...(options.appImageOnly ? [] : ['--include-deb'])
+    ]);
+    await verifyLinuxFeedConsumer({
+      directory: artifactOutput, resources, version, includeDeb: !options.appImageOnly,
+      publish: electronManifest.build.publish[0]
+    });
     collectArtifactFiles(artifactOutput, stagingRoot, requiredArtifacts);
     removeDirectory(path.join(stagingRoot, '.artifact-targets'));
 

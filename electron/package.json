@@ -549,9 +549,11 @@
       "artifactName": "Rel.AI-MCP-${version}-mac-${arch}.${ext}"
     },
     "appImage": {
+      "publish": null,
       "artifactName": "Rel.AI-MCP-${version}-linux-x64.${ext}"
     },
     "deb": {
+      "publish": null,
       "artifactName": "Rel.AI-MCP-${version}-linux-x64.${ext}",
       "packageName": "rel-ai-mcp-launcher",
       "packageCategory": "devel",

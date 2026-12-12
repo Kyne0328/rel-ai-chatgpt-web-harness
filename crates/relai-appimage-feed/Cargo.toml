@@ -1,0 +1,15 @@
+[package]
+name = "relai-appimage-feed"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[dependencies]
+base64 = "=0.22.1"
+flate2 = { version = "=1.1.10", default-features = false, features = ["rust_backend"] }
+libc = "=0.2.191"
+semver = "=1.0.28"
+serde_json = "=1.0.154"
+sha2 = "=0.10.9"
+time = "=0.3.55"

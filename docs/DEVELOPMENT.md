@@ -161,10 +161,17 @@ npm run electron:build:windows
 npm run electron:build:linux
 ```
 
-Build release artifacts:
+Build Windows release artifacts:
 
 ```powershell
 npm run electron:dist:windows
+```
+
+On Linux x64, fetch the locked dependencies for the system Git probe and Rust updater feed before packaging. Both tools build offline.
+
+```bash
+cargo +1.95.0 fetch --locked --manifest-path crates/relai-git-system-probe/Cargo.toml
+cargo +1.95.0 fetch --locked --manifest-path crates/relai-appimage-feed/Cargo.toml
 npm run electron:dist:linux
 ```
 

@@ -42,6 +42,8 @@ on:
       - 'test/work-history-http-unit.mjs'
       - 'test/packaged-read-*.mjs'
       - 'test/suite-release-*-unit.mjs'
+      - 'crates/relai-appimage-feed/**'
+      - 'scripts/verify-updater-artifacts.mjs'
       - 'crates/relai-snapshot/**'
       - 'crates/relai-window-placement/**'
       - 'crates/relai-tunnel-recovery/**'
