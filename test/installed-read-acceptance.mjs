@@ -89,6 +89,9 @@ async function checkInstalledCanonicalUnavailable({ rpc, project, stage2Artifact
   const otherLaunchesBefore = otherLaunches.length;
   fs.renameSync(canonical, withheld);
   try {
+    const moved = fs.lstatSync(withheld, { bigint:true });
+    assert.deepEqual([moved.dev,moved.ino], [canonicalInfo.dev,canonicalInfo.ino],
+      'the negative must withhold the exact previously measured executable');
     const unavailable = await rpc(903, 'resources/read', { uri:link.uri });
     assert.equal(unavailable.result, undefined,
       'an issued Rust artifact must not be redeemed by the legacy JavaScript resource owner');
@@ -386,8 +389,10 @@ try {
   const scoped = { workspace:'acceptance', independent:true };
   const execBefore = otherLaunches.length, nativeBefore = observations.length;
   const execStart = stage2DispatchEvidence.length;
+  // Give both #810 and #906 the same explicit synchronous budget. Without
+  // one, stdio can replay #810's retained result without dispatching #906.
   const execParams = {name:'relai_exec', arguments:{
-    ...scoped, executable:'/usr/bin/cat', argv:[spillName], maxOutputBytes:1000,
+    ...scoped, executable:'/usr/bin/cat', argv:[spillName], maxOutputBytes:1000, timeoutMs:11000,
   }};
   const executed = await rpc(810, 'tools/call', execParams);
   const execBody = executed.result?.structuredContent;

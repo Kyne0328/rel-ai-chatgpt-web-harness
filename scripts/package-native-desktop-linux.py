@@ -177,7 +177,7 @@ def selected_exec_effects():
             and all(0 < len(data) <= 16384 for data in replacements.values())
             and replacements["src/bridge/execOwner.js"] ==
                 b"export { executeCommand, projectReceipt } from '../mcp/installedExec.js';\n",
-            "Selected Exec must use the canonical action owner without a fallback.")
+            "Selected Exec must use only the canonical action owner.")
     return replacements
 
 
