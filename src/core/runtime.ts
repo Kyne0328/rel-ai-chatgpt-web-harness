@@ -2,7 +2,8 @@ import { performance } from 'node:perf_hooks';
 
 import { readConfig } from '../config.js';
 import { initializeKnowledgeDatabase, maintainKnowledgeDatabase } from '../knowledgeStore.js';
-import { initializeStateDatabase, maintainStateDatabase, openStateDatabase } from '../stateDatabase.ts';
+import { initializeStateDatabase, maintainStateDatabase, openStateDatabase, retryStateDatabaseBusy } from '../stateDatabase.ts';
+import { SqliteCheckpointBusyError } from '../sqliteDurability.ts';
 import { hasInstalledActionOwner, verifyInstalledActionOwnerAtStartup } from '../nativeOrdinaryRead.js';
 import { isInstalledRustBinding } from '../mcp/installedRustActions.ts';
 import { prepareInstalledWorkReadState } from '../installedWorkReadStartup.ts';
@@ -177,7 +178,11 @@ async function shutdownCoreRuntime(
     // checkpoint/maintenance; it is never an independent service lifetime.
     options.closeStateView();
     const maintenance = await Promise.allSettled([
-      Promise.resolve().then(() => maintainStateDatabase(config)),
+      // Two stdio principals sharing a profile may finish together. Retry
+      // only a refused checkpoint, never a backup, Work drain or tool call.
+      retryStateDatabaseBusy(() => maintainStateDatabase(config), {
+        shouldRetry: error => error instanceof SqliteCheckpointBusyError
+      }),
       Promise.resolve().then(() => maintainKnowledgeDatabase(config))
     ]);
     const managedProcesses = settledRecord(

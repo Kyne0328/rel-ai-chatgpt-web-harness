@@ -107,13 +107,17 @@ function assertSqliteIntegrity(db: DatabaseSync, label = 'SQLite database'): Sql
   throw error;
 }
 
+// Only this checkpoint result proves the backup has not started. A generic
+// SQLITE_BUSY from another operation is not evidence that it is safe to retry.
+class SqliteCheckpointBusyError extends Error {
+  readonly code = 'SQLITE_BUSY';
+}
+
 function checkpointSqlite(db: DatabaseSync, label = 'SQLite database'): SqliteCheckpointResult {
   const row = (db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get() || {}) as Record<string, unknown>;
   const busy = Number(row.busy || 0);
   if (busy > 0) {
-    const error = new Error(`${label} could not checkpoint because ${busy} SQLite connection(s) are still busy.`) as CodedError;
-    error.code = 'SQLITE_BUSY';
-    throw error;
+    throw new SqliteCheckpointBusyError(`${label} could not checkpoint because ${busy} SQLite connection(s) are still busy.`);
   }
   return {
     busy,
@@ -215,6 +219,7 @@ function errorMessage(error: unknown): string {
 }
 
 export {
+  SqliteCheckpointBusyError,
   assertSqliteIntegrity,
   checkpointSqlite,
   createSqliteBackup,

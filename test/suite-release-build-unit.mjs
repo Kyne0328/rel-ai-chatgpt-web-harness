@@ -370,15 +370,20 @@ await case_core_runtime_boundary_unit();
 async function case_core_runtime_publisher_drain_unit() {
   const assert = (await import('node:assert/strict')).default;
   const { registerHooks } = await import('node:module');
+  const { checkpointSqlite } = await import('../src/sqliteDurability.ts');
   const moduleUrl = new URL('../src/core/runtime.ts?publisher-drain', import.meta.url).href;
   const prefix = 'const f = () => globalThis.__relaiCoreDrain;\n';
   const modules = {
     '../config.js': 'export const readConfig = () => ({});',
-    '../stateDatabase.ts': `export const openStateDatabase = () => null;
+    '../stateDatabase.ts': `export { retryStateDatabaseBusy } from ${JSON.stringify(new URL('../src/stateDatabase.ts', import.meta.url).href)};
+      export const openStateDatabase = () => null;
       export const initializeStateDatabase = (_config, retain) => {
         retain?.({close:() => {f().viewClosed = true;f().events.push('view-close');}});return {ok:true};
       };
-      export const maintainStateDatabase = () => {if (!f().viewClosed) throw new Error('journal view outlived drains');};`,
+      export const maintainStateDatabase = () => {
+        if (!f().viewClosed) throw new Error('journal view outlived drains');
+        f().maintain();
+      };`,
     // Only package presence is synthetic here; never stub executable verification.
     '../nativeOrdinaryRead.js': `export { verifyInstalledActionOwnerAtStartup } from ${JSON.stringify(new URL('../src/nativeOrdinaryRead.js', import.meta.url).href)};
       export const hasInstalledActionOwner = () => true;`,
@@ -402,8 +407,16 @@ async function case_core_runtime_publisher_drain_unit() {
   } });
   try {
     const { createRelaiCoreRuntime } = await import(moduleUrl);
-    for (const failure of [false, true]) {
+    for (const mode of ['clean', 'goal', 'peer-active', 'peer-stuck', 'other-busy']) {
+      let attempts = 0;
+      const failure = mode === 'goal';
       const fixture = { goal: Promise.withResolvers(), recovery: Promise.withResolvers(), entered: Promise.withResolvers(), events: [], viewClosed: false };
+      fixture.maintain = () => {
+        attempts++;
+        if (mode === 'other-busy') throw Object.assign(new Error('unclassified busy'), { code:'SQLITE_BUSY' });
+        const busy = mode === 'peer-stuck' || (mode === 'peer-active' && attempts === 1);
+        checkpointSqlite({prepare:() => ({get:() => ({busy:Number(busy)})})});
+      };
       globalThis.__relaiCoreDrain = fixture;
       const runtime = createRelaiCoreRuntime({ config: {} });
       runtime.start();
@@ -419,8 +432,11 @@ async function case_core_runtime_publisher_drain_unit() {
       const result = await stopping;
       assert.deepEqual(fixture.events, ['audit', 'history', 'view-close']);
       assert.equal(fixture.viewClosed, true, 'the retained query-only view closes only after final persistence');
-      assert.equal(result.clean, !failure);
-      assert.deepEqual(result.errors.map(error => error.step), failure ? ['goalMonitor'] : []);
+      const blocked = mode === 'peer-stuck' || mode === 'other-busy';
+      assert.equal(result.clean, !failure && !blocked, mode);
+      assert.deepEqual(result.errors.map(error => error.step), failure ? ['goalMonitor'] : blocked ? ['stateMaintenance'] : []);
+      if (mode === 'peer-stuck') assert.ok(attempts > 1, 'persistent contention still fails after a bounded retry');
+      else assert.equal(attempts, mode === 'peer-active' ? 2 : 1, mode);
     }
   } finally {
     hooks.deregister();
