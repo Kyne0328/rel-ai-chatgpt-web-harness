@@ -166,6 +166,17 @@ fn run_installed_action(transport: &str) -> Result<(), Box<dyn std::error::Error
                     } => profile.prepare_installed_snapshot(
                         arguments, fingerprint, aliases, mode.connector(), snapshot_bootstrap,
                     ),
+                    InstalledRequest::Call {
+                        tool: InstalledTool::Search,
+                        arguments,
+                        ..
+                    } => profile.prepare_search(
+                        &arguments,
+                        fingerprint,
+                        &aliases,
+                        mode.connector(),
+                        bound_installed_text_search,
+                    ),
                     InstalledRequest::Resource { uri } => Ok(InstalledAction::Complete(
                         profile.read_installed_resource(&uri, fingerprint, &aliases),
                     )),
@@ -175,6 +186,36 @@ fn run_installed_action(transport: &str) -> Result<(), Box<dyn std::error::Error
             prepare().unwrap_or_else(|code| InstalledAction::Complete(Err(code)))
         },
     )
+}
+
+// Only the private one-action Search process installs this limit, after its
+// matched Go. Never modify a persistent server, the transport or other tools.
+// Four concurrent collectors may each retain a 16 MiB listing, an 8 MiB
+// admitted file, its UTF-16 scratch and an allocator arena; leave headroom
+// for line indexes and bounded results, not unbounded regex backtracking.
+#[cfg(target_os = "linux")]
+fn bound_installed_text_search() -> Result<(), &'static str> {
+    const CAP: libc::rlim_t = 768 * 1024 * 1024;
+    const UNAVAILABLE: &str = "NATIVE_SEARCH_BUDGET_UNAVAILABLE";
+    let mut bounds = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: all operations concern this process only, with a live rlimit
+    // of the expected layout. Tighten both limits, never lift an inherited cap.
+    unsafe {
+        if libc::getrlimit(libc::RLIMIT_AS, &mut bounds) != 0 {
+            return Err(UNAVAILABLE);
+        }
+        let ceiling = CAP.min(bounds.rlim_cur).min(bounds.rlim_max);
+        bounds.rlim_cur = ceiling;
+        bounds.rlim_max = ceiling;
+        if libc::setrlimit(libc::RLIMIT_AS, &bounds) != 0
+            || libc::getrlimit(libc::RLIMIT_AS, &mut bounds) != 0
+            || bounds.rlim_cur != ceiling
+            || bounds.rlim_max != ceiling
+        {
+            return Err(UNAVAILABLE);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]

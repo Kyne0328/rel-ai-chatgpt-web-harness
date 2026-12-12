@@ -95,7 +95,8 @@ function createInstalledActionLifecycle({ config, name, executionName = name, co
       }
       if (!direct) bindWorkspaceOperationIdentity(workspace.alias, workspace.path);
       leaseSignal?.throwIfAborted();
-      const operation = executionName === OP.CHANGES_REPLAY ? 'Replaying a review checkpoint' : 'Reading project context';
+      const operation = executionName === OP.CHANGES_REPLAY ? 'Replaying a review checkpoint'
+        : executionName === OP.SEARCH_TEXT ? 'Searching project text' : 'Reading project context';
       // Like the existing direct route, queue under @filesystem but never
       // write this display alias on a genuinely unbound Work row.
       const workAlias = direct ? '' : workspace.alias;

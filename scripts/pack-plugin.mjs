@@ -11,7 +11,7 @@ import { compilePackagedRuntimeTypeScript } from './packaged-runtime-ts.mjs';
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-function packPlugin({ rootDir = repositoryRoot, destination = path.join(repositoryRoot, 'dist'), nativeReadToolchainBin, installedReadOwner } = {}) {
+function packPlugin({ rootDir = repositoryRoot, destination = path.join(repositoryRoot, 'dist'), nativeReadToolchainBin, installedReadOwner, installedSearchOwner } = {}) {
   const root = path.resolve(rootDir);
   const outputDirectory = path.resolve(destination);
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
@@ -20,8 +20,9 @@ function packPlugin({ rootDir = repositoryRoot, destination = path.join(reposito
   try {
     for (const entry of manifest.files || []) copyPackageEntry(root, stagingRoot, entry);
     const packagedRuntime = compilePackagedRuntimeTypeScript(stagingRoot);
-    const native = stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin, installedReadOwner });
+    const native = stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin, installedReadOwner, installedSearchOwner });
     const wasmOptions = { rootDir: root, outputRoot: stagingRoot, toolchainBin: nativeReadToolchainBin,
+      ...(native?.installedSearchOwnership?.selected ? { installedSearchOwner: 'rust' } : {}),
       ...(native?.installedReadOwnership?.selected ? { installedReadOwner: 'rust' } : {}) };
     const wasm = buildRuntimeWasm('mcp', wasmOptions);
     const publishManifest = { ...manifest };

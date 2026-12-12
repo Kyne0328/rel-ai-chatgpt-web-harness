@@ -1,4 +1,6 @@
 import { spawn } from 'node:child_process';
+import { getCatalogAction } from '../tools/actionCatalog.ts';
+import { INSTALLED_SEARCH_OWNER } from './installedSearchOwnership.js';
 import { INSTALLED_READ_OWNER } from './installedReadOwnership.js';
 import { INSTALLED_SNAPSHOT_OWNER } from './installedSnapshotOwnership.js';
 import { writeSync } from 'node:fs';
@@ -20,6 +22,10 @@ import { INSTALLED_ACTION_VERSION, installedActionEnvelope, type InstalledReques
 if (!['unselected', 'linux-x64-npm-rust', 'linux-x64-deb-rust'].includes(INSTALLED_READ_OWNER)) {
   throw new Error('Invalid installed Read ownership declaration.');
 }
+const searchOwners = ['linux-x64-npm-rust', 'linux-x64-deb-rust'];
+if (!['unselected', ...searchOwners].includes(INSTALLED_SEARCH_OWNER)) {
+  throw new Error('Invalid installed Search ownership declaration.');
+}
 if (!['unselected', 'linux-x64-npm-rust', 'linux-x64-deb-rust'].includes(INSTALLED_SNAPSHOT_OWNER)) {
   throw new Error('Invalid installed Snapshot ownership declaration.');
 }
@@ -33,7 +39,7 @@ function usesReadHandoff(tool: InstalledTool): boolean {
 }
 
 export function hasInstalledWorkReader(): boolean {
-  return [...INSTALL_OWNERS].some(usesReadHandoff);
+  return searchOwners.includes(INSTALLED_SEARCH_OWNER) || [...INSTALL_OWNERS].some(usesReadHandoff);
 }
 
 // The one-shot Rust process owns skill inspection, precedence, budgets and
@@ -72,11 +78,39 @@ type ReadyScope = Readonly<{
 }>;
 
 export function isInstalledRustBinding(name: string, args: Record<string, unknown> = {}): name is InstalledTool {
+  if (name === 'relai_search' && searchOwners.includes(INSTALLED_SEARCH_OWNER)) {
+    return getCatalogAction(name, args)?.action === 'text';
+  }
   if (!INSTALL_OWNERS.has(name as InstalledTool)) return false;
   if (name === 'relai_changes') {
     return args.action === 'replay' || (!Object.hasOwn(args, 'action') && Object.hasOwn(args, 'checkpointId'));
   }
   return true;
+}
+
+
+type InstalledCall = Extract<InstalledRequest, {method: 'tools/call'}>;
+
+function isTextSearch(request: InstalledRequest): boolean {
+  return request.method === 'tools/call' && request.tool === 'relai_search'
+    && getCatalogAction('relai_search', request.arguments)?.action === 'text';
+}
+
+function isWorkLeasedAction(request: InstalledRequest): request is InstalledCall {
+  return request.method === 'tools/call' && (usesReadHandoff(request.tool) || isTextSearch(request));
+}
+
+function searchHintQuery(input: unknown) {
+  const labels = (value: unknown, max: number): value is string[] => Array.isArray(value) && value.length <= max
+    && value.every(item => typeof item === 'string' && item && !item.includes('\0')
+      && !item.includes('\\') && !item.split('/').some(part => !part || part === '.' || part === '..')
+      && Buffer.byteLength(item) <= 4120)
+    && new Set(value).size === value.length;
+  if (!object(input) || Object.keys(input).length !== 3 || typeof input.graph !== 'boolean'
+    || !labels(input.labels, 1000) || !input.labels.length || !labels(input.packages, 2000)) {
+    throw refusal('NATIVE_SEARCH_HINTS_UNAVAILABLE');
+  }
+  return {labels:input.labels, packages:input.packages, graph:input.graph};
 }
 
 const RESOURCE_REFUSALS = Object.freeze({
@@ -138,7 +172,7 @@ function decodeSnapshotPrefixes(body: Record<string, unknown>) {
 function workIntent(
   request: InstalledRequest, principalFingerprint: string, value: unknown
 ): InstalledReadWorkScopeIntent {
-  if (request.method !== 'tools/call' || !usesReadHandoff(request.tool)
+  if (!isWorkLeasedAction(request)
     || !object(value) || typeof request.arguments.work_id !== 'string'
     || value.workId !== request.arguments.work_id.trim() || value.principalFingerprint !== principalFingerprint
     || ['workId', 'principalFingerprint', 'clearRevision', 'updatedAtMs', 'payloadSha256',
@@ -173,14 +207,14 @@ function readyScope(request: InstalledRequest, value: unknown): ReadyScope {
 }
 
 type NativeReadDispatch = Readonly<{
-  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default';
+  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text';
 }>;
 
 function readDispatchReceipt(value: unknown, request: InstalledRequest, role: InstalledTransport): NativeReadDispatch {
   const transport = role === 'stdio' ? 'stdio' : role === 'authenticated-http' ? 'streamable-http' : null;
-  const routedBinding = request.method === 'tools/call' && request.tool === 'relai_snapshot'
-    ? 'relai_snapshot:default' : 'relai_read:default';
-  if (!transport || (request.method === 'tools/call' && !usesReadHandoff(request.tool))
+  const routedBinding = isTextSearch(request) ? 'relai_search:text'
+    : request.method === 'tools/call' && request.tool === 'relai_snapshot' ? 'relai_snapshot:default' : 'relai_read:default';
+  if (!transport || (request.method === 'tools/call' && !isWorkLeasedAction(request))
     || !object(value) || Object.keys(value).length !== 3 || value.method !== request.method
     || value.transport !== transport || value.routedBinding !== routedBinding) throw refusal();
   return { method:request.method, transport, routedBinding };
@@ -194,7 +228,7 @@ export function invokeInstalledDefaultAction(config: Record<string, unknown>, re
     ? isInstalledRustBinding(request.tool, request.arguments) : isInstalledRustBinding('relai_read');
   if (!selected) throw refusal('NATIVE_ACTION_OWNER_UNAVAILABLE');
   const traceDispatch = process.env.REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH === '1'
-    && (request.method === 'resources/read' || usesReadHandoff(request.tool));
+    && (request.method === 'resources/read' || isWorkLeasedAction(request));
   return invokeInstalledAction(config, request, context, traceDispatch);
 }
 
@@ -258,9 +292,11 @@ async function invokeInstalledAction(
       : bootstrapTaskId ? admittedBootstrap(request.arguments.workspace) : createInstalledActionLifecycle({
       config, name:request.tool,
       executionName:request.tool === 'relai_changes' ? OP.CHANGES_REPLAY : request.tool === 'relai_read' ? OP.READ
-        : request.tool === 'relai_snapshot' ? OP.SNAPSHOT : request.tool,
+        : request.tool === 'relai_snapshot' ? OP.SNAPSHOT : isTextSearch(request) ? OP.SEARCH_TEXT : request.tool,
       context, started, deadlineAtMs
     });
+    const search = isTextSearch(request);
+    let searchScope: ReadyScope | null = null;
     const witnessed: { receipt: NativeReadDispatch | null; childPid?: number } = { receipt:null };
     const reply = await new Promise<Record<string, unknown>>((resolve, reject) => {
       // Execute the descriptor verified at startup and hashed for this
@@ -280,6 +316,8 @@ async function invokeInstalledAction(
       let chunks: Buffer[] = [];
       let final: Record<string, unknown> | null = null;
       let writingWork = false;
+      let writingHints = false;
+      let hintSequence = 0;
       let ownerOperationPending = false;
       let seenIntent = false;
       let seenReady = false;
@@ -371,10 +409,14 @@ async function invokeInstalledAction(
             throw refusal();
           }
           const scope = readyScope(request, value.ready);
+          if (search) {
+            if (scope.workPhase === 'terminal') throw refusal('TASK_NOT_ACTIVE');
+            searchScope = scope;
+          }
           seenReady = ownerOperationPending = true;
           void (async () => {
             checkOpen();
-            const workId = request.method === 'tools/call' && usesReadHandoff(request.tool) ? scope.workId : null;
+            const workId = isWorkLeasedAction(request) ? scope.workId : null;
             if (workId) await recoverScopedWork(workId);
             checkOpen();
             // Capture the actual pinned child only after its matched Ready,
@@ -387,6 +429,7 @@ async function invokeInstalledAction(
               let lease: DatabaseSync | null = null;
               let snapshot: ReturnType<typeof snapshotTurn> | undefined;
               let complete = false;
+              let searchDeadline: ReturnType<typeof setTimeout> | undefined;
               const result = new Promise<Record<string, unknown>>((done, stop) => {
                 resolveEffect = done;
                 rejectEffect = stop;
@@ -397,7 +440,7 @@ async function invokeInstalledAction(
               const abort = () => fail(refusal('NATIVE_ACTION_CANCELLED'));
               effectSignal?.addEventListener('abort', abort, {once:true});
               try {
-                if (scope.workId && request.method === 'tools/call' && usesReadHandoff(request.tool)) {
+                if (scope.workId && isWorkLeasedAction(request)) {
                   const workId = scope.workId;
                   const claimOptions = {signal:effectSignal ?? signal,deadlineAtMs};
                   lease = await retryStateDatabaseBusy(() => withTaskHistoryPersistenceBarrier(
@@ -425,8 +468,19 @@ async function invokeInstalledAction(
                     scope.workId, scope.clearRevision]));
                 }
                 runAdmitted = true;
-                child.stdin.end(JSON.stringify({version:INSTALLED_ACTION_VERSION,requestId,runAdmitted:true,
-                  ...(snapshot?.progress && {snapshotProgress:snapshot.progress})}) + '\n');
+                const permit = JSON.stringify({version:INSTALLED_ACTION_VERSION,requestId,runAdmitted:true,
+                  ...(snapshot?.progress && {snapshotProgress:snapshot.progress})}) + '\n';
+                if (search) {
+                  // Inside a single regex the child cannot cooperatively check
+                  // the clock. Bound that effect from Go, never reset on hints,
+                  // and use the same kill, reap and Work release as cancellation.
+                  if (request.method === 'tools/call' && request.arguments.fixed !== true) {
+                    searchDeadline = setTimeout(() => fail(refusal('TIMEOUT')),
+                      Math.min(25_000, Math.max(1, deadlineAtMs - Date.now())));
+                    searchDeadline.unref();
+                  }
+                  child.stdin.write(permit);
+                } else child.stdin.end(permit);
                 const body = await result;
                 complete = body.ok === true && !effectSignal?.aborted;
                 return body;
@@ -434,6 +488,7 @@ async function invokeInstalledAction(
                 stopChild(error instanceof Error ? error : refusal());
                 throw error;
               } finally {
+                if (searchDeadline) clearTimeout(searchDeadline);
                 effectSignal?.removeEventListener('abort', abort);
                 // The lease covers the actual process lifetime, including
                 // abort/kill and any final native postcondition. Do not retain
@@ -471,12 +526,34 @@ async function invokeInstalledAction(
           snapshotProgress = value.snapshotProgress;
           return;
         }
+        if (Object.hasOwn(value, 'searchHints')) {
+          if (!running || !searchScope || witnessed.receipt || Object.keys(value).length !== 4
+            || sizeOfFrame > 5 * 1024 * 1024 || hintSequence >= 8 || value.sequence !== hintSequence + 1) {
+            throw refusal('NATIVE_SEARCH_HINTS_UNAVAILABLE');
+          }
+          const scope = searchScope;
+          const query = searchHintQuery(value.searchHints);
+          if (!scope.workId && (!query.graph || query.packages.length)) throw refusal('NATIVE_SEARCH_HINTS_UNAVAILABLE');
+          const sequence = ++hintSequence;
+          writingHints = true;
+          void (async () => {
+            checkOpen();
+            const { installedSearchHints } = await import('../tools/handlers.js');
+            const searchHints = await installedSearchHints(config, scope, query, signal);
+            checkOpen();
+            const message = JSON.stringify({version:INSTALLED_ACTION_VERSION, requestId, sequence, searchHints}) + '\n';
+            if (Buffer.byteLength(message) > 64 * 1024) throw refusal('NATIVE_SEARCH_HINTS_UNAVAILABLE');
+            writingHints = false;
+            child.stdin.write(message);
+          })().catch(() => fail(refusal('NATIVE_SEARCH_HINTS_UNAVAILABLE')));
+          return;
+        }
         if (Object.hasOwn(value, 'dispatchReceipt')) {
           if (!traceDispatch || witnessed.receipt || Object.keys(value).length !== 3 || sizeOfFrame > 512
             || (lifecycle && !running)) throw refusal();
           witnessed.receipt = readDispatchReceipt(value.dispatchReceipt, request, role);
           const owner = request.method === 'tools/call' && request.tool === 'relai_snapshot'
-            ? INSTALLED_SNAPSHOT_OWNER : INSTALLED_READ_OWNER;
+            ? INSTALLED_SNAPSHOT_OWNER : isTextSearch(request) ? INSTALLED_SEARCH_OWNER : INSTALLED_READ_OWNER;
           if (owner === 'linux-x64-deb-rust' && process.env.REL_AI_MCP_PARENT_CONTROL === '1'
             && role === 'authenticated-http' && child.pid !== undefined) witnessed.childPid = child.pid;
           return;
@@ -493,7 +570,7 @@ async function invokeInstalledAction(
       child.stdout.on('data', (chunk: Buffer) => {
         try {
           for (let start = 0; start < chunk.length;) {
-            if (final || writingWork) throw refusal();
+            if (final || writingWork || writingHints) throw refusal();
             const newline = chunk.indexOf(10, start);
             const end = newline < 0 ? chunk.length : newline;
             const part = chunk.subarray(start, end);
@@ -541,7 +618,7 @@ async function invokeInstalledAction(
       try { writeSync(2, 'REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH=' + JSON.stringify(evidence) + '\n'); }
       catch { /* The gate can report missing evidence; the user's result is unchanged. */ }
     }
-    if (!bootstrapTaskId && request.method === 'tools/call' && request.tool === 'relai_snapshot'
+    if (!bootstrapTaskId && request.method === 'tools/call' && (request.tool === 'relai_snapshot' || search)
       && reply.ok === true && typeof reply.workspace === 'string') {
       const { scheduleInstalledIntelligenceWarmup } = await import('../tools/handlers.js');
       scheduleInstalledIntelligenceWarmup(config, reply.workspace);

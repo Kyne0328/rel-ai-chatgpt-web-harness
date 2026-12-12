@@ -24,7 +24,6 @@ RUST_ARTIFACTS = {
        for directory, crate in (
         ("snapshot", "relai-snapshot"),
         ("process-list", "relai-process-records-wasm"),
-        ("search-ranking", "relai-search-ranking-wasm"),
         ("review-replay", "relai-review-replay-wasm"),
         ("git-status", "relai-git-status-receipt"),
         ("tunnel-recovery", "relai-tunnel-recovery"),
@@ -134,6 +133,11 @@ def native_deb_sbom(deb, extracted, version, depends):
     require(not os.path.lexists(resource / retired)
             and not any(path == retired or path.startswith(retired + "/") for path in paths),
             "The release must not contain the retired Read selection projection")
+    # Ranking now ships in relai-mcp via its normal Cargo dependency graph.
+    ranking = "bin/relai-native/search-ranking"
+    require(not os.path.lexists(resource / ranking)
+            and not any(path == ranking or path.startswith(ranking + "/") for path in paths),
+            "The release must not contain the retired text Search ranking projection")
     npm = list(npm_items(resource, paths))
     require(any(component["name"] == "node-pty" for component in npm),
             "The installed npm inventory is missing the native PTY owner")
@@ -152,7 +156,11 @@ def native_deb_sbom(deb, extracted, version, depends):
         ]
         components[name] = item
         top.add(name)
-        for title, release in cargo_runtime_graph(crate, target, flags):
+        graph = list(cargo_runtime_graph(crate, target, flags))
+        if path == "usr/libexec/rel-ai-mcp-launcher/relai-mcp":
+            require(any(title == "relai-search-ranking-wasm" for title, _ in graph),
+                    "The canonical text Search ranking dependency must be inventoried")
+        for title, release in graph:
             ref = f"pkg:cargo/{quote(title, safe='')}${quote(release, safe='')}"
             components.setdefault(ref, {"bom-ref": ref, "type": "library", "name": title, "version": release, "purl": ref})
             deps.setdefault(name, set()).add(ref)

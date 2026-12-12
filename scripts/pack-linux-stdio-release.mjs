@@ -47,7 +47,10 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
   try {
     // Both executables and their manifests come from the exact locked/offline
     // Rust 1.95.0 builds and are verified against the final npm archive.
-    const packed = packPlugin({ rootDir, destination: stage, nativeReadToolchainBin, installedReadOwner });
+    const packed = packPlugin({ rootDir, destination: stage, nativeReadToolchainBin, installedReadOwner,
+      installedSearchOwner:'rust' });
+    requireFact(packed.installedSearchOwnership?.selected === true && !packed.searchRankingWasm,
+      'the normal Linux x64 archive must contain only the canonical text Search owner');
     const { nativeRead, nativeAction } = packed;
     const expectedPack = path.join(stage, `${PACKAGE}-${version}.tgz`);
     requireFact(packed.name === PACKAGE && packed.version === version && packed.artifactPath === expectedPack,
@@ -71,6 +74,7 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
       'packaged archive does not match npm size and integrity');
     const receipt = { artifactPath, filename, version, size, sha256: sha256.digest('hex'), nativeRead, nativeAction,
       ...(packed.installedSnapshotOwnership ? { installedSnapshotOwnership: packed.installedSnapshotOwnership } : {}),
+      installedSearchOwnership:packed.installedSearchOwnership,
       ...(packed.installedReadOwnership ? { installedReadOwnership: packed.installedReadOwnership } : {}) };
     // Publish only within this caller-owned directory. A hardlink provides
     // atomic no-overwrite even if another packaging job won the name after our check.

@@ -61,6 +61,9 @@ try {
   for (const name of ['searchPlanner.js', 'searchRankingProjection.js', 'packagedProjection.js']) {
     fs.copyFileSync(path.join(root, 'src', 'bridge', name), path.join(bridge, name));
   }
+  const workflow = path.join(missing, 'src', 'workflow');
+  fs.mkdirSync(workflow, { recursive: true });
+  fs.copyFileSync(path.join(root, 'src', 'workflow', 'searchEvidence.js'), path.join(workflow, 'searchEvidence.js'));
   const { rankMatchGroups } = await import(pathToFileURL(path.join(bridge, 'searchPlanner.js')).href);
   assert.throws(() => rankMatchGroups([{ path: 'safe.js', matches: [{ line: 1 }] }], 'alphaThing'),
     /Search result ranking is unavailable/, 'a missing Rust module must not fall back to a JS ranking decision');

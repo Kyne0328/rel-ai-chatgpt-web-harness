@@ -48,7 +48,12 @@ try {
     const version = '0.0.0-test';
     const finalPath = path.join(destination, `rel-ai-mcp-${version}-linux-x64.tgz`);
     put('package.json', JSON.stringify({ name: 'rel-ai-mcp', version, private: true,
-      bin: { 'rel-ai-mcp': 'bin/rel-ai-mcp.js' }, files: ['bin/'] }));
+      bin: { 'rel-ai-mcp': 'bin/rel-ai-mcp.js' }, files: ['bin/','src/'] }));
+    for (const name of ['mcp/installedSnapshotOwnership','bridge/snapshot','bridge/snapshotManifests',
+      'mcp/installedSearchOwnership','bridge/search','bridge/searchPlanner','bridge/searchContext',
+      'bridge/searchRankingProjection','bridge/filesystemSearchCollectorWorker']) {
+      put('src/' + name + '.js', fs.readFileSync(new URL('../src/' + name + '.js',import.meta.url)));
+    }
     put('package-lock.json', JSON.stringify({ lockfileVersion: 3, packages: {} }));
     put('bin/rel-ai-mcp.js', '#!/usr/bin/env node\nthrow Error("synthetic CLI must not execute");\n');
     fs.mkdirSync(path.join(rootDir, 'node_modules'));
@@ -86,6 +91,9 @@ try {
       assert.equal(receipt.nativeRead.platform, 'linux');
       assert.equal(receipt.nativeRead.arch, 'x64');
       assert.match(receipt.nativeRead.sha256, /^[a-f0-9]{64}$/);
+      assert.equal(receipt.installedSnapshotOwnership.selected,true);
+      assert.equal(receipt.installedSearchOwnership.selected,true);
+      assert.equal(receipt.installedSearchOwnership.modulePath,'src/mcp/installedSearchOwnership.js');
       assert.equal(receipt.nativeAction.binary, 'relai-mcp');
       assert.equal(receipt.nativeAction.protocol, 2);
       assert.match(receipt.nativeAction.sha256, /^[a-f0-9]{64}$/);

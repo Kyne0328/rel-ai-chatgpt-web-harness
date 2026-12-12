@@ -174,6 +174,11 @@ impl LiveReadProfile {
         Ok((paths, self.state.path.clone(), self.home.join(".agents/skills")))
     }
 
+    /// Owner exclusions, independent of direct-filesystem permission.
+    pub(super) fn search_private_paths(&self) -> &[PathBuf] {
+        &self.private_paths
+    }
+
     fn verify(&self) -> Result<(), &'static str> {
         verify_snapshot(
             &self.config_dir.verify()?,

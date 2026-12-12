@@ -165,6 +165,41 @@ READ_MODULE = "src/mcp/installedReadOwnership.js"
 DEB_READ = b"export const INSTALLED_READ_OWNER = 'linux-x64-deb-rust';\n"
 
 
+SEARCH_MODULE = "src/mcp/installedSearchOwnership.js"
+SEARCH_RANKING = "bin/relai-native/search-ranking/project.wasm"
+SEARCH_BRIDGES = (
+    "src/bridge/search.js", "src/bridge/searchPlanner.js", "src/bridge/searchContext.js",
+    "src/bridge/searchRankingProjection.js", "src/bridge/filesystemSearchCollectorWorker.js",
+)
+
+
+def selected_search_modules():
+    """Use the same import-free owner declaration and retirement set in both Linux products."""
+    source = (ROOT / "scripts/packaged-read-sidecar.mjs").as_uri()
+    program = (
+        "import { SELECTED_SEARCH_REMOVED_BRIDGES, selectedSearchOwnership } from " + json.dumps(source) + ";"
+        "process.stdout.write(JSON.stringify([SELECTED_SEARCH_REMOVED_BRIDGES,"
+        "selectedSearchOwnership('linux-x64-deb-rust')]));"
+    )
+    bridges, contents = json.loads(run("node", "--input-type=module", "--eval", program))
+    require(bridges == list(SEARCH_BRIDGES) and isinstance(contents, str) and len(contents) <= 4096
+            and contents.startswith("export const INSTALLED_SEARCH_OWNER = 'linux-x64-deb-rust';\n")
+            and "LEGACY_SEARCH_OWNER_REMOVED" in contents and not re.search(r"\b(?:import|require)\b", contents),
+            "Invalid installed text Search owner or retirement set.")
+    return {SEARCH_MODULE: contents.encode("utf-8"), **dict.fromkeys((*SEARCH_BRIDGES, SEARCH_RANKING))}
+
+
+def verify_released_search_payload(resources):
+    declaration = selected_search_modules()[SEARCH_MODULE]
+    file = resources / SEARCH_MODULE
+    semantic = resources / "src/bridge/semanticSearch.js"
+    require(file.is_file() and not file.is_symlink() and file.read_bytes() == declaration
+            and semantic.is_file() and not semantic.is_symlink()
+            and semantic.read_bytes() == (ROOT / "src/bridge/semanticSearch.js").read_bytes()
+            and not any(os.path.lexists(resources / name) for name in (*SEARCH_BRIDGES, Path(SEARCH_RANKING).parent)),
+            "The extracted text Search owner is invalid or semantic Search was changed.")
+
+
 def verify_released_read_payload(resources):
     """Reopen the extracted archive, not the sources used to stage it."""
     retired = (*READ_BRIDGES, "src/bridge/legacyRead.runtime.js", Path(READ_PROJECTION).parent.as_posix())
@@ -333,7 +368,7 @@ def verify_released_snapshot_payload(resources):
                     "The release archive does not contain the exact selected Snapshot module.")
 
 
-def stage_service_resources(directory, resource_root, *, installed_read_owner=None,
+def stage_service_resources(directory, resource_root, *, installed_read_owner=None, installed_search_owner=None,
                             canonical_binary=None, canonical_receipt=None):
     """Stage the exact pinned Node + JS service closure used by the native host."""
     run("node", RESOURCE_STAGE_SCRIPT, "--destination", directory,
@@ -342,6 +377,10 @@ def stage_service_resources(directory, resource_root, *, installed_read_owner=No
                                 canonical_binary, canonical_receipt)
     if resource_root == release_contract()["resource_root"]:
         declare_installed_snapshot_owner(directory, resource_root, canonical_binary, canonical_receipt)
+    if installed_search_owner is not None:
+        require(installed_search_owner == "rust", "Invalid Linux text Search owner.")
+        apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
+                                     selected_search_modules())
     run("node", RESOURCE_VERIFY_SCRIPT, "--root", directory,
         "--platform", "linux", "--arch", "x64")
     files = {}
@@ -514,6 +553,7 @@ def main():
             sources[owner_receipt] = canonical_receipt
         resource_sources = stage_service_resources(service_tmp, contract["resource_root"],
             installed_read_owner="rust" if contract["release"] else None, canonical_binary=args.mcp,
+            installed_search_owner="rust" if contract["release"] else None,
             canonical_receipt=canonical_receipt)
         sources.update(resource_sources)
         _build_package(args, version, sources, epoch=epoch, contract=contract)
@@ -590,11 +630,14 @@ def _build_package(args, version, sources, *, epoch, contract):
         if contract["release"]:
             verify_released_read_payload(extracted / contract["resource_root"])
             verify_released_snapshot_payload(extracted / contract["resource_root"])
+            verify_released_search_payload(extracted / contract["resource_root"])
         os.link(candidate, args.output)  # atomic and never replaces an existing artifact
     print(f"SHA256 {sha256(args.binary)}  ./{contract['binary']}")
     print(f"SHA256 {sha256(args.mcp)}  ./{contract['mcp_binary']}")
     if contract["release"]:
         print(f"SHA256 {sha256(sources[DOCTOR_COMMAND])}  ./{DOCTOR_COMMAND}")
+        print("RELAI_NATIVE_DEB_SEARCH_PAYLOAD=rust-text no-node-text-effect semantic-preserved "
+              f"artifact_sha256={sha256(args.output)}")
         print("RELAI_NATIVE_DEB_READ_PAYLOAD=rust-default no-node-read-effects no-read-selection "
               f"artifact_sha256={sha256(args.output)}")
     print(f"SHA256 {sha256(args.output)}  {args.output.name}")

@@ -181,6 +181,46 @@ class DebReadOwnership(unittest.TestCase):
         self.assertIn('sudo apt-get install --yes --no-install-recommends "$release"', fresh)
         self.assertIn('RELEASE_INPUT_SHA256=%s', workflow)
 
+    def test_selected_text_search_retains_semantic_and_reseals_only_its_owner(self):
+        selected = PACKAGE["selected_search_modules"]()
+        module = PACKAGE["SEARCH_MODULE"]
+        projection = PACKAGE["SEARCH_RANKING"]
+        semantic = "src/bridge/semanticSearch.js"
+        for relative in [*selected, semantic]:
+            source = b"\0asm\1\0\0\0" if relative == projection else (ROOT / relative).read_bytes()
+            file = self.stage / relative
+            file.parent.mkdir(exist_ok=True, parents=True)
+            file.write_bytes(source)
+            self.receipt["files"].append({"path": relative, "bytes": len(source),
+                "sha256": hashlib.sha256(source).hexdigest(), "executable": False})
+        self.write_runtime()
+        cwd = self.stage / projection
+        cwd.write_bytes(b"invalid")
+        apply = PACKAGE["apply_release_action_modules"]
+        args = (self.stage, self.resource_root, self.binary, self.owner_receipt, selected)
+        with self.assertRaisesRegex(SystemExit, "Unexpected staged Search projection"):
+            apply(*args)
+        self.assertEqual((self.stage / module).read_bytes(), (ROOT / module).read_bytes())
+        for path in selected:
+            self.assertTrue((self.stage / path).is_file())
+        cwd.write_bytes(b"\0asm\1\0\0\0")
+        with self.assertRaisesRegex(SystemExit, "canonical executable"):
+            apply(self.stage, PACKAGE["RESOURCE_ROOT"], *args[2:])
+        apply(*args)
+        self.assertFalse(cwd.parent.exists())
+        self.assertEqual(self.module.read_bytes(), UNSELECTED)
+        final = {row["path"]: row for row in json.loads(self.runtime.read_text())["files"]}
+        self.assertEqual(final[module]["sha256"], hashlib.sha256(selected[module]).hexdigest())
+        self.assertEqual((self.stage / semantic).read_bytes(), (ROOT / semantic).read_bytes())
+        for path in set(selected) - {module}:
+            self.assertNotIn(path, final)
+            self.assertFalse(os.path.lexists(self.stage / path))
+        verify = PACKAGE["verify_released_search_payload"]
+        verify(self.stage)
+        (self.stage / PACKAGE["SEARCH_BRIDGES"][0]).write_bytes(b"unexpected legacy text owner")
+        with self.assertRaisesRegex(SystemExit, "text Search owner"):
+            verify(self.stage)
+
     def test_normal_release_sbom_requires_canonical_read_without_retired_projection(self):
         self.apply()
         sbom = runpy.run_path(str(ROOT / "scripts/native-linux-deb-sbom.py"))
@@ -218,7 +258,13 @@ class DebReadOwnership(unittest.TestCase):
             target.write_bytes(b"test rust artifact")
         runtime.write_text(json.dumps(receipt))
         generate = sbom["native_deb_sbom"]
-        with mock.patch.dict(generate.__globals__, {"cargo_runtime_graph": lambda crate, *_: [(crate, "1.0.0")]}):
+        def graph(crate, *_):
+            deps = [(crate, "1.0.0")]
+            if crate == "relai-mcp":
+                deps.append(("relai-search-ranking-wasm", "0.1.0"))
+            return deps
+
+        with mock.patch.dict(generate.__globals__, {"cargo_runtime_graph": graph}):
             def inspect():
                 return generate(self.binary, extracted, "1.3.0", "test-only")
             names = {item["name"] for item in inspect()["components"]}
@@ -226,6 +272,22 @@ class DebReadOwnership(unittest.TestCase):
             self.assertIn(canonical, names)
             self.assertNotIn(self.resource_root + "/" + PROJECTION, names)
             self.assertNotIn("relai-read-selection-wasm", names)
+            self.assertIn("relai-search-ranking-wasm", names)
+            self.assertNotIn(self.resource_root + "/" + PACKAGE["SEARCH_RANKING"], names)
+            with mock.patch.dict(generate.__globals__, {"cargo_runtime_graph": lambda crate, *_: [(crate, "1.0.0")]}):
+                with self.assertRaisesRegex(ValueError, "ranking dependency"):
+                    inspect()
+            ranking = PACKAGE["SEARCH_RANKING"]
+            put(ranking, b"retired ranking projection")
+            with self.assertRaisesRegex(ValueError, "retired text Search"):
+                inspect()
+            runtime.write_text(json.dumps(receipt))
+            (resources / ranking).unlink()
+            (resources / ranking).parent.rmdir()
+            with self.assertRaisesRegex(ValueError, "retired text Search"):
+                inspect()
+            receipt["files"].pop()
+            runtime.write_text(json.dumps(receipt))
             put(PROJECTION, b"unexpected projection")
             with self.assertRaisesRegex(ValueError, "retired Read"):
                 inspect()
@@ -316,6 +378,7 @@ class DebReadOwnership(unittest.TestCase):
             stage.assert_called_once()
             build.assert_called_once()
             self.assertEqual(stage.call_args.kwargs["installed_read_owner"], selected)
+            self.assertEqual(stage.call_args.kwargs["installed_search_owner"], selected)
             self.assertEqual(build.call_args.kwargs["contract"]["release"], selected == "rust")
             self.assertEqual(stage.call_args.kwargs["canonical_receipt"] is not None, selected == "rust")
 
@@ -623,6 +686,28 @@ class DebReadDispatch(unittest.TestCase):
                     with self.assertRaises(RuntimeError):
                         parse(self.end + lines[i])
 
+    def test_text_search_ceiling_requires_the_same_bounded_pinned_child(self):
+        observe = SMOKE["observed_search_ceiling"]
+        identity = (787, 202)
+        pinned = {(900, 202): True}
+        limit = b"Max address space         805306368            805306368            bytes\n"
+
+        def check(row, identities=(identity, identity), observed=pinned):
+            with mock.patch.dict(observe.__globals__, process_identity=mock.Mock(side_effect=identities)), \
+                    mock.patch.object(Path, "open", return_value=io.BytesIO(row)):
+                return observe(787, observed)
+
+        self.assertTrue(check(limit))
+        self.assertFalse(check(limit, observed={(900, 202): False}))
+        self.assertFalse(check(limit, identities=(identity, (787, 203))))
+        self.assertFalse(check(limit, identities=((788, 202),)))
+        for missing in (b"", limit * 2, limit.replace(b"805306368", b"unlimited"),
+                        limit.replace(b"805306368", b"805306369"), limit.replace(b"805306368", b"1024", 1)):
+            self.assertFalse(check(missing))
+
+    def test_installed_text_search_registers_every_shipping_probe(self):
+        self.assertEqual([key for key, action in self.actions.items() if action == "relai_search:text"], [50, 51, 52, 53])
+
     def test_ordered_unique_verified_read_children_and_eof(self):
         for withheld in (True, False):
             rows = [row for row in self.requests if row[0] != 23 or withheld]
@@ -889,6 +974,12 @@ class WithheldObserverTests(unittest.TestCase):
         leaked["result"]["content"][0]["text"] = "read-proof.txt"
         with self.assertRaises(RuntimeError):
             refusal(leaked, "snapshot")
+        refusal(tool(unavailable), "search")
+        for key in ("matches", "results", "files", "queries", "matchCount"):
+            with self.assertRaises(RuntimeError):
+                refusal(tool({**unavailable, key: []}), "search")
+        with self.assertRaises(RuntimeError):
+            refusal(tool({**unavailable, "note": "InstalledSearchFixture chapter 14"}), "search")
         refusal({"error": {"message": SMOKE["NATIVE_UNAVAILABLE"]}}, "resource")
         for extra in ({"ok": True}, {"items": []}, {"resourceLink": {}}, {"errorCode": "LEGACY_READ_OWNER_REMOVED"}):
             with self.assertRaises(RuntimeError):

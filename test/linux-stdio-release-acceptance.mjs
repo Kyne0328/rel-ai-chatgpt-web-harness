@@ -9,7 +9,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { checkInstalledSnapshot, checkHttpSnapshot } from './helpers/installed-snapshot.mjs';
-import { checkInstalledConfiguredSourceRead } from './helpers/installed-configured-source-read.mjs';
+import { checkInstalledConfiguredSourceRead, checkInstalledStdioTextSearch,
+  prepareInstalledTextSearch, verifyInstalledTextSearch } from './helpers/installed-configured-source-read.mjs';
 import { checkInstalledProjectSkillRead } from './helpers/installed-project-skill-read.mjs';
 import { checkInstalledSingleRead } from './helpers/installed-single-read.mjs';
 import { checkInstalledDirectoryRead } from './helpers/installed-directory-read.mjs';
@@ -48,7 +49,7 @@ function archiveManifest(file) {
   return JSON.parse(run('/usr/bin/tar', ['-xOzf', file, 'package/package.json'], root, 30000));
 }
 
-async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotArtifact) {
+async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotArtifact, searchArtifact) {
   const nativeDir = path.join(packageRoot, 'bin', 'relai-native', 'linux-x64');
   const canonical = path.join(nativeDir, 'relai-mcp');
   const binary = fs.lstatSync(canonical);
@@ -68,11 +69,22 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
   const workspace = 'profile-lifecycle';
   for (const dir of [stateDir, projectDir]) fs.mkdirSync(dir, {mode:0o700});
   fs.writeFileSync(path.join(projectDir, 'fixture.txt'), 'retained profile\n', {mode:0o600});
+  const workspaces = {[workspace]:{path:projectDir}};
+  if (searchArtifact) {
+    const searchDir = path.join(home,'text-search');
+    fs.mkdirSync(searchDir,{mode:0o700});
+    workspaces['text-search'] = {path:searchDir};
+  }
   fs.writeFileSync(configPath, JSON.stringify({version:7, stateDir,
     telemetry:{usageReportingEnabled:false, diagnosticsEnabled:false, endpoint:''},
-    workspaces:{[workspace]:{path:projectDir}}}), {mode:0o600});
+    workspaces}), {mode:0o600});
+  // Snapshot must still observe precisely its original one-file workspace.
+  // The same live HTTP profile gives Search its own Git and plain sources.
+  const searchFixture = searchArtifact && prepareInstalledTextSearch({
+    workspace:'text-search',project:path.join(home,'text-search')
+  });
   const launches = [], stage2Frames = [], stage2Correlations = new Set();
-  const observe = (stage2Artifact || snapshotArtifact) && observeInstalledExecutableDescriptors([{
+  const observe = (stage2Artifact || snapshotArtifact || searchArtifact) && observeInstalledExecutableDescriptors([{
     binaryPath:canonical, sha256:canonicalSha, kind:'canonical'
   }]);
   const start = async () => startHttpTestServer({root:packageRoot, configPath, stateDir, token,
@@ -145,6 +157,16 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
     await verifyWorkRead(call,{...args, workspace, taskProgress:progress});
     await checkSettledPlan();
     assert.deepEqual(journalInodes(), before);
+    // Withholding the selected executable invalidates its pinned ctime for the
+    // rest of this service lifetime. Run this denial before the existing normal
+    // restart, leaving Snapshot's independent withdrawal last on the new server.
+    const textSearch = searchArtifact && await verifyInstalledTextSearch({fixture:searchFixture,
+      launches,stage2Frames,stage2Correlations,transport:'streamable-http',stage2Artifact:searchArtifact,
+      request:async(name,args) => {
+        const reply = await session.request('tools/call',{name,arguments:args});
+        assert.equal(reply.response.status,200);
+        return reply.body;
+      }});
     await stopNormally(server);
     server = await start();
     session = await createHttpMcpSession(server.base, {token});
@@ -157,7 +179,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
       peer:{launches,stage2Frames,stage2Correlations}});
     await checkSettledPlan();
     await stopNormally(server);
-    return {canonicalSha256:canonicalSha, snapshot, journalRetained:true, sameOwnerAfterRestart:true,
+    return {...(textSearch ? {textSearch}:{}),canonicalSha256:canonicalSha, snapshot, journalRetained:true, sameOwnerAfterRestart:true,
       publicFirstBindAndInlineProgress:true, persistedPlanAfterRestart:true,
       productionRustReadVerified:Boolean(stage2Artifact)};
   } finally {
@@ -232,7 +254,23 @@ try {
   const snapshotArtifact = detectInstalledStage2Artifact({packageRoot,archive,archiveSha256:archiveSha,
     bindingEnabled:receipt.normalSnapshotBinding});
   assert.equal(snapshotArtifact.serviceSha256,canonicalSha);
-  receipt.canonicalProfilePrerequisite = await checkInstalledLiveProfile(packageRoot,stage2Artifact,snapshotArtifact);
+  const selectedText = isInstalledRustBinding('relai_search',{action:'text',pattern:'fixture'});
+  assert.equal(selectedText,true,'the normal Linux package must select the canonical text Search binding');
+  assert.equal(isInstalledRustBinding('relai_search',{pattern:'fixture'}),selectedText);
+  assert.equal(isInstalledRustBinding('relai_search',{action:'text',queries:['one','two']}),selectedText);
+  assert.equal(isInstalledRustBinding('relai_search',{action:'semantic',query:'fixture'}),false);
+  assert.equal(isInstalledRustBinding('relai_search',{query:'fixture'}),false);
+  const searchArtifact = detectInstalledStage2Artifact({packageRoot,archive,archiveSha256:archiveSha,bindingEnabled:selectedText});
+  if (searchArtifact) {
+    assert.equal(searchArtifact.serviceSha256,canonicalSha);
+    assert.equal(fs.lstatSync(path.join(packageRoot,'bin/relai-native/search-ranking'),{throwIfNoEntry:false}),undefined);
+    for (const name of ['search','searchPlanner','searchContext','searchRankingProjection','filesystemSearchCollectorWorker']) {
+      assert.equal(fs.lstatSync(path.join(packageRoot,'src/bridge',name+'.js'),{throwIfNoEntry:false}),undefined,
+        'selected npm archive retained Node text Search: '+name);
+    }
+    receipt.stdioTextSearch = await checkInstalledStdioTextSearch({install,root,helperSha,stage2Artifact:searchArtifact});
+  }
+  receipt.canonicalProfilePrerequisite = await checkInstalledLiveProfile(packageRoot,stage2Artifact,snapshotArtifact,searchArtifact);
   receipt.installedSnapshot = await checkInstalledSnapshot({install,root,helperSha,stage2Artifact:snapshotArtifact});
   const readFixtures = {install, root, helperSha, stage2Artifact};
   receipt.artifactRead = await checkInstalledArtifactRead(readFixtures);

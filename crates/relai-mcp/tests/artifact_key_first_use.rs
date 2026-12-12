@@ -12,7 +12,7 @@ use std::{
     fs,
     io::{BufRead, BufReader, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, ChildStdout, Command, Stdio},
 };
 
@@ -124,8 +124,7 @@ fn expired_owned_fixture_uri(key: &[u8], fingerprint: &str) -> String {
     format!("relai://artifact/{}", URL_SAFE_NO_PAD.encode(wire))
 }
 
-#[test]
-fn exact_cold_artifact_issuers_share_one_stock_key_and_never_rotate_existing() {
+fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf, PathBuf) {
     let context = tempfile::tempdir().unwrap();
     let home = context.path().join("home");
     let workspace = context.path().join("project");
@@ -139,6 +138,79 @@ fn exact_cold_artifact_issuers_share_one_stock_key_and_never_rotate_existing() {
         "workspaces":{"fixture":{"path":workspace}},
         "telemetry":{"usageReportingEnabled":false,"diagnosticsEnabled":false}});
     fs::write(&config_path, config.to_string()).unwrap();
+    (context, home, workspace, state, config_path)
+}
+
+#[test]
+fn installed_search_bounds_only_its_matched_effect_and_keeps_full_batch_capacity() {
+    fn as_limits(pid: u32) -> [u64; 2] {
+        let limits = fs::read_to_string(format!("/proc/{pid}/limits")).unwrap();
+        let mut values = limits
+            .lines()
+            .find_map(|line| line.strip_prefix("Max address space "))
+            .unwrap()
+            .split_ascii_whitespace();
+        let mut next = || match values.next().unwrap() {
+            "unlimited" => u64::MAX,
+            n => n.parse().unwrap(),
+        };
+        [next(), next()]
+    }
+    let (_context, home, workspace, _, config_path) = fixture();
+    let owner = URL_SAFE_NO_PAD.encode(Sha256::digest(b"local:trusted"));
+    let mut corpus = "needle beta needle\n".repeat(21).into_bytes();
+    corpus.extend_from_slice(b"\n\n\n\n\n\n\n\n");
+    corpus.resize(8 * 1024 * 1024, b'x');
+    fs::write(workspace.join("dialect.txt"), corpus).unwrap();
+
+    // Hold a distinct ordinary child at Ready as an independent control.
+    let (mut read, _) = native(&config_path, &home, "stdio", 100, &owner, issue("note.txt"));
+    assert!(read.receive()["ready"].is_object());
+    let inherited = as_limits(std::process::id());
+    assert_eq!(as_limits(read.child.id()), inherited);
+    let (mut search, id) = native(
+        &config_path,
+        &home,
+        "authenticated-http",
+        101,
+        &owner,
+        json!({"method":"tools/call","tool":"relai_search","arguments":{
+            "workspace":"fixture","action":"text","mode":"auto","glob":"dialect.txt",
+            "queries":["^needle(?= beta)","^needle(?! other)",r"^(needle) beta \1$","^needle beta needle$"]
+        }}),
+    );
+    assert_eq!(search.receive()["ready"]["workspaceAlias"], "fixture");
+    assert_eq!(as_limits(search.child.id()), inherited);
+    permit(&mut search, &id);
+    assert_eq!(search.receive()["running"], true);
+    let ceiling = inherited[0].min(inherited[1]).min(768 * 1024 * 1024);
+    for sequence in 1..=4 {
+        // The existing ranking exchange is a deterministic live-child boundary,
+        // not a sleep or a test-only production switch.
+        let query = search.receive();
+        assert_eq!(query["requestId"], id);
+        assert_eq!(query["sequence"], sequence);
+        assert_eq!(query["searchHints"]["labels"], json!(["dialect.txt"]));
+        assert_eq!(as_limits(search.child.id()), [ceiling; 2]);
+        assert_eq!(as_limits(read.child.id()), inherited);
+        search.send(json!({"version":2,"requestId":id,"sequence":sequence,
+            "searchHints":{"masks":[0],"reads":[],"scores":[]}}));
+    }
+    let out = search.receive();
+    assert_eq!(out["value"]["ok"], true);
+    assert_eq!(out["value"]["queryCount"], 4);
+    for row in out["value"]["results"].as_array().unwrap() {
+        assert_eq!(row["matchCount"], 21);
+        assert_eq!(row["truncated"], false);
+    }
+    search.done();
+    read.done(); // No Go was sent for this one.
+}
+
+#[test]
+fn exact_cold_artifact_issuers_share_one_stock_key_and_never_rotate_existing() {
+    let (_context, home, workspace, state, config_path) = fixture();
+    let config: Value = serde_json::from_slice(&fs::read(&config_path).unwrap()).unwrap();
     let key = state.join("request-state.key");
     // Same stock local-admin principal for the affirmative legacy witness;
     // other scopes still get their own exact fingerprint, not this value.

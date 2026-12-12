@@ -115,6 +115,21 @@ impl DirectReadScope {
         }
     }
 
+
+    /// The same selected spelling, physical directory, and private exclusions
+    /// remain in custody while the installed lexical Search owner runs.
+    pub fn with_search_source(
+        &self,
+        profile: &File,
+        run: impl FnOnce(&Path, &File, &BTreeSet<PathBuf>) -> Result<Value, &'static str>,
+    ) -> Result<Value, &'static str> {
+        self.verify(profile)?;
+        let result = run(&self.held.physical, &self.held.dir, &self.protected);
+        self.verify(profile)?;
+        result
+    }
+
+
     /// Reuse the exact Read parser before an optional Work plan mutation.
     /// Only normalize labels; no file or directory bytes are opened here.
     pub fn check_text_arguments(

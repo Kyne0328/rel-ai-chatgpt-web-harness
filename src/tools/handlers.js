@@ -17,7 +17,8 @@ import { activateGoal, goalStatus, stopGoal, pauseGoal, resumeGoal, updateGoal }
 import { acceptNormalWorkMode, ensureChatLink, loadGoal } from '../chatgptGoalState.js';
 import { chatPairingMarker } from '../chatgptChatLink.js';
 import { validateWorkMode } from '../goalCommands.js';
-import { relaiSearch } from '../bridge/search.js';
+import { selectSearchHandler } from '../mcp/installedSearchOwnership.js';
+import { workflowPathEvidence } from '../workflow/searchEvidence.js';
 import { relaiCodeInspect } from '../bridge/codeIntelligence.js';
 import { relaiExec } from '../bridge/exec.js';
 import { retryStateDatabaseBusy } from '../stateDatabase.ts';
@@ -239,11 +240,7 @@ const HANDLERS = Object.freeze({
     return result;
   }),
   read: inWorkspace((workspace, config, args, context) => relaiReadAsync(workspace, config, args, context)),
-  search: inWorkspace(async (workspace, config, args, context) => {
-    const result = await relaiSearch(workspace, config, withWorkflowTaskContext(config, workspace, args, context), context);
-    scheduleIntelligenceWarmup(workspace, config);
-    return result;
-  }),
+  search: selectSearchHandler({ inWorkspace, withWorkflowTaskContext, scheduleIntelligenceWarmup }),
   codeInspect: inWorkspace((workspace, config, args, context) => relaiCodeInspect(workspace, config, withWorkflowTaskContext(config, workspace, args, context), context)),
   exec: inWorkspace((workspace, config, args, context) => relaiExec(workspace, config, args, context)),
   processStart: inWorkspace((workspace, config, args, context) => startManagedProcess(workspace, config, args, context)),
@@ -301,7 +298,7 @@ const HANDLERS = Object.freeze({
   completeTask
 });
 
-function withWorkflowTaskContext(config, workspace, args, context = {}) {
+function withWorkflowTaskContext(config, workspace, args, context = {}, observedTopology = null) {
   const taskId = String(context.taskId || args.work_id || '').trim();
   if (!taskId) return args;
   const requestState = requestTaskState(context, taskId);
@@ -312,7 +309,7 @@ function withWorkflowTaskContext(config, workspace, args, context = {}) {
   let readEvidence = [];
   try {
     if (!requestState?.integrity) owned = taskOwnedChangedFiles(config, taskId, workspace.alias);
-    const topology = requestState?.topology || discoverRepositoryTopology(workspace.path);
+    const topology = observedTopology || requestState?.topology || discoverRepositoryTopology(workspace.path);
     if (requestState && !requestState.topology) requestState.topology = topology;
     packagePaths = [...new Set(owned.map(file => packageForPath(topology, file)?.path).filter(value => value && value !== '.'))];
   } catch (error) {
@@ -328,6 +325,48 @@ function withWorkflowTaskContext(config, workspace, args, context = {}) {
     if (process.env.REL_AI_MCP_DEBUG) console.error('[rel-ai-mcp] workflow evidence fallback:', error);
   }
   return { ...args, _workflowContext: { taskOwnedPaths: owned, packagePaths, readEvidence } };
+}
+
+
+// Only an owner-admitted, currently running Search reaches this helper. It
+// never accepts a path, command, workspace or Work ID from a public caller.
+// All labels below are from the Rust collection; the reply contains ordinals,
+// already-known Work digests and numeric ranking facts, never filenames.
+export async function installedSearchHints(config, scope, {labels, packages, graph}, signal) {
+  const direct = scope.workspaceAlias === '@filesystem';
+  const workspace = direct ? {alias:'@filesystem'} : resolveWorkspace(config, scope.workspaceAlias);
+  if (workspace.alias !== scope.workspaceAlias || (graph && direct)) throw new Error('Invalid Search scope.');
+  const facts = scope.workId
+    ? withWorkflowTaskContext(config, workspace, {work_id:scope.workId}, {},
+      {packages:packages.map(path => ({path}))})._workflowContext : {};
+  const evidence = workflowPathEvidence(facts);
+  const masks = labels.map(path => evidence(path)[0]);
+  const positions = new Map(labels.map((path, position) => [path, position]));
+  const reads = [];
+  for (const read of facts.readEvidence || []) {
+    const index = positions.get(String(read?.path || '').replaceAll('\\', '/'));
+    if (index === undefined || !/^[a-f0-9]{64}$/.test(String(read?.sha256 || ''))) continue;
+    const start = Number(read.startLine || 1), end = Number(read.endLine || Number.MAX_SAFE_INTEGER);
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 1 || end < start) continue;
+    reads.push([index, String(read.sha256), start, end]);
+  }
+  const answer = {masks, reads, scores:[]};
+  if (!graph) return answer;
+  let status;
+  try { status = repositoryIntelligence.status(workspace, config); }
+  catch { return answer; }
+  if (status?.dirty === true || status?.metadata?.freshness !== 'current') return answer;
+  const cached = await repositoryIntelligence.searchGraphContext(
+    workspace, config, labels.slice(0, 100).map(path => ({path})), {signal});
+  signal?.throwIfAborted();
+  if (cached?.freshness !== 'current' || !cached?.rankedPaths?.length ||
+      !Number.isSafeInteger(cached.generation) || cached.generation <= 0) return answer;
+  const scores = [];
+  for (const [index, label] of labels.slice(0, 100).entries()) {
+    const score = cached.pathScores?.[label];
+    if (Number.isFinite(score) && score > 0 && score <= 500) scores.push([index, score]);
+  }
+  return scores.length ? {...answer, scores, freshness:'current', generation:cached.generation} : answer;
 }
 
 function withTaskOwnedReviewContext(config, workspace, args, context = {}) {

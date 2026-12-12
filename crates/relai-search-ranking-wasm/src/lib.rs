@@ -1,6 +1,6 @@
 //! Rank observed lexical Search result groups. This crate has no filesystem,
 //! authorization, worker, process, or dependency on the application service.
-#![cfg(any(test, target_arch = "wasm32"))]
+#![cfg(any(test, target_arch = "wasm32", target_os = "linux"))]
 
 use std::collections::BTreeSet;
 
@@ -18,7 +18,7 @@ struct Row {
     ordinal: u32,
 }
 
-struct Ranking {
+pub struct Ranking {
     tokens: Vec<String>,
     combined: String,
     expected: usize,
@@ -49,7 +49,7 @@ fn search_tokens(pattern: &str) -> Vec<String> {
 }
 
 impl Ranking {
-    fn new(pattern: &str, expected: usize) -> Option<Self> {
+    pub fn new(pattern: &str, expected: usize) -> Option<Self> {
         if pattern.len() > MAX_PATTERN_BYTES || expected == 0 || expected > MAX_GROUPS {
             return None;
         }
@@ -63,7 +63,7 @@ impl Ranking {
         })
     }
 
-    fn offer(&mut self, path: &str, matches: u32, evidence: u32, graph_score: f64) -> bool {
+    pub fn offer(&mut self, path: &str, matches: u32, evidence: u32, graph_score: f64) -> bool {
         if self.rows.len() >= self.expected
             || path.is_empty()
             || path.len() > MAX_LABEL_BYTES
@@ -108,7 +108,7 @@ impl Ranking {
         true
     }
 
-    fn finish(mut self) -> Option<Vec<u32>> {
+    pub fn finish(mut self) -> Option<Vec<u32>> {
         if self.rows.len() != self.expected {
             return None;
         }

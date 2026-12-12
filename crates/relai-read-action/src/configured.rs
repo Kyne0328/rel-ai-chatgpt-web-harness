@@ -220,6 +220,38 @@ impl ConfiguredReadRoot {
         }
     }
 
+
+    /// Borrow the existing configured root, and pin secondary roots only
+    /// during the admitted search. No name comes from a query, and neither
+    /// a descriptor nor a backend can leave this owner callback.
+    pub fn with_search_sources(
+        &self,
+        configured: &Value,
+        profile: &File,
+        private_paths: &[PathBuf],
+        run: impl FnOnce(&[(&Path, &File)], &BTreeSet<PathBuf>) -> Result<Value, &'static str>,
+    ) -> Result<Value, &'static str> {
+        self.verify(profile)?;
+        let names = roots(configured)?;
+        if names.first() != Some(&self.raw) || names.len() > 100 {
+            return Err(OUTSIDE);
+        }
+        let protected = direct::protected_paths(&self.profile, private_paths)?;
+        let others = names.iter().skip(1)
+            .map(|path| HeldSource::open(path, None, &self.profile))
+            .collect::<Result<Vec<_>, _>>()?;
+        let held = std::iter::once(&self.primary).chain(others.iter())
+            .map(|source| (source.physical.as_path(), &source.dir))
+            .collect::<Vec<_>>();
+        let result = run(&held, &protected);
+        self.verify(profile)?;
+        if !names.iter().skip(1).zip(&others).all(|(raw, held)| held.still_names(raw)) {
+            return Err(OUTSIDE);
+        }
+        result
+    }
+
+
     /// Keep primary and secondary source directories pinned for the entire
     /// installed Snapshot. No caller outside this closure receives a handle.
     pub fn with_snapshot_sources<T>(

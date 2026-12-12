@@ -2819,6 +2819,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
+name = "regress"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32eef8b209c3c1c15dbad02c1f30f9539f00dc7253e0cbcdaae442a50a09d7c1"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "relai-config-domain"
 version = "0.1.0"
 dependencies = [
@@ -2863,8 +2872,11 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "libc",
+ "regex",
+ "regress",
  "relai-config-domain",
  "relai-read-action",
+ "relai-search-ranking-wasm",
  "relai-snapshot",
  "relai-work",
  "ring",
@@ -2903,6 +2915,10 @@ dependencies = [
  "sha2 0.10.9",
  "subtle",
 ]
+
+[[package]]
+name = "relai-search-ranking-wasm"
+version = "0.1.0"
 
 [[package]]
 name = "relai-snapshot"

@@ -18,6 +18,7 @@ mod effect;
 mod profile;
 mod settlement;
 mod snapshot;
+mod search;
 pub(super) use artifact::PREFIX as ARTIFACT_PREFIX;
 pub use effect::PreparedReadEffect;
 use effect::{ReadTarget, ReadWorkEffect};

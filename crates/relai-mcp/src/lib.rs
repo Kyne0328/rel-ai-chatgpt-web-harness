@@ -42,6 +42,8 @@ mod released_search_context;
 pub mod search;
 #[cfg(target_os = "linux")]
 pub mod search_context_ranges;
+#[cfg(target_os = "linux")]
+pub mod search_whole;
 
 #[cfg(target_os = "linux")]
 pub mod work;

@@ -123,12 +123,22 @@ pub struct InstalledPreparedScope {
     pub clear_revision: Option<u64>,
 }
 
-/// A single live effect remains bound to its original request and queue permit.
+/// Only a running text Search may ask the existing index/Work producers for
+/// ranking metadata. An answer can label already-observed groups by ordinal;
+/// it cannot carry a pathname, grant a root, run a query or choose the action.
 pub trait EffectChannel {
     fn started(&mut self) -> Result<(), &'static str>;
     fn snapshot_progress(&self) -> Option<&str> { None }
     fn park_snapshot(&mut self, _progress: String) -> Result<(), &'static str> {
         Err("SNAPSHOT_CONTINUATION_UNAVAILABLE")
+    }
+    fn search_hints(
+        &mut self,
+        _labels: &[String],
+        _packages: &[String],
+        _graph: bool,
+    ) -> ActionResult {
+        Err("NATIVE_SEARCH_HINTS_UNAVAILABLE")
     }
 }
 
@@ -138,15 +148,27 @@ impl<F: FnMut() -> Result<(), &'static str>> EffectChannel for F {
     }
 }
 
-struct HostChannel<'a, W> {
+struct HostChannel<'a, R, W> {
+    input: &'a mut R,
     output: &'a mut W,
     request_id: &'a str,
+    search: bool,
     started: bool,
     snapshot: bool,
     snapshot_progress: Option<String>,
+    sequence: usize,
 }
 
-impl<W: Write> EffectChannel for HostChannel<'_, W> {
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct HintFrame {
+    version: u8,
+    request_id: String,
+    sequence: usize,
+    search_hints: Value,
+}
+
+impl<R: BufRead, W: Write> EffectChannel for HostChannel<'_, R, W> {
     fn started(&mut self) -> Result<(), &'static str> {
         let fail = "NATIVE_ACTION_UNAVAILABLE";
         if self.started
@@ -181,9 +203,64 @@ impl<W: Write> EffectChannel for HostChannel<'_, W> {
         self.snapshot = false;
         Ok(())
     }
+
+    fn search_hints(
+        &mut self,
+        labels: &[String],
+        packages: &[String],
+        graph: bool,
+    ) -> ActionResult {
+        let fail = "NATIVE_SEARCH_HINTS_UNAVAILABLE";
+        if !self.search
+            || !self.started
+            || self.sequence >= 8
+            || !(1..=1000).contains(&labels.len())
+            || packages.len() > 2000
+        {
+            return Err(fail);
+        }
+        self.sequence += 1;
+        let request = json!({
+            "version":VERSION, "requestId":self.request_id, "sequence":self.sequence,
+            "searchHints":{"labels":labels, "packages":packages, "graph":graph}
+        });
+        if serde_json::to_vec(&request).map_err(|_| fail)?.len() > 5 * 1024 * 1024
+            || !crate::frames::write_stdio_reply(self.output, &request, true).map_err(|_| fail)?
+        {
+            return Err(fail);
+        }
+        let mut bytes = Vec::new();
+        if !crate::frames::read_stdio_frame(self.input, &mut bytes, true).map_err(|_| fail)?
+            || bytes.len() > 64 * 1024
+        {
+            return Err(fail);
+        }
+        let response = serde_json::from_slice::<HintFrame>(&bytes).map_err(|_| fail)?;
+        if response.version != VERSION
+            || response.request_id != self.request_id
+            || response.sequence != self.sequence
+            || !response.search_hints.is_object()
+        {
+            return Err(fail);
+        }
+        Ok(response.search_hints)
+    }
 }
 
 type EffectStarted<'a> = &'a mut dyn EffectChannel;
+
+fn is_text_action(arguments: &Map<String, Value>) -> bool {
+    match arguments.get("action") {
+        Some(Value::String(action)) if action.trim() == "text" => true,
+        Some(Value::String(action)) if !action.trim().is_empty() => false,
+        Some(Value::String(_)) | None => arguments
+            .get("pattern")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty()),
+        _ => false,
+    }
+}
+
 // Correlation is the validated original frame ID, not a field from Go. The
 // owner can bind its short-lived Work handoff to this same invocation without
 // adding a caller-selected lease or a second wire token.
@@ -283,6 +360,11 @@ fn observed_read(
             ..
         } => ("tools/call", "relai_snapshot:default"),
         InstalledRequest::Resource { .. } => ("resources/read", "relai_read:default"),
+        InstalledRequest::Call {
+            tool: InstalledTool::Search,
+            arguments,
+            ..
+        } if is_text_action(arguments) => ("tools/call", "relai_search:text"),
         _ => return None,
     };
     let transport = match transport {
@@ -366,6 +448,9 @@ pub fn serve_installed_action(
     let snapshot = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Snapshot, ..
     });
+    let search = matches!(&frame.request,
+        InstalledRequest::Call { tool: InstalledTool::Search, arguments, .. }
+            if is_text_action(arguments));
     let prepared = match dispatch(transport, &frame.principal_fingerprint, frame.request) {
         InstalledAction::Complete(result) => {
             return write_finished(output, frame.request_id, result, observation, false);
@@ -421,11 +506,14 @@ pub fn serve_installed_action(
     });
     let valid_run = run.is_some();
     let mut channel = HostChannel {
+        input,
         output,
         request_id: &frame.request_id,
+        search,
         started: false,
         snapshot,
         snapshot_progress: run.and_then(|run| run.snapshot_progress),
+        sequence: 0,
     };
     let result = if valid_run {
         execute(&frame.request_id, &mut channel)
@@ -725,6 +813,82 @@ mod tests {
                 assert_eq!(rows[1]["value"]["errorCode"], "WORK_LOST");
             } else {
                 assert_eq!(rows[1]["errorCode"], "NATIVE_ACTION_UNAVAILABLE");
+            }
+        }
+    }
+
+    #[test]
+    fn search_metadata_is_post_go_single_request_and_never_semantic() {
+        let request_id = "208cb257-3619-40ef-8a33-506ffd421746";
+        for (role, action, id, seq, expected) in [
+            (InstalledTransport::Stdio, "text", request_id, 1, true),
+            (
+                InstalledTransport::AuthenticatedHttp,
+                "text",
+                request_id,
+                1,
+                true,
+            ),
+            (InstalledTransport::Stdio, "text", "other", 1, false),
+            (InstalledTransport::Stdio, "text", request_id, 2, false),
+            (InstalledTransport::Stdio, "semantic", request_id, 1, false),
+        ] {
+            let mut frame = request();
+            frame["traceDispatch"] = json!(true);
+            frame["request"] = json!({"method":"tools/call","tool":"relai_search",
+                "arguments":{"workspace":"test","action":action,"pattern":"marker"}});
+            let go = json!({"version":VERSION,"requestId":request_id,"runAdmitted":true});
+            let hints = json!({"version":VERSION,"requestId":id,"sequence":seq,
+                "searchHints":{"masks":[0],"reads":[],"scores":[]}});
+            let mut out = Vec::new();
+            serve_installed_action(
+                &mut Cursor::new(format!("{frame}\n{go}\n{hints}\n")),
+                &mut out,
+                role,
+                |_, _, _| {
+                    InstalledAction::Ready(InstalledPreparedAction {
+                        scope: InstalledPreparedScope {
+                            workspace_alias: "test".into(),
+                            work_id: None,
+                            work_phase: WorkPhase::Independent,
+                            clear_revision: None,
+                        },
+                        execute: Box::new(|_, channel| {
+                            let labels = ["visible.txt".to_owned()];
+                            assert!(channel.search_hints(&labels, &[], true).is_err());
+                            channel.started()?;
+                            let metadata = channel.search_hints(&labels, &[], true)?;
+                            assert_eq!(metadata["masks"], json!([0]));
+                            Ok(json!({"ok":true}))
+                        }),
+                    })
+                },
+            )
+            .unwrap();
+            let frames = out
+                .split(|b| *b == b'\n')
+                .filter(|b| !b.is_empty())
+                .map(|line| serde_json::from_slice::<Value>(line).unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(frames.last().unwrap()["ok"], expected);
+            assert_eq!(
+                frames
+                    .iter()
+                    .filter(|f| f.get("searchHints").is_some())
+                    .count(),
+                usize::from(action == "text")
+            );
+            let receipts = frames
+                .iter()
+                .filter_map(|f| f.get("dispatchReceipt"))
+                .collect::<Vec<_>>();
+            assert_eq!(receipts.len(), usize::from(expected));
+            if expected {
+                assert_eq!(
+                    receipts[0],
+                    &json!({"method":"tools/call","routedBinding":"relai_search:text",
+                    "transport":if role==InstalledTransport::Stdio {"stdio"} else {"streamable-http"}})
+                );
             }
         }
     }

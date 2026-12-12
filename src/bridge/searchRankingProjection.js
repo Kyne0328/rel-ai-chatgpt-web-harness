@@ -1,14 +1,12 @@
 // Only host-observed labels, hit counts and workflow evidence enter Rust.
 // Rust scores and orders them; the result can nominate only existing groups.
+import { workflowPathEvidence as evidence } from '../workflow/searchEvidence.js';
 import { loadPackagedProjection } from './packagedProjection.js';
 
 const MAX_GROUPS = 1000;
 const INPUT_BYTES = 131072;
 const ABI = new Map([['abi_version', 0], ['input_ptr', 0], ['positions_ptr', 0],
   ['begin', 2], ['offer', 4], ['finish', 0]]);
-const OWNED = 1;
-const IMPACTED = 2;
-const PACKAGE = 4;
 const encoder = new TextEncoder();
 const unavailable = () => new Error('Search result ranking is unavailable.');
 const check = value => { if (!value) throw unavailable(); };
@@ -24,23 +22,6 @@ function load() {
   } catch {
     throw unavailable();
   }
-}
-
-// Map host workflow labels to facts, not weights. These labels are not
-// filesystem admission and are never used here to open or authorize a path.
-function evidence(context) {
-  const normalizeLabel = value => String(value || '').trim().replaceAll('\\', '/').replace(/^\.\//, '').replace(/\/$/, '');
-  const owned = new Set((context.taskOwnedPaths || []).map(normalizeLabel));
-  const impacted = new Set((context.impactedPaths || []).map(normalizeLabel));
-  const packages = (context.packagePaths || []).map(normalizeLabel).filter(Boolean);
-  return path => {
-    const label = normalizeLabel(path);
-    if (!label) return [0, 0];
-    const mask = (owned.has(label) ? OWNED : 0)
-      | (impacted.has(label) ? IMPACTED : 0)
-      | (packages.some(p => label === p || label.startsWith(p + '/')) ? PACKAGE : 0);
-    return [mask, Number(context.graphPathScores?.[label] || 0)];
-  };
 }
 
 export function rankMatchGroups(groups, pattern, workflowContext = {}) {

@@ -264,7 +264,7 @@ def withheld_deb_owner(node_pid, owner):
 
 
 def require_withheld_reply(reply, kind):
-    require(kind in ("read", "compose", "resource", "snapshot"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search"), "Unknown withheld proof shape.")
     if kind == "resource":
         require("result" not in reply and reply.get("error", {}).get("message") == NATIVE_UNAVAILABLE,
                 "Withheld artifact redemption did not fail at the canonical owner.")
@@ -279,6 +279,10 @@ def require_withheld_reply(reply, kind):
                                                   "manifestContents", "skills", "projectInstructions"))
                 and "read-proof." not in json.dumps(reply),
                 "Withheld Snapshot returned project data.")
+    if kind == "search":
+        require(not any(key in value for key in ("matches", "results", "files", "queries", "matchCount"))
+                and "InstalledSearchFixture" not in json.dumps(reply),
+                "Withheld text Search leaked a result or fixture content.")
     if kind == "compose":
         calls, outputs = value.get("calls", []), value.get("outputs", [])
         require(value.get("errorCode") == "COMPOSITION_CHILD_FAILED" and len(calls) == len(outputs) == 1
@@ -357,6 +361,10 @@ TRACE_BINDINGS = {
 ADDITIONAL_ACTION_PROBES = {
     40: "relai_snapshot:default",
     41: "relai_snapshot:default",
+    50: "relai_search:text",
+    51: "relai_search:text",
+    52: "relai_search:text",
+    53: "relai_search:text",
 }
 READ_TRACE = re.compile(
     rb"([1-9][0-9]{0,9}) (tools/call|resources/read) "
@@ -406,13 +414,13 @@ def verify_read_dispatches(observations, frames, *, withheld):
     require([row[0] for row in observations] == scheduled
             and isinstance(frames, list) and len(frames) == len(scheduled)
             and all(isinstance(frame, list) and len(frame) == 4 for frame in frames),
-            "The installed Read proof is missing a required request or private dispatch.")
+            "The installed action proof is missing a required request or private dispatch.")
     pids, correlations = set(), set()
     for (probe, method, pid), (child, emitted_method, correlation, binding) in zip(observations, frames, strict=True):
         require(pid == child and pid not in pids and correlation not in correlations
                 and binding == actions.get(probe, "relai_read:default")
                 and emitted_method == method == ("resources/read" if probe == 16 else "tools/call"),
-                f"Read probe {probe} did not have a unique matching canonical dispatch.")
+                f"Action probe {probe} did not have a unique matching canonical dispatch.")
         pids.add(pid)
         correlations.add(correlation)
     return probes
@@ -683,6 +691,28 @@ def observe_owned_read_child(node_pid, pin, sha256, observed):
             continue  # Never infer a completed spawn from a vanished PID.
 
 
+def observed_search_ceiling(node_pid, observed):
+    # Independently sample the actual fstat-pinned Linux child during the
+    # request. PID reuse, process exit or an unbounded limit is not evidence.
+    if len(observed) != 1:
+        return False
+    (pid, start), exact = next(iter(observed.items()))
+    try:
+        if not exact or process_identity(pid) != (node_pid, start):
+            return False
+        with Path(f"/proc/{pid}/limits").open("rb") as limits:
+            rows = limits.read(8192).splitlines()
+        if process_identity(pid) != (node_pid, start):
+            return False
+    except (FileNotFoundError, ProcessLookupError):
+        return False
+    values = [line.split()[3:] for line in rows if line.startswith(b"Max address space ")]
+    if len(values) != 1 or len(values[0]) != 3:
+        return False
+    soft, hard, units = values[0]
+    return units == b"bytes" and soft.isdigit() and hard.isdigit() and 0 < int(soft) == int(hard) <= 768 * 1024 * 1024
+
+
 def prove_retained_deb_read(call, tool, work, fixture):
     # Reuse this disposable project's binary fixture; only the installed Exec
     # may mint the reference. No spill directory, key or metadata is seeded.
@@ -719,6 +749,44 @@ def prove_retained_deb_read(call, tool, work, fixture):
             "The canonical retained Read did not return the exact requested stdout byte window.")
 
 
+def prove_selected_deb_search(call, tool, work, search_file, search_sha, search_args):
+    """The real Tauri-owned service, not an isolated selector or a backend smoke."""
+    name = search_file.name
+    first = {"path": name, "line": 1, "text": "InstalledSearchFixture chapter 14"}
+    second = {"path": name, "line": 2, "text": "SecondInstalledNeedle"}
+    compact = call(50, "tools/call", tool("relai_search", search_args), canonical=True)["structuredContent"]
+    require(compact.get("ok") is True and compact.get("workspace") == PROJECT_ALIAS
+            and compact.get("matchCount") == 1 and compact.get("truncated") is False
+            and compact.get("matches") == [first], "The installed inferred text Search did not return the exact match.")
+    contextual = call(51, "tools/call", {"name": "relai_search", "arguments": {
+        "work_id": work, "action": "text", "glob": name, "pattern": "installedsearchfixture (chapter|book) [0-9]+",
+        "ignoreCase": True, "mode": "context", "contextBefore": 0, "contextAfter": 1, "maxBytes": 1000,
+    }}, canonical=True)["structuredContent"]
+    files = contextual.get("files", [])
+    require(contextual.get("ok") is True and contextual.get("workspace") == PROJECT_ALIAS
+            and contextual.get("matches") == [first] and len(files) == 1 and files[0].get("path") == name
+            and files[0].get("sha256") == search_sha and len(files[0].get("ranges", [])) == 1
+            and files[0]["ranges"][0].get("content") == first["text"] + "\n" + second["text"],
+            "Work-inferred text Search did not return the exact authenticated context and file digest.")
+    nested = call(52, "tools/call", tool("relai_compose", {"work_id": work, "code":
+        "const value = await tools.relai_search(" + json.dumps(search_args) + "); text(value);"}),
+        canonical=True)["structuredContent"]
+    calls, outputs = nested.get("calls", []), nested.get("outputs", [])
+    require(nested.get("ok") is True and len(calls) == len(outputs) == 1
+            and calls[0].get("tool") == "relai_search" and calls[0].get("ok") is True
+            and json.loads(outputs[0]["text"]).get("matches") == [first],
+            "The installed Compose route did not complete its one nested text Search.")
+    batch = call(53, "tools/call", tool("relai_search", {
+        "action": "text", "glob": name, "mode": "compact",
+        "queries": ["(?<=Installed)SearchFixture", "Second(?=InstalledNeedle)", "Second(?=InstalledNeedle)"],
+        "maxResults": 4, "maxBytes": 2000,
+    }), canonical=True)["structuredContent"]
+    require(batch.get("ok") is True and batch.get("workspace") == PROJECT_ALIAS and batch.get("queryCount") == 2
+            and [row.get("matches") for row in batch.get("results", [])] == [[first], [second]]
+            and digest(search_file) == search_sha,
+            "Installed batched text Search lost a query, emitted a duplicate or changed the fixture.")
+
+
 def prove_selected_deb_read(node_pid, token, project, owner):
     pin, sha256 = owner
     identity = process_identity(node_pid)
@@ -741,14 +809,20 @@ def prove_selected_deb_read(node_pid, token, project, owner):
         payload = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": {**params, "_meta": meta}}
         require(process_identity(node_pid) == identity, "The desktop-owned service changed before the request.")
         observed = {}
+        needs_ceiling = request_id in (51, 53)  # real single and batched non-Git regex effects
+        budget_seen = False
         credential = token if admitted else None
         if canonical or not admitted:
             with ThreadPoolExecutor(max_workers=1) as pool:
                 pending = pool.submit(local_service_request, "POST", "/mcp", token=credential, payload=payload)
                 while not pending.done():
                     observe_owned_read_child(node_pid, pin, sha256, observed)
+                    if needs_ceiling and not budget_seen:
+                        budget_seen = observed_search_ceiling(node_pid, observed)
                     time.sleep(0.0005)
                 status, response = pending.result()
+            require(not needs_ceiling or budget_seen,
+                    f"Missing the installed Search child address-space ceiling for request {request_id}.")
             require(list(observed.values()) == ([True] if canonical else []),
                     "Did not observe exactly the expected pinned native Read child for the actual request.")
         else:
@@ -782,6 +856,14 @@ def prove_selected_deb_read(node_pid, token, project, owner):
     def tool(name, arguments):
         return {"name": name, "arguments": {"workspace": PROJECT_ALIAS, **arguments}}
 
+    search_file = project / "installed-search-proof.txt"
+    with search_file.open("xb") as stream:
+        stream.write(b"InstalledSearchFixture chapter 14\nSecondInstalledNeedle\n")
+        # A real, bounded corpus forces a complete scan and stable descriptor digest.
+        stream.write(b"ordinary installed fixture padding, not a hit\n" * 48000)
+    search_sha = digest(search_file)
+    search_args = {"pattern": "InstalledSearchFixture", "glob": search_file.name, "fixed": True, "mode": "compact"}
+    call(58, "tools/call", tool("relai_search", search_args), admitted=False)
     read_args = {"paths": [source.name], "startLine": 2, "endLine": 2, "guidanceMode": "none"}
     call(11, "tools/call", tool("relai_read", read_args), admitted=False)
     began = call(12, "tools/call", tool("relai_work", {
@@ -842,6 +924,8 @@ def prove_selected_deb_read(node_pid, token, project, owner):
             call(21, "resources/read", {"uri": uri}, refusal="resource")
             call(42, "tools/call", tool("relai_snapshot", {"work_id": work, "includeFiles": True}),
                  refusal="snapshot")
+            call(59, "tools/call", tool("relai_search", search_args), refusal="search")
+            require(digest(search_file) == search_sha, "Withheld canonical owner changed the Search fixture.")
             prove_local_service_access(token)
             after = compact_work_proof(call(22, "tools/call", status_args), work)
             require(before == after,
@@ -895,6 +979,9 @@ def prove_selected_deb_read(node_pid, token, project, owner):
                 "The installed Snapshot did not honor project scope or connector privacy.")
     require(compact_work_proof(call(43, "tools/call", status_args), fresh) == (fresh, after_status, after_plan),
             "The installed Snapshot changed the Work's stable scope or plan.")
+    prove_selected_deb_search(call, tool, fresh, search_file, search_sha, search_args)
+    if WITHHELD_OBSERVER_ORIGIN is not None:
+        print("RELAI_INSTALLED_DEB_SEARCH_OWNER_LOSS=same-app authenticated denied restored", flush=True)
     return observations
 
 

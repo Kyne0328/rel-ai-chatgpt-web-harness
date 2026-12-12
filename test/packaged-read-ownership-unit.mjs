@@ -17,7 +17,8 @@ if (process.platform !== 'linux' || process.arch !== 'x64') {
 const { invokeInstalledRustAction } = await import('../src/mcp/installedRustActions.ts');
 const { create: createTar } = await import('tar');
 const { compilePackagedRuntimeTypeScript } = await import('../scripts/packaged-runtime-ts.mjs');
-const { stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar } = await import('../scripts/packaged-read-sidecar.mjs');
+const { stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
+  stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-read-owner-unit-'));
@@ -80,6 +81,13 @@ try {
     const { readSelectionWasm, ...unchanged } = ordinary;
     assert(readSelectionWasm);
     assert.deepEqual(selected, unchanged, 'selected npm omits only Read Selection; other builders and inputs stay exact');
+    const { searchRankingWasm, ...withoutRanking } = ordinary;
+    assert.equal(searchRankingWasm.builder, 'buildSearchRankingWasm');
+    assert.deepEqual(buildRuntimeWasm('mcp', { ...options, installedSearchOwner:'rust' }), withoutRanking);
+    const both = buildRuntimeWasm('mcp', { ...options, installedReadOwner:'rust', installedSearchOwner:'rust' });
+    assert.deepEqual(both, Object.fromEntries(Object.entries(unchanged).filter(([key]) => key !== 'searchRankingWasm')));
+    assert.equal(buildRuntimeWasm('desktop', options).searchRankingWasm.builder, 'buildSearchRankingWasm');
+    assert.throws(() => buildRuntimeWasm('desktop', { ...options, installedSearchOwner:'rust' }), /explicit Linux x64 npm/);
     assert.equal(buildRuntimeWasm('desktop', options).readSelectionWasm.builder, 'buildReadSelectionWasm');
     assert.throws(() => buildRuntimeWasm('desktop', { ...options, installedReadOwner: 'rust' }), /explicit Linux x64 npm/);
     assert.throws(() => buildRuntimeWasm('mcp', { ...options, installedReadOwner: true }), /explicit Linux x64 npm/);
@@ -87,6 +95,7 @@ try {
     Object.defineProperty(process, 'arch', { ...arch, value: 'arm64' });
     try {
       assert.throws(() => buildRuntimeWasm('mcp', { ...options, installedReadOwner: 'rust' }), /explicit Linux x64 npm/);
+      assert.throws(() => buildRuntimeWasm('mcp', { ...options, installedSearchOwner:'rust' }), /explicit Linux x64 npm/);
       assert.equal(buildRuntimeWasm('mcp', options).readSelectionWasm.builder, 'buildReadSelectionWasm');
     } finally { Object.defineProperty(process, 'arch', arch); }
   } finally { hooks.deregister(); }
@@ -130,6 +139,44 @@ try {
   probe(`import assert from 'node:assert/strict';
     const {isInstalledRustBinding} = await import('./src/mcp/installedRustActions.runtime.js');
     assert.equal(isInstalledRustBinding('relai_read'), false);`);
+
+  // An independently selected lexical action must leave semantic Search and
+  // Read alone, with no retained Node collector, ranking or text owner.
+  const textOwner = 'src/mcp/installedSearchOwnership.js';
+  const searchFiles = new Map([textOwner, ...SELECTED_SEARCH_REMOVED_BRIDGES].map(name =>
+    [name, fs.readFileSync(path.join(stage, name))]));
+  const searchInput = {stagingRoot:stage, nativeAction:receipts.nativeAction, installedSearchOwner:'rust'};
+  assert.equal(stagePackagedSearchOwnership({...searchInput, installedSearchOwner:undefined}),null);
+  assert.throws(() => stagePackagedSearchOwnership({...searchInput, nativeAction:{...receipts.nativeAction,
+    sha256:'f'.repeat(64)}}), /canonical executable and receipt do not match/);
+  const lastBridge = SELECTED_SEARCH_REMOVED_BRIDGES.at(-1);
+  fs.writeFileSync(path.join(stage,lastBridge),'not the staged source');
+  assert.throws(() => stagePackagedSearchOwnership(searchInput), /differs from the checked-in owner/);
+  fs.writeFileSync(path.join(stage,lastBridge),searchFiles.get(lastBridge));
+  for (const [name,bytes] of searchFiles) assert.deepEqual(fs.readFileSync(path.join(stage,name)),bytes);
+  const textDeclaration = stagePackagedSearchOwnership(searchInput);
+  assert.equal(textDeclaration.selected,true);
+  for (const name of SELECTED_SEARCH_REMOVED_BRIDGES) assert(!fs.existsSync(path.join(stage,name)));
+  probe(`import assert from 'node:assert/strict';
+    const {isInstalledRustBinding} = await import('./src/mcp/installedRustActions.runtime.js');
+    assert.equal(isInstalledRustBinding('relai_read'),false);
+    assert.equal(isInstalledRustBinding('relai_search',{pattern:'text'}),true);
+    assert.equal(isInstalledRustBinding('relai_search',{action:'text',queries:[{pattern:'text'}]}),true);
+    assert.equal(isInstalledRustBinding('relai_search',{action:'semantic',query:'other'}),false);
+    assert.equal(isInstalledRustBinding('relai_search',{query:'other'}),false);
+    const {selectSearchHandler} = await import('./src/mcp/installedSearchOwnership.js');
+    assert.throws(selectSearchHandler(), {code:'LEGACY_SEARCH_OWNER_REMOVED',retryable:false});
+    await import('./src/tools/handlers.js');`);
+  const textExpected = {...receipts, installedReadOwnership:unselected, installedSearchOwnership:textDeclaration};
+  archivedFiles.push(textOwner);
+  verifyPackedReadSidecar(archive('text-selected'),textExpected);
+  for (const [name,bytes] of searchFiles) fs.writeFileSync(path.join(stage,name),bytes);
+  fs.writeFileSync(path.join(stage,textOwner),'changed');
+  assert.throws(() => verifyPackedReadSidecar(archive('text-changed'),textExpected), /Search ownership declaration/);
+  fs.writeFileSync(path.join(stage,textOwner),searchFiles.get(textOwner));
+  archivedFiles.push(lastBridge);
+  assert.throws(() => verifyPackedReadSidecar(archive('text-retained'),textExpected), /retained a legacy text Search/);
+  archivedFiles.splice(-2);
 
   fs.writeFileSync(moduleFile, "export const INSTALLED_READ_OWNER = 'linux-x64-npm-rust';\n");
   assert.throws(() => stagePackagedReadOwnership({ stagingRoot: stage, installedReadOwner: 'rust', nativeAction: receipts.nativeAction }),

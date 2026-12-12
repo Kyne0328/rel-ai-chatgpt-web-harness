@@ -12,6 +12,12 @@ const nativeMembers = Object.freeze({
   nativeRead: Object.freeze({ binary: 'relai-mcp-read', receipt: 'manifest.json', protocol: 6 }),
   nativeAction: Object.freeze({ binary: 'relai-mcp', receipt: 'installed-actions.json', protocol: 2 })
 });
+const SEARCH_OWNER_MODULE = 'src/mcp/installedSearchOwnership.js';
+const SELECTED_SEARCH_REMOVED_BRIDGES = Object.freeze([
+  'src/bridge/search.js', 'src/bridge/searchPlanner.js', 'src/bridge/searchContext.js',
+  'src/bridge/searchRankingProjection.js', 'src/bridge/filesystemSearchCollectorWorker.js'
+]);
+const SELECTED_SEARCH_REMOVED_PROJECTION = 'bin/relai-native/search-ranking';
 const READ_OWNER_MODULE = 'src/mcp/installedReadOwnership.js';
 const UNSELECTED_READ_OWNER = "export const INSTALLED_READ_OWNER = 'unselected';\n";
 const SELECTED_READ_OWNER = "export const INSTALLED_READ_OWNER = 'linux-x64-npm-rust';\n";
@@ -246,7 +252,49 @@ function stagePackagedSnapshotOwnership({ stagingRoot, nativeAction }) {
   return {modulePath:SNAPSHOT_OWNER, selected:true, size:bytes.length, sha256:sha256(bytes)};
 }
 
-function stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin, installedReadOwner }) {
+// The semantic action, shared repository index and workflow metadata have
+// separate owners. This import-free module replaces only the lexical handler.
+function selectedSearchOwnership(role) {
+  requireFact(['linux-x64-npm-rust','linux-x64-deb-rust'].includes(role), 'unexpected installed Search role');
+  return "export const INSTALLED_SEARCH_OWNER = '" + role + "';\n" +
+    "export function selectSearchHandler() {\n" +
+    "  return () => { throw Object.assign(new Error('Legacy Node text Search owner is absent from this package.'), {\n" +
+    "    code: 'LEGACY_SEARCH_OWNER_REMOVED', retryable: false\n" +
+    "  }); };\n}\n";
+}
+
+function stagePackagedSearchOwnership({ stagingRoot, nativeAction, installedSearchOwner }) {
+  if (installedSearchOwner === undefined) return null;
+  requireFact(installedSearchOwner === 'rust', 'invalid installed Search release role');
+  const root = fs.realpathSync(stagingRoot);
+  verifyPackagedOwner(root, nativeAction, 'Search');
+  const regular = name => {
+    const file = path.join(root, name);
+    const info = fs.lstatSync(file, {throwIfNoEntry:false});
+    requireFact(info?.isFile() && info.nlink === 1 && (info.mode & 0o111) === 0 && fs.realpathSync(file) === file,
+      'selected Search requires regular, private legacy modules before removal');
+    return file;
+  };
+  const declaration = regular(SEARCH_OWNER_MODULE);
+  const source = new URL('../src/mcp/installedSearchOwnership.js', import.meta.url);
+  requireFact(fs.readFileSync(declaration).equals(fs.readFileSync(source)) &&
+    fs.readFileSync(declaration,'utf8').includes("export const INSTALLED_SEARCH_OWNER = 'unselected';"),
+  'the staged Search ownership declaration must be unselected and match the source');
+  const removable = SELECTED_SEARCH_REMOVED_BRIDGES.map(name => {
+    const file = regular(name);
+    requireFact(fs.readFileSync(file).equals(fs.readFileSync(new URL('../' + name, import.meta.url))),
+      'staged text Search bridge differs from the checked-in owner');
+    return file;
+  });
+  const bytes = Buffer.from(selectedSearchOwnership('linux-x64-npm-rust'));
+  for (const file of removable) fs.unlinkSync(file);
+  fs.writeFileSync(declaration,bytes);
+  return {modulePath:SEARCH_OWNER_MODULE,selected:true,size:bytes.length,sha256:sha256(bytes)};
+}
+
+function stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin, installedReadOwner, installedSearchOwner }) {
+  requireFact(installedSearchOwner === undefined || (installedSearchOwner === 'rust' && nativeReadToolchainBin !== undefined),
+    'selected Search requires an explicit native build toolchain');
   requireFact(installedReadOwner === undefined || installedReadOwner === 'rust',
     'installed Read ownership requires the explicit rust release input');
   requireFact(installedReadOwner === undefined || nativeReadToolchainBin !== undefined,
@@ -298,6 +346,8 @@ function stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin, i
   if (ownership) receipts.installedReadOwnership = ownership;
   const snapshot = stagePackagedSnapshotOwnership({ stagingRoot:realStage, nativeAction:receipts.nativeAction });
   if (snapshot) receipts.installedSnapshotOwnership = snapshot;
+  const search = stagePackagedSearchOwnership({stagingRoot:realStage,installedSearchOwner,nativeAction:receipts.nativeAction});
+  if (search) receipts.installedSearchOwnership = search;
   return receipts;
 }
 
@@ -326,6 +376,17 @@ function verifyPackedReadSidecar(artifact, expected) {
   const removedSources = new Set();
   const removedPayloads = declaration?.selected
     ? [...SELECTED_READ_REMOVED_BRIDGES, SELECTED_READ_REMOVED_PROJECTION].map(name => 'package/' + name) : [];
+  const searchDeclaration = expected?.installedSearchOwnership;
+  if (searchDeclaration) {
+    const bytes = Buffer.from(selectedSearchOwnership('linux-x64-npm-rust'));
+    requireFact(searchDeclaration.selected === true && searchDeclaration.modulePath === SEARCH_OWNER_MODULE &&
+      searchDeclaration.size === bytes.length && searchDeclaration.sha256 === sha256(bytes),
+    'invalid Search declaration receipt');
+    required.set('package/' + SEARCH_OWNER_MODULE, {mode:0,size:bytes.length,sha256:sha256(bytes),cap:4096,
+      label:'installed text Search ownership declaration'});
+    removedPayloads.push(...[...SELECTED_SEARCH_REMOVED_BRIDGES,SELECTED_SEARCH_REMOVED_PROJECTION]
+      .map(name => 'package/' + name));
+  }
   const removedPayload = name => removedPayloads.some(prefix => name === prefix || name.startsWith(prefix + '/'));
   if (declaration?.selected) {
     for (const effect of SELECTED_READ_EFFECTS) {
@@ -359,7 +420,10 @@ function verifyPackedReadSidecar(artifact, expected) {
       requireFact(!removedSources.has(name), 'selected npm archive retained a legacy Read TypeScript body');
       requireFact(!snapshot || name !== 'package/' + SNAPSHOT_MANIFESTS,
         'selected npm archive retained the legacy Snapshot manifest owner');
-      requireFact(!removedPayload(name), 'selected npm archive retained a legacy Read bridge or read-selection payload');
+      requireFact(!removedPayload(name), searchDeclaration && (name.startsWith('package/bin/relai-native/search-ranking')
+        || SELECTED_SEARCH_REMOVED_BRIDGES.some(file => name.startsWith('package/' + file)))
+        ? 'selected npm archive retained a legacy text Search bridge or ranking payload'
+        : 'selected npm archive retained a legacy Read bridge or read-selection payload');
       if (name === directory || name === `${directory}/`) {
         requireFact(expected !== null && entry.type === 'Directory', 'unexpected native Read directory in the npm artifact');
         return;
@@ -396,4 +460,6 @@ function verifyPackedReadSidecar(artifact, expected) {
   }
 }
 
-export { SELECTED_SNAPSHOT_EFFECT, stagePackagedSnapshotOwnership, SELECTED_READ_EFFECTS, stagePackagedReadSidecar, stagePackagedReadOwnership, verifyPackedReadSidecar };
+export { SELECTED_SNAPSHOT_EFFECT, stagePackagedSnapshotOwnership,
+  SELECTED_SEARCH_REMOVED_BRIDGES, selectedSearchOwnership, stagePackagedSearchOwnership,
+  SELECTED_READ_EFFECTS, stagePackagedReadSidecar, stagePackagedReadOwnership, verifyPackedReadSidecar };
