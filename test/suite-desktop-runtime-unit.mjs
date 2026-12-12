@@ -815,6 +815,9 @@ async function case_electron_updater_config_unit() {
   
   const { stageLinuxUpdaterConfig, stageWindowsUpdaterConfig } = await import(pathToFileURL(helperPath));
   const { verifyWindowsUpdaterConfig } = await import('../electron/scripts/resolve-updater-feed.js');
+  const { writeBuildProvenance } = await import('../electron/build/after-pack.js');
+  const { readBuildStatus } = await import('../electron/build-provenance.js');
+  const { createRuntimeBuildIdentityReader } = await import('../src/runtimeBuildIdentity.js');
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'electron', 'package.json'), 'utf8'));
   const expected = {
     provider: 'github',
@@ -840,7 +843,45 @@ async function case_electron_updater_config_unit() {
       const appDirectory = path.join(temporaryRoot, mode, 'win-unpacked');
       const resources = path.join(appDirectory, 'resources');
       fs.mkdirSync(resources, { recursive: true });
-      if (mode === 'release') fs.cpSync(appDirectory, portable, { recursive: true });
+      const context = { electronPlatformName: 'win32', appOutDir: appDirectory, packager: { appInfo: { version } } };
+      const manifestPath = path.join(resources, 'package.json');
+      const receiptPath = path.join(resources, 'build-provenance.json');
+      const source = { version, sourceRevision: 'a'.repeat(mode === 'release' ? 40 : 64),
+        sourceFingerprint: 'b'.repeat(64), dirty: mode === 'unpacked' };
+      const stage = (patch = {}, env = process.env) => writeBuildProvenance(context, {
+        ...env, REL_AI_WINDOWS_BUILD_TARGET: targetDirectory, REL_AI_BUILD_PROVENANCE: JSON.stringify({ ...source, ...patch })
+      });
+      fs.writeFileSync(manifestPath, JSON.stringify({ name: 'rel-ai-mcp', version: '0.0.0-wrong' }));
+      assert.throws(() => stage(), /Windows build package identity changed/);
+      fs.writeFileSync(manifestPath, JSON.stringify({ name: 'rel-ai-mcp', version }));
+      if (mode === 'unpacked') {
+        assert.throws(() => stage({ version: '0.0.0-wrong' }), /does not match the packaged version/);
+        assert.throws(() => stage({ sourceRevision: 'x'.repeat(40) }), /invalid source digest/);
+        assert.throws(() => stage({ sourceFingerprint: '0'.repeat(63) }), /invalid source digest/);
+        assert.throws(() => stage({ dirty: 'false' }), /missing checkout state/);
+        assert.throws(() => stage({ builtAt: '2026-01-01T00:00:00.000Z' }), /does not match the packaged version/);
+        assert.throws(() => stage({}, { PATH: path.join(temporaryRoot, 'missing-cargo') }), /ENOENT/);
+      }
+      assert.equal(fs.existsSync(receiptPath), false, 'no JS provenance may appear after a rejected or missing owner');
+      stage();
+      const bytes = fs.readFileSync(receiptPath, 'utf8');
+      const { builtAt } = JSON.parse(bytes);
+      assert.equal(new Date(builtAt).toISOString(), builtAt);
+      const record = { schemaVersion: 1, version, builtAt, ...source };
+      assert.equal(bytes, JSON.stringify(record, null, 2) + '\n');
+      assert.throws(() => stage(), 'an existing receipt must never be overwritten');
+      assert.equal(fs.readFileSync(receiptPath, 'utf8'), bytes);
+      const build = readBuildStatus({ app: { isPackaged: true, getVersion: () => version }, resourcesPath: resources });
+      const launched = createRuntimeBuildIdentityReader({ packageRoot: resources, expectedVersion: version })();
+      assert.equal(build.buildId, source.sourceFingerprint.slice(0, 12));
+      assert.equal(launched.buildId, build.buildId);
+      assert.equal(launched.sourceRevision, source.sourceRevision);
+      assert.equal(build.sourceDirty, source.dirty);
+      assert.equal(launched.dirty, source.dirty);
+      if (mode === 'release') {
+        fs.cpSync(appDirectory, portable, { recursive: true });
+        assert.equal(fs.readFileSync(path.join(portable, 'resources', 'build-provenance.json'), 'utf8'), bytes);
+      }
       const result = stageWindowsUpdaterConfig({ appDirectory, targetDirectory, version });
       assert.equal(result, path.join(resources, 'app-update.yml'));
       assert.equal(fs.readFileSync(result, 'utf8'), expectedBytes);

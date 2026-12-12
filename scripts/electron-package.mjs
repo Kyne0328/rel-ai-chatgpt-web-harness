@@ -15,7 +15,7 @@ import {
   buildSystemGitProbe, SYSTEM_GIT_PROBE_BINARY_PATH, SYSTEM_GIT_PROBE_MANIFEST_PATH, verifySystemGitProbe
 } from './build-system-git-probe.mjs';
 import { assertInstalledElectronDependencies } from './electron-package-dependencies.mjs';
-import { buildIdFromFingerprint, createBuildProvenance, readRepositoryBuildState } from '../src/buildProvenance.js';
+import { buildIdFromFingerprint, createBuildProvenance, normalizeBuildProvenance, readRepositoryBuildState } from '../src/buildProvenance.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const electronRoot = path.join(root, 'electron');
@@ -72,26 +72,37 @@ runNode('OpenAI tunnel-client verification', verifyTunnelClient, [], { env: { ..
 ensureZoekt(platform, targetArch);
 runNode('Zoekt seed verification', verifyZoekt, [], { env: platformEnvironment });
 
-const buildProvenance = await createBuildProvenance(root, { version: readVersion() });
+// Windows sends only measured source state and the source version. The
+// afterPack owner validates those inputs against the actual packaged app.
+const buildProvenance = platform === 'win32'
+  ? { version: readVersion(), ...await readRepositoryBuildState(root) }
+  : await createBuildProvenance(root, { version: readVersion() });
 const serializedBuildProvenance = JSON.stringify(buildProvenance);
 platformEnvironment.REL_AI_BUILD_PROVENANCE = serializedBuildProvenance;
 process.env.REL_AI_BUILD_PROVENANCE = serializedBuildProvenance;
 console.log(`[electron-package] Build v${buildProvenance.version} (${buildIdFromFingerprint(buildProvenance.sourceFingerprint)})${buildProvenance.dirty ? ' with local changes' : ''}.`);
 
 if (mode === 'unpacked') {
-  runNode(`Electron ${platform} unpacked packaging`, electronBuilderCli, [
-    platformSpec.builderFlag,
-    ...architectureArgs(platformSpec),
-    '--dir',
-    '--config.npmRebuild=false',
-    '--config.directories.output=../dist/build-check',
-    '--publish', 'never',
-    ...options.builderArgs
-  ], { cwd: electronRoot, env: platformEnvironment });
+  const windowsTarget = platform === 'win32' ? fs.mkdtempSync(path.join(os.tmpdir(), 'rel-ai-mcp-win-build-')) : null;
+  if (windowsTarget) platformEnvironment.REL_AI_WINDOWS_BUILD_TARGET = windowsTarget;
+  try {
+    runNode(`Electron ${platform} unpacked packaging`, electronBuilderCli, [
+      platformSpec.builderFlag,
+      ...architectureArgs(platformSpec),
+      '--dir',
+      '--config.npmRebuild=false',
+      '--config.directories.output=../dist/build-check',
+      '--publish', 'never',
+      ...options.builderArgs
+    ], { cwd: electronRoot, env: platformEnvironment });
+  } catch (error) {
+    if (windowsTarget) removeDirectory(windowsTarget);
+    throw error;
+  }
   try {
     if (platformSpec.platform === 'win32' || platformSpec.platform === 'linux') {
       const unpackedDirectory = path.join(target, platformSpec.unpackedDirectory);
-      const targetDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'rel-ai-mcp-updater-'));
+      const targetDirectory = windowsTarget || fs.mkdtempSync(path.join(os.tmpdir(), 'rel-ai-mcp-updater-'));
       try {
         if (platformSpec.platform === 'win32') {
           stageWindowsUpdaterConfig({ appDirectory: unpackedDirectory, targetDirectory, version: readVersion() });
@@ -146,7 +157,9 @@ async function packageWindowsRelease(electronBuilder, builderArgs, spec) {
       stagingOutputArg,
       '--publish', 'never',
       ...builderArgs
-    ], { cwd: electronRoot, env: { ...process.env, REL_AI_TARGET_PLATFORM: spec.platform } });
+    ], { cwd: electronRoot, env: {
+      ...process.env, REL_AI_TARGET_PLATFORM: spec.platform, REL_AI_WINDOWS_BUILD_TARGET: path.join(targetRoot, 'feed-target')
+    } });
     assertPrepackagedApp(prepackaged, spec);
     console.log(`[electron-package] Shared Windows unpacked application prepared in ${formatDuration(Date.now() - stagingStartedAt)}.`);
 
@@ -636,6 +649,12 @@ function assertPrepackagedApp(directory, spec, systemGitProbe) {
     assertSystemGitProbeAbsent(resources);
   }
   verifyDesktopBackend(resources, desktopBackend);
+  if (spec.platform === 'win32') {
+    const record = normalizeBuildProvenance(JSON.parse(fs.readFileSync(path.join(resources, 'build-provenance.json'), 'utf8')));
+    if (!record || ['version', 'sourceRevision', 'sourceFingerprint', 'dirty'].some(key => record[key] !== buildProvenance[key])) {
+      throw new Error('Windows package provenance does not match the measured source snapshot.');
+    }
+  }
   for (const { assetPath, size, sha256 } of builtWasmAssets) {
     const wasm = path.join(resources, assetPath);
     const stat = fs.lstatSync(wasm, { throwIfNoEntry: false });

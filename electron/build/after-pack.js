@@ -1,6 +1,7 @@
 'use strict';
 
 import fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import * as path from 'node:path';
 import { flipFuses, FuseVersion, FuseV1Options } from '@electron/fuses';
 import { normalizeBuildProvenance } from '../../src/buildProvenance.js';
@@ -24,18 +25,35 @@ export default async function hardenElectronBinary(context) {
   writeBuildProvenance(context);
 };
 
-function writeBuildProvenance(context) {
-  const raw = String(process.env.REL_AI_BUILD_PROVENANCE || '');
+export function writeBuildProvenance(context, env = process.env) {
+  const raw = String(env.REL_AI_BUILD_PROVENANCE || '');
+  const packageVersion = String(context.packager.appInfo.version || '').trim();
+  const resources = resolveResourcesDirectory(context);
+  if (context.electronPlatformName === 'win32') {
+    const target = env.REL_AI_WINDOWS_BUILD_TARGET;
+    if (!raw || !packageVersion || !target || !path.isAbsolute(target)) {
+      throw new Error('Use the guarded Rel.AI Windows packaging command.');
+    }
+    const root = path.resolve(import.meta.dirname, '../..');
+    const receipt = execFileSync('cargo', [
+      '+1.95.0', 'run', '--quiet', '--release', '--locked', '--offline',
+      '--manifest-path', path.join(root, 'crates', 'relai-appimage-feed', 'Cargo.toml'),
+      '--target-dir', target, '--', resources, packageVersion, '--windows-provenance'
+    ], { cwd: root, env, input: raw, stdio: 'pipe', encoding: 'utf8', windowsHide: true });
+    if (receipt.trim() !== `RELAI_WINDOWS_BUILD_PROVENANCE=rust version=${packageVersion}`) {
+      throw new Error('The Rust Windows build provenance receipt is missing.');
+    }
+    console.log(receipt.trim());
+    return;
+  }
   let provenance;
   try {
     provenance = normalizeBuildProvenance(JSON.parse(raw));
   } catch {}
   if (!provenance) throw new Error('REL_AI_BUILD_PROVENANCE is missing or invalid. Use the guarded Rel.AI packaging command.');
-  const packageVersion = String(context.packager.appInfo.version || '').trim();
   if (provenance.version !== packageVersion) {
     throw new Error(`Build provenance version ${provenance.version} does not match packaged version ${packageVersion}.`);
   }
-  const resources = resolveResourcesDirectory(context);
   fs.writeFileSync(path.join(resources, 'build-provenance.json'), `${JSON.stringify(provenance, null, 2)}\n`, 'utf8');
 }
 

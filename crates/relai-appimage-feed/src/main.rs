@@ -2,6 +2,7 @@
 //! Also stage client configuration before packaging, without network access.
 mod manifests;
 mod nsis;
+mod provenance;
 mod sbom;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -289,6 +290,12 @@ fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let target = match args.as_slice() {
         [mode] if mode == "--shipped-sbom" => return sbom::run(),
+        [resources, version, flag] if flag == "--windows-provenance" => {
+            let version = Version::parse(version.to_str().ok_or("invalid build version")?)?;
+            provenance::write(Path::new(resources), &version)?;
+            println!("RELAI_WINDOWS_BUILD_PROVENANCE=rust version={version}");
+            return Ok(());
+        }
         [app, version, flag, manifest] if flag == "--windows-config" => {
             let version = Version::parse(version.to_str().ok_or("invalid release version")?)?;
             nsis::stage_config(Path::new(app), &version, Path::new(manifest))?;
@@ -312,7 +319,7 @@ fn main() -> Result<()> {
         [_, _, flag] if flag == "--release-manifests" => Target::ReleaseManifests,
         _ => {
             return Err(
-                "usage: relai-appimage-feed --shipped-sbom | DIRECTORY VERSION [--include-deb|--windows-nsis|--macos-dmg|--release-manifests|--windows-config MANIFEST|--linux-config MANIFEST|--linux-deb-config MANIFEST]"
+                "usage: relai-appimage-feed --shipped-sbom | DIRECTORY VERSION [--include-deb|--windows-nsis|--macos-dmg|--release-manifests|--windows-provenance|--windows-config MANIFEST|--linux-config MANIFEST|--linux-deb-config MANIFEST]"
                     .into(),
             );
         }
