@@ -390,17 +390,22 @@ def verify_released_snapshot_payload(resources):
                     "The release archive does not contain the exact selected Snapshot module.")
 
 
-def stage_service_resources(directory, resource_root, *, installed_read_owner=None, installed_search_owner=None,
+def stage_service_resources(directory, resource_root, *, package_role,
                             canonical_binary=None, canonical_receipt=None):
-    """Stage the exact pinned Node + JS service closure used by the native host."""
+    """The mounted AppImage and release DEB share a layout, not an action owner."""
+    require(package_role in ("deb-release", "deb-candidate", "appimage"), "Unknown Linux service package role.")
+    release_deb = package_role == "deb-release"
+    expected = candidate_contract() if package_role == "deb-candidate" else release_contract()
+    require(resource_root == expected["resource_root"], "The resource layout does not match its package role.")
+    require((release_deb and canonical_binary is not None and canonical_receipt is not None)
+            or (not release_deb and canonical_binary is None and canonical_receipt is None),
+            "Only the release DEB requires the canonical executable and its seal.")
     run("node", RESOURCE_STAGE_SCRIPT, "--destination", directory,
         "--platform", "linux", "--arch", "x64")
-    declare_installed_read_owner(directory, resource_root, installed_read_owner,
-                                canonical_binary, canonical_receipt)
-    if resource_root == release_contract()["resource_root"]:
+    if release_deb:
+        # Read and Exec are sealed and selected together in this package.
+        declare_installed_read_owner(directory, resource_root, "rust", canonical_binary, canonical_receipt)
         declare_installed_snapshot_owner(directory, resource_root, canonical_binary, canonical_receipt)
-    if installed_search_owner is not None:
-        require(installed_search_owner == "rust", "Invalid Linux text Search owner.")
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
                                      selected_search_modules())
     run("node", RESOURCE_VERIFY_SCRIPT, "--root", directory,
@@ -574,8 +579,8 @@ def main():
             canonical_receipt = canonical_action_receipt(build_root, args.mcp)
             sources[owner_receipt] = canonical_receipt
         resource_sources = stage_service_resources(service_tmp, contract["resource_root"],
-            installed_read_owner="rust" if contract["release"] else None, canonical_binary=args.mcp,
-            installed_search_owner="rust" if contract["release"] else None,
+            package_role="deb-release" if contract["release"] else "deb-candidate",
+            canonical_binary=args.mcp if contract["release"] else None,
             canonical_receipt=canonical_receipt)
         sources.update(resource_sources)
         _build_package(args, version, sources, epoch=epoch, contract=contract)

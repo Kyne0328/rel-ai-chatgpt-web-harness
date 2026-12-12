@@ -182,9 +182,8 @@ class DebReadOwnership(unittest.TestCase):
         self.assertIn('sudo apt-get install --yes --no-install-recommends "$release"', fresh)
         self.assertIn('RELEASE_INPUT_SHA256=%s', workflow)
 
-    def test_selected_text_search_retains_semantic_and_reseals_only_its_owner(self):
+    def seed_search(self):
         selected = PACKAGE["selected_search_modules"]()
-        module = PACKAGE["SEARCH_MODULE"]
         projection = PACKAGE["SEARCH_RANKING"]
         semantic = "src/bridge/semanticSearch.js"
         for relative in [*selected, semantic]:
@@ -195,6 +194,11 @@ class DebReadOwnership(unittest.TestCase):
             self.receipt["files"].append({"path": relative, "bytes": len(source),
                 "sha256": hashlib.sha256(source).hexdigest(), "executable": False})
         self.write_runtime()
+        return selected, projection, semantic
+
+    def test_selected_text_search_retains_semantic_and_reseals_only_its_owner(self):
+        selected, projection, semantic = self.seed_search()
+        module = PACKAGE["SEARCH_MODULE"]
         cwd = self.stage / projection
         cwd.write_bytes(b"invalid")
         apply = PACKAGE["apply_release_action_modules"]
@@ -378,8 +382,9 @@ class DebReadOwnership(unittest.TestCase):
                 PACKAGE["main"]()
             stage.assert_called_once()
             build.assert_called_once()
-            self.assertEqual(stage.call_args.kwargs["installed_read_owner"], selected)
-            self.assertEqual(stage.call_args.kwargs["installed_search_owner"], selected)
+            self.assertEqual(stage.call_args.kwargs["package_role"],
+                             "deb-release" if selected else "deb-candidate")
+            self.assertEqual(stage.call_args.kwargs["canonical_binary"] is not None, selected == "rust")
             self.assertEqual(build.call_args.kwargs["contract"]["release"], selected == "rust")
             self.assertEqual(stage.call_args.kwargs["canonical_receipt"] is not None, selected == "rust")
 
@@ -618,8 +623,37 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         with self.assertRaises(SystemExit):
             verify(self.stage)
 
+    def test_same_layout_appimage_keeps_unselected_payload_and_cannot_disable_deb_verification(self):
+        self.seed_snapshot()
+        self.seed_search()
+        def inventory():
+            return {p.relative_to(self.stage): p.read_bytes() for p in self.stage.rglob("*") if p.is_file()}
+        before = inventory()
+        run = mock.Mock()
+        with mock.patch.dict(STAGE.__globals__, run=run):
+            STAGE(self.stage, self.resource_root, package_role="appimage")
+            self.assertEqual(inventory(), before)
+            self.assertEqual([call.args[1] for call in run.call_args_list],
+                             [PACKAGE["RESOURCE_STAGE_SCRIPT"], PACKAGE["RESOURCE_VERIFY_SCRIPT"]])
+            run.reset_mock()
+            for role, binary, seal in (("appimage", self.binary, self.owner_receipt),
+                                       ("deb-release", self.binary, None),
+                                       ("deb-release", None, self.owner_receipt),
+                                       ("deb-release", None, None),
+                                       ("deb-candidate", None, None), ("unknown", None, None)):
+                with self.subTest(role=role, binary=binary, seal=seal), self.assertRaises(SystemExit):
+                    STAGE(self.stage, self.resource_root, package_role=role,
+                          canonical_binary=binary, canonical_receipt=seal)
+            run.assert_not_called()
+            self.binary.write_bytes(b"changed after sealing")
+            with self.assertRaises(SystemExit):
+                STAGE(self.stage, self.resource_root, package_role="deb-release",
+                      canonical_binary=self.binary, canonical_receipt=self.owner_receipt)
+            self.assertEqual(inventory(), before)
+
     def test_pipeline_keeps_verifier_after_explicit_declaration(self):
         self.seed_snapshot()
+        self.seed_search()
         events = []
         previous = STAGE.__globals__["run"]
 
@@ -633,13 +667,16 @@ await assert.rejects(artifact.readArtifactResource(), refused);
 
         STAGE.__globals__["run"] = observe_run
         try:
-            files = STAGE(self.stage, self.resource_root, installed_read_owner="rust",
+            files = STAGE(self.stage, self.resource_root, package_role="deb-release",
                           canonical_binary=self.binary, canonical_receipt=self.owner_receipt)
         finally:
             STAGE.__globals__["run"] = previous
         self.assertEqual(events, [str(PACKAGE["RESOURCE_STAGE_SCRIPT"]), str(PACKAGE["RESOURCE_VERIFY_SCRIPT"])])
         self.assertIn(self.resource_root + "/" + MODULE, files)
         self.assertIn(self.resource_root + "/relai-service-runtime.json", files)
+        PACKAGE["verify_released_read_payload"](self.stage)
+        PACKAGE["verify_released_snapshot_payload"](self.stage)
+        PACKAGE["verify_released_search_payload"](self.stage)
 
     def test_cli_rejects_obsolete_candidate_owner_override(self):
         result = subprocess.run([sys.executable, "-B", str(PACKAGER), "--installed-read-owner", "rust",

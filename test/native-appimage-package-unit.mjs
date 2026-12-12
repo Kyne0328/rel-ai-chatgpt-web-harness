@@ -43,6 +43,7 @@ assert.doesNotMatch(workflow, /electron:dist|electron-builder|release\.yml/);
 
 assert.match(packager, /Rel\.AI-MCP-\{version\}-linux-x64\.AppImage/);
 assert.match(packager, /runtime-x86_64/);
+assert.match(packager, /deb\["stage_service_resources"\]\(resources, contract\["resource_root"\], package_role="appimage"\)/);
 assert.match(packager, /"-comp", "zstd"/);
 assert.doesNotMatch(packager, /"-comp", "xz"/);
 assert.match(packager, /run\("unsquashfs", "-offset", str\(len\(runtime\)\)/);

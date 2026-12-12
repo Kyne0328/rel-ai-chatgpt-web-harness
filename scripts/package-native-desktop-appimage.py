@@ -132,7 +132,7 @@ def main():
         runner = stage / "AppRun"
         runner.write_text(APP_RUN)
         runner.chmod(0o755)
-        resource_sources = deb["stage_service_resources"](resources, contract["resource_root"])
+        resource_sources = deb["stage_service_resources"](resources, contract["resource_root"], package_role="appimage")
         resource_glibc, resource_deps = deb["resource_elf_requirements"](resource_sources, contract["resource_root"])
         doc = stage / "usr/share/doc/rel-ai-mcp-launcher"
         doc.mkdir(parents=True)
