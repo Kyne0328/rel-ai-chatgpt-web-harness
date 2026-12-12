@@ -40,16 +40,16 @@ class BindingMaturityTest(unittest.TestCase):
             self.assertEqual(actual.read_bytes(), (DATA / "binding-maturity.json").read_bytes())
         self.assertEqual(result["publicBindings"], 101)
         self.assertEqual(result["publicFamilies"], 16)
-        self.assertEqual(result["exactlyAtStage"], {0: 0, 1: 0, 2: 2, 3: 0, 4: 0, 5: 0})
-        self.assertEqual(result["cumulativeConfirmedAtLeast"], {0: 2, 1: 2, 2: 2, 3: 0, 4: 0, 5: 0})
-        self.assertEqual(result["unverifiedStageBindings"], 99)
-        self.assertEqual(result["scopedEvidenceCounts"], {"current": 2, "prior_only": 24, "not_established": 75})
+        self.assertEqual(result["exactlyAtStage"], {0: 0, 1: 0, 2: 3, 3: 0, 4: 0, 5: 0})
+        self.assertEqual(result["cumulativeConfirmedAtLeast"], {0: 3, 1: 3, 2: 3, 3: 0, 4: 0, 5: 0})
+        self.assertEqual(result["unverifiedStageBindings"], 98)
+        self.assertEqual(result["scopedEvidenceCounts"], {"current": 3, "prior_only": 23, "not_established": 75})
         self.assertEqual(result["bindings"][self.key]["stage"], 2)
         self.assertEqual(result["bindings"]["relai_work:begin"]["scopedEvidence"], "prior_only")
         self.assertIsNone(result["bindings"]["relai_work:begin"]["stage"])
         self.assertIsNone(result["bindings"][self.unknown]["stage"])
 
-    def test_published_build_matches_installed_read_and_snapshot_measurements(self):
+    def test_published_build_matches_installed_read_snapshot_and_text_search_measurements(self):
         def receipt(pin):
             path = DATA / "receipts" / (pin + ".json")
             self.assertEqual(module.digest(path), pin)
@@ -82,7 +82,8 @@ class BindingMaturityTest(unittest.TestCase):
                          self.build["boundedPriorOnlyWitnesses"])
         entries = module.load(DATA / "milestones.json")["bindingMilestones"]
         expected = {self.key: ("READ", [13, 27, 14, 15, 16, 23, 32]),
-                    "relai_snapshot:default": ("SNAPSHOT", [40, 41])}
+                    "relai_snapshot:default": ("SNAPSHOT", [40, 41]),
+                    "relai_search:text": ("SEARCH", [50, 51, 52, 53])}
         self.assertEqual([e["binding"] for e in entries], list(expected))
         lines = linked["measurements"]
         for entry in entries:
@@ -108,6 +109,9 @@ class BindingMaturityTest(unittest.TestCase):
         self.assertIn("RELAI_LINUX_DEB_NATIVE_ARCHIVE=package=rel-ai-mcp-launcher version=1.3.0 "
                       f"sha256={linked['releaseArtifactSha256']}", lines)
         self.assertEqual(sum(line.startswith("RELAI_INSTALLED_DEB_OWNER_LOSS=") for line in lines), 2)
+        self.assertEqual(lines.count("RELAI_INSTALLED_DEB_SEARCH_OWNER_LOSS=same-app authenticated denied restored"), 2)
+        self.assertIn("RELAI_NATIVE_DEB_SEARCH_PAYLOAD=rust-text no-node-text-effect semantic-preserved "
+                      f"artifact_sha256={linked['releaseArtifactSha256']}", lines)
         self.assertIn("RELAI_NATIVE_DEB_READ_PAYLOAD=rust-default no-node-read-effects no-read-selection "
                       f"artifact_sha256={linked['releaseArtifactSha256']}", lines)
 
@@ -170,7 +174,7 @@ class BindingMaturityTest(unittest.TestCase):
             result = module.report(self.registry, self.build, index)
             self.assertEqual(result["bindings"][self.unknown]["stage"], 0)
             self.assertEqual(result["exactlyAtStage"][0], 1)
-            self.assertEqual(result["unverifiedStageBindings"], 98)
+            self.assertEqual(result["unverifiedStageBindings"], 97)
             contradictory = self.make_index(Path(t), self.key, [0])
             with self.assertRaisesRegex(ValueError, "contradictory"):
                 module.report(self.registry, self.build, contradictory)
@@ -186,7 +190,7 @@ class BindingMaturityTest(unittest.TestCase):
                 result = module.report(self.registry, self.build, index, directory)
                 guard.assert_called_once_with(directory, self.build["candidateCommit"])
             self.assertEqual(result["bindings"][self.key]["stage"], 5)
-            self.assertEqual([result["cumulativeConfirmedAtLeast"][i] for i in range(1, 6)], [2, 1, 1, 1, 1])
+            self.assertEqual([result["cumulativeConfirmedAtLeast"][i] for i in range(1, 6)], [3, 1, 1, 1, 1])
             row = module.load(index)["bindingMilestones"][0]
             (directory / "receipts" / (row["receiptSha256"] + ".json")).write_text("{}")
             with self.assertRaisesRegex(ValueError, "changed milestone receipt"):

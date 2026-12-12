@@ -1,0 +1,47 @@
+{
+  "boundedCurrentRustWitnesses": {
+    "relai_read:default": [
+      "installed-deb-fresh-work-read-13",
+      "installed-deb-upgrade-work-read-13"
+    ],
+    "relai_snapshot:default": [
+      "installed-deb-fresh-configured-snapshot-40",
+      "installed-deb-upgrade-configured-snapshot-40"
+    ]
+  },
+  "boundedPriorOnlyWitnesses": [
+    "relai_changes:diff",
+    "relai_changes:replay",
+    "relai_changes:restore",
+    "relai_edit:default",
+    "relai_inspect:architecture",
+    "relai_inspect:audit",
+    "relai_inspect:definition",
+    "relai_inspect:diagnostics",
+    "relai_inspect:hover",
+    "relai_inspect:impact",
+    "relai_inspect:implementation",
+    "relai_inspect:references",
+    "relai_inspect:related",
+    "relai_inspect:symbol",
+    "relai_inspect:trace",
+    "relai_search:semantic",
+    "relai_search:text",
+    "relai_work:begin",
+    "relai_work:cancel",
+    "relai_work:complete",
+    "relai_work:context",
+    "relai_work:finish",
+    "relai_work:plan",
+    "relai_work:status"
+  ],
+  "candidateCommit": "b4a5a4163c98108f68f048e304d1dcf5f087d8d3",
+  "evidenceVersion": 1,
+  "linuxServiceSha256": "75394824853cff9d7fc2577354829188824e006aa1085d28ac5526085d61b8de",
+  "sourceArtifactsSha256": {
+    "boundedLedger": "055cff0d72ddbe849207a987683c8ebd0c7fb5e3d645c72aa7914ae9d0c45213",
+    "linkedVerification": "7a0ee7366fc2f29c3fdb7cebdfb143e41939dbf58dd9028161450b107c2c8dd4"
+  },
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "verifiedGateCount": 4
+}
