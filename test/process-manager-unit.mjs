@@ -69,6 +69,7 @@ setInterval(() => {}, 1000);
 fs.writeFileSync(exitScript, `process.stderr.write('startup failed\\n'); process.exit(7);\n`);
 
 try {
+  await verifyProcessReadBarrier();
   await verifyWindowsJobRecovery();
   const initialInput = 'initial `$value "quoted"\n';
   const started = await startManagedProcess(workspace, config, {
@@ -434,6 +435,80 @@ try {
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 }
 
+
+async function verifyProcessReadBarrier() {
+  // Exercise the real queue and trim paths in an isolated module instance.
+  // Export the private queue functions to this test only, without a new
+  // production interface, process registry, live process or fake PID.
+  const target = new URL('../src/processManager.ts?read-barrier', import.meta.url);
+  const hook = registerHooks({
+    load(url, context, next) {
+      if (url !== target.href) return next(url, context);
+      const source = fs.readFileSync(target, 'utf8')
+        + '\nexport { appendLog, flushManagedProcessPersistence, observeProcessRead, requireProcess };';
+      return { format:'module-typescript', shortCircuit:true, source };
+    }
+  });
+  let manager;
+  try { manager = await import(target.href); } finally { hook.deregister(); }
+  const processId = 'proc_' + '7'.repeat(24);
+  const config = {stateDir:path.join(root,'read-barrier')};
+  const dir = path.join(config.stateDir, 'processes', processId);
+  fs.mkdirSync(dir,{recursive:true,mode:0o700});
+  const principal = {clientId:'process-read-test',authMode:'oauth'};
+  const {principalFingerprint} = await import('../src/mcp/principal.ts');
+  fs.writeFileSync(path.join(dir,'metadata.json'),JSON.stringify({
+    schemaVersion:4, runtimeId:'prior', status:'stopped', terminationConfirmed:true,
+    workspaceId:'app', workspacePath:workspaceRoot, processId, principalKey:principalFingerprint(principal),
+    startedAt:new Date().toISOString(), maxLogBytes
+  }),{mode:0o600});
+  const record = manager.requireProcess(config,processId);
+  const args = {processId,workspace:'app'};
+  const context = {principal,connector:true};
+  const close = Promise.withResolvers();
+  const prior = Promise.withResolvers();
+  const streams = ['stdout','stderr'];
+  const observed = [];
+  try {
+    // Both original writers are already enqueued before the read enters;
+    // neither of them may wait on the read's own close promise.
+    record.logWritePromises.stderr = prior.promise;
+    for (const stream of streams) manager.appendLog(config,record,stream,Buffer.alloc(maxLogBytes,65));
+    const predecessors = {...record.logWritePromises};
+    const pending = manager.observeProcessRead(config,args,context,close.promise).then(o => {observed.push(o);return o;});
+    await predecessors.stdout;
+    assert.equal(observed.length,0,'stdout alone must not settle the observation');
+    for (const stream of streams) manager.appendLog(config,record,stream,Buffer.alloc(maxLogBytes,66));
+    prior.resolve();
+    const observation = await pending;
+    assert.equal(observation.current(),true);
+    for (const stream of streams) {
+      assert.equal(observation.rows[0][stream+'Bytes'],maxLogBytes);
+      assert.deepEqual(fs.readFileSync(path.join(dir,stream+'.log')),Buffer.alloc(maxLogBytes,65));
+    }
+    close.resolve();
+    await manager.flushManagedProcessPersistence(config,record);
+    assert.equal(observation.current(),false);
+    for (const stream of streams) {
+      assert.equal(record[stream+'Bytes'],2*maxLogBytes);
+      assert.equal(record[stream+'StartOffset'],2*maxLogBytes - 49152);
+      assert.deepEqual(fs.readFileSync(path.join(dir,stream+'.log')),Buffer.alloc(49152,66));
+    }
+    // A child exiting while earlier writes are blocked returns no observation
+    // and cannot leave those writers waiting for a lease that never arrived.
+    const abort = Promise.withResolvers(), blocked = Promise.withResolvers();
+    record.logWritePromises.stdout = blocked.promise;
+    const declined = manager.observeProcessRead(config,args,context,abort.promise);
+    abort.resolve();
+    try { await assert.rejects(declined,{code:'PROCESS_READ_UNAVAILABLE'}); }
+    finally { blocked.resolve(); }
+    await Promise.all(Object.values(record.logWritePromises));
+  } finally {
+    prior.resolve();
+    close.resolve();
+    await manager.flushManagedProcessPersistence(config,record);
+  }
+}
 
 async function verifyWindowsJobRecovery() {
   const boot = { platform: 'win32', host: 'a'.repeat(64), boot: 'b'.repeat(64) };

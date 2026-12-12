@@ -17,7 +17,7 @@ if (process.platform !== 'linux' || process.arch !== 'x64') {
 const { hasInstalledWorkHistory, invokeInstalledRustAction, invokeInstalledWorkHistory } = await import('../src/mcp/installedRustActions.ts');
 const { create: createTar } = await import('tar');
 const { compilePackagedRuntimeTypeScript } = await import('../scripts/packaged-runtime-ts.mjs');
-const { stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
+const { stagePackagedProcessReadOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
   stagePackagedHistoryOwnership, stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -384,6 +384,22 @@ try {
   fs.writeFileSync(path.join(stage, processBridge), originalList);
   assert.throws(() => verifyPackedReadSidecar(archive('process-list-restored'), withList), /tripwire|oversized/);
   fs.writeFileSync(path.join(stage, processBridge), listTripwire);
+  const processReadMarker = 'src/mcp/installedProcessReadOwnership.js';
+  const processReadBridge = 'src/bridge/legacyProcessRead.js';
+  const originalRead = fs.readFileSync(path.join(stage, processReadBridge));
+  assert.throws(() => stagePackagedProcessReadOwnership({stagingRoot:stage,
+    nativeAction:{...receipts.nativeAction, sha256:'0'.repeat(64)}}), /canonical/);
+  assert.deepEqual(fs.readFileSync(path.join(stage, processReadBridge)), originalRead);
+  const installedProcessReadOwnership = stagePackagedProcessReadOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
+  const withProcessRead = {...withList, installedProcessReadOwnership};
+  const readTripwire = fs.readFileSync(path.join(stage, processReadBridge));
+  assert.match(readTripwire.toString(), /LEGACY_PROCESS_READ_OWNER_REMOVED/);
+  assert.doesNotMatch(readTripwire.toString(), /readLogRange|processSnapshot|import /);
+  archivedFiles.push(processReadMarker, processReadBridge);
+  verifyPackedReadSidecar(archive('process-read'), withProcessRead);
+  fs.writeFileSync(path.join(stage, processReadBridge), originalRead);
+  assert.throws(() => verifyPackedReadSidecar(archive('process-read-restored'), withProcessRead), /tripwire|oversized/);
+  fs.writeFileSync(path.join(stage, processReadBridge), readTripwire);
 
   const replayMarker = 'src/mcp/installedReplayOwnership.js';
   const replayEffect = 'src/legacyReviewReplay.js';
@@ -397,7 +413,7 @@ try {
     nativeAction:{...receipts.nativeAction,sha256:'0'.repeat(64)}}), /canonical/);
   assert.deepEqual(fs.readFileSync(path.join(stage, replayEffect)), originalReplay);
   const installedReplayOwnership = stagePackagedReplayOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
-  const withReplay = {...withList, installedReplayOwnership};
+  const withReplay = {...withProcessRead, installedReplayOwnership};
   assert.deepEqual(fs.readFileSync(issuerPath), issuerBytes);
   assert(!fs.existsSync(path.join(stage, checksum)));
   archivedFiles.push(replayMarker, replayEffect, replayHelper);
@@ -433,8 +449,11 @@ try {
     assert.equal(actions.isInstalledRustBinding('relai_search'), false);
     assert.equal(actions.isInstalledRustBinding('relai_snapshot'), true);
     assert.equal(actions.isInstalledRustBinding('relai_process',{action:'list'}), true);
-    for (const action of ['start','read','write','stop'])
+    assert.equal(actions.isInstalledRustBinding('relai_process',{action:'read'}), true);
+    for (const action of ['start','write','stop'])
       assert.equal(actions.isInstalledRustBinding('relai_process',{action}), false);
+    const {legacyProcessRead} = await import('./src/bridge/legacyProcessRead.js');
+    assert.throws(() => legacyProcessRead(), error => error.code === 'LEGACY_PROCESS_READ_OWNER_REMOVED');
     const {legacyProcessList} = await import('./src/bridge/legacyProcessList.js');
     await assert.rejects(legacyProcessList(), error => error.code === 'LEGACY_PROCESS_LIST_OWNER_REMOVED');
     const checkpointId = 'review_abcdefghijklmnopqrstuvwx';
@@ -455,6 +474,9 @@ try {
     assert.throws(() => custody.verifyInstalledActionOwnerAtStartup(config));
     await assert.rejects(custody.openInstalledActionOwner(config));
     const principal = createStdioPrincipal(); bindInstalledStdioPrincipal(principal);
+    await assert.rejects(actions.invokeInstalledProcessRead(config, {workspace:'fixture',processId:'proc_' + '3'.repeat(24)}, {principal},
+      () => assert.fail('no log barrier before the canonical owner starts')),
+    error => error.code === 'NATIVE_ACTION_UNAVAILABLE');
     await assert.rejects(actions.invokeInstalledProcessList(config, {workspace:'fixture'}, {principal},
       () => assert.fail('no manager effect before the canonical owner starts')),
     error => error.code === 'NATIVE_ACTION_UNAVAILABLE');

@@ -264,7 +264,7 @@ def withheld_deb_owner(node_pid, owner):
 
 
 def require_withheld_reply(reply, kind):
-    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "process-list", "history"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "process-list", "process-read", "history"), "Unknown withheld proof shape.")
     if kind == "resource":
         require("result" not in reply and reply.get("error", {}).get("message") == NATIVE_UNAVAILABLE,
                 "Withheld artifact redemption did not fail at the canonical owner.")
@@ -274,6 +274,10 @@ def require_withheld_reply(reply, kind):
     require("error" not in reply and result.get("isError") is True and value.get("ok") is False
             and all(item.get("type") == "text" for item in result.get("content", [])),
             "Withheld Read returned a successful body or resource.")
+    if kind == "process-read":
+        require(not any(key in value for key in ("stdout", "stderr", "metadataRevision", "stdoutBytes", "stderrBytes"))
+                and "managed-log-tail" not in json.dumps(reply),
+                "Withheld Process Read returned manager data.")
     if kind == "process-list":
         require("processes" not in value and "count" not in value,
                 "Withheld Process List returned manager data.")
@@ -374,6 +378,7 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_SEARCH_DISPATCH=": ("relai_search:text", 10),
     b"RELAI_DEB_REPLAY_DISPATCH=": ("relai_changes:replay", 2),
     b"RELAI_DEB_PROCESS_LIST_DISPATCH=": ("relai_process:list", 10),
+    b"RELAI_DEB_PROCESS_READ_DISPATCH=": ("relai_process:read", 10),
     b"RELAI_DEB_HISTORY_DISPATCH=": ("relai_work:history", 3),
 }
 # Register every additional successful request at its fixed position. A
@@ -390,6 +395,9 @@ ADDITIONAL_ACTION_PROBES = {
     61: "relai_changes:replay",
     70: "relai_process:list",
     71: "relai_process:list",
+    74: "relai_process:read",
+    75: "relai_process:read",
+    78: "relai_process:read",
     80: "relai_work:history",
     81: "relai_work:history",
     82: "relai_work:history",
@@ -438,7 +446,8 @@ def verify_read_dispatches(observations, frames, *, withheld):
                 or (40 <= number < 50 and binding == "relai_snapshot:default")
                 or (50 <= number < 60 and binding == "relai_search:text")
                 or (60 <= number < 70 and binding == "relai_changes:replay")
-                or (70 <= number < 80 and binding == "relai_process:list")
+                or (70 <= number < 74 and binding == "relai_process:list")
+                or (74 <= number < 80 and binding == "relai_process:read")
                 or (80 <= number < 90 and binding == "relai_work:history")
                 for number, binding in actions.items()), "Invalid installed action probe assignments.")
     scheduled = [13, *([26] if 26 in actions else []), *probes[1:], *sorted(set(actions) - {26})]
@@ -873,6 +882,61 @@ def prove_selected_deb_replay(call, tool, fresh, fixture):
                 and file.read_bytes() == current, "The installed Replay did not return the saved public review.")
 
 
+def prove_selected_deb_process_read(call, tool, work, node_pid, owner):
+    # Use the existing direct, shell-free command and a bounded input only.
+    # Stop the real task-owned guest before any archived read or owner mask.
+    payload = "a" * 1000 + "managed-log-tail\n"
+    started = call(73, "tools/call", tool("relai_process", {
+        "action": "start", "executable": "/usr/bin/cat", "input": payload,
+        "kind": "interactive", "purpose": "Verify installed process output", "lifecycle": "task",
+        "work_id": work, "startupWaitMs": 600, "reuseExisting": False,
+    }))["structuredContent"]
+    process_id = started.get("processId")
+    require(re.fullmatch(r"proc_[\w-]{20,160}", process_id or "", flags=re.ASCII), "Invalid fixture process identity.")
+    args = {"action": "read", "processId": process_id, "maxBytes": 1000}
+    try:
+        require(started.get("status") == "running" and started.get("workSessionId") == work
+                and "canArchiveRecovery" not in started,
+                "The installed fixture guest did not start in the admitted Work.")
+        live = call(74, "tools/call", tool("relai_process", args), canonical=True)["structuredContent"]
+        out = live.get("stdout", {})
+        require(live.get("processId") == process_id and live.get("status") == "running"
+                and live.get("metadataRevision") and live.get("workspace") == PROJECT_ALIAS
+                and out.get("text") == payload[:1000] and out.get("nextOffset") == 1000
+                and out.get("truncated") is True and out.get("totalBytes") == len(payload)
+                and live.get("stderr", {}).get("nextOffset") == 0
+                and not any(key in live for key in ("stdoutPath", "stderrPath", "principalKey", "commandSummary")),
+                "The installed live Read did not return the expected private window.")
+    finally:
+        stopped = call(77, "tools/call", tool("relai_process", {
+            "action": "stop", "processId": process_id, "work_id": work,
+        }))["structuredContent"]
+        require(stopped.get("status") == "stopped" and stopped.get("terminationConfirmed") is True
+                and "canArchiveRecovery" not in stopped,
+                "The installed fixture guest was not stopped and reaped.")
+    read_tail = {"name": "relai_process", "arguments": {
+        **args, "work_id": work, "stdoutOffset": 1000, "metadataRevision": live["metadataRevision"]}}
+    if WITHHELD_OBSERVER_ORIGIN is not None:
+        with withheld_deb_owner(node_pid, owner):
+            call(76, "tools/call", read_tail, refusal="process-read")
+    tail = call(75, "tools/call", read_tail, canonical=True)["structuredContent"]
+    out = tail.get("stdout", {})
+    require(tail.get("status") == "stopped" and tail.get("workspace") == PROJECT_ALIAS
+            and tail.get("processId") == process_id and tail.get("metadataRevision") == stopped.get("metadataRevision")
+            and tail.get("metadataRevision") != live["metadataRevision"] and out.get("text") == payload[1000:]
+            and out.get("nextOffset") == len(payload) and out.get("truncated") is False,
+            "Installed Work-inferred Read lost the stopped process or its retained output.")
+    delta = call(78, "tools/call", tool("relai_process", {
+        **args, "metadataRevision": tail["metadataRevision"], "stdoutOffset": len(payload),
+    }), canonical=True)["structuredContent"]
+    require(delta.get("processId") == process_id and delta.get("status") == "stopped" and "label" not in delta
+            and "metadataRevision" not in delta and delta.get("stdout", {}).get("text") == ""
+            and delta.get("stdout", {}).get("nextOffset") == len(payload),
+            "Installed Process Read lost the compact EOF contract.")
+    if WITHHELD_OBSERVER_ORIGIN is not None:
+        print("RELAI_INSTALLED_DEB_PROCESS_READ_OWNER_LOSS=same-app authenticated denied restored", flush=True)
+
+
 def prove_selected_deb_read(node_pid, token, project, owner):
     pin, sha256 = owner
     identity = process_identity(node_pid)
@@ -1097,6 +1161,7 @@ def prove_selected_deb_read(node_pid, token, project, owner):
                 "Process List did not preserve empty, authorized manager scope.")
     if WITHHELD_OBSERVER_ORIGIN is not None:
         print("RELAI_INSTALLED_DEB_PROCESS_LIST_OWNER_LOSS=same-app authenticated denied restored", flush=True)
+    prove_selected_deb_process_read(call, tool, work, node_pid, owner)
     # Reuse both real Work issuers and the existing observer, never a direct
     # database seed, manufactured cursor, or inferred process identity.
     first = call(80, "tools/call", tool("relai_work", history_args), canonical=True)["structuredContent"]

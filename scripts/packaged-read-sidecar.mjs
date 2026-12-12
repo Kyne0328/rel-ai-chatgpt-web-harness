@@ -91,6 +91,16 @@ const SELECTED_PROCESS_LIST_EFFECT = Object.freeze({
     + "    code: 'LEGACY_PROCESS_LIST_OWNER_REMOVED', retryable: false\n"
     + "  });\n}\n"
 });
+const PROCESS_READ_OWNER = 'src/mcp/installedProcessReadOwnership.js';
+const UNSELECTED_PROCESS_READ = "export const INSTALLED_PROCESS_READ_OWNER = 'unselected';\n";
+const SELECTED_PROCESS_READ = "export const INSTALLED_PROCESS_READ_OWNER = 'linux-x64-npm-rust';\n";
+const SELECTED_PROCESS_READ_EFFECT = Object.freeze({
+  modulePath: 'src/bridge/legacyProcessRead.js',
+  contents: "export function legacyProcessRead() {\n"
+    + "  throw Object.assign(new Error('Legacy Node Process Read owner is absent from this package.'), {\n"
+    + "    code: 'LEGACY_PROCESS_READ_OWNER_REMOVED', retryable: false\n"
+    + "  });\n}\n"
+});
 
 const REPLAY_OWNER = 'src/mcp/installedReplayOwnership.js';
 const UNSELECTED_REPLAY = "export const INSTALLED_REPLAY_OWNER = 'unselected';\n";
@@ -306,27 +316,37 @@ function stagePackagedSnapshotOwnership({ stagingRoot, nativeAction }) {
   return {modulePath:SNAPSHOT_OWNER, selected:true, size:bytes.length, sha256:sha256(bytes)};
 }
 
-// List shares the manager, not the old public selector or projection fallback.
-function stagePackagedProcessListOwnership({ stagingRoot, nativeAction }) {
+// The lifecycle manager is shared, but neither public effect can fall back.
+function stageProcessOwnership({ stagingRoot, nativeAction }, modulePath, source, selected, tripwire, action) {
   const root = fs.realpathSync(stagingRoot);
   if (absent(path.join(root, 'src'))) return null; // inert packaging fixture
   const checked = relative => {
     const file = path.join(root, relative);
     const status = fs.lstatSync(file, {throwIfNoEntry:false});
     requireFact(status?.isFile() && fs.realpathSync(file) === file && status.nlink === 1,
-      'selected Process List requires regular staged modules');
+      'selected ' + action + ' requires regular staged modules');
     return file;
   };
-  const marker = checked(PROCESS_LIST_OWNER);
-  const effect = checked(SELECTED_PROCESS_LIST_EFFECT.modulePath);
-  requireFact(fs.readFileSync(marker, 'utf8') === UNSELECTED_PROCESS_LIST,
-    'Process List source declaration must be unselected');
+  const marker = checked(modulePath);
+  const effect = checked(tripwire.modulePath);
+  requireFact(fs.readFileSync(marker, 'utf8') === source,
+    action + ' source declaration must be unselected');
   checked(path.join(DIRECTORY, 'installed-actions.json'));
-  verifyPackagedOwner(root, nativeAction, 'Process List');
-  fs.writeFileSync(effect, SELECTED_PROCESS_LIST_EFFECT.contents);
-  fs.writeFileSync(marker, SELECTED_PROCESS_LIST);
-  const bytes = Buffer.from(SELECTED_PROCESS_LIST);
-  return {modulePath:PROCESS_LIST_OWNER, selected:true, size:bytes.length, sha256:sha256(bytes)};
+  verifyPackagedOwner(root, nativeAction, action);
+  fs.writeFileSync(effect, tripwire.contents);
+  fs.writeFileSync(marker, selected);
+  const bytes = Buffer.from(selected);
+  return {modulePath, selected:true, size:bytes.length, sha256:sha256(bytes)};
+}
+
+
+function stagePackagedProcessListOwnership(input) {
+  return stageProcessOwnership(input, PROCESS_LIST_OWNER, UNSELECTED_PROCESS_LIST, SELECTED_PROCESS_LIST,
+    SELECTED_PROCESS_LIST_EFFECT, 'Process List');
+}
+function stagePackagedProcessReadOwnership(input) {
+  return stageProcessOwnership(input, PROCESS_READ_OWNER, UNSELECTED_PROCESS_READ, SELECTED_PROCESS_READ,
+    SELECTED_PROCESS_READ_EFFECT, 'Process Read');
 }
 
 // The semantic action, shared repository index and workflow metadata have
@@ -511,6 +531,8 @@ function stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin, i
   if (snapshot) receipts.installedSnapshotOwnership = snapshot;
   const processList = stagePackagedProcessListOwnership({ stagingRoot:realStage, nativeAction:receipts.nativeAction });
   if (processList) receipts.installedProcessListOwnership = processList;
+  const processRead = stagePackagedProcessReadOwnership({ stagingRoot:realStage, nativeAction:receipts.nativeAction });
+  if (processRead) receipts.installedProcessReadOwnership = processRead;
   const search = stagePackagedSearchOwnership({stagingRoot:realStage,installedSearchOwner,nativeAction:receipts.nativeAction});
   if (search) receipts.installedSearchOwnership = search;
   // Linux native npm is an ordinary product role. No environment toggle,
@@ -626,12 +648,23 @@ function verifyPackedReadSidecar(artifact, expected) {
     required.set('package/' + SELECTED_PROCESS_LIST_EFFECT.modulePath, {mode:0, sha256:sha256(effect), size:effect.length,
       cap:4096, label:'selected Process List legacy-effect tripwire'});
   }
+  const processReadPath = 'package/' + PROCESS_READ_OWNER;
+  const processRead = expected?.installedProcessReadOwnership;
+  if (processRead) {
+    const bytes = Buffer.from(SELECTED_PROCESS_READ);
+    requireFact(processRead.selected === true && processRead.modulePath === PROCESS_READ_OWNER &&
+      processRead.size === bytes.length && processRead.sha256 === sha256(bytes), 'invalid Process Read declaration receipt');
+    required.set(processReadPath, {mode:0, sha256:sha256(bytes), size:bytes.length, cap:256, label:'Process Read ownership declaration'});
+    const effect = Buffer.from(SELECTED_PROCESS_READ_EFFECT.contents);
+    required.set('package/' + SELECTED_PROCESS_READ_EFFECT.modulePath, {mode:0, sha256:sha256(effect), size:effect.length,
+      cap:4096, label:'selected Process Read legacy-effect tripwire'});
+  }
   const entries = new Map();
   list({
     file: artifact,
     sync: true,
     strict: true,
-    filter: name => name === replayPath || name === processListPath || name === historyPath || name === snapshotPath || name === declarationPath || required.has(name) || removedSources.has(name) || removedPayload(name)
+    filter: name => name === replayPath || name === processReadPath || name === processListPath || name === historyPath || name === snapshotPath || name === declarationPath || required.has(name) || removedSources.has(name) || removedPayload(name)
       || name === directory || name.startsWith(`${directory}/`),
     onReadEntry(entry) {
       const name = entry.path;
@@ -670,6 +703,11 @@ function verifyPackedReadSidecar(artifact, expected) {
         required.set(name, {mode:0, sha256:sha256(bytes), size:bytes.length,
           cap:256, label:'unselected Process List ownership declaration'});
       }
+      if (name === processReadPath && !processRead) {
+        const bytes = Buffer.from(UNSELECTED_PROCESS_READ);
+        required.set(name, {mode:0, sha256:sha256(bytes), size:bytes.length,
+          cap:256, label:'unselected Process Read ownership declaration'});
+      }
       if (name === declarationPath && !declaration) {
         const bytes = Buffer.from(UNSELECTED_READ_OWNER);
         required.set(name, { mode: 0, sha256: sha256(bytes), size: bytes.length,
@@ -698,6 +736,7 @@ function verifyPackedReadSidecar(artifact, expected) {
 }
 
 export { SELECTED_PROCESS_LIST_EFFECT, stagePackagedProcessListOwnership,
+  SELECTED_PROCESS_READ_EFFECT, stagePackagedProcessReadOwnership,
   SELECTED_REPLAY_EFFECTS, stagePackagedReplayOwnership,
   selectedExecEffects, stagePackagedExecOwnership, SELECTED_SNAPSHOT_EFFECT, stagePackagedSnapshotOwnership,
   stagePackagedHistoryOwnership,

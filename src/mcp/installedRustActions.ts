@@ -9,6 +9,7 @@ import { INSTALLED_SEARCH_OWNER } from './installedSearchOwnership.js';
 import { Readable } from 'node:stream';
 import type { ManagedProcessObservation } from '../processManager.ts';
 import { INSTALLED_PROCESS_LIST_OWNER } from './installedProcessListOwnership.js';
+import { INSTALLED_PROCESS_READ_OWNER } from './installedProcessReadOwnership.js';
 import { INSTALLED_READ_OWNER } from './installedReadOwnership.js';
 import { INSTALLED_SNAPSHOT_OWNER } from './installedSnapshotOwnership.js';
 import { INSTALLED_REPLAY_OWNER } from './installedReplayOwnership.js';
@@ -43,6 +44,9 @@ if (!['unselected', 'linux-x64-npm-rust', 'linux-x64-deb-rust'].includes(INSTALL
 }
 if (!['unselected', 'linux-x64-npm-rust', 'linux-x64-deb-rust'].includes(INSTALLED_PROCESS_LIST_OWNER)) {
   throw new Error('Invalid installed Process List ownership declaration.');
+}
+if (!['unselected', 'linux-x64-npm-rust', 'linux-x64-deb-rust'].includes(INSTALLED_PROCESS_READ_OWNER)) {
+  throw new Error('Invalid installed Process Read ownership declaration.');
 }
 if (!['unselected', 'linux-x64-npm-rust', 'linux-x64-deb-rust'].includes(INSTALLED_REPLAY_OWNER)) {
   throw new Error('Invalid installed Replay ownership declaration.');
@@ -101,7 +105,8 @@ export function isInstalledRustBinding(name: string, args: Record<string, unknow
   if (name === 'relai_search' && searchOwners.includes(INSTALLED_SEARCH_OWNER)) {
     return getCatalogAction(name, args)?.action === 'text';
   }
-  if (name === 'relai_process') return args.action === 'list' && INSTALLED_PROCESS_LIST_OWNER !== 'unselected';
+  if (name === 'relai_process') return (args.action === 'list' && INSTALLED_PROCESS_LIST_OWNER !== 'unselected')
+    || (args.action === 'read' && INSTALLED_PROCESS_READ_OWNER !== 'unselected');
   if (!INSTALL_OWNERS.has(name as InstalledTool)) return false;
   if (name === 'relai_changes') return getCatalogAction(name, args)?.action === 'replay';
   return true;
@@ -243,17 +248,18 @@ function readyScope(request: InstalledRequest, value: unknown): ReadyScope {
 }
 
 type NativeReadDispatch = Readonly<{
-  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_process:list' | 'relai_changes:replay' | 'relai_work:history';
+  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_process:list' | 'relai_process:read' | 'relai_changes:replay' | 'relai_work:history';
 }>;
 
 function readDispatchReceipt(value: unknown, request: InstalledRequest, role: InstalledTransport): NativeReadDispatch {
   const transport = role === 'stdio' ? 'stdio' : role === 'authenticated-http' ? 'streamable-http' : null;
   const processList = request.method === 'tools/call' && request.tool === 'relai_process' && request.arguments.action === 'list';
-  const routedBinding = processList ? 'relai_process:list' : isHistory(request) ? 'relai_work:history'
+  const processRead = request.method === 'tools/call' && request.tool === 'relai_process' && request.arguments.action === 'read';
+  const routedBinding = processRead ? 'relai_process:read' : processList ? 'relai_process:list' : isHistory(request) ? 'relai_work:history'
     : isTextSearch(request) ? 'relai_search:text'
     : request.method === 'tools/call' && request.tool === 'relai_changes' ? 'relai_changes:replay'
     : request.method === 'tools/call' && request.tool === 'relai_snapshot' ? 'relai_snapshot:default' : 'relai_read:default';
-  if (!transport || (request.method === 'tools/call' && !processList && !isHistory(request) && !isWorkLeasedAction(request))
+  if (!transport || (request.method === 'tools/call' && !processList && !processRead && !isHistory(request) && !isWorkLeasedAction(request))
     || !object(value) || Object.keys(value).length !== 3 || value.method !== request.method
     || value.transport !== transport || value.routedBinding !== routedBinding) throw refusal();
   return { method:request.method, transport, routedBinding };
@@ -305,6 +311,16 @@ export function invokeInstalledProcessList(
   if (INSTALLED_PROCESS_LIST_OWNER === 'unselected'
     || String(args.work_id || '').trim() !== String(context.taskId || '').trim()) throw refusal('AUTHORIZATION_DENIED');
   return invokeInstalledAction(config, {method:'tools/call',tool:'relai_process',arguments:{...args,action:'list'}},
+    context, process.env.REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH === '1', undefined, observe);
+}
+
+export function invokeInstalledProcessRead(
+  config: Record<string, unknown>, args: Record<string, unknown>, context: Context & { taskId?: unknown },
+  observe: (childClosed: Promise<void>) => Promise<ManagedProcessObservation>
+) {
+  if (INSTALLED_PROCESS_READ_OWNER === 'unselected'
+    || String(args.work_id || '').trim() !== String(context.taskId || '').trim()) throw refusal('AUTHORIZATION_DENIED');
+  return invokeInstalledAction(config, {method:'tools/call',tool:'relai_process',arguments:{...args,action:'read'}},
     context, process.env.REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH === '1', undefined, observe);
 }
 
@@ -377,10 +393,10 @@ function existingHistoryRevision(config: Record<string, unknown>): string {
   return value;
 }
 
-function admittedObservation(alias: unknown, history?: {config: Record<string, unknown>; budget: unknown}, processList = false) {
+function admittedObservation(alias: unknown, history?: {config: Record<string, unknown>; budget: unknown}, processFailure?: string) {
   return {
     async schedule(scope: ReadyScope, observe: (signal: AbortSignal) => Promise<Record<string, unknown>>, signal: AbortSignal) {
-      if (processList ? scope.workPhase !== 'host' : (scope.workspaceAlias !== alias || scope.workPhase !== 'independent'
+      if (processFailure ? scope.workPhase !== 'host' : (scope.workspaceAlias !== alias || scope.workPhase !== 'independent'
         || scope.workId !== null || scope.clearRevision !== null)) throw refusal();
       signal.throwIfAborted();
       // Existing migration is a host writer capability, invoked only in
@@ -401,15 +417,17 @@ function admittedObservation(alias: unknown, history?: {config: Record<string, u
     },
     markRunning() { /* The outer authenticated operation is already running. */ },
     markFailure(error: unknown) { return error; },
-    finishRefusal() { throw refusal(processList ? 'PROCESS_LIST_UNAVAILABLE' : history ? 'TASK_HISTORY_UNAVAILABLE' : 'SNAPSHOT_UNAVAILABLE'); }
+    finishRefusal() { throw refusal(processFailure ?? (history ? 'TASK_HISTORY_UNAVAILABLE' : 'SNAPSHOT_UNAVAILABLE')); }
   };
 }
 
 async function invokeInstalledAction(
   config: Record<string, unknown>, request: InstalledRequest, context: Context, traceDispatch: boolean,
-  bootstrapTaskId?: string, rosterSource?: () => ManagedProcessObservation
+  bootstrapTaskId?: string, rosterSource?: (childClosed: Promise<void>) => ManagedProcessObservation | Promise<ManagedProcessObservation>
 ): Promise<Record<string, unknown>> {
   if (Boolean(rosterSource) !== (request.method === 'tools/call' && request.tool === 'relai_process')) throw refusal();
+  const processRead = request.method === 'tools/call' && request.tool === 'relai_process' && request.arguments.action === 'read';
+  const processFailure = processRead ? 'PROCESS_READ_UNAVAILABLE' : 'PROCESS_LIST_UNAVAILABLE';
   const started = Date.now();
   const frame = installedActionEnvelope(context.principal, request, traceDispatch);
   if (!frame) throw refusal('AUTHORIZATION_DENIED');
@@ -424,7 +442,7 @@ async function invokeInstalledAction(
     const deadlineAtMs = Date.now() + timeout;
     const lifecycle = request.method !== 'tools/call' ? null
       : isHistory(request) ? admittedObservation(request.arguments.workspace, {config,budget:request.arguments.maxResponseBytes})
-      : bootstrapTaskId || rosterSource ? admittedObservation(request.arguments.workspace, undefined, Boolean(rosterSource)) : createInstalledActionLifecycle({
+      : bootstrapTaskId || rosterSource ? admittedObservation(request.arguments.workspace, undefined, rosterSource ? processFailure : undefined) : createInstalledActionLifecycle({
       config, name:request.tool,
       executionName:request.tool === 'relai_changes' ? OP.CHANGES_REPLAY : request.tool === 'relai_read' ? OP.READ
         : request.tool === 'relai_snapshot' ? OP.SNAPSHOT : isTextSearch(request) ? OP.SEARCH_TEXT : request.tool,
@@ -452,6 +470,7 @@ async function invokeInstalledAction(
       let final: Record<string, unknown> | null = null;
       let writingWork = false;
       let writingHints = false;
+      let writingProcess = false;
       let hintSequence = 0;
       let ownerOperationPending = false;
       let seenIntent = false;
@@ -656,22 +675,34 @@ async function invokeInstalledAction(
           lifecycle.markRunning();
           if (rosterSource) {
             checkOpen();
-            const captured = rosterSource();
-            roster = captured;
-            if (captured.principal !== principalFingerprint) throw refusal('AUTHORIZATION_DENIED');
-            const observedMs = Date.now();
-            rosterExpires = Math.min(deadlineAtMs, observedMs + 3000);
-            // Existing one-MiB frames are retained per record. The full
-            // observation, not a host-capped page, can span many frames.
-            function* stream() {
-              const count = captured.rows.length;
-              yield JSON.stringify({version:INSTALLED_ACTION_VERSION,requestId,principal:captured.principal,
-                workId:captured.workId,workWorkspace:captured.workWorkspace,count,revision:captured.revision,observedMs,expiresMs:rosterExpires}) + '\n';
-              for (const row of captured.rows) yield JSON.stringify(row) + '\n';
-              yield JSON.stringify({version:INSTALLED_ACTION_VERSION,requestId,count,principal:captured.principal,
-                revision:captured.revision,observedMs}) + '\n';
+            // Bound the reader's hold on BOTH stream write queues. They
+            // are released by actual child close, not by timeout alone.
+            if (processRead) {
+              const hold = setTimeout(() => fail(refusal(processFailure)), Math.min(3000,Math.max(1,deadlineAtMs - Date.now())));
+              hold.unref();
+              void childClosed.then(() => clearTimeout(hold));
             }
-            Readable.from(stream()).on('error', () => fail(refusal('PROCESS_LIST_UNAVAILABLE'))).pipe(child.stdin);
+            writingProcess = true;
+            void (async () => {
+              const captured = await rosterSource(childClosed);
+              checkOpen();
+              roster = captured;
+              if (captured.principal !== principalFingerprint) throw refusal('AUTHORIZATION_DENIED');
+              const observedMs = Date.now();
+              rosterExpires = Math.min(deadlineAtMs, observedMs + 3000);
+              // Existing one-MiB frames are retained per record. The full
+              // observation, not a host-capped page, can span many frames.
+              function* stream() {
+                const count = captured.rows.length;
+                yield JSON.stringify({version:INSTALLED_ACTION_VERSION,requestId,principal:captured.principal,
+                  workId:captured.workId,workWorkspace:captured.workWorkspace,count,revision:captured.revision,observedMs,expiresMs:rosterExpires}) + '\n';
+                for (const row of captured.rows) yield JSON.stringify(row) + '\n';
+                yield JSON.stringify({version:INSTALLED_ACTION_VERSION,requestId,count,principal:captured.principal,
+                  revision:captured.revision,observedMs}) + '\n';
+              }
+              writingProcess = false;
+              Readable.from(stream()).on('error', () => fail(refusal(processFailure))).pipe(child.stdin);
+            })().catch(error => fail(error instanceof Error ? error : refusal(processFailure)));
           }
           return;
         }
@@ -709,7 +740,7 @@ async function invokeInstalledAction(
           if (!traceDispatch || witnessed.receipt || Object.keys(value).length !== 3 || sizeOfFrame > 512
             || (lifecycle && !running)) throw refusal();
           witnessed.receipt = readDispatchReceipt(value.dispatchReceipt, request, role);
-          const owner = rosterSource ? INSTALLED_PROCESS_LIST_OWNER : request.method === 'tools/call' && request.tool === 'relai_snapshot'
+          const owner = processRead ? INSTALLED_PROCESS_READ_OWNER : rosterSource ? INSTALLED_PROCESS_LIST_OWNER : request.method === 'tools/call' && request.tool === 'relai_snapshot'
             ? INSTALLED_SNAPSHOT_OWNER : request.method === 'tools/call' && request.tool === 'relai_changes'
               ? INSTALLED_REPLAY_OWNER : isTextSearch(request) ? INSTALLED_SEARCH_OWNER
               : isHistory(request) ? INSTALLED_WORK_HISTORY_OWNER : INSTALLED_READ_OWNER;
@@ -741,7 +772,7 @@ async function invokeInstalledAction(
       child.stdout.on('data', (chunk: Buffer) => {
         try {
           for (let start = 0; start < chunk.length;) {
-            if (final || writingWork || writingHints) throw refusal();
+            if (final || writingWork || writingHints || writingProcess) throw refusal();
             const newline = chunk.indexOf(10, start);
             const end = newline < 0 ? chunk.length : newline;
             const part = chunk.subarray(start, end);
@@ -772,8 +803,8 @@ async function invokeInstalledAction(
           if (!resolveEffect) { fail(refusal()); return; }
           if (rosterSource) {
             try {
-              if (!roster || !roster.current() || Date.now() >= rosterExpires) throw refusal('PROCESS_LIST_UNAVAILABLE');
-            } catch { fail(refusal('PROCESS_LIST_UNAVAILABLE')); return; }
+              if (!roster || !roster.current() || Date.now() >= rosterExpires) throw refusal(processFailure);
+            } catch { fail(refusal(processFailure)); return; }
           }
           resolveEffect(final.value);
         } else {

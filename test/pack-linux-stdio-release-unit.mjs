@@ -52,6 +52,7 @@ try {
     for (const name of ['bridge/execOwner','isolatedExecution','tools/workHistoryProjection',
       'mcp/installedSnapshotOwnership','bridge/snapshot','bridge/snapshotManifests',
       'mcp/installedProcessListOwnership','bridge/legacyProcessList',
+      'mcp/installedProcessReadOwnership','bridge/legacyProcessRead',
       'mcp/installedReplayOwnership','legacyReviewReplay','bridge/legacyNativeReplay',
       'reviewCheckpointIssuer','bridge/reviewReplayChecksum',
       'mcp/installedWorkHistoryOwnership','tools/legacyHistoryProjection',
@@ -101,7 +102,9 @@ try {
       assert.match(receipt.nativeRead.sha256, /^[a-f0-9]{64}$/);
       assert.equal(receipt.installedSnapshotOwnership.selected,true);
       assert.equal(receipt.installedProcessListOwnership.selected,true);
+      assert.equal(receipt.installedProcessReadOwnership.selected,true);
       assert.equal(receipt.installedProcessListOwnership.modulePath,'src/mcp/installedProcessListOwnership.js');
+      assert.equal(receipt.installedProcessReadOwnership.modulePath,'src/mcp/installedProcessReadOwnership.js');
       assert.equal(receipt.installedReplayOwnership.selected,true);
       assert.equal(receipt.installedReplayOwnership.modulePath,'src/mcp/installedReplayOwnership.js');
       assert.equal(receipt.installedWorkHistoryOwnership.selected,true);

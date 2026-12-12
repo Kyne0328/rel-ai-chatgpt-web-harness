@@ -122,12 +122,13 @@ try {
       put(`crates/${binary}/src/main.rs`, 'fn main() {}\n');
     }
     // Native staging always selects Exec. The presence of src/ also brings
-    // the Snapshot, History, Process List and Replay selectors. Supply the exact
+    // the Snapshot, History, Process List, Process Read and Replay selectors. Supply the exact
     // checked-in inputs without executing anything from this inert package.
     const effects = ['src/mcp/installedWorkHistoryOwnership.js', 'src/tools/legacyHistoryProjection.js',
       'src/bridge/execOwner.js', 'src/isolatedExecution.js', 'src/tools/workHistoryProjection.js',
       'src/mcp/installedSnapshotOwnership.js', 'src/bridge/snapshot.js', 'src/bridge/snapshotManifests.js',
       'src/mcp/installedProcessListOwnership.js', 'src/bridge/legacyProcessList.js',
+      'src/mcp/installedProcessReadOwnership.js', 'src/bridge/legacyProcessRead.js',
       'src/durableState.ts', 'src/mcp/installedReplayOwnership.js', 'src/reviewCheckpointIssuer.js', 'src/legacyReviewReplay.js',
       'src/bridge/legacyNativeReplay.js', 'src/bridge/reviewReplayChecksum.js'];
     for (const file of effects) put(file, fs.readFileSync(new URL('../' + file, import.meta.url)));
@@ -148,6 +149,7 @@ try {
     assert.equal(candidate.installedSnapshotOwnership.selected, true);
     assert.equal(candidate.installedWorkHistoryOwnership.selected, true);
     assert.equal(candidate.installedProcessListOwnership.selected, true);
+    assert.equal(candidate.installedProcessReadOwnership.selected, true);
     assert.equal(candidate.installedReplayOwnership.selected, true);
     assert.equal(candidate.reviewReplayWasm, undefined);
     assert(!candidate.files.some(({path}) => path === 'src/bridge/reviewReplayChecksum.js' ||
@@ -156,6 +158,7 @@ try {
       installedExecOwnership: candidate.installedExecOwnership, installedSnapshotOwnership: candidate.installedSnapshotOwnership,
       installedWorkHistoryOwnership: candidate.installedWorkHistoryOwnership,
       installedProcessListOwnership: candidate.installedProcessListOwnership,
+      installedProcessReadOwnership: candidate.installedProcessReadOwnership,
       installedReplayOwnership: candidate.installedReplayOwnership };
     assert.deepEqual(candidate.files.filter(entry => entry.path.startsWith(archivedPath)).map(entry => entry.path).sort(),
       ['installed-actions.json', 'manifest.json', 'relai-mcp', name].map(entry => `${archivedPath}/${entry}`));

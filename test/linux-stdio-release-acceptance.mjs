@@ -10,7 +10,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { checkInstalledStdioReplay, verifyPublicReviewReplay } from './helpers/installed-review-replay.mjs';
 import { checkInstalledSnapshot, checkHttpSnapshot } from './helpers/installed-snapshot.mjs';
-import { checkHttpProcessList, seedInstalledProcessList } from './helpers/installed-process-list.mjs';
+import { checkHttpProcessList, checkInstalledProcessRead, seedInstalledProcessList } from './helpers/installed-process-list.mjs';
 import { checkInstalledConfiguredSourceRead, checkInstalledStdioTextSearch,
   prepareInstalledTextSearch, verifyInstalledTextSearch } from './helpers/installed-configured-source-read.mjs';
 import { checkInstalledProjectSkillRead } from './helpers/installed-project-skill-read.mjs';
@@ -184,6 +184,13 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
     let reviewReplay;
     const peer = {launches,stage2Frames,stage2Correlations};
     const {verifyLoss,...processList} = await checkHttpProcessList({session,workspace,work_id,records,peer});
+    const {verifyLoss:verifyReadLoss,...processRead} = await checkInstalledProcessRead({
+      peer,workspace,work_id,records,transport:'streamable-http',request:async args => {
+        const reply = await session.request('tools/call',{name:'relai_process',arguments:args});
+        assert.equal(reply.response.status,200);
+        return reply.body.result;
+      }
+    });
     // Recover the same history from the ordinary installed state after the
     // restart. No fixture opens, edits or seeds the live database.
     const historyArgs = {workspace,action:'history',maxResponseBytes:65536};
@@ -210,7 +217,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
         assert.equal(data.errorCode,'NATIVE_ACTION_UNAVAILABLE');
         assert(!data.entries && !data.tasks);
       },
-      verifyListLoss:verifyLoss,beforeWithdrawal:async () => {
+      verifyListLoss:async () => { await verifyLoss(); await verifyReadLoss(); },beforeWithdrawal:async () => {
         const request = async (name,args) => {
           const reply = await session.request('tools/call',{name,arguments:args});
           assert.equal(reply.response.status,200);
@@ -223,11 +230,12 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
       }});
     assert.equal(reviewReplay.canonicalWithheld,true);
     processList.canonicalUnavailable = true;
+    processRead.canonicalUnavailable = true;
     await checkSettledPlan();
     await stopNormally(server);
     return {...(textSearch ? {textSearch}:{}),
       workHistory:{dispatches:historyDispatches,canonicalWithheld:true,persistedAfterRestart:true},
-      canonicalSha256:canonicalSha, snapshot, processList, reviewReplay, journalRetained:true, sameOwnerAfterRestart:true,
+      canonicalSha256:canonicalSha, snapshot, processList, processRead, reviewReplay, journalRetained:true, sameOwnerAfterRestart:true,
       publicFirstBindAndInlineProgress:true, persistedPlanAfterRestart:true,
       productionRustReadVerified:Boolean(stage2Artifact)};
   } finally {
@@ -308,7 +316,16 @@ try {
   assert(!fs.existsSync(path.join(packageRoot,'src/bridge/snapshotManifests.js')));
   const {isInstalledRustBinding} = await import(pathToFileURL(path.join(packageRoot,'src/mcp/installedRustActions.runtime.js')).href);
   assert.equal(isInstalledRustBinding('relai_process',{action:'list'}),true);
-  assert.equal(isInstalledRustBinding('relai_process',{action:'read'}),false);
+  assert.equal(isInstalledRustBinding('relai_process',{action:'read'}),true);
+  assert.equal(fs.readFileSync(path.join(packageRoot,'src/mcp/installedProcessReadOwnership.js'),'utf8'),
+    "export const INSTALLED_PROCESS_READ_OWNER = 'linux-x64-npm-rust';\n");
+  const readAdapter = fs.readFileSync(path.join(packageRoot,'src/bridge/legacyProcessRead.js'),'utf8');
+  assert.match(readAdapter,/LEGACY_PROCESS_READ_OWNER_REMOVED/);
+  assert.doesNotMatch(readAdapter,/readLogRange|processSnapshot|import /);
+  assert.equal(receipt.processRead.serviceSha256,canonicalSha);
+  assert.equal(receipt.processRead.releaseArtifactSha256,archiveSha);
+  assert.equal(receipt.processRead.dispatches.length,3);
+  assert.equal(receipt.processRead.canonicalUnavailable,true);
   assert.equal(fs.readFileSync(path.join(packageRoot,'src/mcp/installedProcessListOwnership.js'),'utf8'),
     "export const INSTALLED_PROCESS_LIST_OWNER = 'linux-x64-npm-rust';\n");
   const listAdapter = fs.readFileSync(path.join(packageRoot,'src/bridge/legacyProcessList.js'),'utf8');

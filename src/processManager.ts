@@ -18,6 +18,8 @@ import { createHttpPrincipal, principalFingerprint } from './mcp/principal.ts';
 import { getStateDir } from './statePaths.js';
 import { listLegacyProcesses } from './nativeOrdinaryRead.js';
 import { INSTALLED_PROCESS_LIST_OWNER } from './mcp/installedProcessListOwnership.js';
+import { INSTALLED_PROCESS_READ_OWNER } from './mcp/installedProcessReadOwnership.js';
+import { legacyProcessRead } from './bridge/legacyProcessRead.js';
 import { projectProcessPositions } from './bridge/processListProjection.js';
 import { currentMutationBootIdentity } from './mutationBootIdentity.js';
 import { readTaskHistorySession, readTaskHistorySessionRecord } from './taskHistoryStore.ts';
@@ -1117,24 +1119,59 @@ async function flushManagedProcessPersistence(config: ManagedProcessConfig, reco
 function readManagedProcess(config: ManagedProcessConfig, args: ManagedProcessArgs = {}, context: ManagedProcessContext = {}) {
   const record = requireProcess(config, args.processId);
   assertProcessAccess(config, record, args, context, { requireSession: false });
-  const maxBytes = clampNumber(args.maxBytes, 1000, 1024 * 1024, 65536);
-  const revision = processMetadataRevision(record);
-  const includeMetadata = args.includeMetadata !== false
-    && String(args.metadataRevision || '') !== revision;
-  const output = {
-    stdout: readLogRange(record, 'stdout', args.stdoutOffset, maxBytes),
-    stderr: readLogRange(record, 'stderr', args.stderrOffset, maxBytes)
-  };
-  if (!includeMetadata) {
-    return {
-      ok: !['failed', 'orphaned'].includes(record.status),
-      processId: record.processId,
-      status: record.status,
-      metadataRevision: revision,
-      ...output
-    };
+  return legacyProcessRead(record, args, { clampNumber, processMetadataRevision, readLogRange, processSnapshot });
+}
+
+// Called after Ready/Go, on the already-authorized process turn. Both
+// stream queues are captured before assigning either successor. The reader
+// waits only for those predecessors; future appends and in-place trims wait
+// for the same child to close (including kill/reap on refusal or timeout).
+async function observeProcessRead(
+  config: ManagedProcessConfig, args: ManagedProcessArgs, context: ManagedProcessContext, childClosed: Promise<void>
+): Promise<ManagedProcessObservation> {
+  const principal = principalKeyForContext(context);
+  if (!principal || context.internal || context.workspaceOverride) throw taskError('PROCESS_ACCESS_DENIED', 'Managed process is not available to this caller.');
+  const workId = String(context.taskId || '').trim();
+  const session = workId ? readTaskHistorySessionRecord(config, workId, { strict:true }) : null;
+  if (workId && (!session || session.principalFingerprint !== principal)) {
+    throw taskError('TASK_NOT_FOUND', 'The supplied work_id is unknown or expired.');
   }
-  return { ...processSnapshot(record), ...output };
+  const workWorkspace = String(session?.workspace || '').trim();
+  const record = requireProcess(config, args.processId);
+  const directory = processDirectory(config,record.processId);
+  if (record.stdoutPath !== path.join(directory,'stdout.log') || record.stderrPath !== path.join(directory,'stderr.log')) {
+    throw taskError('PROCESS_ACCESS_DENIED', 'Managed process is not available to this caller.');
+  }
+  assertProcessAccess(config,record,args,context,{requireSession:false});
+  const unavailable = () => taskError('PROCESS_READ_UNAVAILABLE', 'The managed process changed during the read.');
+  const prior = Promise.all([record.logWritePromises.stdout,record.logWritePromises.stderr]);
+  const held = prior.then(() => childClosed);
+  record.logWritePromises.stdout = held;
+  record.logWritePromises.stderr = held;
+  await Promise.race([prior, childClosed.then(() => { throw unavailable(); })]);
+  if (processes.get(record.processId) !== record || record.discarded) throw unavailable();
+  assertProcessAccess(config,record,args,context,{requireSession:false});
+  const fact = managedProcessFact(record,context.connector === true);
+  const current = () => {
+    if (workId) {
+      const after = readTaskHistorySessionRecord(config, workId, {strict:true});
+      if (!after || after.principalFingerprint !== principal || String(after.workspace || '').trim() !== workWorkspace) return false;
+    }
+    return processes.get(fact.processId) === record && !record.discarded
+      && record.principalKey === fact.principalKey && record.workspaceId === fact.workspaceId
+      && record.workspacePath === fact.workspacePath && record.workSessionId === fact.workSessionId
+      && record.startedAt === fact.startedAt && processMetadataRevision(record) === fact.metadataRevision
+      && record.stdoutBytes === fact.stdoutBytes && record.stderrBytes === fact.stderrBytes
+      && record.stdoutStartOffset === fact.stdoutStartOffset && record.stderrStartOffset === fact.stderrStartOffset;
+  };
+  if (!current()) throw unavailable();
+  return { principal, workId, workWorkspace, rows:[fact], current, revision:processStateVersion };
+}
+
+async function readManagedProcessAsync(config: ManagedProcessConfig, args: ManagedProcessArgs = {}, context: ManagedProcessContext = {}) {
+  if (INSTALLED_PROCESS_READ_OWNER === 'unselected') return readManagedProcess(config,args,context);
+  const { invokeInstalledProcessRead } = await import('./mcp/installedRustActions.ts');
+  return invokeInstalledProcessRead(config, args, context, closed => observeProcessRead(config,args,context,closed));
 }
 
 function readManagedProcessLogRange(
@@ -3282,6 +3319,7 @@ export {
   onManagedProcessChange,
   pruneManagedProcesses,
   readManagedProcess,
+  readManagedProcessAsync,
   readManagedProcessLogRange,
   sampleManagedProcessMemory,
   setManagedProcessRecoveryArchived,

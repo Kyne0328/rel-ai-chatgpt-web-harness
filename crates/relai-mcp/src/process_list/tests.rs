@@ -64,7 +64,7 @@ fn lines(n: u32) -> Vec<Value> {
 }
 fn read(rows: &[Value]) -> Result<Roster, &'static str> {
     let data = rows.iter().map(|r| format!("{r}\n")).collect::<String>();
-    read_roster(&mut Cursor::new(data), REQUEST)
+    read_roster(&mut Cursor::new(data), REQUEST, false)
 }
 
 #[test]
@@ -328,5 +328,207 @@ fn only_running_list_can_consume_one_private_observation_and_emit_a_trace() {
             assert_eq!(replies.len(), 2);
             assert_eq!(replies[1]["ok"], false);
         }
+    }
+}
+
+fn prepared_read(
+    mut args: Value,
+    connector: bool,
+) -> Result<super::read::ProcessRead, &'static str> {
+    args["action"] = json!("read");
+    if args.get("processId").is_none() {
+        args["processId"] = fact(1)["processId"].clone();
+    }
+    super::read::ProcessRead::parse(
+        args.as_object().unwrap(),
+        PRINCIPAL,
+        BTreeSet::from(["team".to_owned(), "other".to_owned()]),
+        connector,
+    )
+}
+
+fn retained_logs(stdout: &[u8], stderr: &[u8]) -> (tempfile::TempDir, std::fs::File, Fact) {
+    use std::{fs, os::unix::fs::DirBuilderExt};
+    let mut row = row(1);
+    row.status = "stopped".into();
+    row.stdout_start_offset = 47;
+    row.stdout_bytes = 47 + stdout.len() as u64;
+    row.stderr_start_offset = 19;
+    row.stderr_bytes = 19 + stderr.len() as u64;
+    let tmp = tempfile::tempdir().unwrap();
+    let slot = tmp.path().join("processes").join(&row.process_id);
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&slot)
+        .unwrap();
+    for (name, data) in [("stdout.log", stdout), ("stderr.log", stderr)] {
+        use std::os::unix::fs::PermissionsExt;
+        let path = slot.join(name);
+        fs::write(&path, data).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let state = fs::File::open(tmp.path()).unwrap();
+    (tmp, state, row)
+}
+
+#[test]
+fn process_read_single_manager_observation_is_complete_and_action_scoped() {
+    for count in [0, 1, 2] {
+        let data = lines(count)
+            .iter()
+            .map(|r| format!("{r}\n"))
+            .collect::<String>();
+        assert_eq!(
+            read_roster(&mut Cursor::new(data), REQUEST, true).is_ok(),
+            count == 1
+        );
+    }
+    let (_tmp, state, _) = retained_logs(b"abc", b"");
+    let read = prepared_read(json!({"workspace":"team"}), true).unwrap();
+    for rows in [vec![], vec![row(2)], vec![row(1), row(2)]] {
+        assert!(read.call(&state, roster(rows)).is_err());
+    }
+    let mut stale = roster(vec![row(1)]);
+    stale.header.expires_ms = 0;
+    assert!(read.call(&state, stale).is_err());
+    let mut foreign = row(1);
+    foreign.principal_key = "other".into();
+    assert_eq!(
+        read.call(&state, roster(vec![foreign])).unwrap_err(),
+        "PROCESS_ACCESS_DENIED"
+    );
+    let mut outside = row(1);
+    outside.workspace_id = "other".into();
+    assert_eq!(
+        read.call(&state, roster(vec![outside])).unwrap_err(),
+        "PROCESS_WORKSPACE_MISMATCH"
+    );
+    for extra in [
+        json!({"workspace":"team","stdoutPath":"forged"}),
+        json!({"workspace":"team","processRoster":[]}),
+        json!({"workspace":"team","maxBytes":999}),
+        json!({"workspace":"team","stderrOffset":-1}),
+        json!({"workspace":"team","maxBytes":1048577}),
+        json!({"workspace":"team","metadataRevision":false}),
+        json!({"workspace":"team","includeMetadata":"false"}),
+        json!({"work_id":"w","independent":true}),
+        json!({}),
+    ] {
+        assert!(prepared_read(extra, true).is_err());
+    }
+}
+
+#[test]
+fn process_read_uses_work_scope_not_creator_and_pages_each_stream_independently() {
+    let mut stdout = vec![b'a'; 999];
+    stdout.extend_from_slice("é!".as_bytes());
+    let (_tmp, state, record) = retained_logs(&stdout, b"\xef\xbb\xbfok");
+    let read = prepared_read(json!({"work_id":"current","maxBytes":1000}), true).unwrap();
+    let mut observed = roster(vec![record]);
+    observed.header.work_id = "current".into();
+    observed.header.work_workspace = "team".into();
+    let reply = read.call(&state, observed).unwrap();
+    assert_eq!(reply["workSessionId"], "prior");
+    assert_eq!(reply["ok"], true);
+    assert_eq!(reply["workspace"], "team");
+    assert_eq!(reply["metadataRevision"], "observed");
+    for key in [
+        "commandSummary",
+        "workspacePath",
+        "principalKey",
+        "environmentKeys",
+        "stdoutPath",
+        "revision",
+    ] {
+        assert!(reply.get(key).is_none());
+    }
+    let out = &reply["stdout"];
+    assert_eq!(out["truncatedBefore"], true);
+    assert_eq!(out["truncated"], true);
+    assert_eq!(
+        out["offset"]
+            .as_u64()
+            .or_else(|| out["offset"].as_f64().map(|v| v as u64)),
+        Some(47)
+    );
+    assert_eq!(out["nextOffset"].as_f64(), Some(1047.0));
+    assert_eq!(out["invalidUtf8"], true);
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    assert_eq!(
+        STANDARD.decode(out["base64"].as_str().unwrap()).unwrap(),
+        stdout[..1000]
+    );
+    assert_eq!(reply["stderr"]["text"], "ok");
+    assert_eq!(reply["stderr"]["nextOffset"].as_f64(), Some(24.0));
+    assert_eq!(reply["stderr"]["truncated"], false);
+    assert!(reply["stderr"].get("invalidUtf8").is_none());
+}
+
+#[test]
+fn process_read_preserves_revision_delta_eof_and_missing_stream_recovery() {
+    use std::fs;
+    for (metadata, revision, show) in [
+        (true, "observed", false),
+        (true, "new", true),
+        (false, "new", false),
+    ] {
+        let (tmp, state, record) = retained_logs(b"abc", b"def");
+        fs::remove_file(
+            tmp.path()
+                .join("processes")
+                .join(&record.process_id)
+                .join("stderr.log"),
+        )
+        .unwrap();
+        let action = prepared_read(
+            json!({"workspace":"team","stdoutOffset":99999,
+            "stderrOffset":21,"includeMetadata":metadata,"metadataRevision":revision}),
+            false,
+        )
+        .unwrap();
+        let reply = action.call(&state, roster(vec![record])).unwrap();
+        assert_eq!(reply.get("workspace").is_some(), show);
+        assert_eq!(reply["metadataRevision"], "observed");
+        assert_eq!(reply["stdout"]["nextOffset"].as_f64(), Some(50.0));
+        assert_eq!(reply["stdout"]["truncated"], false);
+        assert_eq!(reply["stderr"]["offset"].as_f64(), Some(19.0));
+        assert_eq!(reply["stderr"]["truncated"], true);
+        assert_eq!(reply["stderr"]["text"], "");
+    }
+    let (_tmp, state, record) = retained_logs(b"abc", b"def");
+    let action = prepared_read(
+        json!({"workspace":"team","stdoutOffset":47.5,"stderrOffset":20}),
+        false,
+    )
+    .unwrap();
+    let reply = action.call(&state, roster(vec![record])).unwrap();
+    assert_eq!(reply["stdout"]["text"], "");
+    assert_eq!(reply["stdout"]["nextOffset"].as_f64(), Some(47.0));
+    assert_eq!(reply["stderr"]["text"], "ef");
+}
+
+#[test]
+fn process_read_does_not_disclose_either_stream_after_linked_file_or_parent() {
+    use std::{fs, os::unix::fs::symlink};
+    let read = prepared_read(json!({"workspace":"team"}), true).unwrap();
+    for case in ["symlink", "hardlink", "parent"] {
+        let (tmp, state, record) = retained_logs(b"ok", b"not disclosed");
+        let parent = tmp.path().join("processes").join(&record.process_id);
+        let path = parent.join("stderr.log");
+        let outside = tmp.path().join("target");
+        if case == "parent" {
+            fs::rename(&parent, &outside).unwrap();
+            symlink(&outside, &parent).unwrap();
+        } else if case == "symlink" {
+            fs::rename(&path, &outside).unwrap();
+            symlink(&outside, &path).unwrap();
+        } else {
+            fs::hard_link(&path, &outside).unwrap();
+        }
+        assert_eq!(
+            read.call(&state, roster(vec![record])).unwrap_err(),
+            "PROCESS_READ_UNAVAILABLE"
+        );
     }
 }

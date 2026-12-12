@@ -23,7 +23,7 @@ import { relaiCodeInspect } from '../bridge/codeIntelligence.js';
 import { relaiExec } from '../bridge/exec.js';
 import { retryStateDatabaseBusy } from '../stateDatabase.ts';
 import { startTask, taskBootstrapFromSnapshot } from './task.js';
-import { startManagedProcess, readManagedProcess, writeManagedProcess, stopManagedProcess, listManagedProcessesAsync } from '../processManager.js';
+import { startManagedProcess, readManagedProcessAsync, writeManagedProcess, stopManagedProcess, listManagedProcessesAsync } from '../processManager.js';
 import { runUiAction } from '../webAutomationManager.js';
 import { runLocalBrowserAction } from '../browser/localBrowserManager.ts';
 import { runDesktopAction } from '../desktopManager.ts';
@@ -244,7 +244,7 @@ const HANDLERS = Object.freeze({
   codeInspect: inWorkspace((workspace, config, args, context) => relaiCodeInspect(workspace, config, withWorkflowTaskContext(config, workspace, args, context), context)),
   exec: inWorkspace((workspace, config, args, context) => relaiExec(workspace, config, args, context)),
   processStart: inWorkspace((workspace, config, args, context) => startManagedProcess(workspace, config, args, context)),
-  processRead: (config, args, context) => readManagedProcess(config, args, context),
+  processRead: (config, args, context) => readManagedProcessAsync(config, args, context),
   processWrite: (config, args, context) => writeManagedProcess(config, args, context),
   processStop: (config, args, context) => stopManagedProcess(config, args, context),
   processList: (config, args, context) => listManagedProcessesAsync(config, args, context),

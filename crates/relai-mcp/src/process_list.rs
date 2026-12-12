@@ -1,4 +1,4 @@
-//! Normal installed relai_process:list over the live manager's observation.
+//! Normal installed Process List and Read over the live manager's observation.
 //! No second process registry or Work writer. The host supplies only the
 //! synchronous lifecycle facts; this action owns scope, selection and response.
 use crate::{
@@ -19,6 +19,7 @@ use std::{
 };
 
 mod historical_order;
+mod read;
 const INVALID: &str = "INVALID_TOOL_ARGUMENTS";
 const UNAVAILABLE: &str = "PROCESS_LIST_UNAVAILABLE";
 const SCOPE_REQUIRED: &str = "PROCESS_WORKSPACE_CONTEXT_REQUIRED";
@@ -41,13 +42,96 @@ fn phase(value: &str) -> Option<Phase> {
     })
 }
 
-struct List {
+struct ProcessScope {
     workspace: String,
     work_id: String,
-    selection: StockSelection,
     connector: bool,
     principal: String,
     aliases: BTreeSet<String>,
+}
+
+impl ProcessScope {
+    fn parse(
+        args: &Map<String, Value>,
+        principal: &str,
+        aliases: BTreeSet<String>,
+        connector: bool,
+    ) -> Result<Self, &'static str> {
+        let string = |k: &str| {
+            args.get(k)
+                .map_or(Ok(""), |v| v.as_str().map(trim).ok_or(INVALID))
+        };
+        let boolean = |k: &str| {
+            args.get(k)
+                .map_or(Ok(false), |v| v.as_bool().ok_or(INVALID))
+        };
+        let workspace = string("workspace")?.to_owned();
+        let work_id = string("work_id")?.to_owned();
+        if boolean("independent")? && !work_id.is_empty() {
+            return Err("TASK_SCOPE_CONFLICT");
+        }
+        if !workspace.is_empty() && !aliases.contains(&workspace) {
+            return Err("WORKSPACE_NOT_CONFIGURED");
+        }
+        if workspace.is_empty() && work_id.is_empty() && connector {
+            return Err(SCOPE_REQUIRED);
+        }
+        if !relai_work::read_authority::fingerprint_valid(principal) {
+            return Err("AUTHORIZATION_DENIED");
+        }
+        Ok(Self {
+            workspace,
+            work_id,
+            connector,
+            principal: principal.to_owned(),
+            aliases,
+        })
+    }
+
+    fn authorized_workspace<'a>(&'a self, header: &'a Header) -> Result<&'a str, &'static str> {
+        if header.principal != self.principal
+            || header.work_id != self.work_id
+            || (self.work_id.is_empty() && !header.work_workspace.is_empty())
+        {
+            return Err("AUTHORIZATION_DENIED");
+        }
+        let bound = trim(&header.work_workspace);
+        if !bound.is_empty() && !self.workspace.is_empty() && bound != self.workspace {
+            return Err("PROCESS_WORKSPACE_MISMATCH");
+        }
+        let workspace = if self.workspace.is_empty() {
+            bound
+        } else {
+            &self.workspace
+        };
+        if workspace.is_empty() && self.connector {
+            return Err(SCOPE_REQUIRED);
+        }
+        if !workspace.is_empty() && !self.aliases.contains(workspace) {
+            return Err("WORKSPACE_NOT_CONFIGURED");
+        }
+        Ok(workspace)
+    }
+
+    fn admit_record(&self, row: &Fact, workspace: &str) -> Result<(), &'static str> {
+        if (row.principal_key.is_empty() && self.connector)
+            || (!row.principal_key.is_empty() && row.principal_key != self.principal)
+        {
+            return Err("PROCESS_ACCESS_DENIED");
+        }
+        if !workspace.is_empty()
+            && workspace != trim(&row.workspace_id)
+            && workspace != trim(&row.workspace_path)
+        {
+            return Err("PROCESS_WORKSPACE_MISMATCH");
+        }
+        Ok(())
+    }
+}
+
+struct List {
+    scope: ProcessScope,
+    selection: StockSelection,
 }
 
 impl List {
@@ -74,28 +158,11 @@ impl List {
         {
             return Err(INVALID);
         }
-        let string = |k: &str| {
-            args.get(k)
-                .map_or(Ok(""), |v| v.as_str().map(trim).ok_or(INVALID))
-        };
+        let scope = ProcessScope::parse(args, principal, aliases, connector)?;
         let boolean = |k: &str| {
             args.get(k)
                 .map_or(Ok(false), |v| v.as_bool().ok_or(INVALID))
         };
-        let workspace = string("workspace")?.to_owned();
-        let work_id = string("work_id")?.to_owned();
-        if boolean("independent")? && !work_id.is_empty() {
-            return Err("TASK_SCOPE_CONFLICT");
-        }
-        if !workspace.is_empty() && !aliases.contains(&workspace) {
-            return Err("WORKSPACE_NOT_CONFIGURED");
-        }
-        if workspace.is_empty() && work_id.is_empty() && connector {
-            return Err(SCOPE_REQUIRED);
-        }
-        if !relai_work::read_authority::fingerprint_valid(principal) {
-            return Err("AUTHORIZATION_DENIED");
-        }
         let status = args
             .get("status")
             .map(|v| v.as_str().and_then(phase).ok_or(INVALID))
@@ -110,48 +177,16 @@ impl List {
         boolean("activeOnly")?;
         let selection =
             StockSelection::new(status, false, boolean("includeTerminal")?, false, limit);
-        Ok(Self {
-            workspace,
-            work_id,
-            selection,
-            connector,
-            principal: principal.to_owned(),
-            aliases,
-        })
+        Ok(Self { scope, selection })
     }
 
     fn call(&self, roster: Roster) -> ActionResult {
         let Roster { header, rows } = roster;
-        if header.principal != self.principal
-            || header.work_id != self.work_id
-            || (self.work_id.is_empty() && !header.work_workspace.is_empty())
-        {
-            return Err("AUTHORIZATION_DENIED");
-        }
-        let bound = trim(&header.work_workspace);
-        if !bound.is_empty() && !self.workspace.is_empty() && bound != self.workspace {
-            return Err("PROCESS_WORKSPACE_MISMATCH");
-        }
-        let workspace = if self.workspace.is_empty() {
-            bound
-        } else {
-            &self.workspace
-        };
-        if workspace.is_empty() && self.connector {
-            return Err(SCOPE_REQUIRED);
-        }
-        if !workspace.is_empty() && !self.aliases.contains(workspace) {
-            return Err("WORKSPACE_NOT_CONFIGURED");
-        }
+        let workspace = self.scope.authorized_workspace(&header)?;
         let mut rank = StockList::new(self.selection);
         let mut admitted = Vec::new();
         for row in rows {
-            if (row.principal_key.is_empty() && self.connector)
-                || (!row.principal_key.is_empty() && row.principal_key != self.principal)
-                || (!workspace.is_empty()
-                    && workspace != trim(&row.workspace_id)
-                    && workspace != trim(&row.workspace_path))
-            {
+            if self.scope.admit_record(&row, workspace).is_err() {
                 continue;
             }
             let status = phase(&row.status).ok_or(UNAVAILABLE)?;
@@ -178,7 +213,7 @@ impl List {
         let processes = order
             .into_iter()
             .take(self.selection.page_limit())
-            .map(|i| admitted[i as usize].public(self.connector))
+            .map(|i| admitted[i as usize].public(self.scope.connector))
             .collect::<Vec<_>>();
         header.fresh()?;
         Ok(json!({"ok":true,"count":processes.len(),"processes":processes}))
@@ -196,8 +231,8 @@ impl LiveReadProfile {
         let list = List::parse(&args, principal, aliases, connector)?;
         Ok(InstalledAction::Ready(InstalledPreparedAction {
             scope: InstalledPreparedScope {
-                workspace_alias: list.workspace.clone(),
-                work_id: (!list.work_id.is_empty()).then(|| list.work_id.clone()),
+                workspace_alias: list.scope.workspace.clone(),
+                work_id: (!list.scope.work_id.is_empty()).then(|| list.scope.work_id.clone()),
                 work_phase: WorkPhase::Host,
                 clear_revision: None,
             },
@@ -259,9 +294,14 @@ pub struct Roster {
 pub(crate) fn read_roster(
     input: &mut impl BufRead,
     request_id: &str,
+    single: bool,
 ) -> Result<Roster, &'static str> {
     let mut bytes = Vec::new();
-    let mut budget = MAX_ROSTER_BYTES;
+    let mut budget = if single {
+        3 * 1024 * 1024
+    } else {
+        MAX_ROSTER_BYTES
+    };
     fn frame<T: DeserializeOwned>(
         input: &mut impl BufRead,
         bytes: &mut Vec<u8>,
@@ -274,7 +314,8 @@ pub(crate) fn read_roster(
         serde_json::from_slice(bytes).map_err(|_| UNAVAILABLE)
     }
     let header: Header = frame(input, &mut bytes, &mut budget)?;
-    if header.version != VERSION || header.request_id != request_id {
+    if header.version != VERSION || header.request_id != request_id || (single && header.count != 1)
+    {
         return Err(UNAVAILABLE);
     }
     header.fresh()?;

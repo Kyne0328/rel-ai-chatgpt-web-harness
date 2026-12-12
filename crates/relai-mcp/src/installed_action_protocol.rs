@@ -160,11 +160,16 @@ impl<F: FnMut() -> Result<(), &'static str>> EffectChannel for F {
     }
 }
 
+enum ProcessObservation {
+    List,
+    Read,
+}
+
 struct HostChannel<'a, R, W> {
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     input: &'a mut R,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-    process_list: bool,
+    process_observation: Option<ProcessObservation>,
     output: &'a mut W,
     request_id: &'a str,
     search: bool,
@@ -202,10 +207,11 @@ impl<R: BufRead, W: Write> EffectChannel for HostChannel<'_, R, W> {
 
     #[cfg(target_os = "linux")]
     fn process_roster(&mut self) -> Result<crate::process_list::Roster, &'static str> {
-        if !self.started || !std::mem::take(&mut self.process_list) {
+        if !self.started {
             return Err("PROCESS_LIST_UNAVAILABLE");
         }
-        crate::process_list::read_roster(self.input, self.request_id)
+        let observation = self.process_observation.take().ok_or("PROCESS_LIST_UNAVAILABLE")?;
+        crate::process_list::read_roster(self.input, self.request_id, matches!(observation, ProcessObservation::Read))
     }
 
     fn snapshot_progress(&self) -> Option<&str> {
@@ -387,6 +393,10 @@ fn observed_read(
         } if arguments.get("action").and_then(Value::as_str) == Some("list") =>
             ("tools/call", "relai_process:list"),
         InstalledRequest::Call {
+            tool: InstalledTool::Process, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("read") =>
+            ("tools/call", "relai_process:read"),
+        InstalledRequest::Call {
             tool: InstalledTool::Changes,
             ..
         } => ("tools/call", "relai_changes:replay"),
@@ -523,9 +533,15 @@ fn serve_frame(
     let search = matches!(&frame.request,
         InstalledRequest::Call { tool: InstalledTool::Search, arguments, .. }
             if is_text_action(arguments));
-    let process_list = matches!(&frame.request, InstalledRequest::Call {
-        tool: InstalledTool::Process, arguments, ..
-    } if arguments.get("action").and_then(Value::as_str) == Some("list"));
+    let process_observation = match &frame.request {
+        InstalledRequest::Call { tool: InstalledTool::Process, arguments, .. } =>
+            match arguments.get("action").and_then(Value::as_str) {
+                Some("list") => Some(ProcessObservation::List),
+                Some("read") => Some(ProcessObservation::Read),
+                _ => None,
+            },
+        _ => None,
+    };
     let prepared = match dispatch(transport, &frame.principal_fingerprint, frame.request) {
         InstalledAction::Complete(result) => {
             return write_finished(output, frame.request_id, result, observation, false);
@@ -582,7 +598,7 @@ fn serve_frame(
     let valid_run = run.is_some();
     let mut channel = HostChannel {
         input,
-        process_list,
+        process_observation,
         output,
         request_id: &frame.request_id,
         search,

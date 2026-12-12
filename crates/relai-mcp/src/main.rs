@@ -173,6 +173,14 @@ fn run_installed_action(transport: &str) -> Result<(), Box<dyn std::error::Error
                         tool: InstalledTool::Process,
                         arguments,
                         ..
+                    } if arguments.get("action").and_then(serde_json::Value::as_str) == Some("read") =>
+                        profile.prepare_installed_process_read(
+                            arguments, fingerprint, aliases, mode.connector(),
+                        ),
+                    InstalledRequest::Call {
+                        tool: InstalledTool::Process,
+                        arguments,
+                        ..
                     } => profile.prepare_installed_process_list(
                         arguments, fingerprint, aliases, mode.connector(),
                     ),

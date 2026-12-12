@@ -159,6 +159,15 @@ pub fn open_directory(path: &Path) -> io::Result<File> {
     Ok(dir)
 }
 
+/// Open exactly one owner-controlled directory below a held descriptor.
+/// The caller cannot pass open flags, compound paths or navigation entries.
+#[cfg(target_os = "linux")]
+pub fn owned_directory_at(parent: &File, name: &CStr) -> io::Result<File> {
+    let dir = open_child_directory(parent, name, libc::O_RDONLY)?;
+    check_directory_owner(&dir)?;
+    Ok(dir)
+}
+
 pub fn existing(dir: &File, name: &CStr) -> io::Result<Option<(File, fs::Metadata)>> {
     match open_read(dir, name, libc::O_RDONLY) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),

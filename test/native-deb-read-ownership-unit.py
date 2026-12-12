@@ -636,8 +636,9 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         with self.assertRaises(SystemExit):
             verify(self.stage)
 
-    def seed_process_list(self):
-        for relative in ("src/mcp/installedProcessListOwnership.js", "src/bridge/legacyProcessList.js"):
+    def seed_process_actions(self):
+        for relative in ("src/mcp/installedProcessListOwnership.js", "src/bridge/legacyProcessList.js",
+                         "src/mcp/installedProcessReadOwnership.js", "src/bridge/legacyProcessRead.js"):
             data = (ROOT / relative).read_bytes()
             (self.stage / relative).write_bytes(data)
             self.receipt["files"].append({"path": relative, "bytes": len(data),
@@ -655,10 +656,10 @@ await assert.rejects(artifact.readArtifactResource(), refused);
                 "sha256": hashlib.sha256(data).hexdigest(), "executable": False})
         self.write_runtime()
 
-    def test_process_list_reseals_the_fixed_owner_without_a_legacy_effect(self):
-        self.seed_process_list()
-        select = PACKAGE["declare_installed_process_list_owner"]
-        verify = PACKAGE["verify_released_process_list_payload"]
+    def test_process_actions_reseal_the_fixed_owners_without_legacy_effects(self):
+        self.seed_process_actions()
+        select = PACKAGE["declare_installed_process_owners"]
+        verify = PACKAGE["verify_released_process_payload"]
         bridge = self.stage / PACKAGE["PROCESS_LIST_ADAPTER"]
         marker = self.stage / PACKAGE["PROCESS_LIST_MODULE"]
         prior = bridge.read_bytes()
@@ -671,6 +672,15 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.assertEqual(marker.read_bytes(), b"export const INSTALLED_PROCESS_LIST_OWNER = 'linux-x64-deb-rust';\n")
         self.assertIn(b"LEGACY_PROCESS_LIST_OWNER_REMOVED", bridge.read_bytes())
         self.assertNotIn(b"projectNativeProcessList", bridge.read_bytes())
+        read = self.stage / PACKAGE["PROCESS_READ_ADAPTER"]
+        self.assertEqual((self.stage / PACKAGE["PROCESS_READ_MODULE"]).read_bytes(), PACKAGE["DEB_PROCESS_READ"])
+        self.assertIn(b"LEGACY_PROCESS_READ_OWNER_REMOVED", read.read_bytes())
+        self.assertNotIn(b"readLogRange", read.read_bytes())
+        original = read.read_bytes()
+        read.write_bytes((ROOT / PACKAGE["PROCESS_READ_ADAPTER"]).read_bytes())
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
+        read.write_bytes(original)
         self.assertEqual(self.module.read_bytes(), UNSELECTED)
         verify(self.stage)
         bridge.write_bytes(prior)
@@ -713,7 +723,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
     def test_same_layout_appimage_keeps_unselected_payload_and_cannot_disable_deb_verification(self):
         self.seed_history()
         self.seed_snapshot()
-        self.seed_process_list()
+        self.seed_process_actions()
         self.seed_search()
         self.seed_replay()
         def inventory():
@@ -779,7 +789,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
     def test_pipeline_keeps_verifier_after_explicit_declaration(self):
         self.seed_history()
         self.seed_snapshot()
-        self.seed_process_list()
+        self.seed_process_actions()
         self.seed_search()
         self.seed_replay()
         events = []
@@ -804,7 +814,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.assertIn(self.resource_root + "/relai-service-runtime.json", files)
         PACKAGE["verify_released_read_payload"](self.stage)
         PACKAGE["verify_released_snapshot_payload"](self.stage)
-        PACKAGE["verify_released_process_list_payload"](self.stage)
+        PACKAGE["verify_released_process_payload"](self.stage)
         PACKAGE["verify_released_search_payload"](self.stage)
         PACKAGE["verify_released_replay_payload"](self.stage)
 
@@ -846,6 +856,8 @@ class DebReadDispatch(unittest.TestCase):
                 label = actions.get(number, "relai_read:default").split(":")[0].removeprefix("relai_").upper()
                 if actions.get(number) == "relai_process:list":
                     label = "PROCESS_LIST"
+                if actions.get(number) == "relai_process:read":
+                    label = "PROCESS_READ"
                 if actions.get(number) == "relai_changes:replay":
                     label = "REPLAY"
                 if actions.get(number) == "relai_work:history":

@@ -415,30 +415,41 @@ def verify_released_snapshot_payload(resources):
 PROCESS_LIST_MODULE = "src/mcp/installedProcessListOwnership.js"
 PROCESS_LIST_ADAPTER = "src/bridge/legacyProcessList.js"
 DEB_PROCESS_LIST = b"export const INSTALLED_PROCESS_LIST_OWNER = 'linux-x64-deb-rust';\n"
+PROCESS_READ_MODULE = "src/mcp/installedProcessReadOwnership.js"
+PROCESS_READ_ADAPTER = "src/bridge/legacyProcessRead.js"
+DEB_PROCESS_READ = b"export const INSTALLED_PROCESS_READ_OWNER = 'linux-x64-deb-rust';\n"
 
 
-def process_list_release_modules():
+def process_release_modules():
     source = (ROOT / "scripts/packaged-read-sidecar.mjs").as_uri()
-    program = ("import { SELECTED_PROCESS_LIST_EFFECT } from " + json.dumps(source) + ";"
-               "process.stdout.write(JSON.stringify(SELECTED_PROCESS_LIST_EFFECT));")
-    stub = json.loads(run("node", "--input-type=module", "--eval", program))
-    require(isinstance(stub, dict) and stub.get("modulePath") == PROCESS_LIST_ADAPTER
-            and isinstance(stub.get("contents"), str) and "import" not in stub["contents"]
-            and "LEGACY_PROCESS_LIST_OWNER_REMOVED" in stub["contents"], "Unexpected Process List package tripwire.")
-    return {PROCESS_LIST_MODULE: DEB_PROCESS_LIST, PROCESS_LIST_ADAPTER: stub["contents"].encode()}
+    program = ("import { SELECTED_PROCESS_LIST_EFFECT, SELECTED_PROCESS_READ_EFFECT } from "
+               + json.dumps(source) + ";"
+               "process.stdout.write(JSON.stringify([SELECTED_PROCESS_LIST_EFFECT, SELECTED_PROCESS_READ_EFFECT]));")
+    stubs = json.loads(run("node", "--input-type=module", "--eval", program))
+    require(isinstance(stubs, list) and len(stubs) == 2, "Missing process release tripwires.")
+    selected = {PROCESS_LIST_MODULE: DEB_PROCESS_LIST, PROCESS_READ_MODULE: DEB_PROCESS_READ}
+    for stub, adapter, marker in ((stubs[0], PROCESS_LIST_ADAPTER, "LEGACY_PROCESS_LIST_OWNER_REMOVED"),
+                                  (stubs[1], PROCESS_READ_ADAPTER, "LEGACY_PROCESS_READ_OWNER_REMOVED")):
+        require(isinstance(stub, dict) and stub.get("modulePath") == adapter
+                and isinstance(stub.get("contents"), str) and "import" not in stub["contents"]
+                and marker in stub["contents"], "Unexpected process package tripwire.")
+        selected[adapter] = stub["contents"].encode()
+    return selected
 
 
-def declare_installed_process_list_owner(directory, resource_root, binary, receipt):
+def declare_installed_process_owners(directory, resource_root, binary, receipt):
     require((ROOT / PROCESS_LIST_MODULE).read_bytes() == b"export const INSTALLED_PROCESS_LIST_OWNER = 'unselected';\n",
             "Process List requires the unselected source declaration.")
-    apply_release_action_modules(directory, resource_root, binary, receipt, process_list_release_modules())
+    require((ROOT / PROCESS_READ_MODULE).read_bytes() == b"export const INSTALLED_PROCESS_READ_OWNER = 'unselected';\n",
+            "Process Read requires the unselected source declaration.")
+    apply_release_action_modules(directory, resource_root, binary, receipt, process_release_modules())
 
 
-def verify_released_process_list_payload(resources):
-    for relative, expected in process_list_release_modules().items():
+def verify_released_process_payload(resources):
+    for relative, expected in process_release_modules().items():
         file = resources / relative
         require(not file.is_symlink() and file.is_file() and file.read_bytes() == expected,
-                "The release archive does not contain the exact selected Process List module.")
+                "The release archive does not contain the exact selected Process List and Read modules.")
 
 
 REPLAY_MODULE = "src/mcp/installedReplayOwnership.js"
@@ -500,7 +511,7 @@ def stage_service_resources(directory, resource_root, *, package_role,
         # Read and Exec are sealed and selected together in this package.
         declare_installed_read_owner(directory, resource_root, "rust", canonical_binary, canonical_receipt)
         declare_installed_snapshot_owner(directory, resource_root, canonical_binary, canonical_receipt)
-        declare_installed_process_list_owner(directory, resource_root, canonical_binary, canonical_receipt)
+        declare_installed_process_owners(directory, resource_root, canonical_binary, canonical_receipt)
         declare_installed_replay_owner(directory, resource_root, canonical_binary, canonical_receipt)
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
                                      history_release_modules())
@@ -755,7 +766,7 @@ def _build_package(args, version, sources, *, epoch, contract):
         if contract["release"]:
             verify_released_read_payload(extracted / contract["resource_root"])
             verify_released_snapshot_payload(extracted / contract["resource_root"])
-            verify_released_process_list_payload(extracted / contract["resource_root"])
+            verify_released_process_payload(extracted / contract["resource_root"])
             verify_released_history_payload(extracted / contract["resource_root"])
             verify_released_search_payload(extracted / contract["resource_root"])
             verify_released_replay_payload(extracted / contract["resource_root"])
