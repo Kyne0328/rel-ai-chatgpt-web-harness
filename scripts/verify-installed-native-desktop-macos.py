@@ -984,8 +984,25 @@ def main():
             with tempfile.TemporaryDirectory(prefix=f"{native_node_arch()}-release-input-", dir=work) as isolated:
                 private = Path(isolated)
                 receipt = package(private, binary, mcp, release_input=True)
+                image_sha = sha(private / receipt[0]) if candidate_gate else None
                 installed_smoke(private, binary, mcp, release_receipt=receipt,
                                public_stock_replacement=public_stock_replacement)
+                if candidate_gate:
+                    # Run the ordinary producer on the same sealed image before
+                    # its private directory disappears. Neither file is exported.
+                    image = private / receipt[0]
+                    sbom = image.with_suffix(".sbom.cdx.json")
+                    version = app_info(release_input=True)[1]["CFBundleShortVersionString"]
+                    arch = native_node_arch()
+                    verified = run(sys.executable, REPO / "scripts/native-macos-dmg-sbom.py",
+                                   "--dmg", image, "--output", sbom, "--version", version, "--arch", arch)
+                    marker = (f"RELAI_MACOS_NATIVE_SBOM_VERIFIED file={image.name} sha256={image_sha} "
+                              f"arch={arch} inventoryComplete=false")
+                    require(verified.stdout == marker + "\n" and sha(image) == image_sha
+                            and sbom.is_file() and not sbom.is_symlink() and sbom.stat().st_size > 0
+                            and sbom.stat().st_mode & 0o077 == 0,
+                            "Private macOS release-input inventory did not match the installed image.")
+                    print(marker, flush=True)
                 if args.output_dmg is not None:
                     output_dmg = args.output_dmg.resolve()
                     require(output_dmg.is_relative_to(temp) and output_dmg != temp,

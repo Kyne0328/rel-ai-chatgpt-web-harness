@@ -487,7 +487,9 @@ jobs:
       - name: Install project dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Test native macOS SBOM receipt integrity
-        run: python3 test/native-macos-dmg-sbom-unit.py
+        run: |
+          cargo +1.95.0 fetch --locked --manifest-path crates/relai-appimage-feed/Cargo.toml
+          python3 test/native-macos-dmg-sbom-unit.py
       - name: Build native desktop runtime and production executables
         shell: bash
         run: |

@@ -70,6 +70,8 @@ function copyFixture() {
     'scripts/verify-macos-release.mjs',
     'scripts/verify-installed-native-desktop-macos.py',
     'scripts/native-macos-dmg-sbom.py',
+    'crates/relai-appimage-feed/src/main.rs',
+    'crates/relai-appimage-feed/src/mac_dmg.rs',
     'scripts/validate-installed-release.mjs',
     'scripts/current-unpacked.mjs',
     'scripts/active-controller-guard.mjs',
@@ -382,6 +384,15 @@ function verifyWorkflowContracts() {
     'publishing candidates must be an explicit action rather than a side effect of routine pushes');
   assert.match(candidateMacWorkflow, /RELAI_BUILD_MACOS_RELEASE_INPUT=1 RELAI_MACOS_PUBLIC_STOCK_REPLACEMENT=1/,
     'the hosted candidate replacement gate must consume the pinned public macOS stock archive');
+  assert.match(candidateMacWorkflow, /permissions:\s+contents: read\s+jobs:/);
+  assert.doesNotMatch(candidateMacWorkflow, /--output-dmg|actions\/upload-artifact|contents:\s*write/,
+    'the candidate must not export a private DMG or inventory');
+  for (const source of [
+    'scripts/native-macos-dmg-sbom.py', 'test/native-macos-dmg-sbom-unit.py', 'crates/relai-appimage-feed/src/mac_dmg.rs'
+  ]) {
+    assert.ok(candidateMacWorkflow.includes("      - '" + source + "'\n"));
+    assert.ok(candidateMacWorkflow.includes('            ' + source + '\n'));
+  }
   const installedReleaseValidator = fs.readFileSync(path.join(tmp, 'scripts', 'validate-installed-release.mjs'), 'utf8');
   const prepareReleaseAssets = fs.readFileSync(path.join(tmp, 'scripts', 'prepare-release-assets.mjs'), 'utf8');
   assert.match(prepareReleaseAssets, /names\.macMetadata/, 'release preparation must publish latest-mac.yml');
@@ -465,6 +476,14 @@ function verifyWorkflowContracts() {
   assert.ok(windowsBuildIndex >= 0);
   assert.match(windowsRelease, /node test\/process-cancellation-unit\.mjs/, 'Windows release packaging must exercise process-tree cancellation on Windows');
   assert.match(windowsRelease, /node test\/process-output-pipe-stall-unit\.mjs/, 'Windows release packaging must exercise descendant output-pipe shutdown on Windows');
+  const lockedMacFeed = 'cargo +1.95.0 fetch --locked --manifest-path crates/relai-appimage-feed/Cargo.toml';
+  for (const [job, consumer] of [
+    [macRelease, 'python3 test/native-macos-dmg-sbom-unit.py'],
+    [candidateMacWorkflow, 'RELAI_BUILD_MACOS_RELEASE_INPUT=1 RELAI_MACOS_PUBLIC_STOCK_REPLACEMENT=1']
+  ]) {
+    assert.ok(job.indexOf(lockedMacFeed) >= 0 && job.indexOf(lockedMacFeed) < job.indexOf(consumer),
+      'the Mac inventory consumer must have its locked producer ready before offline use');
+  }
   assert.match(macRelease, /Build native desktop runtime and production executables/, 'macOS release packaging must build the native production desktop');
   assert.match(macRelease, /cargo [\s\S]*crates\/relai-desktop\/Cargo\.toml[\s\S]*custom-protocol/, 'macOS release packaging must build the native desktop Cargo target');
   assert.match(macRelease, /cargo [\s\S]*crates\/relai-mcp\/Cargo\.toml/, 'macOS release packaging must build the canonical native MCP Cargo target');
@@ -593,18 +612,24 @@ function verifyWorkflowContracts() {
     'native Mac Cargo target selection must be bound to the exact candidate or ordinary release caller');
   assert.doesNotMatch(nativeMacVerifier, /run\("\/usr\/bin\/lipo", "-verify_arch", platform\.machine\(\), executable\)/,
     'macOS stock Mach-O verification must pass the input file before lipo -verify_arch architectures');
-  const nativeMacSbom = fs.readFileSync(path.join(tmp, 'scripts', 'native-macos-dmg-sbom.py'), 'utf8');
+  assert.match(nativeMacVerifier, /require\(\(args\.output_dmg is None\) == candidate_gate/);
+  assert.match(nativeMacVerifier,
+    /image_sha = sha\(private \/ receipt\[0\]\) if candidate_gate else None[\s\S]*installed_smoke\(private[\s\S]*if candidate_gate:\s+[\s\S]*image = private \/ receipt\[0\][\s\S]*sbom = image\.with_suffix\("\.sbom\.cdx\.json"\)[\s\S]*"scripts\/native-macos-dmg-sbom\.py"[\s\S]*"--dmg", image, "--output", sbom[\s\S]*verified\.stdout == marker[\s\S]*sha\(image\) == image_sha[\s\S]*sbom\.stat\(\)\.st_mode & 0o077 == 0[\s\S]*if args\.output_dmg is not None:/,
+    'the push gate must bind the ordinary Rust receipt to the same installed private image before cleanup');
+  const nativeMacDriver = fs.readFileSync(path.join(tmp, 'scripts/native-macos-dmg-sbom.py'), 'utf8');
+  const nativeMacSbom = fs.readFileSync(path.join(tmp, 'crates/relai-appimage-feed/src/mac_dmg.rs'), 'utf8');
+  const nativeMacOwner = fs.readFileSync(path.join(tmp, 'crates/relai-appimage-feed/src/main.rs'), 'utf8');
   for (const pattern of [
-    /CycloneDX/,
-    /specVersion.*1\.6/,
-    /aggregate.*incomplete/,
-    /dmgSha256/,
-    /inventoryComplete.*false/,
-    /electronImports/,
-    /hdiutil/,
-    /codesign/,
-    /com\.relai\.mcp/,
-    /RELAI_MACOS_NATIVE_SBOM_VERIFIED/
+    /hdiutil/, /codesign/, /com\.relai\.mcp/, /plistlib\.loads/,
+    /"--locked", "--offline"/, /crates\/relai-appimage-feed\/Cargo\.toml/,
+    /_native\("--mac-dmg-sbom"/, /_native\("--verify-mac-dmg-sbom"/
+  ]) assert.match(nativeMacDriver, pattern);
+  assert.doesNotMatch(nativeMacDriver, /"bomFormat"|_bind_subject|file_component|json\.(?:dumps|loads)/,
+    'the platform driver must not retain a second graph or publication owner');
+  assert.match(nativeMacOwner, /"--mac-dmg-sbom"[\s\S]*"--verify-mac-dmg-sbom"[\s\S]*mac_dmg::run/);
+  for (const pattern of [
+    /CycloneDX/, /specVersion.*1\.6/, /aggregate.*incomplete/, /dmgSha256/,
+    /inventoryComplete.*false/, /electronImports/, /RELAI_MACOS_NATIVE_SBOM_VERIFIED/
   ]) assert.match(nativeMacSbom, pattern);
   assert.doesNotMatch(nativeMacSbom, /name.*electron.*version/i, 'the native Mac SBOM must not invent an Electron component');
   assert.match(workflow, /publish:[\s\S]*needs:[\s\S]*- windows-install-upgrade[\s\S]*- linux-install-upgrade/,

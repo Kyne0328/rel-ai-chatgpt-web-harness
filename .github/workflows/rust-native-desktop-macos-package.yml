@@ -27,6 +27,9 @@ on:
       - 'rust-port/backend/tests/backend-smoke.py'
       - 'rust-port/backend/stage/app-service/**'
       - 'scripts/verify-installed-native-desktop-macos.py'
+      - 'scripts/native-macos-dmg-sbom.py'
+      - 'test/native-macos-dmg-sbom-unit.py'
+      - 'crates/relai-appimage-feed/src/mac_dmg.rs'
       - 'scripts/stage-node-service-resources.mjs'
       - 'scripts/verify-node-service-resources.mjs'
       - 'scripts/node-runtime-utils.mjs'
@@ -167,6 +170,9 @@ jobs:
           [[ "$("${compare[@]}" cat-file -t "$BEFORE")" == commit ]]
           paths=(
             scripts/verify-installed-native-desktop-macos.py
+            scripts/native-macos-dmg-sbom.py
+            test/native-macos-dmg-sbom-unit.py
+            crates/relai-appimage-feed/src/mac_dmg.rs
             .github/workflows/rust-native-desktop-macos-package.yml
             .github/actions/work-history-toolchain
             scripts/stage-node-service-resources.mjs
@@ -219,6 +225,7 @@ jobs:
           esac
           "$git" diff --no-ext-diff --exit-code --quiet "$AFTER" --
           built="$RUNNER_TEMP/relai-native-macos-package-target/release"
+          cargo +1.95.0 fetch --locked --manifest-path crates/relai-appimage-feed/Cargo.toml
           RELAI_BUILD_MACOS_RELEASE_INPUT=1 RELAI_MACOS_PUBLIC_STOCK_REPLACEMENT=1 \
             python3 scripts/verify-installed-native-desktop-macos.py \
             release-input "$RELAI_MACOS_CANDIDATE_WORK" "$built/relai-desktop" --mcp-binary "$built/relai-mcp"
