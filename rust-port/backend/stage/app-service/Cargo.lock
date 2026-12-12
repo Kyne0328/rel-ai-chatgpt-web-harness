@@ -753,6 +753,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "relai-diagnostics-presentation"
+version = "0.1.0"
+
+[[package]]
 name = "relai-exact-replace"
 version = "0.1.0"
 
@@ -805,6 +809,7 @@ dependencies = [
  "regex",
  "regress",
  "relai-config-domain",
+ "relai-diagnostics-presentation",
  "relai-process-records",
  "relai-read-action",
  "relai-review-replay",
