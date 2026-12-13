@@ -1044,6 +1044,26 @@ class DebReadDispatch(unittest.TestCase):
                       for request, method, pid in self.requests]
         self.end = b"RELAI_DEB_READ_DISPATCH=end\n"
 
+    def test_validation_unit_observer_distinguishes_implicit_diagnostics_and_http(self):
+        uses_unit = SMOKE["validation_uses_check_unit"]
+
+        def validation(**args):
+            return {"name": "relai_validate", "arguments": args}
+
+        # #98 unauthenticated, #99 withheld and #91 Work omit action.
+        for args in ({"workspace": "app", "command": "fixture", "timeoutMs": 11000},
+                     {"work_id": "fixture", "command": "fixture"}, {"commands": ["fixture"]},
+                     {"maxResults": 1}, {"action": "diagnostics"}, {"action": "checks"},
+                     {"check": "fixture"}, {"workspace": "app"}):
+            self.assertTrue(uses_unit(validation(**args)), args)
+        for args in ({"route": "/health"}, {"action": "http", "route": "/health"},
+                     {"action": "  ", "route": "/health"}, {"action": "unknown"},
+                     {"action": []}, {"route": 1}):
+            self.assertFalse(uses_unit(validation(**args)), args)
+        for params in (None, {}, {"name": "relai_validate"}, {"name": "relai_validate", "arguments": None},
+                       {"name": "relai_inspect", "arguments": {"action": "diagnostics"}}):
+            self.assertFalse(uses_unit(params), params)
+
     def test_other_routes_require_their_own_trace_and_never_satisfy_read(self):
         verify = SMOKE["verify_read_dispatches"]
         parse = SMOKE["private_read_dispatches"]

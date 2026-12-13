@@ -1339,6 +1339,24 @@ def prove_selected_deb_goal_status(call, projectless):
                 "The installed Goal Status changed the stopped public observation or exposed private state.")
 
 
+def validation_uses_check_unit(params):
+    # Mirror the catalog's two process-backed actions, not a second router.
+    # Omitted action + nonempty route is HTTP. All other omitted-action
+    # fixtures infer Diagnostics (e.g. #98 command) or default to Checks.
+    if not isinstance(params, dict) or params.get("name") != "relai_validate":
+        return False
+    args = params.get("arguments")
+    if not isinstance(args, dict):
+        return False
+    action = args.get("action", "")
+    if not isinstance(action, str):
+        return False
+    if action.strip():
+        return action.strip() in ("checks", "diagnostics")
+    route = args.get("route", "")
+    return isinstance(route, str) and not route.strip()
+
+
 def prove_selected_deb_read(node_pid, token, project, owner, state):
     pin, sha256 = owner
     identity = process_identity(node_pid)
@@ -1361,8 +1379,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
         payload = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": {**params, "_meta": meta}}
         require(process_identity(node_pid) == identity, "The desktop-owned service changed before the request.")
         observed = {}
-        diagnostic_units = ({} if params.get("name") == "relai_validate"
-                            and params["arguments"]["action"] in ("checks", "diagnostics") else None)
+        diagnostic_units = {} if validation_uses_check_unit(params) else None
         needs_ceiling = request_id in (51, 53)  # real single and batched non-Git regex effects
         budget_seen = False
         credential = token if admitted else None
