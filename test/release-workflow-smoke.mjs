@@ -337,6 +337,9 @@ function verifyPackageContracts() {
   assert.equal(electronPackage.build.publish[0].provider, 'github', 'the existing installed updater must retain GitHub');
   const linuxPackaging = packageSource.slice(packageSource.indexOf('async function packageLinuxRelease('),
     packageSource.indexOf('async function packageMacRelease('));
+  assert.match(linuxPackaging, /const systemGitProbe = buildSystemGitProbe\([\s\S]*assertPrepackagedApp\(prepackaged, spec\);[\s\S]*runExecutable\('Rust Linux system Git probe staging', 'cargo'[\s\S]*'--locked', '--offline'[\s\S]*'relai-appimage-feed'[\s\S]*'--linux-system-git-probe', path\.resolve\(stagingRoot\), systemGitProbe\.sha256[\s\S]*assertPrepackagedApp\(prepackaged, spec, systemGitProbe\);[\s\S]*runNode\('Linux artifact packaging'/,
+    'the ordinary Linux release must verify the Rust-staged probe before the first archive');
+  assert.doesNotMatch(packageSource, /copySystemGitProbeResources|fs\.copyFileSync\(path\.join\(probeRoot/, 'no Node probe copy fallback');
   assert.match(linuxPackaging, /runNode\('Linux artifact packaging'[\s\S]*runExecutable\('Rust Linux updater feed', 'cargo'[\s\S]*'--locked', '--offline'[\s\S]*'relai-appimage-feed'[\s\S]*options\.appImageOnly \? \[\] : \['--include-deb'\][\s\S]*runExecutable\('Rust Linux private artifact collection', 'cargo'[\s\S]*'--locked', '--offline'[\s\S]*'--linux-collect', path\.resolve\(stagingRoot\), version[\s\S]*options\.appImageOnly \? \[\] : \['--include-deb'\][\s\S]*await verifyLinuxFeedConsumer\(\{\s+directory: stagingRoot[\s\S]*removeDirectory\([\s\S]*await promoteReleaseOutput\(/,
     'the ordinary package must verify the exact Rust-collected Linux feed before cleanup and promotion');
   assert.doesNotMatch(linuxPackaging, /collectArtifactFiles\(/, 'no Node Linux artifact collection fallback');

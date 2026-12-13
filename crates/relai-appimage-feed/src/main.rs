@@ -4,6 +4,8 @@
 mod linux_backend;
 #[cfg(target_os = "linux")]
 mod linux_collect;
+#[cfg(target_os = "linux")]
+mod linux_probe;
 #[cfg(unix)]
 mod mac_dmg;
 mod manifests;
@@ -315,6 +317,16 @@ fn main() -> Result<()> {
             return Ok(());
         }
         #[cfg(target_os = "linux")]
+        [flag, args @ ..] if flag == "--linux-system-git-probe" => {
+            let [root, sha] = args else {
+                return Err("expected a Linux release stage and probe digest".into());
+            };
+            let digest = sha.to_str().ok_or("invalid probe digest")?;
+            linux_probe::stage(Path::new(root), digest)?;
+            println!("RELAI_LINUX_SYSTEM_GIT_PROBE=rust sha256={digest}");
+            return Ok(());
+        }
+        #[cfg(target_os = "linux")]
         [flag, root, sha] if flag == "--linux-desktop-backend" => {
             let digest = sha.to_str().ok_or("invalid backend digest")?;
             println!("{}", linux_backend::stage(Path::new(root), digest)?);
@@ -384,7 +396,7 @@ fn main() -> Result<()> {
         [_, _, flag] if flag == "--release-manifests" => Target::ReleaseManifests,
         _ => {
             return Err(
-                "usage: relai-appimage-feed --shipped-sbom | --linux-collect STAGING VERSION [--include-deb] | --linux-desktop-backend ROOT SHA256 | --windows-desktop-backend ROOT SHA256 | --windows-portable-input STAGING | --mac-dmg-sbom DMG VERSION ARCH APP SHA256 PLIST_SHA256 | --verify-mac-dmg-sbom DMG VERSION ARCH RECEIPT | DIRECTORY VERSION [--include-deb|--windows-nsis|--windows-collect|--macos-dmg|--release-manifests|--windows-provenance|--linux-provenance|--windows-config MANIFEST|--linux-config MANIFEST|--linux-deb-config MANIFEST]"
+                "usage: relai-appimage-feed --shipped-sbom | --linux-collect STAGING VERSION [--include-deb] | --linux-system-git-probe STAGING SHA256 | --linux-desktop-backend ROOT SHA256 | --windows-desktop-backend ROOT SHA256 | --windows-portable-input STAGING | --mac-dmg-sbom DMG VERSION ARCH APP SHA256 PLIST_SHA256 | --verify-mac-dmg-sbom DMG VERSION ARCH RECEIPT | DIRECTORY VERSION [--include-deb|--windows-nsis|--windows-collect|--macos-dmg|--release-manifests|--windows-provenance|--linux-provenance|--windows-config MANIFEST|--linux-config MANIFEST|--linux-deb-config MANIFEST]"
                     .into(),
             );
         }

@@ -1086,6 +1086,79 @@ async function case_electron_updater_config_unit() {
       console.log('Linux desktop backend staging: Cargo aliases, ELF, unchanged, replacement and output custody passed.');
     }
 
+    // Ordinary Linux release stages the probe and build receipt together.
+    // Never execute these inert ELF bytes or touch the checkout's bin/.
+    if (process.platform === 'linux' && process.arch === 'x64') {
+      const { execFileSync } = await import('node:child_process');
+      const { createHash } = await import('node:crypto');
+      const { SYSTEM_GIT_PROBE_BINARY_PATH, SYSTEM_GIT_PROBE_MANIFEST_PATH, verifySystemGitProbe } =
+        await import('../scripts/build-system-git-probe.mjs');
+      const executable = path.resolve(targetDirectory, 'release', 'relai-appimage-feed');
+      const stage = path.join(fs.realpathSync(temporaryRoot), 'Linux probe Ω');
+      const source = path.join(stage, '.system-git-probe');
+      const resources = path.join(stage, 'linux-unpacked', 'resources');
+      const binary = path.join(source, SYSTEM_GIT_PROBE_BINARY_PATH);
+      const receiptFile = path.join(source, SYSTEM_GIT_PROBE_MANIFEST_PATH);
+      const output = path.join(resources, SYSTEM_GIT_PROBE_BINARY_PATH);
+      const leaf = path.dirname(output), parent = path.dirname(leaf);
+      const elf = Buffer.alloc(256);
+      elf.write('\x7fELF\x02\x01\x01'); elf.writeUInt16LE(3, 16); elf.writeUInt16LE(62, 18);
+      const receipt = () => ({ schemaVersion: 1, platform: 'linux', arch: 'x64', binary: path.basename(binary),
+        sha256: createHash('sha256').update(elf).digest('hex'), size: elf.length });
+      const place = (sha = receipt().sha256) => execFileSync(executable, ['--linux-system-git-probe', stage, sha],
+        { encoding: 'utf8', stdio: 'pipe' });
+      const seed = () => {
+        fs.writeFileSync(binary, elf); fs.chmodSync(binary, 0o755);
+        fs.writeFileSync(receiptFile, JSON.stringify(receipt()) + '\n'); fs.chmodSync(receiptFile, 0o644);
+      };
+      fs.mkdirSync(path.dirname(binary), { recursive: true, mode: 0o755 });
+      fs.mkdirSync(parent, { recursive: true, mode: 0o755 });
+      fs.mkdirSync(path.join(parent, 'desktop-backend'));
+      seed();
+      verifySystemGitProbe(source, receipt());
+      assert.throws(() => place('0'.repeat(64)), /Linux probe digest mismatch/);
+      fs.appendFileSync(receiptFile, '\n');
+      assert.throws(() => place(), /Linux probe manifest mismatch/);
+      seed();
+      fs.chmodSync(receiptFile, 0o666);
+      assert.throws(() => place(), /invalid Linux probe file/);
+      fs.chmodSync(receiptFile, 0o644);
+      const link = path.join(stage, 'linked-probe');
+      fs.linkSync(binary, link);
+      assert.throws(() => place(), /invalid Linux probe file/);
+      fs.unlinkSync(link);
+      fs.renameSync(receiptFile, link);
+      fs.symlinkSync(link, receiptFile);
+      assert.throws(() => place());
+      fs.unlinkSync(receiptFile);
+      fs.renameSync(link, receiptFile);
+      elf.writeUInt16LE(183, 18);
+      seed();
+      assert.throws(() => place(), /expected Linux x64 probe/);
+      elf.writeUInt16LE(62, 18);
+      seed();
+      fs.renameSync(parent, link);
+      fs.symlinkSync(link, parent);
+      assert.throws(() => place());
+      fs.unlinkSync(parent);
+      fs.renameSync(link, parent);
+      assert.deepEqual(fs.readdirSync(parent), ['desktop-backend'], 'no partial probe directory on failed preflight');
+      fs.mkdirSync(leaf);
+      assert.throws(() => place(), /occupied Linux probe directory/);
+      assert.deepEqual(fs.readdirSync(leaf), []);
+      fs.rmdirSync(leaf);
+      assert.match(place(), /RELAI_LINUX_SYSTEM_GIT_PROBE=rust/);
+      verifySystemGitProbe(resources, receipt());
+      verifySystemGitProbe(source, receipt());
+      assert.deepEqual(fs.readdirSync(leaf).sort(), [path.basename(receiptFile), path.basename(binary)]);
+      assert.deepEqual(fs.readdirSync(parent).sort(), ['desktop-backend', 'linux-x64']);
+      assert.throws(() => place(), /occupied Linux probe directory/);
+      fs.writeFileSync(output, Buffer.alloc(elf.length));
+      assert.throws(() => verifySystemGitProbe(resources, receipt()), /differs from build receipt/);
+      verifySystemGitProbe(source, receipt());
+      console.log('Linux system Git probe verified: exact receipt, ELF, modes, links and exclusive pair staging.');
+    }
+
     // The same utility just used for the release configuration also owns
     // Windows desktop-backend staging. Inert PE bytes are never executed.
     {

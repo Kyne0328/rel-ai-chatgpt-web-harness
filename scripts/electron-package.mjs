@@ -272,7 +272,12 @@ async function packageLinuxRelease(electronBuilder, builderArgs, spec) {
     assertPrepackagedApp(prepackaged, spec);
     const resources = path.join(prepackaged, spec.resourcesDirectory);
     const provenanceBytes = fs.readFileSync(path.join(resources, 'build-provenance.json'));
-    copySystemGitProbeResources(probeRoot, resources);
+    runExecutable('Rust Linux system Git probe staging', 'cargo', [
+      '+1.95.0', 'run', '--release', '--locked', '--offline',
+      '--manifest-path', path.join(root, 'crates', 'relai-appimage-feed', 'Cargo.toml'),
+      '--target-dir', targetDirectory,
+      '--', '--linux-system-git-probe', path.resolve(stagingRoot), systemGitProbe.sha256
+    ]);
     assertPrepackagedApp(prepackaged, spec, systemGitProbe);
     console.log(`[electron-package] Shared Linux unpacked application prepared in ${formatDuration(Date.now() - stagingStartedAt)}.`);
 
@@ -629,22 +634,6 @@ function assertSystemGitProbeAbsent(directory) {
   const native = path.join(directory, path.posix.dirname(SYSTEM_GIT_PROBE_BINARY_PATH));
   if (fs.lstatSync(native, { throwIfNoEntry: false })) {
     throw new Error('Unreviewed Linux native resources found outside the private release staging directory.');
-  }
-}
-
-function copySystemGitProbeResources(probeRoot, resources) {
-  let directory = resources;
-  const components = path.posix.dirname(SYSTEM_GIT_PROBE_BINARY_PATH).split('/');
-  const leaf = components.pop();
-  for (const component of ['', ...components]) {
-    directory = path.join(directory, component);
-    if (!fs.lstatSync(directory, { throwIfNoEntry: false })) fs.mkdirSync(directory);
-    if (!fs.lstatSync(directory).isDirectory()) throw new Error('Linux system Git resource crosses a non-directory or symlink.');
-  }
-  // Exclusive directory creation as well as exclusive leaf copies; accept no stale extra entries.
-  fs.mkdirSync(path.join(directory, leaf));
-  for (const asset of systemGitProbeAssets) {
-    fs.copyFileSync(path.join(probeRoot, asset), path.join(resources, asset), fs.constants.COPYFILE_EXCL);
   }
 }
 

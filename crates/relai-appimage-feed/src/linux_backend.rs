@@ -19,7 +19,7 @@ const EXE: &str = "relai-mcp";
 const RELEASE: &[&str] = &["x86_64-unknown-linux-gnu", "release"];
 const OUTPUT: &[&str] = &["bin", "relai-native", "desktop-backend"];
 const MAX: u64 = 64 * 1024 * 1024;
-type Stamp = (u64, u64, u64, i64, i64);
+pub(super) type Stamp = (u64, u64, u64, i64, i64);
 
 // Resolve one component at a time relative to an open directory. A renamed
 // parent cannot redirect subsequent operations to a different directory.
@@ -27,7 +27,7 @@ pub(super) fn held(dir: &File) -> PathBuf {
     PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()))
 }
 
-fn pin(path: &Path) -> io::Result<File> {
+pub(super) fn pin(path: &Path) -> io::Result<File> {
     OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_PATH)
@@ -122,6 +122,16 @@ fn publish(dir: &File, name: &str, target: &str, replace: bool) -> Result<()> {
         return Err(io::Error::last_os_error().into());
     }
     Ok(())
+}
+
+pub(super) fn publish_new_directory(dir: &File, from: &str, to: &str) -> Result<()> {
+    if [from, to]
+        .into_iter()
+        .any(|name| Path::new(name).file_name() != Some(std::ffi::OsStr::new(name)))
+    {
+        return Err("invalid Linux staging directory name".into());
+    }
+    publish(dir, from, to, false)
 }
 
 // The backend and the Linux archive collector use the same descriptor-bound
