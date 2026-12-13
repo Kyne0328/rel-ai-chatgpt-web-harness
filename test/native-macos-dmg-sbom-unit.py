@@ -235,6 +235,79 @@ def exercise_playwright_icon(app, dmg, output, arch):
     denied("unrecorded")
 
 
+def exercise_native_inputs(arch):
+    # Execute the same pre-seal driver used by both ordinary and candidate
+    # packages. These minimal Mach-O headers are data only, never executed.
+    spec = importlib.util.spec_from_file_location(
+        "native_macos_driver", ROOT / "scripts/verify-installed-native-desktop-macos.py")
+    driver = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(driver)
+    machine = "arm64" if arch == "arm64" else "x86_64"
+    cpu = 0x0100000c if arch == "arm64" else 0x01000007
+    header = b"\xcf\xfa\xed\xfe" + cpu.to_bytes(4, "little") + bytes(4) + (2).to_bytes(4, "little") + bytes(16)
+    with tempfile.TemporaryDirectory(prefix="relai-mac-inputs-") as temp, \
+            patch.object(driver.platform, "machine", return_value=machine):
+        root = Path(temp).resolve(strict=True)
+        for target in ("package", "release"):
+            built = root / f"relai-native-macos-{target}-target" / "release"
+            desktop, helper = built / "relai-desktop", built / "relai-mcp"
+            write(desktop, header + b"desktop input", executable=True)
+            write(helper, header + b"helper input", executable=True)
+            hashes = digest(desktop), digest(helper)
+            work = root / f"private-{target}"
+            work.mkdir(mode=0o700)
+            stdout = io.StringIO()
+            with redirect_stdout(stdout):
+                driver.stage_native_inputs(work, desktop, helper, *hashes)
+            assert stdout.getvalue() == (f"RELAI_MACOS_NATIVE_PAYLOAD_STAGED=rust arch={arch} "
+                                         f"desktop={hashes[0]} mcp={hashes[1]} notices=3\n")
+            app = work / "image" / MODULE.APP_NAME
+            expected = {driver.APP_BINARY: desktop, driver.MCP_BINARY: helper}
+            expected.update({Path("Contents/Resources") / name: ROOT / name for name in driver.LEGAL})
+            assert {p.relative_to(app) for p in app.rglob("*") if p.is_file()} == set(expected)
+            for name, original in expected.items():
+                path = app / name
+                assert not path.is_symlink() and not original.samefile(path)
+                assert path.stat().st_mode & 0o777 == original.stat().st_mode & 0o777
+                assert digest(path) == digest(original)
+
+            def denied(directory, *, wrong_hash=False):
+                marker = io.StringIO()
+                try:
+                    with redirect_stdout(marker):
+                        driver.stage_native_inputs(directory, desktop, helper, hashes[0],
+                                                   "0" * 64 if wrong_hash else hashes[1])
+                except driver.subprocess.CalledProcessError:
+                    assert marker.getvalue() == ""
+                    return
+                raise AssertionError("Invalid macOS staging inputs were accepted.")
+
+            denied(work)
+            assert digest(app / driver.APP_BINARY) == hashes[0]
+            assert digest(app / driver.MCP_BINARY) == hashes[1]
+            bad_digest = root / f"wrong-digest-{target}"
+            bad_digest.mkdir(mode=0o700)
+            denied(bad_digest, wrong_hash=True)
+            swapped = root / f"linked-{target}"
+            swapped.mkdir(mode=0o700)
+            (swapped / "image").symlink_to(work / "image", target_is_directory=True)
+            denied(swapped)
+            assert (digest(desktop), digest(helper)) == hashes
+            assert digest(app / driver.MCP_BINARY) == hashes[1]
+
+        wrong_arch = root / "wrong-arch"
+        wrong_arch.mkdir(mode=0o700)
+        with patch.object(driver.platform, "machine", return_value="x86_64" if arch == "arm64" else "arm64"):
+            denied(wrong_arch)
+        linked = root / "linked-source"
+        linked.mkdir(mode=0o700)
+        real_helper = helper.with_suffix(".backup")
+        helper.rename(real_helper)
+        helper.symlink_to(real_helper)
+        denied(linked)
+        assert digest(real_helper) == hashes[1]
+
+
 def exercise(arch):
     root, app = fixture(arch)
     try:
@@ -282,5 +355,6 @@ def exercise(arch):
 
 if __name__ == "__main__":
     for platform_arch in ("arm64", "x64"):
+        exercise_native_inputs(platform_arch)
         exercise(platform_arch)
     print("Native macOS DMG SBOM receipt tamper and lipo argv tests passed.")

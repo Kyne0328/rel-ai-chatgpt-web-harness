@@ -72,6 +72,7 @@ function copyFixture() {
     'scripts/native-macos-dmg-sbom.py',
     'crates/relai-appimage-feed/src/main.rs',
     'crates/relai-appimage-feed/src/mac_dmg.rs',
+    'crates/relai-appimage-feed/src/mac_dmg/stage.rs',
     'scripts/validate-installed-release.mjs',
     'scripts/current-unpacked.mjs',
     'scripts/active-controller-guard.mjs',
@@ -388,7 +389,8 @@ function verifyWorkflowContracts() {
   assert.doesNotMatch(candidateMacWorkflow, /--output-dmg|actions\/upload-artifact|contents:\s*write/,
     'the candidate must not export a private DMG or inventory');
   for (const source of [
-    'scripts/native-macos-dmg-sbom.py', 'test/native-macos-dmg-sbom-unit.py', 'crates/relai-appimage-feed/src/mac_dmg.rs'
+    'scripts/native-macos-dmg-sbom.py', 'test/native-macos-dmg-sbom-unit.py',
+    'crates/relai-appimage-feed/src/mac_dmg.rs', 'crates/relai-appimage-feed/src/mac_dmg/stage.rs'
   ]) {
     assert.ok(candidateMacWorkflow.includes("      - '" + source + "'\n"));
     assert.ok(candidateMacWorkflow.includes('            ' + source + '\n'));
@@ -479,6 +481,7 @@ function verifyWorkflowContracts() {
   const lockedMacFeed = 'cargo +1.95.0 fetch --locked --manifest-path crates/relai-appimage-feed/Cargo.toml';
   for (const [job, consumer] of [
     [macRelease, 'python3 test/native-macos-dmg-sbom-unit.py'],
+    [candidateMacWorkflow, 'python3 scripts/verify-installed-native-desktop-macos.py package "$work"'],
     [candidateMacWorkflow, 'RELAI_BUILD_MACOS_RELEASE_INPUT=1 RELAI_MACOS_PUBLIC_STOCK_REPLACEMENT=1']
   ]) {
     assert.ok(job.indexOf(lockedMacFeed) >= 0 && job.indexOf(lockedMacFeed) < job.indexOf(consumer),
@@ -619,6 +622,15 @@ function verifyWorkflowContracts() {
   const nativeMacDriver = fs.readFileSync(path.join(tmp, 'scripts/native-macos-dmg-sbom.py'), 'utf8');
   const nativeMacSbom = fs.readFileSync(path.join(tmp, 'crates/relai-appimage-feed/src/mac_dmg.rs'), 'utf8');
   const nativeMacOwner = fs.readFileSync(path.join(tmp, 'crates/relai-appimage-feed/src/main.rs'), 'utf8');
+  const nativeMacStage = fs.readFileSync(path.join(tmp, 'crates/relai-appimage-feed/src/mac_dmg/stage.rs'), 'utf8');
+  const macPackaging = nativeMacVerifier.slice(nativeMacVerifier.indexOf('def stage_native_inputs('),
+    nativeMacVerifier.indexOf('def port_closed('));
+  assert.match(macPackaging, /"--locked", "--offline"[\s\S]*"--mac-dmg-stage"[\s\S]*RELAI_MACOS_NATIVE_PAYLOAD_STAGED=rust/);
+  assert.match(macPackaging, /stage_native_inputs\(work, exact_binary, exact_mcp, expected_sha, mcp_sha\)[\s\S]*stage_service\(app\)[\s\S]*inspect_app\(app, expected_sha[\s\S]*verify_release_seal\(app\)/);
+  assert.doesNotMatch(macPackaging, /shutil\.copy/, 'the ordinary Mac payload must not retain a Python copy owner');
+  assert.match(nativeMacOwner, /"--mac-dmg-stage"[\s\S]*mac_dmg::run/);
+  assert.match(nativeMacSbom, /"--mac-dmg-stage"[\s\S]*stage::run/);
+  assert.match(nativeMacStage, /O_EXCL[\s\S]*RELAI_MACOS_NATIVE_PAYLOAD_STAGED=rust/);
   for (const pattern of [
     /hdiutil/, /codesign/, /com\.relai\.mcp/, /plistlib\.loads/,
     /"--locked", "--offline"/, /crates\/relai-appimage-feed\/Cargo\.toml/,

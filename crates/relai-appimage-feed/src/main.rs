@@ -295,7 +295,11 @@ fn main() -> Result<()> {
     let target = match args.as_slice() {
         [mode] if mode == "--shipped-sbom" => return sbom::run(),
         #[cfg(unix)]
-        [mode, ..] if mode == "--mac-dmg-sbom" || mode == "--verify-mac-dmg-sbom" => {
+        [mode, ..]
+            if mode == "--mac-dmg-stage"
+                || mode == "--mac-dmg-sbom"
+                || mode == "--verify-mac-dmg-sbom" =>
+        {
             return mac_dmg::run(&args);
         }
         [flag, staging] if flag == "--windows-portable-input" => {

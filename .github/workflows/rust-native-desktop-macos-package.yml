@@ -30,6 +30,7 @@ on:
       - 'scripts/native-macos-dmg-sbom.py'
       - 'test/native-macos-dmg-sbom-unit.py'
       - 'crates/relai-appimage-feed/src/mac_dmg.rs'
+      - 'crates/relai-appimage-feed/src/mac_dmg/stage.rs'
       - 'scripts/stage-node-service-resources.mjs'
       - 'scripts/verify-node-service-resources.mjs'
       - 'scripts/node-runtime-utils.mjs'
@@ -133,6 +134,7 @@ jobs:
           work=$(mktemp -d "$RUNNER_TEMP/relai-macos-candidate.XXXXXX")
           printf 'RELAI_MACOS_CANDIDATE_WORK=%s\n' "$work" >> "$GITHUB_ENV"
           built="$RUNNER_TEMP/relai-native-macos-package-target/release"
+          cargo +1.95.0 fetch --locked --manifest-path crates/relai-appimage-feed/Cargo.toml
           python3 scripts/verify-installed-native-desktop-macos.py package "$work" \
             "$built/relai-desktop" --mcp-binary "$built/relai-mcp"
       - name: Copy to a disposable profile, prove installed WKWebView, and close normally
@@ -173,6 +175,7 @@ jobs:
             scripts/native-macos-dmg-sbom.py
             test/native-macos-dmg-sbom-unit.py
             crates/relai-appimage-feed/src/mac_dmg.rs
+            crates/relai-appimage-feed/src/mac_dmg/stage.rs
             .github/workflows/rust-native-desktop-macos-package.yml
             .github/actions/work-history-toolchain
             scripts/stage-node-service-resources.mjs
@@ -225,7 +228,6 @@ jobs:
           esac
           "$git" diff --no-ext-diff --exit-code --quiet "$AFTER" --
           built="$RUNNER_TEMP/relai-native-macos-package-target/release"
-          cargo +1.95.0 fetch --locked --manifest-path crates/relai-appimage-feed/Cargo.toml
           RELAI_BUILD_MACOS_RELEASE_INPUT=1 RELAI_MACOS_PUBLIC_STOCK_REPLACEMENT=1 \
             python3 scripts/verify-installed-native-desktop-macos.py \
             release-input "$RELAI_MACOS_CANDIDATE_WORK" "$built/relai-desktop" --mcp-binary "$built/relai-mcp"

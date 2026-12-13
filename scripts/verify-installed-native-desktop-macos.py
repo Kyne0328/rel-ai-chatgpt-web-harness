@@ -236,6 +236,21 @@ def verify_release_seal(app):
             "The release input is not sealed with the stock identifier and ad-hoc integrity policy.")
 
 
+def stage_native_inputs(work, exact_binary, exact_mcp, desktop_sha, mcp_sha):
+    require(exact_binary.name == "relai-desktop" and exact_mcp.name == "relai-mcp"
+            and exact_binary.parent == exact_mcp.parent,
+            "Use the two matching native Cargo release outputs.")
+    arch = native_node_arch()
+    result = run("cargo", "+1.95.0", "run", "--quiet", "--release", "--locked", "--offline",
+                 "--manifest-path", REPO / "crates/relai-appimage-feed/Cargo.toml", "--",
+                 "--mac-dmg-stage", work, exact_binary.parent, arch, desktop_sha, mcp_sha,
+                 cwd=REPO, stdin=subprocess.DEVNULL)
+    marker = (f"RELAI_MACOS_NATIVE_PAYLOAD_STAGED=rust arch={arch} "
+              f"desktop={desktop_sha} mcp={mcp_sha} notices=3")
+    require(result.stdout == marker + "\n", "The native macOS payload staging receipt did not match.")
+    print(marker, flush=True)
+
+
 def package(work, exact_binary, exact_mcp, *, release_input=False):
     inspect_binary(exact_binary)
     expected_sha = sha(exact_binary)
@@ -244,15 +259,9 @@ def package(work, exact_binary, exact_mcp, *, release_input=False):
     name, info = app_info(release_input=release_input)
     staging = work / "image"
     app = staging / name
-    (app / APP_BINARY).parent.mkdir(parents=True, exist_ok=False)
-    (app / ICON).parent.mkdir()
-    shutil.copy2(exact_binary, app / APP_BINARY)
-    (app / MCP_BINARY).parent.mkdir()
-    shutil.copy2(exact_mcp, app / MCP_BINARY)
+    stage_native_inputs(work, exact_binary, exact_mcp, expected_sha, mcp_sha)
     (app / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
     run("/usr/bin/plutil", "-lint", app / "Contents/Info.plist")
-    for item in LEGAL:
-        shutil.copy2(REPO / item, app / "Contents/Resources" / item)
     iconset = work / "RelAI.iconset"
     iconset.mkdir()
     for size in (16, 32, 128, 256, 512):
