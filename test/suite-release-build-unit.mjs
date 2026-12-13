@@ -372,10 +372,11 @@ async function case_core_runtime_publisher_drain_unit() {
   const { registerHooks } = await import('node:module');
   const { checkpointSqlite } = await import('../src/sqliteDurability.ts');
   const moduleUrl = new URL('../src/core/runtime.ts?publisher-drain', import.meta.url).href;
+  const stateUrl = new URL('../src/stateDatabase.ts?publisher-drain', import.meta.url).href;
   const prefix = 'const f = () => globalThis.__relaiCoreDrain;\n';
   const modules = {
     '../config.js': 'export const readConfig = () => ({});',
-    '../stateDatabase.ts': `export { retryStateDatabaseBusy } from ${JSON.stringify(new URL('../src/stateDatabase.ts', import.meta.url).href)};
+    '../stateDatabase.ts': `export * from ${JSON.stringify(stateUrl)};
       export const openStateDatabase = () => null;
       export const initializeStateDatabase = (_config, retain) => {
         retain?.({close:() => {f().viewClosed = true;f().events.push('view-close');}});return {ok:true};
@@ -400,19 +401,74 @@ async function case_core_runtime_publisher_drain_unit() {
     '../taskHistoryStore.ts': 'export const flushTaskHistoryPersistence = async () => {f().events.push("history");return {ok:true,pending:0,failed:0};};',
     '../webAutomationManager.js': 'export const stopAllUiSessions = async () => {};'
   };
+  const fs = (await import('node:fs')).default;
+  const path = (await import('node:path')).default;
+  const scratch = fs.mkdtempSync(path.join((await import('node:os')).tmpdir(),'relai-drain-'));
+  const sqliteUrl = new URL('../src/sqliteDurability.ts?publisher-drain', import.meta.url).href;
+  const durableUrl = new URL('../src/durableState.ts', import.meta.url).href;
+  // Inject deterministic contention at exact calls on a private test connection.
+  // The real checkpoint, integrity check, VACUUM and promotion still run.
+  const injected = code => ({url:'data:text/javascript,'+encodeURIComponent(prefix+code),shortCircuit:true});
   const hooks = registerHooks({ resolve(specifier, context, next) {
+    if (context.parentURL === stateUrl) {
+      if (specifier === './stateLayout.js') return injected(`export const statePath = () => ${JSON.stringify(path.join(scratch,'state.sqlite'))};`);
+      if (specifier === './sqliteDurability.ts') return {url:sqliteUrl,shortCircuit:true};
+      if (specifier === 'node:sqlite') return injected(`
+        import {DatabaseSync as Real} from 'node:sqlite';
+        export class DatabaseSync extends Real {
+          prepare(sql) { f().probe(sql); return super.prepare(sql); }
+          exec(sql) { f().probe(sql); return super.exec(sql); }
+        }`);
+    }
+    if (context.parentURL === sqliteUrl && specifier === './durableState.ts') return injected(`
+      import {promoteFile as promote} from ${JSON.stringify(durableUrl)};
+      export function promoteFile(...args) { promote(...args); f().probe('promoted'); }`);
     return context.parentURL === moduleUrl && Object.hasOwn(modules, specifier)
       ? { url: 'data:text/javascript,' + encodeURIComponent(prefix + modules[specifier]), shortCircuit: true }
       : next(specifier, context);
   } });
   try {
+    const state = await import(stateUrl);
     const { createRelaiCoreRuntime } = await import(moduleUrl);
-    for (const mode of ['clean', 'goal', 'peer-active', 'peer-stuck', 'other-busy']) {
+    globalThis.__relaiCoreDrain = {probe:() => {}};
+    state.openStateDatabase({}).close();
+    const direct = Object.assign(new Error('ordinary open busy'), {code:'ERR_SQLITE_ERROR',errcode:5});
+    globalThis.__relaiCoreDrain.probe = sql => { if (sql === 'PRAGMA journal_mode') throw direct; };
+    assert.throws(() => state.openStateDatabase({}), error => error === direct && error.code === 'ERR_SQLITE_ERROR',
+      'ordinary writable opens must retain the exact SQLite error identity and code');
+    const scenarios = {
+      'journal-active': ['PRAGMA journal_mode',{errcode:5}],
+      'journal-stuck': ['PRAGMA journal_mode',{errcode:5}],
+      'journal-locked': ['PRAGMA journal_mode',{errcode:6}],
+      'journal-extended': ['PRAGMA journal_mode',{errcode:517}],
+      'journal-generic': ['PRAGMA journal_mode',{code:'SQLITE_BUSY'}],
+      'journal-wrapped': ['PRAGMA journal_mode',{cause:{errcode:5}}],
+      'journal-string': ['PRAGMA journal_mode',{errcode:'5'}],
+      'journal-corrupt': ['PRAGMA journal_mode',{errcode:11}],
+      'journal-invalid': ['PRAGMA journal_mode',{errcode:26}],
+      'after-read': ['PRAGMA synchronous=NORMAL',{errcode:5}],
+      'checkpoint-throws': ['PRAGMA wal_checkpoint(TRUNCATE)',{errcode:5}],
+      'backup-throws': ['VACUUM INTO ',{errcode:5}],
+      'post-promote': ['promoted',{errcode:5}]
+    };
+    for (const mode of ['clean', 'goal', 'peer-active', 'peer-stuck', 'other-busy', ...Object.keys(scenarios)]) {
       let attempts = 0;
       const failure = mode === 'goal';
       const fixture = { goal: Promise.withResolvers(), recovery: Promise.withResolvers(), entered: Promise.withResolvers(), events: [], viewClosed: false };
+      const scenario = scenarios[mode];
+      let injections = 0;
+      const fault = Object.assign(new Error('synthetic state database failure'), scenario?.[1]);
+      fixture.probe = sql => {
+        if (scenario && (sql === scenario[0] || (scenario[0] === 'VACUUM INTO ' && sql.startsWith(scenario[0])))
+          && (mode !== 'journal-active' || attempts === 1)) { injections++; throw fault; }
+      };
       fixture.maintain = () => {
         attempts++;
+        if (scenario) {
+          try { state.maintainStateDatabase({}); }
+          catch (error) { fixture.lastError = error; throw error; }
+          return;
+        }
         if (mode === 'other-busy') throw Object.assign(new Error('unclassified busy'), { code:'SQLITE_BUSY' });
         const busy = mode === 'peer-stuck' || (mode === 'peer-active' && attempts === 1);
         checkpointSqlite({prepare:() => ({get:() => ({busy:Number(busy)})})});
@@ -432,15 +488,21 @@ async function case_core_runtime_publisher_drain_unit() {
       const result = await stopping;
       assert.deepEqual(fixture.events, ['audit', 'history', 'view-close']);
       assert.equal(fixture.viewClosed, true, 'the retained query-only view closes only after final persistence');
-      const blocked = mode === 'peer-stuck' || mode === 'other-busy';
+      const blocked = mode === 'peer-stuck' || mode === 'other-busy' || Boolean(scenario && mode !== 'journal-active');
       assert.equal(result.clean, !failure && !blocked, mode);
       assert.deepEqual(result.errors.map(error => error.step), failure ? ['goalMonitor'] : blocked ? ['stateMaintenance'] : []);
-      if (mode === 'peer-stuck') assert.ok(attempts > 1, 'persistent contention still fails after a bounded retry');
-      else assert.equal(attempts, mode === 'peer-active' ? 2 : 1, mode);
+      if (mode === 'peer-stuck' || mode === 'journal-stuck') assert.ok(attempts > 1, 'persistent contention still fails after a bounded retry');
+      else assert.equal(attempts, mode === 'peer-active' || mode === 'journal-active' ? 2 : 1, mode);
+      if (scenario) {
+        assert.equal(injections, mode === 'journal-stuck' ? attempts : 1, mode);
+        if (mode === 'journal-active' || mode === 'journal-stuck') assert.equal(fixture.lastError.cause, fault, mode);
+        else assert.equal(fixture.lastError, fault, mode);
+      }
     }
   } finally {
     hooks.deregister();
     delete globalThis.__relaiCoreDrain;
+    fs.rmSync(scratch,{recursive:true,force:true});
   }
   console.log('Core shutdown joins Work publishers before final persistence and fails closed on a rejected drain.');
 }

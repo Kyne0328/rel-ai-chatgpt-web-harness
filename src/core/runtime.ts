@@ -2,7 +2,7 @@ import { performance } from 'node:perf_hooks';
 
 import { readConfig } from '../config.js';
 import { initializeKnowledgeDatabase, maintainKnowledgeDatabase } from '../knowledgeStore.js';
-import { initializeStateDatabase, maintainStateDatabase, openStateDatabase, retryStateDatabaseBusy } from '../stateDatabase.ts';
+import { initializeStateDatabase, maintainStateDatabase, openStateDatabase, retryStateDatabaseBusy, StateJournalModeBusyError } from '../stateDatabase.ts';
 import { SqliteCheckpointBusyError } from '../sqliteDurability.ts';
 import { hasInstalledActionOwner, verifyInstalledActionOwnerAtStartup } from '../nativeOrdinaryRead.js';
 import { hasInstalledWorkReader } from '../mcp/installedRustActions.ts';
@@ -179,9 +179,10 @@ async function shutdownCoreRuntime(
     options.closeStateView();
     const maintenance = await Promise.allSettled([
       // Two stdio principals sharing a profile may finish together. Retry
-      // only a refused checkpoint, never a backup, Work drain or tool call.
+      // only a busy journal-mode read or a refused checkpoint. Never retry
+      // a mode change, schema operation, backup, Work drain or tool call.
       retryStateDatabaseBusy(() => maintainStateDatabase(config), {
-        shouldRetry: error => error instanceof SqliteCheckpointBusyError
+        shouldRetry: error => error instanceof StateJournalModeBusyError || error instanceof SqliteCheckpointBusyError
       }),
       Promise.resolve().then(() => maintainKnowledgeDatabase(config))
     ]);

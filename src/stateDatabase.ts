@@ -485,7 +485,30 @@ async function retryStateDatabaseBusy<T>(
   }
 }
 
+// Only a direct SQLITE_BUSY from this read precedes every schema, WAL-mode
+// and backup effect. Never relabel a busy from the rest of the open path.
+export class StateJournalModeBusyError extends Error {
+  readonly errcode = 5;
+}
+
+function readJournalMode(db: DatabaseSync, maintenance: boolean): string | undefined {
+  try {
+    return (db.prepare('PRAGMA journal_mode').get() as { journal_mode?: string } | undefined)?.journal_mode;
+  } catch (error) {
+    if (maintenance && error instanceof Error && 'errcode' in error && error.errcode === 5) {
+      throw new StateJournalModeBusyError(error.message, { cause: error });
+    }
+    throw error;
+  }
+}
+
 function openStateDatabase(config: StateDatabaseConfig = {}, options: OpenStateDatabaseOptions = {}): DatabaseSync | null {
+  return openStateConnection(config, options, false);
+}
+
+function openStateConnection(
+  config: StateDatabaseConfig, options: OpenStateDatabaseOptions, maintenance: boolean
+): DatabaseSync | null {
   const readonly = options.readonly === true;
   const file = stateDatabasePath(config);
   if (!readonly) fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
@@ -499,7 +522,7 @@ function openStateDatabase(config: StateDatabaseConfig = {}, options: OpenStateD
     if (!readonly) {
       // Reasserting WAL requires more locking than opening an existing WAL
       // database. Only change its mode when migration actually needs it.
-      const mode = (db.prepare('PRAGMA journal_mode').get() as { journal_mode?: string } | undefined)?.journal_mode;
+      const mode = readJournalMode(db, maintenance);
       if (mode?.toLowerCase() !== 'wal') db.exec('PRAGMA journal_mode=WAL');
       db.exec('PRAGMA synchronous=NORMAL');
       ensureStateSchema(db, file);
@@ -652,7 +675,7 @@ function initializeStateDatabase(
 function maintainStateDatabase(config: StateDatabaseConfig = {}): DatabasePersistenceResult {
   const file = stateDatabasePath(config);
   if (!fs.existsSync(file)) return { ok: true, skipped: true, path: file };
-  const db = openStateDatabase(config);
+  const db = openStateConnection(config, {}, true);
   if (!db) return { ok: true, skipped: true, path: file };
   let result: DatabasePersistenceResult;
   try {
