@@ -1,0 +1,92 @@
+{
+  "boundedCurrentRustWitnesses": {
+    "relai_changes:checkpoint": [
+      "installed-deb-fresh-task-changes-checkpoint-66",
+      "installed-deb-upgrade-task-changes-checkpoint-66"
+    ],
+    "relai_changes:diff": [
+      "installed-deb-fresh-explicit-tracked-diff-130",
+      "installed-deb-upgrade-explicit-tracked-diff-130"
+    ],
+    "relai_changes:replay": [
+      "installed-deb-fresh-explicit-changes-replay-60",
+      "installed-deb-upgrade-explicit-changes-replay-60"
+    ],
+    "relai_exec:default": [
+      "installed-deb-fresh-retained-exec-26",
+      "installed-deb-upgrade-retained-exec-26"
+    ],
+    "relai_process:list": [
+      "installed-deb-fresh-configured-process-list-70",
+      "installed-deb-upgrade-configured-process-list-70"
+    ],
+    "relai_process:read": [
+      "installed-deb-fresh-retained-process-read-75",
+      "installed-deb-upgrade-retained-process-read-75"
+    ],
+    "relai_read:default": [
+      "installed-deb-fresh-work-read-13",
+      "installed-deb-upgrade-work-read-13"
+    ],
+    "relai_search:text": [
+      "installed-deb-fresh-inferred-text-search-50",
+      "installed-deb-upgrade-inferred-text-search-50"
+    ],
+    "relai_snapshot:default": [
+      "installed-deb-fresh-configured-snapshot-40",
+      "installed-deb-upgrade-configured-snapshot-40"
+    ],
+    "relai_validate:checks": [
+      "installed-deb-fresh-work-validation-checks-121",
+      "installed-deb-upgrade-work-validation-checks-121"
+    ],
+    "relai_validate:diagnostics": [
+      "installed-deb-fresh-work-diagnostics-91",
+      "installed-deb-upgrade-work-diagnostics-91"
+    ],
+    "relai_work:goal_status": [
+      "installed-deb-fresh-work-loop-goal-status-111",
+      "installed-deb-upgrade-work-loop-goal-status-111"
+    ],
+    "relai_work:history": [
+      "installed-deb-fresh-work-history-cursor-81",
+      "installed-deb-upgrade-work-history-cursor-81"
+    ],
+    "relai_work:result": [
+      "installed-deb-fresh-work-result-by-operation-102",
+      "installed-deb-upgrade-work-result-by-operation-102"
+    ]
+  },
+  "boundedPriorOnlyWitnesses": [
+    "relai_changes:restore",
+    "relai_edit:default",
+    "relai_inspect:architecture",
+    "relai_inspect:audit",
+    "relai_inspect:definition",
+    "relai_inspect:diagnostics",
+    "relai_inspect:hover",
+    "relai_inspect:impact",
+    "relai_inspect:implementation",
+    "relai_inspect:references",
+    "relai_inspect:related",
+    "relai_inspect:symbol",
+    "relai_inspect:trace",
+    "relai_search:semantic",
+    "relai_work:begin",
+    "relai_work:cancel",
+    "relai_work:complete",
+    "relai_work:context",
+    "relai_work:finish",
+    "relai_work:plan",
+    "relai_work:status"
+  ],
+  "candidateCommit": "88a8426130da18768ae251ad6854b08b63fe0adb",
+  "evidenceVersion": 1,
+  "linuxServiceSha256": "059e97a7b473553047badc8910907635407c53540305872ba7388054bf309a18",
+  "sourceArtifactsSha256": {
+    "boundedLedger": "71ab9831b3fb08eba5e9179aee7e4755bbcd46979b892ddb8304b4c013c9062e",
+    "linkedVerification": "9955ca4e3212763291d91b90400c101920e70c2098c3c732ad2496d77aeb5023"
+  },
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "verifiedGateCount": 28
+}
