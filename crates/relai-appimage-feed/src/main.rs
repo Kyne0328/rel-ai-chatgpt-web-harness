@@ -12,6 +12,8 @@ mod manifests;
 mod nsis;
 mod provenance;
 mod sbom;
+#[cfg(windows)]
+mod windows_archives;
 mod windows_backend;
 mod windows_portable;
 
@@ -342,6 +344,10 @@ fn main() -> Result<()> {
         {
             return mac_dmg::run(&args);
         }
+        #[cfg(windows)]
+        [flag, args @ ..] if flag == "--windows-archives" => {
+            return windows_archives::run(args);
+        }
         [flag, staging] if flag == "--windows-portable-input" => {
             windows_portable::stage(Path::new(staging))?;
             println!("RELAI_WINDOWS_PORTABLE_INPUT=rust updater=false");
@@ -397,7 +403,7 @@ fn main() -> Result<()> {
         [_, _, flag] if flag == "--release-manifests" => Target::ReleaseManifests,
         _ => {
             return Err(
-                "usage: relai-appimage-feed --shipped-sbom | --linux-collect STAGING VERSION [--include-deb] | --linux-system-git-probe STAGING SHA256 | --linux-desktop-backend ROOT SHA256 | --windows-desktop-backend ROOT SHA256 | --windows-portable-input STAGING | --mac-dmg-sbom DMG VERSION ARCH APP SHA256 PLIST_SHA256 | --verify-mac-dmg-sbom DMG VERSION ARCH RECEIPT | DIRECTORY VERSION [--include-deb|--windows-nsis|--windows-collect|--macos-dmg|--release-manifests|--windows-provenance|--linux-provenance|--windows-config MANIFEST|--linux-config MANIFEST|--linux-deb-config MANIFEST]"
+                "usage: relai-appimage-feed --shipped-sbom | --linux-collect STAGING VERSION [--include-deb] | --linux-system-git-probe STAGING SHA256 | --linux-desktop-backend ROOT SHA256 | --windows-desktop-backend ROOT SHA256 | --windows-portable-input STAGING | --windows-archives STAGING NODE BUILDER [OPTIONS] | --mac-dmg-sbom DMG VERSION ARCH APP SHA256 PLIST_SHA256 | --verify-mac-dmg-sbom DMG VERSION ARCH RECEIPT | DIRECTORY VERSION [--include-deb|--windows-nsis|--windows-collect|--macos-dmg|--release-manifests|--windows-provenance|--linux-provenance|--windows-config MANIFEST|--linux-config MANIFEST|--linux-deb-config MANIFEST]"
                     .into(),
             );
         }

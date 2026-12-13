@@ -145,7 +145,7 @@ jobs:
         if: github.ref == 'refs/heads/rust-port'
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-        run: npm run electron:dist:windows
+        run: npm run electron:dist:windows -- --verify-windows-archive-owner
       - name: Check the promoted NSIS updater artifacts
         if: github.ref == 'refs/heads/rust-port'
         run: node scripts/verify-updater-artifacts.mjs --platform win32 --dir dist

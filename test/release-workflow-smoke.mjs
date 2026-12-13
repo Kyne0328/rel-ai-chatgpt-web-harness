@@ -309,8 +309,12 @@ function verifyPackageContracts() {
   assert.equal(electronPackage.build.nsis.publish, null, 'only Rust may create the Windows updater feed');
   assert.notEqual(electronPackage.build.nsis.differentialPackage, false, 'NSIS still produces the sibling differential map');
   const windowsPackaging = packageSource.slice(packageSource.indexOf('async function packageWindowsRelease('), packageSource.indexOf('async function packageLinuxRelease('));
-  assert.match(windowsPackaging, /runNodeAsync\('NSIS artifact packaging'[\s\S]*runExecutable\('Rust Windows updater feed', 'cargo'[\s\S]*'--locked', '--offline'[\s\S]*'relai-appimage-feed'[\s\S]*nsisOutput, version, '--windows-nsis'[\s\S]*runExecutable\('Rust Windows private artifact collection', 'cargo'[\s\S]*'--locked', '--offline'[\s\S]*'relai-appimage-feed'[\s\S]*fs\.realpathSync\(stagingRoot\), version, '--windows-collect'[\s\S]*await verifyWindowsFeedConsumer\(\{\s*directory: stagingRoot,[\s\S]*removeDirectory\(targetRoot\)[\s\S]*await promoteReleaseOutput\(/,
+  assert.match(windowsPackaging, /runExecutable\('Rust Windows archive builds', archiveOwner,[\s\S]*'--windows-archives', stagingRoot, process\.execPath, electronBuilder, \.\.\.builderArgs[\s\S]*runExecutable\('Rust Windows updater feed', 'cargo'[\s\S]*'--locked', '--offline'[\s\S]*'relai-appimage-feed'[\s\S]*nsisOutput, version, '--windows-nsis'[\s\S]*runExecutable\('Rust Windows private artifact collection', 'cargo'[\s\S]*'--locked', '--offline'[\s\S]*'relai-appimage-feed'[\s\S]*fs\.realpathSync\(stagingRoot\), version, '--windows-collect'[\s\S]*await verifyWindowsFeedConsumer\(\{\s*directory: stagingRoot,[\s\S]*removeDirectory\(targetRoot\)[\s\S]*await promoteReleaseOutput\(/,
     'the ordinary Windows release must generate and verify latest.yml on the final setup and map before promotion');
+  assert.match(windowsPackaging, /await verifyWindowsFeedConsumer\([\s\S]*if \(options\.verifyWindowsArchives\)[\s\S]*'--verify-windows-archive-owner', archiveOwner[\s\S]*removeDirectory\(targetRoot\)/,
+    'the explicit Stock verifier must exercise the same private archive binary before cleanup');
+  assert.doesNotMatch(windowsPackaging, /Promise\.all\(|runNodeAsync\(|'nsis',|'portable',/,
+    'no Windows JavaScript archive builder fallback');
   assert.doesNotMatch(windowsPackaging, /\bcollectArtifactFiles\(/, 'no Windows JS collection fallback');
   assert.equal(electronPackage.build.nsis.installerIcon, 'build/installer-icon.ico');
   assert.equal(electronPackage.build.nsis.include, 'build/installer.nsh');
@@ -442,8 +446,9 @@ function verifyWorkflowContracts() {
   assert.match(windowsCi, /needs:\s+test/, 'Windows packaging must wait for the shared CI gate');
   assert.doesNotMatch(windowsCi, /npm run test:all/, 'Windows packaging must not rerun the cross-platform source suite');
   assert.ok(windowsPackageIndex >= 0, 'normal Windows CI must keep packaging after its platform checks');
-  assert.match(windowsCi, /if: github\.ref == 'refs\/heads\/rust-port'[\s\S]*npm run electron:dist:windows[\s\S]*node scripts\/verify-updater-artifacts\.mjs --platform win32 --dir dist[\s\S]*Resolve current unpacked application/,
+  assert.match(windowsCi, /if: github\.ref == 'refs\/heads\/rust-port'[\s\S]*npm run electron:dist:windows -- --verify-windows-archive-owner[\s\S]*node scripts\/verify-updater-artifacts\.mjs --platform win32 --dir dist[\s\S]*Resolve current unpacked application/,
     'the rust-port Windows gate must prove the normal NSIS feed and retain its unpacked checks');
+  assert.doesNotMatch(windowsRelease, /--verify-windows-archive-owner/, 'the disposable fixture belongs only to Stock');
   assert.doesNotMatch(ciWorkflow, /benchmark:mutation-accounting:strict/,
     'CI must not enforce machine-dependent mutation accounting latency on shared runners');
   assert.doesNotMatch(workflow, /benchmark:mutation-accounting:strict/,

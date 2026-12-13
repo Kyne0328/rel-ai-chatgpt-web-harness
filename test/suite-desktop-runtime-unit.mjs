@@ -1416,7 +1416,8 @@ async function case_electron_updater_config_unit() {
   const portableClone = packageScript.indexOf("'--windows-portable-input'");
   assert.ok(!packageScript.includes('fs.cpSync(prepackaged, portablePrepackaged'), 'no Node copy fallback');
   const updaterWrite = packageScript.indexOf('stageWindowsUpdaterConfig({ appDirectory: prepackaged');
-  const artifactBuild = packageScript.indexOf("runNodeAsync('NSIS artifact packaging'");
+  const artifactBuild = packageScript.indexOf("'--windows-archives'");
+  assert.ok(!packageScript.includes('runNodeAsync('), 'no JS Windows archive coordinator');
   assert.ok(unpacked >= 0 && unpacked < portableClone,
     'the ordinary unpacked Windows build must use the same Rust producer');
   assert.ok(portableClone >= 0 && updaterWrite > portableClone,

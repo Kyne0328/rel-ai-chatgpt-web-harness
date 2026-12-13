@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { assertSafeControllerOperation } from './active-controller-guard.mjs';
 import { electronPlatformSpec, normalizeElectronArch, normalizeElectronPlatform } from './electron-platform.mjs';
@@ -31,6 +31,9 @@ if (!['unpacked', 'release'].includes(mode)) {
 }
 
 const platform = normalizeElectronPlatform(options.platform || 'win32');
+if (options.verifyWindowsArchives && (mode !== 'release' || platform !== 'win32' || options.builderArgs.length)) {
+  throw new Error('--verify-windows-archive-owner requires the ordinary Windows release with no builder overrides.');
+}
 if (options.appImageOnly && (mode !== 'release' || platform !== 'linux' || options.builderArgs.length)) {
   throw new Error('--appimage-only requires Linux release mode with no builder overrides.');
 }
@@ -147,7 +150,6 @@ async function packageWindowsRelease(electronBuilder, builderArgs, spec) {
   const targetRoot = path.join(stagingRoot, '.artifact-targets');
   const portablePrepackaged = path.join(targetRoot, 'portable-win-unpacked');
   const nsisOutput = path.join(targetRoot, 'nsis-output');
-  const portableOutput = path.join(targetRoot, 'portable-output');
   let completed = false;
   try {
     const stagingStartedAt = Date.now();
@@ -186,22 +188,11 @@ async function packageWindowsRelease(electronBuilder, builderArgs, spec) {
       REL_AI_TARGET_PLATFORM: spec.platform,
       ELECTRON_BUILDER_COMPRESSION_LEVEL: RELEASE_ARCHIVE_COMPRESSION_LEVEL
     };
-    await Promise.all([
-      runNodeAsync('NSIS artifact packaging', electronBuilder, [
-        spec.builderFlag, 'nsis',
-        '--prepackaged', prepackaged,
-        `--config.directories.output=${nsisOutput}`,
-        '--publish', 'never',
-        ...builderArgs
-      ], { cwd: electronRoot, env: artifactEnvironment }),
-      runNodeAsync('portable artifact packaging', electronBuilder, [
-        spec.builderFlag, 'portable',
-        '--prepackaged', portablePrepackaged,
-        `--config.directories.output=${portableOutput}`,
-        '--publish', 'never',
-        ...builderArgs
-      ], { cwd: electronRoot, env: artifactEnvironment })
-    ]);
+    const archiveOwner = path.join(targetRoot, 'feed-target', 'release', 'relai-appimage-feed.exe');
+    const archiveBytes = options.verifyWindowsArchives ? fs.readFileSync(archiveOwner) : null;
+    runExecutable('Rust Windows archive builds', archiveOwner, [
+      '--windows-archives', stagingRoot, process.execPath, electronBuilder, ...builderArgs
+    ], { cwd: electronRoot, env: artifactEnvironment });
     console.log(`[electron-package] NSIS and portable artifacts completed in parallel in ${formatDuration(Date.now() - artifactStartedAt)}.`);
 
     const version = readVersion();
@@ -225,6 +216,11 @@ async function packageWindowsRelease(electronBuilder, builderArgs, spec) {
     await verifyWindowsFeedConsumer({
       directory: stagingRoot, resources: path.join(prepackaged, 'resources'), version, manifest: electronManifest
     });
+    if (options.verifyWindowsArchives) {
+      if (!archiveBytes.equals(fs.readFileSync(archiveOwner))) throw new Error('Private Windows archive binary changed.');
+      runNode('Windows archive owner verification', path.join(root, 'test', 'electron-platform-unit.mjs'),
+        ['--verify-windows-archive-owner', archiveOwner]);
+    }
     removeDirectory(targetRoot);
 
     const promoted = await promoteReleaseOutput({
@@ -597,16 +593,18 @@ function parseArgs(argv) {
   let mode = '';
   let platform = '';
   let appImageOnly = false;
+  let verifyWindowsArchives = false;
   const builderArgs = [];
   for (let index = 0; index < argv.length; index += 1) {
     const value = argv[index];
     if (value === '--mode') mode = String(argv[++index] || '');
     else if (value === '--platform') platform = String(argv[++index] || '');
     else if (value === '--appimage-only') appImageOnly = true;
+    else if (value === '--verify-windows-archive-owner') verifyWindowsArchives = true;
     else if (value === '--') builderArgs.push(...argv.slice(index + 1));
     else builderArgs.push(value);
   }
-  return { mode, platform, appImageOnly, builderArgs };
+  return { mode, platform, appImageOnly, verifyWindowsArchives, builderArgs };
 }
 
 function assertSafeBuilderArgs(args) {
@@ -783,29 +781,6 @@ function runExecutable(label, executable, args = [], options = {}) {
   if (result.error) throw new Error(`${label} could not start: ${result.error.message}`, { cause: result.error });
   if (result.signal) throw new Error(`${label} was terminated by ${result.signal}.`);
   if (result.status !== 0) throw new Error(`${label} failed with exit code ${result.status || 1}.`);
-}
-
-function runNodeAsync(label, script, args = [], options = {}) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [script, ...args], {
-      cwd: options.cwd || root,
-      env: options.env || process.env,
-      stdio: 'inherit',
-      windowsHide: true
-    });
-    child.once('error', error => reject(new Error(`${label} could not start: ${error.message}`, { cause: error })));
-    child.once('exit', (code, signal) => {
-      if (signal) {
-        reject(new Error(`${label} was terminated by ${signal}.`));
-        return;
-      }
-      if (code !== 0) {
-        reject(new Error(`${label} failed with exit code ${code || 1}.`));
-        return;
-      }
-      resolve();
-    });
-  });
 }
 
 function finishStaging(stagingRoot, completed) {
