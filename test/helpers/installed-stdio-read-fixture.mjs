@@ -28,14 +28,28 @@ export async function withInstalledReadFixture({install, root, helperSha, stage2
   function open() {
     const child = spawn(entry, [], {cwd:home, env, stdio:['pipe','pipe','pipe']});
     child.stdin.on('error', () => {});
-    const closed = new Promise(resolve => { child.once('error', () => resolve(-1)); child.once('close', resolve); });
-    const timer = setTimeout(() => child.kill('SIGKILL'), 45000);
+    const origin = peers.length === 0 ? 'primary' : 'peer';
+    let childError = false, timedOut = false, shutdownUnconfirmed = false;
+    // Even a spawn error must be joined through close before removing HOME.
+    child.once('error', () => { childError = true; });
+    const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, 45000);
+    const closed = new Promise(resolve => child.once('close', code => {
+      clearTimeout(timer);
+      resolve(code);
+    }));
     peers.push(async () => {
-      child.stdin.end();
-      try { assert.equal(await closed, 0, 'installed stdio did not exit cleanly'); } finally { clearTimeout(timer); }
+      try { child.stdin.end(); } catch { childError = true; }
+      const code = await closed;
+      const kind = timedOut ? 'timeout' : childError ? 'child-error'
+        : code === null ? 'signal' : shutdownUnconfirmed ? 'shutdown-unconfirmed' : 'exit';
+      const message = 'installed stdio did not exit cleanly: ' + origin + '/' + kind;
+      assert.equal(code, 0, message);
+      assert(!childError && !timedOut, message);
     });
     const launches = [], stage2Frames = [];
     readline.createInterface({input:child.stderr}).on('line', line => {
+      // Never include child stderr, debug metadata, or profile paths in errors.
+      if (line === '[rel-ai-mcp] Shutdown cleanup could not be confirmed.') shutdownUnconfirmed = true;
       if (stage2Artifact && line.startsWith('REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH=')) stage2Frames.push(line);
       const launch = /^\s*file: '([^']+)',?$/u.exec(line);
       if (launch) launches.push(observeCheckpointGit && ['git','/usr/bin/git','/bin/git'].includes(launch[1])
@@ -69,12 +83,21 @@ export async function withInstalledReadFixture({install, root, helperSha, stage2
     };
     return {call, launches, stage2Frames, stage2Correlations};
   }
+  const failures = [];
+  let result;
   try {
     for (const dir of [project, state]) fs.mkdirSync(dir, {mode:0o700});
     fs.writeFileSync(config, JSON.stringify({version:7, stateDir:state, telemetry:{diagnosticsEnabled:false,
       usageReportingEnabled:false, endpoint:''}, workspaces:{[workspace]:{path:project, commands:{}, testCommands:{}}}}), {mode:0o600});
-    return await run({workspace, project, open, canonicalSelected:Boolean(stage2Artifact)});
-  } finally {
-    try { await Promise.all(peers.map(close => close())); } finally { fs.rmSync(home, {recursive:true, force:true}); }
+    result = await run({workspace, project, open, canonicalSelected:Boolean(stage2Artifact)});
+  } catch (error) { failures.push(error); }
+  // Both principals still receive EOF together. A failed drain must neither
+  // remove the shared profile out from under a peer nor hide a test failure.
+  for (const end of await Promise.allSettled(peers.map(close => close()))) {
+    if (end.status === 'rejected') failures.push(end.reason);
   }
+  try { fs.rmSync(home, {recursive:true, force:true}); } catch (error) { failures.push(error); }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) throw new AggregateError(failures, 'Installed stdio fixture failures');
+  return result;
 }
