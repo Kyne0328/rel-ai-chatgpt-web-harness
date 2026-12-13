@@ -5,6 +5,7 @@ import base64
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import ctypes
+from datetime import datetime, timedelta, timezone
 import errno
 import hashlib
 from http.client import HTTPConnection
@@ -264,7 +265,7 @@ def withheld_deb_owner(node_pid, owner):
 
 
 def require_withheld_reply(reply, kind):
-    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "process-list", "process-read", "history", "diagnostics", "goal-status", "result", "checks", "status", "http"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "tidy-plan", "process-list", "process-read", "history", "diagnostics", "goal-status", "result", "checks", "status", "http"), "Unknown withheld proof shape.")
     if kind == "resource":
         require("result" not in reply and reply.get("error", {}).get("message") == NATIVE_UNAVAILABLE,
                 "Withheld artifact redemption did not fail at the canonical owner.")
@@ -297,6 +298,9 @@ def require_withheld_reply(reply, kind):
                                                   "manifestContents", "skills", "projectInstructions"))
                 and "read-proof." not in json.dumps(reply),
                 "Withheld Snapshot returned project data.")
+    if kind == "tidy-plan":
+        require(not any(key in value for key in ("planId", "candidates", "skipped", "candidateCount", "expiresAt"))
+                and "tidy-owned.txt" not in json.dumps(reply), "Withheld Tidy Plan returned a result.")
     if kind == "diff":
         require(not any(key in value for key in ("diff", "diffJson", "reviewedFiles", "reviewHash",
                                                   "statusEntries", "sensitiveReview"))
@@ -420,6 +424,7 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_RESULT_DISPATCH=": ("relai_work:result", 2),
     b"RELAI_DEB_STATUS_DISPATCH=": ("relai_work:status", 14),
     b"RELAI_DEB_GOAL_STATUS_DISPATCH=": ("relai_work:goal_status", 2),
+    b"RELAI_DEB_TIDY_PLAN_DISPATCH=": ("relai_changes:tidy_plan", 2),
 }
 # Register every additional successful request at its fixed position. A
 # missing action, extra dispatch or reused process must fail the entire proof.
@@ -441,6 +446,8 @@ ADDITIONAL_ACTION_PROBES = {
     131: "relai_changes:diff",
     132: "relai_changes:diff",
     133: "relai_changes:diff",
+    160: "relai_changes:tidy_plan",
+    161: "relai_changes:tidy_plan",
     70: "relai_process:list",
     71: "relai_process:list",
     74: "relai_process:read",
@@ -508,6 +515,7 @@ def verify_read_dispatches(observations, frames, *, withheld):
                 or (number in (60, 61) and binding == "relai_changes:replay")
                 or (number in (64, 66) and binding == "relai_changes:checkpoint")
                 or (number in (130, 131, 132, 133) and binding == "relai_changes:diff")
+                or (number in (160, 161) and binding == "relai_changes:tidy_plan")
                 or (70 <= number < 74 and binding == "relai_process:list")
                 or (74 <= number < 80 and binding == "relai_process:read")
                 or (number in (80, 81, 82) and binding == "relai_work:history")
@@ -520,7 +528,7 @@ def verify_read_dispatches(observations, frames, *, withheld):
     # The two real issuances precede rollback/owner-loss and immutable Replay.
     # Public Status supplies #100's producer, checks owner loss and its
     # restoration (#17/#140), then precedes the projectless first Read.
-    first = [13, 26, 27, 100, 14, 15, 16, 64, 66, 130, 131, 132, 133, 17, 140, 23, 31, 32]
+    first = [13, 26, 27, 100, 14, 15, 16, 64, 66, 130, 131, 132, 133, 160, 161, 17, 140, 23, 31, 32]
     scheduled = [n for n in first if n in probes or n in actions] + sorted(set(actions) - set(first))
     require([row[0] for row in observations] == scheduled
             and isinstance(frames, list) and len(frames) == len(scheduled)
@@ -1050,6 +1058,72 @@ def review_inventory(bucket):
     return records
 
 
+def tidy_inventory(state):
+    records = review_inventory(state / "workspace-tidy" / PROJECT_ALIAS)
+    log = state / "operation-journal" / (PROJECT_ALIAS + ".jsonl")
+    rows = [json.loads(line) for line in log.read_bytes().splitlines()] if log.exists() else []
+    return records, [entry for entry in rows if entry.get("type") == "workspace_tidy_plan"]
+
+
+def prove_selected_deb_tidy_plan(call, tool, project, work, state):
+    mode, operation = "session_untracked", "workspaceTidyPlan"
+    explicit = tool("relai_changes", {"work_id": work, "action": "tidy_plan", "mode": mode})
+    inferred = {"name": "relai_changes", "arguments": {"work_id": work, "maxCandidates": 1.9}}
+    ambient, target = project / "tidy-ambient.txt", project / "tidy-owned.txt"
+    content = "Synthetic Tidy Plan test file.\n"
+    with ambient.open("xb") as stream:
+        stream.write(b"Ambient file.\n")
+    require(not os.path.lexists(target), "A Tidy Plan fixture file already exists.")
+    initial = tidy_inventory(state)
+    call(168, "tools/call", explicit, admitted=False)
+    require(tidy_inventory(state) == initial, "Unauthenticated Tidy Plan wrote state.")
+
+    def issue(number, params, expected):
+        plans, entries = tidy_inventory(state)
+        start = int(time.time() * 1000)
+        data = call(number, "tools/call", params, canonical=True)["structuredContent"]
+        identifier = data.get("planId", "")
+        require(data.get("ok") is True and data.get("operation") == operation and data.get("workspace") == PROJECT_ALIAS
+                and re.fullmatch(r"tidy_[a-z0-9]+_[a-f0-9]{12}", identifier) and data.get("ttlSeconds") == 900
+                and data.get("candidateCount") == len(expected) and data.get("skippedCount") == 0
+                and data.get("candidates", []) == expected and not data.get("skipped")
+                and not any(k in data for k in ("root", "taskId", "planJson", "tidyProbe", "changedFiles")),
+                "Installed Tidy Plan did not preserve the public, exclusive candidate list.")
+        after, rows = tidy_inventory(state)
+        name = identifier + ".json"
+        require(name not in plans and name in after and after == {**plans, name: after[name]}
+                and len(rows) == len(entries) + 1 and rows[:-1] == entries,
+                "One installed Tidy Plan did not create exactly one new private file and journal entry.")
+        plan = json.loads((state / "workspace-tidy" / PROJECT_ALIAS / name).read_bytes())
+        created = datetime.fromisoformat(plan["createdAt"])
+        expires = datetime.fromisoformat(data["expiresAt"])
+        require(start <= round(created.timestamp() * 1000) <= int(time.time() * 1000)
+                and expires - created == timedelta(minutes=15) and plan == {
+                    "id": identifier, "workspace": PROJECT_ALIAS, "root": str(project), "taskId": work, "mode": mode,
+                    "createdAt": plan["createdAt"], "expiresAt": data["expiresAt"], "candidates": expected, "skipped": [],
+                } and rows[-1] == {
+                    "id": identifier, "ts": rows[-1]["ts"], "workspace": PROJECT_ALIAS, "root": str(project),
+                    "type": "workspace_tidy_plan", "ok": True, "paths": [],
+                    "results": [{"operation": operation, "mode": mode, "candidateCount": len(expected)}],
+                }, "Installed Tidy Plan persisted the wrong scope, expiry or operation.")
+
+    issue(160, explicit, [])
+    # A single disposable edit is made by the real Work owner. Never ask for
+    # tidy_run, delete a file, or inject a task-integrity/journal row.
+    call(162, "tools/call", tool("relai_edit", {
+        "work_id": work, "path": target.name, "content": content, "runChecks": False,
+    }))
+    pin = target.lstat()
+    require(stat.S_ISREG(pin.st_mode) and target.read_bytes() == content.encode(), "Work did not own an exact edit.")
+    modified = datetime.fromtimestamp(pin.st_mtime_ns // 1_000_000_000, timezone.utc).replace(
+        microsecond=pin.st_mtime_ns % 1_000_000_000 // 1_000_000 * 1000).isoformat(timespec="milliseconds")
+    issue(161, inferred, [{"path": target.name, "action": "tidy_untracked_file", "status": "untracked",
+                           "owner": "session", "reason": "untracked file owned by the current workspace session",
+                           "sha256": digest(target), "sizeBytes": pin.st_size, "modifiedAt": modified.replace("+00:00", "Z")}])
+    require(target.read_bytes() == content.encode() and ambient.read_bytes() == b"Ambient file.\n",
+            "Tidy Plan changed a workspace file.")
+
+
 def issue_deb_review(call, tool, project, work, bucket):
     # A genuine public checkpoint of one disposable tracked file. The working
     # tree is then changed and our temporary Git metadata parked outside the
@@ -1153,6 +1227,8 @@ def issue_deb_review(call, tool, project, work, bucket):
         finally:
             sensitive.unlink()
         require(review_inventory(bucket) == now, "Live Diff changed the saved review shelf.")
+        prove_selected_deb_tidy_plan(call, tool, project, work, bucket.parent.parent)
+        require(review_inventory(bucket) == now, "Tidy Plan changed the saved review shelf.")
         repository.rename(Path(temporary) / "metadata")
     return issued, file, current
 
@@ -1440,6 +1516,10 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
                 "action": "replay", "checkpointId": review[0]["checkpointId"],
             }), refusal="replay")
             call(139, "tools/call", tool("relai_changes", {"path": review[1].name}), refusal="diff")
+            saved_tidy = tidy_inventory(state)
+            call(169, "tools/call", {"name": "relai_changes", "arguments": {"work_id": work, "maxCandidates": 1.9}},
+                 refusal="tidy-plan")
+            require(tidy_inventory(state) == saved_tidy, "Withheld Tidy Plan changed its shelf or journal.")
             call(67, "tools/call", tool("relai_changes", {
                 "action": "checkpoint", "path": review[1].name, "scope": "workspace",
             }), refusal="checkpoint")
@@ -1462,6 +1542,8 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
         require(digest(source) == source_sha and (project / "read-proof.bin").read_bytes() == artifact,
                 "The withheld Read proof changed its input files.")
         print("RELAI_INSTALLED_DEB_EXEC_OWNER_LOSS=same-app authenticated exec-denied non-retryable", flush=True)
+        print("RELAI_INSTALLED_DEB_TIDY_PLAN_OWNER_LOSS=same-app authenticated implicit-denied unchanged-shelf-journal",
+              flush=True)
         print("RELAI_INSTALLED_DEB_DIFF_OWNER_LOSS=same-app authenticated implicit-denied", flush=True)
         print("RELAI_INSTALLED_DEB_CHECKPOINT_OWNER_LOSS=same-app authenticated denied unchanged-shelf", flush=True)
         print("RELAI_INSTALLED_DEB_OWNER_LOSS=same-app authenticated read compose artifact-denied restored "

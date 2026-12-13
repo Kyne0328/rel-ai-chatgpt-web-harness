@@ -139,6 +139,10 @@ pub struct InstalledPreparedScope {
 pub trait EffectChannel {
     fn started(&mut self) -> Result<(), &'static str>;
     #[cfg(target_os = "linux")]
+    fn tidy_probe(&mut self, _probe: Value) -> ActionResult {
+        Err("TIDY_PLAN_UNAVAILABLE")
+    }
+    #[cfg(target_os = "linux")]
     fn diff_probe(&mut self, _probe: Value) -> ActionResult {
         Err("REVIEW_DIFF_UNAVAILABLE")
     }
@@ -217,6 +221,8 @@ struct HostChannel<'a, R, W> {
     diff: bool,
     #[cfg(target_os = "linux")]
     work_status: bool,
+    #[cfg(target_os = "linux")]
+    tidy_plan: bool,
     output: &'a mut W,
     request_id: &'a str,
     search: bool,
@@ -270,6 +276,50 @@ impl<R: BufRead, W: Write> EffectChannel for HostChannel<'_, R, W> {
         }
         self.started = true;
         Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn tidy_probe(&mut self, probe: Value) -> ActionResult {
+        use std::io::Read;
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Facts {
+            version: u8,
+            request_id: String,
+            sequence: usize,
+            tidy_facts: Value,
+        }
+        const FAIL: &str = "TIDY_PLAN_UNAVAILABLE";
+        const LIMIT: usize = 8 * 1024 * 1024;
+        let expected = ["inventory", "labels", "journal"].get(self.sequence).copied().ok_or(FAIL)?;
+        if !self.started || !self.tidy_plan || probe.get("step").and_then(Value::as_str) != Some(expected) {
+            return Err(FAIL);
+        }
+        // A failed turn must never be re-issued, especially after publication.
+        self.tidy_plan = false;
+        self.sequence += 1;
+        let out = json!({"version":VERSION,"requestId":self.request_id,
+            "sequence":self.sequence,"tidyProbe":probe});
+        if !crate::frames::write_stdio_reply(self.output,&out,true).map_err(|_|FAIL)? {
+            return Err(FAIL);
+        }
+        let mut bytes = Vec::new();
+        Read::take(&mut *self.input, LIMIT as u64 + 1)
+            .read_until(b'\n', &mut bytes).map_err(|_| FAIL)?;
+        if bytes.len() > LIMIT || bytes.pop() != Some(b'\n') || bytes.contains(&b'\r') {
+            return Err(FAIL);
+        }
+        let facts: Facts = serde_json::from_slice(&bytes).map_err(|_| FAIL)?;
+        if facts.version != VERSION || facts.request_id != self.request_id || facts.sequence != self.sequence {
+            return Err(FAIL);
+        }
+        let last = expected == "journal"
+            || expected == "inventory" && facts.tidy_facts.get("hasTaskIntegrity") == Some(&Value::Bool(false));
+        if last && !self.input.fill_buf().map_err(|_| FAIL)?.is_empty() {
+            return Err(FAIL);
+        }
+        self.tidy_plan = !last;
+        Ok(facts.tidy_facts)
     }
 
     #[cfg(target_os = "linux")]
@@ -640,6 +690,10 @@ fn observed_read(
         } if arguments.get("action").and_then(Value::as_str) == Some("diff") =>
             ("tools/call", "relai_changes:diff"),
         InstalledRequest::Call {
+            tool: InstalledTool::Changes, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("tidy_plan") =>
+            ("tools/call", "relai_changes:tidy_plan"),
+        InstalledRequest::Call {
             tool: InstalledTool::Changes,
             ..
         } => ("tools/call", "relai_changes:replay"),
@@ -809,6 +863,10 @@ fn serve_frame(
     let checkpoint = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Changes, arguments, ..
     } if arguments.get("action").and_then(Value::as_str) == Some("checkpoint"));
+    #[cfg(target_os = "linux")]
+    let tidy_plan = matches!(&frame.request, InstalledRequest::Call {
+        tool: InstalledTool::Changes, arguments, ..
+    } if arguments.get("action").and_then(Value::as_str) == Some("tidy_plan"));
     let snapshot = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Snapshot, ..
     });
@@ -913,6 +971,8 @@ fn serve_frame(
         diff,
         #[cfg(target_os = "linux")]
         work_status,
+        #[cfg(target_os = "linux")]
+        tidy_plan,
         output,
         request_id: &frame.request_id,
         search,
@@ -1241,6 +1301,56 @@ mod tests {
                 assert_eq!(rows[1]["value"]["errorCode"], "WORK_LOST");
             } else {
                 assert_eq!(rows[1]["errorCode"], "NATIVE_ACTION_UNAVAILABLE");
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn tidy_plan_requires_exact_work_turn_and_one_final_journal_ack() {
+        let id = "208cb257-3619-40ef-8a33-506ffd421746";
+        let response = |seq| format!("{}\n",json!({"version":VERSION,"requestId":id,"sequence":seq,"tidyFacts":{}}));
+        let good = format!("{}{}{}",response(1),response(2),response(3));
+        for (action, data, expected) in [
+            ("tidy_plan", good.clone(), true),
+            ("tidy_run", good.clone(), false),
+            ("diff", good.clone(), false),
+            ("checkpoint", good.clone(), false),
+            ("tidy_plan", good.replace(id,"other"), false),
+            ("tidy_plan", good.replace("tidyFacts","diffFacts"), false),
+            ("tidy_plan", format!("{}{}",response(1),response(1)), false),
+            ("tidy_plan", good.trim_end().to_owned(), false),
+            ("tidy_plan", format!("{good}{}",response(3)), false),
+        ] {
+            let mut frame=request();
+            frame["traceDispatch"]=json!(true);
+            frame["request"]=json!({"method":"tools/call","tool":"relai_changes",
+                "arguments":{"workspace":"p","work_id":"w","action":action}});
+            let go=json!({"version":VERSION,"requestId":id,"runAdmitted":true});
+            let mut out=Vec::new();
+            serve_installed_action(&mut Cursor::new(format!("{frame}\n{go}\n{data}")),
+                &mut out,InstalledTransport::AuthenticatedHttp,|_,_,_|InstalledAction::Ready(InstalledPreparedAction{
+                    scope:InstalledPreparedScope{workspace_alias:"p".into(),work_id:Some("w".into()),
+                        work_phase:WorkPhase::Active,clear_revision:Some(1)},
+                    execute:Box::new(|_,channel|{
+                        assert!(channel.tidy_probe(json!({"step":"inventory"})).is_err());
+                        channel.started()?;
+                        assert!(channel.tidy_probe(json!({"step":"journal"})).is_err());
+                        channel.tidy_probe(json!({"step":"inventory"}))?;
+                        channel.tidy_probe(json!({"step":"labels"}))?;
+                        channel.tidy_probe(json!({"step":"journal"}))?;
+                        assert!(channel.tidy_probe(json!({"step":"journal"})).is_err());
+                        Ok(json!({"ok":true}))
+                    }),
+                })).unwrap();
+            let frames=out.split(|b|*b==b'\n').filter(|line|!line.is_empty())
+                .map(|line|serde_json::from_slice::<Value>(line).unwrap()).collect::<Vec<_>>();
+            assert_eq!(frames.last().unwrap()["ok"],expected);
+            let receipts=frames.iter().filter_map(|f|f.get("dispatchReceipt")).collect::<Vec<_>>();
+            assert_eq!(receipts.len(),usize::from(expected));
+            if expected {
+                assert_eq!(receipts[0]["routedBinding"],"relai_changes:tidy_plan");
+                assert_eq!(frames.iter().filter(|f| f.get("tidyProbe").is_some()).count(),3);
             }
         }
     }

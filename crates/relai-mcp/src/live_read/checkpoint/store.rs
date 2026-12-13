@@ -1,4 +1,4 @@
-//! Publish a v1 review under the held private profile. Nothing ever replaces
+//! Publish reviews and tidy plans under the held profile. Nothing ever replaces
 //! an existing entry. A lost acknowledgement never unlinks the published file.
 use super::{Record, UNAVAILABLE};
 use relai_config_domain::storage::{check_directory_owner, existing, owned_directory_at, owner};
@@ -6,7 +6,7 @@ use relai_read_action::with_review_checkpoint;
 use std::{
     ffi::{CStr, CString},
     fs::File,
-    io::{self, Write},
+    io::{self, Read, Write},
     os::{
         fd::{AsRawFd, FromRawFd},
         unix::fs::MetadataExt,
@@ -37,7 +37,7 @@ fn mount_id(file: &File) -> Result<u64, Failure> {
 fn child(parent: &File, name: &CStr, create: bool) -> Result<File, Failure> {
     private(parent)?;
     if create {
-        // SAFETY: the two names are fixed ASCII or an owner-derived hex digest.
+        // SAFETY: fixed ASCII or an owner-derived, component-safe key.
         let made = unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o700) };
         if made != 0 && io::Error::last_os_error().kind() != io::ErrorKind::AlreadyExists {
             return Err(UNAVAILABLE);
@@ -56,14 +56,62 @@ pub(super) fn publish(
     profile: &File,
     record: &Record,
     published: &mut bool,
+    check: impl FnMut() -> Result<(), Failure>,
+) -> Result<(), Failure> {
+    publish_under(
+        profile,
+        c"review-checkpoints",
+        record,
+        published,
+        check,
+        None,
+    )
+}
+
+pub(super) fn publish_tidy(
+    profile: &File,
+    record: &Record,
+    published: &mut bool,
+    check: impl FnMut() -> Result<(), Failure>,
+    mut journal: impl FnMut() -> Result<(), Failure>,
+) -> Result<(), Failure> {
+    if matches!(record.key.as_str(), "" | "." | "..")
+        || !record
+            .key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+        || !record.id.starts_with("tidy_")
+        || !record
+            .id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return Err(UNAVAILABLE);
+    }
+    publish_under(
+        profile,
+        c"workspace-tidy",
+        record,
+        published,
+        check,
+        Some(&mut journal),
+    )
+}
+
+fn publish_under(
+    profile: &File,
+    bucket: &CStr,
+    record: &Record,
+    published: &mut bool,
     mut check: impl FnMut() -> Result<(), Failure>,
+    journal: Option<&mut dyn FnMut() -> Result<(), Failure>>,
 ) -> Result<(), Failure> {
     let key = CString::new(record.key.as_bytes()).map_err(|_| UNAVAILABLE)?;
     let leaf = CString::new(format!("{}.json", record.id)).map_err(|_| UNAVAILABLE)?;
-    let shelf = child(profile, c"review-checkpoints", true)?;
+    let shelf = child(profile, bucket, true)?;
     let dir = child(&shelf, &key, true)?;
     let verify = || {
-        let current = child(profile, c"review-checkpoints", false)?;
+        let current = child(profile, bucket, false)?;
         if private(&current)? != private(&shelf)?
             || private(&child(&current, &key, false)?)? != private(&dir)?
         {
@@ -121,6 +169,35 @@ pub(super) fn publish(
     *published = true;
     dir.sync_all().map_err(|_| UNAVAILABLE)?;
     verify()?;
+    if let Some(append) = journal {
+        // The one writer call is allowed only after the exact plan is
+        // visible and durable. Losing its ack must never replay either write.
+        let read_back = || {
+            verify()?;
+            let (file, named) = existing(&dir, &leaf)
+                .map_err(|_| UNAVAILABLE)?
+                .ok_or(UNAVAILABLE)?;
+            if (named.dev(), named.ino()) != (before.dev(), before.ino())
+                || named.mode() & 0o7777 != 0o600
+                || named.len() != before.len()
+            {
+                return Err(UNAVAILABLE);
+            }
+            let mut bytes = Vec::with_capacity(record.bytes.len());
+            file.take(before.len() + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|_| UNAVAILABLE)?;
+            if bytes != record.bytes.as_bytes() {
+                return Err(UNAVAILABLE);
+            }
+            Ok(())
+        };
+        read_back()?;
+        check()?;
+        append()?;
+        read_back()?;
+        return check();
+    }
     let (_, named) = existing(&dir, &leaf)
         .map_err(|_| UNAVAILABLE)?
         .ok_or(UNAVAILABLE)?;

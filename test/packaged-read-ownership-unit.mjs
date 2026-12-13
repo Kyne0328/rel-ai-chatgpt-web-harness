@@ -36,6 +36,78 @@ const removedBridges = ['src/bridge/readCursor.js', 'src/bridge/readSelection.js
 const removedProjection = 'bin/relai-native/read-selection/project.wasm';
 const archivedFiles = [modulePath, ...legacyEffects, ...removedBridges];
 
+// The existing host writer can receive only one fixed metadata operation.
+// Exercise its isolated observation adapter, not a native admission or proof.
+async function checkTidyPlanWriter() {
+  const url = new URL('../src/mcp/installedTidyObservation.js?one-shot-test',import.meta.url).href;
+  const facts = 'data:text/javascript,' + encodeURIComponent([
+    "export const test = {journal:[],observed:0,lost:false,claims:{ownedFiles:['owned.txt'],conflictingFiles:[]}};",
+    "export const readTidyFacts = async () => {test.observed++;return {ownership:{untrackedSession:['owned.txt']},claims:test.claims,hasTaskIntegrity:!test.absent};};",
+    "export function assertTaskWorkspaceRoot() { if(test.moved) throw Object.assign(new Error('moved'),{code:'TASK_WORKSPACE_ROOT_CHANGED'}); return test.absent ? null : true; }",
+    'export const taskCommitOwnership = () => test.claims;',
+    "export const appendOperation = (_config,_project,entry) => { test.journal.push(entry); if(test.lost) throw new Error('lost'); return entry; };",
+    'export const readRecentOperations = () => test.journal;'
+  ].join('\n'));
+  const {test} = await import(facts);
+  const hooks = registerHooks({ resolve(specifier,context,next) {
+    if (context.parentURL === url && ['../bridge/tidy.js','../taskIntegrity.ts','../journal.js'].includes(specifier))
+      return {url:facts,shortCircuit:true};
+    return next(specifier,context);
+  }});
+  const {tidyObservation} = await import(url).finally(() => hooks.deregister());
+  const project = {alias:'p',path:fs.realpathSync(temp)};
+  const file = path.join(project.path,'owned.txt');
+  fs.writeFileSync(file,'untouched',{flag:'wx',mode:0o600});
+  const ask = {workspace:project.alias,root:project.path,workId:'bound'};
+  const journal = {...ask,step:'journal',planId:'tidy_fixture_abcdef123456',candidateCount:1};
+  const refusal = {code:'TIDY_PLAN_UNAVAILABLE',retryable:false};
+  const early = tidyObservation({},project,'bound',() => {});
+  test.moved = true;
+  await assert.rejects(early.observe({...ask,step:'inventory'},new AbortController().signal),
+    {code:'TASK_WORKSPACE_ROOT_CHANGED'});
+  assert.equal(test.observed,0);
+  test.moved = false;
+  test.absent = true;
+  const missing = tidyObservation({},project,'bound',() => {});
+  const missingSignal = new AbortController().signal;
+  assert.equal((await missing.observe({...ask,step:'inventory'},missingSignal)).hasTaskIntegrity,false);
+  assert.equal(missing.finishedTidy,true);
+  await assert.rejects(missing.observe(journal,missingSignal),refusal);
+  assert.deepEqual(test.journal,[]);
+  test.absent = false;
+  for (const scenario of ['ok','lost','mismatch','stale','cancel','moved']) {
+    const turn = tidyObservation({},project,'bound',() => {});
+    const abort = new AbortController(), signal = abort.signal;
+    test.journal.length = 0;
+    test.lost = scenario === 'lost';
+    test.moved = false;
+    test.claims.conflictingFiles = [];
+    await assert.rejects(turn.observe(journal,signal),refusal);
+    await assert.rejects(turn.observe({...ask,workId:'foreign',step:'inventory'},signal),refusal);
+    await turn.observe({...ask,step:'inventory'},signal);
+    await assert.rejects(turn.observe({...ask,step:'labels',indices:[0,0]},signal),refusal);
+    assert.deepEqual(await turn.observe({...ask,step:'labels',indices:[0]},signal),{allowed:[true]});
+    if (scenario === 'stale') test.claims.conflictingFiles = ['owned.txt'];
+    if (scenario === 'moved') test.moved = true;
+    if (scenario === 'cancel') abort.abort();
+    if (scenario === 'mismatch') {
+      await assert.rejects(turn.observe({...journal,candidateCount:2},signal),refusal);
+      await assert.rejects(turn.observe({...journal,paths:['other']},signal),refusal);
+    } else if (scenario === 'ok') {
+      assert.deepEqual(await turn.observe(journal,signal),{planId:journal.planId,candidateCount:1});
+    } else {
+      await assert.rejects(turn.observe(journal,signal),scenario === 'cancel' ? {name:'AbortError'}
+        : scenario === 'moved' ? {code:'TASK_WORKSPACE_ROOT_CHANGED'} : scenario === 'lost' ? /lost/ : refusal);
+    }
+    if (scenario !== 'mismatch') await assert.rejects(turn.observe(journal,signal));
+    assert.equal(turn.finishedTidy,scenario === 'ok');
+    assert.deepEqual(test.journal,['ok','lost'].includes(scenario)
+      ? [{id:journal.planId,type:'workspace_tidy_plan',ok:true,paths:[],
+        results:[{operation:'workspaceTidyPlan',mode:'session_untracked',candidateCount:1}]}] : []);
+    assert.equal(fs.readFileSync(file,'utf8'),'untouched');
+  }
+}
+
 function archive(label) {
   const file = path.join(temp, label + '.tgz');
   createTar({ file, cwd: temp, sync: true, gzip: true }, archivedFiles.map(name => 'package/' + name));
@@ -429,6 +501,7 @@ function probe(source, expected = 0) {
 }
 
 try {
+  await checkTidyPlanWriter();
   // The separate installed CLI fixture imports this private export from its
   // compiled package. Exercise the source entry too: missing request authority
   // must be refused before inspecting a profile or launching a native child.
@@ -892,6 +965,8 @@ try {
   const issuerBytes = fs.readFileSync(issuerPath);
   const publicDiffPath = path.join(stage, 'src/bridge/legacyPublicDiff.js');
   const publicDiffBytes = fs.readFileSync(publicDiffPath);
+  const tidyPath = path.join(stage, 'src/bridge/legacyTidyPlan.js');
+  const tidyBytes = fs.readFileSync(tidyPath);
   assert.throws(() => stagePackagedReplayOwnership({stagingRoot:stage,
     nativeAction:{...receipts.nativeAction,sha256:'0'.repeat(64)}}), /canonical/);
   assert.deepEqual(fs.readFileSync(path.join(stage, replayEffect)), originalReplay);
@@ -905,8 +980,14 @@ try {
   assert.match(publicDiffStub.toString(), /LEGACY_PUBLIC_DIFF_OWNER_REMOVED/);
   assert.doesNotMatch(publicDiffStub.toString(), /import|relaiDiff|review\.js/);
   archivedFiles.push(replayMarker, replayEffect, replayHelper, 'src/reviewCheckpointIssuer.js',
-    'src/bridge/legacyPublicDiff.js');
+    'src/bridge/legacyPublicDiff.js', 'src/bridge/legacyTidyPlan.js');
   verifyPackedReadSidecar(archive('replay-owned'), withReplay);
+  const tidyStub = fs.readFileSync(tidyPath);
+  assert.match(tidyStub.toString(), /LEGACY_TIDY_PLAN_OWNER_REMOVED/);
+  assert.doesNotMatch(tidyStub.toString(), /import|writeJsonAtomic|randomBytes/);
+  fs.writeFileSync(tidyPath, tidyBytes);
+  assert.throws(() => verifyPackedReadSidecar(archive('legacy-tidy-plan'),withReplay), /tripwire|oversized/);
+  fs.writeFileSync(tidyPath, tidyStub);
   fs.writeFileSync(publicDiffPath, publicDiffBytes);
   assert.throws(() => verifyPackedReadSidecar(archive('legacy-public-diff'),withReplay), /tripwire|oversized/);
   fs.writeFileSync(publicDiffPath, publicDiffStub);
@@ -1035,9 +1116,19 @@ try {
         {method:'tools/call',tool:'relai_changes',arguments:args},{}),
         {code:'NATIVE_ACTION_OWNER_UNAVAILABLE'});
     }
+    const {legacyTidyPlan} = await import('./src/bridge/legacyTidyPlan.js');
+    assert.throws(() => legacyTidyPlan(), {code:'LEGACY_TIDY_PLAN_OWNER_REMOVED',retryable:false});
     const {legacyPublicDiff} = await import('./src/bridge/legacyPublicDiff.js');
     assert.throws(() => legacyPublicDiff(), {code:'LEGACY_PUBLIC_DIFF_OWNER_REMOVED',retryable:false});
-    for (const args of [{action:'restore',paths:['x']}, {paths:['x']}, {mode:'review'}, {planId:'x'}])
+    for (const args of [{action:'tidy_plan'}, {mode:'session_untracked'}, {maxCandidates:1.9}, {action:' tidy_plan '}]) {
+      assert.equal(actions.isInstalledRustBinding('relai_changes',args),true);
+      assert.throws(() => actions.invokeInstalledDefaultAction(config,
+        {method:'tools/call',tool:'relai_changes',arguments:args},{}),
+        {code:'NATIVE_ACTION_OWNER_UNAVAILABLE'});
+      await assert.rejects(actions.invokeInstalledRustAction(config,
+        {method:'tools/call',tool:'relai_changes',arguments:args},{}),{code:'NATIVE_ACTION_UNAVAILABLE'});
+    }
+    for (const args of [{action:'restore',paths:['x']}, {paths:['x']}, {action:'tidy_run'}, {planId:'x'}])
       assert.equal(actions.isInstalledRustBinding('relai_changes', args), false);
     const legacy = await import('./src/reviewCheckpoints.js');
     assert.throws(() => legacy.createReviewCheckpoint(), {code:'LEGACY_CHECKPOINT_OWNER_REMOVED',retryable:false});

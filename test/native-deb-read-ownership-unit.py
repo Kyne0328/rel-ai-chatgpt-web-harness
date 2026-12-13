@@ -782,6 +782,16 @@ await assert.rejects(artifact.readArtifactResource(), refused);
             self.assertIn(b"LEGACY_REPLAY_OWNER_REMOVED", file.read_bytes())
             self.assertEqual(entries[file.relative_to(self.stage).as_posix()]["sha256"],
                              hashlib.sha256(file.read_bytes()).hexdigest())
+        tidy = self.stage / "src/bridge/legacyTidyPlan.js"
+        stub = tidy.read_bytes()
+        self.assertIn(b"LEGACY_TIDY_PLAN_OWNER_REMOVED", stub)
+        self.assertNotIn(b"import", stub)
+        self.assertNotIn(b"writeJsonAtomic", stub)
+        self.assertEqual(entries[PACKAGE["TIDY_PLAN"]]["sha256"], hashlib.sha256(stub).hexdigest())
+        tidy.write_bytes((ROOT / PACKAGE["TIDY_PLAN"]).read_bytes())
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
+        tidy.write_bytes(stub)
         public_diff = self.stage / "src/bridge/legacyPublicDiff.js"
         stub = public_diff.read_bytes()
         self.assertIn(b"LEGACY_PUBLIC_DIFF_OWNER_REMOVED", stub)
@@ -1024,6 +1034,7 @@ class DebReadDispatch(unittest.TestCase):
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_changes:replay"], [60, 61])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_changes:checkpoint"], [64, 66])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_changes:diff"], [130, 131, 132, 133])
+        self.assertEqual([key for key, name in self.actions.items() if name == "relai_changes:tidy_plan"], [160, 161])
         patch = mock.patch.dict(SMOKE["verify_read_dispatches"].__globals__, ADDITIONAL_ACTION_PROBES={})
         patch.start()
         self.addCleanup(patch.stop)
@@ -1040,9 +1051,10 @@ class DebReadDispatch(unittest.TestCase):
                         self.actions):
             numbers = [13, *([26] if 26 in actions else []), 27, *([100] if 100 in actions else []), 14, 15, 16,
                        *([64, 66] if 64 in actions else []), *([130, 131, 132, 133] if 130 in actions else []),
+                       *([160, 161] if 160 in actions else []),
                        *([17, 140] if 17 in actions else []),
                        23, *([31] if 31 in actions else []), 32,
-                       *sorted(set(actions) - {26, 64, 66, 17, 31, 100, 140, 130, 131, 132, 133})]
+                       *sorted(set(actions) - {26, 64, 66, 17, 31, 100, 140, 130, 131, 132, 133, 160, 161})]
             rows = [(number, "resources/read" if number == 16 else "tools/call", 2147483647 - number)
                     for number in numbers]
             lines = []
@@ -1058,6 +1070,8 @@ class DebReadDispatch(unittest.TestCase):
                     label = "CHECKPOINT"
                 if actions.get(number) == "relai_changes:diff":
                     label = "DIFF"
+                if actions.get(number) == "relai_changes:tidy_plan":
+                    label = "TIDY_PLAN"
                 if actions.get(number) == "relai_work:history":
                     label = "HISTORY"
                 if actions.get(number) == "relai_work:goal_status":

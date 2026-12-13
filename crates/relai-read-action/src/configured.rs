@@ -221,6 +221,28 @@ impl ConfiguredReadRoot {
     }
 
 
+    /// Only candidate metadata leaves the descriptor owner. The untracked
+    /// labels are Git observations, not a new filesystem grant; both the
+    /// active task's ownership and the path policy must have been checked.
+    pub fn tidy_candidate(
+        &self,
+        profile: &File,
+        private_paths: &[PathBuf],
+        label: &str,
+    ) -> Result<(String, u64, u64), &'static str> {
+        const REFUSE: &str = "file unavailable";
+        self.verify(profile)?;
+        let protected = direct::protected_paths(&self.profile, private_paths)?;
+        if !crate::ordinary_navigation_label(label)
+            || direct::blocked(&self.primary.physical.join(label), &protected)
+        {
+            return Err(REFUSE);
+        }
+        let result = linux::tidy_candidate(&self.primary.dir, label);
+        self.verify(profile)?;
+        result
+    }
+
     /// Borrow the existing configured root, and pin secondary roots only
     /// during the admitted search. No name comes from a query, and neither
     /// a descriptor nor a backend can leave this owner callback.

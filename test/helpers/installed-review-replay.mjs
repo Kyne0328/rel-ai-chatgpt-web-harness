@@ -138,6 +138,98 @@ function prepareTrackedReview(project) {
   return {file,target,saved,current,stage:() => git('add','--',file)};
 }
 
+// Tidy Plan is a read-only repository action. The only workspace edit below
+// creates a disposable file via the real Work writer; no tidy_run is called.
+async function verifyPublicTidyPlan({workspace,project,state,work_id,request,peer,transport,foreign}) {
+  const {launches,stage2Frames,stage2Correlations} = peer;
+  const stdio = transport === 'stdio', dispatches = [];
+  const mode = 'session_untracked', operation = 'workspaceTidyPlan';
+  const dir = path.join(state,'workspace-tidy',workspace);
+  const journal = path.join(state,'operation-journal',workspace+'.jsonl');
+  const inventory = () => fs.existsSync(dir) ? fs.readdirSync(dir).sort().map(file =>
+    [file,sha256(fs.readFileSync(path.join(dir,file)))]) : [];
+  const rows = () => fs.existsSync(journal)
+    ? fs.readFileSync(journal,'utf8').trimEnd().split('\n').filter(Boolean).map(JSON.parse)
+      .filter(entry => entry.type === 'workspace_tidy_plan') : [];
+  const before = () => [inventory(),rows()];
+  const ambient = path.join(project,'tidy-ambient.txt');
+  fs.writeFileSync(ambient,'Unowned ambient document.\n',{flag:'wx',mode:0o600});
+  const owned = 'tidy-owned.txt', target = path.join(project,owned), content = 'Synthetic Tidy Plan test file.\n';
+  const explicit = {workspace,action:'tidy_plan',work_id,mode}, inferred = {work_id,maxCandidates:1.9};
+  if (foreign) {
+    const prior = before(), start = foreign.launches.length;
+    const denied = await foreign.call('tools/call',{name:'relai_changes',arguments:explicit});
+    assert.equal(denied.result?.isError,true);
+    assert.equal(denied.result?.structuredContent?.planId,undefined);
+    assert.deepEqual(foreign.launches.slice(start),[],'a foreign Work reached Tidy Plan');
+    assert.deepEqual(foreign.stage2Frames,[]);
+    assert.deepEqual(before(),prior);
+  }
+  const issue = async (args,candidates) => {
+    const [plans,entries] = before(), start = stage2Frames.length, n = launches.length;
+    const notBefore = Date.now();
+    const response = await request('relai_changes',args);
+    const data = response?.structuredContent;
+    assert.equal(response?.isError,false,data?.error);
+    dispatches.push(...await waitForInstalledStage2Dispatch(stage2Frames,start,{
+      transport,label:'public Changes Tidy Plan',routedBinding:'relai_changes:tidy_plan',correlations:stage2Correlations
+    }));
+    assert.deepEqual(launches.slice(n),[stdio ? true : 'canonical','git-observation',
+      ...(candidates.length ? ['git-observation'] : [])]);
+    const {planId,expiresAt} = data;
+    assert.match(planId,/^tidy_[a-z0-9]+_[a-f0-9]{12}$/);
+    assert.deepEqual([data.ok,data.workspace,data.operation,data.ttlSeconds,data.candidateCount,data.skippedCount],
+      [true,workspace,operation,900,candidates.length,0]);
+    assert.deepEqual(data.candidates,stdio || candidates.length ? candidates : undefined);
+    assert.deepEqual(data.skipped,stdio ? [] : undefined);
+    assert.equal(data.mode,stdio || !args.mode ? mode : undefined);
+    for (const key of ['root','taskId','tidyProbe','journal','principalFingerprint','planJson','changedFiles'])
+      assert(!Object.hasOwn(data,key),'Tidy Plan disclosed '+key);
+    const file = path.join(dir,planId+'.json'), stat = fs.lstatSync(file);
+    assert(stat.isFile() && stat.nlink === 1 && stat.uid === process.getuid() && (stat.mode & 0o777) === 0o600);
+    const bytes = fs.readFileSync(file), saved = JSON.parse(bytes), createdAt = saved.createdAt;
+    assert(Date.parse(createdAt) >= notBefore && Date.parse(createdAt) <= Date.now());
+    assert.equal(Date.parse(expiresAt) - Date.parse(createdAt),900000);
+    assert.deepEqual(saved,{id:planId,workspace,root:project,taskId:work_id,mode,createdAt,expiresAt,candidates,skipped:[]});
+    assert.deepEqual(inventory(),[...plans,[planId+'.json',sha256(bytes)]].sort());
+    const after = rows();
+    assert.equal(after.length,entries.length+1);
+    assert.deepEqual(after.slice(0,-1),entries);
+    const {ts} = after.at(-1);
+    assert(Date.parse(ts) >= Date.parse(createdAt) && Date.parse(ts) <= Date.now());
+    assert.deepEqual(after.at(-1),{id:planId,ts,workspace,root:project,type:'workspace_tidy_plan',ok:true,paths:[],
+      results:[{operation,mode,candidateCount:candidates.length}]});
+    assert.equal(fs.readFileSync(ambient,'utf8'),'Unowned ambient document.\n');
+  };
+  await issue(explicit,[]);
+  const edit = await request('relai_edit',{work_id,path:owned,content,runChecks:false});
+  assert.equal(edit?.isError,false,edit?.structuredContent?.error);
+  assert.equal(fs.readFileSync(target,'utf8'),content);
+  await issue(inferred,[{path:owned,action:'tidy_untracked_file',status:'untracked',owner:'session',
+    reason:'untracked file owned by the current workspace session',sha256:sha256(content),
+    sizeBytes:Buffer.byteLength(content),modifiedAt:fs.statSync(target).mtime.toISOString()}]);
+  assert.equal(fs.readFileSync(target,'utf8'),content);
+  const receipt = {dispatches,exactWorkScope:true,atomicPrivatePlan:true,ttlSeconds:900,
+    oneJournalEntryPerPlan:true,ambientExcluded:true,canonicalWithheld:false};
+  const assertWithheld = async () => {
+    const prior = before(), start = stage2Frames.length, n = launches.length;
+    for (const args of [explicit,inferred]) {
+      const denied = await request('relai_changes',args);
+      assert.equal(denied?.isError,true);
+      assert.equal(denied.structuredContent?.errorCode,'NATIVE_ACTION_UNAVAILABLE');
+      assert.equal(denied.structuredContent?.planId,undefined);
+      assert.equal(denied.structuredContent?.candidates,undefined);
+    }
+    assert.deepEqual(before(),prior);
+    assert.equal(fs.readFileSync(target,'utf8'),content);
+    assert.equal(fs.readFileSync(ambient,'utf8'),'Unowned ambient document.\n');
+    assert.equal(stage2Frames.length,start);
+    assert.equal(launches.length,n);
+    receipt.canonicalWithheld = true;
+  };
+  return {receipt,assertWithheld};
+}
+
 export async function verifyPublicReviewReplay({workspace,project,state,work_id,request,peer,transport,open,statusSelected}) {
   const {file,target,saved,current,stage} = prepareTrackedReview(project);
   const stdio = transport === 'stdio';
@@ -310,10 +402,11 @@ export async function verifyPublicReviewReplay({workspace,project,state,work_id,
   await deny({...explicitIssue,scope:'task'});
   await deny({...explicitIssue,workspace:'not-configured'});
   assert.deepEqual(inventory(),immutable);
+  let foreign;
   if (stdio) {
     // A second normal stdio launcher has a distinct principal even though
     // it can see the same authorized project and held profile.
-    const foreign = open();
+    foreign = open();
     assert((await foreign.call('server/discover')).result?.capabilities?.tools);
     const denied = await foreign.call('tools/call',{name:'relai_changes',arguments:{work_id,checkpointId}});
     assert.equal(denied.result?.isError,true);
@@ -343,7 +436,10 @@ export async function verifyPublicReviewReplay({workspace,project,state,work_id,
   const after = await status();
   for (const key of ['workspace','plan','status']) assert.deepEqual(after[key],initial[key]);
   assert.equal(fs.readFileSync(target,'utf8'),current);
-  const receipt = {dispatches,checkpointDispatches,diffDispatches,diffWithheld:false,checkpointWithheld:false,taskScopeBounded:true,publicCheckpoint:true,explicit:true,inferredFromWork:true,unknownWorkspaceDenied:true,
+  const tidy = await verifyPublicTidyPlan({workspace,project,state,work_id,request,peer,transport,foreign});
+  assert.deepEqual(inventory(),immutable);
+  assert.equal(fs.readFileSync(target,'utf8'),current);
+  const receipt = {dispatches,checkpointDispatches,diffDispatches,tidyPlan:tidy.receipt,diffWithheld:false,checkpointWithheld:false,taskScopeBounded:true,publicCheckpoint:true,explicit:true,inferredFromWork:true,unknownWorkspaceDenied:true,
     sameSavedBytes:true,tamperDenied:true,canonicalWithheld:false,...(stdio ? {foreignPrincipalDenied:true} : {})};
   const assertWithheld = async () => {
     const start = launches.length;
@@ -358,6 +454,7 @@ export async function verifyPublicReviewReplay({workspace,project,state,work_id,
     }
     assert.deepEqual(inventory(),immutable);
     receipt.diffWithheld = true;
+    await tidy.assertWithheld();
     assert.equal(launches.length,start);
     assert.deepEqual(fs.readFileSync(record),original);
     receipt.canonicalWithheld = true;

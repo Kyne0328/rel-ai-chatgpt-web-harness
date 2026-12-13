@@ -283,6 +283,8 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
     assert.equal(reviewReplay.checkpointWithheld,true);
     assert.equal(reviewReplay.diffDispatches.length,4);
     assert.equal(reviewReplay.diffWithheld,true);
+    assert.equal(reviewReplay.tidyPlan.dispatches.length,2);
+    assert.equal(reviewReplay.tidyPlan.canonicalWithheld,true);
     if (stage2Artifact) {
       Object.assign(httpHealthProbe,{canonicalUnavailable:true,serviceSha256:stage2Artifact.serviceSha256,
         releaseArtifactSha256:stage2Artifact.archiveSha256});
@@ -418,6 +420,15 @@ try {
   assert.equal(receipt.normalDiffBinding,true);
   assert.equal(isInstalledRustBinding('relai_changes',{}),true);
   assert.equal(isInstalledRustBinding('relai_changes',{path:'file.txt'}),true);
+  receipt.normalTidyPlanBinding = isInstalledRustBinding('relai_changes',{action:'tidy_plan'});
+  assert.equal(receipt.normalTidyPlanBinding,true);
+  assert.equal(isInstalledRustBinding('relai_changes',{mode:'session_untracked'}),true);
+  assert.equal(isInstalledRustBinding('relai_changes',{maxCandidates:1.9}),true);
+  assert.equal(isInstalledRustBinding('relai_changes',{action:'tidy_run'}),false);
+  assert.equal(isInstalledRustBinding('relai_changes',{planId:'tidy_fixture_0123456789ab'}),false);
+  const tidyOwner = fs.readFileSync(path.join(packageRoot,'src/bridge/legacyTidyPlan.js'),'utf8');
+  assert.match(tidyOwner,/LEGACY_TIDY_PLAN_OWNER_REMOVED/);
+  assert.doesNotMatch(tidyOwner,/import|writeJsonAtomic|randomBytes/);
   const diffOwner = fs.readFileSync(path.join(packageRoot,'src/bridge/legacyPublicDiff.js'),'utf8');
   assert.match(diffOwner,/LEGACY_PUBLIC_DIFF_OWNER_REMOVED/);
   assert.doesNotMatch(diffOwner,/import|relaiDiff|review\.js/);
@@ -441,6 +452,8 @@ try {
   assert.equal(receipt.stdioReviewReplay.checkpointWithheld,true);
   assert.equal(receipt.stdioReviewReplay.diffDispatches.length,4);
   assert.equal(receipt.stdioReviewReplay.diffWithheld,true);
+  assert.equal(receipt.stdioReviewReplay.tidyPlan.dispatches.length,2);
+  assert.equal(receipt.stdioReviewReplay.tidyPlan.canonicalWithheld,true);
   receipt.normalSnapshotBinding = isInstalledRustBinding('relai_snapshot');
   assert.equal(receipt.normalSnapshotBinding,true);
   const snapshotArtifact = detectInstalledStage2Artifact({packageRoot,archive,archiveSha256:archiveSha,

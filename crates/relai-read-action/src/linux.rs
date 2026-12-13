@@ -133,6 +133,52 @@ pub(crate) fn stable_manifest_length(root: &File, path: &str) -> io::Result<u64>
     Ok(before.len())
 }
 
+/// Only a digest and ordinary stat fields, never file contents, can leave
+/// this function. Pin before reading so a link, FIFO or device cannot be
+/// opened for I/O. Limit the stream to the observed length and reject churn.
+pub(crate) fn tidy_candidate(root: &File, path: &str) -> Result<(String, u64, u64), &'static str> {
+    use sha2::{Digest, Sha256};
+    const FAILURE: &str = "file unavailable";
+    let pin = || {
+        open_at(
+            root.as_raw_fd(),
+            path.as_bytes(),
+            libc::O_PATH | libc::O_CLOEXEC,
+            NO_XDEV | NO_SYMLINKS | BENEATH,
+        )
+    };
+    let fd = pin().map_err(|err| if err.kind() == io::ErrorKind::NotFound { "missing" } else { FAILURE })?;
+    let before = fd.metadata().map_err(|_| FAILURE)?;
+    if !before.is_file() {
+        return Err("not a file");
+    }
+    if before.nlink() != 1 || before.uid() != relai_config_domain::storage::owner() {
+        return Err(FAILURE);
+    }
+    let file = File::open(format!("/proc/self/fd/{}", fd.as_raw_fd())).map_err(|_| FAILURE)?;
+    let stamp=stable(&before);
+    if stable(&file.metadata().map_err(|_| FAILURE)?) != stamp {
+        return Err(FAILURE);
+    }
+    let mut hash = Sha256::new();
+    let mut bytes = (&file).take(before.len().checked_add(1).ok_or(FAILURE)?);
+    let mut chunk = [0u8; 32 * 1024];
+    loop {
+        let used = bytes.read(&mut chunk).map_err(|_| FAILURE)?;
+        if used == 0 { break; }
+        hash.update(&chunk[..used]);
+    }
+    if bytes.limit() != 1
+        || stable(&file.metadata().map_err(|_| FAILURE)?) != stamp
+        || stable(&pin().and_then(|f| f.metadata()).map_err(|_| FAILURE)?) != stamp
+    {
+        return Err(FAILURE);
+    }
+    let mtime = before.modified().map_err(|_| FAILURE)?
+        .duration_since(std::time::UNIX_EPOCH).map_err(|_| FAILURE)?.as_millis();
+    Ok((format!("{:x}", hash.finalize()), before.len(), u64::try_from(mtime).map_err(|_| FAILURE)?))
+}
+
 pub fn with_stable_read<T>(
     root: &File,
     path: &str,

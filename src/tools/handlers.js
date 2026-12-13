@@ -256,7 +256,13 @@ const HANDLERS = Object.freeze({
   computer: inWorkspace((workspace, config, args, context) => runComputerAction(workspace, config, args, context)),
   semanticSearch: inWorkspace((workspace, config, args, context) => relaiSemanticSearch(workspace, config, withWorkflowTaskContext(config, workspace, args, context), context)),
   diagnosticsRun: inWorkspace((workspace, config, args, context) => relaiDiagnosticsRun(workspace, config, args, context)),
-  tidyPlan: inWorkspace((workspace, config, args, context) => workspaceTidyPlan(workspace, config, args, context)),
+  tidyPlan: inWorkspace(async (workspace, config, args, context) => {
+    if (isInstalledRustBinding('relai_changes', {action:'tidy_plan'})) {
+      const { invokeInstalledTidyPlan } = await import('../mcp/installedRustActions.ts');
+      return invokeInstalledTidyPlan(config, workspace, args, context);
+    }
+    return workspaceTidyPlan(workspace, config, args, context);
+  }),
   tidyRun: inWorkspace((workspace, config, args, context) => workspaceTidyRun(workspace, config, args, context)),
   runChecks: inWorkspace((workspace, config, args, context) => relaiVerify(workspace, config, mapCheckArgs(args), context)),
   httpProbe: inWorkspace((workspace, config, args, context) => relaiHttpProbe(workspace, config, args, context)),

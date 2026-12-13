@@ -551,7 +551,8 @@ REPLAY_CHECKSUM = "src/bridge/reviewReplayChecksum.js"
 REPLAY_PROJECTION = "bin/relai-native/review-replay/project.wasm"
 CHECKPOINT_ISSUER = "src/reviewCheckpointIssuer.js"
 PUBLIC_DIFF = "src/bridge/legacyPublicDiff.js"
-REPLAY_EFFECTS = ("src/legacyReviewReplay.js", "src/bridge/legacyNativeReplay.js", CHECKPOINT_ISSUER, PUBLIC_DIFF)
+TIDY_PLAN = "src/bridge/legacyTidyPlan.js"
+REPLAY_EFFECTS = ("src/legacyReviewReplay.js", "src/bridge/legacyNativeReplay.js", CHECKPOINT_ISSUER, PUBLIC_DIFF, TIDY_PLAN)
 DEB_REPLAY = b"export const INSTALLED_REPLAY_OWNER = 'linux-x64-deb-rust';\n"
 
 
@@ -563,7 +564,8 @@ def replay_release_modules():
     require(isinstance(stubs, list) and len(stubs) == len(REPLAY_EFFECTS) and
             all(isinstance(item, dict) and item.get("modulePath") == path
                 and isinstance(item.get("contents"), str) and "import" not in item["contents"]
-                and ("LEGACY_PUBLIC_DIFF_OWNER_REMOVED" if path == PUBLIC_DIFF else
+                and ("LEGACY_TIDY_PLAN_OWNER_REMOVED" if path == TIDY_PLAN else
+                     "LEGACY_PUBLIC_DIFF_OWNER_REMOVED" if path == PUBLIC_DIFF else
                      "LEGACY_CHECKPOINT_OWNER_REMOVED" if path == CHECKPOINT_ISSUER else
                      "LEGACY_REPLAY_OWNER_REMOVED") in item["contents"]
                 for item, path in zip(stubs, REPLAY_EFFECTS)), "Unexpected Replay package tripwire.")
@@ -887,6 +889,8 @@ def _build_package(args, version, sources, *, epoch, contract):
         print("RELAI_NATIVE_DEB_SEARCH_PAYLOAD=rust-text no-node-text-effect semantic-preserved "
               f"artifact_sha256={sha256(args.output)}")
         print("RELAI_NATIVE_DEB_READ_PAYLOAD=rust-default no-node-read-effects no-read-selection "
+              f"artifact_sha256={sha256(args.output)}")
+        print("RELAI_NATIVE_DEB_TIDY_PLAN_PAYLOAD=rust-default no-legacy-planner "
               f"artifact_sha256={sha256(args.output)}")
         print("RELAI_NATIVE_DEB_DIFF_PAYLOAD=rust-default no-legacy-public-diff "
               f"artifact_sha256={sha256(args.output)}")

@@ -1,5 +1,6 @@
 //! Shared live-review admission and the Linux installed checkpoint issuer.
-//! Only Checkpoint can request a private source review and publish a record.
+//! Only Checkpoint can request a private source review and publish a review record.
+//! Tidy Plan uses separate Git/Work facts and one bounded plan-journal ack.
 //! The separate public Diff action receives constrained observations instead.
 use super::{LiveReadProfile, PreparePolicy, ReadTarget, effect::leased_work_stamp};
 use crate::installed_action_protocol::{
@@ -14,6 +15,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod store;
+mod tidy;
 #[cfg(test)]
 mod tests;
 
@@ -36,6 +38,14 @@ struct Selection {
 }
 
 fn select(args: &Map<String, Value>) -> Result<Selection, &'static str> {
+    if args.get("action").and_then(Value::as_str) == Some("tidy_plan") {
+        tidy::limit(args)?;
+        return Ok(Selection {
+            scope: "task",
+            staged: false,
+            redacted: false,
+        });
+    }
     let has_work = args
         .get("work_id")
         .and_then(Value::as_str)
@@ -203,13 +213,15 @@ impl LiveReadProfile {
             execute: Box::new(move |request_id, channel| {
                 let mut published = false;
                 let mut observed = false;
+                let tidy_plan = args.get("action").and_then(Value::as_str) == Some("tidy_plan");
+                let mut publication = tidy::Publication::default();
                 let result = self.with_actor(
                     effect.work_id().is_some(),
                     &effect.fingerprint,
                     &aliases,
                     effect.connector,
                     |actor, config| {
-                        let ReadTarget::Configured { workspace, .. } = &effect.target else {
+                        let ReadTarget::Configured { workspace, root: held } = &effect.target else {
                             return Err("DIRECT_FILESYSTEM_SCOPE_CONFLICT");
                         };
                         let root = workspace.root.to_str().ok_or(UNAVAILABLE)?;
@@ -228,6 +240,17 @@ impl LiveReadProfile {
                         };
                         verify()?;
                         channel.started()?;
+                        if tidy_plan {
+                            return tidy::Owner {
+                                profile,
+                                held,
+                                private_paths: self.search_private_paths(),
+                                alias: effect.workspace(),
+                                root,
+                                work_id: effect.work_id().ok_or("TASK_NOT_ACTIVE")?,
+                            }
+                            .run(channel, tidy::limit(&args)?, &mut verify, &mut publication);
+                        }
                         if args.get("action").and_then(Value::as_str) == Some("diff") {
                             let body = super::diff::run(
                                 channel,
@@ -253,7 +276,11 @@ impl LiveReadProfile {
                         Ok(json!({"ok":true,"checkpointJson":record.response}))
                     },
                 );
-                outcome(result, published, observed)
+                if tidy_plan {
+                    publication.outcome(result)
+                } else {
+                    outcome(result, published, observed)
+                }
             }),
         }))
     }
