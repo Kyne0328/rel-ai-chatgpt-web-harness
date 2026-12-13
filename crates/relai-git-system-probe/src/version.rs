@@ -1,7 +1,10 @@
 //! The fixed system receipt has no request inputs or repository scope.
+#[cfg(target_os = "linux")]
 use crate::linux::{Authority, Limits, ProcessSpec, run_with_authority};
+#[cfg(target_os = "linux")]
 use std::{ffi::OsString, path::Path, sync::atomic::AtomicBool, time::Duration};
 
+#[cfg(target_os = "linux")]
 pub(crate) fn probe() -> Option<String> {
     let completed = run_with_authority(
         &ProcessSpec {
@@ -24,6 +27,23 @@ pub(crate) fn probe() -> Option<String> {
         &completed.stderr,
     )
     .map(str::to_owned)
+}
+
+/// Apple includes a build number. Validate it independently before returning
+/// the same strict version shape the desktop already consumes on Linux.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn apple_receipt<'a>(success: bool, out: &'a [u8], err: &[u8]) -> Option<&'a str> {
+    let line = std::str::from_utf8(out).ok()?.strip_suffix(")\n")?;
+    let (version, build) = line.split_once(" (Apple Git-")?;
+    if version.contains(['\r', '\n'])
+        || build.split('.').count() > 3
+        || !build
+            .split('.')
+            .all(|s| !s.is_empty() && s.len() <= 4 && s.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return None;
+    }
+    version_receipt(success, version.as_bytes(), err)
 }
 
 fn version_receipt<'a>(success: bool, out: &'a [u8], err: &[u8]) -> Option<&'a str> {
@@ -56,6 +76,46 @@ fn version_receipt<'a>(success: bool, out: &'a [u8], err: &[u8]) -> Option<&'a s
 #[cfg(test)]
 mod tests {
     use super::version_receipt;
+    #[test]
+    fn developer_git_only_translates_a_complete_apple_build() {
+        for input in [
+            "git version 2.39.5 (Apple Git-154)\n",
+            "git version 2.39.5 (Apple Git-154.1.2)\n",
+        ] {
+            assert_eq!(
+                super::apple_receipt(true, input.as_bytes(), b""),
+                Some("git version 2.39.5")
+            );
+            // The Apple suffix is not admitted by the Linux owner.
+            assert_eq!(version_receipt(true, input.as_bytes(), b""), None);
+        }
+    }
+
+    #[test]
+    fn developer_git_rejects_nonzero_stderr_and_ambiguous_builds() {
+        let control = b"git version 2.39.5 (Apple Git-154)\n";
+        assert_eq!(super::apple_receipt(false, control, b""), None);
+        assert_eq!(super::apple_receipt(true, control, b"unexpected"), None);
+        for input in [
+            &b"git version 2.39.5\n"[..],
+            b"git version 2.39.5 (Apple Git-154)",
+            b"git version 2.39.5 (Apple Git-154)\nmore\n",
+            b"git version 2.39.5 (Apple Git-154)\n\n",
+            b"git version 2.39.5\n (Apple Git-154)\n",
+            b"git version 2.39.5 (Apple Git-)\n",
+            b"git version 2.39.5 (Apple Git-154.)\n",
+            b"git version 2.39.5 (Apple Git-154.1.2.3)\n",
+            b"git version 2.39.5 (Apple Git-12345)\n",
+            b"git version 2.39.5 (Apple Git-154/private)\n",
+            b"git version 2.39.5 (Apple Git-154)\0\n",
+            b"git version 2.39.5 (Apple Git-\xff)\n",
+            b"git version 2.39.secret (Apple Git-154)\n",
+            b"git version 2.39.5 (Other Git-154)\n",
+        ] {
+            assert_eq!(super::apple_receipt(true, input, b""), None);
+        }
+    }
+
     #[test]
     fn releases_are_trimmed_but_not_rewritten() {
         for (input, expected) in [

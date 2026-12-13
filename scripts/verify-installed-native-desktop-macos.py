@@ -15,6 +15,7 @@ import runpy
 import secrets
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -29,6 +30,8 @@ LEGAL = ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md")
 SERVICE_ROOT = Path("Contents/Resources/relai-service")
 SERVICE_RECEIPT = SERVICE_ROOT / "relai-service-runtime.json"
 SERVICE_PORT = 3333
+DEVELOPER_GIT = Path("/Library/Developer/CommandLineTools/usr/bin/git")
+GIT_CHECKED = b"[relai-desktop] system Git check completed"
 SERVICE_STAGER = REPO / "scripts/stage-node-service-resources.mjs"
 SERVICE_VERIFIER = REPO / "scripts/verify-node-service-resources.mjs"
 NODE_ARCHES = {"arm64": "arm64", "x86_64": "x64"}
@@ -64,6 +67,9 @@ AX_ALLOWED_DIAGNOSTICS = (
     "Hosted osascript process lacks existing Accessibility permission; not requesting it.",
     "Could not request normal close on the installed app’s native Close button.",
     "Could not press Start local service in the installed app.",
+    "Could not open Troubleshooting in the installed app.",
+    "Could not repeat the installed Git check.",
+    "Installed WKWebView did not expose the expected Git check or control.",
     "Installed WKWebView did not expose the expected pristine local-service control or status.",
     "Installed WKWebView did not expose the expected visible Projects and health labels.",
 )
@@ -559,6 +565,71 @@ def wait_service_stopped(node, entry, service_pid):
     raise SystemExit("The normal macOS desktop close did not release its bundled service and loopback port.")
 
 
+def developer_git_identity():
+    # The /usr/bin launcher can prompt for an installation. Inspect only the
+    # already-installed CLT executable, never PATH or an active Xcode override.
+    try:
+        for item in reversed(DEVELOPER_GIT.parents):
+            meta = item.lstat()
+            require(stat.S_ISDIR(meta.st_mode) and meta.st_uid == 0 and not meta.st_mode & 0o022,
+                    "Hosted developer tool root is not a trusted directory.")
+        meta = DEVELOPER_GIT.lstat()
+        require(stat.S_ISREG(meta.st_mode) and meta.st_uid == 0 and not meta.st_mode & 0o6022
+                and os.access(DEVELOPER_GIT, os.X_OK), "Hosted developer Git is not a trusted executable.")
+        with DEVELOPER_GIT.open("rb") as binary:
+            require(binary.read(4) in (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf"),
+                    "Hosted developer Git is not a native executable.")
+        return meta.st_dev, meta.st_ino, meta.st_ctime_ns, sha(DEVELOPER_GIT)
+    except OSError:
+        raise SystemExit("The hosted fixed developer Git is unavailable.") from None
+
+
+def completed_git_checks(log_path):
+    with log_path.open("rb") as output:
+        evidence = output.read(64 * 1024 + 1)
+    require(len(evidence) <= 64 * 1024, "Cannot bound installed Git check evidence.")
+    lines = evidence.split(b"\n")[:-1]
+    require(evidence.count(GIT_CHECKED) == lines.count(GIT_CHECKED),
+            "The installed app emitted ambiguous Git check evidence.")
+    return lines.count(GIT_CHECKED)
+
+
+def prove_installed_git_and_close(child, probe, log_path, identity):
+    def press(expected, *mode):
+        require(child.poll() is None, "The installed app exited during the Git check.")
+        proof = run(*probe, str(child.pid), *mode, timeout=55)
+        require(proof.stdout.strip() == expected, "The installed app did not supply the expected AX evidence.")
+
+    def wait_completed(count):
+        deadline = time.monotonic() + 10
+        while True:
+            found = completed_git_checks(log_path)
+            require(child.poll() is None and found <= count and time.monotonic() < deadline,
+                    "The installed Git check did not complete exactly once per action.")
+            if found == count:
+                return
+            time.sleep(0.1)
+
+    press("RELAI_MACOS_INSTALLED_PROJECTS_VERIFIED")
+    require(completed_git_checks(log_path) == 0, "The desktop ran a Git check before Troubleshooting.")
+    press("RELAI_MACOS_INSTALLED_GIT_OPENED", "git-open")
+    wait_completed(1)
+    require(developer_git_identity() == identity, "The developer Git changed during the check.")
+    try:
+        observed = subprocess.run([DEVELOPER_GIT, "--version"], cwd="/", env={}, stdin=subprocess.DEVNULL,
+                                  capture_output=True, timeout=3)
+    except OSError:
+        raise SystemExit("The hosted developer Git could not be observed.") from None
+    matched = re.fullmatch(rb"(git version [0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(?:\.(?:rc)?[0-9]{1,4})?)"
+                           rb" \(Apple Git-[0-9]{1,4}(?:\.[0-9]{1,4}){0,2}\)\n", observed.stdout)
+    require(observed.returncode == 0 and not observed.stderr and matched,
+            "The hosted developer Git did not supply an exact version.")
+    expected = matched[1].decode("ascii")
+    press("RELAI_MACOS_INSTALLED_GIT_RECHECK_PRESSED", "git-again", expected)
+    wait_completed(2)
+    press("RELAI_MACOS_INSTALLED_GIT_VERIFIED_AND_CLOSED", "git-close", expected)
+
+
 def prove_pristine_local_setup(work, executable, service_root, probe):
     home = (work / "pristine-profile").resolve()
     home.mkdir(mode=0o700)
@@ -613,6 +684,7 @@ def prove_pristine_local_setup(work, executable, service_root, probe):
                     child.wait(timeout=12) == 0,
                     "The installed macOS app did not show Running and close normally.")
             wait_service_stopped(service_node, service_entry, service_pid)
+            require(completed_git_checks(log_path) == 0, "Pristine local setup performed an unsolicited Git check.")
             with log_path.open("rb") as output:
                 owner_marker = b"[relai-desktop] pristine local setup committed by Rust"
                 require(output.read(64 * 1024).splitlines().count(owner_marker) == 1,
@@ -809,7 +881,9 @@ def installed_smoke(work, exact_binary, exact_mcp, *, release_receipt=None,
         "REL_AI_MCP_STATE_DIR": str(state),
     }
     require(port_closed(SERVICE_PORT), "The hosted macOS runner already has the service loopback port in use.")
-    with (work / "installed-stderr.log").open("w") as app_log:
+    git_identity = developer_git_identity()
+    log_path = work / "installed-stderr.log"
+    with log_path.open("w") as app_log:
         child = subprocess.Popen([executable], cwd=home, env=env, stdin=subprocess.DEVNULL,
                                  stdout=app_log, stderr=subprocess.STDOUT)
         try:
@@ -818,13 +892,13 @@ def installed_smoke(work, exact_binary, exact_mcp, *, release_receipt=None,
             # button and the drain proof confirms ownership ended normally.
             service_pid = prove_owned_http_service(child.pid, service_node, service_entry, service_root,
                                                    native_node_arch(), token, desktop_process=child)
-            proof = run(*probe, str(child.pid), timeout=55, capture=True)
-            require(proof.stdout.strip() == "RELAI_MACOS_INSTALLED_PROJECTS_VERIFIED",
-                    "The installed app did not supply the expected AX evidence.")
+            prove_installed_git_and_close(child, probe, log_path, git_identity)
             require(child.wait(timeout=12) == 0, "The native Close button did not produce a clean exit.")
             wait_service_stopped(service_node, service_entry, service_pid)
             verify_saved_profile()
             require(sha(executable) == expected_sha, "The installed Mach-O changed while running.")
+            require(completed_git_checks(log_path) == 2 and developer_git_identity() == git_identity,
+                    "The installed app did not verify the same developer Git exactly twice.")
             verify_service(service_root)
             inspect_native(copied_app, verify_service_resources=False)
         except subprocess.CalledProcessError as error:
@@ -836,6 +910,8 @@ def installed_smoke(work, exact_binary, exact_mcp, *, release_receipt=None,
                 child.kill()
                 child.wait(timeout=5)
     print("RELAI_MACOS_INSTALLED_NATIVE_UI=healthy projects=1 exit=0", flush=True)
+    print(f"RELAI_MACOS_INSTALLED_NATIVE_GIT=git-cli passed rechecked arch={native_node_arch()} "
+          f"desktop={expected_sha} command={git_identity[-1]}", flush=True)
     # Also exercise the exact sealed release bundle on a separate, pristine
     # profile before it can be exported. The stock replacement above still
     # verifies that its original, separately seeded profile stays unchanged.

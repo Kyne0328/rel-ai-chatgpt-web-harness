@@ -82,8 +82,10 @@ function run(argv) {
   if (argv.length === 1 && argv[0] === 'preflight') return 'RELAI_MACOS_EXISTING_AX_AUTHORIZED';
   const pid = Number(argv[0]);
   const mode = argv.length === 1 ? 'projects' : argv[1];
-  if (argv.length > 2 || !Number.isInteger(pid) || pid <= 1 ||
-      !['projects', 'start-ready', 'start-local', 'close-running'].includes(mode)) {
+  const gitResult = mode === 'git-again' || mode === 'git-close';
+  if (argv.length !== (gitResult ? 3 : mode === 'projects' ? 1 : 2) || !Number.isInteger(pid) || pid <= 1 ||
+      !['projects', 'git-open', 'git-again', 'git-close', 'start-ready', 'start-local', 'close-running'].includes(mode) ||
+      (gitResult && !/^git version [0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(?:\.(?:rc)?[0-9]{1,4})?$/.test(argv[2]))) {
     throw new Error('Invalid owned child PID or proof mode.');
   }
   const app = $.AXUIElementCreateApplication(pid);
@@ -104,15 +106,38 @@ function run(argv) {
           }
           return 'RELAI_MACOS_PRISTINE_START_PRESSED';
         }
+      } else if (mode === 'projects') {
+        if (hasProjectAndHealth(window)) return 'RELAI_MACOS_INSTALLED_PROJECTS_VERIFIED';
+      } else if (mode === 'git-open') {
+        const link = findWebControl(window, 'AXLink', 'Troubleshooting', pid);
+        if (link && hasProjectAndHealth(window)) {
+          if ($.AXUIElementPerformAction(link, $('AXPress')) !== 0) {
+            throw new Error('Could not open Troubleshooting in the installed app.');
+          }
+          return 'RELAI_MACOS_INSTALLED_GIT_OPENED';
+        }
       } else {
-        const ready = mode === 'projects' ? hasProjectAndHealth(window) :
-          findWebControl(window, null, 'Running: The native owner verified the local connection service.', pid);
+        let ready;
+        if (gitResult) {
+          const again = findWebControl(window, 'AXButton', 'Check again', pid);
+          const enabled = again ? attribute(again, 'AXEnabled') : null;
+          ready = enabled !== null && ObjC.unwrap(enabled) === true &&
+            ['Git CLI', 'Passed', argv[2]].every(label => findWebControl(window, null, label, pid));
+          if (ready && mode === 'git-again') {
+            if ($.AXUIElementPerformAction(again, $('AXPress')) !== 0) {
+              throw new Error('Could not repeat the installed Git check.');
+            }
+            return 'RELAI_MACOS_INSTALLED_GIT_RECHECK_PRESSED';
+          }
+        } else {
+          ready = findWebControl(window, null, 'Running: The native owner verified the local connection service.', pid);
+        }
         if (ready) {
           const close = attribute(window, 'AXCloseButton');
           if (!close || !belongsTo(close, pid) || $.AXUIElementPerformAction(close, $('AXPress')) !== 0) {
             throw new Error('Could not request normal close on the installed app’s native Close button.');
           }
-          return mode === 'projects' ? 'RELAI_MACOS_INSTALLED_PROJECTS_VERIFIED' :
+          return gitResult ? 'RELAI_MACOS_INSTALLED_GIT_VERIFIED_AND_CLOSED' :
             'RELAI_MACOS_PRISTINE_RUNNING_AND_CLOSED';
         }
       }
@@ -121,6 +146,9 @@ function run(argv) {
   }
   if (mode === 'projects') {
     throw new Error('Installed WKWebView did not expose the expected visible Projects and health labels.');
+  }
+  if (mode === 'git-open' || gitResult) {
+    throw new Error('Installed WKWebView did not expose the expected Git check or control.');
   }
   throw new Error('Installed WKWebView did not expose the expected pristine local-service control or status.');
 }

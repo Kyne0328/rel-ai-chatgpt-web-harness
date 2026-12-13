@@ -10,6 +10,9 @@ fixture-git = ["dep:tempfile"]
 staged-test-driver = ["dep:serde_json", "dep:tempfile"]
 owned-index-observer = ["dep:flate2", "dep:relai-read-action", "dep:rustix", "dep:sha1_smol", "dep:sha2"]
 
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "=0.2.191"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 flate2 = { version = "=1.1.10", default-features = false, features = ["rust_backend"], optional = true }
 libc = "=0.2.191"

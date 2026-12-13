@@ -8,6 +8,7 @@ on:
       - '.github/workflows/rust-native-desktop-macos-package.yml'
       - '.github/actions/work-history-toolchain/**'
       - 'crates/relai-desktop/**'
+      - 'crates/relai-git-system-probe/**'
       - 'crates/relai-config-domain/**'
       - 'crates/relai-mcp/**'
       - 'crates/relai-read-action/**'
@@ -124,6 +125,9 @@ jobs:
           export CARGO_TARGET_DIR="$RUNNER_TEMP/relai-native-macos-package-target"
           cargo "+$toolchain" test --locked --release --manifest-path crates/relai-desktop/Cargo.toml \
             --no-default-features --features custom-protocol unix_local_setup::tests
+          cargo "+$toolchain" test --locked --release --manifest-path crates/relai-git-system-probe/Cargo.toml --lib
+          cargo "+$toolchain" test --locked --release --manifest-path crates/relai-desktop/Cargo.toml \
+            --no-default-features --features custom-protocol git_status::tests
           cargo "+$toolchain" build --locked --release --manifest-path crates/relai-desktop/Cargo.toml \
             --no-default-features --features custom-protocol
           cargo "+$toolchain" build --locked --release --manifest-path crates/relai-mcp/Cargo.toml
@@ -189,6 +193,7 @@ jobs:
             scripts/build-desktop-backend.mjs
             test/native-service-resource-bundle-unit.mjs
             crates/relai-desktop
+            crates/relai-git-system-probe
             crates/relai-mcp
             crates/relai-work
             crates/relai-tunnel-recovery

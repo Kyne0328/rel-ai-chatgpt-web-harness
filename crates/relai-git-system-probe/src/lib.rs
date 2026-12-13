@@ -21,10 +21,15 @@ pub mod tracked_blob;
     target_pointer_width = "64"
 ))]
 mod linux;
-#[cfg(all(
-    target_os = "linux",
-    target_arch = "x86_64",
-    target_pointer_width = "64"
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(any(
+    target_os = "macos",
+    all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    )
 ))]
 mod version;
 
@@ -39,10 +44,17 @@ pub fn probe_system_git_version() -> Option<String> {
     {
         version::probe()
     }
-    #[cfg(not(all(
-        target_os = "linux",
-        target_arch = "x86_64",
-        target_pointer_width = "64"
+    #[cfg(target_os = "macos")]
+    {
+        macos::probe()
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        )
     )))]
     None
 }
