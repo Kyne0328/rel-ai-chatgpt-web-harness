@@ -84,16 +84,38 @@ export async function installedDiagnostics({ rpc, repo, home, otherLaunches, nat
   fs.writeFileSync(file,fixtureSource,{flag:'wx',mode:0o600});
 
   let serial = 600;
-  const dispatches = [];
+  const dispatches = [], resultDispatches = [];
   const call = args => rpc(++serial,'tools/call',{name:'relai_validate',arguments:{workspace,...args}});
   const beforeNative = nativeLaunches.length;
+  // The dispatch may complete after the original tools/call response grace.
+  // Join only that operation, without submitting another validation.
+  const completed = async body => {
+    if (!peer || body.status !== 'running') return body;
+    assert.deepEqual([body.ok,body.workspace,body.work_id],[true,workspace,undefined]);
+    const {operationId} = body;
+    assert.match(operationId,/^fallback_[A-Za-z0-9_-]{20,160}$/);
+    const start = peer.stage2Frames.length, before = peer.launches.length;
+    const reply = await rpc(++serial,'tools/call',{name:'relai_work',arguments:{
+      action:'result',workspace,operationId,waitMs:5000,maxResponseBytes:524288
+    }});
+    assert.equal(reply.error,undefined);
+    assert.equal(reply.result?.isError,false,reply.result?.structuredContent?.error);
+    resultDispatches.push(...await waitForInstalledStage2Dispatch(peer.stage2Frames,start,{
+      transport:'stdio',label:'retained Diagnostics result',routedBinding:'relai_work:result',correlations:peer.stage2Correlations
+    }));
+    assert.deepEqual(peer.launches.slice(before),['canonical']);
+    const row = reply.result.structuredContent.backgroundOperation;
+    assert.deepEqual([row?.workspace,row?.tool,row?.operationId,row?.work_id],[workspace,'relai_validate',operationId,undefined]);
+    assert.deepEqual([row.status,row.resultAvailable,row.result?.ok],['completed',true,true]);
+    return row.result;
+  };
   const good = async (ordered,maxResults,expected,perCommand) => {
     const before = otherLaunches.length;
     const request = async () => (await call({...(maxResults === 10 ? {action:'diagnostics'} : {}),
       commands:[...ordered,ordered[0]],maxResults,timeoutMs:10000})).result;
     const response = peer ? await witnessedDiagnostics(peer,'stdio',request,ordered.length,dispatches) : await request();
     assert.equal(response?.isError,false,response?.structuredContent?.error);
-    const result = response.structuredContent;
+    const result = await completed(response.structuredContent);
     assert.equal(result.ok,true); assert.equal(result.workspace,workspace);
     assert.deepEqual(result.commands,ordered);
     assert.deepEqual(result.diagnostics,expected);
@@ -114,8 +136,8 @@ export async function installedDiagnostics({ rpc, repo, home, otherLaunches, nat
   assert.equal(denied.result?.structuredContent?.diagnostics,undefined);
   assert.doesNotMatch(JSON.stringify(denied),/first café marker|second marker|tail marker/);
   assert.deepEqual(otherLaunches.slice(beforeDeny),[],'a wrong workspace reached command execution');
-  assert.equal(nativeLaunches.length,beforeNative + (peer ? 6 : 0),'unexpected Diagnostics owner or check launch');
+  assert.equal(nativeLaunches.length,beforeNative + (peer ? 6 + resultDispatches.length : 0),'unexpected Diagnostics owner or check launch');
   assert.equal(peer?.stage2Frames.length,beforeFrames,'denied workspace reached Diagnostics');
   assert.equal(fs.readFileSync(file,'utf8'),fixtureSource);
-  return {cases:3,...(peer ? {dispatches,canonicalOwners:6} : {}),stockOrder:true,maxResults:true,preDedupCount:5,scopeDeniedBeforeCommand:true};
+  return {cases:3,...(peer ? {dispatches,resultDispatches,canonicalOwners:6} : {}),stockOrder:true,maxResults:true,preDedupCount:5,scopeDeniedBeforeCommand:true};
 }
