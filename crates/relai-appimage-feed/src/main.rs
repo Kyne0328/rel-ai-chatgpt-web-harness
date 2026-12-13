@@ -352,6 +352,12 @@ fn main() -> Result<()> {
             println!("RELAI_LINUX_UPDATER_CONFIG=rust version={version} client={client}");
             return Ok(());
         }
+        [staging, version, flag] if flag == "--windows-collect" => {
+            let version = Version::parse(version.to_str().ok_or("invalid release version")?)?;
+            nsis::collect(Path::new(staging), &version)?;
+            println!("RELAI_WINDOWS_COLLECTION=rust files=4 version={version}");
+            return Ok(());
+        }
         [_, _] => Target::Linux { include_deb: false },
         [_, _, flag] if flag == "--include-deb" => Target::Linux { include_deb: true },
         [_, _, flag] if flag == "--windows-nsis" => Target::WindowsNsis,
@@ -359,7 +365,7 @@ fn main() -> Result<()> {
         [_, _, flag] if flag == "--release-manifests" => Target::ReleaseManifests,
         _ => {
             return Err(
-                "usage: relai-appimage-feed --shipped-sbom | --linux-desktop-backend ROOT SHA256 | --windows-desktop-backend ROOT SHA256 | --windows-portable-input STAGING | --mac-dmg-sbom DMG VERSION ARCH APP SHA256 PLIST_SHA256 | --verify-mac-dmg-sbom DMG VERSION ARCH RECEIPT | DIRECTORY VERSION [--include-deb|--windows-nsis|--macos-dmg|--release-manifests|--windows-provenance|--linux-provenance|--windows-config MANIFEST|--linux-config MANIFEST|--linux-deb-config MANIFEST]"
+                "usage: relai-appimage-feed --shipped-sbom | --linux-desktop-backend ROOT SHA256 | --windows-desktop-backend ROOT SHA256 | --windows-portable-input STAGING | --mac-dmg-sbom DMG VERSION ARCH APP SHA256 PLIST_SHA256 | --verify-mac-dmg-sbom DMG VERSION ARCH RECEIPT | DIRECTORY VERSION [--include-deb|--windows-nsis|--windows-collect|--macos-dmg|--release-manifests|--windows-provenance|--linux-provenance|--windows-config MANIFEST|--linux-config MANIFEST|--linux-deb-config MANIFEST]"
                     .into(),
             );
         }

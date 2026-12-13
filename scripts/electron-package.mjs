@@ -215,11 +215,16 @@ async function packageWindowsRelease(electronBuilder, builderArgs, spec) {
       '--target-dir', path.join(targetRoot, 'feed-target'),
       '--', nsisOutput, version, '--windows-nsis'
     ]);
+    runExecutable('Rust Windows private artifact collection', 'cargo', [
+      '+1.95.0', 'run', '--release', '--locked', '--offline',
+      '--manifest-path', path.join(root, 'crates', 'relai-appimage-feed', 'Cargo.toml'),
+      '--target-dir', path.join(targetRoot, 'feed-target'),
+      '--', fs.realpathSync(stagingRoot), version, '--windows-collect'
+    ]);
+    // Verify the exact collected bytes, before cleanup or any dist promotion.
     await verifyWindowsFeedConsumer({
-      directory: nsisOutput, resources: path.join(prepackaged, 'resources'), version, manifest: electronManifest
+      directory: stagingRoot, resources: path.join(prepackaged, 'resources'), version, manifest: electronManifest
     });
-    collectArtifactFiles(nsisOutput, stagingRoot, [canonical.installer, canonical.blockmap, canonical.metadata]);
-    collectArtifactFiles(portableOutput, stagingRoot, [canonical.portable]);
     removeDirectory(targetRoot);
 
     const promoted = await promoteReleaseOutput({

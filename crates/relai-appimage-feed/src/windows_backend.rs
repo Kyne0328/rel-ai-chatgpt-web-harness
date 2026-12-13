@@ -198,6 +198,35 @@ fn discard(file: &File, tmp: &Path) -> Result<()> {
     Ok(())
 }
 
+// All Windows staging writers publish through their own exclusive handle.
+// Only the desktop backend may replace a previously verified destination.
+pub(super) fn write_staged(
+    tmp: &Path,
+    target: &Path,
+    replace: bool,
+    fill: impl FnOnce(&mut File) -> Result<()>,
+) -> Result<()> {
+    let mut options = OpenOptions::new();
+    options.create_new(true).read(true).write(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            DELETE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
+        };
+        options
+            .access_mode(FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE)
+            .share_mode(0);
+    }
+    let mut staged = options.open(tmp)?;
+    let result = fill(&mut staged).and_then(|()| publish(&staged, tmp, target, replace));
+    if let Err(error) = result {
+        discard(&staged, tmp)?;
+        return Err(error);
+    }
+    Ok(())
+}
+
 pub(super) fn stage(root: &Path, measured: &str) -> Result<Value> {
     let mut held = Vec::new();
     let release = directory(
@@ -248,27 +277,14 @@ pub(super) fn stage(root: &Path, measured: &str) -> Result<Value> {
     let previous = observe()?;
     if previous.as_ref().map(|(_, value)| value) != Some(&expected) {
         let tmp = dir.join(format!(".build-{}.tmp", std::process::id()));
-        let mut options = OpenOptions::new();
-        options.create_new(true).read(true).write(true);
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            use windows_sys::Win32::Storage::FileSystem::{
-                DELETE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
-            };
-            options
-                .access_mode(FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE)
-                .share_mode(0);
-        }
-        let mut staged = options.open(&tmp)?;
-        let result = (|| -> Result<()> {
+        write_staged(&tmp, &target, previous.is_some(), |staged| {
             source.rewind()?;
-            if io::copy(&mut source.by_ref().take(MAX + 1), &mut staged)? != expected.0 {
+            if io::copy(&mut source.by_ref().take(MAX + 1), staged)? != expected.0 {
                 return Err("Windows backend changed during staging".into());
             }
             staged.sync_all()?;
-            let stamp = identity(&staged)?;
-            if fingerprint(&staged)? != expected || stamp != identity(&staged)? {
+            let stamp = identity(staged)?;
+            if fingerprint(staged)? != expected || stamp != identity(staged)? {
                 return Err("Windows backend staging file changed".into());
             }
             // Missing slots never permit replacement. For an existing slot,
@@ -277,13 +293,8 @@ pub(super) fn stage(root: &Path, measured: &str) -> Result<Value> {
             if observe()? != previous {
                 return Err("Windows backend destination changed before publication".into());
             }
-            publish(&staged, &tmp, &target, previous.is_some())
-        })();
-        if let Err(error) = result {
-            discard(&staged, &tmp)?;
-            return Err(error);
-        }
-        drop(staged);
+            Ok(())
+        })?;
         if observe()?.as_ref().map(|(_, value)| value) != Some(&expected) {
             return Err("Windows backend publication mismatch".into());
         }

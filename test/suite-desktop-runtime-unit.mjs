@@ -944,6 +944,63 @@ async function case_electron_updater_config_unit() {
       assert.equal(fs.readFileSync(result, 'utf8'), expectedBytes);
       assert.deepEqual(verifyWindowsUpdaterConfig({ resources, manifest }), expected);
       assert.equal(fs.existsSync(path.join(portable, 'resources', 'app-update.yml')), false);
+      if (mode === 'release') {
+        // Inert payload bytes only. Use the shipping producer and updater
+        // parser without launching a setup, a portable app or a downloader.
+        const { execFileSync } = await import('node:child_process');
+        const { gzipSync } = await import('node:zlib');
+        const { createRequire } = await import('node:module');
+        const { blake2b } = createRequire(path.join(root, 'electron', 'package.json'))('@noble/hashes/blake2.js');
+        const { releaseArtifactNames } = await import('../scripts/release-artifacts.mjs');
+        const { verifyWindowsFeedConsumer } = await import('../scripts/verify-updater-artifacts.mjs');
+        const executable = path.resolve(targetDirectory, 'release', 'relai-appimage-feed' + (process.platform === 'win32' ? '.exe' : ''));
+        const run = (directory, flag) => execFileSync(executable, [fs.realpathSync(directory), version, flag],
+          { encoding: 'utf8', stdio: 'pipe', windowsHide: true });
+        const nsis = path.join(releaseStage, '.artifact-targets', 'nsis-output');
+        const standalone = path.join(releaseStage, '.artifact-targets', 'portable-output');
+        fs.mkdirSync(nsis);
+        fs.mkdirSync(standalone);
+        const names = releaseArtifactNames(version);
+        const setup = Buffer.alloc(512);
+        setup.write('MZ'); setup.writeUInt32LE(128, 60); setup.write('PE', 128); setup.writeUInt16LE(0x014c, 132);
+        const checksum = Buffer.from(blake2b(setup, { dkLen: 18 })).toString('base64');
+        const blockmap = gzipSync(JSON.stringify({ version: '2', files: [
+          { name: 'file', offset: 0, sizes: [setup.length], checksums: [checksum] }
+        ] }));
+        fs.writeFileSync(path.join(nsis, names.installer), setup);
+        fs.writeFileSync(path.join(nsis, names.blockmap), blockmap);
+        fs.writeFileSync(path.join(nsis, 'builder-debug.yml'), 'not a release artifact');
+        assert.match(run(nsis, '--windows-nsis'), /RELAI_WINDOWS_UPDATER_FEED=rust/);
+        const collect = () => run(releaseStage, '--windows-collect');
+        const fromPortable = path.join(standalone, names.portable);
+        const toSetup = path.join(releaseStage, names.installer);
+        const toMetadata = path.join(releaseStage, names.metadata);
+        assert.throws(collect, 'the portable is required before installing any staging output');
+        fs.writeFileSync(fromPortable, '');
+        assert.throws(collect, /nonempty/);
+        fs.writeFileSync(fromPortable, 'distinct portable bytes');
+        const extraLink = path.join(standalone, 'alias');
+        fs.linkSync(fromPortable, extraLink);
+        assert.throws(collect, /single-link/);
+        fs.unlinkSync(extraLink);
+        fs.writeFileSync(toMetadata, 'occupied');
+        assert.throws(collect, /occupied Windows staging output/);
+        assert.equal(fs.readFileSync(toMetadata, 'utf8'), 'occupied');
+        assert.equal(fs.existsSync(toSetup), false);
+        fs.unlinkSync(toMetadata);
+        assert.match(collect(), /RELAI_WINDOWS_COLLECTION=rust files=4/);
+        for (const name of [names.installer, names.portable, names.blockmap, names.metadata]) {
+          const output = path.join(releaseStage, name);
+          assert.equal(fs.lstatSync(output).nlink, 1);
+          assert.deepEqual(fs.readFileSync(output), fs.readFileSync(path.join(name === names.portable ? standalone : nsis, name)));
+        }
+        assert.equal(fs.existsSync(path.join(releaseStage, 'builder-debug.yml')), false);
+        const verify = () => verifyWindowsFeedConsumer({ directory: releaseStage, resources, version, manifest });
+        await verify();
+        fs.writeFileSync(toSetup, Buffer.alloc(setup.length, 1));
+        await assert.rejects(verify, /block map does not describe/);
+        assert.deepEqual(fs.readFileSync(path.join(nsis, names.installer)), setup);
+      }
       fs.writeFileSync(result, expectedBytes.replace('prerelease', 'draft'));
       assert.throws(() => verifyWindowsUpdaterConfig({ resources, manifest }), /configuration changed/);
     }

@@ -1,12 +1,79 @@
 //! Embedded GitHub client configuration and NSIS feed inputs. The external .blockmap
 //! adjacent to the installer is a gzip member, not an AppImage trailer.
+use super::windows_backend;
 use super::{
     File, MAX_JSON, MAX_MAP, Path, Read, Result, Seek, SeekFrom, identity, open_input, verify_map,
 };
 use flate2::bufread::GzDecoder;
 use semver::Version;
 use serde_json::Value;
-use std::io::Write;
+use sha2::{Digest, Sha256};
+use std::io::{self, Write};
+
+// Assemble only the four named Windows release roles in the private stage.
+// No scan of builder outputs, dist access or publication decisions here.
+pub(super) fn collect(staging: &Path, version: &Version) -> Result<()> {
+    let mut held = Vec::new();
+    let output = windows_backend::directory(staging, &[".artifact-targets"], false, &mut held)?;
+    let nsis = windows_backend::directory(&output, &["nsis-output"], false, &mut held)?;
+    let portable = windows_backend::directory(&output, &["portable-output"], false, &mut held)?;
+    let setup = format!("Rel.AI-MCP-Setup-{version}.exe");
+    let mut inputs = Vec::new();
+    // Pin every input, and check all four destinations before the first write.
+    // A missing portable or stale output cannot leave a partial approved set.
+    for (dir, name) in [
+        (&nsis, setup.clone()),
+        (&nsis, format!("{setup}.blockmap")),
+        (&portable, format!("Rel.AI-MCP-Portable-{version}.exe")),
+        (&nsis, "latest.yml".to_owned()),
+    ] {
+        let source = dir.join(&name);
+        let target = staging.join(name);
+        match target.symlink_metadata() {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            _ => return Err("occupied Windows staging output".into()),
+        }
+        let file = open_input(&source)?;
+        let stamp = identity(&file)?;
+        let meta = file.metadata()?;
+        if !meta.is_file() || meta.len() == 0 {
+            return Err("expected nonempty Windows staging artifact".into());
+        }
+        #[cfg(unix)]
+        if std::os::unix::fs::MetadataExt::nlink(&meta) != 1 {
+            return Err("expected a single-link staging artifact".into());
+        }
+        inputs.push((source, file, stamp, meta.len(), target));
+    }
+    // Publish complete files only, metadata last. The caller independently
+    // resolves and checks the assembled feed before touching dist.
+    let tmp = staging.join(format!(".collect-{}.tmp", std::process::id()));
+    for (source, file, stamp, size, target) in &inputs {
+        windows_backend::write_staged(&tmp, target, false, |out| {
+            if io::copy(&mut file.take(size.saturating_add(1)), out)? != *size {
+                return Err("Windows artifact changed during collection".into());
+            }
+            out.sync_all()?;
+            if digest(file, *size)? != digest(out, *size)?
+                || identity(file)? != *stamp
+                || identity(&open_input(source)?)? != *stamp
+            {
+                return Err("Windows artifact changed during collection".into());
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+fn digest(mut file: &File, size: u64) -> Result<[u8; 32]> {
+    file.rewind()?;
+    let mut hash = Sha256::new();
+    if io::copy(&mut file.take(size.saturating_add(1)), &mut hash)? != size {
+        return Err("invalid Windows artifact size during collection".into());
+    }
+    Ok(hash.finalize().into())
+}
 
 /// Copy only the packaged application's GitHub publish settings, never the
 /// target-specific publish override that disables the external feed writer.

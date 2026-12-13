@@ -309,8 +309,9 @@ function verifyPackageContracts() {
   assert.equal(electronPackage.build.nsis.publish, null, 'only Rust may create the Windows updater feed');
   assert.notEqual(electronPackage.build.nsis.differentialPackage, false, 'NSIS still produces the sibling differential map');
   const windowsPackaging = packageSource.slice(packageSource.indexOf('async function packageWindowsRelease('), packageSource.indexOf('async function packageLinuxRelease('));
-  assert.match(windowsPackaging, /runNodeAsync\('NSIS artifact packaging'[\s\S]*runExecutable\('Rust Windows updater feed', 'cargo'[\s\S]*'--locked', '--offline'[\s\S]*'relai-appimage-feed'[\s\S]*nsisOutput, version, '--windows-nsis'[\s\S]*await verifyWindowsFeedConsumer\([\s\S]*collectArtifactFiles\(nsisOutput/,
+  assert.match(windowsPackaging, /runNodeAsync\('NSIS artifact packaging'[\s\S]*runExecutable\('Rust Windows updater feed', 'cargo'[\s\S]*'--locked', '--offline'[\s\S]*'relai-appimage-feed'[\s\S]*nsisOutput, version, '--windows-nsis'[\s\S]*runExecutable\('Rust Windows private artifact collection', 'cargo'[\s\S]*'--locked', '--offline'[\s\S]*'relai-appimage-feed'[\s\S]*fs\.realpathSync\(stagingRoot\), version, '--windows-collect'[\s\S]*await verifyWindowsFeedConsumer\(\{\s*directory: stagingRoot,[\s\S]*removeDirectory\(targetRoot\)[\s\S]*await promoteReleaseOutput\(/,
     'the ordinary Windows release must generate and verify latest.yml on the final setup and map before promotion');
+  assert.doesNotMatch(windowsPackaging, /\bcollectArtifactFiles\(/, 'no Windows JS collection fallback');
   assert.equal(electronPackage.build.nsis.installerIcon, 'build/installer-icon.ico');
   assert.equal(electronPackage.build.nsis.include, 'build/installer.nsh');
   assert.ok(electronPackage.build.files.includes('update-install-marker.js'), 'packaged desktop builds must include the update-install launch guard');
