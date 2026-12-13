@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { listPackage } from '@electron/asar';
+import { extractFile, listPackage } from '@electron/asar';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { electronPlatformSpec, normalizeElectronArch, normalizeElectronPlatform } from './electron-platform.mjs';
 import { resolvePackagedDirectory } from './packaged-directory.mjs';
@@ -173,6 +173,24 @@ if (platform === process.platform && targetArch === process.arch) {
     assert.equal(check.status, 0, 'Packaged canonical desktop project command did not run.');
     assert.equal(check.stderr, '', 'Unexpected output from private desktop command.');
     assert.deepEqual(JSON.parse(check.stdout), { state:'notFound' }, 'Path input must not be opened as a project.');
+    if (platform === 'win32') {
+      // Exercise the exact ASAR adapter and the already-verified Windows
+      // backend. No installer, updater network, or user profile is involved.
+      for (const entry of ['main.js', 'update-install-marker.js']) {
+        assert.deepEqual(extractFile(asarPath, entry), fs.readFileSync(path.join(root, 'electron', entry)));
+      }
+      const { verifyUpdateHandoff } = await import('../test/update-install-marker-race-unit.mjs');
+      const unchanged = fs.readFileSync(config);
+      await verifyUpdateHandoff(resourcesRoot, profile);
+      assert.deepEqual(fs.readFileSync(config), unchanged);
+      console.log('RELAI_WINDOWS_UPDATE_HANDOFF=rust preparing stopping closing installing updated-launch terminal stale disposable-profile fresh-preflight');
+    } else {
+      const absent = spawnSync(path.join(resourcesRoot, desktopBackendAssetPath(platform)), ['--desktop-update-handoff'],
+        { input:'{"op":"read"}', cwd:profile, env, encoding:'utf8', timeout:15000, maxBuffer:2048, windowsHide:true });
+      assert.equal(absent.status, 1);
+      assert.match(absent.stderr, /Usage: relai-mcp --stdio/);
+      assert.equal(absent.stdout, '', 'the Windows journal command must not ship in other desktop payloads');
+    }
   } finally { fs.rmSync(profile, { recursive:true }); }
   if (platform === 'linux') {
     // Source dashboard/auth adapter against the exact verified package binary.

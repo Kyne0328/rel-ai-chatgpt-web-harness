@@ -1,3 +1,6 @@
+#[cfg(feature = "desktop-update-handoff")]
+mod desktop_update_handoff;
+
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     use relai_mcp::{ReadConnection, frames, owner};
@@ -23,6 +26,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if matches!(args.as_slice(), [verb] if verb == "--desktop-tunnel-key") {
         return relai_mcp::serve_desktop_tunnel_key()
             .map_err(|_| "Desktop tunnel credential unavailable.".into());
+    }
+    #[cfg(feature = "desktop-update-handoff")]
+    if matches!(args.as_slice(), [verb] if verb == "--desktop-update-handoff") {
+        return desktop_update_handoff::serve()
+            .map_err(|_| "Desktop update handoff unavailable.".into());
     }
     // Only the private Electron backend can receive this fixed-profile operation.
     #[cfg(feature = "desktop-window-session")]

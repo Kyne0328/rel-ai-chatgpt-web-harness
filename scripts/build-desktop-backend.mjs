@@ -84,7 +84,7 @@ export function buildDesktopBackend({ rootDir = ROOT, outputRoot = rootDir } = {
     need(version.includes('release: ' + VERSION) && version.includes('host: ' + triple)
       && run(cargo, ['--version']).startsWith('cargo ' + VERSION + ' '), 'expected pinned native Rust and Cargo');
     const features = ['desktop-project-folder', 'desktop-window-session', 'desktop-project-status'];
-    if (process.platform === 'win32') features.push('desktop-tunnel-vault');
+    if (process.platform === 'win32') features.push('desktop-tunnel-vault', 'desktop-update-handoff');
     run(cargo, ['build', '--manifest-path', manifest, '--bin', 'relai-mcp', '--features', features.join(','),
       '--target', triple, '--target-dir', tmp,
       '--locked', '--offline', '--release']);

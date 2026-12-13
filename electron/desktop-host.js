@@ -410,7 +410,7 @@ async function createDesktopHost(options = {}) {
     onLog: (message, logOptions) => runtimeLogs.append(message, logOptions),
     onBeforeInstall: prepareApplicationUpdate,
     onInstallCommit: commitApplicationUpdate,
-    onInstallerLaunch: () => markUpdateInstallPhase(app, 'installing'),
+    onInstallerLaunch: () => process.platform === 'win32' ? markUpdateInstallPhase(app, 'installing') : null,
     onInstallFailed: recoverApplicationUpdate,
     openUpdateFile: file => shell.openPath(file),
     shouldAutoDownload: () => desktopLifecycle.getStatus().autoDownloadUpdates !== false,

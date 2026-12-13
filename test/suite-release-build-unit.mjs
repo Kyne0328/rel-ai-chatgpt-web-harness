@@ -1564,122 +1564,17 @@ async function case_update_available_modal_unit() {
 }
 await case_update_available_modal_unit();
 
-// Formerly update-install-marker-unit.mjs
+// Presentation-only calculations; the full lifecycle runs against the native
+// owner in update-install-marker-race-unit.mjs and the Windows packaged gate.
 async function case_update_install_marker_unit() {
-  const __m0 = await import("node:assert/strict");
-    const assert = __m0.default;
-  
-    const __m1 = await import("node:fs");
-    const fs = __m1.default;
-  
-    const __m2 = await import("node:os");
-    const os = __m2.default;
-  
-    const __m3 = await import("node:path");
-    const path = __m3.default;
-  
-    const __m4 = await import("../electron/update-install-marker.js");
-    const { INSTALLING_STALE_UPDATE_MARKER_MS,
-    STALE_UPDATE_MARKER_MS,
-    clearUpdateInstallMarker,
-    createUpdateInstallMarker,
-    markUpdateInstallPhase,
-    readUpdateInstallMarker,
-    updateInstallLaunchGuard,
-    updateInstallMarkerPath,
-    updateInstallTiming } = __m4;
-  
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-update-marker-'));
-  const app = { getPath: name => {
-    assert.equal(name, 'userData');
-    return root;
-  } };
-  
-  try {
-    assert.equal(readUpdateInstallMarker(app), null);
-    assert.equal(updateInstallLaunchGuard(app, { platform: 'win32', packaged: true, argv: [] }).blocked, false);
-  
-    const created = await createUpdateInstallMarker(app, { targetVersion: 'v1.1.0', now: '2026-09-24T12:00:00.000Z' });
-    assert.equal(created.targetVersion, '1.1.0');
-    assert.equal(created.phase, 'preparing');
-    assert.equal(created.events.preparing, '2026-09-24T12:00:00.000Z');
-    assert.equal(fs.existsSync(updateInstallMarkerPath(app)), true);
-  
-    const blocked = updateInstallLaunchGuard(app, {
-      platform: 'win32',
-      packaged: true,
-      argv: [],
-      nowMs: Date.parse('2026-09-24T12:00:30.000Z'),
-      isProcessAlive: () => true
-    });
-    assert.equal(blocked.blocked, true);
-    assert.equal(blocked.reason, 'update_in_progress');
-    assert.equal(blocked.marker.targetVersion, '1.1.0');
-  
-    const nonWindows = updateInstallLaunchGuard(app, { platform: 'linux', packaged: true, argv: [] });
-    assert.equal(nonWindows.blocked, false);
-    assert.equal(fs.existsSync(updateInstallMarkerPath(app)), true, 'non-Windows startup must not consume a Windows update marker');
-  
-    const updatedLaunch = updateInstallLaunchGuard(app, { platform: 'win32', packaged: true, argv: ['--updated'] });
-    assert.equal(updatedLaunch.blocked, false);
-    assert.equal(updatedLaunch.reason, 'updated_launch');
-    assert.equal(updatedLaunch.marker.phase, 'starting');
-    assert.equal(fs.existsSync(updateInstallMarkerPath(app)), true, 'the marker must remain until the replacement app finishes startup');
-    await markUpdateInstallPhase(app, 'complete', { now: '2026-09-24T12:00:12.000Z' });
-    const timing = updateInstallTiming(readUpdateInstallMarker(app));
-    assert.equal(timing.totalMs, 12_000);
-    const completedLaunch = updateInstallLaunchGuard(app, { platform: 'win32', packaged: true, argv: [] });
-    assert.equal(completedLaunch.blocked, false);
-    assert.equal(completedLaunch.reason, 'terminal_complete');
-    assert.equal(fs.existsSync(updateInstallMarkerPath(app)), false, 'completed update state must fail open on later launches');
-
-    await createUpdateInstallMarker(app, { targetVersion: '1.1.0-long', now: '2026-09-24T12:10:00.000Z' });
-    await markUpdateInstallPhase(app, 'installing', { now: '2026-09-24T12:10:10.000Z' });
-    const longInstall = updateInstallLaunchGuard(app, {
-      platform: 'win32',
-      packaged: true,
-      argv: [],
-      nowMs: Date.parse('2026-09-24T12:20:00.000Z'),
-      isProcessAlive: () => false
-    });
-    assert.equal(longInstall.blocked, true, 'installer-owned handoff must remain blocked after the original app process exits');
-    const longInstallStale = updateInstallLaunchGuard(app, {
-      platform: 'win32',
-      packaged: true,
-      argv: [],
-      nowMs: Date.parse('2026-09-24T12:10:00.000Z') + INSTALLING_STALE_UPDATE_MARKER_MS + 1,
-      isProcessAlive: () => false
-    });
-    assert.equal(longInstallStale.blocked, false);
-    assert.equal(longInstallStale.reason, 'stale_marker');
-
-    await createUpdateInstallMarker(app, { targetVersion: '1.1.1' });
-    const marker = readUpdateInstallMarker(app);
-    const staleNow = Date.parse(marker.startedAt) + STALE_UPDATE_MARKER_MS + 1;
-    const stale = updateInstallLaunchGuard(app, { platform: 'win32', packaged: true, argv: [], nowMs: staleNow });
-    assert.equal(stale.blocked, false);
-    assert.equal(stale.reason, 'stale_marker');
-    assert.equal(fs.existsSync(updateInstallMarkerPath(app)), false, 'a stale marker must not permanently lock users out of Rel.AI');
-  
-    fs.writeFileSync(updateInstallMarkerPath(app), '{not-json', 'utf8');
-    assert.equal(readUpdateInstallMarker(app), null);
-    assert.equal(fs.existsSync(updateInstallMarkerPath(app)), false, 'corrupt update state must fail open after being discarded');
-  
-    await createUpdateInstallMarker(app, { targetVersion: '1.1.2' });
-    await markUpdateInstallPhase(app, 'failed', { message: 'startup failed' });
-    const failed = updateInstallLaunchGuard(app, { platform: 'win32', packaged: true, argv: [] });
-    assert.equal(failed.blocked, false);
-    assert.equal(failed.reason, 'terminal_failed');
-    assert.equal(fs.existsSync(updateInstallMarkerPath(app)), false, 'failed update state must not lock out the next normal launch');
-
-    await createUpdateInstallMarker(app, { targetVersion: '1.1.3' });
-    assert.equal(await clearUpdateInstallMarker(app), true);
-    assert.equal(await clearUpdateInstallMarker(app), false);
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-  
-  console.log('Windows update-install marker guard tests passed.');
+  const { default:assert } = await import('node:assert/strict');
+  const { updateInstallTiming } = await import('../electron/update-install-marker.js');
+  const startedAt = '2026-09-24T12:00:00.000Z';
+  const events = { preparing:startedAt, stopping:'2026-09-24T12:00:05.000Z', complete:'2026-09-24T12:00:12.000Z' };
+  assert.deepEqual(updateInstallTiming({ phase:'complete', startedAt, events }),
+    { totalMs:12_000, preparingMs:5000, stoppingMs:7000, completeMs:0 });
+  assert.deepEqual(updateInstallTiming({ phase:'preparing', startedAt }, Date.parse(startedAt) + 42),
+    { totalMs:42, preparingMs:42 });
 }
 await case_update_install_marker_unit();
 

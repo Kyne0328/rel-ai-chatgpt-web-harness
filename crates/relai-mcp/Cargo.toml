@@ -13,6 +13,8 @@ desktop-project-status = []
 desktop-project-folder = []
 # Fixed session-file CLI for the private Electron backend only.
 desktop-window-session = ["dep:relai-window-placement"]
+# Fixed updater journal. Enabled only in the private Windows payload and host tests.
+desktop-update-handoff = ["dep:windows-sys", "windows-sys/Win32_System_Threading"]
 # Only the private packaged Windows desktop child may seal/unseal tunnel records.
 desktop-tunnel-vault = ["dep:windows-sys", "dep:zeroize"]
 # Library-only native owner, never the private child CLI or a public MCP capability.
