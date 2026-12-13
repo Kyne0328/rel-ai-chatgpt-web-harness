@@ -479,6 +479,22 @@ def verify_released_diagnostics_payload(resources):
             "The installed Diagnostics owner must be the canonical action.")
 
 
+def http_probe_release_modules():
+    return {
+        "src/bridge/httpProbe.js": b"export { relaiHttpProbe } from '../mcp/installedHttpProbe.js';\n",
+        "src/bridge/legacyHttpHealth.js": (
+            b"export function bindHealthProjection() { return () => { throw new Error('LEGACY_HTTP_PROBE_OWNER_REMOVED'); }; }\n"
+        ),
+    }
+
+
+def verify_released_http_probe_payload(resources):
+    for relative, data in http_probe_release_modules().items():
+        target = resources / relative
+        require(target.is_file() and not target.is_symlink() and target.read_bytes() == data,
+                "The installed HTTP probe must use only the canonical action.")
+
+
 CHECKS_MODULE = "src/bridge/validation.js"
 DEB_CHECKS = (b"export { relaiVerify } from '../mcp/installedChecks.js';\n"
               b"export { hasRequestedChecks } from './validationChecks.js';\n")
@@ -596,7 +612,8 @@ def stage_service_resources(directory, resource_root, *, package_role,
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
                                      goal_status_release_modules())
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
-                                     {DIAGNOSTICS_MODULE: DEB_DIAGNOSTICS, CHECKS_MODULE: DEB_CHECKS})
+                                     {DIAGNOSTICS_MODULE: DEB_DIAGNOSTICS, CHECKS_MODULE: DEB_CHECKS,
+                                      **http_probe_release_modules()})
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
                                      result_release_modules())
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
@@ -856,6 +873,7 @@ def _build_package(args, version, sources, *, epoch, contract):
             verify_released_history_payload(extracted / contract["resource_root"])
             verify_released_goal_status_payload(extracted / contract["resource_root"])
             verify_released_checks_payload(extracted / contract["resource_root"])
+            verify_released_http_probe_payload(extracted / contract["resource_root"])
             verify_released_diagnostics_payload(extracted / contract["resource_root"])
             verify_released_result_payload(extracted / contract["resource_root"])
             verify_released_work_status_payload(extracted / contract["resource_root"])

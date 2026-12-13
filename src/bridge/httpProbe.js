@@ -1,4 +1,4 @@
-import { readConnectionProfile } from "../connectionProfile.js";
+import { localConnectionTarget } from "./httpEndpoint.js";
 import { nativeHttpHealthAvailable, projectNativeHttpHealth } from "../nativeOrdinaryRead.js";
 import { clampNumber } from "./limits.js";
 
@@ -7,21 +7,6 @@ const TITLE_SAMPLE_BYTES = 64 * 1024;
 // Even a title made entirely of JSON-escaped control characters fits the
 // shared native response bound at this input size.
 const NATIVE_HEALTH_BYTES = 20 * 1024;
-
-function localConnectionTarget() {
-  let host = "127.0.0.1";
-  let port = Number(process.env.REL_AI_MCP_PORT || 3333);
-  let configuredLoopback = false;
-  try {
-    const profile = readConnectionProfile();
-    host = profile.host || host;
-    port = Number(profile.port || port || 3333);
-    configuredLoopback = profile.host === "127.0.0.1" &&
-      Number.isInteger(profile.port) && profile.port > 0 && profile.port <= 65535;
-  } catch {}
-  if (host === "0.0.0.0") host = "127.0.0.1";
-  return { baseUrl: `http://${host}:${port || 3333}`, configuredLoopback };
-}
 
 function resolveLocalRouteTarget(rawRoute) {
   const route = String(rawRoute || "").trim();

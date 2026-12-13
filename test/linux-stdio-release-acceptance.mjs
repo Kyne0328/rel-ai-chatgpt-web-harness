@@ -11,6 +11,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { checkInstalledStdioReplay, verifyPublicReviewReplay } from './helpers/installed-review-replay.mjs';
 import { checkInstalledSnapshot, checkHttpSnapshot } from './helpers/installed-snapshot.mjs';
+import { installedConfiguredHttp } from './helpers/installed-http-health-probe.mjs';
 import { checkHttpChecks } from './helpers/installed-checks.mjs';
 import { checkHttpDiagnostics } from './helpers/installed-diagnostics.mjs';
 import { checkHttpProcessList, checkInstalledProcessRead, seedInstalledProcessList } from './helpers/installed-process-list.mjs';
@@ -236,6 +237,13 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
       ? await checkHttpDiagnostics({session,workspace,work_id,peer}) : {};
     const {verifyLoss:verifyChecksLoss,...checks} = stage2Artifact
       ? await checkHttpChecks({session,workspace,work_id,peer}) : {};
+    const {verifyLoss:verifyHttpLoss,...httpHealthProbe} = stage2Artifact
+      ? await installedConfiguredHttp({state:stateDir,workspace,work_id,transport:'streamable-http',peer,
+        invoke:async params => {
+          const reply = await session.request('tools/call',params);
+          assert.equal(reply.response.status,200);
+          return reply.body.result;
+        }}) : {};
     const snapshot = await checkHttpSnapshot({session,call,workspace,work_id,canonical,peer,
       checkHistoryUnavailable:async () => {
         await goalProof.checkWithheld();
@@ -258,6 +266,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
         await verifyReadLoss();
         if (verifyDiagnosticLoss) await verifyDiagnosticLoss();
         if (verifyChecksLoss) await verifyChecksLoss();
+        if (verifyHttpLoss) await verifyHttpLoss();
       },beforeWithdrawal:async () => {
         const request = async (name,args) => {
           const reply = await session.request('tools/call',{name,arguments:args});
@@ -275,6 +284,8 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
     assert.equal(reviewReplay.diffDispatches.length,4);
     assert.equal(reviewReplay.diffWithheld,true);
     if (stage2Artifact) {
+      Object.assign(httpHealthProbe,{canonicalUnavailable:true,serviceSha256:stage2Artifact.serviceSha256,
+        releaseArtifactSha256:stage2Artifact.archiveSha256});
       Object.assign(checks,{canonicalUnavailable:true,serviceSha256:stage2Artifact.serviceSha256,
         releaseArtifactSha256:stage2Artifact.archiveSha256});
       diagnostics.canonicalUnavailable = true;
@@ -295,7 +306,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
       goalStatus:goalProof.receipt,
       workHistory:{dispatches:historyDispatches,canonicalWithheld:true,persistedAfterRestart:true},
       workStatus:{dispatches:statusDispatches,canonicalWithheld:true,persistedAfterRestart:true},
-      canonicalSha256:canonicalSha, snapshot, processList, processRead, reviewReplay, ...(stage2Artifact ? {diagnostics,checks} : {}), journalRetained:true, sameOwnerAfterRestart:true,
+      canonicalSha256:canonicalSha, snapshot, processList, processRead, reviewReplay, ...(stage2Artifact ? {diagnostics,checks,httpHealthProbe} : {}), journalRetained:true, sameOwnerAfterRestart:true,
       publicFirstBindAndInlineProgress:true, persistedPlanAfterRestart:true,
       productionRustReadVerified:Boolean(stage2Artifact)};
   } finally {
@@ -463,6 +474,16 @@ try {
       "export { relaiDiagnosticsRun } from '../mcp/installedDiagnostics.js';\n");
     assert.equal(fs.readFileSync(path.join(packageRoot,'src/bridge/validation.js'),'utf8'),
       "export { relaiVerify } from '../mcp/installedChecks.js';\nexport { hasRequestedChecks } from './validationChecks.js';\n");
+    assert.equal(fs.readFileSync(path.join(packageRoot,'src/bridge/httpProbe.js'),'utf8'),
+      "export { relaiHttpProbe } from '../mcp/installedHttpProbe.js';\n");
+    for (const proof of [receipt.httpHealthProbe,receipt.canonicalProfilePrerequisite.httpHealthProbe]) {
+      assert.equal(proof.dispatches.length,proof === receipt.httpHealthProbe ? 6 : 7);
+      assert.equal(proof.workAfterRestart,proof !== receipt.httpHealthProbe);
+      for (const key of ['noOriginEscape','noCredentials','streamedSummary','redirectBound','canonicalUnavailable'])
+        assert.equal(proof[key],true,key);
+      assert.equal(proof.serviceSha256,canonicalSha);
+      assert.equal(proof.releaseArtifactSha256,archiveSha);
+    }
     assert.equal(receipt.checks.nestedEdit,true);
     assert.equal(receipt.checks.closedWithoutRerun,true);
     for (const proof of [receipt.checks,receipt.canonicalProfilePrerequisite.checks]) {

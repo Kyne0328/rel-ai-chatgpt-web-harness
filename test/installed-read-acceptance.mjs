@@ -20,7 +20,7 @@ import { assertDiagnosticsOwnerUnavailable, installedDiagnostics } from './helpe
 import { installedGitReview } from './helpers/installed-git-review.mjs';
 import { installedWorkHistory } from './helpers/installed-work-history.mjs';
 import { installedWorkSummary } from './helpers/installed-work-summary.mjs';
-import { installedHttpHealthProbe } from './helpers/installed-http-health-probe.mjs';
+import { installedConfiguredHttp, installedHttpHealthProbe } from './helpers/installed-http-health-probe.mjs';
 import { assertListOwnerUnavailable, checkInstalledProcessRead, installedProcessList, seedInstalledProcessList } from './helpers/installed-process-list.mjs';
 import { installedReviewReplay, assertReplayVerifierCalls } from './helpers/installed-review-replay.mjs';
 import { waitForInstalledStage2Dispatch, detectInstalledStage2Artifact, assertInstalledExecUnavailable, assertInstalledExecCancellation, assertInstalledWorkResult,
@@ -613,8 +613,14 @@ try {
       return await run();
     } finally { fs.writeFileSync(probeManifest, original); }
   };
-  const httpHealthProbe = await installedHttpHealthProbe({ state, rpc, native:!noNative,
-    launches:() => observations, invalidateNative });
+  let httpId = 15000;
+  const {verifyLoss:verifyHttpLoss,...httpHealthProbe} = diagnosticPeer
+    ? await installedConfiguredHttp({state,workspace:'acceptance',transport:'stdio',peer:diagnosticPeer,
+      invoke:async params => (await rpc(++httpId,'tools/call',params)).result})
+    : await installedHttpHealthProbe({ state, rpc, native:!noNative,
+      launches:() => observations, invalidateNative });
+  if (diagnosticPeer) Object.assign(httpHealthProbe,{serviceSha256:stage2Artifact.serviceSha256,
+    releaseArtifactSha256:packageSha256});
   assert.equal(otherLaunches.length, beforeProbe, 'HTTP probe spawned a non-helper executable');
   const beforeCancellation = otherLaunches.length;
   const cancellation = execArtifact ? await assertInstalledExecCancellation({
@@ -671,6 +677,8 @@ try {
             diagnosticsAggregation.canonicalUnavailable = true;
             await assertChecksOwnerUnavailable(diagnosticPeer,async params => (await rpc(912,'tools/call',params)).result);
             checks.canonicalUnavailable = true;
+            await verifyHttpLoss();
+            httpHealthProbe.canonicalUnavailable = true;
           }
           await workResult.withheld();
           return rpc(906,'tools/call',execParams);
@@ -681,7 +689,7 @@ try {
   });
   child.stdin.end();
   assert.equal(await closed, 0, 'installed default did not shut down cleanly');
-  const expectedNativeSpawns = (goalProof ? 2 : 0) + cases.length + 10 + (diagnosticPeer ? 6 + diagnosticsAggregation.resultDispatches.length : 0) + (checks ? 6 + checks.resultDispatches.length : 0) + (listPeer ? 3 : 0) + (processRead ? 3 : 0) + (normalReplayBinding ? 5 : 0) + historySpawns + (workResult ? 6 : 0) + execDispatches.length + (execArtifact ? 1 : 0) + (stage2Artifact ? 4 + selectionDispatches : 0);
+  const expectedNativeSpawns = (goalProof ? 2 : 0) + cases.length + 9 + (diagnosticPeer ? 6 + diagnosticsAggregation.resultDispatches.length + httpHealthProbe.canonicalCalls : 1) + (checks ? 6 + checks.resultDispatches.length : 0) + (listPeer ? 3 : 0) + (processRead ? 3 : 0) + (normalReplayBinding ? 5 : 0) + historySpawns + (workResult ? 6 : 0) + execDispatches.length + (execArtifact ? 1 : 0) + (stage2Artifact ? 4 + selectionDispatches : 0);
   assert.deepEqual(observations, noNative ? [] : Array(expectedNativeSpawns).fill(true), 'unexpected native spawn before EOF');
   if (coverage) assertReplayVerifierCalls(coverage, child.pid, packageRoot, noNative ? 2 : 0,
     normalReplayBinding ? 'removed' : 'projectLegacyCheckpoint');
@@ -697,7 +705,7 @@ try {
     artifactIssue:artifactDispatchEvidence.issue,
     artifactRedeem:artifactDispatchEvidence.redeem
   } : null;
-  console.log(JSON.stringify({ status:'pass', scope:'local npm-installed bounded Read, installed Compose Read authorization, workspace review replay, local HTTP health projection, scoped Process List, owned Work status, Work history, Git review, diagnostics, and exact Edit', packageSha256,
+  console.log(JSON.stringify({ status:'pass', scope:'local npm-installed bounded Read, installed Compose Read authorization, workspace review replay, configured local HTTP validation, scoped Process List, owned Work status, Work history, Git review, diagnostics, and exact Edit', packageSha256,
     helperSha256, normalReadBinding, normalReplayBinding, ...(stage2Artifact ? {} : { compiledJavaScriptEntrypoint:true }), nativeHelperPresent:!noNative,
     ...(execArtifact ? {workResult:workResult.receipt,workStatus:workResult.statusReceipt,execEvidence:{canonicalProcess:true,exactArchive:true,canonicalUnavailable:true,
       serviceSha256:execArtifact.serviceSha256,releaseArtifactSha256:execArtifact.archiveSha256,

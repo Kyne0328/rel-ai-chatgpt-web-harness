@@ -18,7 +18,7 @@ const { hasInstalledGoalStatus, hasInstalledWorkHistory, invokeInstalledGoalStat
   invokeInstalledRustAction, invokeInstalledWorkHistory, invokeInstalledWorkResult, invokeInstalledWorkStatus } = await import('../src/mcp/installedRustActions.ts');
 const { create: createTar } = await import('tar');
 const { compilePackagedRuntimeTypeScript } = await import('../scripts/packaged-runtime-ts.mjs');
-const { stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
+const { stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
   stagePackagedGoalStatusOwnership, stagePackagedHistoryOwnership, stagePackagedResultOwnership, stagePackagedWorkStatusOwnership, stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -153,6 +153,81 @@ async function checkInstalledDrains() {
       else if (observed) assert.equal(result.code,'REVIEW_CHECKPOINT_OUTCOME_UNKNOWN');
       else assert.notEqual(result.code,'REVIEW_CHECKPOINT_OUTCOME_UNKNOWN');
     }
+  }
+
+  // This is a private-pipe unit guard, not installed evidence. The only
+  // network destination is this test's loopback listener. A lost owner,
+  // wrong ordinal or extra URL cannot initiate or repeat a network effect.
+  const {createServer} = await import('node:http');
+  const {writeFileSync} = await import('node:fs');
+  const {relaiHttpProbe} = await import(staged('bridge/httpProbe.js'));
+  const fixture = createServer();
+  fixture.listen(0,'127.0.0.1');
+  await once(fixture,'listening');
+  const port = fixture.address().port;
+  process.env.REL_AI_MCP_STATE_DIR = project.path;
+  writeFileSync(project.path + '/connection.json',JSON.stringify({host:'127.0.0.1',port}),{flag:'wx',mode:0o600});
+  try {
+    for (const scenario of ['no-go','extra-url','wrong-ordinal','new-timeout','lost','timeout','repeat']) {
+      let visits = 0;
+      const fetched = Promise.withResolvers();
+      const visit = (request,response) => {
+        visits++;
+        assert.equal(request.method,'GET');
+        assert.equal(request.url,'/fixture?row=private');
+        assert.equal(request.headers.authorization,undefined);
+        assert.equal(request.headers.cookie,undefined);
+        fetched.resolve();
+        if (scenario === 'repeat') response.writeHead(200,{connection:'close'}).end('ok');
+      };
+      fixture.on('request',visit);
+      const owner = once(calls,'owner');
+      const result = relaiHttpProbe(project,config,{route:'/fixture?row=private',timeoutMs:1000},context)
+        .catch(error => error);
+      const [{child}] = await owner;
+      const {version,requestId,request} = JSON.parse(child.stdin.read().toString());
+      assert.equal(request.arguments.action,'http');
+      assert.doesNotMatch(JSON.stringify(request),/row=private|127\.0\.0\.1|http:\/\//);
+      const emit = fields => child.stdout.write(JSON.stringify({version,requestId,...fields})+'\n');
+      const next = async () => {
+        if (!child.stdin.readableLength) await once(child.stdin,'readable');
+        return JSON.parse(child.stdin.read().toString());
+      };
+      const ask = (phase,ordinal,extra = {}) => emit({httpProbeRequest:{phase,ordinal,hop:0,timeoutMs:1000,...extra}});
+      emit({ready:{workspaceAlias:project.alias,workPhase:'host',workId:null,clearRevision:null}});
+      assert.equal((await next()).runAdmitted,true);
+      if (scenario !== 'no-go') emit({running:true});
+      ask('target',0);
+      if (scenario !== 'no-go') {
+        assert.equal((await next()).httpProbe.observation.same,true);
+        ask('get',scenario === 'wrong-ordinal' ? 9 : 1,scenario === 'extra-url'
+          ? {url:'http://127.0.0.1:' + port + '/other'} : scenario === 'new-timeout' ? {timeoutMs:2000} : {});
+      }
+      if (['lost','timeout','repeat'].includes(scenario)) await fetched.promise;
+      if (scenario === 'repeat') {
+        assert.equal((await next()).httpProbe.observation.status,200);
+        ask('get',2);
+      }
+      if (scenario === 'timeout') {
+        assert.equal((await next()).httpProbe.observation.kind,'failed');
+        emit({ok:true,value:{ok:false,workspace:project.alias,hop:0,reachable:false,error:'transport'}});
+      }
+      await new Promise(resolve=>setImmediate(resolve));
+      child.emit('close',scenario === 'timeout' ? 0 : 1);
+      const reply = await result;
+      if (scenario === 'timeout') {
+        assert.equal(reply.reachable,false);
+        assert.match(reply.error,/aborted/i);
+      } else assert(reply instanceof Error,'invalid HTTP ownership must refuse');
+      fixture.off('request',visit);
+      assert.equal(visits,Number(['lost','timeout','repeat'].includes(scenario)));
+    }
+  } finally {
+    const closed = once(fixture,'close');
+    fixture.close();
+    fixture.closeAllConnections();
+    await closed;
+    delete process.env.REL_AI_MCP_STATE_DIR;
   }
 
   const terminations = [];
@@ -900,6 +975,33 @@ try {
     assert.deepEqual(Object.keys(discovery).sort(), ['discoverVerifyCandidates', 'hasRequestedChecks']);
     await assert.rejects(bridge.relaiVerify({alias:'app'}, {}, {}, {}),
       {code:'NATIVE_CHECKS_UNAVAILABLE', retryable:false});`);
+
+  const httpFile = 'src/bridge/httpProbe.js', finiteHealth = 'src/bridge/legacyHttpHealth.js';
+  const httpFiles = [httpFile,finiteHealth];
+  const originalHttp = httpFiles.map(file => fs.readFileSync(path.join(stage,file)));
+  assert.throws(() => stagePackagedHttpProbeOwnership({stagingRoot:stage,
+    nativeAction:{...receipts.nativeAction,sha256:'0'.repeat(64)}}),/canonical/);
+  for (const [i,file] of httpFiles.entries()) assert.deepEqual(fs.readFileSync(path.join(stage,file)),originalHttp[i]);
+  const installedHttpProbeOwnership = stagePackagedHttpProbeOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
+  const withHttp = {...withChecks,installedHttpProbeOwnership};
+  const registeredHttp = httpFiles.map(file => fs.readFileSync(path.join(stage,file)));
+  assert.equal(registeredHttp[0].toString(),"export { relaiHttpProbe } from '../mcp/installedHttpProbe.js';\n");
+  assert.match(registeredHttp[1].toString(),/LEGACY_HTTP_PROBE_OWNER_REMOVED/);
+  assert.doesNotMatch(registeredHttp[1].toString(),/import|runHelper|probeReceipt|fetch/);
+  archivedFiles.push(...httpFiles);
+  verifyPackedReadSidecar(archive('http'),withHttp);
+  for (const [i,file] of httpFiles.entries()) {
+    fs.writeFileSync(path.join(stage,file),originalHttp[i]);
+    assert.throws(() => verifyPackedReadSidecar(archive('http-restored-' + i),withHttp),/HTTP probe|oversized/);
+    fs.writeFileSync(path.join(stage,file),registeredHttp[i]);
+  }
+  probe(`import assert from 'node:assert/strict';
+    const bridge = await import('./src/bridge/httpProbe.js');
+    const owner = await import('./src/mcp/installedHttpProbe.js');
+    assert.equal(bridge.relaiHttpProbe,owner.relaiHttpProbe);
+    assert.deepEqual(Object.keys(bridge),['relaiHttpProbe']);
+    await assert.rejects(bridge.relaiHttpProbe({alias:'app'}, {}, {route:'/health'}, {}),
+      {code:'NATIVE_HTTP_PROBE_UNAVAILABLE',retryable:false});`);
 
   probe('await (' + checkInstalledDrains.toString() + ')();');
 

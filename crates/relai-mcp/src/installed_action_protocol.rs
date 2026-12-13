@@ -153,6 +153,10 @@ pub trait EffectChannel {
         Err("PROCESS_LIST_UNAVAILABLE")
     }
     #[cfg(target_os = "linux")]
+    fn http_probe(&mut self, _alias: &str, _prefix: &[u16], _timeout_ms: u32) -> ActionResult {
+        Err("NATIVE_HTTP_PROBE_UNAVAILABLE")
+    }
+    #[cfg(target_os = "linux")]
     fn checks(&mut self, _alias: &str, _durable: bool, _stop: bool, _full: bool, _complete: bool) -> ActionResult {
         Err("NATIVE_CHECKS_UNAVAILABLE")
     }
@@ -201,6 +205,8 @@ struct HostChannel<'a, R, W> {
     process_observation: Option<ProcessObservation>,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     diagnostics: bool,
+    #[cfg(target_os = "linux")]
+    http_probe: bool,
     #[cfg(target_os = "linux")]
     checks: bool,
     #[cfg(target_os = "linux")]
@@ -356,6 +362,14 @@ impl<R: BufRead, W: Write> EffectChannel for HostChannel<'_, R, W> {
         }
         let observation = self.process_observation.take().ok_or("PROCESS_LIST_UNAVAILABLE")?;
         crate::process_list::read_roster(self.input, self.request_id, matches!(observation, ProcessObservation::Read))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn http_probe(&mut self, alias: &str, prefix: &[u16], timeout_ms: u32) -> ActionResult {
+        if !self.started || !std::mem::take(&mut self.http_probe) {
+            return Err("NATIVE_HTTP_PROBE_UNAVAILABLE");
+        }
+        http_probe::run(self.input, self.output, self.request_id, alias, prefix, timeout_ms)
     }
 
     #[cfg(target_os = "linux")]
@@ -649,6 +663,10 @@ fn observed_read(
             ("tools/call", "relai_validate:diagnostics"),
         InstalledRequest::Call {
             tool: InstalledTool::Validate, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("http") =>
+            ("tools/call", "relai_validate:http"),
+        InstalledRequest::Call {
+            tool: InstalledTool::Validate, arguments, ..
         } if arguments.get("action").and_then(Value::as_str) == Some("checks") =>
             ("tools/call", "relai_validate:checks"),
         InstalledRequest::Call {
@@ -737,6 +755,8 @@ pub fn serve_installed_action(
 #[cfg(target_os = "linux")]
 mod diagnostics;
 #[cfg(target_os = "linux")]
+mod http_probe;
+#[cfg(target_os = "linux")]
 mod checks;
 #[cfg(target_os = "linux")]
 mod exec;
@@ -795,6 +815,10 @@ fn serve_frame(
     let search = matches!(&frame.request,
         InstalledRequest::Call { tool: InstalledTool::Search, arguments, .. }
             if is_text_action(arguments));
+    #[cfg(target_os = "linux")]
+    let http_probe = matches!(&frame.request, InstalledRequest::Call {
+        tool: InstalledTool::Validate, arguments, ..
+    } if arguments.get("action").and_then(Value::as_str) == Some("http"));
     #[cfg(target_os = "linux")]
     let checks = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Validate, arguments, ..
@@ -877,6 +901,8 @@ fn serve_frame(
         input,
         process_observation,
         diagnostics,
+        #[cfg(target_os = "linux")]
+        http_probe,
         #[cfg(target_os = "linux")]
         checks,
         #[cfg(target_os = "linux")]

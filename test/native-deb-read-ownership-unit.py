@@ -678,6 +678,32 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         with self.assertRaises(SystemExit):
             PACKAGE["verify_released_checks_payload"](self.stage)
 
+    def seed_http_probe(self):
+        for relative in PACKAGE["http_probe_release_modules"]():
+            data = (ROOT / relative).read_bytes()
+            (self.stage / relative).write_bytes(data)
+            self.receipt["files"].append({"path": relative, "bytes": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(), "executable": False})
+        self.write_runtime()
+
+    def test_http_probe_requires_the_action_and_removes_the_bounded_legacy_projector(self):
+        self.seed_http_probe()
+        modules = PACKAGE["http_probe_release_modules"]()
+        self.assertEqual(set(modules), {"src/bridge/httpProbe.js", "src/bridge/legacyHttpHealth.js"})
+        PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt, modules)
+        verify = PACKAGE["verify_released_http_probe_payload"]
+        verify(self.stage)
+        self.assertEqual((self.stage / "src/bridge/httpProbe.js").read_bytes(),
+                         b"export { relaiHttpProbe } from '../mcp/installedHttpProbe.js';\n")
+        stub = (self.stage / "src/bridge/legacyHttpHealth.js").read_bytes()
+        self.assertIn(b"LEGACY_HTTP_PROBE_OWNER_REMOVED", stub)
+        self.assertNotRegex(stub, rb"import|fetch|probeReceipt|runHelper")
+        for name, selected in modules.items():
+            (self.stage / name).write_bytes((ROOT / name).read_bytes())
+            with self.assertRaises(SystemExit):
+                verify(self.stage)
+            (self.stage / name).write_bytes(selected)
+
     def seed_process_actions(self):
         for relative in ("src/mcp/installedProcessListOwnership.js", "src/bridge/legacyProcessList.js",
                          "src/mcp/installedProcessReadOwnership.js", "src/bridge/legacyProcessRead.js"):
@@ -784,6 +810,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.seed_history()
         self.seed_diagnostics()
         self.seed_checks()
+        self.seed_http_probe()
         self.seed_snapshot()
         self.seed_process_actions()
         self.seed_search()
@@ -942,6 +969,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.seed_history()
         self.seed_diagnostics()
         self.seed_checks()
+        self.seed_http_probe()
         self.seed_snapshot()
         self.seed_process_actions()
         self.seed_search()
@@ -970,6 +998,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         PACKAGE["verify_released_snapshot_payload"](self.stage)
         PACKAGE["verify_released_process_payload"](self.stage)
         PACKAGE["verify_released_checks_payload"](self.stage)
+        PACKAGE["verify_released_http_probe_payload"](self.stage)
         PACKAGE["verify_released_diagnostics_payload"](self.stage)
         PACKAGE["verify_released_search_payload"](self.stage)
         PACKAGE["verify_released_replay_payload"](self.stage)
@@ -1033,6 +1062,8 @@ class DebReadDispatch(unittest.TestCase):
                     label = "HISTORY"
                 if actions.get(number) == "relai_work:goal_status":
                     label = "GOAL_STATUS"
+                if actions.get(number) == "relai_validate:http":
+                    label = "VALIDATE_HTTP"
                 if actions.get(number) == "relai_validate:checks":
                     label = "CHECKS"
                 if actions.get(number) == "relai_validate:diagnostics":
@@ -1132,7 +1163,7 @@ class DebReadDispatch(unittest.TestCase):
 
     def test_installed_status_requires_every_observation_and_bodyless_refusal(self):
         self.assertEqual([k for k, v in self.actions.items() if v == "relai_work:status"],
-                         [17, 31, 33, 43, 65, 83, 92, 100, 103, 122, 140, 141, 142])
+                         [17, 31, 33, 43, 65, 83, 92, 100, 103, 122, 140, 141, 142, 152])
         fail = {"isError": True, "structuredContent": {"ok": False, "errorCode": "NATIVE_ACTION_UNAVAILABLE",
                                                        "error": SMOKE["NATIVE_UNAVAILABLE"]}}
         SMOKE["require_withheld_reply"]({"result": fail}, "status")
@@ -1435,6 +1466,10 @@ class WithheldObserverTests(unittest.TestCase):
         for key in ("diff", "replayed", "reviewedFiles", "payloadSha256", "replayJson"):
             with self.assertRaises(RuntimeError):
                 refusal(tool({**unavailable, key: "fixture"}), "replay")
+        refusal(tool(unavailable), "http")
+        for key in ("responseBytes", "reachable", "statusCode", "finalUrl", "title"):
+            with self.assertRaises(RuntimeError):
+                refusal(tool({**unavailable, key: "fixture"}), "http")
         refusal(tool(unavailable), "checks")
         for key in ("checks", "commands", "results", "validationStatus"):
             with self.assertRaises(RuntimeError):

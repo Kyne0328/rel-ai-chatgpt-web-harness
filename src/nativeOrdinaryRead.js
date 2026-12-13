@@ -8,6 +8,7 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { legacyProcessList } from './bridge/legacyProcessList.js';
 import { classifySensitivePath, collectOptionsFromWorkspace } from './safety.js';
+import { bindHealthProjection } from './bridge/legacyHttpHealth.js';
 import { bindReplayProjection } from './bridge/legacyNativeReplay.js';
 import { clampNumber } from './bridge/limits.js';
 import { matchConfiguredReadSource } from './workspaceSources.js';
@@ -50,7 +51,6 @@ const MAX_RETAINED_LINE_FILE = 4 * 1024 * 1024;
 const MAX_RETAINED_LINE_BUDGET = 1024 * 1024;
 const MAX_MANIFEST = 4096;
 const MAX_REPLAY_BYTES = 120 * 1024;
-const MAX_HEALTH_BODY = 20 * 1024;
 const MAX_WORK_SUMMARY_BYTES = 64 * 1024;
 const WORK_SUMMARY_KEYS = new Set(['goal', 'summary', 'changes', 'plan', 'validation', 'hostContextSummary', 'current', 'recentEvidence', 'status']);
 const MAX_ACTIVE = 4;
@@ -1008,30 +1008,11 @@ function nativeHttpHealthAvailable(config, context) {
   return nativeReplayAvailable(config, context);
 }
 
-async function projectNativeHttpHealth(bodyBytes, config, context) {
-  const unavailable = () => Error('Native local health response unavailable.');
-  if (!nativeHttpHealthAvailable(config, context) || active >= MAX_ACTIVE
-    || !Buffer.isBuffer(bodyBytes) || bodyBytes.length === 0 || bodyBytes.length > MAX_HEALTH_BODY) throw unavailable();
-  let helper, response;
-  active++;
-  try {
-    assertLive(context);
-    helper = await verifyPackagedHelper(config);
-    const control = { version: VERSION, mode: 'probeReceipt', bodyBytes: bodyBytes.length };
-    response = await runHelper(helper, null, control, context.signal, Number(context.deadlineAtMs) || 0, bodyBytes);
-    assertLive(context);
-  } catch {
-    throw unavailable();
-  } finally {
-    if (helper) await Promise.allSettled([helper.close()]);
-    active--;
-  }
-  if (!exactFields(response, ['version', 'mode', 'receipt'])
-    || response.version !== VERSION || response.mode !== 'probeReceipt'
-    || !exactFields(response.receipt, ['responseBytes', 'title'])
-    || response.receipt.responseBytes !== bodyBytes.length || typeof response.receipt.title !== 'string') throw unavailable();
-  return response.receipt;
-}
+const projectNativeHttpHealth = bindHealthProjection({
+  VERSION, nativeHttpHealthAvailable, canAdmit: () => active < MAX_ACTIVE,
+  takeSlot: () => { active++; }, releaseSlot: () => { active--; },
+  assertLive, verifyPackagedHelper, runHelper, exactFields
+});
 
 // Keep the shared launcher's internal authority out of module exports.
 // Only the unselected compatibility module contains a Process List effect.

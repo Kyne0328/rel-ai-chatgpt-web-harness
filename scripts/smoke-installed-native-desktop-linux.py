@@ -264,7 +264,7 @@ def withheld_deb_owner(node_pid, owner):
 
 
 def require_withheld_reply(reply, kind):
-    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "process-list", "process-read", "history", "diagnostics", "goal-status", "result", "checks", "status"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "process-list", "process-read", "history", "diagnostics", "goal-status", "result", "checks", "status", "http"), "Unknown withheld proof shape.")
     if kind == "resource":
         require("result" not in reply and reply.get("error", {}).get("message") == NATIVE_UNAVAILABLE,
                 "Withheld artifact redemption did not fail at the canonical owner.")
@@ -278,6 +278,9 @@ def require_withheld_reply(reply, kind):
         require(not any(key in value for key in ("stdout", "stderr", "metadataRevision", "stdoutBytes", "stderrBytes"))
                 and "managed-log-tail" not in json.dumps(reply),
                 "Withheld Process Read returned manager data.")
+    if kind == "http":
+        require(not any(key in value for key in ("responseBytes", "reachable", "statusCode", "title", "finalUrl")),
+                "Withheld configured HTTP validation returned a response.")
     if kind == "checks":
         require(not any(key in value for key in ("checks", "commands", "results", "validationStatus"))
                 and "InstalledChecksFixture" not in json.dumps(reply),
@@ -411,15 +414,16 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_PROCESS_LIST_DISPATCH=": ("relai_process:list", 10),
     b"RELAI_DEB_PROCESS_READ_DISPATCH=": ("relai_process:read", 10),
     b"RELAI_DEB_HISTORY_DISPATCH=": ("relai_work:history", 3),
+    b"RELAI_DEB_VALIDATE_HTTP_DISPATCH=": ("relai_validate:http", 2),
     b"RELAI_DEB_CHECKS_DISPATCH=": ("relai_validate:checks", 2),
     b"RELAI_DEB_DIAGNOSTICS_DISPATCH=": ("relai_validate:diagnostics", 2),
     b"RELAI_DEB_RESULT_DISPATCH=": ("relai_work:result", 2),
-    b"RELAI_DEB_STATUS_DISPATCH=": ("relai_work:status", 13),
+    b"RELAI_DEB_STATUS_DISPATCH=": ("relai_work:status", 14),
     b"RELAI_DEB_GOAL_STATUS_DISPATCH=": ("relai_work:goal_status", 2),
 }
 # Register every additional successful request at its fixed position. A
 # missing action, extra dispatch or reused process must fail the entire proof.
-STATUS_OBSERVATIONS = (17, 31, 33, 43, 65, 83, 92, 100, 103, 122, 140, 141, 142)
+STATUS_OBSERVATIONS = (17, 31, 33, 43, 65, 83, 92, 100, 103, 122, 140, 141, 142, 152)
 ADDITIONAL_ACTION_PROBES = {
     **dict.fromkeys(STATUS_OBSERVATIONS, "relai_work:status"),
     26: "relai_exec:default",
@@ -453,6 +457,8 @@ ADDITIONAL_ACTION_PROBES = {
     111: "relai_work:goal_status",
     120: "relai_validate:checks",
     121: "relai_validate:checks",
+    150: "relai_validate:http",
+    151: "relai_validate:http",
 }
 READ_TRACE = re.compile(
     rb"([1-9][0-9]{0,9}) (tools/call|resources/read) "
@@ -509,6 +515,7 @@ def verify_read_dispatches(observations, frames, *, withheld):
                 or (number in (101, 102) and binding == "relai_work:result")
                 or (110 <= number < 120 and binding == "relai_work:goal_status")
                 or (number in (120, 121) and binding == "relai_validate:checks")
+                or (number in (150, 151) and binding == "relai_validate:http")
                 for number, binding in actions.items()), "Invalid installed action probe assignments.")
     # The two real issuances precede rollback/owner-loss and immutable Replay.
     # Public Status supplies #100's producer, checks owner loss and its
@@ -1278,7 +1285,8 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
         payload = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": {**params, "_meta": meta}}
         require(process_identity(node_pid) == identity, "The desktop-owned service changed before the request.")
         observed = {}
-        diagnostic_units = {} if params.get("name") == "relai_validate" else None
+        diagnostic_units = ({} if params.get("name") == "relai_validate"
+                            and params["arguments"]["action"] in ("checks", "diagnostics") else None)
         needs_ceiling = request_id in (51, 53)  # real single and batched non-Git regex effects
         budget_seen = False
         credential = token if admitted else None
@@ -1350,6 +1358,8 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
     check = "/usr/bin/sleep 0.25 && printf '%s\\n' 'InstalledChecksFixture'"
     checks_args = {"action": "checks", "check": check, "timeoutMs": 11000, "fullOutput": True}
     call(128, "tools/call", tool("relai_validate", checks_args), admitted=False)
+    probe_args = {"action": "http", "route": "/health", "timeoutMs": 4000}
+    call(158, "tools/call", tool("relai_validate", probe_args), admitted=False)
     read_args = {"paths": [source.name], "startLine": 2, "endLine": 2, "guidanceMode": "none"}
     call(11, "tools/call", tool("relai_read", read_args), admitted=False)
     began = call(12, "tools/call", tool("relai_work", {
@@ -1438,6 +1448,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
             call(89, "tools/call", tool("relai_work", history_args), refusal="history")
             call(99, "tools/call", tool("relai_validate", diagnostic_args), refusal="diagnostics")
             call(129, "tools/call", tool("relai_validate", checks_args), refusal="checks")
+            call(159, "tools/call", tool("relai_validate", probe_args), refusal="http")
             call(109, "tools/call", result_args, refusal="result")
             call(119, "tools/call", projectless_goal[0], refusal="goal-status")
             require(digest(search_file) == search_sha, "Withheld canonical owner changed the Search fixture.")
@@ -1579,6 +1590,23 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
     if WITHHELD_OBSERVER_ORIGIN is not None:
         print("RELAI_INSTALLED_DEB_GOAL_STATUS_OWNER_LOSS=same-app authenticated denied restored", flush=True)
     prove_selected_deb_status(call, tool, work, output_ref, operation)
+    # This is the disposable application's own existing unauthenticated
+    # health endpoint, not an arbitrary listener or a caller-chosen origin.
+    for number, scope in ((150, {"workspace": PROJECT_ALIAS}), (151, {"work_id": fresh})):
+        body = call(number, "tools/call", {"name": "relai_validate", "arguments": {
+            **scope, **probe_args, "timeoutMs": 4000 + number,
+        }}, canonical=True)["structuredContent"]
+        require(body.get("ok") is True and body.get("workspace") == PROJECT_ALIAS
+                # Compact HTTP omits successful argument echoes. The exact URL still binds /health.
+                and "route" not in body and "work_id" not in body and body.get("reachable") is True
+                and body.get("statusCode") == 200 and body.get("title") == ""
+                and body.get("finalUrl") == f"http://{LOOPBACK}:{SERVICE_PORT}/health"
+                and type(body.get("responseBytes")) is int and body["responseBytes"] > 0,
+                "The configured local health observation was unavailable.")
+    require(compact_work_proof(call(152, "tools/call", status_args, canonical=True), fresh) == (fresh, after_status, after_plan),
+            "Configured HTTP validation changed the bound Work scope or plan.")
+    if WITHHELD_OBSERVER_ORIGIN is not None:
+        print("RELAI_INSTALLED_DEB_VALIDATE_HTTP_OWNER_LOSS=same-app authenticated denied restored", flush=True)
     return observations
 
 

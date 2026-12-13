@@ -49,6 +49,8 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
     // Rust 1.95.0 builds and are verified against the final npm archive.
     const packed = packPlugin({ rootDir, destination: stage, nativeReadToolchainBin, installedReadOwner,
       installedSearchOwner:'rust' });
+    if (installedReadOwner === 'rust') requireFact(packed.installedHttpProbeOwnership?.selected === true,
+      'Configured HTTP validation must be native in the Linux x64 archive');
     if (installedReadOwner === 'rust') requireFact(packed.installedChecksOwnership?.selected === true,
       'Validation Checks must be native in the Linux x64 archive');
     if (installedReadOwner === 'rust') requireFact(packed.installedDiagnosticsOwnership?.selected === true,
@@ -99,6 +101,7 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
       installedWorkStatusOwnership:packed.installedWorkStatusOwnership,
       installedSearchOwnership:packed.installedSearchOwnership,
       installedExecOwnership: packed.installedExecOwnership,
+      ...(packed.installedHttpProbeOwnership ? {installedHttpProbeOwnership:packed.installedHttpProbeOwnership} : {}),
       ...(packed.installedChecksOwnership ? {installedChecksOwnership:packed.installedChecksOwnership} : {}),
       ...(packed.installedDiagnosticsOwnership ? {installedDiagnosticsOwnership:packed.installedDiagnosticsOwnership} : {}),
       ...(packed.installedReadOwnership ? { installedReadOwnership: packed.installedReadOwnership } : {}) };
