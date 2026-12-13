@@ -18,7 +18,7 @@ const { hasInstalledGoalStatus, hasInstalledWorkHistory, invokeInstalledGoalStat
   invokeInstalledRustAction, invokeInstalledWorkHistory, invokeInstalledWorkResult } = await import('../src/mcp/installedRustActions.ts');
 const { create: createTar } = await import('tar');
 const { compilePackagedRuntimeTypeScript } = await import('../scripts/packaged-runtime-ts.mjs');
-const { stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
+const { stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
   stagePackagedGoalStatusOwnership, stagePackagedHistoryOwnership, stagePackagedResultOwnership, stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -73,7 +73,7 @@ async function checkInstalledDrains() {
     }
     return next(specifier,context);
   }});
-  const {invokeInstalledDiagnostics,invokeInstalledCheckpoint} = await import(runtime).finally(() => hooks.deregister());
+  const {invokeInstalledDiagnostics,invokeInstalledCheckpoint,invokeInstalledChecks} = await import(runtime).finally(() => hooks.deregister());
   assert.equal(linked,1,'must bind the inert pipe pair before entering the unit test');
   const {createStdioPrincipal} = await import(staged('mcp/principal.runtime.js'));
   const {bindInstalledStdioPrincipal} = await import(staged('mcp/installedActionProtocol.runtime.js'));
@@ -269,6 +269,77 @@ async function checkInstalledDrains() {
     assert.equal(seen.timeout,expected);
     assert.equal(seen.maxOutputBytes,8*1024*1024);
     assert.deepEqual(results.map(row=>[row.stdout,row.stdoutOutputRef,row.stdoutTruncated]),[['bounded','fixture-spill',true]]);
+  }
+
+  // Checks shares the existing host queue but sends bounded candidate and
+  // result facts instead of Diagnostic streams. This pipe probe never runs
+  // a command and cannot emit a production dispatch receipt.
+  const checks = {action:'checks',workspace:project.alias,work_id:null,clearRevision:null,
+    rootIdentity:scope.rootIdentity,stopOnFailure:true,fullOutput:false,complete:false};
+  calls.on('owner',unexpected);
+  await assert.rejects(invokeInstalledChecks(config,checks,{...context,signal:preAborted},{}),
+    error => error === preAborted.reason);
+  assert.throws(() => invokeInstalledChecks(config,checks,{...context,authorizedWorkspaces:[]},{}),
+    {code:'AUTHORIZATION_DENIED'});
+  calls.off('owner',unexpected);
+  for (const phase of ['lost','cancel','timeout','false-success','completed']) {
+    const caller = new AbortController(), events = [];
+    const entered = Promise.withResolvers(), release = Promise.withResolvers();
+    let pending, active, request;
+    const cancelled = phase === 'cancel' || phase === 'false-success', timedOut = phase === 'timeout';
+    const host = {
+      async exchange(query,signal,id) {
+        assert.equal(id,request);
+        events.push(query.phase);
+        if (query.phase === 'inputs') return {attempt:0,candidates:[{command:'fixture',cwd:'.',text:false}]};
+        assert.equal(query.phase,'plan');
+        active = signal;
+        pending = release.promise.then(() => events.push('reaped'));
+        entered.resolve();
+        await pending;
+        return {attempt:0,words:[cancelled ? 8 : timedOut ? 16 : 1],interrupted:signal.aborted};
+      },
+      async drain() { await pending; events.push('drained'); },
+      async finish(body) { events.push('finished'); return body; }
+    };
+    const owner = once(calls,'owner');
+    const result = invokeInstalledChecks(config,checks,{...context,signal:caller.signal},host)
+      .catch(error => error.code).finally(() => events.push('settled'));
+    const [{child,options}] = await owner;
+    assert.equal(options.timeout,0);
+    const {version,requestId} = JSON.parse(child.stdin.read().toString());
+    request = requestId;
+    const next = () => new Promise(resolve => setImmediate(resolve));
+    const reply = fields => child.stdout.write(JSON.stringify({version,requestId,...fields})+'\n');
+    reply({ready:{workspaceAlias:project.alias,workPhase:'host',workId:null,clearRevision:null}});
+    await next();
+    assert.deepEqual(JSON.parse(child.stdin.read().toString()),{version,requestId,runAdmitted:true});
+    reply({running:true});
+    reply({checksRequest:{phase:'inputs',attempt:0}});
+    await next();
+    assert.deepEqual(JSON.parse(child.stdin.read().toString()).checks.candidates,[{command:'fixture',cwd:'.',text:false}]);
+    reply({checksRequest:{phase:'plan',attempt:0,positions:[0],stopOnFailure:true,fullOutput:false,tailChars:4000}});
+    await entered.promise;
+    if (phase === 'lost') child.emit('close',1);
+    else if (cancelled || timedOut) caller.abort(new DOMException(phase,timedOut ? 'TimeoutError' : 'AbortError'));
+    await next();
+    assert.equal(active.aborted,phase !== 'completed');
+    assert.deepEqual(events,['inputs','plan']);
+    release.resolve();
+    if (phase === 'lost') {
+      assert.equal(await result,'NATIVE_ACTION_UNAVAILABLE');
+      assert.deepEqual(events,['inputs','plan','reaped','drained','settled']);
+      continue;
+    }
+    await next();
+    assert.equal(options.signal.aborted,false);
+    assert.equal(JSON.parse(child.stdin.read().toString()).checks.interrupted,caller.signal.aborted);
+    const value = {ok:phase === 'completed' || phase === 'false-success',cancelled,timedOut};
+    reply({ok:true,value});
+    child.emit('close',0);
+    const rejected = phase === 'false-success';
+    assert.deepEqual(await result,rejected ? 'NATIVE_CHECKS_UNAVAILABLE' : value);
+    assert.deepEqual(events,['inputs','plan','reaped','drained',...(rejected ? [] : ['finished']),'settled']);
   }
 }
 
@@ -763,6 +834,30 @@ try {
     assert.equal(bridge.relaiDiagnosticsRun, owner.relaiDiagnosticsRun);
     await assert.rejects(bridge.relaiDiagnosticsRun({alias:'app'}, {}, {}, {}),
       {code:'NATIVE_DIAGNOSTICS_UNAVAILABLE', retryable:false});`);
+
+  const checksFile = 'src/bridge/validation.js';
+  const originalChecks = fs.readFileSync(path.join(stage, checksFile));
+  assert.throws(() => stagePackagedChecksOwnership({stagingRoot:stage,
+    nativeAction:{...receipts.nativeAction, sha256:'0'.repeat(64)}}), /canonical/);
+  assert.deepEqual(fs.readFileSync(path.join(stage, checksFile)), originalChecks);
+  const installedChecksOwnership = stagePackagedChecksOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
+  const withChecks = {...withDiagnostics, installedChecksOwnership};
+  const registeredChecks = fs.readFileSync(path.join(stage, checksFile));
+  assert.equal(registeredChecks.toString(), "export { relaiVerify } from '../mcp/installedChecks.js';\nexport { hasRequestedChecks } from './validationChecks.js';\n");
+  archivedFiles.push(checksFile);
+  verifyPackedReadSidecar(archive('checks'), withChecks);
+  fs.writeFileSync(path.join(stage, checksFile), originalChecks);
+  assert.throws(() => verifyPackedReadSidecar(archive('checks-restored'), withChecks), /Checks action|oversized/);
+  fs.writeFileSync(path.join(stage, checksFile), registeredChecks);
+  probe(`import assert from 'node:assert/strict';
+    const bridge = await import('./src/bridge/validation.js');
+    const owner = await import('./src/mcp/installedChecks.js');
+    assert.equal(bridge.relaiVerify, owner.relaiVerify);
+    assert.equal(bridge.normalizeVerifyChecks, undefined);
+    const discovery = await import('./src/bridge/validationChecks.js');
+    assert.deepEqual(Object.keys(discovery).sort(), ['discoverVerifyCandidates', 'hasRequestedChecks']);
+    await assert.rejects(bridge.relaiVerify({alias:'app'}, {}, {}, {}),
+      {code:'NATIVE_CHECKS_UNAVAILABLE', retryable:false});`);
 
   probe('await (' + checkInstalledDrains.toString() + ')();');
 

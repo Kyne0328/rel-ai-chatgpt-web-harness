@@ -264,7 +264,7 @@ def withheld_deb_owner(node_pid, owner):
 
 
 def require_withheld_reply(reply, kind):
-    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "process-list", "process-read", "history", "diagnostics", "goal-status", "result"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "process-list", "process-read", "history", "diagnostics", "goal-status", "result", "checks"), "Unknown withheld proof shape.")
     if kind == "resource":
         require("result" not in reply and reply.get("error", {}).get("message") == NATIVE_UNAVAILABLE,
                 "Withheld artifact redemption did not fail at the canonical owner.")
@@ -278,6 +278,10 @@ def require_withheld_reply(reply, kind):
         require(not any(key in value for key in ("stdout", "stderr", "metadataRevision", "stdoutBytes", "stderrBytes"))
                 and "managed-log-tail" not in json.dumps(reply),
                 "Withheld Process Read returned manager data.")
+    if kind == "checks":
+        require(not any(key in value for key in ("checks", "commands", "results", "validationStatus"))
+                and "InstalledChecksFixture" not in json.dumps(reply),
+                "Withheld validation Checks returned a result or command output.")
     if kind == "diagnostics":
         require(not any(key in value for key in ("diagnostics", "results", "commands", "diagnosticCount"))
                 and "InstalledDiagnosticFixture" not in json.dumps(reply),
@@ -397,6 +401,7 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_PROCESS_LIST_DISPATCH=": ("relai_process:list", 10),
     b"RELAI_DEB_PROCESS_READ_DISPATCH=": ("relai_process:read", 10),
     b"RELAI_DEB_HISTORY_DISPATCH=": ("relai_work:history", 3),
+    b"RELAI_DEB_CHECKS_DISPATCH=": ("relai_validate:checks", 2),
     b"RELAI_DEB_DIAGNOSTICS_DISPATCH=": ("relai_validate:diagnostics", 2),
     b"RELAI_DEB_RESULT_DISPATCH=": ("relai_work:result", 2),
     b"RELAI_DEB_GOAL_STATUS_DISPATCH=": ("relai_work:goal_status", 2),
@@ -429,6 +434,8 @@ ADDITIONAL_ACTION_PROBES = {
     102: "relai_work:result",
     110: "relai_work:goal_status",
     111: "relai_work:goal_status",
+    120: "relai_validate:checks",
+    121: "relai_validate:checks",
 }
 READ_TRACE = re.compile(
     rb"([1-9][0-9]{0,9}) (tools/call|resources/read) "
@@ -481,6 +488,7 @@ def verify_read_dispatches(observations, frames, *, withheld):
                 or (90 <= number < 100 and binding == "relai_validate:diagnostics")
                 or (100 <= number < 110 and binding == "relai_work:result")
                 or (110 <= number < 120 and binding == "relai_work:goal_status")
+                or (120 <= number < 130 and binding == "relai_validate:checks")
                 for number, binding in actions.items()), "Invalid installed action probe assignments.")
     # The two real issuances precede rollback/owner-loss and immutable Replay.
     issues = [number for number in (64, 66) if number in actions]
@@ -785,7 +793,7 @@ def observe_owned_read_child(node_pid, pin, sha256, observed, *, exec_owner=Fals
                 info = os.fstat(executable.fileno())
                 if process_identity(child_pid) != (node_pid, started):
                     continue
-                # A Diagnostics request has two distinct, exact roles. A unit
+                # A validation request has two distinct, exact roles. A unit
                 # may never satisfy the public interpreter's PID/UUID join.
                 target = observed
                 expected_argv = expected
@@ -1170,7 +1178,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
             if diagnostic_units is not None:
                 require(list(diagnostic_units.values()) == ([True] if canonical else [])
                         and not ({pid for pid, _ in diagnostic_units} & {pid for pid, _ in observed}),
-                        "Diagnostics did not have exactly one separate pinned check process.")
+                        "Validation did not have exactly one separate pinned check process.")
         else:
             status, response = local_service_request("POST", "/mcp", token=credential, payload=payload)
         require(process_identity(node_pid) == identity, "The desktop-owned service changed during the request.")
@@ -1217,6 +1225,9 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
         "timeoutMs": 11000,
     }
     call(98, "tools/call", tool("relai_validate", diagnostic_args), admitted=False)
+    check = "/usr/bin/sleep 0.25 && printf '%s\\n' 'InstalledChecksFixture'"
+    checks_args = {"action": "checks", "check": check, "timeoutMs": 11000, "fullOutput": True}
+    call(128, "tools/call", tool("relai_validate", checks_args), admitted=False)
     read_args = {"paths": [source.name], "startLine": 2, "endLine": 2, "guidanceMode": "none"}
     call(11, "tools/call", tool("relai_read", read_args), admitted=False)
     began = call(12, "tools/call", tool("relai_work", {
@@ -1303,6 +1314,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
             call(72, "tools/call", tool("relai_process", {"action": "list"}), refusal="process-list")
             call(89, "tools/call", tool("relai_work", history_args), refusal="history")
             call(99, "tools/call", tool("relai_validate", diagnostic_args), refusal="diagnostics")
+            call(129, "tools/call", tool("relai_validate", checks_args), refusal="checks")
             call(109, "tools/call", result_args, refusal="result")
             call(119, "tools/call", projectless_goal[0], refusal="goal-status")
             require(digest(search_file) == search_sha, "Withheld canonical owner changed the Search fixture.")
@@ -1425,6 +1437,20 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
     if WITHHELD_OBSERVER_ORIGIN is not None:
         print("RELAI_INSTALLED_DEB_RESULT_OWNER_LOSS=same-app authenticated denied restored", flush=True)
     prove_selected_deb_goal_status(call, projectless_goal)
+    for number, scope in ((120, {"workspace": PROJECT_ALIAS}), (121, {"work_id": fresh})):
+        body = call(number, "tools/call", {"name": "relai_validate", "arguments": {
+            **scope, **checks_args,
+        }}, canonical=True)["structuredContent"]
+        require(body.get("ok") is True and body.get("workspace") == PROJECT_ALIAS
+                and body.get("validationStatus") == "passed" and body.get("checks") == [check]
+                and body.get("completedUnits") == body.get("executedUnits") == body.get("totalUnits") == 1
+                and len(body.get("results", [])) == 1 and body["results"][0].get("exitCode") == 0
+                and body["results"][0].get("stdout", "").strip() == "InstalledChecksFixture",
+                "Installed Checks did not complete the authorized check.")
+    require(compact_work_proof(call(122, "tools/call", status_args), fresh) == (fresh, after_status, after_plan),
+            "Checks changed the bound Work scope or plan.")
+    if WITHHELD_OBSERVER_ORIGIN is not None:
+        print("RELAI_INSTALLED_DEB_CHECKS_OWNER_LOSS=same-app authenticated denied restored", flush=True)
     if WITHHELD_OBSERVER_ORIGIN is not None:
         print("RELAI_INSTALLED_DEB_GOAL_STATUS_OWNER_LOSS=same-app authenticated denied restored", flush=True)
     return observations

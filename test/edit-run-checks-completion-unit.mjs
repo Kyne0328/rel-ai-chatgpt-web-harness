@@ -6,7 +6,7 @@ import path from 'node:path';
 
 import { clearAuditHistory } from '../src/audit.js';
 import { detectVerifyChecks } from '../src/bridge/checkDetection.js';
-import { normalizeVerifyChecks } from '../src/bridge/validationChecks.js';
+import { normalizeVerifyChecks } from '../src/bridge/validation.js';
 import { flushLocalAnalytics } from '../src/localAnalytics.ts';
 import { callTool as rawCallTool } from '../src/tools.js';
 import { clearTaskHistory, flushTaskHistoryPersistence } from '../src/taskHistoryStore.ts';

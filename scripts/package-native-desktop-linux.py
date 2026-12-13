@@ -460,6 +460,17 @@ def verify_released_diagnostics_payload(resources):
             "The installed Diagnostics owner must be the canonical action.")
 
 
+CHECKS_MODULE = "src/bridge/validation.js"
+DEB_CHECKS = (b"export { relaiVerify } from '../mcp/installedChecks.js';\n"
+              b"export { hasRequestedChecks } from './validationChecks.js';\n")
+
+
+def verify_released_checks_payload(resources):
+    target = resources / CHECKS_MODULE
+    require(target.is_file() and not target.is_symlink() and target.read_bytes() == DEB_CHECKS,
+            "The installed Checks owner must be the canonical action.")
+
+
 PROCESS_LIST_MODULE = "src/mcp/installedProcessListOwnership.js"
 PROCESS_LIST_ADAPTER = "src/bridge/legacyProcessList.js"
 DEB_PROCESS_LIST = b"export const INSTALLED_PROCESS_LIST_OWNER = 'linux-x64-deb-rust';\n"
@@ -564,7 +575,7 @@ def stage_service_resources(directory, resource_root, *, package_role,
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
                                      goal_status_release_modules())
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
-                                     {DIAGNOSTICS_MODULE: DEB_DIAGNOSTICS})
+                                     {DIAGNOSTICS_MODULE: DEB_DIAGNOSTICS, CHECKS_MODULE: DEB_CHECKS})
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
                                      result_release_modules())
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
@@ -821,6 +832,7 @@ def _build_package(args, version, sources, *, epoch, contract):
             verify_released_process_payload(extracted / contract["resource_root"])
             verify_released_history_payload(extracted / contract["resource_root"])
             verify_released_goal_status_payload(extracted / contract["resource_root"])
+            verify_released_checks_payload(extracted / contract["resource_root"])
             verify_released_diagnostics_payload(extracted / contract["resource_root"])
             verify_released_result_payload(extracted / contract["resource_root"])
             verify_released_search_payload(extracted / contract["resource_root"])

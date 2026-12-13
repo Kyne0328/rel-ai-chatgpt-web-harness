@@ -657,6 +657,27 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         with self.assertRaises(SystemExit):
             PACKAGE["verify_released_diagnostics_payload"](self.stage)
 
+    def seed_checks(self):
+        relative = PACKAGE["CHECKS_MODULE"]
+        data = (ROOT / relative).read_bytes()
+        (self.stage / relative).write_bytes(data)
+        self.receipt["files"].append({"path": relative, "bytes": len(data),
+            "sha256": hashlib.sha256(data).hexdigest(), "executable": False})
+        self.write_runtime()
+
+    def test_checks_removes_unselected_owner_and_rejects_restore(self):
+        self.seed_checks()
+        relative = PACKAGE["CHECKS_MODULE"]
+        file = self.stage / relative
+        before = file.read_bytes()
+        PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt,
+                                                 {relative: PACKAGE["DEB_CHECKS"]})
+        PACKAGE["verify_released_checks_payload"](self.stage)
+        self.assertEqual(file.read_bytes(), b"export { relaiVerify } from '../mcp/installedChecks.js';\nexport { hasRequestedChecks } from './validationChecks.js';\n")
+        file.write_bytes(before)
+        with self.assertRaises(SystemExit):
+            PACKAGE["verify_released_checks_payload"](self.stage)
+
     def seed_process_actions(self):
         for relative in ("src/mcp/installedProcessListOwnership.js", "src/bridge/legacyProcessList.js",
                          "src/mcp/installedProcessReadOwnership.js", "src/bridge/legacyProcessRead.js"):
@@ -752,6 +773,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
     def test_same_layout_appimage_keeps_unselected_payload_and_cannot_disable_deb_verification(self):
         self.seed_history()
         self.seed_diagnostics()
+        self.seed_checks()
         self.seed_snapshot()
         self.seed_process_actions()
         self.seed_search()
@@ -876,6 +898,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
     def test_pipeline_keeps_verifier_after_explicit_declaration(self):
         self.seed_history()
         self.seed_diagnostics()
+        self.seed_checks()
         self.seed_snapshot()
         self.seed_process_actions()
         self.seed_search()
@@ -903,6 +926,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         PACKAGE["verify_released_read_payload"](self.stage)
         PACKAGE["verify_released_snapshot_payload"](self.stage)
         PACKAGE["verify_released_process_payload"](self.stage)
+        PACKAGE["verify_released_checks_payload"](self.stage)
         PACKAGE["verify_released_diagnostics_payload"](self.stage)
         PACKAGE["verify_released_search_payload"](self.stage)
         PACKAGE["verify_released_replay_payload"](self.stage)
@@ -959,6 +983,8 @@ class DebReadDispatch(unittest.TestCase):
                     label = "HISTORY"
                 if actions.get(number) == "relai_work:goal_status":
                     label = "GOAL_STATUS"
+                if actions.get(number) == "relai_validate:checks":
+                    label = "CHECKS"
                 if actions.get(number) == "relai_validate:diagnostics":
                     label = "DIAGNOSTICS"
                 if actions.get(number) == "relai_work:result":
@@ -1324,6 +1350,10 @@ class WithheldObserverTests(unittest.TestCase):
         for key in ("diff", "replayed", "reviewedFiles", "payloadSha256", "replayJson"):
             with self.assertRaises(RuntimeError):
                 refusal(tool({**unavailable, key: "fixture"}), "replay")
+        refusal(tool(unavailable), "checks")
+        for key in ("checks", "commands", "results", "validationStatus"):
+            with self.assertRaises(RuntimeError):
+                refusal(tool({**unavailable, key: []}), "checks")
         refusal(tool(unavailable), "diagnostics")
         for key in ("diagnostics", "results", "commands", "diagnosticCount"):
             with self.assertRaises(RuntimeError):

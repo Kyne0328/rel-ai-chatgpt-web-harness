@@ -164,6 +164,27 @@ export async function executeDiagnosticUnit({ workspace, config, context, comman
     && !outcome.timedOut && !outcome.cancelled && outcome.terminationConfirmed === true };
 }
 
+// Only a selected candidate of the current Checks plan reaches this
+// private stream. No caller-supplied shell, argv, environment or input.
+export async function executeCheckUnit({workspace,config,context,command,options,clearRevision,rootIdentity,
+  coordinator,position,candidateCount,text}) {
+  const { relaiVerify } = await import('./installedChecks.js');
+  const registration = await import('../bridge/validation.js');
+  if (registration.relaiVerify !== relaiVerify || context.isolatedExecution
+    || typeof command !== 'string' || command === 'git' || !command.trim()
+    || command.length > (text === true ? 100000 : 20000)) throw unavailable();
+  const { cwd, timeout, signal, maxOutputBytes, outputSpillTaskId, resourceClass } = options;
+  const relative = path.relative(workspace.path, cwd);
+  if (path.isAbsolute(relative) || relative.split(path.sep).includes('..')) throw unavailable();
+  const result = await runAdmittedCommand({workspace,config,context,args:{},invocation:{},
+    cwd:{absolutePath:cwd,relativePath:relative || '.'},
+    options:{timeout,signal,maxOutputBytes,outputSpillTaskId,resourceClass,resourceOwner:workspace.alias}
+  }, {clearRevision,rootIdentity,checks:{coordinator,position,candidateCount,text,command}});
+  if (result.receiptMissing) throw unavailable('PROCESS_TERMINATION_UNCERTAIN');
+  return { ...result, ok:result.commandSucceeded === true && result.executed !== false
+    && !result.timedOut && !result.cancelled && result.terminationConfirmed === true };
+}
+
 async function runAdmittedCommand({ workspace, config, args, context, invocation, cwd, options }, unit) {
   // A private source import cannot claim a production dispatch. Installed
   // packaging replaces exactly the owner module, not the admission policy.
@@ -212,7 +233,10 @@ async function runAdmittedCommand({ workspace, config, args, context, invocation
           ...(!isolated && invocation.executable === 'git' ? {git:{executable:resolveGitExecutable() || 'git',hooksPath}} : {}),
           ...(isolated ? {volume:isolated.volume} : {}),
           ...(options.deadlineAtMs > 0 ? {deadlineAtMs:Math.floor(options.deadlineAtMs)} : {})};
-        const frame = installedActionEnvelope(context.principal, {method:'tools/call',tool:'relai_exec',arguments:{
+        const frame = installedActionEnvelope(context.principal, unit?.checks ? {
+          method:'tools/call',tool:'relai_validate',arguments:{action:'checks-unit',
+            workspace:workspace.alias,workId,cwd:cwd.relativePath,host,...unit.checks}
+        } : {method:'tools/call',tool:'relai_exec',arguments:{
           workspace:workspace.alias,workId,cwd:cwd.relativePath,host,
           ...(invocation.command ? {command:invocation.command} : {executable:invocation.executable,argv:invocation.argv}),
           ...(isolated ? {containerImage:isolated.image} : {})

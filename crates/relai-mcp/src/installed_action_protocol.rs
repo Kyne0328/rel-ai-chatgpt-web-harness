@@ -149,6 +149,10 @@ pub trait EffectChannel {
         Err("PROCESS_LIST_UNAVAILABLE")
     }
     #[cfg(target_os = "linux")]
+    fn checks(&mut self, _alias: &str, _durable: bool, _stop: bool, _full: bool, _complete: bool) -> ActionResult {
+        Err("NATIVE_CHECKS_UNAVAILABLE")
+    }
+    #[cfg(target_os = "linux")]
     fn diagnostics(&mut self, _alias: &str, _root: &str, _limit: usize, _stop: bool) -> ActionResult {
         Err("NATIVE_DIAGNOSTICS_UNAVAILABLE")
     }
@@ -189,6 +193,8 @@ struct HostChannel<'a, R, W> {
     process_observation: Option<ProcessObservation>,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     diagnostics: bool,
+    #[cfg(target_os = "linux")]
+    checks: bool,
     #[cfg(target_os = "linux")]
     work_result: bool,
     #[cfg(target_os = "linux")]
@@ -282,6 +288,15 @@ impl<R: BufRead, W: Write> EffectChannel for HostChannel<'_, R, W> {
         }
         let observation = self.process_observation.take().ok_or("PROCESS_LIST_UNAVAILABLE")?;
         crate::process_list::read_roster(self.input, self.request_id, matches!(observation, ProcessObservation::Read))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn checks(&mut self, alias: &str, durable: bool, stop: bool, full: bool, complete: bool) -> ActionResult {
+        if !self.started || !std::mem::take(&mut self.checks) {
+            return Err("NATIVE_CHECKS_UNAVAILABLE");
+        }
+        checks::run(self.input, self.output, self.request_id, alias,
+            checks::Options {durable, stop, full, complete})
     }
 
     #[cfg(target_os = "linux")]
@@ -532,6 +547,10 @@ fn observed_read(
         } if arguments.get("action").and_then(Value::as_str) == Some("diagnostics") =>
             ("tools/call", "relai_validate:diagnostics"),
         InstalledRequest::Call {
+            tool: InstalledTool::Validate, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("checks") =>
+            ("tools/call", "relai_validate:checks"),
+        InstalledRequest::Call {
             tool: InstalledTool::Work, arguments, ..
         } if arguments.get("action").and_then(Value::as_str) == Some("result") =>
             ("tools/call", "relai_work:result"),
@@ -613,6 +632,8 @@ pub fn serve_installed_action(
 #[cfg(target_os = "linux")]
 mod diagnostics;
 #[cfg(target_os = "linux")]
+mod checks;
+#[cfg(target_os = "linux")]
 mod exec;
 #[cfg(target_os = "linux")]
 pub use exec::serve as serve_installed_exec;
@@ -634,13 +655,11 @@ fn serve_frame(
         .ok()
         .and_then(|value| Frame::parse(&value))
         .filter(|frame| {
-            matches!(
-                frame.request,
-                InstalledRequest::Call {
-                    tool: InstalledTool::Exec,
-                    ..
-                }
-            ) == command_streams
+            let unit = matches!(&frame.request,
+                InstalledRequest::Call { tool: InstalledTool::Validate, arguments, .. }
+                if arguments.get("action").and_then(Value::as_str) == Some("checks-unit"));
+            let exec = matches!(frame.request, InstalledRequest::Call { tool: InstalledTool::Exec, .. });
+            (exec || unit) == command_streams && !(unit && frame.trace_dispatch)
         });
     let Some(frame) = frame else {
         write_stdio_reply(
@@ -667,6 +686,10 @@ fn serve_frame(
     let search = matches!(&frame.request,
         InstalledRequest::Call { tool: InstalledTool::Search, arguments, .. }
             if is_text_action(arguments));
+    #[cfg(target_os = "linux")]
+    let checks = matches!(&frame.request, InstalledRequest::Call {
+        tool: InstalledTool::Validate, arguments, ..
+    } if arguments.get("action").and_then(Value::as_str) == Some("checks"));
     let diagnostics = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Validate, arguments, ..
     } if arguments.get("action").and_then(Value::as_str) == Some("diagnostics"));
@@ -741,7 +764,9 @@ fn serve_frame(
         input,
         process_observation,
         diagnostics,
-    #[cfg(target_os = "linux")]
+        #[cfg(target_os = "linux")]
+        checks,
+        #[cfg(target_os = "linux")]
         work_result,
         #[cfg(target_os = "linux")]
         checkpoint,

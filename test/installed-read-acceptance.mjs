@@ -15,6 +15,7 @@ import { pathToFileURL } from 'node:url';
 import { mcpBody } from './helpers/http-mcp.mjs';
 import { installedReadSelection } from './helpers/installed-read-selection.mjs';
 import { installedExactReplace } from './helpers/installed-exact-replace.mjs';
+import { assertChecksOwnerUnavailable, installedChecks } from './helpers/installed-checks.mjs';
 import { assertDiagnosticsOwnerUnavailable, installedDiagnostics } from './helpers/installed-diagnostics.mjs';
 import { installedGitReview } from './helpers/installed-git-review.mjs';
 import { installedWorkHistory } from './helpers/installed-work-history.mjs';
@@ -585,6 +586,9 @@ try {
     diagnosticsAggregation.serviceSha256 = stage2Artifact.serviceSha256;
     diagnosticsAggregation.releaseArtifactSha256 = packageSha256;
   }
+  const checks = diagnosticPeer && await installedChecks({rpc,repo:workspaces['diagnostics-fixture'],
+    otherLaunches,peer:diagnosticPeer});
+  if (checks) Object.assign(checks,{serviceSha256:stage2Artifact.serviceSha256,releaseArtifactSha256:packageSha256});
   const exactReplace = await installedExactReplace({ rpc, repo:workspaces['edit-fixture'], other:workspaces['process-other'], home,
     otherLaunches, nativeLaunches:observations });
   const beforeProbe = otherLaunches.length;
@@ -654,6 +658,8 @@ try {
           if (diagnosticPeer) {
             await assertDiagnosticsOwnerUnavailable(diagnosticPeer,async params => (await rpc(909,'tools/call',params)).result);
             diagnosticsAggregation.canonicalUnavailable = true;
+            await assertChecksOwnerUnavailable(diagnosticPeer,async params => (await rpc(912,'tools/call',params)).result);
+            checks.canonicalUnavailable = true;
           }
           await workResult.withheld();
           return rpc(906,'tools/call',execParams);
@@ -664,7 +670,7 @@ try {
   });
   child.stdin.end();
   assert.equal(await closed, 0, 'installed default did not shut down cleanly');
-  const expectedNativeSpawns = (goalProof ? 2 : 0) + cases.length + 10 + (diagnosticPeer ? 6 : 0) + (listPeer ? 3 : 0) + (processRead ? 3 : 0) + (normalReplayBinding ? 1 : 0) + historySpawns + (workResult ? 3 : 0) + execDispatches.length + (execArtifact ? 1 : 0) + (stage2Artifact ? 4 + selectionDispatches : 0);
+  const expectedNativeSpawns = (goalProof ? 2 : 0) + cases.length + 10 + (diagnosticPeer ? 6 : 0) + (checks ? 6 : 0) + (listPeer ? 3 : 0) + (processRead ? 3 : 0) + (normalReplayBinding ? 1 : 0) + historySpawns + (workResult ? 3 : 0) + execDispatches.length + (execArtifact ? 1 : 0) + (stage2Artifact ? 4 + selectionDispatches : 0);
   assert.deepEqual(observations, noNative ? [] : Array(expectedNativeSpawns).fill(true), 'unexpected native spawn before EOF');
   if (coverage) assertReplayVerifierCalls(coverage, child.pid, packageRoot, noNative ? 2 : 0,
     normalReplayBinding ? 'removed' : 'projectLegacyCheckpoint');
@@ -688,7 +694,7 @@ try {
     canonicalUnavailable, ...(stage2Artifact ? { stage2Evidence:{ canonicalProcess:witnessedOwners.includes('canonical') && observations.every(Boolean), exactArchive:true, readFallbackAbsent:true, productionDispatches:stage2Dispatches } } : {}),
     ...(goalProof ? {goalStatus:goalProof.receipt} : {}),
     paths:cases.map(row => row.file), sameDefaultStdioProcess:true, liveRustDispatches:observations.length,
-    implicitWholeDefaultChecked:!noNative, retainedOutput, readSelection, reviewReplay:replay, httpHealthProbe, processList, processRead, workSummary, composeRead, workHistory, gitReview, diagnosticsAggregation, exactReplace, legacyVerifierCallsChecked:Boolean(coverage) }));
+    implicitWholeDefaultChecked:!noNative, retainedOutput, readSelection, reviewReplay:replay, httpHealthProbe, processList, processRead, workSummary, composeRead, workHistory, gitReview, diagnosticsAggregation, checks, exactReplace, legacyVerifierCallsChecked:Boolean(coverage) }));
 } finally {
   clearTimeout(timer);
   if (child && child.exitCode === null && child.signalCode === null) {

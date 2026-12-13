@@ -65,7 +65,8 @@ export function installedActionEnvelope(principal: unknown, request: InstalledRe
   }) + '\n');
   // Exec's request carries the bounded command argv + host-approved environment,
   // not command input/output. Those are raw streams. Do not widen ordinary MCP.
-  const limit = request.method === 'tools/call' && request.tool === 'relai_exec'
+  const limit = request.method === 'tools/call' && (request.tool === 'relai_exec'
+    || (!traceDispatch && request.tool === 'relai_validate' && request.arguments.action === 'checks-unit'))
     ? 32 * MAX_FRAME_BYTES : MAX_FRAME_BYTES;
   if (bytes.length > limit) return null;
   return { role: receipt.role, requestId, principalFingerprint: receipt.fingerprint, bytes };

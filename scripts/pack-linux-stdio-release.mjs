@@ -49,6 +49,8 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
     // Rust 1.95.0 builds and are verified against the final npm archive.
     const packed = packPlugin({ rootDir, destination: stage, nativeReadToolchainBin, installedReadOwner,
       installedSearchOwner:'rust' });
+    if (installedReadOwner === 'rust') requireFact(packed.installedChecksOwnership?.selected === true,
+      'Validation Checks must be native in the Linux x64 archive');
     if (installedReadOwner === 'rust') requireFact(packed.installedDiagnosticsOwnership?.selected === true,
       'Diagnostics must be native in the Linux x64 archive');
     requireFact(packed.installedProcessListOwnership?.selected === true, 'Process List must be native in the Linux x64 archive');
@@ -94,6 +96,7 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
       installedWorkResultOwnership:packed.installedWorkResultOwnership,
       installedSearchOwnership:packed.installedSearchOwnership,
       installedExecOwnership: packed.installedExecOwnership,
+      ...(packed.installedChecksOwnership ? {installedChecksOwnership:packed.installedChecksOwnership} : {}),
       ...(packed.installedDiagnosticsOwnership ? {installedDiagnosticsOwnership:packed.installedDiagnosticsOwnership} : {}),
       ...(packed.installedReadOwnership ? { installedReadOwnership: packed.installedReadOwnership } : {}) };
     // Publish only within this caller-owned directory. A hardlink provides

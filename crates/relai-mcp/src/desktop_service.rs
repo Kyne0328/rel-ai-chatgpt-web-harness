@@ -448,6 +448,7 @@ const OBSERVED_PROCESS_LIST: &str = "RELAI_DEB_PROCESS_LIST_DISPATCH=";
 const OBSERVED_PROCESS_READ: &str = "RELAI_DEB_PROCESS_READ_DISPATCH=";
 const OBSERVED_CHECKPOINT: &str = "RELAI_DEB_CHECKPOINT_DISPATCH=";
 const OBSERVED_REPLAY: &str = "RELAI_DEB_REPLAY_DISPATCH=";
+const OBSERVED_CHECKS: &str = "RELAI_DEB_CHECKS_DISPATCH=";
 const OBSERVED_DIAGNOSTICS: &str = "RELAI_DEB_DIAGNOSTICS_DISPATCH=";
 
 // Exactly the existing host's successful installed action receipt plus the
@@ -501,6 +502,7 @@ fn deb_action_observation(frame: &[u8]) -> Option<String> {
         ("relai_process:read", "tools/call") => OBSERVED_PROCESS_READ,
         ("relai_changes:checkpoint", "tools/call") => OBSERVED_CHECKPOINT,
         ("relai_changes:replay", "tools/call") => OBSERVED_REPLAY,
+        ("relai_validate:checks", "tools/call") => OBSERVED_CHECKS,
         ("relai_validate:diagnostics", "tools/call") => OBSERVED_DIAGNOSTICS,
         _ => return None,
     };
@@ -877,6 +879,7 @@ mod tests {
             ("relai_process:read", OBSERVED_PROCESS_READ),
             ("relai_changes:checkpoint", OBSERVED_CHECKPOINT),
             ("relai_changes:replay", OBSERVED_REPLAY),
+            ("relai_validate:checks", OBSERVED_CHECKS),
             ("relai_validate:diagnostics", OBSERVED_DIAGNOSTICS),
         ] {
             let valid = line.replace("relai_read:default", binding);

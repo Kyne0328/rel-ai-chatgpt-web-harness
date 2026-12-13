@@ -8,35 +8,24 @@ function hasRequestedChecks(args = {}) {
   return Boolean(args.verify || args.check || args.checks || args.checksText || args.command || args.commands || args.commandsText);
 }
 
-function normalizeVerifyChecks(args, root, level) {
+// Preserve the origin of each candidate separately from repository metadata:
+// only lines from the checksText field have the larger public UTF-16 budget.
+function discoverVerifyCandidates(args, root, level) {
   const topology = discoverRepositoryTopology(root, { fresh: true });
   const discovered = discoverCommands(root, { topology });
   const catalog = buildCheckCatalog(topology);
   const aliasNormalizations = { count: 0 };
-  const explicit = collectExplicitChecks(args);
+  const { explicit, textStart } = collectExplicitChecks(args);
   const candidates = explicit.length
     ? explicit.map((raw, index) => resolveExplicitUnit(raw, index, discovered, catalog, aliasNormalizations))
     : detectVerifyCheckUnits(root, level, topology);
-  const checkUnits = [];
-  const skippedChecks = [];
-  const seen = new Set();
-  for (const item of candidates) {
-    if (!item) continue;
-    const command = String(item.command || '').trim();
-    const cwd = normalizeCwd(item.cwd);
-    if (!command) {
-      skippedChecks.push({ command: '', reason: 'empty' });
-      continue;
-    }
-    const identity = `${command}\u0000${cwd}`;
-    if (seen.has(identity)) {
-      skippedChecks.push({ command, cwd, reason: 'duplicate' });
-      continue;
-    }
-    seen.add(identity);
-    checkUnits.push({ ...item, cwd, command });
-  }
-  return { checks: checkUnits.map(item => item.command), checkUnits, skippedChecks, aliasNormalizations: aliasNormalizations.count };
+  return {
+    candidates: candidates.flatMap((item, index) => item ? [{
+      unit: { ...item, command: String(item.command || '').trim(), cwd: normalizeCwd(item.cwd) },
+      text: explicit.length > 0 && index >= textStart
+    }] : []),
+    aliasNormalizations: aliasNormalizations.count
+  };
 }
 
 function resolveExplicitUnit(raw, index, discovered, catalog, aliasNormalizations) {
@@ -58,8 +47,9 @@ function collectExplicitChecks(args) {
   const explicit = [];
   pushExplicit(explicit, args.check ?? args.command);
   pushCommands(explicit, args.checks ?? args.commands);
+  const textStart = explicit.length;
   pushCommandText(explicit, args.checksText ?? args.commandsText);
-  return explicit;
+  return { explicit, textStart };
 }
 function pushExplicit(target, value) { if (typeof value === 'string' && value.trim()) target.push(value.trim()); }
 function pushCommands(target, values) { if (Array.isArray(values)) for (const item of values) pushExplicit(target, item); }
@@ -72,4 +62,4 @@ function pushCommandText(target, value) {
 }
 function normalizeCwd(value) { const text = String(value || '.').trim().replaceAll('\\', '/').replace(/^\.\//, '').replace(/\/$/, ''); return text || '.'; }
 
-export { hasRequestedChecks, normalizeVerifyChecks };
+export { discoverVerifyCandidates, hasRequestedChecks };

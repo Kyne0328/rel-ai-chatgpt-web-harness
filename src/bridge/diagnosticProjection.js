@@ -137,7 +137,7 @@ function uint32(value) {
   return Number.isInteger(value) && value >= 0 && value <= 0xffffffff;
 }
 
-function validationWord(row) {
+export function validationWord(row) {
   // Encode observations without sending command text, payloads or identities.
   return (row.ok ? 1 : 0) | (row.executed === false ? 2 : 0)
     | (row.reused === true ? 4 : 0) | (row.cancelled === true ? CANCELLED : 0)

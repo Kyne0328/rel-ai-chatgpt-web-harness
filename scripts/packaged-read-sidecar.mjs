@@ -443,6 +443,21 @@ function stagePackagedDiagnosticsOwnership({stagingRoot, nativeAction}) {
   return { selected:true, modulePath:DIAGNOSTICS_ACTION, owner:'relai-mcp' };
 }
 
+const CHECKS_ACTION = 'src/bridge/validation.js';
+const SELECTED_CHECKS = "export { relaiVerify } from '../mcp/installedChecks.js';\nexport { hasRequestedChecks } from './validationChecks.js';\n";
+
+function stagePackagedChecksOwnership({stagingRoot, nativeAction}) {
+  const root = fs.realpathSync(stagingRoot);
+  verifyPackagedOwner(root, nativeAction, 'Checks');
+  const target = path.join(root, CHECKS_ACTION);
+  const before = fs.lstatSync(target);
+  requireFact(before.isFile() && before.nlink === 1 && !(before.mode & 0o111) && fs.realpathSync(target) === target
+    && fs.readFileSync(target).equals(fs.readFileSync(new URL('../' + CHECKS_ACTION, import.meta.url))),
+  'unexpected staged Checks owner');
+  fs.writeFileSync(target, SELECTED_CHECKS);
+  return { selected:true, modulePath:CHECKS_ACTION, owner:'relai-mcp' };
+}
+
 function stagePackagedExecOwnership({stagingRoot,nativeAction}) {
   const root = fs.realpathSync(stagingRoot);
   const owner = path.join(root,DIRECTORY,'relai-mcp');
@@ -634,6 +649,7 @@ function stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin, i
     stagingRoot:realStage, nativeAction:receipts.nativeAction
   });
   if (ownership?.selected) {
+    receipts.installedChecksOwnership = stagePackagedChecksOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedDiagnosticsOwnership = stagePackagedDiagnosticsOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
   }
   return receipts;
@@ -671,6 +687,16 @@ function verifyPackedReadSidecar(artifact, expected) {
     const bytes = Buffer.from(SELECTED_DIAGNOSTICS);
     required.set('package/' + DIAGNOSTICS_ACTION, {mode:0, sha256:sha256(bytes),
       size:bytes.length, cap:256, label:'selected Diagnostics action'});
+  }
+  if (expected?.installedChecksOwnership) {
+    const declaration = expected.installedChecksOwnership;
+    requireFact(declaration.selected === true && declaration.owner === 'relai-mcp'
+      && declaration.modulePath === CHECKS_ACTION && expected.installedExecOwnership?.selected
+      && expected.installedReadOwnership?.selected,
+    'invalid Checks ownership receipt');
+    const bytes = Buffer.from(SELECTED_CHECKS);
+    required.set('package/' + CHECKS_ACTION, {mode:0, sha256:sha256(bytes),
+      size:bytes.length, cap:256, label:'selected Checks action'});
   }
   const declarationPath = 'package/' + READ_OWNER_MODULE;
   const declaration = expected?.installedReadOwnership;
@@ -870,6 +896,7 @@ function verifyPackedReadSidecar(artifact, expected) {
 
 export { SELECTED_PROCESS_LIST_EFFECT, stagePackagedProcessListOwnership,
   SELECTED_PROCESS_READ_EFFECT, stagePackagedProcessReadOwnership,
+  stagePackagedChecksOwnership,
   stagePackagedDiagnosticsOwnership,
   SELECTED_REPLAY_EFFECTS, stagePackagedReplayOwnership,
   selectedExecEffects, stagePackagedExecOwnership, SELECTED_SNAPSHOT_EFFECT, stagePackagedSnapshotOwnership,

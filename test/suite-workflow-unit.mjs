@@ -83,11 +83,7 @@ async function case_workflow_check_execution_unit() {
     const __m3 = await import("node:path");
     const path = __m3.default;
   
-    const __m4 = await import("../src/bridge/validationChecks.js");
-    const { normalizeVerifyChecks } = __m4;
-  
-    const __m5 = await import("../src/bridge/validation.js");
-    const { relaiVerify } = __m5;
+    const { normalizeVerifyChecks, relaiVerify } = await import("../src/bridge/validation.js");
   
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-workflow-check-exec-'));
   try {

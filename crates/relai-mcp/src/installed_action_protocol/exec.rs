@@ -100,8 +100,56 @@ fn directory(root: &Path, raw: &str) -> Result<PathBuf, &'static str> {
     Ok(actual)
 }
 
+// Separate private shape: only an already-selected checksText line is
+// eligible for the 100k limit. It cannot supply argv, an executable, a
+// login shell, Git overrides or an isolated image. Ordinary Exec and the
+// existing Diagnostics argv path retain their exact 20k limit.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CheckUnit {
+    action: String,
+    coordinator: String,
+    position: u32,
+    candidate_count: u32,
+    text: bool,
+    command: String,
+    workspace: String,
+    work_id: Option<String>,
+    cwd: String,
+    host: Grant,
+}
+
+impl CheckUnit {
+    fn admitted(self) -> Result<Request, &'static str> {
+        if self.action != "checks-unit"
+            || !super::uuid(&self.coordinator)
+            || self.position >= self.candidate_count
+            || trim(&self.command).is_empty()
+            || self.command == "git"
+        {
+            return Err(INVALID);
+        }
+        let request = Request {
+            workspace: self.workspace,
+            work_id: self.work_id,
+            command: None,
+            executable: Some("/bin/sh".to_owned()),
+            argv: vec!["-c".to_owned(), self.command],
+            cwd: self.cwd,
+            container_image: None,
+            host: self.host,
+        };
+        request.check_argv(if self.text { 100_000 } else { 20_000 })?;
+        Ok(request)
+    }
+}
+
 impl Request {
     fn check(&self) -> Result<(), &'static str> {
+        self.check_argv(20_000)
+    }
+
+    fn check_argv(&self, arg_limit: usize) -> Result<(), &'static str> {
         let host = &self.host;
         if self.workspace != host.workspace_alias
             || self.workspace.is_empty()
@@ -127,7 +175,7 @@ impl Request {
                 .as_deref()
                 .is_some_and(|s| !valid(s, 1_000) || trim(s).is_empty())
             || self.argv.len() > 100
-            || self.argv.iter().any(|s| !valid(s, 20_000))
+            || self.argv.iter().any(|s| !valid(s, arg_limit))
             || host.environment.iter().any(|(k, v)| {
                 k.is_empty()
                     || k.contains(['=', '\0'])
@@ -297,16 +345,18 @@ impl Request {
 }
 
 fn prepare(request: InstalledRequest) -> Result<InstalledAction, &'static str> {
-    let InstalledRequest::Call {
-        tool: InstalledTool::Exec,
-        arguments,
-        ..
-    } = request
-    else {
-        return Err(DENIED);
+    let exec = match request {
+        InstalledRequest::Call { tool: InstalledTool::Exec, arguments, .. } => {
+            let exec: Request = serde_json::from_value(Value::Object(arguments)).map_err(|_| INVALID)?;
+            exec.check()?;
+            exec
+        }
+        InstalledRequest::Call { tool: InstalledTool::Validate, arguments, .. } => {
+            let unit: CheckUnit = serde_json::from_value(Value::Object(arguments)).map_err(|_| INVALID)?;
+            unit.admitted()?
+        }
+        _ => return Err(DENIED),
     };
-    let exec: Request = serde_json::from_value(Value::Object(arguments)).map_err(|_| INVALID)?;
-    exec.check()?;
     let location = ConfigLocation::from_process().map_err(|_| DENIED)?;
     let profile = open_live_profile(&location)?;
     if !profile.config()["workspaces"]
@@ -414,6 +464,30 @@ mod tests {
             "workspace":"test", "executable":"printf", "argv":["%s","$x * ' ; |\n"], "cwd":".",
             "host":{"workspaceAlias":"test","rootIdentity":["1","2"],"cwdIdentity":["1","2"],"environment":{}}
         })).unwrap()
+    }
+
+    #[test]
+    fn checks_text_is_only_accepted_on_the_separate_admitted_shape() {
+        let mut direct = admitted();
+        direct.executable = Some("/bin/sh".to_owned());
+        direct.argv = vec!["-c".to_owned(), "x".repeat(20_001)];
+        assert!(direct.check().is_err());
+        let unit = |text, size, position| {
+            serde_json::from_value::<CheckUnit>(json!({
+                "action":"checks-unit","coordinator":"01234567-89ab-cdef-0123-456789abcdef",
+                "position":position,"candidateCount":1,"workspace":"test","cwd":".",
+                "text":text,"command":"x".repeat(size),
+                "host":{"workspaceAlias":"test","rootIdentity":["1","2"],"cwdIdentity":["1","2"],"environment":{}}
+            })).unwrap().admitted()
+        };
+        assert!(unit(false, 20_001, 0).is_err());
+        assert!(unit(true, 100_001, 0).is_err());
+        assert!(unit(true, 10, 1).is_err());
+        let allowed = unit(true, 100_000, 0).unwrap();
+        let command = allowed.plan("").unwrap();
+        assert_eq!(command.get_program(), "/bin/sh");
+        assert_eq!(command.get_args().next().unwrap(), "-c");
+        assert!(allowed.check().is_err());
     }
 
     #[test]

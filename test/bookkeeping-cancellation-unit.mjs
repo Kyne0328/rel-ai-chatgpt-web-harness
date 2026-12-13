@@ -227,7 +227,7 @@ try {
 
   const executionSource = fs.readFileSync(new URL('../src/tools/execution.js', import.meta.url), 'utf8');
   const completionSource = fs.readFileSync(new URL('../src/tools/completion.js', import.meta.url), 'utf8');
-  const validationSource = fs.readFileSync(new URL('../src/bridge/validation.js', import.meta.url), 'utf8');
+  const validationSource = fs.readFileSync(new URL('../src/bridge/validationHost.js', import.meta.url), 'utf8');
   assert.match(executionSource, /ensureTaskBaseline\(config, taskId, workspace\.alias, \{\s*signal: watchdog\.signal(?:,|\s*\})/);
   assert.match(completionSource, /workspaceDirtyPaths\(workspace, config, changedFiles, \{ signal: options\.signal \}\)/);
   assert.match(validationSource, /createValidationFingerprint\(workspace, config, \{ paths: fingerprintScope, signal \}\)/);

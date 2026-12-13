@@ -11,6 +11,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { checkInstalledStdioReplay, verifyPublicReviewReplay } from './helpers/installed-review-replay.mjs';
 import { checkInstalledSnapshot, checkHttpSnapshot } from './helpers/installed-snapshot.mjs';
+import { checkHttpChecks } from './helpers/installed-checks.mjs';
 import { checkHttpDiagnostics } from './helpers/installed-diagnostics.mjs';
 import { checkHttpProcessList, checkInstalledProcessRead, seedInstalledProcessList } from './helpers/installed-process-list.mjs';
 import { checkInstalledConfiguredSourceRead, checkInstalledStdioTextSearch,
@@ -223,6 +224,8 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
     });
     const {verifyLoss:verifyDiagnosticLoss,...diagnostics} = stage2Artifact
       ? await checkHttpDiagnostics({session,workspace,work_id,peer}) : {};
+    const {verifyLoss:verifyChecksLoss,...checks} = stage2Artifact
+      ? await checkHttpChecks({session,workspace,work_id,peer}) : {};
     const snapshot = await checkHttpSnapshot({session,call,workspace,work_id,canonical,peer,
       checkHistoryUnavailable:async () => {
         await goalProof.checkWithheld();
@@ -237,6 +240,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
         await verifyLoss();
         await verifyReadLoss();
         if (verifyDiagnosticLoss) await verifyDiagnosticLoss();
+        if (verifyChecksLoss) await verifyChecksLoss();
       },beforeWithdrawal:async () => {
         const request = async (name,args) => {
           const reply = await session.request('tools/call',{name,arguments:args});
@@ -252,6 +256,8 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
     assert.equal(reviewReplay.checkpointDispatches.length,2);
     assert.equal(reviewReplay.checkpointWithheld,true);
     if (stage2Artifact) {
+      Object.assign(checks,{canonicalUnavailable:true,serviceSha256:stage2Artifact.serviceSha256,
+        releaseArtifactSha256:stage2Artifact.archiveSha256});
       diagnostics.canonicalUnavailable = true;
       diagnostics.serviceSha256 = stage2Artifact.serviceSha256;
       diagnostics.releaseArtifactSha256 = stage2Artifact.archiveSha256;
@@ -263,7 +269,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
     return {...(textSearch ? {textSearch}:{}),
       goalStatus:goalProof.receipt,
       workHistory:{dispatches:historyDispatches,canonicalWithheld:true,persistedAfterRestart:true},
-      canonicalSha256:canonicalSha, snapshot, processList, processRead, reviewReplay, ...(stage2Artifact ? {diagnostics} : {}), journalRetained:true, sameOwnerAfterRestart:true,
+      canonicalSha256:canonicalSha, snapshot, processList, processRead, reviewReplay, ...(stage2Artifact ? {diagnostics,checks} : {}), journalRetained:true, sameOwnerAfterRestart:true,
       publicFirstBindAndInlineProgress:true, persistedPlanAfterRestart:true,
       productionRustReadVerified:Boolean(stage2Artifact)};
   } finally {
@@ -418,6 +424,16 @@ try {
   if (stage2Artifact) {
     assert.equal(fs.readFileSync(path.join(packageRoot,'src/bridge/diagnosticsRunner.js'),'utf8'),
       "export { relaiDiagnosticsRun } from '../mcp/installedDiagnostics.js';\n");
+    assert.equal(fs.readFileSync(path.join(packageRoot,'src/bridge/validation.js'),'utf8'),
+      "export { relaiVerify } from '../mcp/installedChecks.js';\nexport { hasRequestedChecks } from './validationChecks.js';\n");
+    assert.equal(receipt.checks.nestedEdit,true);
+    assert.equal(receipt.checks.closedWithoutRerun,true);
+    for (const proof of [receipt.checks,receipt.canonicalProfilePrerequisite.checks]) {
+      assert.equal(proof.dispatches.length,proof === receipt.checks ? 3 : 2);
+      assert.equal(proof.canonicalUnavailable,true);
+      assert.equal(proof.serviceSha256,canonicalSha);
+      assert.equal(proof.releaseArtifactSha256,archiveSha);
+    }
     for (const proof of [receipt.diagnosticsAggregation,receipt.canonicalProfilePrerequisite.diagnostics]) {
       assert.equal(proof.dispatches.length,2);
       assert.equal(proof.canonicalUnavailable,true);

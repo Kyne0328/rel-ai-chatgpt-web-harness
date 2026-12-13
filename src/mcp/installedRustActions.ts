@@ -261,9 +261,9 @@ function readyScope(request: InstalledRequest, value: unknown): ReadyScope {
     || typeof value.workspaceAlias !== 'string') throw refusal();
   if (request.tool === 'relai_validate') {
     const args = request.arguments;
-    if (args.action !== 'diagnostics' || value.workspaceAlias !== args.workspace || !value.workspaceAlias
+    if ((args.action !== 'diagnostics' && args.action !== 'checks') || value.workspaceAlias !== args.workspace || !value.workspaceAlias
       || value.workId !== args.work_id || value.clearRevision !== args.clearRevision || value.workPhase !== 'host') {
-      throw refusal('NATIVE_DIAGNOSTICS_UNAVAILABLE');
+      throw refusal(args.action === 'checks' ? 'NATIVE_CHECKS_UNAVAILABLE' : 'NATIVE_DIAGNOSTICS_UNAVAILABLE');
     }
     return value as unknown as ReadyScope;
   }
@@ -287,7 +287,7 @@ function readyScope(request: InstalledRequest, value: unknown): ReadyScope {
 }
 
 type NativeReadDispatch = Readonly<{
-  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_process:list' | 'relai_process:read' | 'relai_changes:checkpoint' | 'relai_changes:replay' | 'relai_work:history' | 'relai_work:goal_status' | 'relai_validate:diagnostics' | 'relai_work:result';
+  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_process:list' | 'relai_process:read' | 'relai_changes:checkpoint' | 'relai_changes:replay' | 'relai_work:history' | 'relai_work:goal_status' | 'relai_validate:checks' | 'relai_validate:diagnostics' | 'relai_work:result';
 }>;
 
 function readDispatchReceipt(value: unknown, request: InstalledRequest, role: InstalledTransport): NativeReadDispatch {
@@ -296,14 +296,16 @@ function readDispatchReceipt(value: unknown, request: InstalledRequest, role: In
   const diagnostics = request.method === 'tools/call' && request.tool === 'relai_validate'
     && request.arguments.action === 'diagnostics';
   const processRead = request.method === 'tools/call' && request.tool === 'relai_process' && request.arguments.action === 'read';
-  const routedBinding = diagnostics ? 'relai_validate:diagnostics' : processRead ? 'relai_process:read' : processList ? 'relai_process:list' : isHistory(request) ? 'relai_work:history'
+  const checks = request.method === 'tools/call' && request.tool === 'relai_validate'
+    && request.arguments.action === 'checks';
+  const routedBinding = checks ? 'relai_validate:checks' : diagnostics ? 'relai_validate:diagnostics' : processRead ? 'relai_process:read' : processList ? 'relai_process:list' : isHistory(request) ? 'relai_work:history'
     : isGoalStatus(request) ? 'relai_work:goal_status'
     : isResult(request) ? 'relai_work:result'
     : isTextSearch(request) ? 'relai_search:text'
     : isCheckpoint(request) ? 'relai_changes:checkpoint'
     : request.method === 'tools/call' && request.tool === 'relai_changes' ? 'relai_changes:replay'
     : request.method === 'tools/call' && request.tool === 'relai_snapshot' ? 'relai_snapshot:default' : 'relai_read:default';
-  if (!transport || (request.method === 'tools/call' && !processList && !processRead && !diagnostics && !isHistory(request) && !isGoalStatus(request) && !isResult(request) && !isWorkLeasedAction(request))
+  if (!transport || (request.method === 'tools/call' && !processList && !processRead && !diagnostics && !checks && !isHistory(request) && !isGoalStatus(request) && !isResult(request) && !isWorkLeasedAction(request))
     || !object(value) || Object.keys(value).length !== 3 || value.method !== request.method
     || value.transport !== transport || value.routedBinding !== routedBinding) throw refusal();
   return { method:request.method, transport, routedBinding };
@@ -459,6 +461,51 @@ export async function invokeInstalledGoalStatus(
   }
 }
 
+type ChecksTurn = Readonly<{
+  exchange(value: Record<string, unknown>, signal: AbortSignal, requestId: string): Promise<unknown>;
+  finish(body: Record<string, unknown>): Promise<Record<string, unknown>>;
+  drain(): Promise<void>;
+}>;
+
+// This is also used inside Edit. The caller already holds the only execution
+// turn. Never acquire a second Work lease or use a wire-supplied principal.
+export function invokeInstalledChecks(
+  config: Record<string, unknown>, args: Record<string, unknown>,
+  context: Context & {taskId?: string; authorizedWorkspaces?: string[]}, host: ChecksTurn
+) {
+  if (INSTALLED_READ_OWNER === 'unselected' || args.action !== 'checks'
+    || typeof args.workspace !== 'string' || !context.authorizedWorkspaces?.includes(args.workspace)
+    || (String(context.taskId || '').trim() || null) !== args.work_id) throw refusal('AUTHORIZATION_DENIED');
+  const caller = context.signal;
+  const coordinator = new AbortController();
+  const abort = () => coordinator.abort(caller?.reason);
+  const detach = () => caller?.removeEventListener('abort', abort);
+  if (caller?.aborted) abort();
+  else caller?.addEventListener('abort', abort, {once:true});
+  const turn: ChecksTurn = {
+    ...host,
+    async exchange(value, channel, requestId) {
+      channel.throwIfAborted();
+      caller?.throwIfAborted();
+      // During the admitted plan, cancellation goes to the actual process
+      // group. Keep the coordinator alive to report drained partial results.
+      if (value.phase === 'plan') detach();
+      const response = await host.exchange(value, caller ? AbortSignal.any([caller, channel]) : channel, requestId);
+      channel.throwIfAborted();
+      if (value.phase === 'plan' && !caller?.aborted) caller?.addEventListener('abort', abort, {once:true});
+      return response;
+    },
+    async finish(body) {
+      if (caller?.aborted && (body.ok !== false || body.shouldRecord || body.finalize
+        || (isTimeoutAbort(caller) ? !body.timedOut : !body.cancelled))) throw refusal('NATIVE_CHECKS_UNAVAILABLE');
+      return host.finish(body);
+    }
+  };
+  return invokeInstalledAction(config, {method:'tools/call',tool:'relai_validate',arguments:args},
+    {...context,signal:coordinator.signal}, process.env.REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH === '1',
+    undefined, undefined, undefined, undefined, undefined, turn).finally(detach);
+}
+
 type DiagnosticTurn = Readonly<{
   inputs(): unknown;
   plan(value: Record<string, unknown>, signal: AbortSignal): Promise<Iterable<unknown>>;
@@ -605,7 +652,7 @@ function existingHistoryRevision(config: Record<string, unknown>): string {
 }
 
 function admittedObservation(alias: unknown, history?: {config: Record<string, unknown>; budget: unknown}, processFailure?: string,
-  goal?: {config: Record<string, unknown>; workId: unknown}, result?: ResultSource, checkpoint?: CheckpointTurn) {
+  goal?: {config: Record<string, unknown>; workId: unknown}, result?: ResultSource, checkpoint?: CheckpointTurn, checks?: ChecksTurn) {
   return {
     async schedule(scope: ReadyScope, observe: (signal: AbortSignal) => Promise<Record<string, unknown>>, signal: AbortSignal) {
       if (checkpoint) {
@@ -631,6 +678,7 @@ function admittedObservation(alias: unknown, history?: {config: Record<string, u
         }
         return body.goal;
       }
+      if (checks) return checks.finish(body);
       if (result) return result.finish(body);
       if (!history) return body;
       if (body.ok !== true || typeof revision !== 'string' || body.historyRevision !== revision) {
@@ -650,9 +698,12 @@ function admittedObservation(alias: unknown, history?: {config: Record<string, u
 async function invokeInstalledAction(
   config: Record<string, unknown>, request: InstalledRequest, context: Context, traceDispatch: boolean,
   bootstrapTaskId?: string, rosterSource?: (childClosed: Promise<void>) => ManagedProcessObservation | Promise<ManagedProcessObservation>,
-  diagnostics?: DiagnosticTurn, resultSource?: ResultSource, checkpoint?: CheckpointTurn
+  diagnostics?: DiagnosticTurn, resultSource?: ResultSource, checkpoint?: CheckpointTurn, checks?: ChecksTurn
 ): Promise<Record<string, unknown>> {
-  if (Boolean(diagnostics) !== (request.method === 'tools/call' && request.tool === 'relai_validate')) throw refusal();
+  const validation = request.method === 'tools/call' && request.tool === 'relai_validate';
+  if (Boolean(diagnostics) !== (validation && request.arguments.action === 'diagnostics')
+    || Boolean(checks) !== (validation && request.arguments.action === 'checks')
+    || (validation && !checks && !diagnostics)) throw refusal();
   if (Boolean(resultSource) !== isResult(request)) throw refusal();
   if (Boolean(checkpoint) !== isCheckpoint(request)) throw refusal();
   if (Boolean(rosterSource) !== (request.method === 'tools/call' && request.tool === 'relai_process')) throw refusal();
@@ -672,6 +723,7 @@ async function invokeInstalledAction(
     const deadlineAtMs = Date.now() + timeout;
     const lifecycle = request.method !== 'tools/call' ? null
       : checkpoint ? admittedObservation(checkpoint.alias, undefined, undefined, undefined, undefined, checkpoint)
+      : checks ? admittedObservation(request.arguments.workspace, undefined, 'NATIVE_CHECKS_UNAVAILABLE', undefined, undefined, undefined, checks)
       : resultSource ? admittedObservation(request.arguments.workspace, undefined, undefined, undefined, resultSource)
       : isHistory(request) ? admittedObservation(request.arguments.workspace, {config,budget:request.arguments.maxResponseBytes})
       : isGoalStatus(request) ? admittedObservation(request.arguments.workspace, undefined, undefined, {config,workId:request.arguments.work_id})
@@ -691,7 +743,7 @@ async function invokeInstalledAction(
       // invocation. There is no PATH lookup, shell, or fallback child.
       const child = spawn(`/proc/${process.pid}/fd/${binary.fd}`, ['--installed-mcp-action', role], {
         env: profileEnvironment(), shell: false, stdio: ['pipe', 'pipe', 'ignore'],
-        signal: context.signal, timeout:diagnostics ? 0 : timeout, killSignal: 'SIGKILL'
+        signal: context.signal, timeout:diagnostics || checks ? 0 : timeout, killSignal: 'SIGKILL'
       });
       let closed = false;
       const childClosed = new Promise<void>(done => {
@@ -744,7 +796,7 @@ async function invokeInstalledAction(
         await childClosed;
         reject(lifecycle ? lifecycle.markFailure(failure) : failure);
       };
-      // The normal 60s protocol watchdog must not replace a diagnostic
+      // The normal 60s protocol watchdog must not replace a validation
       // unit's own deadline (up to 24h), nor allow an idle owner to hang.
       // Suspend only while the journalled plan runs. The host's abort signal
       // and actual per-command timeout remain active throughout that interval.
@@ -754,7 +806,7 @@ async function invokeInstalledAction(
         diagnosticWatch = setTimeout(() => fail(refusal('TIMEOUT')), ms);
         diagnosticWatch.unref();
       };
-      if (diagnostics) {
+      if (diagnostics || checks) {
         watchDiagnostics(timeout);
         child.once('close', () => clearTimeout(diagnosticWatch));
       }
@@ -887,7 +939,7 @@ async function invokeInstalledAction(
                     searchDeadline.unref();
                   }
                   child.stdin.write(permit);
-                } else if (rosterSource || diagnostics || resultSource || checkpoint) child.stdin.write(permit);
+                } else if (rosterSource || diagnostics || resultSource || checkpoint || checks) child.stdin.write(permit);
                 else child.stdin.end(permit);
                 const body = await result;
                 complete = body.ok === true && !effectSignal?.aborted;
@@ -904,6 +956,7 @@ async function invokeInstalledAction(
                 await childClosed;
                 if (checkpointDrain) await checkpointDrain;
                 if (diagnostics) await diagnostics.drain();
+                if (checks) await checks.drain();
                 snapshot?.finish(complete, snapshotProgress);
                 if (lease && scope.workId) {
                   const db = lease;
@@ -964,6 +1017,22 @@ async function invokeInstalledAction(
               Readable.from(stream()).on('error', () => fail(refusal(processFailure))).pipe(child.stdin);
             })().catch(error => fail(error instanceof Error ? error : refusal(processFailure)));
           }
+          return;
+        }
+        if (Object.hasOwn(value, 'checksRequest')) {
+          if (!checks || !running || witnessed.receipt || sizeOfFrame > 1024 * 1024
+            || Object.keys(value).length !== 3 || !object(value.checksRequest)) throw refusal();
+          if (value.checksRequest.phase === 'plan') clearTimeout(diagnosticWatch);
+          writingHints = true;
+          void checks.exchange(value.checksRequest, signal, requestId).then(observation => {
+            signal.throwIfAborted();
+            if (closed) throw refusal();
+            const message = JSON.stringify({version:INSTALLED_ACTION_VERSION,requestId,checks:observation}) + '\n';
+            if (Buffer.byteLength(message) > 8 * 1024 * 1024) throw refusal('NATIVE_CHECKS_UNAVAILABLE');
+            writingHints = false;
+            watchDiagnostics(60_000);
+            child.stdin.write(message);
+          }).catch(error => fail(error instanceof Error ? error : refusal('NATIVE_CHECKS_UNAVAILABLE')));
           return;
         }
         if (Object.hasOwn(value, 'diagnosticPlan')) {

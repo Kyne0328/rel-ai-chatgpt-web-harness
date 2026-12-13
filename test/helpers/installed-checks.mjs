@@ -1,0 +1,130 @@
+// Exercise the public installed action and the real Edit -> Checks call on
+// disposable test-owned projects. Never call a private launcher directly.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { waitForInstalledStage2Dispatch } from './http-test-server.mjs';
+
+// Give the external observer time to open the live unit descriptor; only
+// its exact SHA, inode and command result (never elapsed time) are evidence.
+const check = "/usr/bin/sleep 0.25 && printf '%s\\n' 'InstalledChecksFixture'";
+const workspace = 'diagnostics-fixture';
+const checksArgs = {action:'checks',check,fullOutput:true,timeoutMs:11000};
+// The original operation can finish during the grace period or be retained.
+// Always bound its one Checks dispatch before requesting any separate result.
+async function witnessed(peer,transport,invoke,params,receipt,alias = workspace) {
+  const {stage2Frames,stage2Correlations:correlations} = peer;
+  const owners = before => peer.launches.slice(before).filter(owner => owner !== 'git-observation');
+  const frames = stage2Frames.length, before = peer.launches.length;
+  const reply = await invoke(params);
+  assert.equal(reply?.isError,false,reply?.structuredContent?.error || 'Checks-bearing operation failed');
+  const value = reply.structuredContent;
+  receipt.dispatches.push(...await waitForInstalledStage2Dispatch(stage2Frames,frames,{
+    transport,label:'public Checks',routedBinding:'relai_validate:checks',correlations
+  }));
+  // Only the coordinator and the one approved unit may run. Git fingerprint
+  // observations cannot satisfy either of these executable identity checks.
+  assert.deepEqual(owners(before),['canonical','canonical']);
+  if (value.status !== 'running') return value;
+
+  // Work.status omits retained bodies. Retrieve this operationId exactly once
+  // through Work.result, never re-submit the check or an already-applied Edit.
+  const {operationId} = value, workId = params.arguments.work_id;
+  assert.match(operationId,/^fallback_[A-Za-z0-9_-]{20,160}$/);
+  const resultStart = stage2Frames.length, resultBefore = peer.launches.length;
+  const result = await invoke({name:'relai_work',arguments:{
+    action:'result',workspace:alias,operationId,waitMs:5000,maxResponseBytes:524288,
+    ...(workId ? {work_id:workId} : {})
+  }});
+  assert.equal(result?.isError,false,result?.structuredContent?.error || 'Retained Checks result unavailable');
+  receipt.resultDispatches.push(...await waitForInstalledStage2Dispatch(stage2Frames,resultStart,{
+    transport,label:'retained Checks result',routedBinding:'relai_work:result',correlations
+  }));
+  assert.deepEqual(owners(resultBefore),['canonical']);
+  const row = result.structuredContent.backgroundOperation;
+  assert.deepEqual([row?.workspace,row?.tool,row?.operationId,row?.work_id],[alias,params.name,operationId,workId]);
+  assert.deepEqual([row.status,row.resultAvailable,row.result?.ok],['completed',true,true]);
+  return row.result;
+}
+
+function passed(body,alias) {
+  assert.deepEqual([body.workspace,body.ok,body.validationStatus,body.completedUnits,body.executedUnits,body.totalUnits],
+    [alias,true,'passed',1,1,1]);
+  assert.deepEqual(body.checks,[check]);
+  assert.equal(body.results.length,1);
+  assert.equal(body.results[0].exitCode,0);
+  assert.equal(body.results[0].stdout.trim(),'InstalledChecksFixture');
+}
+
+export async function assertChecksOwnerUnavailable(peer,request,alias = workspace) {
+  const before = [peer.launches.length,peer.stage2Frames.length];
+  const reply = await request({name:'relai_validate',arguments:{workspace:alias,...checksArgs,timeoutMs:12000}});
+  assert.equal(reply?.isError,true);
+  assert.equal(reply.structuredContent?.errorCode,'NATIVE_ACTION_UNAVAILABLE');
+  assert.equal(reply.structuredContent?.results,undefined);
+  assert.equal(reply.structuredContent?.checks,undefined);
+  assert.deepEqual([peer.launches.length,peer.stage2Frames.length],before);
+}
+
+export async function checkHttpChecks({session, workspace:alias, work_id, peer}) {
+  const receipt = {dispatches:[],resultDispatches:[]};
+  const invoke = async params => {
+    const reply = await session.request('tools/call',params);
+    assert.equal(reply.response.status,200);
+    return reply.body.result;
+  };
+  for (const scope of [{workspace:alias},{work_id}]) {
+    const result = await witnessed(peer,'streamable-http',
+      invoke,{name:'relai_validate',arguments:{...scope,...checksArgs}},receipt,alias);
+    passed(result,alias);
+  }
+  return {...receipt,workAfterRestart:true,verifyLoss:() => assertChecksOwnerUnavailable(peer,invoke,alias)};
+}
+
+export async function installedChecks({rpc,repo,otherLaunches,peer}) {
+  assert.equal(path.basename(repo),workspace);
+  let serial = 12000;
+  const receipt = {dispatches:[],resultDispatches:[]};
+  const call = async (name,args) => (await rpc(++serial,'tools/call',{name,arguments:{workspace,...args}})).result;
+  const request = (name,args) => witnessed(peer,'stdio',
+    params => call(params.name,params.arguments),{name,arguments:{workspace,...args}},receipt);
+  const before = otherLaunches.length;
+  const regular = await request('relai_validate',{...checksArgs,checksText:'# ignored\r\n' + check + '\r\n'});
+  passed(regular,workspace);
+  assert.deepEqual(regular.skippedChecks,[{command:check,cwd:'.',reason:'duplicate'}]);
+
+  // A single checksText line can legitimately exceed the direct command
+  // limit; the direct check must still be rejected without starting a unit.
+  const long = check + ' #' + 'a'.repeat(20001);
+  const counts = [peer.launches.length,peer.stage2Frames.length];
+  const rejected = await call('relai_validate',{action:'checks',check:long});
+  assert.equal(rejected?.isError,true);
+  assert.equal(rejected.structuredContent?.errorCode,'INVALID_TOOL_ARGUMENTS');
+  assert.deepEqual([peer.launches.length,peer.stage2Frames.length],counts);
+  const text = await request('relai_validate',{action:'checks',checksText:long,timeoutMs:11000});
+  assert.deepEqual([text.ok,text.validationStatus,text.executedUnits],[true,'passed',1]);
+
+  // Work completion must reuse the evidence from the single embedded
+  // validation. No extra validation, second edit or second session is allowed.
+  fs.writeFileSync(path.join(repo,'package.json'),'{}\n',{flag:'wx',mode:0o600});
+  fs.mkdirSync(path.join(repo,'src'),{mode:0o700});
+  const started = await call('relai_work',{mode:'normal',action:'begin',bootstrap:'none',
+    title:'Post-edit checks',objective:'Verify one task-owned fixture file.'});
+  assert.equal(started?.isError,false,started?.structuredContent?.error);
+  const {work_id} = started.structuredContent;
+  assert.match(work_id,/^[a-f0-9-]{36}$/);
+  const content = 'export const taskOwned = true;\n';
+  const edited = await request('relai_edit',{work_id,path:'src/tools.js',content,runChecks:true});
+  assert.equal(edited.ok,true);
+  assert.equal(edited.mutationEffect,'applied');
+  assert.equal(fs.readFileSync(path.join(repo,'src/tools.js'),'utf8'),content);
+  const settled = [peer.launches.length,peer.stage2Frames.length];
+  const done = await call('relai_work',{work_id,action:'finish',summary:'Embedded validation passed.'});
+  assert.equal(done?.isError,false,done?.structuredContent?.error);
+  assert.equal(done.structuredContent.validationStatus,'passed');
+  assert.deepEqual([peer.launches.length,peer.stage2Frames.length],settled);
+  for (const command of otherLaunches.slice(before)) {
+    assert(['git','/bin/git','/usr/bin/git'].includes(command),'only Git observations may accompany native Checks');
+  }
+  return {...receipt,nestedEdit:true,checksTextAbove20k:true,closedWithoutRerun:true};
+}
