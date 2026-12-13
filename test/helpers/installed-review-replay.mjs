@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { withInstalledReadFixture } from './installed-stdio-read-fixture.mjs';
-import { waitForInstalledStage2Dispatch } from './http-test-server.mjs';
+import { readInstalledWorkStatus, waitForInstalledStage2Dispatch } from './http-test-server.mjs';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -138,7 +138,7 @@ function prepareTrackedReview(project) {
   return {file,target,saved,current,stage:() => git('add','--',file)};
 }
 
-export async function verifyPublicReviewReplay({workspace,project,state,work_id,request,peer,transport,open}) {
+export async function verifyPublicReviewReplay({workspace,project,state,work_id,request,peer,transport,open,statusSelected}) {
   const {file,target,saved,current,stage} = prepareTrackedReview(project);
   const stdio = transport === 'stdio';
   const call = async (name,args) => {
@@ -262,7 +262,7 @@ export async function verifyPublicReviewReplay({workspace,project,state,work_id,
   }
   assert.match(work_id,/^[a-f0-9-]{36}$/);
   const status = async () => {
-    const result = await call('relai_work',{action:'status',work_id,detail:'compact',maxResponseBytes:262144});
+    const result = await readInstalledWorkStatus(call,work_id,peer,transport,statusSelected);
     assert.equal(result.work_id,work_id);
     assert.equal(result.workspace?.alias,workspace);
     assert(Number.isSafeInteger(result.task.plan.revision) && result.task.plan.revision > 0);
@@ -371,7 +371,7 @@ export async function checkInstalledStdioReplay(options) {
     assert((await peer.call('server/discover')).result?.capabilities?.tools);
     const request = async (name,args) => (await peer.call('tools/call',{name,arguments:args})).result;
     const proof = await verifyPublicReviewReplay({project,workspace,state:path.join(path.dirname(project),'state'),
-      peer,request,open,transport:'stdio'});
+      peer,request,open,transport:'stdio',statusSelected:options.statusSelected});
     const binary = options.stage2Artifact.binaryPath, held = binary+'.replay-withheld';
     assert(!fs.existsSync(held));
     fs.renameSync(binary,held);

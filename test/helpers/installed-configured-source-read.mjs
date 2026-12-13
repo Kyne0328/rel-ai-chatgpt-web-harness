@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { waitForInstalledStage2Dispatch } from './http-test-server.mjs';
+import { readInstalledWorkStatus, waitForInstalledStage2Dispatch } from './http-test-server.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { withInstalledReadFixture } from './installed-stdio-read-fixture.mjs';
@@ -202,7 +202,7 @@ export function prepareInstalledTextSearch({workspace, project}) {
 }
 
 export async function verifyInstalledTextSearch({fixture,request,launches,stage2Frames,stage2Correlations,
-  transport,stage2Artifact}) {
+  transport,stage2Artifact,statusSelected}) {
   const {workspace,project,primary,secondary,direct,scope,marker} = fixture;
   const evidence = [];
   const invoke = async (name,args) => {
@@ -289,7 +289,8 @@ export async function verifyInstalledTextSearch({fixture,request,launches,stage2
   const work_id = begin.work_id;
   assert.match(work_id,/^[0-9a-f-]{36}$/);
   assert.equal(begin.workspace,undefined);
-  const plan = async () => (await invoke('relai_work',{action:'status',work_id,detail:'compact',maxResponseBytes:262144})).task.plan;
+  const plan = async () => (await readInstalledWorkStatus(invoke,work_id,
+    {stage2Frames,stage2Correlations},transport,statusSelected)).task.plan;
   const before = await plan();
   assert.deepEqual(before.steps,[pending]);
   const work = await selected('Search first bind and inline progress',{
@@ -334,6 +335,7 @@ export function checkInstalledStdioTextSearch(options) {
     const peer = open();
     assert((await peer.call('server/discover')).result?.capabilities?.tools);
     return verifyInstalledTextSearch({fixture,...peer,transport:'stdio',stage2Artifact:options.stage2Artifact,
+      statusSelected:options.statusSelected,
       request:(name,args) => peer.call('tools/call',{name,arguments:args})});
   });
 }

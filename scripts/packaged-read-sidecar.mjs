@@ -556,26 +556,46 @@ const RESULT_SELECTED = "export const INSTALLED_WORK_RESULT_OWNER = 'linux-x64-n
   + "  const { invokeInstalledWorkResult } = await import('./installedRustActions.runtime.js');\n"
   + "  return invokeInstalledWorkResult(config, args, context);\n}\n";
 
-function stagePackagedResultOwnership({ stagingRoot, nativeAction }) {
+const WORK_STATUS_MODULE = 'src/mcp/installedWorkStatusOwnership.js';
+const WORK_STATUS_RETIRED = 'src/tools/legacyWorkStatus.js';
+const WORK_STATUS_UNSELECTED = "export const INSTALLED_WORK_STATUS_OWNER = 'unselected';\n"
+  + "export { relaiStatus } from '../tools/legacyWorkStatus.js';\n";
+const WORK_STATUS_SELECTED = "export const INSTALLED_WORK_STATUS_OWNER = 'linux-x64-npm-rust';\n"
+  + "export async function relaiStatus(config, args, context) {\n"
+  + "  const { invokeInstalledWorkStatus } = await import('./installedRustActions.runtime.js');\n"
+  + "  return invokeInstalledWorkStatus(config, args, context);\n}\n";
+
+function stagePackagedResultOwnership(options) {
+  return stagePackagedObservationOwnership(options, { name:'Work Result', modulePath:RESULT_MODULE,
+    retired:RESULT_RETIRED, unselected:RESULT_UNSELECTED, selected:RESULT_SELECTED, hook:'invokeInstalledWorkResult' });
+}
+
+function stagePackagedWorkStatusOwnership(options) {
+  return stagePackagedObservationOwnership(options, { name:'Work Status', modulePath:WORK_STATUS_MODULE,
+    retired:WORK_STATUS_RETIRED, unselected:WORK_STATUS_UNSELECTED, selected:WORK_STATUS_SELECTED, hook:'invokeInstalledWorkStatus' });
+}
+
+function stagePackagedObservationOwnership({ stagingRoot, nativeAction },
+  { name, modulePath, retired, unselected, selected, hook }) {
   const root = fs.realpathSync(stagingRoot);
-  verifyPackagedOwner(root, nativeAction, 'Work Result');
-  const regular = name => {
-    const file = path.join(root,name);
+  verifyPackagedOwner(root, nativeAction, name);
+  const regular = relative => {
+    const file = path.join(root,relative);
     const info = fs.lstatSync(file,{throwIfNoEntry:false});
     requireFact(info?.isFile() && info.nlink === 1 && (info.mode & 0o111) === 0 && fs.realpathSync(file) === file,
-      'selected Work Result requires regular staged modules');
+      'selected ' + name + ' requires regular staged modules');
     return file;
   };
-  const marker = regular(RESULT_MODULE);
-  const removed = regular(RESULT_RETIRED);
-  requireFact(fs.readFileSync(marker,'utf8') === RESULT_UNSELECTED
-    && fs.readFileSync(removed).equals(fs.readFileSync(new URL('../' + RESULT_RETIRED,import.meta.url)))
-    && fs.readFileSync(regular('src/mcp/installedRustActions.runtime.js'),'utf8').includes('function invokeInstalledWorkResult('),
-  'staged Work Result receipt does not match its owner');
+  const marker = regular(modulePath);
+  const removed = regular(retired);
+  requireFact(fs.readFileSync(marker,'utf8') === unselected
+    && fs.readFileSync(removed).equals(fs.readFileSync(new URL('../' + retired,import.meta.url)))
+    && fs.readFileSync(regular('src/mcp/installedRustActions.runtime.js'),'utf8').includes('function ' + hook + '('),
+  'staged ' + name + ' receipt does not match its owner');
   fs.unlinkSync(removed);
-  const bytes = Buffer.from(RESULT_SELECTED);
+  const bytes = Buffer.from(selected);
   fs.writeFileSync(marker,bytes);
-  return {modulePath:RESULT_MODULE,selected:true,size:bytes.length,sha256:sha256(bytes)};
+  return {modulePath,selected:true,size:bytes.length,sha256:sha256(bytes)};
 }
 
 function stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin, installedReadOwner, installedSearchOwner }) {
@@ -647,6 +667,9 @@ function stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin, i
     stagingRoot:realStage, nativeAction:receipts.nativeAction
   });
   receipts.installedWorkResultOwnership = stagePackagedResultOwnership({
+    stagingRoot:realStage, nativeAction:receipts.nativeAction
+  });
+  receipts.installedWorkStatusOwnership = stagePackagedWorkStatusOwnership({
     stagingRoot:realStage, nativeAction:receipts.nativeAction
   });
   receipts.installedWorkHistoryOwnership = stagePackagedHistoryOwnership({
@@ -734,6 +757,16 @@ function verifyPackedReadSidecar(artifact, expected) {
       label:'installed Work Result ownership declaration'});
     removedPayloads.push('package/' + RESULT_RETIRED);
   }
+  const workStatusPath = 'package/' + WORK_STATUS_MODULE;
+  const workStatus = expected?.installedWorkStatusOwnership;
+  if (workStatus) {
+    const bytes = Buffer.from(WORK_STATUS_SELECTED);
+    requireFact(workStatus.selected === true && workStatus.modulePath === WORK_STATUS_MODULE &&
+      workStatus.size === bytes.length && workStatus.sha256 === sha256(bytes), 'invalid Work Status declaration receipt');
+    required.set(workStatusPath, {mode:0,size:bytes.length,sha256:sha256(bytes),cap:4096,
+      label:'installed Work Status ownership declaration'});
+    removedPayloads.push('package/' + WORK_STATUS_RETIRED);
+  }
   const historyPath = 'package/' + HISTORY_MODULE;
   const history = expected?.installedWorkHistoryOwnership;
   if (history) {
@@ -817,7 +850,7 @@ function verifyPackedReadSidecar(artifact, expected) {
     file: artifact,
     sync: true,
     strict: true,
-    filter: name => name === resultPath || name === replayPath || name === processReadPath || name === processListPath || name === historyPath || name === goalStatusPath || name === snapshotPath || name === declarationPath || required.has(name) || removedSources.has(name) || removedPayload(name)
+    filter: name => name === workStatusPath || name === resultPath || name === replayPath || name === processReadPath || name === processListPath || name === historyPath || name === goalStatusPath || name === snapshotPath || name === declarationPath || required.has(name) || removedSources.has(name) || removedPayload(name)
       || name === directory || name.startsWith(`${directory}/`),
     onReadEntry(entry) {
       const name = entry.path;
@@ -848,6 +881,11 @@ function verifyPackedReadSidecar(artifact, expected) {
         const bytes = Buffer.from(RESULT_UNSELECTED);
         required.set(name, {mode:0,sha256:sha256(bytes),size:bytes.length,
           cap:4096, label:'unselected Work Result ownership declaration'});
+      }
+      if (name === workStatusPath && !workStatus) {
+        const bytes = Buffer.from(WORK_STATUS_UNSELECTED);
+        required.set(name, {mode:0,sha256:sha256(bytes),size:bytes.length,
+          cap:4096, label:'unselected Work Status ownership declaration'});
       }
       if (name === historyPath && !history) {
         // Ordinary non-native archives may carry the original compiled alias.
@@ -907,5 +945,6 @@ export { SELECTED_PROCESS_LIST_EFFECT, stagePackagedProcessListOwnership,
   stagePackagedGoalStatusOwnership,
   stagePackagedHistoryOwnership,
   stagePackagedResultOwnership,
+  stagePackagedWorkStatusOwnership,
   SELECTED_SEARCH_REMOVED_BRIDGES, selectedSearchOwnership, stagePackagedSearchOwnership,
   SELECTED_READ_EFFECTS, stagePackagedReadSidecar, stagePackagedReadOwnership, verifyPackedReadSidecar };

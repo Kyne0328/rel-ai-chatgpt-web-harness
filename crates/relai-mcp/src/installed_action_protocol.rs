@@ -165,6 +165,10 @@ pub trait EffectChannel {
     fn operation_result(&mut self, _wait_ms: u64) -> ActionResult {
         Err("FALLBACK_RECOVERY_UNAVAILABLE")
     }
+    #[cfg(target_os = "linux")]
+    fn operation_status(&mut self) -> ActionResult {
+        Err("FALLBACK_RECOVERY_UNAVAILABLE")
+    }
     fn snapshot_progress(&self) -> Option<&str> { None }
     fn park_snapshot(&mut self, _progress: String) -> Result<(), &'static str> {
         Err("SNAPSHOT_CONTINUATION_UNAVAILABLE")
@@ -205,6 +209,8 @@ struct HostChannel<'a, R, W> {
     checkpoint: bool,
     #[cfg(target_os = "linux")]
     diff: bool,
+    #[cfg(target_os = "linux")]
+    work_status: bool,
     output: &'a mut W,
     request_id: &'a str,
     search: bool,
@@ -222,6 +228,16 @@ struct OperationFrame {
     request_id: String,
     sequence: usize,
     operation_result: Value,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct StatusFrame {
+    version: u8,
+    request_id: String,
+    sequence: usize,
+    operation_status: Value,
 }
 
 #[derive(Deserialize)]
@@ -388,6 +404,35 @@ impl<R: BufRead, W: Write> EffectChannel for HostChannel<'_, R, W> {
             return Err(fail);
         }
         Ok(frame.operation_result)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn operation_status(&mut self) -> ActionResult {
+        let fail = "FALLBACK_RECOVERY_UNAVAILABLE";
+        if !self.work_status || !self.started || self.sequence >= 32 {
+            return Err(fail);
+        }
+        self.sequence += 1;
+        let request = json!({
+            "version":VERSION, "requestId":self.request_id, "sequence":self.sequence,
+            "operationStatus":true
+        });
+        // Keep the ordinary LF framing but bound the source *before*
+        // read_until. Missing LF at this tighter cap is a failed turn.
+        let mut limited = std::io::Read::take(&mut *self.input, 64 * 1024);
+        let mut bytes = Vec::with_capacity(64 * 1024);
+        if !crate::frames::write_stdio_reply(self.output, &request, true).map_err(|_| fail)?
+            || !crate::frames::read_stdio_frame(&mut limited, &mut bytes, true).map_err(|_| fail)?
+        {
+            return Err(fail);
+        }
+        let frame = serde_json::from_slice::<StatusFrame>(&bytes).map_err(|_| fail)?;
+        if frame.version != VERSION || frame.request_id != self.request_id
+            || frame.sequence != self.sequence || !frame.operation_status.is_object()
+        {
+            return Err(fail);
+        }
+        Ok(frame.operation_status)
     }
 
     fn snapshot_progress(&self) -> Option<&str> {
@@ -610,6 +655,10 @@ fn observed_read(
             tool: InstalledTool::Work, arguments, ..
         } if arguments.get("action").and_then(Value::as_str) == Some("result") =>
             ("tools/call", "relai_work:result"),
+        InstalledRequest::Call {
+            tool: InstalledTool::Work, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("status") =>
+            ("tools/call", "relai_work:status"),
         InstalledRequest::Resource { .. } => ("resources/read", "relai_read:default"),
         InstalledRequest::Call {
             tool: InstalledTool::Search,
@@ -766,6 +815,10 @@ fn serve_frame(
     let work_result = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Work, arguments, ..
     } if arguments.get("action").and_then(Value::as_str) == Some("result"));
+    #[cfg(target_os = "linux")]
+    let work_status = matches!(&frame.request, InstalledRequest::Call {
+        tool: InstalledTool::Work, arguments, ..
+    } if arguments.get("action").and_then(Value::as_str) == Some("status"));
     let prepared = match dispatch(transport, &frame.principal_fingerprint, frame.request) {
         InstalledAction::Complete(result) => {
             return write_finished(output, frame.request_id, result, observation, false);
@@ -832,6 +885,8 @@ fn serve_frame(
         checkpoint,
         #[cfg(target_os = "linux")]
         diff,
+        #[cfg(target_os = "linux")]
+        work_status,
         output,
         request_id: &frame.request_id,
         search,

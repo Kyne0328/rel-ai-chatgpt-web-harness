@@ -264,7 +264,7 @@ def withheld_deb_owner(node_pid, owner):
 
 
 def require_withheld_reply(reply, kind):
-    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "process-list", "process-read", "history", "diagnostics", "goal-status", "result", "checks"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "process-list", "process-read", "history", "diagnostics", "goal-status", "result", "checks", "status"), "Unknown withheld proof shape.")
     if kind == "resource":
         require("result" not in reply and reply.get("error", {}).get("message") == NATIVE_UNAVAILABLE,
                 "Withheld artifact redemption did not fail at the canonical owner.")
@@ -311,6 +311,11 @@ def require_withheld_reply(reply, kind):
         require(not any(key in value for key in ("goalActive", "modeAcknowledgement", "chatLink", "historyRevision"))
                 and "Observe the stopped installed" not in json.dumps(reply),
                 "Withheld Goal Status disclosed a saved goal.")
+    if kind == "status":
+        require(not any(key in value for key in ("task", "backgroundOperation", "backgroundOperations",
+                                                  "operationCursor", "workspaceAliases", "stdoutOutputRef"))
+                and "spill_" not in json.dumps(reply) and "Installed Read route fixture" not in json.dumps(reply),
+                "Withheld Work Status returned task or operation data.")
     if kind == "result":
         require(not any(key in value for key in ("backgroundOperation", "backgroundOperations", "stdoutOutputRef"))
                 and "spill_" not in json.dumps(reply), "Withheld Work Result returned an operation or output.")
@@ -409,11 +414,14 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_CHECKS_DISPATCH=": ("relai_validate:checks", 2),
     b"RELAI_DEB_DIAGNOSTICS_DISPATCH=": ("relai_validate:diagnostics", 2),
     b"RELAI_DEB_RESULT_DISPATCH=": ("relai_work:result", 2),
+    b"RELAI_DEB_STATUS_DISPATCH=": ("relai_work:status", 13),
     b"RELAI_DEB_GOAL_STATUS_DISPATCH=": ("relai_work:goal_status", 2),
 }
 # Register every additional successful request at its fixed position. A
 # missing action, extra dispatch or reused process must fail the entire proof.
+STATUS_OBSERVATIONS = (17, 31, 33, 43, 65, 83, 92, 100, 103, 122, 140, 141, 142)
 ADDITIONAL_ACTION_PROBES = {
+    **dict.fromkeys(STATUS_OBSERVATIONS, "relai_work:status"),
     26: "relai_exec:default",
     40: "relai_snapshot:default",
     41: "relai_snapshot:default",
@@ -485,25 +493,28 @@ def verify_read_dispatches(observations, frames, *, withheld):
     # Bind the host's independently validated private receipt to that exact
     # process, not just to a total or an elapsed-time stderr slice.
     probes = [13, 27, 14, 15, 16] + ([23] if withheld else []) + [32]
-    actions = ADDITIONAL_ACTION_PROBES
-    require(all((number == 26 and binding == "relai_exec:default")
-                or (40 <= number < 50 and binding == "relai_snapshot:default")
+    actions = {number: name for number, name in ADDITIONAL_ACTION_PROBES.items()
+               if withheld or number not in (17, 140)}
+    require(all((number in STATUS_OBSERVATIONS and binding == "relai_work:status")
+                or (number == 26 and binding == "relai_exec:default")
+                or (number in (40, 41) and binding == "relai_snapshot:default")
                 or (50 <= number < 60 and binding == "relai_search:text")
                 or (number in (60, 61) and binding == "relai_changes:replay")
                 or (number in (64, 66) and binding == "relai_changes:checkpoint")
                 or (number in (130, 131, 132, 133) and binding == "relai_changes:diff")
                 or (70 <= number < 74 and binding == "relai_process:list")
                 or (74 <= number < 80 and binding == "relai_process:read")
-                or (80 <= number < 90 and binding == "relai_work:history")
-                or (90 <= number < 100 and binding == "relai_validate:diagnostics")
-                or (100 <= number < 110 and binding == "relai_work:result")
+                or (number in (80, 81, 82) and binding == "relai_work:history")
+                or (number in (90, 91) and binding == "relai_validate:diagnostics")
+                or (number in (101, 102) and binding == "relai_work:result")
                 or (110 <= number < 120 and binding == "relai_work:goal_status")
-                or (120 <= number < 130 and binding == "relai_validate:checks")
+                or (number in (120, 121) and binding == "relai_validate:checks")
                 for number, binding in actions.items()), "Invalid installed action probe assignments.")
     # The two real issuances precede rollback/owner-loss and immutable Replay.
-    issues = [number for number in (64, 66, 130, 131, 132, 133) if number in actions]
-    scheduled = [13, *([26] if 26 in actions else []), *probes[1:5], *issues,
-                 *probes[5:], *sorted(set(actions) - {26, *issues})]
+    # Public Status supplies #100's producer, checks owner loss and its
+    # restoration (#17/#140), then precedes the projectless first Read.
+    first = [13, 26, 27, 100, 14, 15, 16, 64, 66, 130, 131, 132, 133, 17, 140, 23, 31, 32]
+    scheduled = [n for n in first if n in probes or n in actions] + sorted(set(actions) - set(first))
     require([row[0] for row in observations] == scheduled
             and isinstance(frames, list) and len(frames) == len(scheduled)
             and all(isinstance(frame, list) and len(frame) == 4 for frame in frames),
@@ -536,7 +547,7 @@ def report_installed_read(observations, receipt, owner, archive, lifecycle):
         "lifecycle": lifecycle, "verifiedProbes": probes, "productionDispatch": dispatch,
     }, separators=(",", ":")), flush=True)
     for prefix, (binding, _) in TRACE_BINDINGS.items():
-        verified = sorted(key for key, name in ADDITIONAL_ACTION_PROBES.items() if name == binding)
+        verified = sorted(key for key, _, _ in observations if ADDITIONAL_ACTION_PROBES.get(key) == binding)
         if verified:
             marker = prefix.decode("ascii").replace("RELAI_DEB_", "RELAI_INSTALLED_DEB_")
             print(marker + json.dumps({
@@ -553,8 +564,38 @@ def report_installed_read(observations, receipt, owner, archive, lifecycle):
 SUPERVISOR_RECEIPT_LIMIT = 4096
 
 
+# Both ends run this same private verifier. Compact only the repeated
+# binding, never the PID, method, full correlation, frame count or order.
+# This is a pipe encoding, not a new source of dispatch authority.
+SUPERVISOR_BINDINGS = tuple(binding for binding, _ in TRACE_BINDINGS.values())
+
+
+def supervisor_binding_codec(receipt, *, decoding):
+    require(isinstance(receipt, dict), "The final supervisor receipt was not an object.")
+    frames = receipt.get("read_frames")
+    if frames is None:
+        return receipt
+    require(isinstance(frames, list) and len(set(SUPERVISOR_BINDINGS)) == len(SUPERVISOR_BINDINGS),
+            "The installed action receipt was ambiguous.")
+    mapped = []
+    for row in frames:
+        require(isinstance(row, list) and len(row) == 4, "Malformed installed dispatch frame.")
+        key = row[3]
+        if decoding:
+            require(type(key) is int and 0 <= key < len(SUPERVISOR_BINDINGS),
+                    "Unknown installed dispatch ordinal.")
+            binding = SUPERVISOR_BINDINGS[key]
+        else:
+            require(isinstance(key, str) and key in SUPERVISOR_BINDINGS,
+                    "Unknown installed dispatch binding.")
+            binding = SUPERVISOR_BINDINGS.index(key)
+        mapped.append([*row[:3], binding])
+    return {**receipt, "read_frames": mapped}
+
+
 def encode_supervisor_receipt(receipt):
-    line = json.dumps(receipt, sort_keys=True, ensure_ascii=True, allow_nan=False, separators=(",", ":")) + "\n"
+    encoded = supervisor_binding_codec(receipt, decoding=False)
+    line = json.dumps(encoded, sort_keys=True, ensure_ascii=True, allow_nan=False, separators=(",", ":")) + "\n"
     require(len(line) <= SUPERVISOR_RECEIPT_LIMIT, "The final supervisor receipt exceeded its proof bound.")
     return line
 
@@ -564,8 +605,8 @@ def read_supervisor_receipt(stream):
     require(len(line) <= SUPERVISOR_RECEIPT_LIMIT and line.isascii()
             and line.endswith("\n") and line.count("\n") == 1,
             "Expected one complete bounded supervisor receipt at EOF.")
-    receipt = json.loads(line)
-    require(isinstance(receipt, dict) and encode_supervisor_receipt(receipt) == line,
+    receipt = supervisor_binding_codec(json.loads(line), decoding=True)
+    require(encode_supervisor_receipt(receipt) == line,
             "The final supervisor receipt was not a canonical object.")
     return receipt
 
@@ -885,7 +926,7 @@ def deb_result_operation(call, tool, work, reference, number):
     value = call(number, "tools/call", tool("relai_work", {
         "action": "status", "detail": "compact", "work_id": work,
         "operationLimit": 50, "maxResponseBytes": 65536,
-    }))["structuredContent"]
+    }), canonical=True)["structuredContent"]
     receipts = [row for row in value.get("backgroundOperations", [])
                 if row.get("tool") == "relai_exec" and row.get("resultSummary", {}).get("stdoutOutputRef") == reference]
     require(value.get("ok") is True and not value.get("operationsHasMore") and len(receipts) == 1
@@ -894,6 +935,36 @@ def deb_result_operation(call, tool, work, reference, number):
             and re.fullmatch(r"fallback_[A-Za-z0-9_-]{20,160}", receipts[0].get("operationId", "")),
             "Expected exactly the original completed Exec receipt in public compact status.")
     return receipts[0]["operationId"]
+
+
+def prove_selected_deb_status(call, tool, work, reference, operation):
+    # Observe the exact #26 producer, first as a receipt and then with
+    # its retained body. The next page must not replay the first receipt.
+    args = {"action": "status", "work_id": work, "operationId": operation, "detail": "compact",
+            "operationLimit": 1, "maxResponseBytes": 65536, "includeResult": False}
+    params = tool("relai_work", args)
+    call(148, "tools/call", params, admitted=False)
+    page = call(141, "tools/call", params, canonical=True)["structuredContent"]
+    row, entries = page.get("backgroundOperation", {}), page.get("backgroundOperations", [])
+    cursor = page.get("operationCursor")
+    require(page.get("ok") is True and page.get("work_id") == work and row.get("operationId") == operation
+            and row.get("work_id") == work and row.get("workspace") == PROJECT_ALIAS
+            and row.get("resultAvailable") is True and row.get("resultSummary", {}).get("stdoutOutputRef") == reference
+            and "result" not in row and len(entries) == 1 and "result" not in entries[0]
+            and cursor and cursor == entries[0].get("cursor"), "Status did not preserve the exact bodyless receipt.")
+    detail = call(142, "tools/call", tool("relai_work", {
+        **args, "operationCursor": cursor, "includeResult": True,
+    }), canonical=True)["structuredContent"]
+    selected = detail.get("backgroundOperation", {})
+    result = selected.get("result", {})
+    next_page = detail.get("backgroundOperations", [])
+    require(detail.get("ok") is True and selected.get("operationId") == operation
+            and selected.get("revision") == row.get("revision") and selected.get("status") == "completed"
+            and result.get("executed") is True and result.get("stdoutOutputRef") == reference
+            and len(next_page) == int(bool(page.get("operationsHasMore")))
+            and all(item.get("operationId") != entries[0].get("operationId") and "result" not in item for item in next_page)
+            and not any(key in selected for key in ("noticeScope", "signature", "controller", "executionKey")),
+            "Status changed the observed operation or repeated its page.")
 
 
 def prove_selected_deb_result(call, tool, work, reference, operation, size):
@@ -1344,7 +1415,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
     if WITHHELD_OBSERVER_ORIGIN is not None:
         # A same-app negative, not a productionDispatch or zero-process receipt.
         status_args = tool("relai_work", {"action": "status", "work_id": work, "detail": "compact"})
-        before = compact_work_proof(call(17, "tools/call", status_args), work)
+        before = compact_work_proof(call(17, "tools/call", status_args, canonical=True), work)
         with withheld_deb_owner(node_pid, owner):
             call(18, "tools/call", tool("relai_read", {**read_args, "work_id": work}), refusal="read")
             call(19, "tools/call", tool("relai_compose", {"work_id": work, "code":
@@ -1371,9 +1442,10 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
             call(119, "tools/call", projectless_goal[0], refusal="goal-status")
             require(digest(search_file) == search_sha, "Withheld canonical owner changed the Search fixture.")
             prove_local_service_access(token)
-            after = compact_work_proof(call(22, "tools/call", status_args), work)
-            require(before == after,
-                    "Canonical withholding changed the Work's stable scope or plan.")
+            call(22, "tools/call", status_args, refusal="status")
+        after = compact_work_proof(call(140, "tools/call", status_args, canonical=True), work)
+        require(before == after, "Canonical withholding changed the Work's stable scope or plan.")
+        print("RELAI_INSTALLED_DEB_STATUS_OWNER_LOSS=same-app authenticated denied restored", flush=True)
         restored = call(23, "tools/call", tool("relai_read", {**read_args, "work_id": work}), canonical=True)
         require_read(restored.get("structuredContent", {}))
         require(digest(source) == source_sha and (project / "read-proof.bin").read_bytes() == artifact,
@@ -1397,14 +1469,14 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
             "First-bind proof did not start a new projectless Work.")
     status_args = {"name": "relai_work", "arguments": {"action": "status", "work_id": fresh,
                    "detail": "compact", "maxResponseBytes": 262144}}
-    _, before_status, before_plan = compact_work_proof(call(31, "tools/call", status_args), fresh, expected_workspace=None)
+    _, before_status, before_plan = compact_work_proof(call(31, "tools/call", status_args, canonical=True), fresh, expected_workspace=None)
     require(before_status == started["status"] and before_plan["steps"] == [step],
             "New projectless Work did not preserve its initial status and plan.")
     first = call(32, "tools/call", tool("relai_read", {**read_args, "work_id": fresh, "taskProgress": progress}),
                  canonical=True)["structuredContent"]
     require_read(first)
     require(first.get("workspace") == PROJECT_ALIAS, "The first Read did not return its authorized alias.")
-    _, after_status, after_plan = compact_work_proof(call(33, "tools/call", status_args), fresh)
+    _, after_status, after_plan = compact_work_proof(call(33, "tools/call", status_args, canonical=True), fresh)
     require(after_status == before_status
             and after_plan == {**before_plan, "revision": before_plan["revision"] + 1,
                                "steps": [{**step, **progress}]},
@@ -1424,12 +1496,12 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
                 and not any(key in body for key in ("root", "manifestContents", "operationJournal",
                                                    "skipped", "writeGuidance", "snapshotBootstrap", "snapshotProgress")),
                 "The installed Snapshot did not honor project scope or connector privacy.")
-    require(compact_work_proof(call(43, "tools/call", status_args), fresh) == (fresh, after_status, after_plan),
+    require(compact_work_proof(call(43, "tools/call", status_args, canonical=True), fresh) == (fresh, after_status, after_plan),
             "The installed Snapshot changed the Work's stable scope or plan.")
     prove_selected_deb_search(call, tool, fresh, search_file, search_sha, search_args)
     prove_selected_deb_replay(call, tool, fresh, review)
     require(review_inventory(bucket) == immutable, "Installed Replay modified the Checkpoint records.")
-    require(compact_work_proof(call(65, "tools/call", status_args), fresh) == (fresh, after_status, after_plan),
+    require(compact_work_proof(call(65, "tools/call", status_args, canonical=True), fresh) == (fresh, after_status, after_plan),
             "The installed Replay changed the Work's stable scope or plan.")
     if WITHHELD_OBSERVER_ORIGIN is not None:
         print("RELAI_INSTALLED_DEB_REPLAY_OWNER_LOSS=same-app authenticated denied restored", flush=True)
@@ -1467,7 +1539,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
                     for item in activity.get("entries", []))
             and not any(key in body for key in ("principalFingerprint", "historyRevision", "dispatchReceipt")
                         for body in (first, second, activity)), "The installed history leaked scope or lost the issuer.")
-    require(compact_work_proof(call(83, "tools/call", status_args), fresh) == (fresh, after_status, after_plan),
+    require(compact_work_proof(call(83, "tools/call", status_args, canonical=True), fresh) == (fresh, after_status, after_plan),
             "The installed Work history altered the admitted plan or Work.")
     if WITHHELD_OBSERVER_ORIGIN is not None:
         print("RELAI_INSTALLED_DEB_HISTORY_OWNER_LOSS=same-app authenticated denied restored", flush=True)
@@ -1484,7 +1556,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
                     "path": "src/fixture.ts", "line": 7, "column": 3, "severity": "warning", "code": "TS100",
                     "message": "InstalledDiagnosticFixture", "source": "command",
                 }], "The installed Diagnostics action did not interpret its authorized check.")
-    require(compact_work_proof(call(92, "tools/call", status_args), fresh) == (fresh, after_status, after_plan),
+    require(compact_work_proof(call(92, "tools/call", status_args, canonical=True), fresh) == (fresh, after_status, after_plan),
             "Diagnostics changed the bound Work scope or plan.")
     prove_selected_deb_result(call, tool, work, output_ref, operation, len(artifact))
     if WITHHELD_OBSERVER_ORIGIN is not None:
@@ -1500,12 +1572,13 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
                 and len(body.get("results", [])) == 1 and body["results"][0].get("exitCode") == 0
                 and body["results"][0].get("stdout", "").strip() == "InstalledChecksFixture",
                 "Installed Checks did not complete the authorized check.")
-    require(compact_work_proof(call(122, "tools/call", status_args), fresh) == (fresh, after_status, after_plan),
+    require(compact_work_proof(call(122, "tools/call", status_args, canonical=True), fresh) == (fresh, after_status, after_plan),
             "Checks changed the bound Work scope or plan.")
     if WITHHELD_OBSERVER_ORIGIN is not None:
         print("RELAI_INSTALLED_DEB_CHECKS_OWNER_LOSS=same-app authenticated denied restored", flush=True)
     if WITHHELD_OBSERVER_ORIGIN is not None:
         print("RELAI_INSTALLED_DEB_GOAL_STATUS_OWNER_LOSS=same-app authenticated denied restored", flush=True)
+    prove_selected_deb_status(call, tool, work, output_ref, operation)
     return observations
 
 

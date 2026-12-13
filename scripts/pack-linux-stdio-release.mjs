@@ -59,6 +59,8 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
       'the normal Linux package must select the canonical Goal Status owner');
     requireFact(packed.installedWorkResultOwnership?.selected === true,
       'the normal Linux package must select the canonical Work Result owner');
+    requireFact(packed.installedWorkStatusOwnership?.selected === true,
+      'the normal Linux package must select the canonical Work Status owner');
     requireFact(packed.installedWorkHistoryOwnership?.selected === true,
       'the normal Linux package must select the canonical Work History owner');
     requireFact(packed.installedSearchOwnership?.selected === true && !packed.searchRankingWasm,
@@ -94,6 +96,7 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
       installedGoalStatusOwnership:packed.installedGoalStatusOwnership,
       installedWorkHistoryOwnership:packed.installedWorkHistoryOwnership,
       installedWorkResultOwnership:packed.installedWorkResultOwnership,
+      installedWorkStatusOwnership:packed.installedWorkStatusOwnership,
       installedSearchOwnership:packed.installedSearchOwnership,
       installedExecOwnership: packed.installedExecOwnership,
       ...(packed.installedChecksOwnership ? {installedChecksOwnership:packed.installedChecksOwnership} : {}),

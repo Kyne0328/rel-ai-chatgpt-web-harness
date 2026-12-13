@@ -258,11 +258,19 @@ export async function checkPackagedHttpSpill(packageRoot, {includeBatch = false,
       assert.equal(work.ok,true);
       assert.match(work.work_id,/^[a-f0-9-]{36}$/);
       const statusArgs = {action:'status',workspace:'acceptance',work_id:work.work_id,detail:'compact'};
+      const statusStart = stage2Frames.length, beforeStatus = witnessedOwners.length;
       const status = await session.request('tools/call',{name:'relai_work',arguments:statusArgs});
       assert.equal(status.response.status,200);
       assert.equal(status.body.result?.isError,false,status.body.result?.structuredContent?.error);
       assert.equal(status.body.result.structuredContent.work_id,work.work_id);
       assert.equal(status.body.result.structuredContent.ok,true);
+      if (stage2Artifact) {
+        await waitForInstalledStage2Dispatch(stage2Frames,statusStart,{
+          transport:'streamable-http',routedBinding:'relai_work:status',label:'HTTP artifact Work Status',
+          correlations:stage2Correlations
+        });
+        assert.deepEqual(witnessedOwners.slice(beforeStatus),['canonical']);
+      }
       const beforeStatusDenied = launches();
       const statusDenied = await postMcp(server.base,{id:8,method:'tools/call',
         params:{name:'relai_work',arguments:statusArgs},token:'foreign-synthetic'});
@@ -352,6 +360,7 @@ export async function checkPackagedHttpSpill(packageRoot, {includeBatch = false,
     if (execArtifact) {
       if (!stage2Artifact || !includeWorkArtifact) await checkExecLoss(false);
       receipt.workResult = workResult.receipt;
+      receipt.workStatus = workResult.statusReceipt;
       receipt.execEvidence = {cancellation,canonicalProcess:true,exactArchive:true,canonicalUnavailable:true,
         badBearerDeniedBeforeDispatch:true,serviceSha256:execArtifact.serviceSha256,
         releaseArtifactSha256:execArtifact.archiveSha256,productionDispatches:execDispatches};
@@ -364,7 +373,8 @@ export async function checkPackagedHttpSpill(packageRoot, {includeBatch = false,
         'Stage-2 installed HTTP acceptance requires separate artifact issue and redemption evidence');
       receipt.stage2Evidence = {
         canonicalProcess:witnessedOwners.includes('canonical'), exactArchive:true, readFallbackAbsent:true,
-        canonicalReadLaunches:witnessedOwners.slice(execStart).filter(owner => owner === 'canonical').length - execDispatches.length,
+        canonicalReadLaunches:witnessedOwners.slice(execStart).filter(owner => owner === 'canonical').length
+          - execDispatches.length - Number(includeWorkArtifact),
         ...stage2Dispatches
       };
     }

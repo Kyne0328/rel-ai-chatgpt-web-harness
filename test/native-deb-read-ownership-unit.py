@@ -814,7 +814,8 @@ await assert.rejects(artifact.readArtifactResource(), refused);
             self.assertEqual(inventory(), before)
 
     def seed_history(self):
-        for relative in (*PACKAGE["history_release_modules"](), *PACKAGE["goal_status_release_modules"](), *PACKAGE["result_release_modules"]()):
+        for relative in (*PACKAGE["history_release_modules"](), *PACKAGE["goal_status_release_modules"](), *PACKAGE["result_release_modules"](),
+                         *PACKAGE["work_status_release_modules"]()):
             data = (ROOT / relative).read_bytes()
             file = self.stage / relative
             file.parent.mkdir(parents=True, exist_ok=True)
@@ -870,6 +871,38 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         receipt = {item["path"]: item for item in json.loads(self.runtime.read_bytes())["files"]}
         self.assertEqual(receipt[PACKAGE["RESULT_MODULE"]]["sha256"], hashlib.sha256(marker.read_bytes()).hexdigest())
         self.assertNotIn(PACKAGE["RESULT_RETIRED"], receipt)
+        self.assertFalse(os.path.lexists(target))
+        self.assertEqual(history.read_bytes(), before[1])
+        target.write_bytes(legacy)
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
+        target.unlink()
+        marker.write_bytes(before[0])
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
+
+    def test_work_status_retires_only_its_authenticated_observer(self):
+        self.seed_history()
+        apply = PACKAGE["apply_release_action_modules"]
+        verify = PACKAGE["verify_released_work_status_payload"]
+        args = (self.stage, self.resource_root, self.binary, self.owner_receipt, PACKAGE["work_status_release_modules"]())
+        marker = self.stage / PACKAGE["WORK_STATUS_MODULE"]
+        target = self.stage / PACKAGE["WORK_STATUS_RETIRED"]
+        history = self.stage / PACKAGE["HISTORY_MODULE"]
+        before = (marker.read_bytes(), history.read_bytes(), self.runtime.read_bytes())
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
+        legacy = target.read_bytes()
+        target.write_bytes(b"not the original owner")
+        with self.assertRaises(SystemExit):
+            apply(*args)
+        self.assertEqual(before, (marker.read_bytes(), history.read_bytes(), self.runtime.read_bytes()))
+        target.write_bytes(legacy)
+        apply(*args)
+        verify(self.stage)
+        receipt = {item["path"]: item for item in json.loads(self.runtime.read_bytes())["files"]}
+        self.assertEqual(receipt[PACKAGE["WORK_STATUS_MODULE"]]["sha256"], hashlib.sha256(marker.read_bytes()).hexdigest())
+        self.assertNotIn(PACKAGE["WORK_STATUS_RETIRED"], receipt)
         self.assertFalse(os.path.lexists(target))
         self.assertEqual(history.read_bytes(), before[1])
         target.write_bytes(legacy)
@@ -942,6 +975,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         PACKAGE["verify_released_replay_payload"](self.stage)
         PACKAGE["verify_released_goal_status_payload"](self.stage)
         PACKAGE["verify_released_result_payload"](self.stage)
+        PACKAGE["verify_released_work_status_payload"](self.stage)
 
     def test_cli_rejects_obsolete_candidate_owner_override(self):
         result = subprocess.run([sys.executable, "-B", str(PACKAGER), "--installed-read-owner", "rust",
@@ -975,9 +1009,11 @@ class DebReadDispatch(unittest.TestCase):
         parse = SMOKE["private_read_dispatches"]
         for actions in ({26: "relai_exec:default", 40: "relai_snapshot:default", 50: "relai_search:text"},
                         self.actions):
-            numbers = [13, *([26] if 26 in actions else []), 27, 14, 15, 16,
+            numbers = [13, *([26] if 26 in actions else []), 27, *([100] if 100 in actions else []), 14, 15, 16,
                        *([64, 66] if 64 in actions else []), *([130, 131, 132, 133] if 130 in actions else []),
-                       23, 32, *sorted(set(actions) - {26, 64, 66, 130, 131, 132, 133})]
+                       *([17, 140] if 17 in actions else []),
+                       23, *([31] if 31 in actions else []), 32,
+                       *sorted(set(actions) - {26, 64, 66, 17, 31, 100, 140, 130, 131, 132, 133})]
             rows = [(number, "resources/read" if number == 16 else "tools/call", 2147483647 - number)
                     for number in numbers]
             lines = []
@@ -1003,6 +1039,8 @@ class DebReadDispatch(unittest.TestCase):
                     label = "DIAGNOSTICS"
                 if actions.get(number) == "relai_work:result":
                     label = "RESULT"
+                if actions.get(number) == "relai_work:status":
+                    label = "STATUS"
                 lines.append(f"RELAI_DEB_{label}_DISPATCH={pid} {method} 00000000-0000-4000-8000-{number:012d}\n".encode())
             frames = parse(b"".join(lines) + self.end)
             receipt = {"code": 0, "exited_at": 123456789.12345678, "reaped": 1000,
@@ -1020,6 +1058,9 @@ class DebReadDispatch(unittest.TestCase):
             frames = decoded["read_frames"]
             with mock.patch.dict(verify.__globals__, ADDITIONAL_ACTION_PROBES=actions):
                 self.assertEqual(verify(rows, frames, withheld=True), [13, 27, 14, 15, 16, 23, 32])
+                normal = [i for i, n in enumerate(numbers) if n not in (17, 23, 140)]
+                self.assertEqual(verify([rows[i] for i in normal], [frames[i] for i in normal], withheld=False),
+                                 [13, 27, 14, 15, 16, 32])
                 for number in actions:
                     i = numbers.index(number)
                     bad = copy.deepcopy(frames)
@@ -1032,6 +1073,25 @@ class DebReadDispatch(unittest.TestCase):
                         parse(lines[i].replace(b"tools/call", b"resources/read") + self.end)
                     with self.assertRaises(RuntimeError):
                         parse(self.end + lines[i])
+
+    def test_private_receipt_binding_codec_is_exact_and_closed(self):
+        encode, read = SMOKE["encode_supervisor_receipt"], SMOKE["read_supervisor_receipt"]
+        names = [binding for binding, _ in SMOKE["TRACE_BINDINGS"].values()]
+        frames = [[2147483647 - i, "tools/call", f"00000000-0000-4000-8000-{i:012d}", name]
+                  for i, name in enumerate(names)]
+        receipt = {"read_frames": frames}
+        line = encode(copy.deepcopy(receipt))
+        self.assertEqual(read(io.StringIO(line)), receipt)
+        wire = json.loads(line)
+        self.assertEqual(wire["read_frames"], [[*row[:3], i] for i, row in enumerate(frames)])
+        for invalid in (-1, len(names), False, True, 1.0, "0", names[0], None):
+            invalid_wire = copy.deepcopy(wire)
+            invalid_wire["read_frames"][0][3] = invalid
+            with self.assertRaises(RuntimeError):
+                read(io.StringIO(json.dumps(invalid_wire, sort_keys=True, separators=(",", ":")) + "\n"))
+        for malformed in ([*frames[0][:3], "unknown"], frames[0][:-1], [*frames[0], 0]):
+            with self.assertRaises(RuntimeError):
+                encode({"read_frames": [malformed]})
 
     def test_final_supervisor_receipt_requires_one_bounded_line_and_eof(self):
         encode, read = SMOKE["encode_supervisor_receipt"], SMOKE["read_supervisor_receipt"]
@@ -1069,6 +1129,17 @@ class DebReadDispatch(unittest.TestCase):
 
     def test_installed_goal_status_only_promotes_public_observations(self):
         self.assertEqual([k for k, v in self.actions.items() if v == "relai_work:goal_status"], [110, 111])
+
+    def test_installed_status_requires_every_observation_and_bodyless_refusal(self):
+        self.assertEqual([k for k, v in self.actions.items() if v == "relai_work:status"],
+                         [17, 31, 33, 43, 65, 83, 92, 100, 103, 122, 140, 141, 142])
+        fail = {"isError": True, "structuredContent": {"ok": False, "errorCode": "NATIVE_ACTION_UNAVAILABLE",
+                                                       "error": SMOKE["NATIVE_UNAVAILABLE"]}}
+        SMOKE["require_withheld_reply"]({"result": fail}, "status")
+        for name in ("task", "backgroundOperation", "backgroundOperations", "operationCursor", "workspaceAliases"):
+            with self.assertRaises(RuntimeError):
+                SMOKE["require_withheld_reply"]({"result": {**fail, "structuredContent": {
+                    **fail["structuredContent"], name: {}}}}, "status")
 
     def test_installed_result_requires_its_own_fresh_children(self):
         self.assertEqual([k for k, v in self.actions.items() if v == "relai_work:result"], [101, 102])

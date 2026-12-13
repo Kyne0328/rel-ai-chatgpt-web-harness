@@ -166,6 +166,9 @@ if (!noNative) {
   assert.match(fs.readFileSync(path.join(packageRoot,'src/mcp/installedWorkResultOwnership.js'),'utf8'),
     /INSTALLED_WORK_RESULT_OWNER = 'linux-x64-npm-rust'/);
   assert.equal(fs.lstatSync(path.join(packageRoot,'src/tools/legacyOperationResult.js'),{throwIfNoEntry:false}),undefined);
+  assert.match(fs.readFileSync(path.join(packageRoot,'src/mcp/installedWorkStatusOwnership.js'),'utf8'),
+    /INSTALLED_WORK_STATUS_OWNER = 'linux-x64-npm-rust'/);
+  assert.equal(fs.lstatSync(path.join(packageRoot,'src/tools/legacyWorkStatus.js'),{throwIfNoEntry:false}),undefined);
   for (const file of ['history.ts','history.runtime.js','legacyHistoryProjection.js']) {
     assert(!fs.existsSync(path.join(packageRoot,'src/tools',file)),'installed legacy History file: '+file);
   }
@@ -503,8 +506,15 @@ try {
   const retainedOutput = { actualExec:true, inProcessByteCursor:!stage2Artifact, splitAndInvalidUtf8:true, exactByteReconstruction:true,
     lineRange:true, foreignPrincipalDenied:true, foreignPrincipalDeniedBeforeSpawn:!stage2Artifact,
     verifiedHelperDispatches:observations.length-readCursorStart };
+  const summaryFrame = stage2DispatchEvidence.length, summaryLaunch = witnessedOwners.length;
   const workSummary = await installedWorkSummary({ rpc, foreignStatus, state, native:!noNative,
     launches:observations, otherLaunches });
+  if (execArtifact) {
+    await waitForInstalledStage2Dispatch(stage2DispatchEvidence,summaryFrame,{
+      transport:'stdio',routedBinding:'relai_work:status',label:'stdio Work summary',correlations:stage2Correlations
+    });
+    assert.deepEqual(witnessedOwners.slice(summaryLaunch),['canonical']);
+  }
   // Compose remains a coordinator during the migration. The nested public
   // relai_read call must nevertheless use the same installed Read owner and
   // retain the outer Work authority; a peer launcher cannot redeem its work.
@@ -671,7 +681,7 @@ try {
   });
   child.stdin.end();
   assert.equal(await closed, 0, 'installed default did not shut down cleanly');
-  const expectedNativeSpawns = (goalProof ? 2 : 0) + cases.length + 10 + (diagnosticPeer ? 6 : 0) + (checks ? 6 + checks.resultDispatches.length : 0) + (listPeer ? 3 : 0) + (processRead ? 3 : 0) + (normalReplayBinding ? 5 : 0) + historySpawns + (workResult ? 3 : 0) + execDispatches.length + (execArtifact ? 1 : 0) + (stage2Artifact ? 4 + selectionDispatches : 0);
+  const expectedNativeSpawns = (goalProof ? 2 : 0) + cases.length + 10 + (diagnosticPeer ? 6 : 0) + (checks ? 6 + checks.resultDispatches.length : 0) + (listPeer ? 3 : 0) + (processRead ? 3 : 0) + (normalReplayBinding ? 5 : 0) + historySpawns + (workResult ? 6 : 0) + execDispatches.length + (execArtifact ? 1 : 0) + (stage2Artifact ? 4 + selectionDispatches : 0);
   assert.deepEqual(observations, noNative ? [] : Array(expectedNativeSpawns).fill(true), 'unexpected native spawn before EOF');
   if (coverage) assertReplayVerifierCalls(coverage, child.pid, packageRoot, noNative ? 2 : 0,
     normalReplayBinding ? 'removed' : 'projectLegacyCheckpoint');
@@ -689,7 +699,7 @@ try {
   } : null;
   console.log(JSON.stringify({ status:'pass', scope:'local npm-installed bounded Read, installed Compose Read authorization, workspace review replay, local HTTP health projection, scoped Process List, owned Work status, Work history, Git review, diagnostics, and exact Edit', packageSha256,
     helperSha256, normalReadBinding, normalReplayBinding, ...(stage2Artifact ? {} : { compiledJavaScriptEntrypoint:true }), nativeHelperPresent:!noNative,
-    ...(execArtifact ? {workResult:workResult.receipt,execEvidence:{canonicalProcess:true,exactArchive:true,canonicalUnavailable:true,
+    ...(execArtifact ? {workResult:workResult.receipt,workStatus:workResult.statusReceipt,execEvidence:{canonicalProcess:true,exactArchive:true,canonicalUnavailable:true,
       serviceSha256:execArtifact.serviceSha256,releaseArtifactSha256:execArtifact.archiveSha256,
       productionDispatches:execDispatches,cancellation}} : {}),
     canonicalUnavailable, ...(stage2Artifact ? { stage2Evidence:{ canonicalProcess:witnessedOwners.includes('canonical') && observations.every(Boolean), exactArchive:true, readFallbackAbsent:true, productionDispatches:stage2Dispatches } } : {}),

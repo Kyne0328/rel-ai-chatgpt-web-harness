@@ -304,6 +304,22 @@ export async function waitForInstalledStage2Dispatch(evidence, start, {
   return selected;
 }
 
+// A serialized plan check must consume its own Status frame before the next
+// Search, Snapshot or Changes call starts its independent dispatch slice.
+export async function readInstalledWorkStatus(call, work_id, peer, transport, statusSelected) {
+  const {stage2Frames, stage2Correlations} = peer;
+  const start = stage2Frames.length;
+  const result = await call('relai_work',{action:'status',work_id,detail:'compact',maxResponseBytes:262144});
+  if (statusSelected) {
+    await waitForInstalledStage2Dispatch(stage2Frames,start,{
+      transport, label:'observed Work Status', routedBinding:'relai_work:status', correlations:stage2Correlations
+    });
+  } else {
+    assert.equal(stage2Frames.length,start,'unselected Work Status emitted a private dispatch');
+  }
+  return result;
+}
+
 // A dedicated finite operation, separate from the synchronous Exec cancellation
 // gate. Its one ordinary producer returns an operationId through the public
 // transport's normal grace policy. No record or result is injected.
@@ -410,7 +426,55 @@ export async function assertInstalledWorkResult({
     canonicalProcess:true,singleProducer:true,pendingWait:true,cancelledResult:true,guestAndOwnerReaped:true,
     foreignDenied:true,dispatches
   };
-  return {receipt,async withheld() {
+  // Reuse the real producer after its owner is gone. Status is a distinct
+  // installed binding: a successful Result frame cannot cover this call.
+  const statusFrames = [];
+  const checkStatus = async (id,call) => {
+    const start = frames.length, before = owners.length;
+    const value = await body(id,call);
+    statusFrames.push(...await waitForInstalledStage2Dispatch(frames,start,{
+      transport,routedBinding:'relai_work:status',label:'Work Status '+id,correlations
+    }));
+    assert.deepEqual(canonical(before),['canonical']);
+    return value;
+  };
+  const statusTarget = params({action:'status',work_id,operationId,detail:'compact',
+    maxResponseBytes:transport === 'stdio' ? 524288 : 65536,operationLimit:1,includeResult:false});
+  const first = await checkStatus(930,statusTarget);
+  const entry = first.backgroundOperation;
+  assert.deepEqual([entry.operationId,entry.work_id,entry.workspace,entry.status,entry.revision],
+    [operationId,work_id,workspace,'cancelled',terminal.revision]);
+  assert.equal(entry.resultSummary.terminationConfirmed,true);
+  assert.equal(entry.result,undefined);
+  assert.equal(first.backgroundOperations.length,1);
+  const [item] = first.backgroundOperations;
+  assert.equal(item.operationId,operationId);
+  assert.equal(item.result,undefined);
+  assert(first.operationCursor && first.operationCursor === item.cursor);
+  const next = await checkStatus(931,params({...statusTarget.arguments,
+    operationCursor:first.operationCursor,includeResult:true}));
+  assert.deepEqual(next.backgroundOperations ?? [],[]);
+  assert(!next.operationsHasMore && !next.operationCursor);
+  assert.equal(next.backgroundOperation.operationId,operationId);
+  assert.equal(next.backgroundOperation.revision,terminal.revision);
+  assert.equal(next.backgroundOperation.result.cancelled,true);
+  assert.equal(next.backgroundOperation.result.terminationConfirmed,true);
+  for (const row of [entry,item,next.backgroundOperation]) {
+    for (const key of ['noticeScope','signature','controller','executionKey']) assert(!Object.hasOwn(row,key));
+  }
+  const taskless = await checkStatus(932,{name:'relai_work',arguments:{
+    action:'status',detail:'full',maxResponseBytes:524288}});
+  assert(taskless.workspaceAliases.includes(workspace));
+  assert(!taskless.work_id && !taskless.task && !taskless.backgroundOperation && !taskless.backgroundOperations);
+  await deny(statusTarget);
+  assert.equal(frames.length,prior+5);
+  assert.deepEqual(canonical(observed),Array(6).fill('canonical'));
+  const statusReceipt = {
+    exactArchive:true,serviceSha256:artifact.serviceSha256,releaseArtifactSha256:artifact.archiveSha256,
+    canonicalProcess:true,sameProducer:true,bodylessPage:true,cursorConsumed:true,tasklessFull:true,
+    foreignDenied:true,dispatches:statusFrames
+  };
+  return {receipt,statusReceipt,async withheld() {
     assert(!fs.existsSync(artifact.binaryPath),'Result owner must be withheld in the same installed service');
     const before = [owners.length,frames.length];
     const reply = await request(929,target);
@@ -420,6 +484,13 @@ export async function assertInstalledWorkResult({
     assert(!data.backgroundOperation && !data.backgroundOperations);
     assert.deepEqual([owners.length,frames.length],before);
     receipt.canonicalWithheld = true;
+    const denied = await request(939,statusTarget);
+    assert.equal(denied.result?.isError,true);
+    const deniedStatus = denied.result.structuredContent;
+    assert.equal(deniedStatus.errorCode,'NATIVE_ACTION_UNAVAILABLE');
+    assert(!deniedStatus.task && !deniedStatus.backgroundOperation && !deniedStatus.backgroundOperations);
+    assert.deepEqual([owners.length,frames.length],before);
+    statusReceipt.canonicalWithheld = true;
   }};
 }
 

@@ -1,7 +1,8 @@
 // Only unselected products keep this result owner. Linux installed packages
 // remove this module after replacing the normal handler registration.
 import { fallbackExecutionStatus, fallbackOperationReceipt, waitForFallbackNotification } from '../mcp/fallbackExecutions.js';
-import { observeStatusOperation, presentControlStatus } from './status.js';
+import { observeStatusOperation } from './legacyWorkStatus.js';
+import { presentControlStatus } from './status.js';
 
 export async function operationResult(config, args, context = {}) {
   const { detailedOperation, operationOptions } = observeStatusOperation(config, args, context);

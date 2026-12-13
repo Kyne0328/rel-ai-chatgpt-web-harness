@@ -54,7 +54,7 @@ function archiveManifest(file) {
   return JSON.parse(run('/usr/bin/tar', ['-xOzf', file, 'package/package.json'], root, 30000));
 }
 
-async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotArtifact, searchArtifact) {
+async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotArtifact, searchArtifact, statusSelected) {
   const nativeDir = path.join(packageRoot, 'bin', 'relai-native', 'linux-x64');
   const canonical = path.join(nativeDir, 'relai-mcp');
   const binary = fs.lstatSync(canonical);
@@ -152,7 +152,17 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
     const work_id = begin.work_id;
     assert.match(work_id ?? '', /^[0-9a-f-]{36}$/);
     assert.equal(begin.workspace, undefined, 'normal Work begin must not pre-bind this fixture');
-    const status = async () => call('relai_work', {action:'status', work_id, detail:'compact', maxResponseBytes:262144});
+    const statusDispatches = [];
+    const status = async () => {
+      const before = launches.length, start = stage2Frames.length;
+      const value = await call('relai_work', {action:'status', work_id, detail:'compact', maxResponseBytes:262144});
+      statusDispatches.push(...await waitForInstalledStage2Dispatch(stage2Frames,start,{
+        transport:'streamable-http',routedBinding:'relai_work:status',label:'HTTP first-bind Work Status',
+        correlations:stage2Correlations
+      }));
+      assert.deepEqual(launches.slice(before),['canonical']);
+      return value;
+    };
     const beforePlan = (await status()).task.plan;
     assert.deepEqual(beforePlan.steps, [pendingStep]);
     const checkSettledPlan = async () => assert.deepEqual((await status()).task.plan, {
@@ -172,7 +182,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
     // Withholding the selected executable invalidates its pinned ctime for the
     // rest of this service lifetime. Run this denial before the existing normal
     // restart, leaving Snapshot's independent withdrawal last on the new server.
-    const textSearch = searchArtifact && await verifyInstalledTextSearch({fixture:searchFixture,
+    const textSearch = searchArtifact && await verifyInstalledTextSearch({fixture:searchFixture,statusSelected,
       launches,stage2Frames,stage2Correlations,transport:'streamable-http',stage2Artifact:searchArtifact,
       request:async(name,args) => {
         const reply = await session.request('tools/call',{name,arguments:args});
@@ -229,6 +239,13 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
     const snapshot = await checkHttpSnapshot({session,call,workspace,work_id,canonical,peer,
       checkHistoryUnavailable:async () => {
         await goalProof.checkWithheld();
+        const absent = await session.request('tools/call',{name:'relai_work',arguments:{
+          action:'status',work_id,detail:'compact',maxResponseBytes:262144}});
+        assert.equal(absent.response.status,200);
+        assert.equal(absent.body.result?.isError,true);
+        const failure = absent.body.result.structuredContent;
+        assert.equal(failure.errorCode,'NATIVE_ACTION_UNAVAILABLE');
+        assert(!failure.task && !failure.backgroundOperation && !failure.backgroundOperations);
         const denied = await session.request('tools/call',{name:'relai_work',arguments:historyArgs});
         assert.equal(denied.response.status,200);
         assert.equal(denied.body.result?.isError,true);
@@ -248,7 +265,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
           return reply.body.result;
         };
         const proof = await verifyPublicReviewReplay({workspace,project:projectDir,state:stateDir,
-          work_id,peer,request,transport:'streamable-http'});
+          work_id,peer,request,transport:'streamable-http',statusSelected});
         reviewReplay = proof.receipt;
         return proof.assertWithheld;
       }});
@@ -266,11 +283,18 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
     }
     processList.canonicalUnavailable = true;
     processRead.canonicalUnavailable = true;
+    // The withheld inode changed ctime and is intentionally untrusted in
+    // this process. Restart normally before proving the unchanged plan.
+    await stopNormally(server);
+    server = await start();
+    session = await createHttpMcpSession(server.base, {token});
     await checkSettledPlan();
+    assert.equal(statusDispatches.length,4);
     await stopNormally(server);
     return {...(textSearch ? {textSearch}:{}),
       goalStatus:goalProof.receipt,
       workHistory:{dispatches:historyDispatches,canonicalWithheld:true,persistedAfterRestart:true},
+      workStatus:{dispatches:statusDispatches,canonicalWithheld:true,persistedAfterRestart:true},
       canonicalSha256:canonicalSha, snapshot, processList, processRead, reviewReplay, ...(stage2Artifact ? {diagnostics,checks} : {}), journalRetained:true, sameOwnerAfterRestart:true,
       publicFirstBindAndInlineProgress:true, persistedPlanAfterRestart:true,
       productionRustReadVerified:Boolean(stage2Artifact)};
@@ -398,7 +422,10 @@ try {
     assert.match(effect,/LEGACY_REPLAY_OWNER_REMOVED/);
     assert.doesNotMatch(effect,/import|projectLegacyCheckpoint/);
   }
-  receipt.stdioReviewReplay = await checkInstalledStdioReplay({install,root,helperSha,stage2Artifact:replayArtifact});
+  const statusSelected = fs.readFileSync(path.join(packageRoot,'src/mcp/installedWorkStatusOwnership.js'),'utf8')
+    .startsWith("export const INSTALLED_WORK_STATUS_OWNER = 'linux-x64-npm-rust';\n");
+  assert.equal(statusSelected,true);
+  receipt.stdioReviewReplay = await checkInstalledStdioReplay({install,root,helperSha,stage2Artifact:replayArtifact,statusSelected});
   assert.equal(receipt.stdioReviewReplay.checkpointDispatches.length,2);
   assert.equal(receipt.stdioReviewReplay.checkpointWithheld,true);
   assert.equal(receipt.stdioReviewReplay.diffDispatches.length,4);
@@ -422,9 +449,9 @@ try {
       assert.equal(fs.lstatSync(path.join(packageRoot,'src/bridge',name+'.js'),{throwIfNoEntry:false}),undefined,
         'selected npm archive retained Node text Search: '+name);
     }
-    receipt.stdioTextSearch = await checkInstalledStdioTextSearch({install,root,helperSha,stage2Artifact:searchArtifact});
+    receipt.stdioTextSearch = await checkInstalledStdioTextSearch({install,root,helperSha,stage2Artifact:searchArtifact,statusSelected});
   }
-  receipt.canonicalProfilePrerequisite = await checkInstalledLiveProfile(packageRoot,stage2Artifact,snapshotArtifact,searchArtifact);
+  receipt.canonicalProfilePrerequisite = await checkInstalledLiveProfile(packageRoot,stage2Artifact,snapshotArtifact,searchArtifact,statusSelected);
   for (const proof of [receipt.goalStatus,receipt.canonicalProfilePrerequisite.goalStatus]) {
     assert.equal(proof?.canonicalWithheld,true);
     assert.equal(proof.serviceSha256,canonicalSha);
@@ -451,7 +478,7 @@ try {
       assert.equal(proof.releaseArtifactSha256,archiveSha);
     }
   }
-  receipt.installedSnapshot = await checkInstalledSnapshot({install,root,helperSha,stage2Artifact:snapshotArtifact});
+  receipt.installedSnapshot = await checkInstalledSnapshot({install,root,helperSha,stage2Artifact:snapshotArtifact,statusSelected});
   const readFixtures = {install, root, helperSha, stage2Artifact};
   receipt.artifactRead = await checkInstalledArtifactRead(readFixtures);
   receipt.batchRead = await checkInstalledBatchRead(readFixtures);
@@ -475,6 +502,17 @@ try {
     assert.equal(result.dispatches.length,2);
     for (const frame of result.dispatches) {
       assert.equal(frame.routedBinding,'relai_work:result');
+      assert.equal(frame.transport,transport === receipt ? 'stdio' : 'streamable-http');
+      assert.equal(frame.usedLegacyFallback,false);
+    }
+    const status = transport.workStatus;
+    assert.equal(status.serviceSha256,canonicalSha);
+    assert.equal(status.releaseArtifactSha256,archiveSha);
+    for (const key of ['canonicalProcess','exactArchive','sameProducer','bodylessPage',
+      'cursorConsumed','tasklessFull','canonicalWithheld','foreignDenied']) assert.equal(status[key],true,key);
+    assert.equal(status.dispatches.length,3);
+    for (const frame of status.dispatches) {
+      assert.equal(frame.routedBinding,'relai_work:status');
       assert.equal(frame.transport,transport === receipt ? 'stdio' : 'streamable-http');
       assert.equal(frame.usedLegacyFallback,false);
     }

@@ -14,6 +14,8 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 
+mod status;
+
 const INVALID: &str = "INVALID_TOOL_ARGUMENTS";
 const UNAVAILABLE: &str = "FALLBACK_RECOVERY_UNAVAILABLE";
 const SUMMARY: &[&str] = &[
@@ -129,18 +131,24 @@ impl ResultQuery {
         {
             return Err(INVALID);
         }
-        let operation_id = args
-            .get("operationId")
-            .and_then(Value::as_str)
-            .ok_or(INVALID)?;
-        if !operation_id.strip_prefix("fallback_").is_some_and(|tail| {
-            (20..=160).contains(&tail.len())
-                && tail
-                    .bytes()
-                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'_' | b'-'))
-        }) {
-            return Err(INVALID);
-        }
+        Self::receipt_scope(args, principal, aliases, connector, false)
+    }
+
+    fn receipt_scope(
+        args: &Map<String, Value>,
+        principal: &str,
+        aliases: BTreeSet<String>,
+        connector: bool,
+        status: bool,
+    ) -> Result<Self, &'static str> {
+        let operation_id = match args.get("operationId") {
+            None if status => "",
+            Some(Value::String(id)) if id.strip_prefix("fallback_").is_some_and(|tail| {
+                (20..=160).contains(&tail.len())
+                    && tail.bytes().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'_' | b'-'))
+            }) => id.as_str(),
+            _ => return Err(INVALID),
+        };
         let text = |key: &str| {
             args.get(key).map_or(Ok(""), |value| {
                 value
@@ -165,7 +173,7 @@ impl ResultQuery {
         }
         let wait_ms = args
             .get("waitMs")
-            .map_or(Ok(if connector { 5000 } else { 0 }), |value| {
+            .map_or(Ok(if connector && !status { 5000 } else { 0 }), |value| {
                 value.as_u64().filter(|n| *n <= 5000).ok_or(INVALID)
             })?;
         if args.get("maxResponseBytes").is_some_and(|value| {
@@ -199,14 +207,16 @@ impl ResultQuery {
         // Connector delivery is principal- and alias-scoped. A local stdio
         // administrator can still recover older records with no notice scope.
         observed.record = observed.record.filter(|record| {
-            record.operation_id == self.operation_id
-                && (self.work_id.is_empty() || self.work_id == record.work_id)
-                && (self.workspace.is_empty() || self.workspace == record.workspace)
-                && (!self.connector
-                    || (record.notice_scope == self.principal
-                        && self.aliases.contains(&record.workspace)))
+            record.operation_id == self.operation_id && self.permits(record)
         });
         Ok(observed)
+    }
+
+    fn permits(&self, record: &Record) -> bool {
+        (self.work_id.is_empty() || self.work_id == record.work_id)
+            && (self.workspace.is_empty() || self.workspace == record.workspace)
+            && (!self.connector
+                || (record.notice_scope == self.principal && self.aliases.contains(&record.workspace)))
     }
 
     fn missing(&self, sequence: usize) -> Value {
@@ -402,7 +412,7 @@ mod tests {
         )
     }
 
-    fn fact(status: &str) -> Value {
+    pub(super) fn fact(status: &str) -> Value {
         let absent = json!({"present":false,"object":false,"truncated":false,"compacted":false});
         json!({"principal":ACTOR,"interrupted":false,"record":{
             "operationId":ID,"workspace":"app","workId":"w","noticeScope":ACTOR,

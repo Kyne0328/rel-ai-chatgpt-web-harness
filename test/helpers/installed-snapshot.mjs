@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { withInstalledReadFixture } from './installed-stdio-read-fixture.mjs';
-import { waitForInstalledStage2Dispatch } from './http-test-server.mjs';
+import { readInstalledWorkStatus, waitForInstalledStage2Dispatch } from './http-test-server.mjs';
 
 const binding = 'relai_snapshot:default';
 function observe({ launches, stage2Frames, stage2Correlations }, transport, call) {
@@ -102,8 +102,7 @@ export async function checkInstalledSnapshot(options) {
     const {work_id} = begin;
     assert.match(work_id,/^[a-f0-9-]{36}$/);
     assert.equal(begin.workspace,undefined);
-    const plan = async () => (await call('relai_work',{action:'status',work_id,detail:'compact',
-      maxResponseBytes:262144})).task.plan;
+    const plan = async () => (await readInstalledWorkStatus(call,work_id,peer,'stdio',options.statusSelected)).task.plan;
     const initial = await plan();
     const bound = await invoke({workspace,work_id,taskProgress:progress});
     assert.equal(bound.files,undefined);

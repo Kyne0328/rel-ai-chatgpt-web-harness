@@ -58,25 +58,32 @@ export function installedResultSource(config, args, context) {
         || plan.operation.revision !== Math.max(1,capture.facts.revision)
         || plan.operation.status !== capture.facts.status
         || !Array.isArray(plan.attach) || !Array.isArray(plan.summary)) throw unavailable();
-      const operation = { ...plan.operation };
-      for (const key of plan.attach) {
-        if (!Object.hasOwn(capture.fields,key)) throw unavailable();
-        const field = key === 'workId' ? 'work_id' : key;
-        operation[field] = capture.fields[key];
-      }
-      if (plan.fillUpdated) operation.updatedAt = capture.fields.startedAt;
-      if (plan.output) Object.assign(operation,capture.output);
-      if (plan.deadline) operation.deadlineAt = new Date(capture.facts.deadlineMs).toISOString();
-      if (plan.slot !== null) {
-        if (!capture.facts.bodies[plan.slot].object) throw unavailable();
-        const result = capture.bodies[plan.slot];
-        operation.result = result;
-        operation.resultSummary = Object.fromEntries(plan.summary.filter(key =>
-          Object.hasOwn(result,key) && result[key] !== undefined).map(key => [key,result[key]]));
-      }
+      const operation = materializeOperation(capture,plan,true);
       const value = await presentControlStatus(config, args, context, operation);
       if (!current(plan.slot)) throw unavailable();
       return value;
     }
   };
+}
+
+// The verified Rust plan chooses fields, result slot and recovery policy.
+// The host can attach only captured objects from this exact request.
+export function materializeOperation(capture, plan, includeBody) {
+  const operation = { ...plan.operation };
+  for (const key of plan.attach) {
+    if (!Object.hasOwn(capture.fields,key)) throw unavailable();
+    const field = key === 'workId' ? 'work_id' : key;
+    operation[field] = capture.fields[key];
+  }
+  if (plan.fillUpdated) operation.updatedAt = capture.fields.startedAt;
+  if (plan.output) Object.assign(operation,capture.output);
+  if (plan.deadline) operation.deadlineAt = new Date(capture.facts.deadlineMs).toISOString();
+  if (plan.slot !== null) {
+    if (!capture.facts.bodies[plan.slot].object) throw unavailable();
+    const result = capture.bodies[plan.slot];
+    if (includeBody) operation.result = result;
+    operation.resultSummary = Object.fromEntries(plan.summary.filter(key =>
+      Object.hasOwn(result,key) && result[key] !== undefined).map(key => [key,result[key]]));
+  }
+  return operation;
 }

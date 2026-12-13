@@ -547,7 +547,20 @@ function authorizedFallbackRecords(reference, options = {}) {
 // protocol. Rust receives presence/type facts and chooses the slot to return.
 export function observeFallbackOperation(operationId, options) {
   const record = authorizedFallbackRecords(operationId, options).find(row => row.operationId === operationId);
+  return observeOperationRecord(record, options);
+}
+
+// Preserve the lifecycle owner's recovered insertion order and reuse the
+// same opaque slots as Result. No cursor, page or body decision is made here.
+export function observeStatusOperations(reference, options) {
+  if (!reference) return [];
+  return authorizedFallbackRecords(reference, options)
+    .map(record => observeOperationRecord(record, options)).filter(Boolean);
+}
+
+function observeOperationRecord(record, options) {
   if (!record || (record.stateRoot && record.stateRoot !== getStateDir(options.config))) return null;
+  const { operationId } = record;
   const { workspace, noticeScope, workId, startedAt, stateRoot } = record;
   const fields = Object.fromEntries([
     'workId', 'tool', 'workspace', 'durability', 'persistenceError', 'noticePersistenceError',
