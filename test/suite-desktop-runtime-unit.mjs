@@ -837,7 +837,8 @@ async function case_electron_updater_config_unit() {
   const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-updater-config-'));
   try {
     const targetDirectory = process.env.CARGO_TARGET_DIR || path.join(temporaryRoot, 'feed-target');
-    const portable = path.join(temporaryRoot, 'portable-win-unpacked');
+    const releaseStage = path.join(temporaryRoot, 'release');
+    const portable = path.join(releaseStage, '.artifact-targets', 'portable-win-unpacked');
     const version = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version;
     for (const mode of ['unpacked', 'release']) {
       const appDirectory = path.join(temporaryRoot, mode, 'win-unpacked');
@@ -879,8 +880,64 @@ async function case_electron_updater_config_unit() {
       assert.equal(build.sourceDirty, source.dirty);
       assert.equal(launched.dirty, source.dirty);
       if (mode === 'release') {
-        fs.cpSync(appDirectory, portable, { recursive: true });
-        assert.equal(fs.readFileSync(path.join(portable, 'resources', 'build-provenance.json'), 'utf8'), bytes);
+        const { execFileSync } = await import('node:child_process');
+        const executable = path.resolve(targetDirectory, 'release', 'relai-appimage-feed' + (process.platform === 'win32' ? '.exe' : ''));
+        const copy = () => execFileSync(executable, ['--windows-portable-input', fs.realpathSync(releaseStage)],
+          { encoding: 'utf8', stdio: 'pipe', windowsHide: true });
+        const targets = path.dirname(portable);
+        fs.mkdirSync(targets);
+        const config = path.join(resources, 'app-update.yml');
+        fs.writeFileSync(config, 'stale');
+        assert.throws(copy, /unexpected portable updater configuration/);
+        assert.equal(fs.existsSync(portable), false);
+        fs.unlinkSync(config);
+        fs.mkdirSync(portable);
+        const occupied = path.join(portable, 'keep.txt');
+        fs.writeFileSync(occupied, 'unrelated');
+        assert.throws(copy);
+        assert.equal(fs.readFileSync(occupied, 'utf8'), 'unrelated');
+        fs.unlinkSync(occupied);
+        fs.rmdirSync(portable);
+
+        // Exercise the same producer on inert files only. Windows junctions
+        // do not require developer mode; Unix also probes relative file links.
+        const link = path.join(resources, 'alias');
+        const junction = destination => fs.symlinkSync(fs.realpathSync(destination), link,
+          process.platform === 'win32' ? 'junction' : 'dir');
+        for (const [destination, reason] of [[targets, /escapes/], [appDirectory, /cyclic/]]) {
+          junction(destination);
+          assert.throws(copy, reason);
+          fs.unlinkSync(link);
+          fs.rmSync(portable, { recursive: true, force: true });
+        }
+        const nested = path.join(resources, 'binary Ω');
+        fs.mkdirSync(path.join(nested, 'empty'), { recursive: true });
+        const blob = Buffer.from([0, 255, 13, 10, 127]);
+        const input = path.join(nested, 'payload');
+        fs.writeFileSync(input, blob);
+        fs.linkSync(input, path.join(nested, 'same-bytes'));
+        fs.writeFileSync(path.join(nested, 'zero'), '');
+        junction(nested);
+        if (process.platform !== 'win32') fs.symlinkSync('binary Ω/payload', path.join(resources, 'file-link'));
+        assert.match(copy(), /^RELAI_WINDOWS_PORTABLE_INPUT=rust updater=false\r?\n$/);
+        const destination = path.join(portable, 'resources');
+        for (const name of ['binary Ω', 'alias']) {
+          const directory = path.join(destination, name);
+          assert.ok(fs.lstatSync(directory).isDirectory());
+          assert.deepEqual(fs.readdirSync(path.join(directory, 'empty')), []);
+          assert.equal(fs.statSync(path.join(directory, 'zero')).size, 0);
+          for (const file of ['payload', 'same-bytes']) {
+            assert.equal(fs.lstatSync(path.join(directory, file)).nlink, 1);
+            assert.deepEqual(fs.readFileSync(path.join(directory, file)), blob);
+          }
+        }
+        if (process.platform !== 'win32') {
+          assert.ok(fs.lstatSync(path.join(destination, 'file-link')).isFile());
+          assert.deepEqual(fs.readFileSync(path.join(destination, 'file-link')), blob);
+        }
+        fs.writeFileSync(input, 'changed after clone');
+        assert.deepEqual(fs.readFileSync(path.join(destination, 'alias', 'payload')), blob);
+        assert.equal(fs.readFileSync(path.join(destination, 'build-provenance.json'), 'utf8'), bytes);
       }
       const result = stageWindowsUpdaterConfig({ appDirectory, targetDirectory, version });
       assert.equal(result, path.join(resources, 'app-update.yml'));
@@ -1073,7 +1130,8 @@ async function case_electron_updater_config_unit() {
 
   const packageScript = fs.readFileSync(path.join(root, 'scripts', 'electron-package.mjs'), 'utf8');
   const unpacked = packageScript.indexOf('stageWindowsUpdaterConfig({ appDirectory: unpackedDirectory');
-  const portableClone = packageScript.indexOf('fs.cpSync(prepackaged, portablePrepackaged');
+  const portableClone = packageScript.indexOf("'--windows-portable-input'");
+  assert.ok(!packageScript.includes('fs.cpSync(prepackaged, portablePrepackaged'), 'no Node copy fallback');
   const updaterWrite = packageScript.indexOf('stageWindowsUpdaterConfig({ appDirectory: prepackaged');
   const artifactBuild = packageScript.indexOf("runNodeAsync('NSIS artifact packaging'");
   assert.ok(unpacked >= 0 && unpacked < portableClone,

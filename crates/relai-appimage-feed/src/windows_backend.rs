@@ -15,7 +15,7 @@ const MAX: u64 = 64 * 1024 * 1024;
 
 // Pin the checked directory chain. Windows allows child creation but not
 // replacement of an admitted directory until the handles have been dropped.
-fn pin(path: &Path) -> Result<File> {
+pub(super) fn pin(path: &Path) -> Result<File> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(windows)]
@@ -51,7 +51,12 @@ fn pin(path: &Path) -> Result<File> {
     Ok(dir)
 }
 
-fn directory(base: &Path, names: &[&str], create: bool, held: &mut Vec<File>) -> Result<PathBuf> {
+pub(super) fn directory(
+    base: &Path,
+    names: &[&str],
+    create: bool,
+    held: &mut Vec<File>,
+) -> Result<PathBuf> {
     if !base.is_absolute() || base.components().any(|p| p == Component::ParentDir) {
         return Err("expected an absolute Windows backend root".into());
     }

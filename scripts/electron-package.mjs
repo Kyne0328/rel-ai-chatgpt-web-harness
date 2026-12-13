@@ -166,7 +166,12 @@ async function packageWindowsRelease(electronBuilder, builderArgs, spec) {
 
     const cloneStartedAt = Date.now();
     fs.mkdirSync(targetRoot, { recursive: true });
-    fs.cpSync(prepackaged, portablePrepackaged, { recursive: true, force: true, dereference: true });
+    runExecutable('Rust Windows portable input', 'cargo', [
+      '+1.95.0', 'run', '--release', '--locked', '--offline',
+      '--manifest-path', path.join(root, 'crates', 'relai-appimage-feed', 'Cargo.toml'),
+      '--target-dir', path.join(targetRoot, 'feed-target'),
+      '--', '--windows-portable-input', fs.realpathSync(stagingRoot)
+    ]);
     assertPrepackagedApp(portablePrepackaged, spec);
     if (fs.existsSync(path.join(portablePrepackaged, 'resources', 'app-update.yml'))) {
       throw new Error('The Windows portable application must not contain updater configuration.');

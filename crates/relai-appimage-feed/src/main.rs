@@ -7,6 +7,7 @@ mod nsis;
 mod provenance;
 mod sbom;
 mod windows_backend;
+mod windows_portable;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use flate2::bufread::DeflateDecoder;
@@ -297,6 +298,11 @@ fn main() -> Result<()> {
         [mode, ..] if mode == "--mac-dmg-sbom" || mode == "--verify-mac-dmg-sbom" => {
             return mac_dmg::run(&args);
         }
+        [flag, staging] if flag == "--windows-portable-input" => {
+            windows_portable::stage(Path::new(staging))?;
+            println!("RELAI_WINDOWS_PORTABLE_INPUT=rust updater=false");
+            return Ok(());
+        }
         [flag, root, sha] if flag == "--windows-desktop-backend" => {
             let digest = sha.to_str().ok_or("invalid backend digest")?;
             println!("{}", windows_backend::stage(Path::new(root), digest)?);
@@ -341,7 +347,7 @@ fn main() -> Result<()> {
         [_, _, flag] if flag == "--release-manifests" => Target::ReleaseManifests,
         _ => {
             return Err(
-                "usage: relai-appimage-feed --shipped-sbom | --windows-desktop-backend ROOT SHA256 | --mac-dmg-sbom DMG VERSION ARCH APP SHA256 PLIST_SHA256 | --verify-mac-dmg-sbom DMG VERSION ARCH RECEIPT | DIRECTORY VERSION [--include-deb|--windows-nsis|--macos-dmg|--release-manifests|--windows-provenance|--linux-provenance|--windows-config MANIFEST|--linux-config MANIFEST|--linux-deb-config MANIFEST]"
+                "usage: relai-appimage-feed --shipped-sbom | --windows-desktop-backend ROOT SHA256 | --windows-portable-input STAGING | --mac-dmg-sbom DMG VERSION ARCH APP SHA256 PLIST_SHA256 | --verify-mac-dmg-sbom DMG VERSION ARCH RECEIPT | DIRECTORY VERSION [--include-deb|--windows-nsis|--macos-dmg|--release-manifests|--windows-provenance|--linux-provenance|--windows-config MANIFEST|--linux-config MANIFEST|--linux-deb-config MANIFEST]"
                     .into(),
             );
         }
