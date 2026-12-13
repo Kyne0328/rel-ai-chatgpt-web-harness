@@ -264,7 +264,7 @@ def withheld_deb_owner(node_pid, owner):
 
 
 def require_withheld_reply(reply, kind):
-    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "process-list", "process-read", "history", "diagnostics", "goal-status", "result"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "process-list", "process-read", "history", "diagnostics", "goal-status", "result"), "Unknown withheld proof shape.")
     if kind == "resource":
         require("result" not in reply and reply.get("error", {}).get("message") == NATIVE_UNAVAILABLE,
                 "Withheld artifact redemption did not fail at the canonical owner.")
@@ -290,6 +290,11 @@ def require_withheld_reply(reply, kind):
                                                   "manifestContents", "skills", "projectInstructions"))
                 and "read-proof." not in json.dumps(reply),
                 "Withheld Snapshot returned project data.")
+    if kind == "checkpoint":
+        require(not any(key in value for key in ("checkpointId", "createdAt", "checkpointJson", "payloadSha256",
+                                                  "diff", "reviewedFiles", "replayed"))
+                and "ReplayFixture" not in json.dumps(reply),
+                "Withheld Checkpoint returned an issuance receipt or disclosed review data.")
     if kind == "replay":
         require(not any(key in value for key in ("diff", "reviewedFiles", "payloadSha256", "replayJson", "replayed"))
                 and "ReplayFixture" not in json.dumps(reply),
@@ -388,6 +393,7 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_SNAPSHOT_DISPATCH=": ("relai_snapshot:default", 10),
     b"RELAI_DEB_SEARCH_DISPATCH=": ("relai_search:text", 10),
     b"RELAI_DEB_REPLAY_DISPATCH=": ("relai_changes:replay", 2),
+    b"RELAI_DEB_CHECKPOINT_DISPATCH=": ("relai_changes:checkpoint", 2),
     b"RELAI_DEB_PROCESS_LIST_DISPATCH=": ("relai_process:list", 10),
     b"RELAI_DEB_PROCESS_READ_DISPATCH=": ("relai_process:read", 10),
     b"RELAI_DEB_HISTORY_DISPATCH=": ("relai_work:history", 3),
@@ -407,6 +413,8 @@ ADDITIONAL_ACTION_PROBES = {
     53: "relai_search:text",
     60: "relai_changes:replay",
     61: "relai_changes:replay",
+    64: "relai_changes:checkpoint",
+    66: "relai_changes:checkpoint",
     70: "relai_process:list",
     71: "relai_process:list",
     74: "relai_process:read",
@@ -465,7 +473,8 @@ def verify_read_dispatches(observations, frames, *, withheld):
     require(all((number == 26 and binding == "relai_exec:default")
                 or (40 <= number < 50 and binding == "relai_snapshot:default")
                 or (50 <= number < 60 and binding == "relai_search:text")
-                or (60 <= number < 70 and binding == "relai_changes:replay")
+                or (number in (60, 61) and binding == "relai_changes:replay")
+                or (number in (64, 66) and binding == "relai_changes:checkpoint")
                 or (70 <= number < 74 and binding == "relai_process:list")
                 or (74 <= number < 80 and binding == "relai_process:read")
                 or (80 <= number < 90 and binding == "relai_work:history")
@@ -473,7 +482,10 @@ def verify_read_dispatches(observations, frames, *, withheld):
                 or (100 <= number < 110 and binding == "relai_work:result")
                 or (110 <= number < 120 and binding == "relai_work:goal_status")
                 for number, binding in actions.items()), "Invalid installed action probe assignments.")
-    scheduled = [13, *([26] if 26 in actions else []), *probes[1:], *sorted(set(actions) - {26})]
+    # The two real issuances precede rollback/owner-loss and immutable Replay.
+    issues = [number for number in (64, 66) if number in actions]
+    scheduled = [13, *([26] if 26 in actions else []), *probes[1:5], *issues,
+                 *probes[5:], *sorted(set(actions) - {26, *issues})]
     require([row[0] for row in observations] == scheduled
             and isinstance(frames, list) and len(frames) == len(scheduled)
             and all(isinstance(frame, list) and len(frame) == 4 for frame in frames),
@@ -925,7 +937,24 @@ def prove_selected_deb_search(call, tool, work, search_file, search_sha, search_
             "Installed batched text Search lost a query, emitted a duplicate or changed the fixture.")
 
 
-def issue_deb_review(call, tool, project):
+def review_inventory(bucket):
+    if not os.path.lexists(bucket):
+        return {}
+    for directory in (bucket.parent, bucket):
+        pin = directory.lstat()
+        require(stat.S_ISDIR(pin.st_mode) and pin.st_uid == os.geteuid() and not pin.st_mode & 0o077,
+                "The installed Checkpoint shelf is not private.")
+    records = {}
+    for file in bucket.iterdir():
+        pin = file.lstat()
+        require(stat.S_ISREG(pin.st_mode) and pin.st_nlink == 1 and pin.st_uid == os.geteuid()
+                and stat.S_IMODE(pin.st_mode) == 0o600 and pin.st_size <= 64 * 1024 * 1024,
+                "The installed Checkpoint record is not a private regular file.")
+        records[file.name] = (pin.st_dev, pin.st_ino, digest(file))
+    return records
+
+
+def issue_deb_review(call, tool, project, work, bucket):
     # A genuine public checkpoint of one disposable tracked file. The working
     # tree is then changed and our temporary Git metadata parked outside the
     # workspace, preserving the existing non-Git Search and Read fixtures.
@@ -950,14 +979,42 @@ def issue_deb_review(call, tool, project):
         git("-c", "user.name=Replay Fixture", "-c", "user.email=fixture@example.invalid",
             "commit", "--no-gpg-sign", "-m", "Baseline")
         file.write_bytes((saved + "\n").encode())
-        issued = call(64, "tools/call", tool("relai_changes", {
-            "action": "checkpoint", "path": file.name, "scope": "workspace",
-        }))["structuredContent"]
+        explicit = tool("relai_changes", {"action": "checkpoint", "path": file.name, "scope": "workspace"})
+        before = review_inventory(bucket)
+        call(68, "tools/call", explicit, admitted=False)
+        require(review_inventory(bucket) == before, "An unauthorized Checkpoint wrote a record.")
+        issued = call(64, "tools/call", explicit, canonical=True)["structuredContent"]
         require(issued.get("ok") is True and issued.get("workspace") == PROJECT_ALIAS
                 and issued.get("replayed") is False and "+" + saved in issued.get("diff", "")
                 and re.fullmatch(r"review_[A-Za-z0-9_-]{32}", issued.get("checkpointId", ""))
                 and re.fullmatch(r"[a-f0-9]{64}", issued.get("payloadSha256", ""))
                 and issued.get("createdAt"), "The installed public issuer did not save the tracked review.")
+        # No workspace or scope argument: only this Work's owned files can
+        # enter the receipt. The fixture was edited outside the service.
+        scoped = call(66, "tools/call", {"name": "relai_changes", "arguments": {
+            "action": "checkpoint", "work_id": work,
+        }}, canonical=True)["structuredContent"]
+        require(scoped.get("ok") is True and scoped.get("workspace") == PROJECT_ALIAS
+                and scoped.get("reviewScope") == "task" and scoped.get("replayed") is False
+                and scoped.get("checkpointId") != issued["checkpointId"]
+                and re.fullmatch(r"review_[A-Za-z0-9_-]{32}", scoped.get("checkpointId", ""))
+                and saved not in scoped.get("diff", ""),
+                "The installed task Checkpoint widened its scope or returned the wrong identity.")
+        now = review_inventory(bucket)
+        expected = {value["checkpointId"] + ".json" for value in (issued, scoped)}
+        require(set(now) - set(before) == expected and all(now.get(k) == v for k, v in before.items()),
+                "The installed Checkpoint did not add exactly one immutable record per request.")
+        for value, scope in ((issued, "workspace"), (scoped, "task")):
+            record = json.loads((bucket / (value["checkpointId"] + ".json")).read_bytes())
+            payload = record["payload"]
+            encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
+            require(record.get("schemaVersion") == 1 and record.get("workspaceKey") == bucket.name
+                    and all(record.get(k) == value.get(k) for k in ("workspace", "checkpointId", "createdAt", "payloadSha256"))
+                    and record["payloadSha256"] == hashlib.sha256(encoded).hexdigest()
+                    and payload.get("reviewedScope") == scope and payload.get("sensitiveValuesReturned") is False
+                    and (file.name in payload["reviewedFiles"]) == (scope == "workspace")
+                    and not any(k in value for k in ("workspaceKey", "checkpointJson", "principalFingerprint")),
+                    "The installed Checkpoint body, digest, owner or scope was incorrect.")
         file.write_bytes(current)
         repository.rename(Path(temporary) / "metadata")
     return issued, file, current
@@ -1069,7 +1126,7 @@ def prove_selected_deb_goal_status(call, projectless):
                 "The installed Goal Status changed the stopped public observation or exposed private state.")
 
 
-def prove_selected_deb_read(node_pid, token, project, owner):
+def prove_selected_deb_read(node_pid, token, project, owner, state):
     pin, sha256 = owner
     identity = process_identity(node_pid)
     meta = {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
@@ -1216,7 +1273,10 @@ def prove_selected_deb_read(node_pid, token, project, owner):
             and redeemed[0].get("mimeType") == "application/octet-stream"
             and base64.b64decode(redeemed[0].get("blob", ""), validate=True) == artifact,
             "The installed canonical resource route did not return the exact artifact bytes.")
-    review = issue_deb_review(call, tool, project)
+    key = hashlib.sha256(os.fsencode(project.resolve(strict=True))).hexdigest()[:32]
+    bucket = state / "review-checkpoints" / key
+    review = issue_deb_review(call, tool, project, work, bucket)
+    immutable = review_inventory(bucket)
     projectless_goal = stopped_deb_goal(call, "goal")
     call(118, "tools/call", projectless_goal[0], admitted=False)
     if WITHHELD_OBSERVER_ORIGIN is not None:
@@ -1236,6 +1296,10 @@ def prove_selected_deb_read(node_pid, token, project, owner):
             call(62, "tools/call", tool("relai_changes", {
                 "action": "replay", "checkpointId": review[0]["checkpointId"],
             }), refusal="replay")
+            call(67, "tools/call", tool("relai_changes", {
+                "action": "checkpoint", "path": review[1].name, "scope": "workspace",
+            }), refusal="checkpoint")
+            require(review_inventory(bucket) == immutable, "Withheld Checkpoint changed the saved review shelf.")
             call(72, "tools/call", tool("relai_process", {"action": "list"}), refusal="process-list")
             call(89, "tools/call", tool("relai_work", history_args), refusal="history")
             call(99, "tools/call", tool("relai_validate", diagnostic_args), refusal="diagnostics")
@@ -1251,6 +1315,7 @@ def prove_selected_deb_read(node_pid, token, project, owner):
         require(digest(source) == source_sha and (project / "read-proof.bin").read_bytes() == artifact,
                 "The withheld Read proof changed its input files.")
         print("RELAI_INSTALLED_DEB_EXEC_OWNER_LOSS=same-app authenticated exec-denied non-retryable", flush=True)
+        print("RELAI_INSTALLED_DEB_CHECKPOINT_OWNER_LOSS=same-app authenticated denied unchanged-shelf", flush=True)
         print("RELAI_INSTALLED_DEB_OWNER_LOSS=same-app authenticated read compose artifact-denied restored "
               "evidence=response-behavior-only", flush=True)
     # A new post-adoption Work, deliberately not one recovered from stock.
@@ -1298,6 +1363,7 @@ def prove_selected_deb_read(node_pid, token, project, owner):
             "The installed Snapshot changed the Work's stable scope or plan.")
     prove_selected_deb_search(call, tool, fresh, search_file, search_sha, search_args)
     prove_selected_deb_replay(call, tool, fresh, review)
+    require(review_inventory(bucket) == immutable, "Installed Replay modified the Checkpoint records.")
     require(compact_work_proof(call(65, "tools/call", status_args), fresh) == (fresh, after_status, after_plan),
             "The installed Replay changed the Work's stable scope or plan.")
     if WITHHELD_OBSERVER_ORIGIN is not None:
@@ -1808,7 +1874,7 @@ def main():
                         read_owner = selected_deb_read_owner(home, args.archive_extract)
                         if args.release_input:
                             require(read_owner is not None, "The ordinary DEB must select canonical Rust Read.")
-                            observations = prove_selected_deb_read(service_pid, token, project, read_owner)
+                            observations = prove_selected_deb_read(service_pid, token, project, read_owner, config_dir)
                         prove_project_folder(pid, pidfd, project, folder_receipt)
                         restored = prove_duplicate_activation(pid, pidfd, env, home)
                         wait_for_ui(pid, pidfd)

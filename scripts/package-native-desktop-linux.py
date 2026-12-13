@@ -503,7 +503,8 @@ def verify_released_process_payload(resources):
 REPLAY_MODULE = "src/mcp/installedReplayOwnership.js"
 REPLAY_CHECKSUM = "src/bridge/reviewReplayChecksum.js"
 REPLAY_PROJECTION = "bin/relai-native/review-replay/project.wasm"
-REPLAY_EFFECTS = ("src/legacyReviewReplay.js", "src/bridge/legacyNativeReplay.js")
+CHECKPOINT_ISSUER = "src/reviewCheckpointIssuer.js"
+REPLAY_EFFECTS = ("src/legacyReviewReplay.js", "src/bridge/legacyNativeReplay.js", CHECKPOINT_ISSUER)
 DEB_REPLAY = b"export const INSTALLED_REPLAY_OWNER = 'linux-x64-deb-rust';\n"
 
 
@@ -515,7 +516,8 @@ def replay_release_modules():
     require(isinstance(stubs, list) and len(stubs) == len(REPLAY_EFFECTS) and
             all(isinstance(item, dict) and item.get("modulePath") == path
                 and isinstance(item.get("contents"), str) and "import" not in item["contents"]
-                and "LEGACY_REPLAY_OWNER_REMOVED" in item["contents"]
+                and ("LEGACY_CHECKPOINT_OWNER_REMOVED" if path == CHECKPOINT_ISSUER else
+                     "LEGACY_REPLAY_OWNER_REMOVED") in item["contents"]
                 for item, path in zip(stubs, REPLAY_EFFECTS)), "Unexpected Replay package tripwire.")
     return {REPLAY_MODULE: DEB_REPLAY, REPLAY_CHECKSUM: None, REPLAY_PROJECTION: None,
             **{item["modulePath"]: item["contents"].encode() for item in stubs}}
@@ -530,10 +532,6 @@ def declare_installed_replay_owner(directory, resource_root, binary, receipt):
 def verify_released_replay_payload(resources):
     require(not os.path.lexists((resources / REPLAY_PROJECTION).parent),
             "The release archive still contains the old Replay projection.")
-    issuer = resources / "src/reviewCheckpointIssuer.js"
-    require(issuer.is_file() and not issuer.is_symlink()
-            and issuer.read_bytes() == (ROOT / "src/reviewCheckpointIssuer.js").read_bytes(),
-            "The release archive must preserve the public checkpoint issuer.")
     for relative, expected in replay_release_modules().items():
         file = resources / relative
         if expected is None:
@@ -835,6 +833,8 @@ def _build_package(args, version, sources, *, epoch, contract):
         print("RELAI_NATIVE_DEB_SEARCH_PAYLOAD=rust-text no-node-text-effect semantic-preserved "
               f"artifact_sha256={sha256(args.output)}")
         print("RELAI_NATIVE_DEB_READ_PAYLOAD=rust-default no-node-read-effects no-read-selection "
+              f"artifact_sha256={sha256(args.output)}")
+        print("RELAI_NATIVE_DEB_CHECKPOINT_PAYLOAD=rust-default no-legacy-issuer "
               f"artifact_sha256={sha256(args.output)}")
         print("RELAI_NATIVE_DEB_REPLAY_PAYLOAD=rust-default no-legacy-verifier no-review-replay-wasm "
               f"artifact_sha256={sha256(args.output)}")

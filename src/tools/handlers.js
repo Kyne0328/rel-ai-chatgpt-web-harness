@@ -267,6 +267,13 @@ const HANDLERS = Object.freeze({
     const reviewArgs = scope === 'workspace' || !taskId
       ? { ...args, scope: 'workspace' }
       : withTaskOwnedReviewContext(config, workspace, args, context);
+    if (isInstalledRustBinding('relai_changes', {action:'checkpoint'})) {
+      // Use only the caller's admitted, ownership-bounded arguments. The
+      // checkpoint owner can request one Diff, never a different Git scope.
+      const { invokeInstalledCheckpoint } = await import('../mcp/installedRustActions.ts');
+      return invokeInstalledCheckpoint(config, workspace, args, context,
+        signal => relaiDiff(workspace, config, reviewArgs, {...context,signal}));
+    }
     const review = await relaiDiff(workspace, config, reviewArgs);
     return createReviewCheckpoint(workspace, config, review);
   }),

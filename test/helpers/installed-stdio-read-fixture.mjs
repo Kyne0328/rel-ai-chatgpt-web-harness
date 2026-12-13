@@ -9,7 +9,7 @@ import { mcpBody } from './http-mcp.mjs';
 import { observeInstalledExecutableDescriptors, waitForInstalledStage2Dispatch } from './http-test-server.mjs';
 
 const sha = b => createHash('sha256').update(b).digest('hex');
-export async function withInstalledReadFixture({install, root, helperSha, stage2Artifact}, workspace, run) {
+export async function withInstalledReadFixture({install, root, helperSha, stage2Artifact, observeCheckpointGit = false}, workspace, run) {
   const modules = path.join(install, 'node_modules'), pkg = path.join(modules, 'rel-ai-mcp');
   const entry = path.join(modules, '.bin', 'rel-ai-mcp');
   assert.equal(fs.realpathSync(entry), path.join(pkg, 'bin', 'rel-ai-mcp.js'));
@@ -37,7 +37,9 @@ export async function withInstalledReadFixture({install, root, helperSha, stage2
     const launches = [], stage2Frames = [];
     readline.createInterface({input:child.stderr}).on('line', line => {
       if (stage2Artifact && line.startsWith('REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH=')) stage2Frames.push(line);
-      if (/^\s*file: '[^']+',?$/u.test(line)) launches.push(observe(line,child.pid) === expectedOwner);
+      const launch = /^\s*file: '([^']+)',?$/u.exec(line);
+      if (launch) launches.push(observeCheckpointGit && ['git','/usr/bin/git','/bin/git'].includes(launch[1])
+        ? 'git-observation' : observe(line,child.pid) === expectedOwner);
     });
     const lines = readline.createInterface({input:child.stdout})[Symbol.asyncIterator]();
     let id = 0;

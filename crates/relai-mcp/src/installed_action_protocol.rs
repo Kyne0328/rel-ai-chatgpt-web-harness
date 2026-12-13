@@ -139,6 +139,12 @@ pub struct InstalledPreparedScope {
 pub trait EffectChannel {
     fn started(&mut self) -> Result<(), &'static str>;
     #[cfg(target_os = "linux")]
+    fn checkpoint_review(
+        &mut self, _alias: &str, _root: &str, _work: Option<&str>, _scope: &str,
+    ) -> Result<String, &'static str> {
+        Err("REVIEW_CHECKPOINT_UNAVAILABLE")
+    }
+    #[cfg(target_os = "linux")]
     fn process_roster(&mut self) -> Result<crate::process_list::Roster, &'static str> {
         Err("PROCESS_LIST_UNAVAILABLE")
     }
@@ -185,6 +191,8 @@ struct HostChannel<'a, R, W> {
     diagnostics: bool,
     #[cfg(target_os = "linux")]
     work_result: bool,
+    #[cfg(target_os = "linux")]
+    checkpoint: bool,
     output: &'a mut W,
     request_id: &'a str,
     search: bool,
@@ -228,6 +236,43 @@ impl<R: BufRead, W: Write> EffectChannel for HostChannel<'_, R, W> {
         }
         self.started = true;
         Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn checkpoint_review(
+        &mut self, alias: &str, root: &str, work: Option<&str>, scope: &str,
+    ) -> Result<String, &'static str> {
+        use std::io::Read;
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Review<'a> {
+            version: u8,
+            request_id: String,
+            #[serde(borrow)]
+            checkpoint_review: &'a serde_json::value::RawValue,
+        }
+        let fail = "REVIEW_CHECKPOINT_UNAVAILABLE";
+        if !self.started || !std::mem::take(&mut self.checkpoint) {
+            return Err(fail);
+        }
+        let request = json!({"version":VERSION,"requestId":self.request_id,
+            "checkpointReview":{"workspace":alias,"root":root,"workId":work,"scope":scope}});
+        if !crate::frames::write_stdio_reply(self.output, &request, true).map_err(|_| fail)? {
+            return Err(fail);
+        }
+        // This is a single final host turn. Require LF and EOF, not a prefix
+        // that could conceal another observation or a second invocation.
+        let cap = relai_review_replay::MAX_RECORD_BYTES;
+        let mut bytes = Vec::new();
+        Read::take(&mut *self.input, cap as u64 + 1).read_to_end(&mut bytes).map_err(|_| fail)?;
+        if bytes.len() > cap || bytes.pop() != Some(b'\n') || bytes.contains(&b'\n') || bytes.contains(&b'\r') {
+            return Err(fail);
+        }
+        let answer = serde_json::from_slice::<Review<'_>>(&bytes).map_err(|_| fail)?;
+        if answer.version != VERSION || answer.request_id != self.request_id {
+            return Err(fail);
+        }
+        Ok(answer.checkpoint_review.get().to_owned())
     }
 
     #[cfg(target_os = "linux")]
@@ -461,6 +506,10 @@ fn observed_read(
         } if arguments.get("action").and_then(Value::as_str) == Some("read") =>
             ("tools/call", "relai_process:read"),
         InstalledRequest::Call {
+            tool: InstalledTool::Changes, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("checkpoint") =>
+            ("tools/call", "relai_changes:checkpoint"),
+        InstalledRequest::Call {
             tool: InstalledTool::Changes,
             ..
         } => ("tools/call", "relai_changes:replay"),
@@ -608,6 +657,10 @@ fn serve_frame(
     } else {
         None
     };
+    #[cfg(target_os = "linux")]
+    let checkpoint = matches!(&frame.request, InstalledRequest::Call {
+        tool: InstalledTool::Changes, arguments, ..
+    } if arguments.get("action").and_then(Value::as_str) == Some("checkpoint"));
     let snapshot = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Snapshot, ..
     });
@@ -690,6 +743,8 @@ fn serve_frame(
         diagnostics,
     #[cfg(target_os = "linux")]
         work_result,
+        #[cfg(target_os = "linux")]
+        checkpoint,
         output,
         request_id: &frame.request_id,
         search,
@@ -1018,6 +1073,58 @@ mod tests {
                 assert_eq!(rows[1]["value"]["errorCode"], "WORK_LOST");
             } else {
                 assert_eq!(rows[1]["errorCode"], "NATIVE_ACTION_UNAVAILABLE");
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn checkpoint_has_one_correlated_diff_observation_only_after_go() {
+        let id = "208cb257-3619-40ef-8a33-506ffd421746";
+        let turn = json!({"version":VERSION,"requestId":id,"checkpointReview":{"ok":true}});
+        for (action, data, expected) in [
+            ("checkpoint", format!("{turn}\n"), true),
+            ("replay", format!("{turn}\n"), false),
+            ("checkpoint", format!("{turn}\n{turn}\n"), false),
+            ("checkpoint", format!("{turn}"), false),
+            ("checkpoint", format!("{turn}\n").replace(id, "other"), false),
+        ] {
+            let mut frame = request();
+            frame["traceDispatch"] = json!(true);
+            frame["request"] = json!({"method":"tools/call","tool":"relai_changes",
+                "arguments":{"workspace":"p","action":action}});
+            let go = json!({"version":VERSION,"requestId":id,"runAdmitted":true});
+            let mut out = Vec::new();
+            serve_installed_action(
+                &mut Cursor::new(format!("{frame}\n{go}\n{data}")),
+                &mut out,
+                InstalledTransport::AuthenticatedHttp,
+                |_, _, _| InstalledAction::Ready(InstalledPreparedAction {
+                    scope: InstalledPreparedScope {
+                        workspace_alias: "p".into(),
+                        work_id: None,
+                        work_phase: WorkPhase::Independent,
+                        clear_revision: None,
+                    },
+                    execute: Box::new(|_, channel| {
+                        assert!(channel.checkpoint_review("p", "/project", None, "workspace").is_err());
+                        channel.started()?;
+                        let body = channel.checkpoint_review("p", "/project", None, "workspace")?;
+                        assert_eq!(body, r#"{"ok":true}"#);
+                        assert!(channel.checkpoint_review("p", "/project", None, "workspace").is_err());
+                        Ok(json!({"ok":true}))
+                    }),
+                }),
+            ).unwrap();
+            let frames = out.split(|b| *b == b'\n').filter(|line| !line.is_empty())
+                .map(|line| serde_json::from_slice::<Value>(line).unwrap()).collect::<Vec<_>>();
+            assert_eq!(frames.last().unwrap()["ok"], expected);
+            assert_eq!(frames.iter().filter(|f| f.get("checkpointReview").is_some()).count(),
+                       usize::from(action == "checkpoint"));
+            let receipts = frames.iter().filter_map(|f| f.get("dispatchReceipt")).collect::<Vec<_>>();
+            assert_eq!(receipts.len(), usize::from(expected));
+            if expected {
+                assert_eq!(receipts[0]["routedBinding"], "relai_changes:checkpoint");
             }
         }
     }

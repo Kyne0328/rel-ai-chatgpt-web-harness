@@ -115,11 +115,15 @@ const SELECTED_REPLAY_EFFECTS = Object.freeze([
   { modulePath: 'src/legacyReviewReplay.js', contents: replayRemoved
     + 'export { removed as replayReviewCheckpoint, removed as replayReviewCheckpointAsync };\n' },
   { modulePath: 'src/bridge/legacyNativeReplay.js', contents: replayRemoved
-    + 'export function bindReplayProjection() { return removed; }\n' }
+    + 'export function bindReplayProjection() { return removed; }\n' },
+  { modulePath: 'src/reviewCheckpointIssuer.js', contents: "export function createReviewCheckpoint() {\n"
+    + "  throw Object.assign(new Error('Legacy review issuer is absent from this package.'), {\n"
+    + "    code: 'LEGACY_CHECKPOINT_OWNER_REMOVED', retryable: false\n"
+    + "  });\n}\n" }
 ]);
 
-// The canonical Linux service, not a flag, owns this one Changes action.
-// It retains the issuer but ships neither the verifier nor its WASM input.
+// A single immutable declaration selects the matched v1 issuer and replay
+// reader. Neither legacy effect nor the replay WASM input is shipped.
 function stagePackagedReplayOwnership({stagingRoot, nativeAction}) {
   const root = fs.realpathSync(stagingRoot);
   if (absent(path.join(root, 'src'))) return null; // inert packaging fixture
@@ -133,7 +137,6 @@ function stagePackagedReplayOwnership({stagingRoot, nativeAction}) {
   const marker = checked(REPLAY_OWNER);
   const checksum = checked(REPLAY_CHECKSUM);
   const effects = SELECTED_REPLAY_EFFECTS.map(({modulePath,contents}) => [checked(modulePath),contents]);
-  checked('src/reviewCheckpointIssuer.js');
   requireFact(fs.readFileSync(marker,'utf8') === UNSELECTED_REPLAY, 'Replay declaration must be unselected');
   checked(path.join(DIRECTORY,'installed-actions.json'));
   verifyPackagedOwner(root, nativeAction, 'Replay');

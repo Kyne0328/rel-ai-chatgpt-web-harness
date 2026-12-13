@@ -17,7 +17,7 @@ import { INSTALLED_PROCESS_READ_OWNER } from './installedProcessReadOwnership.js
 import { INSTALLED_READ_OWNER } from './installedReadOwnership.js';
 import { INSTALLED_SNAPSHOT_OWNER } from './installedSnapshotOwnership.js';
 import { INSTALLED_REPLAY_OWNER } from './installedReplayOwnership.js';
-import { writeSync } from 'node:fs';
+import { realpathSync, writeSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import { createInstalledActionLifecycle } from '../tools/execution.js';
 import { OPERATION_IDS as OP } from '../tools/operationIds.js';
@@ -118,7 +118,10 @@ export function isInstalledRustBinding(name: string, args: Record<string, unknow
   if (name === 'relai_process') return (args.action === 'list' && INSTALLED_PROCESS_LIST_OWNER !== 'unselected')
     || (args.action === 'read' && INSTALLED_PROCESS_READ_OWNER !== 'unselected');
   if (!INSTALL_OWNERS.has(name as InstalledTool)) return false;
-  if (name === 'relai_changes') return getCatalogAction(name, args)?.action === 'replay';
+  if (name === 'relai_changes') {
+    const action = getCatalogAction(name, args)?.action;
+    return action === 'replay' || action === 'checkpoint';
+  }
   return true;
 }
 
@@ -146,6 +149,11 @@ function isGoalStatus(request: InstalledRequest): boolean {
 function isResult(request: InstalledRequest): boolean {
   return request.method === 'tools/call' && request.tool === 'relai_work'
     && request.arguments.action === 'result' && searchOwners.includes(INSTALLED_WORK_RESULT_OWNER);
+}
+
+function isCheckpoint(request: InstalledRequest): boolean {
+  return request.method === 'tools/call' && request.tool === 'relai_changes'
+    && request.arguments.action === 'checkpoint';
 }
 
 function isTextSearch(request: InstalledRequest): boolean {
@@ -279,7 +287,7 @@ function readyScope(request: InstalledRequest, value: unknown): ReadyScope {
 }
 
 type NativeReadDispatch = Readonly<{
-  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_process:list' | 'relai_process:read' | 'relai_changes:replay' | 'relai_work:history' | 'relai_work:goal_status' | 'relai_validate:diagnostics' | 'relai_work:result';
+  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_process:list' | 'relai_process:read' | 'relai_changes:checkpoint' | 'relai_changes:replay' | 'relai_work:history' | 'relai_work:goal_status' | 'relai_validate:diagnostics' | 'relai_work:result';
 }>;
 
 function readDispatchReceipt(value: unknown, request: InstalledRequest, role: InstalledTransport): NativeReadDispatch {
@@ -292,6 +300,7 @@ function readDispatchReceipt(value: unknown, request: InstalledRequest, role: In
     : isGoalStatus(request) ? 'relai_work:goal_status'
     : isResult(request) ? 'relai_work:result'
     : isTextSearch(request) ? 'relai_search:text'
+    : isCheckpoint(request) ? 'relai_changes:checkpoint'
     : request.method === 'tools/call' && request.tool === 'relai_changes' ? 'relai_changes:replay'
     : request.method === 'tools/call' && request.tool === 'relai_snapshot' ? 'relai_snapshot:default' : 'relai_read:default';
   if (!transport || (request.method === 'tools/call' && !processList && !processRead && !diagnostics && !isHistory(request) && !isGoalStatus(request) && !isResult(request) && !isWorkLeasedAction(request))
@@ -334,6 +343,67 @@ export async function invokeInstalledWorkBootstrap(
   }, context, false, taskId);
   if (body.ok !== true || body.workspace !== alias) throw refusal('SNAPSHOT_UNAVAILABLE');
   return body;
+}
+
+type CheckpointTurn = {
+  alias: string; workId: string | null; observe: (input: unknown, signal: AbortSignal) => Promise<unknown>;
+  checkpointAtRisk: boolean;
+};
+
+// This runs in the same admitted queue turn as Diff. The installed owner
+// re-authorizes the normalized workspace and holds a real Work read claim.
+// There is no separately routable checkpoint producer or public host callback.
+export async function invokeInstalledCheckpoint(
+  config: Record<string, unknown>, project: {alias: string; path: string}, args: Record<string, unknown>,
+  context: Context & {taskId?: string; authorizedWorkspaces?: string[]; requestTaskContext?: {taskId?: string}},
+  observe: (signal: AbortSignal) => Promise<unknown>
+) {
+  const alias = project.alias;
+  const workId = String(context.taskId || '').trim() || null;
+  if (!isInstalledRustBinding('relai_changes',{action:'checkpoint'}) || !alias
+    || !context.authorizedWorkspaces?.includes(alias) || (workId && context.requestTaskContext?.taskId !== workId)
+    || (args.work_id && String(args.work_id).trim() !== workId)) throw refusal('AUTHORIZATION_DENIED');
+  const authorize = () => {
+    for (const operationName of [OP.CHANGES_CHECKPOINT, OP.CHANGES_DIFF]) {
+      assertAuthorizedToolCall({principal:context.principal, operationName, workspace:alias});
+    }
+  };
+  authorize();
+  const scope = args.scope === 'workspace' || !workId ? 'workspace' : 'task';
+  const turn: CheckpointTurn = {
+    alias, workId, checkpointAtRisk:false,
+    async observe(input,signal) {
+      if (!object(input) || Object.keys(input).length !== 4 || input.workspace !== alias
+        || input.workId !== workId || input.scope !== scope || typeof input.root !== 'string') throw refusal();
+      const verify = () => {
+        signal.throwIfAborted();
+        authorize();
+        if (realpathSync.native(project.path) !== input.root) throw refusal('REVIEW_CHECKPOINT_UNAVAILABLE');
+      };
+      verify();
+      const review = await observe(signal);
+      verify();
+      return review;
+    }
+  };
+  // No integrity initialization or Work mutation is allowed under the read
+  // lease. The generic caller finished its write; wait for that producer.
+  if (workId) await withTaskHistoryPersistenceBarrier(config,workId,() => {},context);
+  try {
+    return await invokeInstalledAction(config, {
+      method:'tools/call',tool:'relai_changes',
+      arguments:{action:'checkpoint', workspace:alias, ...(workId && {work_id:workId}),
+        scope:args.scope, path:args.path, staged:args.staged, maxBytes:args.maxBytes, redactSensitive:args.redactSensitive}
+    }, context, process.env.REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH === '1',
+    undefined, undefined, undefined, undefined, turn);
+  } catch (error) {
+    // Once Diff bytes have been handed to the issuer, a timeout, transport
+    // loss, failed custody check or missing ack cannot prove non-publication.
+    if (turn.checkpointAtRisk) throw Object.assign(
+      new Error('The review checkpoint may have been saved. Do not repeat this operation.'),
+      {code:'REVIEW_CHECKPOINT_OUTCOME_UNKNOWN',retryable:false});
+    throw error;
+  }
 }
 
 // Public Process List runs inside the single generic Work/queue turn. Its
@@ -535,10 +605,13 @@ function existingHistoryRevision(config: Record<string, unknown>): string {
 }
 
 function admittedObservation(alias: unknown, history?: {config: Record<string, unknown>; budget: unknown}, processFailure?: string,
-  goal?: {config: Record<string, unknown>; workId: unknown}, result?: ResultSource) {
+  goal?: {config: Record<string, unknown>; workId: unknown}, result?: ResultSource, checkpoint?: CheckpointTurn) {
   return {
     async schedule(scope: ReadyScope, observe: (signal: AbortSignal) => Promise<Record<string, unknown>>, signal: AbortSignal) {
-      if (processFailure || goal || result ? scope.workPhase !== 'host' : (scope.workspaceAlias !== alias || scope.workPhase !== 'independent'
+      if (checkpoint) {
+        if (scope.workspaceAlias !== checkpoint.alias || scope.workId !== checkpoint.workId
+          || scope.workPhase !== (checkpoint.workId ? 'active' : 'independent')) throw refusal();
+      } else if (processFailure || goal || result ? scope.workPhase !== 'host' : (scope.workspaceAlias !== alias || scope.workPhase !== 'independent'
         || scope.workId !== null || scope.clearRevision !== null)) throw refusal();
       signal.throwIfAborted();
       // Existing migration is a host writer capability, invoked only in
@@ -577,10 +650,11 @@ function admittedObservation(alias: unknown, history?: {config: Record<string, u
 async function invokeInstalledAction(
   config: Record<string, unknown>, request: InstalledRequest, context: Context, traceDispatch: boolean,
   bootstrapTaskId?: string, rosterSource?: (childClosed: Promise<void>) => ManagedProcessObservation | Promise<ManagedProcessObservation>,
-  diagnostics?: DiagnosticTurn, resultSource?: ResultSource
+  diagnostics?: DiagnosticTurn, resultSource?: ResultSource, checkpoint?: CheckpointTurn
 ): Promise<Record<string, unknown>> {
   if (Boolean(diagnostics) !== (request.method === 'tools/call' && request.tool === 'relai_validate')) throw refusal();
   if (Boolean(resultSource) !== isResult(request)) throw refusal();
+  if (Boolean(checkpoint) !== isCheckpoint(request)) throw refusal();
   if (Boolean(rosterSource) !== (request.method === 'tools/call' && request.tool === 'relai_process')) throw refusal();
   const processRead = request.method === 'tools/call' && request.tool === 'relai_process' && request.arguments.action === 'read';
   const processFailure = processRead ? 'PROCESS_READ_UNAVAILABLE' : 'PROCESS_LIST_UNAVAILABLE';
@@ -597,6 +671,7 @@ async function invokeInstalledAction(
     if (timeout <= 0) throw refusal('TIMEOUT');
     const deadlineAtMs = Date.now() + timeout;
     const lifecycle = request.method !== 'tools/call' ? null
+      : checkpoint ? admittedObservation(checkpoint.alias, undefined, undefined, undefined, undefined, checkpoint)
       : resultSource ? admittedObservation(request.arguments.workspace, undefined, undefined, undefined, resultSource)
       : isHistory(request) ? admittedObservation(request.arguments.workspace, {config,budget:request.arguments.maxResponseBytes})
       : isGoalStatus(request) ? admittedObservation(request.arguments.workspace, undefined, undefined, {config,workId:request.arguments.work_id})
@@ -630,6 +705,7 @@ async function invokeInstalledAction(
       let final: Record<string, unknown> | null = null;
       let writingWork = false;
       let writingHints = false;
+      let checkpointDrain: Promise<void> | undefined;
       let writingProcess = false;
       let hintSequence = 0;
       let resultSequence = 0;
@@ -718,7 +794,7 @@ async function invokeInstalledAction(
         chunks = [];
         if (!object(value) || value.version !== INSTALLED_ACTION_VERSION || value.requestId !== requestId) throw refusal();
         if (value.ok === false && Object.hasOwn(value, 'workScopeIntent')) {
-          if (writingWork || seenIntent || seenReady || sizeOfFrame > WORK_INTENT_LIMIT || Object.keys(value).length !== 4) {
+          if (checkpoint || writingWork || seenIntent || seenReady || sizeOfFrame > WORK_INTENT_LIMIT || Object.keys(value).length !== 4) {
             throw refusal('NATIVE_WORK_SETTLEMENT_UNAVAILABLE');
           }
           const intent = workIntent(request, principalFingerprint, value.workScopeIntent);
@@ -811,7 +887,7 @@ async function invokeInstalledAction(
                     searchDeadline.unref();
                   }
                   child.stdin.write(permit);
-                } else if (rosterSource || diagnostics || resultSource) child.stdin.write(permit);
+                } else if (rosterSource || diagnostics || resultSource || checkpoint) child.stdin.write(permit);
                 else child.stdin.end(permit);
                 const body = await result;
                 complete = body.ok === true && !effectSignal?.aborted;
@@ -826,6 +902,7 @@ async function invokeInstalledAction(
                 // abort/kill and any final native postcondition. Do not retain
                 // a SQLite transaction through a subprocess effect.
                 await childClosed;
+                if (checkpointDrain) await checkpointDrain;
                 if (diagnostics) await diagnostics.drain();
                 snapshot?.finish(complete, snapshotProgress);
                 if (lease && scope.workId) {
@@ -926,6 +1003,22 @@ async function invokeInstalledAction(
           snapshotProgress = value.snapshotProgress;
           return;
         }
+        if (Object.hasOwn(value, 'checkpointReview')) {
+          if (!checkpoint || !running || witnessed.receipt || checkpointDrain || Object.keys(value).length !== 3
+            || sizeOfFrame > WORK_INTENT_LIMIT) throw refusal();
+          writingHints = true;
+          checkpointDrain = (async () => {
+            checkOpen();
+            const checkpointReview = await checkpoint.observe(value.checkpointReview, signal);
+            checkOpen();
+            const bytes = JSON.stringify({version:INSTALLED_ACTION_VERSION,requestId,checkpointReview}) + '\n';
+            if (Buffer.byteLength(bytes) > 64 * 1024 * 1024) throw refusal('REVIEW_CHECKPOINT_UNAVAILABLE');
+            writingHints = false;
+            checkpoint.checkpointAtRisk = true;
+            child.stdin.end(bytes);
+          })().catch(error => fail(error instanceof Error ? error : refusal('REVIEW_CHECKPOINT_UNAVAILABLE')));
+          return;
+        }
         if (Object.hasOwn(value, 'operationResult')) {
           if (!resultSource || !running || witnessed.receipt || Object.keys(value).length !== 4
             || sizeOfFrame > 512 || resultSequence >= 2 || value.sequence !== resultSequence + 1
@@ -984,7 +1077,16 @@ async function invokeInstalledAction(
           && value.ok === true && object(value.value) && value.value.ok === true) {
           decodeSnapshotPrefixes(value.value);
         }
-        if (request.method === 'tools/call' && request.tool === 'relai_changes'
+        if (checkpoint && value.ok === true && object(value.value) && value.value.ok === true) {
+          if (!checkpoint.checkpointAtRisk || Object.keys(value.value).length !== 2
+            || typeof value.value.checkpointJson !== 'string') throw refusal();
+          const saved: unknown = JSON.parse(value.value.checkpointJson);
+          if (!object(saved) || saved.ok !== true || saved.workspace !== checkpoint.alias || saved.replayed !== false
+            || typeof saved.checkpointId !== 'string' || !/^review_[A-Za-z0-9_-]{32}$/.test(saved.checkpointId)
+            || typeof saved.createdAt !== 'string' || typeof saved.payloadSha256 !== 'string'
+            || !/^[a-f0-9]{64}$/.test(saved.payloadSha256)) throw refusal();
+          value.value = saved;
+        } else if (request.method === 'tools/call' && request.tool === 'relai_changes'
           && value.ok === true && object(value.value) && value.value.ok === true) {
           // Decode the canonical private wire without re-projecting, reading
           // state, checking the digest here, or reserializing saved JSON.
@@ -1033,6 +1135,14 @@ async function invokeInstalledAction(
             }
           }
           if (!resolveEffect) { fail(refusal()); return; }
+          if (checkpoint && final.value.ok !== true) {
+            if (!preEffectRefusal(final.value) || final.value.errorCode === 'REVIEW_CHECKPOINT_OUTCOME_UNKNOWN') {
+              fail(refusal()); return;
+            }
+            checkpoint.checkpointAtRisk = false;
+            fail(Object.assign(new Error(String(final.value.error)), {code:final.value.errorCode,retryable:false}));
+            return;
+          }
           if (rosterSource) {
             try {
               if (!roster || !roster.current() || Date.now() >= rosterExpires) throw refusal(processFailure);

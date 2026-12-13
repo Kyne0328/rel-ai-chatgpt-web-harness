@@ -536,7 +536,7 @@ def run_saved_profile_desktop_smoke(home, state, before_profile, *, smoke, proje
         owner = smoke["selected_deb_read_owner"](home, native_extract)
         require(owner is not None, "The ordinary DEB must select canonical Rust Read.")
         # New post-adoption Work only. Never reseal a pre-upgrade Work ID.
-        observations = smoke["prove_selected_deb_read"](node_pid, token, project, owner)
+        observations = smoke["prove_selected_deb_read"](node_pid, token, project, owner, state)
 
         deadline = time.monotonic() + 10
         while True:

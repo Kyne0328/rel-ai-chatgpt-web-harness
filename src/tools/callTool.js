@@ -78,7 +78,10 @@ async function callTool(name, args = {}, context = {}) {
   // Do not enter the Node tool gate or inspect paths before this dispatch.
   // Process List uses the ordinary shared Process Manager and Work queue.
   // Its fixed installed owner is invoked once in that admitted handler.
-  if (name !== 'relai_process' && isInstalledRustBinding(name, args)) {
+  // Checkpoint also needs the existing admitted queue: it can bind a
+  // projectless Work, settle taskProgress and initialize owned-path evidence.
+  const checkpoint = name === 'relai_changes' && String(args?.action || '').trim() === 'checkpoint';
+  if (name !== 'relai_process' && !checkpoint && isInstalledRustBinding(name, args)) {
     const value = await invokeInstalledDefaultAction(readConfig(), { method: 'tools/call', tool: name, arguments: args }, context);
     if (name !== 'relai_changes') return value;
     // The Rust Replay result uses the stock review serializer, just like

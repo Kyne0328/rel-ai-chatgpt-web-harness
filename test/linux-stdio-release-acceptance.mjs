@@ -99,9 +99,11 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
     port:await reserveHttpTestPort(),
     onStderrLine:observe ? (line,pid) => {
       if (line.startsWith('REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH=')) stage2Frames.push(line);
-      if (/^\s*file: '[^']+',?$/u.test(line)) launches.push(observe(line,pid) ?? 'unverified');
+      const launch = /^\s*file: '([^']+)',?$/u.exec(line);
+      if (launch) launches.push(observe(line,pid) ??
+        (['git','/usr/bin/git','/bin/git'].includes(launch[1]) ? 'git-observation' : 'unverified'));
     } : undefined,
-    env:{HOME:home, TMPDIR:home, REL_AI_MCP_ISOLATED:'0', REL_AI_MCP_DISABLE_UPDATE_CHECK:'1',
+    env:{HOME:home, TMPDIR:home, PATH:env.PATH, REL_AI_MCP_ISOLATED:'0', REL_AI_MCP_DISABLE_UPDATE_CHECK:'1',
       REL_AI_CHATGPT_WEB_BEARER:'', REL_AI_CHATGPT_WEB_COOKIE:'',
       REL_AI_REDUCED_BACKGROUND_WORK:'1',
       ...(observe ? {NODE_DEBUG:'child_process',REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH:'1'} : {NODE_DEBUG:''})}});
@@ -247,6 +249,8 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
         return proof.assertWithheld;
       }});
     assert.equal(reviewReplay.canonicalWithheld,true);
+    assert.equal(reviewReplay.checkpointDispatches.length,2);
+    assert.equal(reviewReplay.checkpointWithheld,true);
     if (stage2Artifact) {
       diagnostics.canonicalUnavailable = true;
       diagnostics.serviceSha256 = stage2Artifact.serviceSha256;
@@ -362,7 +366,11 @@ try {
   assert.equal(receipt.normalReplayBinding,true);
   assert.equal(isInstalledRustBinding('relai_changes',{action:'replay'}),true);
   assert.equal(isInstalledRustBinding('relai_changes',{checkpointId:'review_'+'x'.repeat(32)}),true);
-  assert.equal(isInstalledRustBinding('relai_changes',{action:'checkpoint'}),false);
+  receipt.normalCheckpointBinding = isInstalledRustBinding('relai_changes',{action:'checkpoint'});
+  assert.equal(receipt.normalCheckpointBinding,true);
+  const issuer = fs.readFileSync(path.join(packageRoot,'src/reviewCheckpointIssuer.js'),'utf8');
+  assert.match(issuer,/LEGACY_CHECKPOINT_OWNER_REMOVED/);
+  assert.doesNotMatch(issuer,/import|writeJsonAtomic|randomBytes/);
   assert.equal(isInstalledRustBinding('relai_changes',{action:'diff'}),false);
   const replayArtifact = detectInstalledStage2Artifact({packageRoot,archive,archiveSha256:archiveSha,
     bindingEnabled:receipt.normalReplayBinding});
@@ -377,6 +385,8 @@ try {
     assert.doesNotMatch(effect,/import|projectLegacyCheckpoint/);
   }
   receipt.stdioReviewReplay = await checkInstalledStdioReplay({install,root,helperSha,stage2Artifact:replayArtifact});
+  assert.equal(receipt.stdioReviewReplay.checkpointDispatches.length,2);
+  assert.equal(receipt.stdioReviewReplay.checkpointWithheld,true);
   receipt.normalSnapshotBinding = isInstalledRustBinding('relai_snapshot');
   assert.equal(receipt.normalSnapshotBinding,true);
   const snapshotArtifact = detectInstalledStage2Artifact({packageRoot,archive,archiveSha256:archiveSha,

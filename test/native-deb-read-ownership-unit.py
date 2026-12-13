@@ -668,7 +668,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
 
     def seed_replay(self):
         for relative in (PACKAGE["REPLAY_MODULE"], PACKAGE["REPLAY_CHECKSUM"], *PACKAGE["REPLAY_EFFECTS"],
-                         "src/reviewCheckpointIssuer.js", PACKAGE["REPLAY_PROJECTION"]):
+                         PACKAGE["REPLAY_PROJECTION"]):
             data = (ROOT / relative).read_bytes() if relative.endswith(".js") else b"\0asm\1\0\0\0"
             file = self.stage / relative
             file.parent.mkdir(parents=True, exist_ok=True)
@@ -708,7 +708,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         with self.assertRaises(SystemExit):
             verify(self.stage)
 
-    def test_normal_replay_uses_one_sealed_package_with_real_issuer_and_no_verifier(self):
+    def test_normal_checkpoint_and_replay_retire_both_legacy_owners(self):
         self.seed_replay()
         select = PACKAGE["declare_installed_replay_owner"]
         verify = PACKAGE["verify_released_replay_payload"]
@@ -736,7 +736,15 @@ await assert.rejects(artifact.readArtifactResource(), refused);
             self.assertEqual(entries[file.relative_to(self.stage).as_posix()]["sha256"],
                              hashlib.sha256(file.read_bytes()).hexdigest())
         issuer = self.stage / "src/reviewCheckpointIssuer.js"
-        self.assertEqual(issuer.read_bytes(), (ROOT / "src/reviewCheckpointIssuer.js").read_bytes())
+        sealed = issuer.read_bytes()
+        self.assertIn(b"LEGACY_CHECKPOINT_OWNER_REMOVED", sealed)
+        self.assertNotIn(b"import", sealed)
+        self.assertNotIn(b"writeJsonAtomic", sealed)
+        self.assertEqual(entries[PACKAGE["CHECKPOINT_ISSUER"]]["sha256"], hashlib.sha256(sealed).hexdigest())
+        issuer.write_bytes((ROOT / PACKAGE["CHECKPOINT_ISSUER"]).read_bytes())
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
+        issuer.write_bytes(sealed)
         adapter.write_bytes(old)
         with self.assertRaises(SystemExit):
             verify(self.stage)
@@ -917,6 +925,7 @@ class DebReadDispatch(unittest.TestCase):
         self.actions = dict(SMOKE["ADDITIONAL_ACTION_PROBES"])
         self.assertEqual(self.actions.get(26), "relai_exec:default")
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_changes:replay"], [60, 61])
+        self.assertEqual([key for key, name in self.actions.items() if name == "relai_changes:checkpoint"], [64, 66])
         patch = mock.patch.dict(SMOKE["verify_read_dispatches"].__globals__, ADDITIONAL_ACTION_PROBES={})
         patch.start()
         self.addCleanup(patch.stop)
@@ -931,7 +940,8 @@ class DebReadDispatch(unittest.TestCase):
         parse = SMOKE["private_read_dispatches"]
         for actions in ({26: "relai_exec:default", 40: "relai_snapshot:default", 50: "relai_search:text"},
                         self.actions):
-            numbers = [13, *([26] if 26 in actions else []), 27, 14, 15, 16, 23, 32, *sorted(set(actions) - {26})]
+            numbers = [13, *([26] if 26 in actions else []), 27, 14, 15, 16,
+                       *([64, 66] if 64 in actions else []), 23, 32, *sorted(set(actions) - {26, 64, 66})]
             rows = [(number, "resources/read" if number == 16 else "tools/call", 2147483647 - number)
                     for number in numbers]
             lines = []
@@ -943,6 +953,8 @@ class DebReadDispatch(unittest.TestCase):
                     label = "PROCESS_READ"
                 if actions.get(number) == "relai_changes:replay":
                     label = "REPLAY"
+                if actions.get(number) == "relai_changes:checkpoint":
+                    label = "CHECKPOINT"
                 if actions.get(number) == "relai_work:history":
                     label = "HISTORY"
                 if actions.get(number) == "relai_work:goal_status":
@@ -1304,6 +1316,10 @@ class WithheldObserverTests(unittest.TestCase):
         leaked["result"]["content"][0]["text"] = "read-proof.txt"
         with self.assertRaises(RuntimeError):
             refusal(leaked, "snapshot")
+        refusal(tool(unavailable), "checkpoint")
+        for key in ("checkpointId", "createdAt", "checkpointJson", "payloadSha256", "diff", "reviewedFiles", "replayed"):
+            with self.assertRaises(RuntimeError):
+                refusal(tool({**unavailable, key: "fixture"}), "checkpoint")
         refusal(tool(unavailable), "replay")
         for key in ("diff", "replayed", "reviewedFiles", "payloadSha256", "replayJson"):
             with self.assertRaises(RuntimeError):

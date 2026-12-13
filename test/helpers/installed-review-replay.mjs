@@ -1,5 +1,5 @@
 // Supplemental case for the existing local npm-installed stdio acceptance runner.
-// The product issuer writes a real record from synthetic review data; this is not a live Git checkpoint test.
+// A legacy v1 record is a Replay compatibility input, never modern issuance proof.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { withInstalledReadFixture } from './installed-stdio-read-fixture.mjs';
@@ -22,7 +22,19 @@ export async function installedReviewReplay({ packageRoot, project, state, rpc, 
     diff:'diff --git a/replay-notes.txt b/replay-notes.txt\n+quoted "café 雪"\n',
     diffTruncated:true, untrackedReadOmitted:false };
   fs.writeFileSync(path.join(project, file), 'quoted "café 雪"\n', {flag:'wx', mode:0o600});
-  const issued = createReviewCheckpoint(workspace, config, review);
+  let issued;
+  if (canonical) {
+    // The actual legacy writer must be absent, even in the Replay fixture.
+    assert.throws(() => createReviewCheckpoint(workspace,config,review),{code:'LEGACY_CHECKPOINT_OWNER_REMOVED'});
+    const workspaceKey = sha256(fs.realpathSync(project)).slice(0,32);
+    const directory = path.join(state,'review-checkpoints',workspaceKey);
+    const historical = {schemaVersion:1,checkpointId:'review_'+'v'.repeat(32),workspaceKey,workspace:workspace.alias,
+      createdAt:'2026-01-01T00:00:00.000Z',payloadSha256:sha256(JSON.stringify(review)),payload:review};
+    fs.mkdirSync(directory,{recursive:true,mode:0o700});
+    fs.writeFileSync(path.join(directory,historical.checkpointId+'.json'),JSON.stringify(historical,null,2)+'\n',
+      {flag:'wx',mode:0o600});
+    issued = {...historical,replayed:false};
+  } else issued = createReviewCheckpoint(workspace, config, review);
   assert.equal(issued.replayed, false);
   assert.match(issued.checkpointId, /^review_[A-Za-z0-9_-]{32}$/);
   assert.equal(issued.payloadSha256, sha256(JSON.stringify(review)));
@@ -135,7 +147,27 @@ export async function verifyPublicReviewReplay({workspace,project,state,work_id,
     return result.structuredContent;
   };
   const {launches,stage2Frames,stage2Correlations} = peer;
-  const issued = await call('relai_changes',{workspace,action:'checkpoint',path:file,scope:'workspace'});
+  const checkpointDispatches = [];
+  const issue = async args => {
+    const start = stage2Frames.length, before = launches.length;
+    const result = await call('relai_changes',args);
+    checkpointDispatches.push(...await waitForInstalledStage2Dispatch(stage2Frames,start,{
+      transport,label:'public checkpoint issuance',routedBinding:'relai_changes:checkpoint',correlations:stage2Correlations
+    }));
+    // Only the separately authorized Diff may invoke known system Git:
+    // status plus diff for the tracked file, inventory only for the empty
+    // task scope. Neither a second issuer nor an unknown child is allowed.
+    assert.deepEqual(launches.slice(before),[stdio ? true : 'canonical','git-observation',
+      ...(args.path ? ['git-observation'] : [])]);
+    assert.equal(result.ok,true);
+    assert.equal(result.workspace,workspace);
+    assert.equal(result.replayed,false);
+    for (const key of ['workspaceKey','checkpointJson','principalFingerprint','operationJournal'])
+      assert(!Object.hasOwn(result,key),'Checkpoint disclosed '+key);
+    return result;
+  };
+  const explicitIssue = {workspace,action:'checkpoint',path:file,scope:'workspace'};
+  const issued = await issue(explicitIssue);
   const {checkpointId,payloadSha256,createdAt} = issued;
   assert.match(checkpointId,/^review_[A-Za-z0-9_-]{32}$/);
   assert.equal(issued.replayed,false);
@@ -196,6 +228,24 @@ export async function verifyPublicReviewReplay({workspace,project,state,work_id,
     return {workspace:result.workspace.alias,plan:result.task.plan,status:result.task.status};
   };
   const initial = await status();
+  const bucket = path.dirname(record);
+  const inventory = () => fs.readdirSync(bucket).sort().map(name => [name,sha256(fs.readFileSync(path.join(bucket,name)))]);
+  const beforeTask = inventory();
+  const taskIssue = await issue({action:'checkpoint',work_id});
+  assert.equal(taskIssue.reviewScope,'task');
+  assert.match(taskIssue.checkpointId,/^review_[A-Za-z0-9_-]{32}$/);
+  assert.notEqual(taskIssue.checkpointId,checkpointId);
+  assert.equal(inventory().length,beforeTask.length+1);
+  const taskFile = path.join(bucket,taskIssue.checkpointId+'.json');
+  assert.equal(fs.lstatSync(taskFile).mode & 0o777,0o600);
+  const taskSaved = JSON.parse(fs.readFileSync(taskFile));
+  assert.equal(taskSaved.payload.reviewedScope,'task');
+  assert(!taskSaved.payload.reviewedFiles.includes(file),'task checkpoint widened to an ambient edit');
+  assert(!taskSaved.payload.diff.includes(current.trim()));
+  assert.equal(taskSaved.workspaceKey,key);
+  assert.equal(taskSaved.payloadSha256,sha256(JSON.stringify(taskSaved.payload)));
+  assert.equal(taskIssue.payloadSha256,taskSaved.payloadSha256);
+  const immutable = inventory();
   await invoke({work_id,checkpointId});
 
   const deny = async args => {
@@ -208,6 +258,9 @@ export async function verifyPublicReviewReplay({workspace,project,state,work_id,
     return result.structuredContent;
   };
   await deny({...explicit,workspace:'not-configured'});
+  await deny({...explicitIssue,scope:'task'});
+  await deny({...explicitIssue,workspace:'not-configured'});
+  assert.deepEqual(inventory(),immutable);
   if (stdio) {
     // A second normal stdio launcher has a distinct principal even though
     // it can see the same authorized project and held profile.
@@ -218,7 +271,12 @@ export async function verifyPublicReviewReplay({workspace,project,state,work_id,
     assert.equal(denied.result?.structuredContent?.errorCode,'TASK_NOT_FOUND');
     assert(!JSON.stringify(denied).includes('ReplayFixture'));
     assert.deepEqual(foreign.launches,[true]);
+    const unauthorized = await foreign.call('tools/call',{name:'relai_changes',arguments:{action:'checkpoint',work_id}});
+    assert.equal(unauthorized.result?.isError,true);
+    assert.equal(unauthorized.result?.structuredContent?.checkpointId,undefined);
+    assert.deepEqual(foreign.launches,[true],'the foreign principal reached checkpoint execution');
     assert.deepEqual(foreign.stage2Frames,[]);
+    assert.deepEqual(inventory(),immutable);
   }
   const tampered = Buffer.from(JSON.stringify({...stored,payload:{...stored.payload,diff:'ReplayFixture altered'}}));
   fs.writeFileSync(record,tampered);
@@ -232,11 +290,14 @@ export async function verifyPublicReviewReplay({workspace,project,state,work_id,
   const after = await status();
   for (const key of ['workspace','plan','status']) assert.deepEqual(after[key],initial[key]);
   assert.equal(fs.readFileSync(target,'utf8'),current);
-  const receipt = {dispatches,publicCheckpoint:true,explicit:true,inferredFromWork:true,unknownWorkspaceDenied:true,
+  const receipt = {dispatches,checkpointDispatches,checkpointWithheld:false,taskScopeBounded:true,publicCheckpoint:true,explicit:true,inferredFromWork:true,unknownWorkspaceDenied:true,
     sameSavedBytes:true,tamperDenied:true,canonicalWithheld:false,...(stdio ? {foreignPrincipalDenied:true} : {})};
   const assertWithheld = async () => {
     const start = launches.length;
     assert.equal((await deny(explicit))?.errorCode,'NATIVE_ACTION_UNAVAILABLE');
+    assert.equal((await deny(explicitIssue))?.errorCode,'NATIVE_ACTION_UNAVAILABLE');
+    assert.deepEqual(inventory(),immutable);
+    receipt.checkpointWithheld = true;
     assert.equal(launches.length,start);
     assert.deepEqual(fs.readFileSync(record),original);
     receipt.canonicalWithheld = true;
@@ -245,7 +306,7 @@ export async function verifyPublicReviewReplay({workspace,project,state,work_id,
 }
 
 export async function checkInstalledStdioReplay(options) {
-  return withInstalledReadFixture(options,'review-replay',async ({project,workspace,open}) => {
+  return withInstalledReadFixture({...options,observeCheckpointGit:true},'review-replay',async ({project,workspace,open}) => {
     const peer = open();
     assert((await peer.call('server/discover')).result?.capabilities?.tools);
     const request = async (name,args) => (await peer.call('tools/call',{name,arguments:args})).result;

@@ -44,7 +44,7 @@ function archive(label) {
 // The inert package has no runnable binary. Only this separate unit probe
 // substitutes a pipe pair for the coordinator; neither commands nor guests
 // are executed, and none of this data can become installed dispatch evidence.
-async function checkDiagnosticDrains() {
+async function checkInstalledDrains() {
   const {default:assert} = await import('node:assert/strict');
   const {once} = await import('node:events');
   const {registerHooks} = await import('node:module');
@@ -73,7 +73,7 @@ async function checkDiagnosticDrains() {
     }
     return next(specifier,context);
   }});
-  const {invokeInstalledDiagnostics} = await import(runtime).finally(() => hooks.deregister());
+  const {invokeInstalledDiagnostics,invokeInstalledCheckpoint} = await import(runtime).finally(() => hooks.deregister());
   assert.equal(linked,1,'must bind the inert pipe pair before entering the unit test');
   const {createStdioPrincipal} = await import(staged('mcp/principal.runtime.js'));
   const {bindInstalledStdioPrincipal} = await import(staged('mcp/installedActionProtocol.runtime.js'));
@@ -94,6 +94,66 @@ async function checkDiagnosticDrains() {
   await assert.rejects(invokeInstalledDiagnostics(config,scope,{...context,signal:preAborted},{}),
     error => error === preAborted.reason);
   calls.off('owner',unexpected);
+
+  // Same registered principal and inert pipe: an ack can be lost after the
+  // observation. A transport failure must never reissue, delete, or report
+  // definite non-publication, even if the child sent a partial refusal.
+  for (const scenario of ['early','wrong-root','lost','partial','top-level','duplicate','abort','declined','done']) {
+    const caller = new AbortController();
+    let issued = 0, starts = 0;
+    const count = () => { starts++; };
+    calls.on('owner',count);
+    const owner = once(calls,'owner');
+    const pending = invokeInstalledCheckpoint(config,project,{scope:'workspace'},
+      {...context,signal:caller.signal}, async signal => {
+        signal.throwIfAborted();
+        issued++;
+        return {ok:true,workspace:project.alias};
+      });
+    const settled = pending.catch(error => error);
+    const [{child}] = await owner;
+    const {version,requestId,request} = JSON.parse(child.stdin.read().toString());
+    assert.deepEqual(request,{method:'tools/call',tool:'relai_changes',
+      arguments:{action:'checkpoint',scope:'workspace',workspace:project.alias}});
+    const send = body => child.stdout.write(JSON.stringify({version,requestId,...body})+'\n');
+    const ask = {checkpointReview:{workspace:project.alias,root:scenario==='wrong-root' ? '/' : project.path,
+      workId:null,scope:'workspace'}};
+    const declined = {ok:true,value:{ok:false,errorCode:'REVIEW_CHECKPOINT_UNAVAILABLE',error:'Not saved.'}};
+    send({ready:{workspaceAlias:project.alias,workPhase:'independent',workId:null,clearRevision:null}});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(JSON.parse(child.stdin.read().toString()),{version,requestId,runAdmitted:true});
+    assert.equal(issued,0);
+    if (scenario !== 'early') send({running:true});
+    send(ask);
+    await new Promise(resolve=>setImmediate(resolve));
+    const observed = !['early','wrong-root'].includes(scenario);
+    assert.equal(issued,Number(observed));
+    if (observed) {
+      assert.equal(child.stdin.writableEnded,true);
+      assert.deepEqual(JSON.parse(child.stdin.read().toString()),{version,requestId,checkpointReview:{ok:true,workspace:project.alias}});
+    }
+    if (scenario === 'duplicate') send(ask);
+    if (scenario === 'abort') caller.abort();
+    if (scenario === 'top-level') send({ok:false,errorCode:'REVIEW_CHECKPOINT_UNAVAILABLE'});
+    if (scenario === 'partial') child.stdout.write(JSON.stringify({version,requestId,...declined}));
+    if (scenario === 'declined') send(declined);
+    const saved = {ok:true,workspace:project.alias,checkpointId:'review_'+'z'.repeat(32),
+      replayed:false,createdAt:'2026-01-01T00:00:00.000Z',payloadSha256:'a'.repeat(64)};
+    if (scenario === 'done') send({ok:true,value:{ok:true,checkpointJson:JSON.stringify(saved)}});
+    child.emit('close',scenario === 'lost' ? 1 : 0);
+    const result = await settled;
+    calls.off('owner',count);
+    assert.equal(starts,1);
+    assert.equal(issued,Number(observed));
+    if (scenario === 'done') assert.deepEqual(result,saved);
+    else {
+      assert(result instanceof Error);
+      assert.equal(result.retryable,false);
+      if (scenario === 'declined') assert.equal(result.code,'REVIEW_CHECKPOINT_UNAVAILABLE');
+      else if (observed) assert.equal(result.code,'REVIEW_CHECKPOINT_OUTCOME_UNKNOWN');
+      else assert.notEqual(result.code,'REVIEW_CHECKPOINT_OUTCOME_UNKNOWN');
+    }
+  }
 
   const terminations = [];
   for (const phase of ['before','during','cancel','timeout','success','wrong','missing','after']) {
@@ -656,10 +716,15 @@ try {
   assert.deepEqual(fs.readFileSync(path.join(stage, replayEffect)), originalReplay);
   const installedReplayOwnership = stagePackagedReplayOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
   const withReplay = {...withProcessRead, installedReplayOwnership};
-  assert.deepEqual(fs.readFileSync(issuerPath), issuerBytes);
+  const issuerStub = fs.readFileSync(issuerPath);
+  assert.match(issuerStub.toString(), /LEGACY_CHECKPOINT_OWNER_REMOVED/);
+  assert.doesNotMatch(issuerStub.toString(), /import|writeJsonAtomic|randomBytes/);
   assert(!fs.existsSync(path.join(stage, checksum)));
-  archivedFiles.push(replayMarker, replayEffect, replayHelper);
+  archivedFiles.push(replayMarker, replayEffect, replayHelper, 'src/reviewCheckpointIssuer.js');
   verifyPackedReadSidecar(archive('replay-owned'), withReplay);
+  fs.writeFileSync(issuerPath, issuerBytes);
+  assert.throws(() => verifyPackedReadSidecar(archive('legacy-checkpoint'),withReplay), /tripwire|oversized/);
+  fs.writeFileSync(issuerPath, issuerStub);
   for (const relative of [replayEffect,replayHelper]) {
     const bytes = fs.readFileSync(path.join(stage,relative),'utf8');
     assert.match(bytes, /LEGACY_REPLAY_OWNER_REMOVED/);
@@ -699,7 +764,7 @@ try {
     await assert.rejects(bridge.relaiDiagnosticsRun({alias:'app'}, {}, {}, {}),
       {code:'NATIVE_DIAGNOSTICS_UNAVAILABLE', retryable:false});`);
 
-  probe('await (' + checkDiagnosticDrains.toString() + ')();');
+  probe('await (' + checkInstalledDrains.toString() + ')();');
 
   // The selected flag survives binary loss after startup. Real production
   // custody and the selected dispatcher refuse before any child can run.
@@ -722,12 +787,12 @@ try {
     const {legacyProcessList} = await import('./src/bridge/legacyProcessList.js');
     await assert.rejects(legacyProcessList(), error => error.code === 'LEGACY_PROCESS_LIST_OWNER_REMOVED');
     const checkpointId = 'review_abcdefghijklmnopqrstuvwx';
-    for (const args of [{action:'replay'}, {checkpointId}, {action:'  ',checkpointId}])
+    for (const args of [{action:'checkpoint'}, {action:'replay'}, {checkpointId}, {action:'  ',checkpointId}])
       assert.equal(actions.isInstalledRustBinding('relai_changes', args), true);
-    for (const args of [{action:'checkpoint'}, {action:'diff',checkpointId}, {paths:['x']}, {}])
+    for (const args of [{action:'diff',checkpointId}, {paths:['x']}, {}])
       assert.equal(actions.isInstalledRustBinding('relai_changes', args), false);
     const legacy = await import('./src/reviewCheckpoints.js');
-    assert.equal(typeof legacy.createReviewCheckpoint, 'function');
+    assert.throws(() => legacy.createReviewCheckpoint(), {code:'LEGACY_CHECKPOINT_OWNER_REMOVED',retryable:false});
     assert.throws(() => legacy.replayReviewCheckpoint({}, {}, checkpointId), {code:'LEGACY_REPLAY_OWNER_REMOVED'});
     assert.throws(() => actions.invokeInstalledDefaultAction(config,
       {method:'tools/call',tool:'relai_snapshot',snapshotBootstrap:true,arguments:{}}, {}),
