@@ -1,0 +1,54 @@
+{
+  "binding": "relai_changes:replay",
+  "candidateCommit": "2d535bc16f33ea720f95dc1c150d15163c993f7c",
+  "canonicalClosureSha256": "49aa6a4f95bb8279f139ba6c8333de8e2f664d762d373fe75105ed1a2e14823b",
+  "checkpointIssued": 64,
+  "evidenceVersion": 1,
+  "gate": "installed-deb-production-changes-replay",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "d5d6ee88b18b0c9e538ff34687f7a327d4978877ce37235e2869aca4513c0247",
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49080140198/job/150973056913",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      60,
+      61
+    ],
+    "upgrade": [
+      60,
+      61
+    ]
+  },
+  "linkedVerificationSha256": "74feb481a2a452ef67b468d9d08e0b682bf43a64fed30e2f44b343ea8e66cd54",
+  "linuxServiceSha256": "90308cd113c1298745781179e70ec5778f741a9e12ad6d0dac1ae992c2176fe8",
+  "passed": true,
+  "preservedSeparateOwner": "The existing Changes checkpoint issuer remains separate from the Rust Replay verifier.",
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "f428e3510ae118ec27efa46ef317b592e3eb8c5c92642de46f794a3d01fb78ae",
+    "routedBinding": "relai_changes:replay",
+    "serviceSha256": "90308cd113c1298745781179e70ec5778f741a9e12ad6d0dac1ae992c2176fe8",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "replacedWithImportFreeTripwires": [
+    "src/legacyReviewReplay.js",
+    "src/bridge/legacyNativeReplay.js"
+  ],
+  "resourceRoot": "/usr/libexec/rel-ai-mcp-launcher/resources",
+  "retiredFiles": [
+    "src/bridge/reviewReplayChecksum.js",
+    "bin/relai-native/review-replay/project.wasm"
+  ],
+  "role": "Linux x64 rel-ai-mcp-launcher DEB, normal --release recipe; authenticated app-owned streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "changesReplay": 62,
+    "workUnchanged": 65
+  },
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "unauthenticatedDenied": 63
+}
