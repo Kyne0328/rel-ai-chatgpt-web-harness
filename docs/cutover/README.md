@@ -8,26 +8,26 @@ only to the last fully verified candidate and binary pinned in
 
 | Stage | Requirement | Exactly at stage | Confirmed at this stage or above |
 | --- | --- | ---: | ---: |
-| 0 | Unimplemented, verified explicitly | 0 | 10 |
-| 1 | Rust implementation exists | 0 | 10 |
-| 2 | Production route uses Rust | 10 | 10 |
+| 0 | Unimplemented, verified explicitly | 0 | 11 |
+| 1 | Rust implementation exists | 0 | 11 |
+| 2 | Production route uses Rust | 11 | 11 |
 | 3 | Positive production-shaped smoke passes | 0 | 0 |
 | 4 | Differential parity passes | 0 | 0 |
 | 5 | Production-certified | 0 | 0 |
 
-**91 bindings are unverified**, not confirmed absent. This build has ten
-current bounded Rust witness rows, 22 prior-only rows, and 69 not established.
-Earlier builds retain their own indexes, including the first seven milestones.
+**90 bindings are unverified**, not confirmed absent. This build has eleven
+current bounded Rust witness rows, 22 prior-only rows, and 68 not established.
+Earlier builds retain their own indexes, including the first ten milestones.
 Earlier positive results do not transfer to a new executable.
 
 ## Hard-cutover scoreboard
 
-**Stage 2: 10 / 101.** The verified bindings are `relai_read:default`,
+**Stage 2: 11 / 101.** The verified bindings are `relai_read:default`,
 `relai_snapshot:default`, `relai_search:text`, `relai_exec:default`,
 `relai_process:list`, `relai_changes:replay`, `relai_work:history`,
-`relai_process:read`, `relai_work:goal_status` and `relai_validate:diagnostics`
-on the normal Linux x64 Debian release role at commit `4380a3831b147ea4d70f5739bb831fdd06019318`.
-[Hosted build, upgrade and fresh install](https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/48945317884/job/150539638659)
+`relai_process:read`, `relai_work:goal_status`, `relai_validate:diagnostics`
+and `relai_work:result` on the normal Linux x64 Debian release role at commit `e69518c3ce7c444fbad50cc25a2350c77ead9846`.
+[Hosted build, upgrade and fresh install](https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49066114459/job/150928710656)
 used the same `--release` and `--inspect --sbom-out` paths as the release
 workflow. No package was published. This is not a claim about other OSes,
 the separate npm artifact, the developer CLI, or certification.
@@ -60,13 +60,18 @@ the separate npm artifact, the developer CLI, or certification.
   For Goal Status and Diagnostics, respectively, the service rejected
   unauthenticated probes 118 and 98 and refused probes 119 and 99 when
   the Rust executable was unavailable.
+* Work Result returned the original Exec operation's output reference and
+  byte count both with an explicit Work ID (101) and by operation ID alone
+  (102). Compact Work status before and after (100 and 103) confirmed the
+  same single producer. The service rejected the unauthenticated request
+  (108) and denied Result with the Rust owner withheld (109).
 * The complete installed proof joined the independently measured ELF and
-  archive to 28 distinct Rust dispatches per installation. It covers direct,
+  archive to 30 distinct Rust dispatches per installation. It covers direct,
   retained and nested Compose Read, artifact issue and `resources/read`,
   restoration and first-use workspace binding with inline Work progress.
   Snapshot ran both independently and with a workspace inferred from Work.
   Text Search also handled Work-scoped regex context with a file digest,
-  nested Compose and batched queries. The same app refused all ten actions
+  nested Compose and batched queries. The same app refused all eleven actions
   when the canonical executable was withheld, without falling back.
   The Work scope and plan remained unchanged.
 * Under the shipped service's `resources/`, the archive omits
@@ -100,8 +105,13 @@ the separate npm artifact, the developer CLI, or certification.
   `src/bridge/diagnosticsRunner.js` with a direct export of the installed
   adapter. Rust selects the checks, parses their output and decides the
   result. The host still schedules and cleans up the admitted processes.
-* The [measured job lines](receipts/6af747ff0e199aec5fa8f4e0fc322a1e8104b62baedfcc66c9c650e2e1a628b4.json)
-  retain the emitted crate name. All ten milestones resolve it to
+* The package omits `src/tools/legacyOperationResult.js`. Its selected
+  `src/mcp/installedWorkResultOwnership.js` calls the Rust owner, which
+  verifies the requested operation and scope, decides whether to wait and
+  selects the result. The host retains the operation store, completion
+  notifications and the original response bytes.
+* The [measured job lines](receipts/e2772953dca6f25b2a675e76af864f7bf51adae4c91d732f5a34f5a89423e6d9.json)
+  retain the emitted crate name. All eleven milestones resolve it to
   `crates/relai-mcp` using the verified Cargo manifest and closure.
 
 Every promotion follows this order:
@@ -124,7 +134,7 @@ what still has to move; it is not evidence for a Stage-2 promotion.
 
 | Area | Current owner or release role | Required hard-cutover action |
 | --- | --- | --- |
-| MCP bindings | Canonical Rust owns Read, Snapshot, text Search, Exec, Process List and Read, Changes Replay, Work History, Goal Status and Diagnostics in the verified Linux DEB. Node still brokers authentication, Work settlement and the HTTP transport. | Verify each following whole action and remove its previous owner before recording a milestone. |
+| MCP bindings | Canonical Rust owns Read, Snapshot, text Search, Exec, Process List and Read, Changes Replay, Work History, Goal Status, Diagnostics and Work Result in the verified Linux DEB. Node still brokers authentication, Work settlement and the HTTP transport. | Verify each following whole action and remove its previous owner before recording a milestone. |
 | Local service | `bin/rel-ai-mcp-http.js`, `scripts/stage-node-service-resources.mjs`, `scripts/verify-node-service-resources.mjs`, and `vendor/node-runtime/**` remain in native service packaging | Transfer each service responsibility to `relai-mcp`, verify the installed path, then delete the Node entrypoint, runtime resources, stager/verifier, and dependencies that no longer have a caller |
 | Windows release | Rust generates `latest.yml` for the ordinary Windows release. Electron still builds the NSIS installer, sibling block map and portable EXE and owns the installed update client. Native Windows packaging is separate. | Switch the normal release producer and updater ownership only after native installed replacement and every required public action are verified |
 | Linux release | Rust generates `latest-linux.yml` from the final AppImage. Electron still builds the AppImage and owns the installed update client. Native Debian is a separate Rust release role. | Verify the existing client can upgrade to the native AppImage and that the native client can install the next update before replacing the Electron AppImage and client. |
@@ -212,6 +222,15 @@ score for any additional binding.
 | Process Read | `de2786d555d2a6347414fcf02701c30b7a98e6cf` | [Run 137](https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/48942862489/job/150531742149) |
 | Goal Status | `f31f66e34f347ea1a6626c979462b3541705e099` | [Run 138](https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/48943275585/job/150533060456) |
 | Diagnostics | `c79e59b03f93ad20b7cd671c5b2cf574cfbcce13` | [Run 139](https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/48943702017/job/150534433958) |
+| Work Result | `e69518c3ce7c444fbad50cc25a2350c77ead9846` | [Run 147](https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49066114428/job/150928710698) |
+
+The separate Work Result npm test verified two stdio and two authenticated
+HTTP calls without fallback. On each transport, it checked a pending wait,
+cancellation, cleanup of the same producer and denial for a foreign caller
+or a missing owner. The npm archive SHA-256 was
+`b66b0e864ff854a8c9e391f6ecda3f0e0e2af27e427e236ea22504d83fb2042a`;
+its `relai-mcp` SHA-256 was
+`1932362e8a637fefa1a787b2a7e9b8ef498feeb28710af94a2a544918b3832be`.
 
 The [installed npm run](https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/48940437101/job/150523824373)
 at `cc7b6c0c309a32f8ac0c438599b6044b57e856f1` verified eight stdio and
