@@ -264,7 +264,7 @@ def withheld_deb_owner(node_pid, owner):
 
 
 def require_withheld_reply(reply, kind):
-    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "process-list", "process-read", "history", "diagnostics", "goal-status", "result", "checks"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "process-list", "process-read", "history", "diagnostics", "goal-status", "result", "checks"), "Unknown withheld proof shape.")
     if kind == "resource":
         require("result" not in reply and reply.get("error", {}).get("message") == NATIVE_UNAVAILABLE,
                 "Withheld artifact redemption did not fail at the canonical owner.")
@@ -294,6 +294,10 @@ def require_withheld_reply(reply, kind):
                                                   "manifestContents", "skills", "projectInstructions"))
                 and "read-proof." not in json.dumps(reply),
                 "Withheld Snapshot returned project data.")
+    if kind == "diff":
+        require(not any(key in value for key in ("diff", "diffJson", "reviewedFiles", "reviewHash",
+                                                  "statusEntries", "sensitiveReview"))
+                and "ReplayFixture" not in json.dumps(reply), "Withheld Diff disclosed project data.")
     if kind == "checkpoint":
         require(not any(key in value for key in ("checkpointId", "createdAt", "checkpointJson", "payloadSha256",
                                                   "diff", "reviewedFiles", "replayed"))
@@ -398,6 +402,7 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_SEARCH_DISPATCH=": ("relai_search:text", 10),
     b"RELAI_DEB_REPLAY_DISPATCH=": ("relai_changes:replay", 2),
     b"RELAI_DEB_CHECKPOINT_DISPATCH=": ("relai_changes:checkpoint", 2),
+    b"RELAI_DEB_DIFF_DISPATCH=": ("relai_changes:diff", 4),
     b"RELAI_DEB_PROCESS_LIST_DISPATCH=": ("relai_process:list", 10),
     b"RELAI_DEB_PROCESS_READ_DISPATCH=": ("relai_process:read", 10),
     b"RELAI_DEB_HISTORY_DISPATCH=": ("relai_work:history", 3),
@@ -420,6 +425,10 @@ ADDITIONAL_ACTION_PROBES = {
     61: "relai_changes:replay",
     64: "relai_changes:checkpoint",
     66: "relai_changes:checkpoint",
+    130: "relai_changes:diff",
+    131: "relai_changes:diff",
+    132: "relai_changes:diff",
+    133: "relai_changes:diff",
     70: "relai_process:list",
     71: "relai_process:list",
     74: "relai_process:read",
@@ -482,6 +491,7 @@ def verify_read_dispatches(observations, frames, *, withheld):
                 or (50 <= number < 60 and binding == "relai_search:text")
                 or (number in (60, 61) and binding == "relai_changes:replay")
                 or (number in (64, 66) and binding == "relai_changes:checkpoint")
+                or (number in (130, 131, 132, 133) and binding == "relai_changes:diff")
                 or (70 <= number < 74 and binding == "relai_process:list")
                 or (74 <= number < 80 and binding == "relai_process:read")
                 or (80 <= number < 90 and binding == "relai_work:history")
@@ -491,7 +501,7 @@ def verify_read_dispatches(observations, frames, *, withheld):
                 or (120 <= number < 130 and binding == "relai_validate:checks")
                 for number, binding in actions.items()), "Invalid installed action probe assignments.")
     # The two real issuances precede rollback/owner-loss and immutable Replay.
-    issues = [number for number in (64, 66) if number in actions]
+    issues = [number for number in (64, 66, 130, 131, 132, 133) if number in actions]
     scheduled = [13, *([26] if 26 in actions else []), *probes[1:5], *issues,
                  *probes[5:], *sorted(set(actions) - {26, *issues})]
     require([row[0] for row in observations] == scheduled
@@ -1023,7 +1033,48 @@ def issue_deb_review(call, tool, project, work, bucket):
                     and (file.name in payload["reviewedFiles"]) == (scope == "workspace")
                     and not any(k in value for k in ("workspaceKey", "checkpointJson", "principalFingerprint")),
                     "The installed Checkpoint body, digest, owner or scope was incorrect.")
+        # Exercise the real public Git paths before parking the temporary
+        # index. Independent inventory and scope checks are not Replay calls.
+        live = tool("relai_changes", {"action": "diff", "path": file.name})
+        call(138, "tools/call", live, admitted=False)
+        direct = call(130, "tools/call", live, canonical=True)["structuredContent"]
+        require(direct.get("ok") is True and direct.get("workspace") == PROJECT_ALIAS
+                and direct.get("reviewedFiles") == [file.name] and direct.get("diff") == issued["diff"]
+                and direct.get("reviewHash") == hashlib.sha256((issued["diff"] + "[]").encode()).hexdigest()
+                and "checkpointId" not in direct, "Live Diff did not return the exact tracked bytes and receipt.")
+        bound = call(131, "tools/call", {"name": "relai_changes", "arguments": {"work_id": work}},
+                     canonical=True)["structuredContent"]
+        require(bound.get("ok") is True and bound.get("reviewScope") == "task"
+                and "reviewedFiles" not in bound and file.name in bound["excludedWorkspaceFiles"]
+                and bound.get("diff") == "" and bound.get("reviewHash") == hashlib.sha256(b"[]").hexdigest(),
+                "Implicit task Diff disclosed unrelated changes.")
+        git("add", "--", file.name)
         file.write_bytes(current)
+        staged = call(132, "tools/call", tool("relai_changes", {
+            "path": file.name, "staged": True,
+        }), canonical=True)["structuredContent"]
+        require(staged.get("ok") is True and "staged" not in staged
+                and staged.get("reviewHash") == direct["reviewHash"] and staged.get("diff") == direct["diff"],
+                "Implicit staged Diff returned the wrong version.")
+        sensitive = project / ".env.diff-fixture"
+        with sensitive.open("xb") as stream:
+            stream.write(b"DEMO_KEY=diff-fixture-value\n")
+        try:
+            redacted = call(133, "tools/call", tool("relai_changes", {
+                "action": "diff", "path": sensitive.name, "redactSensitive": True,
+            }), canonical=True)["structuredContent"]
+            expected = [{"path": sensitive.name, "classification": "environment", "status": "modified",
+                         "availability": "available", "beforeAvailability": "absent", "afterAvailability": "available",
+                         "addedKeys": ["DEMO_KEY"], "removedKeys": [], "changedKeys": [],
+                         "malformedLinesBefore": [], "malformedLinesAfter": [], "valuesReturned": False}]
+            encoded = json.dumps(expected, separators=(",", ":")).encode()
+            require(redacted.get("ok") is True and redacted.get("sensitiveReview") == expected
+                    and redacted.get("diff") == "" and "diff-fixture-value" not in json.dumps(redacted)
+                    and redacted.get("reviewHash") == hashlib.sha256(encoded).hexdigest(),
+                    "Redacted Diff did not return the exact key-only review.")
+        finally:
+            sensitive.unlink()
+        require(review_inventory(bucket) == now, "Live Diff changed the saved review shelf.")
         repository.rename(Path(temporary) / "metadata")
     return issued, file, current
 
@@ -1307,6 +1358,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
             call(62, "tools/call", tool("relai_changes", {
                 "action": "replay", "checkpointId": review[0]["checkpointId"],
             }), refusal="replay")
+            call(139, "tools/call", tool("relai_changes", {"path": review[1].name}), refusal="diff")
             call(67, "tools/call", tool("relai_changes", {
                 "action": "checkpoint", "path": review[1].name, "scope": "workspace",
             }), refusal="checkpoint")
@@ -1327,6 +1379,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
         require(digest(source) == source_sha and (project / "read-proof.bin").read_bytes() == artifact,
                 "The withheld Read proof changed its input files.")
         print("RELAI_INSTALLED_DEB_EXEC_OWNER_LOSS=same-app authenticated exec-denied non-retryable", flush=True)
+        print("RELAI_INSTALLED_DEB_DIFF_OWNER_LOSS=same-app authenticated implicit-denied", flush=True)
         print("RELAI_INSTALLED_DEB_CHECKPOINT_OWNER_LOSS=same-app authenticated denied unchanged-shelf", flush=True)
         print("RELAI_INSTALLED_DEB_OWNER_LOSS=same-app authenticated read compose artifact-denied restored "
               "evidence=response-behavior-only", flush=True)

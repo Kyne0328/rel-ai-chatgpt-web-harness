@@ -812,6 +812,7 @@ dependencies = [
  "relai-diagnostics-presentation",
  "relai-process-records",
  "relai-read-action",
+ "relai-review-presentation",
  "relai-review-replay",
  "relai-search-ranking-wasm",
  "relai-snapshot",

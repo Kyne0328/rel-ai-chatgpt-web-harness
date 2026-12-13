@@ -255,6 +255,8 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
     assert.equal(reviewReplay.canonicalWithheld,true);
     assert.equal(reviewReplay.checkpointDispatches.length,2);
     assert.equal(reviewReplay.checkpointWithheld,true);
+    assert.equal(reviewReplay.diffDispatches.length,4);
+    assert.equal(reviewReplay.diffWithheld,true);
     if (stage2Artifact) {
       Object.assign(checks,{canonicalUnavailable:true,serviceSha256:stage2Artifact.serviceSha256,
         releaseArtifactSha256:stage2Artifact.archiveSha256});
@@ -377,7 +379,13 @@ try {
   const issuer = fs.readFileSync(path.join(packageRoot,'src/reviewCheckpointIssuer.js'),'utf8');
   assert.match(issuer,/LEGACY_CHECKPOINT_OWNER_REMOVED/);
   assert.doesNotMatch(issuer,/import|writeJsonAtomic|randomBytes/);
-  assert.equal(isInstalledRustBinding('relai_changes',{action:'diff'}),false);
+  receipt.normalDiffBinding = isInstalledRustBinding('relai_changes',{action:'diff'});
+  assert.equal(receipt.normalDiffBinding,true);
+  assert.equal(isInstalledRustBinding('relai_changes',{}),true);
+  assert.equal(isInstalledRustBinding('relai_changes',{path:'file.txt'}),true);
+  const diffOwner = fs.readFileSync(path.join(packageRoot,'src/bridge/legacyPublicDiff.js'),'utf8');
+  assert.match(diffOwner,/LEGACY_PUBLIC_DIFF_OWNER_REMOVED/);
+  assert.doesNotMatch(diffOwner,/import|relaiDiff|review\.js/);
   const replayArtifact = detectInstalledStage2Artifact({packageRoot,archive,archiveSha256:archiveSha,
     bindingEnabled:receipt.normalReplayBinding});
   assert.equal(replayArtifact.serviceSha256,canonicalSha);
@@ -393,6 +401,8 @@ try {
   receipt.stdioReviewReplay = await checkInstalledStdioReplay({install,root,helperSha,stage2Artifact:replayArtifact});
   assert.equal(receipt.stdioReviewReplay.checkpointDispatches.length,2);
   assert.equal(receipt.stdioReviewReplay.checkpointWithheld,true);
+  assert.equal(receipt.stdioReviewReplay.diffDispatches.length,4);
+  assert.equal(receipt.stdioReviewReplay.diffWithheld,true);
   receipt.normalSnapshotBinding = isInstalledRustBinding('relai_snapshot');
   assert.equal(receipt.normalSnapshotBinding,true);
   const snapshotArtifact = detectInstalledStage2Artifact({packageRoot,archive,archiveSha256:archiveSha,

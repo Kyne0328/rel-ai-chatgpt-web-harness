@@ -2882,6 +2882,7 @@ dependencies = [
  "relai-diagnostics-presentation",
  "relai-process-records",
  "relai-read-action",
+ "relai-review-presentation",
  "relai-review-replay",
  "relai-search-ranking-wasm",
  "relai-snapshot",
@@ -2927,6 +2928,10 @@ dependencies = [
  "sha2 0.10.9",
  "subtle",
 ]
+
+[[package]]
+name = "relai-review-presentation"
+version = "0.1.0"
 
 [[package]]
 name = "relai-review-replay"

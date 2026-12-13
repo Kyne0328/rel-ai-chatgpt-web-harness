@@ -4,6 +4,7 @@ import { setTimeout as setNodeTimeout } from 'node:timers';
 
 
 import { resolveWorkspace } from '../config.js';
+import { legacyPublicDiff } from '../bridge/legacyPublicDiff.js';
 import { readProjectInstructions } from '../projectInstructions.js';
 import { invokeInstalledWorkBootstrap, isInstalledRustBinding } from '../mcp/installedRustActions.ts';
 import { principalFingerprint } from '../mcp/principal.ts';
@@ -259,7 +260,14 @@ const HANDLERS = Object.freeze({
   tidyRun: inWorkspace((workspace, config, args, context) => workspaceTidyRun(workspace, config, args, context)),
   runChecks: inWorkspace((workspace, config, args, context) => relaiVerify(workspace, config, mapCheckArgs(args), context)),
   httpProbe: inWorkspace((workspace, config, args, context) => relaiHttpProbe(workspace, config, args, context)),
-  diff: inWorkspace((workspace, config, args, context) => relaiDiff(workspace, config, withTaskOwnedReviewContext(config, workspace, args, context), context)),
+  diff: inWorkspace(async (workspace, config, args, context) => {
+    const reviewArgs = withTaskOwnedReviewContext(config, workspace, args, context);
+    if (isInstalledRustBinding('relai_changes', {action:'diff'})) {
+      const { invokeInstalledDiff } = await import('../mcp/installedRustActions.ts');
+      return invokeInstalledDiff(config, workspace, reviewArgs, context);
+    }
+    return legacyPublicDiff(workspace, config, reviewArgs, context);
+  }),
   reviewCheckpoint: inWorkspace(async (workspace, config, args, context) => {
     const scope = String(args.scope || '').trim();
     const taskId = String(context.taskId || args.work_id || '').trim();

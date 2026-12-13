@@ -135,11 +135,11 @@ function prepareTrackedReview(project) {
   git('-c','user.name=Replay Fixture','-c','user.email=fixture@example.invalid','commit','--no-gpg-sign','-m','Baseline');
   const saved = 'ReplayFixture "café 雪"', current = 'New working tree after issuance.\n';
   fs.writeFileSync(target,saved+'\n');
-  return {file,target,saved,current};
+  return {file,target,saved,current,stage:() => git('add','--',file)};
 }
 
 export async function verifyPublicReviewReplay({workspace,project,state,work_id,request,peer,transport,open}) {
-  const {file,target,saved,current} = prepareTrackedReview(project);
+  const {file,target,saved,current,stage} = prepareTrackedReview(project);
   const stdio = transport === 'stdio';
   const call = async (name,args) => {
     const result = await request(name,args);
@@ -147,7 +147,22 @@ export async function verifyPublicReviewReplay({workspace,project,state,work_id,
     return result.structuredContent;
   };
   const {launches,stage2Frames,stage2Correlations} = peer;
-  const checkpointDispatches = [];
+  const checkpointDispatches = [], diffDispatches = [];
+  const diff = async args => {
+    const start = stage2Frames.length, before = launches.length;
+    const result = await call('relai_changes',args);
+    diffDispatches.push(...await waitForInstalledStage2Dispatch(stage2Frames,start,{
+      transport,label:'public Changes Diff',routedBinding:'relai_changes:diff',correlations:stage2Correlations
+    }));
+    assert.deepEqual(launches.slice(before),[stdio ? true : 'canonical','git-observation',
+      ...(args.path && !args.redactSensitive ? ['git-observation'] : [])]);
+    assert.equal(result.workspace,workspace);
+    assert.equal(result.ok,true);
+    assert.equal(result.sensitiveValuesReturned,false);
+    for (const key of ['diffJson','checkpointId','principalFingerprint','workspaceKey','diffProbe'])
+      assert(!Object.hasOwn(result,key),'Diff disclosed '+key);
+    return result;
+  };
   const issue = async args => {
     const start = stage2Frames.length, before = launches.length;
     const result = await call('relai_changes',args);
@@ -180,7 +195,34 @@ export async function verifyPublicReviewReplay({workspace,project,state,work_id,
   assert.deepEqual(stored,{schemaVersion:1,checkpointId,workspace,workspaceKey:key,createdAt,payloadSha256,payload:stored.payload});
   assert.equal(sha256(JSON.stringify(stored.payload)),payloadSha256);
   assert.equal(issued.diff,stored.payload.diff);
+  const explicitDiff = {workspace,action:'diff',path:file};
+  const observed = await diff(explicitDiff);
+  assert.equal(observed.diff,stored.payload.diff);
+  assert.equal(observed.reviewHash,stored.payload.reviewHash);
+  assert.deepEqual(observed.reviewedFiles,[file]);
+  stage();
+  // Distinguish the index from the live working tree on both transports.
   fs.writeFileSync(target,current);
+  const staged = await diff({workspace,path:file,staged:true});
+  assert.equal(staged.staged,stdio ? true : undefined,'the connector suppresses the echoed staged selector');
+  assert.equal(staged.diff,observed.diff);
+  assert.equal(staged.reviewHash,observed.reviewHash);
+  const masked = '.env.diff-fixture', sensitive = path.join(project,masked);
+  fs.writeFileSync(sensitive,'DEMO_KEY=diff-fixture-value\n',{flag:'wx',mode:0o600});
+  try {
+    const redacted = await diff({workspace,action:'diff',path:masked,redactSensitive:true});
+    const expected = [{path:masked,classification:'environment',status:'modified',
+      availability:'available',beforeAvailability:'absent',afterAvailability:'available',
+      addedKeys:['DEMO_KEY'],removedKeys:[],changedKeys:[],
+      malformedLinesBefore:[],malformedLinesAfter:[],valuesReturned:false}];
+    assert.deepEqual(redacted.sensitiveReview,expected);
+    assert.equal(redacted.diff,'');
+    assert.equal(redacted.reviewHash,sha256(JSON.stringify(expected)));
+    assert(!JSON.stringify(redacted).includes('diff-fixture-value'));
+  } finally {
+    fs.unlinkSync(sensitive);
+  }
+  assert.deepEqual(fs.readFileSync(record),original);
 
   const dispatches = [];
   const invoke = async args => {
@@ -231,6 +273,13 @@ export async function verifyPublicReviewReplay({workspace,project,state,work_id,
   const bucket = path.dirname(record);
   const inventory = () => fs.readdirSync(bucket).sort().map(name => [name,sha256(fs.readFileSync(path.join(bucket,name)))]);
   const beforeTask = inventory();
+  const scoped = await diff({work_id});
+  assert.equal(scoped.reviewScope,'task');
+  assert.deepEqual(scoped.reviewedFiles,stdio ? [] : undefined);
+  assert(scoped.excludedWorkspaceFiles.includes(file));
+  assert.equal(scoped.diff,'','unowned ambient changes reached task Diff');
+  assert.equal(scoped.reviewHash,sha256('[]'));
+  assert.deepEqual(inventory(),beforeTask);
   const taskIssue = await issue({action:'checkpoint',work_id});
   assert.equal(taskIssue.reviewScope,'task');
   assert.match(taskIssue.checkpointId,/^review_[A-Za-z0-9_-]{32}$/);
@@ -275,6 +324,10 @@ export async function verifyPublicReviewReplay({workspace,project,state,work_id,
     assert.equal(unauthorized.result?.isError,true);
     assert.equal(unauthorized.result?.structuredContent?.checkpointId,undefined);
     assert.deepEqual(foreign.launches,[true],'the foreign principal reached checkpoint execution');
+    const diffDenied = await foreign.call('tools/call',{name:'relai_changes',arguments:{work_id,path:file}});
+    assert.equal(diffDenied.result?.isError,true);
+    assert.equal(diffDenied.result?.structuredContent?.diff,undefined);
+    assert.deepEqual(foreign.launches,[true],'a foreign Work reached Diff');
     assert.deepEqual(foreign.stage2Frames,[]);
     assert.deepEqual(inventory(),immutable);
   }
@@ -290,7 +343,7 @@ export async function verifyPublicReviewReplay({workspace,project,state,work_id,
   const after = await status();
   for (const key of ['workspace','plan','status']) assert.deepEqual(after[key],initial[key]);
   assert.equal(fs.readFileSync(target,'utf8'),current);
-  const receipt = {dispatches,checkpointDispatches,checkpointWithheld:false,taskScopeBounded:true,publicCheckpoint:true,explicit:true,inferredFromWork:true,unknownWorkspaceDenied:true,
+  const receipt = {dispatches,checkpointDispatches,diffDispatches,diffWithheld:false,checkpointWithheld:false,taskScopeBounded:true,publicCheckpoint:true,explicit:true,inferredFromWork:true,unknownWorkspaceDenied:true,
     sameSavedBytes:true,tamperDenied:true,canonicalWithheld:false,...(stdio ? {foreignPrincipalDenied:true} : {})};
   const assertWithheld = async () => {
     const start = launches.length;
@@ -298,6 +351,13 @@ export async function verifyPublicReviewReplay({workspace,project,state,work_id,
     assert.equal((await deny(explicitIssue))?.errorCode,'NATIVE_ACTION_UNAVAILABLE');
     assert.deepEqual(inventory(),immutable);
     receipt.checkpointWithheld = true;
+    for (const args of [explicitDiff,{workspace,path:file}]) {
+      const unavailable = await deny(args);
+      assert.equal(unavailable?.errorCode,'NATIVE_ACTION_UNAVAILABLE');
+      assert.equal(unavailable.reviewHash,undefined);
+    }
+    assert.deepEqual(inventory(),immutable);
+    receipt.diffWithheld = true;
     assert.equal(launches.length,start);
     assert.deepEqual(fs.readFileSync(record),original);
     receipt.canonicalWithheld = true;

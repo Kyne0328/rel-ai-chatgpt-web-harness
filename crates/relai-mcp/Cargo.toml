@@ -39,6 +39,7 @@ relai-read-action = { path = "../relai-read-action" }
 relai-snapshot = { path = "../relai-snapshot" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+relai-review-presentation = { path = "../relai-review-presentation" }
 relai-review-replay = { path = "../relai-review-replay" }
 relai-work = { path = "../relai-work" }
 relai-work-history = { path = "../relai-work-history" }

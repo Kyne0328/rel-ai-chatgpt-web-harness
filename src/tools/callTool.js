@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import { fromJsonSchema } from '@modelcontextprotocol/server';
 import { toolArgumentError } from './validationGuidance.js';
 import { recordTransportTiming } from '../transportTiming.ts';
+import { getCatalogAction } from './actionCatalog.js';
 import { hasInstalledWorkReader, invokeInstalledDefaultAction, isInstalledRustBinding } from '../mcp/installedRustActions.ts';
 
 import { safeLogAudit } from '../audit.js';
@@ -78,10 +79,10 @@ async function callTool(name, args = {}, context = {}) {
   // Do not enter the Node tool gate or inspect paths before this dispatch.
   // Process List uses the ordinary shared Process Manager and Work queue.
   // Its fixed installed owner is invoked once in that admitted handler.
-  // Checkpoint also needs the existing admitted queue: it can bind a
-  // projectless Work, settle taskProgress and initialize owned-path evidence.
-  const checkpoint = name === 'relai_changes' && String(args?.action || '').trim() === 'checkpoint';
-  if (name !== 'relai_process' && !checkpoint && isInstalledRustBinding(name, args)) {
+  // Only Replay can run before admission. Explicit and inferred Diff plus
+  // Checkpoint need the shared queue, first bind and task-owned path evidence.
+  if (name !== 'relai_process' && isInstalledRustBinding(name, args)
+      && (name !== 'relai_changes' || getCatalogAction(name, args)?.action === 'replay')) {
     const value = await invokeInstalledDefaultAction(readConfig(), { method: 'tools/call', tool: name, arguments: args }, context);
     if (name !== 'relai_changes') return value;
     // The Rust Replay result uses the stock review serializer, just like

@@ -782,6 +782,8 @@ try {
   const originalReplay = fs.readFileSync(path.join(stage, replayEffect));
   const issuerPath = path.join(stage, 'src/reviewCheckpointIssuer.js');
   const issuerBytes = fs.readFileSync(issuerPath);
+  const publicDiffPath = path.join(stage, 'src/bridge/legacyPublicDiff.js');
+  const publicDiffBytes = fs.readFileSync(publicDiffPath);
   assert.throws(() => stagePackagedReplayOwnership({stagingRoot:stage,
     nativeAction:{...receipts.nativeAction,sha256:'0'.repeat(64)}}), /canonical/);
   assert.deepEqual(fs.readFileSync(path.join(stage, replayEffect)), originalReplay);
@@ -791,8 +793,15 @@ try {
   assert.match(issuerStub.toString(), /LEGACY_CHECKPOINT_OWNER_REMOVED/);
   assert.doesNotMatch(issuerStub.toString(), /import|writeJsonAtomic|randomBytes/);
   assert(!fs.existsSync(path.join(stage, checksum)));
-  archivedFiles.push(replayMarker, replayEffect, replayHelper, 'src/reviewCheckpointIssuer.js');
+  const publicDiffStub = fs.readFileSync(publicDiffPath);
+  assert.match(publicDiffStub.toString(), /LEGACY_PUBLIC_DIFF_OWNER_REMOVED/);
+  assert.doesNotMatch(publicDiffStub.toString(), /import|relaiDiff|review\.js/);
+  archivedFiles.push(replayMarker, replayEffect, replayHelper, 'src/reviewCheckpointIssuer.js',
+    'src/bridge/legacyPublicDiff.js');
   verifyPackedReadSidecar(archive('replay-owned'), withReplay);
+  fs.writeFileSync(publicDiffPath, publicDiffBytes);
+  assert.throws(() => verifyPackedReadSidecar(archive('legacy-public-diff'),withReplay), /tripwire|oversized/);
+  fs.writeFileSync(publicDiffPath, publicDiffStub);
   fs.writeFileSync(issuerPath, issuerBytes);
   assert.throws(() => verifyPackedReadSidecar(archive('legacy-checkpoint'),withReplay), /tripwire|oversized/);
   fs.writeFileSync(issuerPath, issuerStub);
@@ -884,7 +893,16 @@ try {
     const checkpointId = 'review_abcdefghijklmnopqrstuvwx';
     for (const args of [{action:'checkpoint'}, {action:'replay'}, {checkpointId}, {action:'  ',checkpointId}])
       assert.equal(actions.isInstalledRustBinding('relai_changes', args), true);
-    for (const args of [{action:'diff',checkpointId}, {paths:['x']}, {}])
+    for (const args of [{action:'diff'}, {path:'x'}, {staged:true}, {}, {action:' diff '}])
+      assert.equal(actions.isInstalledRustBinding('relai_changes', args), true);
+    for (const args of [{action:'diff'}, {path:'x'}, {}, {action:' diff '}]) {
+      assert.throws(() => actions.invokeInstalledDefaultAction(config,
+        {method:'tools/call',tool:'relai_changes',arguments:args},{}),
+        {code:'NATIVE_ACTION_OWNER_UNAVAILABLE'});
+    }
+    const {legacyPublicDiff} = await import('./src/bridge/legacyPublicDiff.js');
+    assert.throws(() => legacyPublicDiff(), {code:'LEGACY_PUBLIC_DIFF_OWNER_REMOVED',retryable:false});
+    for (const args of [{action:'restore',paths:['x']}, {paths:['x']}, {mode:'review'}, {planId:'x'}])
       assert.equal(actions.isInstalledRustBinding('relai_changes', args), false);
     const legacy = await import('./src/reviewCheckpoints.js');
     assert.throws(() => legacy.createReviewCheckpoint(), {code:'LEGACY_CHECKPOINT_OWNER_REMOVED',retryable:false});

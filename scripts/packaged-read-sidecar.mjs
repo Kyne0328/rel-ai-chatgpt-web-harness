@@ -119,6 +119,10 @@ const SELECTED_REPLAY_EFFECTS = Object.freeze([
   { modulePath: 'src/reviewCheckpointIssuer.js', contents: "export function createReviewCheckpoint() {\n"
     + "  throw Object.assign(new Error('Legacy review issuer is absent from this package.'), {\n"
     + "    code: 'LEGACY_CHECKPOINT_OWNER_REMOVED', retryable: false\n"
+    + "  });\n}\n" },
+  { modulePath: 'src/bridge/legacyPublicDiff.js', contents: "export function legacyPublicDiff() {\n"
+    + "  throw Object.assign(new Error('Legacy public Diff is absent from this package.'), {\n"
+    + "    code: 'LEGACY_PUBLIC_DIFF_OWNER_REMOVED', retryable: false\n"
     + "  });\n}\n" }
 ]);
 

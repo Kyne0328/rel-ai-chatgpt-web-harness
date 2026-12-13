@@ -446,6 +446,7 @@ const OBSERVED_SEARCH: &str = "RELAI_DEB_SEARCH_DISPATCH=";
 const OBSERVED_SNAPSHOT: &str = "RELAI_DEB_SNAPSHOT_DISPATCH=";
 const OBSERVED_PROCESS_LIST: &str = "RELAI_DEB_PROCESS_LIST_DISPATCH=";
 const OBSERVED_PROCESS_READ: &str = "RELAI_DEB_PROCESS_READ_DISPATCH=";
+const OBSERVED_DIFF: &str = "RELAI_DEB_DIFF_DISPATCH=";
 const OBSERVED_CHECKPOINT: &str = "RELAI_DEB_CHECKPOINT_DISPATCH=";
 const OBSERVED_REPLAY: &str = "RELAI_DEB_REPLAY_DISPATCH=";
 const OBSERVED_CHECKS: &str = "RELAI_DEB_CHECKS_DISPATCH=";
@@ -500,6 +501,7 @@ fn deb_action_observation(frame: &[u8]) -> Option<String> {
         ("relai_snapshot:default", "tools/call") => OBSERVED_SNAPSHOT,
         ("relai_process:list", "tools/call") => OBSERVED_PROCESS_LIST,
         ("relai_process:read", "tools/call") => OBSERVED_PROCESS_READ,
+        ("relai_changes:diff", "tools/call") => OBSERVED_DIFF,
         ("relai_changes:checkpoint", "tools/call") => OBSERVED_CHECKPOINT,
         ("relai_changes:replay", "tools/call") => OBSERVED_REPLAY,
         ("relai_validate:checks", "tools/call") => OBSERVED_CHECKS,
@@ -877,6 +879,7 @@ mod tests {
             ("relai_snapshot:default", OBSERVED_SNAPSHOT),
             ("relai_process:list", OBSERVED_PROCESS_LIST),
             ("relai_process:read", OBSERVED_PROCESS_READ),
+            ("relai_changes:diff", OBSERVED_DIFF),
             ("relai_changes:checkpoint", OBSERVED_CHECKPOINT),
             ("relai_changes:replay", OBSERVED_REPLAY),
             ("relai_validate:checks", OBSERVED_CHECKS),

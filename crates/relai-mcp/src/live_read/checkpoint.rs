@@ -1,5 +1,6 @@
-//! Linux installed checkpoint issuer. The host still owns the separate Diff
-//! operation. It cannot supply the shelf, id, digest, time or published result.
+//! Shared live-review admission and the Linux installed checkpoint issuer.
+//! Only Checkpoint can request a private source review and publish a record.
+//! The separate public Diff action receives constrained observations instead.
 use super::{LiveReadProfile, PreparePolicy, ReadTarget, effect::leased_work_stamp};
 use crate::installed_action_protocol::{
     InstalledAction, InstalledPreparedAction, InstalledPreparedScope, WorkPhase,
@@ -39,7 +40,7 @@ fn select(args: &Map<String, Value>) -> Result<Selection, &'static str> {
         .get("work_id")
         .and_then(Value::as_str)
         .is_some_and(|v| !v.trim().is_empty());
-    if args.get("action").and_then(Value::as_str) != Some("checkpoint")
+    if !matches!(args.get("action").and_then(Value::as_str), Some("checkpoint" | "diff"))
         || !args.get("workspace").is_some_and(Value::is_string)
         || args.keys().any(|key| {
             !matches!(
@@ -164,7 +165,7 @@ fn outcome(
 }
 
 impl LiveReadProfile {
-    pub fn prepare_installed_checkpoint(
+    pub fn prepare_installed_review(
         self,
         args: Map<String, Value>,
         principal: &str,
@@ -227,6 +228,18 @@ impl LiveReadProfile {
                         };
                         verify()?;
                         channel.started()?;
+                        if args.get("action").and_then(Value::as_str) == Some("diff") {
+                            let body = super::diff::run(
+                                channel,
+                                effect.workspace(),
+                                root,
+                                effect.work_id(),
+                                selection.scope,
+                                &args,
+                            )?;
+                            verify()?;
+                            return Ok(body);
+                        }
                         let review = channel.checkpoint_review(
                             effect.workspace(),
                             root,

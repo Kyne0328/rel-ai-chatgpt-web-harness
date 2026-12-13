@@ -120,7 +120,7 @@ export function isInstalledRustBinding(name: string, args: Record<string, unknow
   if (!INSTALL_OWNERS.has(name as InstalledTool)) return false;
   if (name === 'relai_changes') {
     const action = getCatalogAction(name, args)?.action;
-    return action === 'replay' || action === 'checkpoint';
+    return action === 'replay' || action === 'checkpoint' || action === 'diff';
   }
   return true;
 }
@@ -149,6 +149,11 @@ function isGoalStatus(request: InstalledRequest): boolean {
 function isResult(request: InstalledRequest): boolean {
   return request.method === 'tools/call' && request.tool === 'relai_work'
     && request.arguments.action === 'result' && searchOwners.includes(INSTALLED_WORK_RESULT_OWNER);
+}
+
+function isDiff(request: InstalledRequest): boolean {
+  return request.method === 'tools/call' && request.tool === 'relai_changes'
+    && getCatalogAction(request.tool, request.arguments)?.action === 'diff';
 }
 
 function isCheckpoint(request: InstalledRequest): boolean {
@@ -287,7 +292,7 @@ function readyScope(request: InstalledRequest, value: unknown): ReadyScope {
 }
 
 type NativeReadDispatch = Readonly<{
-  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_process:list' | 'relai_process:read' | 'relai_changes:checkpoint' | 'relai_changes:replay' | 'relai_work:history' | 'relai_work:goal_status' | 'relai_validate:checks' | 'relai_validate:diagnostics' | 'relai_work:result';
+  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_process:list' | 'relai_process:read' | 'relai_changes:diff' | 'relai_changes:checkpoint' | 'relai_changes:replay' | 'relai_work:history' | 'relai_work:goal_status' | 'relai_validate:checks' | 'relai_validate:diagnostics' | 'relai_work:result';
 }>;
 
 function readDispatchReceipt(value: unknown, request: InstalledRequest, role: InstalledTransport): NativeReadDispatch {
@@ -302,6 +307,7 @@ function readDispatchReceipt(value: unknown, request: InstalledRequest, role: In
     : isGoalStatus(request) ? 'relai_work:goal_status'
     : isResult(request) ? 'relai_work:result'
     : isTextSearch(request) ? 'relai_search:text'
+    : isDiff(request) ? 'relai_changes:diff'
     : isCheckpoint(request) ? 'relai_changes:checkpoint'
     : request.method === 'tools/call' && request.tool === 'relai_changes' ? 'relai_changes:replay'
     : request.method === 'tools/call' && request.tool === 'relai_snapshot' ? 'relai_snapshot:default' : 'relai_read:default';
@@ -317,7 +323,7 @@ export function invokeInstalledDefaultAction(config: Record<string, unknown>, re
   // fixture as production. Both actual public ingress paths use this table.
   const selected = request.method === 'tools/call'
     ? isInstalledRustBinding(request.tool, request.arguments) : isInstalledRustBinding('relai_read');
-  if (!selected || (request.method === 'tools/call' && request.tool === 'relai_process')) throw refusal('NATIVE_ACTION_OWNER_UNAVAILABLE');
+  if (!selected || isDiff(request) || (request.method === 'tools/call' && request.tool === 'relai_process')) throw refusal('NATIVE_ACTION_OWNER_UNAVAILABLE');
   const traceDispatch = process.env.REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH === '1'
     && (request.method === 'resources/read' || isWorkLeasedAction(request));
   return invokeInstalledAction(config, request, context, traceDispatch);
@@ -345,6 +351,36 @@ export async function invokeInstalledWorkBootstrap(
   }, context, false, taskId);
   if (body.ok !== true || body.workspace !== alias) throw refusal('SNAPSHOT_UNAVAILABLE');
   return body;
+}
+
+type ReviewTurn = {alias: string; workId: string | null};
+type DiffTurn = ReviewTurn & {
+  readonly finished: boolean; scope: string;
+  observe: (input: unknown, signal: AbortSignal) => Promise<unknown>;
+};
+
+// Only the ordinary admitted Changes handler can supply the private observer.
+// Direct default invocation, including implicit Diff, has no such capability.
+export async function invokeInstalledDiff(
+  config: Record<string, unknown>, project: {alias: string; path: string}, args: Record<string, unknown>,
+  context: Context & {taskId?: string; authorizedWorkspaces?: string[]; requestTaskContext?: {taskId?: string}}
+) {
+  const alias = project.alias;
+  const workId = String(context.taskId || '').trim() || null;
+  if (!isInstalledRustBinding('relai_changes',{action:'diff'}) || !alias
+    || !context.authorizedWorkspaces?.includes(alias) || (workId && context.requestTaskContext?.taskId !== workId)
+    || (args.work_id && String(args.work_id).trim() !== workId)) throw refusal('AUTHORIZATION_DENIED');
+  const authorize = () => assertAuthorizedToolCall({principal:context.principal, operationName:OP.CHANGES_DIFF, workspace:alias});
+  authorize();
+  const {diffObservation} = await import('./installedDiffObservation.js');
+  const turn: DiffTurn = diffObservation(config,project,args,workId,authorize);
+  if (workId) await withTaskHistoryPersistenceBarrier(config,workId,() => {},context);
+  return invokeInstalledAction(config, {
+    method:'tools/call',tool:'relai_changes',
+    arguments:{action:'diff', workspace:alias, ...(workId && {work_id:workId}),
+      scope:args.scope, path:args.path, staged:args.staged, maxBytes:args.maxBytes, redactSensitive:args.redactSensitive}
+  }, context, process.env.REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH === '1',
+  undefined, undefined, undefined, undefined, turn);
 }
 
 type CheckpointTurn = {
@@ -652,12 +688,12 @@ function existingHistoryRevision(config: Record<string, unknown>): string {
 }
 
 function admittedObservation(alias: unknown, history?: {config: Record<string, unknown>; budget: unknown}, processFailure?: string,
-  goal?: {config: Record<string, unknown>; workId: unknown}, result?: ResultSource, checkpoint?: CheckpointTurn, checks?: ChecksTurn) {
+  goal?: {config: Record<string, unknown>; workId: unknown}, result?: ResultSource, review?: ReviewTurn, checks?: ChecksTurn) {
   return {
     async schedule(scope: ReadyScope, observe: (signal: AbortSignal) => Promise<Record<string, unknown>>, signal: AbortSignal) {
-      if (checkpoint) {
-        if (scope.workspaceAlias !== checkpoint.alias || scope.workId !== checkpoint.workId
-          || scope.workPhase !== (checkpoint.workId ? 'active' : 'independent')) throw refusal();
+      if (review) {
+        if (scope.workspaceAlias !== review.alias || scope.workId !== review.workId
+          || scope.workPhase !== (review.workId ? 'active' : 'independent')) throw refusal();
       } else if (processFailure || goal || result ? scope.workPhase !== 'host' : (scope.workspaceAlias !== alias || scope.workPhase !== 'independent'
         || scope.workId !== null || scope.clearRevision !== null)) throw refusal();
       signal.throwIfAborted();
@@ -698,14 +734,16 @@ function admittedObservation(alias: unknown, history?: {config: Record<string, u
 async function invokeInstalledAction(
   config: Record<string, unknown>, request: InstalledRequest, context: Context, traceDispatch: boolean,
   bootstrapTaskId?: string, rosterSource?: (childClosed: Promise<void>) => ManagedProcessObservation | Promise<ManagedProcessObservation>,
-  diagnostics?: DiagnosticTurn, resultSource?: ResultSource, checkpoint?: CheckpointTurn, checks?: ChecksTurn
+  diagnostics?: DiagnosticTurn, resultSource?: ResultSource, review?: CheckpointTurn | DiffTurn, checks?: ChecksTurn
 ): Promise<Record<string, unknown>> {
   const validation = request.method === 'tools/call' && request.tool === 'relai_validate';
   if (Boolean(diagnostics) !== (validation && request.arguments.action === 'diagnostics')
     || Boolean(checks) !== (validation && request.arguments.action === 'checks')
     || (validation && !checks && !diagnostics)) throw refusal();
   if (Boolean(resultSource) !== isResult(request)) throw refusal();
-  if (Boolean(checkpoint) !== isCheckpoint(request)) throw refusal();
+  const checkpoint = review && 'checkpointAtRisk' in review ? review : undefined;
+  const diff = review && 'finished' in review ? review : undefined;
+  if (Boolean(checkpoint) !== isCheckpoint(request) || Boolean(diff) !== isDiff(request)) throw refusal();
   if (Boolean(rosterSource) !== (request.method === 'tools/call' && request.tool === 'relai_process')) throw refusal();
   const processRead = request.method === 'tools/call' && request.tool === 'relai_process' && request.arguments.action === 'read';
   const processFailure = processRead ? 'PROCESS_READ_UNAVAILABLE' : 'PROCESS_LIST_UNAVAILABLE';
@@ -722,7 +760,7 @@ async function invokeInstalledAction(
     if (timeout <= 0) throw refusal('TIMEOUT');
     const deadlineAtMs = Date.now() + timeout;
     const lifecycle = request.method !== 'tools/call' ? null
-      : checkpoint ? admittedObservation(checkpoint.alias, undefined, undefined, undefined, undefined, checkpoint)
+      : review ? admittedObservation(review.alias, undefined, undefined, undefined, undefined, review)
       : checks ? admittedObservation(request.arguments.workspace, undefined, 'NATIVE_CHECKS_UNAVAILABLE', undefined, undefined, undefined, checks)
       : resultSource ? admittedObservation(request.arguments.workspace, undefined, undefined, undefined, resultSource)
       : isHistory(request) ? admittedObservation(request.arguments.workspace, {config,budget:request.arguments.maxResponseBytes})
@@ -758,6 +796,8 @@ async function invokeInstalledAction(
       let writingWork = false;
       let writingHints = false;
       let checkpointDrain: Promise<void> | undefined;
+      let diffDrain: Promise<void> | undefined;
+      let diffSequence = 0;
       let writingProcess = false;
       let hintSequence = 0;
       let resultSequence = 0;
@@ -846,7 +886,7 @@ async function invokeInstalledAction(
         chunks = [];
         if (!object(value) || value.version !== INSTALLED_ACTION_VERSION || value.requestId !== requestId) throw refusal();
         if (value.ok === false && Object.hasOwn(value, 'workScopeIntent')) {
-          if (checkpoint || writingWork || seenIntent || seenReady || sizeOfFrame > WORK_INTENT_LIMIT || Object.keys(value).length !== 4) {
+          if (review || writingWork || seenIntent || seenReady || sizeOfFrame > WORK_INTENT_LIMIT || Object.keys(value).length !== 4) {
             throw refusal('NATIVE_WORK_SETTLEMENT_UNAVAILABLE');
           }
           const intent = workIntent(request, principalFingerprint, value.workScopeIntent);
@@ -939,7 +979,7 @@ async function invokeInstalledAction(
                     searchDeadline.unref();
                   }
                   child.stdin.write(permit);
-                } else if (rosterSource || diagnostics || resultSource || checkpoint || checks) child.stdin.write(permit);
+                } else if (rosterSource || diagnostics || resultSource || review || checks) child.stdin.write(permit);
                 else child.stdin.end(permit);
                 const body = await result;
                 complete = body.ok === true && !effectSignal?.aborted;
@@ -955,6 +995,7 @@ async function invokeInstalledAction(
                 // a SQLite transaction through a subprocess effect.
                 await childClosed;
                 if (checkpointDrain) await checkpointDrain;
+                if (diffDrain) await diffDrain;
                 if (diagnostics) await diagnostics.drain();
                 if (checks) await checks.drain();
                 snapshot?.finish(complete, snapshotProgress);
@@ -1072,6 +1113,23 @@ async function invokeInstalledAction(
           snapshotProgress = value.snapshotProgress;
           return;
         }
+        if (Object.hasOwn(value, 'diffProbe')) {
+          if (!diff || !running || witnessed.receipt || diff.finished || Object.keys(value).length !== 4
+            || sizeOfFrame > 1024 * 1024 || value.sequence !== diffSequence + 1 || diffSequence >= 131_075) throw refusal();
+          const sequence = ++diffSequence;
+          writingHints = true;
+          diffDrain = (async () => {
+            checkOpen();
+            const diffFacts = await diff.observe(value.diffProbe,signal);
+            checkOpen();
+            const bytes = JSON.stringify({version:INSTALLED_ACTION_VERSION,requestId,sequence,diffFacts}) + '\n';
+            if (Buffer.byteLength(bytes) > 64 * 1024 * 1024) throw refusal('REVIEW_DIFF_UNAVAILABLE');
+            writingHints = false;
+            if (diff.finished) child.stdin.end(bytes);
+            else child.stdin.write(bytes);
+          })().catch(error => fail(error instanceof Error ? error : refusal('REVIEW_DIFF_UNAVAILABLE')));
+          return;
+        }
         if (Object.hasOwn(value, 'checkpointReview')) {
           if (!checkpoint || !running || witnessed.receipt || checkpointDrain || Object.keys(value).length !== 3
             || sizeOfFrame > WORK_INTENT_LIMIT) throw refusal();
@@ -1146,7 +1204,17 @@ async function invokeInstalledAction(
           && value.ok === true && object(value.value) && value.value.ok === true) {
           decodeSnapshotPrefixes(value.value);
         }
-        if (checkpoint && value.ok === true && object(value.value) && value.value.ok === true) {
+        if (diff && value.ok === true && object(value.value) && value.value.ok === true) {
+          if (!diff.finished || Object.keys(value.value).length !== 2 || typeof value.value.diffJson !== 'string') throw refusal();
+          const live: unknown = JSON.parse(value.value.diffJson);
+          if (!object(live) || typeof live.ok !== 'boolean' || live.workspace !== diff.alias
+            || live.reviewScope !== diff.scope || live.reviewedScope !== diff.scope
+            || live.sensitiveValuesReturned !== false || typeof live.diff !== 'string'
+            || !Array.isArray(live.reviewedFiles) || !Array.isArray(live.sensitiveReview)
+            || typeof live.reviewHash !== 'string' || !/^[a-f0-9]{64}$/.test(live.reviewHash)
+            || ['checkpointId','workspaceKey','principalFingerprint','root','diffFacts','diffProbe'].some(key => key in live)) throw refusal();
+          value.value = live;
+        } else if (checkpoint && value.ok === true && object(value.value) && value.value.ok === true) {
           if (!checkpoint.checkpointAtRisk || Object.keys(value.value).length !== 2
             || typeof value.value.checkpointJson !== 'string') throw refusal();
           const saved: unknown = JSON.parse(value.value.checkpointJson);

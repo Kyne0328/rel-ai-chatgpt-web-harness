@@ -139,6 +139,10 @@ pub struct InstalledPreparedScope {
 pub trait EffectChannel {
     fn started(&mut self) -> Result<(), &'static str>;
     #[cfg(target_os = "linux")]
+    fn diff_probe(&mut self, _probe: Value) -> ActionResult {
+        Err("REVIEW_DIFF_UNAVAILABLE")
+    }
+    #[cfg(target_os = "linux")]
     fn checkpoint_review(
         &mut self, _alias: &str, _root: &str, _work: Option<&str>, _scope: &str,
     ) -> Result<String, &'static str> {
@@ -199,6 +203,8 @@ struct HostChannel<'a, R, W> {
     work_result: bool,
     #[cfg(target_os = "linux")]
     checkpoint: bool,
+    #[cfg(target_os = "linux")]
+    diff: bool,
     output: &'a mut W,
     request_id: &'a str,
     search: bool,
@@ -242,6 +248,52 @@ impl<R: BufRead, W: Write> EffectChannel for HostChannel<'_, R, W> {
         }
         self.started = true;
         Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn diff_probe(&mut self, probe: Value) -> ActionResult {
+        use std::io::Read;
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Facts {
+            version: u8,
+            request_id: String,
+            sequence: usize,
+            diff_facts: Value,
+        }
+        const FAIL: &str = "REVIEW_DIFF_UNAVAILABLE";
+        // At most one observation per admitted entry, bounded separately by
+        // the private frame limit and the public presentation budget.
+        if !self.started || !self.diff || self.sequence >= 131_075 {
+            return Err(FAIL);
+        }
+        let last = probe.get("step").and_then(Value::as_str) == Some("summaries");
+        self.diff = !last;
+        self.sequence += 1;
+        let request = json!({"version":VERSION,"requestId":self.request_id,
+            "sequence":self.sequence,"diffProbe":probe});
+        if !crate::frames::write_stdio_reply(self.output, &request, true).map_err(|_| FAIL)? {
+            return Err(FAIL);
+        }
+        // A bounded observation may contain a 5 MiB diff plus JSON escapes,
+        // not an inbound public MCP frame. Never increase the public limit.
+        let cap = relai_review_replay::MAX_RECORD_BYTES;
+        let mut bytes = Vec::new();
+        Read::take(&mut *self.input, cap as u64 + 1)
+            .read_until(b'\n', &mut bytes)
+            .map_err(|_| FAIL)?;
+        if bytes.len() > cap
+            || bytes.pop() != Some(b'\n')
+            || bytes.contains(&b'\r')
+            || (last && !self.input.fill_buf().map_err(|_| FAIL)?.is_empty())
+        {
+            return Err(FAIL);
+        }
+        let facts = serde_json::from_slice::<Facts>(&bytes).map_err(|_| FAIL)?;
+        if facts.version != VERSION || facts.request_id != self.request_id || facts.sequence != self.sequence {
+            return Err(FAIL);
+        }
+        Ok(facts.diff_facts)
     }
 
     #[cfg(target_os = "linux")]
@@ -525,6 +577,10 @@ fn observed_read(
         } if arguments.get("action").and_then(Value::as_str) == Some("checkpoint") =>
             ("tools/call", "relai_changes:checkpoint"),
         InstalledRequest::Call {
+            tool: InstalledTool::Changes, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("diff") =>
+            ("tools/call", "relai_changes:diff"),
+        InstalledRequest::Call {
             tool: InstalledTool::Changes,
             ..
         } => ("tools/call", "relai_changes:replay"),
@@ -677,6 +733,10 @@ fn serve_frame(
         None
     };
     #[cfg(target_os = "linux")]
+    let diff = matches!(&frame.request, InstalledRequest::Call {
+        tool: InstalledTool::Changes, arguments, ..
+    } if arguments.get("action").and_then(Value::as_str) == Some("diff"));
+    #[cfg(target_os = "linux")]
     let checkpoint = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Changes, arguments, ..
     } if arguments.get("action").and_then(Value::as_str) == Some("checkpoint"));
@@ -770,6 +830,8 @@ fn serve_frame(
         work_result,
         #[cfg(target_os = "linux")]
         checkpoint,
+        #[cfg(target_os = "linux")]
+        diff,
         output,
         request_id: &frame.request_id,
         search,
@@ -1099,6 +1161,49 @@ mod tests {
             } else {
                 assert_eq!(rows[1]["errorCode"], "NATIVE_ACTION_UNAVAILABLE");
             }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn diff_observations_require_go_matching_channel_sequence_and_final_eof() {
+        let id = "208cb257-3619-40ef-8a33-506ffd421746";
+        let response = |seq| format!("{}\n",json!({"version":VERSION,"requestId":id,"sequence":seq,"diffFacts":[]}));
+        let good = format!("{}{}",response(1),response(2));
+        for (action, data, expected) in [
+            ("diff", good.clone(), true),
+            ("replay", good.clone(), false),
+            ("checkpoint", good.clone(), false),
+            ("diff", good.replace(id,"other"), false),
+            ("diff", format!("{}{}",response(1),response(1)), false),
+            ("diff", good.trim_end().to_owned(), false),
+            ("diff", format!("{good}{}",response(3)), false),
+        ] {
+            let mut frame=request();
+            frame["traceDispatch"]=json!(true);
+            frame["request"]=json!({"method":"tools/call","tool":"relai_changes",
+                "arguments":{"workspace":"p","action":action}});
+            let go=json!({"version":VERSION,"requestId":id,"runAdmitted":true});
+            let mut out=Vec::new();
+            serve_installed_action(&mut Cursor::new(format!("{frame}\n{go}\n{data}")),
+                &mut out,InstalledTransport::AuthenticatedHttp,|_,_,_|InstalledAction::Ready(InstalledPreparedAction{
+                    scope:InstalledPreparedScope{workspace_alias:"p".into(),work_id:None,
+                        work_phase:WorkPhase::Independent,clear_revision:None},
+                    execute:Box::new(|_,channel|{
+                        assert!(channel.diff_probe(json!({"step":"status"})).is_err());
+                        channel.started()?;
+                        channel.diff_probe(json!({"step":"status"}))?;
+                        channel.diff_probe(json!({"step":"summaries"}))?;
+                        assert!(channel.diff_probe(json!({"step":"summaries"})).is_err());
+                        Ok(json!({"ok":true}))
+                    }),
+                })).unwrap();
+            let frames=out.split(|b|*b==b'\n').filter(|line|!line.is_empty())
+                .map(|line|serde_json::from_slice::<Value>(line).unwrap()).collect::<Vec<_>>();
+            assert_eq!(frames.last().unwrap()["ok"],expected);
+            let receipts=frames.iter().filter_map(|f|f.get("dispatchReceipt")).collect::<Vec<_>>();
+            assert_eq!(receipts.len(),usize::from(expected));
+            if expected { assert_eq!(receipts[0]["routedBinding"],"relai_changes:diff"); }
         }
     }
 

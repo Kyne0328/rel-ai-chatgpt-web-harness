@@ -23,7 +23,7 @@ async function buildSensitiveReview(workspace, config, paths, ownership, staged,
   return entries;
 }
 
-async function buildEnvReview(workspace, config, relativePath, statusEntry, staged, unborn, context) {
+async function observeEnvVersions(workspace, config, relativePath, statusEntry, staged, unborn, context) {
   const before = unborn || statusEntry?.untracked || statusEntry?.code?.[0] === 'A'
     ? { availability: 'absent', text: '' }
     : await readGitVersion(workspace, config, relativePath, 'HEAD:', context);
@@ -31,6 +31,27 @@ async function buildEnvReview(workspace, config, relativePath, statusEntry, stag
     ? statusEntry?.code?.[0] === 'D' ? { availability: 'absent', text: '' }
       : await readGitVersion(workspace, config, relativePath, ':', context)
     : readWorkingTreeFile(workspace, relativePath);
+  return {before,after};
+}
+
+// A bounded, metadata-only view for the private installed Diff channel.
+// Even the comparison hashes stay in this observer. Rust owns the change
+// labels, count/availability handling and serialized public receipt.
+async function observeRedactedGitKeys(workspace,config,relativePath,ownership,staged,context) {
+  if (!isDotEnvPath(relativePath)) return null;
+  const statusEntry = ownership.entries.find(item => item.path === relativePath);
+  const {before,after} = await observeEnvVersions(workspace,config,relativePath,statusEntry,staged,ownership.unborn,context);
+  const availability = {before:before.availability,after:after.availability};
+  if (before.availability === 'unavailable' || after.availability === 'unavailable') return availability;
+  const old = envValueHashes(before.text);
+  const next = envValueHashes(after.text);
+  return {...availability,beforeKeys:[...old.keys()],
+    afterKeys:[...next].map(([key,digest]) => [key,old.has(key) && old.get(key) !== digest]),
+    malformedBefore:parseEnv(before.text).malformedLines,malformedAfter:parseEnv(after.text).malformedLines};
+}
+
+async function buildEnvReview(workspace, config, relativePath, statusEntry, staged, unborn, context) {
+  const {before,after} = await observeEnvVersions(workspace,config,relativePath,statusEntry,staged,unborn,context);
   if (before.availability === 'unavailable' || after.availability === 'unavailable') {
     return {
       path: relativePath, classification: 'environment', status: statusEntry?.code || 'modified',
@@ -110,4 +131,4 @@ function isDotEnvPath(relativePath) {
   return leaf === '.env' || leaf.startsWith('.env.') || leaf.startsWith('.env-');
 }
 
-export { buildSensitiveReview };
+export { buildSensitiveReview, observeRedactedGitKeys };

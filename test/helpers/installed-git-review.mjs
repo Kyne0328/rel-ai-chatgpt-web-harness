@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { waitForInstalledStage2Dispatch } from './http-test-server.mjs';
 
 const workspace = 'review-fixture';
 const fakeValue = 'synthetic-redaction-canary';
@@ -18,7 +19,7 @@ const gitOnly = (launches, start) => {
     `Git review should spawn only its existing Git observation process: ${JSON.stringify(actual)}`);
 };
 
-export async function installedGitReview({ rpc, repo, home, otherLaunches, nativeLaunches }) {
+export async function installedGitReview({ rpc, repo, home, otherLaunches, nativeLaunches, peer }) {
   assert.equal(path.basename(repo),workspace);
   assert.deepEqual(fs.readdirSync(repo),[]);
   const init = spawnSync('/usr/bin/git',['init','--initial-branch=main','--template='],{
@@ -36,9 +37,18 @@ export async function installedGitReview({ rpc, repo, home, otherLaunches, nativ
   const call = args => rpc(++serial,'tools/call',{name:'relai_changes',
     arguments:{action:'diff',workspace,scope:'workspace',...args}});
   const nativeBefore = nativeLaunches.length;
+  const dispatches = [];
   const good = async args => {
     const before = otherLaunches.length;
+    const start = peer?.stage2Frames.length, owner = peer?.launches.length;
     const response = await call(args);
+    if (peer) {
+      dispatches.push(...await waitForInstalledStage2Dispatch(peer.stage2Frames,start,{
+        transport:'stdio',label:'public untracked Diff',routedBinding:'relai_changes:diff',
+        correlations:peer.stage2Correlations
+      }));
+      assert.deepEqual(peer.launches.slice(owner),['canonical']);
+    }
     assert.equal(response.result?.isError,false,JSON.stringify(response.result?.structuredContent?.error ?? response.error ?? response));
     const body = response.result.structuredContent;
     assert.equal(body.ok,true); assert.equal(body.workspace,workspace);
@@ -78,13 +88,19 @@ export async function installedGitReview({ rpc, repo, home, otherLaunches, nativ
 
   for (const args of [{workspace:'not-a-configured-review-workspace'},{path:'../process-other/escape.txt'},{path:'.env'}]) {
     const start = otherLaunches.length;
+    const frames = peer?.stage2Frames.length, owner = peer?.launches.length;
     const denied = await call(args);
+    if (peer) {
+      assert.equal(peer.stage2Frames.length,frames);
+      assert.deepEqual(peer.launches.slice(owner),args.path ? ['canonical'] : []);
+    }
     assert(denied.error || denied.result?.isError === true,'a wrong workspace/path/secret scope was accepted');
     assert.equal(denied.result?.structuredContent?.diff,undefined);
     assert.doesNotMatch(JSON.stringify(denied),new RegExp(fakeValue));
     assert.deepEqual(otherLaunches.slice(start),[],'a denied path reached Git');
   }
-  assert.equal(nativeLaunches.length,nativeBefore,'WASM projection must not spawn a helper process');
+  assert.equal(nativeLaunches.length,nativeBefore+(peer ? 4 : 0),'unexpected Diff owner dispatch count');
   for (const [name,bytes] of tracks) assert.deepEqual(fs.readFileSync(path.join(repo,name)),bytes);
-  return { cases:5, textEmptyBinary:true, redactedValues:true, preDisplayHash:true, scopeDenied:true };
+  return { cases:5, textEmptyBinary:true, redactedValues:true, preDisplayHash:true, scopeDenied:true,
+    ...(peer && {dispatches}) };
 }
