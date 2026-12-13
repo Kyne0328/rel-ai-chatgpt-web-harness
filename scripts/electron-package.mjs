@@ -313,11 +313,17 @@ async function packageLinuxRelease(electronBuilder, builderArgs, spec) {
       '--target-dir', targetDirectory,
       '--', artifactOutput, version, ...(options.appImageOnly ? [] : ['--include-deb'])
     ]);
+    runExecutable('Rust Linux private artifact collection', 'cargo', [
+      '+1.95.0', 'run', '--release', '--locked', '--offline',
+      '--manifest-path', path.join(root, 'crates', 'relai-appimage-feed', 'Cargo.toml'),
+      '--target-dir', targetDirectory,
+      '--', '--linux-collect', path.resolve(stagingRoot), version, ...(options.appImageOnly ? [] : ['--include-deb'])
+    ]);
+    // Resolve and verify the exact collected bytes before cleanup or promotion.
     await verifyLinuxFeedConsumer({
-      directory: artifactOutput, resources, version, includeDeb: !options.appImageOnly,
+      directory: stagingRoot, resources, version, includeDeb: !options.appImageOnly,
       publish: electronManifest.build.publish[0]
     });
-    collectArtifactFiles(artifactOutput, stagingRoot, requiredArtifacts);
     removeDirectory(path.join(stagingRoot, '.artifact-targets'));
 
     const promoted = await promoteReleaseOutput({

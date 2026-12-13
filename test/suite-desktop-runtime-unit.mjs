@@ -1241,6 +1241,78 @@ async function case_electron_updater_config_unit() {
       assert.equal(fs.existsSync(marker), false);
       inspectClient(resources, 'AppImageUpdater');
       verifyAppImage();
+      if (process.platform === 'linux' && mode !== 'unpacked') {
+        // Inert Type 2 bytes with the same differential trailer shape as the
+        // archive builder. No image is executed or installer launched.
+        const { deflateRawSync } = await import('node:zlib');
+        const { releaseArtifactNames } = await import('../scripts/release-artifacts.mjs');
+        const { verifyLinuxFeedConsumer } = await import('../scripts/verify-updater-artifacts.mjs');
+        const executable = path.resolve(targetDirectory, 'release', 'relai-appimage-feed');
+        const staging = fs.realpathSync(path.dirname(appDirectory));
+        const output = path.join(staging, '.artifact-targets', 'linux-output');
+        const names = releaseArtifactNames(version);
+        const dual = mode === 'dual', flags = dual ? ['--include-deb'] : [];
+        const artifacts = [names.linuxAppImage, ...(dual ? [names.linuxDeb] : []), names.linuxMetadata];
+        const image = path.join(output, names.linuxAppImage);
+        const installed = path.join(staging, names.linuxAppImage);
+        const metadata = path.join(staging, names.linuxMetadata);
+        const body = Buffer.alloc(256);
+        body.write('\x7fELF\x02\x01\x01\x00AI\x02'); body.writeUInt16LE(62, 18);
+        const map = deflateRawSync(JSON.stringify({ version: '2', files: [
+          { name: 'file', offset: 0, sizes: [body.length], checksums: [Buffer.alloc(18).toString('base64')] }
+        ] }));
+        const trailer = Buffer.alloc(4);
+        trailer.writeUInt32BE(map.length);
+        fs.mkdirSync(output, { recursive: true });
+        fs.writeFileSync(image, Buffer.concat([body, map, trailer]));
+        fs.chmodSync(image, 0o751);
+        if (dual) fs.writeFileSync(path.join(output, names.linuxDeb), 'Inert stock DEB fixture');
+        fs.writeFileSync(path.join(output, 'builder-debug.yml'), 'not a release artifact');
+        execFileSync(executable, [output, version, ...flags], { stdio: 'pipe' });
+        const collect = (args = flags) => execFileSync(executable, ['--linux-collect', staging, version, ...args],
+          { encoding: 'utf8', stdio: 'pipe' });
+        const verify = () => verifyLinuxFeedConsumer({
+          directory: staging, resources, version, includeDeb: dual, publish: manifest.build.publish[0]
+        });
+        assert.throws(() => collect(['--other']), /unexpected Linux collection mode/);
+        if (!dual) assert.throws(() => collect(['--include-deb']), 'missing DEB must fail before any write');
+        fs.writeFileSync(metadata, 'occupied');
+        assert.throws(() => collect(), /occupied Linux staging output/);
+        assert.equal(fs.readFileSync(metadata, 'utf8'), 'occupied');
+        fs.unlinkSync(metadata);
+        const alias = path.join(output, 'alias');
+        fs.linkSync(image, alias);
+        assert.throws(() => collect(), /single-link Linux release artifact/);
+        fs.unlinkSync(alias);
+        fs.renameSync(image, alias);
+        fs.symlinkSync(alias, image);
+        assert.throws(() => collect());
+        fs.unlinkSync(image);
+        fs.renameSync(alias, image);
+        fs.renameSync(output, output + '.original');
+        fs.symlinkSync(output + '.original', output);
+        assert.throws(() => collect());
+        fs.unlinkSync(output);
+        fs.renameSync(output + '.original', output);
+        assert.equal(fs.existsSync(installed), false, 'preflight failures must preserve private input and output');
+        assert.match(collect(), /RELAI_LINUX_ARTIFACT_COLLECTION=rust/);
+        assert.equal(fs.statSync(installed).mode & 0o777, 0o751);
+        assert.equal(fs.existsSync(path.join(staging, names.linuxDeb)), dual);
+        assert.equal(fs.existsSync(path.join(staging, 'builder-debug.yml')), false);
+        for (const name of artifacts) {
+          const collected = path.join(staging, name);
+          assert.deepEqual(fs.readFileSync(collected), fs.readFileSync(path.join(output, name)));
+          assert.equal(fs.statSync(collected).nlink, 1);
+        }
+        await verify();
+        assert.throws(() => collect(), /occupied Linux staging output/);
+        const changed = fs.readFileSync(installed);
+        changed[80] ^= 1;
+        fs.writeFileSync(installed, changed);
+        await assert.rejects(verify, /Linux updater target or digest mismatch/);
+        assert.notDeepEqual(fs.readFileSync(image), changed);
+        console.log('Linux private collection verified: ' + mode + ', exact feed, modes, links, no-clobber and tamper.');
+      }
       if (mode === 'dual') {
         const verifyDeb = await stageLinuxUpdaterConfig({ ...options, deb: true });
         assert.equal(fs.readFileSync(yaml, 'utf8'), linuxBytes);

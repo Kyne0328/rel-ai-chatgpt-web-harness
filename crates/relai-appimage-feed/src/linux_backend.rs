@@ -23,7 +23,7 @@ type Stamp = (u64, u64, u64, i64, i64);
 
 // Resolve one component at a time relative to an open directory. A renamed
 // parent cannot redirect subsequent operations to a different directory.
-fn held(dir: &File) -> PathBuf {
+pub(super) fn held(dir: &File) -> PathBuf {
     PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()))
 }
 
@@ -34,7 +34,7 @@ fn pin(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
-fn directory(root: &Path, suffix: &[&str], create: bool) -> Result<File> {
+pub(super) fn directory(root: &Path, suffix: &[&str], create: bool) -> Result<File> {
     if !root.is_absolute() {
         return Err("expected an absolute Linux backend root".into());
     }
@@ -60,7 +60,7 @@ fn directory(root: &Path, suffix: &[&str], create: bool) -> Result<File> {
     Ok(dir)
 }
 
-fn same(left: &File, right: &File) -> io::Result<bool> {
+pub(super) fn same(left: &File, right: &File) -> io::Result<bool> {
     let (a, b) = (left.metadata()?, right.metadata()?);
     Ok((a.dev(), a.ino()) == (b.dev(), b.ino()))
 }
@@ -75,7 +75,7 @@ fn inventory(dir: &File, temporary: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-fn unchanged(file: &File, path: &Path, stamp: Stamp) -> Result<()> {
+pub(super) fn unchanged(file: &File, path: &Path, stamp: Stamp) -> Result<()> {
     if identity(file)? != stamp || identity(&open_input(path)?)? != stamp {
         return Err("Linux desktop backend changed".into());
     }
@@ -111,10 +111,10 @@ fn measure(mut file: &File, path: &Path, cargo: bool) -> Result<(Stamp, String)>
     Ok((stamp, format!("{:x}", hash.finalize())))
 }
 
-fn publish(dir: &File, name: &str, replace: bool) -> Result<()> {
+fn publish(dir: &File, name: &str, target: &str, replace: bool) -> Result<()> {
     let fd = dir.as_raw_fd();
     let from = CString::new(name)?;
-    let to = CString::new(EXE)?;
+    let to = CString::new(target)?;
     let flags = if replace { 0 } else { libc::RENAME_NOREPLACE };
     // SAFETY: both names are single NUL-terminated components and the same
     // directory descriptor remains open for the entire atomic rename.
@@ -122,6 +122,38 @@ fn publish(dir: &File, name: &str, replace: bool) -> Result<()> {
         return Err(io::Error::last_os_error().into());
     }
     Ok(())
+}
+
+// The backend and the Linux archive collector use the same descriptor-bound
+// publication. Only the already-checked backend may replace an existing file.
+pub(super) fn write_staged(
+    dir: &File,
+    target: &str,
+    replace: bool,
+    write: impl FnOnce(&mut File, &Path, &str) -> Result<()>,
+) -> Result<File> {
+    if Path::new(target).file_name() != Some(std::ffi::OsStr::new(target))
+        || (replace && target != EXE)
+    {
+        return Err("invalid Linux staging name".into());
+    }
+    let name = format!(".build-{}.tmp", std::process::id());
+    let tmp = held(dir).join(&name);
+    let mut staged = OpenOptions::new()
+        .create_new(true)
+        .read(true)
+        .write(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    let result =
+        write(&mut staged, &tmp, &name).and_then(|()| publish(dir, &name, target, replace));
+    if let Err(error) = result {
+        if same(&staged, &open_input(&tmp)?)? && staged.metadata()?.nlink() == 1 {
+            fs::remove_file(tmp)?;
+        }
+        return Err(error);
+    }
+    Ok(staged)
 }
 
 pub(super) fn stage(root: &Path, measured: &str) -> Result<Value> {
@@ -157,45 +189,28 @@ pub(super) fn stage(root: &Path, measured: &str) -> Result<Value> {
     };
     let published = match previous {
         Some((file, _, hash)) if hash == digest => file,
-        old => {
-            let name = format!(".build-{}.tmp", std::process::id());
-            let tmp = held(&dir).join(&name);
-            let mut staged = OpenOptions::new()
-                .create_new(true)
-                .read(true)
-                .write(true)
-                .mode(0o600)
-                .open(&tmp)?;
-            let result = (|| -> Result<()> {
-                let mut reader = &source;
-                reader.rewind()?;
-                if io::copy(&mut reader.take(MAX + 1), &mut staged)? != size {
-                    return Err("Linux backend changed during staging".into());
-                }
-                staged.set_permissions(Permissions::from_mode(0o755))?;
-                staged.sync_all()?;
-                let (stamp, hash) = measure(&staged, &tmp, false)?;
-                if hash != digest {
-                    return Err("Linux backend staging digest mismatch".into());
-                }
-                verify()?;
-                inventory(&dir, Some(&name))?;
-                unchanged(&staged, &tmp, stamp)?;
-                // A missing slot never permits replacement. For an occupied
-                // one recheck the original just before rename, not an inode CAS.
-                if let Some((file, stamp, _)) = &old {
-                    unchanged(file, &target, *stamp)?;
-                }
-                publish(&dir, &name, old.is_some())
-            })();
-            if let Err(error) = result {
-                if same(&staged, &open_input(&tmp)?)? && staged.metadata()?.nlink() == 1 {
-                    fs::remove_file(tmp)?;
-                }
-                return Err(error);
+        old => write_staged(&dir, EXE, old.is_some(), |staged, tmp, name| {
+            let mut reader = &source;
+            reader.rewind()?;
+            if io::copy(&mut reader.take(MAX + 1), staged)? != size {
+                return Err("Linux backend changed during staging".into());
             }
-            staged
-        }
+            staged.set_permissions(Permissions::from_mode(0o755))?;
+            staged.sync_all()?;
+            let (stamp, hash) = measure(staged, tmp, false)?;
+            if hash != digest {
+                return Err("Linux backend staging digest mismatch".into());
+            }
+            verify()?;
+            inventory(&dir, Some(name))?;
+            unchanged(staged, tmp, stamp)?;
+            // A missing slot never permits replacement. For an occupied
+            // one recheck the original just before rename, not an inode CAS.
+            if let Some((file, stamp, _)) = &old {
+                unchanged(file, &target, *stamp)?;
+            }
+            Ok(())
+        })?,
     };
     if !same(&published, &open_input(&target)?)?
         || measure(&published, &target, false)?.1 != digest
