@@ -1,0 +1,56 @@
+{
+  "binding": "relai_changes:checkpoint",
+  "candidateCommit": "88a8426130da18768ae251ad6854b08b63fe0adb",
+  "canonicalClosureSha256": "c4252dcd5b41fc242bc30dc1d22ebfee08916a566b72c1e0ee700c0c0b2a0853",
+  "evidenceVersion": 1,
+  "gate": "installed-deb-production-changes-checkpoint",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "d5d6ee88b18b0c9e538ff34687f7a327d4978877ce37235e2869aca4513c0247",
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49071042118/job/150944427875",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      64,
+      66
+    ],
+    "upgrade": [
+      64,
+      66
+    ]
+  },
+  "linkedVerificationSha256": "9955ca4e3212763291d91b90400c101920e70c2098c3c732ad2496d77aeb5023",
+  "linuxServiceSha256": "059e97a7b473553047badc8910907635407c53540305872ba7388054bf309a18",
+  "passed": true,
+  "preservedSharedOwner": "Rust selects the authorized review scope, issues the checkpoint ID and digest, stores the record and constructs the public receipt.",
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "8acf54264767e149644e609b9f65d0fee2b802e0a658a0ac07c270d42c3c43bf",
+    "routedBinding": "relai_changes:checkpoint",
+    "serviceSha256": "059e97a7b473553047badc8910907635407c53540305872ba7388054bf309a18",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "replacedWithImportFreeTripwires": [
+    "src/reviewCheckpointIssuer.js"
+  ],
+  "resourceRoot": "/usr/libexec/rel-ai-mcp-launcher/resources",
+  "role": "Linux x64 rel-ai-mcp-launcher DEB, normal --release recipe; authenticated app-owned streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "checkpoint": 67,
+    "shelfUnchanged": true,
+    "workUnchanged": 22
+  },
+  "selectedOwnerDeclaration": "src/mcp/installedReplayOwnership.js",
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "subsequentReplayProbes": [
+    60,
+    61
+  ],
+  "taskProbe": 66,
+  "unauthenticatedDenied": 68,
+  "workspaceProbe": 64
+}

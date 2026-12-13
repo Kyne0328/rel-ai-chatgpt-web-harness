@@ -4,6 +4,10 @@
       "installed-deb-fresh-task-changes-checkpoint-66",
       "installed-deb-upgrade-task-changes-checkpoint-66"
     ],
+    "relai_changes:diff": [
+      "installed-deb-fresh-explicit-tracked-diff-130",
+      "installed-deb-upgrade-explicit-tracked-diff-130"
+    ],
     "relai_changes:replay": [
       "installed-deb-fresh-explicit-changes-replay-60",
       "installed-deb-upgrade-explicit-changes-replay-60"
@@ -54,7 +58,6 @@
     ]
   },
   "boundedPriorOnlyWitnesses": [
-    "relai_changes:diff",
     "relai_changes:restore",
     "relai_edit:default",
     "relai_inspect:architecture",
@@ -77,13 +80,13 @@
     "relai_work:plan",
     "relai_work:status"
   ],
-  "candidateCommit": "571dbfbe0b85b7827ca038e171ed99ef7fef53d2",
+  "candidateCommit": "88a8426130da18768ae251ad6854b08b63fe0adb",
   "evidenceVersion": 1,
-  "linuxServiceSha256": "069bb186eeccceedddb895491f000cb68ca3ab995e448ab9c4d3049f18c00f9c",
+  "linuxServiceSha256": "059e97a7b473553047badc8910907635407c53540305872ba7388054bf309a18",
   "sourceArtifactsSha256": {
-    "boundedLedger": "8b6a3c186c4ab7a1e3a4ac63bb982000cb0cb15052d992d42f86a88b71cf4772",
-    "linkedVerification": "570515a00b638da7570cd8e57bda6eb27a86f1e341304a18abc39ad403fb5e57"
+    "boundedLedger": "71ab9831b3fb08eba5e9179aee7e4755bbcd46979b892ddb8304b4c013c9062e",
+    "linkedVerification": "9955ca4e3212763291d91b90400c101920e70c2098c3c732ad2496d77aeb5023"
   },
   "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
-  "verifiedGateCount": 26
+  "verifiedGateCount": 28
 }

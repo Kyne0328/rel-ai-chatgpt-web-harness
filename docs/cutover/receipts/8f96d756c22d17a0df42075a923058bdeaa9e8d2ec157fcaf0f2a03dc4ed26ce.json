@@ -1,0 +1,47 @@
+{
+  "binding": "relai_process:list",
+  "candidateCommit": "88a8426130da18768ae251ad6854b08b63fe0adb",
+  "canonicalClosureSha256": "c4252dcd5b41fc242bc30dc1d22ebfee08916a566b72c1e0ee700c0c0b2a0853",
+  "evidenceVersion": 1,
+  "gate": "installed-deb-production-process-list",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "d5d6ee88b18b0c9e538ff34687f7a327d4978877ce37235e2869aca4513c0247",
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49071042118/job/150944427875",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      70,
+      71
+    ],
+    "upgrade": [
+      70,
+      71
+    ]
+  },
+  "linkedVerificationSha256": "9955ca4e3212763291d91b90400c101920e70c2098c3c732ad2496d77aeb5023",
+  "linuxServiceSha256": "059e97a7b473553047badc8910907635407c53540305872ba7388054bf309a18",
+  "passed": true,
+  "preservedSharedOwner": "Node Process Manager supplies the authenticated observed roster; Rust owns List projection and selection.",
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "8acf54264767e149644e609b9f65d0fee2b802e0a658a0ac07c270d42c3c43bf",
+    "routedBinding": "relai_process:list",
+    "serviceSha256": "059e97a7b473553047badc8910907635407c53540305872ba7388054bf309a18",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "replacedWithImportFreeTripwires": [
+    "src/bridge/legacyProcessList.js"
+  ],
+  "resourceRoot": "/usr/libexec/rel-ai-mcp-launcher/resources",
+  "role": "Linux x64 rel-ai-mcp-launcher DEB, normal --release recipe; authenticated app-owned streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "processList": 72,
+    "workUnchanged": 22
+  },
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376"
+}
