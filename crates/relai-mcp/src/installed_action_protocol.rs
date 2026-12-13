@@ -44,6 +44,8 @@ pub enum InstalledTool {
     Changes,
     #[serde(rename = "relai_exec")]
     Exec,
+    #[serde(rename = "relai_inspect")]
+    Inspect,
     #[serde(rename = "relai_validate")]
     Validate,
     #[serde(rename = "relai_process")]
@@ -157,6 +159,10 @@ pub trait EffectChannel {
         Err("PROCESS_LIST_UNAVAILABLE")
     }
     #[cfg(target_os = "linux")]
+    fn inspect_readiness(&mut self, _alias: &str) -> ActionResult {
+        Err("NATIVE_INSPECT_READINESS_UNAVAILABLE")
+    }
+    #[cfg(target_os = "linux")]
     fn http_probe(&mut self, _alias: &str, _prefix: &[u16], _timeout_ms: u32) -> ActionResult {
         Err("NATIVE_HTTP_PROBE_UNAVAILABLE")
     }
@@ -209,6 +215,8 @@ struct HostChannel<'a, R, W> {
     process_observation: Option<ProcessObservation>,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     diagnostics: bool,
+    #[cfg(target_os = "linux")]
+    inspect_readiness: bool,
     #[cfg(target_os = "linux")]
     http_probe: bool,
     #[cfg(target_os = "linux")]
@@ -412,6 +420,14 @@ impl<R: BufRead, W: Write> EffectChannel for HostChannel<'_, R, W> {
         }
         let observation = self.process_observation.take().ok_or("PROCESS_LIST_UNAVAILABLE")?;
         crate::process_list::read_roster(self.input, self.request_id, matches!(observation, ProcessObservation::Read))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn inspect_readiness(&mut self, alias: &str) -> ActionResult {
+        if !self.started || !std::mem::take(&mut self.inspect_readiness) {
+            return Err("NATIVE_INSPECT_READINESS_UNAVAILABLE");
+        }
+        inspect_readiness::run(self.input, self.output, self.request_id, alias)
     }
 
     #[cfg(target_os = "linux")]
@@ -716,6 +732,10 @@ fn observed_read(
         } if arguments.get("action").and_then(Value::as_str) == Some("diagnostics") =>
             ("tools/call", "relai_validate:diagnostics"),
         InstalledRequest::Call {
+            tool: InstalledTool::Inspect, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("diagnostics") =>
+            ("tools/call", "relai_inspect:diagnostics"),
+        InstalledRequest::Call {
             tool: InstalledTool::Validate, arguments, ..
         } if arguments.get("action").and_then(Value::as_str) == Some("http") =>
             ("tools/call", "relai_validate:http"),
@@ -813,6 +833,8 @@ pub fn serve_installed_action(
 #[cfg(target_os = "linux")]
 mod diagnostics;
 #[cfg(target_os = "linux")]
+mod inspect_readiness;
+#[cfg(target_os = "linux")]
 mod http_probe;
 #[cfg(target_os = "linux")]
 mod checks;
@@ -877,6 +899,10 @@ fn serve_frame(
     let search = matches!(&frame.request,
         InstalledRequest::Call { tool: InstalledTool::Search, arguments, .. }
             if is_text_action(arguments));
+    #[cfg(target_os = "linux")]
+    let inspect_readiness = matches!(&frame.request, InstalledRequest::Call {
+        tool: InstalledTool::Inspect, arguments, ..
+    } if arguments.get("action").and_then(Value::as_str) == Some("diagnostics"));
     #[cfg(target_os = "linux")]
     let http_probe = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Validate, arguments, ..
@@ -963,6 +989,8 @@ fn serve_frame(
         input,
         process_observation,
         diagnostics,
+        #[cfg(target_os = "linux")]
+        inspect_readiness,
         #[cfg(target_os = "linux")]
         http_probe,
         #[cfg(target_os = "linux")]

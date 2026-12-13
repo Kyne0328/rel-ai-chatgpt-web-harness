@@ -12,7 +12,7 @@ import { pathToFileURL } from 'node:url';
 import { checkInstalledStdioReplay, verifyPublicReviewReplay } from './helpers/installed-review-replay.mjs';
 import { checkInstalledSnapshot, checkHttpSnapshot } from './helpers/installed-snapshot.mjs';
 import { installedConfiguredHttp } from './helpers/installed-http-health-probe.mjs';
-import { checkHttpChecks } from './helpers/installed-checks.mjs';
+import { checkHttpChecks, installedInspectReadiness } from './helpers/installed-checks.mjs';
 import { checkHttpDiagnostics } from './helpers/installed-diagnostics.mjs';
 import { checkHttpProcessList, checkInstalledProcessRead, seedInstalledProcessList } from './helpers/installed-process-list.mjs';
 import { checkInstalledConfiguredSourceRead, checkInstalledStdioTextSearch,
@@ -244,6 +244,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
           assert.equal(reply.response.status,200);
           return reply.body.result;
         }}) : {};
+    let verifyInspectLoss, inspectReadiness;
     const snapshot = await checkHttpSnapshot({session,call,workspace,work_id,canonical,peer,
       checkHistoryUnavailable:async () => {
         await goalProof.checkWithheld();
@@ -267,12 +268,19 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
         if (verifyDiagnosticLoss) await verifyDiagnosticLoss();
         if (verifyChecksLoss) await verifyChecksLoss();
         if (verifyHttpLoss) await verifyHttpLoss();
+        if (verifyInspectLoss) await verifyInspectLoss();
       },beforeWithdrawal:async () => {
         const request = async (name,args) => {
           const reply = await session.request('tools/call',{name,arguments:args});
           assert.equal(reply.response.status,200);
           return reply.body.result;
         };
+        if (stage2Artifact) {
+          ({verifyLoss:verifyInspectLoss,...inspectReadiness} = await installedInspectReadiness({
+            project:projectDir,workspace,work_id,transport:'streamable-http',peer,
+            invoke:({name,arguments:args}) => request(name,args)
+          }));
+        }
         const proof = await verifyPublicReviewReplay({workspace,project:projectDir,state:stateDir,
           work_id,peer,request,transport:'streamable-http',statusSelected});
         reviewReplay = proof.receipt;
@@ -286,6 +294,8 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
     assert.equal(reviewReplay.tidyPlan.dispatches.length,2);
     assert.equal(reviewReplay.tidyPlan.canonicalWithheld,true);
     if (stage2Artifact) {
+      Object.assign(inspectReadiness,{canonicalUnavailable:true,serviceSha256:stage2Artifact.serviceSha256,
+        releaseArtifactSha256:stage2Artifact.archiveSha256});
       Object.assign(httpHealthProbe,{canonicalUnavailable:true,serviceSha256:stage2Artifact.serviceSha256,
         releaseArtifactSha256:stage2Artifact.archiveSha256});
       Object.assign(checks,{canonicalUnavailable:true,serviceSha256:stage2Artifact.serviceSha256,
@@ -308,7 +318,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
       goalStatus:goalProof.receipt,
       workHistory:{dispatches:historyDispatches,canonicalWithheld:true,persistedAfterRestart:true},
       workStatus:{dispatches:statusDispatches,canonicalWithheld:true,persistedAfterRestart:true},
-      canonicalSha256:canonicalSha, snapshot, processList, processRead, reviewReplay, ...(stage2Artifact ? {diagnostics,checks,httpHealthProbe} : {}), journalRetained:true, sameOwnerAfterRestart:true,
+      canonicalSha256:canonicalSha, snapshot, processList, processRead, reviewReplay, ...(stage2Artifact ? {diagnostics,checks,httpHealthProbe,inspectReadiness} : {}), journalRetained:true, sameOwnerAfterRestart:true,
       publicFirstBindAndInlineProgress:true, persistedPlanAfterRestart:true,
       productionRustReadVerified:Boolean(stage2Artifact)};
   } finally {
@@ -489,6 +499,17 @@ try {
       "export { relaiVerify } from '../mcp/installedChecks.js';\nexport { hasRequestedChecks } from './validationChecks.js';\n");
     assert.equal(fs.readFileSync(path.join(packageRoot,'src/bridge/httpProbe.js'),'utf8'),
       "export { relaiHttpProbe } from '../mcp/installedHttpProbe.js';\n");
+    assert.equal(fs.readFileSync(path.join(packageRoot,'src/repository/intelligence/publicReadiness.js'),'utf8'),
+      "export { inspectReadiness } from '../../mcp/installedInspectReadiness.js';\n");
+    for (const proof of [receipt.inspectReadiness,receipt.canonicalProfilePrerequisite.inspectReadiness]) {
+      assert.equal(proof.dispatches.length,1);
+      assert.equal(proof.workAfterRestart,proof !== receipt.inspectReadiness);
+      assert.equal(proof.orderedReadiness,true);
+      assert.equal(proof.diagnosticsExecuted,false);
+      assert.equal(proof.canonicalUnavailable,true);
+      assert.equal(proof.serviceSha256,canonicalSha);
+      assert.equal(proof.releaseArtifactSha256,archiveSha);
+    }
     for (const proof of [receipt.httpHealthProbe,receipt.canonicalProfilePrerequisite.httpHealthProbe]) {
       assert.equal(proof.dispatches.length,proof === receipt.httpHealthProbe ? 6 : 7);
       assert.equal(proof.workAfterRestart,proof !== receipt.httpHealthProbe);

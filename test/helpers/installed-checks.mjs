@@ -10,21 +10,22 @@ import { waitForInstalledStage2Dispatch } from './http-test-server.mjs';
 const check = "/usr/bin/sleep 0.25 && printf '%s\\n' 'InstalledChecksFixture'";
 const workspace = 'diagnostics-fixture';
 const checksArgs = {action:'checks',check,fullOutput:true,timeoutMs:11000};
-// The original operation can finish during the grace period or be retained.
-// Always bound its one Checks dispatch before requesting any separate result.
+// Bind the original dispatch before requesting any separate retained result.
 async function witnessed(peer,transport,invoke,params,receipt,alias = workspace) {
+  const inspect = params.name === 'relai_inspect';
+  if (inspect) assert.equal(params.arguments.action,'diagnostics');
+  const label = inspect ? 'Inspect diagnostics' : 'Checks';
   const {stage2Frames,stage2Correlations:correlations} = peer;
   const owners = before => peer.launches.slice(before).filter(owner => owner !== 'git-observation');
   const frames = stage2Frames.length, before = peer.launches.length;
   const reply = await invoke(params);
-  assert.equal(reply?.isError,false,reply?.structuredContent?.error || 'Checks-bearing operation failed');
+  assert.equal(reply?.isError,false,reply?.structuredContent?.error || label + ' operation failed');
   const value = reply.structuredContent;
   receipt.dispatches.push(...await waitForInstalledStage2Dispatch(stage2Frames,frames,{
-    transport,label:'public Checks',routedBinding:'relai_validate:checks',correlations
+    transport,label:'public ' + label,routedBinding:inspect ? 'relai_inspect:diagnostics' : 'relai_validate:checks',correlations
   }));
-  // Only the coordinator and the one approved unit may run. Git fingerprint
-  // observations cannot satisfy either of these executable identity checks.
-  assert.deepEqual(owners(before),['canonical','canonical']);
+  // Inspect has no check unit. Git observations satisfy neither owner.
+  assert.deepEqual(owners(before),inspect ? ['canonical'] : ['canonical','canonical']);
   if (value.status !== 'running') return value;
 
   // Work.status omits retained bodies. Retrieve this operationId exactly once
@@ -36,15 +37,47 @@ async function witnessed(peer,transport,invoke,params,receipt,alias = workspace)
     action:'result',workspace:alias,operationId,waitMs:5000,maxResponseBytes:524288,
     ...(workId ? {work_id:workId} : {})
   }});
-  assert.equal(result?.isError,false,result?.structuredContent?.error || 'Retained Checks result unavailable');
+  assert.equal(result?.isError,false,result?.structuredContent?.error || 'Retained ' + label + ' result unavailable');
   receipt.resultDispatches.push(...await waitForInstalledStage2Dispatch(stage2Frames,resultStart,{
-    transport,label:'retained Checks result',routedBinding:'relai_work:result',correlations
+    transport,label:'retained ' + label + ' result',routedBinding:'relai_work:result',correlations
   }));
   assert.deepEqual(owners(resultBefore),['canonical']);
   const row = result.structuredContent.backgroundOperation;
   assert.deepEqual([row?.workspace,row?.tool,row?.operationId,row?.work_id],[alias,params.name,operationId,workId]);
   assert.deepEqual([row.status,row.resultAvailable,row.result?.ok],['completed',true,true]);
   return row.result;
+}
+
+// Only targets, no recipes. Never rerun a producer to test loss: refresh
+// makes the withheld request a distinct, previously unused valid signature.
+export async function installedInspectReadiness({project,workspace:alias,work_id,transport,peer,invoke}) {
+  const file = path.join(project,'Makefile'), targets = 'Doctor:\nbuild:\nlint:\n';
+  const args = {action:'diagnostics',maxFiles:1,...(work_id ? {work_id} : {workspace:alias})};
+  const receipt = {dispatches:[],resultDispatches:[]};
+  fs.writeFileSync(file,targets,{flag:'wx',mode:0o600});
+  try {
+    const body = await witnessed(peer,transport,invoke,{name:'relai_inspect',arguments:args},receipt,alias);
+    assert.deepEqual([body.workspace,body.ok,body.action,body.diagnosticsExecuted],[alias,true,'diagnostics',false]);
+    assert(Number.isSafeInteger(body.index?.generation) && body.index.generation > 0);
+    assert.deepEqual(body.diagnosticCommands,[{key:'make:Doctor',command:'make Doctor'},{key:'make:lint',command:'make lint'}]);
+    assert(!Object.hasOwn(body,'facts') && !Object.hasOwn(body,'diagnostics'));
+    if (transport === 'stdio') {
+      assert.deepEqual(body.validationCommands,{quick:[],standard:[],release:[]});
+      assert.deepEqual(body.languageServers,[]);
+      assert.equal(body.intelligence.fallbackUsed,false);
+    }
+    assert.equal(fs.readFileSync(file,'utf8'),targets);
+  } finally { fs.unlinkSync(file); }
+  return {...receipt,workAfterRestart:Boolean(work_id),orderedReadiness:true,diagnosticsExecuted:false,verifyLoss:async () => {
+    const before = [peer.launches.length,peer.stage2Frames.length];
+    const reply = await invoke({name:'relai_inspect',arguments:{...args,refresh:true}});
+    assert.equal(reply?.isError,true);
+    assert.equal(reply.structuredContent?.errorCode,'NATIVE_ACTION_UNAVAILABLE');
+    for (const key of ['diagnosticCommands','diagnostics','diagnosticsExecuted','validationCommands',
+      'languages','languageServers','facts','index']) assert(!Object.hasOwn(reply.structuredContent,key));
+    assert(!JSON.stringify(reply).includes('make:Doctor'));
+    assert.deepEqual([peer.launches.length,peer.stage2Frames.length],before);
+  }};
 }
 
 function passed(body,alias) {

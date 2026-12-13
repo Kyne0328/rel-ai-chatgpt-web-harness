@@ -266,7 +266,7 @@ def withheld_deb_owner(node_pid, owner):
 
 
 def require_withheld_reply(reply, kind):
-    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "tidy-plan", "process-list", "process-read", "history", "diagnostics", "goal-status", "result", "checks", "status", "http", "plan"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "tidy-plan", "process-list", "process-read", "history", "diagnostics", "goal-status", "result", "checks", "status", "http", "plan", "inspect"), "Unknown withheld proof shape.")
     if kind == "resource":
         require("result" not in reply and reply.get("error", {}).get("message") == NATIVE_UNAVAILABLE,
                 "Withheld artifact redemption did not fail at the canonical owner.")
@@ -280,6 +280,11 @@ def require_withheld_reply(reply, kind):
         require(not any(key in value for key in ("stdout", "stderr", "metadataRevision", "stdoutBytes", "stderrBytes"))
                 and "managed-log-tail" not in json.dumps(reply),
                 "Withheld Process Read returned manager data.")
+    if kind == "inspect":
+        require(not any(key in value for key in ("diagnosticCommands", "diagnostics", "diagnosticsExecuted",
+                                                  "validationCommands", "languageServers", "languages", "facts", "index"))
+                and "make:Doctor" not in json.dumps(reply),
+                "Withheld Inspect returned readiness or graph data.")
     if kind == "http":
         require(not any(key in value for key in ("responseBytes", "reachable", "statusCode", "title", "finalUrl")),
                 "Withheld configured HTTP validation returned a response.")
@@ -426,15 +431,16 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_VALIDATE_HTTP_DISPATCH=": ("relai_validate:http", 2),
     b"RELAI_DEB_CHECKS_DISPATCH=": ("relai_validate:checks", 2),
     b"RELAI_DEB_DIAGNOSTICS_DISPATCH=": ("relai_validate:diagnostics", 2),
-    b"RELAI_DEB_RESULT_DISPATCH=": ("relai_work:result", 2),
-    b"RELAI_DEB_STATUS_DISPATCH=": ("relai_work:status", 14),
+    b"RELAI_DEB_RESULT_DISPATCH=": ("relai_work:result", 3),
+    b"RELAI_DEB_STATUS_DISPATCH=": ("relai_work:status", 15),
     b"RELAI_DEB_GOAL_STATUS_DISPATCH=": ("relai_work:goal_status", 2),
     b"RELAI_DEB_TIDY_PLAN_DISPATCH=": ("relai_changes:tidy_plan", 2),
     b"RELAI_DEB_PLAN_DISPATCH=": ("relai_work:plan", 2),
+    b"RELAI_DEB_INSPECT_DIAGNOSTICS_DISPATCH=": ("relai_inspect:diagnostics", 1),
 }
 # Register every additional successful request at its fixed position. A
 # missing action, extra dispatch or reused process must fail the entire proof.
-STATUS_OBSERVATIONS = (17, 31, 33, 43, 65, 83, 92, 100, 103, 122, 140, 141, 142, 152)
+STATUS_OBSERVATIONS = (17, 31, 33, 43, 65, 83, 92, 100, 103, 122, 140, 141, 142, 152, 181)
 ADDITIONAL_ACTION_PROBES = {
     **dict.fromkeys(STATUS_OBSERVATIONS, "relai_work:status"),
     26: "relai_exec:default",
@@ -474,6 +480,8 @@ ADDITIONAL_ACTION_PROBES = {
     121: "relai_validate:checks",
     150: "relai_validate:http",
     151: "relai_validate:http",
+    180: "relai_inspect:diagnostics",
+    182: "relai_work:result",
 }
 READ_TRACE = re.compile(
     rb"([1-9][0-9]{0,9}) (tools/call|resources/read) "
@@ -529,10 +537,11 @@ def verify_read_dispatches(observations, frames, *, withheld):
                 or (74 <= number < 80 and binding == "relai_process:read")
                 or (number in (80, 81, 82) and binding == "relai_work:history")
                 or (number in (90, 91) and binding == "relai_validate:diagnostics")
-                or (number in (101, 102) and binding == "relai_work:result")
+                or (number in (101, 102, 182) and binding == "relai_work:result")
                 or (110 <= number < 120 and binding == "relai_work:goal_status")
                 or (number in (120, 121) and binding == "relai_validate:checks")
                 or (number in (150, 151) and binding == "relai_validate:http")
+                or (number == 180 and binding == "relai_inspect:diagnostics")
                 for number, binding in actions.items()), "Invalid installed action probe assignments.")
     # The two real issuances precede rollback/owner-loss and immutable Replay.
     # Public Status supplies #100's producer, checks owner loss and its
@@ -588,10 +597,11 @@ def report_installed_read(observations, receipt, owner, archive, lifecycle):
 SUPERVISOR_RECEIPT_LIMIT = 4096
 
 
-# Both ends run this same private verifier. Compact only the repeated
-# binding, never the PID, method, full correlation, frame count or order.
+# Both ends run this same private verifier. Encode only the fixed method
+# and binding names; preserve the PID, full correlation, frame count and order.
 # This is a pipe encoding, not a new source of dispatch authority.
 SUPERVISOR_BINDINGS = tuple(binding for binding, _ in TRACE_BINDINGS.values())
+SUPERVISOR_METHODS = ("tools/call", "resources/read")
 
 
 def supervisor_binding_codec(receipt, *, decoding):
@@ -604,16 +614,22 @@ def supervisor_binding_codec(receipt, *, decoding):
     mapped = []
     for row in frames:
         require(isinstance(row, list) and len(row) == 4, "Malformed installed dispatch frame.")
-        key = row[3]
+        pid, method, correlation, key = row
         if decoding:
+            require(type(method) is int and 0 <= method < len(SUPERVISOR_METHODS),
+                    "Unknown installed dispatch method ordinal.")
             require(type(key) is int and 0 <= key < len(SUPERVISOR_BINDINGS),
                     "Unknown installed dispatch ordinal.")
+            method = SUPERVISOR_METHODS[method]
             binding = SUPERVISOR_BINDINGS[key]
         else:
+            require(isinstance(method, str) and method in SUPERVISOR_METHODS,
+                    "Unknown installed dispatch method.")
             require(isinstance(key, str) and key in SUPERVISOR_BINDINGS,
                     "Unknown installed dispatch binding.")
+            method = SUPERVISOR_METHODS.index(method)
             binding = SUPERVISOR_BINDINGS.index(key)
-        mapped.append([*row[:3], binding])
+        mapped.append([pid, method, correlation, binding])
     return {**receipt, "read_frames": mapped}
 
 
@@ -848,7 +864,7 @@ def selected_deb_read_owner(home, archive_extract):
     return pin, sha256
 
 
-def observe_owned_read_child(node_pid, pin, sha256, observed, *, exec_owner=False, diagnostic_units=None):
+def observe_owned_read_child(node_pid, pin, sha256, observed, *, exec_owner=False, diagnostic_units=None, owner_fds=None):
     expected = [b"--installed-mcp-action", b"authenticated-http"]
     if exec_owner:
         expected.append(b"--exec-stdio")
@@ -880,8 +896,31 @@ def observe_owned_read_child(node_pid, pin, sha256, observed, *, exec_owner=Fals
                          and args[1:] == expected_argv
                          and hashlib.file_digest(executable, "sha256").hexdigest() == sha256)
                 target[(child_pid, started)] = exact
+                if owner_fds is not None and target is observed and exact:
+                    owner_fds[(child_pid, started)] = args[0]
         except (FileNotFoundError, ProcessLookupError):
             continue  # Never infer a completed spawn from a vanished PID.
+
+
+def wait_inspect_release(node_pid, identity, pin, key, owner_fd, deadline):
+    # Only after a real, exactly pinned child was observed. The host releases
+    # its launch FD after child close and dispatch forwarding, not at grace.
+    require(re.fullmatch(rb"/proc/" + str(node_pid).encode() + rb"/fd/[0-9]+", owner_fd),
+            "Inspect's observed launch descriptor was not owned by the service.")
+    pid, started = key
+    while time.monotonic() < deadline:
+        require(process_identity(node_pid) == identity, "Inspect's service changed during drain.")
+        try:
+            require(process_identity(pid) == (node_pid, started), "Inspect child identity changed during drain.")
+        except (FileNotFoundError, ProcessLookupError):
+            try:
+                info = os.stat(owner_fd)
+            except (FileNotFoundError, ProcessLookupError):
+                return
+            if (info.st_dev, info.st_ino) != (pin.st_dev, pin.st_ino):
+                return  # The exact descriptor slot now carries a different file.
+        time.sleep(0.0005)
+    raise RuntimeError("The observed Inspect child and its host descriptor did not drain.")
 
 
 def observed_search_ceiling(node_pid, observed):
@@ -1398,6 +1437,8 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
         payload = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": {**params, "_meta": meta}}
         require(process_identity(node_pid) == identity, "The desktop-owned service changed before the request.")
         observed = {}
+        owner_fds = {} if request_id == 180 and canonical else None
+        deadline = time.monotonic() + 5 if owner_fds is not None else None
         diagnostic_units = {} if validation_uses_check_unit(params) else None
         needs_ceiling = request_id in (51, 53)  # real single and batched non-Git regex effects
         budget_seen = False
@@ -1408,7 +1449,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
                 while not pending.done():
                     observe_owned_read_child(node_pid, pin, sha256, observed,
                                              exec_owner=params.get("name") == "relai_exec",
-                                             diagnostic_units=diagnostic_units)
+                                             diagnostic_units=diagnostic_units, owner_fds=owner_fds)
                     if needs_ceiling and not budget_seen:
                         budget_seen = observed_search_ceiling(node_pid, observed)
                     time.sleep(0.0005)
@@ -1446,7 +1487,11 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
         require(isinstance(result, dict) and not result.get("isError"),
                 f"The selected installed {label} request {request_id} did not complete under normal profile rules.")
         if canonical:
-            observations.append((request_id, method, next(iter(observed))[0]))
+            key = next(iter(observed))
+            if owner_fds is not None and result.get("structuredContent", {}).get("status") == "running":
+                require(key in owner_fds, "The observed Inspect descriptor was missing.")
+                wait_inspect_release(node_pid, identity, pin, key, owner_fds[key], deadline)
+            observations.append((request_id, method, key[0]))
         return result
 
     def tool(name, arguments):
@@ -1534,6 +1579,10 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
     immutable = review_inventory(bucket)
     projectless_goal = stopped_deb_goal(call, "goal")
     call(118, "tools/call", projectless_goal[0], admitted=False)
+    inspect_args = {"action": "diagnostics", "maxFiles": 1}
+    # The withheld request must not reuse any previously completed signature.
+    denied_inspect = tool("relai_inspect", {**inspect_args, "refresh": True})
+    call(188, "tools/call", denied_inspect, admitted=False)
     # Both the replacement and identical retry run on the same original Work.
     # Its already scheduled Status pair checks durable state across owner loss.
     plan_step = {"id": "read", "title": "Read the exact fixture", "status": "in_progress",
@@ -1580,6 +1629,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
             call(99, "tools/call", tool("relai_validate", diagnostic_args), refusal="diagnostics")
             call(129, "tools/call", tool("relai_validate", checks_args), refusal="checks")
             call(159, "tools/call", tool("relai_validate", probe_args), refusal="http")
+            call(189, "tools/call", denied_inspect, refusal="inspect")
             call(109, "tools/call", result_args, refusal="result")
             call(119, "tools/call", projectless_goal[0], refusal="goal-status")
             require(digest(search_file) == search_sha, "Withheld canonical owner changed the Search fixture.")
@@ -1742,6 +1792,52 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
             "Configured HTTP validation changed the bound Work scope or plan.")
     if WITHHELD_OBSERVER_ORIGIN is not None:
         print("RELAI_INSTALLED_DEB_VALIDATE_HTTP_OWNER_LOSS=same-app authenticated denied restored", flush=True)
+    makefile = project / "Makefile"
+    targets = b"Doctor:\nbuild:\nlint:\n"
+    with makefile.open("xb") as stream:
+        stream.write(targets)
+    # A single producer may finish during grace or return its running handle.
+    # Status and Result always witness the same operation, never a replay.
+    observed = call(180, "tools/call", {"name": "relai_inspect", "arguments": {
+        **inspect_args, "work_id": fresh,
+    }}, canonical=True)["structuredContent"]
+    inventory = call(181, "tools/call", tool("relai_work", {
+        **status_args["arguments"], "operationLimit": 50,
+    }), canonical=True)
+    require(compact_work_proof(inventory, fresh) == (fresh, after_status, after_plan),
+            "Inspect changed the bound Work scope or plan.")
+    page = inventory["structuredContent"]
+    rows = [row for row in page.get("backgroundOperations", []) if row.get("tool") == "relai_inspect"]
+    require(not page.get("operationsHasMore") and len(rows) == 1 and rows[0].get("work_id") == fresh
+            and rows[0].get("workspace") == PROJECT_ALIAS and "result" not in rows[0]
+            and re.fullmatch(r"fallback_[A-Za-z0-9_-]{20,160}", rows[0].get("operationId", "")),
+            "Inspect did not have exactly one receipt in the fresh Work.")
+    operation_id = rows[0]["operationId"]
+    retained = call(182, "tools/call", tool("relai_work", {
+        "action": "result", "operationId": operation_id, "work_id": fresh, "waitMs": 5000, "maxResponseBytes": 524288,
+    }), canonical=True)["structuredContent"]
+    row = retained.get("backgroundOperation", {})
+    require(retained.get("ok") is True and row.get("tool") == "relai_inspect" and row.get("operationId") == operation_id
+            and row.get("work_id") == fresh and row.get("workspace") == PROJECT_ALIAS
+            and row.get("status") == "completed" and row.get("resultAvailable") is True
+            and row.get("resultSource") in ("live", "retained"), "Inspect did not return its own completed receipt.")
+    bodies = [row.get("result", {})]
+    if observed.get("status") == "running":
+        require(observed.get("ok") is True and observed.get("operationId") == operation_id,
+                "Inspect's running handle did not match the completed operation.")
+    else:
+        bodies.append(observed)
+    for body in bodies:
+        generation = body.get("index", {}).get("generation")
+        require(body.get("ok") is True and body.get("action") == "diagnostics" and body.get("workspace") == PROJECT_ALIAS
+                and type(generation) is int and generation > 0 and body.get("diagnosticsExecuted") is False
+                and body.get("diagnosticCommands") == [{"key": "make:Doctor", "command": "make Doctor"},
+                                                       {"key": "make:lint", "command": "make lint"}]
+                and "facts" not in body and "diagnostics" not in body,
+                "Inspect did not preserve ordered, non-executing readiness.")
+    require(makefile.read_bytes() == targets, "The inspected Makefile changed.")
+    if WITHHELD_OBSERVER_ORIGIN is not None:
+        print("RELAI_INSTALLED_DEB_INSPECT_DIAGNOSTICS_OWNER_LOSS=same-app authenticated denied restored", flush=True)
     return observations
 
 

@@ -15,6 +15,8 @@ import { forgetPersistentBrowserSite, persistentBrowserProfileDirectories, readP
 import { stopAllBrowserSessions } from '../src/browser/browserRuntime.ts';
 // Linux npm and Debian select this API by replacing src/bridge/httpProbe.js at staging.
 import { relaiHttpProbe } from '../src/mcp/installedHttpProbe.js';
+// The same installers replace the public Inspect readiness registration.
+import { inspectReadiness } from '../src/mcp/installedInspectReadiness.js';
 
 void createDesktopGitVersionProbe;
 void forgetPersistentBrowserSite;
@@ -22,6 +24,7 @@ void persistentBrowserProfileDirectories;
 void readPersistentBrowserSites;
 void stopAllBrowserSessions;
 void relaiHttpProbe;
+void inspectReadiness;
 
 /**
  * @typedef {import('../src/repo/gitStatus.ts').GitAheadBehind} GitAheadBehind

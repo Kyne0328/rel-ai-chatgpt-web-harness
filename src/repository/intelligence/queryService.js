@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { privateDiagnosticReadiness } from './privateReadiness.js';
 
 import { commandDiscoveryWarnings, discoverCommands } from '../../commandDiscovery.js';
 import { resolveSafePath } from '../../safety.js';
@@ -47,7 +48,7 @@ async function executeCodeInspectQuery(workspace, config, args = {}, index = {},
         maxRelationships: Math.min(100, maxResults),
         repositoryStatuses: options.repositoryStatuses
       });
-      const readiness = diagnosticReadiness(workspace, db);
+      const readiness = privateDiagnosticReadiness(diagnosticReadinessFacts(workspace, db));
       return {
         ...base,
         ...architecture,
@@ -62,7 +63,10 @@ async function executeCodeInspectQuery(workspace, config, args = {}, index = {},
         next: 'Audit fast path: review modules/entryPoints/hotspots/cycles, then read recommended entry points and run relai_validate checks.'
       };
     }
-    if (action === 'diagnostics') return { ...base, ...diagnosticReadiness(workspace, db) };
+    if (action === 'diagnostics') {
+      const facts = diagnosticReadinessFacts(workspace, db);
+      return args.path ? { ...base, ...privateDiagnosticReadiness(facts) } : { ...base, facts };
+    }
     if (action === 'related') {
       const query = String(args.query || args.symbol || '').trim();
       if (!query) throw new Error('relai_inspect action "related" requires query or symbol.');
@@ -496,27 +500,22 @@ function traceAnalysis(db, symbol, definitions, references, impact, maxResults) 
     next: 'Read recommendedReadOrder in sequence; validate affectedTests after the final mutation.'
   };
 }
-function diagnosticReadiness(workspace, db) {
+// Preserve the existing query worker transaction, engine order, and shared
+// level discovery. Do not prefilter the public owner's command inventory.
+function diagnosticReadinessFacts(workspace, db) {
   const discovered = discoverCommands(workspace.path);
   const discoveryWarnings = commandDiscoveryWarnings(workspace.path);
-  const diagnosticCommands = Object.entries(discovered)
-    .filter(([key, command]) => /(?:typecheck|lint|check|analy|vet|clippy|doctor)/i.test(`${key} ${command}`))
-    .map(([key, command]) => ({ key, command }));
-  const languages = {};
-  for (const row of db.prepare('SELECT language, count(*) AS count FROM files GROUP BY language ORDER BY language').all()) {
-    languages[String(row.language)] = Number(row.count);
-  }
+  const languages = db.prepare('SELECT language, count(*) AS count FROM files GROUP BY language ORDER BY language').all()
+    .map(row => [String(row.language), Number(row.count)]);
   return {
     languages,
-    diagnosticCommands,
-    ...(discoveryWarnings.length ? { discoveryWarnings } : {}),
+    commands: Object.entries(discovered),
+    discoveryWarnings,
     validationCommands: {
       quick: detectVerifyChecks(workspace.path, 'quick'),
       standard: detectVerifyChecks(workspace.path, 'standard'),
       release: detectVerifyChecks(workspace.path, 'release')
-    },
-    diagnosticsExecuted: false,
-    next: diagnosticCommands.length ? 'Run relai_validate checks at the appropriate level to execute diagnostics.' : 'No dedicated language diagnostic command was detected.'
+    }
   };
 }
 

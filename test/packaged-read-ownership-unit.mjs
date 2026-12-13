@@ -18,7 +18,7 @@ const { hasInstalledGoalStatus, hasInstalledWorkHistory, invokeInstalledGoalStat
   invokeInstalledRustAction, invokeInstalledWorkHistory, invokeInstalledWorkResult, invokeInstalledWorkStatus, invokeInstalledWorkPlan } = await import('../src/mcp/installedRustActions.ts');
 const { create: createTar } = await import('tar');
 const { compilePackagedRuntimeTypeScript } = await import('../scripts/packaged-runtime-ts.mjs');
-const { stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
+const { stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
   stagePackagedGoalStatusOwnership, stagePackagedHistoryOwnership, stagePackagedResultOwnership, stagePackagedWorkStatusOwnership, stagePackagedWorkPlanOwnership, stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -224,6 +224,114 @@ async function checkInstalledDrains() {
       if (scenario === 'declined') assert.equal(result.code,'REVIEW_CHECKPOINT_UNAVAILABLE');
       else if (observed) assert.equal(result.code,'REVIEW_CHECKPOINT_OUTCOME_UNKNOWN');
       else assert.notEqual(result.code,'REVIEW_CHECKPOINT_OUTCOME_UNKNOWN');
+    }
+  }
+
+
+  // A public readiness observation may reach only its fixed indexed-query
+  // callback, never a caller-supplied root, command, level or language server.
+  const {inspectReadiness} = await import(staged('repository/intelligence/publicReadiness.js'));
+  for (const phase of ['before','wrong-scope','extra','ordinal','duplicate','bad-mask',
+    'lost','failed','stale','cancel','done']) {
+    let observed = 0, launches = 0;
+    const caller = new AbortController(), latch = Promise.withResolvers();
+    const count = () => { launches++; };
+    calls.on('owner',count);
+    const owner = once(calls,'owner');
+    const label = 'npm:' + 'm'.repeat(8186) + 'lint\ud800';
+    const command = 'npm run ' + label.slice(4);
+    const source = {ok:true,workspace:project.alias,action:'diagnostics',index:{generation:4,cacheHit:false},
+      facts:{languages:[['javascript',2]],commands:[[label,command],['npm:build','npm run build']],
+        discoveryWarnings:['warning'],validationCommands:{quick:['quick'],standard:[],release:['release']}},
+      languageServers:[{provider:'ts',status:'idle'}]};
+    const pending = inspectReadiness(project,config,{action:'diagnostics',maxFiles:3.25,refresh:true},
+      {...context,signal:caller.signal}, async signal => {
+        observed++;
+        if (phase === 'failed') throw Object.assign(new Error('retained failure'),{code:'QUERY_SOURCE_CHANGED'});
+        if (phase === 'cancel') {
+          latch.resolve();
+          await once(signal,'abort');
+          signal.throwIfAborted();
+        }
+        return source;
+      }).catch(error => error);
+    const [{child}] = await owner;
+    const {version,requestId,request} = JSON.parse(child.stdin.read().toString());
+    assert.deepEqual(request,{method:'tools/call',tool:'relai_inspect',arguments:{
+      workspace:project.alias,work_id:null,clearRevision:null,action:'diagnostics',rootIdentity:scope.rootIdentity,
+      maxFiles:3.25,refresh:true}});
+    const emit = fields => child.stdout.write(JSON.stringify({version,requestId,...fields})+'\n');
+    const next = async () => {
+      if (!child.stdin.readableLength) await once(child.stdin,'readable');
+      const buf = child.stdin.read();
+      assert(buf.length<=24*1024);
+      return JSON.parse(buf.toString());
+    };
+    const ask = (ordinal,selected=[],extra={}) => emit({readinessRequest:{ordinal,selected,...extra}});
+    emit({ready:{workspaceAlias:phase === 'wrong-scope' ? 'other' : project.alias,workPhase:'host',workId:null,clearRevision:null}});
+    if (phase !== 'wrong-scope') {
+      assert.equal((await next()).runAdmitted,true);
+      assert.equal(observed,0);
+      if (phase !== 'before') emit({running:true});
+      ask(phase === 'ordinal' ? 5 : 0,[],phase === 'extra' ? {command:'never',path:'/'} : {});
+    }
+    const touched = !['before','wrong-scope','extra','ordinal'].includes(phase);
+    const terminal = ['done','failed','stale'].includes(phase);
+    if (phase === 'cancel') {
+      await latch.promise;
+      caller.abort();
+    } else if (touched) {
+      const header = (await next()).readiness;
+      if (phase === 'failed') {
+        assert.deepEqual(header,{ordinal:0,observation:{kind:'failed'}});
+        emit({ok:true,value:{ok:false,workspace:project.alias,failed:true}});
+      } else {
+        assert.deepEqual(header,{ordinal:0,observation:{kind:'facts',generation:4,languages:[['javascript',2]],
+          commandCount:2,warningCount:1,checkCounts:[1,0,1],serverCount:1}});
+        if (phase === 'duplicate') ask(0);
+        else if (phase === 'bad-mask') ask(1,[true]);
+        else if (terminal) {
+          const pieces = [];
+          let selected = [], ordinal = 1;
+          for (let index=0;index<4;index++) {
+            ask(ordinal,selected);
+            const reply = (await next()).readiness;
+            assert.equal(reply.ordinal,ordinal++);
+            const part = reply.observation;
+            if (part.kind === 'sealed') {
+              assert.equal(index,3);
+              break;
+            }
+            assert.equal(part.kind,'labels');
+            assert.equal(part.splitLast,index < 2);
+            pieces.push(...part.parts.map(b => Buffer.from(b,'base64').toString('utf16le')));
+            selected = part.splitLast ? [] : [true,false];
+          }
+          assert.equal(pieces.slice(0,-1).join(''),label + ' ' + command);
+          assert.equal(pieces.at(-1),'npm:build npm run build');
+          emit({ok:true,value:{ok:true,workspace:project.alias,action:'diagnostics',
+            index:phase === 'stale' ? 5 : 4,languages:{javascript:2},diagnosticCommands:1,
+            discoveryWarnings:1,validationCommands:{quick:1,standard:0,release:1},
+            languageServers:1,diagnosticsExecuted:false,next:'native next',intelligence:{
+              mode:'native',primary:'relai-native',supporting:[],authority:'repository-structural',fallbackUsed:false}}});
+        }
+      }
+    }
+    await new Promise(resolve=>setImmediate(resolve));
+    child.emit('close',terminal ? 0 : 1);
+    const result = await pending;
+    calls.off('owner',count);
+    assert.equal(launches,1);
+    assert.equal(observed,Number(touched));
+    if (phase === 'done') {
+      assert.deepEqual(result,{ok:true,workspace:project.alias,action:'diagnostics',
+        index:source.index,languages:{javascript:2},diagnosticCommands:[{key:label,command}],
+        discoveryWarnings:source.facts.discoveryWarnings,validationCommands:source.facts.validationCommands,
+        languageServers:source.languageServers,diagnosticsExecuted:false,next:'native next',intelligence:{
+          mode:'native',primary:'relai-native',supporting:[],authority:'repository-structural',fallbackUsed:false}});
+    } else {
+      assert(result instanceof Error,'bad readiness scope or owner cannot produce a public result');
+      if (phase === 'failed') assert.equal(result.code,'QUERY_SOURCE_CHANGED');
     }
   }
 
@@ -1116,6 +1224,30 @@ try {
     assert.deepEqual(Object.keys(bridge),['relaiHttpProbe']);
     await assert.rejects(bridge.relaiHttpProbe({alias:'app'}, {}, {route:'/health'}, {}),
       {code:'NATIVE_HTTP_PROBE_UNAVAILABLE',retryable:false});`);
+
+
+  const readinessFile = 'src/repository/intelligence/publicReadiness.js';
+  const oldReadiness = fs.readFileSync(path.join(stage,readinessFile));
+  assert.throws(() => stagePackagedInspectReadinessOwnership({stagingRoot:stage,
+    nativeAction:{...receipts.nativeAction,sha256:'0'.repeat(64)}}),/canonical/);
+  assert.deepEqual(fs.readFileSync(path.join(stage,readinessFile)),oldReadiness);
+  const installedInspectReadinessOwnership = stagePackagedInspectReadinessOwnership({
+    stagingRoot:stage,nativeAction:receipts.nativeAction});
+  const withReadiness = {...withHttp, installedInspectReadinessOwnership};
+  const registeredReadiness = fs.readFileSync(path.join(stage,readinessFile));
+  assert.equal(registeredReadiness.toString(),"export { inspectReadiness } from '../../mcp/installedInspectReadiness.js';\n");
+  archivedFiles.push(readinessFile);
+  verifyPackedReadSidecar(archive('inspect-readiness'),withReadiness);
+  fs.writeFileSync(path.join(stage,readinessFile),oldReadiness);
+  assert.throws(() => verifyPackedReadSidecar(archive('inspect-readiness-restored'),withReadiness),/Inspect readiness|oversized/);
+  fs.writeFileSync(path.join(stage,readinessFile),registeredReadiness);
+  probe("import assert from 'node:assert/strict';"+
+    "const reg = await import('./src/repository/intelligence/publicReadiness.js');"+
+    "const owner = await import('./src/mcp/installedInspectReadiness.js');"+
+    "assert.equal(reg.inspectReadiness,owner.inspectReadiness);"+
+    "assert.deepEqual(Object.keys(reg),['inspectReadiness']);"+
+    "await assert.rejects(reg.inspectReadiness({alias:'app'}, {}, {action:'diagnostics'}, {},()=>assert.fail('observed')), "+
+    "{code:'NATIVE_INSPECT_READINESS_UNAVAILABLE',retryable:false});");
 
   probe('await (' + checkInstalledDrains.toString() + ')();');
 

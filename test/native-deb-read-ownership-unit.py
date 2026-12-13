@@ -704,6 +704,29 @@ await assert.rejects(artifact.readArtifactResource(), refused);
                 verify(self.stage)
             (self.stage / name).write_bytes(selected)
 
+    def seed_inspect_readiness(self):
+        relative = "src/repository/intelligence/publicReadiness.js"
+        data = (ROOT / relative).read_bytes()
+        file = self.stage / relative
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(data)
+        self.receipt["files"].append({"path": relative, "bytes": len(data),
+            "sha256": hashlib.sha256(data).hexdigest(), "executable": False})
+        self.write_runtime()
+        return relative, file, data
+
+    def test_inspect_readiness_replaces_only_the_public_registration(self):
+        relative, file, data = self.seed_inspect_readiness()
+        modules = PACKAGE["inspect_readiness_release_modules"]()
+        self.assertEqual(set(modules), {relative})
+        PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt, modules)
+        verify = PACKAGE["verify_released_inspect_readiness_payload"]
+        verify(self.stage)
+        self.assertEqual(file.read_bytes(), b"export { inspectReadiness } from '../../mcp/installedInspectReadiness.js';\n")
+        file.write_bytes(data)
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
+
     def seed_process_actions(self):
         for relative in ("src/mcp/installedProcessListOwnership.js", "src/bridge/legacyProcessList.js",
                          "src/mcp/installedProcessReadOwnership.js", "src/bridge/legacyProcessRead.js"):
@@ -821,6 +844,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.seed_diagnostics()
         self.seed_checks()
         self.seed_http_probe()
+        self.seed_inspect_readiness()
         self.seed_snapshot()
         self.seed_process_actions()
         self.seed_search()
@@ -1012,6 +1036,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.seed_diagnostics()
         self.seed_checks()
         self.seed_http_probe()
+        self.seed_inspect_readiness()
         self.seed_snapshot()
         self.seed_process_actions()
         self.seed_search()
@@ -1041,6 +1066,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         PACKAGE["verify_released_process_payload"](self.stage)
         PACKAGE["verify_released_checks_payload"](self.stage)
         PACKAGE["verify_released_http_probe_payload"](self.stage)
+        PACKAGE["verify_released_inspect_readiness_payload"](self.stage)
         PACKAGE["verify_released_diagnostics_payload"](self.stage)
         PACKAGE["verify_released_search_payload"](self.stage)
         PACKAGE["verify_released_replay_payload"](self.stage)
@@ -1089,6 +1115,7 @@ class DebReadDispatch(unittest.TestCase):
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_changes:checkpoint"], [64, 66])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_changes:diff"], [130, 131, 132, 133])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_changes:tidy_plan"], [160, 161])
+        self.assertEqual([key for key, name in self.actions.items() if name == "relai_inspect:diagnostics"], [180])
         patch = mock.patch.dict(SMOKE["verify_read_dispatches"].__globals__, ADDITIONAL_ACTION_PROBES={})
         patch.start()
         self.addCleanup(patch.stop)
@@ -1117,6 +1144,35 @@ class DebReadDispatch(unittest.TestCase):
         for params in (None, {}, {"name": "relai_validate"}, {"name": "relai_validate", "arguments": None},
                        {"name": "relai_inspect", "arguments": {"action": "diagnostics"}}):
             self.assertFalse(uses_unit(params), params)
+
+    def test_inspect_grace_requires_the_observed_child_and_host_fd_to_drain(self):
+        wait = SMOKE["wait_inspect_release"]
+        parent = (12, 30)
+        pin = mock.Mock(st_dev=7, st_ino=42)
+        for pid, owner_fd in ((101, b"/proc/37/fd/4"), (102, b"/proc/37/fd/9")):
+            clock, files, identify = mock.Mock(), mock.Mock(), mock.Mock()
+            with mock.patch.dict(wait.__globals__, time=clock, os=files, process_identity=identify):
+                # Running, reaped but not forwarded, then host descriptor released.
+                clock.monotonic.side_effect = [1, 2, 3]
+                identify.side_effect = [parent, (37, 41), parent, FileNotFoundError(), parent, ProcessLookupError()]
+                files.stat.side_effect = [pin, FileNotFoundError()]
+                wait(37, parent, pin, (pid, 41), owner_fd, 5)
+                self.assertEqual(identify.call_args_list, [mock.call(37), mock.call(pid)] * 3)
+                self.assertEqual(files.stat.call_args_list, [mock.call(owner_fd)] * 2)
+                # Early child exit alone cannot admit the next observer.
+                clock.monotonic.side_effect = [1, 5]
+                identify.side_effect = [parent, FileNotFoundError()]
+                files.stat.side_effect = [pin]
+                with self.assertRaises(RuntimeError):
+                    wait(37, parent, pin, (pid, 41), owner_fd, 5)
+                for rows in ([parent, (37, 99)], [(12, 99)]):
+                    clock.monotonic.side_effect = [1]
+                    identify.side_effect = rows
+                    with self.assertRaises(RuntimeError):
+                        wait(37, parent, pin, (pid, 41), owner_fd, 5)
+                for other_fd in (b"/proc/12/fd/4", b"/proc/37/fd/../4", b"/some/file"):
+                    with self.assertRaises(RuntimeError):
+                        wait(37, parent, pin, (pid, 41), other_fd, 5)
 
     def test_other_routes_require_their_own_trace_and_never_satisfy_read(self):
         verify = SMOKE["verify_read_dispatches"]
@@ -1153,6 +1209,8 @@ class DebReadDispatch(unittest.TestCase):
                     label = "GOAL_STATUS"
                 if actions.get(number) == "relai_validate:http":
                     label = "VALIDATE_HTTP"
+                if actions.get(number) == "relai_inspect:diagnostics":
+                    label = "INSPECT_DIAGNOSTICS"
                 if actions.get(number) == "relai_validate:checks":
                     label = "CHECKS"
                 if actions.get(number) == "relai_validate:diagnostics":
@@ -1197,22 +1255,30 @@ class DebReadDispatch(unittest.TestCase):
                     with self.assertRaises(RuntimeError):
                         parse(self.end + lines[i])
 
-    def test_private_receipt_binding_codec_is_exact_and_closed(self):
+    def test_private_receipt_method_and_binding_codec_is_exact_and_closed(self):
         encode, read = SMOKE["encode_supervisor_receipt"], SMOKE["read_supervisor_receipt"]
         names = [binding for binding, _ in SMOKE["TRACE_BINDINGS"].values()]
         frames = [[2147483647 - i, "tools/call", f"00000000-0000-4000-8000-{i:012d}", name]
                   for i, name in enumerate(names)]
+        frames[0][1] = "resources/read"
         receipt = {"read_frames": frames}
         line = encode(copy.deepcopy(receipt))
         self.assertEqual(read(io.StringIO(line)), receipt)
         wire = json.loads(line)
-        self.assertEqual(wire["read_frames"], [[*row[:3], i] for i, row in enumerate(frames)])
+        self.assertEqual(wire["read_frames"], [[row[0], int(i == 0), row[2], i] for i, row in enumerate(frames)])
+        for invalid in (-1, 2, False, True, 1.0, "0", "tools/call", "resources/read", None):
+            invalid_wire = copy.deepcopy(wire)
+            invalid_wire["read_frames"][0][1] = invalid
+            with self.assertRaises(RuntimeError):
+                read(io.StringIO(json.dumps(invalid_wire, sort_keys=True, separators=(",", ":")) + "\n"))
         for invalid in (-1, len(names), False, True, 1.0, "0", names[0], None):
             invalid_wire = copy.deepcopy(wire)
             invalid_wire["read_frames"][0][3] = invalid
             with self.assertRaises(RuntimeError):
                 read(io.StringIO(json.dumps(invalid_wire, sort_keys=True, separators=(",", ":")) + "\n"))
-        for malformed in ([*frames[0][:3], "unknown"], frames[0][:-1], [*frames[0], 0]):
+        for malformed in ([*frames[0][:3], "unknown"], frames[0][:-1], [*frames[0], 0],
+                          [frames[0][0], "tools/list", *frames[0][2:]],
+                          [frames[0][0], 1, *frames[0][2:]]):
             with self.assertRaises(RuntimeError):
                 encode({"read_frames": [malformed]})
 
@@ -1265,7 +1331,7 @@ class DebReadDispatch(unittest.TestCase):
 
     def test_installed_status_requires_every_observation_and_bodyless_refusal(self):
         self.assertEqual([k for k, v in self.actions.items() if v == "relai_work:status"],
-                         [17, 31, 33, 43, 65, 83, 92, 100, 103, 122, 140, 141, 142, 152])
+                         [17, 31, 33, 43, 65, 83, 92, 100, 103, 122, 140, 141, 142, 152, 181])
         fail = {"isError": True, "structuredContent": {"ok": False, "errorCode": "NATIVE_ACTION_UNAVAILABLE",
                                                        "error": SMOKE["NATIVE_UNAVAILABLE"]}}
         SMOKE["require_withheld_reply"]({"result": fail}, "status")
@@ -1275,7 +1341,7 @@ class DebReadDispatch(unittest.TestCase):
                     **fail["structuredContent"], name: {}}}}, "status")
 
     def test_installed_result_requires_its_own_fresh_children(self):
-        self.assertEqual([k for k, v in self.actions.items() if v == "relai_work:result"], [101, 102])
+        self.assertEqual([k for k, v in self.actions.items() if v == "relai_work:result"], [101, 102, 182])
         fail = {"isError": True, "structuredContent": {"ok": False, "errorCode": "NATIVE_ACTION_UNAVAILABLE",
                                                        "error": SMOKE["NATIVE_UNAVAILABLE"]}}
         SMOKE["require_withheld_reply"]({"result": fail}, "result")
@@ -1568,6 +1634,13 @@ class WithheldObserverTests(unittest.TestCase):
         for key in ("diff", "replayed", "reviewedFiles", "payloadSha256", "replayJson"):
             with self.assertRaises(RuntimeError):
                 refusal(tool({**unavailable, key: "fixture"}), "replay")
+        refusal(tool(unavailable), "inspect")
+        for key in ("diagnosticCommands", "diagnostics", "diagnosticsExecuted", "validationCommands",
+                    "languageServers", "languages", "facts", "index"):
+            with self.assertRaises(RuntimeError):
+                refusal(tool({**unavailable, key: []}), "inspect")
+        with self.assertRaises(RuntimeError):
+            refusal(tool({**unavailable, "note": "make:Doctor"}), "inspect")
         refusal(tool(unavailable), "http")
         for key in ("responseBytes", "reachable", "statusCode", "finalUrl", "title"):
             with self.assertRaises(RuntimeError):

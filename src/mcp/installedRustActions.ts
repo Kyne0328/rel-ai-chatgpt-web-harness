@@ -185,6 +185,11 @@ function isWorkPlan(request: InstalledRequest): boolean {
     && request.arguments.action === 'plan' && searchOwners.includes(INSTALLED_WORK_PLAN_OWNER);
 }
 
+function isInspectReadiness(request: InstalledRequest): boolean {
+  return request.method === 'tools/call' && request.tool === 'relai_inspect'
+    && request.arguments.action === 'diagnostics';
+}
+
 function isTextSearch(request: InstalledRequest): boolean {
   return request.method === 'tools/call' && request.tool === 'relai_search'
     && getCatalogAction('relai_search', request.arguments)?.action === 'text';
@@ -288,6 +293,14 @@ function preEffectRefusal(value: Record<string, unknown>): boolean {
 function readyScope(request: InstalledRequest, value: unknown): ReadyScope {
   if (request.method !== 'tools/call' || !object(value) || Object.keys(value).length !== 4
     || typeof value.workspaceAlias !== 'string') throw refusal();
+  if (request.tool === 'relai_inspect') {
+    const args = request.arguments;
+    if (!isInspectReadiness(request) || value.workspaceAlias !== args.workspace || !value.workspaceAlias
+      || value.workId !== args.work_id || value.clearRevision !== args.clearRevision || value.workPhase !== 'host') {
+      throw refusal('NATIVE_INSPECT_READINESS_UNAVAILABLE');
+    }
+    return value as unknown as ReadyScope;
+  }
   if (request.tool === 'relai_validate') {
     const args = request.arguments;
     if ((args.action !== 'diagnostics' && args.action !== 'checks' && args.action !== 'http') || value.workspaceAlias !== args.workspace || !value.workspaceAlias
@@ -317,7 +330,7 @@ function readyScope(request: InstalledRequest, value: unknown): ReadyScope {
 }
 
 type NativeReadDispatch = Readonly<{
-  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_process:list' | 'relai_process:read' | 'relai_changes:diff' | 'relai_changes:tidy_plan' | 'relai_changes:checkpoint' | 'relai_changes:replay' | 'relai_work:history' | 'relai_work:goal_status' | 'relai_validate:http' | 'relai_validate:checks' | 'relai_validate:diagnostics' | 'relai_work:result' | 'relai_work:status' | 'relai_work:plan';
+  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_process:list' | 'relai_process:read' | 'relai_changes:diff' | 'relai_changes:tidy_plan' | 'relai_changes:checkpoint' | 'relai_changes:replay' | 'relai_work:history' | 'relai_work:goal_status' | 'relai_inspect:diagnostics' | 'relai_validate:http' | 'relai_validate:checks' | 'relai_validate:diagnostics' | 'relai_work:result' | 'relai_work:status' | 'relai_work:plan';
 }>;
 
 function readDispatchReceipt(value: unknown, request: InstalledRequest, role: InstalledTransport): NativeReadDispatch {
@@ -330,7 +343,7 @@ function readDispatchReceipt(value: unknown, request: InstalledRequest, role: In
     && request.arguments.action === 'checks';
   const httpProbe = request.method === 'tools/call' && request.tool === 'relai_validate'
     && request.arguments.action === 'http';
-  const routedBinding = httpProbe ? 'relai_validate:http' : checks ? 'relai_validate:checks' : diagnostics ? 'relai_validate:diagnostics' : processRead ? 'relai_process:read' : processList ? 'relai_process:list' : isHistory(request) ? 'relai_work:history'
+  const routedBinding = isInspectReadiness(request) ? 'relai_inspect:diagnostics' : httpProbe ? 'relai_validate:http' : checks ? 'relai_validate:checks' : diagnostics ? 'relai_validate:diagnostics' : processRead ? 'relai_process:read' : processList ? 'relai_process:list' : isHistory(request) ? 'relai_work:history'
     : isGoalStatus(request) ? 'relai_work:goal_status'
     : isResult(request) ? 'relai_work:result'
     : isWorkStatus(request) ? 'relai_work:status'
@@ -341,7 +354,7 @@ function readDispatchReceipt(value: unknown, request: InstalledRequest, role: In
     : isCheckpoint(request) ? 'relai_changes:checkpoint'
     : request.method === 'tools/call' && request.tool === 'relai_changes' ? 'relai_changes:replay'
     : request.method === 'tools/call' && request.tool === 'relai_snapshot' ? 'relai_snapshot:default' : 'relai_read:default';
-  if (!transport || (request.method === 'tools/call' && !processList && !processRead && !diagnostics && !checks && !httpProbe && !isHistory(request) && !isGoalStatus(request) && !isResult(request) && !isWorkStatus(request) && !isWorkPlan(request) && !isWorkLeasedAction(request))
+  if (!transport || (request.method === 'tools/call' && !processList && !processRead && !diagnostics && !checks && !httpProbe && !isInspectReadiness(request) && !isHistory(request) && !isGoalStatus(request) && !isResult(request) && !isWorkStatus(request) && !isWorkPlan(request) && !isWorkLeasedAction(request))
     || !object(value) || Object.keys(value).length !== 3 || value.method !== request.method
     || value.transport !== transport || value.routedBinding !== routedBinding) throw refusal();
   return { method:request.method, transport, routedBinding };
@@ -622,6 +635,21 @@ export function invokeInstalledHttpProbe(
     undefined,undefined,undefined,undefined,undefined,undefined,host);
 }
 
+// No-path Inspect remains behind the existing optional Work admission,
+// first-bind, inline settlement, cancellation and read-only queue.
+export function invokeInstalledInspectReadiness(
+  config: Record<string, unknown>, args: Record<string, unknown>,
+  context: Context & {taskId?: string; authorizedWorkspaces?: string[]}, host: ObservationTurn
+) {
+  if (INSTALLED_READ_OWNER === 'unselected' || args.action !== 'diagnostics'
+    || typeof args.workspace !== 'string' || !context.authorizedWorkspaces?.includes(args.workspace)
+    || (String(context.taskId || '').trim() || null) !== args.work_id) throw refusal('AUTHORIZATION_DENIED');
+  assertAuthorizedToolCall({principal:context.principal,operationName:OP.INSPECT,workspace:args.workspace});
+  return invokeInstalledAction(config,{method:'tools/call',tool:'relai_inspect',arguments:args},
+    context,process.env.REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH === '1',
+    undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,host);
+}
+
 type DiagnosticTurn = Readonly<{
   inputs(): unknown;
   plan(value: Record<string, unknown>, signal: AbortSignal): Promise<Iterable<unknown>>;
@@ -861,13 +889,15 @@ async function invokeInstalledAction(
   config: Record<string, unknown>, request: InstalledRequest, context: Context, traceDispatch: boolean,
   bootstrapTaskId?: string, rosterSource?: (childClosed: Promise<void>) => ManagedProcessObservation | Promise<ManagedProcessObservation>,
   diagnostics?: DiagnosticTurn, resultSource?: ResultSource, review?: CheckpointTurn | DiffTurn | TidyTurn, checks?: ObservationTurn,
-  httpProbe?: ObservationTurn, plan?: PlanTurn
+  httpProbe?: ObservationTurn, plan?: PlanTurn, readiness?: ObservationTurn
 ): Promise<Record<string, unknown>> {
   const validation = request.method === 'tools/call' && request.tool === 'relai_validate';
   if (Boolean(diagnostics) !== (validation && request.arguments.action === 'diagnostics')
     || Boolean(checks) !== (validation && request.arguments.action === 'checks')
     || Boolean(httpProbe) !== (validation && request.arguments.action === 'http')
     || (validation && !checks && !diagnostics && !httpProbe)) throw refusal();
+  if (Boolean(readiness) !== isInspectReadiness(request)
+    || (request.method === 'tools/call' && request.tool === 'relai_inspect' && !readiness)) throw refusal();
   if (Boolean(resultSource) !== (isResult(request) || isWorkStatus(request))) throw refusal();
   if (Boolean(plan) !== isWorkPlan(request)) throw refusal();
   const checkpoint = review && 'checkpointAtRisk' in review ? review : undefined;
@@ -898,6 +928,7 @@ async function invokeInstalledAction(
     const deadlineAtMs = Date.now() + timeout;
     const lifecycle = request.method !== 'tools/call' ? null
       : review ? admittedObservation(review.alias, undefined, undefined, undefined, undefined, review)
+      : readiness ? admittedObservation(request.arguments.workspace, undefined, 'NATIVE_INSPECT_READINESS_UNAVAILABLE', undefined, undefined, undefined, readiness)
       : httpProbe ? admittedObservation(request.arguments.workspace, undefined, 'NATIVE_HTTP_PROBE_UNAVAILABLE', undefined, undefined, undefined, httpProbe)
       : checks ? admittedObservation(request.arguments.workspace, undefined, 'NATIVE_CHECKS_UNAVAILABLE', undefined, undefined, undefined, checks)
       : plan ? admittedObservation(request.arguments.workspace, undefined, undefined, undefined, plan)
@@ -920,7 +951,7 @@ async function invokeInstalledAction(
       // invocation. There is no PATH lookup, shell, or fallback child.
       const child = spawn(`/proc/${process.pid}/fd/${binary.fd}`, ['--installed-mcp-action', role], {
         env: profileEnvironment(), shell: false, stdio: ['pipe', 'pipe', 'ignore'],
-        signal: context.signal, timeout:diagnostics || checks || httpProbe ? 0 : timeout, killSignal: 'SIGKILL'
+        signal: context.signal, timeout:diagnostics || checks || httpProbe || readiness ? 0 : timeout, killSignal: 'SIGKILL'
       });
       let closed = false;
       const childClosed = new Promise<void>(done => {
@@ -987,7 +1018,7 @@ async function invokeInstalledAction(
         diagnosticWatch = setTimeout(() => fail(refusal('TIMEOUT')), ms);
         diagnosticWatch.unref();
       };
-      if (diagnostics || checks || httpProbe) {
+      if (diagnostics || checks || httpProbe || readiness) {
         watchDiagnostics(timeout);
         child.once('close', () => clearTimeout(diagnosticWatch));
       }
@@ -1120,7 +1151,7 @@ async function invokeInstalledAction(
                     searchDeadline.unref();
                   }
                   child.stdin.write(permit);
-                } else if (rosterSource || diagnostics || resultSource || review || checks || httpProbe) child.stdin.write(permit);
+                } else if (rosterSource || diagnostics || resultSource || review || checks || httpProbe || readiness) child.stdin.write(permit);
                 else child.stdin.end(permit);
                 const body = await result;
                 complete = body.ok === true && !effectSignal?.aborted;
@@ -1141,6 +1172,7 @@ async function invokeInstalledAction(
                 if (diagnostics) await diagnostics.drain();
                 if (checks) await checks.drain();
                 if (httpProbe) await httpProbe.drain();
+                if (readiness) await readiness.drain();
                 snapshot?.finish(complete, snapshotProgress);
                 if (lease && scope.workId) {
                   const db = lease;
@@ -1201,6 +1233,24 @@ async function invokeInstalledAction(
               Readable.from(stream()).on('error', () => fail(refusal(processFailure))).pipe(child.stdin);
             })().catch(error => fail(error instanceof Error ? error : refusal(processFailure)));
           }
+          return;
+        }
+        if (Object.hasOwn(value, 'readinessRequest')) {
+          if (!readiness || !running || witnessed.receipt || sizeOfFrame > 1024
+            || Object.keys(value).length !== 3 || !object(value.readinessRequest)) throw refusal();
+          // Only the initial query can wait for the existing worker budgets.
+          // No later selection frame may extend or repeat that observation.
+          if (value.readinessRequest.ordinal === 0) clearTimeout(diagnosticWatch);
+          writingHints = true;
+          void readiness.exchange(value.readinessRequest,signal,requestId).then(observation => {
+            signal.throwIfAborted();
+            if (closed) throw refusal();
+            const message = JSON.stringify({version:INSTALLED_ACTION_VERSION,requestId,readiness:observation}) + '\n';
+            if (Buffer.byteLength(message) > 24 * 1024) throw refusal('NATIVE_INSPECT_READINESS_UNAVAILABLE');
+            writingHints = false;
+            watchDiagnostics(60_000);
+            child.stdin.write(message);
+          }).catch(() => fail(refusal('NATIVE_INSPECT_READINESS_UNAVAILABLE')));
           return;
         }
         if (Object.hasOwn(value, 'httpProbeRequest')) {

@@ -466,6 +466,21 @@ function stagePackagedChecksOwnership({stagingRoot, nativeAction}) {
   return { selected:true, modulePath:CHECKS_ACTION, owner:'relai-mcp' };
 }
 
+const INSPECT_READINESS = 'src/repository/intelligence/publicReadiness.js';
+const SELECTED_READINESS = "export { inspectReadiness } from '../../mcp/installedInspectReadiness.js';\n";
+
+function stagePackagedInspectReadinessOwnership({stagingRoot,nativeAction}) {
+  const root = fs.realpathSync(stagingRoot);
+  verifyPackagedOwner(root,nativeAction,'Inspect readiness');
+  const target = path.join(root,INSPECT_READINESS);
+  const before = fs.lstatSync(target);
+  requireFact(before.isFile() && before.nlink === 1 && !(before.mode & 0o111) && fs.realpathSync(target) === target
+    && fs.readFileSync(target).equals(fs.readFileSync(new URL('../' + INSPECT_READINESS,import.meta.url))),
+  'unexpected staged Inspect readiness owner');
+  fs.writeFileSync(target,SELECTED_READINESS);
+  return {selected:true,modulePath:INSPECT_READINESS,owner:'relai-mcp'};
+}
+
 const HTTP_ACTION = 'src/bridge/httpProbe.js';
 const HTTP_PROJECTOR = 'src/bridge/legacyHttpHealth.js';
 const HTTP_EFFECTS = [
@@ -718,6 +733,7 @@ function stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin, i
     stagingRoot:realStage, nativeAction:receipts.nativeAction
   });
   if (ownership?.selected) {
+    receipts.installedInspectReadinessOwnership = stagePackagedInspectReadinessOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedHttpProbeOwnership = stagePackagedHttpProbeOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedChecksOwnership = stagePackagedChecksOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedDiagnosticsOwnership = stagePackagedDiagnosticsOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
@@ -757,6 +773,15 @@ function verifyPackedReadSidecar(artifact, expected) {
     const bytes = Buffer.from(SELECTED_DIAGNOSTICS);
     required.set('package/' + DIAGNOSTICS_ACTION, {mode:0, sha256:sha256(bytes),
       size:bytes.length, cap:256, label:'selected Diagnostics action'});
+  }
+  if (expected?.installedInspectReadinessOwnership) {
+    const declaration = expected.installedInspectReadinessOwnership;
+    requireFact(declaration.selected === true && declaration.owner === 'relai-mcp'
+      && declaration.modulePath === INSPECT_READINESS && expected.installedReadOwnership?.selected
+      && expected.nativeAction, 'invalid Inspect readiness ownership receipt');
+    const bytes = Buffer.from(SELECTED_READINESS);
+    required.set('package/' + INSPECT_READINESS,{mode:0,sha256:sha256(bytes),
+      size:bytes.length,cap:256,label:'selected Inspect readiness'});
   }
   if (expected?.installedHttpProbeOwnership) {
     const declaration = expected.installedHttpProbeOwnership;
@@ -1006,6 +1031,7 @@ function verifyPackedReadSidecar(artifact, expected) {
 
 export { SELECTED_PROCESS_LIST_EFFECT, stagePackagedProcessListOwnership,
   SELECTED_PROCESS_READ_EFFECT, stagePackagedProcessReadOwnership,
+  stagePackagedInspectReadinessOwnership,
   stagePackagedHttpProbeOwnership,
   stagePackagedChecksOwnership,
   stagePackagedDiagnosticsOwnership,

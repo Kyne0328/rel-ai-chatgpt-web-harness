@@ -1,4 +1,5 @@
 import { diagnosticsWithLsp, inspectWithLsp, providerStatuses } from '../../codeIntelligence/lspManager.js';
+import { inspectReadiness } from './publicReadiness.js';
 import { projectDiagnostics } from '../../bridge/diagnosticProjection.js';
 
 const GRAPH_ACTIONS = new Set(['symbol', 'related', 'impact', 'trace', 'architecture', 'audit']);
@@ -10,14 +11,18 @@ async function inspectRepositoryCode(nativeInspect, workspace, config = {}, args
   const action = String(args.action || '').toLowerCase();
 
   if (action === 'diagnostics') {
-    const native = await nativeInspect(workspace, config, { ...args, action: 'diagnostics' }, options);
     if (!args.path) {
-      return {
-        ...native,
-        languageServers: providerStatuses(workspace),
-        intelligence: evidence('relai-native', [], false)
-      };
+      // Never serialize the principal or host context into the index worker.
+      const { readinessContext = {}, ...workerOptions } = options;
+      // Only the query controls cross to the graph worker. The Work identity
+      // and workflow evidence stay in the already-authorized host handler.
+      const query = { action: 'diagnostics', maxFiles: args.maxFiles, refresh: args.refresh };
+      return inspectReadiness(workspace, config, { ...args, action: 'diagnostics' }, readinessContext, async signal => ({
+        ...await nativeInspect(workspace, config, query, { ...workerOptions, signal:signal ?? workerOptions.signal }),
+        languageServers: providerStatuses(workspace)
+      }));
     }
+    const native = await nativeInspect(workspace, config, { ...args, action: 'diagnostics' }, options);
     const lsp = await diagnosticsWithLsp(workspace, args, options);
     if (!lsp.available) {
       return {
