@@ -1,0 +1,55 @@
+{
+  "binding": "relai_work:result",
+  "candidateCommit": "e56a0c0c539f902b8f53fa9b7a0335a684501f5c",
+  "canonicalClosureSha256": "983f12cd2772e0daff083840022fd2f6ecf51b1ef2357c580ef6f3637a48f910",
+  "compactStatusBeforeAndAfter": [
+    100,
+    103
+  ],
+  "evidenceVersion": 1,
+  "gate": "installed-deb-production-work-result",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "757b93dd9ab89ac10f0ad5b99d1bb671d671e05c68765888fa46274adbdcfbb3",
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49066901139/job/150931252263",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      101,
+      102
+    ],
+    "upgrade": [
+      101,
+      102
+    ]
+  },
+  "linkedVerificationSha256": "a969f57312c15e832cf2fa2eacdaaaae184a23a1a932322cb261bb08b546caa3",
+  "linuxServiceSha256": "1dd5160d1e05cf44eb0ccce4524f5399ba178a1f33cc0ae6bb87d0b54474e52e",
+  "originalExecProbe": 26,
+  "passed": true,
+  "preservedSharedOwner": "Node retains live operation storage, completion notifications and opaque body bytes. Rust checks the operation and scope, decides whether to wait and refresh, and selects the result, receipt and recovery policy.",
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "d1e918a9bec9f06ce96f93c0ae38bc236600e21cdae4ab7ddf34d1b7b2804835",
+    "routedBinding": "relai_work:result",
+    "serviceSha256": "1dd5160d1e05cf44eb0ccce4524f5399ba178a1f33cc0ae6bb87d0b54474e52e",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "resourceRoot": "/usr/libexec/rel-ai-mcp-launcher/resources",
+  "retiredFiles": [
+    "src/tools/legacyOperationResult.js"
+  ],
+  "role": "Linux x64 rel-ai-mcp-launcher DEB, normal --release recipe; authenticated app-owned streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "restoredResult": 101,
+    "workResult": 109,
+    "workUnchanged": 22
+  },
+  "selectedAdapter": "src/mcp/installedWorkResultOwnership.js",
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "unauthenticatedDenied": 108
+}

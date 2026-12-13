@@ -1,0 +1,55 @@
+{
+  "binding": "relai_process:read",
+  "candidateCommit": "e56a0c0c539f902b8f53fa9b7a0335a684501f5c",
+  "canonicalClosureSha256": "983f12cd2772e0daff083840022fd2f6ecf51b1ef2357c580ef6f3637a48f910",
+  "evidenceVersion": 1,
+  "gate": "installed-deb-production-process-read",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "757b93dd9ab89ac10f0ad5b99d1bb671d671e05c68765888fa46274adbdcfbb3",
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49066901139/job/150931252263",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      74,
+      75,
+      78
+    ],
+    "upgrade": [
+      74,
+      75,
+      78
+    ]
+  },
+  "linkedVerificationSha256": "a969f57312c15e832cf2fa2eacdaaaae184a23a1a932322cb261bb08b546caa3",
+  "linuxServiceSha256": "1dd5160d1e05cf44eb0ccce4524f5399ba178a1f33cc0ae6bb87d0b54474e52e",
+  "managedProcess": {
+    "start": 73,
+    "stopAndReap": 77
+  },
+  "passed": true,
+  "preservedSharedOwner": "Node Process Manager retains process lifecycle and serializes both log writers until the reader exits. Rust selects and decodes the authorized output window and formats the public response.",
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "d1e918a9bec9f06ce96f93c0ae38bc236600e21cdae4ab7ddf34d1b7b2804835",
+    "routedBinding": "relai_process:read",
+    "serviceSha256": "1dd5160d1e05cf44eb0ccce4524f5399ba178a1f33cc0ae6bb87d0b54474e52e",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "replacedWithImportFreeTripwires": [
+    "src/bridge/legacyProcessRead.js"
+  ],
+  "resourceRoot": "/usr/libexec/rel-ai-mcp-launcher/resources",
+  "role": "Linux x64 rel-ai-mcp-launcher DEB, normal --release recipe; authenticated app-owned streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "processRead": 76,
+    "restoredRead": 75
+  },
+  "selectedAdapter": "src/mcp/installedRustActions.ts",
+  "selectedOwnerDeclaration": "src/mcp/installedProcessReadOwnership.js",
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376"
+}
