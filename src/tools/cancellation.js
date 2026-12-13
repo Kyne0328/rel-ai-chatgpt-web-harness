@@ -52,9 +52,10 @@ async function stopTaskOperations(config, args = {}) {
 async function cancelTask(config, args = {}, handlerContext = {}) {
   const taskId = String(args.work_id || '').trim();
   if (!taskId) throw taskError('TASK_ID_REQUIRED', 'work_id is required to cancel a work session.');
+  const tasks = getToolActivity().tasks;
   const session = readTaskHistorySession(config, taskId, {
     reconcileInactive: true, persistReconciliation: false,
-    activeTaskIds: getToolActivity().tasks.map(task => String(task.id || task.taskId || '')).filter(Boolean)
+    activeTaskIds: tasks.map(task => String(task.id || task.taskId || '')).filter(Boolean)
   });
   const workspace = String(session?.workspace || '').trim();
   if (session?.status === 'cancelled') {
@@ -75,7 +76,8 @@ async function cancelTask(config, args = {}, handlerContext = {}) {
   }
 
   // Every new side effect still requires the exact active task context.
-  if (getCurrentToolActivityContext()?.taskId !== taskId) {
+  const invocation = getCurrentToolActivityContext();
+  if (invocation?.taskId !== taskId) {
     throw taskError('TASK_OWNERSHIP_MISMATCH', 'The supplied work_id does not match the active cancellation invocation.');
   }
   const reason = sanitizeDisplayText(args.reason || 'Work session cancelled by request.', 500);
@@ -89,6 +91,23 @@ async function cancelTask(config, args = {}, handlerContext = {}) {
     externalPending: Boolean(fallbackSettlement) || Boolean(workspace)
   });
   if (cancellation.status === 'cancelling' && cancellation.duplicate !== true) {
+    // Exec can leave currentOperations before its fallback finishes retaining
+    // output. Bind that exact producer to this private cancellation invocation
+    // while both are live, never to a caller-supplied operation ID or result.
+    const live = tasks.find(task => task.id === taskId);
+    const stopping = fallbackCancellation.records || [fallbackCancellation.record];
+    const exec = stopping.length === 1 ? stopping[0] : null;
+    if (fallbackSettlement && handlerContext.requestTaskContext?.taskId === taskId
+      && live?.status === 'running' && live.workspace === workspace
+      && exec?.tool === 'relai_exec' && exec.work_id === taskId && exec.workspace === workspace
+      && exec.status === 'running' && exec.phase === 'stopping'
+      && live.currentOperations.some(item => item.internalOperation === OP.EXEC && item.id === exec.operationId)) {
+      handlerContext.requestTaskContext.drainingExec = {
+        cancelId: invocation.operationId, operationId: exec.operationId, startedAt: exec.startedAt,
+        cancellationRequestedAt: exec.cancellationRequestedAt, revision: exec.revision,
+        principalFingerprint: live.principalFingerprint, createdAt: live.createdAt, plan: live.plan
+      };
+    }
     auditCancellationWhenCommitted(config, { taskId, workspace, reason });
   }
   const cleanupPromise = workspace

@@ -275,13 +275,36 @@ function taskAuditContext(context, activity, requestedTaskId, toolName, ok, valu
   };
 }
 
+// If the live slot is already gone, the same reservation must see the
+// *finished* fallback for the Exec this cancellation actually stopped.
+// A prior result, a different caller or an uncertain exit is not evidence.
+function matchesRetainedExec(active, terminal, stored, request, witness) {
+  if (!witness?.cancelId || witness.cancelId !== request?.operationId || request.duplicateRequest === true
+    || request.ok !== true || request.taskCancellationStatus !== 'cancelling'
+    || !witness.operationId || !witness.startedAt || !witness.cancellationRequestedAt
+    || active.activeCalls !== 0 || active.currentOperations?.length !== 0
+    || active.cancellationInitiator !== 'connector_client' || witness.createdAt !== active.createdAt
+    || witness.principalFingerprint !== active.principalFingerprint || !isDeepStrictEqual(witness.plan, active.plan)
+    || !Array.isArray(stored.backgroundOperations)) return false;
+  const matches = stored.backgroundOperations.filter(item => item?.operationId === witness.operationId);
+  const exec = matches.length === 1 ? matches[0] : null;
+  return exec?.tool === 'relai_exec' && exec.workId === active.id && exec.workspace === active.workspace
+    && exec.noticeScope === active.principalFingerprint && exec.startedAt === witness.startedAt
+    && exec.cancellationRequestedAt === witness.cancellationRequestedAt && exec.cancellationReason === terminal?.terminalReason
+    && Number.isSafeInteger(witness.revision) && Number.isSafeInteger(exec.revision) && exec.revision > witness.revision
+    && Date.parse(exec.completedAt) >= Date.parse(exec.cancellationRequestedAt) && Date.parse(exec.completedAt) <= terminal?.endedAt
+    && exec.status === 'cancelled' && exec.phase === 'result-ready'
+    && exec.result?.cancelled === true && exec.result.terminationConfirmed === true;
+}
+
 // This predicate receives the sealed history row inside the original writer
 // transaction, not a handler acknowledgement. Its request audit must be
 // present. Only the matching producer's commit event can advance the live
 // terminal stamp while the cancellation waits for the Exec to drain.
-function matchesDrainedExecCancellation(active, terminal, stored, request) {
-  if (active?.status !== 'running' || !active.currentOperations?.some(item => item.internalOperation === OP.EXEC)
-    || terminal?.status !== 'cancelled' || !active.id || !active.principalFingerprint
+function matchesDrainedExecCancellation(active, terminal, stored, request, witness) {
+  if (active?.status !== 'running' || terminal?.status !== 'cancelled' || !active.id || !active.principalFingerprint
+    || (!active.currentOperations?.some(item => item.internalOperation === OP.EXEC)
+      && !matchesRetainedExec(active, terminal, stored, request, witness))
     || request?.taskId !== active.id || request.workspace !== active.workspace
     || request.eventType !== 'task.cancellation.requested' || !request.eventId || !request.auditId || !Array.isArray(stored.events)
     || !stored.events.some(event => event.eventType === 'task.cancellation.requested'

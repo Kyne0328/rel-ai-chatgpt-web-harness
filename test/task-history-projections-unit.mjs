@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { DatabaseSync } from 'node:sqlite';
 import { registerHooks } from 'node:module';
-import { clearTaskHistory, commitInstalledReadWorkScope, flushTaskHistoryPersistence, readTaskHistory, readTaskHistoryPage, readRecentTaskHistoryEvents, readRecentTaskHistoryEventsPage, recordTaskActivityEvent, recordTaskHistoryEvent, readInstalledWorkObservation } from '../src/taskHistoryStore.ts';
+import { clearTaskHistory, commitInstalledReadWorkScope, flushTaskHistoryPersistence, readTaskHistory, readTaskHistoryPage, readRecentTaskHistoryEvents, readRecentTaskHistoryEventsPage, recordTaskActivityEvent, recordTaskBackgroundOperation, recordTaskHistoryEvent, readInstalledWorkObservation } from '../src/taskHistoryStore.ts';
 import { openStateDatabase } from '../src/stateDatabase.ts';
 import {
   clearTaskHistory as clearStoredTaskHistory, listSessionSummaries, listSessionSummaryPage, observeTaskHistoryClearRevision,
@@ -480,31 +480,57 @@ try {
 
     // A normal cancellation can be overtaken by its own finite Exec drain.
     // Exercise both writer encodings and the original reservation, not handler output.
-    {
-      const workId = 'exec-cancel-after-drain', now = Date.now() - 100;
+    for (const retainingOutput of [false,true]) {
+      const workId = retainingOutput ? 'exec-cancel-retained' : 'exec-cancel-after-drain', now = Date.now() - 100;
       const iso = delta => new Date(now + delta).toISOString();
       const active = {...base, id:workId, sessionId:workId, createdAt:iso(0), updatedAt:iso(0),
         currentOperations:[{id:'fixture-exec',internalOperation:'exec'}],activeCalls:1};
       const request = {taskId:workId, taskIdentityVersion:2, taskIdExplicit:true, taskHistoryEligible:true,
-        eventId:'request-event',auditId:'request-audit',workspace:base.workspace,ok:true,
+        operationId:'request-event',eventId:'request-event',auditId:'request-audit',workspace:base.workspace,ok:true,
         tool:'work.cancel', action:'work.cancel', eventType:'task.cancellation.requested',
         taskCancellationStatus:'cancelling',ts:iso(1)};
       const terminal = {...active,status:'cancelled',endReason:'explicit_cancellation',terminalReason:'Stop fixture',
         activeCalls:0,currentOperations:[],cancellationInitiator:'connector_client',
         cancelledAt:now+2,endedAt:now+2,updatedAt:iso(2)};
-      const committed = {...request,eventId:'commit-event',auditId:'commit-audit',ts:iso(3),action:'cancel',
+      const committed = {...request,operationId:'',eventId:'commit-event',auditId:'commit-audit',ts:iso(3),action:'cancel',
         eventType:'task.cancellation.committed',taskCancellationStatus:'cancelled',endReason:'explicit_cancellation'};
       stageAuthority(active);
       const reservation = reserveTaskHistoryReadChange(authorityConfig, workId, declaredEpoch, selectedOwner);
       assert.equal(reservation.requiresReadAuthority,true);
       recordTaskHistoryEvent(authorityConfig,request);
+      // The handler may have left the tracker while its fallback still holds
+      // cancellation open to retain output. Commit that producer before the
+      // live cancellation and deferred audit, in their real writer order.
+      const retaining = {...active,activeCalls:0,currentOperations:[],cancellationInitiator:'connector_client'};
+      const witness = {cancelId:request.operationId,operationId:'fixture-exec',startedAt:iso(0),
+        cancellationRequestedAt:iso(1),revision:2,principalFingerprint,createdAt:active.createdAt,plan:active.plan};
+      const exec = {operationId:witness.operationId,workId,workspace:base.workspace,noticeScope:principalFingerprint,
+        tool:'relai_exec',startedAt:iso(0),cancellationRequestedAt:iso(1),cancellationReason:terminal.terminalReason,
+        completedAt:iso(2),status:'cancelled',phase:'result-ready',revision:3,result:{cancelled:true,terminationConfirmed:true}};
+      if (retainingOutput) recordTaskBackgroundOperation(authorityConfig,workId,exec);
       stageAuthority(terminal);
-      const accepts = (row, audit = request) => matchesDrainedExecCancellation(active,terminal,row,audit);
+      const accepts = (row, audit = request) => matchesDrainedExecCancellation(
+        retainingOutput ? retaining : active,terminal,row,audit,retainingOutput ? witness : null);
       assert(accepts(readSession(authorityDir,workId)),'numeric terminal snapshot must match the exact live producer');
       recordTaskHistoryEvent(authorityConfig,committed);
       const row = readSession(authorityDir,workId);
       assert.equal(row.endedAt,committed.ts);
       assert(accepts(row),'the deferred commit must match its own exact ISO stamp');
+      if (retainingOutput) {
+        assert.equal(matchesDrainedExecCancellation(retaining,terminal,row,request),false,'no status-only acceptance');
+        for (const mismatch of [{cancelId:'old-cancel'}, {operationId:'old-exec'}, {principalFingerprint:'other-owner'},
+          {createdAt:iso(-1)}, {plan:{...base.plan,revision:2}}, {startedAt:iso(-1)}, {cancellationRequestedAt:iso(0)}]) {
+          assert.equal(matchesDrainedExecCancellation(retaining,terminal,row,request,{...witness,...mismatch}),false);
+        }
+        for (const mismatch of [{workId:'other-work'}, {workspace:'elsewhere'}, {noticeScope:'other-owner'},
+          {tool:'relai_read'}, {revision:witness.revision}, {completedAt:iso(4)}, {cancellationReason:'different'},
+          {status:'running'}, {phase:'stopping'}, {result:{cancelled:true,terminationConfirmed:false}}]) {
+          assert.equal(accepts({...row,backgroundOperations:[{...exec,...mismatch}]}),false);
+        }
+        assert.equal(accepts({...row,backgroundOperations:[exec,exec]}),false);
+        assert.equal(accepts({...row,backgroundOperations:[]}),false);
+        assert.equal(accepts(row,{...request,duplicateRequest:true}),false);
+      }
       for (const mismatch of [{eventId:'old-event'}, {auditId:'old-audit'}, {taskId:'other-task'}]) {
         assert.equal(accepts(row,{...request,...mismatch}),false);
       }
@@ -524,6 +550,12 @@ try {
       reject({...reservation,fence:{...reservation.fence,stamp:Number.MAX_SAFE_INTEGER}});
       assert.deepEqual(JSON.parse(pending()),[reservation.token]);
       assert.equal(readCommittedTaskHistoryAuthority(authorityConfig,workId,declaredEpoch),null);
+      if (retainingOutput) {
+        assert.throws(() => settleTaskHistoryReadChange(authorityConfig,reservation,stored =>
+          matchesDrainedExecCancellation(retaining,terminal,stored,request,{...witness,cancelId:'old-cancel'})),
+          /accepted Work scope was not committed/);
+        assert.deepEqual(JSON.parse(pending()),[reservation.token]);
+      }
       settleTaskHistoryReadChange(authorityConfig,reservation,accepts);
       assert.equal(pending(),undefined);
       assert.equal(readCommittedTaskHistoryAuthority(authorityConfig,workId,declaredEpoch)?.status,'cancelled');

@@ -584,7 +584,8 @@ async function callToolObserved(name, args = {}, context = {}) {
           return settleTaskHistoryReadChange(config, workAuthorityChange, stored =>
             stored.principalFingerprint === owner && (stored.workspace || '') === expectedWorkspace
             && (!selected?.status || stored.status === selected.status
-              || (drainingExec && matchesDrainedExecCancellation(selected, terminal, stored, auditEntry)))
+              || (drainingExec && matchesDrainedExecCancellation(selected, terminal, stored, auditEntry,
+                requestTaskContext?.drainingExec)))
             && (!selected?.plan?.revision || stored.plan?.revision === selected.plan.revision)
             && (value?.completionKnown !== true || stored.status === 'completed')
           );
