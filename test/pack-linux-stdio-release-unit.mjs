@@ -54,7 +54,7 @@ try {
       'mcp/installedProcessListOwnership','bridge/legacyProcessList',
       'mcp/installedProcessReadOwnership','bridge/legacyProcessRead',
       'mcp/installedReplayOwnership','legacyReviewReplay','bridge/legacyNativeReplay',
-      'reviewCheckpointIssuer','bridge/reviewReplayChecksum',
+      'reviewCheckpointIssuer','bridge/legacyPublicDiff','bridge/reviewReplayChecksum',
       'mcp/installedWorkHistoryOwnership','tools/legacyHistoryProjection',
       'mcp/installedGoalStatusOwnership','tools/legacyGoalStatus',
       'mcp/installedWorkResultOwnership','tools/legacyOperationResult',
