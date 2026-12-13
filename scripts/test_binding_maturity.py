@@ -40,10 +40,10 @@ class BindingMaturityTest(unittest.TestCase):
             self.assertEqual(actual.read_bytes(), (DATA / "binding-maturity.json").read_bytes())
         self.assertEqual(result["publicBindings"], 101)
         self.assertEqual(result["publicFamilies"], 16)
-        self.assertEqual(result["exactlyAtStage"], {0: 0, 1: 0, 2: 7, 3: 0, 4: 0, 5: 0})
-        self.assertEqual(result["cumulativeConfirmedAtLeast"], {0: 7, 1: 7, 2: 7, 3: 0, 4: 0, 5: 0})
-        self.assertEqual(result["unverifiedStageBindings"], 94)
-        self.assertEqual(result["scopedEvidenceCounts"], {"current": 7, "prior_only": 22, "not_established": 72})
+        self.assertEqual(result["exactlyAtStage"], {0: 0, 1: 0, 2: 10, 3: 0, 4: 0, 5: 0})
+        self.assertEqual(result["cumulativeConfirmedAtLeast"], {0: 10, 1: 10, 2: 10, 3: 0, 4: 0, 5: 0})
+        self.assertEqual(result["unverifiedStageBindings"], 91)
+        self.assertEqual(result["scopedEvidenceCounts"], {"current": 10, "prior_only": 22, "not_established": 69})
         self.assertEqual(result["bindings"][self.key]["stage"], 2)
         self.assertEqual(result["bindings"]["relai_work:begin"]["scopedEvidence"], "prior_only")
         self.assertIsNone(result["bindings"]["relai_work:begin"]["stage"])
@@ -87,13 +87,35 @@ class BindingMaturityTest(unittest.TestCase):
                     "relai_exec:default": ("EXEC", [26]),
                     "relai_process:list": ("PROCESS_LIST", [70, 71]),
                     "relai_changes:replay": ("REPLAY", [60, 61]),
-                    "relai_work:history": ("HISTORY", [80, 81, 82])}
+                    "relai_work:history": ("HISTORY", [80, 81, 82]),
+                    "relai_process:read": ("PROCESS_READ", [74, 75, 78]),
+                    "relai_work:goal_status": ("GOAL_STATUS", [110, 111]),
+                    "relai_validate:diagnostics": ("DIAGNOSTICS", [90, 91])}
         self.assertEqual([e["binding"] for e in entries], list(expected))
         lines = linked["measurements"]
+        self.assertEqual(set(current), set(expected))
+        self.assertEqual(linked["requiredAndPassed"], 2 * len(expected))
+        self.assertEqual(sum("_DISPATCH=" in line for line in lines), 2 * len(expected))
+        self.assertEqual(len({probe for _, probes in expected.values() for probe in probes}), 28)
+        # One owner-loss proof in each lifecycle. Two copies from just
+        # one installation do not prove the other installed default.
+        boundary, = [i for i, line in enumerate(lines) if line.startswith("RELAI_LINUX_DEB_IN_PLACE_UPGRADE=")]
+        installs = {"upgrade": lines[:boundary], "fresh": lines[boundary + 1:]}
+        for lifecycle, section in installs.items():
+            self.assertEqual(sum(line.startswith("RELAI_INSTALLED_DEB_OWNER_LOSS=") for line in section), 1)
+            self.assertEqual(sum(line.startswith("RELAI_INSTALLED_DEB_EXEC_OWNER_LOSS=") for line in section), 1)
+            for marker in ("SEARCH", "REPLAY", "PROCESS_LIST", "HISTORY", "PROCESS_READ", "GOAL_STATUS", "DIAGNOSTICS"):
+                negative = f"RELAI_INSTALLED_DEB_{marker}_OWNER_LOSS=same-app authenticated denied restored"
+                self.assertEqual(section.count(negative), 1, (lifecycle, marker))
         for entry in entries:
             self.assertEqual(entry["stage"], 2)
             observed = receipt(entry["receiptSha256"])
             self.assertEqual(observed["linkedVerificationSha256"], pins["linkedVerification"])
+            self.assertEqual(observed["jobUrl"], linked["jobUrl"])
+            closure = receipt(observed["canonicalClosureSha256"])
+            self.assertEqual(observed["implementationManifest"], "crates/relai-mcp/Cargo.toml")
+            self.assertEqual(observed["implementationManifestSha256"],
+                             closure["inputsSha256"][observed["implementationManifest"]])
             dispatch = observed["productionDispatch"]
             self.assertEqual(dispatch["routedBinding"], entry["binding"])
             self.assertEqual(dispatch["serviceSha256"], linked["linuxServiceSha256"])
@@ -105,6 +127,8 @@ class BindingMaturityTest(unittest.TestCase):
                      for line in lines if line.startswith(prefix)]
             self.assertEqual([call["lifecycle"] for call in calls], ["upgrade", "fresh"])
             for call in calls:
+                section = installs[call["lifecycle"]]
+                self.assertEqual(sum(line.startswith(prefix) for line in section), 1)
                 self.assertEqual(call["verifiedProbes"], probes)
                 self.assertEqual(observed["lifecycleProbes"][call["lifecycle"]], probes)
                 self.assertEqual(call["productionDispatch"], {**dispatch, "implementationCrate": "relai-mcp"})
@@ -185,7 +209,7 @@ class BindingMaturityTest(unittest.TestCase):
             result = module.report(self.registry, self.build, index)
             self.assertEqual(result["bindings"][self.unknown]["stage"], 0)
             self.assertEqual(result["exactlyAtStage"][0], 1)
-            self.assertEqual(result["unverifiedStageBindings"], 93)
+            self.assertEqual(result["unverifiedStageBindings"], 90)
             contradictory = self.make_index(Path(t), self.key, [0])
             with self.assertRaisesRegex(ValueError, "contradictory"):
                 module.report(self.registry, self.build, contradictory)
@@ -201,7 +225,7 @@ class BindingMaturityTest(unittest.TestCase):
                 result = module.report(self.registry, self.build, index, directory)
                 guard.assert_called_once_with(directory, self.build["candidateCommit"])
             self.assertEqual(result["bindings"][self.key]["stage"], 5)
-            self.assertEqual([result["cumulativeConfirmedAtLeast"][i] for i in range(1, 6)], [7, 1, 1, 1, 1])
+            self.assertEqual([result["cumulativeConfirmedAtLeast"][i] for i in range(1, 6)], [10, 1, 1, 1, 1])
             row = module.load(index)["bindingMilestones"][0]
             (directory / "receipts" / (row["receiptSha256"] + ".json")).write_text("{}")
             with self.assertRaisesRegex(ValueError, "changed milestone receipt"):
