@@ -105,6 +105,29 @@ fn tidy_plan_requires_an_active_work_and_rejects_private_or_apply_inputs() {
 }
 
 #[test]
+fn tidy_plan_matches_node_stat_date_at_exact_boundaries() {
+    // Non-bigint Node 26 fs.statSync().mtime.toISOString() results. The
+    // consecutive current-era nanoseconds straddle a binary64 rounding tie.
+    for (seconds, nanos, expected) in [
+        (-1, 998_499_999, "1969-12-31T23:59:59.998Z"),
+        (-1, 998_500_000, "1969-12-31T23:59:59.999Z"),
+        (-1, 999_499_999, "1969-12-31T23:59:59.999Z"),
+        (-1, 999_500_000, "1970-01-01T00:00:00.000Z"),
+        (-1, 999_999_999, "1970-01-01T00:00:00.000Z"),
+        (0, 0, "1970-01-01T00:00:00.000Z"),
+        (0, 499_999, "1970-01-01T00:00:00.000Z"),
+        (0, 500_000, "1970-01-01T00:00:00.001Z"),
+        (0, 999_500_000, "1970-01-01T00:00:01.000Z"),
+        (1_797_144_895, 372_499_877, "2026-12-13T06:54:55.372Z"),
+        (1_797_144_895, 372_499_878, "2026-12-13T06:54:55.373Z"),
+        (1_797_144_895, 372_500_000, "2026-12-13T06:54:55.373Z"),
+        (1_797_144_895, 999_500_000, "2026-12-13T06:54:56.000Z"),
+    ] {
+        assert_eq!(modified_at(seconds, nanos), Ok(expected.to_owned()));
+    }
+}
+
+#[test]
 fn tidy_plan_issues_one_atomic_owned_record_or_fails_closed_without_replay() {
     for scenario in [
         "ok",
@@ -127,6 +150,13 @@ fn tidy_plan_issues_one_atomic_owned_record_or_fails_closed_without_replay() {
         for name in ["ambient", "conflict", "first", "second", ".env", "hard"] {
             fs::write(primary.join(name), name.as_bytes()).unwrap();
         }
+        // Exercise the actual descriptor path, not just date formatting.
+        File::open(primary.join("first"))
+            .unwrap()
+            .set_modified(
+                std::time::UNIX_EPOCH + std::time::Duration::new(1_797_144_895, 372_500_000),
+            )
+            .unwrap();
         fs::hard_link(primary.join("hard"), primary.join("other-hard")).unwrap();
         fs::create_dir(primary.join("folder")).unwrap();
         symlink("first", primary.join("linked")).unwrap();
@@ -212,6 +242,16 @@ fn tidy_plan_issues_one_atomic_owned_record_or_fails_closed_without_replay() {
             assert!(body.get(key).is_none());
         }
         let plan_id = body["planId"].as_str().unwrap();
+        if first == "first" {
+            let saved: Value =
+                serde_json::from_slice(&fs::read(bucket.join(format!("{plan_id}.json"))).unwrap())
+                    .unwrap();
+            assert_eq!(
+                body["candidates"][0]["modifiedAt"],
+                "2026-12-13T06:54:55.373Z"
+            );
+            assert_eq!(saved["candidates"], body["candidates"]);
+        }
         let created = u64::from_str_radix(plan_id.split('_').nth(1).unwrap(), 36).unwrap();
         assert_eq!(
             body["expiresAt"],

@@ -99,6 +99,43 @@ fn plan_id(now: u64) -> Result<String, &'static str> {
     Ok(format!("tidy_{}_{suffix}", base36(now)))
 }
 
+// Non-bigint Node fs.Stats computes mtimeMs from *separate* timespec
+// fields in binary64, then Math.rounds to the nearest millisecond, ties
+// toward positive infinity. Integer nanosecond rounding is not equivalent.
+fn modified_at(seconds: i64, nanos: i64) -> Result<String, &'static str> {
+    const INVALID_DATE: &str = "Invalid time value";
+    let value = seconds as f64 * 1000.0 + nanos as f64 / 1_000_000.0;
+    if !(0..1_000_000_000).contains(&nanos) || value.abs() > 8_640_000_000_000_000.0 {
+        return Err(INVALID_DATE);
+    }
+    let whole = value.floor();
+    let millis = whole as i64 + i64::from(value - whole >= 0.5);
+    let sec = libc::time_t::try_from(millis.div_euclid(1000)).map_err(|_| INVALID_DATE)?;
+    let mut out = std::mem::MaybeUninit::<libc::tm>::uninit();
+    // SAFETY: gmtime_r receives valid input and writes out only on success.
+    let tm = unsafe {
+        if libc::gmtime_r(&sec, out.as_mut_ptr()).is_null() {
+            return Err(INVALID_DATE);
+        }
+        out.assume_init()
+    };
+    let year = tm.tm_year.checked_add(1900).ok_or(INVALID_DATE)?;
+    let year = if (0..=9999).contains(&year) {
+        format!("{year:04}")
+    } else {
+        format!("{year:+07}")
+    };
+    Ok(format!(
+        "{year}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
+        tm.tm_mon + 1,
+        tm.tm_mday,
+        tm.tm_hour,
+        tm.tm_min,
+        tm.tm_sec,
+        millis.rem_euclid(1000)
+    ))
+}
+
 pub(super) struct Owner<'a> {
     pub profile: &'a File,
     pub held: &'a ConfiguredReadRoot,
@@ -164,11 +201,15 @@ impl Owner<'_> {
             } else {
                 Err("file unavailable")
             };
-            match result {
-                Ok((sha,size,mtime)) => candidates.push(json!({"path":path,"action":"tidy_untracked_file",
+            match result.and_then(|(sha, size, seconds, nanos)| {
+                modified_at(seconds, nanos).map(|date| (sha, size, date))
+            }) {
+                Ok((sha, size, date)) => {
+                    candidates.push(json!({"path":path,"action":"tidy_untracked_file",
                     "status":"untracked","owner":"session",
                     "reason":"untracked file owned by the current workspace session",
-                    "sha256":sha,"sizeBytes":size,"modifiedAt":iso_from_epoch_millis(mtime).map_err(|_|UNAVAILABLE)?})),
+                    "sha256":sha,"sizeBytes":size,"modifiedAt":date}))
+                }
                 Err(reason) => skipped.push(json!({"path":path,"reason":reason})),
             }
         }

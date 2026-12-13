@@ -1026,6 +1026,27 @@ await assert.rejects(artifact.readArtifactResource(), refused);
 
 
 class DebReadDispatch(unittest.TestCase):
+    def test_tidy_plan_exact_node_stat_date(self):
+        # Node 26 non-bigint stat.mtime.toISOString(), including the two
+        # consecutive nanoseconds straddling a binary64 half millisecond.
+        for ns, expected in (
+            (-1_500_001, "1969-12-31T23:59:59.998Z"),
+            (-1_500_000, "1969-12-31T23:59:59.999Z"),
+            (-500_001, "1969-12-31T23:59:59.999Z"),
+            (-500_000, "1970-01-01T00:00:00.000Z"),
+            (-1, "1970-01-01T00:00:00.000Z"),
+            (0, "1970-01-01T00:00:00.000Z"),
+            (499_999, "1970-01-01T00:00:00.000Z"),
+            (500_000, "1970-01-01T00:00:00.001Z"),
+            (999_500_000, "1970-01-01T00:00:01.000Z"),
+            (1_797_144_895_372_499_877, "2026-12-13T06:54:55.372Z"),
+            (1_797_144_895_372_499_878, "2026-12-13T06:54:55.373Z"),
+            (1_797_144_895_372_500_000, "2026-12-13T06:54:55.373Z"),
+            (1_797_144_895_999_500_000, "2026-12-13T06:54:56.000Z"),
+        ):
+            with self.subTest(ns=ns):
+                self.assertEqual(SMOKE["tidy_stat_date"](ns), expected)
+
     def setUp(self):
         # Keep the original Read-only controls independent of the additional
         # selected routes; exercise their exact merged sequence below.

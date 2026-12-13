@@ -229,7 +229,7 @@ impl ConfiguredReadRoot {
         profile: &File,
         private_paths: &[PathBuf],
         label: &str,
-    ) -> Result<(String, u64, u64), &'static str> {
+    ) -> Result<(String, u64, i64, i64), &'static str> {
         const REFUSE: &str = "file unavailable";
         self.verify(profile)?;
         let protected = direct::protected_paths(&self.profile, private_paths)?;

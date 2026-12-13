@@ -10,6 +10,7 @@ import errno
 import hashlib
 from http.client import HTTPConnection
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -1065,6 +1066,17 @@ def tidy_inventory(state):
     return records, [entry for entry in rows if entry.get("type") == "workspace_tidy_plan"]
 
 
+def tidy_stat_date(mtime_ns):
+    # The stock non-bigint Node fs.Stats date uses Math.round(mtimeMs).
+    # Compute the exact expected ISO string, including a second rollover.
+    sec, ns = divmod(mtime_ns, 1_000_000_000)
+    value = float(sec) * 1000.0 + ns / 1_000_000.0
+    whole = math.floor(value)
+    millis = whole + int(value - whole >= 0.5)
+    stamp = datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(milliseconds=millis)
+    return stamp.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
 def prove_selected_deb_tidy_plan(call, tool, project, work, state):
     mode, operation = "session_untracked", "workspaceTidyPlan"
     explicit = tool("relai_changes", {"work_id": work, "action": "tidy_plan", "mode": mode})
@@ -1115,11 +1127,10 @@ def prove_selected_deb_tidy_plan(call, tool, project, work, state):
     }))
     pin = target.lstat()
     require(stat.S_ISREG(pin.st_mode) and target.read_bytes() == content.encode(), "Work did not own an exact edit.")
-    modified = datetime.fromtimestamp(pin.st_mtime_ns // 1_000_000_000, timezone.utc).replace(
-        microsecond=pin.st_mtime_ns % 1_000_000_000 // 1_000_000 * 1000).isoformat(timespec="milliseconds")
     issue(161, inferred, [{"path": target.name, "action": "tidy_untracked_file", "status": "untracked",
                            "owner": "session", "reason": "untracked file owned by the current workspace session",
-                           "sha256": digest(target), "sizeBytes": pin.st_size, "modifiedAt": modified.replace("+00:00", "Z")}])
+                           "sha256": digest(target), "sizeBytes": pin.st_size,
+                           "modifiedAt": tidy_stat_date(pin.st_mtime_ns)}])
     require(target.read_bytes() == content.encode() and ambient.read_bytes() == b"Ambient file.\n",
             "Tidy Plan changed a workspace file.")
 

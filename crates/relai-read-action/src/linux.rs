@@ -136,7 +136,7 @@ pub(crate) fn stable_manifest_length(root: &File, path: &str) -> io::Result<u64>
 /// Only a digest and ordinary stat fields, never file contents, can leave
 /// this function. Pin before reading so a link, FIFO or device cannot be
 /// opened for I/O. Limit the stream to the observed length and reject churn.
-pub(crate) fn tidy_candidate(root: &File, path: &str) -> Result<(String, u64, u64), &'static str> {
+pub(crate) fn tidy_candidate(root: &File, path: &str) -> Result<(String, u64, i64, i64), &'static str> {
     use sha2::{Digest, Sha256};
     const FAILURE: &str = "file unavailable";
     let pin = || {
@@ -174,9 +174,9 @@ pub(crate) fn tidy_candidate(root: &File, path: &str) -> Result<(String, u64, u6
     {
         return Err(FAILURE);
     }
-    let mtime = before.modified().map_err(|_| FAILURE)?
-        .duration_since(std::time::UNIX_EPOCH).map_err(|_| FAILURE)?.as_millis();
-    Ok((format!("{:x}", hash.finalize()), before.len(), u64::try_from(mtime).map_err(|_| FAILURE)?))
+    // Preserve the signed timespec from the same rechecked descriptor.
+    // Rounding it here would lose the stock Node Stats date semantics.
+    Ok((format!("{:x}", hash.finalize()), before.len(), before.mtime(), before.mtime_nsec()))
 }
 
 pub fn with_stable_read<T>(
