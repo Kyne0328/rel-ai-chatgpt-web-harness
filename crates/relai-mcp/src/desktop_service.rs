@@ -91,6 +91,49 @@ pub struct NodeServiceCommand {
     executable: PathBuf,
     entry: PathBuf,
     cwd: PathBuf,
+    #[cfg(target_os = "macos")]
+    mac_profile: Option<MacServiceProfile>,
+}
+
+// Keep the owner's control profile separate from the service's data store.
+// A user can explicitly select the default profile path, so comparing paths
+// alone cannot tell us whether to override the configured data store.
+#[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+#[derive(Debug, Clone)]
+struct MacServiceProfile {
+    home: PathBuf,
+    explicit: Option<PathBuf>,
+}
+
+#[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+impl MacServiceProfile {
+    fn capture(source: &relai_config_domain::ConfigLocation) -> Self {
+        Self {
+            home: source.home().to_path_buf(),
+            explicit: source
+                .state_override()
+                .map(|path| relai_config_domain::lexical_absolute(&source.cwd().join(path))),
+        }
+    }
+
+    fn bind(&self, launch: &mut Command, state_dir: &Path) -> Result<(), String> {
+        let controls = self
+            .explicit
+            .clone()
+            .unwrap_or_else(|| self.home.join(".rel-ai-mcp"));
+        if !self.home.is_absolute() || controls != state_dir {
+            return Err("HTTP service profile selection changed".into());
+        }
+        launch.env("HOME", &self.home);
+        if let Some(selected) = &self.explicit {
+            launch.env("REL_AI_MCP_STATE_DIR", selected);
+        } else {
+            // With no override, Node still reads .env and connection.json
+            // under the captured HOME, but honors config.stateDir for data.
+            launch.env_remove("REL_AI_MCP_STATE_DIR");
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -124,7 +167,15 @@ impl NodeServiceCommand {
             executable,
             entry,
             cwd,
+            #[cfg(target_os = "macos")]
+            mac_profile: None,
         })
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn with_macos_profile(mut self, owner: &relai_config_domain::ConfigLocation) -> Self {
+        self.mac_profile = Some(MacServiceProfile::capture(owner));
+        self
     }
 
     #[cfg(test)]
@@ -226,7 +277,7 @@ impl ServiceSupervisor {
             && command.entry
                 == Path::new("/usr/libexec/rel-ai-mcp-launcher/resources/bin/rel-ai-mcp-http.js")
             && std::env::var(DISPATCH_FLAG).as_deref() == Ok("1");
-        let mut child = launch
+        launch
             .arg("--no-profile-write")
             .current_dir(&command.cwd)
             .env_clear()
@@ -235,7 +286,12 @@ impl ServiceSupervisor {
             // Credentials remain in the owner-controlled state file; neither
             // token nor auth-bypass state is ever placed on argv.
             .env("REL_AI_MCP_CONFIG", config_path)
-            .env("REL_AI_MCP_STATE_DIR", state_dir)
+            .env("REL_AI_MCP_STATE_DIR", state_dir);
+        #[cfg(target_os = "macos")]
+        if let Some(profile) = &command.mac_profile {
+            profile.bind(&mut launch, state_dir)?;
+        }
+        let mut child = launch
             .env("REL_AI_MCP_PARENT_CONTROL", "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -836,6 +892,57 @@ fn read_saved_auth(state_dir: &Path) -> Result<String, String> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn macos_service_profile_distinguishes_explicit_default_from_implicit_home() {
+        use relai_config_domain::ConfigLocation;
+
+        // No subprocess or file access. The config, controls and data roots
+        // are deliberately distinct; an explicit default still wins.
+        let home = Path::new("/fixture/owner");
+        let controls = home.join(".rel-ai-mcp");
+        let store = home.join("configured-store");
+        let other = home.join("override");
+        for (value, custom, expected_control, expected_store) in [
+            (None, false, &controls, &controls),
+            (None, true, &controls, &store),
+            (Some(Path::new("")), true, &controls, &store),
+            (Some(other.as_path()), true, &other, &other),
+            (Some(controls.as_path()), true, &controls, &controls),
+            (Some(Path::new("owner/override")), true, &other, &other),
+        ] {
+            let source = ConfigLocation::from_parts(
+                home.to_owned(),
+                PathBuf::from("/fixture"),
+                Some(OsString::from("/fixture/elsewhere/config.json")),
+                value.map(|path| path.as_os_str().to_owned()),
+            )
+            .unwrap();
+            let profile = MacServiceProfile::capture(&source);
+            let mut child = Command::new("/not-launched");
+            child
+                .env_clear()
+                .env("HOME", "/wrong-home")
+                .env("REL_AI_MCP_STATE_DIR", expected_control);
+            profile.bind(&mut child, expected_control).unwrap();
+            let vars: std::collections::BTreeMap<_, _> = child
+                .get_envs()
+                .filter_map(|(k, v)| v.map(|v| (k, Path::new(v))))
+                .collect();
+            assert_eq!(vars[std::ffi::OsStr::new("HOME")], home);
+            let explicit = vars
+                .get(std::ffi::OsStr::new("REL_AI_MCP_STATE_DIR"))
+                .copied();
+            assert_eq!(
+                explicit,
+                source.state_override().map(|_| expected_control.as_path())
+            );
+            let data = explicit.unwrap_or(if custom { &store } else { &controls });
+            assert_eq!(data, expected_store.as_path());
+            assert!(profile.bind(&mut child, &store).is_err());
+        }
+    }
 
     #[test]
     fn read_trace_is_opt_in_strict_and_drained_through_eof() {

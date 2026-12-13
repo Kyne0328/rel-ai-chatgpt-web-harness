@@ -254,6 +254,8 @@ impl ServiceResources {
         let config_path = source.absolute_path().to_path_buf();
         let command =
             NodeServiceCommand::from_trusted_paths(node, entry, resource_root.to_path_buf())?;
+        #[cfg(target_os = "macos")]
+        let command = command.with_macos_profile(source);
         Ok(Some(Self {
             command,
             config_path,

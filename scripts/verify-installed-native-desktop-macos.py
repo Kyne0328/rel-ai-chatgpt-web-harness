@@ -785,6 +785,44 @@ def install_mac_stock_fixture(work, app):
     return stock_sha
 
 
+def check_saved_service_state(roots, controls, selected=None):
+    """Check private database placement by header only, never profile data or SQLite rows."""
+    database = "durable-state.sqlite"
+    observed = None
+    try:
+        for root, identity in roots.items():
+            directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                info = os.fstat(directory)
+                require(os.path.samestat(info, identity) and info.st_uid == os.geteuid()
+                        and stat.S_IMODE(info.st_mode) == 0o700, "Saved service fixture root changed.")
+                names = os.listdir(directory)
+                if root != controls:
+                    require(not {".env", "config.json", "connection.json"}.intersection(names),
+                            "Service controls appeared outside the selected profile.")
+                if root != selected:
+                    require(not any(name.startswith(database) for name in names),
+                            "Durable state appeared in an unselected root.")
+                    continue
+                before = os.stat(database, dir_fd=directory, follow_symlinks=False)
+                require(stat.S_ISREG(before.st_mode), "Expected a regular durable state database.")
+                descriptor = os.open(database, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+                with os.fdopen(descriptor, "rb", buffering=0) as opened:
+                    meta = os.fstat(opened.fileno())
+                    observed = (meta.st_dev, meta.st_ino)
+                    require(observed == (before.st_dev, before.st_ino) and stat.S_ISREG(meta.st_mode)
+                            and meta.st_uid == os.geteuid() and meta.st_nlink == 1
+                            and stat.S_IMODE(meta.st_mode) == 0o600 and meta.st_size >= 100
+                            and opened.read(16) == b"SQLite format 3\x00",
+                            "Expected private SQLite bytes in the selected state root.")
+            finally:
+                os.close(directory)
+        require(selected is None or observed is not None, "Missing expected state root.")
+        return observed
+    except OSError:
+        raise SystemExit("Could not verify private durable state placement.") from None
+
+
 def installed_smoke(work, exact_binary, exact_mcp, *, release_receipt=None,
                     public_stock_replacement=False):
     release_input = release_receipt is not None
@@ -806,10 +844,13 @@ def installed_smoke(work, exact_binary, exact_mcp, *, release_receipt=None,
     applications.mkdir(parents=True, exist_ok=False)
     copied_app = applications / name
     state, project, tmp = home / ".rel-ai-mcp", home / "project", home / "tmp"
-    for directory in (state, project, tmp):
+    configured = home / "configured-store"
+    for directory in (state, project, tmp, configured):
         directory.mkdir(mode=0o700)
+    roots = {root: root.lstat() for root in (state, configured)}
     config = state / "config.json"
-    config.write_text(json.dumps({"version": 7, "workspaces": {"MacHostedInstallProof": {"path": str(project)}}}))
+    config.write_text(json.dumps({"version": 7, "stateDir": str(configured),
+                                  "workspaces": {"MacHostedInstallProof": {"path": str(project)}}}))
     config.chmod(0o600)
     config_sha = sha(config)
     env_file = state / ".env"
@@ -878,8 +919,13 @@ def installed_smoke(work, exact_binary, exact_mcp, *, release_receipt=None,
         "HOME": str(home),
         "TMPDIR": str(tmp),
         "REL_AI_MCP_CONFIG": str(config),
-        "REL_AI_MCP_STATE_DIR": str(state),
     }
+    # The explicit candidate override equals the default profile on purpose.
+    # Only the ordinary sealed input must honor config.stateDir for data.
+    if not release_input:
+        env["REL_AI_MCP_STATE_DIR"] = str(state)
+    selected = configured if release_input else state
+    check_saved_service_state(roots, state)
     require(port_closed(SERVICE_PORT), "The hosted macOS runner already has the service loopback port in use.")
     git_identity = developer_git_identity()
     log_path = work / "installed-stderr.log"
@@ -892,9 +938,14 @@ def installed_smoke(work, exact_binary, exact_mcp, *, release_receipt=None,
             # button and the drain proof confirms ownership ended normally.
             service_pid = prove_owned_http_service(child.pid, service_node, service_entry, service_root,
                                                    native_node_arch(), token, desktop_process=child)
+            database = check_saved_service_state(roots, state, selected)
+            require(owned_service_children(child.pid, service_node, service_entry, forbidden=token) == [service_pid],
+                    "The installed service changed during state verification.")
             prove_installed_git_and_close(child, probe, log_path, git_identity)
             require(child.wait(timeout=12) == 0, "The native Close button did not produce a clean exit.")
             wait_service_stopped(service_node, service_entry, service_pid)
+            require(check_saved_service_state(roots, state, selected) == database,
+                    "The selected durable state changed identity on close.")
             verify_saved_profile()
             require(sha(executable) == expected_sha, "The installed Mach-O changed while running.")
             require(completed_git_checks(log_path) == 2 and developer_git_identity() == git_identity,
@@ -909,6 +960,8 @@ def installed_smoke(work, exact_binary, exact_mcp, *, release_receipt=None,
                 # Failure cleanup only. This is never the success/close path.
                 child.kill()
                 child.wait(timeout=5)
+    origin = "config" if release_input else "explicit-override"
+    print(f"RELAI_MACOS_INSTALLED_STATE={origin} private-sqlite profile-unchanged drained", flush=True)
     print("RELAI_MACOS_INSTALLED_NATIVE_UI=healthy projects=1 exit=0", flush=True)
     print(f"RELAI_MACOS_INSTALLED_NATIVE_GIT=git-cli passed rechecked arch={native_node_arch()} "
           f"desktop={expected_sha} command={git_identity[-1]}", flush=True)
