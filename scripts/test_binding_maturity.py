@@ -40,10 +40,10 @@ class BindingMaturityTest(unittest.TestCase):
             self.assertEqual(actual.read_bytes(), (DATA / "binding-maturity.json").read_bytes())
         self.assertEqual(result["publicBindings"], 101)
         self.assertEqual(result["publicFamilies"], 16)
-        self.assertEqual(result["exactlyAtStage"], {0: 0, 1: 0, 2: 17, 3: 0, 4: 0, 5: 0})
-        self.assertEqual(result["cumulativeConfirmedAtLeast"], {0: 17, 1: 17, 2: 17, 3: 0, 4: 0, 5: 0})
-        self.assertEqual(result["unverifiedStageBindings"], 84)
-        self.assertEqual(result["scopedEvidenceCounts"], {"current": 17, "prior_only": 20, "not_established": 64})
+        self.assertEqual(result["exactlyAtStage"], {0: 0, 1: 0, 2: 18, 3: 0, 4: 0, 5: 0})
+        self.assertEqual(result["cumulativeConfirmedAtLeast"], {0: 18, 1: 18, 2: 18, 3: 0, 4: 0, 5: 0})
+        self.assertEqual(result["unverifiedStageBindings"], 83)
+        self.assertEqual(result["scopedEvidenceCounts"], {"current": 18, "prior_only": 19, "not_established": 64})
         self.assertEqual(result["bindings"][self.key]["stage"], 2)
         self.assertEqual(result["bindings"]["relai_work:begin"]["scopedEvidence"], "prior_only")
         self.assertIsNone(result["bindings"]["relai_work:begin"]["stage"])
@@ -97,13 +97,14 @@ class BindingMaturityTest(unittest.TestCase):
                     "relai_changes:diff": ("DIFF", [130, 131, 132, 133]),
                     "relai_work:status": ("STATUS", [17, 31, 33, 43, 65, 83, 92, 100, 103, 122, 140, 141, 142, 152]),
                     "relai_validate:http": ("VALIDATE_HTTP", [150, 151]),
-                    "relai_changes:tidy_plan": ("TIDY_PLAN", [160, 161])}
+                    "relai_changes:tidy_plan": ("TIDY_PLAN", [160, 161]),
+                    "relai_work:plan": ("PLAN", [170, 171])}
         self.assertEqual([e["binding"] for e in entries], list(expected))
         lines = linked["measurements"]
         self.assertEqual(set(current), set(expected))
         self.assertEqual(linked["requiredAndPassed"], 2 * len(expected))
         self.assertEqual(sum("_DISPATCH=" in line for line in lines), 2 * len(expected))
-        self.assertEqual(len({probe for _, probes in expected.values() for probe in probes}), 56)
+        self.assertEqual(len({probe for _, probes in expected.values() for probe in probes}), 58)
         # One owner-loss proof in each lifecycle. Two copies from just
         # one installation do not prove the other installed default.
         boundary, = [i for i, line in enumerate(lines) if line.startswith("RELAI_LINUX_DEB_IN_PLACE_UPGRADE=")]
@@ -113,6 +114,8 @@ class BindingMaturityTest(unittest.TestCase):
         self.assertEqual(lines.count("RELAI_NATIVE_DEB_TIDY_PLAN_PAYLOAD=rust-default no-legacy-planner "
                                      f"artifact_sha256={linked['releaseArtifactSha256']}"), 1)
         for lifecycle, section in installs.items():
+            self.assertEqual(section.count("RELAI_INSTALLED_DEB_PLAN_OWNER_LOSS="
+                                           "same-app authenticated denied unchanged-plan"), 1, lifecycle)
             self.assertEqual(section.count("RELAI_INSTALLED_DEB_TIDY_PLAN_OWNER_LOSS="
                                            "same-app authenticated implicit-denied unchanged-shelf-journal"), 1, lifecycle)
             self.assertEqual(section.count("RELAI_INSTALLED_DEB_DIFF_OWNER_LOSS="
@@ -156,6 +159,17 @@ class BindingMaturityTest(unittest.TestCase):
                 self.assertEqual(observed["sameAppOwnerWithheld"],
                                  {"implicitTidyPlan": 169, "unchangedShelfAndJournal": True,
                                   "workBefore": 17, "workUnchanged": 140})
+            if entry["binding"] == "relai_work:plan":
+                self.assertIn("crates/relai-mcp/src/work_plan.rs", closure["inputsSha256"])
+                self.assertEqual(observed["retiredFiles"], ["src/tools/legacyWorkPlan.js"])
+                self.assertEqual(observed["selectedAdapter"], "src/mcp/installedWorkPlanOwnership.js")
+                self.assertEqual(observed["selectedAdapterSha256"],
+                                 "cad9ce785fbb0d050dc26dcb1c301633f33722815863c8e511348b3b5dab8bef")
+                self.assertEqual([observed["replacementProbe"], observed["unchangedRetryProbe"]], [170, 171])
+                self.assertEqual(observed["observedPlanRevision"], 2)
+                self.assertEqual(observed["unauthenticatedDenied"], 178)
+                self.assertEqual(observed["sameAppOwnerWithheld"],
+                                 {"workPlan": 179, "workBefore": 17, "workUnchanged": 140})
             if entry["binding"] == "relai_work:status":
                 self.assertIn("crates/relai-mcp/src/work_result/status.rs", closure["inputsSha256"])
                 self.assertEqual(observed["retiredFiles"], ["src/tools/legacyWorkStatus.js"])
@@ -298,7 +312,7 @@ class BindingMaturityTest(unittest.TestCase):
             result = module.report(self.registry, self.build, index)
             self.assertEqual(result["bindings"][self.unknown]["stage"], 0)
             self.assertEqual(result["exactlyAtStage"][0], 1)
-            self.assertEqual(result["unverifiedStageBindings"], 83)
+            self.assertEqual(result["unverifiedStageBindings"], 82)
             contradictory = self.make_index(Path(t), self.key, [0])
             with self.assertRaisesRegex(ValueError, "contradictory"):
                 module.report(self.registry, self.build, contradictory)
@@ -314,7 +328,7 @@ class BindingMaturityTest(unittest.TestCase):
                 result = module.report(self.registry, self.build, index, directory)
                 guard.assert_called_once_with(directory, self.build["candidateCommit"])
             self.assertEqual(result["bindings"][self.key]["stage"], 5)
-            self.assertEqual([result["cumulativeConfirmedAtLeast"][i] for i in range(1, 6)], [17, 1, 1, 1, 1])
+            self.assertEqual([result["cumulativeConfirmedAtLeast"][i] for i in range(1, 6)], [18, 1, 1, 1, 1])
             row = module.load(index)["bindingMilestones"][0]
             (directory / "receipts" / (row["receiptSha256"] + ".json")).write_text("{}")
             with self.assertRaisesRegex(ValueError, "changed milestone receipt"):
