@@ -2180,10 +2180,17 @@ export function wrappedCmdStartupIsAtPrompt(record: ManagedProcessRecord, range:
   // banner. Match the whole single-row startup, not a title/control anywhere
   // in the stream. Never generalize the normalizer to strip a later OSC.
   const lateTitle = '\x1B[0K\r\x1B[1A\x1B[?25h\x1B]0;Administrator:  \x07\x1B[?25l\r\n\r\n\x1B[0K\r\n';
-  if (range.text.includes(lateTitle)) {
-    const suffix = '(c) Microsoft Corporation. All rights reserved.' + lateTitle + expected + '\x1B[0K\x1B[?25h';
+  const flatTitle = '\x1B[0K\x1B[?25h\x1B]0;Administrator:  \x07\x1B[?25l\r\n\x1B[0K\r\n';
+  const decoration = range.text.includes(lateTitle) ? lateTitle : range.text.includes(flatTitle) ? flatTitle : '';
+  if (decoration) {
+    const suffix = '(c) Microsoft Corporation. All rights reserved.' + decoration + expected + '\x1B[0K\x1B[?25h';
+    // The non-repositioning form hides the cursor only after the version
+    // and has one fewer blank row. Do not interchange these byte sequences.
+    const versionLine = decoration === lateTitle
+      ? /^\x1B\[\?25l\x1B\[0mMicrosoft Windows \[Version 10\.0\.[0-9]{1,5}\.[0-9]{1,5}\]\x1B\[0K\r\n$/
+      : /^\x1B\[0mMicrosoft Windows \[Version 10\.0\.[0-9]{1,5}\.[0-9]{1,5}\]\x1B\[0K\x1B\[\?25l\r\n$/;
     return expected.length < columns && range.text.endsWith(suffix)
-      && /^\x1B\[\?25l\x1B\[0mMicrosoft Windows \[Version 10\.0\.[0-9]{1,5}\.[0-9]{1,5}\]\x1B\[0K\r\n$/.test(range.text.slice(0, -suffix.length));
+      && versionLine.test(range.text.slice(0, -suffix.length));
   }
   // Only a controlled /D CMD startup, before any input, can establish this
   // exact prompt. Support both single-row and wrapped launch paths without

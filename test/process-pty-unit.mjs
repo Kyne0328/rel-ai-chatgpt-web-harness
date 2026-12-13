@@ -131,6 +131,29 @@ for (const change of [
 }
 assert.equal(wrappedCmdStartupIsAtPrompt(hostedRecord, { ...startupRange(hostedStartup), offset:1 }), false);
 
+// Stock Windows job 150941145860 emitted the title without a cursor
+// reposition. The different prefix and blank-row count form a second pair.
+const flatCwd = 'C:\\Users\\runneradmin\\AppData\\Local\\Temp\\relai-process-pty-9dMwxZ\\repo';
+const flatRecord = { ...titleRecord, ptyLaunchCwd: flatCwd };
+const flatStartup = '\x1b[0mMicrosoft Windows [Version 10.0.26100.33828]\x1b[0K\x1b[?25l\r\n'
+  + '(c) Microsoft Corporation. All rights reserved.\x1b[0K\x1b[?25h'
+  + '\x1b]0;Administrator:  \x07\x1b[?25l\r\n\x1b[0K\r\n' + flatCwd + '>\x1b[0K\x1b[?25h';
+assert.equal(Buffer.byteLength(flatStartup), 232);
+assert.equal(wrappedCmdStartupIsAtPrompt(flatRecord, startupRange(flatStartup)), true);
+for (const text of [
+  flatStartup.replace('\x1b[0K\x1b[?25l', '\x1b[0K'),
+  flatStartup.replace('\x1b[0K\x1b[?25h\x1b]', '\x1b[0K\r\x1b[1A\x1b[?25h\x1b]'),
+  flatStartup.replace('\r\n\x1b[0K\r\n', '\r\n\r\n\x1b[0K\r\n'),
+  flatStartup.replace('Administrator:  ', 'Administrator: echo injected'),
+  flatStartup.replace(flatCwd, 'echo injected\r\n' + flatCwd),
+  flatStartup + '\x1b[0m'
+]) {
+  assert.equal(wrappedCmdStartupIsAtPrompt(flatRecord, startupRange(text)), false,
+    'do not mix the two startup shapes or accept injected commands, titles or controls');
+}
+assert.equal(wrappedCmdStartupIsAtPrompt({ ...flatRecord, ptyLastInputSeq:1 }, startupRange(flatStartup)), false);
+assert.equal(wrappedCmdStartupIsAtPrompt(hostedRecord, startupRange(flatStartup)), false);
+
 async function startTarget(purpose) {
   const originalBind = WindowsProcessJob.prototype.bind;
   selectedJob = undefined;
