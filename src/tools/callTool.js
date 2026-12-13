@@ -129,6 +129,7 @@ async function callToolObserved(name, args = {}, context = {}) {
   let workAuthorityChange = null;
   let workAuthorityEffectStarted = false;
   let workAuthorityKnownUnchanged = false;
+  let unavailablePlanOwner;
   let activityResult = { ok: true };
   let analyticsFailureCode = '';
   let sessionStart;
@@ -334,6 +335,14 @@ async function callToolObserved(name, args = {}, context = {}) {
       requestTaskContext = {
         taskId: requestedTaskId,
         session: knownTask,
+        ...(operationName === OP.WORK_PLAN && workAuthorityChange ? {
+          planWriter: Object.freeze({
+            clearRevision: workAuthorityChange.fence.clearRevision,
+            // The queue reports handler entry, not publication. Keep the
+            // precise request-private failure object, never a caller flag.
+            ...(taskProgressPatch === null ? {unavailable(error) { unavailablePlanOwner ??= error; }} : {})
+          })
+        } : {}),
         integrity: integrity || null,
         workflowContextEvidence: null,
         topology: null
@@ -623,7 +632,10 @@ async function callToolObserved(name, args = {}, context = {}) {
       : responseValue;
     return ok(responseWithRepeatWarning);
   } catch (error) {
-    if (!handlerResultKnown && (error?.executed === false || error?.code === 'TASK_COMPLETION_IN_PROGRESS')) {
+    const noPlanWrite = operationName === OP.WORK_PLAN && unavailablePlanOwner === error
+      && error?.code === 'NATIVE_ACTION_UNAVAILABLE' && workAuthorityChange?.id === requestedTaskId
+      && taskProgressPatch === null;
+    if (!handlerResultKnown && (noPlanWrite || error?.executed === false || error?.code === 'TASK_COMPLETION_IN_PROGRESS')) {
       workAuthorityKnownUnchanged = true;
     }
     const enhanced = restrictWorkspaceRecoveryErrorAliases(

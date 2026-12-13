@@ -499,6 +499,7 @@ const OBSERVED_HISTORY: &str = "RELAI_DEB_HISTORY_DISPATCH=";
 const OBSERVED_GOAL_STATUS: &str = "RELAI_DEB_GOAL_STATUS_DISPATCH=";
 const OBSERVED_RESULT: &str = "RELAI_DEB_RESULT_DISPATCH=";
 const OBSERVED_STATUS: &str = "RELAI_DEB_STATUS_DISPATCH=";
+const OBSERVED_PLAN: &str = "RELAI_DEB_PLAN_DISPATCH=";
 const OBSERVED_SEARCH: &str = "RELAI_DEB_SEARCH_DISPATCH=";
 const OBSERVED_SNAPSHOT: &str = "RELAI_DEB_SNAPSHOT_DISPATCH=";
 const OBSERVED_PROCESS_LIST: &str = "RELAI_DEB_PROCESS_LIST_DISPATCH=";
@@ -557,6 +558,7 @@ fn deb_action_observation(frame: &[u8]) -> Option<String> {
         ("relai_work:goal_status", "tools/call") => OBSERVED_GOAL_STATUS,
         ("relai_work:result", "tools/call") => OBSERVED_RESULT,
         ("relai_work:status", "tools/call") => OBSERVED_STATUS,
+        ("relai_work:plan", "tools/call") => OBSERVED_PLAN,
         ("relai_search:text", "tools/call") => OBSERVED_SEARCH,
         ("relai_snapshot:default", "tools/call") => OBSERVED_SNAPSHOT,
         ("relai_process:list", "tools/call") => OBSERVED_PROCESS_LIST,
@@ -989,6 +991,7 @@ mod tests {
             ("relai_work:goal_status", OBSERVED_GOAL_STATUS),
             ("relai_work:result", OBSERVED_RESULT),
             ("relai_work:status", OBSERVED_STATUS),
+            ("relai_work:plan", OBSERVED_PLAN),
             ("relai_search:text", OBSERVED_SEARCH),
             ("relai_snapshot:default", OBSERVED_SNAPSHOT),
             ("relai_process:list", OBSERVED_PROCESS_LIST),

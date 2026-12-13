@@ -15,11 +15,11 @@ if (process.platform !== 'linux' || process.arch !== 'x64') {
   process.exit(0);
 }
 const { hasInstalledGoalStatus, hasInstalledWorkHistory, invokeInstalledGoalStatus,
-  invokeInstalledRustAction, invokeInstalledWorkHistory, invokeInstalledWorkResult, invokeInstalledWorkStatus } = await import('../src/mcp/installedRustActions.ts');
+  invokeInstalledRustAction, invokeInstalledWorkHistory, invokeInstalledWorkResult, invokeInstalledWorkStatus, invokeInstalledWorkPlan } = await import('../src/mcp/installedRustActions.ts');
 const { create: createTar } = await import('tar');
 const { compilePackagedRuntimeTypeScript } = await import('../scripts/packaged-runtime-ts.mjs');
 const { stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
-  stagePackagedGoalStatusOwnership, stagePackagedHistoryOwnership, stagePackagedResultOwnership, stagePackagedWorkStatusOwnership, stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
+  stagePackagedGoalStatusOwnership, stagePackagedHistoryOwnership, stagePackagedResultOwnership, stagePackagedWorkStatusOwnership, stagePackagedWorkPlanOwnership, stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-read-owner-unit-'));
@@ -693,6 +693,39 @@ try {
   archivedFiles.pop();
   archivedFiles.pop();
   fs.unlinkSync(workStatusLegacyFile);
+
+  const workPlanMarker = 'src/mcp/installedWorkPlanOwnership.js';
+  const workPlanLegacy = 'src/tools/legacyWorkPlan.js';
+  const workPlanLegacyFile = path.join(stage,workPlanLegacy);
+  const planLegacyBytes = fs.readFileSync(workPlanLegacyFile);
+  const workPlanInputs = {stagingRoot:stage,nativeAction:receipts.nativeAction};
+  await assert.rejects(invokeInstalledWorkPlan({}, {}, {}),
+    {code:'NATIVE_ACTION_OWNER_UNAVAILABLE',retryable:false});
+  fs.writeFileSync(workPlanLegacyFile,'tampered');
+  assert.throws(() => stagePackagedWorkPlanOwnership(workPlanInputs), /does not match its owner/);
+  fs.writeFileSync(workPlanLegacyFile,planLegacyBytes);
+  const workPlanDeclaration = stagePackagedWorkPlanOwnership(workPlanInputs);
+  assert.equal(workPlanDeclaration.selected,true);
+  assert.equal(workPlanDeclaration.modulePath,workPlanMarker);
+  assert(!fs.existsSync(workPlanLegacyFile));
+  probe(`import assert from 'node:assert/strict';
+    const {taskPlanHandler} = await import('./src/mcp/installedWorkPlanOwnership.js');
+    await assert.rejects(taskPlanHandler({}, {}, {}), {code:'AUTHORIZATION_DENIED'});
+    const {isInstalledRustBinding} = await import('./src/mcp/installedRustActions.runtime.js');
+    assert.equal(isInstalledRustBinding('relai_work',{action:'plan'}),false,'use authorized Work write only');
+    await import('./src/tools/handlers.js');`);
+  const workPlanExpected = {...receipts, installedReadOwnership:unselected, installedWorkPlanOwnership:workPlanDeclaration};
+  archivedFiles.push(workPlanMarker);
+  const workPlanArchive = archive('workPlan-only');
+  verifyPackedReadSidecar(workPlanArchive,workPlanExpected);
+  assert.throws(() => verifyPackedReadSidecar(workPlanArchive,{...receipts,installedReadOwnership:unselected}),
+    /unselected Work Plan ownership declaration/);
+  fs.writeFileSync(workPlanLegacyFile,planLegacyBytes);
+  archivedFiles.push(workPlanLegacy);
+  assert.throws(() => verifyPackedReadSidecar(archive('workPlan-retired'),workPlanExpected));
+  archivedFiles.pop();
+  archivedFiles.pop();
+  fs.unlinkSync(workPlanLegacyFile);
 
   const historyMarker = 'src/mcp/installedWorkHistoryOwnership.js';
   const historyFiles = [historyMarker, 'src/tools/history.runtime.js', 'src/tools/legacyHistoryProjection.js'];

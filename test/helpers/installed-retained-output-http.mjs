@@ -90,7 +90,7 @@ export async function checkPackagedHttpSpill(packageRoot, {includeBatch = false,
       }
     }) : null;
     const workResult = execArtifact ? await assertInstalledWorkResult({
-      artifact:execArtifact,project,owners:witnessedOwners,frames:stage2Frames,transport:'streamable-http',
+      artifact:execArtifact,project,state,owners:witnessedOwners,frames:stage2Frames,transport:'streamable-http',
       correlations:stage2Correlations,request:async (id,params) => {
         const {body,response}=await session.request('tools/call',params,{id});
         assert.equal(response.status,200);
@@ -361,6 +361,7 @@ export async function checkPackagedHttpSpill(packageRoot, {includeBatch = false,
       if (!stage2Artifact || !includeWorkArtifact) await checkExecLoss(false);
       receipt.workResult = workResult.receipt;
       receipt.workStatus = workResult.statusReceipt;
+      receipt.workPlan = workResult.planReceipt;
       receipt.execEvidence = {cancellation,canonicalProcess:true,exactArchive:true,canonicalUnavailable:true,
         badBearerDeniedBeforeDispatch:true,serviceSha256:execArtifact.serviceSha256,
         releaseArtifactSha256:execArtifact.archiveSha256,productionDispatches:execDispatches};

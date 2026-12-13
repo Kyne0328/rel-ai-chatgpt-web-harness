@@ -550,6 +550,17 @@ try {
       assert.equal(frame.transport,transport === receipt ? 'stdio' : 'streamable-http');
       assert.equal(frame.usedLegacyFallback,false);
     }
+    const plan = transport.workPlan;
+    assert.equal(plan.serviceSha256,canonicalSha);
+    assert.equal(plan.releaseArtifactSha256,archiveSha);
+    for (const key of ['canonicalProcess','exactArchive','durableReplacement','retryUnchanged',
+      'canonicalWithheld','foreignDenied','unchangedAfterLoss']) assert.equal(plan[key],true,key);
+    assert.equal(plan.dispatches.length,2);
+    for (const frame of plan.dispatches) {
+      assert.equal(frame.routedBinding,'relai_work:plan');
+      assert.equal(frame.transport,transport === receipt ? 'stdio' : 'streamable-http');
+      assert.equal(frame.usedLegacyFallback,false);
+    }
     assert.deepEqual(transport.execEvidence?.cancellation,
       {guestAndOwnerReaped:true,terminalWorkSealed:true,writerReleased:true,replayDenied:true});
   }

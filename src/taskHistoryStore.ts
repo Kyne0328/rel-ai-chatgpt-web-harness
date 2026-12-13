@@ -72,6 +72,7 @@ type InstalledWorkObservation = Readonly<{
   workspace: string;
   clearRevision: number;
   terminal: boolean;
+  planBefore?: string;
 }>;
 
 function installedObservationUnavailable(): Error {
@@ -90,6 +91,11 @@ function checkInstalledWorkObservation(
   if (id !== observation.workId || previous.fence.clearRevision !== String(observation.clearRevision)
     || !session || session.id !== id || session.workspace !== observation.workspace
     || session.principalFingerprint !== observation.principalFingerprint) throw installedObservationUnavailable();
+  if (observation.planBefore !== undefined
+    && (isTerminalTaskStatus(session.status) || session.cancellationRequestedAt
+      || JSON.stringify(session.plan || {revision:0, steps:[]}) !== observation.planBefore)) {
+    throw installedObservationUnavailable();
+  }
 }
 
 // Work checks its actor and original clear epoch for observation/delivery,

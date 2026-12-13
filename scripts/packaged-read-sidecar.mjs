@@ -590,6 +590,15 @@ const WORK_STATUS_SELECTED = "export const INSTALLED_WORK_STATUS_OWNER = 'linux-
   + "  const { invokeInstalledWorkStatus } = await import('./installedRustActions.runtime.js');\n"
   + "  return invokeInstalledWorkStatus(config, args, context);\n}\n";
 
+const WORK_PLAN_MODULE = 'src/mcp/installedWorkPlanOwnership.js';
+const WORK_PLAN_RETIRED = 'src/tools/legacyWorkPlan.js';
+const WORK_PLAN_UNSELECTED = "export const INSTALLED_WORK_PLAN_OWNER = 'unselected';\n"
+  + "export { taskPlanHandler } from '../tools/legacyWorkPlan.js';\n";
+const WORK_PLAN_SELECTED = "export const INSTALLED_WORK_PLAN_OWNER = 'linux-x64-npm-rust';\n"
+  + "export async function taskPlanHandler(config, args, context) {\n"
+  + "  const { invokeInstalledWorkPlan } = await import('./installedRustActions.runtime.js');\n"
+  + "  return invokeInstalledWorkPlan(config, args, context);\n}\n";
+
 function stagePackagedResultOwnership(options) {
   return stagePackagedObservationOwnership(options, { name:'Work Result', modulePath:RESULT_MODULE,
     retired:RESULT_RETIRED, unselected:RESULT_UNSELECTED, selected:RESULT_SELECTED, hook:'invokeInstalledWorkResult' });
@@ -598,6 +607,11 @@ function stagePackagedResultOwnership(options) {
 function stagePackagedWorkStatusOwnership(options) {
   return stagePackagedObservationOwnership(options, { name:'Work Status', modulePath:WORK_STATUS_MODULE,
     retired:WORK_STATUS_RETIRED, unselected:WORK_STATUS_UNSELECTED, selected:WORK_STATUS_SELECTED, hook:'invokeInstalledWorkStatus' });
+}
+
+function stagePackagedWorkPlanOwnership(options) {
+  return stagePackagedObservationOwnership(options, { name:'Work Plan', modulePath:WORK_PLAN_MODULE,
+    retired:WORK_PLAN_RETIRED, unselected:WORK_PLAN_UNSELECTED, selected:WORK_PLAN_SELECTED, hook:'invokeInstalledWorkPlan' });
 }
 
 function stagePackagedObservationOwnership({ stagingRoot, nativeAction },
@@ -695,6 +709,9 @@ function stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin, i
     stagingRoot:realStage, nativeAction:receipts.nativeAction
   });
   receipts.installedWorkStatusOwnership = stagePackagedWorkStatusOwnership({
+    stagingRoot:realStage, nativeAction:receipts.nativeAction
+  });
+  receipts.installedWorkPlanOwnership = stagePackagedWorkPlanOwnership({
     stagingRoot:realStage, nativeAction:receipts.nativeAction
   });
   receipts.installedWorkHistoryOwnership = stagePackagedHistoryOwnership({
@@ -803,6 +820,16 @@ function verifyPackedReadSidecar(artifact, expected) {
       label:'installed Work Status ownership declaration'});
     removedPayloads.push('package/' + WORK_STATUS_RETIRED);
   }
+  const workPlanPath = 'package/' + WORK_PLAN_MODULE;
+  const workPlan = expected?.installedWorkPlanOwnership;
+  if (workPlan) {
+    const bytes = Buffer.from(WORK_PLAN_SELECTED);
+    requireFact(workPlan.selected === true && workPlan.modulePath === WORK_PLAN_MODULE &&
+      workPlan.size === bytes.length && workPlan.sha256 === sha256(bytes), 'invalid Work Plan declaration receipt');
+    required.set(workPlanPath, {mode:0,size:bytes.length,sha256:sha256(bytes),cap:4096,
+      label:'installed Work Plan ownership declaration'});
+    removedPayloads.push('package/' + WORK_PLAN_RETIRED);
+  }
   const historyPath = 'package/' + HISTORY_MODULE;
   const history = expected?.installedWorkHistoryOwnership;
   if (history) {
@@ -886,7 +913,7 @@ function verifyPackedReadSidecar(artifact, expected) {
     file: artifact,
     sync: true,
     strict: true,
-    filter: name => name === workStatusPath || name === resultPath || name === replayPath || name === processReadPath || name === processListPath || name === historyPath || name === goalStatusPath || name === snapshotPath || name === declarationPath || required.has(name) || removedSources.has(name) || removedPayload(name)
+    filter: name => name === workPlanPath || name === workStatusPath || name === resultPath || name === replayPath || name === processReadPath || name === processListPath || name === historyPath || name === goalStatusPath || name === snapshotPath || name === declarationPath || required.has(name) || removedSources.has(name) || removedPayload(name)
       || name === directory || name.startsWith(`${directory}/`),
     onReadEntry(entry) {
       const name = entry.path;
@@ -922,6 +949,11 @@ function verifyPackedReadSidecar(artifact, expected) {
         const bytes = Buffer.from(WORK_STATUS_UNSELECTED);
         required.set(name, {mode:0,sha256:sha256(bytes),size:bytes.length,
           cap:4096, label:'unselected Work Status ownership declaration'});
+      }
+      if (name === workPlanPath && !workPlan) {
+        const bytes = Buffer.from(WORK_PLAN_UNSELECTED);
+        required.set(name, {mode:0,sha256:sha256(bytes),size:bytes.length,
+          cap:4096, label:'unselected Work Plan ownership declaration'});
       }
       if (name === historyPath && !history) {
         // Ordinary non-native archives may carry the original compiled alias.
@@ -983,5 +1015,6 @@ export { SELECTED_PROCESS_LIST_EFFECT, stagePackagedProcessListOwnership,
   stagePackagedHistoryOwnership,
   stagePackagedResultOwnership,
   stagePackagedWorkStatusOwnership,
+  stagePackagedWorkPlanOwnership,
   SELECTED_SEARCH_REMOVED_BRIDGES, selectedSearchOwnership, stagePackagedSearchOwnership,
   SELECTED_READ_EFFECTS, stagePackagedReadSidecar, stagePackagedReadOwnership, verifyPackedReadSidecar };

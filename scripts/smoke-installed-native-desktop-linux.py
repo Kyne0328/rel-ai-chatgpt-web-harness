@@ -266,7 +266,7 @@ def withheld_deb_owner(node_pid, owner):
 
 
 def require_withheld_reply(reply, kind):
-    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "tidy-plan", "process-list", "process-read", "history", "diagnostics", "goal-status", "result", "checks", "status", "http"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "tidy-plan", "process-list", "process-read", "history", "diagnostics", "goal-status", "result", "checks", "status", "http", "plan"), "Unknown withheld proof shape.")
     if kind == "resource":
         require("result" not in reply and reply.get("error", {}).get("message") == NATIVE_UNAVAILABLE,
                 "Withheld artifact redemption did not fail at the canonical owner.")
@@ -319,6 +319,10 @@ def require_withheld_reply(reply, kind):
         require(not any(key in value for key in ("goalActive", "modeAcknowledgement", "chatLink", "historyRevision"))
                 and "Observe the stopped installed" not in json.dumps(reply),
                 "Withheld Goal Status disclosed a saved goal.")
+    if kind == "plan":
+        require(not any(key in value for key in ("task", "plan", "completionKnown"))
+                and "Withheld replacement" not in json.dumps(reply),
+                "Withheld Work Plan disclosed a replacement or completion.")
     if kind == "status":
         require(not any(key in value for key in ("task", "backgroundOperation", "backgroundOperations",
                                                   "operationCursor", "workspaceAliases", "stdoutOutputRef"))
@@ -426,6 +430,7 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_STATUS_DISPATCH=": ("relai_work:status", 14),
     b"RELAI_DEB_GOAL_STATUS_DISPATCH=": ("relai_work:goal_status", 2),
     b"RELAI_DEB_TIDY_PLAN_DISPATCH=": ("relai_changes:tidy_plan", 2),
+    b"RELAI_DEB_PLAN_DISPATCH=": ("relai_work:plan", 2),
 }
 # Register every additional successful request at its fixed position. A
 # missing action, extra dispatch or reused process must fail the entire proof.
@@ -449,6 +454,8 @@ ADDITIONAL_ACTION_PROBES = {
     133: "relai_changes:diff",
     160: "relai_changes:tidy_plan",
     161: "relai_changes:tidy_plan",
+    170: "relai_work:plan",
+    171: "relai_work:plan",
     70: "relai_process:list",
     71: "relai_process:list",
     74: "relai_process:read",
@@ -510,6 +517,7 @@ def verify_read_dispatches(observations, frames, *, withheld):
     actions = {number: name for number, name in ADDITIONAL_ACTION_PROBES.items()
                if withheld or number not in (17, 140)}
     require(all((number in STATUS_OBSERVATIONS and binding == "relai_work:status")
+                or (number in (170, 171) and binding == "relai_work:plan")
                 or (number == 26 and binding == "relai_exec:default")
                 or (number in (40, 41) and binding == "relai_snapshot:default")
                 or (50 <= number < 60 and binding == "relai_search:text")
@@ -529,7 +537,7 @@ def verify_read_dispatches(observations, frames, *, withheld):
     # The two real issuances precede rollback/owner-loss and immutable Replay.
     # Public Status supplies #100's producer, checks owner loss and its
     # restoration (#17/#140), then precedes the projectless first Read.
-    first = [13, 26, 27, 100, 14, 15, 16, 64, 66, 130, 131, 132, 133, 160, 161, 17, 140, 23, 31, 32]
+    first = [13, 26, 27, 100, 14, 15, 16, 64, 66, 130, 131, 132, 133, 160, 161, 170, 171, 17, 140, 23, 31, 32]
     scheduled = [n for n in first if n in probes or n in actions] + sorted(set(actions) - set(first))
     require([row[0] for row in observations] == scheduled
             and isinstance(frames, list) and len(frames) == len(scheduled)
@@ -1526,10 +1534,25 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
     immutable = review_inventory(bucket)
     projectless_goal = stopped_deb_goal(call, "goal")
     call(118, "tools/call", projectless_goal[0], admitted=False)
+    # Both the replacement and identical retry run on the same original Work.
+    # Its already scheduled Status pair checks durable state across owner loss.
+    plan_step = {"id": "read", "title": "Read the exact fixture", "status": "in_progress",
+                 "detail": "Verified installed plan"}
+    plan_target = tool("relai_work", {"action": "plan", "work_id": work, "steps": [plan_step]})
+    denied_plan = tool("relai_work", {"action": "plan", "work_id": work,
+                                      "steps": [{**plan_step, "detail": "Withheld replacement"}]})
+    call(178, "tools/call", denied_plan, admitted=False)
+    expected_plan = {"revision": 2, "steps": [plan_step]}
+    for number, message in ((170, "Task plan updated with 1 step."), (171, "Task plan is unchanged.")):
+        update = call(number, "tools/call", plan_target, canonical=True).get("structuredContent", {})
+        require(update.get("ok") is True and update.get("work_id") == work
+                and update.get("workspace") == PROJECT_ALIAS and update.get("plan") == expected_plan
+                and update.get("message") == message, "The installed Work Plan transition was not exact.")
     if WITHHELD_OBSERVER_ORIGIN is not None:
         # A same-app negative, not a productionDispatch or zero-process receipt.
         status_args = tool("relai_work", {"action": "status", "work_id": work, "detail": "compact"})
         before = compact_work_proof(call(17, "tools/call", status_args, canonical=True), work)
+        require(before[2] == expected_plan, "Installed Work Plan did not publish its exact revision.")
         with withheld_deb_owner(node_pid, owner):
             call(18, "tools/call", tool("relai_read", {**read_args, "work_id": work}), refusal="read")
             call(19, "tools/call", tool("relai_compose", {"work_id": work, "code":
@@ -1561,10 +1584,12 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
             call(119, "tools/call", projectless_goal[0], refusal="goal-status")
             require(digest(search_file) == search_sha, "Withheld canonical owner changed the Search fixture.")
             prove_local_service_access(token)
+            call(179, "tools/call", denied_plan, refusal="plan")
             call(22, "tools/call", status_args, refusal="status")
         after = compact_work_proof(call(140, "tools/call", status_args, canonical=True), work)
         require(before == after, "Canonical withholding changed the Work's stable scope or plan.")
         print("RELAI_INSTALLED_DEB_STATUS_OWNER_LOSS=same-app authenticated denied restored", flush=True)
+        print("RELAI_INSTALLED_DEB_PLAN_OWNER_LOSS=same-app authenticated denied unchanged-plan", flush=True)
         restored = call(23, "tools/call", tool("relai_read", {**read_args, "work_id": work}), canonical=True)
         require_read(restored.get("structuredContent", {}))
         require(digest(source) == source_sha and (project / "read-proof.bin").read_bytes() == artifact,

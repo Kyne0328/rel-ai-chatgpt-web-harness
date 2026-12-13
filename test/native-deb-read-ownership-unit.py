@@ -852,7 +852,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
 
     def seed_history(self):
         for relative in (*PACKAGE["history_release_modules"](), *PACKAGE["goal_status_release_modules"](), *PACKAGE["result_release_modules"](),
-                         *PACKAGE["work_status_release_modules"]()):
+                         *PACKAGE["work_status_release_modules"](), *PACKAGE["work_plan_release_modules"]()):
             data = (ROOT / relative).read_bytes()
             file = self.stage / relative
             file.parent.mkdir(parents=True, exist_ok=True)
@@ -950,6 +950,38 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         with self.assertRaises(SystemExit):
             verify(self.stage)
 
+    def test_work_plan_retires_only_its_authenticated_plan_owner(self):
+        self.seed_history()
+        apply = PACKAGE["apply_release_action_modules"]
+        verify = PACKAGE["verify_released_work_plan_payload"]
+        args = (self.stage, self.resource_root, self.binary, self.owner_receipt, PACKAGE["work_plan_release_modules"]())
+        marker = self.stage / PACKAGE["WORK_PLAN_MODULE"]
+        target = self.stage / PACKAGE["WORK_PLAN_RETIRED"]
+        history = self.stage / PACKAGE["HISTORY_MODULE"]
+        before = (marker.read_bytes(), history.read_bytes(), self.runtime.read_bytes())
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
+        legacy = target.read_bytes()
+        target.write_bytes(b"not the original owner")
+        with self.assertRaises(SystemExit):
+            apply(*args)
+        self.assertEqual(before, (marker.read_bytes(), history.read_bytes(), self.runtime.read_bytes()))
+        target.write_bytes(legacy)
+        apply(*args)
+        verify(self.stage)
+        receipt = {item["path"]: item for item in json.loads(self.runtime.read_bytes())["files"]}
+        self.assertEqual(receipt[PACKAGE["WORK_PLAN_MODULE"]]["sha256"], hashlib.sha256(marker.read_bytes()).hexdigest())
+        self.assertNotIn(PACKAGE["WORK_PLAN_RETIRED"], receipt)
+        self.assertFalse(os.path.lexists(target))
+        self.assertEqual(history.read_bytes(), before[1])
+        target.write_bytes(legacy)
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
+        target.unlink()
+        marker.write_bytes(before[0])
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
+
     def test_work_history_retires_only_the_selected_action(self):
         self.seed_history()
         apply = PACKAGE["apply_release_action_modules"]
@@ -1015,6 +1047,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         PACKAGE["verify_released_goal_status_payload"](self.stage)
         PACKAGE["verify_released_result_payload"](self.stage)
         PACKAGE["verify_released_work_status_payload"](self.stage)
+        PACKAGE["verify_released_work_plan_payload"](self.stage)
 
     def test_cli_rejects_obsolete_candidate_owner_override(self):
         result = subprocess.run([sys.executable, "-B", str(PACKAGER), "--installed-read-owner", "rust",
@@ -1093,9 +1126,10 @@ class DebReadDispatch(unittest.TestCase):
             numbers = [13, *([26] if 26 in actions else []), 27, *([100] if 100 in actions else []), 14, 15, 16,
                        *([64, 66] if 64 in actions else []), *([130, 131, 132, 133] if 130 in actions else []),
                        *([160, 161] if 160 in actions else []),
+                       *([170, 171] if 170 in actions else []),
                        *([17, 140] if 17 in actions else []),
                        23, *([31] if 31 in actions else []), 32,
-                       *sorted(set(actions) - {26, 64, 66, 17, 31, 100, 140, 130, 131, 132, 133, 160, 161})]
+                       *sorted(set(actions) - {26, 64, 66, 17, 31, 100, 140, 130, 131, 132, 133, 160, 161, 170, 171})]
             rows = [(number, "resources/read" if number == 16 else "tools/call", 2147483647 - number)
                     for number in numbers]
             lines = []
@@ -1125,12 +1159,15 @@ class DebReadDispatch(unittest.TestCase):
                     label = "DIAGNOSTICS"
                 if actions.get(number) == "relai_work:result":
                     label = "RESULT"
+                if actions.get(number) == "relai_work:plan":
+                    label = "PLAN"
                 if actions.get(number) == "relai_work:status":
                     label = "STATUS"
                 lines.append(f"RELAI_DEB_{label}_DISPATCH={pid} {method} 00000000-0000-4000-8000-{number:012d}\n".encode())
             frames = parse(b"".join(lines) + self.end)
-            receipt = {"code": 0, "exited_at": 123456789.12345678, "reaped": 1000,
-                       "drain_ms": 9999, "rust_bootstraps": 0, "read_frames": frames}
+            # Stress every counter and the LF within the unchanged 4096-byte pipe.
+            receipt = {"code": -255, "exited_at": 1.7976931348623157e+308, "reaped": 2**64 - 1,
+                       "drain_ms": 2**64 - 1, "rust_bootstraps": 9999, "read_frames": frames}
             if actions == self.actions:
                 # The full deployed matrix overflowed the old 2048-character
                 # read after a successful upgrade, before the hash/UUID join.
@@ -1215,6 +1252,16 @@ class DebReadDispatch(unittest.TestCase):
 
     def test_installed_goal_status_only_promotes_public_observations(self):
         self.assertEqual([k for k, v in self.actions.items() if v == "relai_work:goal_status"], [110, 111])
+
+    def test_installed_plan_requires_replace_and_noop_without_a_withheld_body(self):
+        self.assertEqual([k for k, v in self.actions.items() if v == "relai_work:plan"], [170, 171])
+        fail = {"isError": True, "structuredContent": {"ok": False, "errorCode": "NATIVE_ACTION_UNAVAILABLE",
+                                                       "error": SMOKE["NATIVE_UNAVAILABLE"]}}
+        SMOKE["require_withheld_reply"]({"result": fail}, "plan")
+        for key in ("task", "plan", "completionKnown"):
+            with self.assertRaises(RuntimeError):
+                SMOKE["require_withheld_reply"]({"result": {**fail, "structuredContent": {
+                    **fail["structuredContent"], key: {}}}}, "plan")
 
     def test_installed_status_requires_every_observation_and_bodyless_refusal(self):
         self.assertEqual([k for k, v in self.actions.items() if v == "relai_work:status"],

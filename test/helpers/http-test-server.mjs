@@ -320,11 +320,84 @@ export async function readInstalledWorkStatus(call, work_id, peer, transport, st
   return result;
 }
 
+// Use a separate Work so an unknown Plan acknowledgement cannot be confused
+// with the concurrently observed or cancelled Exec producer. A durable SQLite
+// read below never writes, installs a fixture row or supplies the child proof.
+async function assertInstalledWorkPlan({
+  artifact, state, request, deny, owners, frames, transport, correlations, workspace
+}) {
+  const {DatabaseSync} = await import('node:sqlite');
+  const params = args => ({name:'relai_work',arguments:{workspace,...args}});
+  const body = async (id,call) => {
+    const reply = await request(id,call);
+    assert.equal(reply.error,undefined);
+    assert.equal(reply.result?.isError,false,reply.result?.structuredContent?.errorCode);
+    assert.equal(reply.result.structuredContent.ok,true);
+    return reply.result.structuredContent;
+  };
+  const {work_id} = await body(940,params({action:'begin',mode:'normal',bootstrap:'none',
+    title:'Installed Work Plan writer', objective:'Check one acknowledged replacement and an idempotent retry.',
+    steps:[{id:'initial',title:'Observe original state',status:'pending'}]}));
+  assert.match(work_id,/^[a-f0-9-]{36}$/);
+  const denied = params({action:'plan',work_id,steps:[{title:'Not a published instruction',status:'pending'}]});
+  const plan = {revision:2,steps:[
+    {id:'step-1',title:'Inspect evidence',status:'completed'},
+    {id:'verify',title:'Verify receipt',status:'in_progress',detail:'One writer'}
+  ]};
+  const dispatches = [];
+  const commit = async (id,steps,message) => {
+    const before = owners.length, start = frames.length;
+    const result = await body(id,params({action:'plan',work_id,steps}));
+    assert.deepEqual([result.work_id,result.workspace,result.plan,result.message],[work_id,workspace,plan,message]);
+    dispatches.push(...await waitForInstalledStage2Dispatch(frames,start,{
+      transport,routedBinding:'relai_work:plan',label:'Work Plan '+id,correlations
+    }));
+    assert.deepEqual(owners.slice(before),['canonical']);
+  };
+  await commit(941,[{title:'Inspect   evidence',status:'completed'},
+    {...plan.steps[1],detail:' One\twriter '}],'Task plan updated with 2 steps.');
+  const peer = [owners.length,frames.length];
+  await deny(denied);
+  assert.deepEqual([owners.length,frames.length],peer);
+  await commit(942,plan.steps,'Task plan is unchanged.');
+  const verifyStored = () => {
+    const db = new DatabaseSync(path.join(state,'durable-state.sqlite'),{readOnly:true,timeout:1000});
+    try {
+      const row = db.prepare('SELECT h.payload,h.updated_at_ms,s.updated_at_ms AS stamp,'
+        + "(SELECT value FROM state_meta WHERE key='task_history_read_authority_v1:'||h.id) AS seal,"
+        + "(SELECT value FROM state_meta WHERE key='task_history_read_pending_v1:'||h.id) AS pending "
+        + 'FROM task_history h JOIN task_history_summaries s ON h.id=s.id WHERE h.id=?').get(work_id);
+      assert(row);
+      const task = JSON.parse(row.payload);
+      assert.deepEqual([task.id,task.workspace,task.plan],[work_id,workspace,plan]);
+      assert.equal(row.pending,null);
+      assert.equal(row.stamp,row.updated_at_ms);
+      assert.equal(row.seal,'v1:'+row.updated_at_ms+':'+createHash('sha256').update(row.payload).digest('hex'));
+    } finally { db.close(); }
+  };
+  verifyStored();
+  const receipt = {exactArchive:true, serviceSha256:artifact.serviceSha256, releaseArtifactSha256:artifact.archiveSha256,
+    canonicalProcess:true, durableReplacement:true, retryUnchanged:true, foreignDenied:true, dispatches};
+  return {receipt,async withheld() {
+    assert(!fs.existsSync(artifact.binaryPath),'Plan owner must be withheld in the original service');
+    const before = [owners.length,frames.length];
+    const reply = await request(949,denied);
+    assert.equal(reply.result?.isError,true);
+    const data = reply.result.structuredContent;
+    assert.equal(data.errorCode,'NATIVE_ACTION_UNAVAILABLE');
+    assert(!data.task && !data.plan && !data.completionKnown);
+    assert.deepEqual([owners.length,frames.length],before);
+    verifyStored();
+    receipt.canonicalWithheld = true;
+    receipt.unchangedAfterLoss = true;
+  }};
+}
+
 // A dedicated finite operation, separate from the synchronous Exec cancellation
 // gate. Its one ordinary producer returns an operationId through the public
 // transport's normal grace policy. No record or result is injected.
 export async function assertInstalledWorkResult({
-  artifact, project, request, deny, owners, frames, transport, correlations, workspace = 'acceptance'
+  artifact, project, state, request, deny, owners, frames, transport, correlations, workspace = 'acceptance'
 }) {
   const file = 'result-drain-observation.json', marker = path.join(project,file);
   const params = args => ({name:'relai_work',arguments:{workspace,...args}});
@@ -474,7 +547,10 @@ export async function assertInstalledWorkResult({
     canonicalProcess:true,sameProducer:true,bodylessPage:true,cursorConsumed:true,tasklessFull:true,
     foreignDenied:true,dispatches:statusFrames
   };
-  return {receipt,statusReceipt,async withheld() {
+  const plan = await assertInstalledWorkPlan({
+    artifact,state,request,deny,owners,frames,transport,correlations,workspace
+  });
+  return {receipt,statusReceipt,planReceipt:plan.receipt,async withheld() {
     assert(!fs.existsSync(artifact.binaryPath),'Result owner must be withheld in the same installed service');
     const before = [owners.length,frames.length];
     const reply = await request(929,target);
@@ -491,6 +567,7 @@ export async function assertInstalledWorkResult({
     assert(!deniedStatus.task && !deniedStatus.backgroundOperation && !deniedStatus.backgroundOperations);
     assert.deepEqual([owners.length,frames.length],before);
     statusReceipt.canonicalWithheld = true;
+    await plan.withheld();
   }};
 }
 

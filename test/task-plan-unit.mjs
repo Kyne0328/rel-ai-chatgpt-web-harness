@@ -13,9 +13,33 @@ import { repositoryIntelligence } from '../src/repository/intelligence/service.j
 import { callTool as rawCallTool } from '../src/tools.js';
 import { getToolActivity, resetToolActivity } from '../src/toolActivity.js';
 import { flushTaskHistoryPersistence, readTaskHistorySession } from '../src/taskHistoryStore.ts';
-import { resetTaskHistoryCaches } from '../src/taskHistoryStorage.ts';
+import { observeTaskHistoryClearRevision, resetTaskHistoryCaches } from '../src/taskHistoryStorage.ts';
 import { readTaskIntegrity } from '../src/taskIntegrity.ts';
-import { applyTaskProgressPatch } from '../src/tools/taskProgress.js';
+import { confirmInstalledPlanGoal } from '../src/mcp/installedPlanSource.js';
+import { serializeToolError } from '../src/tools/errors.js';
+import { principalFingerprint } from '../src/mcp/principal.ts';
+import { applyTaskProgressPatch, publishTaskPlan, withTaskPlanWriter } from '../src/tools/taskProgress.js';
+
+// A detached fallback may block Goal finalization without being counted in
+// activeCalls. A newly committed plan must not be advertised as safe to retry.
+{
+  const blocked = Object.assign(new Error('Detached operation still running.'), {
+    code: 'TASK_COMPLETION_IN_PROGRESS', retryable: true
+  });
+  await assert.rejects(confirmInstalledPlanGoal(true, Promise.reject(blocked)), error => {
+    assert.equal(error.cause, blocked);
+    const result = serializeToolError('relai_work', error);
+    assert.equal(result.errorCode, 'TASK_INTEGRITY_PERSISTENCE_FAILED');
+    assert.equal(result.retryable, false);
+    assert.equal(result.errorDetails.retryable, false);
+    assert.match(result.error, /same work_id.*Do not repeat the plan update/);
+    return true;
+  });
+  await assert.rejects(confirmInstalledPlanGoal(false, Promise.reject(blocked)), error => error === blocked && error.retryable);
+  await assert.rejects(confirmInstalledPlanGoal(true, Promise.resolve({completionKnown: false})),
+    {code: 'TASK_INTEGRITY_PERSISTENCE_FAILED', retryable: false});
+  await confirmInstalledPlanGoal(true, Promise.resolve({completionKnown: true}));
+}
 
 const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-task-plan-'));
 const previousConfig = process.env.REL_AI_MCP_CONFIG;
@@ -73,6 +97,35 @@ try {
     assert.deepEqual(retry.plan, saved.plan, 'retrying a recovered terminal step must not advance its revision');
     assert.equal(retry.message, 'Task plan is unchanged.');
   } finally { db.close(); }
+
+  // Work Plan compares the ordered, sanitized display values, not raw input
+  // bytes or a map keyed by step id. Check the durable response across exits.
+  const replaced = fresh({ ...planArgs, steps: [
+    { title: '  Review\tguide 😀   ', status: 'in_progress', detail: '  ' },
+    { id: ' same ', title: 'Check files', status: 'blocked', detail: '  Await\nreview ' },
+    { id: 'same', title: 'Keep optional', status: 'skipped' }
+  ] });
+  const canonical = [
+    { id: 'step-1', title: 'Review guide 😀', status: 'in_progress' },
+    { id: 'same', title: 'Check files', status: 'blocked', detail: 'Await review' },
+    { id: 'same', title: 'Keep optional', status: 'skipped' }
+  ];
+  assert.deepEqual(replaced.plan, { revision: 3, steps: canonical });
+  assert.equal(replaced.message, 'Task plan updated with 3 steps.');
+  const equivalent = fresh({ ...planArgs, steps: canonical });
+  assert.deepEqual(equivalent.plan, replaced.plan);
+  assert.equal(equivalent.message, 'Task plan is unchanged.');
+  const reordered = fresh({ ...planArgs, steps: canonical.toReversed() });
+  assert.deepEqual(reordered.plan, { revision: 4, steps: canonical.toReversed() });
+  assert.deepEqual(fresh({ action: 'status', work_id: created.id }).plan, reordered.plan);
+
+  // The public schema rejects a raw empty list. One supplied title may,
+  // however, sanitize to no display text. Preserve the original transition.
+  const blank = { ...planArgs, steps: [{title:'   ',status:'pending'}] };
+  const blankResult = fresh(blank);
+  assert.deepEqual(blankResult.plan, { revision: 5, steps: [] });
+  assert.equal(blankResult.message, 'Task plan updated with 0 steps.');
+  assert.deepEqual(fresh(blank).plan, blankResult.plan);
 
   resetToolActivity();
 
@@ -291,6 +344,38 @@ try {
   } finally {
     await writer.terminate();
   }
+
+  // A selected Plan is allowed to publish only against its original actor,
+  // clear epoch and complete old plan, even if a stale plan has equal revision.
+  const admitted = await callTool('relai_work', {
+    action: 'begin', mode: 'normal', workspace: 'repo', title: 'Bound writer receipt',
+    steps: [{id:'check', title:'Verify status', status:'pending'}]
+  });
+  const id = admitted.work_id;
+  await flushTaskHistoryPersistence();
+  const current = getToolActivity().tasks.find(task => (task.id || task.taskId) === id);
+  const observation = {workId:id, principalFingerprint:principalFingerprint(context.principal), workspace:'repo',
+    clearRevision: Number(observeTaskHistoryClearRevision(config)), terminal:false,
+    planBefore: JSON.stringify(current.plan)};
+  const proposal = {changed:true, plan:{revision:current.plan.revision + 1,
+    steps:[{id:'check', title:'Verify status', status:'in_progress'}]}};
+  const publish = (facts, update) => withTaskPlanWriter(config,id,() =>
+    publishTaskPlan(config,id,current,proposal,update,facts));
+  const wrongPlan = { ...current.plan, steps:[{...current.plan.steps[0], title:'Different plan'}] };
+  let publications = 0;
+  for (const change of [{workId:id+'-other'}, {workspace:'other'}, {principalFingerprint:'foreign'},
+    {clearRevision:observation.clearRevision+1}, {planBefore:JSON.stringify(wrongPlan)}]) {
+    await assert.rejects(publish({...observation,...change}, () => { publications++; }),
+      error => error.code === 'TASK_HISTORY_WRITE_CONFLICT' && error.retryable === false);
+  }
+  assert.equal(publications,0);
+  assert.deepEqual(readTaskHistorySession(config,id).plan,current.plan);
+  await assert.rejects(publish(observation, () => {
+    publications++;
+    throw Object.assign(new Error('Lost acknowledgement'), {code:'ERR_SQLITE_ERROR',errcode:5});
+  }), error => error.code === 'TASK_INTEGRITY_PERSISTENCE_FAILED' && error.retryable === false);
+  assert.equal(publications,1,'a post-commit failure must not replay the writer');
+  assert.deepEqual(readTaskHistorySession(config,id).plan,proposal.plan);
 } finally {
   await flushAuditWrites().catch(() => {});
   await flushTaskHistoryPersistence().catch(() => {});
