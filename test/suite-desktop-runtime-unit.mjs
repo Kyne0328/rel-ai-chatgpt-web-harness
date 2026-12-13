@@ -948,6 +948,87 @@ async function case_electron_updater_config_unit() {
       assert.throws(() => verifyWindowsUpdaterConfig({ resources, manifest }), /configuration changed/);
     }
 
+    // The Linux producer only reads the fixed private Cargo output. Inert
+    // ELF fixtures exercise staging and the package's independent verifier.
+    if (process.platform === 'linux' && process.arch === 'x64') {
+      const { execFileSync } = await import('node:child_process');
+      const { createHash } = await import('node:crypto');
+      const { verifyDesktopBackend } = await import('../scripts/build-desktop-backend.mjs');
+      const executable = path.resolve(targetDirectory, 'release', 'relai-appimage-feed');
+      const work = fs.realpathSync(temporaryRoot);
+      const output = path.join(work, 'Linux desktop output Ω');
+      const release = path.join(work, 'x86_64-unknown-linux-gnu', 'release');
+      const cargoOutput = path.join(release, 'relai-mcp');
+      const assetPath = 'bin/relai-native/desktop-backend/relai-mcp';
+      const installed = path.join(output, assetPath);
+      const elf = Buffer.alloc(512);
+      elf.write('\x7fELF\x02\x01'); elf.writeUInt16LE(62, 18);
+      const receipt = () => ({ assetPath, size: elf.length, sha256: createHash('sha256').update(elf).digest('hex') });
+      const stage = (root = output, sha = receipt().sha256) => JSON.parse(execFileSync(executable,
+        ['--linux-desktop-backend', root, sha], { cwd: work, encoding: 'utf8', stdio: 'pipe' }));
+      fs.mkdirSync(release, { recursive: true });
+      fs.mkdirSync(output);
+      fs.writeFileSync(cargoOutput, elf, { mode: 0o600 });
+      assert.throws(() => stage(), /missing Linux backend execute permission/);
+      fs.chmodSync(cargoOutput, 0o700);
+      const alias = path.join(release, 'cargo-deps-alias');
+      fs.linkSync(cargoOutput, alias);
+      assert.throws(() => stage(output, '0'.repeat(64)), /does not match the measured Cargo output/);
+      assert.equal(fs.existsSync(path.join(output, 'bin')), false, 'reject stale input before creating output');
+      assert.deepEqual(stage(), receipt());
+      verifyDesktopBackend(output, receipt());
+      assert.equal(fs.statSync(cargoOutput).mode & 0o777, 0o700, 'Cargo alias permissions must not change');
+      assert.equal(fs.statSync(installed).mode & 0o777, 0o755);
+      assert.equal(fs.statSync(installed).nlink, 1);
+      const before = fs.statSync(installed, { bigint: true });
+      assert.deepEqual(stage(), receipt());
+      assert.equal(fs.statSync(installed, { bigint: true }).ino, before.ino, 'preserve identical output');
+      const previous = Buffer.from(elf);
+      elf[256] = 1;
+      fs.writeFileSync(cargoOutput, elf);
+      const link = path.join(work, 'linked-linux-output');
+      fs.linkSync(installed, link);
+      assert.throws(() => stage(), /linked Linux backend slot/);
+      fs.unlinkSync(link);
+      const extra = path.join(path.dirname(installed), '.build-1.tmp');
+      fs.writeFileSync(extra, 'unrelated');
+      assert.throws(() => stage(), /unexpected Linux desktop backend resource/);
+      assert.equal(fs.readFileSync(extra, 'utf8'), 'unrelated');
+      fs.unlinkSync(extra);
+      const other = path.join(work, 'linked-linux-parents');
+      fs.mkdirSync(other);
+      fs.symlinkSync(path.join(output, 'bin'), path.join(other, 'bin'));
+      assert.throws(() => stage(other));
+      fs.renameSync(installed, link);
+      fs.symlinkSync(link, installed);
+      assert.throws(() => stage(), /invalid Linux backend slot/);
+      assert.deepEqual(fs.readFileSync(link), previous);
+      fs.unlinkSync(installed);
+      fs.renameSync(link, installed);
+      fs.unlinkSync(cargoOutput);
+      fs.symlinkSync(alias, cargoOutput);
+      assert.throws(() => stage());
+      fs.unlinkSync(cargoOutput);
+      fs.linkSync(alias, cargoOutput);
+      elf.writeUInt16LE(183, 18);
+      fs.writeFileSync(cargoOutput, elf);
+      assert.throws(() => stage(), /expected Linux x64/);
+      fs.truncateSync(cargoOutput, 64 * 1024 * 1024 + 1);
+      assert.throws(() => stage(), /invalid Linux backend size/);
+      elf.writeUInt16LE(62, 18);
+      fs.writeFileSync(cargoOutput, elf);
+      assert.deepEqual(fs.readFileSync(installed), previous);
+      const original = fs.openSync(installed, 'r');
+      try {
+        assert.deepEqual(stage(), receipt());
+        assert.deepEqual(fs.readFileSync(original), previous, 'replace the old file rather than modifying it');
+      } finally { fs.closeSync(original); }
+      verifyDesktopBackend(output, receipt());
+      assert.deepEqual(fs.readFileSync(installed), elf);
+      assert.deepEqual(fs.readdirSync(path.dirname(installed)), ['relai-mcp']);
+      console.log('Linux desktop backend staging: Cargo aliases, ELF, unchanged, replacement and output custody passed.');
+    }
+
     // The same utility just used for the release configuration also owns
     // Windows desktop-backend staging. Inert PE bytes are never executed.
     {

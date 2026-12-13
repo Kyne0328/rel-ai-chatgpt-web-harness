@@ -373,8 +373,8 @@ function verifyPackageContracts() {
 
 function verifyWorkflowContracts() {
   const toolchain = fs.readFileSync(path.join(tmp, '.github', 'actions', 'work-history-toolchain', 'action.yml'), 'utf8');
-  assert.match(toolchain, /if: runner\.os == 'Windows'\s+shell: bash\s+run: cargo \+1\.95\.0 fetch --locked --manifest-path crates\/relai-appimage-feed\/Cargo\.toml/,
-    'the Windows host must warm the locked feed crate before offline packaging');
+  assert.match(toolchain, /if: runner\.os == 'Windows' \|\| runner\.os == 'Linux'\s+shell: bash\s+run: cargo \+1\.95\.0 fetch --locked --manifest-path crates\/relai-appimage-feed\/Cargo\.toml/,
+    'Windows and Linux must warm the locked feed crate before offline desktop staging');
   const ciWorkflow = fs.readFileSync(path.join(tmp, '.github', 'workflows', 'ci.yml'), 'utf8');
   const workflow = fs.readFileSync(path.join(tmp, '.github', 'workflows', 'release.yml'), 'utf8');
   const candidateMacWorkflow = fs.readFileSync(path.join(tmp, '.github', 'workflows', 'rust-native-desktop-macos-package.yml'), 'utf8');
@@ -662,6 +662,10 @@ function verifyWorkflowContracts() {
   assert.match(debRelease, /name: linux-deb-release-\$\{\{ needs\.preflight\.outputs\.version \}\}/);
   assert.doesNotMatch(debRelease, /npm run electron:|working-directory: electron|electron\/node_modules/,
     'the native Debian producer must not build or load the Electron desktop');
+  for (const section of [linuxRelease, linuxCi, debRelease]) {
+    assert.match(section, /uses: \.\/\.github\/actions\/work-history-toolchain[\s\S]*npm run build:desktop-runtime/,
+      'the pinned Linux staging producer must be available before the first desktop build');
+  }
   for (const section of [linuxRelease, linuxCi]) {
     assert.match(section, /cargo \+1\.95\.0 fetch --locked --manifest-path crates\/relai-appimage-feed\/Cargo\.toml[\s\S]*npm run electron:dist:linux/);
   }

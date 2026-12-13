@@ -1,5 +1,7 @@
 //! Build the platform updater feed from the final, immutable staging artifacts.
 //! Also stage client configuration before packaging, without network access.
+#[cfg(target_os = "linux")]
+mod linux_backend;
 #[cfg(unix)]
 mod mac_dmg;
 mod manifests;
@@ -293,6 +295,12 @@ fn generate(dir: &Path, version: &Version, target: &Target) -> Result<()> {
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let target = match args.as_slice() {
+        #[cfg(target_os = "linux")]
+        [flag, root, sha] if flag == "--linux-desktop-backend" => {
+            let digest = sha.to_str().ok_or("invalid backend digest")?;
+            println!("{}", linux_backend::stage(Path::new(root), digest)?);
+            return Ok(());
+        }
         [mode] if mode == "--shipped-sbom" => return sbom::run(),
         #[cfg(unix)]
         [mode, ..]
@@ -351,7 +359,7 @@ fn main() -> Result<()> {
         [_, _, flag] if flag == "--release-manifests" => Target::ReleaseManifests,
         _ => {
             return Err(
-                "usage: relai-appimage-feed --shipped-sbom | --windows-desktop-backend ROOT SHA256 | --windows-portable-input STAGING | --mac-dmg-sbom DMG VERSION ARCH APP SHA256 PLIST_SHA256 | --verify-mac-dmg-sbom DMG VERSION ARCH RECEIPT | DIRECTORY VERSION [--include-deb|--windows-nsis|--macos-dmg|--release-manifests|--windows-provenance|--linux-provenance|--windows-config MANIFEST|--linux-config MANIFEST|--linux-deb-config MANIFEST]"
+                "usage: relai-appimage-feed --shipped-sbom | --linux-desktop-backend ROOT SHA256 | --windows-desktop-backend ROOT SHA256 | --windows-portable-input STAGING | --mac-dmg-sbom DMG VERSION ARCH APP SHA256 PLIST_SHA256 | --verify-mac-dmg-sbom DMG VERSION ARCH RECEIPT | DIRECTORY VERSION [--include-deb|--windows-nsis|--macos-dmg|--release-manifests|--windows-provenance|--linux-provenance|--windows-config MANIFEST|--linux-config MANIFEST|--linux-deb-config MANIFEST]"
                     .into(),
             );
         }
