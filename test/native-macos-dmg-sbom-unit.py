@@ -172,6 +172,69 @@ def verify_document(app, dmg, output, arch):
     return document
 
 
+def exercise_playwright_icon(app, dmg, output, arch):
+    # The normal Node dependency closure includes Playwright's dock image.
+    # Exercise its real bytes, not a made-up PNG or a browser executable.
+    relative = "node_modules/playwright-core/lib/server/chromium/appIcon.png"
+    source = ROOT / relative
+    assert source.is_file() and not source.is_symlink() and not source.stat().st_mode & 0o111
+    data = source.read_bytes()
+    assert len(data) == 16565 and digest(source) == "6ba994f05c5cf18e22d9b6bef9898fbdec6ad4d4d77f5187d0609cb42d72d01e"
+    service = app / "Contents/Resources/relai-service"
+    icon = service / relative
+    write(icon, data)
+    receipt_path = service / "relai-service-runtime.json"
+    receipt = json.loads(receipt_path.read_bytes())
+    manifest = ROOT / "vendor/node-runtime/service-resources.json"
+    target = json.loads((manifest.parent / "manifest.json").read_bytes())["targets"][f"darwin/{arch}"]
+    receipt["packageIdentity"] = json.loads(manifest.read_bytes())["packageIdentity"]
+    receipt["sourceManifestSha256"] = digest(manifest)
+    receipt["node"].update(archive=target["archive"], archiveSha256=target["archiveSha256"])
+    record = {"path": relative, "bytes": len(data), "sha256": digest(icon), "executable": False}
+    receipt["files"].append(record)
+
+    def save():
+        write(receipt_path, (json.dumps(receipt, indent=2) + "\n").encode())
+
+    save()
+    check_producer(app, dmg, output, arch)
+    MODULE.verify_receipt(dmg, output, version="1.3.0", arch=arch)
+    document = json.loads(output.read_bytes())
+    item, = [row for row in document["components"] if row["name"] == icon.relative_to(app).as_posix()]
+    assert item["hashes"] == [{"alg": "SHA-256", "content": digest(source)}]
+    assert item["properties"][-1] == {"name": "rel.ai.executable", "value": "false"}
+    item["properties"][-1]["value"] = "true"
+    write(output, json.dumps(document).encode())
+    reject(lambda: MODULE.verify_receipt(dmg, output, version="1.3.0", arch=arch), "Chromium")
+
+    # A matching service receipt alone must never authorize different bytes,
+    # an executable file, a different path, or an unowned icon.
+    rejected = output.parent / "rejected" / output.name
+
+    def denied(reason):
+        save()
+        reject(lambda: check_producer(app, dmg, rejected, arch), reason)
+        assert not rejected.exists()
+
+    icon.chmod(0o755)
+    record["executable"] = True
+    denied("Chromium")
+    icon.chmod(0o644)
+    record["executable"] = False
+    write(icon, data[:-1] + bytes([data[-1] ^ 1]))
+    record["sha256"] = digest(icon)
+    denied("Chromium")
+    write(icon, data)
+    record["sha256"] = digest(icon)
+    other = icon.with_name("helper.png")
+    icon.rename(other)
+    record["path"] = other.relative_to(service).as_posix()
+    denied("Chromium")
+    other.rename(icon)
+    receipt["files"].pop()
+    denied("unrecorded")
+
+
 def exercise(arch):
     root, app = fixture(arch)
     try:
@@ -212,6 +275,7 @@ def exercise(arch):
             write(extra, b"must reject")
             denied("Electron" if name == "electron-marker" else "unrecorded")
             extra.unlink()
+        exercise_playwright_icon(app, dmg, root / "playwright" / output.name, arch)
     finally:
         shutil.rmtree(root, ignore_errors=True)
 

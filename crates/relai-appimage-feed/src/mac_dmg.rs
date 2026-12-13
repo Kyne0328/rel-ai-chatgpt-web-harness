@@ -32,6 +32,29 @@ const REQUIRED: &[&str] = &[
 ];
 const MAX_RECEIPT: u64 = 32 * 1024 * 1024;
 
+// Playwright Core 1.64.1 reads this bundled dock PNG for Browser.setDockTile.
+// Pin this one data file, not a directory or extension; it must still match
+// the service receipt and is included in the ordinary file inventory.
+const PLAYWRIGHT_ICON: &str = concat!(
+    "Contents/Resources/relai-service/node_modules/playwright-core/",
+    "lib/server/chromium/appIcon.png"
+);
+const ICON_BYTES: u64 = 16_565;
+const ICON_SHA256: &str = "6ba994f05c5cf18e22d9b6bef9898fbdec6ad4d4d77f5187d0609cb42d72d01e";
+
+fn check_runtime_path(name: &str) -> Result<()> {
+    // Keep the old casefold behavior for the three forbidden strings.
+    let folded = name.to_lowercase().replace('ſ', "s");
+    if name != PLAYWRIGHT_ICON
+        && ["electron", "chromium", "app.asar"]
+            .iter()
+            .any(|s| folded.contains(*s))
+    {
+        return Err("Electron/Chromium path in native DMG.".into());
+    }
+    Ok(())
+}
+
 struct Measured {
     digest: String,
     size: u64,
@@ -122,15 +145,13 @@ fn inventory(app: &Path) -> Result<(BTreeMap<String, Measured>, Value)> {
                 .strip_prefix(app)?
                 .to_str()
                 .ok_or("Invalid shipped path.")?;
-            // Keep the old casefold behavior for the three forbidden strings.
-            let folded = relative.to_lowercase().replace('ſ', "s");
-            if ["electron", "chromium", "app.asar"]
-                .iter()
-                .any(|s| folded.contains(*s))
-            {
-                return Err("Electron/Chromium path in native DMG.".into());
-            }
+            check_runtime_path(relative)?;
             let record = measure(&path, (relative == RECEIPT).then_some(&mut receipt))?;
+            if relative == PLAYWRIGHT_ICON
+                && (record.executable || record.size != ICON_BYTES || record.digest != ICON_SHA256)
+            {
+                return Err("Invalid Playwright Chromium dock icon.".into());
+            }
             if files.insert(relative.to_owned(), record).is_some() {
                 return Err("Repeated native inventory path.".into());
             }
@@ -301,6 +322,18 @@ impl Subject<'_> {
         let mut names = BTreeSet::new();
         for file in components {
             let name = file["name"].as_str().ok_or("Invalid component path.")?;
+            check_runtime_path(name)?;
+            if name == PLAYWRIGHT_ICON
+                && (file["hashes"] != json!([hash_record(ICON_SHA256)])
+                    || file["properties"]
+                        != json!([
+                            prop("shippedPath", name),
+                            prop("bytes", ICON_BYTES),
+                            prop("executable", false)
+                        ]))
+            {
+                return Err("Invalid Playwright Chromium dock icon evidence.".into());
+            }
             if !names.insert(name)
                 || file["type"] != "file"
                 || file["bom-ref"] != format!("rel.ai:file:macos:{name}")
