@@ -32,6 +32,7 @@ on:
       - 'test/native-macos-dmg-sbom-unit.py'
       - 'crates/relai-appimage-feed/src/mac_dmg.rs'
       - 'crates/relai-appimage-feed/src/mac_dmg/stage.rs'
+      - 'crates/relai-appimage-feed/src/mac_dmg/service.rs'
       - 'scripts/stage-node-service-resources.mjs'
       - 'scripts/verify-node-service-resources.mjs'
       - 'scripts/node-runtime-utils.mjs'
@@ -180,6 +181,7 @@ jobs:
             test/native-macos-dmg-sbom-unit.py
             crates/relai-appimage-feed/src/mac_dmg.rs
             crates/relai-appimage-feed/src/mac_dmg/stage.rs
+            crates/relai-appimage-feed/src/mac_dmg/service.rs
             .github/workflows/rust-native-desktop-macos-package.yml
             .github/actions/work-history-toolchain
             scripts/stage-node-service-resources.mjs

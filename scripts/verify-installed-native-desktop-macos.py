@@ -104,12 +104,42 @@ def verify_service(service_root, *, arch=None):
         "--platform", "darwin", "--arch", target_arch, capture=False)
 
 
+def service_binding(service_root, arch):
+    """Bind the shipped receipt and both PTY files to the selected npm inputs."""
+    relative = Path(f"node_modules/node-pty/prebuilds/darwin-{arch}")
+    manifest = json.loads((REPO / "vendor/node-runtime/manifest.json").read_bytes())
+    pins = manifest["targets"][f"darwin/{arch}"]
+    for base in (REPO, service_root):
+        folder = base / relative
+        require(all(d.is_dir() and not d.is_symlink() for d in (folder, folder.parent, folder.parent.parent)),
+                "The native Mac PTY package is missing or redirected.")
+    evidence = []
+    for name, field in (("pty.node", "nodePtySha256"), ("spawn-helper", "spawnHelperSha256")):
+        source, staged = REPO / relative / name, service_root / relative / name
+        require(source.is_file() and not source.is_symlink() and
+                staged.is_file() and not staged.is_symlink() and not source.samefile(staged)
+                and sha(source) == sha(staged) == pins[field],
+                "The installed native PTY bytes differ from the pinned Darwin input.")
+        mode = 0o755 if name == "spawn-helper" else stat.S_IMODE(source.stat().st_mode)
+        require(stat.S_IMODE(staged.stat().st_mode) == mode, "The installed native PTY mode changed.")
+        evidence.append(pins[field])
+    receipt = service_root / "relai-service-runtime.json"
+    require(receipt.is_file() and not receipt.is_symlink(), "Missing native Mac service receipt.")
+    return f"arch={arch} receipt={sha(receipt)} module={evidence[0]} helper={evidence[1]}"
+
+
 def stage_service(app):
     service_root = app / SERVICE_ROOT
     require(not service_root.exists(), "The service resource root already exists before staging.")
-    run(build_node(), SERVICE_STAGER, "--destination", service_root,
-        "--platform", "darwin", "--arch", native_node_arch(), capture=False)
+    arch = native_node_arch()
+    result = run(build_node(), SERVICE_STAGER, "--destination", service_root,
+                 "--platform", "darwin", "--arch", arch)
+    binding = service_binding(service_root, arch)
+    marker = f"RELAI_MACOS_NATIVE_SERVICE_STAGED=rust {binding}"
+    require(result.stdout == marker + "\n", "The native Mac service staging receipt did not match.")
     verify_service(service_root)
+    print(marker, flush=True)
+    return binding
 
 
 def service_expected_files(app, *, verify=True):
@@ -277,10 +307,9 @@ def package(work, exact_binary, exact_mcp, *, release_input=False):
                 REPO / "public/assets/favicon.png", "--out",
                 iconset / f"icon_{size}x{size}{suffix}.png", capture=True)
     run("/usr/bin/iconutil", "-c", "icns", iconset, "-o", app / ICON)
-    # Keep the local service in a dedicated resource root.  The pinned stager
-    # owns the archive/dependency receipt and the verifier rejects Electron,
-    # non-target native payloads, symlinks and any unrecorded bytes.
-    stage_service(app)
+    # Bind the Rust service receipt to the image, independently of the JS
+    # verifier for the pinned runtime and generic dependency closure.
+    staged_binding = stage_service(app)
     inspect_app(app, expected_sha, info, mcp_sha=mcp_sha, release_input=release_input,
                 verify_service_resources=False)
     dmg, volume, sealed_sha = DMG, "Rel.AI MCP Native Candidate", expected_sha
@@ -306,6 +335,8 @@ def package(work, exact_binary, exact_mcp, *, release_input=False):
     with mounted(work, dmg) as mount:
         inspect_app(mount / name, sealed_sha, info, mcp_sha=sealed_mcp_sha,
                     release_input=release_input, sealed=release_input)
+        require(service_binding(mount / name / SERVICE_ROOT, native_node_arch()) == staged_binding,
+                "The mounted Mac service receipt changed after staging.")
         if release_input:
             verify_release_seal(mount / name)
             verify_service(mount / name / SERVICE_ROOT)
@@ -441,13 +472,7 @@ def owned_service_children(parent_pid, node, entry, *, forbidden=None):
 def verify_node_pty(node, service_root, arch):
     package = service_root / "node_modules/node-pty"
     artifact = package / f"prebuilds/darwin-{arch}/pty.node"
-    helper = package / f"prebuilds/darwin-{arch}/spawn-helper"
-    require(package.is_dir() and not package.is_symlink() and
-            artifact.is_file() and not artifact.is_symlink() and
-            helper.is_file() and not helper.is_symlink(),
-            "The installed macOS service is missing its target node-pty native artifact.")
-    require(bool(helper.stat().st_mode & 0o111),
-            "The installed macOS node-pty spawn-helper is not executable.")
+    binding = service_binding(service_root, arch)
     probe = r"""
 const p=require(process.argv[1]);
 if(typeof p.spawn !== 'function')process.exit(1);
@@ -460,14 +485,20 @@ const timer=setTimeout(()=>finish(1),5000);
 let tail='';
 terminal.onData(data=>{
   tail=(tail+data).slice(-1024);
-  if(tail.includes('RELAI_NODE_PTY_SPAWN_OK')){clearTimeout(timer);finish(0);}
+  if(tail.includes('RELAI_NODE_PTY_SPAWN_OK')){
+    clearTimeout(timer);
+    const loaded=Object.keys(require.cache).filter(file=>file.endsWith('/pty.node'));
+    finish(loaded.length===1 && loaded[0]===process.argv[2] ? 0 : 1);
+  }
 });
 """
     try:
-        run(node, "-e", probe, package, cwd=service_root,
+        run(node, "-e", probe, package, artifact.resolve(strict=True), cwd=service_root,
             env={"PATH": "/usr/bin:/bin", "HOME": str(service_root)}, timeout=8)
     except subprocess.SubprocessError:
         raise SystemExit("The pinned macOS Node runtime could not load and spawn through node-pty.") from None
+    require(service_binding(service_root, arch) == binding, "The installed Mac service changed during PTY spawn.")
+    print(f"RELAI_MACOS_INSTALLED_PTY_RECEIPT={binding}", flush=True)
     print("RELAI_MACOS_INSTALLED_NODE_PTY=loaded-and-spawned-by-bundled-node", flush=True)
 
 
@@ -891,6 +922,7 @@ def installed_smoke(work, exact_binary, exact_mcp, *, release_receipt=None,
         staged = copied_app
     with mounted(work, dmg) as mount:
         inspect_native(mount / name)
+        mounted_binding = service_binding(mount / name / SERVICE_ROOT, native_node_arch())
         run("/usr/bin/ditto", mount / name, staged)
     inspect_native(staged)
     if release_input:
@@ -910,6 +942,8 @@ def installed_smoke(work, exact_binary, exact_mcp, *, release_receipt=None,
                 "The native installed app still contains Electron.")
     executable = inspect_native(copied_app, verify_service_resources=False)
     service_root = copied_app / SERVICE_ROOT
+    require(service_binding(service_root, native_node_arch()) == mounted_binding,
+            "The installed Mac service receipt differs from the mounted bundle.")
     service_node = service_root / "node-runtime/node"
     service_entry = service_root / "bin/rel-ai-mcp-http.js"
     require(service_node.is_file() and os.access(service_node, os.X_OK) and service_entry.is_file(),
@@ -951,6 +985,8 @@ def installed_smoke(work, exact_binary, exact_mcp, *, release_receipt=None,
             require(completed_git_checks(log_path) == 2 and developer_git_identity() == git_identity,
                     "The installed app did not verify the same developer Git exactly twice.")
             verify_service(service_root)
+            require(service_binding(service_root, native_node_arch()) == mounted_binding,
+                    "The installed Mac service receipt changed during use.")
             inspect_native(copied_app, verify_service_resources=False)
         except subprocess.CalledProcessError as error:
             report_ax_error(error)

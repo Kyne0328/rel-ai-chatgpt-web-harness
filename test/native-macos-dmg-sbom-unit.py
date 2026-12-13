@@ -308,6 +308,145 @@ def exercise_native_inputs(arch):
         assert digest(real_helper) == hashes[1]
 
 
+def exercise_service_assembly(arch):
+    """Run the normal receipt owner against inert, independently pinned inputs; never launch them."""
+    spec = importlib.util.spec_from_file_location(
+        "native_macos_driver", ROOT / "scripts/verify-installed-native-desktop-macos.py")
+    driver = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(driver)
+    cpu = 0x0100000c if arch == "arm64" else 0x01000007
+    other = "x64" if arch == "arm64" else "arm64"
+    pty = Path("node_modules/node-pty")
+    prebuild = pty / f"prebuilds/darwin-{arch}"
+    receipt_name = "relai-service-runtime.json"
+    native = Path("vendor/node-runtime")
+    with tempfile.TemporaryDirectory(prefix="relai-mac-service-") as name:
+        top = Path(name).resolve(strict=True)
+        repo = top / "source"
+        for relative in (native / "service-resources.json", native / "manifest.json", Path("package-lock.json")):
+            write(repo / relative, (ROOT / relative).read_bytes())
+        manifest = json.loads((repo / native / "manifest.json").read_bytes())
+        target = manifest["targets"][f"darwin/{arch}"]
+        lock = json.loads((repo / "package-lock.json").read_bytes())["packages"]["node_modules/node-pty"]
+        package = json.dumps({"name": "node-pty", "version": lock["version"]}).encode()
+        write(repo / pty / "package.json", package)
+        for filename, kind in (("pty.node", 8), ("spawn-helper", 2)):
+            path = repo / prebuild / filename
+            header = b"\xcf\xfa\xed\xfe" + cpu.to_bytes(4, "little") + bytes(4) + kind.to_bytes(4, "little")
+            write(path, header + bytes(16) + b"inert fixture")
+            path.chmod(0o644)
+            target["nodePtySha256" if kind == 8 else "spawnHelperSha256"] = digest(path)
+        write(repo / native / "manifest.json", json.dumps(manifest).encode())
+        write(repo / pty / f"prebuilds/darwin-{other}/pty.node", b"not selected")
+
+        def prepare(case):
+            work = top / case
+            work.mkdir(mode=0o700)
+            service = work / "image" / MODULE.APP_NAME / driver.SERVICE_ROOT
+            service.mkdir(mode=0o700, parents=True)
+            write(service / "node-runtime/node", b"synthetic node", executable=True)
+            write(service / "node-runtime/LICENSE", b"synthetic license")
+            write(service / "bin/rel-ai-mcp-http.js", b"synthetic service")
+            write(service / "package-lock.json", (repo / "package-lock.json").read_bytes())
+            write(service / pty / "package.json", package)
+            write(service / f"node_modules/7zip-bin/mac/{arch}/7za", b"synthetic runtime")
+            write(service / "a.file", b"sibling")
+            write(service / "a/entry", b"directory first in the Node receipt")
+            for name in ("\U00010001", "\ue000"):
+                write(service / "b" / name, b"UTF-16 sort order")
+            return service
+
+        def invoke(service, *, deny=False):
+            result = driver.subprocess.run([
+                "cargo", "+1.95.0", "run", "--quiet", "--release", "--locked", "--offline",
+                "--manifest-path", ROOT / "crates/relai-appimage-feed/Cargo.toml", "--",
+                "--mac-service-stage", service, arch,
+            ], cwd=repo, stdin=driver.subprocess.DEVNULL, capture_output=True, text=True)
+            if deny:
+                assert result.returncode != 0 and not result.stdout
+                assert not (service / receipt_name).exists()
+                return
+            assert result.returncode == 0, result.stderr
+            with patch.object(driver, "REPO", repo):
+                binding = driver.service_binding(service, arch)
+            assert result.stdout == f"RELAI_MACOS_NATIVE_SERVICE_STAGED=rust {binding}\n"
+
+        root = prepare("good")
+        invoke(root)
+        driver.verify_service(root, arch=arch)  # Independent JS verifier, no --smoke.
+        artifact, helper = root / prebuild / "pty.node", root / prebuild / "spawn-helper"
+        for item, mode in ((artifact, 0o644), (helper, 0o755)):
+            source = repo / prebuild / item.name
+            assert digest(item) == digest(source) and not item.samefile(source)
+            assert item.stat().st_mode & 0o777 == mode and source.stat().st_mode & 0o777 == 0o644
+        assert not (root / pty / f"prebuilds/darwin-{other}").exists()
+
+        def records(parent):
+            for path in sorted(parent.iterdir(), key=lambda p: p.name.encode("utf-16-be")):
+                if path.is_dir():
+                    yield from records(path)
+                elif path != root / receipt_name:
+                    yield {"path": path.relative_to(root).as_posix(), "bytes": path.stat().st_size,
+                           "sha256": digest(path), "executable": bool(path.stat().st_mode & 0o111)}
+
+        expected = {
+            "schemaVersion": 1, "packageIdentity": "com.relai.mcp", "platform": "darwin", "arch": arch,
+            "node": {"path": "node-runtime/node", "license": "node-runtime/LICENSE",
+                     "version": manifest["nodeVersion"], "archive": target["archive"],
+                     "archiveSha256": target["archiveSha256"]},
+            "serviceEntry": "bin/rel-ai-mcp-http.js",
+            "dependencyLock": {"path": "package-lock.json", "sha256": digest(repo / "package-lock.json")},
+            "sourceManifestSha256": digest(repo / native / "service-resources.json"),
+            "electronImports": [],
+            "nativeDependencies": [{"package": "node-pty", "path": (prebuild / "pty.node").as_posix(),
+                                    "bytes": artifact.stat().st_size, "sha256": digest(artifact)}],
+            "files": list(records(root)),
+        }
+        assert (root / receipt_name).read_bytes() == (json.dumps(expected, indent=2, ensure_ascii=False) + "\n").encode()
+        for item in (artifact, helper):
+            original = item.read_bytes()
+            item.write_bytes(original[:-1] + b"!")
+            try:
+                with patch.object(driver, "REPO", repo):
+                    driver.service_binding(root, arch)
+            except SystemExit:
+                pass
+            else:
+                raise AssertionError("Changed installed Mac PTY bytes were accepted.")
+            item.write_bytes(original)
+
+        helper.chmod(0o644)
+        try:
+            with patch.object(driver, "REPO", repo):
+                driver.service_binding(root, arch)
+        except SystemExit:
+            pass
+        else:
+            raise AssertionError("Non-executable Mac spawn-helper was accepted.")
+        helper.chmod(0o755)
+        foreign = prepare("foreign")
+        write(foreign / pty / f"prebuilds/darwin-{other}/pty.node", b"must not merge")
+        invoke(foreign, deny=True)
+        stale = prepare("stale")
+        write(stale / "package-lock.json", b"{}")
+        invoke(stale, deny=True)
+        linked = prepare("linked")
+        (linked / "copied-entry").symlink_to(root / "bin/rel-ai-mcp-http.js")
+        invoke(linked, deny=True)
+        extra = repo / prebuild / "extra.js"
+        write(extra, b"must not enter the closure")
+        invoke(prepare("unexpected-input"), deny=True)
+        extra.unlink()
+        addon = repo / prebuild / "pty.node"
+        original = addon.read_bytes()
+        write(addon, original[:-1] + b"!")
+        invoke(prepare("digest"), deny=True)
+        write(addon, original[:4] + bytes(4) + original[8:])
+        target["nodePtySha256"] = digest(addon)
+        write(repo / native / "manifest.json", json.dumps(manifest).encode())
+        invoke(prepare("cpu"), deny=True)
+
+
 def exercise(arch):
     root, app = fixture(arch)
     try:
@@ -356,5 +495,6 @@ def exercise(arch):
 if __name__ == "__main__":
     for platform_arch in ("arm64", "x64"):
         exercise_native_inputs(platform_arch)
+        exercise_service_assembly(platform_arch)
         exercise(platform_arch)
     print("Native macOS DMG SBOM receipt tamper and lipo argv tests passed.")

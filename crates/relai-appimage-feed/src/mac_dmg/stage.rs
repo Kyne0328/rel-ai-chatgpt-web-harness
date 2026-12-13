@@ -15,7 +15,7 @@ use std::{
 
 // Create only fresh children of already held private directories. No path
 // supplied at the command line can select a file name or replace a bundle.
-fn child(parent: &File, name: &str, directory: bool) -> Result<File> {
+pub(super) fn child(parent: &File, name: &str, directory: bool) -> Result<File> {
     if name.is_empty() || matches!(name, "." | "..") || name.contains('/') {
         return Err("Invalid macOS payload component.".into());
     }

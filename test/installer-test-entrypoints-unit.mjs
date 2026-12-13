@@ -11,8 +11,6 @@ assert.deepEqual(['linux', 'win32', 'darwin'].map(sevenZipRuntimeDirectory), ['l
 assert.throws(() => sevenZipRuntimeDirectory('unsupported'), /unsupported 7zip runtime platform/);
 
 for (const [platform, arch, other] of [
-  ['darwin', 'arm64', 'x64'],
-  ['darwin', 'x64', 'arm64'],
   ['win32', 'x64', 'arm64']
 ]) {
   const target = `node_modules/node-pty/prebuilds/${platform}-${arch}`;
@@ -22,6 +20,17 @@ for (const [platform, arch, other] of [
   assert.equal(omittedPackageResource(`${target}/spawn-helper`, options), false, 'keep target helpers');
   assert.equal(omittedPackageResource(`node_modules/node-pty/prebuilds/${platform}-${other}`, options), true);
   assert.equal(omittedPackageResource(`${target}-other/pty.node`, options), true);
+}
+for (const arch of ['arm64', 'x64']) {
+  const darwin = { packageName: 'node-pty', platform: 'darwin', arch };
+  const directory = 'node_modules/node-pty/prebuilds';
+  assert.equal(omittedPackageResource(directory, darwin), true, 'Rust owns the entire Darwin native subtree');
+  for (const target of ['darwin-arm64', 'darwin-x64', 'win32-x64']) {
+    for (const file of ['', '/pty.node', '/spawn-helper']) {
+      assert.equal(omittedPackageResource(`${directory}/${target}${file}`, darwin), true);
+    }
+  }
+  assert.equal(omittedPackageResource('node_modules/node-pty/lib/index.js', darwin), false);
 }
 const linuxPty = { packageName: 'node-pty', platform: 'linux', arch: 'x64' };
 assert.equal(omittedPackageResource('node_modules/node-pty/prebuilds/darwin-arm64', linuxPty), true);

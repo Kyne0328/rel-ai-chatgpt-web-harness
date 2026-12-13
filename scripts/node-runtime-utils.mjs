@@ -142,11 +142,12 @@ function verifyStagedNode(path, platform, arch) {
 function omittedPackageResource(path, { packageName, platform, arch } = {}) {
   if (packageName !== 'node-pty') return false;
   const normalized = path.replaceAll('\\', '/');
+  // Darwin native payloads are staged exclusively by the Rust receipt owner.
+  if (platform === 'darwin') return /(^|\/)prebuilds(\/|$)/.test(normalized);
   const prebuildMarker = normalized.indexOf('prebuilds/');
   if (prebuildMarker < 0) return false;
   const prebuildPath = normalized.slice(prebuildMarker);
-  const targetDirectory = platform === 'win32' ? `prebuilds/win32-${arch}`
-    : platform === 'darwin' ? `prebuilds/darwin-${arch}` : null;
+  const targetDirectory = platform === 'win32' ? `prebuilds/win32-${arch}` : null;
   // Match the target directory itself as well as its contents: the tree
   // walker checks directories before recursing. Linux ships its source build.
   return !targetDirectory ||

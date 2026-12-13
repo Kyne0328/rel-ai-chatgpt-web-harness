@@ -1,6 +1,7 @@
 //! Sealed native macOS DMG CycloneDX inventory and publication checks.
 //! The platform driver alone mounts, decodes Info.plist, and invokes the
 //! system seal / Mach-O tools. Never inventory source trees or npm guesses.
+mod service;
 mod stage;
 
 use super::{Result, identity, open_input};
@@ -358,10 +359,13 @@ impl Subject<'_> {
 }
 
 pub(super) fn run(args: &[OsString]) -> Result<()> {
-    if let [mode, rest @ ..] = args
-        && mode == "--mac-dmg-stage"
-    {
-        return stage::run(rest);
+    if let [mode, rest @ ..] = args {
+        if mode == "--mac-dmg-stage" {
+            return stage::run(rest);
+        }
+        if mode == "--mac-service-stage" {
+            return service::run(rest);
+        }
     }
     let [mode, archive, version, arch, rest @ ..] = args else {
         return Err("Invalid native DMG arguments.".into());

@@ -19,13 +19,17 @@
       "archive": "node-v26.8.2-darwin-x64.tar.gz",
       "archiveSha256": "adb8feb2d4987df3d72d2ec46f4fc4b58039c859b8c3f0e3cc2d3c6cbaf8629c",
       "nodePath": "node-v26.8.2-darwin-x64/bin/node",
-      "licensePath": "node-v26.8.2-darwin-x64/LICENSE"
+      "licensePath": "node-v26.8.2-darwin-x64/LICENSE",
+      "nodePtySha256": "edab585d5c5c7bf35143a7a53b7d72652e90723b5f9635dfd55b2333f7069198",
+      "spawnHelperSha256": "46a4455777c6122d7e71cd706ea4b37b19bedd297684be8b6dabb833ff2a3965"
     },
     "darwin/arm64": {
       "archive": "node-v26.8.2-darwin-arm64.tar.gz",
       "archiveSha256": "974b6d5fb2fc7c33ff2354db0902b4e91c2de01ec8acc6de48e543c97e18c9e1",
       "nodePath": "node-v26.8.2-darwin-arm64/bin/node",
-      "licensePath": "node-v26.8.2-darwin-arm64/LICENSE"
+      "licensePath": "node-v26.8.2-darwin-arm64/LICENSE",
+      "nodePtySha256": "e6457d66f45af3facd02920a5b212164e80fe0bb758afe6e6eab1eceeba3fc9a",
+      "spawnHelperSha256": "21c589109bca43e287df884f3c34ab888033a83927ea7d273949ac5030583f26"
     }
   }
 }

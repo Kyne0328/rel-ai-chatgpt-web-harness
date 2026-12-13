@@ -1,9 +1,10 @@
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { chmod, cp, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { darwinNodePtySpawnHelper, omittedPackageResource, sevenZipRuntimeDirectory, stagePinnedNode, targetKey } from './node-runtime-utils.mjs';
+import { omittedPackageResource, sevenZipRuntimeDirectory, stagePinnedNode, targetKey } from './node-runtime-utils.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const manifest = JSON.parse(readFileSync(join(root, 'vendor/node-runtime/service-resources.json'), 'utf8'));
@@ -229,8 +230,8 @@ async function scanForElectron(destination, files) {
 
 function nodePtyArtifact(platform, arch) {
   if (platform === 'linux') return 'node_modules/node-pty/build/Release/pty.node';
-  const target = platform === 'win32' ? `win32-${arch}` : `darwin-${arch}`;
-  return `node_modules/node-pty/prebuilds/${target}/pty.node`;
+  if (platform !== 'win32') fail('unexpected legacy PTY target');
+  return `node_modules/node-pty/prebuilds/win32-${arch}/pty.node`;
 }
 
 function verifyNativeDependencyPaths(files, platform, arch) {
@@ -247,7 +248,7 @@ function verifyNativeDependencyPaths(files, platform, arch) {
 async function main() {
   const { platform, arch, destination } = parseArgs();
   if (existsSync(destination) && readdirSync(destination).length) fail(`destination must be absent or empty: ${destination}`);
-  await mkdir(destination, { recursive: true });
+  await mkdir(destination, { recursive: true, ...(platform === 'darwin' && { mode: 0o700 }) });
   // Keep the manifest's cross-platform logical path while preserving the
   // native Windows executable suffix in the installed tree.  The desktop
   // runtime owns resources/node-runtime/node.exe, never a PATH lookup.
@@ -276,13 +277,6 @@ async function main() {
     await copyFile(join(treeSource, file), join(destination, manifest.vendorTreeSitter.source, file));
   }
   await stageDependencies(destination, platform, arch);
-  if (platform === 'darwin') {
-    const helper = join(destination, darwinNodePtySpawnHelper(arch));
-    if (!existsSync(helper) || !lstatSync(helper).isFile()) fail('pinned macOS node-pty spawn-helper is missing');
-    // npm ci skips upstream install scripts. This pinned helper must still be
-    // executable; normalize the staged copy, never the locked package input.
-    await chmod(helper, 0o755);
-  }
   const files = await listFiles(destination);
   await scanForElectron(destination, files);
   for (const file of files) {
@@ -292,6 +286,16 @@ async function main() {
     if (manifest.omitResourcePaths.some(omittedPath => file === omittedPath || file.startsWith(`${omittedPath}/`))) {
       fail(`omitted resource path is present: ${file}`);
     }
+  }
+  if (platform === 'darwin') {
+    // Keep the generic locked download, dependency closure and Electron scan.
+    // The Mac owner alone adds the pinned PTY pair and publishes the receipt.
+    execFileSync('cargo', [
+      '+1.95.0', 'run', '--quiet', '--release', '--locked', '--offline',
+      '--manifest-path', join(root, 'crates/relai-appimage-feed/Cargo.toml'), '--',
+      '--mac-service-stage', destination, arch
+    ], { cwd: root, stdio: ['ignore', 'inherit', 'inherit'] });
+    return;
   }
   verifyNativeDependencyPaths(files, platform, arch);
   const nativePtyPath = nodePtyArtifact(platform, arch);

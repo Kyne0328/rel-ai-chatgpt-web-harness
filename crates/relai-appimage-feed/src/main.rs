@@ -336,6 +336,7 @@ fn main() -> Result<()> {
         #[cfg(unix)]
         [mode, ..]
             if mode == "--mac-dmg-stage"
+                || mode == "--mac-service-stage"
                 || mode == "--mac-dmg-sbom"
                 || mode == "--verify-mac-dmg-sbom" =>
         {
