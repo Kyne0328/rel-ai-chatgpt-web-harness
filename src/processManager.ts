@@ -2176,6 +2176,15 @@ export function wrappedCmdStartupIsAtPrompt(record: ManagedProcessRecord, range:
   if (!Number.isInteger(columns) || columns < 1 || columns > 1000
     || expected.length > MAX_WRAPPED_STARTUP_PROMPT_BYTES
     || !/^(?:[A-Za-z]:\\|\\\\)/.test(expected) || !/^[\x20-\x7E]+$/.test(expected)) return false;
+  // ConPTY can place the elevated title inside this exact untouched CMD
+  // banner. Match the whole single-row startup, not a title/control anywhere
+  // in the stream. Never generalize the normalizer to strip a later OSC.
+  const lateTitle = '\x1B[0K\r\x1B[1A\x1B[?25h\x1B]0;Administrator:  \x07\x1B[?25l\r\n\r\n\x1B[0K\r\n';
+  if (range.text.includes(lateTitle)) {
+    const suffix = '(c) Microsoft Corporation. All rights reserved.' + lateTitle + expected + '\x1B[0K\x1B[?25h';
+    return expected.length < columns && range.text.endsWith(suffix)
+      && /^\x1B\[\?25l\x1B\[0mMicrosoft Windows \[Version 10\.0\.[0-9]{1,5}\.[0-9]{1,5}\]\x1B\[0K\r\n$/.test(range.text.slice(0, -suffix.length));
+  }
   // Only a controlled /D CMD startup, before any input, can establish this
   // exact prompt. Support both single-row and wrapped launch paths without
   // treating later arbitrary command output as a shell-completion signal.

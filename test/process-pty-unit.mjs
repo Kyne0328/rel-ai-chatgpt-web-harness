@@ -96,6 +96,41 @@ for (const text of [
 assert.equal(wrappedCmdStartupIsAtPrompt({ ...titleRecord, ptyLastInputSeq: 1 }, startupRange(repositionedBanner)), false,
   'a banner reposition cannot restore startup proof after input');
 
+// Stock Windows job 150930516702: ConPTY sent the elevated title after
+// the copyright line. Preserve all 239 bytes, including the blank rows.
+const hostedCwd = 'C:\\Users\\runneradmin\\AppData\\Local\\Temp\\relai-process-pty-wlGTbB\\repo';
+const hostedRecord = { ...titleRecord, ptyLaunchCwd: hostedCwd };
+const hostedPrompt = hostedCwd + '>';
+const hostedStartup = '\x1b[?25l\x1b[0mMicrosoft Windows [Version 10.0.26100.33828]\x1b[0K\r\n'
+  + '(c) Microsoft Corporation. All rights reserved.\x1b[0K\r\x1b[1A\x1b[?25h'
+  + '\x1b]0;Administrator:  \x07\x1b[?25l\r\n\r\n\x1b[0K\r\n' + hostedPrompt + '\x1b[0K\x1b[?25h';
+assert.equal(Buffer.byteLength(hostedStartup), 239);
+assert.equal(wrappedCmdStartupIsAtPrompt(hostedRecord, startupRange(hostedStartup)), true,
+  'the exact owned elevated CMD banner and prompt still prove idle startup when the title arrives late');
+for (const text of [
+  hostedStartup.replace('\r\x1b[1A', ''),
+  hostedStartup.replace('\x1b]0;Administrator:  \x07', ''),
+  hostedStartup.replace('\x1b[1A', '\x1b[2A'),
+  hostedStartup.replace('Administrator:  ', 'Administrator: echo injected'),
+  hostedStartup.replace('Administrator:  ', 'Administrator:\x1b[0m  '),
+  hostedStartup.replace('33828', '338280'),
+  hostedStartup.replace('(c) Microsoft Corporation.', 'arbitrary output'),
+  hostedStartup.replace(hostedPrompt, 'echo injected\r\n' + hostedPrompt),
+  hostedStartup.replace(hostedPrompt, hostedCwd + '\x1b[0K>'),
+  'unexpected\r\n' + hostedStartup,
+  hostedStartup + '\x1b[0m'
+]) {
+  assert.equal(wrappedCmdStartupIsAtPrompt(hostedRecord, startupRange(text)), false,
+    'near misses and injected title, commands or controls cannot authorize retirement');
+}
+for (const change of [
+  { ptyWrappedStartupEligible:false }, { ptyLastInputSeq:1 }, { columns:79 }, { ptyLaunchCwd:titleFixtureCwd }
+]) {
+  assert.equal(wrappedCmdStartupIsAtPrompt({ ...hostedRecord, ...change }, startupRange(hostedStartup)), false,
+    'late-title recognition must preserve owner, input, size and cwd checks');
+}
+assert.equal(wrappedCmdStartupIsAtPrompt(hostedRecord, { ...startupRange(hostedStartup), offset:1 }), false);
+
 async function startTarget(purpose) {
   const originalBind = WindowsProcessJob.prototype.bind;
   selectedJob = undefined;
