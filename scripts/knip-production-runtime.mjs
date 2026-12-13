@@ -1,4 +1,4 @@
-// Static dependency model for runtime modules copied into the packaged Electron app.
+// Static dependency model for dynamically selected packaged runtime modules.
 // This file is analyzed by Knip and is never executed or included in release artifacts.
 import '@modelcontextprotocol/node';
 import '@modelcontextprotocol/server';
@@ -13,12 +13,15 @@ import '@opentelemetry/semantic-conventions';
 import { createDesktopGitVersionProbe } from '../src/core/desktopGitVersionProbe.js';
 import { forgetPersistentBrowserSite, persistentBrowserProfileDirectories, readPersistentBrowserSites } from '../src/browser/browserProfile.ts';
 import { stopAllBrowserSessions } from '../src/browser/browserRuntime.ts';
+// Linux npm and Debian select this API by replacing src/bridge/httpProbe.js at staging.
+import { relaiHttpProbe } from '../src/mcp/installedHttpProbe.js';
 
 void createDesktopGitVersionProbe;
 void forgetPersistentBrowserSite;
 void persistentBrowserProfileDirectories;
 void readPersistentBrowserSites;
 void stopAllBrowserSessions;
+void relaiHttpProbe;
 
 /**
  * @typedef {import('../src/repo/gitStatus.ts').GitAheadBehind} GitAheadBehind
