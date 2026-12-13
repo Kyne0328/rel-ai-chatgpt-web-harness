@@ -842,8 +842,9 @@ function readWorkingSession(directory: string, id: string, strict = false): Task
 function readWorkingSessionForWrite(directory: string, id: string): { session: TaskRecord | null; fence: TaskHistoryWriteFence } {
   const pending = pendingSessions.get(pendingSessionKey(directory, id));
   if (pending) return { session: pending.session, fence: pending.fence };
-  const observed = readSessionForWrite(directory, id);
-  return { session: clearingDirectories.has(directory) ? null : observed.session as TaskRecord | null, fence: observed.fence };
+  const clearing = clearingDirectories.has(directory);
+  const observed = readSessionForWrite(directory, id, clearing);
+  return { session: clearing ? null : observed.session as TaskRecord | null, fence: observed.fence };
 }
 
 function pendingSessionEntriesForDirectory(directory: string): Array<[string, PendingSession]> {
@@ -1199,6 +1200,10 @@ function clearTaskHistory(config: TaskHistoryConfig): Promise<void> {
       const fresh = pendingSessions.get(key);
       if (fresh) {
         fresh.session = mergeTaskLifecycleSnapshots(pending.session, fresh.session, { eventsAlreadySanitized: true }) as TaskRecord;
+        // The fresh snapshot may predate the detached worker's commit.
+        // Carry only that writer's original or acknowledged CAS fence;
+        // never adopt a newer stamp from another DB reader or writer.
+        fresh.fence = pending.fence;
         fresh.version += 1;
       } else {
         pendingSessions.set(key, { ...pending, writing: false, version: pending.version + 1, promise: Promise.resolve(true) });

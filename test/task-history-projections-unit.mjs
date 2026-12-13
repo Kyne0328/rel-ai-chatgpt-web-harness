@@ -263,9 +263,9 @@ try {
       { eventId: 'two', timestamp: '2026-10-02T00:00:00Z' }] };
   const insert = db.prepare('INSERT INTO task_history(id,updated_at_ms,payload) VALUES(?,?,?)');
   insert.run(session.id, Date.now(), JSON.stringify(session));
-  function assertAccounting() {
-    const counted = db.prepare('SELECT SUM(bytes) AS bytes FROM task_history_storage_usage').get().bytes;
-    const actual = db.prepare(`SELECT
+  function assertAccounting(store = db) {
+    const counted = store.prepare('SELECT SUM(bytes) AS bytes FROM task_history_storage_usage').get().bytes;
+    const actual = store.prepare(`SELECT
       (SELECT COALESCE(SUM(length(CAST(payload AS BLOB))),0) FROM task_history) +
       (SELECT COALESCE(SUM(length(CAST(payload AS BLOB))),0) FROM task_history_events) AS bytes`).get().bytes;
     assert.equal(counted, actual, 'insert, update and delete must keep retained-byte counters exact');
@@ -417,6 +417,58 @@ try {
   const restoredPending = readSession(historyDirectory, 'pending-only');
   assert.ok(restoredPending.events.some(event => event.eventId === 'unsaved-before-failed-clear'), 'failed clear must restore unposted pre-clear events');
   assert.ok(restoredPending.events.some(event => event.eventId === 'fresh-during-failed-clear'), 'rollback must merge rather than overwrite fresh same-task events');
+
+  // A posted write can commit after a fresh event took its snapshot.
+  // Hold just that message until the fresh event has been staged; the
+  // original worker must acknowledge the old write before DELETE runs.
+  const post = Worker.prototype.postMessage;
+  const rollbackId = 'posted-rollback';
+  const epoch = observeTaskHistoryClearRevision(clearConfig);
+  const peer = readCommittedTaskHistoryAuthority(clearConfig, 'pending-only', epoch);
+  assert.ok(peer);
+  let deferred = false;
+  const readTimeouts = [];
+  Worker.prototype.postMessage = function(message, ...args) {
+    if (!deferred && message?.action === 'write' && message.session?.id === rollbackId) {
+      deferred = true;
+      queueMicrotask(() => post.call(this, message, ...args));
+      return;
+    }
+    return post.call(this, message, ...args);
+  };
+  DatabaseSync.prototype.exec = function(sql) {
+    if (sql === 'BEGIN') readTimeouts.push(this.prepare('PRAGMA busy_timeout').get().timeout);
+    if (sql === 'DELETE FROM task_history') {
+      const { payload } = this.prepare('SELECT payload FROM task_history WHERE id=?').get(rollbackId);
+      assert.deepEqual(JSON.parse(payload).events.map(event => event.eventId), ['posted-old']);
+      throw new Error('fixture posted deletion failure');
+    }
+    return originalExec.call(this, sql);
+  };
+  try {
+    stage(rollbackId, 'posted-old');
+    const draining = flushTaskHistoryPersistence();
+    const failed = clearTaskHistory(clearConfig);
+    stage(rollbackId, 'during');
+    assert.equal(deferred, true);
+    await assert.rejects(failed, /fixture posted deletion failure/);
+    await draining;
+  } finally {
+    DatabaseSync.prototype.exec = originalExec;
+    Worker.prototype.postMessage = post;
+  }
+  assert.equal((await flushTaskHistoryPersistence()).ok, true);
+  assert.equal(observeTaskHistoryClearRevision(clearConfig), epoch);
+  const recovered = readCommittedTaskHistoryAuthority(clearConfig, rollbackId, epoch);
+  assert.deepEqual(recovered?.events.map(event => event.eventId), ['posted-old', 'during'],
+    'rollback after a posted write must keep both events exactly once with their restored seal');
+  assert.deepEqual(readCommittedTaskHistoryAuthority(clearConfig, 'pending-only', epoch), peer);
+  assert.deepEqual(readTimeouts, [0, 25], 'only the read under the local clear may wait briefly for the worker');
+  const rollbackDb = openStateDatabase(clearConfig);
+  try {
+    assert.equal(rollbackDb.prepare('SELECT COUNT(*) AS n FROM task_history_events WHERE task_id=?').get(rollbackId).n, 2);
+    assertAccounting(rollbackDb);
+  } finally { rollbackDb.close(); }
   await clearTaskHistory(clearConfig);
   assert.equal(readSession(historyDirectory, 'fresh-reader-task'), null, 'a subsequent clear must recover after a failed deletion');
   assert.equal(readSession(historyDirectory, 'pending-only'), null, 'a subsequent successful clear must delete restored pending history');

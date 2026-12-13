@@ -402,7 +402,7 @@ function readSession(directory: string, id: unknown, options: { strict?: boolean
 
 // A mutation must capture both values in one SQLite snapshot. Discovering a
 // revision later, after another process committed, would bless stale data.
-function readSessionForWrite(directory: string, id: string): { session: StoredTaskSession | null; fence: TaskHistoryWriteFence } {
+function readSessionForWrite(directory: string, id: string, localClearInFlight = false): { session: StoredTaskSession | null; fence: TaskHistoryWriteFence } {
   const config = configForDirectory(directory);
   migrateLegacyTaskHistory(config);
   const revision = withStateDatabase(config, db => {
@@ -412,7 +412,11 @@ function readSessionForWrite(directory: string, id: string): { session: StoredTa
     const session = parseStoredSession(row?.payload);
     if (!session || session.id !== id) throw new Error('Durable task history record is invalid.');
     return { session, fence };
-  }, { readonly: true, transaction: true });
+  }, {
+    // A detached worker can briefly hold the WAL recovery/close lock.
+    // Only its local clear's pre-write snapshot may wait; never replay a write.
+    readonly: true, transaction: true, timeoutMs: localClearInFlight ? 25 : 0
+  });
   if (!revision) throw new Error('Task history write state is unavailable.');
   return revision;
 }
