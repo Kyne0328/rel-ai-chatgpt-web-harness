@@ -22,6 +22,20 @@ fn hex(value: &Value, min: usize) -> Result<&str> {
     Ok(text)
 }
 
+pub(super) fn timestamp() -> String {
+    let now = OffsetDateTime::now_utc();
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
+        now.year(),
+        now.month() as u8,
+        now.day(),
+        now.hour(),
+        now.minute(),
+        now.second(),
+        now.millisecond()
+    )
+}
+
 pub(super) enum Platform {
     Windows,
     Linux,
@@ -62,17 +76,7 @@ pub(super) fn write(resources: &Path, version: &Version, platform: Platform) -> 
     {
         return Err(format!("{platform} build package identity changed").into());
     }
-    let now = OffsetDateTime::now_utc();
-    let built_at = format!(
-        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
-        now.year(),
-        now.month() as u8,
-        now.day(),
-        now.hour(),
-        now.minute(),
-        now.second(),
-        now.millisecond()
-    );
+    let built_at = timestamp();
     let document = json!({
         "schemaVersion": 1, "version": version.to_string(), "builtAt": built_at,
         "sourceRevision": revision, "sourceFingerprint": fingerprint, "dirty": dirty,

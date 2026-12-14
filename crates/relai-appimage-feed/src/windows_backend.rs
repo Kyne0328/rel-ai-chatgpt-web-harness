@@ -198,6 +198,30 @@ fn discard(file: &File, tmp: &Path) -> Result<()> {
     Ok(())
 }
 
+// Existing local dist files and the current-unpacked record may be replaced
+// by handle, never written through. Missing slots remain create-only.
+pub(super) fn output_identity(
+    target: &Path,
+    local_dist: bool,
+) -> Result<Option<super::ArtifactIdentity>> {
+    match target.symlink_metadata() {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+        Ok(_) if !local_dist => return Err("occupied Windows staging output".into()),
+        Ok(meta) if !meta.is_file() => return Err("invalid Windows dist output".into()),
+        Ok(_) => {}
+    }
+    #[cfg(windows)]
+    let file = super::open_windows_file(target, true)?;
+    #[cfg(unix)]
+    let file = open_input(target)?;
+    #[cfg(unix)]
+    if std::os::unix::fs::MetadataExt::nlink(&file.metadata()?) != 1 {
+        return Err("expected a single-link Windows dist artifact".into());
+    }
+    Ok(Some(identity(&file)?))
+}
+
 // All Windows staging writers publish through their own exclusive handle.
 // The desktop backend and local dist handoff may replace checked destinations.
 // Private collection and portable staging remain strictly create-only.

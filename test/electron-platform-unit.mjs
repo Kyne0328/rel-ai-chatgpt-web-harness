@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { resolveCurrentUnpacked } from '../scripts/current-unpacked.mjs';
 import { releaseArtifactNames } from '../scripts/release-artifacts.mjs';
 import { electronPlatformSpec, normalizeElectronArch, normalizeElectronPlatform } from '../scripts/electron-platform.mjs';
 
@@ -139,6 +140,100 @@ export function verifyWindowsDistOwner(owner, root) {
     }
   }
   console.log('RELAI_WINDOWS_DIST_GUARDS=canonical repeated prior-preserved no-links metadata-last');
+  verifyCurrentUnpackedOwner(owner, root);
+}
+
+function verifyCurrentUnpackedOwner(owner, root) {
+  // Inert bytes only. The old Node copy is an oracle in this test, not a
+  // fallback in packaging. In particular, a junction is not a symlink.
+  const project = path.join(root, 'current');
+  const stage = path.join(project, 'stage Ω');
+  const app = path.join(stage, 'win-unpacked');
+  const dist = path.join(project, 'dist');
+  const record = path.join(dist, 'current-unpacked.json');
+  const preferred = path.join(dist, 'win-unpacked');
+  const fallback = 'win32-2026-12-14T05-23-12-123Z-42';
+  const updater = path.join(app, 'resources', 'app-update.yml');
+  fs.mkdirSync(dist, { recursive: true });
+  fs.mkdirSync(path.join(app, 'resources', 'empty Ω'), { recursive: true });
+  fs.writeFileSync(path.join(app, 'Rel.AI MCP.exe'), 'fixture');
+  fs.writeFileSync(path.join(app, 'resources', 'empty'), '');
+  fs.writeFileSync(updater, 'inert config');
+  const data = path.join(app, 'fixture Ω');
+  fs.writeFileSync(data, Buffer.from([0, 0xff, 0x40]));
+  fs.linkSync(data, path.join(app, 'hardlink'));
+  fs.symlinkSync(path.basename(data), path.join(app, 'file link'), 'file');
+  fs.symlinkSync(path.join(app, 'resources'), path.join(app, 'directory link'), 'dir');
+  if (process.platform === 'win32') {
+    fs.symlinkSync(path.join(app, 'resources'), path.join(app, 'junction'), 'junction');
+  }
+  const oracle = path.join(project, 'reference');
+  fs.cpSync(app, oracle, { recursive: true, force: true, verbatimSymlinks: false });
+  function compare(expected, actual) {
+    const source = fs.lstatSync(expected);
+    const copied = fs.lstatSync(actual);
+    assert.equal(copied.isSymbolicLink(), source.isSymbolicLink(), actual);
+    if (source.isSymbolicLink()) {
+      assert.equal(fs.readlinkSync(actual), fs.readlinkSync(expected));
+    } else if (source.isDirectory()) {
+      assert.deepEqual(fs.readdirSync(actual).sort(), fs.readdirSync(expected).sort());
+      for (const name of fs.readdirSync(expected)) compare(path.join(expected, name), path.join(actual, name));
+    } else {
+      assert.ok(copied.isFile());
+      assert.equal(copied.nlink, 1);
+      assert.deepEqual(fs.readFileSync(actual), fs.readFileSync(expected));
+    }
+  }
+  function run(slot, ...extra) {
+    const result = spawnSync(owner, ['--windows-current-unpacked', stage, slot, ...extra],
+      { cwd: project, windowsHide: true, encoding: 'utf8', timeout: 10000 });
+    assert.ifError(result.error);
+    assert.equal(result.signal, null);
+    return result;
+  }
+  function published(slot, relativePath) {
+    const result = run(slot);
+    assert.equal(result.status, 0, result.stderr);
+    const first = slot === 'win-unpacked';
+    assert.equal(result.stdout.trim(), 'RELAI_WINDOWS_CURRENT_UNPACKED=rust preferred=' + first + ' marker=2');
+    const destination = path.join(dist, relativePath);
+    compare(oracle, destination);
+    const raw = fs.readFileSync(record, 'utf8');
+    const { generatedAt } = JSON.parse(raw);
+    assert.equal(raw, JSON.stringify({
+      schemaVersion: 2, generatedAt: new Date(generatedAt).toISOString(), platform: 'win32',
+      relativePath, preferredPathAvailable: first
+    }, null, 2) + '\n');
+    assert.equal(resolveCurrentUnpacked(project, { platform: 'win32' }), destination);
+    return raw;
+  }
+  const previous = published('win-unpacked', 'win-unpacked');
+  function refused(...args) {
+    const result = run(...args);
+    assert.equal(result.status, 1, result.stderr);
+    assert.doesNotMatch(result.stdout, /RELAI_WINDOWS_CURRENT_UNPACKED=/);
+    assert.equal(fs.readFileSync(record, 'utf8'), previous);
+    compare(oracle, preferred);
+  }
+  refused('win-unpacked');
+  refused('../outside');
+  refused(fallback, 'extra');
+  const alias = path.join(project, 'marker-alias');
+  fs.linkSync(record, alias);
+  refused(fallback);
+  fs.unlinkSync(alias);
+  fs.unlinkSync(updater);
+  refused(fallback);
+  fs.writeFileSync(updater, 'inert config');
+  const link = path.join(app, 'invalid');
+  for (const [index, value] of [record, path.join(app, 'missing')].entries()) {
+    fs.symlinkSync(value, link, 'file');
+    refused(fallback + index);
+    fs.unlinkSync(link);
+  }
+  published(fallback, 'unpacked-builds/' + fallback);
+  compare(oracle, preferred);
+  console.log('RELAI_WINDOWS_CURRENT_GUARDS=preferred fallback links marker-last prior-preserved');
 }
 
 // Stock CI passes the same Rust binary which just staged the real app and

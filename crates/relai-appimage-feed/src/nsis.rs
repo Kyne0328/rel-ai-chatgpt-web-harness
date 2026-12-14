@@ -37,26 +37,7 @@ fn copy_set(
     local_dist: bool,
 ) -> Result<()> {
     let setup = format!("Rel.AI-MCP-Setup-{version}.exe");
-    // Existing dist files may be replaced by handle, never written through.
-    // Missing slots are create-only even in a repeated local build.
-    let observe = |target: &Path| -> Result<Option<_>> {
-        match target.symlink_metadata() {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.into()),
-            Ok(_) if !local_dist => return Err("occupied Windows staging output".into()),
-            Ok(meta) if !meta.is_file() => return Err("invalid Windows dist output".into()),
-            Ok(_) => {}
-        }
-        #[cfg(windows)]
-        let file = super::open_windows_file(target, true)?;
-        #[cfg(unix)]
-        let file = open_input(target)?;
-        #[cfg(unix)]
-        if std::os::unix::fs::MetadataExt::nlink(&file.metadata()?) != 1 {
-            return Err("expected a single-link Windows dist artifact".into());
-        }
-        Ok(Some(identity(&file)?))
-    };
+    let observe = |target: &Path| windows_backend::output_identity(target, local_dist);
     let mut inputs = Vec::new();
     // Pin every input, and check all four destinations before the first write.
     // A missing portable or stale output cannot leave a partial approved set.

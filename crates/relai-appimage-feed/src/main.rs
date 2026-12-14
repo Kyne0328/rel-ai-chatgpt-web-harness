@@ -142,7 +142,12 @@ fn open_windows_file(path: &Path, replacement: bool) -> Result<File> {
 }
 
 #[cfg(windows)]
-fn identity(file: &File) -> Result<(u32, u32, u32, u64, u64)> {
+type ArtifactIdentity = (u32, u32, u32, u64, u64);
+#[cfg(unix)]
+type ArtifactIdentity = (u64, u64, u64, i64, i64);
+
+#[cfg(windows)]
+fn identity(file: &File) -> Result<ArtifactIdentity> {
     use std::os::windows::{fs::MetadataExt, io::AsRawHandle};
     use windows_sys::Win32::Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
@@ -166,7 +171,7 @@ fn identity(file: &File) -> Result<(u32, u32, u32, u64, u64)> {
 }
 
 #[cfg(unix)]
-fn identity(file: &File) -> Result<(u64, u64, u64, i64, i64)> {
+fn identity(file: &File) -> Result<ArtifactIdentity> {
     let meta = file.metadata()?;
     Ok((
         meta.dev(),
@@ -372,6 +377,18 @@ fn main() -> Result<()> {
         [flag, args @ ..] if flag == "--windows-archives" => {
             return windows_archives::run(windows_archives::Build::Archives, args);
         }
+        [flag, args @ ..] if flag == "--windows-current-unpacked" => {
+            let [staging, slot] = args else {
+                return Err("expected a Windows unpacked stage and slot".into());
+            };
+            let slot = slot.to_str().ok_or("invalid Windows unpacked slot")?;
+            windows_portable::current(Path::new(staging), slot)?;
+            println!(
+                "RELAI_WINDOWS_CURRENT_UNPACKED=rust preferred={} marker=2",
+                slot == "win-unpacked"
+            );
+            return Ok(());
+        }
         [flag, staging] if flag == "--windows-portable-input" => {
             windows_portable::stage(Path::new(staging))?;
             println!("RELAI_WINDOWS_PORTABLE_INPUT=rust updater=false");
@@ -433,7 +450,7 @@ fn main() -> Result<()> {
         [_, _, flag] if flag == "--release-manifests" => Target::ReleaseManifests,
         _ => {
             return Err(
-                "usage: relai-appimage-feed --shipped-sbom | --linux-collect STAGING VERSION [--include-deb] | --linux-system-git-probe STAGING SHA256 | --linux-desktop-backend ROOT SHA256 | --windows-desktop-backend ROOT SHA256 | --windows-portable-input STAGING | --windows-release-stage STAGING NODE BUILDER [OPTIONS] | --windows-unpacked-stage TARGET NODE BUILDER [OPTIONS] | --windows-archives STAGING NODE BUILDER [OPTIONS] | --mac-dmg-sbom DMG VERSION ARCH APP SHA256 PLIST_SHA256 | --verify-mac-dmg-sbom DMG VERSION ARCH RECEIPT | DIRECTORY VERSION [--include-deb|--windows-nsis|--windows-collect|--windows-dist|--macos-dmg|--release-manifests|--windows-provenance|--linux-provenance|--windows-config MANIFEST|--linux-config MANIFEST|--linux-deb-config MANIFEST]"
+                "usage: relai-appimage-feed --shipped-sbom | --linux-collect STAGING VERSION [--include-deb] | --linux-system-git-probe STAGING SHA256 | --linux-desktop-backend ROOT SHA256 | --windows-desktop-backend ROOT SHA256 | --windows-portable-input STAGING | --windows-current-unpacked STAGING SLOT | --windows-release-stage STAGING NODE BUILDER [OPTIONS] | --windows-unpacked-stage TARGET NODE BUILDER [OPTIONS] | --windows-archives STAGING NODE BUILDER [OPTIONS] | --mac-dmg-sbom DMG VERSION ARCH APP SHA256 PLIST_SHA256 | --verify-mac-dmg-sbom DMG VERSION ARCH RECEIPT | DIRECTORY VERSION [--include-deb|--windows-nsis|--windows-collect|--windows-dist|--macos-dmg|--release-manifests|--windows-provenance|--linux-provenance|--windows-config MANIFEST|--linux-config MANIFEST|--linux-deb-config MANIFEST]"
                     .into(),
             );
         }

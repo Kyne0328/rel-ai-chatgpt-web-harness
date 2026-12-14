@@ -326,6 +326,10 @@ function verifyPackageContracts() {
   assert.match(promotion, /if \(spec\.platform === 'win32'\) \{\s*runExecutable\('Rust Windows local dist artifacts', windowsOwner\.executable, \[\s*fs\.realpathSync\(stagingRoot\), version, '--windows-dist'\s*\]\);\s*\} else \{\s*for \(const entry of artifactEntries\) \{\s*promoteFile\(/,
     'only other platforms may use the old JavaScript file writer');
   assert.equal(promotion.match(/\bpromoteFile\(/g)?.length, 1, 'no second dist writer');
+  assert.match(promotion, /assertSafeControllerOperation\([\s\S]*removeDirectory\(preferredUnpacked\);[\s\S]*'unpacked-builds', buildId[\s\S]*if \(spec\.platform === 'win32'\) \{\s*checkWindowsOwner\(\);\s*runExecutable\('Rust Windows current unpacked application', windowsOwner\.executable, \[\s*'--windows-current-unpacked', fs\.realpathSync\(stagingRoot\), path\.basename\(unpackedPath\)\s*\]\);\s*\} else \{[\s\S]*fs\.cpSync\(prepackaged, unpackedPath,[\s\S]*writeJsonAtomic\(path\.join\(destinationRoot, spec\.markerName\), marker\);/,
+    'only the Rust owner can copy the Windows application and write its current record, including a locked-path fallback');
+  assert.equal(promotion.match(/\bfs\.cpSync\(/g)?.length, 1, 'no second unpacked copy');
+  assert.equal(promotion.match(/\bwriteJsonAtomic\(/g)?.length, 1, 'no second marker writer');
   assert.equal(electronPackage.build.nsis.installerIcon, 'build/installer-icon.ico');
   assert.equal(electronPackage.build.nsis.include, 'build/installer.nsh');
   assert.ok(electronPackage.build.files.includes('update-install-marker.js'), 'packaged desktop builds must include the update-install launch guard');

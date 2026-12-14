@@ -492,7 +492,7 @@ async function promoteReleaseOutput({ stagingRoot, destinationRoot, spec, requir
   }
 
   const version = readVersion();
-  if (spec.platform === 'win32') {
+  const checkWindowsOwner = () => {
     if (!windowsOwner || destinationRoot !== path.join(root, 'dist')) {
       throw new Error('Expected the Windows packaging owner and project dist directory.');
     }
@@ -502,7 +502,8 @@ async function promoteReleaseOutput({ stagingRoot, destinationRoot, spec, requir
       || !archiveBytes.equals(fs.readFileSync(executable))) {
       throw new Error('Windows packaging owner changed before local artifact transfer.');
     }
-  }
+  };
+  if (spec.platform === 'win32') checkWindowsOwner();
   const invalidatedEvidence = invalidateDerivedReleaseEvidence(destinationRoot, version);
   if (invalidatedEvidence.length > 0) {
     console.log(`Invalidated stale release evidence: ${invalidatedEvidence.join(', ')}`);
@@ -520,6 +521,9 @@ async function promoteReleaseOutput({ stagingRoot, destinationRoot, spec, requir
     }
   }
 
+  // Do not clear an earlier application if its copy owner was lost while
+  // transferring the installer. Check once more after any controller wait.
+  if (spec.platform === 'win32') checkWindowsOwner();
   const preferredUnpacked = path.join(destinationRoot, spec.unpackedDirectory);
   let unpackedPath = preferredUnpacked;
   try {
@@ -530,23 +534,30 @@ async function promoteReleaseOutput({ stagingRoot, destinationRoot, spec, requir
     unpackedPath = path.join(destinationRoot, 'unpacked-builds', buildId);
     console.warn(`[electron-package] Existing dist/${spec.unpackedDirectory} is locked and was preserved. Current unpacked output will be written to ${path.relative(root, unpackedPath)}. ${messageOf(error)}`);
   }
-  fs.mkdirSync(path.dirname(unpackedPath), { recursive: true });
-  fs.cpSync(prepackaged, unpackedPath, {
-    recursive: true,
-    force: true,
-    verbatimSymlinks: spec.platform === 'darwin'
-  });
+  if (spec.platform === 'win32') {
+    checkWindowsOwner();
+    runExecutable('Rust Windows current unpacked application', windowsOwner.executable, [
+      '--windows-current-unpacked', fs.realpathSync(stagingRoot), path.basename(unpackedPath)
+    ]);
+  } else {
+    fs.mkdirSync(path.dirname(unpackedPath), { recursive: true });
+    fs.cpSync(prepackaged, unpackedPath, {
+      recursive: true,
+      force: true,
+      verbatimSymlinks: spec.platform === 'darwin'
+    });
 
-  if (systemGitProbe) assertPrepackagedApp(unpackedPath, spec, systemGitProbe);
+    if (systemGitProbe) assertPrepackagedApp(unpackedPath, spec, systemGitProbe);
 
-  const marker = {
-    schemaVersion: 2,
-    generatedAt: new Date().toISOString(),
-    platform: spec.platform,
-    relativePath: path.relative(destinationRoot, unpackedPath).replaceAll('\\', '/'),
-    preferredPathAvailable: unpackedPath === preferredUnpacked
-  };
-  writeJsonAtomic(path.join(destinationRoot, spec.markerName), marker);
+    const marker = {
+      schemaVersion: 2,
+      generatedAt: new Date().toISOString(),
+      platform: spec.platform,
+      relativePath: path.relative(destinationRoot, unpackedPath).replaceAll('\\', '/'),
+      preferredPathAvailable: unpackedPath === preferredUnpacked
+    };
+    writeJsonAtomic(path.join(destinationRoot, spec.markerName), marker);
+  }
   removeObsoleteUnpackedBuilds(path.join(destinationRoot, 'unpacked-builds'), unpackedPath, spec.platform);
   return { unpackedPath, artifactNames: [...incomingNames].sort() };
 }
