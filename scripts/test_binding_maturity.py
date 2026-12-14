@@ -40,10 +40,10 @@ class BindingMaturityTest(unittest.TestCase):
             self.assertEqual(actual.read_bytes(), (DATA / "binding-maturity.json").read_bytes())
         self.assertEqual(result["publicBindings"], 101)
         self.assertEqual(result["publicFamilies"], 16)
-        self.assertEqual(result["exactlyAtStage"], {0: 0, 1: 0, 2: 18, 3: 0, 4: 0, 5: 0})
-        self.assertEqual(result["cumulativeConfirmedAtLeast"], {0: 18, 1: 18, 2: 18, 3: 0, 4: 0, 5: 0})
-        self.assertEqual(result["unverifiedStageBindings"], 83)
-        self.assertEqual(result["scopedEvidenceCounts"], {"current": 18, "prior_only": 19, "not_established": 64})
+        self.assertEqual(result["exactlyAtStage"], {0: 0, 1: 0, 2: 19, 3: 0, 4: 0, 5: 0})
+        self.assertEqual(result["cumulativeConfirmedAtLeast"], {0: 19, 1: 19, 2: 19, 3: 0, 4: 0, 5: 0})
+        self.assertEqual(result["unverifiedStageBindings"], 82)
+        self.assertEqual(result["scopedEvidenceCounts"], {"current": 19, "prior_only": 18, "not_established": 64})
         self.assertEqual(result["bindings"][self.key]["stage"], 2)
         self.assertEqual(result["bindings"]["relai_work:begin"]["scopedEvidence"], "prior_only")
         self.assertIsNone(result["bindings"]["relai_work:begin"]["stage"])
@@ -91,20 +91,21 @@ class BindingMaturityTest(unittest.TestCase):
                     "relai_process:read": ("PROCESS_READ", [74, 75, 78]),
                     "relai_work:goal_status": ("GOAL_STATUS", [110, 111]),
                     "relai_validate:diagnostics": ("DIAGNOSTICS", [90, 91]),
-                    "relai_work:result": ("RESULT", [101, 102]),
+                    "relai_work:result": ("RESULT", [101, 102, 182]),
                     "relai_changes:checkpoint": ("CHECKPOINT", [64, 66]),
                     "relai_validate:checks": ("CHECKS", [120, 121]),
                     "relai_changes:diff": ("DIFF", [130, 131, 132, 133]),
-                    "relai_work:status": ("STATUS", [17, 31, 33, 43, 65, 83, 92, 100, 103, 122, 140, 141, 142, 152]),
+                    "relai_work:status": ("STATUS", [17, 31, 33, 43, 65, 83, 92, 100, 103, 122, 140, 141, 142, 152, 181]),
                     "relai_validate:http": ("VALIDATE_HTTP", [150, 151]),
                     "relai_changes:tidy_plan": ("TIDY_PLAN", [160, 161]),
-                    "relai_work:plan": ("PLAN", [170, 171])}
+                    "relai_work:plan": ("PLAN", [170, 171]),
+                    "relai_inspect:diagnostics": ("INSPECT_DIAGNOSTICS", [180])}
         self.assertEqual([e["binding"] for e in entries], list(expected))
         lines = linked["measurements"]
         self.assertEqual(set(current), set(expected))
         self.assertEqual(linked["requiredAndPassed"], 2 * len(expected))
         self.assertEqual(sum("_DISPATCH=" in line for line in lines), 2 * len(expected))
-        self.assertEqual(len({probe for _, probes in expected.values() for probe in probes}), 58)
+        self.assertEqual(len({probe for _, probes in expected.values() for probe in probes}), 61)
         # One owner-loss proof in each lifecycle. Two copies from just
         # one installation do not prove the other installed default.
         boundary, = [i for i, line in enumerate(lines) if line.startswith("RELAI_LINUX_DEB_IN_PLACE_UPGRADE=")]
@@ -125,7 +126,8 @@ class BindingMaturityTest(unittest.TestCase):
             self.assertEqual(section.count("RELAI_INSTALLED_DEB_CHECKPOINT_OWNER_LOSS="
                                            "same-app authenticated denied unchanged-shelf"), 1, lifecycle)
             for marker in ("SEARCH", "REPLAY", "PROCESS_LIST", "HISTORY", "PROCESS_READ",
-                           "GOAL_STATUS", "DIAGNOSTICS", "RESULT", "CHECKS", "STATUS", "VALIDATE_HTTP"):
+                           "GOAL_STATUS", "DIAGNOSTICS", "RESULT", "CHECKS", "STATUS", "VALIDATE_HTTP",
+                           "INSPECT_DIAGNOSTICS"):
                 negative = f"RELAI_INSTALLED_DEB_{marker}_OWNER_LOSS=same-app authenticated denied restored"
                 self.assertEqual(section.count(negative), 1, (lifecycle, marker))
         for entry in entries:
@@ -158,6 +160,22 @@ class BindingMaturityTest(unittest.TestCase):
                 self.assertEqual(observed["unauthenticatedDenied"], 168)
                 self.assertEqual(observed["sameAppOwnerWithheld"],
                                  {"implicitTidyPlan": 169, "unchangedShelfAndJournal": True,
+                                  "workBefore": 17, "workUnchanged": 140})
+            if entry["binding"] == "relai_inspect:diagnostics":
+                self.assertIn("crates/relai-mcp/src/installed_action_protocol/inspect_readiness.rs",
+                              closure["inputsSha256"])
+                self.assertEqual(observed["replacedWithDirectExports"],
+                                 ["src/repository/intelligence/publicReadiness.js"])
+                self.assertEqual(observed["selectedBridgeSha256"],
+                                 "35fa4d2ff11c547c110a37f736a603640549cf498f22166ae541c04af42edc42")
+                self.assertEqual(observed["selectedAdapter"], "src/mcp/installedInspectReadiness.js")
+                self.assertEqual([observed["taskProbe"], observed["workStatusProbe"],
+                                  observed["originalResultProbe"]], [180, 181, 182])
+                self.assertIs(observed["diagnosticsExecuted"], False)
+                self.assertEqual(observed["orderedReadiness"], ["make:Doctor", "make:lint"])
+                self.assertEqual(observed["unauthenticatedDenied"], 188)
+                self.assertEqual(observed["sameAppOwnerWithheld"],
+                                 {"inspectDiagnostics": 189, "restoredInspect": 180,
                                   "workBefore": 17, "workUnchanged": 140})
             if entry["binding"] == "relai_work:plan":
                 self.assertIn("crates/relai-mcp/src/work_plan.rs", closure["inputsSha256"])
@@ -312,7 +330,7 @@ class BindingMaturityTest(unittest.TestCase):
             result = module.report(self.registry, self.build, index)
             self.assertEqual(result["bindings"][self.unknown]["stage"], 0)
             self.assertEqual(result["exactlyAtStage"][0], 1)
-            self.assertEqual(result["unverifiedStageBindings"], 82)
+            self.assertEqual(result["unverifiedStageBindings"], 81)
             contradictory = self.make_index(Path(t), self.key, [0])
             with self.assertRaisesRegex(ValueError, "contradictory"):
                 module.report(self.registry, self.build, contradictory)
@@ -328,7 +346,7 @@ class BindingMaturityTest(unittest.TestCase):
                 result = module.report(self.registry, self.build, index, directory)
                 guard.assert_called_once_with(directory, self.build["candidateCommit"])
             self.assertEqual(result["bindings"][self.key]["stage"], 5)
-            self.assertEqual([result["cumulativeConfirmedAtLeast"][i] for i in range(1, 6)], [18, 1, 1, 1, 1])
+            self.assertEqual([result["cumulativeConfirmedAtLeast"][i] for i in range(1, 6)], [19, 1, 1, 1, 1])
             row = module.load(index)["bindingMilestones"][0]
             (directory / "receipts" / (row["receiptSha256"] + ".json")).write_text("{}")
             with self.assertRaisesRegex(ValueError, "changed milestone receipt"):

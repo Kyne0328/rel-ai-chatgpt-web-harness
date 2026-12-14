@@ -1,0 +1,79 @@
+{
+  "binding": "relai_work:status",
+  "bodylessPageProbe": 141,
+  "candidateCommit": "3186035cc6036142bf3547da5e2acc816e16e473",
+  "canonicalClosureSha256": "4db2d9fa74b281ad02f7e676ba967eb5d0ae3388e860b9b0701eb58e1968e049",
+  "cursorDetailProbe": 142,
+  "evidenceVersion": 1,
+  "gate": "installed-deb-production-work-status",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "d5d6ee88b18b0c9e538ff34687f7a327d4978877ce37235e2869aca4513c0247",
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49088065129/job/150998060073",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      17,
+      31,
+      33,
+      43,
+      65,
+      83,
+      92,
+      100,
+      103,
+      122,
+      140,
+      141,
+      142,
+      152,
+      181
+    ],
+    "upgrade": [
+      17,
+      31,
+      33,
+      43,
+      65,
+      83,
+      92,
+      100,
+      103,
+      122,
+      140,
+      141,
+      142,
+      152,
+      181
+    ]
+  },
+  "linkedVerificationSha256": "934eead4d0f29171e286672df0328778b31bcd49a5d418bfb306cabcf5a97c4e",
+  "linuxServiceSha256": "7b0bcac75837cfb21502c26a9f5d2547b4b762250696330f3766d9b13a1f1ff1",
+  "passed": true,
+  "preservedSharedOwner": "The host activates the authorized observation and retains producer durability. Rust selects the operation, bodyless page, cursor, result detail and allowed workspace fields.",
+  "producerProbe": 26,
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "97ae66e771fe2e205466829a12ad9a8bdeff91e0ffe8cb8b6d26420b137aba91",
+    "routedBinding": "relai_work:status",
+    "serviceSha256": "7b0bcac75837cfb21502c26a9f5d2547b4b762250696330f3766d9b13a1f1ff1",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "resourceRoot": "/usr/libexec/rel-ai-mcp-launcher/resources",
+  "retiredFiles": [
+    "src/tools/legacyWorkStatus.js"
+  ],
+  "role": "Linux x64 rel-ai-mcp-launcher DEB, normal --release recipe; authenticated app-owned streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "restoredStatus": 140,
+    "workBefore": 17,
+    "workStatus": 22
+  },
+  "selectedAdapter": "src/mcp/installedWorkStatusOwnership.js",
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "unauthenticatedDenied": 148
+}

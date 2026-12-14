@@ -1,0 +1,48 @@
+{
+  "binding": "relai_validate:diagnostics",
+  "candidateCommit": "3186035cc6036142bf3547da5e2acc816e16e473",
+  "canonicalClosureSha256": "4db2d9fa74b281ad02f7e676ba967eb5d0ae3388e860b9b0701eb58e1968e049",
+  "evidenceVersion": 1,
+  "gate": "installed-deb-production-validate-diagnostics",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "d5d6ee88b18b0c9e538ff34687f7a327d4978877ce37235e2869aca4513c0247",
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49088065129/job/150998060073",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      90,
+      91
+    ],
+    "upgrade": [
+      90,
+      91
+    ]
+  },
+  "linkedVerificationSha256": "934eead4d0f29171e286672df0328778b31bcd49a5d418bfb306cabcf5a97c4e",
+  "linuxServiceSha256": "7b0bcac75837cfb21502c26a9f5d2547b4b762250696330f3766d9b13a1f1ff1",
+  "passed": true,
+  "preservedSharedOwner": "The existing Node host schedules admitted command units and retains the process journal, cancellation and cleanup. Rust selects the plan, parses the output and determines the public result.",
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "97ae66e771fe2e205466829a12ad9a8bdeff91e0ffe8cb8b6d26420b137aba91",
+    "routedBinding": "relai_validate:diagnostics",
+    "serviceSha256": "7b0bcac75837cfb21502c26a9f5d2547b4b762250696330f3766d9b13a1f1ff1",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "replacedOwner": "src/bridge/diagnosticsRunner.js",
+  "resourceRoot": "/usr/libexec/rel-ai-mcp-launcher/resources",
+  "restoredOwnerWorkCheck": 92,
+  "role": "Linux x64 rel-ai-mcp-launcher DEB, normal --release recipe; authenticated app-owned streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "diagnostics": 99,
+    "workUnchanged": 140
+  },
+  "selectedAdapter": "src/mcp/installedDiagnostics.js",
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "unauthenticatedDenied": 98
+}
