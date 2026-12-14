@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { gzipSync } from 'node:zlib';
 import { resolveCurrentUnpacked } from '../scripts/current-unpacked.mjs';
 import { releaseArtifactNames } from '../scripts/release-artifacts.mjs';
 import { electronPlatformSpec, normalizeElectronArch, normalizeElectronPlatform } from '../scripts/electron-platform.mjs';
@@ -236,6 +239,53 @@ function verifyCurrentUnpackedOwner(owner, root) {
   console.log('RELAI_WINDOWS_CURRENT_GUARDS=preferred fallback links marker-last prior-preserved');
 }
 
+// Stage inert builder outputs while both child handles are still live. Even
+// successful children cannot hand off a partial set or replace an existing feed.
+function stageArchiveOutputs(stage, targets, version, outcome) {
+  const { blake2b } = createRequire(new URL('../electron/package.json', import.meta.url))('@noble/hashes/blake2.js');
+  const names = releaseArtifactNames(version);
+  const nsis = path.join(targets, 'nsis-output');
+  const portable = path.join(targets, 'portable-output');
+  const metadata = path.join(nsis, names.metadata);
+  fs.mkdirSync(nsis);
+  fs.mkdirSync(portable);
+  const setup = Buffer.alloc(512);
+  setup.write('MZ'); setup.writeUInt32LE(128, 60); setup.write('PE', 128); setup.writeUInt16LE(0x014c, 132);
+  const checksum = Buffer.from(blake2b(setup, { dkLen: 18 })).toString('base64');
+  const size = outcome === 'bad-map' ? setup.length - 1 : setup.length;
+  fs.writeFileSync(path.join(nsis, names.installer), setup);
+  fs.writeFileSync(path.join(nsis, names.blockmap), gzipSync(JSON.stringify({ version: '2', files: [
+    { name: 'file', offset: 0, sizes: [size], checksums: [checksum] }
+  ] })));
+  if (outcome !== 'missing-portable') fs.writeFileSync(path.join(portable, names.portable), 'inert portable');
+  if (outcome === 'occupied-feed') fs.writeFileSync(metadata, 'do not replace');
+  const staged = () => fs.readdirSync(stage, { withFileTypes: true }).filter(entry => entry.isFile()).map(entry => entry.name).sort();
+  assert.deepEqual(staged(), []);
+  return stdout => {
+    const complete = outcome === 'success';
+    assert.equal(stdout.includes('RELAI_WINDOWS_UPDATER_FEED=rust version=' + version + ' nsis=true'), complete);
+    assert.equal(stdout.includes('RELAI_WINDOWS_COLLECTION=rust files=4 version=' + version), complete);
+    if (complete) {
+      const files = [names.installer, names.blockmap, names.portable, names.metadata];
+      assert.deepEqual(staged(), files.sort());
+      for (const name of files) assert.deepEqual(fs.readFileSync(path.join(stage, name)),
+        fs.readFileSync(path.join(name === names.portable ? portable : nsis, name)));
+    } else {
+      assert.deepEqual(staged(), []);
+      if (outcome !== 'missing-portable') {
+        if (outcome === 'occupied-feed') assert.equal(fs.readFileSync(metadata, 'utf8'), 'do not replace');
+        else assert.equal(fs.existsSync(metadata), false);
+        return;
+      }
+    }
+    // A missing portable must fail collection after the private feed was
+    // generated, without exposing even one file in the assembled stage.
+    const feed = fs.readFileSync(metadata, 'utf8');
+    assert.ok(feed.startsWith('version: ' + version + '\n'));
+    assert.ok(feed.includes('path: ' + names.installer + '\nsha512: ' + createHash('sha512').update(setup).digest('base64') + '\n'));
+  };
+}
+
 // Stock CI passes the same Rust binary which just staged the real app and
 // built both archives. Exercise its normal child handles with inert builders; there
 // is no test mode, alternate executable or alternate builder flag in Rust.
@@ -247,8 +297,9 @@ async function verifyArchiveOwner(owner) {
   const controller = String.raw`
     const fs = require('node:fs');
     const { spawnSync } = require('node:child_process');
-    const [owner, flag, stage, cli, ...extras] = process.argv.slice(1);
-    const result = spawnSync(owner, [flag, stage, process.execPath, cli, ...extras],
+    const [owner, flag, stage, cli, version, ...extras] = process.argv.slice(1);
+    const prefix = flag === '--windows-archives' ? [flag, version] : [flag];
+    const result = spawnSync(owner, [...prefix, stage, process.execPath, cli, ...extras],
       { stdio: 'inherit', windowsHide: true });
     if (result.error || result.signal) process.exit(91);
     for (const target of ['nsis', 'portable', 'staging']) {
@@ -288,8 +339,10 @@ async function verifyArchiveOwner(owner) {
     }
   }
   try {
+    const version = '2.4.6';
     const cases = [
-      ...['success', 'fail-nsis', 'fail-portable', 'parent-loss'].map(outcome => ['archives', outcome]),
+      ...['success', 'fail-nsis', 'fail-portable', 'parent-loss', 'bad-map', 'missing-portable', 'occupied-feed']
+        .map(outcome => ['archives', outcome]),
       ...['release', 'unpacked'].flatMap(mode =>
         ['success', 'fail-staging', 'parent-loss'].map(outcome => [mode, outcome]))
     ];
@@ -332,7 +385,7 @@ async function verifyArchiveOwner(owner) {
         for (const dir of inputs) fs.mkdirSync(path.join(dir, 'resources'), { recursive: true });
         fs.writeFileSync(path.join(inputs[0], 'resources', 'app-update.yml'), 'fixture');
       }
-      const host = spawn(process.execPath, ['-e', controller, owner, flag, stage, cli, ...extra], {
+      const host = spawn(process.execPath, ['-e', controller, owner, flag, stage, cli, version, ...extra], {
         cwd: electron, windowsHide: true, stdio: 'pipe', env
       });
       const closed = once(host, 'close');
@@ -368,8 +421,9 @@ async function verifyArchiveOwner(owner) {
               '--config.directories.output=' + path.join(targets, target + '-output'), '--publish', 'never', ...extra]);
           }
         }
+        const checkHandoff = staging ? null : stageArchiveOutputs(stage, targets, version, outcome);
         if (outcome === 'parent-loss') assert.ok(host.kill());
-        else fs.writeFileSync(path.join(electron, outcome === 'success' ? 'release' : outcome), '');
+        else fs.writeFileSync(path.join(electron, outcome.startsWith('fail-') ? outcome : 'release'), '');
         const limit = Date.now() + 10000;
         const result = await Promise.race([closed, delay(10000, null, { ref: false })]);
         assert.ok(result, 'Windows builders did not drain');
@@ -381,9 +435,11 @@ async function verifyArchiveOwner(owner) {
         for (const target of names) {
           assert.ok(stdout.includes(target + ' stdout') && stderr.includes(target + ' stderr'));
         }
+        checkHandoff?.(stdout);
         if (outcome !== 'parent-loss') {
           assert.ok(stdout.includes('Builders drained, owner status=' + (outcome === 'success' ? '0' : '1')));
-          if (outcome !== 'success') assert.ok(stderr.includes('failed with exit code 7'));
+          if (outcome.startsWith('fail-')) assert.ok(stderr.includes('failed with exit code 7'));
+          if (outcome === 'bad-map') assert.match(stderr, /block map does not describe the complete artifact/);
         }
         const pids = [...workers.map(worker => worker.pid), parent];
         while (!pids.every(gone) && Date.now() < limit) await delay(20);
@@ -397,6 +453,7 @@ async function verifyArchiveOwner(owner) {
     verifyWindowsDistOwner(owner, root);
     console.log('RELAI_WINDOWS_UNPACKED_GUARDS=release unpacked argv stdio provenance reserved failure-drain parent-loss');
     console.log('RELAI_WINDOWS_ARCHIVE_GUARDS=argv stdio parallel failure-drain parent-loss');
+    console.log('RELAI_WINDOWS_ARCHIVE_HANDOFF=feed four-files bad-map missing-portable occupied-feed');
   } finally {
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }

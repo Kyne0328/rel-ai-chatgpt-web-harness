@@ -310,8 +310,10 @@ function verifyPackageContracts() {
   assert.equal(electronPackage.build.nsis.publish, null, 'only Rust may create the Windows updater feed');
   assert.notEqual(electronPackage.build.nsis.differentialPackage, false, 'NSIS still produces the sibling differential map');
   const windowsPackaging = packageSource.slice(packageSource.indexOf('async function packageWindowsRelease('), packageSource.indexOf('async function packageLinuxRelease('));
-  assert.match(windowsPackaging, /runExecutable\('Rust Windows archive builds', archiveOwner,[\s\S]*'--windows-archives', stagingRoot, process\.execPath, electronBuilder, \.\.\.builderArgs[\s\S]*runExecutable\('Rust Windows updater feed', 'cargo'[\s\S]*'--locked', '--offline'[\s\S]*'relai-appimage-feed'[\s\S]*nsisOutput, version, '--windows-nsis'[\s\S]*runExecutable\('Rust Windows private artifact collection', 'cargo'[\s\S]*'--locked', '--offline'[\s\S]*'relai-appimage-feed'[\s\S]*fs\.realpathSync\(stagingRoot\), version, '--windows-collect'[\s\S]*await verifyWindowsFeedConsumer\(\{\s*directory: stagingRoot,[\s\S]*removeDirectory\(targetRoot\)[\s\S]*await promoteReleaseOutput\(/,
-    'the ordinary Windows release must generate and verify latest.yml on the final setup and map before promotion');
+  assert.match(windowsPackaging, /runExecutable\('Rust Windows archive builds', archiveOwner,[\s\S]*'--windows-archives', version, stagingRoot, process\.execPath, electronBuilder, \.\.\.builderArgs[\s\S]*await verifyWindowsFeedConsumer\(\{\s*directory: stagingRoot,[\s\S]*removeDirectory\(targetRoot\)[\s\S]*await promoteReleaseOutput\(/,
+    'the ordinary Windows release must verify the Rust-assembled stage before cleanup or promotion');
+  assert.doesNotMatch(windowsPackaging, /--windows-nsis|--windows-collect|nsis-output/,
+    'Node may not select the private NSIS output or coordinate separate feed and collection jobs');
   assert.match(windowsPackaging, /await verifyWindowsFeedConsumer\([\s\S]*if \(options\.verifyWindowsArchives\)[\s\S]*'--verify-windows-archive-owner', archiveOwner[\s\S]*removeDirectory\(targetRoot\)/,
     'the explicit Stock verifier must exercise the same private archive binary before cleanup');
   assert.doesNotMatch(windowsPackaging, /Promise\.all\(|runNodeAsync\(|'nsis',|'portable',/,
@@ -394,6 +396,8 @@ function verifyPackageContracts() {
   assert.doesNotMatch(windowsPackaging + staging, /runNode\([^;]*,\s*electronBuilder\s*,|runExecutable\([^;]*,\s*process\.execPath\s*,\s*\[/,
     'no direct Windows builder fallback');
   const windowsBuilder = fs.readFileSync(path.join(tmp, 'crates', 'relai-appimage-feed', 'src', 'windows_archives.rs'), 'utf8');
+  assert.match(windowsBuilder, /supervise\(\s*node,\s*\[\s*\("NSIS"[\s\S]*\("portable"[\s\S]*\)\?;[\s\S]*"nsis-output"[\s\S]*generate\(&output, &version, &Target::WindowsNsis\)\?;\s*nsis::collect\(stage, &version\)\?;/,
+    'the same owner must finish both builders before generating and collecting the feed');
   assert.match(windowsBuilder, /"--win"[\s\S]*"--dir"[\s\S]*"--config\.npmRebuild=false"[\s\S]*"--publish"[\s\S]*"never"/,
     'both ordinary Windows staging paths must reuse the pinned node-pty prebuild without publishing');
   assert.match(wrapper, /codesign'[\s\S]*'--force'[\s\S]*'--deep'[\s\S]*'--sign'[\s\S]*'-'/,

@@ -169,7 +169,6 @@ async function packageWindowsRelease(electronBuilder, builderArgs, spec) {
   const prepackaged = path.join(stagingRoot, spec.unpackedDirectory);
   const targetRoot = path.join(stagingRoot, '.artifact-targets');
   const portablePrepackaged = path.join(targetRoot, 'portable-win-unpacked');
-  const nsisOutput = path.join(targetRoot, 'nsis-output');
   let completed = false;
   try {
     const stagingStartedAt = Date.now();
@@ -200,28 +199,17 @@ async function packageWindowsRelease(electronBuilder, builderArgs, spec) {
       REL_AI_TARGET_PLATFORM: spec.platform,
       ELECTRON_BUILDER_COMPRESSION_LEVEL: RELEASE_ARCHIVE_COMPRESSION_LEVEL
     };
+    // The pinned owner drains both builders, checks the final setup/map,
+    // creates the feed and collects the four private outputs before returning.
+    const version = readVersion();
     runExecutable('Rust Windows archive builds', archiveOwner, [
-      '--windows-archives', stagingRoot, process.execPath, electronBuilder, ...builderArgs
+      '--windows-archives', version, stagingRoot, process.execPath, electronBuilder, ...builderArgs
     ], { cwd: electronRoot, env: artifactEnvironment });
     console.log(`[electron-package] NSIS and portable artifacts completed in parallel in ${formatDuration(Date.now() - artifactStartedAt)}.`);
 
-    const version = readVersion();
+    if (readVersion() !== version) throw new Error('Release version changed during Windows archive assembly.');
     const canonical = releaseArtifactNames(version);
     const requiredArtifacts = [canonical.installer, canonical.portable, canonical.blockmap, canonical.metadata];
-    // NSIS still owns the final installer and its differential sidecar.
-    // Only the Rust producer may create latest.yml; a stale feed is an error.
-    runExecutable('Rust Windows updater feed', 'cargo', [
-      '+1.95.0', 'run', '--release', '--locked', '--offline',
-      '--manifest-path', path.join(root, 'crates', 'relai-appimage-feed', 'Cargo.toml'),
-      '--target-dir', path.join(targetRoot, 'feed-target'),
-      '--', nsisOutput, version, '--windows-nsis'
-    ]);
-    runExecutable('Rust Windows private artifact collection', 'cargo', [
-      '+1.95.0', 'run', '--release', '--locked', '--offline',
-      '--manifest-path', path.join(root, 'crates', 'relai-appimage-feed', 'Cargo.toml'),
-      '--target-dir', path.join(targetRoot, 'feed-target'),
-      '--', fs.realpathSync(stagingRoot), version, '--windows-collect'
-    ]);
     // Verify the exact collected bytes, before cleanup or any dist promotion.
     await verifyWindowsFeedConsumer({
       directory: stagingRoot, resources: path.join(prepackaged, 'resources'), version, manifest: electronManifest

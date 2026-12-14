@@ -1,6 +1,7 @@
 //! Own the Windows unpacked builder and the subsequent release archive pair.
 //! The existing Electron engine still creates the app and installer bytes.
-use super::{Result, open_input, windows_backend::directory};
+use super::{Result, Target, generate, nsis, open_input, windows_backend::directory};
+use semver::Version;
 use std::{
     env,
     ffi::{OsStr, OsString},
@@ -284,7 +285,7 @@ fn supervise<const N: usize>(node: &OsStr, builds: [(&str, Vec<u16>); N]) -> Res
 pub(super) enum Build {
     ReleaseStage,
     UnpackedStage,
-    Archives,
+    Archives(Version),
 }
 
 pub(super) fn run(build: Build, args: &[OsString]) -> Result<()> {
@@ -301,7 +302,7 @@ pub(super) fn run(build: Build, args: &[OsString]) -> Result<()> {
         || cwd.file_name() != Some(OsStr::new("electron"))
         || Path::new(cli) != cwd.join("node_modules/electron-builder/cli.js")
         || env::var("REL_AI_TARGET_PLATFORM").as_deref() != Ok("win32")
-        || (matches!(build, Build::Archives)
+        || (matches!(build, Build::Archives(_))
             && env::var("ELECTRON_BUILDER_COMPRESSION_LEVEL").as_deref() != Ok("5"))
     {
         return Err("unexpected Windows builder or environment".into());
@@ -336,7 +337,7 @@ pub(super) fn run(build: Build, args: &[OsString]) -> Result<()> {
                     | "--c.directories.output"
                     | "-c.directories.output"
             )
-            || (!matches!(build, Build::Archives)
+            || (!matches!(build, Build::Archives(_))
                 && matches!(
                     name,
                     "config.npmRebuild" | "c.npmRebuild" | "config.npm-rebuild" | "c.npm-rebuild"
@@ -350,14 +351,14 @@ pub(super) fn run(build: Build, args: &[OsString]) -> Result<()> {
     let _cli = open_input(Path::new(cli))?;
     let mut held = Vec::new();
     let stage = Path::new(stage);
-    if !matches!(build, Build::Archives) {
+    let Build::Archives(version) = build else {
         // The release and build-check wrappers have different output layouts.
         // Keep the private Cargo target out of the packaged application. The
         // afterPack hook uses this same target for the locked provenance writer.
         let (mode, parts, output): (_, &[&str], _) = match build {
             Build::ReleaseStage => ("release", &[".artifact-targets", "feed-target"], stage),
             Build::UnpackedStage => ("unpacked", &[], Path::new("../dist/build-check")),
-            Build::Archives => unreachable!(),
+            Build::Archives(_) => unreachable!(),
         };
         let target = directory(stage, parts, false, &mut held)?;
         if env::var_os("REL_AI_WINDOWS_BUILD_TARGET").as_deref() != Some(target.as_os_str()) {
@@ -379,7 +380,7 @@ pub(super) fn run(build: Build, args: &[OsString]) -> Result<()> {
         supervise(node, [("Windows unpacked", command_line(&argv))])?;
         println!("RELAI_WINDOWS_UNPACKED_STAGE=rust mode={mode}");
         return Ok(());
-    }
+    };
     let nsis = directory(stage, &["win-unpacked"], false, &mut held)?;
     let targets = directory(stage, &[".artifact-targets"], false, &mut held)?;
     let portable = directory(&targets, &["portable-win-unpacked"], false, &mut held)?;
@@ -412,7 +413,16 @@ pub(super) fn run(build: Build, args: &[OsString]) -> Result<()> {
             ("portable", plan("portable", &portable)),
         ],
     )?;
+
+    // Both builders have exited. Retain the admitted stage while producing the
+    // feed from the final installer and collecting exactly the four named files.
+    // The caller must still verify the collected bytes with the updater client.
+    let output = directory(&targets, &["nsis-output"], false, &mut held)?;
+    generate(&output, &version, &Target::WindowsNsis)?;
+    nsis::collect(stage, &version)?;
     println!("RELAI_WINDOWS_ARCHIVE_BUILDS=rust nsis=true portable=true");
+    println!("RELAI_WINDOWS_UPDATER_FEED=rust version={version} nsis=true");
+    println!("RELAI_WINDOWS_COLLECTION=rust files=4 version={version}");
     Ok(())
 }
 
