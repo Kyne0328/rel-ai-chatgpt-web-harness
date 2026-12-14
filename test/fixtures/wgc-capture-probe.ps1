@@ -24,6 +24,8 @@ public class RelaiNoPrintFixture : Form {
   public int PrintRequests = 0;
   public bool Black = false;
   public bool Occluder = false;
+  public bool TrackResizePaint = false;
+  public Size FlushedResize;
   protected override void WndProc(ref Message message) {
     if (message.Msg == 0x0317 || message.Msg == 0x0318) {
       PrintRequests++; message.Result = new IntPtr(1); return;
@@ -39,10 +41,16 @@ public class RelaiNoPrintFixture : Form {
         args.Graphics.FillRectangle(brush, ClientSize.Width-48, ClientSize.Height-48, 48, 48);
       using (var font = new Font("Arial", 24, FontStyle.Bold))
         args.Graphics.DrawString(Occluder ? "OTHERONLY" : ("APPONLY " + Phase), font, Brushes.White, 15, 15);
+      if (TrackResizePaint && !Occluder && Phase == 1) {
+        args.Graphics.Flush(System.Drawing.Drawing2D.FlushIntention.Sync);
+        FlushedResize = ClientSize;
+      }
     }
   }
 }
 public static class RelaiWgcFixtureNative {
+  [DllImport("gdi32.dll")] public static extern bool GdiFlush();
+  [DllImport("dwmapi.dll")] public static extern int DwmFlush();
   [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hwnd, IntPtr hdc, uint flags);
   [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam);
   [DllImport("user32.dll")] public static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint affinity);
@@ -92,6 +100,11 @@ public static class RelaiWgcFixtureNative {
         $passed = $passed -and $capture.FrameEvidence.windowId -eq $script:targetHandle.ToInt64().ToString() -and
           $capture.FrameEvidence.processId -eq $PID -and $capture.InputMappingReliable -eq $true -and
           [long]$capture.FrameEvidence.frameQpc100ns -ge [long]$capture.FrameEvidence.requestQpc100ns
+        if ($Name -eq 'resized-target') {
+          $paint = $script:receipt.resizePaint
+          $passed = $passed -and $capture.Bitmap.Width -eq $paint.width -and $capture.Bitmap.Height -eq $paint.height -and
+            [long]$capture.FrameEvidence.requestQpc100ns -ge [long]$paint.flushedQpc100ns
+        }
         $script:receipt.cases += [pscustomobject]@{
           name=$Name; passed=$passed; rgb=@($pixel.R,$pixel.G,$pixel.B)
           width=$capture.Bitmap.Width; height=$capture.Bitmap.Height
@@ -125,8 +138,20 @@ public static class RelaiWgcFixtureNative {
     Assert-WgcPixels 'legitimate-black-target' @(0,0,0) -Black
     $target.Black = $false
     $target.ClientSize = [System.Drawing.Size]::new(380,220)
+    # A new frame timestamp alone does not prove that the new paint reached
+    # the compositor. Fence this owned form before the single capture request.
+    $target.TrackResizePaint = $true
     $target.Refresh()
     [System.Windows.Forms.Application]::DoEvents()
+    $target.TrackResizePaint = $false
+    $paint = $target.FlushedResize
+    if ($paint.Width -ne 380 -or $paint.Height -ne 220 -or $target.ClientSize -ne $paint) {
+      throw 'The resized fixture did not finish its non-black paint.'
+    }
+    if (-not [RelaiWgcFixtureNative]::GdiFlush()) { throw 'The resized fixture GDI flush failed.' }
+    if ([RelaiWgcFixtureNative]::DwmFlush() -ne 0) { throw 'The resized fixture DWM flush failed.' }
+    $flushed = [long]([decimal][System.Diagnostics.Stopwatch]::GetTimestamp() * 10000000 / [System.Diagnostics.Stopwatch]::Frequency)
+    $receipt.resizePaint = [pscustomobject]@{width=$paint.Width;height=$paint.Height;flushedQpc100ns=$flushed.ToString()}
     Assert-WgcPixels 'resized-target' @(30,180,190)
     $target.WindowState = [System.Windows.Forms.FormWindowState]::Minimized
     [System.Windows.Forms.Application]::DoEvents()
