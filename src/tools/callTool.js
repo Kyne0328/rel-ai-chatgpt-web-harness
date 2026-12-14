@@ -335,6 +335,7 @@ async function callToolObserved(name, args = {}, context = {}) {
       requestTaskContext = {
         taskId: requestedTaskId,
         session: knownTask,
+        ...(trustedLocalTaskControl && operationName === OP.WORK_STOP ? {trustedLocalTaskControl: true} : {}),
         ...(operationName === OP.WORK_PLAN && workAuthorityChange ? {
           planWriter: Object.freeze({
             clearRevision: workAuthorityChange.fence.clearRevision,

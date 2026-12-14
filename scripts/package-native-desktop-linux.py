@@ -534,6 +534,25 @@ def verify_released_work_context_payload(resources):
             "The extracted Work Context package retained a superseded owner.")
 
 
+WORK_STOP_MODULE = "src/mcp/installedWorkStopOwnership.js"
+WORK_STOP_RETIRED = "src/tools/legacyWorkStop.js"
+DEB_WORK_STOP = (b"export const INSTALLED_WORK_STOP_OWNER = 'linux-x64-deb-rust';\n"
+              b"export async function stopTaskOperations(config, args, context) {\n"
+              b"  const { invokeInstalledWorkStop } = await import('./installedRustActions.ts');\n"
+              b"  return invokeInstalledWorkStop(config, args, context);\n}\n")
+
+
+def work_stop_release_modules():
+    return {WORK_STOP_MODULE: DEB_WORK_STOP, WORK_STOP_RETIRED: None}
+
+
+def verify_released_work_stop_payload(resources):
+    marker = resources / WORK_STOP_MODULE
+    require(marker.is_file() and not marker.is_symlink() and marker.read_bytes() == DEB_WORK_STOP
+            and not os.path.lexists(resources / WORK_STOP_RETIRED),
+            "The extracted Work Stop package retained a superseded owner.")
+
+
 HISTORY_MODULE = "src/mcp/installedWorkHistoryOwnership.js"
 HISTORY_RETIRED = ("src/tools/history.ts", "src/tools/legacyHistoryProjection.js")
 DEB_HISTORY = (b"export const INSTALLED_WORK_HISTORY_OWNER = 'linux-x64-deb-rust';\n"
@@ -770,6 +789,8 @@ def stage_service_resources(directory, resource_root, *, package_role,
                                      work_plan_release_modules())
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
                                      work_context_release_modules())
+        apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
+                                     work_stop_release_modules())
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
                                      selected_search_modules())
     run("node", RESOURCE_VERIFY_SCRIPT, "--root", directory,
@@ -1036,6 +1057,7 @@ def _build_package(args, version, sources, *, epoch, contract):
             verify_released_work_status_payload(extracted / contract["resource_root"])
             verify_released_work_plan_payload(extracted / contract["resource_root"])
             verify_released_work_context_payload(extracted / contract["resource_root"])
+            verify_released_work_stop_payload(extracted / contract["resource_root"])
             verify_released_search_payload(extracted / contract["resource_root"])
             verify_released_replay_payload(extracted / contract["resource_root"])
         os.link(candidate, args.output)  # atomic and never replaces an existing artifact

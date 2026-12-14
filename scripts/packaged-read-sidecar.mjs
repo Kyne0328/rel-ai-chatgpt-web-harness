@@ -713,6 +713,15 @@ const WORK_CONTEXT_SELECTED = "export const INSTALLED_WORK_CONTEXT_OWNER = 'linu
   + "  const { invokeInstalledWorkContext } = await import('./installedRustActions.runtime.js');\n"
   + "  return invokeInstalledWorkContext(config, args, context);\n}\n";
 
+const WORK_STOP_MODULE = 'src/mcp/installedWorkStopOwnership.js';
+const WORK_STOP_RETIRED = 'src/tools/legacyWorkStop.js';
+const WORK_STOP_UNSELECTED = "export const INSTALLED_WORK_STOP_OWNER = 'unselected';\n"
+  + "export { stopTaskOperations } from '../tools/legacyWorkStop.js';\n";
+const WORK_STOP_SELECTED = "export const INSTALLED_WORK_STOP_OWNER = 'linux-x64-npm-rust';\n"
+  + "export async function stopTaskOperations(config, args, context) {\n"
+  + "  const { invokeInstalledWorkStop } = await import('./installedRustActions.runtime.js');\n"
+  + "  return invokeInstalledWorkStop(config, args, context);\n}\n";
+
 function stagePackagedResultOwnership(options) {
   return stagePackagedObservationOwnership(options, { name:'Work Result', modulePath:RESULT_MODULE,
     retired:RESULT_RETIRED, unselected:RESULT_UNSELECTED, selected:RESULT_SELECTED, hook:'invokeInstalledWorkResult' });
@@ -736,6 +745,11 @@ function stagePackagedWorkContextOwnership(options) {
 function stagePackagedProcessWriteOwnership(options) {
   return stagePackagedObservationOwnership(options, { name:'Process Write', modulePath:PROCESS_WRITE_MODULE,
     retired:PROCESS_WRITE_RETIRED, unselected:PROCESS_WRITE_UNSELECTED, selected:PROCESS_WRITE_SELECTED, hook:'invokeInstalledProcessWrite' });
+}
+
+function stagePackagedWorkStopOwnership(options) {
+  return stagePackagedObservationOwnership(options, { name:'Work Stop', modulePath:WORK_STOP_MODULE,
+    retired:WORK_STOP_RETIRED, unselected:WORK_STOP_UNSELECTED, selected:WORK_STOP_SELECTED, hook:'invokeInstalledWorkStop' });
 }
 
 function stagePackagedObservationOwnership({ stagingRoot, nativeAction },
@@ -851,6 +865,9 @@ function stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin, i
     stagingRoot:realStage, nativeAction:receipts.nativeAction
   });
   receipts.installedProcessWriteOwnership = stagePackagedProcessWriteOwnership({
+    stagingRoot:realStage, nativeAction:receipts.nativeAction
+  });
+  receipts.installedWorkStopOwnership = stagePackagedWorkStopOwnership({
     stagingRoot:realStage, nativeAction:receipts.nativeAction
   });
   receipts.installedWorkHistoryOwnership = stagePackagedHistoryOwnership({
@@ -1069,6 +1086,16 @@ function verifyPackedReadSidecar(artifact, expected) {
       label:'installed Process Write ownership declaration'});
     removedPayloads.push('package/' + PROCESS_WRITE_RETIRED);
   }
+  const workStopPath = 'package/' + WORK_STOP_MODULE;
+  const workStop = expected?.installedWorkStopOwnership;
+  if (workStop) {
+    const bytes = Buffer.from(WORK_STOP_SELECTED);
+    requireFact(workStop.selected === true && workStop.modulePath === WORK_STOP_MODULE &&
+      workStop.size === bytes.length && workStop.sha256 === sha256(bytes), 'invalid Work Stop declaration receipt');
+    required.set(workStopPath, {mode:0,size:bytes.length,sha256:sha256(bytes),cap:4096,
+      label:'installed Work Stop ownership declaration'});
+    removedPayloads.push('package/' + WORK_STOP_RETIRED);
+  }
   const historyPath = 'package/' + HISTORY_MODULE;
   const history = expected?.installedWorkHistoryOwnership;
   if (history) {
@@ -1152,7 +1179,7 @@ function verifyPackedReadSidecar(artifact, expected) {
     file: artifact,
     sync: true,
     strict: true,
-    filter: name => name === workContextPath || name === processWritePath || name === workPlanPath || name === workStatusPath || name === resultPath || name === replayPath || name === processReadPath || name === processListPath || name === historyPath || name === goalStatusPath || name === goalPausePath || name === goalStopPath || name === goalResumePath || name === snapshotPath || name === declarationPath || required.has(name) || removedSources.has(name) || removedPayload(name)
+    filter: name => name === workStopPath || name === workContextPath || name === processWritePath || name === workPlanPath || name === workStatusPath || name === resultPath || name === replayPath || name === processReadPath || name === processListPath || name === historyPath || name === goalStatusPath || name === goalPausePath || name === goalStopPath || name === goalResumePath || name === snapshotPath || name === declarationPath || required.has(name) || removedSources.has(name) || removedPayload(name)
       || name === directory || name.startsWith(`${directory}/`),
     onReadEntry(entry) {
       const name = entry.path;
@@ -1218,6 +1245,11 @@ function verifyPackedReadSidecar(artifact, expected) {
         const bytes = Buffer.from(PROCESS_WRITE_UNSELECTED);
         required.set(name, {mode:0,sha256:sha256(bytes),size:bytes.length,
           cap:4096, label:'unselected Process Write ownership declaration'});
+      }
+      if (name === workStopPath && !workStop) {
+        const bytes = Buffer.from(WORK_STOP_UNSELECTED);
+        required.set(name, {mode:0,sha256:sha256(bytes),size:bytes.length,
+          cap:4096, label:'unselected Work Stop ownership declaration'});
       }
       if (name === historyPath && !history) {
         // Ordinary non-native archives may carry the original compiled alias.
@@ -1289,5 +1321,6 @@ export { SELECTED_PROCESS_LIST_EFFECT, stagePackagedProcessListOwnership,
   stagePackagedWorkStatusOwnership,
   stagePackagedWorkPlanOwnership,
   stagePackagedWorkContextOwnership,
+  stagePackagedWorkStopOwnership,
   SELECTED_SEARCH_REMOVED_BRIDGES, selectedSearchOwnership, stagePackagedSearchOwnership,
   SELECTED_READ_EFFECTS, stagePackagedReadSidecar, stagePackagedReadOwnership, verifyPackedReadSidecar };

@@ -323,7 +323,7 @@ export async function readInstalledWorkStatus(call, work_id, peer, transport, st
 // Exercise the ordinary Work lifecycle on both installed transports. Start
 // projectless, then let the real writer bind and settle a single progress
 // patch. Each mode is one public Context and never a public Snapshot.
-export async function assertInstalledWorkContext({
+async function assertInstalledWorkContext({
   artifact, project, request, deny, owners, frames, transport, correlations, workspace
 }) {
   const params = args => ({name:'relai_work', arguments:args});
@@ -477,6 +477,104 @@ async function assertInstalledWorkPlan({
 // A dedicated finite operation, separate from the synchronous Exec cancellation
 // gate. Its one ordinary producer returns an operationId through the public
 // transport's normal grace policy. No record or result is injected.
+// Stop is a separate finite-operation control, not Work.cancel or
+// Process.stop. Prove both selectors against real running Exec children,
+// then use the same still-open Work for the duplicate and owner-loss checks.
+async function assertInstalledWorkStop({
+  artifact, project, request, deny, owners, frames, transport, correlations, workspace
+}) {
+  const params = args => ({name:'relai_work', arguments:args});
+  const call = async (id,tool) => {
+    const reply = await request(id,tool);
+    assert.equal(reply.error,undefined);
+    assert.equal(reply.result?.isError,false,reply.result?.structuredContent?.errorCode);
+    assert.equal(reply.result?.structuredContent?.ok,true);
+    return reply.result.structuredContent;
+  };
+  const {work_id} = await call(963,params({action:'begin',mode:'normal',workspace,bootstrap:'none',
+    title:'Finite operation Stop',objective:'Control finite commands without closing the Work.'}));
+  assert.match(work_id,/^[a-f0-9-]{36}$/);
+  const target = params({action:'stop',work_id});
+  const beforeDeny = [owners.length,frames.length];
+  await deny(target);
+  assert.deepEqual([owners.length,frames.length],beforeDeny);
+  const dispatches = [], first = owners.length, prior = frames.length;
+  const launches = start => owners.slice(start).filter(owner => owner !== 'git-observation');
+  const stop = async (id,operationId,expected) => {
+    const start = frames.length, before = owners.length;
+    const input = operationId ? params({action:'stop',work_id,operationId,reason:'Stop only this finite producer.'}) : target;
+    const body = await call(id,input);
+    dispatches.push(...await waitForInstalledStage2Dispatch(frames,start,{
+      transport,routedBinding:'relai_work:stop',label:'Work Stop '+id,correlations
+    }));
+    assert.deepEqual(launches(before),['canonical']);
+    assert.deepEqual([body.work_id,body.operationId,body.stoppedOperationIds,body.stoppedOperationCount,body.duplicate],
+      [work_id,operationId,transport === 'streamable-http' && !expected.length ? undefined : expected,
+        expected.length,expected.length===0]);
+    assert(['planning','running'].includes(body.status));
+    assert.equal(body.message,expected.length ? 'Stop requested for 1 running operation.'
+      : 'No matching running task operation needed to be stopped.');
+    for (const key of ['owner','epoch','operation','stopReceipt','stopRequest','principalFingerprint','cancelled'])
+      assert(!Object.hasOwn(body,key));
+  };
+  const wait = async (done, label) => {
+    const deadline = Date.now()+5000;
+    while (!done()) {
+      assert(Date.now()<deadline,label);
+      await new Promise(resolve => setTimeout(resolve,15));
+    }
+  };
+  let last;
+  for (const id of [960,961]) {
+    const file = 'stop-drain-'+id+'.json', marker = path.join(project,file);
+    const sample = [
+      "const fs=require('node:fs');",
+      "const file=" + JSON.stringify(file) + ";",
+      "fs.writeFileSync(file+'.tmp',JSON.stringify([process.pid,process.ppid]),{mode:0o600,flag:'wx'});",
+      "fs.renameSync(file+'.tmp',file);setTimeout(()=>{},8000);"
+    ].join('');
+    const before = owners.length;
+    const live = await call(id+4,{name:'relai_exec',arguments:{workspace,work_id,
+      executable:process.execPath,argv:['-e',sample]}});
+    assert.equal(live.status,'running');
+    assert.match(live.operationId,/^fallback_[A-Za-z0-9_-]{20,160}$/);
+    assert.notEqual(live.operationId,last);
+    last = live.operationId;
+    await wait(() => fs.existsSync(marker),'the finite Stop producer did not publish its PID');
+    const [guest,owner] = JSON.parse(fs.readFileSync(marker,'utf8'));
+    for (const [pid,binary] of [[guest,process.execPath],[owner,artifact.binaryPath]]) {
+      assert(Number.isSafeInteger(pid) && pid>1);
+      const actual = fs.statSync('/proc/'+pid+'/exe',{bigint:true});
+      const expected = fs.statSync(binary,{bigint:true});
+      assert.deepEqual([actual.dev,actual.ino],[expected.dev,expected.ino]);
+    }
+    assert.equal(Number(/^PPid:\s+(\d+)$/m.exec(fs.readFileSync('/proc/'+guest+'/status','utf8'))?.[1]),owner);
+    assert.deepEqual(launches(before),['canonical']);
+    // No retry if the stop outcome is ambiguous. The bounded producer also
+    // exits of its own accord, after this strict drain deadline.
+    await stop(id,id === 960 ? last : undefined,[last]);
+    await wait(() => !fs.existsSync('/proc/'+guest) && !fs.existsSync('/proc/'+owner),
+      'stopped finite guest and owner were not reaped');
+  }
+  await stop(962,last,[]);
+  assert.deepEqual(launches(first),Array(5).fill('canonical'));
+  assert.equal(frames.length,prior+3);
+  const receipt = {exactArchive:true,serviceSha256:artifact.serviceSha256,releaseArtifactSha256:artifact.archiveSha256,
+    canonicalProcess:true,targeted:true,allFinite:true,duplicate:true,workOpen:true,guestAndOwnerReaped:true,
+    foreignDenied:true,dispatches};
+  return {receipt,async withheld() {
+    assert(!fs.existsSync(artifact.binaryPath));
+    const before = [owners.length,frames.length];
+    const denied = await request(969,target);
+    assert.equal(denied.result?.isError,true);
+    const data = denied.result.structuredContent;
+    assert.equal(data.errorCode,'NATIVE_ACTION_UNAVAILABLE');
+    for (const key of ['operationId','stoppedOperationIds','stoppedOperationCount','duplicate']) assert(!Object.hasOwn(data,key));
+    assert.deepEqual([owners.length,frames.length],before);
+    receipt.canonicalWithheld = true;
+  }};
+}
+
 export async function assertInstalledWorkResult({
   artifact, project, state, request, deny, owners, frames, transport, correlations, workspace = 'acceptance'
 }) {
@@ -634,7 +732,10 @@ export async function assertInstalledWorkResult({
   const context = await assertInstalledWorkContext({
     artifact,project,request,deny,owners,frames,transport,correlations,workspace
   });
-  return {receipt,statusReceipt,planReceipt:plan.receipt,contextReceipt:context.receipt,async withheld() {
+  const stop = await assertInstalledWorkStop({
+    artifact,project,request,deny,owners,frames,transport,correlations,workspace
+  });
+  return {receipt,statusReceipt,planReceipt:plan.receipt,contextReceipt:context.receipt,stopReceipt:stop.receipt,async withheld() {
     assert(!fs.existsSync(artifact.binaryPath),'Result owner must be withheld in the same installed service');
     const before = [owners.length,frames.length];
     const reply = await request(929,target);
@@ -653,6 +754,7 @@ export async function assertInstalledWorkResult({
     statusReceipt.canonicalWithheld = true;
     await plan.withheld();
     await context.withheld();
+    await stop.withheld();
   }};
 }
 

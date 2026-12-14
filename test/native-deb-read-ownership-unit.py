@@ -939,7 +939,8 @@ await assert.rejects(artifact.readArtifactResource(), refused);
                          *PACKAGE["goal_resume_release_modules"](),
                          *PACKAGE["result_release_modules"](),
                          *PACKAGE["work_status_release_modules"](), *PACKAGE["work_plan_release_modules"](),
-                         *PACKAGE["work_context_release_modules"]()):
+                         *PACKAGE["work_context_release_modules"](),
+                         *PACKAGE["work_stop_release_modules"]()):
             data = (ROOT / relative).read_bytes()
             file = self.stage / relative
             file.parent.mkdir(parents=True, exist_ok=True)
@@ -1176,6 +1177,38 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         with self.assertRaises(SystemExit):
             verify(self.stage)
 
+    def test_work_stop_retires_only_its_authenticated_stop_owner(self):
+        self.seed_history()
+        apply = PACKAGE["apply_release_action_modules"]
+        verify = PACKAGE["verify_released_work_stop_payload"]
+        args = (self.stage, self.resource_root, self.binary, self.owner_receipt, PACKAGE["work_stop_release_modules"]())
+        marker = self.stage / PACKAGE["WORK_STOP_MODULE"]
+        target = self.stage / PACKAGE["WORK_STOP_RETIRED"]
+        history = self.stage / PACKAGE["HISTORY_MODULE"]
+        before = (marker.read_bytes(), history.read_bytes(), self.runtime.read_bytes())
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
+        legacy = target.read_bytes()
+        target.write_bytes(b"not the original owner")
+        with self.assertRaises(SystemExit):
+            apply(*args)
+        self.assertEqual(before, (marker.read_bytes(), history.read_bytes(), self.runtime.read_bytes()))
+        target.write_bytes(legacy)
+        apply(*args)
+        verify(self.stage)
+        receipt = {item["path"]: item for item in json.loads(self.runtime.read_bytes())["files"]}
+        self.assertEqual(receipt[PACKAGE["WORK_STOP_MODULE"]]["sha256"], hashlib.sha256(marker.read_bytes()).hexdigest())
+        self.assertNotIn(PACKAGE["WORK_STOP_RETIRED"], receipt)
+        self.assertFalse(os.path.lexists(target))
+        self.assertEqual(history.read_bytes(), before[1])
+        target.write_bytes(legacy)
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
+        target.unlink()
+        marker.write_bytes(before[0])
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
+
     def test_work_history_retires_only_the_selected_action(self):
         self.seed_history()
         apply = PACKAGE["apply_release_action_modules"]
@@ -1250,6 +1283,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         PACKAGE["verify_released_work_status_payload"](self.stage)
         PACKAGE["verify_released_work_plan_payload"](self.stage)
         PACKAGE["verify_released_work_context_payload"](self.stage)
+        PACKAGE["verify_released_work_stop_payload"](self.stage)
 
     def test_cli_rejects_obsolete_candidate_owner_override(self):
         result = subprocess.run([sys.executable, "-B", str(PACKAGER), "--installed-read-owner", "rust",
@@ -1427,6 +1461,8 @@ class DebReadDispatch(unittest.TestCase):
                     label = "DIAGNOSTICS"
                 if actions.get(number) == "relai_work:result":
                     label = "RESULT"
+                if actions.get(number) == "relai_work:stop":
+                    label = "WORK_STOP"
                 if actions.get(number) == "relai_work:context":
                     label = "CONTEXT"
                 if actions.get(number) == "relai_work:plan":
@@ -1667,6 +1703,7 @@ class DebReadDispatch(unittest.TestCase):
             "relai_inspect:symbol": source.index("for body in inspect_bodies(220,"),
             "relai_inspect:definition": source.index("for body in inspect_bodies(290,"),
             "relai_inspect:hover": source.index("for body in inspect_bodies(260,"),
+            "relai_work:stop": source.index("prove_selected_deb_stop(call,"),
         }
         scheduled = [self.actions[n] for n in sorted(self.actions) if self.actions[n] in sites]
         self.assertEqual(list(dict.fromkeys(scheduled)), sorted(sites, key=sites.get))
@@ -1678,6 +1715,17 @@ class DebReadDispatch(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 SMOKE["require_withheld_reply"]({"result": {**fail, "structuredContent":
                     {**fail["structuredContent"], key: {}}}}, "context")
+
+    def test_installed_stop_requires_active_target_and_open_duplicate_without_a_withheld_body(self):
+        self.assertEqual([k for k, v in self.actions.items() if v == "relai_work:stop"], [250, 251])
+        self.assertNotIn(252, self.actions)
+        fail = {"isError": True, "structuredContent": {"ok": False, "errorCode": "NATIVE_ACTION_UNAVAILABLE",
+                                                       "error": SMOKE["NATIVE_UNAVAILABLE"]}}
+        SMOKE["require_withheld_reply"]({"result": fail}, "work-stop")
+        for key in ("stoppedOperationIds", "stoppedOperationCount", "duplicate", "stopReceipt", "stopRequest"):
+            with self.assertRaises(RuntimeError):
+                SMOKE["require_withheld_reply"]({"result": {**fail, "structuredContent":
+                    {**fail["structuredContent"], key: {}}}}, "work-stop")
 
     def test_installed_plan_requires_replace_and_noop_without_a_withheld_body(self):
         self.assertEqual([k for k, v in self.actions.items() if v == "relai_work:plan"], [170, 171])

@@ -266,7 +266,7 @@ def withheld_deb_owner(node_pid, owner):
 
 
 def require_withheld_reply(reply, kind):
-    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "tidy-plan", "process-list", "process-read", "process-write", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "context", "inspect-symbol", "inspect-hover", "inspect-definition"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "tidy-plan", "process-list", "process-read", "process-write", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "context", "inspect-symbol", "inspect-hover", "inspect-definition", "work-stop"), "Unknown withheld proof shape.")
     if kind == "resource":
         require("result" not in reply and reply.get("error", {}).get("message") == NATIVE_UNAVAILABLE,
                 "Withheld artifact redemption did not fail at the canonical owner.")
@@ -354,6 +354,9 @@ def require_withheld_reply(reply, kind):
         require(not any(key in value for key in ("goalActive", "modeAcknowledgement", "chatLink", "historyRevision"))
                 and "Observe the stopped installed" not in json.dumps(reply),
                 "Withheld Goal Status disclosed a saved goal.")
+    if kind == "work-stop":
+        require(not any(key in value for key in ("stoppedOperationIds", "stoppedOperationCount", "duplicate",
+                                                 "stopRequest", "stopReceipt")), "Withheld Work Stop returned a result.")
     if kind == "context":
         require(not any(key in value for key in ("bootstrap", "activeRelatedWork", "objective", "title", "intent",
                                                   "workspaceBinding", "recoveredTask", "manifestContents"))
@@ -480,6 +483,7 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_INSPECT_SYMBOL_DISPATCH=": ("relai_inspect:symbol", 1),
     b"RELAI_DEB_INSPECT_DEFINITION_DISPATCH=": ("relai_inspect:definition", 1),
     b"RELAI_DEB_INSPECT_HOVER_DISPATCH=": ("relai_inspect:hover", 1),
+    b"RELAI_DEB_WORK_STOP_DISPATCH=": ("relai_work:stop", 2),
 }
 # Register every additional successful request at its fixed position. A
 # missing action, extra dispatch or reused process must fail the entire proof.
@@ -535,6 +539,8 @@ ADDITIONAL_ACTION_PROBES = {
     210: "relai_work:context",
     220: "relai_inspect:symbol",
     222: "relai_work:result",
+    250: "relai_work:stop",
+    251: "relai_work:stop",
     260: "relai_inspect:hover",
     262: "relai_work:result",
     290: "relai_inspect:definition",
@@ -614,6 +620,7 @@ def verify_read_dispatches(observations, frames, *, withheld):
                 or (number == 260 and binding == "relai_inspect:hover")
                 or (number in (240, 241, 242, 243) and binding == "relai_work:goal_stop")
                 or (number in (280, 281) and binding == "relai_work:goal_resume")
+                or (number in (250, 251) and binding == "relai_work:stop")
                 for number, binding in actions.items()), "Invalid installed action probe assignments.")
     # The two real issuances precede rollback/owner-loss and immutable Replay.
     # Public Status supplies #100's producer, checks owner loss and its
@@ -958,7 +965,8 @@ def selected_deb_read_owner(home, archive_extract):
     return pin, sha256
 
 
-def observe_owned_read_child(node_pid, pin, sha256, observed, *, exec_owner=False, diagnostic_units=None, owner_fds=None):
+def observe_owned_read_child(node_pid, pin, sha256, observed, *, exec_owner=False, diagnostic_units=None, owner_fds=None,
+                             pending_exec=None):
     expected = [b"--installed-mcp-action", b"authenticated-http"]
     if exec_owner:
         expected.append(b"--exec-stdio")
@@ -968,7 +976,7 @@ def observe_owned_read_child(node_pid, pin, sha256, observed, *, exec_owner=Fals
         proc = Path("/proc") / child
         try:
             parent, started = process_identity(child_pid)
-            if (parent != node_pid or (child_pid, started) in observed
+            if (parent != node_pid or (child_pid, started) in observed or (child_pid, started) == pending_exec
                     or (diagnostic_units is not None and (child_pid, started) in diagnostic_units)):
                 continue
             args = (proc / "cmdline").read_bytes().rstrip(b"\0").split(b"\0")
@@ -1617,6 +1625,54 @@ def validation_uses_check_unit(params):
     return isinstance(route, str) and not route.strip()
 
 
+def prove_selected_deb_stop(call, tool, work, node_pid):
+    # This bounded producer is deliberately cancelled: Exec's observedOutcome
+    # never emits a successful dispatch for it. Still require the measured,
+    # immutable Exec owner and its exact live child before requesting the stop.
+    started = time.monotonic()
+    owner = {}
+    live = call(252, "tools/call", tool("relai_exec", {
+        "work_id": work, "executable": "/usr/bin/sleep", "argv": ["15"],
+    }), canonical=True, finite_owner=owner)["structuredContent"]
+    operation = live.get("operationId", "")
+    require(live.get("ok") is True and live.get("status") == "running"
+            and re.fullmatch(r"fallback_[A-Za-z0-9_-]{20,160}", operation) and list(owner.values()) == [True],
+            "The finite Work Stop producer was not running under the observed Exec owner.")
+    controller, stamp = key = next(iter(owner))
+    children = direct_children(controller)
+    require(len(children) == 1 and process_identity(controller) == (node_pid, stamp),
+            "The Work Stop producer changed before the targeted request.")
+    guest = int(next(iter(children)))
+    require(process_identity(guest)[0] == controller and os.path.samefile(f"/proc/{guest}/exe", "/usr/bin/sleep")
+            and Path(f"/proc/{guest}/cmdline").read_bytes().rstrip(b"\0").split(b"\0")[1:] == [b"15"],
+            "Work Stop must target only the verified finite fixture.")
+    stopped = call(250, "tools/call", tool("relai_work", {
+        "action": "stop", "work_id": work, "operationId": operation,
+    }), canonical=True, pending_exec=key)["structuredContent"]
+    require(stopped.get("ok") is True and stopped.get("work_id") == work and stopped.get("operationId") == operation
+            and stopped.get("status") in ("planning", "running") and stopped.get("duplicate") is False
+            and stopped.get("stoppedOperationIds") == [operation] and stopped.get("stoppedOperationCount") == 1
+            and stopped.get("message") == "Stop requested for 1 running operation.",
+            "The Work Stop target did not match its authenticated operation.")
+    # The deadline precedes natural completion; never signal either PID.
+    while time.monotonic() < started + 10:
+        if not Path(f"/proc/{controller}").exists() and not Path(f"/proc/{guest}").exists():
+            break
+        time.sleep(0.01)
+    else:
+        raise RuntimeError("Work Stop did not drain the exact guest and controller.")
+    empty = call(251, "tools/call", tool("relai_work", {
+        "action": "stop", "work_id": work,
+    }), canonical=True)["structuredContent"]
+    require(empty.get("ok") is True and empty.get("work_id") == work and empty.get("duplicate") is True
+            and empty.get("status") in ("planning", "running") and empty.get("stoppedOperationCount") == 0
+            and "operationId" not in empty and "stoppedOperationIds" not in empty
+            and empty.get("message") == "No matching running task operation needed to be stopped."
+            and not any(k in row for row in (stopped, empty)
+                        for k in ("cancelled", "owner", "epoch", "stopRequest", "stopReceipt")),
+            "Work Stop closed its Work, leaked a receipt, or replayed a finished operation.")
+
+
 def prove_selected_deb_read(node_pid, token, project, owner, state):
     pin, sha256 = owner
     identity = process_identity(node_pid)
@@ -1641,7 +1697,13 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
 
     observations = []
 
-    def call(request_id, method, params, *, canonical=False, admitted=True, refusal=None):
+    def call(request_id, method, params, *, canonical=False, admitted=True, refusal=None,
+             finite_owner=None, pending_exec=None):
+        if pending_exec is not None:
+            # Only the just-pinned pending producer may overlap this call. It
+            # cannot stand in for the independently measured Work Stop child.
+            require(request_id == 250 and canonical and process_identity(pending_exec[0]) == (node_pid, pending_exec[1]),
+                    "Work Stop did not start with its original live producer.")
         payload = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": {**params, "_meta": meta}}
         require(process_identity(node_pid) == identity, "The desktop-owned service changed before the request.")
         observed = {}
@@ -1657,7 +1719,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
                 while not pending.done():
                     observe_owned_read_child(node_pid, pin, sha256, observed,
                                              exec_owner=params.get("name") == "relai_exec",
-                                             diagnostic_units=diagnostic_units, owner_fds=owner_fds)
+                                             diagnostic_units=diagnostic_units, owner_fds=owner_fds, pending_exec=pending_exec)
                     if needs_ceiling and not budget_seen:
                         budget_seen = observed_search_ceiling(node_pid, observed)
                     time.sleep(0.0005)
@@ -1699,7 +1761,13 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
             if owner_fds is not None and result.get("structuredContent", {}).get("status") == "running":
                 require(key in owner_fds, "The observed Inspect descriptor was missing.")
                 wait_inspect_release(node_pid, identity, pin, key, owner_fds[key], deadline)
-            observations.append((request_id, method, key[0]))
+            if finite_owner is not None:
+                require(request_id == 252 and label == "relai_exec" and not finite_owner
+                        and result.get("structuredContent", {}).get("status") == "running",
+                        "Only the unfinished Stop fixture may defer its producer receipt.")
+                finite_owner.update(observed)
+            else:
+                observations.append((request_id, method, key[0]))
         return result
 
     def tool(name, arguments):
@@ -1808,6 +1876,8 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
     call(188, "tools/call", denied_inspect, admitted=False)
     denied_context = tool("relai_work", {"action": "context", "work_id": work, "bootstrap": "full"})
     call(218, "tools/call", denied_context, admitted=False)
+    denied_stop = tool("relai_work", {"action": "stop", "work_id": work})
+    call(258, "tools/call", denied_stop, admitted=False)
     # Both the replacement and identical retry run on the same original Work.
     # Its already scheduled Status pair checks durable state across owner loss.
     plan_step = {"id": "read", "title": "Read the exact fixture", "status": "in_progress",
@@ -1860,6 +1930,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
             call(229, "tools/call", denied_symbol, refusal="inspect-symbol")
             call(269, "tools/call", denied_hover, refusal="inspect-hover")
             call(299, "tools/call", denied_definition, refusal="inspect-definition")
+            call(259, "tools/call", denied_stop, refusal="work-stop")
             call(109, "tools/call", result_args, refusal="result")
             call(119, "tools/call", projectless_goal[0], refusal="goal-status")
             call(289, "tools/call", resume, refusal="goal-resume")
@@ -2133,6 +2204,10 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
     require(symbol_file.read_bytes() == symbol_source, "Inspect changed the indexed source.")
     if WITHHELD_OBSERVER_ORIGIN is not None:
         print("RELAI_INSTALLED_DEB_INSPECT_SYMBOL_OWNER_LOSS=same-app authenticated denied restored", flush=True)
+    prove_selected_deb_stop(call, tool, work, node_pid)
+    if WITHHELD_OBSERVER_ORIGIN is not None:
+        print("RELAI_INSTALLED_DEB_WORK_STOP_OWNER_LOSS=same-app authenticated denied restored", flush=True)
+
     # The exact installed provider must answer the public request. Its
     # subprocess is not the dispatch witness: retain the same pinned Rust
     # child, operation ID, Work scope and private trace as every other Inspect.

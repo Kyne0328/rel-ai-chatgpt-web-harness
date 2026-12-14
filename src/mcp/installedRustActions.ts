@@ -8,6 +8,7 @@ import { INSTALLED_GOAL_RESUME_OWNER } from './installedGoalResumeOwnership.js';
 import { INSTALLED_WORK_RESULT_OWNER } from './installedWorkResultOwnership.js';
 import { installedResultSource } from './installedResultSource.js';
 import { INSTALLED_WORK_STATUS_OWNER } from './installedWorkStatusOwnership.js';
+import { INSTALLED_WORK_STOP_OWNER } from './installedWorkStopOwnership.js';
 import { INSTALLED_WORK_PLAN_OWNER } from './installedWorkPlanOwnership.js';
 import { INSTALLED_WORK_CONTEXT_OWNER } from './installedWorkContextOwnership.js';
 import { installedStatusSource } from './installedStatusSource.js';
@@ -62,6 +63,9 @@ if (!['unselected', ...searchOwners].includes(INSTALLED_WORK_RESULT_OWNER)) {
 }
 if (!['unselected', ...searchOwners].includes(INSTALLED_WORK_STATUS_OWNER)) {
   throw new Error('Invalid installed Work Status ownership declaration.');
+}
+if (!['unselected', ...searchOwners].includes(INSTALLED_WORK_STOP_OWNER)) {
+  throw new Error('Invalid installed Work Stop ownership declaration.');
 }
 if (!['unselected', ...searchOwners].includes(INSTALLED_WORK_PLAN_OWNER)) {
   throw new Error('Invalid installed Work Plan ownership declaration.');
@@ -222,6 +226,10 @@ function isWorkStatus(request: InstalledRequest): boolean {
     && request.arguments.action === 'status' && searchOwners.includes(INSTALLED_WORK_STATUS_OWNER);
 }
 
+function isWorkStop(request: InstalledRequest): boolean {
+  return request.method === 'tools/call' && request.tool === 'relai_work'
+    && request.arguments.action === 'stop' && searchOwners.includes(INSTALLED_WORK_STOP_OWNER);
+}
 function isWorkPlan(request: InstalledRequest): boolean {
   return request.method === 'tools/call' && request.tool === 'relai_work'
     && request.arguments.action === 'plan' && searchOwners.includes(INSTALLED_WORK_PLAN_OWNER);
@@ -371,7 +379,7 @@ function readyScope(request: InstalledRequest, value: unknown): ReadyScope {
     }
     return value as unknown as ReadyScope;
   }
-  if (request.tool === 'relai_process' || isGoalStatus(request) || isGoalPause(request) || isGoalStop(request) || isGoalResume(request) || isResult(request) || isWorkStatus(request) || isWorkPlan(request) || isWorkContext(request)) {
+  if (request.tool === 'relai_process' || isGoalStatus(request) || isGoalPause(request) || isGoalStop(request) || isGoalResume(request) || isResult(request) || isWorkStatus(request) || isWorkPlan(request) || isWorkStop(request) || isWorkContext(request)) {
     const work = String(request.arguments.work_id || '').trim();
     if (value.workspaceAlias !== String(request.arguments.workspace || '').trim() || value.workId !== (work || null)
       || value.clearRevision !== null || value.workPhase !== 'host') throw refusal();
@@ -391,7 +399,7 @@ function readyScope(request: InstalledRequest, value: unknown): ReadyScope {
 }
 
 type NativeReadDispatch = Readonly<{
-  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_process:list' | 'relai_process:read' | 'relai_process:write' | 'relai_changes:diff' | 'relai_changes:tidy_plan' | 'relai_changes:checkpoint' | 'relai_changes:replay' | 'relai_work:history' | 'relai_work:goal_status' | 'relai_work:goal_pause' | 'relai_work:goal_stop' | 'relai_work:goal_resume' | 'relai_computer:status' | 'relai_inspect:diagnostics' | 'relai_inspect:symbol' | 'relai_inspect:hover' | 'relai_inspect:definition' | 'relai_validate:http' | 'relai_validate:checks' | 'relai_validate:diagnostics' | 'relai_work:result' | 'relai_work:status' | 'relai_work:plan' | 'relai_work:context';
+  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_process:list' | 'relai_process:read' | 'relai_process:write' | 'relai_changes:diff' | 'relai_changes:tidy_plan' | 'relai_changes:checkpoint' | 'relai_changes:replay' | 'relai_work:history' | 'relai_work:goal_status' | 'relai_work:goal_pause' | 'relai_work:goal_stop' | 'relai_work:goal_resume' | 'relai_computer:status' | 'relai_inspect:diagnostics' | 'relai_inspect:symbol' | 'relai_inspect:hover' | 'relai_inspect:definition' | 'relai_validate:http' | 'relai_validate:checks' | 'relai_validate:diagnostics' | 'relai_work:result' | 'relai_work:status' | 'relai_work:plan' | 'relai_work:stop' | 'relai_work:context';
 }>;
 
 function readDispatchReceipt(value: unknown, request: InstalledRequest, role: InstalledTransport): NativeReadDispatch {
@@ -418,6 +426,7 @@ function readDispatchReceipt(value: unknown, request: InstalledRequest, role: In
     : isResult(request) ? 'relai_work:result'
     : isWorkStatus(request) ? 'relai_work:status'
     : isWorkPlan(request) ? 'relai_work:plan'
+    : isWorkStop(request) ? 'relai_work:stop'
     : isWorkContext(request) ? 'relai_work:context'
     : isTextSearch(request) ? 'relai_search:text'
     : isDiff(request) ? 'relai_changes:diff'
@@ -425,7 +434,7 @@ function readDispatchReceipt(value: unknown, request: InstalledRequest, role: In
     : isCheckpoint(request) ? 'relai_changes:checkpoint'
     : request.method === 'tools/call' && request.tool === 'relai_changes' ? 'relai_changes:replay'
     : request.method === 'tools/call' && request.tool === 'relai_snapshot' ? 'relai_snapshot:default' : 'relai_read:default';
-  if (!transport || (request.method === 'tools/call' && !processList && !processRead && !processWrite && !diagnostics && !checks && !httpProbe && !isComputerStatus(request) && !isInstalledInspect(request) && !isHistory(request) && !isGoalStatus(request) && !isGoalPause(request) && !isGoalStop(request) && !isGoalResume(request) && !isResult(request) && !isWorkStatus(request) && !isWorkPlan(request) && !isWorkContext(request) && !isWorkLeasedAction(request))
+  if (!transport || (request.method === 'tools/call' && !processList && !processRead && !processWrite && !diagnostics && !checks && !httpProbe && !isComputerStatus(request) && !isInstalledInspect(request) && !isHistory(request) && !isGoalStatus(request) && !isGoalPause(request) && !isGoalStop(request) && !isGoalResume(request) && !isResult(request) && !isWorkStatus(request) && !isWorkPlan(request) && !isWorkStop(request) && !isWorkContext(request) && !isWorkLeasedAction(request))
     || !object(value) || Object.keys(value).length !== 3 || value.method !== request.method
     || value.transport !== transport || value.routedBinding !== routedBinding) throw refusal();
   return { method:request.method, transport, routedBinding };
@@ -914,6 +923,39 @@ type PlanTurn = {
   unavailable?(error: Error): void;
 };
 
+type StopTurn = PlanTurn & {
+  readonly stopAtRisk: boolean;
+  readonly localControl: boolean;
+  exchange(intent: Record<string, unknown>, fingerprint: string): unknown;
+};
+
+// Only the existing task-control turn can stop a live operation. The host
+// holds these process-local cancellation handles; there is no second writer.
+export async function invokeInstalledWorkStop(
+  config: Record<string, unknown>, args: Record<string, unknown>,
+  context: Context & {connector?: boolean; authorizedWorkspaces?: string[]; taskId?: string;
+    requestTaskContext?: {session?: {workspace?: string}}}
+) {
+  if (!searchOwners.includes(INSTALLED_WORK_STOP_OWNER)) throw refusal('NATIVE_ACTION_OWNER_UNAVAILABLE');
+  const workspace = String(context.requestTaskContext?.session?.workspace || '').trim();
+  assertAuthorizedToolCall({principal:context.principal, operationName:OP.WORK_STOP, workspace});
+  if (!context.taskId || String(args.work_id || '').trim() !== context.taskId
+    || (workspace && !context.authorizedWorkspaces?.includes(workspace))) throw refusal('AUTHORIZATION_DENIED');
+  const {installedStopTurn} = await import('./installedStopSource.js');
+  const turn = installedStopTurn(config,args,context);
+  try {
+    return await invokeInstalledAction(config, {
+      method:'tools/call',tool:'relai_work',arguments:turn.input
+    }, context, !turn.localControl && process.env.REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH === '1',
+    undefined, undefined, undefined, undefined, undefined, undefined, undefined, turn);
+  } catch (error) {
+    if (turn.stopAtRisk) throw Object.assign(new Error(
+      'A stop may have been requested. Check relai_work status for this work_id. Do not repeat the request.'
+    ), {code:'WORK_STOP_OUTCOME_UNKNOWN',retryable:false});
+    throw error;
+  }
+}
+
 // Work Plan enters the existing authenticated task-write queue. Native code
 // issues a single immutable replacement; only the parent has write authority.
 export async function invokeInstalledWorkPlan(
@@ -1055,7 +1097,7 @@ async function invokeInstalledAction(
   config: Record<string, unknown>, request: InstalledRequest, context: Context, traceDispatch: boolean,
   workContext?: ObservationTurn, rosterSource?: (childClosed: Promise<void>) => ManagedProcessObservation | Promise<ManagedProcessObservation>,
   diagnostics?: DiagnosticTurn, resultSource?: ResultSource, review?: CheckpointTurn | DiffTurn | TidyTurn, checks?: ObservationTurn,
-  httpProbe?: ObservationTurn, plan?: PlanTurn, readiness?: ObservationTurn, mutation?: GoalMutation, computerStatus?: ObservationTurn
+  httpProbe?: ObservationTurn, writer?: PlanTurn | StopTurn, readiness?: ObservationTurn, mutation?: GoalMutation, computerStatus?: ObservationTurn
 ): Promise<Record<string, unknown>> {
   const validation = request.method === 'tools/call' && request.tool === 'relai_validate';
   if (Boolean(diagnostics) !== (validation && request.arguments.action === 'diagnostics')
@@ -1067,7 +1109,9 @@ async function invokeInstalledAction(
   if (Boolean(readiness) !== isInstalledInspect(request)
     || (request.method === 'tools/call' && request.tool === 'relai_inspect' && !readiness)) throw refusal();
   if (Boolean(resultSource) !== (isResult(request) || isWorkStatus(request))) throw refusal();
-  if (Boolean(plan) !== isWorkPlan(request)) throw refusal();
+  const stop = writer && 'stopAtRisk' in writer ? writer : undefined;
+  const plan = !stop ? writer : undefined;
+  if (Boolean(stop) !== isWorkStop(request) || Boolean(plan) !== isWorkPlan(request)) throw refusal();
   if (Boolean(mutation) !== (isGoalPause(request) || isGoalStop(request) || isGoalResume(request))) throw refusal();
   if (Boolean(workContext) !== isWorkContext(request)) throw refusal();
   const snapshotScan = request.method === 'tools/call' && (request.tool === 'relai_snapshot'
@@ -1082,7 +1126,7 @@ async function invokeInstalledAction(
   const processWrite = request.method === 'tools/call' && request.tool === 'relai_process' && request.arguments.action === 'write';
   const processFailure = processWrite ? 'PROCESS_WRITE_UNAVAILABLE' : processRead ? 'PROCESS_READ_UNAVAILABLE' : 'PROCESS_LIST_UNAVAILABLE';
   const started = Date.now();
-  const frame = installedActionEnvelope(context.principal, request, traceDispatch);
+  const frame = installedActionEnvelope(context.principal, request, traceDispatch, stop?.localControl);
   if (!frame) throw refusal('AUTHORIZATION_DENIED');
   const { requestId, principalFingerprint, role } = frame;
   if (process.platform !== 'linux' || process.arch !== 'x64') throw refusal();
@@ -1105,7 +1149,7 @@ async function invokeInstalledAction(
       : readiness ? admittedObservation(request.arguments.workspace, undefined, 'NATIVE_INSPECT_READINESS_UNAVAILABLE', undefined, undefined, undefined, readiness)
       : httpProbe ? admittedObservation(request.arguments.workspace, undefined, 'NATIVE_HTTP_PROBE_UNAVAILABLE', undefined, undefined, undefined, httpProbe)
       : checks ? admittedObservation(request.arguments.workspace, undefined, 'NATIVE_CHECKS_UNAVAILABLE', undefined, undefined, undefined, checks)
-      : plan ? admittedObservation(request.arguments.workspace, undefined, undefined, undefined, plan)
+      : writer ? admittedObservation(request.arguments.workspace, undefined, undefined, undefined, writer)
       : resultSource ? admittedObservation(request.arguments.workspace, undefined, undefined, undefined, resultSource)
       : isHistory(request) ? admittedObservation(request.arguments.workspace, {config,budget:request.arguments.maxResponseBytes})
       : isGoalStatus(request) || mutation ? admittedObservation(request.arguments.workspace, undefined, undefined, {config,workId:request.arguments.work_id,mutation})
@@ -1329,7 +1373,7 @@ async function invokeInstalledAction(
                     searchDeadline.unref();
                   }
                   child.stdin.write(permit);
-                } else if (workContext || rosterSource || diagnostics || resultSource || review || checks || httpProbe || readiness || mutation || computerStatus) child.stdin.write(permit);
+                } else if (stop || workContext || rosterSource || diagnostics || resultSource || review || checks || httpProbe || readiness || mutation || computerStatus) child.stdin.write(permit);
                 else child.stdin.end(permit);
                 const body = workContext ? await workContext.finish(await result) : await result;
                 complete = body.ok === true && !effectSignal?.aborted;
@@ -1415,6 +1459,17 @@ async function invokeInstalledAction(
               Readable.from(stream()).on('error', () => fail(refusal(processFailure))).pipe(child.stdin,{end:!processWrite});
             })().catch(error => fail(error instanceof Error ? error : refusal(processFailure)));
           }
+          return;
+        }
+        if (Object.hasOwn(value, 'stopRequest')) {
+          if (!stop || !running || witnessed.receipt || sizeOfFrame > 4096 || Object.keys(value).length !== 3
+            || !object(value.stopRequest)) throw refusal();
+          checkOpen();
+          const stopReceipt = stop.exchange(value.stopRequest, principalFingerprint);
+          checkOpen();
+          const message = JSON.stringify({version:INSTALLED_ACTION_VERSION,requestId,stopReceipt}) + '\n';
+          if (Buffer.byteLength(message) > 1024 * 1024) throw refusal('NATIVE_WORK_STOP_UNAVAILABLE');
+          child.stdin.end(message);
           return;
         }
         if (Object.hasOwn(value, 'goalMutation')) {
@@ -1673,7 +1728,7 @@ async function invokeInstalledAction(
               : isGoalPause(request) ? INSTALLED_GOAL_PAUSE_OWNER : isGoalStop(request) ? INSTALLED_GOAL_STOP_OWNER
               : isGoalResume(request) ? INSTALLED_GOAL_RESUME_OWNER
               : isWorkStatus(request) ? INSTALLED_WORK_STATUS_OWNER
-              : workContext ? INSTALLED_WORK_CONTEXT_OWNER : plan ? INSTALLED_WORK_PLAN_OWNER
+              : stop ? INSTALLED_WORK_STOP_OWNER : workContext ? INSTALLED_WORK_CONTEXT_OWNER : plan ? INSTALLED_WORK_PLAN_OWNER
               : resultSource ? INSTALLED_WORK_RESULT_OWNER : INSTALLED_READ_OWNER;
           if (owner === 'linux-x64-deb-rust' && process.env.REL_AI_MCP_PARENT_CONTROL === '1'
             && role === 'authenticated-http' && child.pid !== undefined) witnessed.childPid = child.pid;

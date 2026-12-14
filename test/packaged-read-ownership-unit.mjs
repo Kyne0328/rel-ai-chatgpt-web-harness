@@ -15,11 +15,11 @@ if (process.platform !== 'linux' || process.arch !== 'x64') {
   process.exit(0);
 }
 const { hasInstalledGoalResume, invokeInstalledGoalResume, hasInstalledGoalStop, invokeInstalledGoalStop, hasInstalledGoalPause, invokeInstalledGoalPause, hasInstalledGoalStatus, hasInstalledWorkHistory, invokeInstalledGoalStatus,
-  invokeInstalledRustAction, invokeInstalledWorkHistory, invokeInstalledWorkResult, invokeInstalledWorkStatus, invokeInstalledWorkPlan, invokeInstalledWorkContext } = await import('../src/mcp/installedRustActions.ts');
+  invokeInstalledRustAction, invokeInstalledWorkHistory, invokeInstalledWorkResult, invokeInstalledWorkStatus, invokeInstalledWorkPlan, invokeInstalledWorkContext, invokeInstalledWorkStop } = await import('../src/mcp/installedRustActions.ts');
 const { create: createTar } = await import('tar');
 const { compilePackagedRuntimeTypeScript } = await import('../scripts/packaged-runtime-ts.mjs');
 const { stagePackagedComputerStatusOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
-  stagePackagedGoalResumeOwnership, stagePackagedGoalStopOwnership, stagePackagedGoalPauseOwnership, stagePackagedGoalStatusOwnership, stagePackagedHistoryOwnership, stagePackagedResultOwnership, stagePackagedWorkStatusOwnership, stagePackagedWorkPlanOwnership, stagePackagedWorkContextOwnership, stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
+  stagePackagedGoalResumeOwnership, stagePackagedGoalStopOwnership, stagePackagedGoalPauseOwnership, stagePackagedGoalStatusOwnership, stagePackagedHistoryOwnership, stagePackagedResultOwnership, stagePackagedWorkStatusOwnership, stagePackagedWorkPlanOwnership, stagePackagedWorkContextOwnership, stagePackagedWorkStopOwnership, stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-read-owner-unit-'));
@@ -241,6 +241,91 @@ async function checkInstalledDrains() {
   await assert.rejects(invokeInstalledDiagnostics(config,scope,{...context,signal:preAborted},{}),
     error => error === preAborted.reason);
   calls.off('owner',unexpected);
+
+  // A Stop has at most one irreversible controller handoff. Drive the real
+  // selected adapter and Ready/Go protocol; only live local handles and the
+  // child pipe are inert. There is no process, fallback lookup, or task write.
+  const stopSource = staged('mcp/installedStopSource.js');
+  const activity = 'data:text/javascript,' + encodeURIComponent([
+    'export const call = {count:0, epoch:"0", current:{id:"bound",workspace:"fixture",status:"running"}};',
+    'export const getCurrentToolActivityContext = () => ({taskId:"bound",operationId:"calling-stop"});',
+    'export const observeTaskHistoryClearRevision = () => call.epoch;',
+    'export const getToolActivity = () => ({tasks:[call.current]});',
+    'export const cancelFallbackExecution = () => {throw new Error("tracked target widened");};',
+    'export function requestCurrentTaskOperationStop({operationId}) {',
+    '  call.count++; return {taskId:"bound", status:"running", stoppedOperationIds:[operationId]};',
+    '}'
+  ].join('\n'));
+  const {call:stopping} = await import(activity);
+  const stopHooks = registerHooks({resolve(specifier,context,next) {
+    if (context.parentURL === stopSource && ['../toolActivity.js','../taskHistoryStorage.runtime.js',
+      './fallbackExecutions.js'].includes(specifier)) return {url:activity,shortCircuit:true};
+    return next(specifier,context);
+  }});
+  await import(stopSource).finally(() => stopHooks.deregister());
+  const {principalFingerprint} = await import(staged('mcp/principal.runtime.js'));
+  const {installedActionEnvelope} = await import(staged('mcp/installedActionProtocol.runtime.js'));
+  const {invokeInstalledWorkStop} = await import(runtime);
+  const taskId = 'bound', actor = principalFingerprint(principal);
+  const stopRequest = {method:'tools/call',tool:'relai_work',arguments:{action:'stop',work_id:taskId}};
+  assert.equal(installedActionEnvelope(principal,stopRequest,false,true),null);
+  assert.equal(installedActionEnvelope('local:trusted',stopRequest,true,true),null);
+  assert.equal(installedActionEnvelope('local:trusted',{...stopRequest,arguments:{action:'cancel'}},false,true),null);
+  assert.equal(installedActionEnvelope('local:trusted',stopRequest,false,true).role,'dashboard-work-stop');
+  stopping.current.principalFingerprint = actor;
+  for (const scenario of ['early','wrong-work','widen','stale','lost','duplicate','abort','cleared','done']) {
+    const caller = new AbortController();
+    stopping.count = 0;
+    stopping.epoch = '0';
+    let starts = 0;
+    const count = () => { starts++; };
+    calls.on('owner',count);
+    const owner = once(calls,'owner');
+    const settled = invokeInstalledWorkStop(config,{action:'stop',work_id:taskId,operationId:'target'},{
+      ...context,taskId,signal:caller.signal,requestTaskContext:{taskId,session:stopping.current}
+    }).catch(error => error);
+    const [{child}] = await owner;
+    const {version,requestId,request} = JSON.parse(child.stdin.read().toString());
+    assert.equal(request.arguments.owner,actor);
+    const send = body => child.stdout.write(JSON.stringify({version,requestId,...body})+'\n');
+    const ask = {stopRequest:{workId:scenario==='wrong-work' ? 'other' : taskId,owner:actor,epoch:'0',
+      scope:scenario==='widen' ? 'work' : 'tracked'}};
+    send({ready:{workspaceAlias:project.alias,workPhase:'host',workId:taskId,clearRevision:null}});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(JSON.parse(child.stdin.read().toString()),{version,requestId,runAdmitted:true});
+    assert.equal(stopping.count,0);
+    if (scenario!=='early') send({running:true});
+    if (scenario==='stale') stopping.epoch='1';
+    send(ask);
+    await new Promise(resolve=>setImmediate(resolve));
+    const observed = !['early','wrong-work','widen','stale'].includes(scenario);
+    assert.equal(stopping.count,Number(observed));
+    if (observed) {
+      assert.equal(child.stdin.writableEnded,true);
+      const {stopReceipt} = JSON.parse(child.stdin.read().toString());
+      assert.deepEqual(stopReceipt.tracked,['target']);
+    }
+    if (scenario==='duplicate') send(ask);
+    if (scenario==='abort') caller.abort();
+    if (scenario==='cleared') stopping.epoch='1';
+    const saved = {ok:true,work_id:taskId,status:'running',duplicate:false,
+      stoppedOperationIds:['target'],stoppedOperationCount:1,message:'Stop requested for 1 running operation.'};
+    if (scenario==='done' || scenario==='cleared') {
+      send({ok:true,value:{...saved,operation:request.arguments.operation,epoch:'0'}});
+    }
+    child.emit('close',scenario==='lost' ? 1 : 0);
+    const result = await settled;
+    calls.off('owner',count);
+    assert.equal(starts,1);
+    assert.equal(stopping.count,Number(observed));
+    if (scenario==='done') assert.deepEqual(result,{...saved,operationId:'target'});
+    else {
+      assert(result instanceof Error);
+      assert.equal(result.retryable,false);
+      if (observed) assert.equal(result.code,'WORK_STOP_OUTCOME_UNKNOWN');
+      else assert.notEqual(result.code,'WORK_STOP_OUTCOME_UNKNOWN');
+    }
+  }
 
   // Same registered principal and inert pipe: an ack can be lost after the
   // observation. A transport failure must never reissue, delete, or report
@@ -1241,6 +1326,39 @@ try {
   archivedFiles.pop();
   archivedFiles.pop();
   fs.unlinkSync(workContextLegacyFile);
+
+  const workStopMarker = 'src/mcp/installedWorkStopOwnership.js';
+  const workStopLegacy = 'src/tools/legacyWorkStop.js';
+  const workStopLegacyFile = path.join(stage,workStopLegacy);
+  const stopLegacyBytes = fs.readFileSync(workStopLegacyFile);
+  const workStopInputs = {stagingRoot:stage,nativeAction:receipts.nativeAction};
+  await assert.rejects(invokeInstalledWorkStop({}, {}, {}),
+    {code:'NATIVE_ACTION_OWNER_UNAVAILABLE',retryable:false});
+  fs.writeFileSync(workStopLegacyFile,'tampered');
+  assert.throws(() => stagePackagedWorkStopOwnership(workStopInputs), /does not match its owner/);
+  fs.writeFileSync(workStopLegacyFile,stopLegacyBytes);
+  const workStopDeclaration = stagePackagedWorkStopOwnership(workStopInputs);
+  assert.equal(workStopDeclaration.selected,true);
+  assert.equal(workStopDeclaration.modulePath,workStopMarker);
+  assert(!fs.existsSync(workStopLegacyFile));
+  probe(`import assert from 'node:assert/strict';
+    const {stopTaskOperations} = await import('./src/mcp/installedWorkStopOwnership.js');
+    await assert.rejects(stopTaskOperations({}, {}, {}), {code:'AUTHORIZATION_DENIED'});
+    const {isInstalledRustBinding} = await import('./src/mcp/installedRustActions.runtime.js');
+    assert.equal(isInstalledRustBinding('relai_work',{action:'stop'}),false,'use authorized Work stop turn only');
+    await import('./src/tools/handlers.js');`);
+  const workStopExpected = {...receipts, installedReadOwnership:unselected, installedWorkStopOwnership:workStopDeclaration};
+  archivedFiles.push(workStopMarker);
+  const workStopArchive = archive('workStop-only');
+  verifyPackedReadSidecar(workStopArchive,workStopExpected);
+  assert.throws(() => verifyPackedReadSidecar(workStopArchive,{...receipts,installedReadOwnership:unselected}),
+    /unselected Work Stop ownership declaration/);
+  fs.writeFileSync(workStopLegacyFile,stopLegacyBytes);
+  archivedFiles.push(workStopLegacy);
+  assert.throws(() => verifyPackedReadSidecar(archive('workStop-retired'),workStopExpected));
+  archivedFiles.pop();
+  archivedFiles.pop();
+  fs.unlinkSync(workStopLegacyFile);
 
   const historyMarker = 'src/mcp/installedWorkHistoryOwnership.js';
   const historyFiles = [historyMarker, 'src/tools/history.runtime.js', 'src/tools/legacyHistoryProjection.js'];

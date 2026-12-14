@@ -133,6 +133,7 @@ try {
       'src/mcp/installedWorkStatusOwnership.js', 'src/tools/legacyWorkStatus.js',
       'src/mcp/installedWorkPlanOwnership.js', 'src/tools/legacyWorkPlan.js',
       'src/mcp/installedWorkContextOwnership.js', 'src/tools/legacyWorkContext.js',
+      'src/mcp/installedWorkStopOwnership.js', 'src/tools/legacyWorkStop.js',
       'src/bridge/execOwner.js', 'src/isolatedExecution.js', 'src/tools/workHistoryProjection.js',
       'src/mcp/installedSnapshotOwnership.js', 'src/bridge/snapshot.js', 'src/bridge/snapshotManifests.js',
       'src/mcp/installedProcessListOwnership.js', 'src/bridge/legacyProcessList.js',
@@ -151,6 +152,7 @@ try {
       + 'export function invokeInstalledWorkPlan() { throw Error("synthetic owner must not run"); }\n'
       + 'export function invokeInstalledWorkContext() { throw Error("synthetic owner must not run"); }\n'
       + 'export function invokeInstalledProcessWrite() { throw Error("synthetic owner must not run"); }\n'
+      + 'export function invokeInstalledWorkStop() { throw Error("synthetic owner must not run"); }\n'
       + 'export function invokeInstalledWorkResult() { throw Error("synthetic owner must not run"); }\n');
     put('package.json', JSON.stringify({ ...JSON.parse(manifest), files: ['bin/', 'src/'] }));
     const candidate = packPlugin({ rootDir: source, destination: path.join(temp, 'native'), nativeReadToolchainBin: toolchainBin });
@@ -177,10 +179,12 @@ try {
     assert.equal(candidate.installedWorkStatusOwnership.selected, true);
     assert.equal(candidate.installedWorkPlanOwnership.selected, true);
     assert.equal(candidate.installedWorkContextOwnership.selected, true);
+    assert.equal(candidate.installedWorkStopOwnership.selected, true);
     assert.equal(candidate.files.some(({path}) => path === 'src/tools/legacyOperationResult.js'),false);
     assert.equal(candidate.files.some(({path}) => path === 'src/tools/legacyWorkStatus.js'),false);
     assert.equal(candidate.files.some(({path}) => path === 'src/tools/legacyWorkPlan.js'),false);
     assert.equal(candidate.files.some(({path}) => path === 'src/tools/legacyWorkContext.js'),false);
+    assert.equal(candidate.files.some(({path}) => path === 'src/tools/legacyWorkStop.js'),false);
     assert.equal(candidate.installedWorkHistoryOwnership.selected, true);
     assert.equal(candidate.installedProcessListOwnership.selected, true);
     assert.equal(candidate.installedProcessReadOwnership.selected, true);
@@ -201,6 +205,7 @@ try {
       installedWorkStatusOwnership: candidate.installedWorkStatusOwnership,
       installedWorkPlanOwnership: candidate.installedWorkPlanOwnership,
       installedWorkContextOwnership: candidate.installedWorkContextOwnership,
+      installedWorkStopOwnership: candidate.installedWorkStopOwnership,
       installedProcessListOwnership: candidate.installedProcessListOwnership,
       installedProcessReadOwnership: candidate.installedProcessReadOwnership,
       installedProcessWriteOwnership: candidate.installedProcessWriteOwnership,

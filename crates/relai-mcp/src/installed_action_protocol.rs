@@ -12,6 +12,7 @@ pub enum InstalledTransport {
     Stdio,
     AuthenticatedHttp,
     DeveloperLoopbackHttp,
+    DashboardWorkStop,
 }
 
 impl InstalledTransport {
@@ -25,7 +26,7 @@ impl InstalledTransport {
     }
 
     pub fn connector(self) -> bool {
-        !matches!(self, Self::Stdio)
+        !matches!(self, Self::Stdio | Self::DashboardWorkStop)
     }
 }
 
@@ -157,6 +158,10 @@ pub trait EffectChannel {
         Err("NATIVE_COMPUTER_STATUS_UNAVAILABLE")
     }
     #[cfg(target_os = "linux")]
+    fn work_stop(&mut self, _request: Value) -> ActionResult {
+        Err("NATIVE_WORK_STOP_UNAVAILABLE")
+    }
+    #[cfg(target_os = "linux")]
     fn work_context(&mut self, _request: Value) -> ActionResult {
         Err("NATIVE_WORK_CONTEXT_UNAVAILABLE")
     }
@@ -238,6 +243,8 @@ struct HostChannel<'a, R, W> {
     diagnostics: bool,
     #[cfg(target_os = "linux")]
     computer_status: bool,
+    #[cfg(target_os = "linux")]
+    work_stop: bool,
     #[cfg(target_os = "linux")]
     work_context: bool,
     #[cfg(target_os = "linux")]
@@ -478,6 +485,39 @@ impl<R: BufRead, W: Write> EffectChannel for HostChannel<'_, R, W> {
         }
         computer_status::run(self.input, self.output, self.request_id, alias, enabled)
     }
+    #[cfg(target_os = "linux")]
+    fn work_stop(&mut self, request: Value) -> ActionResult {
+        use std::io::Read;
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Facts {
+            version: u8,
+            request_id: String,
+            stop_receipt: Value,
+        }
+        const FAIL: &str = "NATIVE_WORK_STOP_UNAVAILABLE";
+        if !self.started || !std::mem::take(&mut self.work_stop) {
+            return Err(FAIL);
+        }
+        let message = json!({"version":VERSION, "requestId":self.request_id, "stopRequest":request});
+        if !crate::frames::write_stdio_reply(self.output, &message, true).map_err(|_| FAIL)? {
+            return Err(FAIL);
+        }
+        // A single correlated acknowledgement, then EOF. Never replay a
+        // cancellation request if the receipt or its terminal frame is lost.
+        const MAX: usize = 1024 * 1024;
+        let mut bytes = Vec::new();
+        Read::take(&mut *self.input, MAX as u64 + 1).read_to_end(&mut bytes).map_err(|_| FAIL)?;
+        if bytes.len() > MAX || bytes.pop() != Some(b'\n') || bytes.contains(&b'\n') || bytes.contains(&b'\r') {
+            return Err(FAIL);
+        }
+        let facts = serde_json::from_slice::<Facts>(&bytes).map_err(|_| FAIL)?;
+        if facts.version != VERSION || facts.request_id != self.request_id {
+            return Err(FAIL);
+        }
+        Ok(facts.stop_receipt)
+    }
+
     #[cfg(target_os = "linux")]
     fn work_context(&mut self, request: Value) -> ActionResult {
         use std::io::Read;
@@ -931,6 +971,10 @@ fn observed_read(
             tool: InstalledTool::Work, arguments, ..
         } if arguments.get("action").and_then(Value::as_str) == Some("context") =>
             ("tools/call", "relai_work:context"),
+        InstalledRequest::Call {
+            tool: InstalledTool::Work, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("stop") =>
+            ("tools/call", "relai_work:stop"),
         InstalledRequest::Resource { .. } => ("resources/read", "relai_read:default"),
         InstalledRequest::Call {
             tool: InstalledTool::Search,
@@ -946,7 +990,7 @@ fn observed_read(
     let transport = match transport {
         InstalledTransport::Stdio => "stdio",
         InstalledTransport::AuthenticatedHttp => "streamable-http",
-        InstalledTransport::DeveloperLoopbackHttp => return None,
+        InstalledTransport::DeveloperLoopbackHttp | InstalledTransport::DashboardWorkStop => return None,
     };
     Some(NativeReadDispatch {
         method,
@@ -1046,6 +1090,13 @@ fn serve_frame(
                 InstalledRequest::Call { tool: InstalledTool::Validate, arguments, .. }
                 if arguments.get("action").and_then(Value::as_str) == Some("checks-unit"));
             let exec = matches!(frame.request, InstalledRequest::Call { tool: InstalledTool::Exec, .. });
+            // A local dashboard command is not an MCP principal or a general
+            // tool transport. It may only stop an already admitted finite turn.
+            if transport == InstalledTransport::DashboardWorkStop {
+                return !command_streams && !frame.trace_dispatch && matches!(&frame.request,
+                    InstalledRequest::Call { tool: InstalledTool::Work, arguments, .. }
+                    if arguments.get("action").and_then(Value::as_str) == Some("stop"));
+            }
             (exec || unit) == command_streams && !(unit && frame.trace_dispatch)
         });
     let Some(frame) = frame else {
@@ -1082,6 +1133,10 @@ fn serve_frame(
     } if arguments.get("action").and_then(Value::as_str) == Some("context")
         && arguments.get("workspace").and_then(Value::as_str).is_some_and(|alias| !alias.is_empty())
         && matches!(arguments.get("bootstrap").and_then(Value::as_str), Some("compact" | "full")));
+    #[cfg(target_os = "linux")]
+    let work_stop = matches!(&frame.request, InstalledRequest::Call {
+        tool: InstalledTool::Work, arguments, ..
+    } if arguments.get("action").and_then(Value::as_str) == Some("stop"));
     #[cfg(target_os = "linux")]
     let work_context = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Work, arguments, ..
@@ -1204,6 +1259,8 @@ fn serve_frame(
         diagnostics,
         #[cfg(target_os = "linux")]
         computer_status,
+        #[cfg(target_os = "linux")]
+        work_stop,
         #[cfg(target_os = "linux")]
         work_context,
         #[cfg(target_os = "linux")]

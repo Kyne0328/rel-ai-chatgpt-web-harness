@@ -107,8 +107,12 @@ fn run_installed_action(transport: &str) -> Result<(), Box<dyn std::error::Error
     use relai_mcp::live_read::{ReadPreparation, WorkSettlementAck};
     use std::{collections::BTreeSet, io};
 
-    let transport = InstalledTransport::from_parent_argument(transport)
-        .ok_or("Installed native transport is unavailable.")?;
+    let transport = if transport == "dashboard-work-stop" {
+        InstalledTransport::DashboardWorkStop
+    } else {
+        InstalledTransport::from_parent_argument(transport)
+            .ok_or("Installed native transport is unavailable.")?
+    };
     // The supported parent starts one bounded exchange with anonymous OS
     // pipes. The ordinary standalone MCP CLI is not this private channel.
     for descriptor in [libc::STDIN_FILENO, libc::STDOUT_FILENO] {
@@ -137,6 +141,7 @@ fn run_installed_action(transport: &str) -> Result<(), Box<dyn std::error::Error
                 // mode). The saved native config must still opt in to direct
                 // filesystem access. Neither a path nor an alias grants it.
                 let profile = match mode {
+                    InstalledTransport::DashboardWorkStop => profile,
                     InstalledTransport::Stdio
                     | InstalledTransport::AuthenticatedHttp
                     | InstalledTransport::DeveloperLoopbackHttp => profile.with_local_admin_read(),
@@ -268,6 +273,12 @@ fn run_installed_action(transport: &str) -> Result<(), Box<dyn std::error::Error
                         ..
                     } if arguments.get("action").and_then(serde_json::Value::as_str) == Some("status") =>
                         profile.prepare_installed_status(arguments, fingerprint, aliases, mode.connector()),
+                    InstalledRequest::Call {
+                        tool: InstalledTool::Work,
+                        arguments,
+                        ..
+                    } if arguments.get("action").and_then(serde_json::Value::as_str) == Some("stop") =>
+                        profile.prepare_installed_stop(arguments, fingerprint, aliases, mode == InstalledTransport::DashboardWorkStop),
                     InstalledRequest::Call {
                         tool: InstalledTool::Work,
                         arguments,
