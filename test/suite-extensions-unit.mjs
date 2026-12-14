@@ -143,7 +143,8 @@ async function case_skill_discovery_unit() {
     const { repoSnapshot, relaiReadAsync } = __m4;
   
     const __m5 = await import("../src/skillDiscovery.js");
-    const { discoverSkills, readDiscoveredSkill, selectRelevantSkills } = __m5;
+    const { discoverSkills, readDiscoveredSkill } = __m5;
+    const { selectRelevantSkills } = await import('../src/tools/legacyWorkContext.js');
   
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-skill-discovery-'));
   const repo = path.join(root, 'repo');

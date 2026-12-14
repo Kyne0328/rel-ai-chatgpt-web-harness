@@ -61,9 +61,6 @@ pub enum InstalledRequest {
     Call {
         tool: InstalledTool,
         arguments: Map<String, Value>,
-        // An internal Work.context projection, never part of tool arguments.
-        #[serde(default, rename = "snapshotBootstrap")]
-        snapshot_bootstrap: bool,
     },
     #[serde(rename = "resources/read")]
     Resource { uri: String },
@@ -84,11 +81,6 @@ struct Frame {
 impl Frame {
     fn parse(input: &Value) -> Option<Self> {
         let request: Self = serde_json::from_value(input.clone()).ok()?;
-        if let InstalledRequest::Call { tool, snapshot_bootstrap: true, .. } = &request.request
-            && (!matches!(tool, InstalledTool::Snapshot) || request.trace_dispatch)
-        {
-            return None;
-        }
         if request.version != VERSION
             || !uuid(&request.request_id)
             || request.principal_fingerprint.len() != 43
@@ -165,6 +157,10 @@ pub trait EffectChannel {
         Err("NATIVE_COMPUTER_STATUS_UNAVAILABLE")
     }
     #[cfg(target_os = "linux")]
+    fn work_context(&mut self, _request: Value) -> ActionResult {
+        Err("NATIVE_WORK_CONTEXT_UNAVAILABLE")
+    }
+    #[cfg(target_os = "linux")]
     fn inspect_readiness(&mut self, _alias: &str) -> ActionResult {
         Err("NATIVE_INSPECT_READINESS_UNAVAILABLE")
     }
@@ -227,6 +223,8 @@ struct HostChannel<'a, R, W> {
     diagnostics: bool,
     #[cfg(target_os = "linux")]
     computer_status: bool,
+    #[cfg(target_os = "linux")]
+    work_context: bool,
     #[cfg(target_os = "linux")]
     inspect_readiness: bool,
     #[cfg(target_os = "linux")]
@@ -442,6 +440,38 @@ impl<R: BufRead, W: Write> EffectChannel for HostChannel<'_, R, W> {
             return Err("NATIVE_COMPUTER_STATUS_UNAVAILABLE");
         }
         computer_status::run(self.input, self.output, self.request_id, alias, enabled)
+    }
+    #[cfg(target_os = "linux")]
+    fn work_context(&mut self, request: Value) -> ActionResult {
+        use std::io::Read;
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Facts {
+            version: u8,
+            request_id: String,
+            context_facts: Value,
+        }
+        const FAIL: &str = "NATIVE_WORK_CONTEXT_UNAVAILABLE";
+        if !self.started || !std::mem::take(&mut self.work_context) {
+            return Err(FAIL);
+        }
+        let message = json!({"version":VERSION, "requestId":self.request_id, "contextRequest":request});
+        if !crate::frames::write_stdio_reply(self.output, &message, true).map_err(|_| FAIL)? {
+            return Err(FAIL);
+        }
+        // One correlated, terminal observation. It carries measured metadata
+        // only, never a profile, caller-selected path or public action body.
+        const MAX: usize = 64 * 1024;
+        let mut bytes = Vec::new();
+        Read::take(&mut *self.input, MAX as u64 + 1).read_to_end(&mut bytes).map_err(|_| FAIL)?;
+        if bytes.len() > MAX || bytes.pop() != Some(b'\n') || bytes.contains(&b'\n') || bytes.contains(&b'\r') {
+            return Err(FAIL);
+        }
+        let facts = serde_json::from_slice::<Facts>(&bytes).map_err(|_| FAIL)?;
+        if facts.version != VERSION || facts.request_id != self.request_id {
+            return Err(FAIL);
+        }
+        Ok(facts.context_facts)
     }
 
     #[cfg(target_os = "linux")]
@@ -820,6 +850,10 @@ fn observed_read(
             tool: InstalledTool::Work, arguments, ..
         } if arguments.get("action").and_then(Value::as_str) == Some("plan") =>
             ("tools/call", "relai_work:plan"),
+        InstalledRequest::Call {
+            tool: InstalledTool::Work, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("context") =>
+            ("tools/call", "relai_work:context"),
         InstalledRequest::Resource { .. } => ("resources/read", "relai_read:default"),
         InstalledRequest::Call {
             tool: InstalledTool::Search,
@@ -962,7 +996,15 @@ fn serve_frame(
     } if arguments.get("action").and_then(Value::as_str) == Some("tidy_plan"));
     let snapshot = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Snapshot, ..
-    });
+    }) || matches!(&frame.request, InstalledRequest::Call {
+        tool: InstalledTool::Work, arguments, ..
+    } if arguments.get("action").and_then(Value::as_str) == Some("context")
+        && arguments.get("workspace").and_then(Value::as_str).is_some_and(|alias| !alias.is_empty())
+        && matches!(arguments.get("bootstrap").and_then(Value::as_str), Some("compact" | "full")));
+    #[cfg(target_os = "linux")]
+    let work_context = matches!(&frame.request, InstalledRequest::Call {
+        tool: InstalledTool::Work, arguments, ..
+    } if arguments.get("action").and_then(Value::as_str) == Some("context"));
     let search = matches!(&frame.request,
         InstalledRequest::Call { tool: InstalledTool::Search, arguments, .. }
             if is_text_action(arguments));
@@ -1067,6 +1109,8 @@ fn serve_frame(
         #[cfg(target_os = "linux")]
         computer_status,
         #[cfg(target_os = "linux")]
+        work_context,
+        #[cfg(target_os = "linux")]
         inspect_readiness,
         #[cfg(target_os = "linux")]
         http_probe,
@@ -1125,13 +1169,13 @@ mod tests {
     }
 
     #[test]
-    fn bootstrap_is_a_private_snapshot_projection_not_an_observed_public_dispatch() {
+    fn obsolete_private_snapshot_bootstrap_is_rejected_even_without_tracing() {
         let mut input = request();
         input["request"]["snapshotBootstrap"] = json!(true);
         assert!(Frame::parse(&input).is_none());
         input["request"]["tool"] = json!("relai_snapshot");
         input["request"]["arguments"] = json!({"workspace":"p","includeFiles":true});
-        assert!(Frame::parse(&input).is_some());
+        assert!(Frame::parse(&input).is_none());
         input["traceDispatch"] = json!(true);
         assert!(Frame::parse(&input).is_none());
     }

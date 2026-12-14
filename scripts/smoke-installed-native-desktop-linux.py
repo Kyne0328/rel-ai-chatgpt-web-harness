@@ -266,7 +266,7 @@ def withheld_deb_owner(node_pid, owner):
 
 
 def require_withheld_reply(reply, kind):
-    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "tidy-plan", "process-list", "process-read", "history", "diagnostics", "goal-status", "goal-pause", "result", "checks", "status", "http", "plan", "inspect", "computer-status"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "tidy-plan", "process-list", "process-read", "history", "diagnostics", "goal-status", "goal-pause", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "context"), "Unknown withheld proof shape.")
     if kind == "resource":
         require("result" not in reply and reply.get("error", {}).get("message") == NATIVE_UNAVAILABLE,
                 "Withheld artifact redemption did not fail at the canonical owner.")
@@ -334,6 +334,10 @@ def require_withheld_reply(reply, kind):
         require(not any(key in value for key in ("goalActive", "modeAcknowledgement", "chatLink", "historyRevision"))
                 and "Observe the stopped installed" not in json.dumps(reply),
                 "Withheld Goal Status disclosed a saved goal.")
+    if kind == "context":
+        require(not any(key in value for key in ("bootstrap", "activeRelatedWork", "objective", "title", "intent",
+                                                  "workspaceBinding", "recoveredTask", "manifestContents"))
+                and "Installed Read route fixture" not in json.dumps(reply), "Withheld Work Context disclosed data.")
     if kind == "plan":
         require(not any(key in value for key in ("task", "plan", "completionKnown"))
                 and "Withheld replacement" not in json.dumps(reply),
@@ -449,6 +453,7 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_PLAN_DISPATCH=": ("relai_work:plan", 2),
     b"RELAI_DEB_COMPUTER_STATUS_DISPATCH=": ("relai_computer:status", 2),
     b"RELAI_DEB_INSPECT_DIAGNOSTICS_DISPATCH=": ("relai_inspect:diagnostics", 1),
+    b"RELAI_DEB_CONTEXT_DISPATCH=": ("relai_work:context", 1),
 }
 # Register every additional successful request at its fixed position. A
 # missing action, extra dispatch or reused process must fail the entire proof.
@@ -498,6 +503,7 @@ ADDITIONAL_ACTION_PROBES = {
     191: "relai_work:goal_pause",
     200: "relai_computer:status",
     201: "relai_computer:status",
+    210: "relai_work:context",
 }
 READ_TRACE = re.compile(
     rb"([1-9][0-9]{0,9}) (tools/call|resources/read) "
@@ -560,6 +566,7 @@ def verify_read_dispatches(observations, frames, *, withheld):
                 or (number in (200, 201) and binding == "relai_computer:status")
                 or (number == 180 and binding == "relai_inspect:diagnostics")
                 or (number in (190, 191) and binding == "relai_work:goal_pause")
+                or (number == 210 and binding == "relai_work:context")
                 for number, binding in actions.items()), "Invalid installed action probe assignments.")
     # The two real issuances precede rollback/owner-loss and immutable Replay.
     # Public Status supplies #100's producer, checks owner loss and its
@@ -1644,6 +1651,8 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
     denied_computer = tool("relai_computer", {"action": "status", "work_id": work})
     call(208, "tools/call", denied_computer, admitted=False)
     call(188, "tools/call", denied_inspect, admitted=False)
+    denied_context = tool("relai_work", {"action": "context", "work_id": work, "bootstrap": "full"})
+    call(218, "tools/call", denied_context, admitted=False)
     # Both the replacement and identical retry run on the same original Work.
     # Its already scheduled Status pair checks durable state across owner loss.
     plan_step = {"id": "read", "title": "Read the exact fixture", "status": "in_progress",
@@ -1692,6 +1701,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
             call(159, "tools/call", tool("relai_validate", probe_args), refusal="http")
             call(209, "tools/call", denied_computer, refusal="computer-status")
             call(189, "tools/call", denied_inspect, refusal="inspect")
+            call(219, "tools/call", denied_context, refusal="context")
             call(109, "tools/call", result_args, refusal="result")
             call(119, "tools/call", projectless_goal[0], refusal="goal-status")
             require(digest(search_file) == search_sha, "Withheld canonical owner changed the Search fixture.")
@@ -1919,6 +1929,21 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
                 "Computer status lost the configured disabled metadata or session boundary.")
     if WITHHELD_OBSERVER_ORIGIN is not None:
         print("RELAI_INSTALLED_DEB_COMPUTER_STATUS_OWNER_LOSS=same-app authenticated denied restored", flush=True)
+    # This is the original Work with the committed replacement. Its implicit
+    # alias and recovered plan must survive owner loss. Snapshot runs inside
+    # the same child and cannot satisfy this independent Context join.
+    context = call(210, "tools/call", {"name": "relai_work", "arguments": {
+        "action": "context", "work_id": work, "bootstrap": "compact",
+    }}, canonical=True)["structuredContent"]
+    bootstrap = context.get("bootstrap", {})
+    require(context.get("ok") is True and context.get("work_id") == work and context.get("workspace") == PROJECT_ALIAS
+            and context.get("identity") == "work_session" and context.get("title") == "Installed Read route fixture"
+            and context.get("workspaceBinding") == {"alias": PROJECT_ALIAS} and bootstrap.get("mode") == "compact"
+            and bootstrap.get("recoveredTask", {}).get("plan") == expected_plan
+            and not any(key in bootstrap for key in ("manifestContents", "root", "files", "snapshotProgress", "skills")),
+            "Installed Work Context lost its Work binding, retained plan, or compact projection.")
+    if WITHHELD_OBSERVER_ORIGIN is not None:
+        print("RELAI_INSTALLED_DEB_CONTEXT_OWNER_LOSS=same-app authenticated denied restored", flush=True)
     return observations
 
 

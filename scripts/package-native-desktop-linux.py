@@ -477,6 +477,25 @@ def verify_released_work_plan_payload(resources):
             "The extracted Work Plan package retained a superseded owner.")
 
 
+WORK_CONTEXT_MODULE = "src/mcp/installedWorkContextOwnership.js"
+WORK_CONTEXT_RETIRED = "src/tools/legacyWorkContext.js"
+DEB_WORK_CONTEXT = (b"export const INSTALLED_WORK_CONTEXT_OWNER = 'linux-x64-deb-rust';\n"
+              b"export async function taskContextHandler(config, args, context) {\n"
+              b"  const { invokeInstalledWorkContext } = await import('./installedRustActions.ts');\n"
+              b"  return invokeInstalledWorkContext(config, args, context);\n}\n")
+
+
+def work_context_release_modules():
+    return {WORK_CONTEXT_MODULE: DEB_WORK_CONTEXT, WORK_CONTEXT_RETIRED: None}
+
+
+def verify_released_work_context_payload(resources):
+    marker = resources / WORK_CONTEXT_MODULE
+    require(marker.is_file() and not marker.is_symlink() and marker.read_bytes() == DEB_WORK_CONTEXT
+            and not os.path.lexists(resources / WORK_CONTEXT_RETIRED),
+            "The extracted Work Context package retained a superseded owner.")
+
+
 HISTORY_MODULE = "src/mcp/installedWorkHistoryOwnership.js"
 HISTORY_RETIRED = ("src/tools/history.ts", "src/tools/legacyHistoryProjection.js")
 DEB_HISTORY = (b"export const INSTALLED_WORK_HISTORY_OWNER = 'linux-x64-deb-rust';\n"
@@ -691,6 +710,8 @@ def stage_service_resources(directory, resource_root, *, package_role,
                                      work_status_release_modules())
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
                                      work_plan_release_modules())
+        apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
+                                     work_context_release_modules())
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
                                      selected_search_modules())
     run("node", RESOURCE_VERIFY_SCRIPT, "--root", directory,
@@ -954,6 +975,7 @@ def _build_package(args, version, sources, *, epoch, contract):
             verify_released_result_payload(extracted / contract["resource_root"])
             verify_released_work_status_payload(extracted / contract["resource_root"])
             verify_released_work_plan_payload(extracted / contract["resource_root"])
+            verify_released_work_context_payload(extracted / contract["resource_root"])
             verify_released_search_payload(extracted / contract["resource_root"])
             verify_released_replay_payload(extracted / contract["resource_root"])
         os.link(candidate, args.output)  # atomic and never replaces an existing artifact

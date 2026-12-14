@@ -320,6 +320,87 @@ export async function readInstalledWorkStatus(call, work_id, peer, transport, st
   return result;
 }
 
+// Exercise the ordinary Work lifecycle on both installed transports. Start
+// projectless, then let the real writer bind and settle a single progress
+// patch. Each mode is one public Context and never a public Snapshot.
+export async function assertInstalledWorkContext({
+  artifact, project, request, deny, owners, frames, transport, correlations, workspace
+}) {
+  const params = args => ({name:'relai_work', arguments:args});
+  const call = async (id,args) => {
+    const reply = await request(id,params(args));
+    assert.equal(reply.error,undefined);
+    assert.equal(reply.result?.isError,false,reply.result?.structuredContent?.errorCode);
+    assert.equal(reply.result?.structuredContent?.ok,true);
+    return reply.result.structuredContent;
+  };
+  const step = {id:'observe',title:'Inspect project guidance',status:'pending'};
+  const title = 'Installed Context fixture', summary = 'Retain the scoped handoff.';
+  const began = await call(947,{action:'begin',mode:'normal',title,objective:'Inspect scoped context.',
+    contextSummary:summary,steps:[step]});
+  const {work_id} = began;
+  assert.match(work_id,/^[a-f0-9-]{36}$/);
+  assert.equal(began.workspace,undefined);
+  const dispatches = [];
+  const observe = async (id,args) => {
+    const start = frames.length, before = owners.length;
+    const body = await call(id,{action:'context',work_id,...args});
+    assert.deepEqual([body.work_id,body.identity,body.title,body.status],[work_id,'work_session',title,'planning']);
+    dispatches.push(...await waitForInstalledStage2Dispatch(frames,start,{
+      transport,routedBinding:'relai_work:context',label:'Work Context '+id,correlations
+    }));
+    assert.deepEqual(owners.slice(before),['canonical']);
+    for (const key of ['contextFacts','contextRequest','snapshotProgress','owner','epoch','principalFingerprint'])
+      assert(!Object.hasOwn(body,key));
+    return body;
+  };
+  const projectless = await observe(943,{bootstrap:'full'});
+  assert.equal(projectless.workspace,undefined);
+  assert.equal(projectless.bootstrap,undefined);
+  const target = params({action:'context',work_id,workspace,bootstrap:'full'});
+  const before = [owners.length,frames.length];
+  await deny(target);
+  assert.deepEqual([owners.length,frames.length],before);
+  const nested = fs.mkdtempSync(path.join(project,'context-scope-'));
+  const instructionPath = path.basename(nested);
+  try {
+    const file = path.join(nested,'AGENTS.md'), text = 'Scoped Context fixture guidance.';
+    fs.writeFileSync(file,text,{mode:0o600,flag:'wx'});
+    const compact = await observe(944,{workspace,instructionPath,bootstrap:'compact'});
+    assert.deepEqual(compact.workspaceBinding,{alias:workspace});
+    assert.equal(compact.bootstrap.mode,'compact');
+    assert(compact.bootstrap.projectInstructions.content.includes(text));
+    for (const key of ['root','manifestContents','files','skills']) assert(!Object.hasOwn(compact.bootstrap,key));
+    const guidance = await observe(945,{instructionPath,bootstrap:'none'});
+    assert.equal(guidance.workspace,workspace);
+    assert.deepEqual(Object.keys(guidance.bootstrap),['projectInstructions']);
+    assert(guidance.bootstrap.projectInstructions.content.includes(text));
+    const full = await observe(946,{instructionPath,bootstrap:'full'});
+    assert.equal(full.workspace,workspace);
+    assert.equal(full.bootstrap.mode,'full');
+    assert.equal(full.bootstrap.hostContextSummary,summary);
+    assert(full.bootstrap.files.includes(instructionPath+'/AGENTS.md'));
+    assert(full.bootstrap.projectInstructions.content.includes(text));
+    assert(!Object.hasOwn(full.bootstrap,'root'));
+    assert.deepEqual(full.bootstrap.recoveredTask.plan,{revision:1,steps:[step]});
+    assert.equal(fs.readFileSync(file,'utf8'),text);
+  } finally { fs.rmSync(nested,{recursive:true,force:true}); }
+  const receipt = {exactArchive:true,serviceSha256:artifact.serviceSha256,releaseArtifactSha256:artifact.archiveSha256,
+    canonicalProcess:true,projectless:true,firstBind:true,planPreserved:true,compact:true,guidanceOnly:true,
+    full:true,foreignDenied:true,dispatches};
+  return {receipt,async withheld() {
+    assert(!fs.existsSync(artifact.binaryPath));
+    const prior = [owners.length,frames.length];
+    const denied = await request(950,target);
+    assert.equal(denied.result?.isError,true);
+    const data = denied.result.structuredContent;
+    assert.equal(data.errorCode,'NATIVE_ACTION_UNAVAILABLE');
+    for (const key of ['title','objective','activeRelatedWork','bootstrap']) assert(!Object.hasOwn(data,key));
+    assert.deepEqual([owners.length,frames.length],prior);
+    receipt.canonicalWithheld = true;
+  }};
+}
+
 // Use a separate Work so an unknown Plan acknowledgement cannot be confused
 // with the concurrently observed or cancelled Exec producer. A durable SQLite
 // read below never writes, installs a fixture row or supplies the child proof.
@@ -550,7 +631,10 @@ export async function assertInstalledWorkResult({
   const plan = await assertInstalledWorkPlan({
     artifact,state,request,deny,owners,frames,transport,correlations,workspace
   });
-  return {receipt,statusReceipt,planReceipt:plan.receipt,async withheld() {
+  const context = await assertInstalledWorkContext({
+    artifact,project,request,deny,owners,frames,transport,correlations,workspace
+  });
+  return {receipt,statusReceipt,planReceipt:plan.receipt,contextReceipt:context.receipt,async withheld() {
     assert(!fs.existsSync(artifact.binaryPath),'Result owner must be withheld in the same installed service');
     const before = [owners.length,frames.length];
     const reply = await request(929,target);
@@ -568,6 +652,7 @@ export async function assertInstalledWorkResult({
     assert.deepEqual([owners.length,frames.length],before);
     statusReceipt.canonicalWithheld = true;
     await plan.withheld();
+    await context.withheld();
   }};
 }
 

@@ -604,6 +604,17 @@ try {
       assert.equal(frame.transport,transport === receipt ? 'stdio' : 'streamable-http');
       assert.equal(frame.usedLegacyFallback,false);
     }
+    const context = transport.workContext;
+    assert.equal(context.serviceSha256,canonicalSha);
+    assert.equal(context.releaseArtifactSha256,archiveSha);
+    for (const key of ['canonicalProcess','exactArchive','projectless','firstBind','planPreserved',
+      'compact','guidanceOnly','full','canonicalWithheld','foreignDenied']) assert.equal(context[key],true,key);
+    assert.equal(context.dispatches.length,4);
+    for (const frame of context.dispatches) {
+      assert.equal(frame.routedBinding,'relai_work:context');
+      assert.equal(frame.transport,transport === receipt ? 'stdio' : 'streamable-http');
+      assert.equal(frame.usedLegacyFallback,false);
+    }
     assert.deepEqual(transport.execEvidence?.cancellation,
       {guestAndOwnerReaped:true,terminalWorkSealed:true,writerReleased:true,replayDenied:true});
   }

@@ -4,6 +4,7 @@ import base64
 import copy
 import hashlib
 import io
+import inspect
 import json
 import os
 from pathlib import Path
@@ -901,7 +902,8 @@ await assert.rejects(artifact.readArtifactResource(), refused);
     def seed_history(self):
         for relative in (*PACKAGE["history_release_modules"](), *PACKAGE["goal_status_release_modules"](),
                          *PACKAGE["goal_pause_release_modules"](), *PACKAGE["result_release_modules"](),
-                         *PACKAGE["work_status_release_modules"](), *PACKAGE["work_plan_release_modules"]()):
+                         *PACKAGE["work_status_release_modules"](), *PACKAGE["work_plan_release_modules"](),
+                         *PACKAGE["work_context_release_modules"]()):
             data = (ROOT / relative).read_bytes()
             file = self.stage / relative
             file.parent.mkdir(parents=True, exist_ok=True)
@@ -1056,6 +1058,38 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         with self.assertRaises(SystemExit):
             verify(self.stage)
 
+    def test_work_context_retires_only_its_authenticated_context_owner(self):
+        self.seed_history()
+        apply = PACKAGE["apply_release_action_modules"]
+        verify = PACKAGE["verify_released_work_context_payload"]
+        args = (self.stage, self.resource_root, self.binary, self.owner_receipt, PACKAGE["work_context_release_modules"]())
+        marker = self.stage / PACKAGE["WORK_CONTEXT_MODULE"]
+        target = self.stage / PACKAGE["WORK_CONTEXT_RETIRED"]
+        history = self.stage / PACKAGE["HISTORY_MODULE"]
+        before = (marker.read_bytes(), history.read_bytes(), self.runtime.read_bytes())
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
+        legacy = target.read_bytes()
+        target.write_bytes(b"not the original owner")
+        with self.assertRaises(SystemExit):
+            apply(*args)
+        self.assertEqual(before, (marker.read_bytes(), history.read_bytes(), self.runtime.read_bytes()))
+        target.write_bytes(legacy)
+        apply(*args)
+        verify(self.stage)
+        receipt = {item["path"]: item for item in json.loads(self.runtime.read_bytes())["files"]}
+        self.assertEqual(receipt[PACKAGE["WORK_CONTEXT_MODULE"]]["sha256"], hashlib.sha256(marker.read_bytes()).hexdigest())
+        self.assertNotIn(PACKAGE["WORK_CONTEXT_RETIRED"], receipt)
+        self.assertFalse(os.path.lexists(target))
+        self.assertEqual(history.read_bytes(), before[1])
+        target.write_bytes(legacy)
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
+        target.unlink()
+        marker.write_bytes(before[0])
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
+
     def test_work_history_retires_only_the_selected_action(self):
         self.seed_history()
         apply = PACKAGE["apply_release_action_modules"]
@@ -1127,6 +1161,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         PACKAGE["verify_released_result_payload"](self.stage)
         PACKAGE["verify_released_work_status_payload"](self.stage)
         PACKAGE["verify_released_work_plan_payload"](self.stage)
+        PACKAGE["verify_released_work_context_payload"](self.stage)
 
     def test_cli_rejects_obsolete_candidate_owner_override(self):
         result = subprocess.run([sys.executable, "-B", str(PACKAGER), "--installed-read-owner", "rust",
@@ -1275,6 +1310,8 @@ class DebReadDispatch(unittest.TestCase):
                     label = "DIAGNOSTICS"
                 if actions.get(number) == "relai_work:result":
                     label = "RESULT"
+                if actions.get(number) == "relai_work:context":
+                    label = "CONTEXT"
                 if actions.get(number) == "relai_work:plan":
                     label = "PLAN"
                 if actions.get(number) == "relai_work:status":
@@ -1386,6 +1423,26 @@ class DebReadDispatch(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 SMOKE["require_withheld_reply"]({"result": {**fail, "structuredContent": {
                     **fail["structuredContent"], name: {}}}}, "goal-pause")
+
+    def test_installed_context_cannot_reuse_a_snapshot_or_return_work_when_withheld(self):
+        # Synthetic receipt rows are already sorted. Check the live fixture's
+        # call sites too: a merge can move Context ahead of an older issuer.
+        source = inspect.getsource(SMOKE["prove_selected_deb_read"])
+        sites = {
+            "relai_work:goal_pause": source.index("prove_selected_deb_goal_pause(call,"),
+            "relai_computer:status": source.index("for number, scope in ((200,"),
+            "relai_work:context": source.index("context = call(210,"),
+        }
+        scheduled = [self.actions[n] for n in sorted(self.actions) if self.actions[n] in sites]
+        self.assertEqual(list(dict.fromkeys(scheduled)), sorted(sites, key=sites.get))
+        self.assertEqual([k for k, v in self.actions.items() if v == "relai_work:context"], [210])
+        fail = {"isError": True, "structuredContent": {"ok": False, "errorCode": "NATIVE_ACTION_UNAVAILABLE",
+                                                       "error": SMOKE["NATIVE_UNAVAILABLE"]}}
+        SMOKE["require_withheld_reply"]({"result": fail}, "context")
+        for key in ("title", "bootstrap", "activeRelatedWork", "recoveredTask", "manifestContents"):
+            with self.assertRaises(RuntimeError):
+                SMOKE["require_withheld_reply"]({"result": {**fail, "structuredContent":
+                    {**fail["structuredContent"], key: {}}}}, "context")
 
     def test_installed_plan_requires_replace_and_noop_without_a_withheld_body(self):
         self.assertEqual([k for k, v in self.actions.items() if v == "relai_work:plan"], [170, 171])

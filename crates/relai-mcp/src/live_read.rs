@@ -22,6 +22,7 @@ mod diff;
 mod replay;
 mod settlement;
 mod snapshot;
+mod context;
 mod search;
 mod work_history;
 pub(super) use artifact::PREFIX as ARTIFACT_PREFIX;

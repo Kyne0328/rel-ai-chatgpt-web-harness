@@ -214,9 +214,8 @@ fn run_installed_action(transport: &str) -> Result<(), Box<dyn std::error::Error
                     InstalledRequest::Call {
                         tool: InstalledTool::Snapshot,
                         arguments,
-                        snapshot_bootstrap,
                     } => profile.prepare_installed_snapshot(
-                        arguments, fingerprint, aliases, mode.connector(), snapshot_bootstrap,
+                        arguments, fingerprint, aliases, mode.connector(),
                     ),
                     InstalledRequest::Call {
                         tool: InstalledTool::Search,
@@ -267,6 +266,12 @@ fn run_installed_action(transport: &str) -> Result<(), Box<dyn std::error::Error
                         ..
                     } if arguments.get("action").and_then(serde_json::Value::as_str) == Some("plan") =>
                         profile.prepare_installed_plan(arguments, fingerprint, aliases),
+                    InstalledRequest::Call {
+                        tool: InstalledTool::Work,
+                        arguments,
+                        ..
+                    } if arguments.get("action").and_then(serde_json::Value::as_str) == Some("context") =>
+                        profile.prepare_installed_context(arguments, fingerprint, aliases, mode.connector()),
                     InstalledRequest::Call {
                         tool: InstalledTool::Work,
                         arguments,

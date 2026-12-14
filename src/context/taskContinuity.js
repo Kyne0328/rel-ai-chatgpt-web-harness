@@ -1,5 +1,6 @@
 import { knowledgeSettings } from '../knowledgeStore.js';
-import { readConversationContinuity, readCrossWorkspaceTaskEpisodes } from '../taskHistoryStore.ts';
+import { principalFingerprint } from '../mcp/principal.ts';
+import { readRelevantTaskEpisodes, readConversationContinuity, readCrossWorkspaceTaskEpisodes } from '../taskHistoryStore.ts';
 import { matchingRelevanceTerms, relevanceTerms } from './relevance.js';
 
 const SOURCE_PRIORITY = Object.freeze({
@@ -10,7 +11,21 @@ const SOURCE_PRIORITY = Object.freeze({
 });
 
 function buildTaskContinuity(config, options = {}) {
-  const settings = knowledgeSettings(config);
+  return rankBootstrapGroups(options.query, continuityRows(config,options), knowledgeSettings(config).maxBootstrapBytes);
+}
+
+// Only the ordinary, principal-filtered history producer sees the stored
+// records. Rust receives metrics for these exact bounded rows, not a DB path.
+function observeContextEpisodes(config, workspace, query, excludeTaskId, context) {
+  const scope = { principalFingerprint: principalFingerprint(context.principal),
+    authorizedWorkspaces: context.authorizedWorkspaces || [], excludeTaskId };
+  return {
+    relatedTasks: readRelevantTaskEpisodes(config, workspace, query, {...scope,limit:3}),
+    ...continuityRows(config, {...scope,workspace,query,conversationId:context.conversationId})
+  };
+}
+
+function continuityRows(config, options) {
   const query = String(options.query || '').trim();
   if (!query) return {};
   const workspace = String(options.workspace || '').trim();
@@ -20,10 +35,10 @@ function buildTaskContinuity(config, options = {}) {
     principalFingerprint: String(options.principalFingerprint || ''),
     authorizedWorkspaces: Array.isArray(options.authorizedWorkspaces) ? options.authorizedWorkspaces : []
   };
-  return rankBootstrapGroups(query, {
+  return {
     conversationContinuity: conversationId ? safeList(() => readConversationContinuity(config, conversationId, { ...authority, excludeTaskId, limit: 4 })) : [],
     crossWorkspaceTasks: safeList(() => readCrossWorkspaceTaskEpisodes(config, workspace, query, { ...authority, excludeTaskId, limit: 3 }))
-  }, settings.maxBootstrapBytes);
+  };
 }
 
 function rankBootstrapGroups(query, groups = {}, maxBytes = 4096) {
@@ -75,4 +90,4 @@ function safeList(read) {
   }
 }
 
-export { buildTaskContinuity, rankBootstrapGroups };
+export { buildTaskContinuity, observeContextEpisodes, rankBootstrapGroups };

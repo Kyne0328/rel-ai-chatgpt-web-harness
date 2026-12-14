@@ -119,7 +119,12 @@ export async function checkInstalledSnapshot(options) {
     const context = await call('relai_work',{action:'context',work_id,bootstrap:'full'});
     assert.equal(context.bootstrap.manifestContents['pnpm-lock.yaml'],'fixture\n');
     assert.deepEqual(peer.launches.slice(before),[true]);
-    assert.equal(peer.stage2Frames.length,start,'internal bootstrap cannot count as public dispatch');
+    // Only the outer Work.context owns this dispatch. Nested Snapshot is
+    // private, never another public receipt or canonical child.
+    await waitForInstalledStage2Dispatch(peer.stage2Frames,start,{
+      transport:'stdio', label:'Work context with Snapshot', routedBinding:'relai_work:context',
+      correlations:peer.stage2Correlations
+    });
 
     const skill = (root,folder,name,description) => {
       const dir = path.join(root,'.agents','skills',folder);

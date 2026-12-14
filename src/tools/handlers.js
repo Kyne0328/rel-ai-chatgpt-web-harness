@@ -6,12 +6,12 @@ import { setTimeout as setNodeTimeout } from 'node:timers';
 import { resolveWorkspace } from '../config.js';
 import { legacyPublicDiff } from '../bridge/legacyPublicDiff.js';
 import { readProjectInstructions } from '../projectInstructions.js';
-import { invokeInstalledWorkBootstrap, isInstalledRustBinding } from '../mcp/installedRustActions.ts';
-import { principalFingerprint } from '../mcp/principal.ts';
+import { isInstalledRustBinding } from '../mcp/installedRustActions.ts';
 import { repoSnapshot, relaiReadAsync, workspaceTidyPlan, workspaceTidyRun, relaiVerify, relaiHttpProbe, relaiDiff, relaiRestorePaths, relaiGitCommit, relaiGitPush, relaiGitDraftPr } from '../localRepoBridge.js';
 import { planEdit } from '../executionPlanner.js';
 import { workspaceHistory } from '../mcp/installedWorkHistoryOwnership.js';
 import { relaiStatus } from '../mcp/installedWorkStatusOwnership.js';
+import { taskContextHandler } from '../mcp/installedWorkContextOwnership.js';
 import { taskPlanHandler } from '../mcp/installedWorkPlanOwnership.js';
 import { operationResult } from '../mcp/installedWorkResultOwnership.js';
 import { completeTask } from './completion.js';
@@ -25,7 +25,8 @@ import { workflowPathEvidence } from '../workflow/searchEvidence.js';
 import { relaiCodeInspect } from '../bridge/codeIntelligence.js';
 import { relaiExec } from '../bridge/exec.js';
 import { retryStateDatabaseBusy } from '../stateDatabase.ts';
-import { startTask, taskBootstrapFromSnapshot } from './task.js';
+import { startTask } from './task.js';
+import { compactProjectInstructions } from '../context/repository-context.js';
 import { startManagedProcess, readManagedProcessAsync, writeManagedProcess, stopManagedProcess, listManagedProcessesAsync } from '../processManager.js';
 import { runUiAction } from '../webAutomationManager.js';
 import { runLocalBrowserAction } from '../browser/localBrowserManager.ts';
@@ -35,10 +36,7 @@ import { relaiSemanticSearch } from '../bridge/semanticSearch.js';
 import { repositoryIntelligence } from '../repository/intelligence/service.js';
 import { relaiDiagnosticsRun } from '../bridge/diagnosticsRunner.js';
 import { deliverableTaskOwnedFiles, readTaskIntegrity, releaseTaskChangedFiles, taskCommitOwnership, taskOwnedChangedFiles } from '../taskIntegrity.ts';
-import { readRecentWorkflowEvidence, readRelevantTaskEpisodes } from '../taskHistoryStore.ts';
-import { selectRelevantSkills } from '../skillDiscovery.js';
-import { buildTaskContinuity, rankBootstrapGroups } from '../context/taskContinuity.js';
-import { knowledgeSettings } from '../knowledgeStore.js';
+import { readRecentWorkflowEvidence } from '../taskHistoryStore.ts';
 import { discoverRepositoryTopology, packageForPath } from '../workflow/topology.js';
 import { createReviewCheckpoint, replayReviewCheckpointAsync } from '../reviewCheckpoints.js';
 import { compactSessionSummary } from '../context/session-compactor.js';
@@ -47,7 +45,7 @@ import { getToolActivity, getCurrentTaskAbortSignal, taskError } from '../toolAc
 import { combineAbortSignals } from '../abortSignals.js';
 import { composeTools } from './composition.js';
 import { applyTaskProgressPatch } from './taskProgress.js';
-function resolveOptionalWorkspace(config, args = {}) {
+export function resolveOptionalWorkspace(config, args = {}) {
   const reference = String(args.workspace || '').trim();
   return reference ? resolveWorkspace(config, reference) : null;
 }
@@ -96,11 +94,9 @@ const startTaskHandler = async (config, args = {}, context = {}) => {
   };
 };
 
-function taskProjectInstructions(workspace, args = {}) {
+export function taskProjectInstructions(workspace, args = {}) {
   if (!workspace) return undefined;
-  return taskBootstrapFromSnapshot({
-    projectInstructions: readProjectInstructions(workspace, { targetPath: args.instructionPath })
-  }, 'compact').projectInstructions;
+  return compactProjectInstructions(readProjectInstructions(workspace, { targetPath: args.instructionPath }));
 }
 
 function defaultTaskSteps(args = {}) {
@@ -114,78 +110,11 @@ function defaultTaskSteps(args = {}) {
   }];
 }
 
-const taskContextHandler = async (config, inputArgs = {}, context = {}) => {
-  const args = { ...context?.requestTaskContext?.session, ...inputArgs };
-  const workspace = resolveOptionalWorkspace(config, args);
-  const task = startTask(workspace, args);
-  const taskActivity = getToolActivity();
-  const currentTask = taskActivity.tasks.find(item => String(item.id || item.taskId || '') === task.work_id) || null;
-  const activeRelatedWork = compactActiveRelatedWork(taskActivity, currentTask || {});
-  const taskResult = activeRelatedWork.length ? { ...task, activeRelatedWork } : task;
-  const bootstrapMode = String(args.bootstrap || 'compact').toLowerCase();
-  if (!workspace) return taskResult;
-  if (bootstrapMode === 'none') {
-    scheduleIntelligenceWarmup(workspace, config);
-    const projectInstructions = taskProjectInstructions(workspace, args);
-    return projectInstructions ? { ...taskResult, bootstrap: { projectInstructions } } : taskResult;
-  }
-  const snapshot = isInstalledRustBinding('relai_snapshot')
-    ? await invokeInstalledWorkBootstrap(config, workspace.alias, task.work_id, bootstrapMode === 'full', args.instructionPath, context)
-    : await repoSnapshot(workspace, config, {
-      maxEntries: bootstrapMode === 'full' ? undefined : 64,
-      includeFiles: bootstrapMode === 'full',
-      instructionPath: args.instructionPath
-    }, context);
-  const hostContextSummary = String(args.contextSummary || '').trim().slice(0, 3000);
-  const taskQuery = [task.objective, task.title, hostContextSummary].filter(Boolean).join(' ');
-  const recoveredSession = context?.requestTaskContext?.session;
-  const recoveredTask = recoveredSession && String(recoveredSession.id || recoveredSession.taskId || '') === task.work_id
-    ? compactSessionSummary(recoveredSession)
-    : null;
-  const suggestedSkills = selectRelevantSkills(snapshot.skills, taskQuery, { limit: 3 });
-  const continuityAuthority = { principalFingerprint: principalFingerprint(context.principal), authorizedWorkspaces: context.authorizedWorkspaces || [] };
-  const relatedTasks = readRelevantTaskEpisodes(config, workspace.alias, taskQuery, { ...continuityAuthority, excludeTaskId: task.work_id, limit: 3 });
-  const continuity = buildTaskContinuity(config, {
-    ...continuityAuthority,
-    workspace: workspace.alias,
-    query: taskQuery,
-    excludeTaskId: task.work_id,
-    conversationId: context?.conversationId
-  });
-  const supplemental = rankBootstrapGroups(taskQuery, {
-    suggestedSkills,
-    relatedTasks,
-    ...continuity
-  }, knowledgeSettings(config).maxBootstrapBytes);
-  const baseBootstrap = taskBootstrapFromSnapshot(snapshot, bootstrapMode);
-  let cachedIntelligence = null;
-  const callerSignal = combineAbortSignals(context.signal, getCurrentTaskAbortSignal());
-  const cachedOptions = { signal: callerSignal, optional: true, cachedLookupBudgetMs: 250 };
-  try {
-    cachedIntelligence = bootstrapMode === 'full'
-      ? await repositoryIntelligence.cachedContext(workspace, config, { ...cachedOptions, maxResults: 10 })
-      : await repositoryIntelligence.cachedSummary(workspace, config, cachedOptions);
-  } catch (error) {
-    if (callerSignal?.aborted) throw callerSignal.reason || error;
-    if (process.env.REL_AI_MCP_DEBUG) console.error('[rel-ai-mcp] cached intelligence fallback:', error);
-  }
-  const bootstrap = {
-    ...baseBootstrap,
-    ...supplemental,
-    ...(recoveredTask ? { recoveredTask } : {}),
-    ...(hostContextSummary ? { hostContextSummary } : {}),
-    ...(cachedIntelligence ? { repositoryIntelligence: cachedIntelligence } : {})
-  };
-  const result = { ...taskResult, bootstrap };
-  scheduleIntelligenceWarmup(workspace, config);
-  return result;
-};
-
 export function scheduleInstalledIntelligenceWarmup(config, alias) {
   if (alias && alias !== '@filesystem') scheduleIntelligenceWarmup(resolveWorkspace(config, alias), config);
 }
 
-function scheduleIntelligenceWarmup(workspace, config) {
+export function scheduleIntelligenceWarmup(workspace, config) {
   if (process.env.REL_AI_REDUCED_BACKGROUND_WORK === '1') return;
   const timer = setNodeTimeout(() => {
     void repositoryIntelligence.ensure(workspace, config, { watch: false }).catch(() => {});

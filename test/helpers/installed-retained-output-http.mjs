@@ -362,6 +362,7 @@ export async function checkPackagedHttpSpill(packageRoot, {includeBatch = false,
       receipt.workResult = workResult.receipt;
       receipt.workStatus = workResult.statusReceipt;
       receipt.workPlan = workResult.planReceipt;
+      receipt.workContext = workResult.contextReceipt;
       receipt.execEvidence = {cancellation,canonicalProcess:true,exactArchive:true,canonicalUnavailable:true,
         badBearerDeniedBeforeDispatch:true,serviceSha256:execArtifact.serviceSha256,
         releaseArtifactSha256:execArtifact.archiveSha256,productionDispatches:execDispatches};

@@ -7,7 +7,6 @@ import { findTaskReuseCandidates, readTaskHistory, readTaskHistorySessionRecord 
 import { principalFingerprint } from '../mcp/principal.ts';
 import { isTerminalTaskStatus } from '../taskState.js';
 import { classifyTaskIntent } from '../workflow/intent.js';
-import { buildTaskBootstrap } from '../context/context-builder.js';
 import { OPERATION_IDS as OP } from './operationIds.js';
 
 const TERMINAL_REFERENCE_OPERATIONS = new Set([OP.PROCESS_LIST, OP.PROCESS_READ, OP.PROCESS_STOP, OP.WORK_STATUS, OP.WORK_RESULT, OP.GOAL_STATUS, OP.GOAL_STOP, OP.GOAL_PAUSE]);
@@ -132,10 +131,6 @@ function startTask(workspace, args = {}) {
       ? `Use work_id "${context.taskId}" for this goal and keep its durable plan updated for multi-step tracking as the work advances.`
       : `Use work_id "${context.taskId}" for this goal. No project is bound yet; keep the durable plan updated and name an authorized workspace on the first project operation if one becomes necessary.`
   };
-}
-
-function taskBootstrapFromSnapshot(snapshot, mode = 'compact') {
-  return buildTaskBootstrap(snapshot, mode);
 }
 
 async function assertKnownTask(config, taskId, workspace, toolName, principal, args = {}, options = {}) {
@@ -341,4 +336,4 @@ function withTaskIdentity(value, taskId) {
   return { ok: true, value, work_id: identity };
 }
 
-export { startTask, taskBootstrapFromSnapshot, assertKnownTask, assertTaskWorkspaceOwnership, findReusableTask, taskAttributionHint, isTerminalTaskReference, taskAuditContext, withTaskIdentity, matchesDrainedExecCancellation };
+export { startTask, assertKnownTask, assertTaskWorkspaceOwnership, findReusableTask, taskAttributionHint, isTerminalTaskReference, taskAuditContext, withTaskIdentity, matchesDrainedExecCancellation };

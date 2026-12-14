@@ -331,7 +331,7 @@ fn configured_snapshot_omits_private_files() {
     ).unwrap();
     let prepare = |args: Value, connector| {
         open_live_profile(&location).unwrap().prepare_installed_snapshot(
-            args.as_object().unwrap().clone(), OWNER, ["fixture".to_owned()].into(), connector, false,
+            args.as_object().unwrap().clone(), OWNER, ["fixture".to_owned()].into(), connector,
         )
     };
     for injected in [
@@ -343,17 +343,47 @@ fn configured_snapshot_omits_private_files() {
         args.as_object_mut().unwrap().extend(injected.as_object().unwrap().clone());
         assert!(prepare(args,true).is_err());
     }
-    let bootstrap = |args: Value| open_live_profile(&location).unwrap().prepare_installed_snapshot(
-        args.as_object().unwrap().clone(), OWNER, ["fixture".to_owned()].into(), true, true,
+    struct ContextFacts { started: bool }
+    impl relai_mcp::installed_action_protocol::EffectChannel for ContextFacts {
+        fn started(&mut self) -> Result<(), &'static str> {
+            assert!(!self.started);
+            self.started = true;
+            Ok(())
+        }
+        fn work_context(&mut self, request: Value) -> Result<Value, &'static str> {
+            assert!(self.started);
+            assert_eq!(request["workId"], WORK);
+            let mut facts = json!({"workId":WORK,"workspace":request["workspace"],"epoch":"0",
+                "owner":OWNER,"intent":"auto","title":false,"objective":false,"activeRelatedWork":false});
+            if request["workspace"] != "" && request["bootstrap"] != "none" {
+                facts["supplemental"] = json!({"summary":false,"cached":false,"budget":4096,"terms":[],
+                    "related":[],"cross":[],"conversation":[]});
+            }
+            Ok(facts)
+        }
+    }
+    let context = |args: Value| open_live_profile(&location).unwrap().prepare_installed_context(
+        args.as_object().unwrap().clone(), OWNER, ["fixture".to_owned()].into(), true,
     );
-    assert!(bootstrap(json!({"workspace":"fixture","includeFiles":true,"work_id":WORK})).is_err());
-    let InstalledAction::Ready(nested) = bootstrap(json!({
-        "workspace":"fixture","includeFiles":false,"maxEntries":64,"instructionPath":"ordinary.txt"
-    })).unwrap() else { panic!("Work.context already owns its Work state") };
-    let raw_bootstrap = (nested.execute)("208cb257-3619-40ef-8a33-506ffd421748", &mut || Ok(())).unwrap();
-    assert_eq!(raw_bootstrap["workspace"], "fixture");
-    assert_eq!(raw_bootstrap["root"], json!(root));
-    assert!(raw_bootstrap.get("manifestContents").is_some());
+    for (alias, mode) in [("fixture","compact"), ("fixture","full"), ("fixture","none"), ("","full")] {
+        let mut input = json!({"workspace":alias,"action":"context","work_id":WORK,"owner":OWNER,
+            "epoch":"0","bootstrap":mode,"instructionPath":"ordinary.txt"});
+        let InstalledAction::Ready(nested) = context(input.clone()).unwrap() else {
+            panic!("Work.context already owns its Work state")
+        };
+        let mut source = ContextFacts {started:false};
+        let body = (nested.execute)("208cb257-3619-40ef-8a33-506ffd421748", &mut source).unwrap();
+        assert!(source.started);
+        assert_eq!(body["work_id"], WORK);
+        assert!(body["bootstrap"].get("root").is_none());
+        if alias.is_empty() || mode == "none" { assert!(body.get("bootstrap").is_none()); }
+        else {
+            assert_eq!(body["bootstrap"]["mode"],mode);
+            assert_eq!(body["bootstrap"].get("manifestContents").is_some(),mode=="full");
+        }
+        input["includeFiles"] = json!(true);
+        assert!(context(input).is_err());
+    }
     assert!(!state.join("durable-state.sqlite").exists());
     assert!(prepare(json!({"workspace":"fixture","paths":["ordinary.txt"]}), false).is_err());
     assert!(prepare(json!({"workspace":"fixture","root":root}), false).is_err());
@@ -1246,7 +1276,7 @@ fn canonical_read_owns_configured_paths_and_scoped_spills_without_fallback() {
             let InstalledAction::Ready(op) = open_live_profile(&location).unwrap()
                 .prepare_installed_snapshot(
                     json!({"work_id":WORK,"includeFiles":true}).as_object().unwrap().clone(),
-                    OWNER, scope.clone(), false, false,
+                    OWNER, scope.clone(), false,
                 ).unwrap() else { panic!("bound Snapshot unexpectedly needs settlement") };
             op
         };

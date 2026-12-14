@@ -15,7 +15,7 @@ use std::collections::BTreeSet;
 const STALE: &str = "TASK_HISTORY_UNAVAILABLE";
 const NOT_READY: &str = "SNAPSHOT_UNAVAILABLE";
 
-fn validate(args: &Map<String, Value>, alias: &str, _: bool) -> Result<(), &'static str> {
+pub(super) fn validate(args: &Map<String, Value>, alias: &str, _: bool) -> Result<(), &'static str> {
     if args.contains_key("root") {
         return Err("DIRECT_FILESYSTEM_SCOPE_CONFLICT");
     }
@@ -31,28 +31,8 @@ impl LiveReadProfile {
         fingerprint: &str,
         aliases: BTreeSet<String>,
         connector: bool,
-        bootstrap: bool,
     ) -> Result<InstalledAction, &'static str> {
-        // Work.context has already entered its authorized workspace turn.
-        // Its internal observation cannot start, bind, or settle another Work.
-        if bootstrap {
-            let full = args.get("includeFiles").and_then(Value::as_bool);
-            if !args.get("workspace").is_some_and(Value::is_string)
-                || args.keys().any(|key| {
-                    !matches!(
-                        key.as_str(),
-                        "workspace" | "includeFiles" | "instructionPath" | "maxEntries"
-                    )
-                })
-                || !matches!(
-                    (full, args.get("maxEntries")),
-                    (Some(true), None) | (Some(false), Some(Value::Number(_)))
-                )
-                || (full == Some(false) && args["maxEntries"].as_u64() != Some(64))
-            {
-                return Err("INVALID_TOOL_ARGUMENTS");
-            }
-        } else if args.contains_key("instructionPath")
+        if args.contains_key("instructionPath")
             || args.contains_key("journalLimit")
             || args.get("maxEntries").is_some_and(|value| {
                 !value
@@ -74,7 +54,7 @@ impl LiveReadProfile {
         )?;
         match prepared {
             ReadPreparation::Ready(effect) => Ok(InstalledAction::Ready(
-                self.snapshot_ready(aliases, effect, args, bootstrap),
+                self.snapshot_ready(aliases, effect, args),
             )),
             ReadPreparation::NeedsSettlement(pending) => Ok(InstalledAction::WorkScope {
                 intent: pending.work_intent().clone(),
@@ -82,7 +62,7 @@ impl LiveReadProfile {
                     let ack = serde_json::from_value::<WorkSettlementAck>(receipt)
                         .map_err(|_| "NATIVE_WORK_SETTLEMENT_UNAVAILABLE")?;
                     let effect = self.prepare_settled_read(pending, ack, &aliases)?;
-                    Ok(self.snapshot_ready(aliases, effect, args, bootstrap))
+                    Ok(self.snapshot_ready(aliases, effect, args))
                 }),
             }),
         }
@@ -93,7 +73,6 @@ impl LiveReadProfile {
         aliases: BTreeSet<String>,
         effect: PreparedReadEffect,
         args: Map<String, Value>,
-        bootstrap: bool,
     ) -> InstalledPreparedAction {
         let scope = InstalledPreparedScope {
             workspace_alias: effect.workspace().to_owned(),
@@ -125,7 +104,7 @@ impl LiveReadProfile {
                             active,
                             request_id,
                             started.snapshot_progress(),
-                            bootstrap,
+                            false,
                         );
                         let still_active = effect.verify(actor, config, true)?;
                         if leased_work_stamp(actor, &effect, request_id)? != before || (active && !still_active)
@@ -144,7 +123,7 @@ impl LiveReadProfile {
         }
     }
 
-    fn observe_snapshot(
+    pub(super) fn observe_snapshot(
         &self,
         effect: &PreparedReadEffect,
         args: &Map<String, Value>,

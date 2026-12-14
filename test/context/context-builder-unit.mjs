@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 
-import { buildTaskBootstrap, contextDiagnostics } from '../../src/context/context-builder.js';
+import { buildTaskBootstrap } from '../../src/tools/legacyWorkContext.js';
+import { contextDiagnostics } from '../../src/context/context-builder.js';
 
 const snapshot = {
   manifests: ['package.json'],

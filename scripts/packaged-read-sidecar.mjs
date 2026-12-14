@@ -644,6 +644,15 @@ function stagePackagedGoalPauseOwnership(options) {
     retired:GOAL_PAUSE_RETIRED, unselected:GOAL_PAUSE_UNSELECTED, selected:GOAL_PAUSE_SELECTED, hook:'invokeInstalledGoalPause' });
 }
 
+const WORK_CONTEXT_MODULE = 'src/mcp/installedWorkContextOwnership.js';
+const WORK_CONTEXT_RETIRED = 'src/tools/legacyWorkContext.js';
+const WORK_CONTEXT_UNSELECTED = "export const INSTALLED_WORK_CONTEXT_OWNER = 'unselected';\n"
+  + "export { taskContextHandler } from '../tools/legacyWorkContext.js';\n";
+const WORK_CONTEXT_SELECTED = "export const INSTALLED_WORK_CONTEXT_OWNER = 'linux-x64-npm-rust';\n"
+  + "export async function taskContextHandler(config, args, context) {\n"
+  + "  const { invokeInstalledWorkContext } = await import('./installedRustActions.runtime.js');\n"
+  + "  return invokeInstalledWorkContext(config, args, context);\n}\n";
+
 function stagePackagedResultOwnership(options) {
   return stagePackagedObservationOwnership(options, { name:'Work Result', modulePath:RESULT_MODULE,
     retired:RESULT_RETIRED, unselected:RESULT_UNSELECTED, selected:RESULT_SELECTED, hook:'invokeInstalledWorkResult' });
@@ -657,6 +666,11 @@ function stagePackagedWorkStatusOwnership(options) {
 function stagePackagedWorkPlanOwnership(options) {
   return stagePackagedObservationOwnership(options, { name:'Work Plan', modulePath:WORK_PLAN_MODULE,
     retired:WORK_PLAN_RETIRED, unselected:WORK_PLAN_UNSELECTED, selected:WORK_PLAN_SELECTED, hook:'invokeInstalledWorkPlan' });
+}
+
+function stagePackagedWorkContextOwnership(options) {
+  return stagePackagedObservationOwnership(options, { name:'Work Context', modulePath:WORK_CONTEXT_MODULE,
+    retired:WORK_CONTEXT_RETIRED, unselected:WORK_CONTEXT_UNSELECTED, selected:WORK_CONTEXT_SELECTED, hook:'invokeInstalledWorkContext' });
 }
 
 function stagePackagedObservationOwnership({ stagingRoot, nativeAction },
@@ -760,6 +774,9 @@ function stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin, i
     stagingRoot:realStage, nativeAction:receipts.nativeAction
   });
   receipts.installedWorkPlanOwnership = stagePackagedWorkPlanOwnership({
+    stagingRoot:realStage, nativeAction:receipts.nativeAction
+  });
+  receipts.installedWorkContextOwnership = stagePackagedWorkContextOwnership({
     stagingRoot:realStage, nativeAction:receipts.nativeAction
   });
   receipts.installedWorkHistoryOwnership = stagePackagedHistoryOwnership({
@@ -908,6 +925,16 @@ function verifyPackedReadSidecar(artifact, expected) {
       label:'installed Work Plan ownership declaration'});
     removedPayloads.push('package/' + WORK_PLAN_RETIRED);
   }
+  const workContextPath = 'package/' + WORK_CONTEXT_MODULE;
+  const workContext = expected?.installedWorkContextOwnership;
+  if (workContext) {
+    const bytes = Buffer.from(WORK_CONTEXT_SELECTED);
+    requireFact(workContext.selected === true && workContext.modulePath === WORK_CONTEXT_MODULE &&
+      workContext.size === bytes.length && workContext.sha256 === sha256(bytes), 'invalid Work Context declaration receipt');
+    required.set(workContextPath, {mode:0,size:bytes.length,sha256:sha256(bytes),cap:4096,
+      label:'installed Work Context ownership declaration'});
+    removedPayloads.push('package/' + WORK_CONTEXT_RETIRED);
+  }
   const historyPath = 'package/' + HISTORY_MODULE;
   const history = expected?.installedWorkHistoryOwnership;
   if (history) {
@@ -991,7 +1018,7 @@ function verifyPackedReadSidecar(artifact, expected) {
     file: artifact,
     sync: true,
     strict: true,
-    filter: name => name === workPlanPath || name === workStatusPath || name === resultPath || name === replayPath || name === processReadPath || name === processListPath || name === historyPath || name === goalStatusPath || name === goalPausePath || name === snapshotPath || name === declarationPath || required.has(name) || removedSources.has(name) || removedPayload(name)
+    filter: name => name === workContextPath || name === workPlanPath || name === workStatusPath || name === resultPath || name === replayPath || name === processReadPath || name === processListPath || name === historyPath || name === goalStatusPath || name === goalPausePath || name === snapshotPath || name === declarationPath || required.has(name) || removedSources.has(name) || removedPayload(name)
       || name === directory || name.startsWith(`${directory}/`),
     onReadEntry(entry) {
       const name = entry.path;
@@ -1037,6 +1064,11 @@ function verifyPackedReadSidecar(artifact, expected) {
         const bytes = Buffer.from(WORK_PLAN_UNSELECTED);
         required.set(name, {mode:0,sha256:sha256(bytes),size:bytes.length,
           cap:4096, label:'unselected Work Plan ownership declaration'});
+      }
+      if (name === workContextPath && !workContext) {
+        const bytes = Buffer.from(WORK_CONTEXT_UNSELECTED);
+        required.set(name, {mode:0,sha256:sha256(bytes),size:bytes.length,
+          cap:4096, label:'unselected Work Context ownership declaration'});
       }
       if (name === historyPath && !history) {
         // Ordinary non-native archives may carry the original compiled alias.
@@ -1102,5 +1134,6 @@ export { SELECTED_PROCESS_LIST_EFFECT, stagePackagedProcessListOwnership,
   stagePackagedResultOwnership,
   stagePackagedWorkStatusOwnership,
   stagePackagedWorkPlanOwnership,
+  stagePackagedWorkContextOwnership,
   SELECTED_SEARCH_REMOVED_BRIDGES, selectedSearchOwnership, stagePackagedSearchOwnership,
   SELECTED_READ_EFFECTS, stagePackagedReadSidecar, stagePackagedReadOwnership, verifyPackedReadSidecar };

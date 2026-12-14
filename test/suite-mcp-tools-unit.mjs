@@ -439,8 +439,8 @@ async function case_connector_result_contract_unit() {
     const __m4 = await import("../src/tools/schema.js");
     const { getPublicToolSchemas } = __m4;
   
-    const __m5 = await import("../src/tools/task.js");
-    const { taskBootstrapFromSnapshot } = __m5;
+    const __m5 = await import("../src/tools/legacyWorkContext.js");
+    const { buildTaskBootstrap: taskBootstrapFromSnapshot } = __m5;
   
   const compactBootstrap = taskBootstrapFromSnapshot({
     manifests: ['package.json'], discoveredCommands: { test: 'npm test' }, projectInstructions: { summary: 'Use project rules.' },

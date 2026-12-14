@@ -15,11 +15,11 @@ if (process.platform !== 'linux' || process.arch !== 'x64') {
   process.exit(0);
 }
 const { hasInstalledGoalPause, invokeInstalledGoalPause, hasInstalledGoalStatus, hasInstalledWorkHistory, invokeInstalledGoalStatus,
-  invokeInstalledRustAction, invokeInstalledWorkHistory, invokeInstalledWorkResult, invokeInstalledWorkStatus, invokeInstalledWorkPlan } = await import('../src/mcp/installedRustActions.ts');
+  invokeInstalledRustAction, invokeInstalledWorkHistory, invokeInstalledWorkResult, invokeInstalledWorkStatus, invokeInstalledWorkPlan, invokeInstalledWorkContext } = await import('../src/mcp/installedRustActions.ts');
 const { create: createTar } = await import('tar');
 const { compilePackagedRuntimeTypeScript } = await import('../scripts/packaged-runtime-ts.mjs');
 const { stagePackagedComputerStatusOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
-  stagePackagedGoalPauseOwnership, stagePackagedGoalStatusOwnership, stagePackagedHistoryOwnership, stagePackagedResultOwnership, stagePackagedWorkStatusOwnership, stagePackagedWorkPlanOwnership, stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
+  stagePackagedGoalPauseOwnership, stagePackagedGoalStatusOwnership, stagePackagedHistoryOwnership, stagePackagedResultOwnership, stagePackagedWorkStatusOwnership, stagePackagedWorkPlanOwnership, stagePackagedWorkContextOwnership, stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-read-owner-unit-'));
@@ -933,6 +933,39 @@ try {
   archivedFiles.pop();
   archivedFiles.pop();
   fs.unlinkSync(workPlanLegacyFile);
+
+  const workContextMarker = 'src/mcp/installedWorkContextOwnership.js';
+  const workContextLegacy = 'src/tools/legacyWorkContext.js';
+  const workContextLegacyFile = path.join(stage,workContextLegacy);
+  const contextLegacyBytes = fs.readFileSync(workContextLegacyFile);
+  const workContextInputs = {stagingRoot:stage,nativeAction:receipts.nativeAction};
+  await assert.rejects(invokeInstalledWorkContext({}, {}, {}),
+    {code:'NATIVE_ACTION_OWNER_UNAVAILABLE',retryable:false});
+  fs.writeFileSync(workContextLegacyFile,'tampered');
+  assert.throws(() => stagePackagedWorkContextOwnership(workContextInputs), /does not match its owner/);
+  fs.writeFileSync(workContextLegacyFile,contextLegacyBytes);
+  const workContextDeclaration = stagePackagedWorkContextOwnership(workContextInputs);
+  assert.equal(workContextDeclaration.selected,true);
+  assert.equal(workContextDeclaration.modulePath,workContextMarker);
+  assert(!fs.existsSync(workContextLegacyFile));
+  probe(`import assert from 'node:assert/strict';
+    const {taskContextHandler} = await import('./src/mcp/installedWorkContextOwnership.js');
+    await assert.rejects(taskContextHandler({}, {}, {}), {code:'AUTHORIZATION_DENIED'});
+    const {isInstalledRustBinding} = await import('./src/mcp/installedRustActions.runtime.js');
+    assert.equal(isInstalledRustBinding('relai_work',{action:'context'}),false,'use authorized Work context turn only');
+    await import('./src/tools/handlers.js');`);
+  const workContextExpected = {...receipts, installedReadOwnership:unselected, installedWorkContextOwnership:workContextDeclaration};
+  archivedFiles.push(workContextMarker);
+  const workContextArchive = archive('workContext-only');
+  verifyPackedReadSidecar(workContextArchive,workContextExpected);
+  assert.throws(() => verifyPackedReadSidecar(workContextArchive,{...receipts,installedReadOwnership:unselected}),
+    /unselected Work Context ownership declaration/);
+  fs.writeFileSync(workContextLegacyFile,contextLegacyBytes);
+  archivedFiles.push(workContextLegacy);
+  assert.throws(() => verifyPackedReadSidecar(archive('workContext-retired'),workContextExpected));
+  archivedFiles.pop();
+  archivedFiles.pop();
+  fs.unlinkSync(workContextLegacyFile);
 
   const historyMarker = 'src/mcp/installedWorkHistoryOwnership.js';
   const historyFiles = [historyMarker, 'src/tools/history.runtime.js', 'src/tools/legacyHistoryProjection.js'];

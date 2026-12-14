@@ -697,7 +697,9 @@ fn same_manifest_identity(left: &Metadata, right: &Metadata) -> bool {
     }
 }
 
-fn read_instructions(owner: &SnapshotPaths, root: &Path, requested: Option<&str>) -> Value {
+/// Work.context guidance-only mode uses the same admitted owner paths
+/// without observing the rest of the repository.
+pub fn read_instructions(owner: &SnapshotPaths, root: &Path, requested: Option<&str>) -> Value {
     let (target, target_relative) = match instruction_target(owner, root, requested) {
         Ok(value) => value,
         Err(error) => return empty_instructions(Some(error)),

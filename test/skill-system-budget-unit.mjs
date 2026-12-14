@@ -4,9 +4,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { buildTaskBootstrap } from '../src/context/context-builder.js';
 import { extensionSkillRecords, extensionsRoot } from '../src/extensions/registry.js';
-import { discoverSkillInventory, discoverSkills, readDiscoveredSkill, readDiscoveredSkillAsync, selectRelevantSkills } from '../src/skillDiscovery.js';
+import { discoverSkillInventory, discoverSkills, readDiscoveredSkill, readDiscoveredSkillAsync } from '../src/skillDiscovery.js';
+import { buildTaskBootstrap, selectRelevantSkills } from '../src/tools/legacyWorkContext.js';
 import { syncBuiltinESMExports } from 'node:module';
 import { compactForConnector } from '../src/tools/connector.js';
 import { OPERATION_IDS as OP } from '../src/tools/operationIds.js';
