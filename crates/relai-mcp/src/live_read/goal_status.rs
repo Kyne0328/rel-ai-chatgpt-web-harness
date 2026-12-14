@@ -1,5 +1,5 @@
 //! Goal controls share one verified read-only observation. Only Pause,
-//! Stop and explicit Resume can propose a bounded change through the host's
+//! Stop, explicit Resume and Update can propose a bounded change through the host's
 //! synchronous Goal writer. No database transaction spans the private round trip.
 use super::{LiveReadProfile, requested_work, work_history::revision};
 use crate::installed_action_protocol::{
@@ -23,6 +23,7 @@ enum Control {
     Pause,
     Stop,
     Resume,
+    Update,
 }
 
 struct Status {
@@ -33,6 +34,7 @@ struct Status {
     connector: bool,
     control: Control,
     conversation_id: Option<String>,
+    update: Map<String, Value>,
 }
 
 impl LiveReadProfile {
@@ -78,6 +80,7 @@ struct Observation {
     link: Value,
     fence: String,
     goal_hash: String,
+    initial_objective: String,
 }
 
 impl Status {
@@ -98,11 +101,21 @@ impl Status {
         aliases: &BTreeSet<String>,
         connector: bool,
     ) -> Result<Self, &'static str> {
+        let updating = args.get("action").and_then(Value::as_str) == Some("goal_update");
+        let mut update = Map::new();
+        for key in ["objective", "brief", "strategy", "successCriteria"] {
+            if let Some(value) = args.get(key) {
+                if !updating {
+                    return Err(INVALID);
+                }
+                update.insert(key.into(), value.clone());
+            }
+        }
         if args.keys().any(|k| {
             !matches!(
                 k.as_str(),
                 "action" | "workspace" | "work_id" | "mode" | "conversationId"
-            )
+            ) && !update.contains_key(k)
         }) {
             return Err(INVALID);
         }
@@ -111,6 +124,7 @@ impl Status {
             Some("goal_pause") => Control::Pause,
             Some("goal_stop") => Control::Stop,
             Some("goal_resume") => Control::Resume,
+            Some("goal_update") => Control::Update,
             _ => return Err(INVALID),
         };
         // The existing public URL parser normalizes an explicit candidate.
@@ -151,6 +165,7 @@ impl Status {
             connector,
             control,
             conversation_id,
+            update,
         })
     }
 
@@ -191,7 +206,11 @@ impl Status {
         // Bind the already verified records, not a host-selected task or
         // claim. JSON strings cannot contain a literal NUL separator.
         let (fence, goal_hash) = if self.control != Control::Status {
-            let row = raw.as_deref().ok_or(MISSING)?;
+            let row = match raw.as_deref() {
+                Some(row) => row,
+                None if self.control == Control::Update => "",
+                None => return Err(MISSING),
+            };
             let mut hash = Sha256::new();
             for text in [&*task, &*summary, row, link.as_deref().unwrap_or_default()] {
                 hash.update(text.as_bytes());
@@ -222,12 +241,20 @@ impl Status {
         if task["plan"] != summary["plan"] {
             return Err(STALE);
         }
-        let goal = parse(raw.as_deref().ok_or(MISSING)?)?;
-        if goal["owner"] != self.principal
-            || goal["workId"] != self.id
-            || goal["workspace"]
-                .as_str()
-                .is_some_and(|alias| !alias.is_empty() && alias != self.alias)
+        // Only Update on a normal, authorized Work may create the first
+        // controller. A malformed existing row is never treated as absence.
+        let creating = raw.is_none() && self.control == Control::Update;
+        let goal = if creating {
+            Value::Null
+        } else {
+            parse(raw.as_deref().ok_or(MISSING)?)?
+        };
+        if !creating
+            && (goal["owner"] != self.principal
+                || goal["workId"] != self.id
+                || goal["workspace"]
+                    .as_str()
+                    .is_some_and(|alias| !alias.is_empty() && alias != self.alias))
         {
             return Err(MISSING);
         }
@@ -245,7 +272,113 @@ impl Status {
             link,
             fence,
             goal_hash,
+            initial_objective: if creating {
+                task["objective"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| task["title"].as_str())
+                    .unwrap_or_default()
+                    .to_owned()
+            } else {
+                String::new()
+            },
         })
+    }
+
+    // Configuration is chosen here, not by a second host-side Goal handler.
+    // Mode changes never grant Resume. First activation, by contrast, must
+    // supply a mode and uses the normal Work's objective as its last resort.
+    fn update_changes(&self, before: &Observation, now: u64) -> Result<Value, &'static str> {
+        let g = &before.goal;
+        let creating = g.is_null();
+        if creating && self.mode.is_none() {
+            return Err("GOAL_UPDATE_MODE");
+        }
+        if creating && before.terminal {
+            return Err("GOAL_UPDATE_TERMINAL");
+        }
+        let trim = relai_config_domain::config::trim;
+        let text = |key: &str| {
+            self.update
+                .get(key)
+                .map(|v| v.as_str().ok_or(INVALID))
+                .transpose()
+        };
+        let requested_objective = text("objective")?;
+        let objective = trim(requested_objective.unwrap_or_else(|| {
+            if creating {
+                &before.initial_objective
+            } else {
+                g["objective"].as_str().unwrap_or_default()
+            }
+        }));
+        if objective.is_empty() || objective.encode_utf16().count() > 500 {
+            return Err("GOAL_UPDATE_OBJECTIVE");
+        }
+        let mode =
+            self.mode
+                .as_deref()
+                .unwrap_or(if g["mode"] == "loop" { "loop" } else { "goal" });
+        let strategy = text("strategy")?.unwrap_or(if creating || g["strategy"] == "adaptive" {
+            "adaptive"
+        } else {
+            "fixed"
+        });
+        if !matches!(strategy, "fixed" | "adaptive") {
+            return Err(INVALID);
+        }
+        let brief = text("brief")?.unwrap_or_else(|| {
+            if creating && mode == "loop" {
+                requested_objective.unwrap_or_default()
+            } else {
+                g["brief"].as_str().unwrap_or_default()
+            }
+        });
+        if brief.encode_utf16().count() > 2000 {
+            return Err("GOAL_UPDATE_BRIEF");
+        }
+        // Keep the stock controller's stricter 12-entry ceiling even where
+        // the public schema permits more. Lengths are JavaScript UTF-16 units.
+        let criteria = match self.update.get("successCriteria") {
+            Some(value) => value.as_array().ok_or(INVALID)?.as_slice(),
+            None => g["successCriteria"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default(),
+        };
+        if criteria.len() > 12 {
+            return Err("GOAL_UPDATE_CRITERIA");
+        }
+        let criteria = criteria
+            .iter()
+            .map(|item| {
+                let text = item.as_str().ok_or("GOAL_UPDATE_CRITERIA")?;
+                if trim(text).is_empty() || text.encode_utf16().count() > 500 {
+                    return Err("GOAL_UPDATE_CRITERIA");
+                }
+                Ok(trim(text))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut patch = json!({
+            "mode":mode, "strategy":strategy, "successCriteria":criteria, "brief":brief,
+            "objective":objective, "objectiveAchieved":false, "nextAttemptAt":0, "updatedAt":now
+        });
+        let transition = if creating {
+            json!({
+                "createdAt":now, "resumedAt":now, "conversationId":"", "active":true, "state":"linking",
+                "lastCommandId":"", "commandResolutionPending":true, "chatgptProjectName":"", "chatgptProjectId":"",
+                "observedNode":"", "stableSince":0, "pendingNode":"", "pendingOutcome":"uncertain",
+                "retryCount":0, "error":"", "challenge":null
+            })
+        } else {
+            json!({"commandResolutionPending":false, "lastDecision":null,
+                "lastEvidenceFingerprint":"", "helperFailureCount":0, "noProgressCount":0})
+        };
+        patch
+            .as_object_mut()
+            .ok_or(STALE)?
+            .extend(transition.as_object().ok_or(STALE)?.clone());
+        Ok(patch)
     }
 
     fn resume_changes(&self, before: &Observation, now: u64) -> Result<Value, &'static str> {
@@ -303,26 +436,34 @@ impl Status {
         }
         let mut before = self.observe(db)?;
         for attempt in 0..2 {
-            // Validate public fields and mode before giving the existing writer
-            // a capability. Only active connector Resume may return pairing hints.
-            before.public(self)?;
+            let update = self.control == Control::Update;
+            let creating = update && before.goal.is_null();
+            if !creating {
+                before.public(self)?;
+            }
             let revision = count(&before.goal["revision"]);
-            let state = before.goal["state"].as_str().ok_or(STALE)?;
+            let state = if creating {
+                ""
+            } else {
+                before.goal["state"].as_str().ok_or(STALE)?
+            };
             let resume = self.control == Control::Resume;
-            let next = revision + u64::from(resume || state != "stopped");
+            let next = revision + u64::from(update || resume || state != "stopped");
             if next > MAX_SAFE {
                 return Err("GOAL_REVISION_EXHAUSTED");
             }
             // The ordinary writer increments an unchanged finished row, but
-            // protects stopped rows unless this is an explicit Resume.
-            let changes = if !resume && matches!(state, "finished" | "stopped") {
+            // protects stopped rows except explicit Resume and scope-only Update.
+            let changes = if !resume && !update && matches!(state, "finished" | "stopped") {
                 json!({})
             } else {
                 let now = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .map_err(|_| STALE)?
                     .as_millis() as u64;
-                if resume {
+                if update {
+                    self.update_changes(&before, now)?
+                } else if resume {
                     let changes = self.resume_changes(&before, now)?;
                     // Validate the projected caller shape, including any
                     // scoped pairing marker, before entering the writer.
@@ -350,12 +491,55 @@ impl Status {
             if current.epoch != before.epoch
                 || current.terminal != before.terminal
                 || current.plan != before.plan
-                || current.link != before.link
+                || (current.link != before.link
+                    && !(creating && self.connector && before.link.is_null()))
+                || (creating
+                    && self.connector
+                    && (current.link["owner"] != self.principal
+                        || current.link["tunnelId"] != current.goal["tunnelId"]
+                        || !present(&current.link["linkId"])))
+                || (update
+                    && !creating
+                    && [
+                        "active",
+                        "state",
+                        "binding",
+                        "pendingNode",
+                        "pendingPrompt",
+                        "pendingOutcome",
+                        "continuationCount",
+                        "iterationCount",
+                    ]
+                    .iter()
+                    .any(|k| match *k {
+                        "pendingOutcome"
+                            if !present(&before.goal[*k])
+                                && present(&before.goal["pendingNode"]) =>
+                        {
+                            let expected = if before.goal["state"] == "monitoring"
+                                && count(&before.goal["continuationCount"]) > 0
+                            {
+                                "accepted"
+                            } else {
+                                "uncertain"
+                            };
+                            current.goal[*k] != expected
+                        }
+                        "continuationCount" | "iterationCount" => {
+                            count(&current.goal[*k]) != count(&before.goal[*k])
+                        }
+                        _ => current.goal[*k] != before.goal[*k],
+                    }))
             {
                 return Err(STALE);
             }
             let actual = count(&current.goal["revision"]);
-            if !resume && ack == json!({"newer":actual}) && attempt == 0 && actual > revision {
+            if !resume
+                && !update
+                && ack == json!({"newer":actual})
+                && attempt == 0
+                && actual > revision
+            {
                 // Only a strictly newer row rejected BEFORE the synchronous
                 // updater was entered may be observed again, once, in this turn.
                 before = current;
@@ -442,7 +626,7 @@ impl Observation {
         let state = g["state"].as_str().ok_or(STALE)?;
         let pause = g["pauseReason"].as_str().unwrap_or_default();
         let mode = if g["mode"] == "loop" { "loop" } else { "goal" };
-        if request.mode.as_ref().is_some_and(|m| m != mode) {
+        if request.control != Control::Update && request.mode.as_ref().is_some_and(|m| m != mode) {
             return Err("GOAL_MODE_MISMATCH");
         }
         let adaptive = g["strategy"] == "adaptive";
@@ -685,6 +869,161 @@ mod tests {
         let reader = Connection::open(&path).unwrap();
         reader.execute_batch("PRAGMA query_only=ON").unwrap();
         (dir, reader, Connection::open(path).unwrap(), req)
+    }
+
+    #[test]
+    fn update_first_activation_is_atomic_and_only_connector_pairing_is_disclosed() {
+        for connector in [true, false] {
+            let (_dir, mut reader, mut writer, mut req) = mutation_fixture("stopped");
+            writer
+                .execute_batch(
+                    "DELETE FROM state_meta WHERE key IN ('chatgpt_goal:w','chatgpt_goal_link:w');
+                 UPDATE task_history SET payload=json_set(payload,'$.title','  Work title  ');",
+                )
+                .unwrap();
+            req.control = Control::Update;
+            req.connector = connector;
+            let no_writer = |_: Value| panic!("missing mode must not invoke writer");
+            assert_eq!(
+                req.mutate(&mut reader, &mut Host(no_writer)),
+                Err("GOAL_UPDATE_MODE")
+            );
+            req.mode = Some("loop".into());
+            req.update
+                .insert("successCriteria".into(), json!(["  checked  "]));
+            let mut writes = 0;
+            let result = req
+                .mutate(
+                    &mut reader,
+                    &mut Host(|intent: Value| {
+                        writes += 1;
+                        let before = req.observe(&mut writer).unwrap();
+                        assert!(before.goal.is_null());
+                        assert_eq!(intent["fence"], before.fence);
+                        assert_eq!(intent["revision"], 0);
+                        let mut row = intent["changes"].clone();
+                        assert_eq!(row.as_object().unwrap().len(), 24);
+                        assert_eq!(row["strategy"], "adaptive");
+                        assert_eq!(row["objective"], "Work title");
+                        assert_eq!(row["brief"], "");
+                        assert_eq!(row["successCriteria"], json!(["checked"]));
+                        assert_eq!(row["commandResolutionPending"], true);
+                        row["revision"] = json!(1);
+                        row["workId"] = json!("w");
+                        row["owner"] = json!(OWNER);
+                        row["workspace"] = json!("project");
+                        row["tunnelId"] = json!("");
+                        writer
+                            .execute(
+                                "INSERT INTO state_meta VALUES ('chatgpt_goal:w',?1)",
+                                [row.to_string()],
+                            )
+                            .unwrap();
+                        if connector {
+                            writer
+                                .execute(
+                                    "INSERT INTO state_meta VALUES ('chatgpt_goal_link:w',?1)",
+                                    [json!({"owner":OWNER,"tunnelId":"","linkId":LINK})
+                                        .to_string()],
+                                )
+                                .unwrap();
+                        }
+                        Ok(json!({"saved":1,"sha256":req.observe(&mut writer).unwrap().goal_hash}))
+                    }),
+                )
+                .unwrap();
+            assert_eq!(writes, 1);
+            let goal = &result["goal"];
+            assert_eq!(goal["revision"], 1);
+            assert_eq!(goal["state"], "linking");
+            assert_eq!(goal["goalActive"], true);
+            assert_eq!(goal["pairingMarker"].is_string(), connector);
+            assert!(!result.to_string().contains(OWNER));
+        }
+    }
+
+    #[test]
+    fn update_changes_scope_not_lifecycle_and_never_retries_a_lost_write() {
+        for race in [false, true] {
+            let (_dir, mut reader, mut writer, mut req) = mutation_fixture("stopped");
+            req.control = Control::Update;
+            req.mode = Some("goal".into());
+            req.update.insert("objective".into(), json!(" edit scope "));
+            let mut attempts = 0;
+            let result = req.mutate(
+                &mut reader,
+                &mut Host(|intent: Value| {
+                    attempts += 1;
+                    let mut row = req.observe(&mut writer).unwrap().goal;
+                    let changes = intent["changes"].as_object().unwrap();
+                    assert_eq!(changes.len(), 13);
+                    assert_eq!(changes["mode"], "goal");
+                    assert_eq!(changes["objective"], "edit scope");
+                    assert!(!changes.contains_key("state") && !changes.contains_key("active"));
+                    if !race {
+                        row.as_object_mut().unwrap().extend(changes.clone());
+                    }
+                    row["revision"] = json!(4);
+                    writer
+                        .execute(
+                            "UPDATE state_meta SET value=?1 WHERE key='chatgpt_goal:w'",
+                            [row.to_string()],
+                        )
+                        .unwrap();
+                    if race {
+                        return Ok(json!({"newer":4}));
+                    }
+                    Ok(json!({"saved":4,"sha256":req.observe(&mut writer).unwrap().goal_hash}))
+                }),
+            );
+            assert_eq!(attempts, 1);
+            if race {
+                assert_eq!(result, Err(STALE));
+                continue;
+            }
+            let body = result.unwrap();
+            assert_eq!(body["goal"]["state"], "stopped");
+            assert_eq!(body["goal"]["goalActive"], false);
+            assert_eq!(body["goal"]["continuationCount"], 2);
+            assert_eq!(body["goal"]["mode"], "goal");
+            assert!(!body.to_string().contains("private"));
+        }
+    }
+
+    #[test]
+    fn update_checks_controller_limits_in_utf16_before_entering_the_writer() {
+        let (_dir, mut reader, _, mut req) = mutation_fixture("stopped");
+        req.control = Control::Update;
+        let mut before = req.observe(&mut reader).unwrap();
+        for (field, value, code) in [
+            (
+                "objective",
+                json!("😀".repeat(251)),
+                "GOAL_UPDATE_OBJECTIVE",
+            ),
+            ("brief", json!("😀".repeat(1001)), "GOAL_UPDATE_BRIEF"),
+            (
+                "successCriteria",
+                json!(vec!["test"; 13]),
+                "GOAL_UPDATE_CRITERIA",
+            ),
+            ("successCriteria", json!([" "]), "GOAL_UPDATE_CRITERIA"),
+        ] {
+            req.update.clear();
+            req.update.insert(field.into(), value);
+            assert_eq!(req.update_changes(&before, 10), Err(code));
+        }
+        req.update.clear();
+        req.update
+            .insert("objective".into(), json!("😀".repeat(250)));
+        req.update.insert("brief".into(), json!("😀".repeat(1000)));
+        req.update
+            .insert("successCriteria".into(), json!(vec!["x".repeat(500); 12]));
+        assert!(req.update_changes(&before, 10).is_ok());
+        before.terminal = true;
+        before.goal = Value::Null;
+        req.mode = Some("goal".into());
+        assert_eq!(req.update_changes(&before, 10), Err("GOAL_UPDATE_TERMINAL"));
     }
 
     #[test]

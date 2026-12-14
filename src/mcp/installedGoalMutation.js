@@ -1,8 +1,10 @@
-// One already admitted Goal Pause, Stop or explicit Resume. The native actor chooses the transition.
+// One admitted Goal turn. The native actor chooses the transition.
 // The host can apply only that bounded patch through the existing Goal
 // writer. It cannot replace an owner, link, plan or pending-send receipt.
 import { createHash } from 'node:crypto';
-import { loadGoal, updateGoal } from '../chatgptGoalState.js';
+import { loadGoal, saveGoal, updateGoal } from '../chatgptGoalState.js';
+import { principalTunnelId } from './tunnelIdentity.js';
+import { principalFingerprint } from './principal.ts';
 import { invalidateGoalPoll, stopGoalPoll, scheduleResumedGoal, statusForTask,
   terminalGoalState, missingOriginalChat } from '../chatgptGoalMode.js';
 import { parseConversationUrl } from '../chatgptGoalProtocol.js';
@@ -63,12 +65,49 @@ function assertActivation(current, changes, conversationId) {
   } else if (n !== 11) stale();
 }
 
-export function installedGoalMutation(config, workId, workspace, action, conversationUrl) {
+// An Update grant carries only this request's scope. A child cannot
+// substitute an objective, change an existing binding or wake a stopped
+// monitor. Scope fields absent from the request must remain unchanged.
+function assertScope(changes, current, args, task) {
+  const now = changes.updatedAt;
+  const criteria = args.successCriteria ?? current?.successCriteria ?? [];
+  if (!Number.isSafeInteger(now) || now <= 0 || changes.nextAttemptAt !== 0 || changes.objectiveAchieved !== false
+    || changes.mode !== (args.mode ?? current?.mode) || !['goal','loop'].includes(changes.mode)
+    || changes.strategy !== (args.strategy ?? current?.strategy ?? 'adaptive')
+    || !['adaptive','fixed'].includes(changes.strategy)
+    || changes.objective !== String(args.objective ?? current?.objective ?? (task.objective || task.title || '')).trim()
+    || !changes.objective || changes.objective.length > 500
+    || changes.brief !== (args.brief ?? current?.brief ?? (changes.mode === 'loop' ? args.objective || '' : ''))
+    || typeof changes.brief !== 'string' || changes.brief.length > 2000
+    || !Array.isArray(criteria) || criteria.length > 12
+    || !Array.isArray(changes.successCriteria) || changes.successCriteria.length !== criteria.length
+    || criteria.some((v,i) => typeof v !== 'string' || !v.trim() || v.length > 500 || v.trim() !== changes.successCriteria[i])) stale();
+  if (current) {
+    if (Object.keys(changes).length !== 13 || changes.commandResolutionPending !== false
+      || changes.lastDecision !== null || changes.lastEvidenceFingerprint !== ''
+      || changes.helperFailureCount !== 0 || changes.noProgressCount !== 0) stale();
+    return;
+  }
+  if (Object.keys(changes).length !== 24 || changes.createdAt !== now || changes.resumedAt !== now
+    || changes.conversationId !== '' || changes.active !== true || changes.state !== 'linking'
+    || changes.lastCommandId !== '' || changes.commandResolutionPending !== true
+    || changes.chatgptProjectName !== '' || changes.chatgptProjectId !== ''
+    || changes.observedNode !== '' || changes.stableSince !== 0 || changes.pendingNode !== ''
+    || changes.pendingOutcome !== 'uncertain' || changes.retryCount !== 0
+    || changes.error !== '' || changes.challenge !== null) stale();
+}
+
+export function installedGoalMutation(config, workId, workspace, action, conversationUrl, scope) {
   const activation = action === 'goal_resume';
-  if (!activation && action !== 'goal_pause' && action !== 'goal_stop') stale();
+  const updating = action === 'goal_update';
+  if (!activation && !updating && action !== 'goal_pause' && action !== 'goal_stop') stale();
+  const context = scope?.context;
+  const task = context?.requestTaskContext?.session;
+  if (updating && (!scope.args || !task || context.requestTaskContext.taskId !== workId
+    || context.taskId !== workId || String(task.workspace || '').trim() !== workspace)) stale();
   // A concurrent Stop wins even before the child has observed the Goal.
   // Do not refresh a stale activation onto a different controller revision.
-  const activationRevision = activation ? loadGoal(config, workId)?.revision : undefined;
+  const activationRevision = activation || updating ? loadGoal(config, workId)?.revision : undefined;
   const conversationId = activation && conversationUrl ? parseConversationUrl(conversationUrl) : undefined;
   let scheduled = false;
   let epoch, retryRevision, savedRevision, entered = false;
@@ -97,7 +136,28 @@ export function installedGoalMutation(config, workId, workspace, action, convers
         || typeof fence !== 'string' || !/^[a-f0-9]{64}$/.test(fence)
         || !changes || typeof changes !== 'object' || Array.isArray(changes)) stale();
       checkOpen();
-      if (activation) {
+      if (updating) {
+        if (owner !== principalFingerprint(context.principal || 'anonymous')) stale();
+        if (activationRevision === undefined) {
+          // Use the same state writer as Begin. It atomically saves the new
+          // controller, connector-only pairing receipt and Work mode. Only the
+          // admitted host supplies the owner, tunnel and correlation values.
+          if (revision !== 0 || terminalGoalState(statusForTask(config, {workId}))) stale();
+          assertScope(changes, null, scope.args, task);
+          const created = saveGoal(config, {...changes, workId, workspace, owner,
+            tunnelId:principalTunnelId(context.principal),
+            conversationCorrelation:String(context.conversationId || task.correlation?.conversationId || '')
+          }, {activationContext:context, beforeCreate(db, raw) {
+            if (raw !== undefined || currentFence(db, workId, workspace, epoch, '') !== fence) stale();
+            checkOpen();
+            entered = true;
+          }});
+          if (!entered || created?.owner !== owner || created.workId !== workId || created.revision !== 1) stale();
+          savedRevision = 1;
+          return {saved:1,sha256:digest(JSON.stringify(created))};
+        }
+        if (revision !== activationRevision) stale();
+      } else if (activation) {
         if (revision !== activationRevision || terminalGoalState(statusForTask(config, {workId}))) stale();
       } else {
         const n = Object.keys(changes).length;
@@ -112,11 +172,12 @@ export function installedGoalMutation(config, workId, workspace, action, convers
         if (current.workId !== workId || current.owner !== owner
           || (current.workspace && current.workspace !== workspace)) stale();
         if (activation) assertActivation(current, changes, conversationId);
+        if (updating) assertScope(changes, current, scope.args, task);
         checkOpen();
         entered = true;
         return {...current,...changes, ...(activation && changes.binding
           ? {binding:{...current.binding,...changes.binding}} : {})};
-      }, {reactivate:activation, expectedRevision:revision, beforeUpdate(db, raw) {
+      }, {reactivate:activation || updating, expectedRevision:revision, beforeUpdate(db, raw) {
         if (currentFence(db, workId, workspace, epoch, raw) !== fence) stale();
         previous = raw;
       }});
@@ -124,14 +185,14 @@ export function installedGoalMutation(config, workId, workspace, action, convers
       if (!entered) {
         // The writer explicitly rejected this revision before its callback.
         // A missing acknowledgment or post-write failure never reaches here.
-        if (activation || sequence !== 1 || saved.revision <= revision || previous !== undefined) stale();
+        if (activation || updating || sequence !== 1 || saved.revision <= revision || previous !== undefined) stale();
         retryRevision = saved.revision;
         return {newer:retryRevision};
       }
-      if (saved.revision !== revision + 1 && (activation || saved.revision !== revision)) stale();
+      if (saved.revision !== revision + 1 && (activation || updating || saved.revision !== revision)) stale();
       savedRevision = saved.revision;
       if (action === 'goal_stop') stopGoalPoll(config, workId);
-      else if (activation) invalidateGoalPoll(workId);
+      else if (activation || updating) invalidateGoalPoll(workId);
       else invalidateGoalPoll(workId, 'GOAL_PAUSED');
       return {saved:savedRevision,sha256:digest(savedRevision === revision ? previous : JSON.stringify(saved))};
     }

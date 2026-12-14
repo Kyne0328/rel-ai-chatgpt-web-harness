@@ -118,15 +118,90 @@ function goalMutationIntent(config, work_id, changes) {
     const task = db.prepare('SELECT payload FROM task_history WHERE id=?').get(work_id);
     const summary = db.prepare('SELECT payload FROM task_history_summaries WHERE id=?').get(work_id);
     const meta = key => db.prepare('SELECT value FROM state_meta WHERE key=?').get(key)?.value;
-    const raw = meta('chatgpt_goal:'+work_id);
+    const raw = meta('chatgpt_goal:'+work_id) ?? '';
     const hash = createHash('sha256');
     for (const value of [task.payload,summary.payload,raw,meta('chatgpt_goal_link:'+work_id) ?? '']) {
       hash.update(value).update('\0');
     }
-    return {epoch:meta('task_history_clear_revision_v1'),fence:hash.digest('hex'),revision:JSON.parse(raw).revision,
+    return {epoch:meta('task_history_clear_revision_v1'),fence:hash.digest('hex'),revision:raw ? JSON.parse(raw).revision : 0,
       changes};
   },{readonly:true});
 }
+
+test('installed Update cannot use the existing Goal writer to override scope, receipts or lifecycle', async t => {
+  await withMonitoredGoal(t, async ({config,work_id,context,patchGoal}) => {
+    patchGoal({active:false,state:'stopped',pendingNode:'kept',pendingPrompt:'receipt',pendingOutcome:'uncertain',
+      continuationCount:4,iterationCount:3});
+    const before = loadGoal(config,work_id);
+    const args = {mode:'loop',strategy:'fixed',objective:' Edit ',brief:'Audit',successCriteria:[' checked ']};
+    const scope = {args,context:{...context,taskId:work_id,requestTaskContext:{...context.requestTaskContext,taskId:work_id}}};
+    const writer = installedGoalMutation(config,work_id,'','goal_update',undefined,scope);
+    const intent = await withTaskHistoryPersistenceBarrier(config,work_id,() => goalMutationIntent(config,work_id,{
+      mode:'loop',strategy:'fixed',objective:'Edit',brief:'Audit',successCriteria:['checked'],objectiveAchieved:false,
+      nextAttemptAt:0,updatedAt:Date.now(),commandResolutionPending:false,lastDecision:null,lastEvidenceFingerprint:'',
+      helperFailureCount:0,noProgressCount:0
+    }));
+    writer.admit(intent.epoch);
+    const submit = (changes, owner=before.owner) => writer.exchange(1,{...intent,changes},owner,() => {});
+    const stale = {code:'TASK_HISTORY_UNAVAILABLE',retryable:false};
+    for (const patch of [{active:true},{state:'monitoring'},{mode:'goal'},{objective:'substitute'},
+      {successCriteria:['injected']},{pendingNode:''},{binding:null},{continuationCount:0}]) {
+      assert.throws(() => submit({...intent.changes,...patch}),stale);
+    }
+    assert.throws(() => submit(intent.changes,'foreign'),stale);
+    assert.equal(writer.atRisk,false);
+    assert.deepEqual(loadGoal(config,work_id),before);
+    const reply = submit(intent.changes);
+    assert.equal(reply.saved,before.revision+1);
+    const saved = loadGoal(config,work_id);
+    assert.deepEqual([saved.active,saved.state,saved.mode,saved.objective,saved.pendingNode,saved.pendingPrompt,
+      saved.pendingOutcome,saved.continuationCount,saved.iterationCount,saved.binding],
+    [false,'stopped','loop','Edit','kept','receipt','uncertain',4,3,before.binding]);
+    assert.throws(() => submit(intent.changes),stale);
+  });
+});
+
+test('installed Update creates one controller, pairing marker and mode atomically on an admitted normal Work', async t => {
+  await withMonitoredGoal(t, async ({config,work_id,context}) => {
+    const {owner} = loadGoal(config,work_id);
+    withStateDatabase(config, db => {
+      db.prepare('DELETE FROM state_meta WHERE key=?').run('chatgpt_goal:'+work_id);
+      db.prepare('UPDATE state_meta SET value=? WHERE key=?').run(
+        JSON.stringify({workId:work_id,owner,requestedMode:'normal'}),'work_mode:'+work_id);
+    },{transaction:true});
+    const args = {mode:'goal',objective:'First activation'};
+    const scope = {args,context:{...context,connector:true,taskId:work_id,
+      requestTaskContext:{...context.requestTaskContext,taskId:work_id}}};
+    const now = Date.now();
+    const changes = {...args,strategy:'adaptive',brief:'',successCriteria:[],createdAt:now,updatedAt:now,resumedAt:now,
+      conversationId:'',state:'linking',active:true,objectiveAchieved:false,nextAttemptAt:0,lastCommandId:'',
+      commandResolutionPending:true,chatgptProjectName:'',chatgptProjectId:'',observedNode:'',stableSince:0,pendingNode:'',
+      pendingOutcome:'uncertain',retryCount:0,error:'',challenge:null};
+    const intent = await withTaskHistoryPersistenceBarrier(config,work_id,() => goalMutationIntent(config,work_id,changes));
+    const create = () => {
+      const writer = installedGoalMutation(config,work_id,'','goal_update',undefined,scope);
+      writer.admit(intent.epoch);
+      return overrides => writer.exchange(1,{...intent,changes:{...changes,...overrides}},owner,() => {});
+    };
+    const first = create(), competing = create();
+    const stale = {code:'TASK_HISTORY_UNAVAILABLE',retryable:false};
+    assert.throws(() => first({conversationId:ID}),stale);
+    assert.throws(() => first({tunnelId:'injected'}),stale);
+    assert.throws(() => first({state:'monitoring'}),stale);
+    assert.equal(loadGoal(config,work_id),null);
+    assert.equal(first({}).saved,1);
+    const saved = loadGoal(config,work_id);
+    assert.deepEqual([saved.owner,saved.state,saved.active,saved.commandResolutionPending],[owner,'linking',true,true]);
+    const mode = withStateDatabase(config,db => JSON.parse(
+      db.prepare('SELECT value FROM state_meta WHERE key=?').get('work_mode:'+work_id).value),{readonly:true});
+    assert.deepEqual([mode.owner,mode.requestedMode],[owner,'goal']);
+    const link = readChatLink(config,saved);
+    assert.match(link.linkId,/^[a-zA-Z0-9_-]{32}$/);
+    assert.throws(() => competing({}),stale);
+    assert.deepEqual(loadGoal(config,work_id),saved);
+    assert.deepEqual(readChatLink(config,saved),link);
+  });
+});
 
 test('installed Pause compares the admitted Work and controller inside the sole writer transaction', async t => {
   await withMonitoredGoal(t, async ({config,work_id,patchGoal}) => {

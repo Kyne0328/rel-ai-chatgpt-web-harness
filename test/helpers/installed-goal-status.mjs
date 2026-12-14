@@ -1,13 +1,46 @@
-// Credentials-free Begin issues real Work. Pause, Stop, Status and Resume have
-// separate canonical receipts. No database access or standalone dispatcher.
+// Credentials-free Begin issues real Work. Pause, Stop, Status, Resume and Update have
+// separate canonical receipts. Only stdio owner-loss checks read the exact
+// disposable controller rows; all behavior is exercised through tools/call.
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 import { waitForInstalledStage2Dispatch } from './http-test-server.mjs';
 
-export async function installedGoalStatus({request,workspace,peer,transport,serviceSha256,releaseArtifactSha256}) {
+// Restoring the binary changes its pinned ctime. A new stdio process would
+// have a different principal: compare only this issuer's durable row digests,
+// not a fresh unauthorised process or any alternate Goal implementation.
+function stdioGoalDigest(state,ids) {
+  const file = path.join(state,'durable-state.sqlite'), stat = fs.lstatSync(file);
+  assert(stat.isFile() && stat.nlink === 1 && stat.uid === process.getuid() && (stat.mode & 0o077) === 0);
+  const db = new DatabaseSync(file,{readOnly:true});
+  try {
+    const rows = db.prepare('SELECT key,value FROM state_meta WHERE key IN (?,?,?,?,?,?) ORDER BY key')
+      .all(...ids.flatMap(id => ['chatgpt_goal:'+id,'chatgpt_goal_link:'+id,'work_mode:'+id]));
+    for (const id of ids) assert(rows.some(row => row.key === 'chatgpt_goal:'+id));
+    return createHash('sha256').update(JSON.stringify(rows)).digest('hex');
+  } finally { db.close(); }
+}
+
+export async function installedGoalStatus({request,workspace,peer,transport,serviceSha256,releaseArtifactSha256,state}) {
   const {launches,stage2Frames,stage2Correlations} = peer;
   const dispatches = [];
   const good = async args => {
+    const before = launches.length;
     const result = await request(args);
+    if (args.action === 'goal_pause' && result?.isError === true) {
+      // A private native refusal otherwise has one generic public message.
+      // Never log a Work id, profile path, controller or arbitrary child text.
+      const code = result.structuredContent?.errorCode;
+      const reason = ['TASK_HISTORY_UNAVAILABLE','TASK_HISTORY_READ_IN_PROGRESS','TASK_HISTORY_HANDOFF_UNAVAILABLE',
+        'NATIVE_ACTION_UNAVAILABLE','NATIVE_ACTION_OWNER_UNAVAILABLE','NATIVE_PROFILE_UNAVAILABLE',
+        'NATIVE_ACTION_CANCELLED','GOAL_PAUSE_OUTCOME_UNKNOWN','AUTHORIZATION_DENIED'].includes(code) ? code : 'other';
+      const scope = args.mode === 'goal' ? 'projectless' : 'bound';
+      const owner = launches.length === before ? 'not observed' : launches.length === before + 1
+        && launches[before] === 'canonical' ? 'canonical' : 'unexpected';
+      assert.fail(transport+' Goal Pause '+scope+' failed: '+reason+'; owner '+owner);
+    }
     assert.equal(result?.isError,false,result?.structuredContent?.error);
     assert.equal(result.structuredContent.ok,true);
     return result.structuredContent;
@@ -17,6 +50,19 @@ export async function installedGoalStatus({request,workspace,peer,transport,serv
   const pauseReceipt = {...receipt, dispatches:[], committedOnce:false, withheldUnchanged:false};
   const stopReceipt = {...receipt, dispatches:[], committedOnce:false, withheldUnchanged:false};
   const resumeReceipt = {...receipt, dispatches:[], committedOnce:false, withheldUnchanged:false};
+  const updateReceipt = {...receipt, dispatches:[], restored:[], committedOnce:false, withheldUnchanged:false};
+  const verified = async (args, label, frames) => {
+    const start = stage2Frames.length, before = launches.length;
+    const value = await good(args);
+    frames.push(...await waitForInstalledStage2Dispatch(stage2Frames,start,{
+      transport,routedBinding:'relai_work:'+args.action,label:transport+' Goal '+label,
+      correlations:stage2Correlations
+    }));
+    assert.deepEqual(launches.slice(before),['canonical']);
+    assert.doesNotMatch(JSON.stringify(value),/"(?:owner|historyRevision|goalMutation|fence|principalFingerprint|binding|lease|pendingPrompt|dispatchReceipt)":/);
+    return value;
+  };
+  const update = args => verified({action:'goal_update',...args},'Update',updateReceipt.dispatches);
   const stop = async (args, label) => {
     const start = stage2Frames.length, before = launches.length;
     const stopped = await good({action:'goal_stop',...args});
@@ -85,7 +131,9 @@ export async function installedGoalStatus({request,workspace,peer,transport,serv
     assert.doesNotMatch(JSON.stringify(resumed),/"(?:owner|historyRevision|goalMutation|fence|principalFingerprint|binding|lease|pendingPrompt|dispatchReceipt)":/);
     // Update changes only configuration, never activates an existing monitor.
     // This independent writer must see the committed Resume revision.
-    const observed = await good({action:'goal_update',work_id,objective});
+    const revised = 'Revised installed '+mode+' scope.';
+    const observed = await update({work_id,objective:revised,successCriteria:[' Inspect only ']});
+    assert.deepEqual([observed.objective,observed.successCriteria],[revised,['Inspect only']]);
     assert.deepEqual([observed.work_id,observed.mode,observed.goalActive,observed.revision,observed.state],
       [work_id,mode,true,resumed.revision+1,'monitoring']);
   }
@@ -105,11 +153,26 @@ export async function installedGoalStatus({request,workspace,peer,transport,serv
     assert.deepEqual(repeated[field],stopped[field],'Repeated Stop changed '+field);
   }
   stopReceipt.committedOnce = true;
+  // A mode change on an existing stopped Loop must not borrow Resume.
+  const revised = await update({work_id:immediate.work_id,mode:'goal',objective:'Revise without waking'});
+  assert.deepEqual([revised.work_id,revised.mode,revised.state,revised.goalActive,revised.revision,revised.objective],
+    [immediate.work_id,'goal','stopped',false,stopped.revision+1,'Revise without waking']);
+  updateReceipt.committedOnce = true;
+  const normal = await good({action:'begin',mode:'normal',workspace,bootstrap:'none',
+    title:'Normal Work activation',steps:[{title:'Scope fixture',status:'pending'}]});
+  const brief = 'bounded '.repeat(250);
+  const criteria = Array.from({length:12},(_,i) => ('Condition '+i+': ').padEnd(300,'x'));
+  const created = await update({work_id:normal.work_id,mode:'loop',objective:'Enable inert loop',brief,successCriteria:criteria});
+  assert.deepEqual([created.work_id,created.mode,created.strategy,created.objective,created.brief,created.successCriteria,
+    created.goalActive,created.state,created.revision],
+  [normal.work_id,'loop','adaptive','Enable inert loop',brief,criteria,true,'linking',1]);
   const objective = 'Withheld Pause and Stop must not change the controller.';
   const active = await good({action:'begin',mode:'goal',strategy:'fixed',bootstrap:'none',
     title:'Withheld Goal issuer',objective,steps:[{title:'Keep active',status:'pending'}]});
   assert.match(active.work_id ?? '',/^[a-f0-9-]{36}$/);
-  return {receipt,pauseReceipt,stopReceipt,resumeReceipt, async checkWithheld() {
+  return {receipt,pauseReceipt,stopReceipt,resumeReceipt,updateReceipt, async checkWithheld() {
+    const ids = [immediate.work_id,active.work_id];
+    const before = transport === 'stdio' ? stdioGoalDigest(state,ids) : null;
     const counts = [launches.length,stage2Frames.length];
     const denied = await request(status);
     assert.equal(denied?.isError,true);
@@ -120,12 +183,13 @@ export async function installedGoalStatus({request,workspace,peer,transport,serv
     const inactive = await request({action:'goal_resume',work_id:immediate.work_id});
     assert.equal(inactive?.isError,true);
     assert.equal(inactive.structuredContent?.errorCode,'NATIVE_ACTION_UNAVAILABLE');
-    assert.doesNotMatch(JSON.stringify(inactive),/"(?:goalActive|modeAcknowledgement|chatLink|revision|goalMutation|historyRevision)":|Stop exactly once/);
-    const unchangedStop = await good({action:'goal_update',work_id:immediate.work_id,objective:stopped.objective});
-    assert.deepEqual([unchangedStop.work_id,unchangedStop.state,unchangedStop.goalActive,unchangedStop.revision],
-      [immediate.work_id,'stopped',false,stopped.revision+1]);
+    assert.doesNotMatch(JSON.stringify(inactive),/"(?:goalActive|modeAcknowledgement|chatLink|revision|goalMutation|historyRevision)":|Stop exactly once|Revise without waking/);
+    const deniedUpdate = await request({action:'goal_update',work_id:immediate.work_id,objective:'Forbidden change'});
+    assert.equal(deniedUpdate?.isError,true);
+    assert.equal(deniedUpdate.structuredContent?.errorCode,'NATIVE_ACTION_UNAVAILABLE');
+    assert.doesNotMatch(JSON.stringify(deniedUpdate),/"(?:goalActive|modeAcknowledgement|chatLink|revision|goalMutation|historyRevision)":|Stop exactly once|Revise without waking|Forbidden change/);
     assert.deepEqual([launches.length,stage2Frames.length],counts);
-    resumeReceipt.canonicalWithheld = resumeReceipt.withheldUnchanged = true;
+    resumeReceipt.canonicalWithheld = updateReceipt.canonicalWithheld = true;
     const work_id = active.work_id;
     for (const action of ['goal_pause','goal_stop']) {
       const refused = await request({action,work_id});
@@ -134,13 +198,23 @@ export async function installedGoalStatus({request,workspace,peer,transport,serv
       assert.doesNotMatch(JSON.stringify(refused),/"(?:goalActive|modeAcknowledgement|chatLink|revision|goalMutation|historyRevision)":|Withheld Pause and Stop/);
       assert.deepEqual([launches.length,stage2Frames.length],counts);
     }
-    // The existing public Update increments once but never resumes Pause
-    // or Stop. An active revision two proves neither denied writer ran.
-    const unchanged = await good({action:'goal_update',work_id,objective});
+    stopReceipt.canonicalWithheld = pauseReceipt.canonicalWithheld = true;
+    if (transport === 'stdio') {
+      assert.equal(stdioGoalDigest(state,ids),before,'withheld stdio Goal request changed durable state');
+      for (const proof of [pauseReceipt,stopReceipt,resumeReceipt,updateReceipt]) proof.withheldUnchanged = true;
+    }
+  }, async checkRestored() {
+    // No independent Node reader remains. Restore the exact same owner first;
+    // check the untouched revisions through public Status before any new write.
+    assert.equal(transport,'streamable-http');
+    assert.equal(updateReceipt.canonicalWithheld,true);
+    const read = work_id => verified({action:'goal_status',work_id},'Status after restore',updateReceipt.restored);
+    const inactive = await read(immediate.work_id);
+    assert.deepEqual([inactive.work_id,inactive.state,inactive.goalActive,inactive.revision,inactive.objective],
+      [immediate.work_id,'stopped',false,revised.revision,revised.objective]);
+    const unchanged = await read(active.work_id);
     assert.deepEqual([unchanged.work_id,unchanged.goalActive,unchanged.revision,unchanged.objective],
-      [work_id,true,2,objective]);
-    assert.deepEqual([launches.length,stage2Frames.length],counts);
-    stopReceipt.canonicalWithheld = stopReceipt.withheldUnchanged = true;
-    pauseReceipt.canonicalWithheld = pauseReceipt.withheldUnchanged = true;
+      [active.work_id,true,1,objective]);
+    for (const proof of [pauseReceipt,stopReceipt,resumeReceipt,updateReceipt]) proof.withheldUnchanged = true;
   }};
 }

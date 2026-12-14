@@ -205,6 +205,9 @@ function saveGoal(config, goal, options = {}) {
   if (!goal || !String(goal.workId || '').trim()) throw new Error('Goal work ID is required.');
   return withStateDatabase(config, db => {
     const previous = readGoalRow(db, goal.workId);
+    // An installed first activation must still see the same absent row,
+    // Work and link inside the existing atomic Goal + mode transaction.
+    options.beforeCreate?.(db, previous?.value);
     const saved = writeGoalRow(db, previous, goal, options);
     if (options.activationContext) {
       if (!saved || saved.revision !== (previous?.goal.revision || 0) + 1) {

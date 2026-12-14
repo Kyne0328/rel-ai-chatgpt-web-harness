@@ -248,25 +248,6 @@ export function scheduleResumedGoal(config, workId) {
   }
 }
 
-function updateGoal(config, args, context) {
-  // Mode is a configuration change here, not the namespace guard for controls.
-  if (!loadGoal(config, String(args.work_id || '').trim())) {
-    if (!['goal', 'loop'].includes(args.mode)) throw new Error('Select goal or loop to activate monitoring for this task.');
-    return activateGoal(config, args, context);
-  }
-  const goal = requireOwnedGoal(config, { ...args, mode: undefined }, context);
-  const objective = String(args.objective ?? goal.objective).trim();
-  if (!objective || objective.length > 500) throw new Error('Goal objective must be 1-500 characters.');
-  const configuration = goalConfiguration(args, goal);
-  const updated = mutateGoal(config, goal.workId, current => ({ ...current, ...configuration, objective,
-    commandResolutionPending: false,
-    lastDecision: null, lastEvidenceFingerprint: '', helperFailureCount: 0, noProgressCount: 0, objectiveAchieved: false,
-    nextAttemptAt: 0, updatedAt: Date.now()
-  }), { reactivate: true });
-  invalidateGoalPoll(goal.workId);
-  return callerGoal(config, updated, context);
-}
-
 // This only consumes exact leading commands in the latest verified user turn.
 // Paused/Stopped records require the normal authenticated resume tool; polling
 // never wakes a stopped monitor merely because old chat text remains visible.
@@ -1096,10 +1077,11 @@ function stopGoalMonitor() {
   return stopPromise;
 }
 
-export { activateGoal, updateGoal, resolvedGoalPlan, unfinishedTurnUpdate, goalControllerSummary, dashboardGoalStatus, stopDashboardGoal, resumeAuthenticatedGoals, pollGoal, startGoalMonitor, stopGoalMonitor, finishGoalMonitor };
+export { activateGoal, goalConfiguration, resolvedGoalPlan, unfinishedTurnUpdate, goalControllerSummary, dashboardGoalStatus, stopDashboardGoal, resumeAuthenticatedGoals, pollGoal, startGoalMonitor, stopGoalMonitor, finishGoalMonitor };
 export { requireOwnedGoal, callerGoal, statusForTask, publicGoal, invalidateGoalPoll,
   terminalGoalState, missingOriginalChat, ORIGINAL_CHAT_REQUIRED, pendingOutcome };
 export { pauseGoal } from './mcp/installedGoalPauseOwnership.js';
 export { stopGoal } from './mcp/installedGoalStopOwnership.js';
 export { resumeGoal } from './mcp/installedGoalResumeOwnership.js';
+export { updateGoal } from './mcp/installedGoalUpdateOwnership.js';
 export { goalStatus } from './mcp/installedGoalStatusOwnership.js';

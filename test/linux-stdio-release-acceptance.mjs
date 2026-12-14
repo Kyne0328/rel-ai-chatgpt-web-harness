@@ -342,10 +342,11 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
     server = await start();
     session = await createHttpMcpSession(server.base, {token});
     await checkSettledPlan();
+    await goalProof.checkRestored();
     assert.equal(statusDispatches.length,4);
     await stopNormally(server);
     return {...(textSearch ? {textSearch}:{}),
-      goalStatus:goalProof.receipt,goalPause:goalProof.pauseReceipt,goalStop:goalProof.stopReceipt,goalResume:goalProof.resumeReceipt,
+      goalStatus:goalProof.receipt,goalPause:goalProof.pauseReceipt,goalStop:goalProof.stopReceipt,goalResume:goalProof.resumeReceipt,goalUpdate:goalProof.updateReceipt,
       workHistory:{dispatches:historyDispatches,canonicalWithheld:true,persistedAfterRestart:true},
       workStatus:{dispatches:statusDispatches,canonicalWithheld:true,persistedAfterRestart:true},
       ...(processWriteProof ? {processWrite:processWriteProof.receipt} : {}),
@@ -534,15 +535,17 @@ try {
   const pauses = [receipt.goalPause,receipt.canonicalProfilePrerequisite.goalPause];
   const stops = [receipt.goalStop,receipt.canonicalProfilePrerequisite.goalStop];
   const resumes = [receipt.goalResume,receipt.canonicalProfilePrerequisite.goalResume];
-  for (const proof of [...pauses,...stops,...resumes]) {
+  const updates = [receipt.goalUpdate,receipt.canonicalProfilePrerequisite.goalUpdate];
+  assert.deepEqual(updates.map(proof => proof.restored.length),[0,2]);
+  for (const proof of [...pauses,...stops,...resumes,...updates]) {
     assert.equal(proof?.committedOnce,true);
     assert.equal(proof.withheldUnchanged,true);
   }
-  for (const proof of [receipt.goalStatus,receipt.canonicalProfilePrerequisite.goalStatus,...pauses,...stops,...resumes]) {
+  for (const proof of [receipt.goalStatus,receipt.canonicalProfilePrerequisite.goalStatus,...pauses,...stops,...resumes,...updates]) {
     assert.equal(proof?.canonicalWithheld,true);
     assert.equal(proof.serviceSha256,canonicalSha);
     assert.equal(proof.releaseArtifactSha256,archiveSha);
-    assert.equal(proof.dispatches.length,stops.includes(proof) ? 4 : 2);
+    assert.equal(proof.dispatches.length,stops.includes(proof) || updates.includes(proof) ? 4 : 2);
   }
   if (stage2Artifact) {
     assert.equal(fs.readFileSync(path.join(packageRoot,'src/bridge/diagnosticsRunner.js'),'utf8'),

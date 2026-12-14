@@ -61,6 +61,7 @@ try {
       'mcp/installedGoalPauseOwnership','tools/legacyGoalPause',
       'mcp/installedGoalStopOwnership','tools/legacyGoalStop',
       'mcp/installedGoalResumeOwnership','tools/legacyGoalResume',
+      'mcp/installedGoalUpdateOwnership','tools/legacyGoalUpdate',
       'mcp/installedWorkResultOwnership','tools/legacyOperationResult',
       'mcp/installedWorkStatusOwnership','tools/legacyWorkStatus',
       'mcp/installedWorkPlanOwnership','tools/legacyWorkPlan',
@@ -76,6 +77,7 @@ try {
       + 'export function invokeInstalledGoalPause() { throw Error("synthetic owner must not run"); }\n'
       + 'export function invokeInstalledGoalStop() { throw Error("synthetic owner must not run"); }\n'
       + 'export function invokeInstalledGoalResume() { throw Error("synthetic owner must not run"); }\n'
+      + 'export function invokeInstalledGoalUpdate() { throw Error("synthetic owner must not run"); }\n'
       + 'export function invokeInstalledWorkStatus() { throw Error("synthetic owner must not run"); }\n'
       + 'export function invokeInstalledWorkPlan() { throw Error("synthetic owner must not run"); }\n'
       + 'export function invokeInstalledWorkContext() { throw Error("synthetic owner must not run"); }\n'
@@ -132,10 +134,12 @@ try {
       assert.equal(receipt.installedGoalPauseOwnership.selected,true);
       assert.equal(receipt.installedGoalStopOwnership.selected,true);
       assert.equal(receipt.installedGoalResumeOwnership.selected,true);
+      assert.equal(receipt.installedGoalUpdateOwnership.selected,true);
       assert.equal(receipt.installedGoalStatusOwnership.modulePath,'src/mcp/installedGoalStatusOwnership.js');
       assert.equal(receipt.installedGoalPauseOwnership.modulePath,'src/mcp/installedGoalPauseOwnership.js');
       assert.equal(receipt.installedGoalStopOwnership.modulePath,'src/mcp/installedGoalStopOwnership.js');
       assert.equal(receipt.installedGoalResumeOwnership.modulePath,'src/mcp/installedGoalResumeOwnership.js');
+      assert.equal(receipt.installedGoalUpdateOwnership.modulePath,'src/mcp/installedGoalUpdateOwnership.js');
       assert.equal(receipt.installedWorkResultOwnership.selected,true);
       assert.equal(receipt.installedWorkStatusOwnership.selected,true);
       assert.equal(receipt.installedWorkPlanOwnership.selected,true);
