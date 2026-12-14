@@ -51,6 +51,19 @@ async function rebuildZoektIndex(workspace, databaseFile, settings, graphIndex, 
   fs.mkdirSync(stagingIndex, { recursive: true });
   try {
     for (const candidate of candidates) stageCandidate(candidate, stagingSource);
+    // An installed Linux archive may omit the optional indexer. Do not
+    // announce a phantom subprocess during background reconciliation. Keep
+    // explicit choices and every failure other than a missing default on
+    // the normal runner, including permission and launch failures.
+    if (process.platform === 'linux' && !settings?.zoektIndexExecutable && !process.env.REL_AI_ZOEKT_INDEX
+      && !options.signal?.aborted && binaries.index === path.resolve('vendor', 'zoekt', 'linux', 'zoekt-index')) {
+      try {
+        fs.statSync(binaries.index);
+      } catch (error) {
+        if (error?.code === 'ENOENT') return {available:false, current:false,
+          reason:processFailureReason({error:`spawn ${binaries.index} ENOENT`}, 'zoekt-index')};
+      }
+    }
     const result = await runProcess(binaries.index, ['-disable_ctags', '-parallelism', '2', '-index', stagingIndex, stagingSource], {
       timeout: INDEX_TIMEOUT_MS,
       maxOutputBytes: MAX_OUTPUT_BYTES,

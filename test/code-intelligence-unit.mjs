@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
+import { ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
+import { mock } from 'node:test';
 import os from 'node:os';
 import path from 'node:path';
 
 import { relaiCodeInspect, isTestPath } from "../src/bridge/codeIntelligence.js";
 import { planEdit } from '../src/executionPlanner.js';
 import { repositoryIntelligence } from '../src/repository/intelligence/service.js';
+import { rebuildZoektIndex } from '../src/repository/intelligence/zoekt.js';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-code-intel-'));
 const workspace = {
@@ -21,7 +24,54 @@ function write(relativePath, content) {
   fs.writeFileSync(target, content, 'utf8');
 }
 
+// An absent optional Linux package binary is not an Inspect subprocess.
+// Only the implicit ENOENT is skipped. Explicit preferences, healthy defaults
+// and an already-current index keep the normal process and cache semantics.
+async function checkOptionalIndex() {
+  const cwd = process.cwd(), override = process.env.REL_AI_ZOEKT_INDEX;
+  const project = fs.mkdtempSync(path.join(root, 'optional-'));
+  const binary = path.join(project, 'vendor', 'zoekt', 'linux', 'zoekt-index');
+  const database = path.join(project, 'state', 'index.sqlite');
+  const build = (fingerprint, settings = {}) => rebuildZoektIndex({path:project}, database, settings, {fingerprint}, []);
+  const spawn = mock.method(ChildProcess.prototype, 'spawn');
+  const attempted = () => spawn.mock.calls.filter(call => call.arguments[0].file === binary).length;
+  try {
+    process.chdir(project);
+    delete process.env.REL_AI_ZOEKT_INDEX;
+    const unavailable = {available:false, current:false, reason:'spawn ' + binary + ' ENOENT'};
+    assert.deepEqual(await build('implicit-missing'), unavailable);
+    assert.equal(attempted(), 0);
+    assert.deepEqual(await build('configured-missing', {zoektIndexExecutable:binary}), unavailable);
+    assert.equal(attempted(), 1);
+    process.env.REL_AI_ZOEKT_INDEX = binary;
+    assert.deepEqual(await build('environment-missing'), unavailable);
+    assert.equal(attempted(), 2);
+    delete process.env.REL_AI_ZOEKT_INDEX;
+    fs.mkdirSync(path.dirname(binary), {recursive:true});
+    fs.writeFileSync(binary, '#!/bin/sh\nexit 0\n', {mode:0o700, flag:'wx'});
+    const healthy = await build('present');
+    assert.equal(healthy.current, true);
+    assert.equal(attempted(), 3);
+    const explicit = await build('configured-present', {zoektIndexExecutable:binary});
+    assert.equal(explicit.current, true);
+    assert.equal(attempted(), 4);
+    fs.chmodSync(binary, 0o600);
+    assert.equal((await build('denied')).available, false);
+    assert.equal(attempted(), 5);
+    fs.unlinkSync(binary);
+    assert.deepEqual(await build('configured-present'), explicit);
+    assert.equal(attempted(), 5);
+  } finally {
+    spawn.mock.restore();
+    process.chdir(cwd);
+    if (override === undefined) delete process.env.REL_AI_ZOEKT_INDEX;
+    else process.env.REL_AI_ZOEKT_INDEX = override;
+    fs.rmSync(project, {recursive:true, force:true});
+  }
+}
+
 try {
+  if (process.platform === 'linux') await checkOptionalIndex();
   write('package.json', JSON.stringify({
     scripts: {
       test: 'node test/math.test.js',
