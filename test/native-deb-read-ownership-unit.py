@@ -709,6 +709,30 @@ await assert.rejects(artifact.readArtifactResource(), refused);
                 verify(self.stage)
             (self.stage / name).write_bytes(selected)
 
+    def seed_draft_pr(self):
+        relative = "src/repo/publicDraftPr.js"
+        data = (ROOT / relative).read_bytes()
+        file = self.stage / relative
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(data)
+        self.receipt["files"].append({"path": relative, "bytes": len(data),
+            "sha256": hashlib.sha256(data).hexdigest(), "executable": False})
+        self.write_runtime()
+        return relative, file, data
+
+    def test_draft_pr_replaces_only_the_public_registration(self):
+        relative, file, data = self.seed_draft_pr()
+        modules = PACKAGE["draft_pr_release_modules"]()
+        self.assertEqual(set(modules), {relative})
+        PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt, modules)
+        verify = PACKAGE["verify_released_draft_pr_payload"]
+        verify(self.stage)
+        self.assertEqual(file.read_bytes(), b"export { draftPr } from '../mcp/installedDraftPr.js';\n")
+        self.assertNotIn(b"buildPrBodyFromFiles", file.read_bytes())
+        file.write_bytes(data)
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
+
     def seed_computer_status(self):
         relative = "src/computer/statusOwner.js"
         data = (ROOT / relative).read_bytes()
@@ -918,6 +942,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.seed_checks()
         self.seed_http_probe()
         self.seed_inspect_readiness()
+        self.seed_draft_pr()
         self.seed_computer_status()
         self.seed_snapshot()
         self.seed_process_actions()
@@ -1255,6 +1280,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.seed_checks()
         self.seed_http_probe()
         self.seed_inspect_readiness()
+        self.seed_draft_pr()
         self.seed_computer_status()
         self.seed_snapshot()
         self.seed_process_actions()
@@ -1285,6 +1311,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         PACKAGE["verify_released_process_payload"](self.stage)
         PACKAGE["verify_released_checks_payload"](self.stage)
         PACKAGE["verify_released_http_probe_payload"](self.stage)
+        PACKAGE["verify_released_draft_pr_payload"](self.stage)
         PACKAGE["verify_released_computer_status_payload"](self.stage)
         PACKAGE["verify_released_inspect_readiness_payload"](self.stage)
         PACKAGE["verify_released_diagnostics_payload"](self.stage)
@@ -1341,6 +1368,7 @@ class DebReadDispatch(unittest.TestCase):
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_changes:replay"], [60, 61])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_changes:checkpoint"], [64, 66])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_changes:diff"], [130, 131, 132, 133])
+        self.assertEqual([key for key, name in self.actions.items() if name == "relai_publish:draft_pr"], [330, 331])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_changes:tidy_plan"], [160, 161])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_computer:status"], [200, 201])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_inspect:diagnostics"], [180])
@@ -1414,11 +1442,12 @@ class DebReadDispatch(unittest.TestCase):
                         self.actions):
             numbers = [13, *([26] if 26 in actions else []), 27, *([100] if 100 in actions else []), 14, 15, 16,
                        *([64, 66] if 64 in actions else []), *([130, 131, 132, 133] if 130 in actions else []),
-                       *([160, 161] if 160 in actions else []), *([240] if 240 in actions else []),
+                       *([160, 161] if 160 in actions else []), *([330, 331] if 330 in actions else []),
+                       *([240] if 240 in actions else []),
                        *([170, 171] if 170 in actions else []),
                        *([17, 140] if 17 in actions else []),
                        23, *([31] if 31 in actions else []), 32,
-                       *sorted(set(actions) - {26, 64, 66, 17, 31, 100, 140, 130, 131, 132, 133, 160, 161, 170, 171,
+                       *sorted(set(actions) - {26, 64, 66, 17, 31, 100, 140, 130, 131, 132, 133, 160, 161, 330, 331, 170, 171,
                                                240, 241, 242, 243, 280, 281})]
             if 230 in actions:
                 for number in (230, 231, 232):
@@ -1448,6 +1477,8 @@ class DebReadDispatch(unittest.TestCase):
                     label = "CHECKPOINT"
                 if actions.get(number) == "relai_changes:diff":
                     label = "DIFF"
+                if actions.get(number) == "relai_publish:draft_pr":
+                    label = "DRAFT_PR"
                 if actions.get(number) == "relai_changes:tidy_plan":
                     label = "TIDY_PLAN"
                 if actions.get(number) == "relai_work:history":

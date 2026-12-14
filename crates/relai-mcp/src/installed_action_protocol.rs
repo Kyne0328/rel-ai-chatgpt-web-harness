@@ -41,6 +41,8 @@ pub enum InstalledTool {
     Search,
     #[serde(rename = "relai_work")]
     Work,
+    #[serde(rename = "relai_publish")]
+    Publish,
     #[serde(rename = "relai_changes")]
     Changes,
     #[serde(rename = "relai_exec")]
@@ -886,6 +888,10 @@ fn observed_read(
         } if arguments.get("action").and_then(Value::as_str) == Some("checkpoint") =>
             ("tools/call", "relai_changes:checkpoint"),
         InstalledRequest::Call {
+            tool: InstalledTool::Publish, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("draft_pr") =>
+            ("tools/call", "relai_publish:draft_pr"),
+        InstalledRequest::Call {
             tool: InstalledTool::Changes, arguments, ..
         } if arguments.get("action").and_then(Value::as_str) == Some("diff") =>
             ("tools/call", "relai_changes:diff"),
@@ -1127,7 +1133,10 @@ fn serve_frame(
     #[cfg(target_os = "linux")]
     let diff = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Changes, arguments, ..
-    } if arguments.get("action").and_then(Value::as_str) == Some("diff"));
+    } if arguments.get("action").and_then(Value::as_str) == Some("diff"))
+        || matches!(&frame.request, InstalledRequest::Call {
+            tool: InstalledTool::Publish, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("draft_pr"));
     #[cfg(target_os = "linux")]
     let checkpoint = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Changes, arguments, ..

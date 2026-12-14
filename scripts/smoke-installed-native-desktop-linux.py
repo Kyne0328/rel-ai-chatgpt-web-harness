@@ -266,7 +266,7 @@ def withheld_deb_owner(node_pid, owner):
 
 
 def require_withheld_reply(reply, kind):
-    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "tidy-plan", "process-list", "process-read", "process-write", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "context", "inspect-symbol", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "work-stop"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "tidy-plan", "process-list", "process-read", "process-write", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "context", "inspect-symbol", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "work-stop"), "Unknown withheld proof shape.")
     if kind == "resource":
         require("result" not in reply and reply.get("error", {}).get("message") == NATIVE_UNAVAILABLE,
                 "Withheld artifact redemption did not fail at the canonical owner.")
@@ -337,6 +337,11 @@ def require_withheld_reply(reply, kind):
     if kind == "tidy-plan":
         require(not any(key in value for key in ("planId", "candidates", "skipped", "candidateCount", "expiresAt"))
                 and "tidy-owned.txt" not in json.dumps(reply), "Withheld Tidy Plan returned a result.")
+    if kind == "draft-pr":
+        require(not any(key in value for key in ("body", "title", "changedFiles", "changedFileCount", "draftOnly",
+                                                  "diff", "revisions", "fileList", "remoteChanged"))
+                and "Review baseline." not in json.dumps(reply),
+                "Withheld local PR draft returned text or repository data.")
     if kind == "diff":
         require(not any(key in value for key in ("diff", "diffJson", "reviewedFiles", "reviewHash",
                                                   "statusEntries", "sensitiveReview"))
@@ -492,6 +497,7 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_INSPECT_HOVER_DISPATCH=": ("relai_inspect:hover", 1),
     b"RELAI_DEB_WORK_STOP_DISPATCH=": ("relai_work:stop", 2),
     b"RELAI_DEB_INSPECT_REFERENCES_DISPATCH=": ("relai_inspect:references", 2),
+    b"RELAI_DEB_DRAFT_PR_DISPATCH=": ("relai_publish:draft_pr", 2),
 }
 # Register every additional successful request at its fixed position. A
 # missing action, extra dispatch or reused process must fail the entire proof.
@@ -513,6 +519,8 @@ ADDITIONAL_ACTION_PROBES = {
     131: "relai_changes:diff",
     132: "relai_changes:diff",
     133: "relai_changes:diff",
+    330: "relai_publish:draft_pr",
+    331: "relai_publish:draft_pr",
     160: "relai_changes:tidy_plan",
     161: "relai_changes:tidy_plan",
     170: "relai_work:plan",
@@ -615,6 +623,7 @@ def verify_read_dispatches(observations, frames, *, withheld):
                 or (number in (60, 61) and binding == "relai_changes:replay")
                 or (number in (64, 66) and binding == "relai_changes:checkpoint")
                 or (number in (130, 131, 132, 133) and binding == "relai_changes:diff")
+                or (number in (330, 331) and binding == "relai_publish:draft_pr")
                 or (number in (160, 161) and binding == "relai_changes:tidy_plan")
                 or (70 <= number < 74 and binding == "relai_process:list")
                 or ((74 <= number < 80 or number == 232) and binding == "relai_process:read")
@@ -641,7 +650,7 @@ def verify_read_dispatches(observations, frames, *, withheld):
     # The two real issuances precede rollback/owner-loss and immutable Replay.
     # Public Status supplies #100's producer, checks owner loss and its
     # restoration (#17/#140), then precedes the projectless first Read.
-    first = [13, 26, 27, 100, 14, 15, 16, 64, 66, 130, 131, 132, 133, 160, 161, 240, 170, 171, 17, 140, 23, 31, 32]
+    first = [13, 26, 27, 100, 14, 15, 16, 64, 66, 130, 131, 132, 133, 160, 161, 330, 331, 240, 170, 171, 17, 140, 23, 31, 32]
     # Stop issues the two Status fixtures, and separately confirms the two
     # Pause commits. Each Stop has its own private dispatch and child.
     # Explicit Resume is observed only after the stopped Status readback.
@@ -1301,7 +1310,42 @@ def prove_selected_deb_tidy_plan(call, tool, project, work, state):
             "Tidy Plan changed a workspace file.")
 
 
-def issue_deb_review(call, tool, project, work, bucket):
+def prove_deb_local_draft(call, tool, project, work, file, node_pid, owner):
+    # Both commits and this non-network repository belong to the existing
+    # disposable review. Keep the repository live for the same-app negative.
+    def inventory():
+        return [digest(project / name) for name in (".git/config", ".git/HEAD", ".git/refs/heads/main", file.name)]
+
+    before = inventory()
+    explicit = tool("relai_publish", {"action": "draft_pr", "base": "HEAD~1", "head": "HEAD"})
+    inferred = {"name": "relai_publish", "arguments": {
+        "work_id": work, "base": "HEAD~1", "title": "  Local draft  ", "body": "  Local text only.  ",
+    }}
+    call(338, "tools/call", explicit, admitted=False)
+    if WITHHELD_OBSERVER_ORIGIN is not None:
+        with withheld_deb_owner(node_pid, owner):
+            call(339, "tools/call", tool("relai_publish", {
+                **explicit["arguments"], "title": "Unused private draft",
+            }), refusal="draft-pr")
+        require(inventory() == before, "Withheld local draft modified its repository.")
+    for number, params in ((330, explicit), (331, inferred)):
+        result = call(number, "tools/call", params, canonical=True)["structuredContent"]
+        title = "Merge HEAD into HEAD~1" if number == 330 else "Local draft"
+        body = ("## Summary\n\n- Changes prepared from `1` file(s)\n\n## Files\n\n- `" + file.name + "`"
+                if number == 330 else "Local text only.")
+        require(result.get("ok") is True and result.get("workspace") == PROJECT_ALIAS
+                and result.get("draftOnly") is True and result.get("remoteChanged") is False
+                and result.get("emptyDiff") is False and result.get("changedFileCount") == 1
+                and result.get("changedFiles") == [file.name] and result.get("title") == title and result.get("body") == body
+                and result.get("diff", {}).get("exitCode") == 0 and "+Review baseline." in result["diff"].get("stdout", "")
+                and result.get("head") == (None if number == 330 else "main")
+                and "base" not in result and "work_id" not in result and inventory() == before,
+                "The local PR draft did not preserve the reviewed commits, text or repository.")
+    if WITHHELD_OBSERVER_ORIGIN is not None:
+        print("RELAI_INSTALLED_DEB_DRAFT_PR_OWNER_LOSS=same-app authenticated denied restored local-only", flush=True)
+
+
+def issue_deb_review(call, tool, project, work, bucket, node_pid, owner):
     # A genuine public checkpoint of one disposable tracked file. The working
     # tree is then changed and our temporary Git metadata parked outside the
     # workspace, preserving the existing non-Git Search and Read fixtures.
@@ -1320,6 +1364,8 @@ def issue_deb_review(call, tool, project, work, bucket):
             require(completed.returncode == 0, "Could not prepare the isolated review fixture.")
 
         git("init", "--initial-branch=main", "--template=")
+        git("-c", "user.name=Replay Fixture", "-c", "user.email=fixture@example.invalid",
+            "commit", "--no-gpg-sign", "--allow-empty", "-m", "Empty parent")
         with file.open("xb") as stream:
             stream.write(b"Review baseline.\n")
         git("add", "--", file.name)
@@ -1406,6 +1452,8 @@ def issue_deb_review(call, tool, project, work, bucket):
         require(review_inventory(bucket) == now, "Live Diff changed the saved review shelf.")
         prove_selected_deb_tidy_plan(call, tool, project, work, bucket.parent.parent)
         require(review_inventory(bucket) == now, "Tidy Plan changed the saved review shelf.")
+        prove_deb_local_draft(call, tool, project, work, file, node_pid, owner)
+        require(review_inventory(bucket) == now, "Local PR draft changed the saved review shelf.")
         repository.rename(Path(temporary) / "metadata")
     return issued, file, current
 
@@ -1868,7 +1916,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
             "The installed canonical resource route did not return the exact artifact bytes.")
     key = hashlib.sha256(os.fsencode(project.resolve(strict=True))).hexdigest()[:32]
     bucket = state / "review-checkpoints" / key
-    review = issue_deb_review(call, tool, project, work, bucket)
+    review = issue_deb_review(call, tool, project, work, bucket, node_pid, owner)
     immutable = review_inventory(bucket)
     projectless_goal = stopped_deb_goal(call, "goal")
     call(118, "tools/call", projectless_goal[0], admitted=False)

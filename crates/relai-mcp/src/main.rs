@@ -242,6 +242,12 @@ fn run_installed_action(transport: &str) -> Result<(), Box<dyn std::error::Error
                         bound_installed_text_search,
                     ),
                     InstalledRequest::Call {
+                        tool: InstalledTool::Publish,
+                        arguments,
+                        ..
+                    } if matches!(arguments.get("action").and_then(serde_json::Value::as_str), Some("draft_pr")) =>
+                        profile.prepare_installed_review(arguments, fingerprint, aliases, mode.connector()),
+                    InstalledRequest::Call {
                         tool: InstalledTool::Changes,
                         arguments,
                         ..

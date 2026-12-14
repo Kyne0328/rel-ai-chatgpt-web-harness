@@ -57,6 +57,8 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
       'Inspect hover must be native in the Linux x64 archive');
     if (installedReadOwner === 'rust') requireFact(packed.installedInspectReferencesOwnership?.selected === true,
       'Inspect references must be native in the Linux x64 archive');
+    if (installedReadOwner === 'rust') requireFact(packed.installedDraftPrOwnership?.selected === true,
+      'Local PR draft must be native in the Linux x64 archive');
     if (installedReadOwner === 'rust') requireFact(packed.installedInspectDefinitionOwnership?.selected === true,
       'Inspect definition must be native in the Linux x64 archive');
     if (installedReadOwner === 'rust') requireFact(packed.installedInspectImplementationOwnership?.selected === true,
@@ -139,6 +141,7 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
       ...(packed.installedInspectSymbolOwnership ? {installedInspectSymbolOwnership:packed.installedInspectSymbolOwnership} : {}),
       ...(packed.installedInspectHoverOwnership ? {installedInspectHoverOwnership:packed.installedInspectHoverOwnership} : {}),
       ...(packed.installedInspectReferencesOwnership ? {installedInspectReferencesOwnership:packed.installedInspectReferencesOwnership} : {}),
+      ...(packed.installedDraftPrOwnership ? {installedDraftPrOwnership:packed.installedDraftPrOwnership} : {}),
       ...(packed.installedInspectDefinitionOwnership ? {installedInspectDefinitionOwnership:packed.installedInspectDefinitionOwnership} : {}),
       ...(packed.installedInspectImplementationOwnership ? {installedInspectImplementationOwnership:packed.installedInspectImplementationOwnership} : {}),
       ...(packed.installedInspectReadinessOwnership ? {installedInspectReadinessOwnership:packed.installedInspectReadinessOwnership} : {}),

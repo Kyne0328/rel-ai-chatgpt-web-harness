@@ -18,7 +18,7 @@ const { hasInstalledGoalResume, invokeInstalledGoalResume, hasInstalledGoalStop,
   invokeInstalledRustAction, invokeInstalledWorkHistory, invokeInstalledWorkResult, invokeInstalledWorkStatus, invokeInstalledWorkPlan, invokeInstalledWorkContext, invokeInstalledWorkStop } = await import('../src/mcp/installedRustActions.ts');
 const { create: createTar } = await import('tar');
 const { compilePackagedRuntimeTypeScript } = await import('../scripts/packaged-runtime-ts.mjs');
-const { stagePackagedComputerStatusOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectReferencesOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectImplementationOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
+const { stagePackagedDraftPrOwnership, stagePackagedComputerStatusOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectReferencesOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectImplementationOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
   stagePackagedGoalResumeOwnership, stagePackagedGoalStopOwnership, stagePackagedGoalPauseOwnership, stagePackagedGoalStatusOwnership, stagePackagedHistoryOwnership, stagePackagedResultOwnership, stagePackagedWorkStatusOwnership, stagePackagedWorkPlanOwnership, stagePackagedWorkContextOwnership, stagePackagedWorkStopOwnership, stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -1931,6 +1931,27 @@ try {
     "assert.deepEqual(Object.keys(reg),['inspectImplementation']);"+
     "await assert.rejects(reg.inspectImplementation({alias:'app'}, {}, {action:'implementation',symbol:'x'}, {},{observe:()=>assert.fail('observed')}), "+
     "{code:'NATIVE_INSPECT_READINESS_UNAVAILABLE',retryable:false});");
+  const draftFile = 'src/repo/publicDraftPr.js';
+  const oldDraft = fs.readFileSync(path.join(stage,draftFile));
+  assert.match(oldDraft.toString(),/buildPrBodyFromFiles/);
+  assert.throws(() => stagePackagedDraftPrOwnership({stagingRoot:stage,
+    nativeAction:{...receipts.nativeAction,sha256:'0'.repeat(64)}}),/canonical/);
+  assert.deepEqual(fs.readFileSync(path.join(stage,draftFile)),oldDraft);
+  const installedDraftPrOwnership = stagePackagedDraftPrOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
+  const withDraft = {...withImplementation,installedDraftPrOwnership};
+  const registeredDraft = fs.readFileSync(path.join(stage,draftFile));
+  assert.equal(registeredDraft.toString(),"export { draftPr } from '../mcp/installedDraftPr.js';\n");
+  archivedFiles.push(draftFile);
+  verifyPackedReadSidecar(archive('draft-pr'),withDraft);
+  fs.writeFileSync(path.join(stage,draftFile),oldDraft);
+  assert.throws(() => verifyPackedReadSidecar(archive('draft-pr-restored'),withDraft),/Local PR draft|oversized/);
+  fs.writeFileSync(path.join(stage,draftFile),registeredDraft);
+  probe("import assert from 'node:assert/strict';"+
+    "const reg = await import('./src/repo/publicDraftPr.js');"+
+    "const owner = await import('./src/mcp/installedDraftPr.js');"+
+    "assert.equal(reg.draftPr,owner.draftPr);"+
+    "assert.deepEqual(Object.keys(reg),['draftPr']);"+
+    "await assert.rejects(reg.draftPr({alias:'app'}, {}, {action:'draft_pr'}, {},{}), {code:'AUTHORIZATION_DENIED'});");
 
   probe('await (' + checkInstalledDrains.toString() + ')();');
 

@@ -14,6 +14,7 @@ use serde_json::{Map, Value, json, value::RawValue};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod draft_pr;
 mod store;
 mod tidy;
 #[cfg(test)]
@@ -50,6 +51,15 @@ fn select(args: &Map<String, Value>) -> Result<Selection, &'static str> {
         .get("work_id")
         .and_then(Value::as_str)
         .is_some_and(|v| !v.trim().is_empty());
+    if args.get("action").and_then(Value::as_str) == Some("draft_pr") {
+        if !args.get("workspace").is_some_and(Value::is_string)
+            || args.keys().any(|key| !matches!(key.as_str(), "action" | "workspace" | "work_id"))
+            || args.get("work_id").is_some() && !has_work
+        {
+            return Err(INVALID);
+        }
+        return Ok(Selection { scope: "workspace", staged: false, redacted: false });
+    }
     if !matches!(args.get("action").and_then(Value::as_str), Some("checkpoint" | "diff"))
         || !args.get("workspace").is_some_and(Value::is_string)
         || args.keys().any(|key| {
@@ -250,6 +260,13 @@ impl LiveReadProfile {
                                 work_id: effect.work_id().ok_or("TASK_NOT_ACTIVE")?,
                             }
                             .run(channel, tidy::limit(&args)?, &mut verify, &mut publication);
+                        }
+                        if args.get("action").and_then(Value::as_str) == Some("draft_pr") {
+                            let body = draft_pr::run(
+                                channel, effect.workspace(), root, effect.work_id(),
+                            )?;
+                            verify()?;
+                            return Ok(body);
                         }
                         if args.get("action").and_then(Value::as_str) == Some("diff") {
                             let body = super::diff::run(

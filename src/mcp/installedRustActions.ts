@@ -206,6 +206,11 @@ function isResult(request: InstalledRequest): boolean {
     && request.arguments.action === 'result' && searchOwners.includes(INSTALLED_WORK_RESULT_OWNER);
 }
 
+function isDraftPr(request: InstalledRequest): boolean {
+  return request.method === 'tools/call' && request.tool === 'relai_publish'
+    && request.arguments.action === 'draft_pr';
+}
+
 function isDiff(request: InstalledRequest): boolean {
   return request.method === 'tools/call' && request.tool === 'relai_changes'
     && getCatalogAction(request.tool, request.arguments)?.action === 'diff';
@@ -257,7 +262,7 @@ function isTextSearch(request: InstalledRequest): boolean {
 }
 
 function isWorkLeasedAction(request: InstalledRequest): request is InstalledCall {
-  return request.method === 'tools/call' && (usesReadHandoff(request.tool) || isTextSearch(request));
+  return request.method === 'tools/call' && (usesReadHandoff(request.tool) || isTextSearch(request) || isDraftPr(request));
 }
 
 function searchHintQuery(input: unknown) {
@@ -399,7 +404,7 @@ function readyScope(request: InstalledRequest, value: unknown): ReadyScope {
 }
 
 type NativeReadDispatch = Readonly<{
-  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_process:list' | 'relai_process:read' | 'relai_process:write' | 'relai_changes:diff' | 'relai_changes:tidy_plan' | 'relai_changes:checkpoint' | 'relai_changes:replay' | 'relai_work:history' | 'relai_work:goal_status' | 'relai_work:goal_pause' | 'relai_work:goal_stop' | 'relai_work:goal_resume' | 'relai_computer:status' | 'relai_inspect:diagnostics' | 'relai_inspect:symbol' | 'relai_inspect:hover' | 'relai_inspect:references' | 'relai_inspect:definition' | 'relai_inspect:implementation' | 'relai_validate:http' | 'relai_validate:checks' | 'relai_validate:diagnostics' | 'relai_work:result' | 'relai_work:status' | 'relai_work:plan' | 'relai_work:stop' | 'relai_work:context';
+  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_process:list' | 'relai_process:read' | 'relai_process:write' | 'relai_publish:draft_pr' | 'relai_changes:diff' | 'relai_changes:tidy_plan' | 'relai_changes:checkpoint' | 'relai_changes:replay' | 'relai_work:history' | 'relai_work:goal_status' | 'relai_work:goal_pause' | 'relai_work:goal_stop' | 'relai_work:goal_resume' | 'relai_computer:status' | 'relai_inspect:diagnostics' | 'relai_inspect:symbol' | 'relai_inspect:hover' | 'relai_inspect:references' | 'relai_inspect:definition' | 'relai_inspect:implementation' | 'relai_validate:http' | 'relai_validate:checks' | 'relai_validate:diagnostics' | 'relai_work:result' | 'relai_work:status' | 'relai_work:plan' | 'relai_work:stop' | 'relai_work:context';
 }>;
 
 function readDispatchReceipt(value: unknown, request: InstalledRequest, role: InstalledTransport): NativeReadDispatch {
@@ -431,6 +436,7 @@ function readDispatchReceipt(value: unknown, request: InstalledRequest, role: In
     : isWorkStop(request) ? 'relai_work:stop'
     : isWorkContext(request) ? 'relai_work:context'
     : isTextSearch(request) ? 'relai_search:text'
+    : isDraftPr(request) ? 'relai_publish:draft_pr'
     : isDiff(request) ? 'relai_changes:diff'
     : isTidyPlan(request) ? 'relai_changes:tidy_plan'
     : isCheckpoint(request) ? 'relai_changes:checkpoint'
@@ -448,7 +454,7 @@ export function invokeInstalledDefaultAction(config: Record<string, unknown>, re
   // fixture as production. Both actual public ingress paths use this table.
   const selected = request.method === 'tools/call'
     ? isInstalledRustBinding(request.tool, request.arguments) : isInstalledRustBinding('relai_read');
-  if (!selected || isDiff(request) || isTidyPlan(request) || (request.method === 'tools/call' && request.tool === 'relai_process')) throw refusal('NATIVE_ACTION_OWNER_UNAVAILABLE');
+  if (!selected || isDraftPr(request) || isDiff(request) || isTidyPlan(request) || (request.method === 'tools/call' && request.tool === 'relai_process')) throw refusal('NATIVE_ACTION_OWNER_UNAVAILABLE');
   const traceDispatch = process.env.REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH === '1'
     && (request.method === 'resources/read' || isWorkLeasedAction(request));
   return invokeInstalledAction(config, request, context, traceDispatch);
@@ -482,6 +488,32 @@ type DiffTurn = ReviewTurn & {
   readonly finished: boolean; scope: string;
   observe: (input: unknown, signal: AbortSignal) => Promise<unknown>;
 };
+
+type DraftTurn = DiffTurn & {finish: (value: Record<string, unknown>) => Record<string, unknown>};
+
+// Only the selected ordinary local draft owner can create this observation
+// turn. No Git arguments or user-provided text become private authority.
+export async function invokeInstalledDraftPr(
+  config: Record<string, unknown>, project: {alias: string; path: string}, args: Record<string, unknown>,
+  context: Context & {taskId?: string; authorizedWorkspaces?: string[]; requestTaskContext?: {taskId?: string}},
+  create: (workId:string | null, authorize:() => void) => DraftTurn
+) {
+  const alias = project.alias;
+  const workId = String(context.taskId || '').trim() || null;
+  if (!searchOwners.includes(INSTALLED_READ_OWNER) || !alias
+    || !context.authorizedWorkspaces?.includes(alias) || (workId && context.requestTaskContext?.taskId !== workId)
+    || (args.work_id && String(args.work_id).trim() !== workId)) throw refusal('AUTHORIZATION_DENIED');
+  const authorize = () => assertAuthorizedToolCall({principal:context.principal,operationName:OP.PUBLISH_DRAFT_PR,workspace:alias});
+  authorize();
+  const turn = create(workId,authorize);
+  if (turn.alias !== alias || turn.workId !== workId || turn.scope !== 'draft_pr') throw refusal();
+  if (workId) await withTaskHistoryPersistenceBarrier(config,workId,() => {},context);
+  return invokeInstalledAction(config, {
+    method:'tools/call',tool:'relai_publish',
+    arguments:{action:'draft_pr',workspace:alias,...(workId && {work_id:workId})}
+  }, context, process.env.REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH === '1',
+  undefined, undefined, undefined, undefined, turn);
+}
 
 // Only the ordinary admitted Changes handler can supply the private observer.
 // Direct default invocation, including implicit Diff, has no such capability.
@@ -1098,7 +1130,7 @@ function admittedObservation(alias: unknown, history?: {config: Record<string, u
 async function invokeInstalledAction(
   config: Record<string, unknown>, request: InstalledRequest, context: Context, traceDispatch: boolean,
   workContext?: ObservationTurn, rosterSource?: (childClosed: Promise<void>) => ManagedProcessObservation | Promise<ManagedProcessObservation>,
-  diagnostics?: DiagnosticTurn, resultSource?: ResultSource, review?: CheckpointTurn | DiffTurn | TidyTurn, checks?: ObservationTurn,
+  diagnostics?: DiagnosticTurn, resultSource?: ResultSource, review?: CheckpointTurn | DiffTurn | DraftTurn | TidyTurn, checks?: ObservationTurn,
   httpProbe?: ObservationTurn, writer?: PlanTurn | StopTurn, readiness?: ObservationTurn, mutation?: GoalMutation, computerStatus?: ObservationTurn
 ): Promise<Record<string, unknown>> {
   const validation = request.method === 'tools/call' && request.tool === 'relai_validate';
@@ -1120,8 +1152,10 @@ async function invokeInstalledAction(
     || (workContext && request.arguments.workspace && request.arguments.bootstrap !== 'none'));
   const checkpoint = review && 'checkpointAtRisk' in review ? review : undefined;
   const diff = review && 'finished' in review ? review : undefined;
+  const draft = diff && 'finish' in diff ? diff as DraftTurn : undefined;
   const tidy = review && 'planAtRisk' in review ? review : undefined;
-  if (Boolean(checkpoint) !== isCheckpoint(request) || Boolean(diff) !== isDiff(request)
+  if (Boolean(checkpoint) !== isCheckpoint(request) || Boolean(diff) !== (isDiff(request) || isDraftPr(request))
+    || Boolean(draft) !== isDraftPr(request)
     || Boolean(tidy) !== isTidyPlan(request)) throw refusal();
   if (Boolean(rosterSource) !== (request.method === 'tools/call' && request.tool === 'relai_process')) throw refusal();
   const processRead = request.method === 'tools/call' && request.tool === 'relai_process' && request.arguments.action === 'read';
@@ -1752,6 +1786,9 @@ async function invokeInstalledAction(
             || !Array.isArray(body.candidates) || body.candidates.length !== body.candidateCount
             || !Array.isArray(body.skipped) || body.skipped.length !== body.skippedCount
             || body.candidates.length + body.skipped.length > 100) throw refusal();
+        } else if (draft && value.ok === true && object(value.value) && value.value.ok === true) {
+          if (!draft.finished) throw refusal();
+          value.value = draft.finish(value.value);
         } else if (diff && value.ok === true && object(value.value) && value.value.ok === true) {
           if (!diff.finished || Object.keys(value.value).length !== 2 || typeof value.value.diffJson !== 'string') throw refusal();
           const live: unknown = JSON.parse(value.value.diffJson);

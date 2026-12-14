@@ -130,6 +130,7 @@ function prepareTrackedReview(project) {
     assert.equal(run.status,0,'could not prepare disposable replay repository');
   };
   git('init','--initial-branch=main','--template=');
+  git('-c','user.name=Replay Fixture','-c','user.email=fixture@example.invalid','commit','--no-gpg-sign','--allow-empty','-m','Empty parent');
   fs.writeFileSync(target,'Review baseline.\n',{flag:'wx',mode:0o600});
   git('add','--',file);
   git('-c','user.name=Replay Fixture','-c','user.email=fixture@example.invalid','commit','--no-gpg-sign','-m','Baseline');
@@ -228,6 +229,62 @@ async function verifyPublicTidyPlan({workspace,project,state,work_id,request,pee
     receipt.canonicalWithheld = true;
   };
   return {receipt,assertWithheld};
+}
+
+// Reuse the asserted disposable repository. HEAD~1 is its empty parent;
+// no credential, external host, push, or publication endpoint is involved.
+async function verifyDraftPr({project,workspace,work_id,file,request,peer,transport,foreign}) {
+  const stdio = transport === 'stdio';
+  const {launches,stage2Frames,stage2Correlations} = peer;
+  const explicit = {workspace,action:'draft_pr',base:'HEAD~1',head:'HEAD'};
+  const inferred = {work_id,base:'HEAD~1',title:'  Local draft  ',body:'  Local text only.  '};
+  const inventory = () => ['.git/HEAD','.git/refs/heads/main','.git/config',file]
+    .map(name => sha256(fs.readFileSync(path.join(project,name))));
+  const before = inventory();
+  if (foreign) {
+    const n = foreign.launches.length;
+    const denied = await foreign.call('tools/call',{name:'relai_publish',arguments:inferred});
+    assert.equal(denied.result?.isError,true);
+    assert.equal(denied.result?.structuredContent?.diff,undefined);
+    assert.equal(foreign.launches.length,n);
+    assert.deepEqual(foreign.stage2Frames,[]);
+  }
+  const dispatches = [];
+  for (const args of [explicit,inferred]) {
+    const start = stage2Frames.length, n = launches.length;
+    const result = await request('relai_publish',args);
+    const value = result?.structuredContent;
+    assert.equal(result?.isError,false,value?.error);
+    dispatches.push(...await waitForInstalledStage2Dispatch(stage2Frames,start,{
+      transport,label:'public local PR draft',routedBinding:'relai_publish:draft_pr',correlations:stage2Correlations
+    }));
+    // Repository check, optional HEAD, resolution, patch, and name-only list.
+    assert.deepEqual(launches.slice(n),[stdio ? true : 'canonical',...Array(args === explicit ? 4 : 5).fill('git-observation')]);
+    assert.deepEqual([value.ok,value.workspace,value.draftOnly,value.remoteChanged,value.emptyDiff,
+      value.changedFileCount,value.changedFiles,value.diff?.exitCode],[true,workspace,true,false,false,1,[file],0]);
+    assert(value.diff.stdout.includes('+Review baseline.'));
+    assert.equal(value.title,args === explicit ? 'Merge HEAD into HEAD~1' : 'Local draft');
+    assert.equal(value.body,args === explicit
+      ? '## Summary\n\n- Changes prepared from `1` file(s)\n\n## Files\n\n- `' + file + '`' : 'Local text only.');
+    assert.equal(value.base,stdio ? 'HEAD~1' : undefined);
+    assert.equal(value.head,args === inferred ? 'main' : stdio ? 'HEAD' : undefined);
+    assert.equal(value.work_id,stdio ? args.work_id : undefined);
+    assert.deepEqual(inventory(),before);
+  }
+  const receipt = {dispatches,explicit:true,inferredFromWork:true,draftOnly:true,canonicalWithheld:false,
+    ...(foreign ? {foreignPrincipalDenied:true} : {})};
+  return {receipt,assertWithheld:async () => {
+    const n = launches.length, start = stage2Frames.length;
+    const denied = await request('relai_publish',{...explicit,title:'Unused private draft'});
+    assert.equal(denied?.isError,true);
+    assert.equal(denied.structuredContent?.errorCode,'NATIVE_ACTION_UNAVAILABLE');
+    for (const key of ['draftOnly','title','body','diff','changedFiles','revisions','remoteChanged'])
+      assert(!Object.hasOwn(denied.structuredContent,key));
+    assert(!JSON.stringify(denied).includes('Review baseline.'));
+    assert.deepEqual([launches.length,stage2Frames.length],[n,start]);
+    assert.deepEqual(inventory(),before);
+    receipt.canonicalWithheld = true;
+  }};
 }
 
 export async function verifyPublicReviewReplay({workspace,project,state,work_id,request,peer,transport,open,statusSelected}) {
@@ -439,7 +496,8 @@ export async function verifyPublicReviewReplay({workspace,project,state,work_id,
   const tidy = await verifyPublicTidyPlan({workspace,project,state,work_id,request,peer,transport,foreign});
   assert.deepEqual(inventory(),immutable);
   assert.equal(fs.readFileSync(target,'utf8'),current);
-  const receipt = {dispatches,checkpointDispatches,diffDispatches,tidyPlan:tidy.receipt,diffWithheld:false,checkpointWithheld:false,taskScopeBounded:true,publicCheckpoint:true,explicit:true,inferredFromWork:true,unknownWorkspaceDenied:true,
+  const draft = await verifyDraftPr({project,workspace,work_id,file,request,peer,transport,foreign});
+  const receipt = {dispatches,checkpointDispatches,diffDispatches,draftPr:draft.receipt,tidyPlan:tidy.receipt,diffWithheld:false,checkpointWithheld:false,taskScopeBounded:true,publicCheckpoint:true,explicit:true,inferredFromWork:true,unknownWorkspaceDenied:true,
     sameSavedBytes:true,tamperDenied:true,canonicalWithheld:false,...(stdio ? {foreignPrincipalDenied:true} : {})};
   const assertWithheld = async () => {
     const start = launches.length;
@@ -454,6 +512,7 @@ export async function verifyPublicReviewReplay({workspace,project,state,work_id,
     }
     assert.deepEqual(inventory(),immutable);
     receipt.diffWithheld = true;
+    await draft.assertWithheld();
     await tidy.assertWithheld();
     assert.equal(launches.length,start);
     assert.deepEqual(fs.readFileSync(record),original);

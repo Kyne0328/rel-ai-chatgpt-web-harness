@@ -208,7 +208,7 @@ const HANDLERS = Object.freeze({
     return result;
   }),
   gitPush: inWorkspace((workspace, config, args, context) => relaiGitPush(workspace, config, args, context)),
-  gitDraftPr: inWorkspace((workspace, config, args) => relaiGitDraftPr(workspace, config, args)),
+  gitDraftPr: inWorkspace((workspace, config, args, context) => relaiGitDraftPr(workspace, config, args, context)),
   edit: inWorkspace((workspace, config, args, context) => planEdit(workspace, config, args, context)),
   stopTaskOperations,
   cancelTask,
