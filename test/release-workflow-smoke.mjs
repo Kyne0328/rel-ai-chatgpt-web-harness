@@ -71,6 +71,7 @@ function copyFixture() {
     'scripts/verify-installed-native-desktop-macos.py',
     'scripts/native-macos-dmg-sbom.py',
     'crates/relai-appimage-feed/src/main.rs',
+    'crates/relai-appimage-feed/src/windows_archives.rs',
     'crates/relai-appimage-feed/src/mac_dmg.rs',
     'crates/relai-appimage-feed/src/mac_dmg/stage.rs',
     'scripts/validate-installed-release.mjs',
@@ -370,8 +371,18 @@ function verifyPackageContracts() {
   assert.match(wrapper, /runNode\('UI contract generation', generateUiContracts\)[\s\S]*runNode\('dashboard Vite build', viteCli, \['build'\]\)[\s\S]*runNode\('dashboard generated manifest', writeDashboardGeneratedManifest\)/, 'packaging must use the canonical frontend generation sequence so release builds leave generated dashboard state current');
   assert.match(wrapper, /ensureTunnelClient\(platform, targetArch\)/, 'packaging must provision its pinned tunnel-client dependency');
   assert.match(wrapper, /ensureZoekt\(platform, targetArch\)/, 'packaging must provision its pinned Zoekt dependency');
-  const windowsPrebuildReuse = wrapper.match(/--config\.npmRebuild=false/g) || [];
-  assert.equal(windowsPrebuildReuse.length, 2, 'Windows unpacked and release staging must reuse the pinned node-pty prebuild instead of requiring a local native rebuild');
+  const staging = wrapper.slice(wrapper.indexOf('function stageWindowsApplication('), wrapper.indexOf('async function packageWindowsRelease('));
+  assert.match(staging, /'build', '--release', '--locked', '--offline'[\s\S]*'relai-appimage-feed\.exe'[\s\S]*runExecutable\('Rust Windows unpacked staging', archiveOwner,[\s\S]*mode, stage, process\.execPath, electronBuilder, \.\.\.builderArgs/,
+    'the normal Windows packaging owner must be built offline and directly supervise the builder');
+  assert.match(wrapper, /if \(platform === 'win32'\) \{\s*stageWindowsApplication\('--windows-unpacked-stage', targetDirectory,[^}]+\} else \{\s*runNode\(/,
+    'only non-Windows unpacked staging may start the builder from Node');
+  assert.match(windowsPackaging, /stageWindowsApplication\('--windows-release-stage', stagingRoot,[\s\S]*assertPrepackagedApp\(prepackaged, spec\);/,
+    'the Windows release must stage through the Rust owner before checking the shared application');
+  assert.doesNotMatch(windowsPackaging + staging, /runNode\([^;]*,\s*electronBuilder\s*,|runExecutable\([^;]*,\s*process\.execPath\s*,\s*\[/,
+    'no direct Windows builder fallback');
+  const windowsBuilder = fs.readFileSync(path.join(tmp, 'crates', 'relai-appimage-feed', 'src', 'windows_archives.rs'), 'utf8');
+  assert.match(windowsBuilder, /"--win"[\s\S]*"--dir"[\s\S]*"--config\.npmRebuild=false"[\s\S]*"--publish"[\s\S]*"never"/,
+    'both ordinary Windows staging paths must reuse the pinned node-pty prebuild without publishing');
   assert.match(wrapper, /codesign'[\s\S]*'--force'[\s\S]*'--deep'[\s\S]*'--sign'[\s\S]*'-'/,
     'macOS release packaging must apply an explicit ad-hoc signature before DMG creation');
   assert.match(wrapper, /codesign'[\s\S]*'--verify'[\s\S]*'--deep'[\s\S]*'--strict'[\s\S]*'--verbose=2'/,

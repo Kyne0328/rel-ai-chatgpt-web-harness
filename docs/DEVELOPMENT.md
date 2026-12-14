@@ -160,6 +160,8 @@ The macOS updater tests and combined release assembly use the locked Rust feed p
 cargo +1.95.0 fetch --locked --manifest-path crates/relai-appimage-feed/Cargo.toml
 ```
 
+On Windows, both the unpacked and release commands use the locked Rust packaging owner to launch Electron Builder with the pinned native prebuild. The release command reuses that owner for the NSIS and portable archives. Neither command publishes artifacts.
+
 Build unpacked applications:
 
 ```powershell

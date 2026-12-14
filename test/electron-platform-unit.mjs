@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -52,8 +52,8 @@ assert.equal(electronPlatformSpec('darwin', 'arm64').markerName, 'current-unpack
 
 console.log('Electron platform contract tests passed.');
 
-// Stock CI passes the same temporary Rust binary which just built both real
-// archives. Exercise its normal child handles with inert builders only; there
+// Stock CI passes the same Rust binary which just staged the real app and
+// built both archives. Exercise its normal child handles with inert builders; there
 // is no test mode, alternate executable or alternate builder flag in Rust.
 async function verifyArchiveOwner(owner) {
   assert.equal(process.platform, 'win32');
@@ -63,23 +63,23 @@ async function verifyArchiveOwner(owner) {
   const controller = String.raw`
     const fs = require('node:fs');
     const { spawnSync } = require('node:child_process');
-    const [owner, stage, cli, ...extras] = process.argv.slice(1);
-    const result = spawnSync(owner, ['--windows-archives', stage, process.execPath, cli, ...extras],
+    const [owner, flag, stage, cli, ...extras] = process.argv.slice(1);
+    const result = spawnSync(owner, [flag, stage, process.execPath, cli, ...extras],
       { stdio: 'inherit', windowsHide: true });
     if (result.error || result.signal) process.exit(91);
-    for (const target of ['nsis', 'portable']) {
+    for (const target of ['nsis', 'portable', 'staging']) {
       if (!fs.existsSync(target)) continue;
       try { process.kill(JSON.parse(fs.readFileSync(target, 'utf8')).pid, 0); process.exit(92); }
       catch (error) { if (error.code !== 'ESRCH') throw error; }
     }
-    console.log('Both builders drained, owner status=' + result.status);
+    console.log('Builders drained, owner status=' + result.status);
     process.exitCode = result.status;
   `;
   const builder = String.raw`
     const fs = require('node:fs');
-    const target = process.argv[3];
-    if (!['nsis', 'portable'].includes(target)) process.exit(93);
-    if (target === 'nsis') {
+    const target = process.argv[3] === '--dir' ? 'staging' : process.argv[3];
+    if (!['nsis', 'portable', 'staging'].includes(target)) process.exit(93);
+    if (target !== 'portable') {
       const input = Buffer.alloc(1);
       if (fs.readSync(0, input, 0, 1, null) !== 1 || input[0] !== 120) process.exit(94);
     }
@@ -87,7 +87,8 @@ async function verifyArchiveOwner(owner) {
     fs.writeSync(2, target + ' stderr\n');
     fs.writeFileSync(target + '.tmp', JSON.stringify({
       argv: process.argv, cwd: process.cwd(), pid: process.pid, parent: process.ppid,
-      platform: process.env.REL_AI_TARGET_PLATFORM, level: process.env.ELECTRON_BUILDER_COMPRESSION_LEVEL
+      platform: process.env.REL_AI_TARGET_PLATFORM, level: process.env.ELECTRON_BUILDER_COMPRESSION_LEVEL,
+      buildTarget: process.env.REL_AI_WINDOWS_BUILD_TARGET, provenance: process.env.REL_AI_BUILD_PROVENANCE
     }));
     fs.renameSync(target + '.tmp', target);
     setInterval(() => {
@@ -103,8 +104,16 @@ async function verifyArchiveOwner(owner) {
     }
   }
   try {
-    for (const outcome of ['success', 'fail-nsis', 'fail-portable', 'parent-loss']) {
-      const phase = path.join(root, outcome);
+    const cases = [
+      ...['success', 'fail-nsis', 'fail-portable', 'parent-loss'].map(outcome => ['archives', outcome]),
+      ...['release', 'unpacked'].flatMap(mode =>
+        ['success', 'fail-staging', 'parent-loss'].map(outcome => [mode, outcome]))
+    ];
+    for (const [mode, outcome] of cases) {
+      const staging = mode !== 'archives';
+      const flag = staging ? '--windows-' + mode + '-stage' : '--windows-archives';
+      const names = staging ? ['staging'] : ['nsis', 'portable'];
+      const phase = path.join(root, mode, outcome);
       const electron = path.join(phase, 'electron');
       const cli = path.join(electron, 'node_modules', 'electron-builder', 'cli.js');
       const stage = path.join(phase, 'release');
@@ -112,11 +121,35 @@ async function verifyArchiveOwner(owner) {
       const inputs = [path.join(stage, 'win-unpacked'), path.join(targets, 'portable-win-unpacked')];
       fs.mkdirSync(path.dirname(cli), { recursive: true });
       fs.writeFileSync(cli, builder);
-      for (const dir of inputs) fs.mkdirSync(path.join(dir, 'resources'), { recursive: true });
-      fs.writeFileSync(path.join(inputs[0], 'resources', 'app-update.yml'), 'fixture');
-      const host = spawn(process.execPath, ['-e', controller, owner, stage, cli, ...extra], {
-        cwd: electron, windowsHide: true, stdio: 'pipe',
-        env: { ...process.env, REL_AI_TARGET_PLATFORM: 'win32', ELECTRON_BUILDER_COMPRESSION_LEVEL: '5' }
+      const buildTarget = mode === 'unpacked' ? stage : path.join(targets, 'feed-target');
+      const env = { ...process.env, REL_AI_TARGET_PLATFORM: 'win32',
+        ELECTRON_BUILDER_COMPRESSION_LEVEL: staging ? 'unchanged' : '5' };
+      if (staging) {
+        fs.mkdirSync(buildTarget, { recursive: true });
+        env.REL_AI_WINDOWS_BUILD_TARGET = buildTarget;
+        env.REL_AI_BUILD_PROVENANCE = 'source measurement';
+        if (outcome === 'success') {
+          const deny = (extra, target, reason) => {
+            const result = spawnSync(owner, [flag, stage, process.execPath, cli, ...extra], {
+              cwd: electron, windowsHide: true, encoding: 'utf8', timeout: 10000,
+              env: { ...env, REL_AI_WINDOWS_BUILD_TARGET: target }
+            });
+            assert.equal(result.status, 1, result.error?.message);
+            assert.match(result.stderr, reason);
+            assert.equal(fs.existsSync(path.join(electron, 'staging')), false);
+          };
+          for (const arg of ['--publish=always', '-p', '--config.directories.output=other',
+            '--config.npmRebuild=true', '--prepackaged=untrusted']) {
+            deny([arg], buildTarget, /reserved Windows builder argument/);
+          }
+          deny([], path.join(phase, 'other'), /staging and provenance targets differ/);
+        }
+      } else {
+        for (const dir of inputs) fs.mkdirSync(path.join(dir, 'resources'), { recursive: true });
+        fs.writeFileSync(path.join(inputs[0], 'resources', 'app-update.yml'), 'fixture');
+      }
+      const host = spawn(process.execPath, ['-e', controller, owner, flag, stage, cli, ...extra], {
+        cwd: electron, windowsHide: true, stdio: 'pipe', env
       });
       const closed = once(host, 'close');
       let stdout = '', stderr = '';
@@ -124,40 +157,51 @@ async function verifyArchiveOwner(owner) {
       host.stderr.on('data', chunk => { stderr += chunk; });
       host.stdin.end('x');
       try {
-        const files = ['nsis', 'portable'].map(target => path.join(electron, target));
+        const files = names.map(target => path.join(electron, target));
         const deadline = Date.now() + 30000;
         while (host.exitCode == null && !files.every(file => fs.existsSync(file)) && Date.now() < deadline) {
           await delay(25);
         }
-        assert.ok(files.every(file => fs.existsSync(file)), 'both builders must start before release: ' + stderr);
-        const [a, b] = files.map(file => JSON.parse(fs.readFileSync(file, 'utf8')));
-        assert.equal(a.parent, b.parent);
-        assert.notEqual(a.parent, host.pid);
-        assert.notEqual(a.pid, b.pid);
-        for (const [i, target] of ['nsis', 'portable'].entries()) {
-          const { pid, cwd, argv, platform, level } = [a, b][i];
+        assert.ok(files.every(file => fs.existsSync(file)), 'all builders must start before release: ' + stderr);
+        const workers = files.map(file => JSON.parse(fs.readFileSync(file, 'utf8')));
+        const parent = workers[0].parent;
+        assert.notEqual(parent, host.pid);
+        assert.equal(new Set(workers.map(worker => worker.pid)).size, names.length);
+        for (const [i, target] of names.entries()) {
+          const { pid, cwd, argv, platform, level } = workers[i];
+          assert.equal(workers[i].parent, parent);
           assert.ok(!gone(pid));
           assert.equal(cwd, electron);
-          assert.deepEqual([platform, level], ['win32', '5']);
-          assert.deepEqual(argv, [process.execPath, cli, '--win', target, '--prepackaged', inputs[i],
-            '--config.directories.output=' + path.join(targets, target + '-output'), '--publish', 'never', ...extra]);
+          assert.deepEqual([platform, level], ['win32', staging ? 'unchanged' : '5']);
+          if (staging) {
+            assert.equal(workers[i].buildTarget, buildTarget);
+            assert.equal(workers[i].provenance, 'source measurement');
+            const output = mode === 'release' ? stage : '../dist/build-check';
+            assert.deepEqual(argv, [process.execPath, cli, '--win', '--dir', '--config.npmRebuild=false',
+              '--config.directories.output=' + output, '--publish', 'never', ...extra]);
+          } else {
+            assert.deepEqual(argv, [process.execPath, cli, '--win', target, '--prepackaged', inputs[i],
+              '--config.directories.output=' + path.join(targets, target + '-output'), '--publish', 'never', ...extra]);
+          }
         }
         if (outcome === 'parent-loss') assert.ok(host.kill());
         else fs.writeFileSync(path.join(electron, outcome === 'success' ? 'release' : outcome), '');
         const limit = Date.now() + 10000;
         const result = await Promise.race([closed, delay(10000, null, { ref: false })]);
-        assert.ok(result, 'archive builders did not drain');
+        assert.ok(result, 'Windows builders did not drain');
         const [code] = result;
         assert.equal(code === 0, outcome === 'success', stderr);
-        assert.equal(stdout.includes('RELAI_WINDOWS_ARCHIVE_BUILDS=rust nsis=true portable=true'), outcome === 'success');
-        for (const target of ['nsis', 'portable']) {
+        const marker = staging ? 'RELAI_WINDOWS_UNPACKED_STAGE=rust mode=' + mode
+          : 'RELAI_WINDOWS_ARCHIVE_BUILDS=rust nsis=true portable=true';
+        assert.equal(stdout.includes(marker), outcome === 'success');
+        for (const target of names) {
           assert.ok(stdout.includes(target + ' stdout') && stderr.includes(target + ' stderr'));
         }
         if (outcome !== 'parent-loss') {
-          assert.ok(stdout.includes('Both builders drained, owner status=' + (outcome === 'success' ? '0' : '1')));
+          assert.ok(stdout.includes('Builders drained, owner status=' + (outcome === 'success' ? '0' : '1')));
           if (outcome !== 'success') assert.ok(stderr.includes('failed with exit code 7'));
         }
-        const pids = [a.pid, b.pid, a.parent];
+        const pids = [...workers.map(worker => worker.pid), parent];
         while (!pids.every(gone) && Date.now() < limit) await delay(20);
         assert.ok(pids.every(gone), 'no builder or archive owner may survive');
       } finally {
@@ -166,6 +210,7 @@ async function verifyArchiveOwner(owner) {
         await closed;
       }
     }
+    console.log('RELAI_WINDOWS_UNPACKED_GUARDS=release unpacked argv stdio provenance reserved failure-drain parent-loss');
     console.log('RELAI_WINDOWS_ARCHIVE_GUARDS=argv stdio parallel failure-drain parent-loss');
   } finally {
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

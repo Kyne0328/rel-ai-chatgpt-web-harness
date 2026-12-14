@@ -1,5 +1,5 @@
-//! Ordinary Windows release archive pair only. This build-time tool never
-//! builds an unpacked app, feeds an updater, signs, installs or promotes files.
+//! Own the Windows unpacked builder and the subsequent release archive pair.
+//! The existing Electron engine still creates the app and installer bytes.
 use super::{Result, open_input, windows_backend::directory};
 use std::{
     env,
@@ -235,9 +235,9 @@ fn launch(job: &OwnedHandle, node: &OsStr, mut command: Vec<u16>) -> io::Result<
     }
 }
 
-fn build_pair(node: &OsStr, builds: [(&str, Vec<u16>); 2]) -> Result<()> {
+fn supervise<const N: usize>(node: &OsStr, builds: [(&str, Vec<u16>); N]) -> Result<()> {
     let job = build_job()?;
-    let mut active = Vec::with_capacity(2);
+    let mut active = Vec::with_capacity(N);
     let result = (|| -> Result<()> {
         for (label, command) in builds {
             let process = launch(&job, node, command)
@@ -281,9 +281,15 @@ fn build_pair(node: &OsStr, builds: [(&str, Vec<u16>); 2]) -> Result<()> {
     result
 }
 
-pub(super) fn run(args: &[OsString]) -> Result<()> {
+pub(super) enum Build {
+    ReleaseStage,
+    UnpackedStage,
+    Archives,
+}
+
+pub(super) fn run(build: Build, args: &[OsString]) -> Result<()> {
     let [stage, node, cli, extra @ ..] = args else {
-        return Err("expected Windows release staging, Node and electron-builder".into());
+        return Err("expected Windows staging, Node and electron-builder".into());
     };
     let cwd = env::current_dir()?;
     let node_path = Path::new(node);
@@ -295,9 +301,10 @@ pub(super) fn run(args: &[OsString]) -> Result<()> {
         || cwd.file_name() != Some(OsStr::new("electron"))
         || Path::new(cli) != cwd.join("node_modules/electron-builder/cli.js")
         || env::var("REL_AI_TARGET_PLATFORM").as_deref() != Ok("win32")
-        || env::var("ELECTRON_BUILDER_COMPRESSION_LEVEL").as_deref() != Ok("5")
+        || (matches!(build, Build::Archives)
+            && env::var("ELECTRON_BUILDER_COMPRESSION_LEVEL").as_deref() != Ok("5"))
     {
-        return Err("unexpected Windows archive builder or environment".into());
+        return Err("unexpected Windows builder or environment".into());
     }
     for arg in extra {
         let key = arg
@@ -326,15 +333,53 @@ pub(super) fn run(args: &[OsString]) -> Result<()> {
                     | "--arm64"
                     | "--ia32"
                     | "--config.directories.output"
+                    | "--c.directories.output"
+                    | "-c.directories.output"
             )
+            || (!matches!(build, Build::Archives)
+                && matches!(
+                    name,
+                    "config.npmRebuild" | "c.npmRebuild" | "config.npm-rebuild" | "c.npm-rebuild"
+                )
+                && arg != "--config.npmRebuild=false")
         {
-            return Err("reserved Windows archive builder argument".into());
+            return Err("reserved Windows builder argument".into());
         }
     }
     let _node = open_input(node_path)?;
     let _cli = open_input(Path::new(cli))?;
     let mut held = Vec::new();
     let stage = Path::new(stage);
+    if !matches!(build, Build::Archives) {
+        // The release and build-check wrappers have different output layouts.
+        // Keep the private Cargo target out of the packaged application. The
+        // afterPack hook uses this same target for the locked provenance writer.
+        let (mode, parts, output): (_, &[&str], _) = match build {
+            Build::ReleaseStage => ("release", &[".artifact-targets", "feed-target"], stage),
+            Build::UnpackedStage => ("unpacked", &[], Path::new("../dist/build-check")),
+            Build::Archives => unreachable!(),
+        };
+        let target = directory(stage, parts, false, &mut held)?;
+        if env::var_os("REL_AI_WINDOWS_BUILD_TARGET").as_deref() != Some(target.as_os_str()) {
+            return Err("Windows staging and provenance targets differ".into());
+        }
+        let mut destination = OsString::from("--config.directories.output=");
+        destination.push(output);
+        let mut argv: Vec<&OsStr> = vec![
+            node,
+            cli,
+            OsStr::new("--win"),
+            OsStr::new("--dir"),
+            OsStr::new("--config.npmRebuild=false"),
+            &destination,
+            OsStr::new("--publish"),
+            OsStr::new("never"),
+        ];
+        argv.extend(extra.iter().map(OsString::as_os_str));
+        supervise(node, [("Windows unpacked", command_line(&argv))])?;
+        println!("RELAI_WINDOWS_UNPACKED_STAGE=rust mode={mode}");
+        return Ok(());
+    }
     let nsis = directory(stage, &["win-unpacked"], false, &mut held)?;
     let targets = directory(stage, &[".artifact-targets"], false, &mut held)?;
     let portable = directory(&targets, &["portable-win-unpacked"], false, &mut held)?;
@@ -360,7 +405,7 @@ pub(super) fn run(args: &[OsString]) -> Result<()> {
         argv.extend(extra.iter().map(OsString::as_os_str));
         command_line(&argv)
     };
-    build_pair(
+    supervise(
         node,
         [
             ("NSIS", plan("nsis", &nsis)),

@@ -88,18 +88,22 @@ console.log(`[electron-package] Build v${buildProvenance.version} (${buildIdFrom
 if (mode === 'unpacked') {
   const targetDirectory = platform === 'darwin' ? null : fs.mkdtempSync(path.join(os.tmpdir(),
     platform === 'win32' ? 'rel-ai-mcp-win-build-' : 'rel-ai-mcp-updater-'));
-  if (platform === 'win32') platformEnvironment.REL_AI_WINDOWS_BUILD_TARGET = targetDirectory;
   if (platform === 'linux') platformEnvironment.REL_AI_LINUX_BUILD_TARGET = targetDirectory;
   try {
-    runNode(`Electron ${platform} unpacked packaging`, electronBuilderCli, [
-      platformSpec.builderFlag,
-      ...architectureArgs(platformSpec),
-      '--dir',
-      '--config.npmRebuild=false',
-      '--config.directories.output=../dist/build-check',
-      '--publish', 'never',
-      ...options.builderArgs
-    ], { cwd: electronRoot, env: platformEnvironment });
+    if (platform === 'win32') {
+      stageWindowsApplication('--windows-unpacked-stage', targetDirectory, targetDirectory,
+        electronBuilderCli, options.builderArgs, platformEnvironment);
+    } else {
+      runNode(`Electron ${platform} unpacked packaging`, electronBuilderCli, [
+        platformSpec.builderFlag,
+        ...architectureArgs(platformSpec),
+        '--dir',
+        '--config.npmRebuild=false',
+        '--config.directories.output=../dist/build-check',
+        '--publish', 'never',
+        ...options.builderArgs
+      ], { cwd: electronRoot, env: platformEnvironment });
+    }
   } catch (error) {
     if (targetDirectory) removeDirectory(targetDirectory);
     throw error;
@@ -142,10 +146,26 @@ async function packageRelease(electronBuilder, builderArgs, spec) {
   await packageLinuxRelease(electronBuilder, builderArgs, spec);
 }
 
+function stageWindowsApplication(mode, stage, targetDirectory, electronBuilder, builderArgs, env) {
+  // Build first and launch the owner directly. Keeping Cargo out of the
+  // process chain preserves the Node parent-loss job and leaves the target
+  // unlocked for the existing afterPack provenance command.
+  runExecutable('Rust Windows packaging owner', 'cargo', [
+    '+1.95.0', 'build', '--release', '--locked', '--offline',
+    '--manifest-path', path.join(root, 'crates', 'relai-appimage-feed', 'Cargo.toml'),
+    '--target-dir', targetDirectory
+  ]);
+  const archiveOwner = path.join(targetDirectory, 'release', 'relai-appimage-feed.exe');
+  const archiveBytes = options.verifyWindowsArchives ? fs.readFileSync(archiveOwner) : null;
+  runExecutable('Rust Windows unpacked staging', archiveOwner, [
+    mode, stage, process.execPath, electronBuilder, ...builderArgs
+  ], { cwd: electronRoot, env: { ...env, REL_AI_WINDOWS_BUILD_TARGET: targetDirectory } });
+  return { archiveOwner, archiveBytes };
+}
+
 async function packageWindowsRelease(electronBuilder, builderArgs, spec) {
   const releaseStartedAt = Date.now();
   const stagingRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rel-ai-mcp-windows-release-'));
-  const stagingOutputArg = `--config.directories.output=${stagingRoot}`;
   const prepackaged = path.join(stagingRoot, spec.unpackedDirectory);
   const targetRoot = path.join(stagingRoot, '.artifact-targets');
   const portablePrepackaged = path.join(targetRoot, 'portable-win-unpacked');
@@ -153,16 +173,8 @@ async function packageWindowsRelease(electronBuilder, builderArgs, spec) {
   let completed = false;
   try {
     const stagingStartedAt = Date.now();
-    runNode('Electron Windows release staging', electronBuilder, [
-      spec.builderFlag,
-      '--dir',
-      '--config.npmRebuild=false',
-      stagingOutputArg,
-      '--publish', 'never',
-      ...builderArgs
-    ], { cwd: electronRoot, env: {
-      ...process.env, REL_AI_TARGET_PLATFORM: spec.platform, REL_AI_WINDOWS_BUILD_TARGET: path.join(targetRoot, 'feed-target')
-    } });
+    const { archiveOwner, archiveBytes } = stageWindowsApplication('--windows-release-stage', stagingRoot,
+      path.join(targetRoot, 'feed-target'), electronBuilder, builderArgs, { ...process.env, REL_AI_TARGET_PLATFORM: spec.platform });
     assertPrepackagedApp(prepackaged, spec);
     console.log(`[electron-package] Shared Windows unpacked application prepared in ${formatDuration(Date.now() - stagingStartedAt)}.`);
 
@@ -188,8 +200,6 @@ async function packageWindowsRelease(electronBuilder, builderArgs, spec) {
       REL_AI_TARGET_PLATFORM: spec.platform,
       ELECTRON_BUILDER_COMPRESSION_LEVEL: RELEASE_ARCHIVE_COMPRESSION_LEVEL
     };
-    const archiveOwner = path.join(targetRoot, 'feed-target', 'release', 'relai-appimage-feed.exe');
-    const archiveBytes = options.verifyWindowsArchives ? fs.readFileSync(archiveOwner) : null;
     runExecutable('Rust Windows archive builds', archiveOwner, [
       '--windows-archives', stagingRoot, process.execPath, electronBuilder, ...builderArgs
     ], { cwd: electronRoot, env: artifactEnvironment });
