@@ -165,6 +165,10 @@ pub trait EffectChannel {
         Err("NATIVE_INSPECT_SYMBOL_UNAVAILABLE")
     }
     #[cfg(target_os = "linux")]
+    fn process_write(&mut self, _plan: Value) -> ActionResult {
+        Err("PROCESS_WRITE_UNAVAILABLE")
+    }
+    #[cfg(target_os = "linux")]
     fn inspect_readiness(&mut self, _alias: &str) -> ActionResult {
         Err("NATIVE_INSPECT_READINESS_UNAVAILABLE")
     }
@@ -216,6 +220,9 @@ impl<F: FnMut() -> Result<(), &'static str>> EffectChannel for F {
 enum ProcessObservation {
     List,
     Read,
+    Write,
+    #[cfg(target_os = "linux")]
+    WriteAdmitted,
 }
 
 struct HostChannel<'a, R, W> {
@@ -437,7 +444,25 @@ impl<R: BufRead, W: Write> EffectChannel for HostChannel<'_, R, W> {
             return Err("PROCESS_LIST_UNAVAILABLE");
         }
         let observation = self.process_observation.take().ok_or("PROCESS_LIST_UNAVAILABLE")?;
-        crate::process_list::read_roster(self.input, self.request_id, matches!(observation, ProcessObservation::Read))
+        if matches!(observation, ProcessObservation::WriteAdmitted) {
+            return Err("PROCESS_WRITE_UNAVAILABLE");
+        }
+        let write = matches!(observation, ProcessObservation::Write);
+        let roster = crate::process_list::read_roster(
+            self.input, self.request_id, !matches!(observation, ProcessObservation::List), !write,
+        )?;
+        if write {
+            self.process_observation = Some(ProcessObservation::WriteAdmitted);
+        }
+        Ok(roster)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn process_write(&mut self, plan: Value) -> ActionResult {
+        if !self.started || !matches!(self.process_observation.take(), Some(ProcessObservation::WriteAdmitted)) {
+            return Err("PROCESS_WRITE_UNAVAILABLE");
+        }
+        crate::process_list::deliver(self.input, self.output, self.request_id, plan)
     }
 
     #[cfg(target_os = "linux")]
@@ -798,6 +823,10 @@ fn observed_read(
         } if arguments.get("action").and_then(Value::as_str) == Some("read") =>
             ("tools/call", "relai_process:read"),
         InstalledRequest::Call {
+            tool: InstalledTool::Process, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("write") =>
+            ("tools/call", "relai_process:write"),
+        InstalledRequest::Call {
             tool: InstalledTool::Changes, arguments, ..
         } if arguments.get("action").and_then(Value::as_str) == Some("checkpoint") =>
             ("tools/call", "relai_changes:checkpoint"),
@@ -1055,6 +1084,7 @@ fn serve_frame(
             match arguments.get("action").and_then(Value::as_str) {
                 Some("list") => Some(ProcessObservation::List),
                 Some("read") => Some(ProcessObservation::Read),
+                Some("write") => Some(ProcessObservation::Write),
                 _ => None,
             },
         _ => None,

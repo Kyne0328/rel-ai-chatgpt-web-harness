@@ -266,7 +266,7 @@ def withheld_deb_owner(node_pid, owner):
 
 
 def require_withheld_reply(reply, kind):
-    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "tidy-plan", "process-list", "process-read", "history", "diagnostics", "goal-status", "goal-pause", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "context", "inspect-symbol"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "tidy-plan", "process-list", "process-read", "process-write", "history", "diagnostics", "goal-status", "goal-pause", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "context", "inspect-symbol"), "Unknown withheld proof shape.")
     if kind == "resource":
         require("result" not in reply and reply.get("error", {}).get("message") == NATIVE_UNAVAILABLE,
                 "Withheld artifact redemption did not fail at the canonical owner.")
@@ -276,6 +276,10 @@ def require_withheld_reply(reply, kind):
     require("error" not in reply and result.get("isError") is True and value.get("ok") is False
             and all(item.get("type") == "text" for item in result.get("content", [])),
             "Withheld Read returned a successful body or resource.")
+    if kind == "process-write":
+        require(not any(key in value for key in ("acceptedBytes", "resized", "inputDeliveryUnknown"))
+                and "must not reach cat" not in json.dumps(reply),
+                "Withheld Process Write disclosed input or reported a delivery.")
     if kind == "process-read":
         require(not any(key in value for key in ("stdout", "stderr", "metadataRevision", "stdoutBytes", "stderrBytes"))
                 and "managed-log-tail" not in json.dumps(reply),
@@ -446,6 +450,7 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_DIFF_DISPATCH=": ("relai_changes:diff", 4),
     b"RELAI_DEB_PROCESS_LIST_DISPATCH=": ("relai_process:list", 10),
     b"RELAI_DEB_PROCESS_READ_DISPATCH=": ("relai_process:read", 10),
+    b"RELAI_DEB_PROCESS_WRITE_DISPATCH=": ("relai_process:write", 2),
     b"RELAI_DEB_HISTORY_DISPATCH=": ("relai_work:history", 3),
     b"RELAI_DEB_VALIDATE_HTTP_DISPATCH=": ("relai_validate:http", 2),
     b"RELAI_DEB_CHECKS_DISPATCH=": ("relai_validate:checks", 2),
@@ -490,6 +495,9 @@ ADDITIONAL_ACTION_PROBES = {
     74: "relai_process:read",
     75: "relai_process:read",
     78: "relai_process:read",
+    230: "relai_process:write",
+    231: "relai_process:write",
+    232: "relai_process:read",
     80: "relai_work:history",
     81: "relai_work:history",
     82: "relai_work:history",
@@ -564,7 +572,8 @@ def verify_read_dispatches(observations, frames, *, withheld):
                 or (number in (130, 131, 132, 133) and binding == "relai_changes:diff")
                 or (number in (160, 161) and binding == "relai_changes:tidy_plan")
                 or (70 <= number < 74 and binding == "relai_process:list")
-                or (74 <= number < 80 and binding == "relai_process:read")
+                or ((74 <= number < 80 or number == 232) and binding == "relai_process:read")
+                or (number in (230, 231) and binding == "relai_process:write")
                 or (number in (80, 81, 82) and binding == "relai_work:history")
                 or (number in (90, 91) and binding == "relai_validate:diagnostics")
                 or (number in (101, 102, 182, 222) and binding == "relai_work:result")
@@ -581,7 +590,9 @@ def verify_read_dispatches(observations, frames, *, withheld):
     # Public Status supplies #100's producer, checks owner loss and its
     # restoration (#17/#140), then precedes the projectless first Read.
     first = [13, 26, 27, 100, 14, 15, 16, 64, 66, 130, 131, 132, 133, 160, 161, 170, 171, 17, 140, 23, 31, 32]
-    scheduled = [n for n in first if n in probes or n in actions] + sorted(set(actions) - set(first))
+    # The two live writes and their readback must precede the stopped tail.
+    remaining = sorted(set(actions) - set(first), key=lambda n: (74, n) if n in (230, 231, 232) else (n, 0))
+    scheduled = [n for n in first if n in probes or n in actions] + remaining
     require([row[0] for row in observations] == scheduled
             and isinstance(frames, list) and len(frames) == len(scheduled)
             and all(isinstance(frame, list) and len(frame) == 4 for frame in frames),
@@ -631,11 +642,13 @@ def report_installed_read(observations, receipt, owner, archive, lifecycle):
 SUPERVISOR_RECEIPT_LIMIT = 4096
 
 
-# Both ends run this same private verifier. Encode only the fixed method
-# and binding names; preserve the PID, full correlation, frame count and order.
+# Both ends run this same private verifier. Encode the fixed method and
+# binding names and omit only the four fixed UUID separators. Keep the PID,
+# all 128 correlation bits, frame count, frame order and PIPE_BUF limit.
 # This is a pipe encoding, not a new source of dispatch authority.
 SUPERVISOR_BINDINGS = tuple(binding for binding, _ in TRACE_BINDINGS.values())
 SUPERVISOR_METHODS = ("tools/call", "resources/read")
+SUPERVISOR_UUID = re.compile(r"([0-9a-f]{8})([0-9a-f]{4})(4[0-9a-f]{3})([89ab][0-9a-f]{3})([0-9a-f]{12})")
 
 
 def supervisor_binding_codec(receipt, *, decoding):
@@ -649,6 +662,13 @@ def supervisor_binding_codec(receipt, *, decoding):
     for row in frames:
         require(isinstance(row, list) and len(row) == 4, "Malformed installed dispatch frame.")
         pid, method, correlation, key = row
+        require(isinstance(correlation, str), "Malformed dispatch correlation.")
+        compact = correlation if decoding else correlation.replace("-", "")
+        match = SUPERVISOR_UUID.fullmatch(compact)
+        require(match is not None, "Malformed dispatch correlation.")
+        canonical = "-".join(match.groups())
+        require(decoding or correlation == canonical, "Noncanonical dispatch correlation.")
+        correlation = canonical if decoding else compact
         if decoding:
             require(type(method) is int and 0 <= method < len(SUPERVISOR_METHODS),
                     "Unknown installed dispatch method ordinal.")
@@ -1339,9 +1359,9 @@ def prove_selected_deb_replay(call, tool, fresh, fixture):
                 and file.read_bytes() == current, "The installed Replay did not return the saved public review.")
 
 
-def prove_selected_deb_process_read(call, tool, work, node_pid, owner):
+def prove_selected_deb_process_read(call, tool, work, node_pid, owner, state):
     # Use the existing direct, shell-free command and a bounded input only.
-    # Stop the real task-owned guest before any archived read or owner mask.
+    # Test Write against this same live guest, then stop it before archived Read.
     payload = "a" * 1000 + "managed-log-tail\n"
     started = call(73, "tools/call", tool("relai_process", {
         "action": "start", "executable": "/usr/bin/cat", "input": payload,
@@ -1364,6 +1384,38 @@ def prove_selected_deb_process_read(call, tool, work, node_pid, owner):
                 and live.get("stderr", {}).get("nextOffset") == 0
                 and not any(key in live for key in ("stdoutPath", "stderrPath", "principalKey", "commandSummary")),
                 "The installed live Read did not return the expected private window.")
+        write = {"action": "write", "processId": process_id}
+        negative = tool("relai_process", {**write, "input": "must not reach cat\n"})
+        call(238, "tools/call", negative, admitted=False)
+        if WITHHELD_OBSERVER_ORIGIN is not None:
+            with withheld_deb_owner(node_pid, owner):
+                call(239, "tools/call", negative, refusal="process-write")
+        # Exercise explicit, taskless recovery and then Work-inferred scope.
+        # Each distinct input is submitted once, never retried after an ack.
+        appended = ""
+        for number, scope, text in ((230, {"workspace": PROJECT_ALIAS}, "managed λ\n"),
+                                    (231, {"work_id": work}, "second managed line\n")):
+            params = {"name": "relai_process", "arguments": {**write, **scope, "input": text}}
+            result = call(number, "tools/call", params, canonical=True)["structuredContent"]
+            require(result.get("ok") is True and result.get("processId") == process_id
+                    and result.get("status") == "running" and result.get("acceptedBytes") == len(text.encode())
+                    and not any(key in result for key in ("input", "revision", "principalKey", "handle", "resized")),
+                    "The admitted Process Write did not acknowledge the exact requested bytes.")
+            appended += text
+        # Guest consumption is asynchronous; wait only for the disposable
+        # manager log length. Verify contents through the real Read owner.
+        expected_size = len((payload + appended).encode())
+        log = state / "processes" / process_id / "stdout.log"
+        deadline = time.monotonic() + 5
+        while log.stat().st_size < expected_size and time.monotonic() < deadline:
+            time.sleep(0.01)
+        after = call(232, "tools/call", tool("relai_process", {
+            **args, "stdoutOffset": len(payload),
+        }), canonical=True)["structuredContent"]
+        require(after.get("status") == "running" and after.get("stdout", {}).get("text") == appended
+                and after["stdout"].get("totalBytes") == expected_size,
+                "Live Process Write delivered unexpected, missing or repeated bytes.")
+        payload += appended
     finally:
         stopped = call(77, "tools/call", tool("relai_process", {
             "action": "stop", "processId": process_id, "work_id": work,
@@ -1381,17 +1433,18 @@ def prove_selected_deb_process_read(call, tool, work, node_pid, owner):
     require(tail.get("status") == "stopped" and tail.get("workspace") == PROJECT_ALIAS
             and tail.get("processId") == process_id and tail.get("metadataRevision") == stopped.get("metadataRevision")
             and tail.get("metadataRevision") != live["metadataRevision"] and out.get("text") == payload[1000:]
-            and out.get("nextOffset") == len(payload) and out.get("truncated") is False,
+            and out.get("nextOffset") == expected_size and out.get("truncated") is False,
             "Installed Work-inferred Read lost the stopped process or its retained output.")
     delta = call(78, "tools/call", tool("relai_process", {
-        **args, "metadataRevision": tail["metadataRevision"], "stdoutOffset": len(payload),
+        **args, "metadataRevision": tail["metadataRevision"], "stdoutOffset": expected_size,
     }), canonical=True)["structuredContent"]
     require(delta.get("processId") == process_id and delta.get("status") == "stopped" and "label" not in delta
             and "metadataRevision" not in delta and delta.get("stdout", {}).get("text") == ""
-            and delta.get("stdout", {}).get("nextOffset") == len(payload),
+            and delta.get("stdout", {}).get("nextOffset") == expected_size,
             "Installed Process Read lost the compact EOF contract.")
     if WITHHELD_OBSERVER_ORIGIN is not None:
         print("RELAI_INSTALLED_DEB_PROCESS_READ_OWNER_LOSS=same-app authenticated denied restored", flush=True)
+        print("RELAI_INSTALLED_DEB_PROCESS_WRITE_OWNER_LOSS=same-app authenticated denied restored", flush=True)
 
 
 def stopped_deb_goal(call, mode):
@@ -1805,7 +1858,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
                 "Process List did not preserve empty, authorized manager scope.")
     if WITHHELD_OBSERVER_ORIGIN is not None:
         print("RELAI_INSTALLED_DEB_PROCESS_LIST_OWNER_LOSS=same-app authenticated denied restored", flush=True)
-    prove_selected_deb_process_read(call, tool, work, node_pid, owner)
+    prove_selected_deb_process_read(call, tool, work, node_pid, owner, state)
     # Reuse both real Work issuers and the existing observer, never a direct
     # database seed, manufactured cursor, or inferred process identity.
     first = call(80, "tools/call", tool("relai_work", history_args), canonical=True)["structuredContent"]

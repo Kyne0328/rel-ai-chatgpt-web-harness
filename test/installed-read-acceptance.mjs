@@ -21,6 +21,7 @@ import { installedGitReview } from './helpers/installed-git-review.mjs';
 import { installedWorkHistory } from './helpers/installed-work-history.mjs';
 import { installedWorkSummary } from './helpers/installed-work-summary.mjs';
 import { installedConfiguredHttp, installedHttpHealthProbe } from './helpers/installed-http-health-probe.mjs';
+import { checkInstalledProcessWrite } from './helpers/installed-process-write.mjs';
 import { assertListOwnerUnavailable, checkInstalledProcessRead, installedProcessList, seedInstalledProcessList } from './helpers/installed-process-list.mjs';
 import { installedReviewReplay, assertReplayVerifierCalls } from './helpers/installed-review-replay.mjs';
 import { waitForInstalledStage2Dispatch, detectInstalledStage2Artifact, assertInstalledExecUnavailable, assertInstalledExecCancellation, assertInstalledWorkResult,
@@ -137,7 +138,7 @@ assert(fs.lstatSync(entry).isSymbolicLink(), 'use the default npm launcher');
 assert.equal(fs.realpathSync(entry), path.join(packageRoot, 'bin', 'rel-ai-mcp.js'));
 let normalGoalStatus = false;
 let normalGoalPause = false;
-let normalReadBinding = false, normalListBinding = false, normalProcessReadBinding = false, normalReplayBinding = false, normalHistoryBinding = false;
+let normalReadBinding = false, normalListBinding = false, normalProcessReadBinding = false, normalProcessWriteBinding = false, normalReplayBinding = false, normalHistoryBinding = false;
 if (!noNative) {
   const bindingModule = path.join(packageRoot, 'src', 'mcp', 'installedRustActions.runtime.js');
   if (fs.lstatSync(bindingModule, { throwIfNoEntry:false })) {
@@ -146,6 +147,7 @@ if (!noNative) {
       normalReadBinding = installedBindings.isInstalledRustBinding?.('relai_read') === true;
       normalListBinding = installedBindings.isInstalledRustBinding?.('relai_process',{action:'list'}) === true;
       normalProcessReadBinding = installedBindings.isInstalledRustBinding?.('relai_process',{action:'read'}) === true;
+      normalProcessWriteBinding = installedBindings.isInstalledRustBinding?.('relai_process',{action:'write'}) === true;
       normalReplayBinding = installedBindings.isInstalledRustBinding?.('relai_changes',{action:'replay'}) === true;
       normalHistoryBinding = installedBindings.hasInstalledWorkHistory?.() === true;
       normalGoalStatus = installedBindings.hasInstalledGoalStatus?.() === true;
@@ -155,6 +157,7 @@ if (!noNative) {
 }
 if (!noNative) assert(normalListBinding, 'the normal Linux archive must select Process List');
 if (!noNative) assert(normalProcessReadBinding, 'the normal Linux archive must select Process Read');
+if (!noNative) assert(normalProcessWriteBinding, 'the normal Linux archive must select Process Write');
 const stage2Artifact = detectInstalledStage2Artifact({ packageRoot, archive, archiveSha256:packageSha256,
   readBindingEnabled:normalReadBinding });
 const execArtifact = noNative ? null : stage2Artifact ?? detectInstalledStage2Artifact({
@@ -665,6 +668,12 @@ try {
   for (const launch of otherLaunches.slice(beforeCancellation)) {
     assert(['git','/usr/bin/git','/bin/git'].includes(launch),'only existing Git observations may accompany the finite guest');
   }
+  let processWriteId = 23000;
+  const processWriteProof = normalProcessWriteBinding && diagnosticPeer
+    ? await checkInstalledProcessWrite({peer:diagnosticPeer,transport:'stdio',workspace:'work-fixture',
+      work_id:workSummary.work_id,state,serviceSha256:stage2Artifact.serviceSha256,releaseArtifactSha256:packageSha256,
+      request:async args => (await rpc(++processWriteId,'tools/call',{name:'relai_process',arguments:args})).result})
+    : null;
   // Keep this last: withholding the canonical binary must not disturb the
   // remaining installed checks, and artifact redemption must fail closed
   // rather than fall through to the legacy JavaScript owner.
@@ -681,6 +690,7 @@ try {
               name:'relai_process',arguments:{action:'list',workspace:'acceptance'}
             })).result,listPeer);
             processList.canonicalUnavailable = true;
+            await processWriteProof?.verifyLoss();
             if (processRead) {
               await verifyProcessReadLoss();
               processRead.canonicalUnavailable = true;
@@ -714,10 +724,10 @@ try {
         counts:() => [observations.length,otherLaunches.length,stage2DispatchEvidence.length]
       });
     }
-  });
+  }).finally(() => processWriteProof?.close());
   child.stdin.end();
   assert.equal(await closed, 0, 'installed default did not shut down cleanly');
-  const expectedNativeSpawns = (goalProof ? 4 : 0) + cases.length + 9 + (diagnosticPeer ? 6 + diagnosticsAggregation.resultDispatches.length + httpHealthProbe.canonicalCalls + 2 + inspectReadiness.resultDispatches.length + inspectSymbol.resultDispatches.length + computerStatus.dispatches.length : 1) + (checks ? 6 + checks.resultDispatches.length : 0) + (listPeer ? 3 : 0) + (processRead ? 3 : 0) + (normalReplayBinding ? 5 : 0) + historySpawns + (workResult ? 6 + workResult.planReceipt.dispatches.length : 0) + execDispatches.length + (execArtifact ? 1 : 0) + (stage2Artifact ? 4 + selectionDispatches : 0);
+  const expectedNativeSpawns = (goalProof ? 4 : 0) + cases.length + 9 + (diagnosticPeer ? 6 + diagnosticsAggregation.resultDispatches.length + httpHealthProbe.canonicalCalls + 2 + inspectReadiness.resultDispatches.length + inspectSymbol.resultDispatches.length + computerStatus.dispatches.length : 1) + (checks ? 6 + checks.resultDispatches.length : 0) + (listPeer ? 3 : 0) + (processRead ? 3 : 0) + (processWriteProof ? 3 : 0) + (normalReplayBinding ? 5 : 0) + historySpawns + (workResult ? 6 + workResult.planReceipt.dispatches.length + workResult.contextReceipt.dispatches.length : 0) + execDispatches.length + (execArtifact ? 1 : 0) + (stage2Artifact ? 4 + selectionDispatches : 0);
   assert.deepEqual(observations, noNative ? [] : Array(expectedNativeSpawns).fill(true), 'unexpected native spawn before EOF');
   if (coverage) assertReplayVerifierCalls(coverage, child.pid, packageRoot, noNative ? 2 : 0,
     normalReplayBinding ? 'removed' : 'projectLegacyCheckpoint');
@@ -740,6 +750,7 @@ try {
       productionDispatches:execDispatches,cancellation}} : {}),
     canonicalUnavailable, ...(stage2Artifact ? { stage2Evidence:{ canonicalProcess:witnessedOwners.includes('canonical') && observations.every(Boolean), exactArchive:true, readFallbackAbsent:true, productionDispatches:stage2Dispatches } } : {}),
     ...(goalProof ? {goalStatus:goalProof.receipt,goalPause:goalProof.pauseReceipt} : {}),
+    ...(processWriteProof ? {processWrite:processWriteProof.receipt} : {}),
     paths:cases.map(row => row.file), sameDefaultStdioProcess:true, liveRustDispatches:observations.length,
     implicitWholeDefaultChecked:!noNative, retainedOutput, readSelection, reviewReplay:replay, httpHealthProbe, processList, processRead, workSummary, composeRead, workHistory, gitReview, diagnosticsAggregation, checks, ...(diagnosticPeer ? {inspectReadiness,inspectSymbol,computerStatus} : {}), exactReplace, legacyVerifierCallsChecked:Boolean(coverage) }));
 } finally {

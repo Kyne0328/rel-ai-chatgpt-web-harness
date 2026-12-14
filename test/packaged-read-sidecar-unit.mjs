@@ -135,6 +135,7 @@ try {
       'src/mcp/installedSnapshotOwnership.js', 'src/bridge/snapshot.js', 'src/bridge/snapshotManifests.js',
       'src/mcp/installedProcessListOwnership.js', 'src/bridge/legacyProcessList.js',
       'src/mcp/installedProcessReadOwnership.js', 'src/bridge/legacyProcessRead.js',
+      'src/mcp/installedProcessWriteOwnership.js', 'src/bridge/legacyProcessWrite.js',
       'src/durableState.ts', 'src/mcp/installedReplayOwnership.js', 'src/reviewCheckpointIssuer.js', 'src/legacyReviewReplay.js',
       'src/bridge/legacyNativeReplay.js', 'src/bridge/legacyPublicDiff.js', 'src/bridge/legacyTidyPlan.js',
       'src/bridge/reviewReplayChecksum.js'];
@@ -145,6 +146,7 @@ try {
       + 'export function invokeInstalledWorkStatus() { throw Error("synthetic owner must not run"); }\n'
       + 'export function invokeInstalledWorkPlan() { throw Error("synthetic owner must not run"); }\n'
       + 'export function invokeInstalledWorkContext() { throw Error("synthetic owner must not run"); }\n'
+      + 'export function invokeInstalledProcessWrite() { throw Error("synthetic owner must not run"); }\n'
       + 'export function invokeInstalledWorkResult() { throw Error("synthetic owner must not run"); }\n');
     put('package.json', JSON.stringify({ ...JSON.parse(manifest), files: ['bin/', 'src/'] }));
     const candidate = packPlugin({ rootDir: source, destination: path.join(temp, 'native'), nativeReadToolchainBin: toolchainBin });
@@ -174,6 +176,8 @@ try {
     assert.equal(candidate.installedWorkHistoryOwnership.selected, true);
     assert.equal(candidate.installedProcessListOwnership.selected, true);
     assert.equal(candidate.installedProcessReadOwnership.selected, true);
+    assert.equal(candidate.installedProcessWriteOwnership.selected, true);
+    assert(!candidate.files.some(entry => entry.path === 'src/bridge/legacyProcessWrite.js'));
     assert.equal(candidate.installedReplayOwnership.selected, true);
     assert.equal(candidate.reviewReplayWasm, undefined);
     assert(!candidate.files.some(({path}) => path === 'src/bridge/reviewReplayChecksum.js' ||
@@ -189,6 +193,7 @@ try {
       installedWorkContextOwnership: candidate.installedWorkContextOwnership,
       installedProcessListOwnership: candidate.installedProcessListOwnership,
       installedProcessReadOwnership: candidate.installedProcessReadOwnership,
+      installedProcessWriteOwnership: candidate.installedProcessWriteOwnership,
       installedReplayOwnership: candidate.installedReplayOwnership };
     assert.deepEqual(candidate.files.filter(entry => entry.path.startsWith(archivedPath)).map(entry => entry.path).sort(),
       ['installed-actions.json', 'manifest.json', 'relai-mcp', name].map(entry => `${archivedPath}/${entry}`));

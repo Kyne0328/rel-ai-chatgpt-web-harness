@@ -1,4 +1,4 @@
-//! Normal installed Process List and Read over the live manager's observation.
+//! Normal installed Process List, Read and Write over the live manager's observation.
 //! No second process registry or Work writer. The host supplies only the
 //! synchronous lifecycle facts; this action owns scope, selection and response.
 use crate::{
@@ -20,6 +20,8 @@ use std::{
 
 mod historical_order;
 mod read;
+mod write;
+pub(crate) use write::deliver;
 const INVALID: &str = "INVALID_TOOL_ARGUMENTS";
 const UNAVAILABLE: &str = "PROCESS_LIST_UNAVAILABLE";
 const SCOPE_REQUIRED: &str = "PROCESS_WORKSPACE_CONTEXT_REQUIRED";
@@ -295,6 +297,7 @@ pub(crate) fn read_roster(
     input: &mut impl BufRead,
     request_id: &str,
     single: bool,
+    final_frame: bool,
 ) -> Result<Roster, &'static str> {
     let mut bytes = Vec::new();
     let mut budget = if single {
@@ -336,7 +339,7 @@ pub(crate) fn read_roster(
         || end.principal != header.principal
         || end.revision != header.revision
         || end.observed_ms != header.observed_ms
-        || !input.fill_buf().map_err(|_| UNAVAILABLE)?.is_empty()
+        || (final_frame && !input.fill_buf().map_err(|_| UNAVAILABLE)?.is_empty())
     {
         return Err(UNAVAILABLE);
     }

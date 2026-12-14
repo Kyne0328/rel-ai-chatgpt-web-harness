@@ -64,7 +64,7 @@ fn lines(n: u32) -> Vec<Value> {
 }
 fn read(rows: &[Value]) -> Result<Roster, &'static str> {
     let data = rows.iter().map(|r| format!("{r}\n")).collect::<String>();
-    read_roster(&mut Cursor::new(data), REQUEST, false)
+    read_roster(&mut Cursor::new(data), REQUEST, false, true)
 }
 
 #[test]
@@ -380,7 +380,7 @@ fn process_read_single_manager_observation_is_complete_and_action_scoped() {
             .map(|r| format!("{r}\n"))
             .collect::<String>();
         assert_eq!(
-            read_roster(&mut Cursor::new(data), REQUEST, true).is_ok(),
+            read_roster(&mut Cursor::new(data), REQUEST, true, true).is_ok(),
             count == 1
         );
     }
@@ -530,5 +530,239 @@ fn process_read_does_not_disclose_either_stream_after_linked_file_or_parent() {
             read.call(&state, roster(vec![record])).unwrap_err(),
             "PROCESS_READ_UNAVAILABLE"
         );
+    }
+}
+
+#[test]
+fn process_write_go_scope_one_delivery_and_no_replay_on_broken_ack() {
+    use crate::installed_action_protocol::{
+        InstalledRequest, InstalledTransport, serve_installed_action,
+    };
+    let id = format!("proc_{:024}", 0);
+    let exchange = |mut args: Value,
+                    work: &str,
+                    pty: bool,
+                    go: bool,
+                    ack: &str,
+                    row_update: Value| {
+        args["action"] = json!("write");
+        args["processId"] = json!(id);
+        args["workspace"] = json!("team");
+        if !work.is_empty() {
+            args["work_id"] = json!(work);
+        }
+        let mut frames = vec![
+            json!({"version":VERSION,"requestId":REQUEST,"principalFingerprint":PRINCIPAL,"traceDispatch":true,
+                "request":{"method":"tools/call","tool":"relai_process","arguments":args}}),
+            json!({"version":VERSION,"requestId":REQUEST,"runAdmitted":go}),
+        ];
+        let mut observation = lines(1);
+        observation[0]["workId"] = json!(work);
+        if !work.is_empty() {
+            observation[0]["workWorkspace"] = json!("team");
+        }
+        observation[1]["status"] = json!("running");
+        observation[1]["pty"] = json!(pty);
+        observation[1]
+            .as_object_mut()
+            .unwrap()
+            .extend(row_update.as_object().unwrap().clone());
+        frames.extend(observation);
+        if ack != "lost" {
+            let receipt = json!({"version":VERSION,"requestId":if ack=="foreign" {"other"} else {REQUEST},
+                "processWriteStatus":"running"});
+            frames.push(receipt.clone());
+            if ack == "duplicate" {
+                frames.push(receipt);
+            }
+        }
+        let data = frames.iter().map(|r| format!("{r}\n")).collect::<String>();
+        let mut output = Vec::new();
+        serve_installed_action(
+            &mut Cursor::new(data),
+            &mut output,
+            InstalledTransport::AuthenticatedHttp,
+            |transport, principal, request| {
+                let InstalledRequest::Call { arguments, .. } = request else {
+                    panic!()
+                };
+                let action = match super::write::ProcessWrite::parse(
+                    &arguments,
+                    principal,
+                    BTreeSet::from(["team".to_owned()]),
+                    transport.connector(),
+                ) {
+                    Ok(action) => action,
+                    Err(code) => return InstalledAction::Complete(Err(code)),
+                };
+                InstalledAction::Ready(InstalledPreparedAction {
+                    scope: InstalledPreparedScope {
+                        workspace_alias: "team".into(),
+                        work_id: (!work.is_empty()).then(|| work.to_owned()),
+                        work_phase: WorkPhase::Host,
+                        clear_revision: None,
+                    },
+                    execute: Box::new(move |_, channel| {
+                        assert!(channel.process_write(json!({})).is_err());
+                        channel.started()?;
+                        let result = action.call(channel.process_roster()?, channel);
+                        if result.is_ok() {
+                            assert!(channel.process_write(json!({})).is_err());
+                        }
+                        result
+                    }),
+                })
+            },
+        )
+        .unwrap();
+        String::from_utf8(output)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .collect::<Vec<_>>()
+    };
+    for (input, resize, bytes) in [
+        (Some(0), false, 0),
+        (Some(1048576), false, 1048576),
+        (None, true, 0),
+        (Some(4), true, 4),
+    ] {
+        let mut args = json!({});
+        if let Some(len) = input {
+            args["inputBytes"] = json!(len);
+        }
+        if resize {
+            args["columns"] = json!(119.8);
+            args["rows"] = json!(36);
+        }
+        let got = exchange(args, "prior", resize, true, "success", json!({}));
+        assert_eq!(got.len(), 5, "{got:?}");
+        assert_eq!(got[0]["ready"]["workPhase"], "host");
+        assert_eq!(got[1]["running"], true);
+        assert_eq!(
+            got[2]["processWrite"],
+            json!({"processId":id,"revision":12,
+            "inputBytes":input,"resize":resize.then_some([119,36])})
+        );
+        assert_eq!(
+            got[3]["dispatchReceipt"],
+            json!({"transport":"streamable-http",
+            "method":"tools/call","routedBinding":"relai_process:write"})
+        );
+        let mut body = json!({"ok":true,"processId":id,"acceptedBytes":bytes,"status":"running"});
+        if resize {
+            body["columns"] = json!(119);
+            body["rows"] = json!(36);
+            body["resized"] = json!(true);
+        }
+        assert_eq!(got[4]["value"], body);
+    }
+    let plain = json!({"inputBytes":4});
+    assert_eq!(
+        exchange(plain.clone(), "", false, true, "success", json!({}))[4]["value"]["acceptedBytes"],
+        4
+    );
+    for (args, work, pty, go, update, code) in [
+        (
+            plain.clone(),
+            "prior",
+            false,
+            false,
+            json!({}),
+            "NATIVE_ACTION_LEASE_UNAVAILABLE",
+        ),
+        (
+            plain.clone(),
+            "other",
+            false,
+            true,
+            json!({}),
+            "PROCESS_SESSION_MISMATCH",
+        ),
+        (
+            plain.clone(),
+            "prior",
+            false,
+            true,
+            json!({"principalKey":"foreign"}),
+            "PROCESS_ACCESS_DENIED",
+        ),
+        (
+            plain.clone(),
+            "prior",
+            false,
+            true,
+            json!({"workspaceId":"other"}),
+            "PROCESS_WORKSPACE_MISMATCH",
+        ),
+        (
+            plain.clone(),
+            "prior",
+            false,
+            true,
+            json!({"status":"stopped"}),
+            "PROCESS_INPUT_CLOSED",
+        ),
+        (
+            json!({"inputBytes":1048577}),
+            "prior",
+            false,
+            true,
+            json!({}),
+            "PROCESS_INPUT_TOO_LARGE",
+        ),
+        (
+            json!({"columns":90,"rows":30}),
+            "prior",
+            false,
+            true,
+            json!({}),
+            "PROCESS_RESIZE_NOT_PTY",
+        ),
+        (
+            json!({"columns":90,"inputBytes":0}),
+            "prior",
+            true,
+            true,
+            json!({}),
+            "PROCESS_RESIZE_INCOMPLETE",
+        ),
+        (
+            json!({"columns":1001,"rows":30}),
+            "prior",
+            true,
+            true,
+            json!({}),
+            "INVALID_TOOL_ARGUMENTS",
+        ),
+        (
+            json!({"input":"private"}),
+            "prior",
+            true,
+            true,
+            json!({}),
+            "INVALID_TOOL_ARGUMENTS",
+        ),
+    ] {
+        let got = exchange(args, work, pty, go, "lost", update);
+        assert_eq!(got.last().unwrap()["errorCode"], code, "{got:?}");
+        assert!(
+            got.iter()
+                .all(|v| v.get("processWrite").is_none() && v.get("dispatchReceipt").is_none())
+        );
+    }
+    for ack in ["lost", "foreign", "duplicate"] {
+        let got = exchange(plain.clone(), "prior", false, true, ack, json!({}));
+        assert_eq!(
+            got.last().unwrap()["errorCode"],
+            "PROCESS_WRITE_UNAVAILABLE"
+        );
+        assert_eq!(
+            got.iter()
+                .filter(|v| v.get("processWrite").is_some())
+                .count(),
+            1
+        );
+        assert!(got.iter().all(|v| v.get("dispatchReceipt").is_none()));
     }
 }

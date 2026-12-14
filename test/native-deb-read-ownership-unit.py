@@ -760,7 +760,8 @@ await assert.rejects(artifact.readArtifactResource(), refused);
 
     def seed_process_actions(self):
         for relative in ("src/mcp/installedProcessListOwnership.js", "src/bridge/legacyProcessList.js",
-                         "src/mcp/installedProcessReadOwnership.js", "src/bridge/legacyProcessRead.js"):
+                         "src/mcp/installedProcessReadOwnership.js", "src/bridge/legacyProcessRead.js",
+                         "src/mcp/installedProcessWriteOwnership.js", "src/bridge/legacyProcessWrite.js"):
             data = (ROOT / relative).read_bytes()
             (self.stage / relative).write_bytes(data)
             self.receipt["files"].append({"path": relative, "bytes": len(data),
@@ -794,6 +795,13 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.assertEqual(marker.read_bytes(), b"export const INSTALLED_PROCESS_LIST_OWNER = 'linux-x64-deb-rust';\n")
         self.assertIn(b"LEGACY_PROCESS_LIST_OWNER_REMOVED", bridge.read_bytes())
         self.assertNotIn(b"projectNativeProcessList", bridge.read_bytes())
+        write = self.stage / PACKAGE["PROCESS_WRITE_RETIRED"]
+        self.assertEqual((self.stage / PACKAGE["PROCESS_WRITE_MODULE"]).read_bytes(), PACKAGE["DEB_PROCESS_WRITE"])
+        self.assertFalse(os.path.lexists(write))
+        write.write_bytes((ROOT / PACKAGE["PROCESS_WRITE_RETIRED"]).read_bytes())
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
+        write.unlink()
         read = self.stage / PACKAGE["PROCESS_READ_ADAPTER"]
         self.assertEqual((self.stage / PACKAGE["PROCESS_READ_MODULE"]).read_bytes(), PACKAGE["DEB_PROCESS_READ"])
         self.assertIn(b"LEGACY_PROCESS_READ_OWNER_REMOVED", read.read_bytes())
@@ -1206,6 +1214,8 @@ class DebReadDispatch(unittest.TestCase):
         # selected routes; exercise their exact merged sequence below.
         self.actions = dict(SMOKE["ADDITIONAL_ACTION_PROBES"])
         self.assertEqual(self.actions.get(26), "relai_exec:default")
+        self.assertEqual([k for k, v in self.actions.items() if v == "relai_process:write"], [230, 231])
+        self.assertEqual(self.actions[232], "relai_process:read")
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_changes:replay"], [60, 61])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_changes:checkpoint"], [64, 66])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_changes:diff"], [130, 131, 132, 133])
@@ -1283,6 +1293,11 @@ class DebReadDispatch(unittest.TestCase):
                        *([17, 140] if 17 in actions else []),
                        23, *([31] if 31 in actions else []), 32,
                        *sorted(set(actions) - {26, 64, 66, 17, 31, 100, 140, 130, 131, 132, 133, 160, 161, 170, 171})]
+            if 230 in actions:
+                for number in (230, 231, 232):
+                    numbers.remove(number)
+                live = numbers.index(74) + 1
+                numbers[live:live] = [230, 231, 232]
             rows = [(number, "resources/read" if number == 16 else "tools/call", 2147483647 - number)
                     for number in numbers]
             lines = []
@@ -1292,6 +1307,8 @@ class DebReadDispatch(unittest.TestCase):
                     label = "PROCESS_LIST"
                 if actions.get(number) == "relai_process:read":
                     label = "PROCESS_READ"
+                if actions.get(number) == "relai_process:write":
+                    label = "PROCESS_WRITE"
                 if actions.get(number) == "relai_changes:replay":
                     label = "REPLAY"
                 if actions.get(number) == "relai_changes:checkpoint":
@@ -1370,7 +1387,8 @@ class DebReadDispatch(unittest.TestCase):
         line = encode(copy.deepcopy(receipt))
         self.assertEqual(read(io.StringIO(line)), receipt)
         wire = json.loads(line)
-        self.assertEqual(wire["read_frames"], [[row[0], int(i == 0), row[2], i] for i, row in enumerate(frames)])
+        self.assertEqual(wire["read_frames"],
+                         [[row[0], int(i == 0), row[2].replace("-", ""), i] for i, row in enumerate(frames)])
         for invalid in (-1, 2, False, True, 1.0, "0", "tools/call", "resources/read", None):
             invalid_wire = copy.deepcopy(wire)
             invalid_wire["read_frames"][0][1] = invalid
@@ -1386,6 +1404,27 @@ class DebReadDispatch(unittest.TestCase):
                           [frames[0][0], 1, *frames[0][2:]]):
             with self.assertRaises(RuntimeError):
                 encode({"read_frames": [malformed]})
+
+    def test_supervisor_omits_only_canonical_v4_uuid_separators(self):
+        encode, read = SMOKE["encode_supervisor_receipt"], SMOKE["read_supervisor_receipt"]
+        ids = [f"abcdef01-2345-4678-{variant}abc-def012345678" for variant in "89ab"]
+        rows = [[2147483647 - i, "tools/call", key, "relai_read:default"] for i, key in enumerate(ids)]
+        receipt = {"read_frames": rows}
+        wire = json.loads(encode(receipt))
+        self.assertEqual([row[2] for row in wire["read_frames"]], [key.replace("-", "") for key in ids])
+        self.assertEqual(read(io.StringIO(encode(receipt))), receipt)
+        full = ids[0]
+        raw = full.replace("-", "")
+        for bad in [None, True, 1, "", raw, full.upper(), full + "\n", full + "-", "-" + full,
+                    full.replace("-4", "-5"), full.replace("-8", "-c"), full.replace("1-2", "-12")]:
+            with self.assertRaises(RuntimeError):
+                encode({"read_frames": [[1, "tools/call", bad, "relai_read:default"]]})
+        for bad in [None, True, 1, "", full, raw.upper(), raw[:-1], raw + "0", raw + "\n",
+                    raw[:12] + "3" + raw[13:], raw[:16] + "f" + raw[17:], "g" + raw[1:]]:
+            invalid = copy.deepcopy(wire)
+            invalid["read_frames"][0][2] = bad
+            with self.assertRaises(RuntimeError):
+                read(io.StringIO(json.dumps(invalid, sort_keys=True, separators=(",", ":")) + "\n"))
 
     def test_final_supervisor_receipt_requires_one_bounded_line_and_eof(self):
         encode, read = SMOKE["encode_supervisor_receipt"], SMOKE["read_supervisor_receipt"]

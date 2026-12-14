@@ -18,7 +18,7 @@ const { hasInstalledGoalPause, invokeInstalledGoalPause, hasInstalledGoalStatus,
   invokeInstalledRustAction, invokeInstalledWorkHistory, invokeInstalledWorkResult, invokeInstalledWorkStatus, invokeInstalledWorkPlan, invokeInstalledWorkContext } = await import('../src/mcp/installedRustActions.ts');
 const { create: createTar } = await import('tar');
 const { compilePackagedRuntimeTypeScript } = await import('../scripts/packaged-runtime-ts.mjs');
-const { stagePackagedComputerStatusOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
+const { stagePackagedComputerStatusOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
   stagePackagedGoalPauseOwnership, stagePackagedGoalStatusOwnership, stagePackagedHistoryOwnership, stagePackagedResultOwnership, stagePackagedWorkStatusOwnership, stagePackagedWorkPlanOwnership, stagePackagedWorkContextOwnership, stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -35,6 +35,81 @@ const legacyEffects = ['src/bridge/legacyRead.runtime.js', 'src/artifactResource
 const removedBridges = ['src/bridge/readCursor.js', 'src/bridge/readSelection.js'];
 const removedProjection = 'bin/relai-native/read-selection/project.wasm';
 const archivedFiles = [modulePath, ...legacyEffects, ...removedBridges];
+
+// Run only inert writer handles in the isolated package ownership test.
+// No process, command, PTY allocation, additional store or alternate route.
+async function checkProcessWriteTurn() {
+  const target = new URL('../src/processManager.ts?write-turn-test',import.meta.url);
+  const hook = registerHooks({load(url,context,next) {
+    if (url !== target.href) return next(url,context);
+    return {format:'module-typescript',shortCircuit:true,source:fs.readFileSync(target,'utf8')
+      + '\nexport { observeProcessWrite, requireProcess };'};
+  }});
+  const manager = await import(target.href).finally(()=>hook.deregister());
+  const {createStdioPrincipal,principalFingerprint} = await import('../src/mcp/principal.ts');
+  const principal = createStdioPrincipal(), config = {stateDir:path.join(temp,'writer')};
+  const processId = 'proc_' + '4'.repeat(24), args = {workspace:'fixture',processId};
+  const dir = path.join(config.stateDir,'processes',processId);
+  fs.mkdirSync(dir,{recursive:true,mode:0o700});
+  fs.writeFileSync(path.join(dir,'metadata.json'),JSON.stringify({
+    schemaVersion:4,runtimeId:'old',status:'stopped',terminationConfirmed:true,workspaceId:args.workspace,
+    workspacePath:temp,processId,principalKey:principalFingerprint(principal),startedAt:new Date().toISOString()
+  }),{mode:0o600});
+  const record = manager.requireProcess(config,processId);
+  record.status = 'running';
+  record.pty = true;
+  const effects = [];
+  record.ptyProcess = {
+    resize:(columns,rows)=>effects.push([columns,rows]),
+    write:value=>effects.push(value)
+  };
+  const attempt = (input,geometry={}) => manager.observeProcessWrite(config,{...args,...geometry},{principal},input);
+  const signal = new AbortController().signal;
+  const geometry = {columns:119.9,rows:36};
+  const resize = attempt(undefined,geometry);
+  const plan = {processId,revision:resize.revision,inputBytes:null,resize:[119,36]};
+  assert.deepEqual(effects,[]);
+  await resize.write.deliver(plan,signal);
+  assert.deepEqual(effects,[[119,36]]);
+  assert.equal(resize.write.completed({ok:true,processId,status:'running',acceptedBytes:0,resized:true,columns:119,rows:36}),true);
+  await assert.rejects(resize.write.deliver(plan,signal),{code:'PROCESS_WRITE_UNAVAILABLE'});
+  const text = 'λ\n';
+  const write = attempt(text), bytes = Buffer.byteLength(text);
+  const input = {processId,revision:write.revision,inputBytes:bytes,resize:null};
+  await write.write.deliver(input,signal);
+  assert.deepEqual(effects,[[119,36],text]);
+  const lost = write.write.failure(new Error('lost'));
+  assert.equal(lost.inputDeliveryUnknown,true);
+  assert.equal(lost.retryable,false);
+  assert.equal(lost.acceptedBytes,undefined);
+  await assert.rejects(write.write.deliver(input,signal),{code:'PROCESS_WRITE_UNAVAILABLE'});
+  for (const bad of [{processId:'other'},{input:'different'},{inputBytes:1},{revision:-1},{resize:[40,30]}]) {
+    const owner = attempt(text);
+    await assert.rejects(owner.write.deliver({...input,revision:owner.revision,...bad},signal),{code:'PROCESS_WRITE_UNAVAILABLE'});
+  }
+  const stale = attempt(text);
+  record.ptyProcess = {...record.ptyProcess};
+  await assert.rejects(stale.write.deliver({...input,revision:stale.revision},signal),{code:'PROCESS_WRITE_UNAVAILABLE'});
+  assert.deepEqual(effects,[[119,36],text]);
+  const stopped = attempt(text);
+  await assert.rejects(stopped.write.deliver({...input,revision:stopped.revision},AbortSignal.abort()),
+    {code:'TASK_CANCELLED',acceptedBytes:0,inputDeliveryUnknown:false,retryable:false});
+  record.ptyProcess.write = value => {effects.push(value); throw Error('uncertain');};
+  const partial = attempt(text,geometry);
+  await assert.rejects(partial.write.deliver({...input,revision:partial.revision,resize:[119,36]},signal),error =>
+    error.inputDeliveryUnknown && !error.retryable && /resize was already applied/.test(error.message));
+  assert.deepEqual(effects,[[119,36],text,[119,36],text]);
+  record.pty = false;
+  record.ptyProcess = null;
+  let release;
+  record.child = {stdin:{write(value,callback) {effects.push(value);release=callback;return false;}}};
+  const pending = attempt(text), cancel = new AbortController();
+  const inflight = pending.write.deliver({...input,revision:pending.revision},cancel.signal);
+  cancel.abort();
+  await assert.rejects(inflight,{code:'TASK_CANCELLED',inputDeliveryUnknown:true,inputQueuedBytes:bytes,retryable:false});
+  release();
+  assert.equal(effects.length,5);
+}
 
 // The existing host writer can receive only one fixed metadata operation.
 // Exercise its isolated observation adapter, not a native admission or proof.
@@ -777,6 +852,7 @@ function probe(source, expected = 0) {
 }
 
 try {
+  await checkProcessWriteTurn();
   await checkTidyPlanWriter();
   // The separate installed CLI fixture imports this private export from its
   // compiled package. Exercise the source entry too: missing request authority
@@ -1304,6 +1380,26 @@ try {
   assert.throws(() => verifyPackedReadSidecar(archive('process-read-restored'), withProcessRead), /tripwire|oversized/);
   fs.writeFileSync(path.join(stage, processReadBridge), readTripwire);
 
+  const writeMarker = 'src/mcp/installedProcessWriteOwnership.js';
+  const writeLegacy = 'src/bridge/legacyProcessWrite.js';
+  const legacyWriter = path.join(stage,writeLegacy);
+  const writeLegacyBytes = fs.readFileSync(legacyWriter);
+  const writeInputs = {stagingRoot:stage,nativeAction:receipts.nativeAction};
+  fs.writeFileSync(legacyWriter,'tampered');
+  assert.throws(() => stagePackagedProcessWriteOwnership(writeInputs), /does not match its owner/);
+  fs.writeFileSync(legacyWriter,writeLegacyBytes);
+  const installedProcessWriteOwnership = stagePackagedProcessWriteOwnership(writeInputs);
+  const withProcessWrite = {...withProcessRead,installedProcessWriteOwnership};
+  assert.equal(installedProcessWriteOwnership.selected,true);
+  assert(!fs.existsSync(legacyWriter));
+  archivedFiles.push(writeMarker);
+  verifyPackedReadSidecar(archive('process-write'),withProcessWrite);
+  fs.writeFileSync(legacyWriter,writeLegacyBytes);
+  archivedFiles.push(writeLegacy);
+  assert.throws(() => verifyPackedReadSidecar(archive('process-write-restored'),withProcessWrite));
+  archivedFiles.pop();
+  fs.unlinkSync(legacyWriter);
+
   const replayMarker = 'src/mcp/installedReplayOwnership.js';
   const replayEffect = 'src/legacyReviewReplay.js';
   const replayHelper = 'src/bridge/legacyNativeReplay.js';
@@ -1320,7 +1416,7 @@ try {
     nativeAction:{...receipts.nativeAction,sha256:'0'.repeat(64)}}), /canonical/);
   assert.deepEqual(fs.readFileSync(path.join(stage, replayEffect)), originalReplay);
   const installedReplayOwnership = stagePackagedReplayOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
-  const withReplay = {...withProcessRead, installedReplayOwnership};
+  const withReplay = {...withProcessWrite, installedReplayOwnership};
   const issuerStub = fs.readFileSync(issuerPath);
   assert.match(issuerStub.toString(), /LEGACY_CHECKPOINT_OWNER_REMOVED/);
   assert.doesNotMatch(issuerStub.toString(), /import|writeJsonAtomic|randomBytes/);
@@ -1511,7 +1607,8 @@ try {
     assert.equal(actions.isInstalledRustBinding('relai_snapshot'), true);
     assert.equal(actions.isInstalledRustBinding('relai_process',{action:'list'}), true);
     assert.equal(actions.isInstalledRustBinding('relai_process',{action:'read'}), true);
-    for (const action of ['start','write','stop'])
+    assert.equal(actions.isInstalledRustBinding('relai_process',{action:'write'}),true);
+    for (const action of ['start','stop'])
       assert.equal(actions.isInstalledRustBinding('relai_process',{action}), false);
     const {legacyProcessRead} = await import('./src/bridge/legacyProcessRead.js');
     assert.throws(() => legacyProcessRead(), error => error.code === 'LEGACY_PROCESS_READ_OWNER_REMOVED');
@@ -1557,6 +1654,8 @@ try {
     await assert.rejects(actions.invokeInstalledProcessRead(config, {workspace:'fixture',processId:'proc_' + '3'.repeat(24)}, {principal},
       () => assert.fail('no log barrier before the canonical owner starts')),
     error => error.code === 'NATIVE_ACTION_UNAVAILABLE');
+    await assert.rejects(actions.invokeInstalledProcessWrite(config, {workspace:'fixture',processId:'proc_'+'3'.repeat(24),inputBytes:1},
+      {principal}, () => assert.fail('no writer until the canonical owner starts')), {code:'NATIVE_ACTION_UNAVAILABLE'});
     await assert.rejects(actions.invokeInstalledProcessList(config, {workspace:'fixture'}, {principal},
       () => assert.fail('no manager effect before the canonical owner starts')),
     error => error.code === 'NATIVE_ACTION_UNAVAILABLE');

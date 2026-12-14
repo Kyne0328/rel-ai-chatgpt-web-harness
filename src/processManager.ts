@@ -20,6 +20,7 @@ import { listLegacyProcesses } from './nativeOrdinaryRead.js';
 import { INSTALLED_PROCESS_LIST_OWNER } from './mcp/installedProcessListOwnership.js';
 import { INSTALLED_PROCESS_READ_OWNER } from './mcp/installedProcessReadOwnership.js';
 import { legacyProcessRead } from './bridge/legacyProcessRead.js';
+import { INSTALLED_PROCESS_WRITE_OWNER, legacyProcessWrite } from './mcp/installedProcessWriteOwnership.js';
 import { projectProcessPositions } from './bridge/processListProjection.js';
 import { currentMutationBootIdentity } from './mutationBootIdentity.js';
 import { readTaskHistorySession, readTaskHistorySessionRecord } from './taskHistoryStore.ts';
@@ -1206,52 +1207,145 @@ function readManagedProcessLogRange(
   };
 }
 
-async function writeManagedProcess(config: ManagedProcessConfig, args: ManagedProcessArgs = {}, context: ManagedProcessContext = {}) {
-  const record = requireProcess(config, args.processId);
-  assertProcessAccess(config, record, args, context);
-  if (!['starting', 'running'].includes(record.status)) throw new Error(`Process ${record.processId} is not accepting input.`);
-  const hasInput = args.input !== undefined;
-  const hasResize = args.columns !== undefined || args.rows !== undefined;
-  if (!hasInput && !hasResize) throw new Error('relai_process action "write" requires input or PTY columns+rows.');
-  const input = hasInput ? String(args.input ?? '') : '';
-  const bytes = Buffer.byteLength(input, 'utf8');
-  if (bytes > 1024 * 1024) throw new Error('Process input exceeds 1 MiB.');
-  if (hasInput && record.pty) {
-    notePtyInputAttempt(record);
-    scheduleInteractivePtyRetirement(config, record);
+// The process manager is still the sole owner of native PTY/pipe handles,
+// retirement accounting and persisted geometry, for start as well as write.
+async function resizeManagedPty(config: ManagedProcessConfig, record: ManagedProcessRecord,
+  columns: number, rows: number): Promise<void> {
+  if (!record.pty || !record.ptyProcess) throw new Error('PTY resize requires a running pty:true process.');
+  record.ptyWrappedStartupEligible = false;
+  record.ptyActivitySeq += 1;
+  record.lastPtyResizeAtMs = Date.now();
+  scheduleInteractivePtyRetirement(config, record);
+  record.ptyProcess.resize(columns, rows);
+  record.columns = columns;
+  record.rows = rows;
+  await queueMetadataPersist(config, record);
+  notifyProcessState(record);
+}
+
+// A single-use writer inside the existing authenticated operation. The
+// private process roster contains no input; Rust can release only this
+// call's immutable bytes to the same still-live handle, never choose bytes.
+function observeProcessWrite(config: ManagedProcessConfig, args: ManagedProcessArgs, context: ManagedProcessContext,
+  input: string | undefined) {
+  const principal = principalKeyForContext(context);
+  const unavailable = () => taskError('PROCESS_WRITE_UNAVAILABLE','Managed process changed before input delivery.');
+  if (!principal || context.internal || context.workspaceOverride) throw taskError('PROCESS_ACCESS_DENIED',
+    'Managed process is not available to this caller.');
+  const workId = String(context.taskId || '').trim();
+  const session = workId ? readTaskHistorySessionRecord(config, workId, { strict:true }) : null;
+  if (workId && (!session || session.principalFingerprint !== principal)) {
+    throw taskError('TASK_NOT_FOUND','The supplied work_id is unknown or expired.');
   }
-  const inputSignal = combineAbortSignals(context.signal, getCurrentTaskAbortSignal());
-  if (inputSignal?.aborted) throw managedProcessInputError(record, inputSignal, false);
-  if (hasResize) {
-    if (!record.pty || !record.ptyProcess) throw new Error('PTY resize requires a running pty:true process.');
-    if (args.columns === undefined || args.rows === undefined) throw new Error('PTY resize requires both columns and rows.');
-    const columns = clampNumber(args.columns, 1, 1000, record.columns || 80);
-    const rows = clampNumber(args.rows, 1, 1000, record.rows || 24);
-    record.ptyWrappedStartupEligible = false;
-    record.ptyActivitySeq += 1;
-    record.lastPtyResizeAtMs = Date.now();
-    scheduleInteractivePtyRetirement(config, record);
-    record.ptyProcess.resize(columns, rows);
-    record.columns = columns;
-    record.rows = rows;
-    await queueMetadataPersist(config, record);
-    notifyProcessState(record);
-  }
-  if (hasInput) {
-    try {
-      await writeInitialProcessInput(record, input, inputSignal);
-    } catch (error) {
-      if (hasResize && error instanceof Error) error.message += ' The PTY resize was already applied.';
-      throw error;
+  const workWorkspace = String(session?.workspace || '').trim();
+  const record = requireProcess(config,args.processId);
+  assertProcessAccess(config,record,args,context);
+  const fact = managedProcessFact(record,true);
+  const directory = processDirectory(config,record.processId);
+  const revision = processStateVersion;
+  const current = () => {
+    if (workId) {
+      const live = readTaskHistorySessionRecord(config,workId,{strict:true});
+      if (!live || live.principalFingerprint !== principal || String(live.workspace || '').trim() !== workWorkspace
+        || live.status !== session?.status) return false;
     }
-  }
-  return {
-    ok: true,
-    processId: record.processId,
-    acceptedBytes: bytes,
-    status: record.status,
-    ...(hasResize ? { resized: true, columns: record.columns, rows: record.rows } : {})
+    return processes.get(fact.processId) === record && !record.discarded && !record.persistenceFailureHandled
+      && record.principalKey === fact.principalKey && record.workspaceId === fact.workspaceId
+      && record.workspacePath === fact.workspacePath && record.workSessionId === fact.workSessionId
+      && record.startedAt === fact.startedAt && record.stdoutPath === path.join(directory,'stdout.log')
+      && record.stderrPath === path.join(directory,'stderr.log');
   };
+  if (!current()) throw unavailable();
+  const pty = record.ptyProcess, stream = record.child?.stdin;
+  const inputBytes = input === undefined ? null : Buffer.byteLength(input,'utf8');
+  let spent = false, resizeAttempted = false, resized = false, invoked = false;
+  let status: string | undefined;
+  let inputFailure: Error | undefined;
+  const write = {
+    async deliver(plan: GenericRecord, channelSignal: AbortSignal) {
+      if (spent) throw unavailable();
+      spent = true;
+      const resize = plan.resize;
+      if (Object.keys(plan).length !== 4 || plan.processId !== fact.processId
+        || plan.revision !== revision || plan.inputBytes !== inputBytes
+        || (resize === null ? args.columns !== undefined || args.rows !== undefined
+          : !Array.isArray(resize) || resize.length !== 2
+            || resize[0] !== Math.floor(Number(args.columns)) || resize[1] !== Math.floor(Number(args.rows)))) {
+        throw unavailable();
+      }
+      const signal = combineAbortSignals(context.signal, channelSignal);
+      const recheck = () => {
+        if (signal?.aborted) throw managedProcessInputError(record,signal,false);
+        if (!current() || !['starting','running'].includes(record.status)
+          || record.pty !== fact.pty || record.ptyProcess !== pty || record.child?.stdin !== stream) throw unavailable();
+        assertProcessAccess(config,record,args,context);
+      };
+      recheck();
+      if (input !== undefined && record.pty) {
+        notePtyInputAttempt(record);
+        scheduleInteractivePtyRetirement(config,record);
+      }
+      if (Array.isArray(resize)) {
+        if (!pty) throw new Error('PTY resize requires a running pty:true process.');
+        resizeAttempted = true;
+        await resizeManagedPty(config,record,resize[0],resize[1]);
+        resized = true;
+      }
+      if (input !== undefined) {
+        try {
+          // Persistence may have yielded to stop/cancellation. Recheck the
+          // same handle and attribution with no await before the actual write.
+          if (resized) recheck();
+          invoked = true;
+          await writeInitialProcessInput(record,input,signal);
+        } catch (error) {
+          const failure: Error = error instanceof Error ? error : unavailable();
+          if (resized) failure.message += ' The PTY resize was already applied.';
+          inputFailure = failure;
+          throw failure;
+        }
+      }
+      status = record.status;
+      return status;
+    },
+    completed(body: GenericRecord) {
+      return status !== undefined && body.ok === true && body.processId === fact.processId
+        && body.status === status && body.acceptedBytes === (inputBytes ?? 0)
+        && (resized ? Object.keys(body).length === 7 && body.resized === true
+          && body.columns === record.columns && body.rows === record.rows : Object.keys(body).length === 4);
+    },
+    failure(error: unknown) {
+      if (inputFailure) return inputFailure;
+      if (!invoked && !resizeAttempted) return error;
+      // Success of the pipe callback is not proof that the target consumed
+      // bytes. An ambiguous child exit must never re-enter the writer.
+      const failure = managedProcessInputError(record,context.signal,invoked,
+        status !== undefined && invoked ? inputBytes ?? undefined : undefined, error);
+      if (resized) failure.message += ' The PTY resize was already applied.';
+      else if (resizeAttempted) failure.message += ' The PTY resize outcome is unknown.';
+      return failure;
+    }
+  };
+  return {principal,workId,workWorkspace,rows:[fact],current,revision,write};
+}
+
+async function writeManagedProcess(config: ManagedProcessConfig, args: ManagedProcessArgs = {}, context: ManagedProcessContext = {}) {
+  const signal = combineAbortSignals(context.signal,getCurrentTaskAbortSignal());
+  if (INSTALLED_PROCESS_WRITE_OWNER === 'unselected') {
+    const record = requireProcess(config,args.processId);
+    assertProcessAccess(config,record,args,context);
+    return legacyProcessWrite(config,record,args,signal,{clampNumber,notePtyInputAttempt,
+      scheduleInteractivePtyRetirement,managedProcessInputError,resizeManagedPty,writeInitialProcessInput});
+  }
+  const {input,...scope} = args;
+  if (Object.hasOwn(scope,'inputBytes') || (input !== undefined && typeof input !== 'string')) {
+    throw taskError('INVALID_TOOL_ARGUMENTS','Invalid process input.');
+  }
+  const metadata = {...scope, ...(input === undefined ? {} : {inputBytes:Buffer.byteLength(input,'utf8')})};
+  const {invokeInstalledProcessWrite} = await import('./mcp/installedRustActions.ts');
+  const invocation = signal ? {...context,signal} : context;
+  return invokeInstalledProcessWrite(config,metadata,invocation,
+    () => observeProcessWrite(config,scope,invocation,input));
 }
 
 async function stopManagedProcess(config: ManagedProcessConfig, args: ManagedProcessArgs = {}, context: ManagedProcessContext = {}) {
@@ -1433,7 +1527,10 @@ function observeProcessRoster(config: ManagedProcessConfig, context: ManagedProc
   return { principal, workId, workWorkspace, rows, current, revision: observedVersion };
 }
 
-export type ManagedProcessObservation = ReturnType<typeof observeProcessRoster>;
+export type ProcessWriteObservation = ReturnType<typeof observeProcessWrite>;
+export type ManagedProcessObservation = ReturnType<typeof observeProcessRoster> & {
+  write?: ProcessWriteObservation['write'];
+};
 
 async function listManagedProcessesAsync(config: ManagedProcessConfig, args: ManagedProcessArgs = {}, context: ManagedProcessContext = {}) {
   if (INSTALLED_PROCESS_LIST_OWNER === 'unselected') {

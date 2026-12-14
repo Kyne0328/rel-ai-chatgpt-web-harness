@@ -53,6 +53,7 @@ try {
       'mcp/installedSnapshotOwnership','bridge/snapshot','bridge/snapshotManifests',
       'mcp/installedProcessListOwnership','bridge/legacyProcessList',
       'mcp/installedProcessReadOwnership','bridge/legacyProcessRead',
+      'mcp/installedProcessWriteOwnership','bridge/legacyProcessWrite',
       'mcp/installedReplayOwnership','legacyReviewReplay','bridge/legacyNativeReplay',
       'reviewCheckpointIssuer','bridge/legacyPublicDiff','bridge/legacyTidyPlan','bridge/reviewReplayChecksum',
       'mcp/installedWorkHistoryOwnership','tools/legacyHistoryProjection',
@@ -73,6 +74,7 @@ try {
       + 'export function invokeInstalledWorkStatus() { throw Error("synthetic owner must not run"); }\n'
       + 'export function invokeInstalledWorkPlan() { throw Error("synthetic owner must not run"); }\n'
       + 'export function invokeInstalledWorkContext() { throw Error("synthetic owner must not run"); }\n'
+      + 'export function invokeInstalledProcessWrite() { throw Error("synthetic owner must not run"); }\n'
       + 'export function invokeInstalledWorkResult() { throw Error("synthetic owner must not run"); }\n');
     put('package-lock.json', JSON.stringify({ lockfileVersion: 3, packages: {} }));
     put('bin/rel-ai-mcp.js', '#!/usr/bin/env node\nthrow Error("synthetic CLI must not execute");\n');
@@ -114,8 +116,10 @@ try {
       assert.equal(receipt.installedSnapshotOwnership.selected,true);
       assert.equal(receipt.installedProcessListOwnership.selected,true);
       assert.equal(receipt.installedProcessReadOwnership.selected,true);
+      assert.equal(receipt.installedProcessWriteOwnership.selected,true);
       assert.equal(receipt.installedProcessListOwnership.modulePath,'src/mcp/installedProcessListOwnership.js');
       assert.equal(receipt.installedProcessReadOwnership.modulePath,'src/mcp/installedProcessReadOwnership.js');
+      assert.equal(receipt.installedProcessWriteOwnership.modulePath,'src/mcp/installedProcessWriteOwnership.js');
       assert.equal(receipt.installedReplayOwnership.selected,true);
       assert.equal(receipt.installedReplayOwnership.modulePath,'src/mcp/installedReplayOwnership.js');
       assert.equal(receipt.installedGoalStatusOwnership.selected,true);

@@ -14,6 +14,7 @@ import { checkInstalledSnapshot, checkHttpSnapshot } from './helpers/installed-s
 import { installedConfiguredHttp } from './helpers/installed-http-health-probe.mjs';
 import { checkHttpChecks, installedComputerStatus, installedInspectActions } from './helpers/installed-checks.mjs';
 import { checkHttpDiagnostics } from './helpers/installed-diagnostics.mjs';
+import { checkInstalledProcessWrite } from './helpers/installed-process-write.mjs';
 import { checkHttpProcessList, checkInstalledProcessRead, seedInstalledProcessList } from './helpers/installed-process-list.mjs';
 import { checkInstalledConfiguredSourceRead, checkInstalledStdioTextSearch,
   prepareInstalledTextSearch, verifyInstalledTextSearch } from './helpers/installed-configured-source-read.mjs';
@@ -245,6 +246,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
           assert.equal(reply.response.status,200);
           return reply.body.result;
         }}) : {};
+    let processWriteProof;
     let verifyInspectLoss, inspectReadiness, inspectSymbol, verifyComputerLoss, computerStatus;
     const snapshot = await checkHttpSnapshot({session,call,workspace,work_id,canonical,peer,
       checkHistoryUnavailable:async () => {
@@ -266,6 +268,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
       verifyListLoss:async () => {
         await verifyLoss();
         await verifyReadLoss();
+        await processWriteProof?.verifyLoss();
         if (verifyDiagnosticLoss) await verifyDiagnosticLoss();
         if (verifyChecksLoss) await verifyChecksLoss();
         if (verifyHttpLoss) await verifyHttpLoss();
@@ -289,8 +292,13 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
         const proof = await verifyPublicReviewReplay({workspace,project:projectDir,state:stateDir,
           work_id,peer,request,transport:'streamable-http',statusSelected});
         reviewReplay = proof.receipt;
+        if (stage2Artifact) {
+          processWriteProof = await checkInstalledProcessWrite({workspace,work_id,state:stateDir,peer,
+            transport:'streamable-http',request:args => request('relai_process',args),
+            serviceSha256:canonicalSha,releaseArtifactSha256:archiveSha});
+        }
         return proof.assertWithheld;
-      }});
+      }}).finally(() => processWriteProof?.close());
     assert.equal(reviewReplay.canonicalWithheld,true);
     assert.equal(reviewReplay.checkpointDispatches.length,2);
     assert.equal(reviewReplay.checkpointWithheld,true);
@@ -327,6 +335,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
       goalStatus:goalProof.receipt,goalPause:goalProof.pauseReceipt,
       workHistory:{dispatches:historyDispatches,canonicalWithheld:true,persistedAfterRestart:true},
       workStatus:{dispatches:statusDispatches,canonicalWithheld:true,persistedAfterRestart:true},
+      ...(processWriteProof ? {processWrite:processWriteProof.receipt} : {}),
       canonicalSha256:canonicalSha, snapshot, processList, processRead, reviewReplay, ...(stage2Artifact ? {diagnostics,checks,httpHealthProbe,inspectReadiness,inspectSymbol,computerStatus} : {}), journalRetained:true, sameOwnerAfterRestart:true,
       publicFirstBindAndInlineProgress:true, persistedPlanAfterRestart:true,
       productionRustReadVerified:Boolean(stage2Artifact)};
@@ -409,6 +418,10 @@ try {
   const {isInstalledRustBinding} = await import(pathToFileURL(path.join(packageRoot,'src/mcp/installedRustActions.runtime.js')).href);
   assert.equal(isInstalledRustBinding('relai_process',{action:'list'}),true);
   assert.equal(isInstalledRustBinding('relai_process',{action:'read'}),true);
+  assert.equal(isInstalledRustBinding('relai_process',{action:'write'}),true);
+  assert.equal(fs.readFileSync(path.join(packageRoot,'src/mcp/installedProcessWriteOwnership.js'),'utf8'),
+    "export const INSTALLED_PROCESS_WRITE_OWNER = 'linux-x64-npm-rust';\nexport const legacyProcessWrite = undefined;\n");
+  assert(!fs.existsSync(path.join(packageRoot,'src/bridge/legacyProcessWrite.js')));
   assert.equal(fs.readFileSync(path.join(packageRoot,'src/mcp/installedProcessReadOwnership.js'),'utf8'),
     "export const INSTALLED_PROCESS_READ_OWNER = 'linux-x64-npm-rust';\n");
   const readAdapter = fs.readFileSync(path.join(packageRoot,'src/bridge/legacyProcessRead.js'),'utf8');
@@ -532,6 +545,15 @@ try {
       assert.equal(proof.workAfterRestart,proof !== receipt.inspectSymbol);
       assert.equal(proof.definitionAndCall,true);
       assert.equal(proof.canonicalUnavailable,true);
+      assert.equal(proof.serviceSha256,canonicalSha);
+      assert.equal(proof.releaseArtifactSha256,archiveSha);
+    }
+    for (const proof of [receipt.processWrite,receipt.canonicalProfilePrerequisite.processWrite]) {
+      assert.equal(proof.dispatches.length,2);
+      assert.equal(proof.readDispatches.length,1);
+      assert.equal(proof.canonicalUnavailable,true);
+      assert.equal(proof.liveReadback,true);
+      assert.equal(proof.onlyAcknowledgedBytes,true);
       assert.equal(proof.serviceSha256,canonicalSha);
       assert.equal(proof.releaseArtifactSha256,archiveSha);
     }

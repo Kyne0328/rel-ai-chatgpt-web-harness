@@ -16,9 +16,10 @@ import { boundResponsePayload, responseByteLimit } from '../tools/responseBudget
 import { getCatalogAction } from '../tools/actionCatalog.ts';
 import { INSTALLED_SEARCH_OWNER } from './installedSearchOwnership.js';
 import { Readable } from 'node:stream';
-import type { ManagedProcessObservation } from '../processManager.ts';
+import type { ManagedProcessObservation, ProcessWriteObservation } from '../processManager.ts';
 import { INSTALLED_PROCESS_LIST_OWNER } from './installedProcessListOwnership.js';
 import { INSTALLED_PROCESS_READ_OWNER } from './installedProcessReadOwnership.js';
+import { INSTALLED_PROCESS_WRITE_OWNER } from './installedProcessWriteOwnership.js';
 import { INSTALLED_READ_OWNER } from './installedReadOwnership.js';
 import { INSTALLED_SNAPSHOT_OWNER } from './installedSnapshotOwnership.js';
 import { INSTALLED_REPLAY_OWNER } from './installedReplayOwnership.js';
@@ -74,6 +75,9 @@ if (!['unselected', 'linux-x64-npm-rust', 'linux-x64-deb-rust'].includes(INSTALL
 }
 if (!['unselected', 'linux-x64-npm-rust', 'linux-x64-deb-rust'].includes(INSTALLED_PROCESS_READ_OWNER)) {
   throw new Error('Invalid installed Process Read ownership declaration.');
+}
+if (!['unselected', 'linux-x64-npm-rust', 'linux-x64-deb-rust'].includes(INSTALLED_PROCESS_WRITE_OWNER)) {
+  throw new Error('Invalid installed Process Write ownership declaration.');
 }
 if (!['unselected', 'linux-x64-npm-rust', 'linux-x64-deb-rust'].includes(INSTALLED_REPLAY_OWNER)) {
   throw new Error('Invalid installed Replay ownership declaration.');
@@ -133,7 +137,8 @@ export function isInstalledRustBinding(name: string, args: Record<string, unknow
     return getCatalogAction(name, args)?.action === 'text';
   }
   if (name === 'relai_process') return (args.action === 'list' && INSTALLED_PROCESS_LIST_OWNER !== 'unselected')
-    || (args.action === 'read' && INSTALLED_PROCESS_READ_OWNER !== 'unselected');
+    || (args.action === 'read' && INSTALLED_PROCESS_READ_OWNER !== 'unselected')
+    || (args.action === 'write' && INSTALLED_PROCESS_WRITE_OWNER !== 'unselected');
   if (!INSTALL_OWNERS.has(name as InstalledTool)) return false;
   if (name === 'relai_changes') {
     const action = getCatalogAction(name, args)?.action;
@@ -363,7 +368,7 @@ function readyScope(request: InstalledRequest, value: unknown): ReadyScope {
 }
 
 type NativeReadDispatch = Readonly<{
-  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_process:list' | 'relai_process:read' | 'relai_changes:diff' | 'relai_changes:tidy_plan' | 'relai_changes:checkpoint' | 'relai_changes:replay' | 'relai_work:history' | 'relai_work:goal_status' | 'relai_work:goal_pause' | 'relai_computer:status' | 'relai_inspect:diagnostics' | 'relai_inspect:symbol' | 'relai_validate:http' | 'relai_validate:checks' | 'relai_validate:diagnostics' | 'relai_work:result' | 'relai_work:status' | 'relai_work:plan' | 'relai_work:context';
+  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_process:list' | 'relai_process:read' | 'relai_process:write' | 'relai_changes:diff' | 'relai_changes:tidy_plan' | 'relai_changes:checkpoint' | 'relai_changes:replay' | 'relai_work:history' | 'relai_work:goal_status' | 'relai_work:goal_pause' | 'relai_computer:status' | 'relai_inspect:diagnostics' | 'relai_inspect:symbol' | 'relai_validate:http' | 'relai_validate:checks' | 'relai_validate:diagnostics' | 'relai_work:result' | 'relai_work:status' | 'relai_work:plan' | 'relai_work:context';
 }>;
 
 function readDispatchReceipt(value: unknown, request: InstalledRequest, role: InstalledTransport): NativeReadDispatch {
@@ -372,6 +377,7 @@ function readDispatchReceipt(value: unknown, request: InstalledRequest, role: In
   const diagnostics = request.method === 'tools/call' && request.tool === 'relai_validate'
     && request.arguments.action === 'diagnostics';
   const processRead = request.method === 'tools/call' && request.tool === 'relai_process' && request.arguments.action === 'read';
+  const processWrite = request.method === 'tools/call' && request.tool === 'relai_process' && request.arguments.action === 'write';
   const checks = request.method === 'tools/call' && request.tool === 'relai_validate'
     && request.arguments.action === 'checks';
   const httpProbe = request.method === 'tools/call' && request.tool === 'relai_validate'
@@ -379,7 +385,7 @@ function readDispatchReceipt(value: unknown, request: InstalledRequest, role: In
   const routedBinding = isComputerStatus(request) ? 'relai_computer:status'
     : isInstalledInspect(request)
     ? request.method === 'tools/call' && request.arguments.action === 'symbol' ? 'relai_inspect:symbol' : 'relai_inspect:diagnostics'
-    : httpProbe ? 'relai_validate:http' : checks ? 'relai_validate:checks' : diagnostics ? 'relai_validate:diagnostics' : processRead ? 'relai_process:read' : processList ? 'relai_process:list' : isHistory(request) ? 'relai_work:history'
+    : httpProbe ? 'relai_validate:http' : checks ? 'relai_validate:checks' : diagnostics ? 'relai_validate:diagnostics' : processWrite ? 'relai_process:write' : processRead ? 'relai_process:read' : processList ? 'relai_process:list' : isHistory(request) ? 'relai_work:history'
     : isGoalStatus(request) ? 'relai_work:goal_status'
     : isGoalPause(request) ? 'relai_work:goal_pause'
     : isResult(request) ? 'relai_work:result'
@@ -392,7 +398,7 @@ function readDispatchReceipt(value: unknown, request: InstalledRequest, role: In
     : isCheckpoint(request) ? 'relai_changes:checkpoint'
     : request.method === 'tools/call' && request.tool === 'relai_changes' ? 'relai_changes:replay'
     : request.method === 'tools/call' && request.tool === 'relai_snapshot' ? 'relai_snapshot:default' : 'relai_read:default';
-  if (!transport || (request.method === 'tools/call' && !processList && !processRead && !diagnostics && !checks && !httpProbe && !isComputerStatus(request) && !isInstalledInspect(request) && !isHistory(request) && !isGoalStatus(request) && !isGoalPause(request) && !isResult(request) && !isWorkStatus(request) && !isWorkPlan(request) && !isWorkContext(request) && !isWorkLeasedAction(request))
+  if (!transport || (request.method === 'tools/call' && !processList && !processRead && !processWrite && !diagnostics && !checks && !httpProbe && !isComputerStatus(request) && !isInstalledInspect(request) && !isHistory(request) && !isGoalStatus(request) && !isGoalPause(request) && !isResult(request) && !isWorkStatus(request) && !isWorkPlan(request) && !isWorkContext(request) && !isWorkLeasedAction(request))
     || !object(value) || Object.keys(value).length !== 3 || value.method !== request.method
     || value.transport !== transport || value.routedBinding !== routedBinding) throw refusal();
   return { method:request.method, transport, routedBinding };
@@ -580,6 +586,35 @@ export function invokeInstalledProcessRead(
     || String(args.work_id || '').trim() !== String(context.taskId || '').trim()) throw refusal('AUTHORIZATION_DENIED');
   return invokeInstalledAction(config, {method:'tools/call',tool:'relai_process',arguments:{...args,action:'read'}},
     context, process.env.REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH === '1', undefined, observe);
+}
+
+// The writer remains private to this already scheduled process turn. Only
+// size/geometry and the existing scope fields are ever serialized.
+export async function invokeInstalledProcessWrite(
+  config: Record<string, unknown>, metadata: Record<string, unknown>, context: Context & {taskId?: unknown},
+  observe: () => ProcessWriteObservation
+) {
+  if (INSTALLED_PROCESS_WRITE_OWNER === 'unselected' || Object.hasOwn(metadata,'input')
+    || String(metadata.work_id || '').trim() !== String(context.taskId || '').trim()) throw refusal('AUTHORIZATION_DENIED');
+  const turn: {observation?: ProcessWriteObservation} = {};
+  try {
+    return await invokeInstalledAction(config, {method:'tools/call',tool:'relai_process',arguments:{...metadata,action:'write'}},
+      context, process.env.REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH === '1', undefined,
+      () => (turn.observation = observe()));
+  } catch (error) {
+    const failure = turn.observation?.write.failure(error) ?? error;
+    // Preserve the original application errors for pre-delivery validation.
+    if (failure === error && error instanceof Error && 'code' in error) {
+      switch (error.code) {
+        case 'PROCESS_INPUT_CLOSED': throw new Error(`Process ${String(metadata.processId).trim()} is not accepting input.`);
+        case 'PROCESS_INPUT_REQUIRED': throw new Error('relai_process action "write" requires input or PTY columns+rows.');
+        case 'PROCESS_INPUT_TOO_LARGE': throw new Error('Process input exceeds 1 MiB.');
+        case 'PROCESS_RESIZE_NOT_PTY': throw new Error('PTY resize requires a running pty:true process.');
+        case 'PROCESS_RESIZE_INCOMPLETE': throw new Error('PTY resize requires both columns and rows.');
+      }
+    }
+    throw failure;
+  }
 }
 
 // The ordinary Work queue has already checked the Work owner and applied
@@ -994,7 +1029,8 @@ async function invokeInstalledAction(
     || Boolean(tidy) !== isTidyPlan(request)) throw refusal();
   if (Boolean(rosterSource) !== (request.method === 'tools/call' && request.tool === 'relai_process')) throw refusal();
   const processRead = request.method === 'tools/call' && request.tool === 'relai_process' && request.arguments.action === 'read';
-  const processFailure = processRead ? 'PROCESS_READ_UNAVAILABLE' : 'PROCESS_LIST_UNAVAILABLE';
+  const processWrite = request.method === 'tools/call' && request.tool === 'relai_process' && request.arguments.action === 'write';
+  const processFailure = processWrite ? 'PROCESS_WRITE_UNAVAILABLE' : processRead ? 'PROCESS_READ_UNAVAILABLE' : 'PROCESS_LIST_UNAVAILABLE';
   const started = Date.now();
   const frame = installedActionEnvelope(context.principal, request, traceDispatch);
   if (!frame) throw refusal('AUTHORIZATION_DENIED');
@@ -1060,6 +1096,7 @@ async function invokeInstalledAction(
       let tidyDrain: Promise<void> | undefined;
       let tidySequence = 0;
       let writingProcess = false;
+      let processWriteDrain: Promise<void> | undefined;
       let hintSequence = 0;
       let resultSequence = 0;
       let goalSequence = 0;
@@ -1257,6 +1294,7 @@ async function invokeInstalledAction(
                 // abort/kill and any final native postcondition. Do not retain
                 // a SQLite transaction through a subprocess effect.
                 await childClosed;
+                if (processWriteDrain) await processWriteDrain;
                 if (checkpointDrain) await checkpointDrain;
                 if (diffDrain) await diffDrain;
                 if (tidyDrain) await tidyDrain;
@@ -1308,6 +1346,7 @@ async function invokeInstalledAction(
             void (async () => {
               const captured = await rosterSource(childClosed);
               checkOpen();
+              if (Boolean(captured.write) !== processWrite) throw refusal(processFailure);
               roster = captured;
               if (captured.principal !== principalFingerprint) throw refusal('AUTHORIZATION_DENIED');
               const observedMs = Date.now();
@@ -1323,7 +1362,7 @@ async function invokeInstalledAction(
                   revision:captured.revision,observedMs}) + '\n';
               }
               writingProcess = false;
-              Readable.from(stream()).on('error', () => fail(refusal(processFailure))).pipe(child.stdin);
+              Readable.from(stream()).on('error', () => fail(refusal(processFailure))).pipe(child.stdin,{end:!processWrite});
             })().catch(error => fail(error instanceof Error ? error : refusal(processFailure)));
           }
           return;
@@ -1362,6 +1401,23 @@ async function invokeInstalledAction(
             writingHints = false;
             child.stdin.end(message);
           }).catch(() => fail(refusal('NATIVE_WORK_CONTEXT_UNAVAILABLE')));
+          return;
+        }
+        if (Object.hasOwn(value,'processWrite')) {
+          const plan = value.processWrite;
+          const writer = roster?.write;
+          if (!processWrite || !running || !writer || !roster || processWriteDrain || witnessed.receipt
+            || sizeOfFrame > 1024 || Object.keys(value).length !== 3 || !object(plan)
+            || Date.now() >= rosterExpires || !roster.current()) throw refusal(processFailure);
+          checkOpen();
+          writingProcess = true;
+          // Never issue a second command. Even if the child disappears while
+          // the write is pending, keep this turn until the live waiter drains.
+          processWriteDrain = writer.deliver(plan,signal).then(processWriteStatus => {
+            checkOpen();
+            writingProcess = false;
+            child.stdin.end(JSON.stringify({version:INSTALLED_ACTION_VERSION,requestId,processWriteStatus}) + '\n');
+          }).catch(error => fail(error instanceof Error ? error : refusal(processFailure)));
           return;
         }
         if (Object.hasOwn(value, 'readinessRequest')) {
@@ -1559,7 +1615,7 @@ async function invokeInstalledAction(
           if (!traceDispatch || witnessed.receipt || Object.keys(value).length !== 3 || sizeOfFrame > 512
             || (lifecycle && !running)) throw refusal();
           witnessed.receipt = readDispatchReceipt(value.dispatchReceipt, request, role);
-          const owner = processRead ? INSTALLED_PROCESS_READ_OWNER : rosterSource ? INSTALLED_PROCESS_LIST_OWNER : request.method === 'tools/call' && request.tool === 'relai_snapshot'
+          const owner = processWrite ? INSTALLED_PROCESS_WRITE_OWNER : processRead ? INSTALLED_PROCESS_READ_OWNER : rosterSource ? INSTALLED_PROCESS_LIST_OWNER : request.method === 'tools/call' && request.tool === 'relai_snapshot'
             ? INSTALLED_SNAPSHOT_OWNER : request.method === 'tools/call' && request.tool === 'relai_changes'
               ? INSTALLED_REPLAY_OWNER : isTextSearch(request) ? INSTALLED_SEARCH_OWNER
               : isHistory(request) ? INSTALLED_WORK_HISTORY_OWNER
@@ -1679,7 +1735,9 @@ async function invokeInstalledAction(
           }
           if (rosterSource) {
             try {
-              if (!roster || !roster.current() || Date.now() >= rosterExpires) throw refusal(processFailure);
+              if (!roster || !roster.current() || (processWrite
+                ? !processWriteDrain || !roster.write?.completed(final.value) || (traceDispatch && !witnessed.receipt)
+                : Date.now() >= rosterExpires)) throw refusal(processFailure);
             } catch { fail(refusal(processFailure)); return; }
           }
           if (diagnostics) {
