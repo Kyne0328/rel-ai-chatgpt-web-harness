@@ -107,20 +107,36 @@ fn open_input(path: &Path) -> Result<File> {
 
 #[cfg(windows)]
 fn open_input(path: &Path) -> Result<File> {
+    open_windows_file(path, false)
+}
+
+#[cfg(windows)]
+fn open_windows_file(path: &Path, replacement: bool) -> Result<File> {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+        DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
+        FILE_SHARE_READ,
     };
     // Hold each final artifact against replacement and modification while
     // reading it, including during independent sidecar-map verification.
-    let file = OpenOptions::new()
-        .read(true)
+    // A reader can succeed on a locked previous latest.yml even though the
+    // final rename would fail. Probe DELETE sharing before copying any file;
+    // never set a disposition or write through this observation handle.
+    let mut options = OpenOptions::new();
+    options.read(true);
+    if replacement {
+        options.access_mode(FILE_GENERIC_READ | DELETE);
+    }
+    let file = options
         .share_mode(FILE_SHARE_READ)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
     let meta = file.metadata()?;
     if !meta.is_file() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Err("expected an ordinary non-reparse staging artifact".into());
+    }
+    if replacement && meta.permissions().readonly() {
+        return Err("read-only Windows dist output".into());
     }
     Ok(file)
 }
@@ -398,6 +414,12 @@ fn main() -> Result<()> {
             println!("RELAI_LINUX_UPDATER_CONFIG=rust version={version} client={client}");
             return Ok(());
         }
+        [staging, version, flag] if flag == "--windows-dist" => {
+            let version = Version::parse(version.to_str().ok_or("invalid release version")?)?;
+            nsis::dist(Path::new(staging), &version)?;
+            println!("RELAI_WINDOWS_DIST=rust files=4 metadata-last=true version={version}");
+            return Ok(());
+        }
         [staging, version, flag] if flag == "--windows-collect" => {
             let version = Version::parse(version.to_str().ok_or("invalid release version")?)?;
             nsis::collect(Path::new(staging), &version)?;
@@ -411,7 +433,7 @@ fn main() -> Result<()> {
         [_, _, flag] if flag == "--release-manifests" => Target::ReleaseManifests,
         _ => {
             return Err(
-                "usage: relai-appimage-feed --shipped-sbom | --linux-collect STAGING VERSION [--include-deb] | --linux-system-git-probe STAGING SHA256 | --linux-desktop-backend ROOT SHA256 | --windows-desktop-backend ROOT SHA256 | --windows-portable-input STAGING | --windows-release-stage STAGING NODE BUILDER [OPTIONS] | --windows-unpacked-stage TARGET NODE BUILDER [OPTIONS] | --windows-archives STAGING NODE BUILDER [OPTIONS] | --mac-dmg-sbom DMG VERSION ARCH APP SHA256 PLIST_SHA256 | --verify-mac-dmg-sbom DMG VERSION ARCH RECEIPT | DIRECTORY VERSION [--include-deb|--windows-nsis|--windows-collect|--macos-dmg|--release-manifests|--windows-provenance|--linux-provenance|--windows-config MANIFEST|--linux-config MANIFEST|--linux-deb-config MANIFEST]"
+                "usage: relai-appimage-feed --shipped-sbom | --linux-collect STAGING VERSION [--include-deb] | --linux-system-git-probe STAGING SHA256 | --linux-desktop-backend ROOT SHA256 | --windows-desktop-backend ROOT SHA256 | --windows-portable-input STAGING | --windows-release-stage STAGING NODE BUILDER [OPTIONS] | --windows-unpacked-stage TARGET NODE BUILDER [OPTIONS] | --windows-archives STAGING NODE BUILDER [OPTIONS] | --mac-dmg-sbom DMG VERSION ARCH APP SHA256 PLIST_SHA256 | --verify-mac-dmg-sbom DMG VERSION ARCH RECEIPT | DIRECTORY VERSION [--include-deb|--windows-nsis|--windows-collect|--windows-dist|--macos-dmg|--release-manifests|--windows-provenance|--linux-provenance|--windows-config MANIFEST|--linux-config MANIFEST|--linux-deb-config MANIFEST]"
                     .into(),
             );
         }

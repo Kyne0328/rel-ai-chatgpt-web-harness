@@ -156,7 +156,7 @@ function stageWindowsApplication(mode, stage, targetDirectory, electronBuilder, 
     '--target-dir', targetDirectory
   ]);
   const archiveOwner = path.join(targetDirectory, 'release', 'relai-appimage-feed.exe');
-  const archiveBytes = options.verifyWindowsArchives ? fs.readFileSync(archiveOwner) : null;
+  const archiveBytes = mode === '--windows-release-stage' ? fs.readFileSync(archiveOwner) : null;
   runExecutable('Rust Windows unpacked staging', archiveOwner, [
     mode, stage, process.execPath, electronBuilder, ...builderArgs
   ], { cwd: electronRoot, env: { ...env, REL_AI_WINDOWS_BUILD_TARGET: targetDirectory } });
@@ -231,15 +231,26 @@ async function packageWindowsRelease(electronBuilder, builderArgs, spec) {
       runNode('Windows archive owner verification', path.join(root, 'test', 'electron-platform-unit.mjs'),
         ['--verify-windows-archive-owner', archiveOwner]);
     }
-    removeDirectory(targetRoot);
-
-    const promoted = await promoteReleaseOutput({
-      stagingRoot,
-      destinationRoot: path.join(root, 'dist'),
-      spec,
-      requiredArtifacts
-    });
-    console.log(`Current Windows unpacked application: ${path.relative(root, promoted.unpackedPath)}`);
+    // Retain the same executable, not a second build. A same-volume rename
+    // lets the existing target cleanup gate run before any local dist changes.
+    const ownerDirectory = fs.mkdtempSync(path.join(stagingRoot, '.dist-owner-'));
+    try {
+      const executable = path.join(ownerDirectory, path.basename(archiveOwner));
+      const identity = fs.lstatSync(archiveOwner, { bigint: true });
+      if (!identity.isFile()) throw new Error('Expected an ordinary Windows packaging owner.');
+      fs.renameSync(archiveOwner, executable);
+      removeDirectory(targetRoot);
+      const promoted = await promoteReleaseOutput({
+        stagingRoot,
+        destinationRoot: path.join(root, 'dist'),
+        spec,
+        requiredArtifacts,
+        windowsOwner: { executable, identity, archiveBytes }
+      });
+      console.log(`Current Windows unpacked application: ${path.relative(root, promoted.unpackedPath)}`);
+    } finally {
+      removeDirectory(ownerDirectory);
+    }
     console.log(`[electron-package] Windows release packaging completed in ${formatDuration(Date.now() - releaseStartedAt)}.`);
     completed = true;
   } finally {
@@ -451,7 +462,7 @@ function releaseOutputSafetyTargets(destinationRoot, spec) {
   return [...targets];
 }
 
-async function promoteReleaseOutput({ stagingRoot, destinationRoot, spec, requiredArtifacts, systemGitProbe }) {
+async function promoteReleaseOutput({ stagingRoot, destinationRoot, spec, requiredArtifacts, systemGitProbe, windowsOwner }) {
   await assertBuildSourceUnchanged(buildProvenance);
   const prepackaged = path.join(stagingRoot, spec.unpackedDirectory);
   assertPrepackagedApp(prepackaged, spec, systemGitProbe);
@@ -481,6 +492,17 @@ async function promoteReleaseOutput({ stagingRoot, destinationRoot, spec, requir
   }
 
   const version = readVersion();
+  if (spec.platform === 'win32') {
+    if (!windowsOwner || destinationRoot !== path.join(root, 'dist')) {
+      throw new Error('Expected the Windows packaging owner and project dist directory.');
+    }
+    const { executable, identity, archiveBytes } = windowsOwner;
+    const current = fs.lstatSync(executable, { bigint: true });
+    if (!current.isFile() || current.dev !== identity.dev || current.ino !== identity.ino
+      || !archiveBytes.equals(fs.readFileSync(executable))) {
+      throw new Error('Windows packaging owner changed before local artifact transfer.');
+    }
+  }
   const invalidatedEvidence = invalidateDerivedReleaseEvidence(destinationRoot, version);
   if (invalidatedEvidence.length > 0) {
     console.log(`Invalidated stale release evidence: ${invalidatedEvidence.join(', ')}`);
@@ -488,8 +510,14 @@ async function promoteReleaseOutput({ stagingRoot, destinationRoot, spec, requir
   fs.mkdirSync(destinationRoot, { recursive: true });
   const incomingNames = new Set(artifactEntries.map(entry => entry.name));
   removeObsoleteReleaseArtifacts(destinationRoot, incomingNames, spec.platform);
-  for (const entry of artifactEntries) {
-    promoteFile(path.join(stagingRoot, entry.name), path.join(destinationRoot, entry.name));
+  if (spec.platform === 'win32') {
+    runExecutable('Rust Windows local dist artifacts', windowsOwner.executable, [
+      fs.realpathSync(stagingRoot), version, '--windows-dist'
+    ]);
+  } else {
+    for (const entry of artifactEntries) {
+      promoteFile(path.join(stagingRoot, entry.name), path.join(destinationRoot, entry.name));
+    }
   }
 
   const preferredUnpacked = path.join(destinationRoot, spec.unpackedDirectory);

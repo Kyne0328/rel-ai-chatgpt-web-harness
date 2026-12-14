@@ -17,22 +17,58 @@ pub(super) fn collect(staging: &Path, version: &Version) -> Result<()> {
     let output = windows_backend::directory(staging, &[".artifact-targets"], false, &mut held)?;
     let nsis = windows_backend::directory(&output, &["nsis-output"], false, &mut held)?;
     let portable = windows_backend::directory(&output, &["portable-output"], false, &mut held)?;
+    copy_set(&nsis, &portable, staging, version, false)
+}
+
+// The normal package command sets cwd to the checked-out project and verifies
+// the collected feed before this call. No alternate destination is accepted.
+pub(super) fn dist(staging: &Path, version: &Version) -> Result<()> {
+    let mut held = Vec::new();
+    let stage = windows_backend::directory(staging, &[], false, &mut held)?;
+    let dist = windows_backend::directory(&std::env::current_dir()?, &["dist"], false, &mut held)?;
+    copy_set(&stage, &stage, &dist, version, true)
+}
+
+fn copy_set(
+    nsis: &Path,
+    portable: &Path,
+    output: &Path,
+    version: &Version,
+    local_dist: bool,
+) -> Result<()> {
     let setup = format!("Rel.AI-MCP-Setup-{version}.exe");
+    // Existing dist files may be replaced by handle, never written through.
+    // Missing slots are create-only even in a repeated local build.
+    let observe = |target: &Path| -> Result<Option<_>> {
+        match target.symlink_metadata() {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+            Ok(_) if !local_dist => return Err("occupied Windows staging output".into()),
+            Ok(meta) if !meta.is_file() => return Err("invalid Windows dist output".into()),
+            Ok(_) => {}
+        }
+        #[cfg(windows)]
+        let file = super::open_windows_file(target, true)?;
+        #[cfg(unix)]
+        let file = open_input(target)?;
+        #[cfg(unix)]
+        if std::os::unix::fs::MetadataExt::nlink(&file.metadata()?) != 1 {
+            return Err("expected a single-link Windows dist artifact".into());
+        }
+        Ok(Some(identity(&file)?))
+    };
     let mut inputs = Vec::new();
     // Pin every input, and check all four destinations before the first write.
     // A missing portable or stale output cannot leave a partial approved set.
     for (dir, name) in [
-        (&nsis, setup.clone()),
-        (&nsis, format!("{setup}.blockmap")),
-        (&portable, format!("Rel.AI-MCP-Portable-{version}.exe")),
-        (&nsis, "latest.yml".to_owned()),
+        (nsis, setup.clone()),
+        (nsis, format!("{setup}.blockmap")),
+        (portable, format!("Rel.AI-MCP-Portable-{version}.exe")),
+        (nsis, "latest.yml".to_owned()),
     ] {
         let source = dir.join(&name);
-        let target = staging.join(name);
-        match target.symlink_metadata() {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            _ => return Err("occupied Windows staging output".into()),
-        }
+        let target = output.join(name);
+        let previous = observe(&target)?;
         let file = open_input(&source)?;
         let stamp = identity(&file)?;
         let meta = file.metadata()?;
@@ -43,13 +79,15 @@ pub(super) fn collect(staging: &Path, version: &Version) -> Result<()> {
         if std::os::unix::fs::MetadataExt::nlink(&meta) != 1 {
             return Err("expected a single-link staging artifact".into());
         }
-        inputs.push((source, file, stamp, meta.len(), target));
+        if previous == Some(stamp) {
+            return Err("Windows dist must not replace its own input".into());
+        }
+        inputs.push((source, file, stamp, meta.len(), target, previous));
     }
-    // Publish complete files only, metadata last. The caller independently
-    // resolves and checks the assembled feed before touching dist.
-    let tmp = staging.join(format!(".collect-{}.tmp", std::process::id()));
-    for (source, file, stamp, size, target) in &inputs {
-        windows_backend::write_staged(&tmp, target, false, |out| {
+    // Each file is renamed only after its bytes match. Keep latest.yml last.
+    let tmp = output.join(format!(".collect-{}.tmp", std::process::id()));
+    for (source, file, stamp, size, target, previous) in &inputs {
+        windows_backend::write_staged(&tmp, target, previous.is_some(), |out| {
             if io::copy(&mut file.take(size.saturating_add(1)), out)? != *size {
                 return Err("Windows artifact changed during collection".into());
             }
@@ -59,6 +97,9 @@ pub(super) fn collect(staging: &Path, version: &Version) -> Result<()> {
                 || identity(&open_input(source)?)? != *stamp
             {
                 return Err("Windows artifact changed during collection".into());
+            }
+            if observe(target)? != *previous {
+                return Err("Windows output changed before replacement".into());
             }
             Ok(())
         })?;

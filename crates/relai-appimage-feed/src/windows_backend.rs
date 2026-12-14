@@ -199,7 +199,8 @@ fn discard(file: &File, tmp: &Path) -> Result<()> {
 }
 
 // All Windows staging writers publish through their own exclusive handle.
-// Only the desktop backend may replace a previously verified destination.
+// The desktop backend and local dist handoff may replace checked destinations.
+// Private collection and portable staging remain strictly create-only.
 pub(super) fn write_staged(
     tmp: &Path,
     target: &Path,

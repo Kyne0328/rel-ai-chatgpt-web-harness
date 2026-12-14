@@ -317,6 +317,15 @@ function verifyPackageContracts() {
   assert.doesNotMatch(windowsPackaging, /Promise\.all\(|runNodeAsync\(|'nsis',|'portable',/,
     'no Windows JavaScript archive builder fallback');
   assert.doesNotMatch(windowsPackaging, /\bcollectArtifactFiles\(/, 'no Windows JS collection fallback');
+  assert.match(windowsPackaging, /fs\.renameSync\(archiveOwner, executable\);\s*removeDirectory\(targetRoot\);[\s\S]*await promoteReleaseOutput\([\s\S]*windowsOwner: \{ executable, identity, archiveBytes \}[\s\S]*finally \{\s*removeDirectory\(ownerDirectory\);/,
+    'reuse the checked Windows executable across target cleanup and release it even on refusal');
+  const promotion = packageSource.slice(packageSource.indexOf('async function promoteReleaseOutput('),
+    packageSource.indexOf('function removeObsoleteUnpackedBuilds('));
+  assert.match(promotion, /await assertBuildSourceUnchanged\([\s\S]*current\.ino !== identity\.ino[\s\S]*archiveBytes\.equals\(fs\.readFileSync\(executable\)\)[\s\S]*invalidateDerivedReleaseEvidence\([\s\S]*removeObsoleteReleaseArtifacts\(/,
+    'check the source and Rust owner before invalidating previous release evidence');
+  assert.match(promotion, /if \(spec\.platform === 'win32'\) \{\s*runExecutable\('Rust Windows local dist artifacts', windowsOwner\.executable, \[\s*fs\.realpathSync\(stagingRoot\), version, '--windows-dist'\s*\]\);\s*\} else \{\s*for \(const entry of artifactEntries\) \{\s*promoteFile\(/,
+    'only other platforms may use the old JavaScript file writer');
+  assert.equal(promotion.match(/\bpromoteFile\(/g)?.length, 1, 'no second dist writer');
   assert.equal(electronPackage.build.nsis.installerIcon, 'build/installer-icon.ico');
   assert.equal(electronPackage.build.nsis.include, 'build/installer.nsh');
   assert.ok(electronPackage.build.files.includes('update-install-marker.js'), 'packaged desktop builds must include the update-install launch guard');

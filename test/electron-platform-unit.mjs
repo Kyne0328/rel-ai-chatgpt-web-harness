@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { releaseArtifactNames } from '../scripts/release-artifacts.mjs';
 import { electronPlatformSpec, normalizeElectronArch, normalizeElectronPlatform } from '../scripts/electron-platform.mjs';
 
 assert.equal(normalizeElectronPlatform('windows'), 'win32');
@@ -51,6 +52,94 @@ assert.equal(electronPlatformSpec('darwin', 'arm64').unpackedDirectory, 'mac-arm
 assert.equal(electronPlatformSpec('darwin', 'arm64').markerName, 'current-unpacked-mac-arm64.json');
 
 console.log('Electron platform contract tests passed.');
+
+// Reuse the same command and executable with inert fixture bytes. No installer
+// or updater is run. The destination is always the current project's dist.
+export function verifyWindowsDistOwner(owner, root) {
+  const stage = path.join(root, 'staged Ω');
+  const dist = path.join(root, 'dist');
+  fs.mkdirSync(stage);
+  fs.mkdirSync(dist);
+  const version = '2.4.6';
+  const names = releaseArtifactNames(version);
+  const files = [names.installer, names.blockmap, names.portable, names.metadata];
+  const run = (directory = stage, ...extra) => {
+    const result = spawnSync(owner, [directory, version, '--windows-dist', ...extra],
+      { cwd: root, windowsHide: true, encoding: 'utf8', timeout: 10000 });
+    assert.ifError(result.error);
+    assert.equal(result.signal, null);
+    return result;
+  };
+  const expected = 'RELAI_WINDOWS_DIST=rust files=4 metadata-last=true version=' + version;
+  const assertDist = value => {
+    assert.deepEqual(fs.readdirSync(dist).sort(), [...files, 'unrelated'].sort());
+    for (const name of files) assert.equal(fs.readFileSync(path.join(dist, name), 'utf8'), value + name);
+    assert.equal(fs.readFileSync(path.join(dist, 'unrelated'), 'utf8'), 'untouched');
+  };
+  const refused = result => {
+    assert.equal(result.status, 1, result.stderr);
+    assert.doesNotMatch(result.stdout, /RELAI_WINDOWS_DIST=/);
+    assertDist('old:');
+  };
+  fs.writeFileSync(path.join(dist, 'unrelated'), 'untouched');
+  fs.writeFileSync(path.join(stage, 'builder-debug.yml'), 'not a release file');
+  for (const name of files) {
+    fs.writeFileSync(path.join(stage, name), 'new:' + name);
+    fs.writeFileSync(path.join(dist, name), 'old:' + name);
+  }
+  refused(run(stage, path.join(root, 'alternate')));
+  refused(run(dist));
+  const alias = path.join(root, 'alias');
+  for (const directory of [dist, stage]) {
+    // Invalid final slot or source must fail before changing the first file.
+    fs.linkSync(path.join(directory, names.metadata), alias);
+    refused(run());
+    assert.equal(fs.readFileSync(alias, 'utf8'), (directory === dist ? 'old:' : 'new:') + names.metadata);
+    fs.unlinkSync(alias);
+  }
+  if (process.platform === 'win32') {
+    const slot = path.join(dist, names.metadata);
+    fs.chmodSync(slot, 0o444);
+    try { refused(run()); } finally { fs.chmodSync(slot, 0o644); }
+    // Node's ordinary opens share delete. Use a real Windows read handle
+    // which allows a reader but bars replacement of this final output.
+    const locked = spawnSync('pwsh', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', `
+      $ErrorActionPreference = 'Stop'
+      $PSNativeCommandUseErrorActionPreference = $false
+      $file = [IO.File]::Open($env:RELAI_DIST_SLOT, 'Open', 'Read', 'Read')
+      try {
+        & $env:RELAI_DIST_OWNER $env:RELAI_DIST_STAGE $env:RELAI_DIST_VERSION '--windows-dist'
+        $code = $LASTEXITCODE
+        Write-Output "locked destination exit=$code"
+        exit $code
+      } finally { $file.Dispose() }
+    `], {
+      cwd: root, windowsHide: true, encoding: 'utf8', timeout: 30000,
+      env: { ...process.env, RELAI_DIST_OWNER: owner, RELAI_DIST_SLOT: slot,
+        RELAI_DIST_STAGE: stage, RELAI_DIST_VERSION: version }
+    });
+    assert.ifError(locked.error);
+    assert.match(locked.stdout, /locked destination exit=1/, locked.stderr);
+    refused(locked);
+  }
+  const metadata = path.join(stage, names.metadata);
+  fs.truncateSync(metadata);
+  refused(run());
+  fs.writeFileSync(metadata, 'new:' + names.metadata);
+  fs.unlinkSync(path.join(dist, names.portable)); // test a fresh slot alongside replacements
+  for (const value of ['new:', 'again:']) {
+    for (const name of files) fs.writeFileSync(path.join(stage, name), value + name);
+    const result = run();
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), expected);
+    assertDist(value);
+    for (const name of files) {
+      assert.equal(fs.lstatSync(path.join(dist, name)).nlink, 1);
+      assert.equal(fs.readFileSync(path.join(stage, name), 'utf8'), value + name);
+    }
+  }
+  console.log('RELAI_WINDOWS_DIST_GUARDS=canonical repeated prior-preserved no-links metadata-last');
+}
 
 // Stock CI passes the same Rust binary which just staged the real app and
 // built both archives. Exercise its normal child handles with inert builders; there
@@ -210,6 +299,7 @@ async function verifyArchiveOwner(owner) {
         await closed;
       }
     }
+    verifyWindowsDistOwner(owner, root);
     console.log('RELAI_WINDOWS_UNPACKED_GUARDS=release unpacked argv stdio provenance reserved failure-drain parent-loss');
     console.log('RELAI_WINDOWS_ARCHIVE_GUARDS=argv stdio parallel failure-drain parent-loss');
   } finally {
