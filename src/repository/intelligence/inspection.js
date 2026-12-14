@@ -1,14 +1,23 @@
 import { diagnosticsWithLsp, inspectWithLsp, providerStatuses } from '../../codeIntelligence/lspManager.js';
+import { inspectHover } from './publicHover.js';
 import { inspectReadiness } from './publicReadiness.js';
 import { projectDiagnostics } from '../../bridge/diagnosticProjection.js';
 
 const GRAPH_ACTIONS = new Set(['symbol', 'related', 'impact', 'trace', 'architecture', 'audit']);
-const LSP_ACTIONS = new Set(['definition', 'hover', 'implementation']);
+const LSP_ACTIONS = new Set(['definition', 'implementation']);
 const DEFAULT_DIAGNOSTIC_LIMIT = 200;
 const MAX_DIAGNOSTIC_LIMIT = 1_000;
 
 async function inspectRepositoryCode(nativeInspect, workspace, config = {}, args = {}, options = {}) {
   const action = String(args.action || '').toLowerCase();
+
+  if (action === 'hover') {
+    const {hoverContext = {}, ...workerOptions} = options;
+    return inspectHover(workspace,config,{...args,action},hoverContext,{
+      nativeInspect,options:workerOptions,resolveAnchor,attachFallback,evidence,
+      observe:(anchor,signal) => inspectWithLsp(workspace,{...args,action},anchor,{...workerOptions,signal})
+    });
+  }
 
   if (action === 'diagnostics') {
     if (!args.path) {
@@ -84,17 +93,6 @@ async function inspectRepositoryCode(nativeInspect, workspace, config = {}, args
       definitions: lsp.result,
       definitionCount: lsp.result.length,
       nativeDefinitions: native?.definitions || [],
-      intelligence: evidence(lsp.provider, native ? ['relai-native'] : [], false, lsp.status)
-    };
-  }
-  if (action === 'hover') {
-    return {
-      ok: true,
-      workspace: workspace.alias,
-      action,
-      symbol: args.symbol || native?.symbol,
-      hover: lsp.result,
-      definitions: native?.definitions || [],
       intelligence: evidence(lsp.provider, native ? ['relai-native'] : [], false, lsp.status)
     };
   }

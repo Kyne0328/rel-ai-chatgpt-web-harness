@@ -12,7 +12,7 @@ import { pathToFileURL } from 'node:url';
 import { checkInstalledStdioReplay, verifyPublicReviewReplay } from './helpers/installed-review-replay.mjs';
 import { checkInstalledSnapshot, checkHttpSnapshot } from './helpers/installed-snapshot.mjs';
 import { installedConfiguredHttp } from './helpers/installed-http-health-probe.mjs';
-import { checkHttpChecks, installedComputerStatus, installedInspectActions } from './helpers/installed-checks.mjs';
+import { checkHttpChecks, installedComputerStatus, installedInspectActions, observeInstalledTypeScript } from './helpers/installed-checks.mjs';
 import { checkHttpDiagnostics } from './helpers/installed-diagnostics.mjs';
 import { checkInstalledProcessWrite } from './helpers/installed-process-write.mjs';
 import { checkHttpProcessList, checkInstalledProcessRead, seedInstalledProcessList } from './helpers/installed-process-list.mjs';
@@ -95,6 +95,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
     workspace:'text-search',project:path.join(home,'text-search')
   });
   const launches = [], stage2Frames = [], stage2Correlations = new Set();
+  const typeScript = observeInstalledTypeScript(packageRoot);
   const observe = (stage2Artifact || snapshotArtifact || searchArtifact) && observeInstalledExecutableDescriptors([{
     binaryPath:canonical, sha256:canonicalSha, kind:'canonical'
   }]);
@@ -102,9 +103,10 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
     port:await reserveHttpTestPort(),
     onStderrLine:observe ? (line,pid) => {
       if (line.startsWith('REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH=')) stage2Frames.push(line);
+      const provider = typeScript(line);
       const launch = /^\s*file: '([^']+)',?$/u.exec(line);
       if (launch) launches.push(observe(line,pid) ??
-        (['git','/usr/bin/git','/bin/git'].includes(launch[1]) ? 'git-observation' : 'unverified'));
+        (['git','/usr/bin/git','/bin/git'].includes(launch[1]) ? 'git-observation' : provider ? 'typescript-observation' : 'unverified'));
     } : undefined,
     env:{HOME:home, TMPDIR:home, PATH:env.PATH, DISPLAY:'', WAYLAND_DISPLAY:'',
       REL_AI_MCP_ISOLATED:'0', REL_AI_MCP_DISABLE_UPDATE_CHECK:'1',
@@ -247,7 +249,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
           return reply.body.result;
         }}) : {};
     let processWriteProof;
-    let verifyInspectLoss, inspectReadiness, inspectSymbol, verifyComputerLoss, computerStatus;
+    let verifyInspectLoss, inspectReadiness, inspectSymbol, inspectHover, verifyComputerLoss, computerStatus;
     const snapshot = await checkHttpSnapshot({session,call,workspace,work_id,canonical,peer,
       checkHistoryUnavailable:async () => {
         await goalProof.checkWithheld();
@@ -284,7 +286,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
           ({verifyLoss:verifyComputerLoss,...computerStatus} = await installedComputerStatus({
             workspace,work_id,transport:'streamable-http',peer,invoke:({name,arguments:args}) => request(name,args)
           }));
-          ({verifyLoss:verifyInspectLoss,inspectReadiness,inspectSymbol} = await installedInspectActions({
+          ({verifyLoss:verifyInspectLoss,inspectReadiness,inspectSymbol,inspectHover} = await installedInspectActions({
             project:projectDir,workspace,work_id,transport:'streamable-http',peer,
             invoke:({name,arguments:args}) => request(name,args)
           }));
@@ -308,6 +310,8 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
     assert.equal(reviewReplay.tidyPlan.canonicalWithheld,true);
     if (stage2Artifact) {
       Object.assign(computerStatus,{canonicalUnavailable:true,serviceSha256:stage2Artifact.serviceSha256,
+        releaseArtifactSha256:stage2Artifact.archiveSha256});
+      Object.assign(inspectHover,{serviceSha256:stage2Artifact.serviceSha256,
         releaseArtifactSha256:stage2Artifact.archiveSha256});
       Object.assign(inspectSymbol,{serviceSha256:stage2Artifact.serviceSha256,
         releaseArtifactSha256:stage2Artifact.archiveSha256});
@@ -336,7 +340,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
       workHistory:{dispatches:historyDispatches,canonicalWithheld:true,persistedAfterRestart:true},
       workStatus:{dispatches:statusDispatches,canonicalWithheld:true,persistedAfterRestart:true},
       ...(processWriteProof ? {processWrite:processWriteProof.receipt} : {}),
-      canonicalSha256:canonicalSha, snapshot, processList, processRead, reviewReplay, ...(stage2Artifact ? {diagnostics,checks,httpHealthProbe,inspectReadiness,inspectSymbol,computerStatus} : {}), journalRetained:true, sameOwnerAfterRestart:true,
+      canonicalSha256:canonicalSha, snapshot, processList, processRead, reviewReplay, ...(stage2Artifact ? {diagnostics,checks,httpHealthProbe,inspectReadiness,inspectSymbol,inspectHover,computerStatus} : {}), journalRetained:true, sameOwnerAfterRestart:true,
       publicFirstBindAndInlineProgress:true, persistedPlanAfterRestart:true,
       productionRustReadVerified:Boolean(stage2Artifact)};
   } finally {
@@ -540,6 +544,16 @@ try {
     }
     assert.equal(fs.readFileSync(path.join(packageRoot,'src/repository/intelligence/publicSymbol.js'),'utf8'),
       "export { inspectSymbol } from '../../mcp/installedInspectSymbol.js';\n");
+    assert.equal(fs.readFileSync(path.join(packageRoot,'src/repository/intelligence/publicHover.js'),'utf8'),
+      "export { inspectHover } from '../../mcp/installedInspectHover.js';\n");
+    for (const proof of [receipt.inspectHover,receipt.canonicalProfilePrerequisite.inspectHover]) {
+      assert.equal(proof.dispatches.length,3);
+      assert.equal(proof.workAfterRestart,proof !== receipt.inspectHover);
+      for (const key of ['typedProvider','derivedAnchor','structuralFallback','canonicalUnavailable'])
+        assert.equal(proof[key],true,key);
+      assert.equal(proof.serviceSha256,canonicalSha);
+      assert.equal(proof.releaseArtifactSha256,archiveSha);
+    }
     for (const proof of [receipt.inspectSymbol,receipt.canonicalProfilePrerequisite.inspectSymbol]) {
       assert.equal(proof.dispatches.length,1);
       assert.equal(proof.workAfterRestart,proof !== receipt.inspectSymbol);

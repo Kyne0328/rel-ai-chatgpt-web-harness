@@ -33,6 +33,7 @@ struct Scope {
     clear_revision:Option<u64>,
     root_identity:[String;2],
     secondary_identities: Option<Vec<[String;2]>>,
+    location: Option<bool>,
     symbol: Option<Vec<u16>>,
     max_results: Option<f64>,
     max_files:Option<f64>,
@@ -47,9 +48,13 @@ impl LiveReadProfile {
     )->Result<InstalledAction,&'static str> {
         let scope:Scope=serde_json::from_value(Value::Object(args)).map_err(|_| INVALID)?;
         let action_valid = match scope.action.as_str() {
-            "diagnostics" => scope.symbol.is_none() && scope.max_results.is_none()
+            "diagnostics" => scope.location.is_none() && scope.symbol.is_none() && scope.max_results.is_none()
                 && scope.secondary_identities.is_none(),
-            "symbol" => scope.symbol.as_ref().is_some_and(|s| s.len() <= 512)
+            "symbol" => scope.location.is_none() && scope.symbol.as_ref().is_some_and(|s| s.len() <= 512)
+                && scope.max_results.is_none_or(|n| (1.0..=1000.0).contains(&n))
+                && scope.secondary_identities.is_some(),
+            "hover" => scope.location.is_some_and(|explicit| explicit || scope.symbol.is_some())
+                && scope.symbol.as_ref().is_none_or(|s| !s.is_empty() && s.len() <= 512)
                 && scope.max_results.is_none_or(|n| (1.0..=1000.0).contains(&n))
                 && scope.secondary_identities.is_some(),
             _ => false,
@@ -98,11 +103,13 @@ impl LiveReadProfile {
                 };
                 verify()?;
                 channel.started()?;
-                let body = match scope.symbol {
-                    Some(symbol) => channel.inspect_symbol(
-                        &scope.workspace, &symbol, scope.max_results.unwrap_or(200.0) as usize, roots.len()
+                let limit = scope.max_results.unwrap_or(200.0) as usize;
+                let body = match (scope.location, scope.symbol.as_deref()) {
+                    (Some(explicit), symbol) => channel.inspect_hover(
+                        &scope.workspace, symbol, limit, roots.len(), explicit
                     ),
-                    None => channel.inspect_readiness(&scope.workspace),
+                    (None, Some(symbol)) => channel.inspect_symbol(&scope.workspace, symbol, limit, roots.len()),
+                    (None, None) => channel.inspect_readiness(&scope.workspace),
                 };
                 verify()?;
                 body

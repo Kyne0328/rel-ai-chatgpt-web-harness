@@ -18,7 +18,7 @@ const { hasInstalledGoalPause, invokeInstalledGoalPause, hasInstalledGoalStatus,
   invokeInstalledRustAction, invokeInstalledWorkHistory, invokeInstalledWorkResult, invokeInstalledWorkStatus, invokeInstalledWorkPlan, invokeInstalledWorkContext } = await import('../src/mcp/installedRustActions.ts');
 const { create: createTar } = await import('tar');
 const { compilePackagedRuntimeTypeScript } = await import('../scripts/packaged-runtime-ts.mjs');
-const { stagePackagedComputerStatusOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
+const { stagePackagedComputerStatusOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
   stagePackagedGoalPauseOwnership, stagePackagedGoalStatusOwnership, stagePackagedHistoryOwnership, stagePackagedResultOwnership, stagePackagedWorkStatusOwnership, stagePackagedWorkPlanOwnership, stagePackagedWorkContextOwnership, stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -575,6 +575,78 @@ async function checkInstalledDrains() {
     } else {
       assert(result instanceof Error,'invalid query, result or owner must not return source rows');
       if (phase === 'failed') assert.equal(result.code,'QUERY_SOURCE_CHANGED');
+    }
+  }
+
+  // The provider only sees the public anchor after Go. Its display payload
+  // must never cross the owner pipe or outlive a denied or cancelled turn.
+  const {inspectHover} = await import(staged('repository/intelligence/publicHover.js'));
+  for (const phase of ['before','ordinal','extra','slot','duplicate','lost','cancel','failed','private','done']) {
+    const caller = new AbortController(), latch = Promise.withResolvers();
+    const owner = once(calls,'owner');
+    const position = {path:'src/fixture.ts',line:2,column:8};
+    const hover = {text:'private provider observation'};
+    let observations = 0;
+    const pending = inspectHover(project,config,{action:'hover',...position},{...context,signal:caller.signal},{
+      options:{},async observe(actual,signal) {
+        observations++;
+        assert.deepEqual(actual,position);
+        if (phase === 'failed') throw Object.assign(new Error('provider changed'),{code:'PROVIDER_CHANGED'});
+        if (phase === 'cancel') {
+          latch.resolve();
+          await once(signal,'abort');
+          signal.throwIfAborted();
+        }
+        return {available:true,provider:'typescript-native',result:hover,status:{state:'ready'}};
+      }
+    }).catch(error => error);
+    const [{child}] = await owner;
+    const {version,requestId,request} = JSON.parse(child.stdin.read().toString());
+    assert.equal(request.arguments.action,'hover');
+    assert.equal(request.arguments.location,true);
+    assert(!JSON.stringify(request).includes(position.path));
+    const emit = fields => child.stdout.write(JSON.stringify({version,requestId,...fields})+'\n');
+    const next = async () => {
+      if (!child.stdin.readableLength) await once(child.stdin,'readable');
+      return JSON.parse(child.stdin.read().toString());
+    };
+    const ask = () => emit({readinessRequest:{ordinal:phase === 'ordinal' ? 1 : 0,
+      anchor:'explicit',slot:phase === 'slot' ? [0,0] : null,...(phase === 'extra' ? {path:'/'} : {})}});
+    emit({ready:{workspaceAlias:project.alias,workPhase:'host',workId:null,clearRevision:null}});
+    assert.equal((await next()).runAdmitted,true);
+    assert.equal(observations,0);
+    if (phase !== 'before') emit({running:true});
+    ask();
+    const touched = !['before','ordinal','extra','slot'].includes(phase);
+    const terminal = ['done','private','failed'].includes(phase);
+    if (phase === 'cancel') {
+      await latch.promise;
+      caller.abort();
+    } else if (touched) {
+      const page = (await next()).readiness;
+      if (phase === 'failed') {
+        assert.deepEqual(page,{ordinal:0,observation:{kind:'failed'}});
+        emit({ok:true,value:{ok:false,workspace:project.alias,providerFailed:true}});
+      } else {
+        assert.deepEqual(page,{ordinal:0,observation:{kind:'provider',available:true,
+          provider:'typescript-native',status:true,detail:false}});
+        if (phase === 'duplicate') ask();
+        if (terminal) emit({ok:true,value:{ok:true,workspace:project.alias,indexResult:null,result:{
+          ok:true,action:'hover',workspace:project.alias,hover:true,definitions:0,intelligence:{
+            mode:'hybrid',primary:'typescript-native',authority:'language-server',supporting:[],
+            fallbackUsed:false,providerStatus:true,...(phase === 'private' ? {rootIdentity:['1','2']} : {})}}}});
+      }
+    }
+    await new Promise(resolve => setImmediate(resolve));
+    child.emit('close',terminal ? 0 : 1);
+    const result = await pending;
+    assert.equal(observations,Number(touched));
+    if (phase === 'done') {
+      assert.deepEqual(result.hover,hover);
+      assert.deepEqual(result.intelligence.providerStatus,{state:'ready'});
+    } else {
+      assert(result instanceof Error,'denied provider request or lost owner cannot publish hover text');
+      if (phase === 'failed') assert.equal(result.code,'PROVIDER_CHANGED');
     }
   }
 
@@ -1589,6 +1661,28 @@ try {
     "assert.equal(reg.inspectSymbol,owner.inspectSymbol);"+
     "assert.deepEqual(Object.keys(reg),['inspectSymbol']);"+
     "await assert.rejects(reg.inspectSymbol({alias:'app'}, {}, {action:'symbol',symbol:'x'}, {},()=>assert.fail('observed')), "+
+    "{code:'NATIVE_INSPECT_READINESS_UNAVAILABLE',retryable:false});");
+
+  const hoverFile = 'src/repository/intelligence/publicHover.js';
+  const oldHover = fs.readFileSync(path.join(stage,hoverFile));
+  assert.throws(() => stagePackagedInspectHoverOwnership({stagingRoot:stage,
+    nativeAction:{...receipts.nativeAction,sha256:'0'.repeat(64)}}),/canonical/);
+  assert.deepEqual(fs.readFileSync(path.join(stage,hoverFile)),oldHover);
+  const installedInspectHoverOwnership = stagePackagedInspectHoverOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
+  const withHover = {...withSymbol,installedInspectHoverOwnership};
+  const registeredHover = fs.readFileSync(path.join(stage,hoverFile));
+  assert.equal(registeredHover.toString(),"export { inspectHover } from '../../mcp/installedInspectHover.js';\n");
+  archivedFiles.push(hoverFile);
+  verifyPackedReadSidecar(archive('inspect-hover'),withHover);
+  fs.writeFileSync(path.join(stage,hoverFile),oldHover);
+  assert.throws(() => verifyPackedReadSidecar(archive('inspect-hover-restored'),withHover),/Inspect hover|oversized/);
+  fs.writeFileSync(path.join(stage,hoverFile),registeredHover);
+  probe("import assert from 'node:assert/strict';"+
+    "const reg = await import('./src/repository/intelligence/publicHover.js');"+
+    "const owner = await import('./src/mcp/installedInspectHover.js');"+
+    "assert.equal(reg.inspectHover,owner.inspectHover);"+
+    "assert.deepEqual(Object.keys(reg),['inspectHover']);"+
+    "await assert.rejects(reg.inspectHover({alias:'app'}, {}, {action:'hover',path:'file.ts',line:1,column:1}, {},{observe:()=>assert.fail('observed')}), "+
     "{code:'NATIVE_INSPECT_READINESS_UNAVAILABLE',retryable:false});");
 
   probe('await (' + checkInstalledDrains.toString() + ')();');

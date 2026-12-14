@@ -12,17 +12,18 @@ export function requireTurn(ok) {
 }
 
 export async function inspectScope(workspace,config,args,context) {
+  const locationQuery = args.action === 'hover';
   const role = installedActionTransport(context.principal);
   const alias = workspace.alias, work = String(context.taskId || '').trim() || null;
   requireTurn(role && !context.isolatedExecution
     && context.authorizedWorkspaces?.includes(alias) && (!args.work_id || String(args.work_id).trim() === work)
-    && !Object.hasOwn(args,'path'));
+    && (locationQuery || !Object.hasOwn(args,'path')));
   const {observeTaskHistoryClearRevision} = await import('../taskHistoryStorage.ts');
   const epoch = () => work ? Number(observeTaskHistoryClearRevision(config)) : null;
   const clearRevision = epoch();
   requireTurn(!work || (Number.isSafeInteger(clearRevision) && clearRevision >= 0));
   function identities() {
-    const roots = args.action === 'symbol' ? workspaceSourceEntries(workspace).map(s => s.root) : [workspace.path];
+    const roots = args.action === 'symbol' || locationQuery ? workspaceSourceEntries(workspace).map(s => s.root) : [workspace.path];
     return roots.map(root => {
       const stat = fs.statSync(root,{bigint:true});
       requireTurn(stat.isDirectory());
@@ -32,8 +33,10 @@ export async function inspectScope(workspace,config,args,context) {
   const roots = identities();
   const request = Object.freeze({action:args.action,workspace:alias,work_id:work,clearRevision,
     rootIdentity:roots[0],maxFiles:args.maxFiles ?? null,refresh:args.refresh ?? null,
-    ...(args.action === 'symbol' ? {secondaryIdentities:roots.slice(1),maxResults:args.maxResults ?? null,
-      symbol:Array.from({length:args.symbol.length},(_,i) => args.symbol.charCodeAt(i))} : {})});
+    ...(args.action === 'symbol' || locationQuery ? {secondaryIdentities:roots.slice(1),maxResults:args.maxResults ?? null} : {}),
+    ...(args.action === 'symbol' || (locationQuery && args.symbol)
+      ? {symbol:Array.from({length:args.symbol.length},(_,i) => args.symbol.charCodeAt(i))} : {}),
+    ...(locationQuery ? {location:Boolean(args.path && args.line != null && args.column != null)} : {})});
   function verify() {
     requireTurn(JSON.stringify(identities()) === JSON.stringify(roots)
       && workspace.alias === alias && context.authorizedWorkspaces?.includes(alias)

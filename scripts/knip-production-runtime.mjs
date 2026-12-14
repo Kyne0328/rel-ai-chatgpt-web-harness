@@ -17,8 +17,9 @@ import { stopAllBrowserSessions } from '../src/browser/browserRuntime.ts';
 import { relaiHttpProbe } from '../src/mcp/installedHttpProbe.js';
 // Both Linux packages replace the stock Computer status module.
 import { computerStatus } from '../src/mcp/installedComputerStatus.js';
-// The same installers replace both public Inspect registrations.
+// The same installers replace the public Inspect registrations.
 import { inspectSymbol } from '../src/mcp/installedInspectSymbol.js';
+import { inspectHover } from '../src/mcp/installedInspectHover.js';
 import { inspectReadiness } from '../src/mcp/installedInspectReadiness.js';
 
 void createDesktopGitVersionProbe;
@@ -30,6 +31,7 @@ void relaiHttpProbe;
 void computerStatus;
 void inspectReadiness;
 void inspectSymbol;
+void inspectHover;
 
 /**
  * @typedef {import('../src/repo/gitStatus.ts').GitAheadBehind} GitAheadBehind

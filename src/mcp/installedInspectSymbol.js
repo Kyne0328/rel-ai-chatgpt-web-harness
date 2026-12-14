@@ -10,6 +10,14 @@ export async function inspectSymbol(workspace,config,args,context,observe) {
   requireTurn(registration.inspectSymbol === inspectSymbol && args.action === 'symbol'
     && typeof args.symbol === 'string' && args.symbol.length <= 512 && typeof observe === 'function');
   const {request,verify,alias} = await inspectScope(workspace,config,args,context);
+  const host = symbolObservationTurn(args,request,verify,alias,observe);
+  const {invokeInstalledInspect} = await import('./installedRustActions.ts');
+  return invokeInstalledInspect(config,request,context,host);
+}
+
+// Hover uses the exact same typed pages and hydration, without dispatching
+// a second public call or admitting a separate index read.
+export function symbolObservationTurn(args,request,verify,alias,observe) {
   const sourceCount = request.secondaryIdentities.length + 1;
   const limit = Math.floor(request.maxResults ?? 200);
   const symbol = args.symbol.trim();
@@ -72,6 +80,12 @@ export async function inspectSymbol(workspace,config,args,context,observe) {
   }
 
   const host = {
+    sealed:() => sealed,
+    firstDefinition(slot) {
+      requireTurn(sealed && Array.isArray(slot) && slot.length === 2 && slot[1] === 0
+        && slot[0] === pages.findIndex(page => page.definitions.length > 0));
+      return display([slot],'definitions')[0];
+    },
     async exchange(message,signal) {
       pending = exchange(message,signal);
       return {ordinal:message.ordinal,observation:await pending};
@@ -109,6 +123,5 @@ export async function inspectSymbol(workspace,config,args,context,observe) {
         callCount:body.callCount,truncated:body.truncated,next:body.next,intelligence:body.intelligence};
     }
   };
-  const {invokeInstalledInspect} = await import('./installedRustActions.ts');
-  return invokeInstalledInspect(config,request,context,host);
+  return host;
 }

@@ -4,7 +4,31 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { inspect } from 'node:util';
 import { waitForInstalledStage2Dispatch } from './http-test-server.mjs';
+
+// Identify the one ordinary TypeScript transport by both executable and
+// complete argv. It can never satisfy a Rust owner/descriptor observation.
+// Retain only a match counter, not Node's environment diagnostics.
+export function observeInstalledTypeScript(packageRoot) {
+  const argv = [process.execPath,path.join(packageRoot,'node_modules','typescript','bin','tsc'),'--lsp','--stdio'];
+  const fields = argv.map((arg,i) => inspect(arg) + (i === argv.length-1 ? '' : ','));
+  const lines = ['args: [',...fields,'],'];
+  const flat = 'args: [ ' + argv.map(arg => inspect(arg)).join(', ') + ' ],';
+  let matched = 0;
+  return line => {
+    const value = line.trim();
+    if (value.startsWith('file: ')) {
+      const provider = matched === lines.length && value === 'file: ' + inspect(process.execPath) + ',';
+      matched = 0;
+      return provider;
+    }
+    if (value === flat) matched = lines.length;
+    else if (value === lines[0]) matched = 1;
+    else if (matched > 0 && matched < lines.length) matched = value === lines[matched] ? matched + 1 : 0;
+    return false;
+  };
+}
 
 // Give the external observer time to open the live unit descriptor; only
 // its exact SHA, inode and command result (never elapsed time) are evidence.
@@ -14,7 +38,7 @@ const checksArgs = {action:'checks',check,fullOutput:true,timeoutMs:11000};
 // Bind the original dispatch before requesting any separate retained result.
 async function witnessed(peer,transport,invoke,params,receipt,alias = workspace) {
   const inspect = params.name === 'relai_inspect';
-  if (inspect) assert(['diagnostics','symbol'].includes(params.arguments.action));
+  if (inspect) assert(['diagnostics','symbol','hover'].includes(params.arguments.action));
   const label = inspect ? 'Inspect ' + params.arguments.action : 'Checks';
   const {stage2Frames,stage2Correlations:correlations} = peer;
   const owners = before => peer.launches.slice(before).filter(owner => owner !== 'git-observation');
@@ -25,8 +49,11 @@ async function witnessed(peer,transport,invoke,params,receipt,alias = workspace)
   receipt.dispatches.push(...await waitForInstalledStage2Dispatch(stage2Frames,frames,{
     transport,label:'public ' + label,routedBinding:inspect ? 'relai_inspect:' + params.arguments.action : 'relai_validate:checks',correlations
   }));
-  // Inspect has no check unit. Git observations satisfy neither owner.
-  assert.deepEqual(owners(before),inspect ? ['canonical'] : ['canonical','canonical']);
+  // Only the initial Hover starts the installed provider. Stdio tracks
+  // non-owner executables separately and asserts the same unique launch.
+  const firstHover = inspect && params.arguments.action === 'hover' && receipt.dispatches.length === 1;
+  assert.deepEqual(owners(before),firstHover && transport === 'streamable-http'
+    ? ['canonical','typescript-observation'] : inspect ? ['canonical'] : ['canonical','canonical']);
   if (value.status !== 'running') return value;
 
   // Work.status omits retained bodies. Retrieve this operationId exactly once
@@ -143,7 +170,33 @@ export async function installedInspectActions(options) {
     if (transport === 'stdio') assert.equal(body.intelligence.fallbackUsed,false);
     assert.equal(fs.readFileSync(file,'utf8'),source);
     inspectSymbol.definitionAndCall = true;
-    return {inspectReadiness,inspectSymbol,verifyLoss:async () => {
+    // A language-server result, its symbol-derived anchor, and provider
+    // degradation all belong to one installed binding. In particular the
+    // structural fallback is never an alternative action implementation.
+    const inspectHover = {dispatches:[],resultDispatches:[],workAfterRestart:Boolean(work_id)};
+    const hover = fields => witnessed(peer,transport,invoke,{name:'relai_inspect',arguments:{
+      ...(work_id ? {work_id} : {workspace:alias}),action:'hover',...fields
+    }},inspectHover,alias);
+    const position = {path:name,line:2,column:3};
+    for (const query of [position,{symbol}]) {
+      const hit = await hover(query);
+      assert.deepEqual([hit.ok,hit.workspace,hit.action,hit.intelligence?.primary,hit.intelligence?.authority,
+        hit.intelligence?.fallbackUsed],[true,alias,'hover','typescript-native','language-server',false]);
+      assert.match(hit.hover?.text ?? '',/function relaiInstalledSymbol\(\): number/);
+      if (query.symbol) {
+        assert.deepEqual(hit.intelligence.supporting,['relai-native']);
+        assert.deepEqual([hit.definitions.length,hit.definitions[0].path,hit.definitions[0].line],[1,name,1]);
+      } else assert.deepEqual(hit.definitions || [],[]);
+      assert(!JSON.stringify(hit).includes(project));
+    }
+    const degraded = await hover({symbol,path:'Makefile',line:1,column:1});
+    assert.deepEqual([degraded.ok,degraded.action,degraded.fallbackResultKind,degraded.intelligence?.primary,
+      degraded.intelligence?.fallbackUsed,degraded.intelligence?.fallbackReason,degraded.definitions?.[0]?.path],
+    [true,'hover','symbol','relai-native',true,'no-language-server-provider',name]);
+    assert(!Object.hasOwn(degraded,'hover'));
+    assert.equal(fs.readFileSync(file,'utf8'),source);
+    Object.assign(inspectHover,{typedProvider:true,derivedAnchor:true,structuralFallback:true});
+    return {inspectReadiness,inspectSymbol,inspectHover,verifyLoss:async () => {
       await readinessLoss();
       const before = [peer.launches.length,peer.stage2Frames.length];
       const reply = await invoke({name:'relai_inspect',arguments:{...args,refresh:true}});
@@ -154,6 +207,15 @@ export async function installedInspectActions(options) {
       assert(!JSON.stringify(reply).includes(name));
       assert.deepEqual([peer.launches.length,peer.stage2Frames.length],before);
       inspectSymbol.canonicalUnavailable = true;
+      const denied = await invoke({name:'relai_inspect',arguments:{...args,action:'hover',...position,refresh:true}});
+      assert.equal(denied?.isError,true);
+      assert.equal(denied.structuredContent?.errorCode,'NATIVE_ACTION_UNAVAILABLE');
+      for (const key of ['hover','definitions','intelligence','fallbackResultKind','index','symbol']) {
+        assert(!Object.hasOwn(denied.structuredContent,key));
+      }
+      assert(!JSON.stringify(denied).includes('function relaiInstalledSymbol'));
+      assert.deepEqual([peer.launches.length,peer.stage2Frames.length],before);
+      inspectHover.canonicalUnavailable = true;
     }};
   } finally { fs.unlinkSync(file); }
 }

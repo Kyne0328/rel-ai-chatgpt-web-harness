@@ -732,7 +732,8 @@ await assert.rejects(artifact.readArtifactResource(), refused);
             verify(self.stage)
 
     def seed_inspect_readiness(self):
-        for relative in ("src/repository/intelligence/publicSymbol.js", "src/repository/intelligence/publicReadiness.js"):
+        for relative in ("src/repository/intelligence/publicSymbol.js", "src/repository/intelligence/publicHover.js",
+                         "src/repository/intelligence/publicReadiness.js"):
             data = (ROOT / relative).read_bytes()
             file = self.stage / relative
             file.parent.mkdir(parents=True, exist_ok=True)
@@ -746,10 +747,17 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         relative, file, data = self.seed_inspect_readiness()
         modules = PACKAGE["inspect_readiness_release_modules"]()
         symbol = "src/repository/intelligence/publicSymbol.js"
-        self.assertEqual(set(modules), {relative, symbol})
+        hover = "src/repository/intelligence/publicHover.js"
+        self.assertEqual(set(modules), {relative, symbol, hover})
         PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt, modules)
         verify = PACKAGE["verify_released_inspect_readiness_payload"]
         verify(self.stage)
+        selected = self.stage / hover
+        self.assertEqual(selected.read_bytes(), b"export { inspectHover } from '../../mcp/installedInspectHover.js';\n")
+        selected.write_bytes((ROOT / hover).read_bytes())
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
+        selected.write_bytes(modules[hover])
         selected = self.stage / symbol
         self.assertEqual(selected.read_bytes(), b"export { inspectSymbol } from '../../mcp/installedInspectSymbol.js';\n")
         selected.write_bytes((ROOT / symbol).read_bytes())
@@ -1226,6 +1234,7 @@ class DebReadDispatch(unittest.TestCase):
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_computer:status"], [200, 201])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_inspect:diagnostics"], [180])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_inspect:symbol"], [220])
+        self.assertEqual([key for key, name in self.actions.items() if name == "relai_inspect:hover"], [260])
         patch = mock.patch.dict(SMOKE["verify_read_dispatches"].__globals__, ADDITIONAL_ACTION_PROBES={})
         patch.start()
         self.addCleanup(patch.stop)
@@ -1330,6 +1339,8 @@ class DebReadDispatch(unittest.TestCase):
                     label = "VALIDATE_HTTP"
                 if actions.get(number) == "relai_computer:status":
                     label = "COMPUTER_STATUS"
+                if actions.get(number) == "relai_inspect:hover":
+                    label = "INSPECT_HOVER"
                 if actions.get(number) == "relai_inspect:symbol":
                     label = "INSPECT_SYMBOL"
                 if actions.get(number) == "relai_inspect:diagnostics":
@@ -1544,6 +1555,7 @@ class DebReadDispatch(unittest.TestCase):
             "relai_computer:status": source.index("for number, scope in ((200,"),
             "relai_work:context": source.index("context = call(210,"),
             "relai_inspect:symbol": source.index("for body in inspect_bodies(220,"),
+            "relai_inspect:hover": source.index("for body in inspect_bodies(260,"),
         }
         scheduled = [self.actions[n] for n in sorted(self.actions) if self.actions[n] in sites]
         self.assertEqual(list(dict.fromkeys(scheduled)), sorted(sites, key=sites.get))
@@ -1566,6 +1578,18 @@ class DebReadDispatch(unittest.TestCase):
                 SMOKE["require_withheld_reply"]({"result": {**fail, "structuredContent": {
                     **fail["structuredContent"], key: {}}}}, "plan")
 
+    def test_installed_hover_withholding_discloses_no_slots_or_provider_text(self):
+        withheld = {"ok": False, "errorCode": "NATIVE_ACTION_UNAVAILABLE", "error": SMOKE["NATIVE_UNAVAILABLE"]}
+        check = SMOKE["require_withheld_reply"]
+        check({"result": {"isError": True, "structuredContent": withheld}}, "inspect-hover")
+        for name in ("hover", "intelligence", "definitions", "fallbackResultKind", "providerStatus"):
+            with self.assertRaises(RuntimeError):
+                check({"result": {"isError": True, "structuredContent": {**withheld, name: []}}}, "inspect-hover")
+        with self.assertRaises(RuntimeError):
+            check({"result": {"isError": True, "structuredContent": withheld,
+                              "content": [{"type": "text", "text": "function relaiInstalledSymbol(): number"}]}},
+                  "inspect-hover")
+
     def test_installed_symbol_withholding_discloses_no_rows_or_graph_metadata(self):
         withheld = {"ok": False, "errorCode": "NATIVE_ACTION_UNAVAILABLE", "error": SMOKE["NATIVE_UNAVAILABLE"]}
         check = SMOKE["require_withheld_reply"]
@@ -1576,7 +1600,7 @@ class DebReadDispatch(unittest.TestCase):
 
     def test_installed_status_requires_every_observation_and_bodyless_refusal(self):
         self.assertEqual([k for k, v in self.actions.items() if v == "relai_work:status"],
-                         [17, 31, 33, 43, 65, 83, 92, 100, 103, 122, 140, 141, 142, 152, 181, 221])
+                         [17, 31, 33, 43, 65, 83, 92, 100, 103, 122, 140, 141, 142, 152, 181, 221, 261])
         fail = {"isError": True, "structuredContent": {"ok": False, "errorCode": "NATIVE_ACTION_UNAVAILABLE",
                                                        "error": SMOKE["NATIVE_UNAVAILABLE"]}}
         SMOKE["require_withheld_reply"]({"result": fail}, "status")
@@ -1586,7 +1610,7 @@ class DebReadDispatch(unittest.TestCase):
                     **fail["structuredContent"], name: {}}}}, "status")
 
     def test_installed_result_requires_its_own_fresh_children(self):
-        self.assertEqual([k for k, v in self.actions.items() if v == "relai_work:result"], [101, 102, 182, 222])
+        self.assertEqual([k for k, v in self.actions.items() if v == "relai_work:result"], [101, 102, 182, 222, 262])
         fail = {"isError": True, "structuredContent": {"ok": False, "errorCode": "NATIVE_ACTION_UNAVAILABLE",
                                                        "error": SMOKE["NATIVE_UNAVAILABLE"]}}
         SMOKE["require_withheld_reply"]({"result": fail}, "result")

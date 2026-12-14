@@ -556,6 +556,8 @@ def inspect_readiness_release_modules():
     return {
         "src/repository/intelligence/publicSymbol.js":
             b"export { inspectSymbol } from '../../mcp/installedInspectSymbol.js';\n",
+        "src/repository/intelligence/publicHover.js":
+            b"export { inspectHover } from '../../mcp/installedInspectHover.js';\n",
         "src/repository/intelligence/publicReadiness.js":
             b"export { inspectReadiness } from '../../mcp/installedInspectReadiness.js';\n",
     }
