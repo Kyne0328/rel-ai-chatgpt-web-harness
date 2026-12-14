@@ -267,7 +267,7 @@ def withheld_deb_owner(node_pid, owner):
 
 
 def require_withheld_reply(reply, kind):
-    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "tidy-plan", "process-list", "process-read", "process-write", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "browser-status", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "work-stop", "work-cancel"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "tidy-plan", "process-list", "process-read", "process-write", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "browser-status", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "work-stop", "work-finish", "work-complete", "work-cancel"), "Unknown withheld proof shape.")
     if kind == "resource":
         require("result" not in reply and reply.get("error", {}).get("message") == NATIVE_UNAVAILABLE,
                 "Withheld artifact redemption did not fail at the canonical owner.")
@@ -397,6 +397,10 @@ def require_withheld_reply(reply, kind):
         require(not any(key in value for key in ("cancelledAt", "terminalReason", "processCleanup", "duplicate",
                                                   "stopRequest", "stopReceipt")),
                 "Withheld Work Cancel returned controller state.")
+    if kind in ("work-finish", "work-complete"):
+        require(not any(key in value for key in ("completionKnown", "completionSource", "iterationCompleted",
+                                                  "duplicate", "finishRequest", "finishFacts", "processCleanup")),
+                "Withheld Work closure returned a result.")
     if kind == "work-stop":
         require(not any(key in value for key in ("stoppedOperationIds", "stoppedOperationCount", "duplicate",
                                                  "stopRequest", "stopReceipt")), "Withheld Work Stop returned a result.")
@@ -557,6 +561,8 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_INSPECT_RELATED_DISPATCH=": ("relai_inspect:related", 1),
     b"RELAI_DEB_INSPECT_HOVER_DISPATCH=": ("relai_inspect:hover", 1),
     b"RELAI_DEB_WORK_STOP_DISPATCH=": ("relai_work:stop", 2),
+    b"RELAI_DEB_WORK_FINISH_DISPATCH=": ("relai_work:finish", 2),
+    b"RELAI_DEB_WORK_COMPLETE_DISPATCH=": ("relai_work:complete", 2),
     b"RELAI_DEB_INSPECT_REFERENCES_DISPATCH=": ("relai_inspect:references", 2),
     b"RELAI_DEB_DRAFT_PR_DISPATCH=": ("relai_publish:draft_pr", 2),
     b"RELAI_DEB_WORK_CANCEL_DISPATCH=": ("relai_work:cancel", 2),
@@ -623,6 +629,10 @@ ADDITIONAL_ACTION_PROBES = {
     251: "relai_work:stop",
     320: "relai_work:cancel",
     321: "relai_work:cancel",
+    351: "relai_work:finish",
+    353: "relai_work:finish",
+    354: "relai_work:complete",
+    355: "relai_work:complete",
     260: "relai_inspect:hover",
     262: "relai_work:result",
     270: "relai_inspect:references",
@@ -730,6 +740,8 @@ def verify_read_dispatches(observations, frames, *, withheld):
                 or (number in (300, 301, 303) and binding == "relai_work:goal_update")
                 or (number in (250, 251) and binding == "relai_work:stop")
                 or (number in (320, 321) and binding == "relai_work:cancel")
+                or (number in (351, 353) and binding == "relai_work:finish")
+                or (number in (354, 355) and binding == "relai_work:complete")
                 for number, binding in actions.items()), "Invalid installed action probe assignments.")
     # The two real issuances precede rollback/owner-loss and immutable Replay.
     # Public Status supplies #100's producer, checks owner loss and its
@@ -1919,6 +1931,60 @@ def prove_selected_deb_cancel(call, tool, state):
             "Work Cancel duplicate altered terminal custody or replayed cleanup.")
 
 
+def prove_selected_deb_completion(call, tool, node_pid, owner):
+    # Only disposable Work. No external account or running monitor is needed.
+    plain = call(350, "tools/call", tool("relai_work", {
+        "action": "begin", "mode": "normal", "bootstrap": "none", "title": "Ordinary Finish issuer"
+    }))["structuredContent"]
+    require(plain.get("work_id") and not plain.get("workspace"), "The Finish issuer must be projectless.")
+
+    def close(number, payload):
+        body = call(number, "tools/call", payload, canonical=True)["structuredContent"]
+        require(body.get("ok") is True and body.get("work_id") == payload["arguments"]["work_id"]
+                and not any(key in body for key in ("finishRequest", "finishFacts", "workPhase", "owner",
+                                                      "principalFingerprint", "epoch", "dispatchReceipt")),
+                "The installed Work closure returned private state or another Work.")
+        return body
+
+    ended = close(351, tool("relai_work", {"action": "finish", "work_id": plain["work_id"],
+                                            "summary": "Ordinary completion"}))
+    require(ended.get("completionKnown") is True and ended.get("completionSource") == "relai_work:finish"
+            and ended.get("duplicate") is False and ended.get("endReason") == "explicit_completion",
+            "Ordinary Finish did not close the exact projectless issuer.")
+    loop = call(352, "tools/call", tool("relai_work", {
+        "action": "begin", "mode": "loop", "strategy": "fixed", "workspace": PROJECT_ALIAS, "bootstrap": "none",
+        "title": "Loop completion issuer", "objective": "Close only on explicit Complete.",
+        "steps": [{"title": "Observe once", "status": "pending"}],
+    }))["structuredContent"]
+    work = loop.get("work_id")
+    require(work and work != plain["work_id"] and loop.get("workspace") == PROJECT_ALIAS,
+            "Work Complete did not receive its own scoped Loop.")
+    finish = tool("relai_work", {"action": "finish", "work_id": work, "summary": "Record one iteration"})
+    complete = tool("relai_work", {"action": "complete", "work_id": work, "summary": "Complete the fixture"})
+    call(356, "tools/call", finish, admitted=False)
+    call(357, "tools/call", complete, admitted=False)
+    if WITHHELD_OBSERVER_ORIGIN is not None:
+        with withheld_deb_owner(node_pid, owner):
+            call(358, "tools/call", finish, refusal="work-finish")
+            call(359, "tools/call", complete, refusal="work-complete")
+    iteration = close(353, finish)
+    require(iteration.get("completionKnown") is False and iteration.get("completionSource") == "relai_work:finish"
+            and iteration.get("iterationCompleted") is True and iteration.get("iterationCount") == 1
+            and iteration.get("endReason") == "loop_iteration",
+            "A missing owner changed the Loop or Finish closed instead of recording one iteration.")
+    closed = close(354, complete)
+    require(closed.get("completionKnown") is True and closed.get("completionSource") == "relai_work:complete"
+            and closed.get("duplicate") is False and closed.get("endReason") == "explicit_completion",
+            "Explicit Work Complete did not close the live Loop.")
+    duplicate = close(355, tool("relai_work", {"action": "complete", "work_id": work, "summary": "No second close"}))
+    require(duplicate.get("completionKnown") is True and duplicate.get("duplicate") is True
+            and closed.get("summary") and duplicate.get("summary") == closed["summary"],
+            "Duplicate Work Complete overwrote an existing summary or closed twice.")
+    if WITHHELD_OBSERVER_ORIGIN is not None:
+        print("RELAI_INSTALLED_DEB_WORK_FINISH_OWNER_LOSS=same-app authenticated denied unchanged restored", flush=True)
+        print("RELAI_INSTALLED_DEB_WORK_COMPLETE_OWNER_LOSS=same-app authenticated denied unchanged restored", flush=True)
+
+
 def prove_selected_deb_read(node_pid, token, project, owner, state):
     pin, sha256 = owner
     identity = process_identity(node_pid)
@@ -2585,6 +2651,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
                 "Browser status did not return the empty attributed session inventory.")
     if WITHHELD_OBSERVER_ORIGIN is not None:
         print("RELAI_INSTALLED_DEB_BROWSER_STATUS_OWNER_LOSS=same-app authenticated denied restored", flush=True)
+    prove_selected_deb_completion(call, tool, node_pid, owner)
     for body in inspect_bodies(370, trace_args):
         generation = body.get("index", {}).get("generation")
         definitions = body.get("definitions", [])

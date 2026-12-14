@@ -202,6 +202,9 @@ if (!noNative) {
   assert.match(fs.readFileSync(path.join(packageRoot,'src/mcp/installedWorkCancelOwnership.js'),'utf8'),
     /INSTALLED_WORK_CANCEL_OWNER = 'linux-x64-npm-rust'/);
   assert.equal(fs.lstatSync(path.join(packageRoot,'src/tools/legacyWorkCancel.js'),{throwIfNoEntry:false}),undefined);
+  assert.match(fs.readFileSync(path.join(packageRoot,'src/mcp/installedWorkFinishOwnership.js'),'utf8'),
+    /INSTALLED_WORK_FINISH_OWNER = 'linux-x64-npm-rust'/);
+  assert.equal(fs.lstatSync(path.join(packageRoot,'src/tools/legacyWorkFinish.js'),{throwIfNoEntry:false}),undefined);
   for (const file of ['history.ts','history.runtime.js','legacyHistoryProjection.js']) {
     assert(!fs.existsSync(path.join(packageRoot,'src/tools',file)),'installed legacy History file: '+file);
   }
@@ -588,6 +591,7 @@ try {
     Object.assign(workHistory,{dispatches:historyDispatches,canonicalProcess:true,exactArchive:true,
       serviceSha256:historyArtifact.serviceSha256,releaseArtifactSha256:historyArtifact.archiveSha256});
   }
+  const beforeGoalExternal = otherLaunches.length;
   let goalCallId = 11000;
   const goalProof = normalGoalStatus && await installedGoalStatus({
     workspace:'work-fixture',transport:'stdio',state,
@@ -595,6 +599,9 @@ try {
     peer:{launches:witnessedOwners,stage2Frames:stage2DispatchEvidence,stage2Correlations},
     request:async args => (await rpc(++goalCallId,'tools/call',{name:'relai_work',arguments:args})).result
   });
+  for (const file of otherLaunches.slice(beforeGoalExternal)) {
+    assert(['git','/bin/git','/usr/bin/git'].includes(file),'only Git observations may accompany native Work close');
+  }
   const gitReview = await installedGitReview({ rpc, repo:workspaces['review-fixture'], home,
     otherLaunches, nativeLaunches:observations,
     peer:normalReplayBinding && {launches:witnessedOwners,stage2Frames:stage2DispatchEvidence,stage2Correlations} });
@@ -739,7 +746,7 @@ try {
   child.stdin.end();
   assert.equal(await closed, 0, 'installed default did not shut down cleanly');
   processWriteProof?.verifyShutdown();
-  const expectedNativeSpawns = (goalProof ? 14 : 0) + cases.length + 9 + (diagnosticPeer ? 6 + diagnosticsAggregation.resultDispatches.length + httpHealthProbe.canonicalCalls + 2 + inspectReadiness.resultDispatches.length + inspectSymbol.resultDispatches.length + inspectTrace.dispatches.length + inspectTrace.resultDispatches.length + inspectHover.dispatches.length + inspectHover.resultDispatches.length + inspectReferences.dispatches.length + inspectReferences.resultDispatches.length + inspectDefinition.dispatches.length + inspectDefinition.resultDispatches.length + inspectImplementation.dispatches.length + inspectImplementation.resultDispatches.length + inspectImpact.dispatches.length + inspectImpact.resultDispatches.length + inspectRelated.dispatches.length + inspectRelated.resultDispatches.length + computerStatus.dispatches.length + browserStatus.dispatches.length : 1) + (checks ? 6 + checks.resultDispatches.length : 0) + (listPeer ? 3 : 0) + (processRead ? 3 : 0) + (processWriteProof ? 5 : 0) + (normalReplayBinding ? 5 : 0) + historySpawns + (workResult ? 6 + workResult.planReceipt.dispatches.length + workResult.contextReceipt.dispatches.length + 2 + workResult.stopReceipt.dispatches.length + workResult.cancelReceipt.dispatches.length : 0) + execDispatches.length + (execArtifact ? 1 : 0) + (stage2Artifact ? 4 + selectionDispatches : 0);
+  const expectedNativeSpawns = (goalProof ? 19 : 0) + cases.length + 9 + (diagnosticPeer ? 6 + diagnosticsAggregation.resultDispatches.length + httpHealthProbe.canonicalCalls + 2 + inspectReadiness.resultDispatches.length + inspectSymbol.resultDispatches.length + inspectTrace.dispatches.length + inspectTrace.resultDispatches.length + inspectHover.dispatches.length + inspectHover.resultDispatches.length + inspectReferences.dispatches.length + inspectReferences.resultDispatches.length + inspectDefinition.dispatches.length + inspectDefinition.resultDispatches.length + inspectImplementation.dispatches.length + inspectImplementation.resultDispatches.length + inspectImpact.dispatches.length + inspectImpact.resultDispatches.length + inspectRelated.dispatches.length + inspectRelated.resultDispatches.length + computerStatus.dispatches.length + browserStatus.dispatches.length : 1) + (checks ? 7 + checks.resultDispatches.length : 0) + (listPeer ? 3 : 0) + (processRead ? 3 : 0) + (processWriteProof ? 5 : 0) + (normalReplayBinding ? 5 : 0) + historySpawns + (workResult ? 6 + workResult.planReceipt.dispatches.length + workResult.contextReceipt.dispatches.length + 2 + workResult.stopReceipt.dispatches.length + workResult.cancelReceipt.dispatches.length : 0) + execDispatches.length + (execArtifact ? 1 : 0) + (stage2Artifact ? 4 + selectionDispatches : 0);
   assert.deepEqual(observations, noNative ? [] : Array(expectedNativeSpawns).fill(true), 'unexpected native spawn before EOF');
   if (coverage) assertReplayVerifierCalls(coverage, child.pid, packageRoot, noNative ? 2 : 0,
     normalReplayBinding ? 'removed' : 'projectLegacyCheckpoint');
@@ -761,7 +768,7 @@ try {
       serviceSha256:execArtifact.serviceSha256,releaseArtifactSha256:execArtifact.archiveSha256,
       productionDispatches:execDispatches,cancellation}} : {}),
     canonicalUnavailable, ...(stage2Artifact ? { stage2Evidence:{ canonicalProcess:witnessedOwners.includes('canonical') && observations.every(Boolean), exactArchive:true, readFallbackAbsent:true, productionDispatches:stage2Dispatches } } : {}),
-    ...(goalProof ? {goalStatus:goalProof.receipt,goalPause:goalProof.pauseReceipt,goalStop:goalProof.stopReceipt,goalResume:goalProof.resumeReceipt,goalUpdate:goalProof.updateReceipt} : {}),
+    ...(goalProof ? {goalStatus:goalProof.receipt,goalPause:goalProof.pauseReceipt,goalStop:goalProof.stopReceipt,goalResume:goalProof.resumeReceipt,goalUpdate:goalProof.updateReceipt,workFinish:goalProof.finishReceipt,workComplete:goalProof.completeReceipt} : {}),
     ...(processWriteProof ? {processWrite:processWriteProof.receipt,processStop:processWriteProof.stopReceipt} : {}),
     paths:cases.map(row => row.file), sameDefaultStdioProcess:true, liveRustDispatches:observations.length,
     implicitWholeDefaultChecked:!noNative, retainedOutput, readSelection, reviewReplay:replay, httpHealthProbe, processList, processRead, workSummary, composeRead, workHistory, gitReview, diagnosticsAggregation, checks, ...(diagnosticPeer ? {inspectReadiness,inspectSymbol,inspectTrace,inspectHover,inspectReferences,inspectDefinition,inspectImplementation,inspectImpact,inspectRelated,computerStatus,browserStatus} : {}), exactReplace, legacyVerifierCallsChecked:Boolean(coverage) }));

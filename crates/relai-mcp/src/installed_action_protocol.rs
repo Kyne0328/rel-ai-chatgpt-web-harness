@@ -171,6 +171,10 @@ pub trait EffectChannel {
         Err("NATIVE_WORK_STOP_UNAVAILABLE")
     }
     #[cfg(target_os = "linux")]
+    fn work_finish(&mut self, _request: Value) -> ActionResult {
+        Err("NATIVE_WORK_FINISH_UNAVAILABLE")
+    }
+    #[cfg(target_os = "linux")]
     fn work_context(&mut self, _request: Value) -> ActionResult {
         Err("NATIVE_WORK_CONTEXT_UNAVAILABLE")
     }
@@ -275,6 +279,8 @@ struct HostChannel<'a, R, W> {
     computer_status: bool,
     #[cfg(target_os = "linux")]
     work_stop: bool,
+    #[cfg(target_os = "linux")]
+    work_finish: bool,
     #[cfg(target_os = "linux")]
     work_context: bool,
     #[cfg(target_os = "linux")]
@@ -713,6 +719,41 @@ impl<R: BufRead, W: Write> EffectChannel for HostChannel<'_, R, W> {
     }
 
     #[cfg(target_os = "linux")]
+    fn work_finish(&mut self, intent: Value) -> ActionResult {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Reply {
+            version: u8,
+            request_id: String,
+            sequence: usize,
+            finish_facts: Value,
+        }
+        let fail = "NATIVE_WORK_FINISH_UNAVAILABLE";
+        if !self.work_finish || !self.started || self.sequence >= 2 {
+            return Err(fail);
+        }
+        self.sequence += 1;
+        let request = json!({
+            "version":VERSION, "requestId":self.request_id, "sequence":self.sequence,
+            "finishRequest":intent
+        });
+        let mut limited = std::io::Read::take(&mut *self.input, 4096);
+        let mut bytes = Vec::with_capacity(4096);
+        if !crate::frames::write_stdio_reply(self.output, &request, true).map_err(|_| fail)?
+            || !crate::frames::read_stdio_frame(&mut limited, &mut bytes, true).map_err(|_| fail)?
+        {
+            return Err(fail);
+        }
+        let frame = serde_json::from_slice::<Reply>(&bytes).map_err(|_| fail)?;
+        if frame.version != VERSION || frame.request_id != self.request_id
+            || frame.sequence != self.sequence || !frame.finish_facts.is_object()
+        {
+            return Err(fail);
+        }
+        Ok(frame.finish_facts)
+    }
+
+    #[cfg(target_os = "linux")]
     fn goal_mutation(&mut self, intent: Value) -> ActionResult {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1096,6 +1137,14 @@ fn observed_read(
             tool: InstalledTool::Work, arguments, ..
         } if arguments.get("action").and_then(Value::as_str) == Some("cancel") =>
             ("tools/call", "relai_work:cancel"),
+        InstalledRequest::Call {
+            tool: InstalledTool::Work, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("finish") =>
+            ("tools/call", "relai_work:finish"),
+        InstalledRequest::Call {
+            tool: InstalledTool::Work, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("complete") =>
+            ("tools/call", "relai_work:complete"),
         InstalledRequest::Resource { .. } => ("resources/read", "relai_read:default"),
         InstalledRequest::Call {
             tool: InstalledTool::Search,
@@ -1277,6 +1326,10 @@ fn serve_frame(
         tool: InstalledTool::Work, arguments, ..
     } if matches!(arguments.get("action").and_then(Value::as_str), Some("stop" | "cancel")));
     #[cfg(target_os = "linux")]
+    let work_finish = matches!(&frame.request, InstalledRequest::Call {
+        tool: InstalledTool::Work, arguments, ..
+    } if matches!(arguments.get("action").and_then(Value::as_str), Some("finish" | "complete")));
+    #[cfg(target_os = "linux")]
     let work_context = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Work, arguments, ..
     } if arguments.get("action").and_then(Value::as_str) == Some("context"));
@@ -1421,6 +1474,8 @@ fn serve_frame(
         computer_status,
         #[cfg(target_os = "linux")]
         work_stop,
+        #[cfg(target_os = "linux")]
+        work_finish,
         #[cfg(target_os = "linux")]
         work_context,
         #[cfg(target_os = "linux")]

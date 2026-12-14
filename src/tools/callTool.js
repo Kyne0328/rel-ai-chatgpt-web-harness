@@ -130,6 +130,7 @@ async function callToolObserved(name, args = {}, context = {}) {
   let workAuthorityEffectStarted = false;
   let workAuthorityKnownUnchanged = false;
   let unavailablePlanOwner, unavailableCancelOwner;
+  let unavailableFinishOwner;
   let activityResult = { ok: true };
   let analyticsFailureCode = '';
   let sessionStart;
@@ -341,6 +342,12 @@ async function callToolObserved(name, args = {}, context = {}) {
             clearRevision: workAuthorityChange?.fence.clearRevision ?? authorityEpoch,
             ...(workAuthorityChange && taskProgressPatch === null
               ? {unavailable(error) { unavailableCancelOwner ??= error; }} : {})
+          })
+        } : {}),
+        ...(operationName === OP.WORK_FINISH && workAuthorityChange ? {
+          finishWriter: Object.freeze({
+            clearRevision: workAuthorityChange.fence.clearRevision,
+            ...(taskProgressPatch === null ? {unavailable(error) { unavailableFinishOwner ??= error; }} : {})
           })
         } : {}),
         ...(operationName === OP.WORK_PLAN && workAuthorityChange ? {
@@ -640,13 +647,16 @@ async function callToolObserved(name, args = {}, context = {}) {
       : responseValue;
     return ok(responseWithRepeatWarning);
   } catch (error) {
+    const noFinishWrite = operationName === OP.WORK_FINISH && unavailableFinishOwner === error
+      && error?.code === 'NATIVE_ACTION_UNAVAILABLE' && workAuthorityChange?.id === requestedTaskId
+      && taskProgressPatch === null;
     const noPlanWrite = operationName === OP.WORK_PLAN && unavailablePlanOwner === error
       && error?.code === 'NATIVE_ACTION_UNAVAILABLE' && workAuthorityChange?.id === requestedTaskId
       && taskProgressPatch === null;
     const noCancelWrite = operationName === OP.WORK_CANCEL && unavailableCancelOwner === error
       && error?.code === 'NATIVE_ACTION_UNAVAILABLE' && workAuthorityChange?.id === requestedTaskId
       && taskProgressPatch === null;
-    if (!handlerResultKnown && (noPlanWrite || noCancelWrite || error?.executed === false || error?.code === 'TASK_COMPLETION_IN_PROGRESS')) {
+    if (!handlerResultKnown && (noFinishWrite || noPlanWrite || noCancelWrite || error?.executed === false || error?.code === 'TASK_COMPLETION_IN_PROGRESS')) {
       workAuthorityKnownUnchanged = true;
     }
     const enhanced = restrictWorkspaceRecoveryErrorAliases(

@@ -1,4 +1,4 @@
-// Credentials-free Begin issues real Work. Pause, Stop, Status, Resume and Update have
+// Credentials-free Begin issues real Work. The Goal and Work close actions have
 // separate canonical receipts. Only stdio owner-loss checks read the exact
 // disposable controller rows; all behavior is exercised through tools/call.
 import assert from 'node:assert/strict';
@@ -51,14 +51,19 @@ export async function installedGoalStatus({request,workspace,peer,transport,serv
   const stopReceipt = {...receipt, dispatches:[], committedOnce:false, withheldUnchanged:false};
   const resumeReceipt = {...receipt, dispatches:[], committedOnce:false, withheldUnchanged:false};
   const updateReceipt = {...receipt, dispatches:[], restored:[], committedOnce:false, withheldUnchanged:false};
-  const verified = async (args, label, frames) => {
+  const finishReceipt = {...receipt,dispatches:[],iterationOnly:false,withheldUnchanged:false};
+  const completeReceipt = {...receipt,dispatches:[],loopClosed:false,duplicate:false,evidenceRequired:false,withheldUnchanged:false};
+  const verified = async (args, label, frames, allowGit = false) => {
     const start = stage2Frames.length, before = launches.length;
     const value = await good(args);
     frames.push(...await waitForInstalledStage2Dispatch(stage2Frames,start,{
       transport,routedBinding:'relai_work:'+args.action,label:transport+' Goal '+label,
       correlations:stage2Correlations
     }));
-    assert.deepEqual(launches.slice(before),['canonical']);
+    // A workspace close can perform the ordinary residual-file observation.
+    // Never count Git as an owner, or accept any additional executable.
+    const owners = launches.slice(before).filter(kind => !allowGit || kind !== 'git-observation');
+    assert.deepEqual(owners,['canonical']);
     assert.doesNotMatch(JSON.stringify(value),/"(?:owner|historyRevision|goalMutation|fence|principalFingerprint|binding|lease|pendingPrompt|dispatchReceipt)":/);
     return value;
   };
@@ -166,11 +171,44 @@ export async function installedGoalStatus({request,workspace,peer,transport,serv
   assert.deepEqual([created.work_id,created.mode,created.strategy,created.objective,created.brief,created.successCriteria,
     created.goalActive,created.state,created.revision],
   [normal.work_id,'loop','adaptive','Enable inert loop',brief,criteria,true,'linking',1]);
+  // Finish can end an ordinary Work or record a Loop iteration. Complete
+  // can close the same Loop, but may not override missing adaptive evidence.
+  const close = async (action, target, proof, label) => {
+    const body = await verified({action,work_id:target.work_id,summary:label},label,proof.dispatches,Boolean(target.workspace));
+    assert.equal(body.work_id,target.work_id);
+    assert.doesNotMatch(JSON.stringify(body),/"(?:finishRequest|finishFacts|epoch|kind|workPhase|clearRevision)":/);
+    return body;
+  };
+  const plain = await good({action:'begin',mode:'normal',bootstrap:'none',title:'Ordinary Finish issuer'});
+  assert.equal(plain.workspace,undefined);
+  const finished = await close('finish',plain,finishReceipt,'Ordinary completion');
+  assert.deepEqual([finished.completionKnown,finished.completionSource,finished.duplicate,finished.endReason],
+    [true,'relai_work:finish',false,'explicit_completion']);
+  const loop = await good({action:'begin',mode:'loop',workspace,strategy:'fixed',bootstrap:'none',
+    title:'Loop completion issuer',objective:'Close only on explicit Complete.',steps:[{title:'Observe once',status:'pending'}]});
+  assert.equal(loop.workspace,workspace);
+  const iteration = await close('finish',loop,finishReceipt,'One iteration only');
+  assert.deepEqual([iteration.completionKnown,iteration.completionSource,iteration.iterationCompleted,iteration.iterationCount,iteration.endReason],
+    [false,'relai_work:finish',true,1,'loop_iteration']);
+  finishReceipt.iterationOnly = true;
+  const closed = await close('complete',loop,completeReceipt,'Explicit Loop closure');
+  assert.deepEqual([closed.completionKnown,closed.completionSource,closed.duplicate,closed.endReason],
+    [true,'relai_work:complete',false,'explicit_completion']);
+  completeReceipt.loopClosed = true;
+  const duplicate = await close('complete',loop,completeReceipt,'No second completion');
+  assert.deepEqual([duplicate.completionKnown,duplicate.duplicate,duplicate.summary],[true,true,closed.summary]);
+  completeReceipt.duplicate = true;
+  const adaptive = await good({action:'begin',mode:'goal',strategy:'adaptive',bootstrap:'none',
+    title:'Adaptive completion issuer',objective:'Require evidence before closure.',steps:[{title:'Not yet verified',status:'pending'}]});
+  const pending = await close('complete',adaptive,completeReceipt,'Evidence is not yet available');
+  assert.deepEqual([pending.completionKnown,pending.completionPending,pending.completionSource,pending.mode],
+    [false,true,'relai_work:complete','goal']);
+  completeReceipt.evidenceRequired = true;
   const objective = 'Withheld Pause and Stop must not change the controller.';
   const active = await good({action:'begin',mode:'goal',strategy:'fixed',bootstrap:'none',
     title:'Withheld Goal issuer',objective,steps:[{title:'Keep active',status:'pending'}]});
   assert.match(active.work_id ?? '',/^[a-f0-9-]{36}$/);
-  return {receipt,pauseReceipt,stopReceipt,resumeReceipt,updateReceipt, async checkWithheld() {
+  return {receipt,pauseReceipt,stopReceipt,resumeReceipt,updateReceipt,finishReceipt,completeReceipt, async checkWithheld() {
     const ids = [immediate.work_id,active.work_id];
     const before = transport === 'stdio' ? stdioGoalDigest(state,ids) : null;
     const counts = [launches.length,stage2Frames.length];
@@ -191,6 +229,14 @@ export async function installedGoalStatus({request,workspace,peer,transport,serv
     assert.deepEqual([launches.length,stage2Frames.length],counts);
     resumeReceipt.canonicalWithheld = updateReceipt.canonicalWithheld = true;
     const work_id = active.work_id;
+    for (const [action,proof] of [['finish',finishReceipt],['complete',completeReceipt]]) {
+      const deniedClose = await request({action,work_id,summary:'Do not close this work'});
+      assert.equal(deniedClose?.isError,true);
+      assert.equal(deniedClose.structuredContent?.errorCode,'NATIVE_ACTION_UNAVAILABLE');
+      assert.doesNotMatch(JSON.stringify(deniedClose),/"(?:completionKnown|completionSource|iterationCompleted|finishRequest|finishFacts|processCleanup|dispatchReceipt)":/);
+      assert.deepEqual([launches.length,stage2Frames.length],counts);
+      proof.canonicalWithheld = true;
+    }
     for (const action of ['goal_pause','goal_stop']) {
       const refused = await request({action,work_id});
       assert.equal(refused?.isError,true);
@@ -201,7 +247,7 @@ export async function installedGoalStatus({request,workspace,peer,transport,serv
     stopReceipt.canonicalWithheld = pauseReceipt.canonicalWithheld = true;
     if (transport === 'stdio') {
       assert.equal(stdioGoalDigest(state,ids),before,'withheld stdio Goal request changed durable state');
-      for (const proof of [pauseReceipt,stopReceipt,resumeReceipt,updateReceipt]) proof.withheldUnchanged = true;
+      for (const proof of [pauseReceipt,stopReceipt,resumeReceipt,updateReceipt,finishReceipt,completeReceipt]) proof.withheldUnchanged = true;
     }
   }, async checkRestored() {
     // No independent Node reader remains. Restore the exact same owner first;
@@ -215,6 +261,6 @@ export async function installedGoalStatus({request,workspace,peer,transport,serv
     const unchanged = await read(active.work_id);
     assert.deepEqual([unchanged.work_id,unchanged.goalActive,unchanged.revision,unchanged.objective],
       [active.work_id,true,1,objective]);
-    for (const proof of [pauseReceipt,stopReceipt,resumeReceipt,updateReceipt]) proof.withheldUnchanged = true;
+    for (const proof of [pauseReceipt,stopReceipt,resumeReceipt,updateReceipt,finishReceipt,completeReceipt]) proof.withheldUnchanged = true;
   }};
 }

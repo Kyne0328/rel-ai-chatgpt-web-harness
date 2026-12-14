@@ -105,6 +105,8 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
       'the normal Linux package must select the canonical Work Stop owner');
     requireFact(packed.installedWorkCancelOwnership?.selected === true,
       'the normal Linux package must select the canonical Work Cancel owner');
+    requireFact(packed.installedWorkFinishOwnership?.selected === true,
+      'the normal Linux package must select the canonical Work Finish owner');
     requireFact(packed.installedWorkHistoryOwnership?.selected === true,
       'the normal Linux package must select the canonical Work History owner');
     requireFact(packed.installedSearchOwnership?.selected === true && !packed.searchRankingWasm,
@@ -151,6 +153,7 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
       installedWorkContextOwnership:packed.installedWorkContextOwnership,
       installedWorkStopOwnership:packed.installedWorkStopOwnership,
       installedWorkCancelOwnership:packed.installedWorkCancelOwnership,
+      installedWorkFinishOwnership:packed.installedWorkFinishOwnership,
       installedSearchOwnership:packed.installedSearchOwnership,
       installedExecOwnership: packed.installedExecOwnership,
       ...(packed.installedComputerStatusOwnership ? {installedComputerStatusOwnership:packed.installedComputerStatusOwnership} : {}),

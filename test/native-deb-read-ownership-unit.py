@@ -1027,6 +1027,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
                          *PACKAGE["work_status_release_modules"](), *PACKAGE["work_plan_release_modules"](),
                          *PACKAGE["work_context_release_modules"](),
                          *PACKAGE["work_stop_release_modules"](),
+                         *PACKAGE["work_finish_release_modules"](),
                          *PACKAGE["work_cancel_release_modules"]()):
             data = (ROOT / relative).read_bytes()
             file = self.stage / relative
@@ -1353,6 +1354,38 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         with self.assertRaises(SystemExit):
             verify(self.stage)
 
+    def test_work_finish_retires_only_its_authenticated_finish_owner(self):
+        self.seed_history()
+        apply = PACKAGE["apply_release_action_modules"]
+        verify = PACKAGE["verify_released_work_finish_payload"]
+        args = (self.stage, self.resource_root, self.binary, self.owner_receipt, PACKAGE["work_finish_release_modules"]())
+        marker = self.stage / PACKAGE["WORK_FINISH_MODULE"]
+        target = self.stage / PACKAGE["WORK_FINISH_RETIRED"]
+        history = self.stage / PACKAGE["HISTORY_MODULE"]
+        before = (marker.read_bytes(), history.read_bytes(), self.runtime.read_bytes())
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
+        legacy = target.read_bytes()
+        target.write_bytes(b"not the original owner")
+        with self.assertRaises(SystemExit):
+            apply(*args)
+        self.assertEqual(before, (marker.read_bytes(), history.read_bytes(), self.runtime.read_bytes()))
+        target.write_bytes(legacy)
+        apply(*args)
+        verify(self.stage)
+        receipt = {item["path"]: item for item in json.loads(self.runtime.read_bytes())["files"]}
+        self.assertEqual(receipt[PACKAGE["WORK_FINISH_MODULE"]]["sha256"], hashlib.sha256(marker.read_bytes()).hexdigest())
+        self.assertNotIn(PACKAGE["WORK_FINISH_RETIRED"], receipt)
+        self.assertFalse(os.path.lexists(target))
+        self.assertEqual(history.read_bytes(), before[1])
+        target.write_bytes(legacy)
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
+        target.unlink()
+        marker.write_bytes(before[0])
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
+
     def test_work_history_retires_only_the_selected_action(self):
         self.seed_history()
         apply = PACKAGE["apply_release_action_modules"]
@@ -1434,6 +1467,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         PACKAGE["verify_released_work_context_payload"](self.stage)
         PACKAGE["verify_released_work_stop_payload"](self.stage)
         PACKAGE["verify_released_work_cancel_payload"](self.stage)
+        PACKAGE["verify_released_work_finish_payload"](self.stage)
 
     def test_cli_rejects_obsolete_candidate_owner_override(self):
         result = subprocess.run([sys.executable, "-B", str(PACKAGER), "--installed-read-owner", "rust",
@@ -1645,6 +1679,10 @@ class DebReadDispatch(unittest.TestCase):
                     label = "WORK_CANCEL"
                 if actions.get(number) == "relai_work:stop":
                     label = "WORK_STOP"
+                if actions.get(number) == "relai_work:finish":
+                    label = "WORK_FINISH"
+                if actions.get(number) == "relai_work:complete":
+                    label = "WORK_COMPLETE"
                 if actions.get(number) == "relai_work:context":
                     label = "CONTEXT"
                 if actions.get(number) == "relai_work:plan":
@@ -1985,6 +2023,7 @@ class DebReadDispatch(unittest.TestCase):
             "relai_inspect:related": source.index("for body in inspect_bodies(390,"),
             "relai_inspect:hover": source.index("for body in inspect_bodies(260,"),
             "relai_work:stop": source.index("prove_selected_deb_stop(call,"),
+            "relai_work:finish": source.index("prove_selected_deb_completion(call,"),
             "relai_inspect:references": source.index("for body in inspect_bodies(270,"),
             "relai_work:cancel": source.index("prove_selected_deb_cancel(call,"),
         }
@@ -1998,6 +2037,18 @@ class DebReadDispatch(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 SMOKE["require_withheld_reply"]({"result": {**fail, "structuredContent":
                     {**fail["structuredContent"], key: {}}}}, "context")
+
+    def test_installed_finish_and_complete_need_distinct_dispatches_and_bodyless_denials(self):
+        fail = {"isError": True, "structuredContent": {"ok": False, "errorCode": "NATIVE_ACTION_UNAVAILABLE",
+                                                       "error": SMOKE["NATIVE_UNAVAILABLE"]}}
+        for action, numbers in (("finish", [351, 353]), ("complete", [354, 355])):
+            self.assertEqual([k for k, v in self.actions.items() if v == "relai_work:" + action], numbers)
+            SMOKE["require_withheld_reply"]({"result": fail}, "work-" + action)
+            for key in ("completionKnown", "completionSource", "iterationCompleted", "finishRequest", "finishFacts",
+                        "processCleanup", "duplicate"):
+                with self.assertRaises(RuntimeError):
+                    SMOKE["require_withheld_reply"]({"result": {**fail, "structuredContent":
+                        {**fail["structuredContent"], key: {}}}}, "work-" + action)
 
     def test_installed_stop_requires_active_target_and_open_duplicate_without_a_withheld_body(self):
         self.assertEqual([k for k, v in self.actions.items() if v == "relai_work:stop"], [250, 251])

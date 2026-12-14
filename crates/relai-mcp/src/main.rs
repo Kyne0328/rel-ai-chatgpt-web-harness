@@ -297,6 +297,12 @@ fn run_installed_action(transport: &str) -> Result<(), Box<dyn std::error::Error
                         tool: InstalledTool::Work,
                         arguments,
                         ..
+                    } if matches!(arguments.get("action").and_then(serde_json::Value::as_str), Some("finish" | "complete")) =>
+                        profile.prepare_installed_finish(arguments, fingerprint, aliases),
+                    InstalledRequest::Call {
+                        tool: InstalledTool::Work,
+                        arguments,
+                        ..
                     } if arguments.get("action").and_then(serde_json::Value::as_str) == Some("stop") =>
                         profile.prepare_installed_stop(arguments, fingerprint, aliases, mode == InstalledTransport::DashboardWorkStop),
                     InstalledRequest::Call {

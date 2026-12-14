@@ -1,6 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { cleanupTaskManagedProcesses } from '../processManager.js';
-import { resolveWorkspace } from '../config.js';
 import { clearSessionPolicy, resolvePolicy } from '../policyResolver.js';
 import { readTaskHistorySession, readTaskHistorySessionRecord } from '../taskHistoryStore.ts';
 import { recordTaskValidationAffinity } from '../knowledgeStore.js';
@@ -17,62 +16,7 @@ import { isTerminalTaskStatus } from '../taskState.js';
 import { finishGoalMonitor } from '../chatgptGoalMode.js';
 
 const WORK_FINISH_SOURCE = 'relai_work:finish';
-const WORK_COMPLETE_SOURCE = 'relai_work:complete';
 const VALIDATE_CHECKS_SOURCE = 'relai_validate:checks';
-
-async function completeTask(config, args = {}, handlerContext = {}) {
-  const requestedTaskId = normalizeTaskId(args.work_id);
-  if (!requestedTaskId) {
-    throw taskError('TASK_ID_REQUIRED', 'relai_work with action "finish" requires the work_id returned by relai_work with action "begin".');
-  }
-  const context = requireMatchingTaskContext(requestedTaskId);
-  const signal = handlerContext.signal || getCurrentTaskAbortSignal();
-  signal?.throwIfAborted?.();
-  const previous = readTaskHistorySession(config, requestedTaskId, {
-    reconcileInactive: true, persistReconciliation: false,
-    activeTaskIds: getToolActivity().tasks.map(task => String(task.id || task.taskId || '')).filter(Boolean)
-  });
-  const workspaceAlias = String(previous?.workspace || '').trim();
-  const workspace = workspaceAlias ? resolveWorkspace(config, workspaceAlias) : null;
-  if (previous?.completionKnown === true || previous?.status === 'completed') {
-    return finalizeDuplicateCompletion(config, workspace, context, previous, handlerContext);
-  }
-  if (previous?.status === 'cancelled' || previous?.status === 'failed') {
-    throw taskError(
-      'INVALID_TASK_STATE',
-      `Cannot complete a work session whose terminal status is '${previous.status}'. Start a new work session for additional work.`,
-      { retryable: false }
-    );
-  }
-
-  const summary = normalizeCompletionSummary(args.summary);
-  const explicitComplete = args.action === 'complete';
-  const completionSource = explicitComplete ? WORK_COMPLETE_SOURCE : WORK_FINISH_SOURCE;
-  assertFallbackCompletionAvailable(requestedTaskId, { config, excludeOperationId: handlerContext.fallbackOperationId });
-  if (!workspace) {
-    const goal = await refreshedCompletionGoal(config, null, requestedTaskId, signal);
-    if ((!explicitComplete && requiresLoopIteration(goal)) || requiresGoalEvidence(goal)) return monitoredCompletionResult(config, requestedTaskId, {
-      summary, validationStatus: 'not_required', validationAt: '', validationFingerprint: '',
-      changedFiles: [], completionSource
-    }, handlerContext, goal);
-    await assertCompletionGoalUnchanged(config, requestedTaskId, goal, signal);
-    return finalizeProjectlessTask(config, requestedTaskId, goal, summary, completionSource, explicitComplete);
-  }
-  const authority = readCompletionIntegrity(config, requestedTaskId, workspace.alias);
-  const validation = await factualValidationState(config, workspace, authority, { signal });
-  return finalizeValidatedTask(config, workspace, {
-    summary,
-    validationStatus: validation.status,
-    validationLevel: authority?.validationLevel || '',
-    validationAt: authority?.validationAt || '',
-    validationFingerprint: validation.fingerprint,
-    changedFiles: authority ? taskOwnedChangedFiles(config, requestedTaskId, workspace.alias) : previous?.changedFiles || [],
-    completionSource,
-    explicitComplete,
-    processContext: handlerContext,
-    signal
-  });
-}
 
 function finalizeProjectlessTask(config, taskId, goal, summary, completionSource, explicitComplete) {
   if (goal) finishGoalMonitor(config, taskId, goal.revision, { requireSuccess: explicitComplete });
@@ -159,6 +103,12 @@ async function finalizeValidatedTask(config, workspace, options = {}) {
       nextAction: 'Inspect processCleanup.leftovers and recover only the exact owned process IDs. If cleanup cannot be verified, preserve the evidence and cancel the work session instead of claiming completion.'
     };
   }
+  return finalizeDrainedTask(config, workspace, taskId, options, authority, goal, processCleanup, summary);
+}
+
+// Shared process-drained writer. Validate retains its existing atomic checks;
+// a manual close can enter only after its own authorized cleanup receipt.
+async function finalizeDrainedTask(config, workspace, taskId, options, authority, goal, processCleanup, summary) {
   await assertCompletionGoalUnchanged(config, taskId, goal, options.signal);
   const scratchCleanup = await cleanupTaskScratch(config, workspace, taskId, authority, options.signal);
   const changedFiles = Array.isArray(options.changedFiles)
@@ -271,10 +221,7 @@ async function finalizeValidationResult(config, workspace, validationResult, sum
   };
 }
 
-async function finalizeDuplicateCompletion(config, workspace, context, previous, handlerContext = {}) {
-  const processCleanup = workspace ? await cleanupTaskManagedProcesses(config, workspace.alias, context.taskId, {
-    ...handlerContext, taskId: context.taskId, workspace: workspace.alias
-  }) : null;
+function commitDuplicateCompletion(config, workspace, context, previous, processCleanup) {
   const summary = String(previous.summary || '').trim() || 'Task already completed.';
   // Completion may precede this idempotent finish (for example, a resolved
   // Goal Mode plan). A completion timestamp is not validation evidence.
@@ -534,4 +481,10 @@ function unique(values) {
   return [...new Set(values)];
 }
 
-export { completeTask,  finalizeValidationResult, normalizeCompletionSummary,   };
+export {
+  readTaskHistorySession, taskOwnedChangedFiles, finalizeValidationResult, normalizeCompletionSummary, requireMatchingTaskContext,
+  readCompletionIntegrity, factualValidationState, refreshedCompletionGoal, assertCompletionGoalUnchanged,
+  requiresLoopIteration, requiresGoalEvidence, monitoredCompletionResult,
+  finalizeProjectlessTask, finalizeValidatedTask, finalizeDrainedTask, commitDuplicateCompletion
+};
+export { completeTask } from '../mcp/installedWorkFinishOwnership.js';

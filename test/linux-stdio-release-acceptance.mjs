@@ -359,7 +359,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
     assert.equal(statusDispatches.length,4);
     await stopNormally(server);
     return {...(textSearch ? {textSearch}:{}),
-      goalStatus:goalProof.receipt,goalPause:goalProof.pauseReceipt,goalStop:goalProof.stopReceipt,goalResume:goalProof.resumeReceipt,goalUpdate:goalProof.updateReceipt,
+      goalStatus:goalProof.receipt,goalPause:goalProof.pauseReceipt,goalStop:goalProof.stopReceipt,goalResume:goalProof.resumeReceipt,goalUpdate:goalProof.updateReceipt,workFinish:goalProof.finishReceipt,workComplete:goalProof.completeReceipt,
       workHistory:{dispatches:historyDispatches,canonicalWithheld:true,persistedAfterRestart:true},
       workStatus:{dispatches:statusDispatches,canonicalWithheld:true,persistedAfterRestart:true},
       ...(processWriteProof ? {processWrite:processWriteProof.receipt,processStop:processWriteProof.stopReceipt} : {}),
@@ -549,6 +549,16 @@ try {
     receipt.stdioTextSearch = await checkInstalledStdioTextSearch({install,root,helperSha,stage2Artifact:searchArtifact,statusSelected});
   }
   receipt.canonicalProfilePrerequisite = await checkInstalledLiveProfile(packageRoot,stage2Artifact,snapshotArtifact,searchArtifact,statusSelected);
+  for (const {workFinish:finish,workComplete:complete} of [receipt,receipt.canonicalProfilePrerequisite]) {
+    assert.equal(finish.iterationOnly,true);
+    assert.deepEqual([complete.loopClosed,complete.duplicate,complete.evidenceRequired],[true,true,true]);
+    for (const [proof,binding,count] of [[finish,'relai_work:finish',2],[complete,'relai_work:complete',3]]) {
+      assert.equal(proof.serviceSha256,canonicalSha);
+      assert.equal(proof.releaseArtifactSha256,archiveSha);
+      assert.deepEqual([proof.canonicalProcess,proof.canonicalWithheld,proof.withheldUnchanged],[true,true,true]);
+      assert.deepEqual(proof.dispatches.map(row => row.routedBinding),Array(count).fill(binding));
+    }
+  }
   const pauses = [receipt.goalPause,receipt.canonicalProfilePrerequisite.goalPause];
   const stops = [receipt.goalStop,receipt.canonicalProfilePrerequisite.goalStop];
   const resumes = [receipt.goalResume,receipt.canonicalProfilePrerequisite.goalResume];
@@ -709,6 +719,7 @@ try {
     }
     assert.equal(receipt.checks.nestedEdit,true);
     assert.equal(receipt.checks.closedWithoutRerun,true);
+    assert.deepEqual(receipt.checks.finishDispatches.map(row => row.routedBinding),['relai_work:finish']);
     for (const proof of [receipt.checks,receipt.canonicalProfilePrerequisite.checks]) {
       assert.equal(proof.dispatches.length,proof === receipt.checks ? 3 : 2);
       assert.equal(proof.canonicalUnavailable,true);

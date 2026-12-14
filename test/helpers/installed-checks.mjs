@@ -570,7 +570,13 @@ export async function installedChecks({rpc,repo,otherLaunches,peer}) {
   const done = await call('relai_work',{work_id,action:'finish',summary:'Embedded validation passed.'});
   assert.equal(done?.isError,false,done?.structuredContent?.error);
   assert.equal(done.structuredContent.validationStatus,'passed');
-  assert.deepEqual([peer.launches.length,peer.stage2Frames.length],settled);
+  // Finish now has its own canonical owner. Re-running Checks would emit
+  // another child/frame and fail this exact one-Finish assertion.
+  receipt.finishDispatches = await waitForInstalledStage2Dispatch(peer.stage2Frames,settled[1],{
+    transport:'stdio',routedBinding:'relai_work:finish',label:'Finish after embedded checks',correlations:peer.stage2Correlations
+  });
+  assert.deepEqual(peer.launches.slice(settled[0]),['canonical']);
+  assert.deepEqual([peer.launches.length,peer.stage2Frames.length],[settled[0]+1,settled[1]+1]);
   for (const command of otherLaunches.slice(before)) {
     assert(['git','/bin/git','/usr/bin/git'].includes(command),'only Git observations may accompany native Checks');
   }
