@@ -18,7 +18,7 @@ const { hasInstalledGoalUpdate, invokeInstalledGoalUpdate, hasInstalledGoalResum
   invokeInstalledRustAction, invokeInstalledWorkHistory, invokeInstalledWorkResult, invokeInstalledWorkStatus, invokeInstalledWorkPlan, invokeInstalledWorkContext, invokeInstalledWorkStop, invokeInstalledWorkFinish, invokeInstalledWorkCancel } = await import('../src/mcp/installedRustActions.ts');
 const { create: createTar } = await import('tar');
 const { compilePackagedRuntimeTypeScript } = await import('../scripts/packaged-runtime-ts.mjs');
-const { stagePackagedInspectImpactOwnership, stagePackagedDraftPrOwnership, stagePackagedBrowserStatusOwnership, stagePackagedComputerStatusOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectReferencesOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectImplementationOwnership, stagePackagedInspectArchitectureOwnership, stagePackagedInspectRelatedOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectTraceOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessStopOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
+const { stagePackagedInspectImpactOwnership, stagePackagedDraftPrOwnership, stagePackagedBrowserStatusOwnership, stagePackagedComputerStatusOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectReferencesOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectImplementationOwnership, stagePackagedInspectArchitectureOwnership, stagePackagedInspectAuditOwnership, stagePackagedInspectRelatedOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectTraceOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessStopOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
   stagePackagedGoalUpdateOwnership, stagePackagedGoalResumeOwnership, stagePackagedGoalStopOwnership, stagePackagedGoalPauseOwnership, stagePackagedGoalStatusOwnership, stagePackagedHistoryOwnership, stagePackagedResultOwnership, stagePackagedWorkStatusOwnership, stagePackagedWorkPlanOwnership, stagePackagedWorkContextOwnership, stagePackagedWorkStopOwnership, stagePackagedWorkFinishOwnership, stagePackagedWorkCancelOwnership, stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -2511,6 +2511,29 @@ try {
     "assert.deepEqual(Object.keys(reg),['inspectArchitecture']);"+
     "await assert.rejects(reg.inspectArchitecture({alias:'app'}, {}, {action:'architecture'}, {},()=>assert.fail('observed')), "+
     "{code:'NATIVE_INSPECT_READINESS_UNAVAILABLE',retryable:false});");
+  const auditFile = 'src/repository/intelligence/publicAudit.js';
+  const oldAudit = fs.readFileSync(path.join(stage,auditFile));
+  assert.match(oldAudit.toString(),/multi-source-audit-fast/);
+  assert.match(oldAudit.toString(),/privateDiagnosticReadiness/);
+  assert.throws(() => stagePackagedInspectAuditOwnership({stagingRoot:stage,
+    nativeAction:{...receipts.nativeAction,sha256:'0'.repeat(64)}}),/canonical/);
+  assert.deepEqual(fs.readFileSync(path.join(stage,auditFile)),oldAudit);
+  const installedInspectAuditOwnership = stagePackagedInspectAuditOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
+  const withAudit = {...withArchitecture,installedInspectAuditOwnership};
+  const registeredAudit = fs.readFileSync(path.join(stage,auditFile));
+  assert.equal(registeredAudit.toString(),"export { inspectAudit } from '../../mcp/installedInspectAudit.js';\n");
+  archivedFiles.push(auditFile);
+  verifyPackedReadSidecar(archive('inspect-audit'),withAudit);
+  fs.writeFileSync(path.join(stage,auditFile),oldAudit);
+  assert.throws(() => verifyPackedReadSidecar(archive('inspect-audit-restored'),withAudit),/Inspect audit|oversized/);
+  fs.writeFileSync(path.join(stage,auditFile),registeredAudit);
+  probe("import assert from 'node:assert/strict';"+
+    "const reg = await import('./src/repository/intelligence/publicAudit.js');"+
+    "const owner = await import('./src/mcp/installedInspectAudit.js');"+
+    "assert.equal(reg.inspectAudit,owner.inspectAudit);"+
+    "assert.deepEqual(Object.keys(reg),['inspectAudit']);"+
+    "await assert.rejects(reg.inspectAudit({alias:'app'}, {}, {action:'audit'}, {},()=>assert.fail('observed')), "+
+    "{code:'NATIVE_INSPECT_READINESS_UNAVAILABLE',retryable:false});");
   const draftFile = 'src/repo/publicDraftPr.js';
   const oldDraft = fs.readFileSync(path.join(stage,draftFile));
   assert.match(oldDraft.toString(),/buildPrBodyFromFiles/);
@@ -2518,7 +2541,7 @@ try {
     nativeAction:{...receipts.nativeAction,sha256:'0'.repeat(64)}}),/canonical/);
   assert.deepEqual(fs.readFileSync(path.join(stage,draftFile)),oldDraft);
   const installedDraftPrOwnership = stagePackagedDraftPrOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
-  const withDraft = {...withArchitecture,installedDraftPrOwnership};
+  const withDraft = {...withAudit,installedDraftPrOwnership};
   const registeredDraft = fs.readFileSync(path.join(stage,draftFile));
   assert.equal(registeredDraft.toString(),"export { draftPr } from '../mcp/installedDraftPr.js';\n");
   archivedFiles.push(draftFile);

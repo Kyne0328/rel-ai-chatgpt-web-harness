@@ -200,6 +200,14 @@ function createRepositoryIntelligenceService() {
     // action. It has neither a public principal nor an installed action turn.
     validationImpact: (workspace,config,paths,options) =>
       nativeCodeInspect(workspace,config,{action:'impact',paths,maxResults:200,maxDepth:3,validationLookup:true},options),
+    auditFacts: async (workspace, config, query, options) => {
+      // Keep action=audit through the existing cache hit, stale refresh and
+      // generation-retry decisions. Never re-query Diagnostics separately.
+      const pages = await nativeCodeInspect(workspace, config, {
+        ...query, action:'audit', auditLookup:true
+      }, options);
+      return Array.isArray(pages) ? pages : [{source:1,result:pages}];
+    },
     architectureFacts: async (workspace, config, query, options) => {
       const pages = await nativeCodeInspect(workspace, config, {
         ...query, action:'architecture', architectureLookup:true
@@ -338,6 +346,7 @@ async function mapWithConcurrency(items, limit, mapper) {
 
 async function multiSourceCodeInspect(singleIndexedQuery, workspace, config, args, options, sources) {
   const action = String(args.action || '').toLowerCase();
+  const rawGraph = (action === 'architecture' && args.architectureLookup) || (action === 'audit' && args.auditLookup);
   const selected = selectSourcesForInspect(workspace, sources, args);
   const results = [];
   let missingSeedError = null;
@@ -349,7 +358,7 @@ async function multiSourceCodeInspect(singleIndexedQuery, workspace, config, arg
       // Related needs unqualified paths for the existing worker's snippet
       // lookup. Qualify only its display labels, never its storage keys.
       results.push({ source, result: (action === 'related' && args.relatedLookup)
-        || (action === 'architecture' && args.architectureLookup) ? result
+        || rawGraph ? result
         : qualifyInspectResult(result, source, action === 'audit' ? 'architecture' : action) });
     } catch (error) {
       if ((action !== 'impact' && action !== 'trace') || !scopedArgs.symbol || error?.code !== 'IMPACT_SEED_NOT_FOUND') throw error;
@@ -362,20 +371,14 @@ async function multiSourceCodeInspect(singleIndexedQuery, workspace, config, arg
     error.code = 'SOURCE_PATH_NOT_FOUND';
     throw error;
   }
-  if (action === 'architecture' && args.architectureLookup) {
+  if (rawGraph) {
     return results.map(({source,result}) => ({source:source.number,result}));
   }
   if (action === 'architecture') return mergeArchitecture(workspace, results);
   if (action === 'audit') {
-    const merged = mergeArchitecture(workspace, results);
-    const readiness = results.find(item => item.result.readiness)?.result.readiness || null;
-    return {
-      ...merged,
-      action: 'audit',
-      architecture: { ...merged.architecture, strategy: 'multi-source-audit-fast' },
-      ...(readiness ? { readiness } : {}),
-      next: 'Audit fast path: review modules/entryPoints/hotspots/cycles, then read recommended entry points and run relai_validate checks.'
-    };
+    const {mergeAudit} = await import('./publicAudit.js');
+    if (!mergeAudit) throw new Error('Public Audit requires the installed owner.');
+    return mergeAudit(mergeArchitecture(workspace,results),results);
   }
   if (action === 'related' && args.relatedLookup) return results.map(item => item.result);
   if (action === 'symbol' && args.symbolLookup) return results.map(item => item.result);

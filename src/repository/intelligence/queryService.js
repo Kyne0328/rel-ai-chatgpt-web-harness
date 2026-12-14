@@ -5,7 +5,7 @@ import { commandDiscoveryWarnings, discoverCommands } from '../../commandDiscove
 import { resolveSafePath } from '../../safety.js';
 import { detectVerifyChecks } from '../../bridge/checkDetection.js';
 import { clampNumber } from '../../bridge/limits.js';
-import { analyzeArchitecture, observeArchitecture } from './architecture.js';
+import { observeArchitecture } from './architecture.js';
 import { analyzeCrossWorkspace } from './crossWorkspace.js';
 import { openIndexDatabase, repositoryIndexPath } from './database.js';
 import { reciprocalRankFusion } from './fusion.js';
@@ -47,25 +47,16 @@ async function executeCodeInspectQuery(workspace, config, args = {}, index = {},
       return {...base,graph:observeArchitecture(db,{workspaceRoot:workspace.path}),crossWorkspace};
     }
     if (action === 'audit') {
-      const architecture = analyzeArchitecture(db, { maxResults, workspaceRoot: workspace.path });
+      // Only raw facts from the same read transaction cross to the host.
+      const stock = args.auditLookup ? null : (await import('./publicAudit.js')).projectAudit;
+      if (!args.auditLookup && !stock) throw new Error('Public Audit requires the installed owner.');
       const crossWorkspace = analyzeCrossWorkspace(workspace, config, db, {
         maxRelationships: Math.min(100, maxResults),
         repositoryStatuses: options.repositoryStatuses
       });
-      const readiness = privateDiagnosticReadiness(diagnosticReadinessFacts(workspace, db));
-      return {
-        ...base,
-        ...architecture,
-        architecture: {
-          ...architecture.architecture,
-          crossWorkspace,
-          strategy: 'audit-fast',
-          stale: Boolean(index?.stale),
-          backgroundRefresh: Boolean(index?.backgroundRefresh)
-        },
-        readiness,
-        next: 'Audit fast path: review modules/entryPoints/hotspots/cycles, then read recommended entry points and run relai_validate checks.'
-      };
+      const readiness = diagnosticReadinessFacts(workspace, db);
+      if (stock) return stock(base,db,{maxResults,workspaceRoot:workspace.path},crossWorkspace,readiness);
+      return {...base,graph:observeArchitecture(db,{workspaceRoot:workspace.path}),crossWorkspace,readiness};
     }
     if (action === 'diagnostics') {
       const facts = diagnosticReadinessFacts(workspace, db);

@@ -73,6 +73,8 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
       'Inspect related must be native in the Linux x64 archive');
     if (installedReadOwner === 'rust') requireFact(packed.installedInspectArchitectureOwnership?.selected === true,
       'Inspect architecture must be native in the Linux x64 archive');
+    if (installedReadOwner === 'rust') requireFact(packed.installedInspectAuditOwnership?.selected === true,
+      'Inspect audit must be native in the Linux x64 archive');
     if (installedReadOwner === 'rust') requireFact(packed.installedInspectReadinessOwnership?.selected === true,
       'Inspect diagnostics readiness must be native in the Linux x64 archive');
     if (installedReadOwner === 'rust') requireFact(packed.installedHttpProbeOwnership?.selected === true,

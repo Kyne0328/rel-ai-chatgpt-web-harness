@@ -708,6 +708,8 @@ def inspect_readiness_release_modules():
             b"export { inspectRelated } from '../../mcp/installedInspectRelated.js';\n",
         "src/repository/intelligence/publicArchitecture.js":
             b"export { inspectArchitecture } from '../../mcp/installedInspectArchitecture.js';\n",
+        "src/repository/intelligence/publicAudit.js":
+            b"export { inspectAudit } from '../../mcp/installedInspectAudit.js';\n",
         "src/repository/intelligence/publicReadiness.js":
             b"export { inspectReadiness } from '../../mcp/installedInspectReadiness.js';\n",
     }

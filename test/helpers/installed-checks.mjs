@@ -60,7 +60,7 @@ const checksArgs = {action:'checks',check,fullOutput:true,timeoutMs:11000};
 // Bind the original dispatch before requesting any separate retained result.
 async function witnessed(peer,transport,invoke,params,receipt,alias = workspace) {
   const inspect = params.name === 'relai_inspect';
-  if (inspect) assert(['diagnostics','symbol','trace','hover','references','definition','implementation','impact','related','architecture'].includes(params.arguments.action));
+  if (inspect) assert(['diagnostics','symbol','trace','hover','references','definition','implementation','impact','related','architecture','audit'].includes(params.arguments.action));
   const label = inspect ? 'Inspect ' + params.arguments.action : 'Checks';
   const {stage2Frames,stage2Correlations:correlations} = peer;
   const owners = before => peer.launches.slice(before).filter(owner => owner !== 'git-observation');
@@ -439,7 +439,38 @@ export async function installedInspectActions(options) {
     for (const key of ['graph','ordinal','slot','source','labels','rootIdentity','principal'])
       assert(!Object.hasOwn(layout,key) && !Object.hasOwn(entry,key) && !Object.hasOwn(hot,key));
     inspectArchitecture.boundedGraph = true;
-    return {inspectReadiness,inspectSymbol,inspectTrace,inspectHover,inspectReferences,inspectDefinition,inspectImplementation,inspectImpact,inspectRelated,inspectArchitecture,verifyLoss:async () => {
+    const inspectAudit = {dispatches:[],resultDispatches:[],workAfterRestart:Boolean(work_id)};
+    const auditScope = {...architectureScope,action:'audit'};
+    const makefile = path.join(project,'Makefile'), targets = 'Doctor:\nbuild:\nlint:\n';
+    fs.writeFileSync(makefile,targets,{flag:'wx',mode:0o600});
+    try {
+      const audit = refresh => witnessed(peer,transport,invoke,
+        {name:'relai_inspect',arguments:{...auditScope,refresh}},inspectAudit,alias);
+      const current = await audit(true), cached = await audit(false);
+      for (const row of [current,cached]) {
+        assert.deepEqual([row.ok,row.workspace,row.action,row.architecture?.strategy],
+          [true,alias,'audit','audit-fast']);
+        assert(row.index?.generation > 0 && row.summary.analyzedFiles > 0);
+        assert.equal(row.summary.analyzedFiles,row.architecture.analyzedFileCount);
+        assert.equal(row.architecture.stale,Boolean(row.index.stale));
+        assert.equal(row.architecture.backgroundRefresh,Boolean(row.index.backgroundRefresh));
+        assert.equal(row.readiness?.diagnosticsExecuted,false);
+        assert.deepEqual(row.readiness.diagnosticCommands,
+          [{key:'make:Doctor',command:'make Doctor'},{key:'make:lint',command:'make lint'}]);
+        assert(row.entryPoints.some(entry => entry.path === name));
+        assert.equal(row.intelligence.primary,'relai-native');
+        assert.match(row.next,/^Audit fast path:/);
+        for (const key of ['graph','ordinal','slot','auditSource','principal','languageServers','facts','commands'])
+          assert(!Object.hasOwn(row,key) && !Object.hasOwn(row.readiness,key));
+        assert(!JSON.stringify(row).includes(project));
+      }
+      assert.equal(cached.index.cacheHit,true);
+      assert.equal(cached.index.generation,current.index.generation);
+      assert.equal(fs.readFileSync(makefile,'utf8'),targets);
+      assert.equal(fs.readFileSync(file,'utf8'),source);
+      inspectAudit.cachedGenerationAndReadiness = true;
+    } finally { fs.unlinkSync(makefile); }
+    return {inspectReadiness,inspectSymbol,inspectTrace,inspectHover,inspectReferences,inspectDefinition,inspectImplementation,inspectImpact,inspectRelated,inspectArchitecture,inspectAudit,verifyLoss:async () => {
       await readinessLoss();
       const before = [peer.launches.length,peer.stage2Frames.length];
       const reply = await invoke({name:'relai_inspect',arguments:{...args,refresh:true}});
@@ -522,6 +553,14 @@ export async function installedInspectActions(options) {
       assert(!JSON.stringify(noArchitecture).includes(name));
       assert.deepEqual([peer.launches.length,peer.stage2Frames.length],before);
       inspectArchitecture.canonicalUnavailable = true;
+      const noAudit = await invoke({name:'relai_inspect',arguments:{...auditScope,maxResults:7}});
+      assert.equal(noAudit?.isError,true);
+      assert.equal(noAudit.structuredContent?.errorCode,'NATIVE_ACTION_UNAVAILABLE');
+      for (const key of ['modules','index','architecture','entryPoints','summary','hotspots','readiness','intelligence'])
+        assert(!Object.hasOwn(noAudit.structuredContent,key));
+      assert(!JSON.stringify(noAudit).includes(name) && !JSON.stringify(noAudit).includes('make:Doctor'));
+      assert.deepEqual([peer.launches.length,peer.stage2Frames.length],before);
+      inspectAudit.canonicalUnavailable = true;
     }};
   } finally { fs.unlinkSync(file); }
 }

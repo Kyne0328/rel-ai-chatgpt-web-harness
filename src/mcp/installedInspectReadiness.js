@@ -18,7 +18,7 @@ function codeUnits(value) {
 export async function inspectScope(workspace,config,args,context) {
   const indexedSymbol = args.action === 'symbol' || args.action === 'trace';
   const locationQuery = args.action === 'hover' || args.action === 'references' || args.action === 'definition' || args.action === 'implementation';
-  const structural = indexedSymbol || locationQuery || args.action === 'impact' || args.action === 'related' || args.action === 'architecture';
+  const structural = indexedSymbol || locationQuery || args.action === 'impact' || args.action === 'related' || args.action === 'architecture' || args.action === 'audit';
   const role = installedActionTransport(context.principal);
   const alias = workspace.alias, work = String(context.taskId || '').trim() || null;
   requireTurn(role && !context.isolatedExecution
@@ -61,18 +61,23 @@ export async function inspectReadiness(workspace,config,args,context,observe) {
     && typeof observe === 'function');
   const {request,verify,alias} = await inspectScope(workspace,config,args,context);
 
+  const {invokeInstalledInspect} = await import('./installedRustActions.ts');
+  return invokeInstalledInspect(config,request,context,readinessTurn({alias,verify,observe}));
+}
+
+export function readinessTurn({alias,verify,observe,start=0,audit=false}) {
   // Display slots may contain unpaired JS surrogates, or labels larger than
   // the entire private frame. Only matching input crosses the pipe, in UTF-16
   // windows. Rust selects each completed row once, in discovery order.
-  let pending, source, error, label;
-  let next = 0, sent = 0, answered = 0, offset = 0, sealed = false;
+  let pending, source, facts, error, label;
+  let next = start, sent = 0, answered = 0, offset = 0, sealed = false;
   const selected = [];
   const cancel = new AbortController();
   async function exchange({ordinal,selected:mask},signal) {
     requireTurn(ordinal === next++ && !sealed && !error && Array.isArray(mask)
       && mask.length === sent - answered && mask.every(flag => typeof flag === 'boolean'));
     signal.throwIfAborted();
-    if (!ordinal) {
+    if (ordinal === start) {
       verify();
       try {
         source = await observe(AbortSignal.any([signal,cancel.signal]));
@@ -82,13 +87,14 @@ export async function inspectReadiness(workspace,config,args,context,observe) {
         return {kind:'failed'};
       }
       verify();
-      requireTurn(source?.ok === true && source.workspace === alias && source.action === 'diagnostics');
-      const {languages,commands,discoveryWarnings,validationCommands:levels} = source.facts;
+      requireTurn(source?.ok === true && source.workspace === alias && source.action === (audit ? 'audit' : 'diagnostics'));
+      facts = audit ? source.readiness : source.facts;
+      const {languages,commands,discoveryWarnings,validationCommands:levels} = facts;
       return {kind:'facts',generation:source.index.generation,languages,commandCount:commands.length,
         warningCount:discoveryWarnings.length,checkCounts:[levels.quick.length,levels.standard.length,levels.release.length],
-        serverCount:source.languageServers.length};
+        serverCount:audit ? 0 : source.languageServers.length};
     }
-    const {commands} = source.facts;
+    const {commands} = facts;
     for (const accepted of mask) {
       const [key,command] = commands[answered++];
       if (accepted) selected.push({key,command});
@@ -133,25 +139,25 @@ export async function inspectReadiness(workspace,config,args,context,observe) {
         requireTurn(body.ok === false && body.failed === true);
         throw error;
       }
-      requireTurn(sealed && answered === source.facts.commands.length
+      requireTurn(sealed && answered === facts.commands.length
         && body.ok === true && body.action === 'diagnostics' && body.index === source.index.generation
         && body.diagnosticCommands === selected.length && body.diagnosticsExecuted === false
-        && typeof body.next === 'string' && body.languageServers === source.languageServers.length
+        && typeof body.next === 'string' && body.languageServers === (audit ? 0 : source.languageServers.length)
         && body.intelligence?.mode === 'native' && body.intelligence?.primary === 'relai-native'
         && body.intelligence?.authority === 'repository-structural' && body.intelligence?.fallbackUsed === false);
-      const {languages,discoveryWarnings,validationCommands:levels} = source.facts;
+      const {languages,discoveryWarnings,validationCommands:levels} = facts;
       requireTurn(JSON.stringify(Object.entries(body.languages)) === JSON.stringify(languages)
         && body.discoveryWarnings === (discoveryWarnings.length || undefined)
         && body.validationCommands?.quick === levels.quick.length
         && body.validationCommands.standard === levels.standard.length
         && body.validationCommands.release === levels.release.length);
-      return {ok:body.ok,workspace:body.workspace,action:body.action,index:source.index,
-        languages:body.languages,diagnosticCommands:selected,
-        ...(body.discoveryWarnings ? {discoveryWarnings} : {}), validationCommands:levels,
-        diagnosticsExecuted:body.diagnosticsExecuted,next:body.next,
+      const readiness = {languages:body.languages,diagnosticCommands:selected,
+        ...(body.discoveryWarnings ? {discoveryWarnings} : {}),validationCommands:levels,
+        diagnosticsExecuted:body.diagnosticsExecuted,next:body.next};
+      if (audit) return readiness;
+      return {ok:body.ok,workspace:body.workspace,action:body.action,index:source.index,...readiness,
         languageServers:source.languageServers,intelligence:body.intelligence};
     }
   };
-  const {invokeInstalledInspect} = await import('./installedRustActions.ts');
-  return invokeInstalledInspect(config,request,context,host);
+  return host;
 }

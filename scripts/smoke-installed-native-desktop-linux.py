@@ -267,7 +267,7 @@ def withheld_deb_owner(node_pid, owner):
 
 
 def require_withheld_reply(reply, kind):
-    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "tidy-plan", "process-list", "process-read", "process-write", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "browser-status", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "inspect-architecture", "work-stop", "work-finish", "work-complete", "work-cancel"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "tidy-plan", "process-list", "process-read", "process-write", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "browser-status", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "inspect-architecture", "inspect-audit", "work-stop", "work-finish", "work-complete", "work-cancel"), "Unknown withheld proof shape.")
     if kind == "resource":
         require("result" not in reply and reply.get("error", {}).get("message") == NATIVE_UNAVAILABLE,
                 "Withheld artifact redemption did not fail at the canonical owner.")
@@ -320,6 +320,11 @@ def require_withheld_reply(reply, kind):
         require(not any(key in value for key in ("modules", "index", "architecture", "entryPoints", "summary", "hotspots", "intelligence"))
                 and "installed-symbol.js" not in json.dumps(reply) and "bounded-file-graph" not in json.dumps(reply),
                 "Withheld Architecture returned an indexed graph or summary.")
+    if kind == "inspect-audit":
+        require(not any(key in value for key in ("modules", "index", "architecture", "entryPoints", "summary",
+                                                  "hotspots", "intelligence", "readiness", "diagnosticCommands"))
+                and not any(term in json.dumps(reply) for term in ("installed-symbol.js", "audit-fast", "make:Doctor")),
+                "Withheld Audit returned a graph or diagnostic readiness.")
     if kind == "inspect-references":
         require(not any(key in value for key in ("items", "intelligence", "definitions", "symbol", "index",
                                                   "matchCount", "referenceCount", "callCount", "providerStatus"))
@@ -544,8 +549,8 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_VALIDATE_HTTP_DISPATCH=": ("relai_validate:http", 2),
     b"RELAI_DEB_CHECKS_DISPATCH=": ("relai_validate:checks", 2),
     b"RELAI_DEB_DIAGNOSTICS_DISPATCH=": ("relai_validate:diagnostics", 2),
-    b"RELAI_DEB_RESULT_DISPATCH=": ("relai_work:result", 13),
-    b"RELAI_DEB_STATUS_DISPATCH=": ("relai_work:status", 25),
+    b"RELAI_DEB_RESULT_DISPATCH=": ("relai_work:result", 14),
+    b"RELAI_DEB_STATUS_DISPATCH=": ("relai_work:status", 26),
     b"RELAI_DEB_GOAL_STATUS_DISPATCH=": ("relai_work:goal_status", 2),
     b"RELAI_DEB_GOAL_PAUSE_DISPATCH=": ("relai_work:goal_pause", 2),
     b"RELAI_DEB_GOAL_STOP_DISPATCH=": ("relai_work:goal_stop", 4),
@@ -563,6 +568,7 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_INSPECT_TRACE_DISPATCH=": ("relai_inspect:trace", 1),
     b"RELAI_DEB_INSPECT_IMPACT_DISPATCH=": ("relai_inspect:impact", 1),
     b"RELAI_DEB_INSPECT_RELATED_DISPATCH=": ("relai_inspect:related", 1),
+    b"RELAI_DEB_INSPECT_AUDIT_DISPATCH=": ("relai_inspect:audit", 1),
     b"RELAI_DEB_INSPECT_ARCHITECTURE_DISPATCH=": ("relai_inspect:architecture", 1),
     b"RELAI_DEB_INSPECT_HOVER_DISPATCH=": ("relai_inspect:hover", 1),
     b"RELAI_DEB_WORK_STOP_DISPATCH=": ("relai_work:stop", 2),
@@ -574,7 +580,7 @@ TRACE_BINDINGS = {
 }
 # Register every additional successful request at its fixed position. A
 # missing action, extra dispatch or reused process must fail the entire proof.
-STATUS_OBSERVATIONS = (17, 31, 33, 43, 65, 83, 92, 100, 103, 122, 140, 141, 142, 152, 181, 221, 261, 271, 275, 291, 311, 371, 381, 391, 421)
+STATUS_OBSERVATIONS = (17, 31, 33, 43, 65, 83, 92, 100, 103, 122, 140, 141, 142, 152, 181, 221, 261, 271, 275, 291, 311, 371, 381, 391, 411, 421)
 ADDITIONAL_ACTION_PROBES = {
     **dict.fromkeys(STATUS_OBSERVATIONS, "relai_work:status"),
     26: "relai_exec:default",
@@ -665,6 +671,8 @@ ADDITIONAL_ACTION_PROBES = {
     382: "relai_work:result",
     390: "relai_inspect:related",
     392: "relai_work:result",
+    410: "relai_inspect:audit",
+    412: "relai_work:result",
     420: "relai_inspect:architecture",
     422: "relai_work:result",
 }
@@ -725,7 +733,7 @@ def verify_read_dispatches(observations, frames, *, withheld):
                 or (number in (360, 361) and binding == "relai_process:stop")
                 or (number in (80, 81, 82) and binding == "relai_work:history")
                 or (number in (90, 91) and binding == "relai_validate:diagnostics")
-                or (number in (101, 102, 182, 222, 262, 272, 276, 292, 312, 372, 382, 392, 422) and binding == "relai_work:result")
+                or (number in (101, 102, 182, 222, 262, 272, 276, 292, 312, 372, 382, 392, 412, 422) and binding == "relai_work:result")
                 or (110 <= number < 120 and binding == "relai_work:goal_status")
                 or (number in (120, 121) and binding == "relai_validate:checks")
                 or (number in (150, 151) and binding == "relai_validate:http")
@@ -741,6 +749,7 @@ def verify_read_dispatches(observations, frames, *, withheld):
                 or (number == 310 and binding == "relai_inspect:implementation")
                 or (number == 370 and binding == "relai_inspect:trace")
                 or (number == 390 and binding == "relai_inspect:related")
+                or (number == 410 and binding == "relai_inspect:audit")
                 or (number == 420 and binding == "relai_inspect:architecture")
                 or (number == 260 and binding == "relai_inspect:hover")
                 or (number in (240, 241, 242, 243) and binding == "relai_work:goal_stop")
@@ -2026,7 +2035,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
         payload = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": {**params, "_meta": meta}}
         require(process_identity(node_pid) == identity, "The desktop-owned service changed before the request.")
         observed = {}
-        owner_fds = {} if request_id in (180, 220, 260, 270, 274, 290, 310, 370, 380, 390, 420) and canonical else None
+        owner_fds = {} if request_id in (180, 220, 260, 270, 274, 290, 310, 370, 380, 390, 410, 420) and canonical else None
         deadline = time.monotonic() + 5 if owner_fds is not None else None
         diagnostic_units = {} if validation_uses_check_unit(params) else None
         needs_ceiling = request_id in (51, 53)  # real single and batched non-Git regex effects
@@ -2210,6 +2219,9 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
     call(398, "tools/call", denied_related, admitted=False)
     architecture_args = {"action": "architecture", "refresh": True, "maxFiles": 100, "maxResults": 100}
     denied_architecture = tool("relai_inspect", {**architecture_args, "maxResults": 99})
+    audit_args = {**architecture_args, "action": "audit", "refresh": False}
+    denied_audit = tool("relai_inspect", {**audit_args, "maxResults": 98})
+    call(418, "tools/call", denied_audit, admitted=False)
     call(428, "tools/call", denied_architecture, admitted=False)
     # The withheld request must not reuse any previously completed signature.
     denied_inspect = tool("relai_inspect", {**inspect_args, "refresh": True})
@@ -2281,6 +2293,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
             call(299, "tools/call", denied_definition, refusal="inspect-definition")
             call(259, "tools/call", denied_stop, refusal="work-stop")
             call(319, "tools/call", denied_implementation, refusal="inspect-implementation")
+            call(419, "tools/call", denied_audit, refusal="inspect-audit")
             call(429, "tools/call", denied_architecture, refusal="inspect-architecture")
             call(329, "tools/call", denied_cancel, refusal="work-cancel")
             call(389, "tools/call", denied_impact, refusal="inspect-impact")
@@ -2720,6 +2733,26 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
     require(symbol_file.read_bytes() == symbol_source, "Related changed the source.")
     if WITHHELD_OBSERVER_ORIGIN is not None:
         print("RELAI_INSTALLED_DEB_INSPECT_RELATED_OWNER_LOSS=same-app authenticated denied restored", flush=True)
+    for body in inspect_bodies(410, audit_args):
+        report, readiness = body.get("architecture", {}), body.get("readiness", {})
+        idx = body.get("index", {})
+        require(body.get("ok") is True and body.get("action") == "audit" and body.get("workspace") == PROJECT_ALIAS
+                and idx.get("generation", 0) > 0 and idx.get("cacheHit") is True
+                and report.get("strategy") == "audit-fast"
+                and report.get("stale") is bool(idx.get("stale"))
+                and report.get("backgroundRefresh") is bool(idx.get("backgroundRefresh"))
+                and report.get("analyzedFileCount", 0) == body.get("summary", {}).get("analyzedFiles", 0) > 0
+                and any(item.get("path") == symbol_file.name for item in body.get("entryPoints", []))
+                and readiness.get("diagnosticsExecuted") is False and readiness.get("diagnosticCommands") == [
+                    {"key": "make:Doctor", "command": "make Doctor"}, {"key": "make:lint", "command": "make lint"}]
+                and body.get("intelligence", {}).get("primary") == "relai-native"
+                and not any(k in body or k in readiness for k in ("graph", "facts", "commands", "ordinal", "auditSource",
+                                                                  "principal", "languageServers")),
+                "Inspect Audit did not preserve the cached graph and non-executing diagnostic controls.")
+    require(makefile.read_bytes() == targets and symbol_file.read_bytes() == symbol_source,
+            "Inspect Audit changed its inputs.")
+    if WITHHELD_OBSERVER_ORIGIN is not None:
+        print("RELAI_INSTALLED_DEB_INSPECT_AUDIT_OWNER_LOSS=same-app authenticated denied restored", flush=True)
     for body in inspect_bodies(420, architecture_args):
         layout, summary = body.get("architecture", {}), body.get("summary", {})
         entry = next((row for row in body.get("entryPoints", []) if row.get("path") == symbol_file.name), {})

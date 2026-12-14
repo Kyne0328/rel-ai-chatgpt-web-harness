@@ -88,6 +88,43 @@ try {
     action: 'architecture', work_id: 'architecture-output-contract'
   }, { ...composed, work_id: 'architecture-output-contract' }),
   'the composed architecture response must satisfy the public tool output schema');
+
+  const auditScope = {maxResults:10,action:'audit'};
+  const audit = (refresh,ws=workspace) => repositoryIntelligence.codeInspect(ws,config,
+    {...auditScope,refresh},{watch:false});
+  const fresh = await audit(true);
+  const cached = await audit(false);
+  assert.equal(cached.architecture.strategy,'audit-fast');
+  assert.equal(cached.index.cacheHit,true);
+  assert.equal(cached.index.generation,fresh.index.generation);
+  assert.equal(cached.readiness.diagnosticsExecuted,false);
+  assert(!Object.hasOwn(cached.readiness,'languageServers'));
+  assert.deepEqual(cached.summary,fresh.summary);
+  fs.appendFileSync(path.join(workspaceRoot,'src','core.js'),'\nexport const changed = true;\n');
+  repositoryIntelligence.noteMutation(workspace,config,['src/core.js']);
+  const dirty = await audit(false);
+  assert.deepEqual([dirty.index.generation,dirty.architecture.stale,dirty.architecture.backgroundRefresh],
+    [fresh.index.generation,true,true]);
+  const updated = await audit(true);
+  assert(updated.index.generation > dirty.index.generation);
+  assert.equal(updated.architecture.stale,false);
+  const other = path.join(root,'other');
+  fs.mkdirSync(other,{mode:0o700});
+  fs.writeFileSync(path.join(other,'index.js'),'export const second = 1;\n');
+  fs.writeFileSync(path.join(other,'Makefile'),'Doctor:\n');
+  const multiple = await audit(true,{...workspace,sourcePaths:[workspaceRoot,other]});
+  assert.equal(multiple.architecture.strategy,'multi-source-audit-fast');
+  assert.deepEqual(multiple.architecture.sources.map(row => row.strategy),['audit-fast','audit-fast']);
+  assert(!Object.hasOwn(multiple.architecture,'stale'));
+  assert(!multiple.readiness.diagnosticCommands.some(row => row.key === 'make:Doctor'));
+  await validateToolOutput({},'relai_inspect',auditScope,multiple);
+  const observed = await repositoryIntelligence.auditFacts(workspace,config,{maxResults:10,refresh:false},{watch:false});
+  assert.equal(observed.length,1);
+  assert.equal(observed[0].result.index.cacheHit,true);
+  assert(observed[0].result.graph.files.length && Array.isArray(observed[0].result.readiness.commands));
+  for (const key of ['summary','entryPoints','architecture','next','intelligence']) {
+    assert(!Object.hasOwn(observed[0].result,key));
+  }
 } finally {
   await repositoryIntelligence.shutdown();
   fs.rmSync(root, { recursive: true, force: true });

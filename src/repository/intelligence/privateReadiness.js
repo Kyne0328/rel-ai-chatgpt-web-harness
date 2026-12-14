@@ -1,4 +1,4 @@
-// Still used by private path/LSP diagnostics and the distinct Audit action.
+// Only private path/LSP diagnostics and the unselected stock Audit renderer use this helper.
 export function privateDiagnosticReadiness({languages,commands,discoveryWarnings,validationCommands}) {
   const diagnosticCommands = commands
     .filter(([key, command]) => /(?:typecheck|lint|check|analy|vet|clippy|doctor)/i.test(`${key} ${command}`))

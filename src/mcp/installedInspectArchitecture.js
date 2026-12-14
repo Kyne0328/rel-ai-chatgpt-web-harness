@@ -73,12 +73,13 @@ function shape(value,fields) {
     && names.every(name => Object.hasOwn(value,name)));
 }
 
-function render(body,pages) {
+function render(body,pages,audit) {
   shape(body,'ok workspace action index architecture relationshipTypes modules entryPoints hotspots layers cycles communities summary truncated next intelligence');
   shape(body.intelligence,'mode primary supporting authority fallbackUsed');
   shape(body.summary,'files analyzedFiles edges modules cycles communities entryPoints hotspots');
   const metrics = 'strategy totalFileCount analyzedFileCount analyzedEdgeCount maxNodes maxEdges truncated';
-  shape(body.architecture,pages.length > 1 ? metrics + ' sources' : metrics);
+  const sourceMetrics = audit ? metrics + ' stale backgroundRefresh' : metrics;
+  shape(body.architecture,pages.length > 1 ? metrics + ' sources' : sourceMetrics);
   requireTurn(body.intelligence.mode === 'native' && body.intelligence.authority === 'repository-structural'
     && Array.isArray(body.intelligence.supporting) && body.intelligence.supporting.length === 0
     && Object.values(body.summary).every(value => Number.isSafeInteger(value) && value >= 0)
@@ -97,7 +98,7 @@ function render(body,pages) {
     requireTurn(Array.isArray(sources) && sources.length === pages.length);
     architecture.sources = sources.map((record,i) => {
       const {entry} = pages[i];
-      shape(record,metrics + ' source');
+      shape(record,sourceMetrics + ' source');
       requireTurn(record.source === entry.number);
       return {...record,root:entry.root};
     });
@@ -124,7 +125,7 @@ function render(body,pages) {
       languages:row.languages.map(i => itemAt(page.languages,i)),files:row.files.map(i => itemAt(page.display,i))}))};
 }
 
-function architectureTurn({workspace,args,request,alias,verify,observe}) {
+export function architectureTurn({workspace,args,request,alias,verify,observe}) {
   const count = request.secondaryIdentities.length + 1;
   const limit = Math.floor(request.maxResults ?? 200);
   const cancel = new AbortController();
@@ -218,7 +219,7 @@ function architectureTurn({workspace,args,request,alias,verify,observe}) {
         throw failed;
       }
       requireTurn(sealed);
-      return render(body,pages);
+      return render(body,pages,args.action === 'audit');
     }
   };
 }

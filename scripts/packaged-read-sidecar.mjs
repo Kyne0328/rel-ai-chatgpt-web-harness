@@ -524,6 +524,8 @@ const SELECTED_RELATED = "export { inspectRelated } from '../../mcp/installedIns
 
 const INSPECT_ARCHITECTURE = 'src/repository/intelligence/publicArchitecture.js';
 const SELECTED_ARCHITECTURE = "export { inspectArchitecture } from '../../mcp/installedInspectArchitecture.js';\n";
+const INSPECT_AUDIT = 'src/repository/intelligence/publicAudit.js';
+const SELECTED_AUDIT = "export { inspectAudit } from '../../mcp/installedInspectAudit.js';\n";
 
 function stagePackagedInspectReadinessOwnership(options) {
   return stagePackagedRegistration(options,INSPECT_READINESS,SELECTED_READINESS,'Inspect readiness');
@@ -563,6 +565,10 @@ function stagePackagedInspectRelatedOwnership(options) {
 
 function stagePackagedInspectArchitectureOwnership(options) {
   return stagePackagedRegistration(options,INSPECT_ARCHITECTURE,SELECTED_ARCHITECTURE,'Inspect architecture');
+}
+
+function stagePackagedInspectAuditOwnership(options) {
+  return stagePackagedRegistration(options,INSPECT_AUDIT,SELECTED_AUDIT,'Inspect audit');
 }
 
 function stagePackagedRegistration({stagingRoot,nativeAction},modulePath,registration,label) {
@@ -1005,6 +1011,7 @@ function stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin, i
     receipts.installedInspectImpactOwnership = stagePackagedInspectImpactOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedInspectRelatedOwnership = stagePackagedInspectRelatedOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedInspectArchitectureOwnership = stagePackagedInspectArchitectureOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
+    receipts.installedInspectAuditOwnership = stagePackagedInspectAuditOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedInspectReadinessOwnership = stagePackagedInspectReadinessOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedHttpProbeOwnership = stagePackagedHttpProbeOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedChecksOwnership = stagePackagedChecksOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
@@ -1153,6 +1160,15 @@ function verifyPackedReadSidecar(artifact, expected) {
     const bytes = Buffer.from(SELECTED_ARCHITECTURE);
     required.set('package/' + INSPECT_ARCHITECTURE,{mode:0,sha256:sha256(bytes),
       size:bytes.length,cap:256,label:'selected Inspect architecture'});
+  }
+  if (expected?.installedInspectAuditOwnership) {
+    const declaration = expected.installedInspectAuditOwnership;
+    requireFact(declaration.selected === true && declaration.owner === 'relai-mcp'
+      && declaration.modulePath === INSPECT_AUDIT && expected.installedReadOwnership?.selected
+      && expected.nativeAction, 'invalid Inspect audit ownership receipt');
+    const bytes = Buffer.from(SELECTED_AUDIT);
+    required.set('package/' + INSPECT_AUDIT,{mode:0,sha256:sha256(bytes),
+      size:bytes.length,cap:256,label:'selected Inspect audit'});
   }
   if (expected?.installedInspectReadinessOwnership) {
     const declaration = expected.installedInspectReadinessOwnership;
@@ -1574,6 +1590,7 @@ export { SELECTED_PROCESS_LIST_EFFECT, stagePackagedProcessListOwnership,
   stagePackagedInspectImplementationOwnership,
   stagePackagedInspectRelatedOwnership,
   stagePackagedInspectArchitectureOwnership,
+  stagePackagedInspectAuditOwnership,
   stagePackagedHttpProbeOwnership,
   stagePackagedChecksOwnership,
   stagePackagedDiagnosticsOwnership,

@@ -249,7 +249,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
           return reply.body.result;
         }}) : {};
     let processWriteProof;
-    let verifyInspectLoss, inspectReadiness, inspectSymbol, inspectTrace, inspectHover, inspectReferences, inspectDefinition, inspectImplementation, inspectImpact, inspectRelated, inspectArchitecture, verifyComputerLoss, computerStatus, verifyBrowserLoss, browserStatus;
+    let verifyInspectLoss, inspectReadiness, inspectSymbol, inspectTrace, inspectHover, inspectReferences, inspectDefinition, inspectImplementation, inspectImpact, inspectRelated, inspectArchitecture, inspectAudit, verifyComputerLoss, computerStatus, verifyBrowserLoss, browserStatus;
     const snapshot = await checkHttpSnapshot({session,call,workspace,work_id,canonical,peer,
       checkHistoryUnavailable:async () => {
         await goalProof.checkWithheld();
@@ -290,7 +290,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
           ({verifyLoss:verifyBrowserLoss,...browserStatus} = await installedBrowserStatus({
             workspace,work_id,transport:'streamable-http',peer,invoke:({name,arguments:args}) => request(name,args)
           }));
-          ({verifyLoss:verifyInspectLoss,inspectReadiness,inspectSymbol,inspectTrace,inspectHover,inspectReferences,inspectDefinition,inspectImplementation,inspectImpact,inspectRelated,inspectArchitecture} = await installedInspectActions({
+          ({verifyLoss:verifyInspectLoss,inspectReadiness,inspectSymbol,inspectTrace,inspectHover,inspectReferences,inspectDefinition,inspectImplementation,inspectImpact,inspectRelated,inspectArchitecture,inspectAudit} = await installedInspectActions({
             project:projectDir,workspace,work_id,transport:'streamable-http',peer,
             invoke:({name,arguments:args}) => request(name,args)
           }));
@@ -330,6 +330,8 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
         releaseArtifactSha256:stage2Artifact.archiveSha256});
       Object.assign(inspectArchitecture,{serviceSha256:stage2Artifact.serviceSha256,
         releaseArtifactSha256:stage2Artifact.archiveSha256});
+      Object.assign(inspectAudit,{serviceSha256:stage2Artifact.serviceSha256,
+        releaseArtifactSha256:stage2Artifact.archiveSha256});
       Object.assign(inspectReferences,{serviceSha256:stage2Artifact.serviceSha256,
         releaseArtifactSha256:stage2Artifact.archiveSha256});
       Object.assign(inspectHover,{serviceSha256:stage2Artifact.serviceSha256,
@@ -365,7 +367,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
       workHistory:{dispatches:historyDispatches,canonicalWithheld:true,persistedAfterRestart:true},
       workStatus:{dispatches:statusDispatches,canonicalWithheld:true,persistedAfterRestart:true},
       ...(processWriteProof ? {processWrite:processWriteProof.receipt,processStop:processWriteProof.stopReceipt} : {}),
-      canonicalSha256:canonicalSha, snapshot, processList, processRead, reviewReplay, ...(stage2Artifact ? {diagnostics,checks,httpHealthProbe,inspectReadiness,inspectSymbol,inspectTrace,inspectHover,inspectReferences,inspectDefinition,inspectImplementation,inspectImpact,inspectRelated,inspectArchitecture,computerStatus,browserStatus} : {}), journalRetained:true, sameOwnerAfterRestart:true,
+      canonicalSha256:canonicalSha, snapshot, processList, processRead, reviewReplay, ...(stage2Artifact ? {diagnostics,checks,httpHealthProbe,inspectReadiness,inspectSymbol,inspectTrace,inspectHover,inspectReferences,inspectDefinition,inspectImplementation,inspectImpact,inspectRelated,inspectArchitecture,inspectAudit,computerStatus,browserStatus} : {}), journalRetained:true, sameOwnerAfterRestart:true,
       publicFirstBindAndInlineProgress:true, persistedPlanAfterRestart:true,
       productionRustReadVerified:Boolean(stage2Artifact)};
   } finally {
@@ -708,6 +710,16 @@ try {
       assert.equal(proof.dispatches.length,1);
       assert.equal(proof.workAfterRestart,proof !== receipt.inspectArchitecture);
       assert.equal(proof.boundedGraph,true);
+      assert.equal(proof.canonicalUnavailable,true);
+      assert.equal(proof.serviceSha256,canonicalSha);
+      assert.equal(proof.releaseArtifactSha256,archiveSha);
+    }
+    assert.equal(fs.readFileSync(path.join(packageRoot,'src/repository/intelligence/publicAudit.js'),'utf8'),
+      "export { inspectAudit } from '../../mcp/installedInspectAudit.js';\n");
+    for (const proof of [receipt.inspectAudit,receipt.canonicalProfilePrerequisite.inspectAudit]) {
+      assert.equal(proof.dispatches.length,2);
+      assert.equal(proof.workAfterRestart,proof !== receipt.inspectAudit);
+      assert.equal(proof.cachedGenerationAndReadiness,true);
       assert.equal(proof.canonicalUnavailable,true);
       assert.equal(proof.serviceSha256,canonicalSha);
       assert.equal(proof.releaseArtifactSha256,archiveSha);

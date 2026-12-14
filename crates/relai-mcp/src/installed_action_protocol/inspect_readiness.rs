@@ -55,7 +55,7 @@ impl LiveReadProfile {
                 && scope.query.as_ref().is_some_and(|q| q.len() <= 2000)
                 && scope.max_results.is_none_or(|n| (1.0..=1000.0).contains(&n))
                 && scope.secondary_identities.is_some(),
-            "architecture" => scope.location.is_none() && scope.symbol.is_none()
+            "architecture" | "audit" => scope.location.is_none() && scope.symbol.is_none()
                 && scope.max_results.is_none_or(|n| (1.0..=1000.0).contains(&n))
                 && scope.secondary_identities.is_some(),
             "diagnostics" => scope.location.is_none() && scope.symbol.is_none() && scope.max_results.is_none()
@@ -134,6 +134,8 @@ impl LiveReadProfile {
                         &scope.workspace, symbol, limit, roots.len(), scope.max_depth.unwrap_or(3.0) as usize
                     ),
                     (None, Some(symbol)) => channel.inspect_symbol(&scope.workspace, symbol, limit, roots.len()),
+                    (None, None) if scope.action == "audit" =>
+                        channel.inspect_audit(&scope.workspace, limit, roots.len()),
                     (None, None) if scope.action == "architecture" =>
                         channel.inspect_architecture(&scope.workspace, limit, roots.len()),
                     (None, None) => match scope.query.as_deref() {
@@ -182,7 +184,13 @@ enum Observation {
 pub(super) fn run(
     input:&mut impl BufRead, output:&mut impl Write, id:&str, alias:&str,
 )->ActionResult {
-    let mut ordinal=0_u64;
+    run_at(input,output,id,alias,0,None)
+}
+
+pub(super) fn run_at(
+    input:&mut impl BufRead, output:&mut impl Write, id:&str, alias:&str,
+    mut ordinal:u64, audit_generation:Option<u64>,
+)->ActionResult {
     let mut exchange=|selected:&[bool]|->Result<Observation,&'static str>{
         let frame=json!({"version":VERSION,"requestId":id,"readinessRequest":{"ordinal":ordinal,"selected":selected}});
         if !write_stdio_reply(output,&frame,true).map_err(|_| DENIED)? {return Err(DENIED);}
@@ -202,6 +210,7 @@ pub(super) fn run(
     }
     let Observation::Facts {generation,languages,command_count,warning_count,
                              check_counts:[quick,standard,release],server_count}=first else {return Err(DENIED)};
+    if audit_generation.is_some_and(|expected| expected != generation || server_count != 0) {return Err(DENIED);}
     if generation==0 || languages.windows(2).any(|pair| pair[0].0>=pair[1].0)
         || languages.iter().any(|(lang,n)| lang.is_empty() || *n==0) {return Err(DENIED);}
     let languages:Map<String,Value>=languages.into_iter().map(|(k,n)|(k,json!(n))).collect();
