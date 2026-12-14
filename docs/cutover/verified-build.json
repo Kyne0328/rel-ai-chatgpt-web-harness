@@ -1,5 +1,9 @@
 {
   "boundedCurrentRustWitnesses": {
+    "relai_browser:status": [
+      "installed-deb-fresh-browser-status-340",
+      "installed-deb-upgrade-browser-status-340"
+    ],
     "relai_changes:checkpoint": [
       "installed-deb-fresh-task-changes-checkpoint-66",
       "installed-deb-upgrade-task-changes-checkpoint-66"
@@ -16,13 +20,37 @@
       "installed-deb-fresh-tidy-plan-owned-161",
       "installed-deb-upgrade-tidy-plan-owned-161"
     ],
+    "relai_computer:status": [
+      "installed-deb-fresh-computer-status-200",
+      "installed-deb-upgrade-computer-status-200"
+    ],
     "relai_exec:default": [
       "installed-deb-fresh-retained-exec-26",
       "installed-deb-upgrade-retained-exec-26"
     ],
+    "relai_inspect:definition": [
+      "installed-deb-fresh-inspect-definition-290",
+      "installed-deb-upgrade-inspect-definition-290"
+    ],
     "relai_inspect:diagnostics": [
       "installed-deb-fresh-work-inspect-diagnostics-180",
       "installed-deb-upgrade-work-inspect-diagnostics-180"
+    ],
+    "relai_inspect:hover": [
+      "installed-deb-fresh-inspect-hover-260",
+      "installed-deb-upgrade-inspect-hover-260"
+    ],
+    "relai_inspect:implementation": [
+      "installed-deb-fresh-inspect-implementation-310",
+      "installed-deb-upgrade-inspect-implementation-310"
+    ],
+    "relai_inspect:references": [
+      "installed-deb-fresh-inspect-references-270",
+      "installed-deb-upgrade-inspect-references-270"
+    ],
+    "relai_inspect:symbol": [
+      "installed-deb-fresh-inspect-symbol-220",
+      "installed-deb-upgrade-inspect-symbol-220"
     ],
     "relai_process:list": [
       "installed-deb-fresh-configured-process-list-70",
@@ -31,6 +59,18 @@
     "relai_process:read": [
       "installed-deb-fresh-retained-process-read-75",
       "installed-deb-upgrade-retained-process-read-75"
+    ],
+    "relai_process:stop": [
+      "installed-deb-fresh-process-stop-360",
+      "installed-deb-upgrade-process-stop-360"
+    ],
+    "relai_process:write": [
+      "installed-deb-fresh-process-write-230",
+      "installed-deb-upgrade-process-write-230"
+    ],
+    "relai_publish:draft_pr": [
+      "installed-deb-fresh-draft-pr-330",
+      "installed-deb-upgrade-draft-pr-330"
     ],
     "relai_read:default": [
       "installed-deb-fresh-work-read-13",
@@ -56,9 +96,33 @@
       "installed-deb-fresh-validate-http-work-151",
       "installed-deb-upgrade-validate-http-work-151"
     ],
+    "relai_work:cancel": [
+      "installed-deb-fresh-work-cancel-320",
+      "installed-deb-upgrade-work-cancel-320"
+    ],
+    "relai_work:context": [
+      "installed-deb-fresh-work-context-210",
+      "installed-deb-upgrade-work-context-210"
+    ],
+    "relai_work:goal_pause": [
+      "installed-deb-fresh-goal-pause-190",
+      "installed-deb-upgrade-goal-pause-190"
+    ],
+    "relai_work:goal_resume": [
+      "installed-deb-fresh-goal-resume-280",
+      "installed-deb-upgrade-goal-resume-280"
+    ],
     "relai_work:goal_status": [
       "installed-deb-fresh-work-loop-goal-status-111",
       "installed-deb-upgrade-work-loop-goal-status-111"
+    ],
+    "relai_work:goal_stop": [
+      "installed-deb-fresh-goal-stop-240",
+      "installed-deb-upgrade-goal-stop-240"
+    ],
+    "relai_work:goal_update": [
+      "installed-deb-fresh-goal-update-300",
+      "installed-deb-upgrade-goal-update-300"
     ],
     "relai_work:history": [
       "installed-deb-fresh-work-history-cursor-81",
@@ -75,6 +139,10 @@
     "relai_work:status": [
       "installed-deb-fresh-work-status-cursor-142",
       "installed-deb-upgrade-work-status-cursor-142"
+    ],
+    "relai_work:stop": [
+      "installed-deb-fresh-work-stop-250",
+      "installed-deb-upgrade-work-stop-250"
     ]
   },
   "boundedPriorOnlyWitnesses": [
@@ -82,28 +150,21 @@
     "relai_edit:default",
     "relai_inspect:architecture",
     "relai_inspect:audit",
-    "relai_inspect:definition",
-    "relai_inspect:hover",
     "relai_inspect:impact",
-    "relai_inspect:implementation",
-    "relai_inspect:references",
     "relai_inspect:related",
-    "relai_inspect:symbol",
     "relai_inspect:trace",
     "relai_search:semantic",
     "relai_work:begin",
-    "relai_work:cancel",
     "relai_work:complete",
-    "relai_work:context",
     "relai_work:finish"
   ],
-  "candidateCommit": "3186035cc6036142bf3547da5e2acc816e16e473",
+  "candidateCommit": "be92f8f9c7acafa2b48e1d7c7c1183fdb41b0fa9",
   "evidenceVersion": 1,
-  "linuxServiceSha256": "7b0bcac75837cfb21502c26a9f5d2547b4b762250696330f3766d9b13a1f1ff1",
+  "linuxServiceSha256": "7e289d59012be4445f5d5854e20013d53beb68af75af0d0a6a33d65e30a8adcd",
   "sourceArtifactsSha256": {
-    "boundedLedger": "b99eba6f50d9c6617196d5f6374c85e7905191c7e50c7c7ed9c4bd3c0d42593a",
-    "linkedVerification": "934eead4d0f29171e286672df0328778b31bcd49a5d418bfb306cabcf5a97c4e"
+    "boundedLedger": "7887d52f1f7983abbbc1d1991a48bb67e6bed76392e82575bab5cc653d97fedb",
+    "linkedVerification": "9f8ffb0c3a829d8e3a73e330dd935f5111ace945c4bf4400260038dd9d3fe93f"
   },
   "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
-  "verifiedGateCount": 38
+  "verifiedGateCount": 72
 }
