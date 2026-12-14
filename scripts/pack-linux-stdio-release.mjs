@@ -61,6 +61,8 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
     requireFact(packed.installedProcessReadOwnership?.selected === true, 'Process Read must be native in the Linux x64 archive');
     requireFact(packed.installedGoalStatusOwnership?.selected === true,
       'the normal Linux package must select the canonical Goal Status owner');
+    requireFact(packed.installedGoalPauseOwnership?.selected === true,
+      'the normal Linux package must select the canonical Goal Pause owner');
     requireFact(packed.installedWorkResultOwnership?.selected === true,
       'the normal Linux package must select the canonical Work Result owner');
     requireFact(packed.installedWorkStatusOwnership?.selected === true,
@@ -100,6 +102,7 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
       installedProcessListOwnership:packed.installedProcessListOwnership,
       installedProcessReadOwnership:packed.installedProcessReadOwnership,
       installedGoalStatusOwnership:packed.installedGoalStatusOwnership,
+      installedGoalPauseOwnership:packed.installedGoalPauseOwnership,
       installedWorkHistoryOwnership:packed.installedWorkHistoryOwnership,
       installedWorkResultOwnership:packed.installedWorkResultOwnership,
       installedWorkStatusOwnership:packed.installedWorkStatusOwnership,

@@ -1,4 +1,6 @@
 import test from 'node:test';
+import { createHash } from 'node:crypto';
+import { installedGoalMutation } from '../src/mcp/installedGoalMutation.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -13,7 +15,7 @@ import { goalDiscoveryStore, ensureChatLink, readChatLink, commitGoalBinding, no
 import { withStateDatabase, stateDatabasePath } from '../src/stateDatabase.ts';
 import { DatabaseSync } from 'node:sqlite';
 import { beginConnectorToolCall, getToolActivity, resetToolActivity, runWithToolActivity, requestCurrentTaskCancellation, onToolActivity } from '../src/toolActivity.js';
-import { recordTaskActivityEvent, clearTaskHistory, readTaskHistorySessionRecord } from '../src/taskHistoryStore.ts';
+import { recordTaskActivityEvent, clearTaskHistory, readTaskHistorySessionRecord, withTaskHistoryPersistenceBarrier } from '../src/taskHistoryStore.ts';
 import { HANDLERS } from '../src/tools/handlers.js';
 import { validateToolOutput } from '../src/tools/outputValidation.js';
 import { serializeConnectorResult } from '../src/tools/connector.js';
@@ -110,6 +112,48 @@ async function withMonitoredGoal(t, run) {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }
+
+test('installed Pause compares the admitted Work and controller inside the sole writer transaction', async t => {
+  await withMonitoredGoal(t, async ({config,work_id,patchGoal}) => {
+    const owner = loadGoal(config,work_id).owner;
+    const observe = () => withStateDatabase(config,db => {
+      const task = db.prepare('SELECT payload FROM task_history WHERE id=?').get(work_id);
+      const summary = db.prepare('SELECT payload FROM task_history_summaries WHERE id=?').get(work_id);
+      const meta = key => db.prepare('SELECT value FROM state_meta WHERE key=?').get(key)?.value;
+      const raw = meta('chatgpt_goal:'+work_id);
+      const hash = createHash('sha256');
+      for (const value of [task.payload,summary.payload,raw,meta('chatgpt_goal_link:'+work_id) ?? '']) {
+        hash.update(value).update('\0');
+      }
+      return {epoch:meta('task_history_clear_revision_v1'),fence:hash.digest('hex'),revision:JSON.parse(raw).revision,
+        changes:{state:'paused',active:false,pauseReason:'user',updatedAt:Date.now(),nextAttemptAt:0}};
+    },{readonly:true});
+    const before = await withTaskHistoryPersistenceBarrier(config,work_id,observe);
+    const writer = installedGoalMutation(config,work_id,'');
+    const submit = (sequence, args) => writer.exchange(sequence,args,owner,() => {});
+    const stale = {code:'TASK_HISTORY_UNAVAILABLE',retryable:false};
+    assert.throws(() => submit(1,before),stale);
+    writer.admit(before.epoch);
+    assert.throws(() => submit(1,{...before,changes:{...before.changes,pendingPrompt:''}}),stale);
+    assert.throws(() => submit(1,{...before,epoch:'1'}),stale);
+    patchGoal({pendingNode:'pending',pendingPrompt:'keep',pendingOutcome:'uncertain',continuationCount:4});
+    assert.throws(() => submit(1,before),stale,'same revision replacement must not reach the updater');
+    assert.equal(writer.atRisk,false);
+    updateGoal(config,work_id,current => ({...current,iterationCount:2}));
+    const now = observe();
+    assert.deepEqual(submit(1,before),{newer:now.revision});
+    assert.equal(writer.atRisk,false,'only an explicit pre-updater conflict permits a new observation');
+    assert.throws(() => submit(1,now),stale);
+    const reply = submit(2,now);
+    const saved = loadGoal(config,work_id);
+    assert.deepEqual(reply,{saved:now.revision+1,sha256:createHash('sha256').update(JSON.stringify(saved)).digest('hex')});
+    assert.deepEqual([saved.active,saved.state,saved.pauseReason,saved.pendingNode,saved.pendingPrompt,
+      saved.pendingOutcome,saved.continuationCount,saved.iterationCount],[false,'paused','user','pending','keep','uncertain',4,2]);
+    assert(writer.atRisk && writer.confirmed(reply.saved));
+    assert.throws(() => submit(2,now),stale,'lost acknowledgements cannot repeat the write');
+    assert.equal(loadGoal(config,work_id).revision,reply.saved);
+  });
+});
 
 test('monitor continues an interrupted turn without pressing Stop again', async t => {
   await withMonitoredGoal(t, async f => {

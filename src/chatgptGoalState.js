@@ -229,6 +229,9 @@ function updateGoal(config, workId, updater, options = {}) {
     const row = readGoalRow(db, workId);
     if (!row?.goal) return null;
     if (options.expectedRevision !== undefined && options.expectedRevision !== row.goal.revision) return row.goal;
+    // Optional owner fence, inside this same immediate transaction. A
+    // revision conflict never enters either the guard or the updater.
+    options.beforeUpdate?.(db, row.value);
     const next = updater(structuredClone(row.goal));
     if (!next) return null;
     if (typeof next.then === 'function') throw new TypeError('Goal state updater must be synchronous.');

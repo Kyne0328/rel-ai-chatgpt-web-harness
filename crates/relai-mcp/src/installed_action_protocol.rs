@@ -180,6 +180,10 @@ pub trait EffectChannel {
         Err("FALLBACK_RECOVERY_UNAVAILABLE")
     }
     #[cfg(target_os = "linux")]
+    fn goal_mutation(&mut self, _intent: Value) -> ActionResult {
+        Err("TASK_HISTORY_UNAVAILABLE")
+    }
+    #[cfg(target_os = "linux")]
     fn operation_status(&mut self) -> ActionResult {
         Err("FALLBACK_RECOVERY_UNAVAILABLE")
     }
@@ -229,6 +233,8 @@ struct HostChannel<'a, R, W> {
     diff: bool,
     #[cfg(target_os = "linux")]
     work_status: bool,
+    #[cfg(target_os = "linux")]
+    goal_pause: bool,
     #[cfg(target_os = "linux")]
     tidy_plan: bool,
     output: &'a mut W,
@@ -487,6 +493,41 @@ impl<R: BufRead, W: Write> EffectChannel for HostChannel<'_, R, W> {
     }
 
     #[cfg(target_os = "linux")]
+    fn goal_mutation(&mut self, intent: Value) -> ActionResult {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Reply {
+            version: u8,
+            request_id: String,
+            sequence: usize,
+            goal_mutation: Value,
+        }
+        let fail = "TASK_HISTORY_UNAVAILABLE";
+        if !self.goal_pause || !self.started || self.sequence >= 2 {
+            return Err(fail);
+        }
+        self.sequence += 1;
+        let request = json!({
+            "version":VERSION, "requestId":self.request_id, "sequence":self.sequence,
+            "goalMutation":intent
+        });
+        let mut limited = std::io::Read::take(&mut *self.input, 1024);
+        let mut bytes = Vec::with_capacity(1024);
+        if !crate::frames::write_stdio_reply(self.output, &request, true).map_err(|_| fail)?
+            || !crate::frames::read_stdio_frame(&mut limited, &mut bytes, true).map_err(|_| fail)?
+        {
+            return Err(fail);
+        }
+        let frame = serde_json::from_slice::<Reply>(&bytes).map_err(|_| fail)?;
+        if frame.version != VERSION || frame.request_id != self.request_id
+            || frame.sequence != self.sequence || !frame.goal_mutation.is_object()
+        {
+            return Err(fail);
+        }
+        Ok(frame.goal_mutation)
+    }
+
+    #[cfg(target_os = "linux")]
     fn operation_status(&mut self) -> ActionResult {
         let fail = "FALLBACK_RECOVERY_UNAVAILABLE";
         if !self.work_status || !self.started || self.sequence >= 32 {
@@ -721,6 +762,10 @@ fn observed_read(
             ("tools/call", "relai_work:goal_status")
         }
         InstalledRequest::Call {
+            tool: InstalledTool::Work, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("goal_pause") =>
+            ("tools/call", "relai_work:goal_pause"),
+        InstalledRequest::Call {
             tool: InstalledTool::Work,
             arguments,
             ..
@@ -928,6 +973,10 @@ fn serve_frame(
         tool: InstalledTool::Work, arguments, ..
     } if arguments.get("action").and_then(Value::as_str) == Some("result"));
     #[cfg(target_os = "linux")]
+    let goal_pause = matches!(&frame.request, InstalledRequest::Call {
+        tool: InstalledTool::Work, arguments, ..
+    } if arguments.get("action").and_then(Value::as_str) == Some("goal_pause"));
+    #[cfg(target_os = "linux")]
     let work_status = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Work, arguments, ..
     } if arguments.get("action").and_then(Value::as_str) == Some("status"));
@@ -1003,6 +1052,8 @@ fn serve_frame(
         diff,
         #[cfg(target_os = "linux")]
         work_status,
+        #[cfg(target_os = "linux")]
+        goal_pause,
         #[cfg(target_os = "linux")]
         tidy_plan,
         output,

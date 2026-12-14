@@ -242,7 +242,7 @@ fn run_installed_action(transport: &str) -> Result<(), Box<dyn std::error::Error
                         tool: InstalledTool::Work,
                         arguments,
                         ..
-                    } if arguments.get("action").and_then(serde_json::Value::as_str) == Some("goal_status") => profile.prepare_goal_status(
+                    } if matches!(arguments.get("action").and_then(serde_json::Value::as_str), Some("goal_status" | "goal_pause")) => profile.prepare_goal_control(
                         &arguments, fingerprint, aliases, mode.connector(),
                     ),
                     InstalledRequest::Call {

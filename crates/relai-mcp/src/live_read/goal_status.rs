@@ -1,13 +1,15 @@
-//! Public Work.goal_status is a read-only observation inside the host's
-//! existing authenticated control turn. It grants no filesystem capability,
-//! never starts a Goal monitor and never writes, adopts or repairs a Work.
+//! Goal Status and Pause share one verified read-only observation. Only
+//! Pause can propose a bounded change through the host's synchronous
+//! Goal writer. No database transaction spans the private round trip.
 use super::{LiveReadProfile, requested_work, work_history::revision};
 use crate::installed_action_protocol::{
-    InstalledAction, InstalledPreparedAction, InstalledPreparedScope, WorkPhase,
+    EffectChannel, InstalledAction, InstalledPreparedAction, InstalledPreparedScope, WorkPhase,
 };
 use relai_work::read_authority::{Connection, PENDING_PREFIX, fingerprint_valid};
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const STALE: &str = "TASK_HISTORY_UNAVAILABLE";
 const MISSING: &str = "GOAL_NOT_FOUND";
@@ -21,10 +23,11 @@ struct Status {
     principal: String,
     mode: Option<String>,
     connector: bool,
+    pause: bool,
 }
 
 impl LiveReadProfile {
-    pub fn prepare_goal_status(
+    pub fn prepare_goal_control(
         self,
         args: &Map<String, Value>,
         principal: &str,
@@ -44,7 +47,11 @@ impl LiveReadProfile {
                 self.with_actor(true, &status.principal, &aliases, connector, |actor, _| {
                     let db = actor.work_db.as_deref_mut().ok_or(STALE)?;
                     channel.started()?;
-                    status.read(db)
+                    if status.pause {
+                        status.pause(db, channel)
+                    } else {
+                        status.read(db)
+                    }
                 })
             }),
         }))
@@ -60,6 +67,8 @@ struct Observation {
     plan: Value,
     goal: Value,
     link: Value,
+    fence: String,
+    goal_hash: String,
 }
 
 impl Status {
@@ -72,7 +81,10 @@ impl Status {
         if args
             .keys()
             .any(|k| !matches!(k.as_str(), "action" | "workspace" | "work_id" | "mode"))
-            || args.get("action").and_then(Value::as_str) != Some("goal_status")
+            || !matches!(
+                args.get("action").and_then(Value::as_str),
+                Some("goal_status" | "goal_pause")
+            )
         {
             return Err(INVALID);
         }
@@ -103,6 +115,7 @@ impl Status {
             principal: principal.into(),
             mode,
             connector,
+            pause: args["action"] == "goal_pause",
         })
     }
 
@@ -140,6 +153,22 @@ impl Status {
                 },
             )
             .map_err(|_| STALE)?;
+        // Bind the already verified records, not a host-selected task or
+        // claim. JSON strings cannot contain a literal NUL separator.
+        let (fence, goal_hash) = if self.pause {
+            let row = raw.as_deref().ok_or(MISSING)?;
+            let mut hash = Sha256::new();
+            for text in [&*task, &*summary, row, link.as_deref().unwrap_or_default()] {
+                hash.update(text.as_bytes());
+                hash.update([0]);
+            }
+            (
+                format!("{:x}", hash.finalize()),
+                format!("{:x}", Sha256::digest(row.as_bytes())),
+            )
+        } else {
+            (String::new(), String::new())
+        };
         let parse = |s: &str| serde_json::from_str::<Value>(s).map_err(|_| STALE);
         let task = parse(&task)?;
         let summary = parse(&summary)?;
@@ -179,7 +208,71 @@ impl Status {
             plan: task["plan"].clone(),
             goal,
             link,
+            fence,
+            goal_hash,
         })
+    }
+
+    fn pause(
+        &self,
+        db: &mut Connection,
+        channel: &mut dyn EffectChannel,
+    ) -> Result<Value, &'static str> {
+        let mut before = self.observe(db)?;
+        for attempt in 0..2 {
+            // Validate public fields and mode before giving the existing writer
+            // a capability. A Pause never returns pairing or plan hints.
+            before.public(self)?;
+            let revision = count(&before.goal["revision"]);
+            let state = before.goal["state"].as_str().ok_or(STALE)?;
+            let next = revision + u64::from(state != "stopped");
+            if next > MAX_SAFE {
+                return Err("GOAL_REVISION_EXHAUSTED");
+            }
+            // The ordinary writer increments an unchanged finished row, but
+            // protects stopped rows without spending another revision.
+            let changes = if matches!(state, "finished" | "stopped") {
+                json!({})
+            } else {
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_err(|_| STALE)?
+                    .as_millis() as u64;
+                json!({"active":false, "state":"paused", "nextAttemptAt":0, "pauseReason":"user", "updatedAt":now})
+            };
+            let ack = channel.goal_mutation(json!({
+                "epoch":before.epoch, "fence":before.fence, "revision":revision, "changes":changes
+            }))?;
+            let current = self.observe(db)?;
+            if current.epoch != before.epoch
+                || current.terminal != before.terminal
+                || current.plan != before.plan
+                || current.link != before.link
+            {
+                return Err(STALE);
+            }
+            let actual = count(&current.goal["revision"]);
+            if ack == json!({"newer":actual}) && attempt == 0 && actual > revision {
+                // Only a strictly newer row rejected BEFORE the synchronous
+                // updater was entered may be observed again, once, in this turn.
+                before = current;
+                continue;
+            }
+            if actual != next
+                || ack != json!({"saved":next, "sha256":current.goal_hash})
+                || (changes == json!({}) && current.goal["state"] != state)
+                || changes
+                    .as_object()
+                    .ok_or(STALE)?
+                    .iter()
+                    .any(|(k, v)| current.goal[k] != *v)
+            {
+                return Err(STALE);
+            }
+            let goal = current.public(self)?;
+            return self.finish(db, current, goal);
+        }
+        Err(STALE)
     }
 
     fn read(&self, db: &mut Connection) -> Result<Value, &'static str> {
@@ -367,6 +460,9 @@ impl Observation {
         if present(&g["authRequired"]) {
             out["authRequired"] = json!(true);
         }
+        if request.pause {
+            return Ok(out);
+        }
         if request.connector && active && !present(binding) && scoped_link {
             let marker = |s: &str| {
                 s.bytes()
@@ -448,6 +544,163 @@ mod tests {
         )
         .unwrap();
         (db, status)
+    }
+
+    struct Host<F>(F);
+    impl<F: FnMut(Value) -> Result<Value, &'static str>> EffectChannel for Host<F> {
+        fn started(&mut self) -> Result<(), &'static str> {
+            Ok(())
+        }
+        fn goal_mutation(&mut self, intent: Value) -> Result<Value, &'static str> {
+            (self.0)(intent)
+        }
+    }
+
+    fn pause_fixture(state: &str) -> (tempfile::TempDir, Connection, Connection, Status) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fixture.sqlite");
+        let (db, mut req) = fixture("project");
+        db.execute(
+            "UPDATE state_meta SET value=json_set(value, '$.state', ?1, '$.mode', 'loop')
+            WHERE key='chatgpt_goal:w'",
+            [state],
+        )
+        .unwrap();
+        db.execute("VACUUM INTO ?1", [path.to_str().unwrap()])
+            .unwrap();
+        req.pause = true;
+        req.connector = true;
+        let reader = Connection::open(&path).unwrap();
+        reader.execute_batch("PRAGMA query_only=ON").unwrap();
+        (dir, reader, Connection::open(path).unwrap(), req)
+    }
+
+    #[test]
+    fn pause_is_owned_and_projected_without_a_second_public_status_call() {
+        for state in ["monitoring", "paused", "finished", "stopped"] {
+            let (_dir, mut reader, mut writer, req) = pause_fixture(state);
+            let mut writes = 0;
+            let result = req
+                .pause(
+                    &mut reader,
+                    &mut Host(|intent: Value| {
+                        writes += 1;
+                        let before = req.observe(&mut writer).unwrap();
+                        assert_eq!(intent["fence"], before.fence);
+                        assert_eq!(intent["epoch"], "0");
+                        assert_eq!(intent["revision"], 3);
+                        let mut row = before.goal;
+                        let changes = intent["changes"].as_object().unwrap();
+                        if matches!(state, "finished" | "stopped") {
+                            assert!(changes.is_empty());
+                        } else {
+                            assert_eq!(changes.len(), 5);
+                            assert_eq!(changes["active"], false);
+                            assert_eq!(changes["state"], "paused");
+                            assert_eq!(changes["nextAttemptAt"], 0);
+                            assert_eq!(changes["pauseReason"], "user");
+                            assert!(changes["updatedAt"].as_u64().is_some_and(|t| t > 0));
+                            row.as_object_mut().unwrap().extend(changes.clone());
+                        }
+                        if state != "stopped" {
+                            row["revision"] = json!(4);
+                            writer
+                                .execute(
+                                    "UPDATE state_meta SET value=?1 WHERE key='chatgpt_goal:w'",
+                                    [row.to_string()],
+                                )
+                                .unwrap();
+                        }
+                        let saved = req.observe(&mut writer).unwrap();
+                        Ok(json!({"saved":saved.goal["revision"],"sha256":saved.goal_hash}))
+                    }),
+                )
+                .unwrap();
+            assert_eq!(writes, 1);
+            assert_eq!(
+                result["goal"]["revision"],
+                if state == "stopped" { 3 } else { 4 }
+            );
+            assert_eq!(
+                result["goal"]["state"],
+                if matches!(state, "finished" | "stopped") {
+                    state
+                } else {
+                    "paused"
+                }
+            );
+            for key in [
+                "pairingMarker",
+                "nextAction",
+                "pendingPrompt",
+                "owner",
+                "lease",
+                "fence",
+            ] {
+                assert!(result["goal"].get(key).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn pause_reobserves_one_strict_pre_write_conflict_only() {
+        for error in [
+            "drift",
+            "same",
+            "unknown",
+            "epoch",
+            "wrong_owner",
+            "missing_ack",
+        ] {
+            let (_dir, mut reader, writer, req) = pause_fixture("monitoring");
+            let mut calls = 0;
+            let result = req.pause(&mut reader, &mut Host(|_: Value| {
+                calls += 1;
+                match error {
+                    "same" => return Ok(json!({"newer":3})),
+                    "unknown" => return Err("GOAL_PAUSE_OUTCOME_UNKNOWN"),
+                    "missing_ack" => return Ok(json!({"saved":3})),
+                    "epoch" => { writer.execute("UPDATE state_meta SET value='2' WHERE key='task_history_clear_revision_v1'", []).unwrap(); }
+                    "wrong_owner" => { writer.execute("UPDATE state_meta SET value=json_set(value,'$.owner',?1) WHERE key='chatgpt_goal:w'", [OTHER]).unwrap(); }
+                    _ => {}
+                }
+                writer.execute("UPDATE state_meta SET value=json_set(value,'$.revision',?1) WHERE key='chatgpt_goal:w'", [3 + calls]).unwrap();
+                Ok(json!({"newer":3+calls}))
+            }));
+            assert!(result.is_err());
+            assert_eq!(calls, if error == "drift" { 2 } else { 1 });
+        }
+    }
+
+    #[test]
+    fn pause_refuses_unadmitted_mutation_before_effect() {
+        let (_dir, mut reader, writer, mut req) = pause_fixture("monitoring");
+        let mut no_write =
+            Host(|_: Value| -> Result<Value, &'static str> { panic!("unadmitted writer") });
+        req.mode = Some("goal".into());
+        assert_eq!(
+            req.pause(&mut reader, &mut no_write),
+            Err("GOAL_MODE_MISMATCH")
+        );
+        req.mode = None;
+        writer
+            .execute(
+                "INSERT INTO state_meta VALUES ('task_history_read_pending_v1:w','[]')",
+                [],
+            )
+            .unwrap();
+        assert_eq!(req.pause(&mut reader, &mut no_write), Err(STALE));
+        assert!(
+            Status::parse(
+                json!({"action":"goal_pause","work_id":"w","workspace":"project","revision":3})
+                    .as_object()
+                    .unwrap(),
+                OWNER,
+                &BTreeSet::from(["project".into()]),
+                true
+            )
+            .is_err()
+        );
     }
 
     #[test]

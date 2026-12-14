@@ -239,15 +239,6 @@ function invalidateGoalPoll(workId, code = 'GOAL_UPDATED') {
   retryTimers.delete(workId);
 }
 
-function pauseGoal(config, args, context) {
-  const goal = requireOwnedGoal(config, args, context);
-  const paused = mutateGoal(config, goal.workId, current => current.state === 'finished' ? current : ({ ...current,
-    active: false, state: 'paused', nextAttemptAt: 0, pauseReason: 'user', updatedAt: Date.now()
-  }));
-  invalidateGoalPoll(goal.workId, 'GOAL_PAUSED');
-  return publicGoal(config, paused);
-}
-
 function resumeGoal(config, args, context) {
   const goal = requireOwnedGoal(config, args, context);
   const task = statusForTask(config, goal);
@@ -1132,6 +1123,7 @@ function stopGoalMonitor() {
   return stopPromise;
 }
 
-export { activateGoal, pauseGoal, resumeGoal, updateGoal, resolvedGoalPlan, unfinishedTurnUpdate, goalControllerSummary, stopGoal, dashboardGoalStatus, stopDashboardGoal, resumeAuthenticatedGoals, pollGoal, startGoalMonitor, stopGoalMonitor, finishGoalMonitor };
-export { requireOwnedGoal, callerGoal, statusForTask };
+export { activateGoal, resumeGoal, updateGoal, resolvedGoalPlan, unfinishedTurnUpdate, goalControllerSummary, stopGoal, dashboardGoalStatus, stopDashboardGoal, resumeAuthenticatedGoals, pollGoal, startGoalMonitor, stopGoalMonitor, finishGoalMonitor };
+export { requireOwnedGoal, callerGoal, statusForTask, publicGoal, invalidateGoalPoll };
+export { pauseGoal } from './mcp/installedGoalPauseOwnership.js';
 export { goalStatus } from './mcp/installedGoalStatusOwnership.js';

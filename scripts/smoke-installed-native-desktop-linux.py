@@ -266,7 +266,7 @@ def withheld_deb_owner(node_pid, owner):
 
 
 def require_withheld_reply(reply, kind):
-    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "tidy-plan", "process-list", "process-read", "history", "diagnostics", "goal-status", "result", "checks", "status", "http", "plan", "inspect"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "tidy-plan", "process-list", "process-read", "history", "diagnostics", "goal-status", "goal-pause", "result", "checks", "status", "http", "plan", "inspect"), "Unknown withheld proof shape.")
     if kind == "resource":
         require("result" not in reply and reply.get("error", {}).get("message") == NATIVE_UNAVAILABLE,
                 "Withheld artifact redemption did not fail at the canonical owner.")
@@ -320,6 +320,11 @@ def require_withheld_reply(reply, kind):
         require(not any(key in value for key in ("diff", "reviewedFiles", "payloadSha256", "replayJson", "replayed"))
                 and "ReplayFixture" not in json.dumps(reply),
                 "Withheld Replay returned a saved review.")
+    if kind == "goal-pause":
+        require(not any(key in value for key in ("goalActive", "revision", "objective", "chatLink", "state",
+                                                  "historyRevision", "goalMutation", "dispatchReceipt"))
+                and "Pause the installed" not in json.dumps(reply),
+                "Withheld Goal Pause disclosed private or controller state.")
     if kind == "goal-status":
         require(not any(key in value for key in ("goalActive", "modeAcknowledgement", "chatLink", "historyRevision"))
                 and "Observe the stopped installed" not in json.dumps(reply),
@@ -434,6 +439,7 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_RESULT_DISPATCH=": ("relai_work:result", 3),
     b"RELAI_DEB_STATUS_DISPATCH=": ("relai_work:status", 15),
     b"RELAI_DEB_GOAL_STATUS_DISPATCH=": ("relai_work:goal_status", 2),
+    b"RELAI_DEB_GOAL_PAUSE_DISPATCH=": ("relai_work:goal_pause", 2),
     b"RELAI_DEB_TIDY_PLAN_DISPATCH=": ("relai_changes:tidy_plan", 2),
     b"RELAI_DEB_PLAN_DISPATCH=": ("relai_work:plan", 2),
     b"RELAI_DEB_INSPECT_DIAGNOSTICS_DISPATCH=": ("relai_inspect:diagnostics", 1),
@@ -482,6 +488,8 @@ ADDITIONAL_ACTION_PROBES = {
     151: "relai_validate:http",
     180: "relai_inspect:diagnostics",
     182: "relai_work:result",
+    190: "relai_work:goal_pause",
+    191: "relai_work:goal_pause",
 }
 READ_TRACE = re.compile(
     rb"([1-9][0-9]{0,9}) (tools/call|resources/read) "
@@ -542,6 +550,7 @@ def verify_read_dispatches(observations, frames, *, withheld):
                 or (number in (120, 121) and binding == "relai_validate:checks")
                 or (number in (150, 151) and binding == "relai_validate:http")
                 or (number == 180 and binding == "relai_inspect:diagnostics")
+                or (number in (190, 191) and binding == "relai_work:goal_pause")
                 for number, binding in actions.items()), "Invalid installed action probe assignments.")
     # The two real issuances precede rollback/owner-loss and immutable Replay.
     # Public Status supplies #100's producer, checks owner loss and its
@@ -1397,6 +1406,47 @@ def prove_selected_deb_goal_status(call, projectless):
                 "The installed Goal Status changed the stopped public observation or exposed private state.")
 
 
+def prove_selected_deb_goal_pause(call, node_pid, owner):
+    # Real, disposable Work. No account, ChatGPT connection or synthetic
+    # controller. Begin issues revision one. The independent stock Stop
+    # observes Pause's committed revision, not just its returned projection.
+    for number, mode in ((190, "goal"), (191, "loop")):
+        scope = {"workspace": PROJECT_ALIAS} if mode == "loop" else {}
+        objective = f"Pause the installed {mode} controller."
+        start = 192 if mode == "goal" else 194
+        begin = call(start, "tools/call", {"name": "relai_work", "arguments": {
+            **scope, "action": "begin", "mode": mode, "strategy": "fixed", "bootstrap": "none",
+            "title": f"Installed {mode} pause fixture", "objective": objective,
+            "steps": [{"title": "Pause only", "status": "pending"}],
+        }})["structuredContent"]
+        work = begin.get("work_id")
+        require(work and begin.get("workspace") == scope.get("workspace"), "Goal Pause issuer scope changed.")
+        params = {"name": "relai_work", "arguments": {"action": "goal_pause", "work_id": work}}
+        if mode == "goal":
+            call(198, "tools/call", params, admitted=False)
+            if WITHHELD_OBSERVER_ORIGIN is not None:
+                with withheld_deb_owner(node_pid, owner):
+                    call(199, "tools/call", params, refusal="goal-pause")
+            params["arguments"]["mode"] = mode
+        body = call(number, "tools/call", params, canonical=True)["structuredContent"]
+        require(body.get("ok") is True and body.get("work_id") == work and body.get("mode") == mode
+                and body.get("strategy") == "fixed" and body.get("objective") == objective
+                and body.get("state") == "paused" and body.get("goalActive") is False and body.get("revision") == 2
+                and body.get("chatLink", {}).get("state") == "inactive"
+                and not any(key in body for key in ("owner", "principalFingerprint", "historyRevision", "binding",
+                                                     "pendingPrompt", "lease", "pairingMarker", "dispatchReceipt",
+                                                     "nextAction", "goalMutation", "fence")),
+                "Goal Pause did not apply exactly one private, authorized controller transition.")
+        stopped = call(start + 1, "tools/call", {"name": "relai_work", "arguments": {
+            "action": "goal_stop", "mode": mode, "work_id": work,
+        }})["structuredContent"]
+        require(stopped.get("work_id") == work and stopped.get("state") == "stopped"
+                and stopped.get("revision") == body["revision"] + 1 and stopped.get("goalActive") is False,
+                "Goal Stop did not observe the committed Pause revision.")
+    if WITHHELD_OBSERVER_ORIGIN is not None:
+        print("RELAI_INSTALLED_DEB_GOAL_PAUSE_OWNER_LOSS=same-app authenticated denied unchanged restored", flush=True)
+
+
 def validation_uses_check_unit(params):
     # Mirror the catalog's two process-backed actions, not a second router.
     # Omitted action + nonempty route is HTTP. All other omitted-action
@@ -1838,6 +1888,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
     require(makefile.read_bytes() == targets, "The inspected Makefile changed.")
     if WITHHELD_OBSERVER_ORIGIN is not None:
         print("RELAI_INSTALLED_DEB_INSPECT_DIAGNOSTICS_OWNER_LOSS=same-app authenticated denied restored", flush=True)
+    prove_selected_deb_goal_pause(call, node_pid, owner)
     return observations
 
 

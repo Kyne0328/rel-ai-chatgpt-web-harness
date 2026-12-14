@@ -563,6 +563,15 @@ const GOAL_STATUS_SELECTED = "export const INSTALLED_GOAL_STATUS_OWNER = 'linux-
   + "  const { invokeInstalledGoalStatus } = await import('./installedRustActions.runtime.js');\n"
   + "  return invokeInstalledGoalStatus(config, args, context);\n}\n";
 
+const GOAL_PAUSE_MODULE = 'src/mcp/installedGoalPauseOwnership.js';
+const GOAL_PAUSE_RETIRED = 'src/tools/legacyGoalPause.js';
+const GOAL_PAUSE_UNSELECTED = "export const INSTALLED_GOAL_PAUSE_OWNER = 'unselected';\n"
+  + "export { pauseGoal } from '../tools/legacyGoalPause.js';\n";
+const GOAL_PAUSE_SELECTED = "export const INSTALLED_GOAL_PAUSE_OWNER = 'linux-x64-npm-rust';\n"
+  + "export async function pauseGoal(config, args, context) {\n"
+  + "  const { invokeInstalledGoalPause } = await import('./installedRustActions.runtime.js');\n"
+  + "  return invokeInstalledGoalPause(config, args, context);\n}\n";
+
 // Goal begin, stop and the monitor retain the shared controller. Only the
 // public status effect disappears; the selected queue has no fallback.
 function stagePackagedGoalStatusOwnership({stagingRoot,nativeAction}) {
@@ -613,6 +622,11 @@ const WORK_PLAN_SELECTED = "export const INSTALLED_WORK_PLAN_OWNER = 'linux-x64-
   + "export async function taskPlanHandler(config, args, context) {\n"
   + "  const { invokeInstalledWorkPlan } = await import('./installedRustActions.runtime.js');\n"
   + "  return invokeInstalledWorkPlan(config, args, context);\n}\n";
+
+function stagePackagedGoalPauseOwnership(options) {
+  return stagePackagedObservationOwnership(options, { name:'Goal Pause', modulePath:GOAL_PAUSE_MODULE,
+    retired:GOAL_PAUSE_RETIRED, unselected:GOAL_PAUSE_UNSELECTED, selected:GOAL_PAUSE_SELECTED, hook:'invokeInstalledGoalPause' });
+}
 
 function stagePackagedResultOwnership(options) {
   return stagePackagedObservationOwnership(options, { name:'Work Result', modulePath:RESULT_MODULE,
@@ -720,6 +734,9 @@ function stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin, i
   receipts.installedGoalStatusOwnership = stagePackagedGoalStatusOwnership({
     stagingRoot:realStage, nativeAction:receipts.nativeAction
   });
+  receipts.installedGoalPauseOwnership = stagePackagedGoalPauseOwnership({
+    stagingRoot:realStage, nativeAction:receipts.nativeAction
+  });
   receipts.installedWorkResultOwnership = stagePackagedResultOwnership({
     stagingRoot:realStage, nativeAction:receipts.nativeAction
   });
@@ -824,6 +841,16 @@ function verifyPackedReadSidecar(artifact, expected) {
     required.set(goalStatusPath, {mode:0,size:bytes.length,sha256:sha256(bytes),cap:4096,
       label:'installed Goal Status ownership declaration'});
     removedPayloads.push('package/' + GOAL_STATUS_RETIRED);
+  }
+  const goalPausePath = 'package/' + GOAL_PAUSE_MODULE;
+  const goalPause = expected?.installedGoalPauseOwnership;
+  if (goalPause) {
+    const bytes = Buffer.from(GOAL_PAUSE_SELECTED);
+    requireFact(goalPause.selected === true && goalPause.modulePath === GOAL_PAUSE_MODULE &&
+      goalPause.size === bytes.length && goalPause.sha256 === sha256(bytes), 'invalid Goal Pause declaration receipt');
+    required.set(goalPausePath, {mode:0,size:bytes.length,sha256:sha256(bytes),cap:4096,
+      label:'installed Goal Pause ownership declaration'});
+    removedPayloads.push('package/' + GOAL_PAUSE_RETIRED);
   }
   const resultPath = 'package/' + RESULT_MODULE;
   const result = expected?.installedWorkResultOwnership;
@@ -938,7 +965,7 @@ function verifyPackedReadSidecar(artifact, expected) {
     file: artifact,
     sync: true,
     strict: true,
-    filter: name => name === workPlanPath || name === workStatusPath || name === resultPath || name === replayPath || name === processReadPath || name === processListPath || name === historyPath || name === goalStatusPath || name === snapshotPath || name === declarationPath || required.has(name) || removedSources.has(name) || removedPayload(name)
+    filter: name => name === workPlanPath || name === workStatusPath || name === resultPath || name === replayPath || name === processReadPath || name === processListPath || name === historyPath || name === goalStatusPath || name === goalPausePath || name === snapshotPath || name === declarationPath || required.has(name) || removedSources.has(name) || removedPayload(name)
       || name === directory || name.startsWith(`${directory}/`),
     onReadEntry(entry) {
       const name = entry.path;
@@ -964,6 +991,11 @@ function verifyPackedReadSidecar(artifact, expected) {
         const bytes = Buffer.from(GOAL_STATUS_UNSELECTED);
         required.set(name, {mode:0,sha256:sha256(bytes),size:bytes.length,cap:4096,
           label:'unselected Goal Status ownership declaration'});
+      }
+      if (name === goalPausePath && !goalPause) {
+        const bytes = Buffer.from(GOAL_PAUSE_UNSELECTED);
+        required.set(name, {mode:0,sha256:sha256(bytes),size:bytes.length,cap:4096,
+          label:'unselected Goal Pause ownership declaration'});
       }
       if (name === resultPath && !result) {
         const bytes = Buffer.from(RESULT_UNSELECTED);
@@ -1038,6 +1070,7 @@ export { SELECTED_PROCESS_LIST_EFFECT, stagePackagedProcessListOwnership,
   SELECTED_REPLAY_EFFECTS, stagePackagedReplayOwnership,
   selectedExecEffects, stagePackagedExecOwnership, SELECTED_SNAPSHOT_EFFECT, stagePackagedSnapshotOwnership,
   stagePackagedGoalStatusOwnership,
+  stagePackagedGoalPauseOwnership,
   stagePackagedHistoryOwnership,
   stagePackagedResultOwnership,
   stagePackagedWorkStatusOwnership,

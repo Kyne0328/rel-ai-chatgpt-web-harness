@@ -875,7 +875,8 @@ await assert.rejects(artifact.readArtifactResource(), refused);
             self.assertEqual(inventory(), before)
 
     def seed_history(self):
-        for relative in (*PACKAGE["history_release_modules"](), *PACKAGE["goal_status_release_modules"](), *PACKAGE["result_release_modules"](),
+        for relative in (*PACKAGE["history_release_modules"](), *PACKAGE["goal_status_release_modules"](),
+                         *PACKAGE["goal_pause_release_modules"](), *PACKAGE["result_release_modules"](),
                          *PACKAGE["work_status_release_modules"](), *PACKAGE["work_plan_release_modules"]()):
             data = (ROOT / relative).read_bytes()
             file = self.stage / relative
@@ -904,6 +905,31 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         rows = {item["path"]: item for item in json.loads(self.runtime.read_bytes())["files"]}
         self.assertEqual(rows[PACKAGE["GOAL_STATUS_MODULE"]]["sha256"], hashlib.sha256(marker.read_bytes()).hexdigest())
         self.assertNotIn(PACKAGE["GOAL_STATUS_RETIRED"], rows)
+        self.assertFalse(os.path.lexists(legacy))
+        self.assertEqual((self.stage / PACKAGE["HISTORY_MODULE"]).read_bytes(), (ROOT / PACKAGE["HISTORY_MODULE"]).read_bytes())
+        legacy.write_bytes(original)
+        with self.assertRaisesRegex(SystemExit, "retained a superseded owner"):
+            verify(self.stage)
+
+    def test_goal_pause_retires_only_its_public_effect(self):
+        self.seed_history()
+        apply = PACKAGE["apply_release_action_modules"]
+        verify = PACKAGE["verify_released_goal_pause_payload"]
+        marker = self.stage / PACKAGE["GOAL_PAUSE_MODULE"]
+        legacy = self.stage / PACKAGE["GOAL_PAUSE_RETIRED"]
+        original = legacy.read_bytes()
+        args = (self.stage, self.resource_root, self.binary, self.owner_receipt,
+                PACKAGE["goal_pause_release_modules"]())
+        legacy.write_bytes(b"wrong bytes")
+        with self.assertRaises(SystemExit):
+            apply(*args)
+        self.assertEqual(marker.read_bytes(), (ROOT / PACKAGE["GOAL_PAUSE_MODULE"]).read_bytes())
+        legacy.write_bytes(original)
+        apply(*args)
+        verify(self.stage)
+        rows = {item["path"]: item for item in json.loads(self.runtime.read_bytes())["files"]}
+        self.assertEqual(rows[PACKAGE["GOAL_PAUSE_MODULE"]]["sha256"], hashlib.sha256(marker.read_bytes()).hexdigest())
+        self.assertNotIn(PACKAGE["GOAL_PAUSE_RETIRED"], rows)
         self.assertFalse(os.path.lexists(legacy))
         self.assertEqual((self.stage / PACKAGE["HISTORY_MODULE"]).read_bytes(), (ROOT / PACKAGE["HISTORY_MODULE"]).read_bytes())
         legacy.write_bytes(original)
@@ -1071,6 +1097,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         PACKAGE["verify_released_search_payload"](self.stage)
         PACKAGE["verify_released_replay_payload"](self.stage)
         PACKAGE["verify_released_goal_status_payload"](self.stage)
+        PACKAGE["verify_released_goal_pause_payload"](self.stage)
         PACKAGE["verify_released_result_payload"](self.stage)
         PACKAGE["verify_released_work_status_payload"](self.stage)
         PACKAGE["verify_released_work_plan_payload"](self.stage)
@@ -1207,6 +1234,8 @@ class DebReadDispatch(unittest.TestCase):
                     label = "HISTORY"
                 if actions.get(number) == "relai_work:goal_status":
                     label = "GOAL_STATUS"
+                if actions.get(number) == "relai_work:goal_pause":
+                    label = "GOAL_PAUSE"
                 if actions.get(number) == "relai_validate:http":
                     label = "VALIDATE_HTTP"
                 if actions.get(number) == "relai_inspect:diagnostics":
@@ -1318,6 +1347,16 @@ class DebReadDispatch(unittest.TestCase):
 
     def test_installed_goal_status_only_promotes_public_observations(self):
         self.assertEqual([k for k, v in self.actions.items() if v == "relai_work:goal_status"], [110, 111])
+
+    def test_installed_goal_pause_requires_two_mutations_and_bodyless_refusal(self):
+        self.assertEqual([k for k, v in self.actions.items() if v == "relai_work:goal_pause"], [190, 191])
+        fail = {"isError": True, "structuredContent": {"ok": False, "errorCode": "NATIVE_ACTION_UNAVAILABLE",
+                                                       "error": SMOKE["NATIVE_UNAVAILABLE"]}}
+        SMOKE["require_withheld_reply"]({"result": fail}, "goal-pause")
+        for name in ("revision", "goalActive", "objective", "chatLink", "state", "goalMutation"):
+            with self.assertRaises(RuntimeError):
+                SMOKE["require_withheld_reply"]({"result": {**fail, "structuredContent": {
+                    **fail["structuredContent"], name: {}}}}, "goal-pause")
 
     def test_installed_plan_requires_replace_and_noop_without_a_withheld_body(self):
         self.assertEqual([k for k, v in self.actions.items() if v == "relai_work:plan"], [170, 171])

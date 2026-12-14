@@ -315,7 +315,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
     assert.equal(statusDispatches.length,4);
     await stopNormally(server);
     return {...(textSearch ? {textSearch}:{}),
-      goalStatus:goalProof.receipt,
+      goalStatus:goalProof.receipt,goalPause:goalProof.pauseReceipt,
       workHistory:{dispatches:historyDispatches,canonicalWithheld:true,persistedAfterRestart:true},
       workStatus:{dispatches:statusDispatches,canonicalWithheld:true,persistedAfterRestart:true},
       canonicalSha256:canonicalSha, snapshot, processList, processRead, reviewReplay, ...(stage2Artifact ? {diagnostics,checks,httpHealthProbe,inspectReadiness} : {}), journalRetained:true, sameOwnerAfterRestart:true,
@@ -486,7 +486,12 @@ try {
     receipt.stdioTextSearch = await checkInstalledStdioTextSearch({install,root,helperSha,stage2Artifact:searchArtifact,statusSelected});
   }
   receipt.canonicalProfilePrerequisite = await checkInstalledLiveProfile(packageRoot,stage2Artifact,snapshotArtifact,searchArtifact,statusSelected);
-  for (const proof of [receipt.goalStatus,receipt.canonicalProfilePrerequisite.goalStatus]) {
+  const pauses = [receipt.goalPause,receipt.canonicalProfilePrerequisite.goalPause];
+  for (const proof of pauses) {
+    assert.equal(proof?.committedOnce,true);
+    assert.equal(proof.withheldUnchanged,true);
+  }
+  for (const proof of [receipt.goalStatus,receipt.canonicalProfilePrerequisite.goalStatus,...pauses]) {
     assert.equal(proof?.canonicalWithheld,true);
     assert.equal(proof.serviceSha256,canonicalSha);
     assert.equal(proof.releaseArtifactSha256,archiveSha);
