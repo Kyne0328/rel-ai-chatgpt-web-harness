@@ -4,7 +4,7 @@ import { existsSync, lstatSync, readFileSync, readdirSync, statSync } from 'node
 import { chmod, cp, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { omittedPackageResource, sevenZipRuntimeDirectory, stagePinnedNode, targetKey } from './node-runtime-utils.mjs';
+import { linuxTypeScriptLibraries, omittedPackageResource, sevenZipRuntimeDirectory, stagePinnedNode, targetKey } from './node-runtime-utils.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const manifest = JSON.parse(readFileSync(join(root, 'vendor/node-runtime/service-resources.json'), 'utf8'));
@@ -183,6 +183,14 @@ async function stageDependencies(destination, platform, arch) {
         skipNestedModules: true,
         packageName: item.name
       });
+    }
+    // Preserve only the native provider's pinned standard library inputs.
+    // The normal type, test, source-map and nested-package exclusions stand.
+    if (platform === 'linux' && arch === 'x64' && item.name === '@typescript/typescript-linux-x64'
+        && logicalPath === 'node_modules/@typescript/typescript-linux-x64') {
+      for (const name of linuxTypeScriptLibraries(packagePath)) {
+        await copyFile(join(packagePath, 'lib', name), join(destinationPath, 'lib', name));
+      }
     }
     if (copied.has(logicalPath)) continue;
     copied.add(logicalPath);

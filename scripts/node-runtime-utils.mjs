@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { createWriteStream, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { createWriteStream, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { mkdtemp, rename, rm, mkdir, cp, chmod } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -139,6 +139,26 @@ function verifyStagedNode(path, platform, arch) {
   return { nodeVersion: manifest.nodeVersion, archive: target.archive, archiveSha256: target.archiveSha256 };
 }
 
+// These are runtime inputs to the locked TypeScript 7.0.2 language server,
+// not project sources. Pin the exact Linux x64 set by hashing each sorted
+// basename, NUL, lowercase file SHA-256, LF from the lock-verified tarball.
+function linuxTypeScriptLibraries(provider) {
+  const directory = join(provider, 'lib');
+  if (!lstatSync(directory).isDirectory()) fail('invalid TypeScript library directory');
+  const names = readdirSync(directory).filter(name => /^lib(?:\.[a-z0-9]+)*\.d\.ts$/.test(name)).sort();
+  const digest = createHash('sha256');
+  for (const name of names) {
+    const file = join(directory, name);
+    const info = lstatSync(file);
+    if (!info.isFile() || (info.mode & 0o111)) fail('invalid TypeScript runtime library');
+    digest.update(name + '\0' + sha256(file) + '\n');
+  }
+  if (digest.digest('hex') !== '695b1a050726102ebc57984bce1c132b8b970b9ddf78c4f670ba66a2a68f5981') {
+    fail('Linux TypeScript runtime libraries do not match the locked provider');
+  }
+  return names;
+}
+
 function omittedPackageResource(path, { packageName, platform, arch } = {}) {
   if (packageName !== 'node-pty') return false;
   const normalized = path.replaceAll('\\', '/');
@@ -169,6 +189,7 @@ export {
   archivePath,
   sevenZipRuntimeDirectory,
   darwinNodePtySpawnHelper,
+  linuxTypeScriptLibraries,
   omittedPackageResource,
   manifestPath,
   readManifest,

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { darwinNodePtySpawnHelper, sevenZipRuntimeDirectory, targetKey, verifyStagedNode } from './node-runtime-utils.mjs';
+import { darwinNodePtySpawnHelper, linuxTypeScriptLibraries, sevenZipRuntimeDirectory, targetKey, verifyStagedNode } from './node-runtime-utils.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const serviceManifestPath = join(root, 'vendor/node-runtime/service-resources.json');
@@ -94,6 +94,9 @@ async function verify(directory, platform, arch) {
   if (!files.includes(target7za)) fail(`target 7zip binary is missing: ${target7za}`);
   const platformDirs = ['linux', 'win', 'mac'].filter(name => name !== targetDir);
   if (files.some(file => platformDirs.some(name => file.startsWith(`node_modules/7zip-bin/${name}/`)))) fail('non-target 7zip platform resources are present');
+  if (platform === 'linux' && arch === 'x64') {
+    linuxTypeScriptLibraries(join(directory, 'node_modules/@typescript/typescript-linux-x64'));
+  }
   const nativePtyPath = nodePtyArtifact(platform, arch);
   if (!files.includes(nativePtyPath)) fail(`pinned node-pty native artifact is missing: ${nativePtyPath}`);
   const ptyPrebuilds = files.filter(file => file.startsWith('node_modules/node-pty/prebuilds/'));
