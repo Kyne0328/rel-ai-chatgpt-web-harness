@@ -18,7 +18,7 @@ const { hasInstalledGoalPause, invokeInstalledGoalPause, hasInstalledGoalStatus,
   invokeInstalledRustAction, invokeInstalledWorkHistory, invokeInstalledWorkResult, invokeInstalledWorkStatus, invokeInstalledWorkPlan } = await import('../src/mcp/installedRustActions.ts');
 const { create: createTar } = await import('tar');
 const { compilePackagedRuntimeTypeScript } = await import('../scripts/packaged-runtime-ts.mjs');
-const { stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
+const { stagePackagedComputerStatusOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
   stagePackagedGoalPauseOwnership, stagePackagedGoalStatusOwnership, stagePackagedHistoryOwnership, stagePackagedResultOwnership, stagePackagedWorkStatusOwnership, stagePackagedWorkPlanOwnership, stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -227,6 +227,98 @@ async function checkInstalledDrains() {
     }
   }
 
+
+  // Exercise the actual staged manager with only inert metadata adapters.
+  // Neither a device object nor a screenshot/input callback is constructed.
+  const {runComputerAction,readComputerStatus} = await import(staged('computerManager.runtime.js'));
+  // A missing DISPLAY (including Wayland without XWayland) must not load
+  // the X11 provider. Keep this probe isolated from every real desktop.
+  const {createMidsceneComputerAdapter} = await import(staged('computer/midsceneAdapter.runtime.js'));
+  const rejectNative = registerHooks({resolve(specifier,context,next) {
+    assert.notEqual(specifier,'@midscene/computer','headless status attempted to load libnut');
+    return next(specifier,context);
+  }});
+  try {
+    assert.equal(process.env.DISPLAY,undefined);
+    const adapter = createMidsceneComputerAdapter();
+    const unavailable = {available:false,platform:'linux',displays:0,error:'libnut cannot get screen size'};
+    assert.deepEqual(await adapter.environment(),unavailable);
+    process.env.WAYLAND_DISPLAY = 'inert-no-socket';
+    assert.deepEqual(await adapter.environment(),unavailable);
+  } finally {
+    delete process.env.WAYLAND_DISPLAY;
+    rejectNative.deregister();
+  }
+  const unexpectedAdapter = {environment:async () => assert.fail('non-admitted environment access')};
+  await assert.rejects(readComputerStatus(config,{computerAdapter:unexpectedAdapter}),
+    /LEGACY_COMPUTER_STATUS_OWNER_REMOVED/);
+  await assert.rejects(runComputerAction(project,config,{action:'status'},
+    {principal:createStdioPrincipal(),authorizedWorkspaces:[project.alias],computerAdapter:unexpectedAdapter}),
+  {code:'NATIVE_COMPUTER_STATUS_UNAVAILABLE',retryable:false});
+  for (const phase of ['early','wrong-scope','extra','ordinal','duplicate','lost','cancel','stale','bad-slot',
+    'failed','disabled','done']) {
+    const enabled = phase !== 'disabled';
+    const settings = {enabled,approvedApps:['  App B','app b','APP A','Label\ud800']};
+    const caller = new AbortController(), latch = Promise.withResolvers(), release = Promise.withResolvers();
+    const owner = once(calls,'owner');
+    let observed = 0, warmed = 0, closed = false;
+    const pending = runComputerAction(project,{...config,computerControl:settings},{action:'status'},{
+      ...context,signal:caller.signal,semanticAdapter:{supported:() => true,warmup:async () => { warmed++; }},
+      computerAdapter:{engine:'inert',environment:async () => {
+        observed++;
+        if (phase === 'failed') throw new Error('offline');
+        if (phase === 'cancel') { latch.resolve(); await release.promise; }
+        return {available:true,platform:'fixture',displays:3};
+      }}
+    }).catch(error => error).finally(() => { closed = true; });
+    const [{child}] = await owner;
+    const {version,requestId,request} = JSON.parse(child.stdin.read().toString());
+    assert.deepEqual(request,{method:'tools/call',tool:'relai_computer',arguments:{
+      workspace:project.alias,work_id:null,clearRevision:null,action:'status',enabled}});
+    const emit = fields => child.stdout.write(JSON.stringify({version,requestId,...fields})+'\n');
+    const next = async () => {
+      if (!child.stdin.readableLength) await once(child.stdin,'readable');
+      return JSON.parse(child.stdin.read().toString());
+    };
+    emit({ready:{workspaceAlias:phase === 'wrong-scope' ? 'wrong' : project.alias,
+      workPhase:'host',workId:null,clearRevision:null}});
+    if (phase !== 'wrong-scope') {
+      assert.equal((await next()).runAdmitted,true);
+      assert.deepEqual([observed,warmed],[0,0]);
+      if (phase !== 'early') emit({running:true});
+      emit({computerStatusRequest:phase === 'extra' ? {ordinal:0,app:'unexpected'} :
+        {ordinal:phase === 'ordinal' ? 1 : 0}});
+    }
+    const touched = !['early','wrong-scope','extra','ordinal'].includes(phase);
+    const terminal = ['failed','disabled','done','stale','bad-slot'].includes(phase);
+    const status = {ok:true,workspace:project.alias,action:'status',enabled,controlling:false,
+      available:phase !== 'failed',engine:'inert',approvedApps:phase === 'bad-slot' ? 4 : 3,
+      ...(phase === 'failed' ? {platform:'linux',message:'Computer control runtime is unavailable: offline'}
+        : {platform:'fixture',displays:3})};
+    if (phase === 'cancel') {
+      await latch.promise;
+      caller.abort();
+    } else if (touched) {
+      assert.deepEqual((await next()).computerStatus,{ordinal:0,engine:'inert',lock:null,approvedCount:3,
+        environment:phase === 'failed' ? {kind:'failed',reason:'offline'}
+          : {kind:'reported',available:true,platform:'fixture',displays:3,error:null}});
+      if (phase === 'duplicate') emit({computerStatusRequest:{ordinal:0}});
+      if (phase === 'stale') settings.enabled = !enabled;
+      if (terminal) emit({ok:true,value:status});
+    }
+    await new Promise(resolve => setImmediate(resolve));
+    child.emit('close',terminal ? 0 : 1);
+    if (phase === 'cancel') {
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(closed,false,'cancellation must drain the pending metadata request');
+      release.resolve();
+    }
+    const result = await pending;
+    assert.deepEqual([observed,warmed],[Number(touched),Number(touched && enabled)]);
+    if (['done','disabled','failed'].includes(phase)) {
+      assert.deepEqual(result,{...status,approvedApps:['app a','app b','label\ud800']});
+    } else assert(result instanceof Error,'bad scope, cancelled, or lost owner cannot return metadata');
+  }
 
   // A public readiness observation may reach only its fixed indexed-query
   // callback, never a caller-supplied root, command, level or language server.
@@ -1255,6 +1347,22 @@ try {
     "assert.deepEqual(Object.keys(reg),['inspectReadiness']);"+
     "await assert.rejects(reg.inspectReadiness({alias:'app'}, {}, {action:'diagnostics'}, {},()=>assert.fail('observed')), "+
     "{code:'NATIVE_INSPECT_READINESS_UNAVAILABLE',retryable:false});");
+
+  const computerFile = 'src/computer/statusOwner.js';
+  const oldComputer = fs.readFileSync(path.join(stage,computerFile));
+  assert.throws(() => stagePackagedComputerStatusOwnership({stagingRoot:stage,
+    nativeAction:{...receipts.nativeAction,sha256:'0'.repeat(64)}}),/canonical/);
+  assert.deepEqual(fs.readFileSync(path.join(stage,computerFile)),oldComputer);
+  const installedComputerStatusOwnership = stagePackagedComputerStatusOwnership({
+    stagingRoot:stage,nativeAction:receipts.nativeAction});
+  const withComputer = {...withReadiness, installedComputerStatusOwnership};
+  const registeredComputer = fs.readFileSync(path.join(stage,computerFile));
+  assert.equal(registeredComputer.toString(),"export { computerStatus } from '../mcp/installedComputerStatus.js';\nexport async function renderComputerStatus() { throw new Error('LEGACY_COMPUTER_STATUS_OWNER_REMOVED'); }\n");
+  archivedFiles.push(computerFile);
+  verifyPackedReadSidecar(archive('computer-status'),withComputer);
+  fs.writeFileSync(path.join(stage,computerFile),oldComputer);
+  assert.throws(() => verifyPackedReadSidecar(archive('computer-status-restored'),withComputer),/Computer status|oversized/);
+  fs.writeFileSync(path.join(stage,computerFile),registeredComputer);
 
   probe('await (' + checkInstalledDrains.toString() + ')();');
 

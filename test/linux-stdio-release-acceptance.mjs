@@ -12,7 +12,7 @@ import { pathToFileURL } from 'node:url';
 import { checkInstalledStdioReplay, verifyPublicReviewReplay } from './helpers/installed-review-replay.mjs';
 import { checkInstalledSnapshot, checkHttpSnapshot } from './helpers/installed-snapshot.mjs';
 import { installedConfiguredHttp } from './helpers/installed-http-health-probe.mjs';
-import { checkHttpChecks, installedInspectReadiness } from './helpers/installed-checks.mjs';
+import { checkHttpChecks, installedComputerStatus, installedInspectReadiness } from './helpers/installed-checks.mjs';
 import { checkHttpDiagnostics } from './helpers/installed-diagnostics.mjs';
 import { checkHttpProcessList, checkInstalledProcessRead, seedInstalledProcessList } from './helpers/installed-process-list.mjs';
 import { checkInstalledConfiguredSourceRead, checkInstalledStdioTextSearch,
@@ -105,7 +105,8 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
       if (launch) launches.push(observe(line,pid) ??
         (['git','/usr/bin/git','/bin/git'].includes(launch[1]) ? 'git-observation' : 'unverified'));
     } : undefined,
-    env:{HOME:home, TMPDIR:home, PATH:env.PATH, REL_AI_MCP_ISOLATED:'0', REL_AI_MCP_DISABLE_UPDATE_CHECK:'1',
+    env:{HOME:home, TMPDIR:home, PATH:env.PATH, DISPLAY:'', WAYLAND_DISPLAY:'',
+      REL_AI_MCP_ISOLATED:'0', REL_AI_MCP_DISABLE_UPDATE_CHECK:'1',
       REL_AI_CHATGPT_WEB_BEARER:'', REL_AI_CHATGPT_WEB_COOKIE:'',
       REL_AI_REDUCED_BACKGROUND_WORK:'1',
       ...(observe ? {NODE_DEBUG:'child_process',REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH:'1'} : {NODE_DEBUG:''})}});
@@ -244,7 +245,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
           assert.equal(reply.response.status,200);
           return reply.body.result;
         }}) : {};
-    let verifyInspectLoss, inspectReadiness;
+    let verifyInspectLoss, inspectReadiness, verifyComputerLoss, computerStatus;
     const snapshot = await checkHttpSnapshot({session,call,workspace,work_id,canonical,peer,
       checkHistoryUnavailable:async () => {
         await goalProof.checkWithheld();
@@ -269,6 +270,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
         if (verifyChecksLoss) await verifyChecksLoss();
         if (verifyHttpLoss) await verifyHttpLoss();
         if (verifyInspectLoss) await verifyInspectLoss();
+        if (verifyComputerLoss) await verifyComputerLoss();
       },beforeWithdrawal:async () => {
         const request = async (name,args) => {
           const reply = await session.request('tools/call',{name,arguments:args});
@@ -276,6 +278,9 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
           return reply.body.result;
         };
         if (stage2Artifact) {
+          ({verifyLoss:verifyComputerLoss,...computerStatus} = await installedComputerStatus({
+            workspace,work_id,transport:'streamable-http',peer,invoke:({name,arguments:args}) => request(name,args)
+          }));
           ({verifyLoss:verifyInspectLoss,...inspectReadiness} = await installedInspectReadiness({
             project:projectDir,workspace,work_id,transport:'streamable-http',peer,
             invoke:({name,arguments:args}) => request(name,args)
@@ -294,6 +299,8 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
     assert.equal(reviewReplay.tidyPlan.dispatches.length,2);
     assert.equal(reviewReplay.tidyPlan.canonicalWithheld,true);
     if (stage2Artifact) {
+      Object.assign(computerStatus,{canonicalUnavailable:true,serviceSha256:stage2Artifact.serviceSha256,
+        releaseArtifactSha256:stage2Artifact.archiveSha256});
       Object.assign(inspectReadiness,{canonicalUnavailable:true,serviceSha256:stage2Artifact.serviceSha256,
         releaseArtifactSha256:stage2Artifact.archiveSha256});
       Object.assign(httpHealthProbe,{canonicalUnavailable:true,serviceSha256:stage2Artifact.serviceSha256,
@@ -318,7 +325,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
       goalStatus:goalProof.receipt,goalPause:goalProof.pauseReceipt,
       workHistory:{dispatches:historyDispatches,canonicalWithheld:true,persistedAfterRestart:true},
       workStatus:{dispatches:statusDispatches,canonicalWithheld:true,persistedAfterRestart:true},
-      canonicalSha256:canonicalSha, snapshot, processList, processRead, reviewReplay, ...(stage2Artifact ? {diagnostics,checks,httpHealthProbe,inspectReadiness} : {}), journalRetained:true, sameOwnerAfterRestart:true,
+      canonicalSha256:canonicalSha, snapshot, processList, processRead, reviewReplay, ...(stage2Artifact ? {diagnostics,checks,httpHealthProbe,inspectReadiness,computerStatus} : {}), journalRetained:true, sameOwnerAfterRestart:true,
       publicFirstBindAndInlineProgress:true, persistedPlanAfterRestart:true,
       productionRustReadVerified:Boolean(stage2Artifact)};
   } finally {
@@ -506,6 +513,16 @@ try {
       "export { relaiHttpProbe } from '../mcp/installedHttpProbe.js';\n");
     assert.equal(fs.readFileSync(path.join(packageRoot,'src/repository/intelligence/publicReadiness.js'),'utf8'),
       "export { inspectReadiness } from '../../mcp/installedInspectReadiness.js';\n");
+    assert.equal(fs.readFileSync(path.join(packageRoot,'src/computer/statusOwner.js'),'utf8'),
+      "export { computerStatus } from '../mcp/installedComputerStatus.js';\nexport async function renderComputerStatus() { throw new Error('LEGACY_COMPUTER_STATUS_OWNER_REMOVED'); }\n");
+    for (const proof of [receipt.computerStatus,receipt.canonicalProfilePrerequisite.computerStatus]) {
+      assert.equal(proof.dispatches.length,1);
+      assert.equal(proof.workAfterRestart,proof !== receipt.computerStatus);
+      assert.equal(proof.disabledMetadata,true);
+      assert.equal(proof.canonicalUnavailable,true);
+      assert.equal(proof.serviceSha256,canonicalSha);
+      assert.equal(proof.releaseArtifactSha256,archiveSha);
+    }
     for (const proof of [receipt.inspectReadiness,receipt.canonicalProfilePrerequisite.inspectReadiness]) {
       assert.equal(proof.dispatches.length,1);
       assert.equal(proof.workAfterRestart,proof !== receipt.inspectReadiness);

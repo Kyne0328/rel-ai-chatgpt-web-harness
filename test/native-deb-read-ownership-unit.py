@@ -704,6 +704,29 @@ await assert.rejects(artifact.readArtifactResource(), refused);
                 verify(self.stage)
             (self.stage / name).write_bytes(selected)
 
+    def seed_computer_status(self):
+        relative = "src/computer/statusOwner.js"
+        data = (ROOT / relative).read_bytes()
+        file = self.stage / relative
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(data)
+        self.receipt["files"].append({"path": relative, "bytes": len(data),
+            "sha256": hashlib.sha256(data).hexdigest(), "executable": False})
+        self.write_runtime()
+        return relative, file, data
+
+    def test_computer_status_replaces_only_the_public_registration(self):
+        relative, file, data = self.seed_computer_status()
+        modules = PACKAGE["computer_status_release_modules"]()
+        self.assertEqual(set(modules), {relative})
+        PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt, modules)
+        verify = PACKAGE["verify_released_computer_status_payload"]
+        verify(self.stage)
+        self.assertEqual(file.read_bytes(), b"export { computerStatus } from '../mcp/installedComputerStatus.js';\nexport async function renderComputerStatus() { throw new Error('LEGACY_COMPUTER_STATUS_OWNER_REMOVED'); }\n")
+        file.write_bytes(data)
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
+
     def seed_inspect_readiness(self):
         relative = "src/repository/intelligence/publicReadiness.js"
         data = (ROOT / relative).read_bytes()
@@ -845,6 +868,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.seed_checks()
         self.seed_http_probe()
         self.seed_inspect_readiness()
+        self.seed_computer_status()
         self.seed_snapshot()
         self.seed_process_actions()
         self.seed_search()
@@ -1063,6 +1087,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.seed_checks()
         self.seed_http_probe()
         self.seed_inspect_readiness()
+        self.seed_computer_status()
         self.seed_snapshot()
         self.seed_process_actions()
         self.seed_search()
@@ -1092,6 +1117,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         PACKAGE["verify_released_process_payload"](self.stage)
         PACKAGE["verify_released_checks_payload"](self.stage)
         PACKAGE["verify_released_http_probe_payload"](self.stage)
+        PACKAGE["verify_released_computer_status_payload"](self.stage)
         PACKAGE["verify_released_inspect_readiness_payload"](self.stage)
         PACKAGE["verify_released_diagnostics_payload"](self.stage)
         PACKAGE["verify_released_search_payload"](self.stage)
@@ -1142,6 +1168,7 @@ class DebReadDispatch(unittest.TestCase):
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_changes:checkpoint"], [64, 66])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_changes:diff"], [130, 131, 132, 133])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_changes:tidy_plan"], [160, 161])
+        self.assertEqual([key for key, name in self.actions.items() if name == "relai_computer:status"], [200, 201])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_inspect:diagnostics"], [180])
         patch = mock.patch.dict(SMOKE["verify_read_dispatches"].__globals__, ADDITIONAL_ACTION_PROBES={})
         patch.start()
@@ -1238,6 +1265,8 @@ class DebReadDispatch(unittest.TestCase):
                     label = "GOAL_PAUSE"
                 if actions.get(number) == "relai_validate:http":
                     label = "VALIDATE_HTTP"
+                if actions.get(number) == "relai_computer:status":
+                    label = "COMPUTER_STATUS"
                 if actions.get(number) == "relai_inspect:diagnostics":
                     label = "INSPECT_DIAGNOSTICS"
                 if actions.get(number) == "relai_validate:checks":
@@ -1673,6 +1702,13 @@ class WithheldObserverTests(unittest.TestCase):
         for key in ("diff", "replayed", "reviewedFiles", "payloadSha256", "replayJson"):
             with self.assertRaises(RuntimeError):
                 refusal(tool({**unavailable, key: "fixture"}), "replay")
+        refusal(tool(unavailable), "computer-status")
+        for key in ("enabled", "available", "platform", "engine", "displays", "approvedApps",
+                    "controlling", "lockedBy", "lockSince", "banner"):
+            with self.assertRaises(RuntimeError):
+                refusal(tool({**unavailable, key: False}), "computer-status")
+        with self.assertRaises(RuntimeError):
+            refusal(tool({**unavailable, "note": "@midscene/computer"}), "computer-status")
         refusal(tool(unavailable), "inspect")
         for key in ("diagnosticCommands", "diagnostics", "diagnosticsExecuted", "validationCommands",
                     "languageServers", "languages", "facts", "index"):

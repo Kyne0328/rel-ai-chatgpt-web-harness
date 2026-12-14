@@ -1,0 +1,24 @@
+// Standalone/source renderer. The Linux x64 npm and DEB installers replace
+// this whole module; the shared session and adapter live in computerManager.
+export async function renderComputerStatus(observe) {
+  const {enabled,engine,approvedApps,lock,environment,failure} = await observe();
+  const lockState = lock ? {
+    controlling:true, lockedBy:lock.holder, lockSince:lock.since,
+    banner:`Computer control active for '${lock.holder}'. Send relai_computer stop or abort (Esc) to release.`
+  } : {controlling:false};
+  const failed = failure !== undefined;
+  const error = failed ? failure : environment?.error;
+  return {
+    ok:true, action:'status', enabled,
+    available:!failed && environment?.available === true,
+    platform:String(environment?.platform || process.platform),
+    engine:engine || '@midscene/computer',
+    ...(failed ? {} : {displays:Number(environment?.displays || 0)}),
+    approvedApps, ...lockState,
+    ...(failed || error ? {message:`Computer control runtime is unavailable: ${error}`} : {})
+  };
+}
+
+export async function computerStatus(workspace,_config,_args,_context,observe) {
+  return {...await renderComputerStatus(observe),workspace:workspace.alias};
+}

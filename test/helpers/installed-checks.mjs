@@ -48,6 +48,37 @@ async function witnessed(peer,transport,invoke,params,receipt,alias = workspace)
   return row.result;
 }
 
+// Only the normal disabled metadata action, on disposable profiles. Do not
+// copy environment diagnostics, approval names or lock values to the receipt.
+export async function installedComputerStatus({workspace:alias,work_id,transport,peer,invoke}) {
+  const {stage2Frames,stage2Correlations:correlations} = peer;
+  const frames = stage2Frames.length, before = peer.launches.length;
+  const scope = work_id ? {work_id} : {workspace:alias};
+  const reply = await invoke({name:'relai_computer',arguments:{action:'status',...scope}});
+  assert.equal(reply?.isError,false,'Installed Computer metadata failed');
+  const body = reply.structuredContent;
+  const dispatches = await waitForInstalledStage2Dispatch(stage2Frames,frames,{
+    transport,label:'public Computer status',routedBinding:'relai_computer:status',correlations
+  });
+  assert.deepEqual(peer.launches.slice(before),['canonical']);
+  assert.deepEqual([body.ok,body.action,body.workspace,body.enabled,body.platform,body.engine,body.controlling],
+    [true,'status',alias,false,'linux','@midscene/computer',false]);
+  assert.deepEqual([body.available,body.displays,body.message],
+    [false,0,'Computer control runtime is unavailable: libnut cannot get screen size']);
+  if (transport === 'stdio' || Object.hasOwn(body,'approvedApps')) assert.deepEqual(body.approvedApps,[]);
+  for (const key of ['lockedBy','lockSince','banner','image','executed','observationId']) assert(!Object.hasOwn(body,key));
+  return {dispatches,workAfterRestart:Boolean(work_id),disabledMetadata:true,verifyLoss:async () => {
+    const prior = [peer.launches.length,stage2Frames.length];
+    const denied = await invoke({name:'relai_computer',arguments:{workspace:'process-other',action:'status'}});
+    assert.equal(denied?.isError,true);
+    assert.equal(denied.structuredContent?.errorCode,'NATIVE_ACTION_UNAVAILABLE');
+    for (const key of ['enabled','available','engine','platform','displays','approvedApps','controlling',
+      'lockedBy','lockSince','banner']) assert(!Object.hasOwn(denied.structuredContent,key));
+    assert(!JSON.stringify(denied).includes('@midscene/computer'));
+    assert.deepEqual([peer.launches.length,stage2Frames.length],prior);
+  }};
+}
+
 // Only targets, no recipes. Never rerun a producer to test loss: refresh
 // makes the withheld request a distinct, previously unused valid signature.
 export async function installedInspectReadiness({project,workspace:alias,work_id,transport,peer,invoke}) {

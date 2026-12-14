@@ -145,6 +145,12 @@ function createMidsceneComputerAdapter(options: MidsceneAdapterOptions = {}): Co
   }
 
   async function environment(): Promise<ComputerEnvironment> {
+    // The packaged Linux libnut provider needs X11, including under Wayland
+    // (XWayland supplies DISPLAY). With no display its native screen-size
+    // probe can terminate the whole MCP service before JS can catch it.
+    if (!options.importMidscene && process.platform === 'linux' && !process.env.DISPLAY?.trim()) {
+      return { available: false, platform: process.platform, displays: 0, error: 'libnut cannot get screen size' };
+    }
     const midscene = await runtime();
     return midscene.checkComputerEnvironment();
   }

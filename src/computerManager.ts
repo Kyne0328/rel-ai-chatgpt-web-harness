@@ -37,6 +37,7 @@ import {
 } from './computer/windowsUiaAdapter.ts';
 import { appCaptureUnavailable, appInputTargetUnverified, validateAppImage, validateAppPixelProvenance } from './computer/appCapture.ts';
 import { isResolvedAppApproved, type ResolvedAppTarget } from './computer/appTarget.ts';
+import { computerStatus, renderComputerStatus } from './computer/statusOwner.js';
 import { principalFingerprint } from './mcp/principal.ts';
 
 const COMPUTER_ACTIONS = new Set([
@@ -193,50 +194,35 @@ function resolvedAppTier(app: string, target?: ResolvedAppTarget): ReturnType<ty
   return tiers.includes('read') ? 'read' : tiers.includes('click') ? 'click' : 'full';
 }
 
-async function readComputerStatus(
+// Snapshot the lock before the adapter await, and approvals afterwards.
+// This shared metadata operation cannot issue device or input commands.
+async function observeComputerStatus(
   config: ComputerControlConfig | null | undefined,
-  context: ComputerContext = {}
-): Promise<ComputerControlStatusDto> {
+  context: ComputerContext
+) {
   const settings = computerControlSettings(config);
   if (settings.enabled) startSemanticWarmup(context);
   const adapter = resolveAdapter(context);
   const sessionId = computerControlSessionId(context);
-  const lock = currentComputerLock();
-  const lockState = lock
-    ? {
-      controlling: true,
-      lockedBy: lock.holder,
-      lockSince: lock.since,
-      banner: `Computer control active for '${lock.holder}'. Send relai_computer stop or abort (Esc) to release.`
-    }
-    : { controlling: false };
+  const current = currentComputerLock();
+  const lock = current ? { holder: current.holder, since: current.since } : null;
+  const facts = () => ({
+    enabled: settings.enabled, engine: adapter.engine, lock,
+    approvedApps: listComputerApprovedApps(config, sessionId)
+  });
   try {
     const environment = await adapter.environment();
-    return {
-      ok: true,
-      action: 'status',
-      enabled: settings.enabled,
-      available: environment?.available === true,
-      platform: String(environment?.platform || process.platform),
-      engine: adapter.engine || '@midscene/computer',
-      displays: Number(environment?.displays || 0),
-      approvedApps: listComputerApprovedApps(config, sessionId),
-      ...lockState,
-      ...(environment?.error ? { message: `Computer control runtime is unavailable: ${environment.error}` } : {})
-    };
+    return { ...facts(), environment };
   } catch (error) {
-    return {
-      ok: true,
-      action: 'status',
-      enabled: settings.enabled,
-      available: false,
-      platform: process.platform,
-      engine: adapter.engine || '@midscene/computer',
-      approvedApps: listComputerApprovedApps(config, sessionId),
-      ...lockState,
-      message: `Computer control runtime is unavailable: ${errorMessage(error)}`
-    };
+    return { ...facts(), failure: errorMessage(error) };
   }
+}
+
+async function readComputerStatus(
+  config: ComputerControlConfig | null | undefined,
+  context: ComputerContext = {}
+): Promise<ComputerControlStatusDto> {
+  return renderComputerStatus(() => observeComputerStatus(config, context));
 }
 
 async function runComputerAction(
@@ -248,7 +234,7 @@ async function runComputerAction(
   context.signal?.throwIfAborted?.();
   const action = normalizeAction(args.action);
   if (action === 'status') {
-    return { ...(await readComputerStatus(config, context)), workspace: workspace.alias };
+    return computerStatus(workspace, config, { ...args, action }, context, () => observeComputerStatus(config, context));
   }
   assertComputerControlEnabled(config);
   startSemanticWarmup(context);

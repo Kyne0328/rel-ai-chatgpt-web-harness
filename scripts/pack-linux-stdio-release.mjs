@@ -49,6 +49,8 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
     // Rust 1.95.0 builds and are verified against the final npm archive.
     const packed = packPlugin({ rootDir, destination: stage, nativeReadToolchainBin, installedReadOwner,
       installedSearchOwner:'rust' });
+    if (installedReadOwner === 'rust') requireFact(packed.installedComputerStatusOwnership?.selected === true,
+      'Computer status must be native in the Linux x64 archive');
     if (installedReadOwner === 'rust') requireFact(packed.installedInspectReadinessOwnership?.selected === true,
       'Inspect diagnostics readiness must be native in the Linux x64 archive');
     if (installedReadOwner === 'rust') requireFact(packed.installedHttpProbeOwnership?.selected === true,
@@ -109,6 +111,7 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
       installedWorkPlanOwnership:packed.installedWorkPlanOwnership,
       installedSearchOwnership:packed.installedSearchOwnership,
       installedExecOwnership: packed.installedExecOwnership,
+      ...(packed.installedComputerStatusOwnership ? {installedComputerStatusOwnership:packed.installedComputerStatusOwnership} : {}),
       ...(packed.installedInspectReadinessOwnership ? {installedInspectReadinessOwnership:packed.installedInspectReadinessOwnership} : {}),
       ...(packed.installedHttpProbeOwnership ? {installedHttpProbeOwnership:packed.installedHttpProbeOwnership} : {}),
       ...(packed.installedChecksOwnership ? {installedChecksOwnership:packed.installedChecksOwnership} : {}),

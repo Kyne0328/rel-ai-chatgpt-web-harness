@@ -15,6 +15,8 @@ import { forgetPersistentBrowserSite, persistentBrowserProfileDirectories, readP
 import { stopAllBrowserSessions } from '../src/browser/browserRuntime.ts';
 // Linux npm and Debian select this API by replacing src/bridge/httpProbe.js at staging.
 import { relaiHttpProbe } from '../src/mcp/installedHttpProbe.js';
+// Both Linux packages replace the stock Computer status module.
+import { computerStatus } from '../src/mcp/installedComputerStatus.js';
 // The same installers replace the public Inspect readiness registration.
 import { inspectReadiness } from '../src/mcp/installedInspectReadiness.js';
 
@@ -24,6 +26,7 @@ void persistentBrowserProfileDirectories;
 void readPersistentBrowserSites;
 void stopAllBrowserSessions;
 void relaiHttpProbe;
+void computerStatus;
 void inspectReadiness;
 
 /**

@@ -517,6 +517,22 @@ def verify_released_diagnostics_payload(resources):
             "The installed Diagnostics owner must be the canonical action.")
 
 
+def computer_status_release_modules():
+    return {
+        "src/computer/statusOwner.js": (
+            b"export { computerStatus } from '../mcp/installedComputerStatus.js';\n"
+            b"export async function renderComputerStatus() { throw new Error('LEGACY_COMPUTER_STATUS_OWNER_REMOVED'); }\n"
+        ),
+    }
+
+
+def verify_released_computer_status_payload(resources):
+    for relative, data in computer_status_release_modules().items():
+        target = resources / relative
+        require(target.is_file() and not target.is_symlink() and target.read_bytes() == data,
+                "The installed Computer status owner must be the canonical action.")
+
+
 def inspect_readiness_release_modules():
     return {
         "src/repository/intelligence/publicReadiness.js":
@@ -667,7 +683,8 @@ def stage_service_resources(directory, resource_root, *, package_role,
                                      {**goal_status_release_modules(), **goal_pause_release_modules()})
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
                                      {DIAGNOSTICS_MODULE: DEB_DIAGNOSTICS, CHECKS_MODULE: DEB_CHECKS,
-                                      **http_probe_release_modules(), **inspect_readiness_release_modules()})
+                                      **http_probe_release_modules(), **inspect_readiness_release_modules(),
+                                      **computer_status_release_modules()})
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
                                      result_release_modules())
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
@@ -931,6 +948,7 @@ def _build_package(args, version, sources, *, epoch, contract):
             verify_released_goal_pause_payload(extracted / contract["resource_root"])
             verify_released_checks_payload(extracted / contract["resource_root"])
             verify_released_http_probe_payload(extracted / contract["resource_root"])
+            verify_released_computer_status_payload(extracted / contract["resource_root"])
             verify_released_inspect_readiness_payload(extracted / contract["resource_root"])
             verify_released_diagnostics_payload(extracted / contract["resource_root"])
             verify_released_result_payload(extracted / contract["resource_root"])

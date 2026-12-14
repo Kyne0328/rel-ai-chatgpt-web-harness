@@ -466,6 +466,22 @@ function stagePackagedChecksOwnership({stagingRoot, nativeAction}) {
   return { selected:true, modulePath:CHECKS_ACTION, owner:'relai-mcp' };
 }
 
+const COMPUTER_STATUS = 'src/computer/statusOwner.js';
+const SELECTED_COMPUTER_STATUS = "export { computerStatus } from '../mcp/installedComputerStatus.js';\n"
+  + "export async function renderComputerStatus() { throw new Error('LEGACY_COMPUTER_STATUS_OWNER_REMOVED'); }\n";
+
+function stagePackagedComputerStatusOwnership({stagingRoot,nativeAction}) {
+  const root = fs.realpathSync(stagingRoot);
+  verifyPackagedOwner(root,nativeAction,'Computer status');
+  const target = path.join(root,COMPUTER_STATUS);
+  const before = fs.lstatSync(target);
+  requireFact(before.isFile() && before.nlink === 1 && !(before.mode & 0o111) && fs.realpathSync(target) === target
+    && fs.readFileSync(target).equals(fs.readFileSync(new URL('../' + COMPUTER_STATUS,import.meta.url))),
+  'unexpected staged Computer status owner');
+  fs.writeFileSync(target,SELECTED_COMPUTER_STATUS);
+  return {selected:true,modulePath:COMPUTER_STATUS,owner:'relai-mcp'};
+}
+
 const INSPECT_READINESS = 'src/repository/intelligence/publicReadiness.js';
 const SELECTED_READINESS = "export { inspectReadiness } from '../../mcp/installedInspectReadiness.js';\n";
 
@@ -750,6 +766,7 @@ function stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin, i
     stagingRoot:realStage, nativeAction:receipts.nativeAction
   });
   if (ownership?.selected) {
+    receipts.installedComputerStatusOwnership = stagePackagedComputerStatusOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedInspectReadinessOwnership = stagePackagedInspectReadinessOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedHttpProbeOwnership = stagePackagedHttpProbeOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedChecksOwnership = stagePackagedChecksOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
@@ -790,6 +807,15 @@ function verifyPackedReadSidecar(artifact, expected) {
     const bytes = Buffer.from(SELECTED_DIAGNOSTICS);
     required.set('package/' + DIAGNOSTICS_ACTION, {mode:0, sha256:sha256(bytes),
       size:bytes.length, cap:256, label:'selected Diagnostics action'});
+  }
+  if (expected?.installedComputerStatusOwnership) {
+    const declaration = expected.installedComputerStatusOwnership;
+    requireFact(declaration.selected === true && declaration.owner === 'relai-mcp'
+      && declaration.modulePath === COMPUTER_STATUS && expected.installedReadOwnership?.selected
+      && expected.nativeAction, 'invalid Computer status ownership receipt');
+    const bytes = Buffer.from(SELECTED_COMPUTER_STATUS);
+    required.set('package/' + COMPUTER_STATUS,{mode:0,sha256:sha256(bytes),
+      size:bytes.length,cap:256,label:'selected Computer status'});
   }
   if (expected?.installedInspectReadinessOwnership) {
     const declaration = expected.installedInspectReadinessOwnership;
@@ -1063,6 +1089,7 @@ function verifyPackedReadSidecar(artifact, expected) {
 
 export { SELECTED_PROCESS_LIST_EFFECT, stagePackagedProcessListOwnership,
   SELECTED_PROCESS_READ_EFFECT, stagePackagedProcessReadOwnership,
+  stagePackagedComputerStatusOwnership,
   stagePackagedInspectReadinessOwnership,
   stagePackagedHttpProbeOwnership,
   stagePackagedChecksOwnership,

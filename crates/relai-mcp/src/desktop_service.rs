@@ -510,6 +510,7 @@ const OBSERVED_TIDY_PLAN: &str = "RELAI_DEB_TIDY_PLAN_DISPATCH=";
 const OBSERVED_CHECKPOINT: &str = "RELAI_DEB_CHECKPOINT_DISPATCH=";
 const OBSERVED_REPLAY: &str = "RELAI_DEB_REPLAY_DISPATCH=";
 const OBSERVED_VALIDATE_HTTP: &str = "RELAI_DEB_VALIDATE_HTTP_DISPATCH=";
+const OBSERVED_COMPUTER_STATUS: &str = "RELAI_DEB_COMPUTER_STATUS_DISPATCH=";
 const OBSERVED_INSPECT_DIAGNOSTICS: &str = "RELAI_DEB_INSPECT_DIAGNOSTICS_DISPATCH=";
 const OBSERVED_CHECKS: &str = "RELAI_DEB_CHECKS_DISPATCH=";
 const OBSERVED_DIAGNOSTICS: &str = "RELAI_DEB_DIAGNOSTICS_DISPATCH=";
@@ -571,6 +572,7 @@ fn deb_action_observation(frame: &[u8]) -> Option<String> {
         ("relai_changes:checkpoint", "tools/call") => OBSERVED_CHECKPOINT,
         ("relai_changes:replay", "tools/call") => OBSERVED_REPLAY,
         ("relai_validate:http", "tools/call") => OBSERVED_VALIDATE_HTTP,
+        ("relai_computer:status", "tools/call") => OBSERVED_COMPUTER_STATUS,
         ("relai_inspect:diagnostics", "tools/call") => OBSERVED_INSPECT_DIAGNOSTICS,
         ("relai_validate:checks", "tools/call") => OBSERVED_CHECKS,
         ("relai_validate:diagnostics", "tools/call") => OBSERVED_DIAGNOSTICS,
@@ -1006,6 +1008,7 @@ mod tests {
             ("relai_changes:checkpoint", OBSERVED_CHECKPOINT),
             ("relai_changes:replay", OBSERVED_REPLAY),
             ("relai_validate:http", OBSERVED_VALIDATE_HTTP),
+            ("relai_computer:status", OBSERVED_COMPUTER_STATUS),
             ("relai_inspect:diagnostics", OBSERVED_INSPECT_DIAGNOSTICS),
             ("relai_validate:checks", OBSERVED_CHECKS),
             ("relai_validate:diagnostics", OBSERVED_DIAGNOSTICS),

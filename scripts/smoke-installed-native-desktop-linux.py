@@ -266,7 +266,7 @@ def withheld_deb_owner(node_pid, owner):
 
 
 def require_withheld_reply(reply, kind):
-    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "tidy-plan", "process-list", "process-read", "history", "diagnostics", "goal-status", "goal-pause", "result", "checks", "status", "http", "plan", "inspect"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "tidy-plan", "process-list", "process-read", "history", "diagnostics", "goal-status", "goal-pause", "result", "checks", "status", "http", "plan", "inspect", "computer-status"), "Unknown withheld proof shape.")
     if kind == "resource":
         require("result" not in reply and reply.get("error", {}).get("message") == NATIVE_UNAVAILABLE,
                 "Withheld artifact redemption did not fail at the canonical owner.")
@@ -280,6 +280,11 @@ def require_withheld_reply(reply, kind):
         require(not any(key in value for key in ("stdout", "stderr", "metadataRevision", "stdoutBytes", "stderrBytes"))
                 and "managed-log-tail" not in json.dumps(reply),
                 "Withheld Process Read returned manager data.")
+    if kind == "computer-status":
+        require(not any(key in value for key in ("enabled", "available", "platform", "engine", "displays",
+                                                  "approvedApps", "controlling", "lockedBy", "lockSince", "banner"))
+                and "@midscene/computer" not in json.dumps(reply),
+                "Withheld Computer status returned adapter or session information.")
     if kind == "inspect":
         require(not any(key in value for key in ("diagnosticCommands", "diagnostics", "diagnosticsExecuted",
                                                   "validationCommands", "languageServers", "languages", "facts", "index"))
@@ -442,6 +447,7 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_GOAL_PAUSE_DISPATCH=": ("relai_work:goal_pause", 2),
     b"RELAI_DEB_TIDY_PLAN_DISPATCH=": ("relai_changes:tidy_plan", 2),
     b"RELAI_DEB_PLAN_DISPATCH=": ("relai_work:plan", 2),
+    b"RELAI_DEB_COMPUTER_STATUS_DISPATCH=": ("relai_computer:status", 2),
     b"RELAI_DEB_INSPECT_DIAGNOSTICS_DISPATCH=": ("relai_inspect:diagnostics", 1),
 }
 # Register every additional successful request at its fixed position. A
@@ -490,6 +496,8 @@ ADDITIONAL_ACTION_PROBES = {
     182: "relai_work:result",
     190: "relai_work:goal_pause",
     191: "relai_work:goal_pause",
+    200: "relai_computer:status",
+    201: "relai_computer:status",
 }
 READ_TRACE = re.compile(
     rb"([1-9][0-9]{0,9}) (tools/call|resources/read) "
@@ -549,6 +557,7 @@ def verify_read_dispatches(observations, frames, *, withheld):
                 or (110 <= number < 120 and binding == "relai_work:goal_status")
                 or (number in (120, 121) and binding == "relai_validate:checks")
                 or (number in (150, 151) and binding == "relai_validate:http")
+                or (number in (200, 201) and binding == "relai_computer:status")
                 or (number == 180 and binding == "relai_inspect:diagnostics")
                 or (number in (190, 191) and binding == "relai_work:goal_pause")
                 for number, binding in actions.items()), "Invalid installed action probe assignments.")
@@ -1632,6 +1641,8 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
     inspect_args = {"action": "diagnostics", "maxFiles": 1}
     # The withheld request must not reuse any previously completed signature.
     denied_inspect = tool("relai_inspect", {**inspect_args, "refresh": True})
+    denied_computer = tool("relai_computer", {"action": "status", "work_id": work})
+    call(208, "tools/call", denied_computer, admitted=False)
     call(188, "tools/call", denied_inspect, admitted=False)
     # Both the replacement and identical retry run on the same original Work.
     # Its already scheduled Status pair checks durable state across owner loss.
@@ -1679,6 +1690,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
             call(99, "tools/call", tool("relai_validate", diagnostic_args), refusal="diagnostics")
             call(129, "tools/call", tool("relai_validate", checks_args), refusal="checks")
             call(159, "tools/call", tool("relai_validate", probe_args), refusal="http")
+            call(209, "tools/call", denied_computer, refusal="computer-status")
             call(189, "tools/call", denied_inspect, refusal="inspect")
             call(109, "tools/call", result_args, refusal="result")
             call(119, "tools/call", projectless_goal[0], refusal="goal-status")
@@ -1889,6 +1901,24 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
     if WITHHELD_OBSERVER_ORIGIN is not None:
         print("RELAI_INSTALLED_DEB_INSPECT_DIAGNOSTICS_OWNER_LOSS=same-app authenticated denied restored", flush=True)
     prove_selected_deb_goal_pause(call, node_pid, owner)
+    # Disabled, metadata-only status in the existing disposable desktop. No
+    # input, screenshot, app approval, or change to the Computer setting.
+    for number, scope in ((200, {"workspace": PROJECT_ALIAS}), (201, {"work_id": fresh})):
+        result = call(number, "tools/call", {"name": "relai_computer", "arguments": {
+            "action": "status", **scope,
+        }}, canonical=True)
+        body = result.get("structuredContent", {})
+        require(body.get("ok") is True and body.get("action") == "status" and body.get("workspace") == PROJECT_ALIAS
+                and body.get("enabled") is False and body.get("platform") == "linux"
+                and body.get("engine") == "@midscene/computer" and type(body.get("available")) is bool
+                and body.get("controlling") is False and body.get("approvedApps", []) == []
+                and not any(key in body for key in ("lockedBy", "lockSince", "banner", "image", "executed", "observationId"))
+                and ("displays" not in body or (type(body["displays"]) is int and body["displays"] >= 0))
+                and (("displays" in body and body["available"]) or (not body["available"]
+                     and body.get("message", "").startswith("Computer control runtime is unavailable: "))),
+                "Computer status lost the configured disabled metadata or session boundary.")
+    if WITHHELD_OBSERVER_ORIGIN is not None:
+        print("RELAI_INSTALLED_DEB_COMPUTER_STATUS_OWNER_LOSS=same-app authenticated denied restored", flush=True)
     return observations
 
 
