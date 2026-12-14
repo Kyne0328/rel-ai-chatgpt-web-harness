@@ -13,6 +13,7 @@ pub enum InstalledTransport {
     AuthenticatedHttp,
     DeveloperLoopbackHttp,
     DashboardWorkStop,
+    DashboardWorkCancel,
 }
 
 impl InstalledTransport {
@@ -26,7 +27,7 @@ impl InstalledTransport {
     }
 
     pub fn connector(self) -> bool {
-        !matches!(self, Self::Stdio | Self::DashboardWorkStop)
+        !matches!(self, Self::Stdio | Self::DashboardWorkStop | Self::DashboardWorkCancel)
     }
 }
 
@@ -993,6 +994,10 @@ fn observed_read(
             tool: InstalledTool::Work, arguments, ..
         } if arguments.get("action").and_then(Value::as_str) == Some("stop") =>
             ("tools/call", "relai_work:stop"),
+        InstalledRequest::Call {
+            tool: InstalledTool::Work, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("cancel") =>
+            ("tools/call", "relai_work:cancel"),
         InstalledRequest::Resource { .. } => ("resources/read", "relai_read:default"),
         InstalledRequest::Call {
             tool: InstalledTool::Search,
@@ -1008,7 +1013,7 @@ fn observed_read(
     let transport = match transport {
         InstalledTransport::Stdio => "stdio",
         InstalledTransport::AuthenticatedHttp => "streamable-http",
-        InstalledTransport::DeveloperLoopbackHttp | InstalledTransport::DashboardWorkStop => return None,
+        InstalledTransport::DeveloperLoopbackHttp | InstalledTransport::DashboardWorkStop | InstalledTransport::DashboardWorkCancel => return None,
     };
     Some(NativeReadDispatch {
         method,
@@ -1111,11 +1116,16 @@ fn serve_frame(
                 if arguments.get("action").and_then(Value::as_str) == Some("checks-unit"));
             let exec = matches!(frame.request, InstalledRequest::Call { tool: InstalledTool::Exec, .. });
             // A local dashboard command is not an MCP principal or a general
-            // tool transport. It may only stop an already admitted finite turn.
-            if transport == InstalledTransport::DashboardWorkStop {
+            // tool transport. Each role selects only its admitted command.
+            let local = match transport {
+                InstalledTransport::DashboardWorkStop => Some("stop"),
+                InstalledTransport::DashboardWorkCancel => Some("cancel"),
+                _ => None,
+            };
+            if local.is_some() {
                 return !command_streams && !frame.trace_dispatch && matches!(&frame.request,
                     InstalledRequest::Call { tool: InstalledTool::Work, arguments, .. }
-                    if arguments.get("action").and_then(Value::as_str) == Some("stop"));
+                    if arguments.get("action").and_then(Value::as_str) == local);
             }
             (exec || unit) == command_streams && !(unit && frame.trace_dispatch)
         });
@@ -1159,7 +1169,7 @@ fn serve_frame(
     #[cfg(target_os = "linux")]
     let work_stop = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Work, arguments, ..
-    } if arguments.get("action").and_then(Value::as_str) == Some("stop"));
+    } if matches!(arguments.get("action").and_then(Value::as_str), Some("stop" | "cancel")));
     #[cfg(target_os = "linux")]
     let work_context = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Work, arguments, ..

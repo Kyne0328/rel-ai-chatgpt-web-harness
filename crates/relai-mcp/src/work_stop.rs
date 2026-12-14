@@ -44,6 +44,28 @@ struct Receipt {
     stopping: bool,
 }
 
+pub(crate) fn control_authorized(owner: &str, actor: &str, dashboard: bool) -> bool {
+    relai_work::read_authority::fingerprint_valid(owner)
+        && if dashboard {
+            actor == URL_SAFE_NO_PAD.encode(Sha256::digest(b"local:trusted"))
+        } else {
+            actor == owner
+        }
+}
+pub(crate) fn active_control_status(status: &str) -> bool {
+    matches!(
+        status,
+        "queued"
+            | "planning"
+            | "running"
+            | "waiting_for_approval"
+            | "blocked"
+            | "validating"
+            | "validation_failed"
+            | "inactive"
+    )
+}
+
 impl Stop {
     fn parse(
         args: Map<String, Value>,
@@ -69,13 +91,7 @@ impl Stop {
         {
             return Err(INVALID);
         }
-        let authorized = if dashboard {
-            principal == URL_SAFE_NO_PAD.encode(Sha256::digest(b"local:trusted"))
-        } else {
-            turn.owner == principal
-        };
-        if !authorized
-            || !relai_work::read_authority::fingerprint_valid(&turn.owner)
+        if !control_authorized(&turn.owner, principal, dashboard)
             || (!turn.workspace.is_empty() && !aliases.contains(&turn.workspace))
         {
             return Err(DENIED);
@@ -105,17 +121,7 @@ impl Stop {
         if facts.work_id != self.work_id
             || facts.owner != self.owner
             || facts.epoch != self.epoch
-            || !matches!(
-                facts.status.as_str(),
-                "queued"
-                    | "planning"
-                    | "running"
-                    | "waiting_for_approval"
-                    | "blocked"
-                    | "validating"
-                    | "validation_failed"
-                    | "inactive"
-            )
+            || !active_control_status(&facts.status)
         {
             return Err(MISSING);
         }

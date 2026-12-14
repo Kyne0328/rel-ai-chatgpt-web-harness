@@ -57,3 +57,5 @@ mod work_result;
 mod work_plan;
 #[cfg(target_os = "linux")]
 mod work_stop;
+#[cfg(target_os = "linux")]
+mod work_cancel;

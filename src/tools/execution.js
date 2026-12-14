@@ -272,6 +272,10 @@ async function executeToolCall({ config, name, executionName = name, effectiveAr
           conversationId: context?.conversationId,
           transportSessionId: context?.transportSessionId,
           signal,
+          // A successful Cancel aborts this Work's own signal. Its receipt
+          // still belongs to the original caller and operation deadline.
+          ...(executionName === OP.WORK_CANCEL
+            ? {cancelControlSignal:combineAbortSignals(context?.signal, deadlineSignal)} : {}),
           resultWaitSignal: context?.resultWaitSignal,
           onOperationPhase: event => timeline.transition(event.phase, event),
           onOperationOutput: commandActivity ? (stream, chunk) => commandActivity.output(stream, chunk) : undefined,

@@ -7,7 +7,7 @@ import { CAPABILITIES } from './authorizationPolicy.ts';
 import { principalFingerprint, principalKind } from './principal.ts';
 import { PRINCIPAL_KIND } from './contracts.ts';
 
-type InstalledTransport = 'dashboard-work-stop' | 'stdio' | 'authenticated-http' | 'developer-loopback-http';
+type InstalledTransport = 'dashboard-work-cancel' | 'dashboard-work-stop' | 'stdio' | 'authenticated-http' | 'developer-loopback-http';
 type InstalledTool = 'relai_read' | 'relai_snapshot' | 'relai_search' | 'relai_changes' | 'relai_exec' | 'relai_process' | 'relai_work' | 'relai_validate' | 'relai_inspect' | 'relai_computer' | 'relai_publish';
 type InstalledRequest = Readonly<
   { method: 'tools/call'; tool: InstalledTool; arguments: Record<string, unknown> }
@@ -52,14 +52,14 @@ export function installedActionTransport(principal: unknown): InstalledTransport
     ? sourcePrincipals.get(principal as PrincipalIdentity)?.role ?? null : null;
 }
 
-export function installedActionEnvelope(principal: unknown, request: InstalledRequest, traceDispatch = false, localStop = false): {
+export function installedActionEnvelope(principal: unknown, request: InstalledRequest, traceDispatch = false, localStop: boolean | 'cancel' = false): {
   role: InstalledTransport; requestId: string; principalFingerprint: string; bytes: Buffer;
 } | null {
   // The authenticated local dashboard already has a private task-control
   // path. Do not register it as an MCP session or forge an HTTP receipt.
   const receipt = localStop && !traceDispatch && principalKind(principal) === PRINCIPAL_KIND.LOCAL_TRUSTED
-    && request.method === 'tools/call' && request.tool === 'relai_work' && request.arguments.action === 'stop'
-    ? {role:'dashboard-work-stop' as const, fingerprint:principalFingerprint(principal)}
+    && request.method === 'tools/call' && request.tool === 'relai_work' && request.arguments.action === (localStop === 'cancel' ? 'cancel' : 'stop')
+    ? {role:localStop === 'cancel' ? 'dashboard-work-cancel' as const : 'dashboard-work-stop' as const, fingerprint:principalFingerprint(principal)}
     : !localStop && principal && typeof principal === 'object' ? sourcePrincipals.get(principal as PrincipalIdentity) : null;
   if (!receipt) return null;
   const requestId = randomUUID();

@@ -15,11 +15,11 @@ if (process.platform !== 'linux' || process.arch !== 'x64') {
   process.exit(0);
 }
 const { hasInstalledGoalUpdate, invokeInstalledGoalUpdate, hasInstalledGoalResume, invokeInstalledGoalResume, hasInstalledGoalStop, invokeInstalledGoalStop, hasInstalledGoalPause, invokeInstalledGoalPause, hasInstalledGoalStatus, hasInstalledWorkHistory, invokeInstalledGoalStatus,
-  invokeInstalledRustAction, invokeInstalledWorkHistory, invokeInstalledWorkResult, invokeInstalledWorkStatus, invokeInstalledWorkPlan, invokeInstalledWorkContext, invokeInstalledWorkStop } = await import('../src/mcp/installedRustActions.ts');
+  invokeInstalledRustAction, invokeInstalledWorkHistory, invokeInstalledWorkResult, invokeInstalledWorkStatus, invokeInstalledWorkPlan, invokeInstalledWorkContext, invokeInstalledWorkStop, invokeInstalledWorkCancel } = await import('../src/mcp/installedRustActions.ts');
 const { create: createTar } = await import('tar');
 const { compilePackagedRuntimeTypeScript } = await import('../scripts/packaged-runtime-ts.mjs');
 const { stagePackagedDraftPrOwnership, stagePackagedComputerStatusOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectReferencesOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectImplementationOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
-  stagePackagedGoalUpdateOwnership, stagePackagedGoalResumeOwnership, stagePackagedGoalStopOwnership, stagePackagedGoalPauseOwnership, stagePackagedGoalStatusOwnership, stagePackagedHistoryOwnership, stagePackagedResultOwnership, stagePackagedWorkStatusOwnership, stagePackagedWorkPlanOwnership, stagePackagedWorkContextOwnership, stagePackagedWorkStopOwnership, stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
+  stagePackagedGoalUpdateOwnership, stagePackagedGoalResumeOwnership, stagePackagedGoalStopOwnership, stagePackagedGoalPauseOwnership, stagePackagedGoalStatusOwnership, stagePackagedHistoryOwnership, stagePackagedResultOwnership, stagePackagedWorkStatusOwnership, stagePackagedWorkPlanOwnership, stagePackagedWorkContextOwnership, stagePackagedWorkStopOwnership, stagePackagedWorkCancelOwnership, stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-read-owner-unit-'));
@@ -324,6 +324,111 @@ async function checkInstalledDrains() {
       assert.equal(result.retryable,false);
       if (observed) assert.equal(result.code,'WORK_STOP_OUTCOME_UNKNOWN');
       else assert.notEqual(result.code,'WORK_STOP_OUTCOME_UNKNOWN');
+    }
+  }
+
+
+  // A Cancel deliberately aborts its own Work. This must not cancel its
+  // receipt. The caller/deadline can still interrupt it, but must not
+  // abandon an admitted controller cleanup or cause another write.
+  const cancelSource = staged('mcp/installedCancelSource.js');
+  const cancelActivity = 'data:text/javascript,' + encodeURIComponent([
+    'export const probe = {calls:0,epoch:"0",session:{id:"bound",workspace:"fixture",status:"running"}};',
+    'export const getCurrentToolActivityContext = () => ({taskId:"bound",operationId:"cancelling"});',
+    'export const observeTaskHistoryClearRevision = () => probe.epoch;',
+    'export const readTaskHistorySessionRecord = () => probe.session;',
+    'export const readCancellationSession = () => probe.session;',
+    'export const getToolActivity = () => ({tasks:[probe.session]});',
+    'export async function applyCancellationControls() {',
+    '  probe.calls++; probe.task.abort(); await probe.cleanup;',
+    '  const status = {taskId:"bound",status:"cancelled",duplicate:false,endReason:"explicit_cancellation",',
+    '    terminalReason:"Original",endedAt:123,cancelledAt:123,progress:{complete:false}};',
+    '  return {initial:status,settled:status,held:false,processCleanup:{attempted:0}};',
+    '}'
+  ].join('\n'));
+  const {probe:cancelling} = await import(cancelActivity);
+  const cancelHooks = registerHooks({resolve(specifier,context,next) {
+    if (context.parentURL === cancelSource && ['../toolActivity.js','../taskHistoryStorage.runtime.js',
+      '../taskHistoryStore.runtime.js','../tools/cancellation.js'].includes(specifier))
+      return {url:cancelActivity,shortCircuit:true};
+    return next(specifier,context);
+  }});
+  await import(cancelSource).finally(() => cancelHooks.deregister());
+  const {invokeInstalledWorkCancel} = await import(runtime);
+  const cancelRequest = {...stopRequest,arguments:{action:'cancel',work_id:taskId}};
+  assert.equal(installedActionEnvelope(principal,cancelRequest,false,'cancel'),null);
+  assert.equal(installedActionEnvelope('local:trusted',cancelRequest,true,'cancel'),null);
+  assert.equal(installedActionEnvelope('local:trusted',stopRequest,false,'cancel'),null);
+  assert.equal(installedActionEnvelope('local:trusted',cancelRequest,false,'cancel').role,'dashboard-work-cancel');
+  cancelling.session.principalFingerprint = actor;
+  for (const scenario of ['before-go','wrong-scope','cleared','lost','aborted','duplicate','stale','wrong-time','omitted-time','forged-default','done']) {
+    const caller = new AbortController(), task = new AbortController();
+    let release;
+    const cleanup = new Promise(resolve => { release = resolve; });
+    Object.assign(cancelling,{calls:0,epoch:'0',cleanup,task});
+    let starts=0, ended=false;
+    const count = () => { starts++; };
+    calls.on('owner',count);
+    const childStarted = once(calls,'owner');
+    const settled = invokeInstalledWorkCancel(config,cancelRequest.arguments,{
+      ...context,taskId,signal:task.signal,cancelControlSignal:caller.signal,
+      requestTaskContext:{taskId,session:cancelling.session,cancelWriter:{clearRevision:'0'}}
+    }).catch(error=>error).finally(()=>{ ended=true; });
+    const [{options,child}] = await childStarted;
+    assert.equal(options.signal,caller.signal);
+    const {requestId,version,request} = JSON.parse(child.stdin.read().toString());
+    assert.equal(request.arguments.owner,actor);
+    const send = message => child.stdout.write(JSON.stringify({requestId,version,...message})+'\n');
+    const ask = {stopRequest:{workId:taskId,owner:actor,epoch:'0',command:'cancel',
+      cleanupWorkspace:scenario==='wrong-scope' ? 'peer' : 'fixture'}};
+    if (scenario!=='before-go') {
+      send({ready:{workspaceAlias:'fixture',workId:taskId,workPhase:'host',clearRevision:null}});
+      await new Promise(resolve=>setImmediate(resolve));
+      assert.deepEqual(JSON.parse(child.stdin.read().toString()),{version,requestId,runAdmitted:true});
+      send({running:true});
+    }
+    if (scenario==='cleared') cancelling.epoch='1';
+    send(ask);
+    await new Promise(resolve=>setImmediate(resolve));
+    const active = !['before-go','wrong-scope','cleared'].includes(scenario);
+    assert.equal(cancelling.calls,Number(active));
+    assert.equal(task.signal.aborted,active);
+    assert(!caller.signal.aborted && !child.stdin.writableEnded);
+    const lost = scenario==='lost' || scenario==='aborted';
+    if (lost) {
+      if (scenario==='aborted') caller.abort();
+      child.emit('close',1);
+      await new Promise(resolve=>setImmediate(resolve));
+      assert(!ended,'never release the authenticated writer before the original cleanup');
+    }
+    release();
+    await new Promise(resolve=>setImmediate(resolve));
+    if (active && !lost) {
+      const {stopReceipt} = JSON.parse(child.stdin.read().toString());
+      assert.equal(stopReceipt.status,'cancelled');
+      assert.equal(stopReceipt.owner,actor);
+      assert(!JSON.stringify(stopReceipt).includes('Original'));
+      if (scenario==='duplicate') send(ask);
+      if (scenario==='stale') cancelling.epoch='1';
+      if (scenario!=='duplicate') send({ok:true,value:{ok:true,work_id:taskId,epoch:'0',status:'cancelled',
+        duplicate:false,endReason:'endReason',
+        terminalReason:scenario==='forged-default' ? 'Work session cancelled.' : 'terminalReason',
+        processCleanup:null,progress:null,endedAt:scenario==='wrong-time' ? 456 : 'endedAt',
+        cancelledAt:scenario==='omitted-time' ? null : 'cancelledAt'}});
+    }
+    if (!lost) child.emit('close',0);
+    const result=await settled;
+    calls.off('owner',count);
+    assert.equal(starts,1);
+    assert.equal(cancelling.calls,Number(active));
+    if (scenario==='done') {
+      assert.deepEqual(result,{ok:true,work_id:taskId,status:'cancelled',duplicate:false,
+        endReason:'explicit_cancellation',terminalReason:'Original',endedAt:123,cancelledAt:123,
+        processCleanup:{attempted:0},progress:{complete:false}});
+    } else {
+      assert(result instanceof Error);
+      assert.equal(result.retryable,false);
+      assert.equal(result.code==='WORK_CANCEL_OUTCOME_UNKNOWN',active);
     }
   }
 
@@ -1370,6 +1475,39 @@ try {
   archivedFiles.pop();
   archivedFiles.pop();
   fs.unlinkSync(workStopLegacyFile);
+
+  const workCancelMarker = 'src/mcp/installedWorkCancelOwnership.js';
+  const workCancelLegacy = 'src/tools/legacyWorkCancel.js';
+  const workCancelLegacyFile = path.join(stage,workCancelLegacy);
+  const cancelLegacyBytes = fs.readFileSync(workCancelLegacyFile);
+  const workCancelInputs = {stagingRoot:stage,nativeAction:receipts.nativeAction};
+  await assert.rejects(invokeInstalledWorkCancel({}, {}, {}),
+    {code:'NATIVE_ACTION_OWNER_UNAVAILABLE',retryable:false});
+  fs.writeFileSync(workCancelLegacyFile,'tampered');
+  assert.throws(() => stagePackagedWorkCancelOwnership(workCancelInputs), /does not match its owner/);
+  fs.writeFileSync(workCancelLegacyFile,cancelLegacyBytes);
+  const workCancelDeclaration = stagePackagedWorkCancelOwnership(workCancelInputs);
+  assert.equal(workCancelDeclaration.selected,true);
+  assert.equal(workCancelDeclaration.modulePath,workCancelMarker);
+  assert(!fs.existsSync(workCancelLegacyFile));
+  probe(`import assert from 'node:assert/strict';
+    const {cancelTask} = await import('./src/mcp/installedWorkCancelOwnership.js');
+    await assert.rejects(cancelTask({}, {}, {}), {code:'AUTHORIZATION_DENIED'});
+    const {isInstalledRustBinding} = await import('./src/mcp/installedRustActions.runtime.js');
+    assert.equal(isInstalledRustBinding('relai_work',{action:'cancel'}),false,'use authorized Work cancel turn only');
+    await import('./src/tools/handlers.js');`);
+  const workCancelExpected = {...receipts, installedReadOwnership:unselected, installedWorkCancelOwnership:workCancelDeclaration};
+  archivedFiles.push(workCancelMarker);
+  const workCancelArchive = archive('workCancel-only');
+  verifyPackedReadSidecar(workCancelArchive,workCancelExpected);
+  assert.throws(() => verifyPackedReadSidecar(workCancelArchive,{...receipts,installedReadOwnership:unselected}),
+    /unselected Work Cancel ownership declaration/);
+  fs.writeFileSync(workCancelLegacyFile,cancelLegacyBytes);
+  archivedFiles.push(workCancelLegacy);
+  assert.throws(() => verifyPackedReadSidecar(archive('workCancel-retired'),workCancelExpected));
+  archivedFiles.pop();
+  archivedFiles.pop();
+  fs.unlinkSync(workCancelLegacyFile);
 
   const historyMarker = 'src/mcp/installedWorkHistoryOwnership.js';
   const historyFiles = [historyMarker, 'src/tools/history.runtime.js', 'src/tools/legacyHistoryProjection.js'];

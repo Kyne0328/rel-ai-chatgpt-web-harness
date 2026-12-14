@@ -10,6 +10,7 @@ import { INSTALLED_WORK_RESULT_OWNER } from './installedWorkResultOwnership.js';
 import { installedResultSource } from './installedResultSource.js';
 import { INSTALLED_WORK_STATUS_OWNER } from './installedWorkStatusOwnership.js';
 import { INSTALLED_WORK_STOP_OWNER } from './installedWorkStopOwnership.js';
+import { INSTALLED_WORK_CANCEL_OWNER } from './installedWorkCancelOwnership.js';
 import { INSTALLED_WORK_PLAN_OWNER } from './installedWorkPlanOwnership.js';
 import { INSTALLED_WORK_CONTEXT_OWNER } from './installedWorkContextOwnership.js';
 import { installedStatusSource } from './installedStatusSource.js';
@@ -70,6 +71,9 @@ if (!['unselected', ...searchOwners].includes(INSTALLED_WORK_STATUS_OWNER)) {
 }
 if (!['unselected', ...searchOwners].includes(INSTALLED_WORK_STOP_OWNER)) {
   throw new Error('Invalid installed Work Stop ownership declaration.');
+}
+if (!['unselected', ...searchOwners].includes(INSTALLED_WORK_CANCEL_OWNER)) {
+  throw new Error('Invalid installed Work Cancel ownership declaration.');
 }
 if (!['unselected', ...searchOwners].includes(INSTALLED_WORK_PLAN_OWNER)) {
   throw new Error('Invalid installed Work Plan ownership declaration.');
@@ -246,6 +250,10 @@ function isWorkStop(request: InstalledRequest): boolean {
   return request.method === 'tools/call' && request.tool === 'relai_work'
     && request.arguments.action === 'stop' && searchOwners.includes(INSTALLED_WORK_STOP_OWNER);
 }
+function isWorkCancel(request: InstalledRequest): boolean {
+  return request.method === 'tools/call' && request.tool === 'relai_work'
+    && request.arguments.action === 'cancel' && searchOwners.includes(INSTALLED_WORK_CANCEL_OWNER);
+}
 function isWorkPlan(request: InstalledRequest): boolean {
   return request.method === 'tools/call' && request.tool === 'relai_work'
     && request.arguments.action === 'plan' && searchOwners.includes(INSTALLED_WORK_PLAN_OWNER);
@@ -395,7 +403,7 @@ function readyScope(request: InstalledRequest, value: unknown): ReadyScope {
     }
     return value as unknown as ReadyScope;
   }
-  if (request.tool === 'relai_process' || isGoalStatus(request) || isGoalPause(request) || isGoalStop(request) || isGoalResume(request) || isGoalUpdate(request) || isResult(request) || isWorkStatus(request) || isWorkPlan(request) || isWorkStop(request) || isWorkContext(request)) {
+  if (request.tool === 'relai_process' || isGoalStatus(request) || isGoalPause(request) || isGoalStop(request) || isGoalResume(request) || isGoalUpdate(request) || isResult(request) || isWorkStatus(request) || isWorkPlan(request) || isWorkStop(request) || isWorkCancel(request) || isWorkContext(request)) {
     const work = String(request.arguments.work_id || '').trim();
     if (value.workspaceAlias !== String(request.arguments.workspace || '').trim() || value.workId !== (work || null)
       || value.clearRevision !== null || value.workPhase !== 'host') throw refusal();
@@ -415,7 +423,7 @@ function readyScope(request: InstalledRequest, value: unknown): ReadyScope {
 }
 
 type NativeReadDispatch = Readonly<{
-  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_process:list' | 'relai_process:read' | 'relai_process:write' | 'relai_publish:draft_pr' | 'relai_changes:diff' | 'relai_changes:tidy_plan' | 'relai_changes:checkpoint' | 'relai_changes:replay' | 'relai_work:history' | 'relai_work:goal_status' | 'relai_work:goal_pause' | 'relai_work:goal_stop' | 'relai_work:goal_resume' | 'relai_work:goal_update' | 'relai_computer:status' | 'relai_inspect:diagnostics' | 'relai_inspect:symbol' | 'relai_inspect:hover' | 'relai_inspect:references' | 'relai_inspect:definition' | 'relai_inspect:implementation' | 'relai_validate:http' | 'relai_validate:checks' | 'relai_validate:diagnostics' | 'relai_work:result' | 'relai_work:status' | 'relai_work:plan' | 'relai_work:stop' | 'relai_work:context';
+  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_process:list' | 'relai_process:read' | 'relai_process:write' | 'relai_publish:draft_pr' | 'relai_changes:diff' | 'relai_changes:tidy_plan' | 'relai_changes:checkpoint' | 'relai_changes:replay' | 'relai_work:history' | 'relai_work:goal_status' | 'relai_work:goal_pause' | 'relai_work:goal_stop' | 'relai_work:goal_resume' | 'relai_work:goal_update' | 'relai_computer:status' | 'relai_inspect:diagnostics' | 'relai_inspect:symbol' | 'relai_inspect:hover' | 'relai_inspect:references' | 'relai_inspect:definition' | 'relai_inspect:implementation' | 'relai_validate:http' | 'relai_validate:checks' | 'relai_validate:diagnostics' | 'relai_work:result' | 'relai_work:status' | 'relai_work:plan' | 'relai_work:stop' | 'relai_work:cancel' | 'relai_work:context';
 }>;
 
 function readDispatchReceipt(value: unknown, request: InstalledRequest, role: InstalledTransport): NativeReadDispatch {
@@ -446,6 +454,7 @@ function readDispatchReceipt(value: unknown, request: InstalledRequest, role: In
     : isWorkStatus(request) ? 'relai_work:status'
     : isWorkPlan(request) ? 'relai_work:plan'
     : isWorkStop(request) ? 'relai_work:stop'
+    : isWorkCancel(request) ? 'relai_work:cancel'
     : isWorkContext(request) ? 'relai_work:context'
     : isTextSearch(request) ? 'relai_search:text'
     : isDraftPr(request) ? 'relai_publish:draft_pr'
@@ -454,7 +463,7 @@ function readDispatchReceipt(value: unknown, request: InstalledRequest, role: In
     : isCheckpoint(request) ? 'relai_changes:checkpoint'
     : request.method === 'tools/call' && request.tool === 'relai_changes' ? 'relai_changes:replay'
     : request.method === 'tools/call' && request.tool === 'relai_snapshot' ? 'relai_snapshot:default' : 'relai_read:default';
-  if (!transport || (request.method === 'tools/call' && !processList && !processRead && !processWrite && !diagnostics && !checks && !httpProbe && !isComputerStatus(request) && !isInstalledInspect(request) && !isHistory(request) && !isGoalStatus(request) && !isGoalPause(request) && !isGoalStop(request) && !isGoalResume(request) && !isGoalUpdate(request) && !isResult(request) && !isWorkStatus(request) && !isWorkPlan(request) && !isWorkStop(request) && !isWorkContext(request) && !isWorkLeasedAction(request))
+  if (!transport || (request.method === 'tools/call' && !processList && !processRead && !processWrite && !diagnostics && !checks && !httpProbe && !isComputerStatus(request) && !isInstalledInspect(request) && !isHistory(request) && !isGoalStatus(request) && !isGoalPause(request) && !isGoalStop(request) && !isGoalResume(request) && !isGoalUpdate(request) && !isResult(request) && !isWorkStatus(request) && !isWorkPlan(request) && !isWorkStop(request) && !isWorkCancel(request) && !isWorkContext(request) && !isWorkLeasedAction(request))
     || !object(value) || Object.keys(value).length !== 3 || value.method !== request.method
     || value.transport !== transport || value.routedBinding !== routedBinding) throw refusal();
   return { method:request.method, transport, routedBinding };
@@ -1017,6 +1026,40 @@ export async function invokeInstalledWorkStop(
   }
 }
 
+// Public cancellation is an operation on an existing Work, never a second
+// durable writer. The Work signal it aborts is distinct from the bounded
+// caller control signal that must still carry its original receipt.
+export async function invokeInstalledWorkCancel(
+  config: Record<string, unknown>, args: Record<string, unknown>,
+  context: Context & {connector?: boolean; authorizedWorkspaces?: string[]; taskId?: string;
+    cancelControlSignal?: AbortSignal; requestTaskContext?: {session?: {workspace?: string}}}
+) {
+  if (!searchOwners.includes(INSTALLED_WORK_CANCEL_OWNER)) throw refusal('NATIVE_ACTION_OWNER_UNAVAILABLE');
+  const workspace = String(context.requestTaskContext?.session?.workspace || '').trim();
+  assertAuthorizedToolCall({principal:context.principal, operationName:OP.WORK_CANCEL, workspace});
+  if (!context.taskId || String(args.work_id || '').trim() !== context.taskId
+    || (workspace && !context.authorizedWorkspaces?.includes(workspace))) throw refusal('AUTHORIZATION_DENIED');
+  const {installedCancelTurn} = await import('./installedCancelSource.js');
+  const turn = installedCancelTurn(config,args,context);
+  const control: Context = {...context};
+  if (context.cancelControlSignal) control.signal = context.cancelControlSignal;
+  else if (Object.hasOwn(context,'cancelControlSignal')) delete control.signal;
+  try {
+    return await invokeInstalledAction(config, {
+      method:'tools/call',tool:'relai_work',arguments:turn.input
+    }, control,
+    !turn.localControl && process.env.REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH === '1',
+    undefined, undefined, undefined, undefined, undefined, undefined, undefined, turn);
+  } catch (error) {
+    if (turn.stopAtRisk) throw Object.assign(new Error(
+      'Cancellation may have taken effect. Check relai_work status for this work_id. Do not repeat the request.'
+    ), {code:'WORK_CANCEL_OUTCOME_UNKNOWN',retryable:false});
+    throw error;
+  } finally {
+    await turn.drain();
+  }
+}
+
 // Work Plan enters the existing authenticated task-write queue. Native code
 // issues a single immutable replacement; only the parent has write authority.
 export async function invokeInstalledWorkPlan(
@@ -1172,7 +1215,7 @@ async function invokeInstalledAction(
   if (Boolean(resultSource) !== (isResult(request) || isWorkStatus(request))) throw refusal();
   const stop = writer && 'stopAtRisk' in writer ? writer : undefined;
   const plan = !stop ? writer : undefined;
-  if (Boolean(stop) !== isWorkStop(request) || Boolean(plan) !== isWorkPlan(request)) throw refusal();
+  if (Boolean(stop) !== (isWorkStop(request) || isWorkCancel(request)) || Boolean(plan) !== isWorkPlan(request)) throw refusal();
   if (Boolean(mutation) !== (isGoalPause(request) || isGoalStop(request) || isGoalResume(request) || isGoalUpdate(request))) throw refusal();
   if (Boolean(workContext) !== isWorkContext(request)) throw refusal();
   const snapshotScan = request.method === 'tools/call' && (request.tool === 'relai_snapshot'
@@ -1189,7 +1232,8 @@ async function invokeInstalledAction(
   const processWrite = request.method === 'tools/call' && request.tool === 'relai_process' && request.arguments.action === 'write';
   const processFailure = processWrite ? 'PROCESS_WRITE_UNAVAILABLE' : processRead ? 'PROCESS_READ_UNAVAILABLE' : 'PROCESS_LIST_UNAVAILABLE';
   const started = Date.now();
-  const frame = installedActionEnvelope(context.principal, request, traceDispatch, stop?.localControl);
+  const frame = installedActionEnvelope(context.principal, request, traceDispatch,
+    stop?.localControl && isWorkCancel(request) ? 'cancel' : stop?.localControl);
   if (!frame) throw refusal('AUTHORIZATION_DENIED');
   const { requestId, principalFingerprint, role } = frame;
   if (process.platform !== 'linux' || process.arch !== 'x64') throw refusal();
@@ -1197,7 +1241,7 @@ async function invokeInstalledAction(
     const error = refusal();
     // Only a failed descriptor open precedes every child, action and writer.
     // A lost acknowledgement, timeout or later refusal cannot issue this proof.
-    plan?.unavailable?.(error);
+    writer?.unavailable?.(error);
     throw error;
   });
   try {
@@ -1528,11 +1572,19 @@ async function invokeInstalledAction(
           if (!stop || !running || witnessed.receipt || sizeOfFrame > 4096 || Object.keys(value).length !== 3
             || !object(value.stopRequest)) throw refusal();
           checkOpen();
-          const stopReceipt = stop.exchange(value.stopRequest, principalFingerprint);
-          checkOpen();
-          const message = JSON.stringify({version:INSTALLED_ACTION_VERSION,requestId,stopReceipt}) + '\n';
-          if (Buffer.byteLength(message) > 1024 * 1024) throw refusal('NATIVE_WORK_STOP_UNAVAILABLE');
-          child.stdin.end(message);
+          const acknowledge = (stopReceipt: unknown) => {
+            checkOpen();
+            const message = JSON.stringify({version:INSTALLED_ACTION_VERSION,requestId,stopReceipt}) + '\n';
+            if (Buffer.byteLength(message) > 1024 * 1024) throw refusal('NATIVE_WORK_STOP_UNAVAILABLE');
+            writingHints = false;
+            child.stdin.end(message);
+          };
+          const pending = stop.exchange(value.stopRequest, principalFingerprint);
+          if (isWorkCancel(request)) {
+            writingHints = true;
+            void Promise.resolve(pending).then(acknowledge).catch(error =>
+              fail(error instanceof Error ? error : refusal('NATIVE_WORK_CANCEL_UNAVAILABLE')));
+          } else acknowledge(pending);
           return;
         }
         if (Object.hasOwn(value, 'goalMutation')) {
@@ -1796,6 +1848,7 @@ async function invokeInstalledAction(
               : isGoalResume(request) ? INSTALLED_GOAL_RESUME_OWNER
               : isGoalUpdate(request) ? INSTALLED_GOAL_UPDATE_OWNER
               : isWorkStatus(request) ? INSTALLED_WORK_STATUS_OWNER
+              : isWorkCancel(request) ? INSTALLED_WORK_CANCEL_OWNER
               : stop ? INSTALLED_WORK_STOP_OWNER : workContext ? INSTALLED_WORK_CONTEXT_OWNER : plan ? INSTALLED_WORK_PLAN_OWNER
               : resultSource ? INSTALLED_WORK_RESULT_OWNER : INSTALLED_READ_OWNER;
           if (owner === 'linux-x64-deb-rust' && process.env.REL_AI_MCP_PARENT_CONTROL === '1'

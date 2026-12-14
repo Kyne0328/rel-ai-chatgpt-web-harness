@@ -81,7 +81,9 @@ export async function checkPackagedHttpSpill(packageRoot, {includeBatch = false,
     const execCounts = () => [witnessedOwners.length,stage2Frames.length];
     // Withholding the owner changes its startup-pinned ctime even after
     // restoration. Complete cancellation before measuring the spill/Read calls.
+    const cancelDispatches = [];
     const cancellation = execArtifact ? await assertInstalledExecCancellation({
+      transport:'streamable-http',correlations:stage2Correlations,cancelDispatches,
       artifact:execArtifact,project,state,owners:witnessedOwners,frames:stage2Frames,
       request:async (id,params) => {
         const {body,response}=await session.request('tools/call',params,{id});
@@ -90,6 +92,7 @@ export async function checkPackagedHttpSpill(packageRoot, {includeBatch = false,
       }
     }) : null;
     const workResult = execArtifact ? await assertInstalledWorkResult({
+      cancelDispatches,
       artifact:execArtifact,project,state,owners:witnessedOwners,frames:stage2Frames,transport:'streamable-http',
       correlations:stage2Correlations,request:async (id,params) => {
         const {body,response}=await session.request('tools/call',params,{id});
@@ -364,6 +367,7 @@ export async function checkPackagedHttpSpill(packageRoot, {includeBatch = false,
       receipt.workPlan = workResult.planReceipt;
       receipt.workContext = workResult.contextReceipt;
       receipt.workStop = workResult.stopReceipt;
+      receipt.workCancel = workResult.cancelReceipt;
       receipt.execEvidence = {cancellation,canonicalProcess:true,exactArchive:true,canonicalUnavailable:true,
         badBearerDeniedBeforeDispatch:true,serviceSha256:execArtifact.serviceSha256,
         releaseArtifactSha256:execArtifact.archiveSha256,productionDispatches:execDispatches};

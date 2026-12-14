@@ -1,46 +1,26 @@
 'use strict';
 
+import { readTaskHistorySession } from '../taskHistoryStore.ts';
 import { cleanupTaskManagedProcesses } from '../processManager.js';
 import { safeLogAudit } from '../audit.js';
 import { cancelFallbackExecution } from '../mcp/fallbackExecutions.js';
 import { clearCancelledSessionPolicy } from '../policyResolver.js';
-import { getCurrentToolActivityContext, getToolActivity, onToolActivity, releaseTaskCancellationHold, requestCurrentTaskCancellation, taskError } from '../toolActivity.js';
-import { readTaskHistorySession } from '../taskHistoryStore.ts';
-import { sanitizeDisplayText } from '../taskObservability.js';
+import { onToolActivity, releaseTaskCancellationHold, requestCurrentTaskCancellation } from '../toolActivity.js';
 import { OPERATION_IDS as OP } from './operationIds.js';
 
-async function cancelTask(config, args = {}, handlerContext = {}) {
-  const taskId = String(args.work_id || '').trim();
-  if (!taskId) throw taskError('TASK_ID_REQUIRED', 'work_id is required to cancel a work session.');
-  const tasks = getToolActivity().tasks;
-  const session = readTaskHistorySession(config, taskId, {
+// Retried cancellations must use the existing redacted, public record
+// projection (including the stock progress and current-activity defaults).
+export function readCancellationSession(config, taskId, tasks) {
+  return readTaskHistorySession(config, taskId, {
     reconcileInactive: true, persistReconciliation: false,
     activeTaskIds: tasks.map(task => String(task.id || task.taskId || '')).filter(Boolean)
   });
-  const workspace = String(session?.workspace || '').trim();
-  if (session?.status === 'cancelled') {
-    // callTool already verified the persisted task/principal. Terminal retries
-    // are read-only and have no live activity context: do not perform cleanup
-    // or request fallback cancellation again.
-    return {
-      ok: true,
-      work_id: taskId,
-      status: 'cancelled',
-      duplicate: true,
-      endReason: session.endReason || 'explicit_cancellation',
-      terminalReason: session.terminalReason || session.currentActivity || 'Work session cancelled.',
-      endedAt: session.endedAt || null,
-      cancelledAt: session.cancelledAt || session.endedAt || null,
-      progress: session.progress
-    };
-  }
+}
 
-  // Every new side effect still requires the exact active task context.
-  const invocation = getCurrentToolActivityContext();
-  if (invocation?.taskId !== taskId) {
-    throw taskError('TASK_OWNERSHIP_MISMATCH', 'The supplied work_id does not match the active cancellation invocation.');
-  }
-  const reason = sanitizeDisplayText(args.reason || 'Work session cancelled by request.', 500);
+// Live controller primitives, also used by the selected Rust command.
+// A writer never leaves this process. The global holder outlives a lost
+// client or interpreter, including fallback output retention on shutdown.
+export async function applyCancellationControls(config, taskId, workspace, reason, handlerContext, tasks, invocation) {
   const fallbackCancellation = cancelFallbackExecution(taskId, { config, reason });
   const fallbackSettlement = fallbackCancellation.stopping === true && fallbackCancellation.settlement
     ? fallbackCancellation.settlement
@@ -84,18 +64,7 @@ async function cancelTask(config, args = {}, handlerContext = {}) {
   if (!fallbackSettlement) releaseCancellationHold();
   const settledCancellation = fallbackSettlement ? cancellation : requestCurrentTaskCancellation({ reason, initiator: 'connector_client' });
 
-  return {
-    ok: true,
-    work_id: cancellation.taskId,
-    status: settledCancellation.status,
-    duplicate: cancellation.duplicate,
-    endReason: cancellation.endReason,
-    terminalReason: cancellation.terminalReason,
-    endedAt: settledCancellation.endedAt,
-    cancelledAt: settledCancellation.cancelledAt,
-    progress: cancellation.progress,
-    ...(processCleanup ? { processCleanup } : {})
-  };
+  return {initial:cancellation,settled:settledCancellation,processCleanup,held:Boolean(fallbackSettlement)};
 }
 
 async function cleanupCancelledTaskProcesses(config, workspace, taskId, context) {
@@ -136,5 +105,3 @@ function auditCancellationWhenCommitted(config, { taskId, workspace, reason }) {
     });
   });
 }
-
-export { cancelTask };

@@ -420,6 +420,7 @@ async function assertInstalledWorkPlan({
     title:'Installed Work Plan writer', objective:'Check one acknowledged replacement and an idempotent retry.',
     steps:[{id:'initial',title:'Observe original state',status:'pending'}]}));
   assert.match(work_id,/^[a-f0-9-]{36}$/);
+  const deniedCancel = params({action:'cancel',work_id,reason:'Forbidden cancellation'});
   const denied = params({action:'plan',work_id,steps:[{title:'Not a published instruction',status:'pending'}]});
   const plan = {revision:2,steps:[
     {id:'step-1',title:'Inspect evidence',status:'completed'},
@@ -439,6 +440,7 @@ async function assertInstalledWorkPlan({
     {...plan.steps[1],detail:' One\twriter '}],'Task plan updated with 2 steps.');
   const peer = [owners.length,frames.length];
   await deny(denied);
+  await deny(deniedCancel);
   assert.deepEqual([owners.length,frames.length],peer);
   await commit(942,plan.steps,'Task plan is unchanged.');
   const verifyStored = () => {
@@ -451,6 +453,8 @@ async function assertInstalledWorkPlan({
       assert(row);
       const task = JSON.parse(row.payload);
       assert.deepEqual([task.id,task.workspace,task.plan],[work_id,workspace,plan]);
+      assert(['planning','running'].includes(task.status));
+      assert(!task.endedAt && !task.cancelledAt && !task.cancellationRequestedAt);
       assert.equal(row.pending,null);
       assert.equal(row.stamp,row.updated_at_ms);
       assert.equal(row.seal,'v1:'+row.updated_at_ms+':'+createHash('sha256').update(row.payload).digest('hex'));
@@ -471,6 +475,18 @@ async function assertInstalledWorkPlan({
     verifyStored();
     receipt.canonicalWithheld = true;
     receipt.unchangedAfterLoss = true;
+  }, async withheldCancel() {
+    // Use this same live, planned Work rather than a terminal retry: no
+    // unavailable Cancel may revoke its seal, alter the plan, or close it.
+    assert(!fs.existsSync(artifact.binaryPath));
+    const before = [owners.length,frames.length];
+    const reply = await request(979,deniedCancel);
+    assert.equal(reply.result?.isError,true);
+    const data = reply.result.structuredContent;
+    assert.equal(data.errorCode,'NATIVE_ACTION_UNAVAILABLE');
+    for (const key of ['cancelledAt','terminalReason','processCleanup','duplicate']) assert(!Object.hasOwn(data,key));
+    assert.deepEqual([owners.length,frames.length],before);
+    verifyStored();
   }};
 }
 
@@ -576,7 +592,7 @@ async function assertInstalledWorkStop({
 }
 
 export async function assertInstalledWorkResult({
-  artifact, project, state, request, deny, owners, frames, transport, correlations, workspace = 'acceptance'
+  artifact, project, state, request, deny, owners, frames, transport, correlations, cancelDispatches, workspace = 'acceptance'
 }) {
   const file = 'result-drain-observation.json', marker = path.join(project,file);
   const params = args => ({name:'relai_work',arguments:{workspace,...args}});
@@ -649,8 +665,14 @@ export async function assertInstalledWorkResult({
   // Report the first failed assertion even if cancellation also fails. Still
   // check both PIDs after an error reply, rather than skipping the drain.
   try {
+    const before = owners.length, start = frames.length;
     const cancelled = await body(923,params({action:'cancel',work_id,reason:'Finish the finite Result fixture'}));
     assert(['cancelling','cancelled'].includes(cancelled.status));
+    assert.equal(cancelled.duplicate,false);
+    cancelDispatches.push(...await waitForInstalledStage2Dispatch(frames,start,{
+      transport,routedBinding:'relai_work:cancel',label:'Work Cancel fallback',correlations
+    }));
+    assert.deepEqual(canonical(before),['canonical']);
   } catch (error) { failures.push(error); }
   try {
     if (guest && owner) await wait(() => !fs.existsSync('/proc/'+guest) && !fs.existsSync('/proc/'+owner),
@@ -670,9 +692,9 @@ export async function assertInstalledWorkResult({
   assert.equal(terminal.result.terminationConfirmed,true);
   assert.equal(terminal.result.commandSucceeded,false);
   await deny(target);
-  assert.deepEqual(canonical(observed),['canonical','canonical','canonical'],
-    'one and only one producer plus two exact Result calls');
-  assert.equal(frames.length,prior+2,'no other successful effect may cover a Result observation');
+  assert.deepEqual(canonical(observed),Array(4).fill('canonical'),
+    'one producer plus two exact Result calls and one Work Cancel');
+  assert.equal(frames.length,prior+3,'no other successful effect may cover a Result observation');
   const receipt = {
     exactArchive:true,serviceSha256:artifact.serviceSha256,releaseArtifactSha256:artifact.archiveSha256,
     canonicalProcess:true,singleProducer:true,pendingWait:true,cancelledResult:true,guestAndOwnerReaped:true,
@@ -719,8 +741,8 @@ export async function assertInstalledWorkResult({
   assert(taskless.workspaceAliases.includes(workspace));
   assert(!taskless.work_id && !taskless.task && !taskless.backgroundOperation && !taskless.backgroundOperations);
   await deny(statusTarget);
-  assert.equal(frames.length,prior+5);
-  assert.deepEqual(canonical(observed),Array(6).fill('canonical'));
+  assert.equal(frames.length,prior+6);
+  assert.deepEqual(canonical(observed),Array(7).fill('canonical'));
   const statusReceipt = {
     exactArchive:true,serviceSha256:artifact.serviceSha256,releaseArtifactSha256:artifact.archiveSha256,
     canonicalProcess:true,sameProducer:true,bodylessPage:true,cursorConsumed:true,tasklessFull:true,
@@ -735,7 +757,12 @@ export async function assertInstalledWorkResult({
   const stop = await assertInstalledWorkStop({
     artifact,project,request,deny,owners,frames,transport,correlations,workspace
   });
-  return {receipt,statusReceipt,planReceipt:plan.receipt,contextReceipt:context.receipt,stopReceipt:stop.receipt,async withheld() {
+  assert.equal(cancelDispatches.length,3);
+  const cancelReceipt = {exactArchive:true,serviceSha256:artifact.serviceSha256,releaseArtifactSha256:artifact.archiveSha256,
+    canonicalProcess:true,directExec:true,fallbackExec:true,terminalDuplicate:true,foreignDenied:true,
+    dispatches:cancelDispatches};
+  return {receipt,statusReceipt,planReceipt:plan.receipt,contextReceipt:context.receipt,stopReceipt:stop.receipt,
+    cancelReceipt,async withheld() {
     assert(!fs.existsSync(artifact.binaryPath),'Result owner must be withheld in the same installed service');
     const before = [owners.length,frames.length];
     const reply = await request(929,target);
@@ -755,13 +782,18 @@ export async function assertInstalledWorkResult({
     await plan.withheld();
     await context.withheld();
     await stop.withheld();
+    await plan.withheldCancel();
+    cancelReceipt.canonicalWithheld = true;
+    cancelReceipt.unchangedAfterLoss = true;
   }};
 }
 
 // Stop an actual finite command through the same public Work owner. The
-// cancelled call has no successful final frame; verify the live guest's
+// interrupted Exec has no successful final frame; verify the live guest's
 // parent directly and check the Work writer after both requests unwind.
-export async function assertInstalledExecCancellation({artifact,project,state,request,owners,frames,workspace = 'acceptance'}) {
+export async function assertInstalledExecCancellation({
+  artifact, project, state, request, owners, frames, transport, correlations, cancelDispatches, workspace = 'acceptance'
+}) {
   const { DatabaseSync } = await import('node:sqlite');
   const file = 'exec-drain-observation.json', marker = path.join(project,file);
   const call = (id,name,args) => request(id,{name,arguments:args});
@@ -804,11 +836,17 @@ export async function assertInstalledExecCancellation({artifact,project,state,re
       assert.deepEqual([actual.dev,actual.ino],[expected.dev,expected.ino]);
     }
     assert.equal(Number(/^PPid:\s+(\d+)$/m.exec(fs.readFileSync('/proc/'+guest+'/status','utf8'))?.[1]),owner);
+    assert.deepEqual(owners.slice(observed).filter(owner => owner !== 'git-observation'),['canonical']);
+    assert.equal(frames.length,prior);
     [cancelled,command] = await Promise.all([work(913,{action:'cancel',work_id,reason:'Finish the finite fixture'}),running]);
   } finally {
     // Never leave an outstanding caller or let a probe failure mask its EOF.
     await running.catch(() => {});
   }
+  cancelDispatches.push(...await waitForInstalledStage2Dispatch(frames,prior,{
+    transport,routedBinding:'relai_work:cancel',label:'Work Cancel direct',correlations
+  }));
+  assert.equal(cancelled.duplicate,false);
   assert.equal(cancelled.work_id,work_id);
   assert(['cancelling','cancelled'].includes(cancelled.status));
   assert.equal(command.error,undefined);
@@ -818,6 +856,7 @@ export async function assertInstalledExecCancellation({artifact,project,state,re
     [true,true,false,true,false]);
   await wait(() => !fs.existsSync('/proc/'+guest) && !fs.existsSync('/proc/'+owner),
     'cancelled Exec guest and owner must both be reaped');
+  let original;
   const db = new DatabaseSync(path.join(state,'durable-state.sqlite'),{readOnly:true,timeout:1000});
   try {
     const query = db.prepare('SELECT h.payload,h.updated_at_ms,s.updated_at_ms AS stamp,'
@@ -829,7 +868,13 @@ export async function assertInstalledExecCancellation({artifact,project,state,re
       const row=query.get(work_id);
       if (!row || row.pending !== null || row.leased !== 0) return false;
       const task = JSON.parse(row.payload);
-      if (task.status !== 'cancelled') return false;
+      // The live controller publishes milliseconds first. The existing
+      // deferred commit audit can seal its ISO stamp shortly afterwards.
+      // Compare the retry against that exact issuer, never a time window.
+      if (task.status !== 'cancelled' || !task.events?.some(event =>
+        event.eventType==='task.cancellation.committed' && event.taskId===work_id
+        && event.tool==='work.cancel' && event.action==='cancel' && event.ok===true)) return false;
+      original = task;
       assert.deepEqual([task.id,task.workspace,task.activeCalls,task.endReason],
         [work_id,workspace,0,'explicit_cancellation']);
       assert.equal(row.stamp,row.updated_at_ms);
@@ -842,9 +887,29 @@ export async function assertInstalledExecCancellation({artifact,project,state,re
   assert.equal(rejected.result?.structuredContent?.errorCode,'INVALID_TASK_STATE');
   // The marker is a real workspace mutation. The existing host takes Git
   // status observations around it, but must never launch the guest itself.
-  assert.deepEqual(owners.slice(observed).filter(owner => owner !== 'git-observation'),['canonical'],
-    'no additional guest or owner after cancellation');
-  assert.equal(frames.length,prior,'a cancelled or denied operation cannot claim a successful Rust receipt');
+  assert.deepEqual(owners.slice(observed).filter(owner => owner !== 'git-observation'),['canonical','canonical'],
+    'only the producer and Work Cancel, not a denied replay');
+  assert.equal(frames.length,prior+1,'interrupted Exec and denied replay cannot emit a successful receipt');
+  const before = owners.length, start = frames.length;
+  const duplicate = await work(970,{action:'cancel',work_id,reason:'This retry cannot replace prior terminal facts.'});
+  assert.deepEqual([duplicate.status,duplicate.duplicate,duplicate.work_id],['cancelled',true,work_id]);
+  const after = new DatabaseSync(path.join(state,'durable-state.sqlite'),{readOnly:true,timeout:1000});
+  try {
+    const {payload}=after.prepare('SELECT payload FROM task_history WHERE id=?').get(work_id);
+    const saved=JSON.parse(payload);
+    for (const key of ['endedAt','cancelledAt','endReason','terminalReason']) {
+      assert(original[key]);
+      assert.equal(duplicate[key],original[key]);
+      assert.equal(saved[key],original[key]);
+    }
+    assert.deepEqual(saved.plan,original.plan);
+    assert.equal(saved.durationMs,original.durationMs);
+  } finally { after.close(); }
+  for (const key of ['processCleanup','epoch','owner','stopRequest','stopReceipt']) assert(!Object.hasOwn(duplicate,key));
+  cancelDispatches.push(...await waitForInstalledStage2Dispatch(frames,start,{
+    transport,routedBinding:'relai_work:cancel',label:'Work Cancel terminal duplicate',correlations
+  }));
+  assert.deepEqual(owners.slice(before),['canonical']);
   return {guestAndOwnerReaped:true,terminalWorkSealed:true,writerReleased:true,replayDenied:true};
 }
 

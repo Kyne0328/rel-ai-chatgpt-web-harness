@@ -129,7 +129,7 @@ async function callToolObserved(name, args = {}, context = {}) {
   let workAuthorityChange = null;
   let workAuthorityEffectStarted = false;
   let workAuthorityKnownUnchanged = false;
-  let unavailablePlanOwner;
+  let unavailablePlanOwner, unavailableCancelOwner;
   let activityResult = { ok: true };
   let analyticsFailureCode = '';
   let sessionStart;
@@ -145,7 +145,7 @@ async function callToolObserved(name, args = {}, context = {}) {
   let taskOwnerVerified = false;
   let verifiedTaskSession = null;
   let workspaceScopeVerified = false;
-  let terminalOutputRead = false;
+  let terminalOutputRead = false, duplicateTerminalCancellation = false;
   try {
     if (!isToolCallable(name, config)) {
       throw new Error(`Unknown tool '${name}'. Available tools: ${getToolNames(config).join(', ')}. Removed direct operation names are not callable; restart or reconnect if discovery is stale.`);
@@ -335,7 +335,14 @@ async function callToolObserved(name, args = {}, context = {}) {
       requestTaskContext = {
         taskId: requestedTaskId,
         session: knownTask,
-        ...(trustedLocalTaskControl && operationName === OP.WORK_STOP ? {trustedLocalTaskControl: true} : {}),
+        ...(trustedLocalTaskControl ? {trustedLocalTaskControl: true} : {}),
+        ...(operationName === OP.WORK_CANCEL ? {
+          cancelWriter: Object.freeze({
+            clearRevision: workAuthorityChange?.fence.clearRevision ?? authorityEpoch,
+            ...(workAuthorityChange && taskProgressPatch === null
+              ? {unavailable(error) { unavailableCancelOwner ??= error; }} : {})
+          })
+        } : {}),
         ...(operationName === OP.WORK_PLAN && workAuthorityChange ? {
           planWriter: Object.freeze({
             clearRevision: workAuthorityChange.fence.clearRevision,
@@ -375,7 +382,7 @@ async function callToolObserved(name, args = {}, context = {}) {
       args: effectiveArgs,
       mutationGeneration: requestTaskContext?.integrity?.mutationGeneration
     });
-    const duplicateTerminalCancellation = operationName === OP.WORK_CANCEL && knownTask?.status === 'cancelled';
+    duplicateTerminalCancellation = operationName === OP.WORK_CANCEL && knownTask?.status === 'cancelled';
     const terminalTaskReference = isTerminalTaskReference(knownTask, operationName, effectiveArgs);
     terminalOutputRead = terminalTaskReference && operationName === OP.READ;
     if (terminalOutputRead && taskProgressPatch !== null) {
@@ -527,9 +534,9 @@ async function callToolObserved(name, args = {}, context = {}) {
       ...activityResult.activity,
       ...taskAuditContext(context, finishActivity, requestedTaskId, operationName, valueOk, value),
       taskIntegrityEligible: workspaceScopeVerified,
-      // Retained output reads remain auditable without replacing the task's
-      // terminal timestamps or completion facts with this observation's time.
-      taskResultFactsEligible: !terminalOutputRead,
+      // Terminal observations remain auditable but must not replace the
+      // original terminal facts or timestamps with the observation's time.
+      taskResultFactsEligible: !terminalOutputRead && !duplicateTerminalCancellation,
       tool: operationName,
       publicTool: name,
       ...(operationName === OP.WORK_BEGIN ? { deferBaseline: true } : {}),
@@ -636,7 +643,10 @@ async function callToolObserved(name, args = {}, context = {}) {
     const noPlanWrite = operationName === OP.WORK_PLAN && unavailablePlanOwner === error
       && error?.code === 'NATIVE_ACTION_UNAVAILABLE' && workAuthorityChange?.id === requestedTaskId
       && taskProgressPatch === null;
-    if (!handlerResultKnown && (noPlanWrite || error?.executed === false || error?.code === 'TASK_COMPLETION_IN_PROGRESS')) {
+    const noCancelWrite = operationName === OP.WORK_CANCEL && unavailableCancelOwner === error
+      && error?.code === 'NATIVE_ACTION_UNAVAILABLE' && workAuthorityChange?.id === requestedTaskId
+      && taskProgressPatch === null;
+    if (!handlerResultKnown && (noPlanWrite || noCancelWrite || error?.executed === false || error?.code === 'TASK_COMPLETION_IN_PROGRESS')) {
       workAuthorityKnownUnchanged = true;
     }
     const enhanced = restrictWorkspaceRecoveryErrorAliases(
@@ -692,7 +702,7 @@ async function callToolObserved(name, args = {}, context = {}) {
       || partialResult.mutationEffect === 'unknown' || partialResult.committed === true));
     if (physicalEffectKnown) enhanced.retryable = false;
     if (verifiedWorkspaceFailure && physicalEffectKnown) signalRepositoryIntelligenceMutation(config, operationName, effectiveArgs || {}, failedValue);
-    const resultFactsEligible = !terminalOutputRead
+    const resultFactsEligible = !terminalOutputRead && !duplicateTerminalCancellation
       && Boolean(handlerResultKnown || error?.handlerResultKnown === true || physicalEffectKnown);
     const failedDraft = failedWorkId && verifiedWorkspaceFailure && resultFactsEligible ? buildWorkflowEvidenceReceipt({
       tool: operationName,

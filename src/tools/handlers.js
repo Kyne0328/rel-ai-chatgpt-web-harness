@@ -15,7 +15,7 @@ import { taskContextHandler } from '../mcp/installedWorkContextOwnership.js';
 import { taskPlanHandler } from '../mcp/installedWorkPlanOwnership.js';
 import { operationResult } from '../mcp/installedWorkResultOwnership.js';
 import { completeTask } from './completion.js';
-import { cancelTask } from './cancellation.js';
+import { cancelTask } from '../mcp/installedWorkCancelOwnership.js';
 import { stopTaskOperations } from '../mcp/installedWorkStopOwnership.js';
 import { activateGoal, goalControllerSummary, goalStatus, stopGoal, pauseGoal, resumeGoal, updateGoal } from '../chatgptGoalMode.js';
 import { acceptNormalWorkMode, ensureChatLink, loadGoal } from '../chatgptGoalState.js';

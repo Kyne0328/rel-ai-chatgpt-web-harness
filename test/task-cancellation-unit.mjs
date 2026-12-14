@@ -218,6 +218,11 @@ try {
     workspace: 'app', work_id: started.work_id, reason: 'Retry'
   }, context);
   assert.equal(duplicate.duplicate, true);
+  await flushTaskHistoryPersistence();
+  const retried = readTaskHistorySession(fallbackConfig, started.work_id);
+  for (const key of ['endedAt', 'cancelledAt', 'terminalReason', 'endReason', 'durationMs', 'plan']) {
+    assert.deepEqual(retried[key], persisted[key], 'duplicate cancellation must preserve ' + key);
+  }
   const completedTask = await callTool('relai_work', { mode: 'normal', action: 'begin', workspace: 'app', title: 'Retained completed output' }, context);
   await callTool('relai_work', { action: 'plan', workspace: 'app', work_id: completedTask.work_id,
     steps: [{ id: 'retain-output', title: 'Retain task output', status: 'completed' }] }, context);

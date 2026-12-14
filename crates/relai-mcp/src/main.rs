@@ -109,6 +109,8 @@ fn run_installed_action(transport: &str) -> Result<(), Box<dyn std::error::Error
 
     let transport = if transport == "dashboard-work-stop" {
         InstalledTransport::DashboardWorkStop
+    } else if transport == "dashboard-work-cancel" {
+        InstalledTransport::DashboardWorkCancel
     } else {
         InstalledTransport::from_parent_argument(transport)
             .ok_or("Installed native transport is unavailable.")?
@@ -141,7 +143,7 @@ fn run_installed_action(transport: &str) -> Result<(), Box<dyn std::error::Error
                 // mode). The saved native config must still opt in to direct
                 // filesystem access. Neither a path nor an alias grants it.
                 let profile = match mode {
-                    InstalledTransport::DashboardWorkStop => profile,
+                    InstalledTransport::DashboardWorkStop | InstalledTransport::DashboardWorkCancel => profile,
                     InstalledTransport::Stdio
                     | InstalledTransport::AuthenticatedHttp
                     | InstalledTransport::DeveloperLoopbackHttp => profile.with_local_admin_read(),
@@ -285,6 +287,12 @@ fn run_installed_action(transport: &str) -> Result<(), Box<dyn std::error::Error
                         ..
                     } if arguments.get("action").and_then(serde_json::Value::as_str) == Some("stop") =>
                         profile.prepare_installed_stop(arguments, fingerprint, aliases, mode == InstalledTransport::DashboardWorkStop),
+                    InstalledRequest::Call {
+                        tool: InstalledTool::Work,
+                        arguments,
+                        ..
+                    } if arguments.get("action").and_then(serde_json::Value::as_str) == Some("cancel") =>
+                        profile.prepare_installed_cancel(arguments, fingerprint, aliases, mode == InstalledTransport::DashboardWorkCancel),
                     InstalledRequest::Call {
                         tool: InstalledTool::Work,
                         arguments,

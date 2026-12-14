@@ -3,7 +3,7 @@
 import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import ctypes
 from datetime import datetime, timedelta, timezone
 import errno
@@ -18,6 +18,7 @@ import runpy
 import select
 import secrets
 import socket
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -266,7 +267,7 @@ def withheld_deb_owner(node_pid, owner):
 
 
 def require_withheld_reply(reply, kind):
-    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "tidy-plan", "process-list", "process-read", "process-write", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "context", "inspect-symbol", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "work-stop"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "tidy-plan", "process-list", "process-read", "process-write", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "context", "inspect-symbol", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "work-stop", "work-cancel"), "Unknown withheld proof shape.")
     if kind == "resource":
         require("result" not in reply and reply.get("error", {}).get("message") == NATIVE_UNAVAILABLE,
                 "Withheld artifact redemption did not fail at the canonical owner.")
@@ -366,6 +367,10 @@ def require_withheld_reply(reply, kind):
         require(not any(key in value for key in ("goalActive", "modeAcknowledgement", "chatLink", "historyRevision"))
                 and "Observe the stopped installed" not in json.dumps(reply),
                 "Withheld Goal Status disclosed a saved goal.")
+    if kind == "work-cancel":
+        require(not any(key in value for key in ("cancelledAt", "terminalReason", "processCleanup", "duplicate",
+                                                  "stopRequest", "stopReceipt")),
+                "Withheld Work Cancel returned controller state.")
     if kind == "work-stop":
         require(not any(key in value for key in ("stoppedOperationIds", "stoppedOperationCount", "duplicate",
                                                  "stopRequest", "stopReceipt")), "Withheld Work Stop returned a result.")
@@ -523,6 +528,7 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_WORK_STOP_DISPATCH=": ("relai_work:stop", 2),
     b"RELAI_DEB_INSPECT_REFERENCES_DISPATCH=": ("relai_inspect:references", 2),
     b"RELAI_DEB_DRAFT_PR_DISPATCH=": ("relai_publish:draft_pr", 2),
+    b"RELAI_DEB_WORK_CANCEL_DISPATCH=": ("relai_work:cancel", 2),
 }
 # Register every additional successful request at its fixed position. A
 # missing action, extra dispatch or reused process must fail the entire proof.
@@ -582,6 +588,8 @@ ADDITIONAL_ACTION_PROBES = {
     222: "relai_work:result",
     250: "relai_work:stop",
     251: "relai_work:stop",
+    320: "relai_work:cancel",
+    321: "relai_work:cancel",
     260: "relai_inspect:hover",
     262: "relai_work:result",
     270: "relai_inspect:references",
@@ -675,6 +683,7 @@ def verify_read_dispatches(observations, frames, *, withheld):
                 or (number in (280, 281) and binding == "relai_work:goal_resume")
                 or (number in (300, 301, 303) and binding == "relai_work:goal_update")
                 or (number in (250, 251) and binding == "relai_work:stop")
+                or (number in (320, 321) and binding == "relai_work:cancel")
                 for number, binding in actions.items()), "Invalid installed action probe assignments.")
     # The two real issuances precede rollback/owner-loss and immutable Replay.
     # Public Status supplies #100's producer, checks owner loss and its
@@ -1792,6 +1801,61 @@ def prove_selected_deb_stop(call, tool, work, node_pid):
             "Work Stop closed its Work, leaked a receipt, or replayed a finished operation.")
 
 
+def prove_selected_deb_cancel(call, tool, state):
+    # Issue this own disposable task only after the history cursor and all
+    # active-Work observations. Never point cancellation at pre-existing work.
+    started = call(322, "tools/call", tool("relai_work", {
+        "action": "begin", "mode": "normal", "bootstrap": "none",
+        "title": "Installed cancellation", "objective": "Verify exact terminal Work custody.",
+        "steps": [{"id": "cancel", "title": "Verify a single cancellation", "status": "pending"}],
+    }))["structuredContent"]
+    task = started.get("work_id")
+    require(started.get("ok") is True and re.fullmatch(r"[0-9a-f-]{36}", task or "")
+            and started.get("workspace") == PROJECT_ALIAS, "Work Cancel did not obtain an owned temporary task.")
+    reason = "Finish this exact temporary Work."
+    args = {"action": "cancel", "work_id": task, "reason": reason}
+    initial = call(320, "tools/call", tool("relai_work", args), canonical=True)["structuredContent"]
+    require(initial.get("ok") is True and initial.get("work_id") == task and initial.get("status") == "cancelled"
+            and initial.get("duplicate") is False and initial.get("terminalReason") == reason
+            and initial.get("cancelledAt") and initial["cancelledAt"] == initial.get("endedAt"),
+            "Work Cancel did not close the temporary task.")
+
+    def terminal_snapshot():
+        # The immediate controller response uses live milliseconds. Its
+        # ordinary commit audit can publish a later ISO stamp. The duplicate
+        # must preserve that exact stored instant, not a tolerance window.
+        uri = (state / "durable-state.sqlite").as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=1)) as db:
+            row = db.execute(
+                "SELECT payload,updated_at_ms,"
+                "(SELECT value FROM state_meta WHERE key='task_history_read_authority_v1:'||h.id),"
+                "(SELECT value FROM state_meta WHERE key='task_history_read_pending_v1:'||h.id) "
+                "FROM task_history h WHERE h.id=?", (task,)).fetchone()
+        require(row and row[3] is None and row[2] == f"v1:{row[1]}:{hashlib.sha256(row[0].encode()).hexdigest()}",
+                "Work Cancel did not settle its own sealed task.")
+        saved = json.loads(row[0])
+        require(saved.get("id") == task and saved.get("workspace") == PROJECT_ALIAS
+                and saved.get("status") == "cancelled" and saved.get("activeCalls") == 0
+                and saved.get("terminalReason") == reason and saved.get("endReason") == "explicit_cancellation"
+                and saved.get("cancelledAt") and saved["cancelledAt"] == saved.get("endedAt"),
+                "Work Cancel left inconsistent terminal facts.")
+        return saved["endedAt"], saved.get("durationMs"), saved.get("plan")
+
+    committed = terminal_snapshot()
+    # Only a known terminal success may be followed by the duplicate.
+    duplicate = call(321, "tools/call", tool("relai_work", {
+        **args, "reason": "This cannot replace the original cancellation reason.",
+    }), canonical=True)["structuredContent"]
+    require(duplicate.get("ok") is True and duplicate.get("duplicate") is True
+            and duplicate.get("endReason") == "explicit_cancellation" and "processCleanup" not in duplicate
+            and all(duplicate.get(key) == initial[key] for key in ("work_id", "status", "terminalReason"))
+            and duplicate.get("endedAt") == duplicate.get("cancelledAt") == committed[0]
+            and terminal_snapshot() == committed
+            and not any(k in row for row in (initial, duplicate)
+                        for k in ("owner", "epoch", "stopRequest", "stopReceipt", "principalFingerprint")),
+            "Work Cancel duplicate altered terminal custody or replayed cleanup.")
+
+
 def prove_selected_deb_read(node_pid, token, project, owner, state):
     pin, sha256 = owner
     identity = process_identity(node_pid)
@@ -2007,6 +2071,8 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
     call(218, "tools/call", denied_context, admitted=False)
     denied_stop = tool("relai_work", {"action": "stop", "work_id": work})
     call(258, "tools/call", denied_stop, admitted=False)
+    denied_cancel = tool("relai_work", {"action": "cancel", "work_id": work, "reason": "Denied Cancel fixture"})
+    call(328, "tools/call", denied_cancel, admitted=False)
     # Both the replacement and identical retry run on the same original Work.
     # Its already scheduled Status pair checks durable state across owner loss.
     plan_step = {"id": "read", "title": "Read the exact fixture", "status": "in_progress",
@@ -2062,6 +2128,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
             call(299, "tools/call", denied_definition, refusal="inspect-definition")
             call(259, "tools/call", denied_stop, refusal="work-stop")
             call(319, "tools/call", denied_implementation, refusal="inspect-implementation")
+            call(329, "tools/call", denied_cancel, refusal="work-cancel")
             call(109, "tools/call", result_args, refusal="result")
             call(119, "tools/call", projectless_goal[0], refusal="goal-status")
             call(289, "tools/call", resume, refusal="goal-resume")
@@ -2422,6 +2489,9 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
     require(symbol_file.read_bytes() == symbol_source, "Implementation changed its source.")
     if WITHHELD_OBSERVER_ORIGIN is not None:
         print("RELAI_INSTALLED_DEB_INSPECT_IMPLEMENTATION_OWNER_LOSS=same-app authenticated denied restored", flush=True)
+    prove_selected_deb_cancel(call, tool, state)
+    if WITHHELD_OBSERVER_ORIGIN is not None:
+        print("RELAI_INSTALLED_DEB_WORK_CANCEL_OWNER_LOSS=same-app authenticated denied unchanged-plan", flush=True)
     return observations
 
 
