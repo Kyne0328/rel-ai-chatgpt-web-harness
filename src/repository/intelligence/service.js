@@ -200,6 +200,12 @@ function createRepositoryIntelligenceService() {
     // action. It has neither a public principal nor an installed action turn.
     validationImpact: (workspace,config,paths,options) =>
       nativeCodeInspect(workspace,config,{action:'impact',paths,maxResults:200,maxDepth:3,validationLookup:true},options),
+    architectureFacts: async (workspace, config, query, options) => {
+      const pages = await nativeCodeInspect(workspace, config, {
+        ...query, action:'architecture', architectureLookup:true
+      }, options);
+      return Array.isArray(pages) ? pages : [{source:1,result:pages}];
+    },
     architecture: (workspace, config = {}, args = {}, options = {}) =>
       nativeCodeInspect(workspace, config, { ...args, action: 'architecture' }, options),
     audit: (workspace, config = {}, args = {}, options = {}) =>
@@ -342,7 +348,8 @@ async function multiSourceCodeInspect(singleIndexedQuery, workspace, config, arg
       const result = await singleIndexedQuery('codeInspect', sourceWorkspace(workspace, source), config, scopedArgs, options);
       // Related needs unqualified paths for the existing worker's snippet
       // lookup. Qualify only its display labels, never its storage keys.
-      results.push({ source, result: action === 'related' && args.relatedLookup ? result
+      results.push({ source, result: (action === 'related' && args.relatedLookup)
+        || (action === 'architecture' && args.architectureLookup) ? result
         : qualifyInspectResult(result, source, action === 'audit' ? 'architecture' : action) });
     } catch (error) {
       if ((action !== 'impact' && action !== 'trace') || !scopedArgs.symbol || error?.code !== 'IMPACT_SEED_NOT_FOUND') throw error;
@@ -354,6 +361,9 @@ async function multiSourceCodeInspect(singleIndexedQuery, workspace, config, arg
     const error = new Error('No requested path belongs to an attached source folder.');
     error.code = 'SOURCE_PATH_NOT_FOUND';
     throw error;
+  }
+  if (action === 'architecture' && args.architectureLookup) {
+    return results.map(({source,result}) => ({source:source.number,result}));
   }
   if (action === 'architecture') return mergeArchitecture(workspace, results);
   if (action === 'audit') {
@@ -516,7 +526,7 @@ function mergeArchitecture(workspace, sourceResults) {
   };
 }
 
-function qualifyModuleName(source, value) {
+export function qualifyModuleName(source, value) {
   const name = String(value || '');
   if (source.primary) return name;
   if (!name || name === '(root)' || name === '(community)') return source.prefix;

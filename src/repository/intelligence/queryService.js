@@ -5,7 +5,7 @@ import { commandDiscoveryWarnings, discoverCommands } from '../../commandDiscove
 import { resolveSafePath } from '../../safety.js';
 import { detectVerifyChecks } from '../../bridge/checkDetection.js';
 import { clampNumber } from '../../bridge/limits.js';
-import { analyzeArchitecture } from './architecture.js';
+import { analyzeArchitecture, observeArchitecture } from './architecture.js';
 import { analyzeCrossWorkspace } from './crossWorkspace.js';
 import { openIndexDatabase, repositoryIndexPath } from './database.js';
 import { reciprocalRankFusion } from './fusion.js';
@@ -37,16 +37,14 @@ async function executeCodeInspectQuery(workspace, config, args = {}, index = {},
   try {
     const base = { ok: true, workspace: workspace.alias, action, index };
     if (action === 'architecture') {
-      const architecture = analyzeArchitecture(db, { maxResults, workspaceRoot: workspace.path });
+      const stock = args.architectureLookup ? null : (await import('./publicArchitecture.js')).projectArchitecture;
+      if (!args.architectureLookup && !stock) throw new Error('Public Architecture requires the installed owner.');
       const crossWorkspace = analyzeCrossWorkspace(workspace, config, db, {
         maxRelationships: Math.min(100, maxResults),
         repositoryStatuses: options.repositoryStatuses
       });
-      return {
-        ...base,
-        ...architecture,
-        architecture: { ...architecture.architecture, crossWorkspace }
-      };
+      if (stock) return stock(base, db, {maxResults,workspaceRoot:workspace.path}, crossWorkspace);
+      return {...base,graph:observeArchitecture(db,{workspaceRoot:workspace.path}),crossWorkspace};
     }
     if (action === 'audit') {
       const architecture = analyzeArchitecture(db, { maxResults, workspaceRoot: workspace.path });

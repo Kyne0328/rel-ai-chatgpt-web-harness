@@ -191,6 +191,10 @@ pub trait EffectChannel {
         Err("NATIVE_INSPECT_RELATED_UNAVAILABLE")
     }
     #[cfg(target_os = "linux")]
+    fn inspect_architecture(&mut self, _alias: &str, _limit: usize, _sources: usize) -> ActionResult {
+        Err("NATIVE_INSPECT_ARCHITECTURE_UNAVAILABLE")
+    }
+    #[cfg(target_os = "linux")]
     fn inspect_symbol(&mut self, _alias: &str, _symbol: &[u16], _limit: usize, _sources: usize) -> ActionResult {
         Err("NATIVE_INSPECT_SYMBOL_UNAVAILABLE")
     }
@@ -289,6 +293,8 @@ struct HostChannel<'a, R, W> {
     inspect_impact: bool,
     #[cfg(target_os = "linux")]
     inspect_related: bool,
+    #[cfg(target_os = "linux")]
+    inspect_architecture: bool,
     #[cfg(target_os = "linux")]
     inspect_symbol: bool,
     #[cfg(target_os = "linux")]
@@ -638,6 +644,13 @@ impl<R: BufRead, W: Write> EffectChannel for HostChannel<'_, R, W> {
             return Err("NATIVE_INSPECT_RELATED_UNAVAILABLE");
         }
         inspect_related::run(self.input, self.output, self.request_id, alias, query, limit, sources)
+    }
+    #[cfg(target_os = "linux")]
+    fn inspect_architecture(&mut self, alias: &str, limit: usize, sources: usize) -> ActionResult {
+        if !self.started || !std::mem::take(&mut self.inspect_architecture) {
+            return Err("NATIVE_INSPECT_ARCHITECTURE_UNAVAILABLE");
+        }
+        inspect_architecture::run(self.input, self.output, self.request_id, alias, limit, sources).map(|(body, _)| body)
     }
     #[cfg(target_os = "linux")]
     fn inspect_symbol(&mut self, alias: &str, symbol: &[u16], limit: usize, sources: usize) -> ActionResult {
@@ -1087,6 +1100,10 @@ fn observed_read(
             ("tools/call", "relai_inspect:related"),
         InstalledRequest::Call {
             tool: InstalledTool::Inspect, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("architecture") =>
+            ("tools/call", "relai_inspect:architecture"),
+        InstalledRequest::Call {
+            tool: InstalledTool::Inspect, arguments, ..
         } if arguments.get("action").and_then(Value::as_str) == Some("hover") =>
             ("tools/call", "relai_inspect:hover"),
         InstalledRequest::Call {
@@ -1233,6 +1250,8 @@ mod inspect_impact;
 #[cfg(target_os = "linux")]
 mod inspect_related;
 #[cfg(target_os = "linux")]
+mod inspect_architecture;
+#[cfg(target_os = "linux")]
 mod inspect_symbol;
 #[cfg(target_os = "linux")]
 mod inspect_trace;
@@ -1352,6 +1371,10 @@ fn serve_frame(
     let inspect_related = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Inspect, arguments, ..
     } if arguments.get("action").and_then(Value::as_str) == Some("related"));
+    #[cfg(target_os = "linux")]
+    let inspect_architecture = matches!(&frame.request, InstalledRequest::Call {
+        tool: InstalledTool::Inspect, arguments, ..
+    } if arguments.get("action").and_then(Value::as_str) == Some("architecture"));
     #[cfg(target_os = "linux")]
     let inspect_symbol = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Inspect, arguments, ..
@@ -1484,6 +1507,8 @@ fn serve_frame(
         inspect_impact,
         #[cfg(target_os = "linux")]
         inspect_related,
+        #[cfg(target_os = "linux")]
+        inspect_architecture,
         #[cfg(target_os = "linux")]
         inspect_symbol,
         #[cfg(target_os = "linux")]

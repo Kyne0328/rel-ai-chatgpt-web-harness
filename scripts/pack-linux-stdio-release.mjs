@@ -71,6 +71,8 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
       'Inspect impact must be native in the Linux x64 archive');
     if (installedReadOwner === 'rust') requireFact(packed.installedInspectRelatedOwnership?.selected === true,
       'Inspect related must be native in the Linux x64 archive');
+    if (installedReadOwner === 'rust') requireFact(packed.installedInspectArchitectureOwnership?.selected === true,
+      'Inspect architecture must be native in the Linux x64 archive');
     if (installedReadOwner === 'rust') requireFact(packed.installedInspectReadinessOwnership?.selected === true,
       'Inspect diagnostics readiness must be native in the Linux x64 archive');
     if (installedReadOwner === 'rust') requireFact(packed.installedHttpProbeOwnership?.selected === true,
@@ -167,6 +169,7 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
       ...(packed.installedInspectImplementationOwnership ? {installedInspectImplementationOwnership:packed.installedInspectImplementationOwnership} : {}),
       ...(packed.installedInspectImpactOwnership ? {installedInspectImpactOwnership:packed.installedInspectImpactOwnership} : {}),
       ...(packed.installedInspectRelatedOwnership ? {installedInspectRelatedOwnership:packed.installedInspectRelatedOwnership} : {}),
+      ...(packed.installedInspectArchitectureOwnership ? {installedInspectArchitectureOwnership:packed.installedInspectArchitectureOwnership} : {}),
       ...(packed.installedInspectReadinessOwnership ? {installedInspectReadinessOwnership:packed.installedInspectReadinessOwnership} : {}),
       ...(packed.installedHttpProbeOwnership ? {installedHttpProbeOwnership:packed.installedHttpProbeOwnership} : {}),
       ...(packed.installedChecksOwnership ? {installedChecksOwnership:packed.installedChecksOwnership} : {}),

@@ -18,7 +18,7 @@ function codeUnits(value) {
 export async function inspectScope(workspace,config,args,context) {
   const indexedSymbol = args.action === 'symbol' || args.action === 'trace';
   const locationQuery = args.action === 'hover' || args.action === 'references' || args.action === 'definition' || args.action === 'implementation';
-  const structural = indexedSymbol || locationQuery || args.action === 'impact' || args.action === 'related';
+  const structural = indexedSymbol || locationQuery || args.action === 'impact' || args.action === 'related' || args.action === 'architecture';
   const role = installedActionTransport(context.principal);
   const alias = workspace.alias, work = String(context.taskId || '').trim() || null;
   requireTurn(role && !context.isolatedExecution

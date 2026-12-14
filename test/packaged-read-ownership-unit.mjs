@@ -18,7 +18,7 @@ const { hasInstalledGoalUpdate, invokeInstalledGoalUpdate, hasInstalledGoalResum
   invokeInstalledRustAction, invokeInstalledWorkHistory, invokeInstalledWorkResult, invokeInstalledWorkStatus, invokeInstalledWorkPlan, invokeInstalledWorkContext, invokeInstalledWorkStop, invokeInstalledWorkFinish, invokeInstalledWorkCancel } = await import('../src/mcp/installedRustActions.ts');
 const { create: createTar } = await import('tar');
 const { compilePackagedRuntimeTypeScript } = await import('../scripts/packaged-runtime-ts.mjs');
-const { stagePackagedInspectImpactOwnership, stagePackagedDraftPrOwnership, stagePackagedBrowserStatusOwnership, stagePackagedComputerStatusOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectReferencesOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectImplementationOwnership, stagePackagedInspectRelatedOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectTraceOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessStopOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
+const { stagePackagedInspectImpactOwnership, stagePackagedDraftPrOwnership, stagePackagedBrowserStatusOwnership, stagePackagedComputerStatusOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectReferencesOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectImplementationOwnership, stagePackagedInspectArchitectureOwnership, stagePackagedInspectRelatedOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectTraceOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessStopOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
   stagePackagedGoalUpdateOwnership, stagePackagedGoalResumeOwnership, stagePackagedGoalStopOwnership, stagePackagedGoalPauseOwnership, stagePackagedGoalStatusOwnership, stagePackagedHistoryOwnership, stagePackagedResultOwnership, stagePackagedWorkStatusOwnership, stagePackagedWorkPlanOwnership, stagePackagedWorkContextOwnership, stagePackagedWorkStopOwnership, stagePackagedWorkFinishOwnership, stagePackagedWorkCancelOwnership, stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -994,6 +994,88 @@ async function checkInstalledDrains() {
       assert.equal(result.next,'native next');
     } else {
       assert(result instanceof Error,'invalid query, result or owner must not return source rows');
+      if (phase === 'failed') assert.equal(result.code,'QUERY_SOURCE_CHANGED');
+    }
+  }
+
+  // An Architecture turn carries only current-generation ordinals. The
+  // child cannot retarget a source, request a path, or select an unseen row.
+  const {inspectArchitecture} = await import(staged('repository/intelligence/publicArchitecture.js'));
+  for (const phase of ['before','retarget','extra','limit','offset','failed','cancel','lost','private','stale','slot','done']) {
+    const owner = once(calls,'owner'), caller = new AbortController(), latch = Promise.withResolvers();
+    let observed = 0;
+    const row = {id:901,path:'private-path.js',language:'javascript',test:false,explicit:false,
+      incoming:0,outgoing:0,routeCount:0,symbolCount:1,testLinks:0};
+    const pending = inspectArchitecture(project,config,{action:'architecture',maxResults:3.5},
+      {...context,signal:caller.signal},async (query,signal) => {
+        observed++;
+        assert.deepEqual(query,{maxResults:3,maxFiles:undefined,refresh:undefined});
+        if (phase === 'failed') throw Object.assign(new Error('index changed'),{code:'QUERY_SOURCE_CHANGED'});
+        if (phase === 'cancel') {
+          latch.resolve();
+          await once(signal,'abort');
+          signal.throwIfAborted();
+        }
+        return [{source:1,result:{ok:true,workspace:project.alias,action:'architecture',index:{generation:9},
+          graph:{files:[row],edges:[],totalFileCount:1,edgeTruncated:false},crossWorkspace:{relationshipCount:0}}}];
+      }).catch(error => error);
+    const [{child}] = await owner;
+    const {version,requestId,request} = JSON.parse(child.stdin.read().toString());
+    assert.equal(request.arguments.action,'architecture');
+    assert.deepEqual(request.arguments.secondaryIdentities,[]);
+    const emit = fields => child.stdout.write(JSON.stringify({version,requestId,...fields})+'\n');
+    const next = async () => {
+      if (!child.stdin.readableLength) await once(child.stdin,'readable');
+      return JSON.parse(child.stdin.read().toString());
+    };
+    emit({ready:{workspaceAlias:project.alias,workPhase:'host',workId:null,clearRevision:null}});
+    assert.equal((await next()).runAdmitted,true);
+    assert.equal(observed,0);
+    if (phase !== 'before') emit({running:true});
+    emit({readinessRequest:{ordinal:0,kind:'begin',source:phase === 'retarget'?1:0,
+      limit:phase === 'limit'?4:3,...(phase === 'extra'?{path:'/'}:{})}});
+    const touched = !['before','retarget','extra','limit'].includes(phase);
+    const terminal = ['failed','done','private','stale','slot'].includes(phase);
+    if (phase === 'cancel') {
+      await latch.promise;
+      caller.abort();
+    } else if (touched) {
+      const {observation:page} = (await next()).readiness;
+      if (phase === 'failed') {
+        assert.deepEqual(page,{kind:'failed'});
+        emit({ok:true,value:{ok:false,workspace:project.alias,failed:true}});
+      } else {
+        assert.deepEqual(page,{kind:'graph',generation:9,nodes:1,total:1,edges:0,truncated:false});
+        emit({readinessRequest:{ordinal:1,kind:'files',source:0,offset:phase === 'offset'?1:0}});
+        if (terminal) {
+          const files = (await next()).readiness;
+          assert.equal(files.observation.rows.length,1);
+          assert(!JSON.stringify(files).includes(row.path));
+          assert(!JSON.stringify(files).includes('901'));
+          emit({readinessRequest:{ordinal:2,kind:'labels',source:0,offset:0,labels:[0]}});
+          assert.deepEqual((await next()).readiness,{ordinal:2,observation:{kind:'names',classes:[]}});
+          emit({readinessRequest:{ordinal:3,kind:'seal'}});
+          assert.deepEqual((await next()).readiness,{ordinal:3,observation:{kind:'sealed'}});
+          emit({ok:true,value:{ok:true,workspace:project.alias,action:'architecture',index:[phase === 'stale'?8:9],
+            architecture:{strategy:'bounded-file-graph',totalFileCount:1,analyzedFileCount:1,analyzedEdgeCount:0,
+              maxNodes:5000,maxEdges:20000,truncated:false},
+            summary:{files:1,analyzedFiles:1,edges:0,modules:1,entryPoints:1,communities:0,cycles:0,hotspots:0},
+            modules:[],layers:[],cycles:[],communities:[],relationshipTypes:{},hotspots:[],truncated:false,next:'native next',
+            entryPoints:[{source:0,slot:phase === 'slot'?1:0,score:3,incoming:0,outgoing:0,reasons:['repository-root']}],
+            intelligence:{mode:'native',primary:'relai-native',supporting:[],authority:'repository-structural',fallbackUsed:false,
+              ...(phase === 'private'?{rootIdentity:['1','2']}:{})}}});
+        }
+      }
+    }
+    await new Promise(resolve=>setImmediate(resolve));
+    child.emit('close',terminal?0:1);
+    const result = await pending;
+    assert.equal(observed,Number(touched));
+    if (phase === 'done') {
+      assert.equal(result.entryPoints[0].path,row.path);
+      assert.equal(result.architecture.crossWorkspace.relationshipCount,0);
+    } else {
+      assert(result instanceof Error,'unowned, unsealed or stale graph cannot become public');
       if (phase === 'failed') assert.equal(result.code,'QUERY_SOURCE_CHANGED');
     }
   }
@@ -2408,6 +2490,27 @@ try {
     "assert.deepEqual(Object.keys(reg),['inspectRelated']);"+
     "await assert.rejects(reg.inspectRelated({alias:'app'}, {}, {action:'related',query:'x'}, {},()=>assert.fail('observed')), "+
     "{code:'NATIVE_INSPECT_READINESS_UNAVAILABLE',retryable:false});");
+  const architectureFile = 'src/repository/intelligence/publicArchitecture.js';
+  const oldArchitecture = fs.readFileSync(path.join(stage,architectureFile));
+  assert.throws(() => stagePackagedInspectArchitectureOwnership({stagingRoot:stage,
+    nativeAction:{...receipts.nativeAction,sha256:'0'.repeat(64)}}),/canonical/);
+  assert.deepEqual(fs.readFileSync(path.join(stage,architectureFile)),oldArchitecture);
+  const installedInspectArchitectureOwnership = stagePackagedInspectArchitectureOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
+  const withArchitecture = {...withRelated,installedInspectArchitectureOwnership};
+  const registeredArchitecture = fs.readFileSync(path.join(stage,architectureFile));
+  assert.equal(registeredArchitecture.toString(),"export { inspectArchitecture } from '../../mcp/installedInspectArchitecture.js';\n");
+  archivedFiles.push(architectureFile);
+  verifyPackedReadSidecar(archive('inspect-architecture'),withArchitecture);
+  fs.writeFileSync(path.join(stage,architectureFile),oldArchitecture);
+  assert.throws(() => verifyPackedReadSidecar(archive('inspect-architecture-restored'),withArchitecture),/Inspect architecture|oversized/);
+  fs.writeFileSync(path.join(stage,architectureFile),registeredArchitecture);
+  probe("import assert from 'node:assert/strict';"+
+    "const reg = await import('./src/repository/intelligence/publicArchitecture.js');"+
+    "const owner = await import('./src/mcp/installedInspectArchitecture.js');"+
+    "assert.equal(reg.inspectArchitecture,owner.inspectArchitecture);"+
+    "assert.deepEqual(Object.keys(reg),['inspectArchitecture']);"+
+    "await assert.rejects(reg.inspectArchitecture({alias:'app'}, {}, {action:'architecture'}, {},()=>assert.fail('observed')), "+
+    "{code:'NATIVE_INSPECT_READINESS_UNAVAILABLE',retryable:false});");
   const draftFile = 'src/repo/publicDraftPr.js';
   const oldDraft = fs.readFileSync(path.join(stage,draftFile));
   assert.match(oldDraft.toString(),/buildPrBodyFromFiles/);
@@ -2415,7 +2518,7 @@ try {
     nativeAction:{...receipts.nativeAction,sha256:'0'.repeat(64)}}),/canonical/);
   assert.deepEqual(fs.readFileSync(path.join(stage,draftFile)),oldDraft);
   const installedDraftPrOwnership = stagePackagedDraftPrOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
-  const withDraft = {...withRelated,installedDraftPrOwnership};
+  const withDraft = {...withArchitecture,installedDraftPrOwnership};
   const registeredDraft = fs.readFileSync(path.join(stage,draftFile));
   assert.equal(registeredDraft.toString(),"export { draftPr } from '../mcp/installedDraftPr.js';\n");
   archivedFiles.push(draftFile);

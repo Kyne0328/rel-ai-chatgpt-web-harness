@@ -291,7 +291,7 @@ function isWorkContext(request: InstalledRequest): boolean {
 
 function isInstalledInspect(request: InstalledRequest): boolean {
   return request.method === 'tools/call' && request.tool === 'relai_inspect'
-    && (request.arguments.action === 'impact' || request.arguments.action === 'diagnostics' || request.arguments.action === 'symbol' || request.arguments.action === 'trace' || request.arguments.action === 'related' || request.arguments.action === 'hover'
+    && (request.arguments.action === 'impact' || request.arguments.action === 'diagnostics' || request.arguments.action === 'symbol' || request.arguments.action === 'trace' || request.arguments.action === 'related' || request.arguments.action === 'architecture' || request.arguments.action === 'hover'
       || request.arguments.action === 'references' || request.arguments.action === 'definition' || request.arguments.action === 'implementation');
 }
 
@@ -443,7 +443,7 @@ function readyScope(request: InstalledRequest, value: unknown): ReadyScope {
 }
 
 type NativeReadDispatch = Readonly<{
-  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_process:list' | 'relai_process:read' | 'relai_process:write' | 'relai_process:stop' | 'relai_publish:draft_pr' | 'relai_changes:diff' | 'relai_changes:tidy_plan' | 'relai_changes:checkpoint' | 'relai_changes:replay' | 'relai_work:history' | 'relai_work:goal_status' | 'relai_work:goal_pause' | 'relai_work:goal_stop' | 'relai_work:goal_resume' | 'relai_work:goal_update' | 'relai_computer:status' | 'relai_browser:status' | 'relai_inspect:diagnostics' | 'relai_inspect:symbol' | 'relai_inspect:trace' | 'relai_inspect:related' | 'relai_inspect:hover' | 'relai_inspect:references' | 'relai_inspect:definition' | 'relai_inspect:impact' | 'relai_inspect:implementation' | 'relai_validate:http' | 'relai_validate:checks' | 'relai_validate:diagnostics' | 'relai_work:result' | 'relai_work:status' | 'relai_work:plan' | 'relai_work:finish' | 'relai_work:complete' | 'relai_work:stop' | 'relai_work:cancel' | 'relai_work:context';
+  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_process:list' | 'relai_process:read' | 'relai_process:write' | 'relai_process:stop' | 'relai_publish:draft_pr' | 'relai_changes:diff' | 'relai_changes:tidy_plan' | 'relai_changes:checkpoint' | 'relai_changes:replay' | 'relai_work:history' | 'relai_work:goal_status' | 'relai_work:goal_pause' | 'relai_work:goal_stop' | 'relai_work:goal_resume' | 'relai_work:goal_update' | 'relai_computer:status' | 'relai_browser:status' | 'relai_inspect:diagnostics' | 'relai_inspect:symbol' | 'relai_inspect:trace' | 'relai_inspect:related' | 'relai_inspect:architecture' | 'relai_inspect:hover' | 'relai_inspect:references' | 'relai_inspect:definition' | 'relai_inspect:impact' | 'relai_inspect:implementation' | 'relai_validate:http' | 'relai_validate:checks' | 'relai_validate:diagnostics' | 'relai_work:result' | 'relai_work:status' | 'relai_work:plan' | 'relai_work:finish' | 'relai_work:complete' | 'relai_work:stop' | 'relai_work:cancel' | 'relai_work:context';
 }>;
 
 function readDispatchReceipt(value: unknown, request: InstalledRequest, role: InstalledTransport): NativeReadDispatch {
@@ -468,6 +468,7 @@ function readDispatchReceipt(value: unknown, request: InstalledRequest, role: In
       : request.method === 'tools/call' && request.arguments.action === 'references' ? 'relai_inspect:references'
       : request.method === 'tools/call' && request.arguments.action === 'trace' ? 'relai_inspect:trace'
       : request.method === 'tools/call' && request.arguments.action === 'related' ? 'relai_inspect:related'
+      : request.method === 'tools/call' && request.arguments.action === 'architecture' ? 'relai_inspect:architecture'
       : request.method === 'tools/call' && request.arguments.action === 'symbol' ? 'relai_inspect:symbol' : 'relai_inspect:diagnostics'
     : httpProbe ? 'relai_validate:http' : checks ? 'relai_validate:checks' : diagnostics ? 'relai_validate:diagnostics' : processWrite ? 'relai_process:write' : processStop ? 'relai_process:stop' : processRead ? 'relai_process:read' : processList ? 'relai_process:list' : isHistory(request) ? 'relai_work:history'
     : isGoalStatus(request) ? 'relai_work:goal_status'
@@ -943,7 +944,7 @@ export function invokeInstalledInspect(
   config: Record<string, unknown>, args: Record<string, unknown>,
   context: Context & {taskId?: string; authorizedWorkspaces?: string[]}, host: ObservationTurn
 ) {
-  if (INSTALLED_READ_OWNER === 'unselected' || (args.action !== 'impact' && args.action !== 'diagnostics' && args.action !== 'symbol' && args.action !== 'trace' && args.action !== 'related' && args.action !== 'hover' && args.action !== 'references' && args.action !== 'definition' && args.action !== 'implementation')
+  if (INSTALLED_READ_OWNER === 'unselected' || (args.action !== 'impact' && args.action !== 'diagnostics' && args.action !== 'symbol' && args.action !== 'trace' && args.action !== 'related' && args.action !== 'architecture' && args.action !== 'hover' && args.action !== 'references' && args.action !== 'definition' && args.action !== 'implementation')
     || typeof args.workspace !== 'string' || !context.authorizedWorkspaces?.includes(args.workspace)
     || (String(context.taskId || '').trim() || null) !== args.work_id) throw refusal('AUTHORIZATION_DENIED');
   assertAuthorizedToolCall({principal:context.principal,operationName:OP.INSPECT,workspace:args.workspace});

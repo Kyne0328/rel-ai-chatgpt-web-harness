@@ -55,6 +55,9 @@ impl LiveReadProfile {
                 && scope.query.as_ref().is_some_and(|q| q.len() <= 2000)
                 && scope.max_results.is_none_or(|n| (1.0..=1000.0).contains(&n))
                 && scope.secondary_identities.is_some(),
+            "architecture" => scope.location.is_none() && scope.symbol.is_none()
+                && scope.max_results.is_none_or(|n| (1.0..=1000.0).contains(&n))
+                && scope.secondary_identities.is_some(),
             "diagnostics" => scope.location.is_none() && scope.symbol.is_none() && scope.max_results.is_none()
                 && scope.secondary_identities.is_none(),
             "impact" => scope.location.is_none() && scope.path_count.is_some_and(|count| count <= 100)
@@ -131,6 +134,8 @@ impl LiveReadProfile {
                         &scope.workspace, symbol, limit, roots.len(), scope.max_depth.unwrap_or(3.0) as usize
                     ),
                     (None, Some(symbol)) => channel.inspect_symbol(&scope.workspace, symbol, limit, roots.len()),
+                    (None, None) if scope.action == "architecture" =>
+                        channel.inspect_architecture(&scope.workspace, limit, roots.len()),
                     (None, None) => match scope.query.as_deref() {
                         Some(query) => channel.inspect_related(&scope.workspace,query,limit,roots.len()),
                         None => channel.inspect_readiness(&scope.workspace),

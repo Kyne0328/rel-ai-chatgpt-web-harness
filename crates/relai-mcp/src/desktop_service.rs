@@ -526,6 +526,7 @@ const OBSERVED_COMPUTER_STATUS: &str = "RELAI_DEB_COMPUTER_STATUS_DISPATCH=";
 const OBSERVED_INSPECT_SYMBOL: &str = "RELAI_DEB_INSPECT_SYMBOL_DISPATCH=";
 const OBSERVED_INSPECT_TRACE: &str = "RELAI_DEB_INSPECT_TRACE_DISPATCH=";
 const OBSERVED_INSPECT_RELATED: &str = "RELAI_DEB_INSPECT_RELATED_DISPATCH=";
+const OBSERVED_INSPECT_ARCHITECTURE: &str = "RELAI_DEB_INSPECT_ARCHITECTURE_DISPATCH=";
 const OBSERVED_INSPECT_DEFINITION: &str = "RELAI_DEB_INSPECT_DEFINITION_DISPATCH=";
 const OBSERVED_INSPECT_IMPACT: &str = "RELAI_DEB_INSPECT_IMPACT_DISPATCH=";
 const OBSERVED_INSPECT_IMPLEMENTATION: &str = "RELAI_DEB_INSPECT_IMPLEMENTATION_DISPATCH=";
@@ -608,6 +609,7 @@ fn deb_action_observation(frame: &[u8]) -> Option<String> {
         ("relai_inspect:symbol", "tools/call") => OBSERVED_INSPECT_SYMBOL,
         ("relai_inspect:trace", "tools/call") => OBSERVED_INSPECT_TRACE,
         ("relai_inspect:related", "tools/call") => OBSERVED_INSPECT_RELATED,
+        ("relai_inspect:architecture", "tools/call") => OBSERVED_INSPECT_ARCHITECTURE,
         ("relai_inspect:definition", "tools/call") => OBSERVED_INSPECT_DEFINITION,
         ("relai_inspect:impact", "tools/call") => OBSERVED_INSPECT_IMPACT,
         ("relai_inspect:implementation", "tools/call") => OBSERVED_INSPECT_IMPLEMENTATION,
@@ -1065,6 +1067,7 @@ mod tests {
             ("relai_inspect:symbol", OBSERVED_INSPECT_SYMBOL),
             ("relai_inspect:trace", OBSERVED_INSPECT_TRACE),
             ("relai_inspect:related", OBSERVED_INSPECT_RELATED),
+            ("relai_inspect:architecture", OBSERVED_INSPECT_ARCHITECTURE),
             ("relai_inspect:definition", OBSERVED_INSPECT_DEFINITION),
             ("relai_inspect:impact", OBSERVED_INSPECT_IMPACT),
             ("relai_inspect:implementation", OBSERVED_INSPECT_IMPLEMENTATION),

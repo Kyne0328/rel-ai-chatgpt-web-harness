@@ -60,7 +60,7 @@ const checksArgs = {action:'checks',check,fullOutput:true,timeoutMs:11000};
 // Bind the original dispatch before requesting any separate retained result.
 async function witnessed(peer,transport,invoke,params,receipt,alias = workspace) {
   const inspect = params.name === 'relai_inspect';
-  if (inspect) assert(['diagnostics','symbol','trace','hover','references','definition','implementation','impact','related'].includes(params.arguments.action));
+  if (inspect) assert(['diagnostics','symbol','trace','hover','references','definition','implementation','impact','related','architecture'].includes(params.arguments.action));
   const label = inspect ? 'Inspect ' + params.arguments.action : 'Checks';
   const {stage2Frames,stage2Correlations:correlations} = peer;
   const owners = before => peer.launches.slice(before).filter(owner => owner !== 'git-observation');
@@ -418,7 +418,28 @@ export async function installedInspectActions(options) {
     }
     assert.equal(fs.readFileSync(file,'utf8'),source);
     inspectRelated.rankedSnippets = true;
-    return {inspectReadiness,inspectSymbol,inspectTrace,inspectHover,inspectReferences,inspectDefinition,inspectImplementation,inspectImpact,inspectRelated,verifyLoss:async () => {
+    const inspectArchitecture = {dispatches:[],resultDispatches:[],workAfterRestart:Boolean(work_id)};
+    const architectureScope = {action:'architecture',maxFiles:100,maxResults:100,refresh:true,
+      ...(work_id ? {work_id} : {workspace:alias})};
+    const layout = await witnessed(peer,transport,invoke,
+      {name:'relai_inspect',arguments:architectureScope},inspectArchitecture,alias);
+    assert.deepEqual([layout.ok,layout.workspace,layout.action,layout.architecture?.strategy],
+      [true,alias,'architecture','bounded-file-graph']);
+    assert(layout.index?.generation > 0 && layout.summary.analyzedFiles > 0);
+    assert.equal(layout.summary.analyzedFiles,layout.architecture.analyzedFileCount);
+    assert.equal(layout.summary.edges,layout.architecture.analyzedEdgeCount);
+    const entry = layout.entryPoints.find(row => row.path === name);
+    const hot = layout.hotspots.find(row => row.path === name);
+    assert(entry?.score >= 3 && entry.reasons.includes('repository-root'));
+    assert(hot?.symbolCount >= 1 && hot.score > 0);
+    assert(layout.layers.some(row => row.modules.includes('(root)')));
+    assert.equal(layout.intelligence.primary,'relai-native');
+    assert(!JSON.stringify(layout).includes(project));
+    assert.equal(fs.readFileSync(file,'utf8'),source);
+    for (const key of ['graph','ordinal','slot','source','labels','rootIdentity','principal'])
+      assert(!Object.hasOwn(layout,key) && !Object.hasOwn(entry,key) && !Object.hasOwn(hot,key));
+    inspectArchitecture.boundedGraph = true;
+    return {inspectReadiness,inspectSymbol,inspectTrace,inspectHover,inspectReferences,inspectDefinition,inspectImplementation,inspectImpact,inspectRelated,inspectArchitecture,verifyLoss:async () => {
       await readinessLoss();
       const before = [peer.launches.length,peer.stage2Frames.length];
       const reply = await invoke({name:'relai_inspect',arguments:{...args,refresh:true}});
@@ -491,6 +512,16 @@ export async function installedInspectActions(options) {
       assert(!JSON.stringify(noRelated).includes(name));
       assert.deepEqual([peer.launches.length,peer.stage2Frames.length],before);
       inspectRelated.canonicalUnavailable = true;
+      // An identical signature may replay the retained successful operation.
+      // A fresh valid request must really reach the missing-owner boundary.
+      const noArchitecture = await invoke({name:'relai_inspect',arguments:{...architectureScope,maxResults:99}});
+      assert.equal(noArchitecture?.isError,true);
+      assert.equal(noArchitecture.structuredContent?.errorCode,'NATIVE_ACTION_UNAVAILABLE');
+      for (const key of ['modules','index','architecture','entryPoints','summary','hotspots','intelligence'])
+        assert(!Object.hasOwn(noArchitecture.structuredContent,key));
+      assert(!JSON.stringify(noArchitecture).includes(name));
+      assert.deepEqual([peer.launches.length,peer.stage2Frames.length],before);
+      inspectArchitecture.canonicalUnavailable = true;
     }};
   } finally { fs.unlinkSync(file); }
 }

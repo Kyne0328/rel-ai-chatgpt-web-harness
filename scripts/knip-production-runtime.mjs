@@ -21,6 +21,7 @@ import { browserStatus } from '../src/mcp/installedBrowserStatus.js';
 import { computerStatus } from '../src/mcp/installedComputerStatus.js';
 // The same installers replace the public Inspect registrations.
 import { inspectRelated } from '../src/mcp/installedInspectRelated.js';
+import { inspectArchitecture } from '../src/mcp/installedInspectArchitecture.js';
 import { inspectSymbol } from '../src/mcp/installedInspectSymbol.js';
 import { inspectTrace } from '../src/mcp/installedInspectTrace.js';
 import { inspectImpact } from '../src/mcp/installedInspectImpact.js';
@@ -39,6 +40,7 @@ void browserStatus;
 void computerStatus;
 void inspectReadiness;
 void inspectRelated;
+void inspectArchitecture;
 void inspectSymbol;
 void inspectTrace;
 void inspectHover;

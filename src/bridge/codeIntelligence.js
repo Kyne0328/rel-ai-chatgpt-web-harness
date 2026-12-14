@@ -2,6 +2,7 @@ import { repositoryIntelligence } from '../repository/intelligence/service.js';
 import { inspectTrace } from '../repository/intelligence/publicTrace.js';
 import { inspectImpact } from '../repository/intelligence/publicImpact.js';
 import { inspectRelated } from '../repository/intelligence/publicRelated.js';
+import { inspectArchitecture } from '../repository/intelligence/publicArchitecture.js';
 import { inspectSymbol } from '../repository/intelligence/publicSymbol.js';
 import { isTestPath } from '../repository/intelligence/languages.js';
 
@@ -14,6 +15,10 @@ async function relaiCodeInspect(workspace, config, args = {}, context = {}) {
   if (String(args.action || '').trim().toLowerCase() === 'related') {
     return inspectRelated(workspace,config,{...args,action:'related'},context,(query,signal) =>
       repositoryIntelligence.relatedFacts(workspace,config,query,{...options,signal}));
+  }
+  if (String(args.action || '').trim().toLowerCase() === 'architecture') {
+    return inspectArchitecture(workspace,config,{...args,action:'architecture'},context,(query,signal) =>
+      repositoryIntelligence.architectureFacts(workspace,config,query,{...options,signal}));
   }
   if (String(args.action || '').trim().toLowerCase() === 'symbol') {
     return inspectSymbol(workspace,config,{...args,action:'symbol'},context,(query,signal) =>

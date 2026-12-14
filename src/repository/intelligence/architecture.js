@@ -21,15 +21,25 @@ const EDGE_WEIGHTS = Object.freeze({
   LISTENS_ON: 1
 });
 
+// Shared SQL observation. Neither the installed graph projection nor Audit
+// needs a second worker, database, generation or repository walk.
+function observeArchitecture(db, {workspaceRoot, maxNodes = DEFAULT_MAX_NODES, maxEdges = DEFAULT_MAX_EDGES} = {}) {
+  const totalFileCount = Number(db.prepare('SELECT count(*) AS count FROM files').get()?.count || 0);
+  const files = selectRepresentativeFiles(db, maxNodes);
+  const selection = selectArchitectureEdges(db, files.map(file => file.id), maxEdges);
+  const explicit = packageEntryHints(workspaceRoot);
+  return {totalFileCount, files:files.map(file => ({...file,explicit:explicit.has(file.path)})),
+    edges:selection.edges, edgeTruncated:selection.truncated};
+}
+
 function analyzeArchitecture(db, options = {}) {
   const maxResults = boundedInteger(options.maxResults, 1, 200, DEFAULT_MAX_RESULTS);
   const maxNodes = boundedInteger(options.maxNodes, 100, 10000, DEFAULT_MAX_NODES);
   const maxEdges = boundedInteger(options.maxEdges, 100, 50000, DEFAULT_MAX_EDGES);
-  const totalFileCount = Number(db.prepare('SELECT count(*) AS count FROM files').get()?.count || 0);
-  const files = selectRepresentativeFiles(db, maxNodes);
+  const {totalFileCount, files, edges, edgeTruncated} = observeArchitecture(db, {
+    workspaceRoot:options.workspaceRoot,maxNodes,maxEdges
+  });
   const byId = new Map(files.map(file => [file.id, file]));
-  const edgeSelection = selectArchitectureEdges(db, files.map(file => file.id), maxEdges);
-  const edges = edgeSelection.edges;
 
   const relationshipTypes = {};
   const adjacency = new Map(files.map(file => [file.id, new Map()]));
@@ -43,11 +53,11 @@ function analyzeArchitecture(db, options = {}) {
   }
 
   const modules = moduleSummary(files, edges, maxResults);
-  const entryPoints = rankEntryPoints(files, maxResults, options.workspaceRoot);
+  const entryPoints = rankEntryPoints(files, maxResults);
   const hotspots = rankHotspots(files, maxResults);
   const dependencyAnalysis = dependencyLayers(modules.allItems, modules.edgeWeights);
   const communities = detectCommunities(files, adjacency, maxResults);
-  const truncated = totalFileCount > files.length || edgeSelection.truncated;
+  const truncated = totalFileCount > files.length || edgeTruncated;
 
   return {
     architecture: {
@@ -135,7 +145,7 @@ function selectArchitectureEdges(db, fileIds, maxEdges) {
   const perSourceLimit = Math.max(1, Math.ceil(maxEdges / ids.length));
   const rows = db.prepare(`
     WITH ranked AS (
-      SELECT id, source_file_id, target_file_id, type, target_name, confidence,
+      SELECT id, source_file_id, target_file_id, type, confidence,
              row_number() OVER (
                PARTITION BY source_file_id
                ORDER BY CASE type
@@ -149,7 +159,7 @@ function selectArchitectureEdges(db, fileIds, maxEdges) {
       WHERE source_file_id IN (${placeholders})
         AND (target_file_id IS NULL OR target_file_id IN (${placeholders}))
     )
-    SELECT id, source_file_id, target_file_id, type, target_name, source_edge_count
+    SELECT id, source_file_id, target_file_id, type, source_edge_count
     FROM ranked
     WHERE source_rank <= ?
     ORDER BY source_rank, source_file_id, id
@@ -159,8 +169,7 @@ function selectArchitectureEdges(db, fileIds, maxEdges) {
     edges: rows.map(row => ({
       source: Number(row.source_file_id),
       target: row.target_file_id == null ? null : Number(row.target_file_id),
-      type: String(row.type),
-      targetName: row.target_name == null ? null : String(row.target_name)
+      type: String(row.type)
     })),
     truncated: rows.length >= maxEdges || rows.some(row => Number(row.source_edge_count || 0) > perSourceLimit)
   };
@@ -222,14 +231,13 @@ function moduleSummary(files, edges, maxResults) {
   return { items: items.slice(0, maxResults), allItems: items, edgeWeights };
 }
 
-function rankEntryPoints(files, maxResults, workspaceRoot = '') {
-  const explicit = packageEntryHints(workspaceRoot);
+function rankEntryPoints(files, maxResults) {
   return files.map(file => {
     if (!isExecutableLanguage(file.language)) return { path: file.path, score: 0 };
     const reasons = [];
     let score = 0;
     const basename = basenameWithoutExtension(file.path);
-    if (explicit.has(file.path)) { score += 20; reasons.push('package-entry'); }
+    if (file.explicit) { score += 20; reasons.push('package-entry'); }
     if (/^(?:main|server|cli|worker|bootstrap|start)$/.test(basename)) { score += 8; reasons.push(`entry-name:${basename}`); }
     else if (basename === 'app') { score += 5; reasons.push('entry-name:app'); }
     else if (basename === 'index') { score += 2; reasons.push('entry-name:index'); }
@@ -446,4 +454,4 @@ function communityName(paths) {
   return common.join('/') || moduleForPath(paths[0]);
 }
 
-export { analyzeArchitecture };
+export { analyzeArchitecture, observeArchitecture, moduleForPath, communityName, basenameWithoutExtension, isExecutableLanguage };
