@@ -183,6 +183,10 @@ pub trait EffectChannel {
         Err("NATIVE_INSPECT_IMPACT_UNAVAILABLE")
     }
     #[cfg(target_os = "linux")]
+    fn inspect_related(&mut self, _alias: &str, _query: &[u16], _limit: usize, _sources: usize) -> ActionResult {
+        Err("NATIVE_INSPECT_RELATED_UNAVAILABLE")
+    }
+    #[cfg(target_os = "linux")]
     fn inspect_symbol(&mut self, _alias: &str, _symbol: &[u16], _limit: usize, _sources: usize) -> ActionResult {
         Err("NATIVE_INSPECT_SYMBOL_UNAVAILABLE")
     }
@@ -273,6 +277,8 @@ struct HostChannel<'a, R, W> {
     inspect_readiness: bool,
     #[cfg(target_os = "linux")]
     inspect_impact: bool,
+    #[cfg(target_os = "linux")]
+    inspect_related: bool,
     #[cfg(target_os = "linux")]
     inspect_symbol: bool,
     #[cfg(target_os = "linux")]
@@ -614,6 +620,13 @@ impl<R: BufRead, W: Write> EffectChannel for HostChannel<'_, R, W> {
         })
     }
 
+    #[cfg(target_os = "linux")]
+    fn inspect_related(&mut self, alias: &str, query: &[u16], limit: usize, sources: usize) -> ActionResult {
+        if !self.started || !std::mem::take(&mut self.inspect_related) {
+            return Err("NATIVE_INSPECT_RELATED_UNAVAILABLE");
+        }
+        inspect_related::run(self.input, self.output, self.request_id, alias, query, limit, sources)
+    }
     #[cfg(target_os = "linux")]
     fn inspect_symbol(&mut self, alias: &str, symbol: &[u16], limit: usize, sources: usize) -> ActionResult {
         if !self.started || !std::mem::take(&mut self.inspect_symbol) {
@@ -1012,6 +1025,10 @@ fn observed_read(
             ("tools/call", "relai_inspect:symbol"),
         InstalledRequest::Call {
             tool: InstalledTool::Inspect, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("related") =>
+            ("tools/call", "relai_inspect:related"),
+        InstalledRequest::Call {
+            tool: InstalledTool::Inspect, arguments, ..
         } if arguments.get("action").and_then(Value::as_str) == Some("hover") =>
             ("tools/call", "relai_inspect:hover"),
         InstalledRequest::Call {
@@ -1148,6 +1165,8 @@ mod inspect_readiness;
 #[cfg(target_os = "linux")]
 mod inspect_impact;
 #[cfg(target_os = "linux")]
+mod inspect_related;
+#[cfg(target_os = "linux")]
 mod inspect_symbol;
 #[cfg(target_os = "linux")]
 mod inspect_hover;
@@ -1257,6 +1276,10 @@ fn serve_frame(
     let inspect_impact = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Inspect, arguments, ..
     } if arguments.get("action").and_then(Value::as_str) == Some("impact"));
+    #[cfg(target_os = "linux")]
+    let inspect_related = matches!(&frame.request, InstalledRequest::Call {
+        tool: InstalledTool::Inspect, arguments, ..
+    } if arguments.get("action").and_then(Value::as_str) == Some("related"));
     #[cfg(target_os = "linux")]
     let inspect_symbol = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Inspect, arguments, ..
@@ -1381,6 +1404,8 @@ fn serve_frame(
         inspect_readiness,
         #[cfg(target_os = "linux")]
         inspect_impact,
+        #[cfg(target_os = "linux")]
+        inspect_related,
         #[cfg(target_os = "linux")]
         inspect_symbol,
         #[cfg(target_os = "linux")]

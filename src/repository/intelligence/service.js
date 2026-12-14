@@ -149,6 +149,32 @@ function createRepositoryIntelligenceService() {
     // The installed Inspect owner requests unmerged index facts. Preserve
     // the original worker transaction and source-change retry, not its
     // private LSP anchor / semantic edit projection.
+    // Keep the same generation-checked worker for both retrieval and hydration.
+    // Only an offset into these rows can be selected; the Rust process never
+    // receives a path or a handle to an indexed workspace.
+    relatedFacts: async (workspace, config, query, options) => {
+      const sources = workspaceSourceEntries(workspace);
+      const data = await nativeCodeInspect(workspace, config, {...query, action: 'related', relatedLookup: true}, options);
+      const pages = Array.isArray(data) ? data : [data];
+      return pages.map((page, i) => {
+        const source = sources[i];
+        const target = sources.length === 1 ? workspace : sourceWorkspace(workspace, source);
+        const rows = page.lists.flat();
+        const verify = () => {
+          if (repositoryIndexChanged(repositoryIndexStatus(target, config), page.index.generation))
+            throw Object.assign(new Error('Repository changed during related-file selection.'), {code:'QUERY_SOURCE_CHANGED'});
+        };
+        return {page, verify, display: path => sources.length === 1 ? path : qualifyWorkspaceSourcePath(source, path),
+          snippets: async slots => {
+            verify();
+            const result = await runRepositoryQuery('codeInspect', target, config, {
+              index:page.index,args:{action:'related',query:query.query,relatedSnippets:slots.map(i => rows[i].path)}
+            }, options);
+            verify();
+            return result;
+          }};
+      });
+    },
     symbolFacts: async (workspace, config, query, options) => {
       const pages = await nativeCodeInspect(workspace, config, {
         action: 'symbol', symbol: query.symbol, maxResults: query.limit,
@@ -307,7 +333,10 @@ async function multiSourceCodeInspect(singleIndexedQuery, workspace, config, arg
     if (action === 'impact' && !scopedArgs.symbol && Array.isArray(args.paths) && !scopedArgs.paths.length) continue;
     try {
       const result = await singleIndexedQuery('codeInspect', sourceWorkspace(workspace, source), config, scopedArgs, options);
-      results.push({ source, result: qualifyInspectResult(result, source, action === 'audit' ? 'architecture' : action) });
+      // Related needs unqualified paths for the existing worker's snippet
+      // lookup. Qualify only its display labels, never its storage keys.
+      results.push({ source, result: action === 'related' && args.relatedLookup ? result
+        : qualifyInspectResult(result, source, action === 'audit' ? 'architecture' : action) });
     } catch (error) {
       if ((action !== 'impact' && action !== 'trace') || !scopedArgs.symbol || error?.code !== 'IMPACT_SEED_NOT_FOUND') throw error;
       missingSeedError ||= error;
@@ -331,6 +360,7 @@ async function multiSourceCodeInspect(singleIndexedQuery, workspace, config, arg
       next: 'Audit fast path: review modules/entryPoints/hotspots/cycles, then read recommended entry points and run relai_validate checks.'
     };
   }
+  if (action === 'related' && args.relatedLookup) return results.map(item => item.result);
   if (action === 'symbol' && args.symbolLookup) return results.map(item => item.result);
   if (action === 'impact' && args.impactLookup) return results.map(({source,result}) => ({source:source.number,result}));
   return mergeInspect(workspace, args, results);

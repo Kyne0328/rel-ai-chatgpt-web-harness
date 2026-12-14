@@ -12,6 +12,28 @@ import { waitForInstalledStage2Dispatch } from './http-test-server.mjs';
 // Retain only a match counter, not Node's environment diagnostics.
 export function observeInstalledTypeScript(packageRoot) {
   const argv = [process.execPath,path.join(packageRoot,'node_modules','typescript','bin','tsc'),'--lsp','--stdio'];
+  return observeExactCommand(argv);
+}
+
+// The installed fixture has no Zoekt index. Verify only its exact read-only
+// lexical lookup; arbitrary Git invocations must still fail the stdio gate.
+export function observeInstalledRelatedGit(state,pid) {
+  // runProcess adds the existing hardening prefix. Only its per-process
+  // 12-byte random suffix varies; the state root and PID must be exact.
+  const hooks = 'core.hooksPath=' + path.join(state,'.disabled-git-hooks-' + pid + '-');
+  const fixed = hooks + '0'.repeat(24);
+  const match = observeExactCommand(['/usr/bin/git','-c',fixed,'-c','core.fsmonitor=false',
+    '-c','commit.gpgSign=false','-c','tag.gpgSign=false','-c','push.gpgSign=false',
+    'grep','-l','-I','--untracked','--no-color','-i','-F','-e','relaiinstalledsymbol']);
+  return line => {
+    const value = line.trim();
+    const nonce = value.slice(-26,-2);
+    return match(/^[0-9a-f]{24}$/.test(nonce) && value === inspect(hooks+nonce) + ','
+      ? inspect(fixed) + ',' : value);
+  };
+}
+
+function observeExactCommand(argv) {
   const fields = argv.map((arg,i) => inspect(arg) + (i === argv.length-1 ? '' : ','));
   const lines = ['args: [',...fields,'],'];
   const flat = 'args: [ ' + argv.map(arg => inspect(arg)).join(', ') + ' ],';
@@ -19,7 +41,7 @@ export function observeInstalledTypeScript(packageRoot) {
   return line => {
     const value = line.trim();
     if (value.startsWith('file: ')) {
-      const provider = matched === lines.length && value === 'file: ' + inspect(process.execPath) + ',';
+      const provider = matched === lines.length && value === 'file: ' + inspect(argv[0]) + ',';
       matched = 0;
       return provider;
     }
@@ -38,7 +60,7 @@ const checksArgs = {action:'checks',check,fullOutput:true,timeoutMs:11000};
 // Bind the original dispatch before requesting any separate retained result.
 async function witnessed(peer,transport,invoke,params,receipt,alias = workspace) {
   const inspect = params.name === 'relai_inspect';
-  if (inspect) assert(['diagnostics','symbol','hover','references','definition','implementation','impact'].includes(params.arguments.action));
+  if (inspect) assert(['diagnostics','symbol','hover','references','definition','implementation','impact','related'].includes(params.arguments.action));
   const label = inspect ? 'Inspect ' + params.arguments.action : 'Checks';
   const {stage2Frames,stage2Correlations:correlations} = peer;
   const owners = before => peer.launches.slice(before).filter(owner => owner !== 'git-observation');
@@ -350,7 +372,32 @@ export async function installedInspectActions(options) {
       structuralImplementation.intelligence.fallbackReason],['relai-native',true,'no-language-server-provider']);
     assert(!Object.hasOwn(structuralImplementation,'implementations'));
     inspectImplementation.languageServerAndStructure = true;
-    return {inspectReadiness,inspectSymbol,inspectHover,inspectReferences,inspectDefinition,inspectImplementation,inspectImpact,verifyLoss:async () => {
+    // The lowercase lookup is an exact symbol term, not an LSP request.
+    // The native rank owner must fuse provider evidence, then read snippets
+    // only for its selected path. Also exercise the symbol-only alias.
+    const inspectRelated = {dispatches:[],resultDispatches:[],workAfterRestart:Boolean(work_id)};
+    const relatedScope = {action:'related',maxFiles:100,maxResults:1,...(work_id ? {work_id} : {workspace:alias})};
+    const exact = symbol.toLowerCase();
+    for (const term of [{query:exact},{symbol:exact}]) {
+      const beforeLookup = transport === 'stdio' ? peer.otherLaunches.length : null;
+      const found = await witnessed(peer,transport,invoke,
+        {name:'relai_inspect',arguments:{...relatedScope,...term}},inspectRelated,alias);
+      if (transport === 'stdio') assert.deepEqual(peer.otherLaunches.slice(beforeLookup),['related-git-observation']);
+      assert.deepEqual([found.ok,found.workspace,found.action,found.files.length],[true,alias,'related',1]);
+      assert(found.index?.generation > 0 && found.matchCount >= 1);
+      const selected = found.files[0];
+      assert.equal(selected.path,name);
+      assert(selected.providers.includes('tree-sitter') && selected.reasons.includes('exact-symbol:'+exact));
+      assert(selected.score >= 0.08 && found.strategy.endsWith('fts5-tree-sitter-graph'));
+      assert.deepEqual(selected.snippets.map(row => [row.line,row.text]),source.trim().split('\n').map((line,i) => [i+1,line]));
+      assert.equal(found.intelligence.primary,'relai-native');
+      for (const key of ['ordinal','rootIdentity','secondaryIdentities','principal','lists','slot','source','contributors'])
+        assert(!Object.hasOwn(found,key) && !Object.hasOwn(selected,key));
+      assert(!JSON.stringify(found).includes(project));
+    }
+    assert.equal(fs.readFileSync(file,'utf8'),source);
+    inspectRelated.rankedSnippets = true;
+    return {inspectReadiness,inspectSymbol,inspectHover,inspectReferences,inspectDefinition,inspectImplementation,inspectImpact,inspectRelated,verifyLoss:async () => {
       await readinessLoss();
       const before = [peer.launches.length,peer.stage2Frames.length];
       const reply = await invoke({name:'relai_inspect',arguments:{...args,refresh:true}});
@@ -406,6 +453,14 @@ export async function installedInspectActions(options) {
       assert.deepEqual([peer.launches.length,peer.stage2Frames.length],before);
       inspectImpact.canonicalUnavailable = true;
       inspectImplementation.canonicalUnavailable = true;
+      const noRelated = await invoke({name:'relai_inspect',arguments:{...relatedScope,query:exact,refresh:true}});
+      assert.equal(noRelated?.isError,true);
+      assert.equal(noRelated.structuredContent?.errorCode,'NATIVE_ACTION_UNAVAILABLE');
+      for (const key of ['files','index','retrieval','matchCount','snippets','strategy','intelligence'])
+        assert(!Object.hasOwn(noRelated.structuredContent,key));
+      assert(!JSON.stringify(noRelated).includes(name));
+      assert.deepEqual([peer.launches.length,peer.stage2Frames.length],before);
+      inspectRelated.canonicalUnavailable = true;
     }};
   } finally { fs.unlinkSync(file); }
 }

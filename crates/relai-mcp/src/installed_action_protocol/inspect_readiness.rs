@@ -37,6 +37,7 @@ struct Scope {
     symbol: Option<Vec<u16>>,
     max_depth: Option<f64>,
     path_count: Option<usize>,
+    query: Option<Vec<u16>>,
     max_results: Option<f64>,
     max_files:Option<f64>,
     // Public flag, only audit uses it to choose a cached fast path.
@@ -50,6 +51,10 @@ impl LiveReadProfile {
     )->Result<InstalledAction,&'static str> {
         let scope:Scope=serde_json::from_value(Value::Object(args)).map_err(|_| INVALID)?;
         let action_valid = match scope.action.as_str() {
+            "related" => scope.location.is_none() && scope.symbol.is_none()
+                && scope.query.as_ref().is_some_and(|q| q.len() <= 2000)
+                && scope.max_results.is_none_or(|n| (1.0..=1000.0).contains(&n))
+                && scope.secondary_identities.is_some(),
             "diagnostics" => scope.location.is_none() && scope.symbol.is_none() && scope.max_results.is_none()
                 && scope.secondary_identities.is_none(),
             "impact" => scope.location.is_none() && scope.path_count.is_some_and(|count| count <= 100)
@@ -66,7 +71,8 @@ impl LiveReadProfile {
                 && scope.secondary_identities.is_some(),
             _ => false,
         };
-        if !action_valid || scope.work.as_deref().is_some_and(|id| trim(id).is_empty())
+        if !action_valid || (scope.query.is_some() && scope.action != "related")
+          || scope.work.as_deref().is_some_and(|id| trim(id).is_empty())
           || (scope.action != "impact" && (scope.max_depth.is_some() || scope.path_count.is_some()))
           || scope.work.is_some()!=scope.clear_revision.is_some()
           || scope.max_files.is_some_and(|n| !(1.0..=20_000.0).contains(&n)) {
@@ -121,7 +127,10 @@ impl LiveReadProfile {
                         &scope.workspace, symbol, limit, roots.len(), explicit
                     ),
                     (None, Some(symbol)) => channel.inspect_symbol(&scope.workspace, symbol, limit, roots.len()),
-                    (None, None) => channel.inspect_readiness(&scope.workspace),
+                    (None, None) => match scope.query.as_deref() {
+                        Some(query) => channel.inspect_related(&scope.workspace,query,limit,roots.len()),
+                        None => channel.inspect_readiness(&scope.workspace),
+                    },
                 };
                 verify()?;
                 body

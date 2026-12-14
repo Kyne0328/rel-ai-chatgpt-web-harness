@@ -1,10 +1,15 @@
 import { repositoryIntelligence } from '../repository/intelligence/service.js';
 import { inspectImpact } from '../repository/intelligence/publicImpact.js';
+import { inspectRelated } from '../repository/intelligence/publicRelated.js';
 import { inspectSymbol } from '../repository/intelligence/publicSymbol.js';
 import { isTestPath } from '../repository/intelligence/languages.js';
 
 async function relaiCodeInspect(workspace, config, args = {}, context = {}) {
   const options = { signal: context.signal, watch: context.watch };
+  if (String(args.action || '').trim().toLowerCase() === 'related') {
+    return inspectRelated(workspace,config,{...args,action:'related'},context,(query,signal) =>
+      repositoryIntelligence.relatedFacts(workspace,config,query,{...options,signal}));
+  }
   if (String(args.action || '').trim().toLowerCase() === 'symbol') {
     return inspectSymbol(workspace,config,{...args,action:'symbol'},context,(query,signal) =>
       repositoryIntelligence.symbolFacts(workspace,config,query,{...options,signal}));

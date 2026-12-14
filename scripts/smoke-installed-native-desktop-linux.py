@@ -267,7 +267,7 @@ def withheld_deb_owner(node_pid, owner):
 
 
 def require_withheld_reply(reply, kind):
-    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "tidy-plan", "process-list", "process-read", "process-write", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "browser-status", "context", "inspect-symbol", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "work-stop", "work-cancel"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "tidy-plan", "process-list", "process-read", "process-write", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "browser-status", "context", "inspect-symbol", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "work-stop", "work-cancel"), "Unknown withheld proof shape.")
     if kind == "resource":
         require("result" not in reply and reply.get("error", {}).get("message") == NATIVE_UNAVAILABLE,
                 "Withheld artifact redemption did not fail at the canonical owner.")
@@ -311,6 +311,11 @@ def require_withheld_reply(reply, kind):
                                                   "index", "intelligence", "symbol", "validationCommands"))
                 and "relaiInstalledSymbol" not in json.dumps(reply) and "installed-symbol.js" not in json.dumps(reply),
                 "Withheld Inspect Impact returned graph rows or workspace metadata.")
+    if kind == "inspect-related":
+        require(not any(key in value for key in ("files", "snippets", "strategy", "index", "matchCount",
+                                                  "retrieval", "intelligence"))
+                and "installed-symbol.js" not in json.dumps(reply) and "tree-sitter" not in json.dumps(reply),
+                "Withheld Related returned an indexed row or retrieval metadata.")
     if kind == "inspect-references":
         require(not any(key in value for key in ("items", "intelligence", "definitions", "symbol", "index",
                                                   "matchCount", "referenceCount", "callCount", "providerStatus"))
@@ -525,8 +530,8 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_VALIDATE_HTTP_DISPATCH=": ("relai_validate:http", 2),
     b"RELAI_DEB_CHECKS_DISPATCH=": ("relai_validate:checks", 2),
     b"RELAI_DEB_DIAGNOSTICS_DISPATCH=": ("relai_validate:diagnostics", 2),
-    b"RELAI_DEB_RESULT_DISPATCH=": ("relai_work:result", 10),
-    b"RELAI_DEB_STATUS_DISPATCH=": ("relai_work:status", 22),
+    b"RELAI_DEB_RESULT_DISPATCH=": ("relai_work:result", 11),
+    b"RELAI_DEB_STATUS_DISPATCH=": ("relai_work:status", 23),
     b"RELAI_DEB_GOAL_STATUS_DISPATCH=": ("relai_work:goal_status", 2),
     b"RELAI_DEB_GOAL_PAUSE_DISPATCH=": ("relai_work:goal_pause", 2),
     b"RELAI_DEB_GOAL_STOP_DISPATCH=": ("relai_work:goal_stop", 4),
@@ -542,6 +547,7 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_INSPECT_DEFINITION_DISPATCH=": ("relai_inspect:definition", 1),
     b"RELAI_DEB_INSPECT_IMPLEMENTATION_DISPATCH=": ("relai_inspect:implementation", 1),
     b"RELAI_DEB_INSPECT_IMPACT_DISPATCH=": ("relai_inspect:impact", 1),
+    b"RELAI_DEB_INSPECT_RELATED_DISPATCH=": ("relai_inspect:related", 1),
     b"RELAI_DEB_INSPECT_HOVER_DISPATCH=": ("relai_inspect:hover", 1),
     b"RELAI_DEB_WORK_STOP_DISPATCH=": ("relai_work:stop", 2),
     b"RELAI_DEB_INSPECT_REFERENCES_DISPATCH=": ("relai_inspect:references", 2),
@@ -550,7 +556,7 @@ TRACE_BINDINGS = {
 }
 # Register every additional successful request at its fixed position. A
 # missing action, extra dispatch or reused process must fail the entire proof.
-STATUS_OBSERVATIONS = (17, 31, 33, 43, 65, 83, 92, 100, 103, 122, 140, 141, 142, 152, 181, 221, 261, 271, 275, 291, 311, 381)
+STATUS_OBSERVATIONS = (17, 31, 33, 43, 65, 83, 92, 100, 103, 122, 140, 141, 142, 152, 181, 221, 261, 271, 275, 291, 311, 381, 391)
 ADDITIONAL_ACTION_PROBES = {
     **dict.fromkeys(STATUS_OBSERVATIONS, "relai_work:status"),
     26: "relai_exec:default",
@@ -633,6 +639,8 @@ ADDITIONAL_ACTION_PROBES = {
     341: "relai_browser:status",
     380: "relai_inspect:impact",
     382: "relai_work:result",
+    390: "relai_inspect:related",
+    392: "relai_work:result",
 }
 READ_TRACE = re.compile(
     rb"([1-9][0-9]{0,9}) (tools/call|resources/read) "
@@ -691,7 +699,7 @@ def verify_read_dispatches(observations, frames, *, withheld):
                 or (number in (360, 361) and binding == "relai_process:stop")
                 or (number in (80, 81, 82) and binding == "relai_work:history")
                 or (number in (90, 91) and binding == "relai_validate:diagnostics")
-                or (number in (101, 102, 182, 222, 262, 272, 276, 292, 312, 382) and binding == "relai_work:result")
+                or (number in (101, 102, 182, 222, 262, 272, 276, 292, 312, 382, 392) and binding == "relai_work:result")
                 or (110 <= number < 120 and binding == "relai_work:goal_status")
                 or (number in (120, 121) and binding == "relai_validate:checks")
                 or (number in (150, 151) and binding == "relai_validate:http")
@@ -705,6 +713,7 @@ def verify_read_dispatches(observations, frames, *, withheld):
                 or (number == 290 and binding == "relai_inspect:definition")
                 or (number == 380 and binding == "relai_inspect:impact")
                 or (number == 310 and binding == "relai_inspect:implementation")
+                or (number == 390 and binding == "relai_inspect:related")
                 or (number == 260 and binding == "relai_inspect:hover")
                 or (number in (240, 241, 242, 243) and binding == "relai_work:goal_stop")
                 or (number in (280, 281) and binding == "relai_work:goal_resume")
@@ -1934,7 +1943,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
         payload = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": {**params, "_meta": meta}}
         require(process_identity(node_pid) == identity, "The desktop-owned service changed before the request.")
         observed = {}
-        owner_fds = {} if request_id in (180, 220, 260, 270, 274, 290, 310, 380) and canonical else None
+        owner_fds = {} if request_id in (180, 220, 260, 270, 274, 290, 310, 380, 390) and canonical else None
         deadline = time.monotonic() + 5 if owner_fds is not None else None
         diagnostic_units = {} if validation_uses_check_unit(params) else None
         needs_ceiling = request_id in (51, 53)  # real single and batched non-Git regex effects
@@ -2110,6 +2119,9 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
     impact_args = {**symbol_args, "action": "impact", "paths": [symbol_file.name], "maxDepth": 2}
     denied_impact = tool("relai_inspect", {**impact_args, "refresh": True})
     call(388, "tools/call", denied_impact, admitted=False)
+    related_args = {"action": "related", "query": symbol_args["symbol"].lower(), "maxFiles": 100, "maxResults": 1}
+    denied_related = tool("relai_inspect", {**related_args, "refresh": True})
+    call(398, "tools/call", denied_related, admitted=False)
     # The withheld request must not reuse any previously completed signature.
     denied_inspect = tool("relai_inspect", {**inspect_args, "refresh": True})
     denied_browser = tool("relai_browser", {"action": "status", "work_id": work})
@@ -2181,6 +2193,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
             call(319, "tools/call", denied_implementation, refusal="inspect-implementation")
             call(329, "tools/call", denied_cancel, refusal="work-cancel")
             call(389, "tools/call", denied_impact, refusal="inspect-impact")
+            call(399, "tools/call", denied_related, refusal="inspect-related")
             call(109, "tools/call", result_args, refusal="result")
             call(119, "tools/call", projectless_goal[0], refusal="goal-status")
             call(289, "tools/call", resume, refusal="goal-resume")
@@ -2577,6 +2590,22 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
     require(symbol_file.read_bytes() == symbol_source, "Impact changed its source.")
     if WITHHELD_OBSERVER_ORIGIN is not None:
         print("RELAI_INSTALLED_DEB_INSPECT_IMPACT_OWNER_LOSS=same-app authenticated denied restored", flush=True)
+    for body in inspect_bodies(390, related_args):
+        files = body.get("files", [])
+        require(body.get("ok") is True and body.get("action") == "related" and body.get("workspace") == PROJECT_ALIAS
+                and body.get("index", {}).get("generation", 0) > 0 and body.get("matchCount", 0) >= 1
+                and len(files) == 1 and files[0].get("path") == symbol_file.name
+                and "tree-sitter" in files[0].get("providers", [])
+                and "exact-symbol:" + related_args["query"] in files[0].get("reasons", [])
+                and files[0].get("score", 0) >= 0.08 and body.get("strategy", "").endswith("fts5-tree-sitter-graph")
+                and [(s.get("line"), s.get("text")) for s in files[0].get("snippets", [])]
+                == list(enumerate(symbol_source.decode().splitlines(), start=1))
+                and body.get("intelligence", {}).get("primary") == "relai-native" and str(project) not in json.dumps(body)
+                and not any(k in body or k in files[0] for k in ("lists", "slot", "contributors", "principal", "ordinal")),
+                "Inspect Related did not rank the admitted symbol and its source lines.")
+    require(symbol_file.read_bytes() == symbol_source, "Related changed the source.")
+    if WITHHELD_OBSERVER_ORIGIN is not None:
+        print("RELAI_INSTALLED_DEB_INSPECT_RELATED_OWNER_LOSS=same-app authenticated denied restored", flush=True)
     return observations
 
 

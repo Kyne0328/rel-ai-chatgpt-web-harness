@@ -11,9 +11,13 @@ export function requireTurn(ok) {
     {code:'NATIVE_INSPECT_READINESS_UNAVAILABLE',retryable:false});
 }
 
+function codeUnits(value) {
+  return Array.from({length:value.length},(_,i) => value.charCodeAt(i));
+}
+
 export async function inspectScope(workspace,config,args,context) {
   const locationQuery = args.action === 'hover' || args.action === 'references' || args.action === 'definition' || args.action === 'implementation';
-  const structural = args.action === 'symbol' || locationQuery || args.action === 'impact';
+  const structural = args.action === 'symbol' || locationQuery || args.action === 'impact' || args.action === 'related';
   const role = installedActionTransport(context.principal);
   const alias = workspace.alias, work = String(context.taskId || '').trim() || null;
   requireTurn(role && !context.isolatedExecution
@@ -35,8 +39,8 @@ export async function inspectScope(workspace,config,args,context) {
   const request = Object.freeze({action:args.action,workspace:alias,work_id:work,clearRevision,
     rootIdentity:roots[0],maxFiles:args.maxFiles ?? null,refresh:args.refresh ?? null,
     ...(structural ? {secondaryIdentities:roots.slice(1),maxResults:args.maxResults ?? null} : {}),
-    ...(args.action === 'symbol' || (structural && args.symbol)
-      ? {symbol:Array.from({length:args.symbol.length},(_,i) => args.symbol.charCodeAt(i))} : {}),
+    ...(args.action === 'symbol' || (structural && args.action !== 'related' && args.symbol) ? {symbol:codeUnits(args.symbol)} : {}),
+    ...(args.action === 'related' ? {query:codeUnits(args.query || args.symbol || '')} : {}),
     ...(args.action === 'impact' ? {pathCount:args.paths?.filter(Boolean).length ?? 0,maxDepth:args.maxDepth ?? null} : {}),
     ...(locationQuery ? {location:Boolean(args.path && args.line != null && args.column != null)} : {})});
   function verify() {

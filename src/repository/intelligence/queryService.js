@@ -74,17 +74,34 @@ async function executeCodeInspectQuery(workspace, config, args = {}, index = {},
     if (action === 'related') {
       const query = String(args.query || args.symbol || '').trim();
       if (!query) throw new Error('relai_inspect action "related" requires query or symbol.');
+      // Only the private host can submit these held candidate paths. Snippet
+      // hydration reuses this worker's original index generation and source
+      // safety checks; it performs no second lexical search or graph query.
+      if (args.relatedSnippets) {
+        const terms = queryTerms(query, 20);
+        return args.relatedSnippets.map(path => {
+          const lines = readSourceLines(workspace, path, sourceCache);
+          return lines ? bestSnippets(lines, terms, 3, 500) : null;
+        });
+      }
+      const project = args.relatedLookup ? null : (await import('./publicRelated.js')).projectRelated;
+      if (!args.relatedLookup && !project) throw new Error('Public Related requires the installed owner.');
       const candidateLimit = Math.min(MAX_QUERY_CANDIDATES, maxResults * 10);
       const zoekt = await searchZoekt(workspace, repositoryIndexPath(config, workspace), config.repositoryIntelligence || {}, index, query, candidateLimit, { signal: options.signal });
       const fallback = zoekt.available && zoekt.current
         ? { available: true, skipped: true, results: [] }
         : await searchGitCandidates(workspace, queryTerms(query, 20), candidateLimit, { signal: options.signal });
-      return {
-        ...base,
-        query,
-        retrieval: retrievalStatus(zoekt, fallback),
-        ...relatedFiles(workspace, db, query, maxResults, args._workflowContext, {}, [...zoekt.results, ...fallback.results], sourceCache)
-      };
+      if (args.relatedLookup) {
+        const terms = queryTerms(query, 20);
+        const limit = Math.min(MAX_QUERY_CANDIDATES, Math.max(100, maxResults * 20));
+        const lists = terms.length ? lexicalLists(db, terms, limit, {}, [...zoekt.results, ...fallback.results]) : [[], [], [], []];
+        for (const list of lists) for (const row of list) row.workflow = workflowSource(row.path, args._workflowContext);
+        return { ...base, lists, hasTerms: Boolean(terms.length),
+          zoekt: { available: zoekt.available === true, current: zoekt.current === true, reason: zoekt.reason },
+          fallback: { available: fallback.available === true, skipped: fallback.skipped === true, reason: fallback.reason } };
+      }
+      return project(base, query, zoekt, fallback, retrievalStatus, candidates =>
+        relatedFiles(workspace, db, query, maxResults, args._workflowContext, {}, candidates, sourceCache));
     }
 
     const symbol = String(args.symbol || '').trim();
@@ -262,15 +279,20 @@ function findReferences(workspace, db, symbol, maxResults, sourceCache, simple =
   return { items, matchCount: total, referenceCount: total, callCount, truncated: total > items.length };
 }
 
+// Shared retrieval primitives for semantic search, stock roles and the
+// installed Related observation. They never fuse or select displayed files.
+function lexicalLists(db, terms, limit, filters, externalCandidates) {
+  return [externalCandidates.filter(item => filterRow(item, filters)), ftsCandidates(db, terms, limit, filters),
+    symbolCandidates(db, terms, limit, filters), pathCandidates(db, terms, limit, filters)];
+}
+
 function relatedFiles(workspace, db, query, maxResults, workflowContext = {}, filters = {}, externalCandidates = [], sourceCache = new Map()) {
   const terms = queryTerms(query, 20);
   if (!terms.length) return { strategy: 'fts5-tree-sitter-graph', semanticEmbeddings: false, files: [], matchCount: 0, truncated: false, next: 'Use a more specific query.' };
   const candidateLimit = Math.min(MAX_QUERY_CANDIDATES, Math.max(100, maxResults * 20));
-  const fts = ftsCandidates(db, terms, candidateLimit, filters);
-  const symbols = symbolCandidates(db, terms, candidateLimit, filters);
-  const paths = pathCandidates(db, terms, candidateLimit, filters);
-  const filteredExternal = externalCandidates.filter(item => filterRow(item, filters));
-  const fused = reciprocalRankFusion([filteredExternal, fts, symbols, paths], { limit: candidateLimit });
+  const lists = lexicalLists(db, terms, candidateLimit, filters, externalCandidates);
+  const filteredExternal = lists[0];
+  const fused = reciprocalRankFusion(lists, { limit: candidateLimit });
   const ranked = fused.map(item => {
     const structuralScore = workflowContextBoost(item.path, workflowContext)
       + (item.reasons?.some(reason => reason.startsWith('exact-symbol:')) ? 0.08 : 0)
@@ -539,11 +561,15 @@ function filterRow(row, filters = {}) {
   return true;
 }
 
-function workflowContextBoost(filePath, context = {}) {
+function workflowContextBoost(filePath, context) {
+  return [0, 0.04, 0.08, 0.12][workflowSource(filePath, context)];
+}
+
+function workflowSource(filePath, context = {}) {
   const target = String(filePath || '').replaceAll('\\', '/');
-  if ((context.taskOwnedPaths || []).includes(target)) return 0.12;
-  if ((context.impactedPaths || []).includes(target)) return 0.08;
-  if ((context.packagePaths || []).some(value => target === value || target.startsWith(`${value}/`))) return 0.04;
+  if ((context.taskOwnedPaths || []).includes(target)) return 3;
+  if ((context.impactedPaths || []).includes(target)) return 2;
+  if ((context.packagePaths || []).some(value => target === value || target.startsWith(`${value}/`))) return 1;
   return 0;
 }
 

@@ -20,6 +20,7 @@ import { draftPr } from '../src/mcp/installedDraftPr.js';
 import { browserStatus } from '../src/mcp/installedBrowserStatus.js';
 import { computerStatus } from '../src/mcp/installedComputerStatus.js';
 // The same installers replace the public Inspect registrations.
+import { inspectRelated } from '../src/mcp/installedInspectRelated.js';
 import { inspectSymbol } from '../src/mcp/installedInspectSymbol.js';
 import { inspectImpact } from '../src/mcp/installedInspectImpact.js';
 import { inspectHover, inspectDefinition, inspectImplementation } from '../src/mcp/installedInspectHover.js';
@@ -36,6 +37,7 @@ void draftPr;
 void browserStatus;
 void computerStatus;
 void inspectReadiness;
+void inspectRelated;
 void inspectSymbol;
 void inspectHover;
 void inspectReferences;
