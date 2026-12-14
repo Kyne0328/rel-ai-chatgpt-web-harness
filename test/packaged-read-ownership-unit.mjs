@@ -324,6 +324,40 @@ async function checkInstalledDrains() {
     delete process.env.WAYLAND_DISPLAY;
     rejectNative.deregister();
   }
+  // A stale/unauthorized DISPLAY must not reach libnut. Resolve only an
+  // inert module: neither branch can contact a desktop or construct a device.
+  const providerFixture = 'data:text/javascript,' + encodeURIComponent([
+    'export const observations = [];',
+    'export class ComputerDevice {',
+    "  constructor() { throw Error('unexpected device'); }",
+    "  static async listDisplays() { observations.push('list');",
+    "    if (observations.length === 1) throw Error('private refusal');",
+    "    return [{id:'inert'}]; }",
+    '}',
+    'export async function checkComputerEnvironment() {',
+    "  observations.push('check'); return {available:true,platform:'linux',displays:1};",
+    '}'
+  ].join('\n'));
+  const {observations} = await import(providerFixture);
+  const displayHook = registerHooks({resolve(specifier,context,next) {
+    if (specifier === '@midscene/computer') return {url:providerFixture,shortCircuit:true};
+    return next(specifier,context);
+  }});
+  try {
+    process.env.DISPLAY = 'inert-no-socket';
+    const nativeAdapter = createMidsceneComputerAdapter();
+    assert.deepEqual(await nativeAdapter.environment(),
+      {available:false,platform:'linux',displays:0,error:'libnut cannot get screen size'});
+    assert.deepEqual(observations,['list']);
+    assert.deepEqual(await nativeAdapter.environment(),{available:true,platform:'linux',displays:1});
+    assert.deepEqual(observations,['list','list','check']);
+    const injected = createMidsceneComputerAdapter({importMidscene:() => import(providerFixture)});
+    assert.deepEqual(await injected.environment(),{available:true,platform:'linux',displays:1});
+    assert.deepEqual(observations,['list','list','check','check']);
+  } finally {
+    delete process.env.DISPLAY;
+    displayHook.deregister();
+  }
   const unexpectedAdapter = {environment:async () => assert.fail('non-admitted environment access')};
   await assert.rejects(readComputerStatus(config,{computerAdapter:unexpectedAdapter}),
     /LEGACY_COMPUTER_STATUS_OWNER_REMOVED/);
