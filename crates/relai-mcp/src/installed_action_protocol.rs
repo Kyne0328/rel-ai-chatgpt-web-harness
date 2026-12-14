@@ -873,6 +873,10 @@ fn observed_read(
         } if arguments.get("action").and_then(Value::as_str) == Some("goal_stop") =>
             ("tools/call", "relai_work:goal_stop"),
         InstalledRequest::Call {
+            tool: InstalledTool::Work, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("goal_resume") =>
+            ("tools/call", "relai_work:goal_resume"),
+        InstalledRequest::Call {
             tool: InstalledTool::Work,
             arguments,
             ..
@@ -1135,7 +1139,7 @@ fn serve_frame(
     #[cfg(target_os = "linux")]
     let goal_mutation_enabled = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Work, arguments, ..
-    } if matches!(arguments.get("action").and_then(Value::as_str), Some("goal_pause" | "goal_stop")));
+    } if matches!(arguments.get("action").and_then(Value::as_str), Some("goal_pause" | "goal_stop" | "goal_resume")));
     #[cfg(target_os = "linux")]
     let work_status = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Work, arguments, ..

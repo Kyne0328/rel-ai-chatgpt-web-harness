@@ -226,6 +226,78 @@ test('installed Stop commits before abort, joins late acceptance and never cance
   });
 });
 
+function activationPatch() {
+  const now = Date.now();
+  return {active:true,state:'monitoring',resumedAt:now,nextAttemptAt:0,error:'',pauseReason:'',
+    retryCount:0,helperFailureCount:0,noProgressCount:0,objectiveAchieved:false,updatedAt:now};
+}
+
+test('installed Resume must not refresh an old activation over a concurrent Stop', async t => {
+  await withMonitoredGoal(t, async ({config,work_id,context,patchGoal,calls}) => {
+    const stale = {code:'TASK_HISTORY_UNAVAILABLE',retryable:false};
+    const writer = installedGoalMutation(config,work_id,'','goal_resume');
+    const observe = () => goalMutationIntent(config,work_id,activationPatch());
+    const original = await withTaskHistoryPersistenceBarrier(config,work_id,observe);
+    writer.admit(original.epoch);
+    const owner = loadGoal(config,work_id).owner;
+    const submit = intent => writer.exchange(1,intent,owner,() => {});
+    const stopped = stopGoal(config,{work_id},context);
+    assert.throws(() => submit(original),stale);
+    assert.throws(() => submit(observe()),stale);
+    assert.equal(writer.atRisk,false);
+    assert.equal(loadGoal(config,work_id).revision,stopped.revision);
+    patchGoal({pauseReason:'binding_invalid',binding:{version:1,messageId:'preserve',conversationId:ID},
+      continuationCount:4,iterationCount:8,pendingNode:'uncertain-node',pendingOutcome:'uncertain'});
+    const fresh = installedGoalMutation(config,work_id,'','goal_resume');
+    const intent = observe();
+    fresh.admit(intent.epoch);
+    const apply = patch => fresh.exchange(1,{...intent,changes:{...intent.changes,...patch}},owner,() => {});
+    assert.throws(() => apply({binding:null}),stale);
+    assert.throws(() => apply({binding:{revalidationRequired:true,version:0}}),stale);
+    assert.throws(() => apply({binding:{revalidationRequired:true},iterationCount:0}),stale);
+    assert.equal(fresh.atRisk,false);
+    const reply = apply({binding:{revalidationRequired:true}});
+    assert(fresh.confirmed(reply.saved));
+    assert.throws(() => apply({binding:{revalidationRequired:true}}),stale);
+    fresh.settled();
+    const saved = loadGoal(config,work_id);
+    assert.deepEqual(saved.binding,{version:1,messageId:'preserve',conversationId:ID,revalidationRequired:true});
+    assert.deepEqual([saved.state,saved.active,saved.revision,saved.iterationCount,saved.continuationCount,
+      saved.pendingNode,saved.pendingOutcome],['monitoring',true,stopped.revision+1,8,4,'uncertain-node','uncertain']);
+    assert.equal(calls.length,0);
+  });
+});
+
+test('installed Resume grants only the explicit conversation and cannot erase an unresolved send', async t => {
+  await withMonitoredGoal(t, async ({config,work_id,context,patchGoal,calls}) => {
+    const stale = {code:'TASK_HISTORY_UNAVAILABLE',retryable:false};
+    const owner = loadGoal(config,work_id).owner;
+    assert.throws(() => installedGoalMutation(config,work_id,'','goal_resume','https://example.invalid/c/'+OTHER));
+    const activate = async id => {
+      const writer = installedGoalMutation(config,work_id,'','goal_resume','https://chatgpt.com/c/'+OTHER);
+      assert.equal(writer.conversationId,OTHER);
+      const base = activationPatch();
+      const intent = await withTaskHistoryPersistenceBarrier(config,work_id,() =>
+        goalMutationIntent(config,work_id,{...base,candidateConversationId:'',candidateSelectedAt:base.updatedAt,
+          conversationId:id,binding:null,observedNode:'',stableSince:0,pendingNode:'',pendingPrompt:'',pendingOutcome:'not_sent'}));
+      writer.admit(intent.epoch);
+      return writer.exchange(1,intent,owner,() => {});
+    };
+    await assert.rejects(activate(OTHER),stale);
+    stopGoal(config,{work_id},context);
+    patchGoal({pendingNode:'previous',pendingPrompt:'retain',pendingOutcome:'uncertain',continuationCount:3});
+    await assert.rejects(activate(OTHER),stale);
+    assert.equal(loadGoal(config,work_id).pendingPrompt,'retain');
+    patchGoal({pendingOutcome:'accepted'});
+    await assert.rejects(activate(ID),stale);
+    const reply = await activate(OTHER);
+    const saved = loadGoal(config,work_id);
+    assert.deepEqual([saved.state,saved.revision,saved.binding,saved.conversationId,saved.continuationCount,
+      saved.pendingNode,saved.pendingOutcome],['monitoring',reply.saved,null,OTHER,3,'','not_sent']);
+    assert.equal(calls.length,0);
+  });
+});
+
 test('monitor continues an interrupted turn without pressing Stop again', async t => {
   await withMonitoredGoal(t, async f => {
     f.tree.mapping.a.message.end_turn = false;

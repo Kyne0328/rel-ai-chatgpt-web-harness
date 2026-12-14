@@ -439,6 +439,25 @@ def verify_released_goal_stop_payload(resources):
             "The extracted Goal Stop package retained a superseded owner.")
 
 
+GOAL_RESUME_MODULE = "src/mcp/installedGoalResumeOwnership.js"
+GOAL_RESUME_RETIRED = "src/tools/legacyGoalResume.js"
+DEB_GOAL_RESUME = (b"export const INSTALLED_GOAL_RESUME_OWNER = 'linux-x64-deb-rust';\n"
+                   b"export async function resumeGoal(config, args, context) {\n"
+                   b"  const { invokeInstalledGoalResume } = await import('./installedRustActions.ts');\n"
+                   b"  return invokeInstalledGoalResume(config, args, context);\n}\n")
+
+
+def goal_resume_release_modules():
+    return {GOAL_RESUME_MODULE: DEB_GOAL_RESUME, GOAL_RESUME_RETIRED: None}
+
+
+def verify_released_goal_resume_payload(resources):
+    marker = resources / GOAL_RESUME_MODULE
+    require(marker.is_file() and not marker.is_symlink() and marker.read_bytes() == DEB_GOAL_RESUME
+            and not os.path.lexists(resources / GOAL_RESUME_RETIRED),
+            "The extracted Goal Resume package retained a superseded owner.")
+
+
 RESULT_MODULE = "src/mcp/installedWorkResultOwnership.js"
 RESULT_RETIRED = "src/tools/legacyOperationResult.js"
 DEB_RESULT = (b"export const INSTALLED_WORK_RESULT_OWNER = 'linux-x64-deb-rust';\n"
@@ -737,7 +756,8 @@ def stage_service_resources(directory, resource_root, *, package_role,
                                      history_release_modules())
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
                                      {**goal_status_release_modules(), **goal_pause_release_modules(),
-                                      **goal_stop_release_modules()})
+                                      **goal_stop_release_modules(),
+                                      **goal_resume_release_modules()})
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
                                      {DIAGNOSTICS_MODULE: DEB_DIAGNOSTICS, CHECKS_MODULE: DEB_CHECKS,
                                       **http_probe_release_modules(), **inspect_readiness_release_modules(),
@@ -1006,6 +1026,7 @@ def _build_package(args, version, sources, *, epoch, contract):
             verify_released_goal_status_payload(extracted / contract["resource_root"])
             verify_released_goal_pause_payload(extracted / contract["resource_root"])
             verify_released_goal_stop_payload(extracted / contract["resource_root"])
+            verify_released_goal_resume_payload(extracted / contract["resource_root"])
             verify_released_checks_payload(extracted / contract["resource_root"])
             verify_released_http_probe_payload(extracted / contract["resource_root"])
             verify_released_computer_status_payload(extracted / contract["resource_root"])

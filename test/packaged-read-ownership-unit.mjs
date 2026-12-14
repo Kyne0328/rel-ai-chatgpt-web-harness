@@ -14,12 +14,12 @@ if (process.platform !== 'linux' || process.arch !== 'x64') {
   console.log('Packaged Rust Read ownership is Linux x64-only; skipped on this host.');
   process.exit(0);
 }
-const { hasInstalledGoalStop, invokeInstalledGoalStop, hasInstalledGoalPause, invokeInstalledGoalPause, hasInstalledGoalStatus, hasInstalledWorkHistory, invokeInstalledGoalStatus,
+const { hasInstalledGoalResume, invokeInstalledGoalResume, hasInstalledGoalStop, invokeInstalledGoalStop, hasInstalledGoalPause, invokeInstalledGoalPause, hasInstalledGoalStatus, hasInstalledWorkHistory, invokeInstalledGoalStatus,
   invokeInstalledRustAction, invokeInstalledWorkHistory, invokeInstalledWorkResult, invokeInstalledWorkStatus, invokeInstalledWorkPlan, invokeInstalledWorkContext } = await import('../src/mcp/installedRustActions.ts');
 const { create: createTar } = await import('tar');
 const { compilePackagedRuntimeTypeScript } = await import('../scripts/packaged-runtime-ts.mjs');
 const { stagePackagedComputerStatusOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
-  stagePackagedGoalStopOwnership, stagePackagedGoalPauseOwnership, stagePackagedGoalStatusOwnership, stagePackagedHistoryOwnership, stagePackagedResultOwnership, stagePackagedWorkStatusOwnership, stagePackagedWorkPlanOwnership, stagePackagedWorkContextOwnership, stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
+  stagePackagedGoalResumeOwnership, stagePackagedGoalStopOwnership, stagePackagedGoalPauseOwnership, stagePackagedGoalStatusOwnership, stagePackagedHistoryOwnership, stagePackagedResultOwnership, stagePackagedWorkStatusOwnership, stagePackagedWorkPlanOwnership, stagePackagedWorkContextOwnership, stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-read-owner-unit-'));
@@ -1068,7 +1068,9 @@ try {
     {label:'Pause',handler:'pauseGoal',action:'goal_pause',stageOwner:stagePackagedGoalPauseOwnership,
       hasOwner:hasInstalledGoalPause,invoke:invokeInstalledGoalPause,installed:'hasInstalledGoalPause',declaration:'installedGoalPauseOwnership'},
     {label:'Stop',handler:'stopGoal',action:'goal_stop',stageOwner:stagePackagedGoalStopOwnership,
-      hasOwner:hasInstalledGoalStop,invoke:invokeInstalledGoalStop,installed:'hasInstalledGoalStop',declaration:'installedGoalStopOwnership'}
+      hasOwner:hasInstalledGoalStop,invoke:invokeInstalledGoalStop,installed:'hasInstalledGoalStop',declaration:'installedGoalStopOwnership'},
+    {label:'Resume',handler:'resumeGoal',action:'goal_resume',stageOwner:stagePackagedGoalResumeOwnership,
+      hasOwner:hasInstalledGoalResume,invoke:invokeInstalledGoalResume,installed:'hasInstalledGoalResume',declaration:'installedGoalResumeOwnership'}
   ]) {
     const goalMarker = 'src/mcp/installedGoal'+label+'Ownership.js';
     const goalLegacy = 'src/tools/legacyGoal'+label+'.js';

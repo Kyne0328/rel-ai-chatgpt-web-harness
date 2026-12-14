@@ -239,34 +239,13 @@ function invalidateGoalPoll(workId, code = 'GOAL_UPDATED') {
   retryTimers.delete(workId);
 }
 
-function resumeGoal(config, args, context) {
-  const goal = requireOwnedGoal(config, args, context);
-  const task = statusForTask(config, goal);
-  if (!task || terminalGoalState(task)) throw new Error('Cannot resume a finished, cancelled or unavailable work session.');
-  if (missingOriginalChat(goal)) throw new Error(ORIGINAL_CHAT_REQUIRED);
-  const conversationId = args.conversationUrl ? parseConversationUrl(args.conversationUrl) : goal.conversationId;
-  const switching = conversationId !== goal.conversationId;
-  if (switching && goal.active && goal.binding) throw new Error('Stop this goal before changing its linked conversation.');
-  if (switching && goal.pendingNode && !['accepted', 'not_sent'].includes(pendingOutcome(goal))) {
-    throw new Error('Reconcile the unresolved continuation in its original conversation before rebinding.');
+// A saved explicit activation may wake only the same still-running monitor.
+// Never hand a callback from a previous profile to a restarted monitor.
+export function scheduleResumedGoal(config, workId) {
+  const monitor = monitorConfig;
+  if (monitor && getStateDir(monitor) === getStateDir(config)) {
+    setImmediate(() => { if (monitorConfig === monitor) runGoalBackground(monitor, workId, 'poll'); });
   }
-  const resumed = mutateGoal(config, goal.workId, current => ({ ...current,
-    ...(switching ? { candidateConversationId: goal.active && !goal.binding && args.conversationUrl
-      ? conversationId : '', candidateSelectedAt: Date.now() } : {}),
-    ...(switching ? { conversationId, binding: null, observedNode: '', stableSince: 0,
-      pendingNode: '', pendingPrompt: '', pendingOutcome: 'not_sent' } : {}),
-    // Older paused records may only carry the pause reason. Preserve their
-    // invalidation on the binding across Resume until an actual branch read.
-    ...(!switching && current.binding?.version === 1 && current.pauseReason === 'binding_invalid'
-      ? { binding: { ...current.binding, revalidationRequired: true } } : {}),
-    active: true, state: 'monitoring', resumedAt: Date.now(), nextAttemptAt: 0, error: '', pauseReason: '',
-    retryCount: 0, helperFailureCount: 0, noProgressCount: 0, objectiveAchieved: false, updatedAt: Date.now()
-  }), { reactivate: true, expectedRevision: goal.revision });
-  invalidateGoalPoll(goal.workId);
-  if (monitorConfig && getStateDir(monitorConfig) === getStateDir(config)) {
-    setImmediate(() => { if (monitorConfig) runGoalBackground(monitorConfig, goal.workId, 'poll'); });
-  }
-  return callerGoal(config, resumed, context);
 }
 
 function updateGoal(config, args, context) {
@@ -1117,8 +1096,10 @@ function stopGoalMonitor() {
   return stopPromise;
 }
 
-export { activateGoal, resumeGoal, updateGoal, resolvedGoalPlan, unfinishedTurnUpdate, goalControllerSummary, dashboardGoalStatus, stopDashboardGoal, resumeAuthenticatedGoals, pollGoal, startGoalMonitor, stopGoalMonitor, finishGoalMonitor };
-export { requireOwnedGoal, callerGoal, statusForTask, publicGoal, invalidateGoalPoll };
+export { activateGoal, updateGoal, resolvedGoalPlan, unfinishedTurnUpdate, goalControllerSummary, dashboardGoalStatus, stopDashboardGoal, resumeAuthenticatedGoals, pollGoal, startGoalMonitor, stopGoalMonitor, finishGoalMonitor };
+export { requireOwnedGoal, callerGoal, statusForTask, publicGoal, invalidateGoalPoll,
+  terminalGoalState, missingOriginalChat, ORIGINAL_CHAT_REQUIRED, pendingOutcome };
 export { pauseGoal } from './mcp/installedGoalPauseOwnership.js';
 export { stopGoal } from './mcp/installedGoalStopOwnership.js';
+export { resumeGoal } from './mcp/installedGoalResumeOwnership.js';
 export { goalStatus } from './mcp/installedGoalStatusOwnership.js';

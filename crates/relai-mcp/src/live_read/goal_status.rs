@@ -1,5 +1,5 @@
-//! Goal Status, Pause and Stop share one verified read-only observation.
-//! Only Pause and Stop can propose a bounded change through the host's
+//! Goal controls share one verified read-only observation. Only Pause,
+//! Stop and explicit Resume can propose a bounded change through the host's
 //! synchronous Goal writer. No database transaction spans the private round trip.
 use super::{LiveReadProfile, requested_work, work_history::revision};
 use crate::installed_action_protocol::{
@@ -22,6 +22,7 @@ enum Control {
     Status,
     Pause,
     Stop,
+    Resume,
 }
 
 struct Status {
@@ -31,6 +32,7 @@ struct Status {
     mode: Option<String>,
     connector: bool,
     control: Control,
+    conversation_id: Option<String>,
 }
 
 impl LiveReadProfile {
@@ -79,22 +81,45 @@ struct Observation {
 }
 
 impl Status {
+    fn conversation_id(value: &str) -> bool {
+        value.len() == 36
+            && value.bytes().enumerate().all(|(i, c)| {
+                if matches!(i, 8 | 13 | 18 | 23) {
+                    c == b'-'
+                } else {
+                    c.is_ascii_hexdigit()
+                }
+            })
+    }
+
     fn parse(
         args: &Map<String, Value>,
         principal: &str,
         aliases: &BTreeSet<String>,
         connector: bool,
     ) -> Result<Self, &'static str> {
-        if args
-            .keys()
-            .any(|k| !matches!(k.as_str(), "action" | "workspace" | "work_id" | "mode"))
-        {
+        if args.keys().any(|k| {
+            !matches!(
+                k.as_str(),
+                "action" | "workspace" | "work_id" | "mode" | "conversationId"
+            )
+        }) {
             return Err(INVALID);
         }
         let control = match args.get("action").and_then(Value::as_str) {
             Some("goal_status") => Control::Status,
             Some("goal_pause") => Control::Pause,
             Some("goal_stop") => Control::Stop,
+            Some("goal_resume") => Control::Resume,
+            _ => return Err(INVALID),
+        };
+        // The existing public URL parser normalizes an explicit candidate.
+        // No other control may carry a chat identity or a reactivation grant.
+        let conversation_id = match args.get("conversationId") {
+            None => None,
+            Some(Value::String(id)) if control == Control::Resume && Self::conversation_id(id) => {
+                Some(id.clone())
+            }
             _ => return Err(INVALID),
         };
         let id = requested_work(args)?.ok_or(INVALID)?;
@@ -125,6 +150,7 @@ impl Status {
             mode,
             connector,
             control,
+            conversation_id,
         })
     }
 
@@ -222,6 +248,51 @@ impl Status {
         })
     }
 
+    fn resume_changes(&self, before: &Observation, now: u64) -> Result<Value, &'static str> {
+        if before.terminal {
+            return Err("GOAL_RESUME_TERMINAL");
+        }
+        let g = &before.goal;
+        let original = g["conversationId"].as_str().unwrap_or_default();
+        let unresolved = present(&g["pendingNode"])
+            && if present(&g["pendingOutcome"]) {
+                !matches!(g["pendingOutcome"].as_str(), Some("not_sent" | "accepted"))
+            } else {
+                // A positive legacy monitoring receipt predates pendingOutcome.
+                !(g["state"] == "monitoring" && count(&g["continuationCount"]) > 0)
+            };
+        if unresolved && !Self::conversation_id(relai_config_domain::config::trim(original)) {
+            return Err("GOAL_RESUME_ORIGINAL");
+        }
+        let mut changes = json!({
+            "active":true, "state":"monitoring", "resumedAt":now, "nextAttemptAt":0,
+            "error":"", "pauseReason":"", "retryCount":0, "helperFailureCount":0,
+            "noProgressCount":0, "objectiveAchieved":false, "updatedAt":now
+        });
+        if let Some(id) = self.conversation_id.as_deref().filter(|id| *id != original) {
+            if g["active"] == true && present(&g["binding"]) {
+                return Err("GOAL_RESUME_LINKED");
+            }
+            if unresolved {
+                return Err("GOAL_RESUME_UNSETTLED");
+            }
+            changes["candidateConversationId"] = json!(if g["active"] == true { id } else { "" });
+            changes["candidateSelectedAt"] = json!(now);
+            changes["conversationId"] = json!(id);
+            changes["binding"] = Value::Null;
+            changes["observedNode"] = json!("");
+            changes["stableSince"] = json!(0);
+            changes["pendingNode"] = json!("");
+            changes["pendingPrompt"] = json!("");
+            changes["pendingOutcome"] = json!("not_sent");
+        } else if g["binding"]["version"] == 1 && g["pauseReason"] == "binding_invalid" {
+            // A one-bit merge, not a host-selected binding or an assertion
+            // that the original branch has now been verified.
+            changes["binding"] = json!({"revalidationRequired":true});
+        }
+        Ok(changes)
+    }
+
     fn mutate(
         &self,
         db: &mut Connection,
@@ -233,24 +304,40 @@ impl Status {
         let mut before = self.observe(db)?;
         for attempt in 0..2 {
             // Validate public fields and mode before giving the existing writer
-            // a capability. Neither mutation returns pairing or plan hints.
+            // a capability. Only active connector Resume may return pairing hints.
             before.public(self)?;
             let revision = count(&before.goal["revision"]);
             let state = before.goal["state"].as_str().ok_or(STALE)?;
-            let next = revision + u64::from(state != "stopped");
+            let resume = self.control == Control::Resume;
+            let next = revision + u64::from(resume || state != "stopped");
             if next > MAX_SAFE {
                 return Err("GOAL_REVISION_EXHAUSTED");
             }
             // The ordinary writer increments an unchanged finished row, but
-            // protects stopped rows without spending another revision.
-            let changes = if matches!(state, "finished" | "stopped") {
+            // protects stopped rows unless this is an explicit Resume.
+            let changes = if !resume && matches!(state, "finished" | "stopped") {
                 json!({})
             } else {
                 let now = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .map_err(|_| STALE)?
                     .as_millis() as u64;
-                if self.control == Control::Stop {
+                if resume {
+                    let changes = self.resume_changes(&before, now)?;
+                    // Validate the projected caller shape, including any
+                    // scoped pairing marker, before entering the writer.
+                    let mut projected = before.goal.clone();
+                    projected
+                        .as_object_mut()
+                        .ok_or(STALE)?
+                        .extend(changes.as_object().ok_or(STALE)?.clone());
+                    if changes["binding"].is_object() {
+                        projected["binding"] = before.goal["binding"].clone();
+                        projected["binding"]["revalidationRequired"] = json!(true);
+                    }
+                    before.project(self, &projected)?;
+                    changes
+                } else if self.control == Control::Stop {
                     json!({"active":false, "state":"stopped", "nextAttemptAt":0, "authRequired":false, "updatedAt":now})
                 } else {
                     json!({"active":false, "state":"paused", "nextAttemptAt":0, "pauseReason":"user", "updatedAt":now})
@@ -268,7 +355,7 @@ impl Status {
                 return Err(STALE);
             }
             let actual = count(&current.goal["revision"]);
-            if ack == json!({"newer":actual}) && attempt == 0 && actual > revision {
+            if !resume && ack == json!({"newer":actual}) && attempt == 0 && actual > revision {
                 // Only a strictly newer row rejected BEFORE the synchronous
                 // updater was entered may be observed again, once, in this turn.
                 before = current;
@@ -277,11 +364,15 @@ impl Status {
             if actual != next
                 || ack != json!({"saved":next, "sha256":current.goal_hash})
                 || (changes == json!({}) && current.goal["state"] != state)
-                || changes
-                    .as_object()
-                    .ok_or(STALE)?
-                    .iter()
-                    .any(|(k, v)| current.goal[k] != *v)
+                || changes.as_object().ok_or(STALE)?.iter().any(|(k, v)| {
+                    if resume && k == "binding" && v.is_object() {
+                        let mut original = before.goal["binding"].clone();
+                        original["revalidationRequired"] = json!(true);
+                        current.goal[k] != original
+                    } else {
+                        current.goal[k] != *v
+                    }
+                })
             {
                 return Err(STALE);
             }
@@ -343,7 +434,10 @@ fn finished_plan(plan: &Value) -> bool {
 
 impl Observation {
     fn public(&self, request: &Status) -> Result<Value, &'static str> {
-        let g = &self.goal;
+        self.project(request, &self.goal)
+    }
+
+    fn project(&self, request: &Status, g: &Value) -> Result<Value, &'static str> {
         let active = g["active"].as_bool().ok_or(STALE)?;
         let state = g["state"].as_str().ok_or(STALE)?;
         let pause = g["pauseReason"].as_str().unwrap_or_default();
@@ -476,7 +570,7 @@ impl Observation {
         if present(&g["authRequired"]) {
             out["authRequired"] = json!(true);
         }
-        if request.control != Control::Status {
+        if matches!(request.control, Control::Stop | Control::Pause) {
             return Ok(out);
         }
         if request.connector && active && !present(binding) && scoped_link {
@@ -496,7 +590,9 @@ impl Observation {
             out["nextAction"] = json!(
                 "Include pairingMarker exactly once as a plain-text line in your next normal reply to this chat. No file read or materialization is needed. Chat linking is not ready until verified."
             );
-        } else if state != "needs_user" || pause != "connection_unavailable" {
+        } else if request.control == Control::Status
+            && (state != "needs_user" || pause != "connection_unavailable")
+        {
             if mode == "loop" && !self.terminal && finished_plan(&self.plan) {
                 out["nextAction"] = json!(
                     "The iteration plan is complete, but this Loop task is still open. If its objective is verified, call relai_work action \"complete\" with this work_id and a factual summary; otherwise plan the next necessary iteration."
@@ -736,6 +832,107 @@ mod tests {
             assert_eq!(row["pauseReason"], "preserve");
             assert_eq!(row["continuationCount"], "2");
             assert_eq!(row["iterationCount"], 7);
+        }
+    }
+
+    const CHAT_A: &str = "00000000-0000-4000-8000-000000000001";
+    const CHAT_B: &str = "00000000-0000-4000-8000-000000000002";
+
+    #[test]
+    fn resume_cannot_borrow_stop_authority_switch_live_chats_or_forget_uncertain_sends() {
+        let (_dir, mut reader, _, mut req) = mutation_fixture("paused");
+        let mut before = req.observe(&mut reader).unwrap();
+        req.control = Control::Resume;
+        req.conversation_id = Some(CHAT_B.into());
+        before.goal["pendingNode"] = json!("sent");
+        assert_eq!(req.resume_changes(&before, 50), Err("GOAL_RESUME_ORIGINAL"));
+        before.goal["conversationId"] = json!(CHAT_A);
+        assert_eq!(
+            req.resume_changes(&before, 50),
+            Err("GOAL_RESUME_UNSETTLED")
+        );
+        before.goal["pendingOutcome"] = json!("accepted");
+        let patch = req.resume_changes(&before, 50).unwrap();
+        assert_eq!(patch["candidateConversationId"], "");
+        assert_eq!(patch["conversationId"], CHAT_B);
+        assert_eq!(patch["pendingOutcome"], "not_sent");
+        assert_eq!(patch["binding"], Value::Null);
+        before.goal["active"] = json!(true);
+        assert_eq!(
+            req.resume_changes(&before, 50).unwrap()["candidateConversationId"],
+            CHAT_B
+        );
+        before.goal["binding"] = json!({"version":1,"messageId":"preserve"});
+        assert_eq!(req.resume_changes(&before, 50), Err("GOAL_RESUME_LINKED"));
+        before.goal["pauseReason"] = json!("binding_invalid");
+        req.conversation_id = Some(CHAT_A.into());
+        let patch = req.resume_changes(&before, 50).unwrap();
+        assert_eq!(patch["binding"], json!({"revalidationRequired":true}));
+        for key in [
+            "pendingNode",
+            "pendingPrompt",
+            "pendingOutcome",
+            "continuationCount",
+            "iterationCount",
+            "owner",
+        ] {
+            assert!(patch.get(key).is_none());
+        }
+        before.terminal = true;
+        assert_eq!(req.resume_changes(&before, 50), Err("GOAL_RESUME_TERMINAL"));
+        for (action, id) in [("goal_resume", "not-a-uuid"), ("goal_stop", CHAT_A)] {
+            assert!(Status::parse(
+                json!({"action":action,"workspace":"project","conversationId":id,"work_id":"w"})
+                    .as_object().unwrap(),
+                OWNER, &BTreeSet::from(["project".into()]), false).is_err());
+        }
+    }
+
+    #[test]
+    fn resume_reactivates_stopped_once_and_rejects_concurrent_stop_without_retry() {
+        for conflict in [true, false] {
+            let (_dir, mut reader, mut writer, mut req) = mutation_fixture("stopped");
+            req.control = Control::Resume;
+            let mut calls = 0;
+            let result = req.mutate(
+                &mut reader,
+                &mut Host(|intent: Value| {
+                    calls += 1;
+                    let before = req.observe(&mut writer).unwrap();
+                    assert_eq!(intent["fence"], before.fence);
+                    let mut row = before.goal;
+                    if !conflict {
+                        row.as_object_mut()
+                            .unwrap()
+                            .extend(intent["changes"].as_object().unwrap().clone());
+                    }
+                    row["revision"] = json!(4);
+                    writer
+                        .execute(
+                            "UPDATE state_meta SET value=?1 WHERE key='chatgpt_goal:w'",
+                            [row.to_string()],
+                        )
+                        .unwrap();
+                    if conflict {
+                        return Ok(json!({"newer":4}));
+                    }
+                    let saved = req.observe(&mut writer).unwrap();
+                    Ok(json!({"saved":4,"sha256":saved.goal_hash}))
+                }),
+            );
+            assert_eq!(calls, 1);
+            if conflict {
+                assert_eq!(result, Err(STALE));
+                assert_eq!(req.observe(&mut reader).unwrap().goal["state"], "stopped");
+            } else {
+                let goal = &result.unwrap()["goal"];
+                assert_eq!(goal["revision"], 4);
+                assert_eq!(goal["state"], "monitoring");
+                assert_eq!(goal["goalActive"], true);
+                assert_eq!(goal["continuationCount"], 2);
+                assert!(goal.get("pairingMarker").is_some());
+                assert!(goal.get("pendingPrompt").is_none());
+            }
         }
     }
 

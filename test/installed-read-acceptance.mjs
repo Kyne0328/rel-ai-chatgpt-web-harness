@@ -139,6 +139,7 @@ assert.equal(fs.realpathSync(entry), path.join(packageRoot, 'bin', 'rel-ai-mcp.j
 let normalGoalStatus = false;
 let normalGoalPause = false;
 let normalGoalStop = false;
+let normalGoalResume = false;
 let normalReadBinding = false, normalListBinding = false, normalProcessReadBinding = false, normalProcessWriteBinding = false, normalReplayBinding = false, normalHistoryBinding = false;
 if (!noNative) {
   const bindingModule = path.join(packageRoot, 'src', 'mcp', 'installedRustActions.runtime.js');
@@ -154,6 +155,7 @@ if (!noNative) {
       normalGoalStatus = installedBindings.hasInstalledGoalStatus?.() === true;
       normalGoalPause = installedBindings.hasInstalledGoalPause?.() === true;
       normalGoalStop = installedBindings.hasInstalledGoalStop?.() === true;
+      normalGoalResume = installedBindings.hasInstalledGoalResume?.() === true;
     } catch { normalReadBinding = false; }
   }
 }
@@ -170,9 +172,11 @@ if (!noNative) {
   assert(normalGoalStatus && execArtifact,'installed Linux Goal Status must select the canonical owner');
   assert(normalGoalPause && execArtifact,'installed Linux Goal Pause must select the canonical owner');
   assert(normalGoalStop && execArtifact,'installed Linux Goal Stop must select the canonical owner');
+  assert(normalGoalResume && execArtifact,'installed Linux Goal Resume must select the canonical owner');
   assert(!fs.existsSync(path.join(packageRoot,'src/tools/legacyGoalStatus.js')));
   assert(!fs.existsSync(path.join(packageRoot,'src/tools/legacyGoalPause.js')));
   assert(!fs.existsSync(path.join(packageRoot,'src/tools/legacyGoalStop.js')));
+  assert(!fs.existsSync(path.join(packageRoot,'src/tools/legacyGoalResume.js')));
   assert(historyArtifact,'installed Linux Work History must select the canonical owner');
   assert.match(fs.readFileSync(path.join(packageRoot,'src/mcp/installedWorkResultOwnership.js'),'utf8'),
     /INSTALLED_WORK_RESULT_OWNER = 'linux-x64-npm-rust'/);
@@ -735,7 +739,7 @@ try {
   }).finally(() => processWriteProof?.close());
   child.stdin.end();
   assert.equal(await closed, 0, 'installed default did not shut down cleanly');
-  const expectedNativeSpawns = (goalProof ? 8 : 0) + cases.length + 9 + (diagnosticPeer ? 6 + diagnosticsAggregation.resultDispatches.length + httpHealthProbe.canonicalCalls + 2 + inspectReadiness.resultDispatches.length + inspectSymbol.resultDispatches.length + inspectHover.dispatches.length + inspectHover.resultDispatches.length + inspectDefinition.dispatches.length + inspectDefinition.resultDispatches.length + computerStatus.dispatches.length : 1) + (checks ? 6 + checks.resultDispatches.length : 0) + (listPeer ? 3 : 0) + (processRead ? 3 : 0) + (processWriteProof ? 3 : 0) + (normalReplayBinding ? 5 : 0) + historySpawns + (workResult ? 6 + workResult.planReceipt.dispatches.length + workResult.contextReceipt.dispatches.length : 0) + execDispatches.length + (execArtifact ? 1 : 0) + (stage2Artifact ? 4 + selectionDispatches : 0);
+  const expectedNativeSpawns = (goalProof ? 10 : 0) + cases.length + 9 + (diagnosticPeer ? 6 + diagnosticsAggregation.resultDispatches.length + httpHealthProbe.canonicalCalls + 2 + inspectReadiness.resultDispatches.length + inspectSymbol.resultDispatches.length + inspectHover.dispatches.length + inspectHover.resultDispatches.length + inspectDefinition.dispatches.length + inspectDefinition.resultDispatches.length + computerStatus.dispatches.length : 1) + (checks ? 6 + checks.resultDispatches.length : 0) + (listPeer ? 3 : 0) + (processRead ? 3 : 0) + (processWriteProof ? 3 : 0) + (normalReplayBinding ? 5 : 0) + historySpawns + (workResult ? 6 + workResult.planReceipt.dispatches.length + workResult.contextReceipt.dispatches.length : 0) + execDispatches.length + (execArtifact ? 1 : 0) + (stage2Artifact ? 4 + selectionDispatches : 0);
   assert.deepEqual(observations, noNative ? [] : Array(expectedNativeSpawns).fill(true), 'unexpected native spawn before EOF');
   if (coverage) assertReplayVerifierCalls(coverage, child.pid, packageRoot, noNative ? 2 : 0,
     normalReplayBinding ? 'removed' : 'projectLegacyCheckpoint');
@@ -757,7 +761,7 @@ try {
       serviceSha256:execArtifact.serviceSha256,releaseArtifactSha256:execArtifact.archiveSha256,
       productionDispatches:execDispatches,cancellation}} : {}),
     canonicalUnavailable, ...(stage2Artifact ? { stage2Evidence:{ canonicalProcess:witnessedOwners.includes('canonical') && observations.every(Boolean), exactArchive:true, readFallbackAbsent:true, productionDispatches:stage2Dispatches } } : {}),
-    ...(goalProof ? {goalStatus:goalProof.receipt,goalPause:goalProof.pauseReceipt,goalStop:goalProof.stopReceipt} : {}),
+    ...(goalProof ? {goalStatus:goalProof.receipt,goalPause:goalProof.pauseReceipt,goalStop:goalProof.stopReceipt,goalResume:goalProof.resumeReceipt} : {}),
     ...(processWriteProof ? {processWrite:processWriteProof.receipt} : {}),
     paths:cases.map(row => row.file), sameDefaultStdioProcess:true, liveRustDispatches:observations.length,
     implicitWholeDefaultChecked:!noNative, retainedOutput, readSelection, reviewReplay:replay, httpHealthProbe, processList, processRead, workSummary, composeRead, workHistory, gitReview, diagnosticsAggregation, checks, ...(diagnosticPeer ? {inspectReadiness,inspectSymbol,inspectHover,inspectDefinition,computerStatus} : {}), exactReplace, legacyVerifierCallsChecked:Boolean(coverage) }));

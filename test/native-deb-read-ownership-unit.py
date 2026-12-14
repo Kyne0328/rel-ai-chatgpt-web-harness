@@ -936,6 +936,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
     def seed_history(self):
         for relative in (*PACKAGE["history_release_modules"](), *PACKAGE["goal_status_release_modules"](),
                          *PACKAGE["goal_pause_release_modules"](), *PACKAGE["goal_stop_release_modules"](),
+                         *PACKAGE["goal_resume_release_modules"](),
                          *PACKAGE["result_release_modules"](),
                          *PACKAGE["work_status_release_modules"](), *PACKAGE["work_plan_release_modules"](),
                          *PACKAGE["work_context_release_modules"]()):
@@ -1016,6 +1017,31 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         rows = {item["path"]: item for item in json.loads(self.runtime.read_bytes())["files"]}
         self.assertEqual(rows[PACKAGE["GOAL_STOP_MODULE"]]["sha256"], hashlib.sha256(marker.read_bytes()).hexdigest())
         self.assertNotIn(PACKAGE["GOAL_STOP_RETIRED"], rows)
+        self.assertFalse(os.path.lexists(legacy))
+        self.assertEqual((self.stage / PACKAGE["HISTORY_MODULE"]).read_bytes(), (ROOT / PACKAGE["HISTORY_MODULE"]).read_bytes())
+        legacy.write_bytes(original)
+        with self.assertRaisesRegex(SystemExit, "retained a superseded owner"):
+            verify(self.stage)
+
+    def test_goal_resume_retires_only_its_public_effect(self):
+        self.seed_history()
+        apply = PACKAGE["apply_release_action_modules"]
+        verify = PACKAGE["verify_released_goal_resume_payload"]
+        marker = self.stage / PACKAGE["GOAL_RESUME_MODULE"]
+        legacy = self.stage / PACKAGE["GOAL_RESUME_RETIRED"]
+        original = legacy.read_bytes()
+        args = (self.stage, self.resource_root, self.binary, self.owner_receipt,
+                PACKAGE["goal_resume_release_modules"]())
+        legacy.write_bytes(b"wrong bytes")
+        with self.assertRaises(SystemExit):
+            apply(*args)
+        self.assertEqual(marker.read_bytes(), (ROOT / PACKAGE["GOAL_RESUME_MODULE"]).read_bytes())
+        legacy.write_bytes(original)
+        apply(*args)
+        verify(self.stage)
+        rows = {item["path"]: item for item in json.loads(self.runtime.read_bytes())["files"]}
+        self.assertEqual(rows[PACKAGE["GOAL_RESUME_MODULE"]]["sha256"], hashlib.sha256(marker.read_bytes()).hexdigest())
+        self.assertNotIn(PACKAGE["GOAL_RESUME_RETIRED"], rows)
         self.assertFalse(os.path.lexists(legacy))
         self.assertEqual((self.stage / PACKAGE["HISTORY_MODULE"]).read_bytes(), (ROOT / PACKAGE["HISTORY_MODULE"]).read_bytes())
         legacy.write_bytes(original)
@@ -1219,6 +1245,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         PACKAGE["verify_released_goal_status_payload"](self.stage)
         PACKAGE["verify_released_goal_pause_payload"](self.stage)
         PACKAGE["verify_released_goal_stop_payload"](self.stage)
+        PACKAGE["verify_released_goal_resume_payload"](self.stage)
         PACKAGE["verify_released_result_payload"](self.stage)
         PACKAGE["verify_released_work_status_payload"](self.stage)
         PACKAGE["verify_released_work_plan_payload"](self.stage)
@@ -1341,7 +1368,7 @@ class DebReadDispatch(unittest.TestCase):
                        *([17, 140] if 17 in actions else []),
                        23, *([31] if 31 in actions else []), 32,
                        *sorted(set(actions) - {26, 64, 66, 17, 31, 100, 140, 130, 131, 132, 133, 160, 161, 170, 171,
-                                               240, 241, 242, 243})]
+                                               240, 241, 242, 243, 280, 281})]
             if 230 in actions:
                 for number in (230, 231, 232):
                     numbers.remove(number)
@@ -1351,6 +1378,8 @@ class DebReadDispatch(unittest.TestCase):
                 numbers.insert(numbers.index(110), 241)
                 numbers.insert(numbers.index(190) + 1, 242)
                 numbers.insert(numbers.index(191) + 1, 243)
+                numbers.insert(numbers.index(110) + 1, 280)
+                numbers.insert(numbers.index(111) + 1, 281)
             rows = [(number, "resources/read" if number == 16 else "tools/call", 2147483647 - number)
                     for number in numbers]
             lines = []
@@ -1378,6 +1407,8 @@ class DebReadDispatch(unittest.TestCase):
                     label = "GOAL_PAUSE"
                 if actions.get(number) == "relai_work:goal_stop":
                     label = "GOAL_STOP"
+                if actions.get(number) == "relai_work:goal_resume":
+                    label = "GOAL_RESUME"
                 if actions.get(number) == "relai_validate:http":
                     label = "VALIDATE_HTTP"
                 if actions.get(number) == "relai_computer:status":
@@ -1614,6 +1645,16 @@ class DebReadDispatch(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 SMOKE["require_withheld_reply"]({"result": {**fail, "structuredContent": {
                     **fail["structuredContent"], name: {}}}}, "goal-stop")
+
+    def test_installed_goal_resume_requires_two_mutations_and_bodyless_refusal(self):
+        self.assertEqual([k for k, v in self.actions.items() if v == "relai_work:goal_resume"], [280, 281])
+        fail = {"isError": True, "structuredContent": {"ok": False, "errorCode": "NATIVE_ACTION_UNAVAILABLE",
+                                                       "error": SMOKE["NATIVE_UNAVAILABLE"]}}
+        SMOKE["require_withheld_reply"]({"result": fail}, "goal-resume")
+        for name in ("revision", "goalActive", "objective", "chatLink", "state", "goalMutation"):
+            with self.assertRaises(RuntimeError):
+                SMOKE["require_withheld_reply"]({"result": {**fail, "structuredContent": {
+                    **fail["structuredContent"], name: {}}}}, "goal-resume")
 
     def test_installed_context_cannot_reuse_a_snapshot_or_return_work_when_withheld(self):
         # Synthetic receipt rows are already sorted. Check the live fixture's
