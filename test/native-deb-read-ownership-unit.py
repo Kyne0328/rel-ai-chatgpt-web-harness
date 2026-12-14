@@ -1674,6 +1674,58 @@ class DebReadDispatch(unittest.TestCase):
         with self.assertRaises(OSError):
             cleanup("proof directory", late)
 
+    @unittest.skipUnless(sys.platform == "linux" and hasattr(os, "pidfd_open"), "Linux subreaper")
+    def test_supervisor_reaps_adopted_guest_while_preserving_the_live_app_and_its_status(self):
+        # Make the guest an orphan while the app stays live. It cannot exit
+        # until the test has observed both identities under the subreaper.
+        app = textwrap.dedent("""
+            import os, select, sys, time
+            read_end, write_end = os.pipe()
+            controller = os.fork()
+            if controller == 0:
+                os.close(read_end)
+                guest = os.fork()
+                if guest == 0:
+                    os.close(write_end)
+                    ready = select.select([sys.stdin], [], [], 5)[0]
+                    os._exit(0 if ready and os.read(0, 1) == b'x' else 1)
+                os.write(write_end, str(guest).encode())
+                os._exit(0)
+            os.close(write_end)
+            guest = int(os.read(read_end, 100))
+            os.waitpid(controller, 0)
+            print(os.getpid(), guest, flush=True)
+            deadline = time.monotonic() + 5
+            while os.path.exists(f'/proc/{guest}') and time.monotonic() < deadline:
+                time.sleep(0.01)
+            sys.exit(99 if os.path.exists(f'/proc/{guest}') else int(sys.argv[1]))
+        """)
+        supervisor = textwrap.dedent("""
+            import runpy, subprocess, sys
+            smoke = runpy.run_path(sys.argv[1])
+            smoke["become_subreaper"]()
+            app = subprocess.Popen([sys.executable, "-I", "-c", sys.argv[2], sys.argv[3]])
+            code, reaped = smoke["wait_owned_desktop"](app, 7)
+            print(code, app.returncode, reaped, smoke["drain_adopted_children"](2)[0], flush=True)
+        """)
+        for status in (0, 37):
+            command = [sys.executable, "-I", "-c", supervisor, SMOKE["__file__"], app, str(status)]
+            with self.subTest(status=status), subprocess.Popen(
+                    command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
+                self.assertTrue(select.select([process.stdout], [], [], 5)[0])
+                desktop, guest = map(int, process.stdout.readline(100).split())
+                for pid in (desktop, guest):
+                    self.assertEqual(SMOKE["process_identity"](pid)[0], process.pid)
+                    fd = os.pidfd_open(pid)
+                    try:
+                        self.assertFalse(select.select([fd], [], [], 0)[0])
+                    finally:
+                        os.close(fd)
+                self.assertIsNone(process.poll())
+                output, _ = process.communicate(b"x", timeout=10)
+                self.assertEqual(process.returncode, 0)
+                self.assertEqual(output, f"{status} {status} 1 0\n".encode())
+
     @unittest.skipUnless(sys.platform == "linux" and hasattr(os, "pidfd_open"), "Linux upgrade supervisor")
     def test_failed_upgrade_drains_only_verified_desktop_before_profile_cleanup(self):
         # Synthetic app + descendant in a private subreaper. The descendant

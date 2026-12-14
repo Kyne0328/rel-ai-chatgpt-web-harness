@@ -438,6 +438,29 @@ def become_subreaper():
         raise OSError(errno, os.strerror(errno))
 
 
+def wait_owned_desktop(process, timeout):
+    # This dedicated subreaper starts exactly one direct child, the desktop.
+    # Work Stop can orphan an already-exited guest while the UI is still open.
+    # Peek first: Popen alone must collect the authoritative desktop status.
+    deadline = time.monotonic() + timeout
+    reaped = 0
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(process.args, timeout)
+        exited = os.waitid(os.P_ALL, 0, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+        if exited is None:
+            time.sleep(min(0.01, remaining))
+        elif exited.si_pid == process.pid:
+            return process.wait(timeout=remaining), reaped
+        else:
+            # The kernel returned an exited child of this supervisor, never
+            # a live descendant or a process identified by a name or path.
+            pid, _ = os.waitpid(exited.si_pid, os.WNOHANG)
+            require(pid == exited.si_pid, "Adopted child changed during desktop supervision.")
+            reaped += 1
+
+
 def drain_adopted_children(timeout):
     began = time.monotonic()
     count = 0
@@ -793,7 +816,7 @@ def supervise_owned_desktop():
         process = subprocess.Popen([BINARY], stdin=subprocess.DEVNULL, stdout=log, stderr=log)
         _, start_ticks = process_identity(process.pid)
         print(json.dumps({"pid": process.pid, "start_ticks": start_ticks}), flush=True)
-        exit_code = process.wait(timeout=115)
+        exit_code, during_run = wait_owned_desktop(process, timeout=115)
         exited_at = time.monotonic()
         reaped, drain_ms = drain_adopted_children(DRAIN_TIMEOUT_S)
         log.seek(0)
@@ -804,7 +827,7 @@ def supervise_owned_desktop():
         if RELEASE_INPUT and os.environ.get("REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH") == "1":
             frames = private_read_dispatches(payload)
     print(encode_supervisor_receipt({
-        "code": exit_code, "exited_at": exited_at, "reaped": reaped,
+        "code": exit_code, "exited_at": exited_at, "reaped": during_run + reaped,
         "drain_ms": drain_ms, "rust_bootstraps": bootstrap_count, "read_frames": frames,
     }), end="", flush=True)
 
