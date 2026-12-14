@@ -514,6 +514,7 @@ const OBSERVED_REPLAY: &str = "RELAI_DEB_REPLAY_DISPATCH=";
 const OBSERVED_VALIDATE_HTTP: &str = "RELAI_DEB_VALIDATE_HTTP_DISPATCH=";
 const OBSERVED_COMPUTER_STATUS: &str = "RELAI_DEB_COMPUTER_STATUS_DISPATCH=";
 const OBSERVED_INSPECT_SYMBOL: &str = "RELAI_DEB_INSPECT_SYMBOL_DISPATCH=";
+const OBSERVED_INSPECT_DEFINITION: &str = "RELAI_DEB_INSPECT_DEFINITION_DISPATCH=";
 const OBSERVED_INSPECT_HOVER: &str = "RELAI_DEB_INSPECT_HOVER_DISPATCH=";
 const OBSERVED_INSPECT_DIAGNOSTICS: &str = "RELAI_DEB_INSPECT_DIAGNOSTICS_DISPATCH=";
 const OBSERVED_CHECKS: &str = "RELAI_DEB_CHECKS_DISPATCH=";
@@ -580,6 +581,7 @@ fn deb_action_observation(frame: &[u8]) -> Option<String> {
         ("relai_validate:http", "tools/call") => OBSERVED_VALIDATE_HTTP,
         ("relai_computer:status", "tools/call") => OBSERVED_COMPUTER_STATUS,
         ("relai_inspect:symbol", "tools/call") => OBSERVED_INSPECT_SYMBOL,
+        ("relai_inspect:definition", "tools/call") => OBSERVED_INSPECT_DEFINITION,
         ("relai_inspect:hover", "tools/call") => OBSERVED_INSPECT_HOVER,
         ("relai_inspect:diagnostics", "tools/call") => OBSERVED_INSPECT_DIAGNOSTICS,
         ("relai_validate:checks", "tools/call") => OBSERVED_CHECKS,
@@ -1021,6 +1023,7 @@ mod tests {
             ("relai_computer:status", OBSERVED_COMPUTER_STATUS),
             ("relai_inspect:diagnostics", OBSERVED_INSPECT_DIAGNOSTICS),
             ("relai_inspect:symbol", OBSERVED_INSPECT_SYMBOL),
+            ("relai_inspect:definition", OBSERVED_INSPECT_DEFINITION),
             ("relai_inspect:hover", OBSERVED_INSPECT_HOVER),
             ("relai_validate:checks", OBSERVED_CHECKS),
             ("relai_validate:diagnostics", OBSERVED_DIAGNOSTICS),

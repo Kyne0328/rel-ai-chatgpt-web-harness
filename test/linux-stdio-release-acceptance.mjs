@@ -249,7 +249,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
           return reply.body.result;
         }}) : {};
     let processWriteProof;
-    let verifyInspectLoss, inspectReadiness, inspectSymbol, inspectHover, verifyComputerLoss, computerStatus;
+    let verifyInspectLoss, inspectReadiness, inspectSymbol, inspectHover, inspectDefinition, verifyComputerLoss, computerStatus;
     const snapshot = await checkHttpSnapshot({session,call,workspace,work_id,canonical,peer,
       checkHistoryUnavailable:async () => {
         await goalProof.checkWithheld();
@@ -286,7 +286,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
           ({verifyLoss:verifyComputerLoss,...computerStatus} = await installedComputerStatus({
             workspace,work_id,transport:'streamable-http',peer,invoke:({name,arguments:args}) => request(name,args)
           }));
-          ({verifyLoss:verifyInspectLoss,inspectReadiness,inspectSymbol,inspectHover} = await installedInspectActions({
+          ({verifyLoss:verifyInspectLoss,inspectReadiness,inspectSymbol,inspectHover,inspectDefinition} = await installedInspectActions({
             project:projectDir,workspace,work_id,transport:'streamable-http',peer,
             invoke:({name,arguments:args}) => request(name,args)
           }));
@@ -310,6 +310,8 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
     assert.equal(reviewReplay.tidyPlan.canonicalWithheld,true);
     if (stage2Artifact) {
       Object.assign(computerStatus,{canonicalUnavailable:true,serviceSha256:stage2Artifact.serviceSha256,
+        releaseArtifactSha256:stage2Artifact.archiveSha256});
+      Object.assign(inspectDefinition,{serviceSha256:stage2Artifact.serviceSha256,
         releaseArtifactSha256:stage2Artifact.archiveSha256});
       Object.assign(inspectHover,{serviceSha256:stage2Artifact.serviceSha256,
         releaseArtifactSha256:stage2Artifact.archiveSha256});
@@ -340,7 +342,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
       workHistory:{dispatches:historyDispatches,canonicalWithheld:true,persistedAfterRestart:true},
       workStatus:{dispatches:statusDispatches,canonicalWithheld:true,persistedAfterRestart:true},
       ...(processWriteProof ? {processWrite:processWriteProof.receipt} : {}),
-      canonicalSha256:canonicalSha, snapshot, processList, processRead, reviewReplay, ...(stage2Artifact ? {diagnostics,checks,httpHealthProbe,inspectReadiness,inspectSymbol,inspectHover,computerStatus} : {}), journalRetained:true, sameOwnerAfterRestart:true,
+      canonicalSha256:canonicalSha, snapshot, processList, processRead, reviewReplay, ...(stage2Artifact ? {diagnostics,checks,httpHealthProbe,inspectReadiness,inspectSymbol,inspectHover,inspectDefinition,computerStatus} : {}), journalRetained:true, sameOwnerAfterRestart:true,
       publicFirstBindAndInlineProgress:true, persistedPlanAfterRestart:true,
       productionRustReadVerified:Boolean(stage2Artifact)};
   } finally {
@@ -568,6 +570,16 @@ try {
       assert.equal(proof.canonicalUnavailable,true);
       assert.equal(proof.liveReadback,true);
       assert.equal(proof.onlyAcknowledgedBytes,true);
+      assert.equal(proof.serviceSha256,canonicalSha);
+      assert.equal(proof.releaseArtifactSha256,archiveSha);
+    }
+    assert.equal(fs.readFileSync(path.join(packageRoot,'src/repository/intelligence/publicDefinition.js'),'utf8'),
+      "export { inspectDefinition } from '../../mcp/installedInspectHover.js';\n");
+    for (const proof of [receipt.inspectDefinition,receipt.canonicalProfilePrerequisite.inspectDefinition]) {
+      assert.equal(proof.dispatches.length,2);
+      assert.equal(proof.workAfterRestart,proof !== receipt.inspectDefinition);
+      assert.equal(proof.languageServerAndStructure,true);
+      assert.equal(proof.canonicalUnavailable,true);
       assert.equal(proof.serviceSha256,canonicalSha);
       assert.equal(proof.releaseArtifactSha256,archiveSha);
     }

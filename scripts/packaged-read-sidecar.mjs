@@ -491,6 +491,9 @@ const SELECTED_SYMBOL = "export { inspectSymbol } from '../../mcp/installedInspe
 const INSPECT_HOVER = 'src/repository/intelligence/publicHover.js';
 const SELECTED_HOVER = "export { inspectHover } from '../../mcp/installedInspectHover.js';\n";
 
+const INSPECT_DEFINITION = 'src/repository/intelligence/publicDefinition.js';
+const SELECTED_DEFINITION = "export { inspectDefinition } from '../../mcp/installedInspectHover.js';\n";
+
 function stagePackagedInspectReadinessOwnership(options) {
   return stagePackagedInspect(options,INSPECT_READINESS,SELECTED_READINESS,'Inspect readiness');
 }
@@ -501,6 +504,10 @@ function stagePackagedInspectSymbolOwnership(options) {
 
 function stagePackagedInspectHoverOwnership(options) {
   return stagePackagedInspect(options,INSPECT_HOVER,SELECTED_HOVER,'Inspect hover');
+}
+
+function stagePackagedInspectDefinitionOwnership(options) {
+  return stagePackagedInspect(options,INSPECT_DEFINITION,SELECTED_DEFINITION,'Inspect definition');
 }
 
 function stagePackagedInspect({stagingRoot,nativeAction},modulePath,registration,label) {
@@ -819,6 +826,7 @@ function stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin, i
     receipts.installedComputerStatusOwnership = stagePackagedComputerStatusOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedInspectSymbolOwnership = stagePackagedInspectSymbolOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedInspectHoverOwnership = stagePackagedInspectHoverOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
+    receipts.installedInspectDefinitionOwnership = stagePackagedInspectDefinitionOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedInspectReadinessOwnership = stagePackagedInspectReadinessOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedHttpProbeOwnership = stagePackagedHttpProbeOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedChecksOwnership = stagePackagedChecksOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
@@ -886,6 +894,15 @@ function verifyPackedReadSidecar(artifact, expected) {
     const bytes = Buffer.from(SELECTED_HOVER);
     required.set('package/' + INSPECT_HOVER,{mode:0,sha256:sha256(bytes),
       size:bytes.length,cap:256,label:'selected Inspect hover'});
+  }
+  if (expected?.installedInspectDefinitionOwnership) {
+    const declaration = expected.installedInspectDefinitionOwnership;
+    requireFact(declaration.selected === true && declaration.owner === 'relai-mcp'
+      && declaration.modulePath === INSPECT_DEFINITION && expected.installedReadOwnership?.selected
+      && expected.nativeAction, 'invalid Inspect definition ownership receipt');
+    const bytes = Buffer.from(SELECTED_DEFINITION);
+    required.set('package/' + INSPECT_DEFINITION,{mode:0,sha256:sha256(bytes),
+      size:bytes.length,cap:256,label:'selected Inspect definition'});
   }
   if (expected?.installedInspectReadinessOwnership) {
     const declaration = expected.installedInspectReadinessOwnership;
@@ -1193,6 +1210,7 @@ export { SELECTED_PROCESS_LIST_EFFECT, stagePackagedProcessListOwnership,
   stagePackagedInspectReadinessOwnership,
   stagePackagedInspectSymbolOwnership,
   stagePackagedInspectHoverOwnership,
+  stagePackagedInspectDefinitionOwnership,
   stagePackagedHttpProbeOwnership,
   stagePackagedChecksOwnership,
   stagePackagedDiagnosticsOwnership,

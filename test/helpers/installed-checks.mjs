@@ -38,7 +38,7 @@ const checksArgs = {action:'checks',check,fullOutput:true,timeoutMs:11000};
 // Bind the original dispatch before requesting any separate retained result.
 async function witnessed(peer,transport,invoke,params,receipt,alias = workspace) {
   const inspect = params.name === 'relai_inspect';
-  if (inspect) assert(['diagnostics','symbol','hover'].includes(params.arguments.action));
+  if (inspect) assert(['diagnostics','symbol','hover','definition'].includes(params.arguments.action));
   const label = inspect ? 'Inspect ' + params.arguments.action : 'Checks';
   const {stage2Frames,stage2Correlations:correlations} = peer;
   const owners = before => peer.launches.slice(before).filter(owner => owner !== 'git-observation');
@@ -196,7 +196,37 @@ export async function installedInspectActions(options) {
     assert(!Object.hasOwn(degraded,'hover'));
     assert.equal(fs.readFileSync(file,'utf8'),source);
     Object.assign(inspectHover,{typedProvider:true,derivedAnchor:true,structuralFallback:true});
-    return {inspectReadiness,inspectSymbol,inspectHover,verifyLoss:async () => {
+    // Reuse the scoped language server and the structural graph for the
+    // same inert file. The call site and the definition deliberately differ.
+    const inspectDefinition = {dispatches:[],resultDispatches:[],workAfterRestart:Boolean(work_id)};
+    const query = {...args,action:'definition',path:name,line:2,column:3};
+    const locate = arguments_ => witnessed(peer,transport,invoke,
+      {name:'relai_inspect',arguments:arguments_},inspectDefinition,alias);
+    const resolved = await locate(query);
+    assert.deepEqual([resolved.ok,resolved.workspace,resolved.action,resolved.definitionCount],
+      [true,alias,'definition',1]);
+    assert.equal(resolved.definitions.length,1);
+    const location = resolved.definitions[0];
+    assert.deepEqual([location.path,location.line,location.column,location.provider],[name,1,17,'lsp']);
+    assert.deepEqual(resolved.nativeDefinitions,body.definitions);
+    assert.deepEqual([resolved.intelligence.primary,resolved.intelligence.authority],
+      ['typescript-native','language-server']);
+    // A provider may be absent for a valid location. This is a deliberate
+    // Rust-native structural answer, never a fallback to the Node action.
+    const structural = await locate({...query,path:'unsupported.relai-fixture'});
+    assert.deepEqual([structural.ok,structural.workspace,structural.action,structural.fallbackResultKind],
+      [true,alias,'definition','symbol']);
+    assert.deepEqual(structural.definitions,body.definitions);
+    assert.deepEqual([structural.intelligence.primary,structural.intelligence.fallbackUsed,
+      structural.intelligence.fallbackReason],['relai-native',true,'no-language-server-provider']);
+    for (const value of [resolved,structural]) {
+      for (const key of ['ordinal','providerFailed','anchor','nativeCount','locations','rootIdentity',
+        'secondaryIdentities','indexResult','principal','observation']) assert(!Object.hasOwn(value,key));
+      assert(!JSON.stringify(value).includes(project));
+    }
+    assert.equal(fs.readFileSync(file,'utf8'),source);
+    inspectDefinition.languageServerAndStructure = true;
+    return {inspectReadiness,inspectSymbol,inspectHover,inspectDefinition,verifyLoss:async () => {
       await readinessLoss();
       const before = [peer.launches.length,peer.stage2Frames.length];
       const reply = await invoke({name:'relai_inspect',arguments:{...args,refresh:true}});
@@ -216,6 +246,14 @@ export async function installedInspectActions(options) {
       assert(!JSON.stringify(denied).includes('function relaiInstalledSymbol'));
       assert.deepEqual([peer.launches.length,peer.stage2Frames.length],before);
       inspectHover.canonicalUnavailable = true;
+      const missingOwner = await invoke({name:'relai_inspect',arguments:{...query,refresh:true}});
+      assert.equal(missingOwner?.isError,true);
+      assert.equal(missingOwner.structuredContent?.errorCode,'NATIVE_ACTION_UNAVAILABLE');
+      for (const key of ['symbol','definitionCount','definitions','nativeDefinitions','fallbackResultKind',
+        'index','intelligence','references']) assert(!Object.hasOwn(missingOwner.structuredContent,key));
+      assert(!JSON.stringify(missingOwner).includes(name));
+      assert.deepEqual([peer.launches.length,peer.stage2Frames.length],before);
+      inspectDefinition.canonicalUnavailable = true;
     }};
   } finally { fs.unlinkSync(file); }
 }

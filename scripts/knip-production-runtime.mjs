@@ -19,7 +19,7 @@ import { relaiHttpProbe } from '../src/mcp/installedHttpProbe.js';
 import { computerStatus } from '../src/mcp/installedComputerStatus.js';
 // The same installers replace the public Inspect registrations.
 import { inspectSymbol } from '../src/mcp/installedInspectSymbol.js';
-import { inspectHover } from '../src/mcp/installedInspectHover.js';
+import { inspectHover, inspectDefinition } from '../src/mcp/installedInspectHover.js';
 import { inspectReadiness } from '../src/mcp/installedInspectReadiness.js';
 
 void createDesktopGitVersionProbe;
@@ -32,6 +32,7 @@ void computerStatus;
 void inspectReadiness;
 void inspectSymbol;
 void inspectHover;
+void inspectDefinition;
 
 /**
  * @typedef {import('../src/repo/gitStatus.ts').GitAheadBehind} GitAheadBehind

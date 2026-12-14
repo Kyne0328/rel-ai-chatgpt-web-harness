@@ -75,14 +75,30 @@ export function providerEvidence(evidence, provider) {
     ...(evidence.fallbackReason === 'provider-detail' ? {fallbackReason:detail} : {})};
 }
 
-export async function inspectHover(workspace,config,args,context,{observe,options}) {
+export async function inspectHover(workspace,config,args,context,host) {
   const registration = await import('../repository/intelligence/publicHover.js');
-  requireTurn(registration.inspectHover === inspectHover && args.action === 'hover' && typeof observe === 'function'
+  requireTurn(registration.inspectHover === inspectHover && args.action === 'hover');
+  return inspectLocation(workspace,config,args,context,host);
+}
+
+export async function inspectDefinition(workspace,config,args,context,host) {
+  const registration = await import('../repository/intelligence/publicDefinition.js');
+  requireTurn(registration.inspectDefinition === inspectDefinition && args.action === 'definition');
+  return inspectLocation(workspace,config,args,context,host);
+}
+
+async function inspectLocation(workspace,config,args,context,{observe,options}) {
+  requireTurn(typeof observe === 'function'
     && (!args.symbol || (typeof args.symbol === 'string' && args.symbol.length <= 512)));
   const {request,verify,alias} = await inspectScope(workspace,config,args,context);
   const symbolTurn = args.symbol ? symbolObservationTurn(args,request,verify,alias,
     (query,signal) => repositoryIntelligence.symbolFacts(workspace,config,query,{...options,signal})) : null;
   const host = inspectLocationTurn({args,request,verify,alias,symbolTurn,observe,
+    project(observation,provider) {
+      if (request.action !== 'definition' || !provider.available) return observation;
+      requireTurn(Array.isArray(provider.result));
+      return {...observation,locations:provider.result.length};
+    },
     async finish(body,provider) {
       const native = symbolTurn ? await symbolTurn.finish(body.indexResult) : null;
       requireTurn(body.ok === true && Boolean(native) === Boolean(body.indexResult));
@@ -93,17 +109,24 @@ export async function inspectHover(workspace,config,args,context,{observe,option
           && intelligence.fallbackUsed && typeof result.error === 'string');
         return {ok:false,error:result.error === 'provider-detail' ? provider.error || provider.reason : result.error,intelligence};
       }
-      requireTurn(result.ok === true && result.action === 'hover' && result.workspace === alias);
+      requireTurn(result.ok === true && result.action === request.action && result.workspace === alias);
       if (result.fallbackResultKind === 'symbol') {
         requireTurn(native && intelligence.primary === 'relai-native' && intelligence.fallbackUsed && !provider?.available
           && (provider || (!request.location && native.definitions.length === 0)));
         return {...native,action:result.action,fallbackResultKind:result.fallbackResultKind,intelligence};
       }
       const definitions = native?.definitions || [];
-      requireTurn(result.hover === true && provider?.available && result.definitions === definitions.length
-        && intelligence.primary === provider.provider && intelligence.authority === 'language-server' && !intelligence.fallbackUsed);
-      return {ok:true,workspace:alias,action:result.action,symbol:args.symbol || native?.symbol,
-        hover:provider.result,definitions,intelligence};
+      requireTurn(provider?.available && intelligence.primary === provider.provider
+        && intelligence.authority === 'language-server' && !intelligence.fallbackUsed);
+      const scope = {ok:true,workspace:alias,action:result.action,symbol:args.symbol || native?.symbol};
+      if (result.action === 'definition') {
+        requireTurn(result.definitionCount === provider.result.length && result.nativeDefinitions === definitions.length
+          && !Object.hasOwn(result,'hover'));
+        return {...scope,definitions:provider.result,definitionCount:result.definitionCount,
+          nativeDefinitions:definitions,intelligence};
+      }
+      requireTurn(result.hover === true && result.definitions === definitions.length);
+      return {...scope,hover:provider.result,definitions,intelligence};
     }
   });
   const {invokeInstalledInspect} = await import('./installedRustActions.ts');

@@ -7,9 +7,25 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io::{BufRead, Read, Write};
 
-const DENIED: &str = "NATIVE_INSPECT_HOVER_UNAVAILABLE";
-const MISSING: &str = "No concrete symbol location was available for language-server resolution.";
-const NO_PROVIDER: &str = "No code-intelligence provider could answer this request.";
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum LocationAction {
+    Hover,
+    Definition,
+}
+
+impl LocationAction {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Hover => "hover",
+            Self::Definition => "definition",
+        }
+    }
+}
+
+const DENIED: &str = "NATIVE_INSPECT_LOCATION_UNAVAILABLE";
+pub(super) const MISSING: &str =
+    "No concrete symbol location was available for language-server resolution.";
+pub(super) const NO_PROVIDER: &str = "No code-intelligence provider could answer this request.";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -35,10 +51,21 @@ enum Observation {
         provider: Option<String>,
         status: bool,
         detail: bool,
+        // Display rows never cross this boundary. A successful definition
+        // answer always carries a count, including the empty vector.
+        locations: Option<u32>,
     },
 }
 
-fn evidence(
+pub(super) fn valid_provider_id(provider: &str) -> bool {
+    !provider.is_empty()
+        && provider.len() <= 80
+        && provider
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+pub(super) fn evidence(
     primary: &str,
     supporting: Vec<&str>,
     fallback: bool,
@@ -104,6 +131,7 @@ pub(super) fn run(
     limit: usize,
     sources: usize,
     explicit: bool,
+    action: LocationAction,
 ) -> ActionResult {
     if !(1..=1000).contains(&limit) || sources == 0 || (symbol.is_none() && !explicit) {
         return Err(DENIED);
@@ -127,7 +155,7 @@ pub(super) fn run(
     } else {
         0
     };
-    let (available, provider, status, reason) = if explicit || slot.is_some() {
+    let (available, provider, status, reason, locations) = if explicit || slot.is_some() {
         match observe_provider::<Observation>(input, output, id, ordinal, slot)? {
             Observation::Failed => {
                 return Ok(json!({"ok":false,"workspace":alias,"providerFailed":true}));
@@ -137,12 +165,11 @@ pub(super) fn run(
                 provider,
                 status,
                 detail,
+                locations,
             } => {
-                if provider.as_ref().is_some_and(|p| {
-                    p.is_empty()
-                        || p.len() > 80
-                        || !p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                }) || (available && (provider.is_none() || detail))
+                if provider.as_ref().is_some_and(|p| !valid_provider_id(p))
+                    || (available && (provider.is_none() || detail))
+                    || locations.is_some() != (available && action == LocationAction::Definition)
                 {
                     return Err(DENIED);
                 }
@@ -151,11 +178,12 @@ pub(super) fn run(
                     provider,
                     status,
                     detail.then_some("provider-detail"),
+                    locations,
                 )
             }
         }
     } else {
-        (false, None, false, Some(MISSING))
+        (false, None, false, Some(MISSING), None)
     };
     let result = if available {
         let source = provider.as_deref().ok_or(DENIED)?;
@@ -164,13 +192,30 @@ pub(super) fn run(
         } else {
             vec![]
         };
-        json!({"ok":true,"workspace":alias,"action":"hover","hover":true,
-            "definitions":native.as_ref().and_then(|n|n["definitions"].as_array()).map_or(0,Vec::len),
-            "intelligence":evidence(source,support,false,status,None)})
+        let native_count = native
+            .as_ref()
+            .and_then(|n| n["definitions"].as_array())
+            .map_or(0, Vec::len);
+        let mut answer = json!({"ok":true,"workspace":alias,"action":action.name(),
+            "intelligence":evidence(source,support,false,status,None)});
+        match action {
+            LocationAction::Hover => {
+                answer["hover"] = json!(true);
+                answer["definitions"] = json!(native_count);
+            }
+            LocationAction::Definition => {
+                // Definition differs from references: preserve every provider
+                // row in order, even duplicates. The caller's maxResults was
+                // applied to the structural index, never to the LSP vector.
+                answer["definitionCount"] = json!(locations.ok_or(DENIED)?);
+                answer["nativeDefinitions"] = json!(native_count);
+            }
+        }
+        answer
     } else {
         let support = provider.as_deref().into_iter().collect();
         if native.is_some() {
-            json!({"ok":true,"workspace":alias,"action":"hover","fallbackResultKind":"symbol",
+            json!({"ok":true,"workspace":alias,"action":action.name(),"fallbackResultKind":"symbol",
               "intelligence":evidence("relai-native",support,true,status,reason)})
         } else {
             json!({"ok":false,"error":reason.unwrap_or(NO_PROVIDER),
@@ -185,6 +230,15 @@ mod tests {
     use super::*;
     use std::io::Cursor;
     fn exercise(explicit: bool, symbol: bool, rows: Vec<Value>) -> (ActionResult, Vec<Value>) {
+        query(LocationAction::Hover, explicit, symbol, rows)
+    }
+
+    fn query(
+        action: LocationAction,
+        explicit: bool,
+        symbol: bool,
+        rows: Vec<Value>,
+    ) -> (ActionResult, Vec<Value>) {
         let mut input = Vec::new();
         for (ordinal, observation) in rows.into_iter().enumerate() {
             let frame = json!({"version":VERSION,"requestId":"hover","readiness":{"ordinal":ordinal,"observation":observation}});
@@ -202,6 +256,7 @@ mod tests {
             20,
             1,
             explicit,
+            action,
         );
         let calls = output
             .split(|b| *b == b'\n')
@@ -251,6 +306,69 @@ mod tests {
             json!([])
         );
     }
+    #[test]
+    fn definition_preserves_lsp_cardinality_and_project_scoped_native_fallback() {
+        let action = LocationAction::Definition;
+        let answer = |n| json!({"kind":"provider","available":true,"provider":"typescript-native","status":true,"detail":false,"locations":n});
+        for n in [0, 2, 1001] {
+            let (result, calls) = query(action, true, false, vec![answer(n)]);
+            let reply = result.unwrap();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0]["anchor"], "explicit");
+            assert_eq!(reply["result"]["action"], "definition");
+            assert_eq!(reply["result"]["definitionCount"], n);
+            assert_eq!(reply["result"]["nativeDefinitions"], 0);
+            assert_eq!(
+                reply["result"]["intelligence"]["authority"],
+                "language-server"
+            );
+            assert!(reply["result"].get("hover").is_none());
+        }
+        let (result, calls) = query(
+            action,
+            false,
+            true,
+            vec![source(true), json!({"kind":"sealed"}), answer(2)],
+        );
+        let reply = result.unwrap();
+        assert_eq!(calls[2]["slot"], json!([0, 0]));
+        assert_eq!(reply["result"]["nativeDefinitions"], 1);
+        assert_eq!(reply["result"]["definitionCount"], 2);
+        let (result, calls) = query(
+            action,
+            false,
+            true,
+            vec![source(false), json!({"kind":"sealed"})],
+        );
+        let reply = result.unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(reply["result"]["action"], "definition");
+        assert_eq!(reply["result"]["fallbackResultKind"], "symbol");
+        assert_eq!(reply["result"]["intelligence"]["fallbackReason"], MISSING);
+        let no_provider = json!({"kind":"provider","available":false,"provider":"typescript-native","status":true,"detail":true});
+        let (result, _) = query(
+            action,
+            true,
+            true,
+            vec![source(true), json!({"kind":"sealed"}), no_provider.clone()],
+        );
+        assert_eq!(
+            result.unwrap()["result"]["intelligence"]["fallbackReason"],
+            "provider-detail"
+        );
+        let (result, _) = query(action, true, false, vec![no_provider]);
+        assert_eq!(result.unwrap()["result"]["ok"], false);
+        for bad in [
+            json!({"kind":"provider","available":true,"provider":"typescript-native","status":true,"detail":false}),
+            json!({"kind":"provider","available":false,"provider":null,"status":false,"detail":false,"locations":1}),
+            json!({"kind":"provider","available":true,"provider":"typescript-native","status":true,"detail":false,"locations":-1}),
+            json!({"kind":"provider","available":true,"provider":"typescript-native","status":true,"detail":false,"locations":2,"uri":"file:///private"}),
+        ] {
+            assert!(query(action, true, false, vec![bad]).0.is_err());
+        }
+        assert!(exercise(true, false, vec![answer(1)]).0.is_err());
+    }
+
     #[test]
     fn no_anchor_or_provider_preserves_only_the_existing_structural_contract() {
         let (result, calls) = exercise(false, true, vec![source(false), json!({"kind":"sealed"})]);

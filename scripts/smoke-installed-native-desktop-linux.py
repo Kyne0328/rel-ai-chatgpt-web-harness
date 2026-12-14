@@ -266,7 +266,7 @@ def withheld_deb_owner(node_pid, owner):
 
 
 def require_withheld_reply(reply, kind):
-    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "tidy-plan", "process-list", "process-read", "process-write", "history", "diagnostics", "goal-status", "goal-pause", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "context", "inspect-symbol", "inspect-hover"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "tidy-plan", "process-list", "process-read", "process-write", "history", "diagnostics", "goal-status", "goal-pause", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "context", "inspect-symbol", "inspect-hover", "inspect-definition"), "Unknown withheld proof shape.")
     if kind == "resource":
         require("result" not in reply and reply.get("error", {}).get("message") == NATIVE_UNAVAILABLE,
                 "Withheld artifact redemption did not fail at the canonical owner.")
@@ -289,6 +289,11 @@ def require_withheld_reply(reply, kind):
                                                   "approvedApps", "controlling", "lockedBy", "lockSince", "banner"))
                 and "@midscene/computer" not in json.dumps(reply),
                 "Withheld Computer status returned adapter or session information.")
+    if kind == "inspect-definition":
+        require(not any(key in value for key in ("definitions", "definitionCount", "nativeDefinitions", "index",
+                                                  "fallbackResultKind", "intelligence", "symbol", "providerStatus"))
+                and "installed-symbol.js" not in json.dumps(reply) and "typescript-native" not in json.dumps(reply),
+                "Withheld Inspect returned a definition, native row or provider metadata.")
     if kind == "inspect-hover":
         require(not any(key in value for key in ("hover", "intelligence", "definitions", "symbol",
                                                   "index", "fallbackResultKind", "providerStatus"))
@@ -460,8 +465,8 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_VALIDATE_HTTP_DISPATCH=": ("relai_validate:http", 2),
     b"RELAI_DEB_CHECKS_DISPATCH=": ("relai_validate:checks", 2),
     b"RELAI_DEB_DIAGNOSTICS_DISPATCH=": ("relai_validate:diagnostics", 2),
-    b"RELAI_DEB_RESULT_DISPATCH=": ("relai_work:result", 5),
-    b"RELAI_DEB_STATUS_DISPATCH=": ("relai_work:status", 17),
+    b"RELAI_DEB_RESULT_DISPATCH=": ("relai_work:result", 6),
+    b"RELAI_DEB_STATUS_DISPATCH=": ("relai_work:status", 18),
     b"RELAI_DEB_GOAL_STATUS_DISPATCH=": ("relai_work:goal_status", 2),
     b"RELAI_DEB_GOAL_PAUSE_DISPATCH=": ("relai_work:goal_pause", 2),
     b"RELAI_DEB_TIDY_PLAN_DISPATCH=": ("relai_changes:tidy_plan", 2),
@@ -470,11 +475,12 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_INSPECT_DIAGNOSTICS_DISPATCH=": ("relai_inspect:diagnostics", 1),
     b"RELAI_DEB_CONTEXT_DISPATCH=": ("relai_work:context", 1),
     b"RELAI_DEB_INSPECT_SYMBOL_DISPATCH=": ("relai_inspect:symbol", 1),
+    b"RELAI_DEB_INSPECT_DEFINITION_DISPATCH=": ("relai_inspect:definition", 1),
     b"RELAI_DEB_INSPECT_HOVER_DISPATCH=": ("relai_inspect:hover", 1),
 }
 # Register every additional successful request at its fixed position. A
 # missing action, extra dispatch or reused process must fail the entire proof.
-STATUS_OBSERVATIONS = (17, 31, 33, 43, 65, 83, 92, 100, 103, 122, 140, 141, 142, 152, 181, 221, 261)
+STATUS_OBSERVATIONS = (17, 31, 33, 43, 65, 83, 92, 100, 103, 122, 140, 141, 142, 152, 181, 221, 261, 291)
 ADDITIONAL_ACTION_PROBES = {
     **dict.fromkeys(STATUS_OBSERVATIONS, "relai_work:status"),
     26: "relai_exec:default",
@@ -528,6 +534,8 @@ ADDITIONAL_ACTION_PROBES = {
     222: "relai_work:result",
     260: "relai_inspect:hover",
     262: "relai_work:result",
+    290: "relai_inspect:definition",
+    292: "relai_work:result",
 }
 READ_TRACE = re.compile(
     rb"([1-9][0-9]{0,9}) (tools/call|resources/read) "
@@ -584,7 +592,7 @@ def verify_read_dispatches(observations, frames, *, withheld):
                 or (number in (230, 231) and binding == "relai_process:write")
                 or (number in (80, 81, 82) and binding == "relai_work:history")
                 or (number in (90, 91) and binding == "relai_validate:diagnostics")
-                or (number in (101, 102, 182, 222, 262) and binding == "relai_work:result")
+                or (number in (101, 102, 182, 222, 262, 292) and binding == "relai_work:result")
                 or (110 <= number < 120 and binding == "relai_work:goal_status")
                 or (number in (120, 121) and binding == "relai_validate:checks")
                 or (number in (150, 151) and binding == "relai_validate:http")
@@ -593,6 +601,7 @@ def verify_read_dispatches(observations, frames, *, withheld):
                 or (number in (190, 191) and binding == "relai_work:goal_pause")
                 or (number == 210 and binding == "relai_work:context")
                 or (number == 220 and binding == "relai_inspect:symbol")
+                or (number == 290 and binding == "relai_inspect:definition")
                 or (number == 260 and binding == "relai_inspect:hover")
                 for number, binding in actions.items()), "Invalid installed action probe assignments.")
     # The two real issuances precede rollback/owner-loss and immutable Replay.
@@ -652,7 +661,7 @@ SUPERVISOR_RECEIPT_LIMIT = 4096
 
 
 # Both ends run this same private verifier. Encode the fixed method and
-# binding names and omit only the four fixed UUID separators. Keep the PID,
+# binding names and encode UUIDv4 as 22 unpadded base64url chars. Keep the PID,
 # all 128 correlation bits, frame count, frame order and PIPE_BUF limit.
 # This is a pipe encoding, not a new source of dispatch authority.
 SUPERVISOR_BINDINGS = tuple(binding for binding, _ in TRACE_BINDINGS.values())
@@ -672,12 +681,19 @@ def supervisor_binding_codec(receipt, *, decoding):
         require(isinstance(row, list) and len(row) == 4, "Malformed installed dispatch frame.")
         pid, method, correlation, key = row
         require(isinstance(correlation, str), "Malformed dispatch correlation.")
-        compact = correlation if decoding else correlation.replace("-", "")
+        if decoding:
+            require(re.fullmatch(r"[A-Za-z0-9_-]{22}", correlation) is not None,
+                    "Malformed dispatch correlation.")
+            compact = base64.urlsafe_b64decode(correlation + "==").hex()
+        else:
+            compact = correlation.replace("-", "")
         match = SUPERVISOR_UUID.fullmatch(compact)
         require(match is not None, "Malformed dispatch correlation.")
         canonical = "-".join(match.groups())
-        require(decoding or correlation == canonical, "Noncanonical dispatch correlation.")
-        correlation = canonical if decoding else compact
+        wire = base64.urlsafe_b64encode(bytes.fromhex(compact)).decode("ascii").rstrip("=")
+        # The unused low four bits of the final base64 digit must be zero.
+        require(correlation == (wire if decoding else canonical), "Noncanonical dispatch correlation.")
+        correlation = canonical if decoding else wire
         if decoding:
             require(type(method) is int and 0 <= method < len(SUPERVISOR_METHODS),
                     "Unknown installed dispatch method ordinal.")
@@ -1580,7 +1596,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
         payload = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": {**params, "_meta": meta}}
         require(process_identity(node_pid) == identity, "The desktop-owned service changed before the request.")
         observed = {}
-        owner_fds = {} if request_id in (180, 220, 260) and canonical else None
+        owner_fds = {} if request_id in (180, 220, 260, 290) and canonical else None
         deadline = time.monotonic() + 5 if owner_fds is not None else None
         diagnostic_units = {} if validation_uses_check_unit(params) else None
         needs_ceiling = request_id in (51, 53)  # real single and batched non-Git regex effects
@@ -1731,6 +1747,9 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
     hover_args = {"action": "hover", "path": symbol_file.name, "line": 2, "column": 3}
     denied_hover = tool("relai_inspect", {**hover_args, "refresh": True})
     call(268, "tools/call", denied_hover, admitted=False)
+    definition_args = {**symbol_args, "action": "definition", "path": symbol_file.name, "line": 2, "column": 3}
+    denied_definition = tool("relai_inspect", {**definition_args, "refresh": True})
+    call(298, "tools/call", denied_definition, admitted=False)
     # The withheld request must not reuse any previously completed signature.
     denied_inspect = tool("relai_inspect", {**inspect_args, "refresh": True})
     denied_computer = tool("relai_computer", {"action": "status", "work_id": work})
@@ -1789,6 +1808,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
             call(219, "tools/call", denied_context, refusal="context")
             call(229, "tools/call", denied_symbol, refusal="inspect-symbol")
             call(269, "tools/call", denied_hover, refusal="inspect-hover")
+            call(299, "tools/call", denied_definition, refusal="inspect-definition")
             call(109, "tools/call", result_args, refusal="result")
             call(119, "tools/call", projectless_goal[0], refusal="goal-status")
             require(digest(search_file) == search_sha, "Withheld canonical owner changed the Search fixture.")
@@ -2075,6 +2095,25 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
     require(symbol_file.read_bytes() == symbol_source, "Inspect Hover changed the source.")
     if WITHHELD_OBSERVER_ORIGIN is not None:
         print("RELAI_INSTALLED_DEB_INSPECT_HOVER_OWNER_LOSS=same-app authenticated denied restored", flush=True)
+    for body in inspect_bodies(290, definition_args):
+        locations = body.get("definitions", [])
+        native = body.get("nativeDefinitions", [])
+        intelligence = body.get("intelligence", {})
+        require(body.get("ok") is True and body.get("action") == "definition"
+                and body.get("workspace") == PROJECT_ALIAS and body.get("definitionCount") == len(locations) == 1
+                and locations[0].get("path") == symbol_file.name and locations[0].get("line") == 1
+                and locations[0].get("column") == 17 and locations[0].get("provider") == "lsp"
+                and len(native) == 1 and native[0].get("name") == symbol_args["symbol"]
+                and native[0].get("path") == symbol_file.name and native[0].get("line") == 1
+                and native[0].get("sourceSha256") == hashlib.sha256(symbol_source).hexdigest()
+                and intelligence.get("primary") == "typescript-native"
+                and intelligence.get("authority") == "language-server"
+                and intelligence.get("fallbackUsed") is False and str(project) not in json.dumps(body)
+                and not any(k in body for k in ("locations", "indexResult", "principal", "anchor", "ordinal")),
+                "Inspect definition did not resolve the call through the installed provider and native index.")
+    require(symbol_file.read_bytes() == symbol_source, "Definition changed its source.")
+    if WITHHELD_OBSERVER_ORIGIN is not None:
+        print("RELAI_INSTALLED_DEB_INSPECT_DEFINITION_OWNER_LOSS=same-app authenticated denied restored", flush=True)
     return observations
 
 

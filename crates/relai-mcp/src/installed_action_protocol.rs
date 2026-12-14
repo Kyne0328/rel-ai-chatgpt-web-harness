@@ -161,8 +161,8 @@ pub trait EffectChannel {
         Err("NATIVE_WORK_CONTEXT_UNAVAILABLE")
     }
     #[cfg(target_os = "linux")]
-    fn inspect_hover(&mut self, _alias: &str, _symbol: Option<&[u16]>, _limit: usize, _sources: usize, _explicit: bool) -> ActionResult {
-        Err("NATIVE_INSPECT_HOVER_UNAVAILABLE")
+    fn inspect_location(&mut self, _alias: &str, _symbol: Option<&[u16]>, _limit: usize, _sources: usize, _explicit: bool) -> ActionResult {
+        Err("NATIVE_INSPECT_LOCATION_UNAVAILABLE")
     }
     #[cfg(target_os = "linux")]
     fn inspect_symbol(&mut self, _alias: &str, _symbol: &[u16], _limit: usize, _sources: usize) -> ActionResult {
@@ -245,7 +245,7 @@ struct HostChannel<'a, R, W> {
     #[cfg(target_os = "linux")]
     inspect_symbol: bool,
     #[cfg(target_os = "linux")]
-    inspect_hover: bool,
+    inspect_location: Option<inspect_hover::LocationAction>,
     #[cfg(target_os = "linux")]
     http_probe: bool,
     #[cfg(target_os = "linux")]
@@ -511,11 +511,12 @@ impl<R: BufRead, W: Write> EffectChannel for HostChannel<'_, R, W> {
         Ok(facts.context_facts)
     }
     #[cfg(target_os = "linux")]
-    fn inspect_hover(&mut self, alias: &str, symbol: Option<&[u16]>, limit: usize, sources: usize, explicit: bool) -> ActionResult {
-        if !self.started || !std::mem::take(&mut self.inspect_hover) {
-            return Err("NATIVE_INSPECT_HOVER_UNAVAILABLE");
+    fn inspect_location(&mut self, alias: &str, symbol: Option<&[u16]>, limit: usize, sources: usize, explicit: bool) -> ActionResult {
+        if !self.started {
+            return Err("NATIVE_INSPECT_LOCATION_UNAVAILABLE");
         }
-        inspect_hover::run(self.input, self.output, self.request_id, alias, symbol, limit, sources, explicit)
+        let action = self.inspect_location.take().ok_or("NATIVE_INSPECT_LOCATION_UNAVAILABLE")?;
+        inspect_hover::run(self.input, self.output, self.request_id, alias, symbol, limit, sources, explicit, action)
     }
 
     #[cfg(target_os = "linux")]
@@ -895,6 +896,10 @@ fn observed_read(
         } if arguments.get("action").and_then(Value::as_str) == Some("hover") =>
             ("tools/call", "relai_inspect:hover"),
         InstalledRequest::Call {
+            tool: InstalledTool::Inspect, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("definition") =>
+            ("tools/call", "relai_inspect:definition"),
+        InstalledRequest::Call {
             tool: InstalledTool::Validate, arguments, ..
         } if arguments.get("action").and_then(Value::as_str) == Some("http") =>
             ("tools/call", "relai_validate:http"),
@@ -1085,9 +1090,15 @@ fn serve_frame(
         tool: InstalledTool::Inspect, arguments, ..
     } if arguments.get("action").and_then(Value::as_str) == Some("symbol"));
     #[cfg(target_os = "linux")]
-    let inspect_hover = matches!(&frame.request, InstalledRequest::Call {
-        tool: InstalledTool::Inspect, arguments, ..
-    } if arguments.get("action").and_then(Value::as_str) == Some("hover"));
+    let inspect_location = match &frame.request {
+        InstalledRequest::Call {tool: InstalledTool::Inspect, arguments, ..} =>
+            match arguments.get("action").and_then(Value::as_str) {
+                Some("hover") => Some(inspect_hover::LocationAction::Hover),
+                Some("definition") => Some(inspect_hover::LocationAction::Definition),
+                _ => None,
+            },
+        _ => None,
+    };
     #[cfg(target_os = "linux")]
     let inspect_readiness = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Inspect, arguments, ..
@@ -1192,7 +1203,7 @@ fn serve_frame(
         #[cfg(target_os = "linux")]
         inspect_symbol,
         #[cfg(target_os = "linux")]
-        inspect_hover,
+        inspect_location,
         #[cfg(target_os = "linux")]
         http_probe,
         #[cfg(target_os = "linux")]

@@ -53,7 +53,7 @@ impl LiveReadProfile {
             "symbol" => scope.location.is_none() && scope.symbol.as_ref().is_some_and(|s| s.len() <= 512)
                 && scope.max_results.is_none_or(|n| (1.0..=1000.0).contains(&n))
                 && scope.secondary_identities.is_some(),
-            "hover" => scope.location.is_some_and(|explicit| explicit || scope.symbol.is_some())
+            "hover" | "definition" => scope.location.is_some_and(|explicit| explicit || scope.symbol.is_some())
                 && scope.symbol.as_ref().is_none_or(|s| !s.is_empty() && s.len() <= 512)
                 && scope.max_results.is_none_or(|n| (1.0..=1000.0).contains(&n))
                 && scope.secondary_identities.is_some(),
@@ -105,7 +105,7 @@ impl LiveReadProfile {
                 channel.started()?;
                 let limit = scope.max_results.unwrap_or(200.0) as usize;
                 let body = match (scope.location, scope.symbol.as_deref()) {
-                    (Some(explicit), symbol) => channel.inspect_hover(
+                    (Some(explicit), symbol) => channel.inspect_location(
                         &scope.workspace, symbol, limit, roots.len(), explicit
                     ),
                     (None, Some(symbol)) => channel.inspect_symbol(&scope.workspace, symbol, limit, roots.len()),
