@@ -127,6 +127,7 @@ try {
     const effects = ['src/mcp/installedWorkHistoryOwnership.js', 'src/tools/legacyHistoryProjection.js',
       'src/mcp/installedGoalStatusOwnership.js', 'src/tools/legacyGoalStatus.js',
       'src/mcp/installedGoalPauseOwnership.js', 'src/tools/legacyGoalPause.js',
+      'src/mcp/installedGoalStopOwnership.js', 'src/tools/legacyGoalStop.js',
       'src/mcp/installedWorkResultOwnership.js', 'src/tools/legacyOperationResult.js',
       'src/mcp/installedWorkStatusOwnership.js', 'src/tools/legacyWorkStatus.js',
       'src/mcp/installedWorkPlanOwnership.js', 'src/tools/legacyWorkPlan.js',
@@ -143,6 +144,7 @@ try {
     put('src/tools/history.ts', 'export function workspaceHistory() { throw Error("synthetic history must not run"); }\n');
     put('src/mcp/installedRustActions.ts', 'export function invokeInstalledGoalStatus() { throw Error("synthetic owner must not run"); }\nexport function invokeInstalledWorkHistory() { throw Error("synthetic owner must not run"); }\n'
       + 'export function invokeInstalledGoalPause() { throw Error("synthetic owner must not run"); }\n'
+      + 'export function invokeInstalledGoalStop() { throw Error("synthetic owner must not run"); }\n'
       + 'export function invokeInstalledWorkStatus() { throw Error("synthetic owner must not run"); }\n'
       + 'export function invokeInstalledWorkPlan() { throw Error("synthetic owner must not run"); }\n'
       + 'export function invokeInstalledWorkContext() { throw Error("synthetic owner must not run"); }\n'
@@ -163,8 +165,10 @@ try {
     assert.equal(candidate.installedSnapshotOwnership.selected, true);
     assert.equal(candidate.installedGoalStatusOwnership.selected, true);
     assert.equal(candidate.installedGoalPauseOwnership.selected, true);
+    assert.equal(candidate.installedGoalStopOwnership.selected, true);
     assert(!candidate.files.some(entry => entry.path === 'src/tools/legacyGoalStatus.js'));
     assert(!candidate.files.some(entry => entry.path === 'src/tools/legacyGoalPause.js'));
+    assert(!candidate.files.some(entry => entry.path === 'src/tools/legacyGoalStop.js'));
     assert.equal(candidate.installedWorkResultOwnership.selected, true);
     assert.equal(candidate.installedWorkStatusOwnership.selected, true);
     assert.equal(candidate.installedWorkPlanOwnership.selected, true);
@@ -186,6 +190,7 @@ try {
       installedExecOwnership: candidate.installedExecOwnership, installedSnapshotOwnership: candidate.installedSnapshotOwnership,
       installedGoalStatusOwnership: candidate.installedGoalStatusOwnership,
       installedGoalPauseOwnership: candidate.installedGoalPauseOwnership,
+      installedGoalStopOwnership: candidate.installedGoalStopOwnership,
       installedWorkHistoryOwnership: candidate.installedWorkHistoryOwnership,
       installedWorkResultOwnership: candidate.installedWorkResultOwnership,
       installedWorkStatusOwnership: candidate.installedWorkStatusOwnership,

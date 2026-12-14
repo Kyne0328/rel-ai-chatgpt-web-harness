@@ -72,6 +72,8 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
       'the normal Linux package must select the canonical Goal Status owner');
     requireFact(packed.installedGoalPauseOwnership?.selected === true,
       'the normal Linux package must select the canonical Goal Pause owner');
+    requireFact(packed.installedGoalStopOwnership?.selected === true,
+      'the normal Linux package must select the canonical Goal Stop owner');
     requireFact(packed.installedWorkResultOwnership?.selected === true,
       'the normal Linux package must select the canonical Work Result owner');
     requireFact(packed.installedWorkStatusOwnership?.selected === true,
@@ -115,6 +117,7 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
       installedProcessWriteOwnership:packed.installedProcessWriteOwnership,
       installedGoalStatusOwnership:packed.installedGoalStatusOwnership,
       installedGoalPauseOwnership:packed.installedGoalPauseOwnership,
+      installedGoalStopOwnership:packed.installedGoalStopOwnership,
       installedWorkHistoryOwnership:packed.installedWorkHistoryOwnership,
       installedWorkResultOwnership:packed.installedWorkResultOwnership,
       installedWorkStatusOwnership:packed.installedWorkStatusOwnership,

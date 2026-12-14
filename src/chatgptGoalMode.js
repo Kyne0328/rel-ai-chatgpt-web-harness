@@ -535,9 +535,7 @@ function finishGoalMonitor(config, workId, expectedRevision, options = {}) {
     throw Object.assign(new Error('Goal/Loop state changed before successful task completion. Retry against the current work_id.'),
       { code: 'GOAL_STATE_CHANGED' });
   }
-  clearBackgroundGoal(workId);
-  activePolls.get(workId)?.abort();
-  scheduleGoalRetry(config, { workId, active: false });
+  stopGoalPoll(config, workId);
   return finished;
 }
 
@@ -576,16 +574,12 @@ function resumeAuthenticatedGoals(config, tunnelId) {
   return { ok: true, resumedWorkIds: resumed, resumedDetectionWorkIds: [] };
 }
 
-function stopGoal(config, args, context) {
-  const workId = String(args.work_id || '').trim();
-  requireOwnedGoal(config, args, context);
-  const stopped = publicGoal(config, mutateGoal(config, workId, current => current.state === 'finished' ? current : ({ ...current,
-    active: false, state: 'stopped', authRequired: false, nextAttemptAt: 0, updatedAt: Date.now()
-  })));
+// Called only after the durable transition. Abort observation and clear its
+// scheduled retries, but do not drop an accepted send from the shutdown drain.
+export function stopGoalPoll(config, workId) {
   clearBackgroundGoal(workId);
   activePolls.get(workId)?.abort();
   scheduleGoalRetry(config, { workId, active: false });
-  return stopped;
 }
 
 // Dashboard task control is authenticated locally and does not impersonate an MCP principal.
@@ -1123,7 +1117,8 @@ function stopGoalMonitor() {
   return stopPromise;
 }
 
-export { activateGoal, resumeGoal, updateGoal, resolvedGoalPlan, unfinishedTurnUpdate, goalControllerSummary, stopGoal, dashboardGoalStatus, stopDashboardGoal, resumeAuthenticatedGoals, pollGoal, startGoalMonitor, stopGoalMonitor, finishGoalMonitor };
+export { activateGoal, resumeGoal, updateGoal, resolvedGoalPlan, unfinishedTurnUpdate, goalControllerSummary, dashboardGoalStatus, stopDashboardGoal, resumeAuthenticatedGoals, pollGoal, startGoalMonitor, stopGoalMonitor, finishGoalMonitor };
 export { requireOwnedGoal, callerGoal, statusForTask, publicGoal, invalidateGoalPoll };
 export { pauseGoal } from './mcp/installedGoalPauseOwnership.js';
+export { stopGoal } from './mcp/installedGoalStopOwnership.js';
 export { goalStatus } from './mcp/installedGoalStatusOwnership.js';

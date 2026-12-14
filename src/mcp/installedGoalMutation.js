@@ -1,9 +1,9 @@
-// One already admitted Goal Pause. The native actor chooses the transition.
+// One already admitted Goal Pause or Stop. The native actor chooses the transition.
 // The host can apply only that bounded patch through the existing Goal
 // writer. It cannot replace an owner, link, plan or pending-send receipt.
 import { createHash } from 'node:crypto';
 import { updateGoal } from '../chatgptGoalState.js';
-import { invalidateGoalPoll } from '../chatgptGoalMode.js';
+import { invalidateGoalPoll, stopGoalPoll } from '../chatgptGoalMode.js';
 import { READ_PENDING_PREFIX, taskHistoryClearRevision } from '../taskHistoryPersistence.ts';
 
 function stale() {
@@ -38,7 +38,8 @@ function currentFence(db, workId, workspace, epoch, goal) {
   return hash.digest('hex');
 }
 
-export function installedGoalMutation(config, workId, workspace) {
+export function installedGoalMutation(config, workId, workspace, action) {
+  if (action !== 'goal_pause' && action !== 'goal_stop') stale();
   let epoch, retryRevision, savedRevision, entered = false;
   return Object.freeze({
     admit(revision) {
@@ -58,8 +59,10 @@ export function installedGoalMutation(config, workId, workspace) {
       // This is a capability ceiling, not a transition decision. In
       // particular, a child cannot reactivate a Goal or reset spent work.
       const n = Object.keys(changes).length;
-      if (n !== 0 && (n !== 5 || changes.active !== false || changes.state !== 'paused'
-        || changes.nextAttemptAt !== 0 || changes.pauseReason !== 'user'
+      const permitted = action === 'goal_stop'
+        ? changes.state === 'stopped' && changes.authRequired === false
+        : changes.state === 'paused' && changes.pauseReason === 'user';
+      if (n !== 0 && (n !== 5 || !permitted || changes.active !== false || changes.nextAttemptAt !== 0
         || !Number.isSafeInteger(changes.updatedAt) || changes.updatedAt <= 0)) stale();
       checkOpen();
       let previous;
@@ -82,7 +85,8 @@ export function installedGoalMutation(config, workId, workspace) {
         return {newer:retryRevision};
       }
       if (saved.revision !== revision && saved.revision !== revision + 1) stale();
-      invalidateGoalPoll(workId, 'GOAL_PAUSED');
+      if (action === 'goal_stop') stopGoalPoll(config, workId);
+      else invalidateGoalPoll(workId, 'GOAL_PAUSED');
       savedRevision = saved.revision;
       return {saved:savedRevision,sha256:digest(savedRevision === revision ? previous : JSON.stringify(saved))};
     }

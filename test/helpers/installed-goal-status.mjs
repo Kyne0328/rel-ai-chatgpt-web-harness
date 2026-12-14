@@ -1,5 +1,5 @@
-// Credentials-free begin/stop are the stock issuer and public comparison.
-// Pause and Status receive independent proofs. No direct database seed or standalone dispatcher.
+// Credentials-free Begin issues real Work. Pause, Stop and Status have
+// separate canonical receipts. No database access or standalone dispatcher.
 import assert from 'node:assert/strict';
 import { waitForInstalledStage2Dispatch } from './http-test-server.mjs';
 
@@ -15,6 +15,20 @@ export async function installedGoalStatus({request,workspace,peer,transport,serv
   const receipt = {dispatches,serviceSha256,releaseArtifactSha256,
     canonicalProcess:true,canonicalWithheld:false,projectless:true,bound:true};
   const pauseReceipt = {...receipt, dispatches:[], committedOnce:false, withheldUnchanged:false};
+  const stopReceipt = {...receipt, dispatches:[], committedOnce:false, withheldUnchanged:false};
+  const stop = async (args, label) => {
+    const start = stage2Frames.length, before = launches.length;
+    const stopped = await good({action:'goal_stop',...args});
+    stopReceipt.dispatches.push(...await waitForInstalledStage2Dispatch(stage2Frames,start,{
+      transport,routedBinding:'relai_work:goal_stop',label:transport+' Goal Stop '+label,
+      correlations:stage2Correlations
+    }));
+    assert.deepEqual(launches.slice(before),['canonical']);
+    assert.deepEqual([stopped.work_id,stopped.state,stopped.goalActive,stopped.chatLink?.state],
+      [args.work_id,'stopped',false,'inactive']);
+    assert.doesNotMatch(JSON.stringify(stopped),/"(?:owner|historyRevision|goalMutation|fence|principalFingerprint|binding|lease|pendingPrompt|pairingMarker|nextAction|dispatchReceipt|authRequired|nextAttemptAt)":/);
+    return stopped;
+  };
   let status;
   for (const mode of ['goal','loop']) {
     const scope = mode === 'loop' ? {workspace} : {};
@@ -33,12 +47,10 @@ export async function installedGoalStatus({request,workspace,peer,transport,serv
     assert.deepEqual([paused.work_id,paused.mode,paused.strategy,paused.objective,paused.state,paused.goalActive,
       paused.revision,paused.chatLink?.state],[work_id,mode,'fixed',objective,'paused',false,2,'inactive']);
     assert.doesNotMatch(JSON.stringify(paused),/"(?:owner|historyRevision|goalMutation|fence|principalFingerprint|binding|lease|pendingPrompt|pairingMarker|nextAction|dispatchReceipt)":/);
-    const stopped = await good({action:'goal_stop',mode,work_id});
-    assert.equal(stopped.revision,paused.revision+1,'the ordinary Stop writer must observe the committed Pause');
+    const stopped = await stop({mode,work_id},'paused '+mode);
+    assert.equal(stopped.revision,paused.revision+1,'a separate Stop dispatch must observe the committed Pause');
     assert.equal(began.workspace,scope.workspace);
-    assert.equal(stopped.work_id,work_id);
-    assert.equal(stopped.goalActive,false);
-    assert.equal(stopped.state,'stopped');
+    assert.deepEqual([stopped.mode,stopped.objective],[mode,objective]);
     const frames = stage2Frames.length, children = launches.length;
     // Omit workspace for the bound call. Only the authorized Work owns it.
     status = {action:'goal_status',mode,work_id};
@@ -61,11 +73,25 @@ export async function installedGoalStatus({request,workspace,peer,transport,serv
     assert.doesNotMatch(JSON.stringify(value),/"(?:owner|historyRevision|principalFingerprint|binding|lease|pendingPrompt|pairingMarker|dispatchReceipt)":/);
   }
   pauseReceipt.committedOnce = true;
+  const immediate = await good({action:'begin',mode:'loop',workspace,strategy:'fixed',bootstrap:'none',
+    title:'Immediate Stop issuer',objective:'Stop exactly once without a preceding Pause.',
+    steps:[{title:'Do not cancel Work',status:'pending'}]});
+  assert.match(immediate.work_id ?? '',/^[a-f0-9-]{36}$/);
+  const stopped = await stop({work_id:immediate.work_id},'active Loop');
+  assert.deepEqual([stopped.mode,stopped.revision],['loop',2]);
+  const repeated = await stop({work_id:immediate.work_id,mode:'loop'},'already stopped Loop');
+  // Activity timings are per call. The durable Goal, including its
+  // revision, must be identical even though a new request was admitted.
+  for (const field of ['mode','revision','objective','strategy','brief','chatLink','continuationCount',
+    'iterationCount','helperFailureCount','noProgressCount','state','goalActive','retryCount']) {
+    assert.deepEqual(repeated[field],stopped[field],'Repeated Stop changed '+field);
+  }
+  stopReceipt.committedOnce = true;
+  const objective = 'Withheld Pause and Stop must not change the controller.';
   const active = await good({action:'begin',mode:'goal',strategy:'fixed',bootstrap:'none',
-    title:'Withheld Pause issuer',objective:'Withheld Pause must not change the controller.',
-    steps:[{title:'Keep active',status:'pending'}]});
+    title:'Withheld Goal issuer',objective,steps:[{title:'Keep active',status:'pending'}]});
   assert.match(active.work_id ?? '',/^[a-f0-9-]{36}$/);
-  return {receipt,pauseReceipt, async checkWithheld() {
+  return {receipt,pauseReceipt,stopReceipt, async checkWithheld() {
     const counts = [launches.length,stage2Frames.length];
     const denied = await request(status);
     assert.equal(denied?.isError,true);
@@ -74,13 +100,20 @@ export async function installedGoalStatus({request,workspace,peer,transport,serv
     assert.deepEqual([launches.length,stage2Frames.length],counts);
     receipt.canonicalWithheld = true;
     const work_id = active.work_id;
-    const refused = await request({action:'goal_pause',work_id});
-    assert.equal(refused?.isError,true);
-    assert.equal(refused.structuredContent?.errorCode,'NATIVE_ACTION_UNAVAILABLE');
-    assert.doesNotMatch(JSON.stringify(refused),/"(?:goalActive|modeAcknowledgement|chatLink|revision|goalMutation|historyRevision)":|Withheld Pause must/);
+    for (const action of ['goal_pause','goal_stop']) {
+      const refused = await request({action,work_id});
+      assert.equal(refused?.isError,true);
+      assert.equal(refused.structuredContent?.errorCode,'NATIVE_ACTION_UNAVAILABLE');
+      assert.doesNotMatch(JSON.stringify(refused),/"(?:goalActive|modeAcknowledgement|chatLink|revision|goalMutation|historyRevision)":|Withheld Pause and Stop/);
+      assert.deepEqual([launches.length,stage2Frames.length],counts);
+    }
+    // The existing public Update increments once but never resumes Pause
+    // or Stop. An active revision two proves neither denied writer ran.
+    const unchanged = await good({action:'goal_update',work_id,objective});
+    assert.deepEqual([unchanged.work_id,unchanged.goalActive,unchanged.revision,unchanged.objective],
+      [work_id,true,2,objective]);
     assert.deepEqual([launches.length,stage2Frames.length],counts);
-    const stopped = await good({action:'goal_stop',mode:'goal',work_id});
-    assert.deepEqual([stopped.work_id,stopped.state,stopped.revision],[work_id,'stopped',2]);
+    stopReceipt.canonicalWithheld = stopReceipt.withheldUnchanged = true;
     pauseReceipt.canonicalWithheld = pauseReceipt.withheldUnchanged = true;
   }};
 }

@@ -113,27 +113,36 @@ async function withMonitoredGoal(t, run) {
   }
 }
 
+function goalMutationIntent(config, work_id, changes) {
+  return withStateDatabase(config,db => {
+    const task = db.prepare('SELECT payload FROM task_history WHERE id=?').get(work_id);
+    const summary = db.prepare('SELECT payload FROM task_history_summaries WHERE id=?').get(work_id);
+    const meta = key => db.prepare('SELECT value FROM state_meta WHERE key=?').get(key)?.value;
+    const raw = meta('chatgpt_goal:'+work_id);
+    const hash = createHash('sha256');
+    for (const value of [task.payload,summary.payload,raw,meta('chatgpt_goal_link:'+work_id) ?? '']) {
+      hash.update(value).update('\0');
+    }
+    return {epoch:meta('task_history_clear_revision_v1'),fence:hash.digest('hex'),revision:JSON.parse(raw).revision,
+      changes};
+  },{readonly:true});
+}
+
 test('installed Pause compares the admitted Work and controller inside the sole writer transaction', async t => {
   await withMonitoredGoal(t, async ({config,work_id,patchGoal}) => {
     const owner = loadGoal(config,work_id).owner;
-    const observe = () => withStateDatabase(config,db => {
-      const task = db.prepare('SELECT payload FROM task_history WHERE id=?').get(work_id);
-      const summary = db.prepare('SELECT payload FROM task_history_summaries WHERE id=?').get(work_id);
-      const meta = key => db.prepare('SELECT value FROM state_meta WHERE key=?').get(key)?.value;
-      const raw = meta('chatgpt_goal:'+work_id);
-      const hash = createHash('sha256');
-      for (const value of [task.payload,summary.payload,raw,meta('chatgpt_goal_link:'+work_id) ?? '']) {
-        hash.update(value).update('\0');
-      }
-      return {epoch:meta('task_history_clear_revision_v1'),fence:hash.digest('hex'),revision:JSON.parse(raw).revision,
-        changes:{state:'paused',active:false,pauseReason:'user',updatedAt:Date.now(),nextAttemptAt:0}};
-    },{readonly:true});
+    const observe = () => goalMutationIntent(config,work_id,{
+      state:'paused',active:false,pauseReason:'user',updatedAt:Date.now(),nextAttemptAt:0
+    });
     const before = await withTaskHistoryPersistenceBarrier(config,work_id,observe);
-    const writer = installedGoalMutation(config,work_id,'');
+    const writer = installedGoalMutation(config,work_id,'','goal_pause');
     const submit = (sequence, args) => writer.exchange(sequence,args,owner,() => {});
     const stale = {code:'TASK_HISTORY_UNAVAILABLE',retryable:false};
     assert.throws(() => submit(1,before),stale);
     writer.admit(before.epoch);
+    assert.throws(() => submit(1,{...before, changes:{
+      state:'stopped',active:false,authRequired:false,updatedAt:Date.now(),nextAttemptAt:0
+    }}),stale,'Pause cannot borrow Stop authority');
     assert.throws(() => submit(1,{...before,changes:{...before.changes,pendingPrompt:''}}),stale);
     assert.throws(() => submit(1,{...before,epoch:'1'}),stale);
     patchGoal({pendingNode:'pending',pendingPrompt:'keep',pendingOutcome:'uncertain',continuationCount:4});
@@ -152,6 +161,68 @@ test('installed Pause compares the admitted Work and controller inside the sole 
     assert(writer.atRisk && writer.confirmed(reply.saved));
     assert.throws(() => submit(2,now),stale,'lost acknowledgements cannot repeat the write');
     assert.equal(loadGoal(config,work_id).revision,reply.saved);
+  });
+});
+
+test('installed Stop commits before abort, joins late acceptance and never cancels Work or retries', async t => {
+  await withMonitoredGoal(t, async f => {
+    const {config,work_id} = f;
+    const before = f.task().status;
+    const sending = Promise.withResolvers(), release = Promise.withResolvers();
+    let sent = 0;
+    const poll = pollGoal(config,work_id,{nativeTransport:async (request,{signal}) => {
+      if (request.action !== 'continue') return f.deps.nativeTransport(request);
+      sent++;
+      sending.resolve(signal);
+      await release.promise;
+      return {ok:true,accepted:true};
+    }});
+    try {
+      const signal = await sending.promise;
+      assert(!signal.aborted);
+      let observedAtAbort;
+      signal.addEventListener('abort', () => { observedAtAbort = loadGoal(config,work_id); }, {once:true});
+      const current = loadGoal(config,work_id);
+      assert(current.pendingNode && current.pendingOutcome === 'uncertain');
+      const intent = await withTaskHistoryPersistenceBarrier(config,work_id,() => goalMutationIntent(config,work_id,{
+        state:'stopped',active:false,authRequired:false,updatedAt:Date.now(),nextAttemptAt:0
+      }));
+      const writer = installedGoalMutation(config,work_id,'','goal_stop');
+      writer.admit(intent.epoch);
+      const submit = value => writer.exchange(1,value,current.owner,() => {});
+      const stale = {code:'TASK_HISTORY_UNAVAILABLE',retryable:false};
+      assert.throws(() => submit({...intent,changes:{
+        state:'paused',active:false,pauseReason:'user',updatedAt:Date.now(),nextAttemptAt:0
+      }}),stale,'Stop cannot borrow Pause authority');
+      assert.throws(() => submit({...intent,changes:{...intent.changes,pendingNode:''}}),stale);
+      assert(!signal.aborted && !writer.atRisk);
+      const ack = submit(intent);
+      assert(signal.aborted && writer.confirmed(ack.saved));
+      assert.deepEqual([observedAtAbort.state,observedAtAbort.active,observedAtAbort.revision,
+        observedAtAbort.pendingNode,observedAtAbort.pendingOutcome],['stopped',false,current.revision+1,
+        current.pendingNode,'uncertain']);
+      assert.throws(() => submit(intent),stale,'a missing acknowledgement never retries Stop');
+      let drained = false;
+      const drain = stopGoalMonitor().then(() => { drained = true; });
+      await new Promise(resolve => setImmediate(resolve));
+      assert(!drained,'the accepted send is still settling');
+      release.resolve();
+      await Promise.all([poll,drain]);
+      const saved = loadGoal(config,work_id);
+      assert.deepEqual([saved.state,saved.active,saved.revision,saved.pendingOutcome,saved.continuationCount],
+        ['stopped',false,ack.saved+1,'accepted',current.continuationCount+1]);
+      t.mock.timers.tick(60_000);
+      await pollGoal(config,work_id,f.deps);
+      assert.equal(sent,1);
+      assert.equal(f.calls.filter(call => call.action === 'continue').length,0);
+      assert.equal(loadGoal(config,work_id).revision,saved.revision);
+      assert.equal(f.task().status,before);
+      assert(!f.task().cancellationRequestedAt);
+    } finally {
+      release.resolve();
+      await poll;
+      await stopGoalMonitor();
+    }
   });
 });
 

@@ -259,7 +259,7 @@ struct HostChannel<'a, R, W> {
     #[cfg(target_os = "linux")]
     work_status: bool,
     #[cfg(target_os = "linux")]
-    goal_pause: bool,
+    goal_mutation_enabled: bool,
     #[cfg(target_os = "linux")]
     tidy_plan: bool,
     output: &'a mut W,
@@ -602,7 +602,7 @@ impl<R: BufRead, W: Write> EffectChannel for HostChannel<'_, R, W> {
             goal_mutation: Value,
         }
         let fail = "TASK_HISTORY_UNAVAILABLE";
-        if !self.goal_pause || !self.started || self.sequence >= 2 {
+        if !self.goal_mutation_enabled || !self.started || self.sequence >= 2 {
             return Err(fail);
         }
         self.sequence += 1;
@@ -869,6 +869,10 @@ fn observed_read(
         } if arguments.get("action").and_then(Value::as_str) == Some("goal_pause") =>
             ("tools/call", "relai_work:goal_pause"),
         InstalledRequest::Call {
+            tool: InstalledTool::Work, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("goal_stop") =>
+            ("tools/call", "relai_work:goal_stop"),
+        InstalledRequest::Call {
             tool: InstalledTool::Work,
             arguments,
             ..
@@ -1129,9 +1133,9 @@ fn serve_frame(
         tool: InstalledTool::Work, arguments, ..
     } if arguments.get("action").and_then(Value::as_str) == Some("result"));
     #[cfg(target_os = "linux")]
-    let goal_pause = matches!(&frame.request, InstalledRequest::Call {
+    let goal_mutation_enabled = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Work, arguments, ..
-    } if arguments.get("action").and_then(Value::as_str) == Some("goal_pause"));
+    } if matches!(arguments.get("action").and_then(Value::as_str), Some("goal_pause" | "goal_stop")));
     #[cfg(target_os = "linux")]
     let work_status = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Work, arguments, ..
@@ -1217,7 +1221,7 @@ fn serve_frame(
         #[cfg(target_os = "linux")]
         work_status,
         #[cfg(target_os = "linux")]
-        goal_pause,
+        goal_mutation_enabled,
         #[cfg(target_os = "linux")]
         tidy_plan,
         output,

@@ -3,6 +3,7 @@ import { isTimeoutAbort } from '../abortSignals.ts';
 import { assertAuthorizedToolCall } from './authorizationPolicy.ts';
 import { INSTALLED_GOAL_STATUS_OWNER } from './installedGoalStatusOwnership.js';
 import { INSTALLED_GOAL_PAUSE_OWNER } from './installedGoalPauseOwnership.js';
+import { INSTALLED_GOAL_STOP_OWNER } from './installedGoalStopOwnership.js';
 import { INSTALLED_WORK_RESULT_OWNER } from './installedWorkResultOwnership.js';
 import { installedResultSource } from './installedResultSource.js';
 import { INSTALLED_WORK_STATUS_OWNER } from './installedWorkStatusOwnership.js';
@@ -49,6 +50,9 @@ if (!['unselected', ...searchOwners].includes(INSTALLED_GOAL_STATUS_OWNER)) {
 if (!['unselected', ...searchOwners].includes(INSTALLED_GOAL_PAUSE_OWNER)) {
   throw new Error('Invalid installed Goal Pause ownership declaration.');
 }
+if (!['unselected', ...searchOwners].includes(INSTALLED_GOAL_STOP_OWNER)) {
+  throw new Error('Invalid installed Goal Stop ownership declaration.');
+}
 if (!['unselected', ...searchOwners].includes(INSTALLED_WORK_RESULT_OWNER)) {
   throw new Error('Invalid installed Work Result ownership declaration.');
 }
@@ -93,7 +97,7 @@ function usesReadHandoff(tool: InstalledTool): boolean {
 }
 
 export function hasInstalledWorkReader(): boolean {
-  return hasInstalledWorkHistory() || hasInstalledGoalStatus() || hasInstalledGoalPause() || searchOwners.includes(INSTALLED_SEARCH_OWNER)
+  return hasInstalledWorkHistory() || hasInstalledGoalStatus() || hasInstalledGoalPause() || hasInstalledGoalStop() || searchOwners.includes(INSTALLED_SEARCH_OWNER)
     || [...INSTALL_OWNERS].some(usesReadHandoff);
 }
 
@@ -173,6 +177,13 @@ export function hasInstalledGoalPause(): boolean {
 function isGoalPause(request: InstalledRequest): boolean {
   return request.method === 'tools/call' && request.tool === 'relai_work'
     && request.arguments.action === 'goal_pause' && hasInstalledGoalPause();
+}
+export function hasInstalledGoalStop(): boolean {
+  return searchOwners.includes(INSTALLED_GOAL_STOP_OWNER);
+}
+function isGoalStop(request: InstalledRequest): boolean {
+  return request.method === 'tools/call' && request.tool === 'relai_work'
+    && request.arguments.action === 'goal_stop' && hasInstalledGoalStop();
 }
 
 function isResult(request: InstalledRequest): boolean {
@@ -349,7 +360,7 @@ function readyScope(request: InstalledRequest, value: unknown): ReadyScope {
     }
     return value as unknown as ReadyScope;
   }
-  if (request.tool === 'relai_process' || isGoalStatus(request) || isGoalPause(request) || isResult(request) || isWorkStatus(request) || isWorkPlan(request) || isWorkContext(request)) {
+  if (request.tool === 'relai_process' || isGoalStatus(request) || isGoalPause(request) || isGoalStop(request) || isResult(request) || isWorkStatus(request) || isWorkPlan(request) || isWorkContext(request)) {
     const work = String(request.arguments.work_id || '').trim();
     if (value.workspaceAlias !== String(request.arguments.workspace || '').trim() || value.workId !== (work || null)
       || value.clearRevision !== null || value.workPhase !== 'host') throw refusal();
@@ -369,7 +380,7 @@ function readyScope(request: InstalledRequest, value: unknown): ReadyScope {
 }
 
 type NativeReadDispatch = Readonly<{
-  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_process:list' | 'relai_process:read' | 'relai_process:write' | 'relai_changes:diff' | 'relai_changes:tidy_plan' | 'relai_changes:checkpoint' | 'relai_changes:replay' | 'relai_work:history' | 'relai_work:goal_status' | 'relai_work:goal_pause' | 'relai_computer:status' | 'relai_inspect:diagnostics' | 'relai_inspect:symbol' | 'relai_inspect:hover' | 'relai_inspect:definition' | 'relai_validate:http' | 'relai_validate:checks' | 'relai_validate:diagnostics' | 'relai_work:result' | 'relai_work:status' | 'relai_work:plan' | 'relai_work:context';
+  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_process:list' | 'relai_process:read' | 'relai_process:write' | 'relai_changes:diff' | 'relai_changes:tidy_plan' | 'relai_changes:checkpoint' | 'relai_changes:replay' | 'relai_work:history' | 'relai_work:goal_status' | 'relai_work:goal_pause' | 'relai_work:goal_stop' | 'relai_computer:status' | 'relai_inspect:diagnostics' | 'relai_inspect:symbol' | 'relai_inspect:hover' | 'relai_inspect:definition' | 'relai_validate:http' | 'relai_validate:checks' | 'relai_validate:diagnostics' | 'relai_work:result' | 'relai_work:status' | 'relai_work:plan' | 'relai_work:context';
 }>;
 
 function readDispatchReceipt(value: unknown, request: InstalledRequest, role: InstalledTransport): NativeReadDispatch {
@@ -391,6 +402,7 @@ function readDispatchReceipt(value: unknown, request: InstalledRequest, role: In
     : httpProbe ? 'relai_validate:http' : checks ? 'relai_validate:checks' : diagnostics ? 'relai_validate:diagnostics' : processWrite ? 'relai_process:write' : processRead ? 'relai_process:read' : processList ? 'relai_process:list' : isHistory(request) ? 'relai_work:history'
     : isGoalStatus(request) ? 'relai_work:goal_status'
     : isGoalPause(request) ? 'relai_work:goal_pause'
+    : isGoalStop(request) ? 'relai_work:goal_stop'
     : isResult(request) ? 'relai_work:result'
     : isWorkStatus(request) ? 'relai_work:status'
     : isWorkPlan(request) ? 'relai_work:plan'
@@ -401,7 +413,7 @@ function readDispatchReceipt(value: unknown, request: InstalledRequest, role: In
     : isCheckpoint(request) ? 'relai_changes:checkpoint'
     : request.method === 'tools/call' && request.tool === 'relai_changes' ? 'relai_changes:replay'
     : request.method === 'tools/call' && request.tool === 'relai_snapshot' ? 'relai_snapshot:default' : 'relai_read:default';
-  if (!transport || (request.method === 'tools/call' && !processList && !processRead && !processWrite && !diagnostics && !checks && !httpProbe && !isComputerStatus(request) && !isInstalledInspect(request) && !isHistory(request) && !isGoalStatus(request) && !isGoalPause(request) && !isResult(request) && !isWorkStatus(request) && !isWorkPlan(request) && !isWorkContext(request) && !isWorkLeasedAction(request))
+  if (!transport || (request.method === 'tools/call' && !processList && !processRead && !processWrite && !diagnostics && !checks && !httpProbe && !isComputerStatus(request) && !isInstalledInspect(request) && !isHistory(request) && !isGoalStatus(request) && !isGoalPause(request) && !isGoalStop(request) && !isResult(request) && !isWorkStatus(request) && !isWorkPlan(request) && !isWorkContext(request) && !isWorkLeasedAction(request))
     || !object(value) || Object.keys(value).length !== 3 || value.method !== request.method
     || value.transport !== transport || value.routedBinding !== routedBinding) throw refusal();
   return { method:request.method, transport, routedBinding };
@@ -645,8 +657,15 @@ export async function invokeInstalledGoalPause(
   return invokeInstalledGoalControl(config, args, context, 'goal_pause');
 }
 
+export async function invokeInstalledGoalStop(
+  config: Record<string, unknown>, args: Record<string, unknown>, context: GoalContext
+) {
+  if (!hasInstalledGoalStop()) throw refusal('NATIVE_ACTION_OWNER_UNAVAILABLE');
+  return invokeInstalledGoalControl(config, args, context, 'goal_stop');
+}
+
 async function invokeInstalledGoalControl(
-  config: Record<string, unknown>, args: Record<string, unknown>, context: GoalContext, action: 'goal_status' | 'goal_pause'
+  config: Record<string, unknown>, args: Record<string, unknown>, context: GoalContext, action: 'goal_status' | 'goal_pause' | 'goal_stop'
 ) {
   const workId = String(args.work_id || '').trim();
   const admitted = context.requestTaskContext;
@@ -655,19 +674,20 @@ async function invokeInstalledGoalControl(
   }
   const workspace = String(admitted.session.workspace || '').trim();
   if (workspace && !context.authorizedWorkspaces?.includes(workspace)) throw refusal('AUTHORIZATION_DENIED');
-  const mutating = action === 'goal_pause';
-  assertAuthorizedToolCall({principal:context.principal, operationName:mutating ? OP.GOAL_PAUSE : OP.GOAL_STATUS, workspace});
-  const pause: GoalMutation | undefined = mutating
-    ? (await import('./installedGoalMutation.js')).installedGoalMutation(config, workId, workspace) : undefined;
+  const operationName = action === 'goal_stop' ? OP.GOAL_STOP : action === 'goal_pause' ? OP.GOAL_PAUSE : OP.GOAL_STATUS;
+  assertAuthorizedToolCall({principal:context.principal, operationName, workspace});
+  const mutation: GoalMutation | undefined = action === 'goal_status' ? undefined
+    : (await import('./installedGoalMutation.js')).installedGoalMutation(config, workId, workspace, action);
   try {
     return await invokeInstalledAction(config, {
       method:'tools/call', tool:'relai_work', arguments:{action,workspace,work_id:workId,mode:args.mode}
     }, context, process.env.REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH === '1',
-    undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, pause);
+    undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, mutation);
   } catch (error) {
-    if (pause?.atRisk) throw Object.assign(new Error(
-      'Goal Pause outcome could not be confirmed. Check goal_status for this work_id. Do not repeat the request.'
-    ), {code:'GOAL_PAUSE_OUTCOME_UNKNOWN',retryable:false});
+    if (mutation?.atRisk) throw Object.assign(new Error(
+      'Goal ' + (action === 'goal_stop' ? 'Stop' : 'Pause')
+        + ' outcome could not be confirmed. Check goal_status for this work_id. Do not repeat the request.'
+    ), {code:action === 'goal_stop' ? 'GOAL_STOP_OUTCOME_UNKNOWN' : 'GOAL_PAUSE_OUTCOME_UNKNOWN',retryable:false});
     switch ((error as {code?: string})?.code) {
       case 'GOAL_REVISION_EXHAUSTED': throw new Error('Goal revision exceeds the supported range.');
       case 'GOAL_NOT_FOUND': throw new Error('Goal Mode record not found for this authorized task.');
@@ -959,7 +979,7 @@ function existingHistoryRevision(config: Record<string, unknown>): string {
 }
 
 function admittedObservation(alias: unknown, history?: {config: Record<string, unknown>; budget: unknown}, processFailure?: string,
-  goal?: {config: Record<string, unknown>; workId: unknown; pause: GoalMutation | undefined}, result?: ResultSource | PlanTurn, review?: ReviewTurn, validation?: ObservationTurn) {
+  goal?: {config: Record<string, unknown>; workId: unknown; mutation: GoalMutation | undefined}, result?: ResultSource | PlanTurn, review?: ReviewTurn, validation?: ObservationTurn) {
   return {
     async schedule(scope: ReadyScope, observe: (signal: AbortSignal) => Promise<Record<string, unknown>>, signal: AbortSignal) {
       if (review) {
@@ -976,13 +996,13 @@ function admittedObservation(alias: unknown, history?: {config: Record<string, u
       const revision = goal ? await withTaskHistoryPersistenceBarrier(goal.config, goal.workId,
         () => existingHistoryRevision(goal.config), {signal}) : history && existingHistoryRevision(history.config);
       signal.throwIfAborted();
-      if (goal?.pause) goal.pause.admit(revision);
+      if (goal?.mutation) goal.mutation.admit(revision);
       const body = await observe(signal);
       signal.throwIfAborted();
       if (goal) {
         if (body.ok !== true || body.historyRevision !== revision || !object(body.goal)
           || body.goal.ok !== true || body.goal.work_id !== goal.workId || existingHistoryRevision(goal.config) !== revision
-          || (goal.pause && !goal.pause.confirmed(body.goal.revision))) {
+          || (goal.mutation && !goal.mutation.confirmed(body.goal.revision))) {
           throw refusal('TASK_HISTORY_UNAVAILABLE');
         }
         return body.goal;
@@ -1008,7 +1028,7 @@ async function invokeInstalledAction(
   config: Record<string, unknown>, request: InstalledRequest, context: Context, traceDispatch: boolean,
   workContext?: ObservationTurn, rosterSource?: (childClosed: Promise<void>) => ManagedProcessObservation | Promise<ManagedProcessObservation>,
   diagnostics?: DiagnosticTurn, resultSource?: ResultSource, review?: CheckpointTurn | DiffTurn | TidyTurn, checks?: ObservationTurn,
-  httpProbe?: ObservationTurn, plan?: PlanTurn, readiness?: ObservationTurn, pause?: GoalMutation, computerStatus?: ObservationTurn
+  httpProbe?: ObservationTurn, plan?: PlanTurn, readiness?: ObservationTurn, mutation?: GoalMutation, computerStatus?: ObservationTurn
 ): Promise<Record<string, unknown>> {
   const validation = request.method === 'tools/call' && request.tool === 'relai_validate';
   if (Boolean(diagnostics) !== (validation && request.arguments.action === 'diagnostics')
@@ -1021,7 +1041,7 @@ async function invokeInstalledAction(
     || (request.method === 'tools/call' && request.tool === 'relai_inspect' && !readiness)) throw refusal();
   if (Boolean(resultSource) !== (isResult(request) || isWorkStatus(request))) throw refusal();
   if (Boolean(plan) !== isWorkPlan(request)) throw refusal();
-  if (Boolean(pause) !== isGoalPause(request)) throw refusal();
+  if (Boolean(mutation) !== (isGoalPause(request) || isGoalStop(request))) throw refusal();
   if (Boolean(workContext) !== isWorkContext(request)) throw refusal();
   const snapshotScan = request.method === 'tools/call' && (request.tool === 'relai_snapshot'
     || (workContext && request.arguments.workspace && request.arguments.bootstrap !== 'none'));
@@ -1061,7 +1081,7 @@ async function invokeInstalledAction(
       : plan ? admittedObservation(request.arguments.workspace, undefined, undefined, undefined, plan)
       : resultSource ? admittedObservation(request.arguments.workspace, undefined, undefined, undefined, resultSource)
       : isHistory(request) ? admittedObservation(request.arguments.workspace, {config,budget:request.arguments.maxResponseBytes})
-      : isGoalStatus(request) || pause ? admittedObservation(request.arguments.workspace, undefined, undefined, {config,workId:request.arguments.work_id,pause})
+      : isGoalStatus(request) || mutation ? admittedObservation(request.arguments.workspace, undefined, undefined, {config,workId:request.arguments.work_id,mutation})
       : workContext ? admittedObservation(request.arguments.workspace, undefined, 'NATIVE_WORK_CONTEXT_UNAVAILABLE')
       : rosterSource || diagnostics
         ? admittedObservation(request.arguments.workspace, undefined, diagnostics ? 'NATIVE_DIAGNOSTICS_UNAVAILABLE' : rosterSource ? processFailure : undefined)
@@ -1282,7 +1302,7 @@ async function invokeInstalledAction(
                     searchDeadline.unref();
                   }
                   child.stdin.write(permit);
-                } else if (workContext || rosterSource || diagnostics || resultSource || review || checks || httpProbe || readiness || pause || computerStatus) child.stdin.write(permit);
+                } else if (workContext || rosterSource || diagnostics || resultSource || review || checks || httpProbe || readiness || mutation || computerStatus) child.stdin.write(permit);
                 else child.stdin.end(permit);
                 const body = workContext ? await workContext.finish(await result) : await result;
                 complete = body.ok === true && !effectSignal?.aborted;
@@ -1371,11 +1391,11 @@ async function invokeInstalledAction(
           return;
         }
         if (Object.hasOwn(value, 'goalMutation')) {
-          if (!pause || !running || witnessed.receipt || sizeOfFrame > 1024 || Object.keys(value).length !== 4
+          if (!mutation || !running || witnessed.receipt || sizeOfFrame > 1024 || Object.keys(value).length !== 4
             || !object(value.goalMutation) || goalSequence >= 2 || value.sequence !== goalSequence + 1) throw refusal();
           checkOpen();
           const sequence = ++goalSequence;
-          const goalMutation = pause.exchange(sequence, value.goalMutation, principalFingerprint, checkOpen);
+          const goalMutation = mutation.exchange(sequence, value.goalMutation, principalFingerprint, checkOpen);
           checkOpen();
           child.stdin.write(JSON.stringify({version:INSTALLED_ACTION_VERSION,requestId,sequence,goalMutation}) + '\n');
           return;
@@ -1622,7 +1642,9 @@ async function invokeInstalledAction(
             ? INSTALLED_SNAPSHOT_OWNER : request.method === 'tools/call' && request.tool === 'relai_changes'
               ? INSTALLED_REPLAY_OWNER : isTextSearch(request) ? INSTALLED_SEARCH_OWNER
               : isHistory(request) ? INSTALLED_WORK_HISTORY_OWNER
-              : isGoalStatus(request) ? INSTALLED_GOAL_STATUS_OWNER : pause ? INSTALLED_GOAL_PAUSE_OWNER : isWorkStatus(request) ? INSTALLED_WORK_STATUS_OWNER
+              : isGoalStatus(request) ? INSTALLED_GOAL_STATUS_OWNER
+              : isGoalPause(request) ? INSTALLED_GOAL_PAUSE_OWNER : isGoalStop(request) ? INSTALLED_GOAL_STOP_OWNER
+              : isWorkStatus(request) ? INSTALLED_WORK_STATUS_OWNER
               : workContext ? INSTALLED_WORK_CONTEXT_OWNER : plan ? INSTALLED_WORK_PLAN_OWNER
               : resultSource ? INSTALLED_WORK_RESULT_OWNER : INSTALLED_READ_OWNER;
           if (owner === 'linux-x64-deb-rust' && process.env.REL_AI_MCP_PARENT_CONTROL === '1'

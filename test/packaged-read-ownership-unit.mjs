@@ -14,12 +14,12 @@ if (process.platform !== 'linux' || process.arch !== 'x64') {
   console.log('Packaged Rust Read ownership is Linux x64-only; skipped on this host.');
   process.exit(0);
 }
-const { hasInstalledGoalPause, invokeInstalledGoalPause, hasInstalledGoalStatus, hasInstalledWorkHistory, invokeInstalledGoalStatus,
+const { hasInstalledGoalStop, invokeInstalledGoalStop, hasInstalledGoalPause, invokeInstalledGoalPause, hasInstalledGoalStatus, hasInstalledWorkHistory, invokeInstalledGoalStatus,
   invokeInstalledRustAction, invokeInstalledWorkHistory, invokeInstalledWorkResult, invokeInstalledWorkStatus, invokeInstalledWorkPlan, invokeInstalledWorkContext } = await import('../src/mcp/installedRustActions.ts');
 const { create: createTar } = await import('tar');
 const { compilePackagedRuntimeTypeScript } = await import('../scripts/packaged-runtime-ts.mjs');
 const { stagePackagedComputerStatusOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
-  stagePackagedGoalPauseOwnership, stagePackagedGoalStatusOwnership, stagePackagedHistoryOwnership, stagePackagedResultOwnership, stagePackagedWorkStatusOwnership, stagePackagedWorkPlanOwnership, stagePackagedWorkContextOwnership, stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
+  stagePackagedGoalStopOwnership, stagePackagedGoalPauseOwnership, stagePackagedGoalStatusOwnership, stagePackagedHistoryOwnership, stagePackagedResultOwnership, stagePackagedWorkStatusOwnership, stagePackagedWorkPlanOwnership, stagePackagedWorkContextOwnership, stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-read-owner-unit-'));
@@ -1066,7 +1066,9 @@ try {
     {label:'Status',handler:'goalStatus',action:'goal_status',stageOwner:stagePackagedGoalStatusOwnership,
       hasOwner:hasInstalledGoalStatus,invoke:invokeInstalledGoalStatus,installed:'hasInstalledGoalStatus',declaration:'installedGoalStatusOwnership'},
     {label:'Pause',handler:'pauseGoal',action:'goal_pause',stageOwner:stagePackagedGoalPauseOwnership,
-      hasOwner:hasInstalledGoalPause,invoke:invokeInstalledGoalPause,installed:'hasInstalledGoalPause',declaration:'installedGoalPauseOwnership'}
+      hasOwner:hasInstalledGoalPause,invoke:invokeInstalledGoalPause,installed:'hasInstalledGoalPause',declaration:'installedGoalPauseOwnership'},
+    {label:'Stop',handler:'stopGoal',action:'goal_stop',stageOwner:stagePackagedGoalStopOwnership,
+      hasOwner:hasInstalledGoalStop,invoke:invokeInstalledGoalStop,installed:'hasInstalledGoalStop',declaration:'installedGoalStopOwnership'}
   ]) {
     const goalMarker = 'src/mcp/installedGoal'+label+'Ownership.js';
     const goalLegacy = 'src/tools/legacyGoal'+label+'.js';
@@ -1090,10 +1092,10 @@ try {
     assert.throws(() => verifyPackedReadSidecar(goalOnly,stockGoal), new RegExp('unselected Goal '+label+' ownership declaration'));
     probe(`import assert from 'node:assert/strict';
       const {${installed}:hasOwner,isInstalledRustBinding} = await import('./src/mcp/installedRustActions.runtime.js');
-      const {${handler}:control,stopGoal} = await import('./src/chatgptGoalMode.js');
+      const {${handler}:control,stopDashboardGoal} = await import('./src/chatgptGoalMode.js');
       assert.equal(hasOwner(), true);
       assert.equal(isInstalledRustBinding('relai_work',{action:'${action}'}),false);
-      assert.equal(typeof stopGoal,'function');
+      assert.equal(typeof stopDashboardGoal,'function');
       await assert.rejects(control({}, {work_id:'w'}, {}),{code:'AUTHORIZATION_DENIED'});
       await assert.rejects(control({}, {work_id:'w'}, {taskId:'w',requestTaskContext:{taskId:'other',session:{}}}),
         {code:'AUTHORIZATION_DENIED'});
