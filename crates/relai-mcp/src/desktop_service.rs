@@ -518,6 +518,7 @@ const OBSERVED_TIDY_PLAN: &str = "RELAI_DEB_TIDY_PLAN_DISPATCH=";
 const OBSERVED_CHECKPOINT: &str = "RELAI_DEB_CHECKPOINT_DISPATCH=";
 const OBSERVED_REPLAY: &str = "RELAI_DEB_REPLAY_DISPATCH=";
 const OBSERVED_VALIDATE_HTTP: &str = "RELAI_DEB_VALIDATE_HTTP_DISPATCH=";
+const OBSERVED_BROWSER_STATUS: &str = "RELAI_DEB_BROWSER_STATUS_DISPATCH=";
 const OBSERVED_COMPUTER_STATUS: &str = "RELAI_DEB_COMPUTER_STATUS_DISPATCH=";
 const OBSERVED_INSPECT_SYMBOL: &str = "RELAI_DEB_INSPECT_SYMBOL_DISPATCH=";
 const OBSERVED_INSPECT_DEFINITION: &str = "RELAI_DEB_INSPECT_DEFINITION_DISPATCH=";
@@ -593,6 +594,7 @@ fn deb_action_observation(frame: &[u8]) -> Option<String> {
         ("relai_changes:checkpoint", "tools/call") => OBSERVED_CHECKPOINT,
         ("relai_changes:replay", "tools/call") => OBSERVED_REPLAY,
         ("relai_validate:http", "tools/call") => OBSERVED_VALIDATE_HTTP,
+        ("relai_browser:status", "tools/call") => OBSERVED_BROWSER_STATUS,
         ("relai_computer:status", "tools/call") => OBSERVED_COMPUTER_STATUS,
         ("relai_inspect:symbol", "tools/call") => OBSERVED_INSPECT_SYMBOL,
         ("relai_inspect:definition", "tools/call") => OBSERVED_INSPECT_DEFINITION,
@@ -1042,6 +1044,7 @@ mod tests {
             ("relai_changes:checkpoint", OBSERVED_CHECKPOINT),
             ("relai_changes:replay", OBSERVED_REPLAY),
             ("relai_validate:http", OBSERVED_VALIDATE_HTTP),
+            ("relai_browser:status", OBSERVED_BROWSER_STATUS),
             ("relai_computer:status", OBSERVED_COMPUTER_STATUS),
             ("relai_inspect:diagnostics", OBSERVED_INSPECT_DIAGNOSTICS),
             ("relai_inspect:symbol", OBSERVED_INSPECT_SYMBOL),

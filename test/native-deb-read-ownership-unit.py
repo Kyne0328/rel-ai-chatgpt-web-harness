@@ -734,8 +734,8 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         with self.assertRaises(SystemExit):
             verify(self.stage)
 
-    def seed_computer_status(self):
-        relative = "src/computer/statusOwner.js"
+    def seed_automation_status(self, resource):
+        relative = f"src/{resource}/statusOwner.js"
         data = (ROOT / relative).read_bytes()
         file = self.stage / relative
         file.parent.mkdir(parents=True, exist_ok=True)
@@ -745,8 +745,20 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.write_runtime()
         return relative, file, data
 
+    def test_browser_status_replaces_only_the_public_registration(self):
+        relative, file, data = self.seed_automation_status("browser")
+        modules = PACKAGE["browser_status_release_modules"]()
+        self.assertEqual(set(modules), {relative})
+        PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt, modules)
+        verify = PACKAGE["verify_released_browser_status_payload"]
+        verify(self.stage)
+        self.assertEqual(file.read_bytes(), b"export { browserStatus } from '../mcp/installedBrowserStatus.js';\n")
+        file.write_bytes(data)
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
+
     def test_computer_status_replaces_only_the_public_registration(self):
-        relative, file, data = self.seed_computer_status()
+        relative, file, data = self.seed_automation_status("computer")
         modules = PACKAGE["computer_status_release_modules"]()
         self.assertEqual(set(modules), {relative})
         PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt, modules)
@@ -944,7 +956,8 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.seed_http_probe()
         self.seed_inspect_readiness()
         self.seed_draft_pr()
-        self.seed_computer_status()
+        self.seed_automation_status("computer")
+        self.seed_automation_status("browser")
         self.seed_snapshot()
         self.seed_process_actions()
         self.seed_search()
@@ -1341,7 +1354,8 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.seed_http_probe()
         self.seed_inspect_readiness()
         self.seed_draft_pr()
-        self.seed_computer_status()
+        self.seed_automation_status("computer")
+        self.seed_automation_status("browser")
         self.seed_snapshot()
         self.seed_process_actions()
         self.seed_search()
@@ -1372,6 +1386,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         PACKAGE["verify_released_checks_payload"](self.stage)
         PACKAGE["verify_released_http_probe_payload"](self.stage)
         PACKAGE["verify_released_draft_pr_payload"](self.stage)
+        PACKAGE["verify_released_browser_status_payload"](self.stage)
         PACKAGE["verify_released_computer_status_payload"](self.stage)
         PACKAGE["verify_released_inspect_readiness_payload"](self.stage)
         PACKAGE["verify_released_diagnostics_payload"](self.stage)
@@ -1432,6 +1447,7 @@ class DebReadDispatch(unittest.TestCase):
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_changes:diff"], [130, 131, 132, 133])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_publish:draft_pr"], [330, 331])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_changes:tidy_plan"], [160, 161])
+        self.assertEqual([key for key, name in self.actions.items() if name == "relai_browser:status"], [340, 341])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_computer:status"], [200, 201])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_inspect:diagnostics"], [180])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_inspect:symbol"], [220])
@@ -1560,6 +1576,8 @@ class DebReadDispatch(unittest.TestCase):
                     label = "GOAL_UPDATE"
                 if actions.get(number) == "relai_validate:http":
                     label = "VALIDATE_HTTP"
+                if actions.get(number) == "relai_browser:status":
+                    label = "BROWSER_STATUS"
                 if actions.get(number) == "relai_computer:status":
                     label = "COMPUTER_STATUS"
                 if actions.get(number) == "relai_inspect:hover":
@@ -1903,6 +1921,7 @@ class DebReadDispatch(unittest.TestCase):
         source = inspect.getsource(SMOKE["prove_selected_deb_read"])
         sites = {
             "relai_work:goal_pause": source.index("prove_selected_deb_goal_pause(call,"),
+            "relai_browser:status": source.index("for number, scope in ((340,"),
             "relai_computer:status": source.index("for number, scope in ((200,"),
             "relai_work:context": source.index("context = call(210,"),
             "relai_inspect:symbol": source.index("for body in inspect_bodies(220,"),
@@ -2308,6 +2327,12 @@ class WithheldObserverTests(unittest.TestCase):
         for key in ("diff", "replayed", "reviewedFiles", "payloadSha256", "replayJson"):
             with self.assertRaises(RuntimeError):
                 refusal(tool({**unavailable, key: "fixture"}), "replay")
+        refusal(tool(unavailable), "browser-status")
+        for key in ("activeSessionCount", "sessions", "sessionId", "tabs", "profile", "handoff", "slot", "ordinal"):
+            with self.assertRaises(RuntimeError):
+                refusal(tool({**unavailable, key: False}), "browser-status")
+        with self.assertRaises(RuntimeError):
+            refusal(tool({**unavailable, "note": "chromium"}), "browser-status")
         refusal(tool(unavailable), "computer-status")
         for key in ("enabled", "available", "platform", "engine", "displays", "approvedApps",
                     "controlling", "lockedBy", "lockSince", "banner"):

@@ -51,6 +51,8 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
       installedSearchOwner:'rust' });
     if (installedReadOwner === 'rust') requireFact(packed.installedComputerStatusOwnership?.selected === true,
       'Computer status must be native in the Linux x64 archive');
+    if (installedReadOwner === 'rust') requireFact(packed.installedBrowserStatusOwnership?.selected === true,
+      'Browser status must be native in the Linux x64 archive');
     if (installedReadOwner === 'rust') requireFact(packed.installedInspectSymbolOwnership?.selected === true,
       'Inspect symbol must be native in the Linux x64 archive');
     if (installedReadOwner === 'rust') requireFact(packed.installedInspectHoverOwnership?.selected === true,
@@ -144,6 +146,7 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
       installedSearchOwnership:packed.installedSearchOwnership,
       installedExecOwnership: packed.installedExecOwnership,
       ...(packed.installedComputerStatusOwnership ? {installedComputerStatusOwnership:packed.installedComputerStatusOwnership} : {}),
+      ...(packed.installedBrowserStatusOwnership ? {installedBrowserStatusOwnership:packed.installedBrowserStatusOwnership} : {}),
       ...(packed.installedInspectSymbolOwnership ? {installedInspectSymbolOwnership:packed.installedInspectSymbolOwnership} : {}),
       ...(packed.installedInspectHoverOwnership ? {installedInspectHoverOwnership:packed.installedInspectHoverOwnership} : {}),
       ...(packed.installedInspectReferencesOwnership ? {installedInspectReferencesOwnership:packed.installedInspectReferencesOwnership} : {}),

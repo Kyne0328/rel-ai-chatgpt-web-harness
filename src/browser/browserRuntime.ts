@@ -1,4 +1,5 @@
 import * as crypto from 'node:crypto';
+import { browserStatus } from './statusOwner.js';
 import { throwIfAborted, withAbort, withAbortResource } from '../abortablePromise.ts';
 import { readConfig } from '../config.js';
 import { browserProfilePrincipalFingerprint } from '../mcp/principal.ts';
@@ -75,7 +76,7 @@ type BrowserRuntimeDependencies = Readonly<{
 }>;
 
 interface BrowserRuntime {
-  status(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext): Promise<Record<string, unknown>>;
+  status(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, config?: unknown): Promise<Record<string, unknown>>;
   start(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, options?: BrowserOperationOptions): Promise<Record<string, unknown>>;
   listTabs(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext): Promise<Record<string, unknown>>;
   openTab(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, options?: BrowserOperationOptions): Promise<Record<string, unknown>>;
@@ -109,30 +110,27 @@ function createBrowserRuntime(dependencies: BrowserRuntimeDependencies = {}): Br
   async function status(
     workspace: AutomationWorkspace,
     args: BrowserArgs = {},
-    context: BrowserContext = {}
+    context: BrowserContext = {},
+    config?: unknown
   ): Promise<Record<string, unknown>> {
-    if (args.sessionId) {
-      const record = requireSession(workspace, args, context, true);
-      return sessionResult(record, 'status', { tabs: await tabSummaries(record) });
-    }
-    const owned = [...sessions.values()].filter(record => attributionMatches(record.attribution, workspace, context));
-    return {
-      ok: true,
-      workspace: workspace.alias,
-      action: 'status',
-      activeSessionCount: owned.length,
-      sessions: owned.map(record => ({
-        sessionId: record.sessionId,
-        tabCount: record.tabs.size,
-        activeTabId: record.activeTabId,
-        browserProduct: record.browserProduct,
-        profile: record.profileMode,
-        browserEngine: 'chromium',
-        inUse: Boolean(record.attribution.taskId),
-        handoff: record.handoff,
-        createdAt: record.createdAt
-      }))
-    };
+    // The service owns live tabs and attribution. This observation has no
+    // ability to start a session, change active tabs or acquire user control.
+    const metadata = (record: BrowserSessionRecord) => ({
+      id: record.sessionId, active: record.activeTabId, mode: record.profileMode, handoff: record.handoff
+    });
+    return browserStatus(workspace, config, args, context, {
+      inventory: () => [...sessions.values()]
+        .filter(record => attributionMatches(record.attribution, workspace, context))
+        .map(record => ({
+          ...metadata(record), tabs: record.tabs.size, product: record.browserProduct,
+          task: Boolean(record.attribution.taskId), created: record.createdAt
+        })),
+      detail: async () => {
+        const record = requireSession(workspace, args, context, true);
+        const tabs = await tabSummaries(record);
+        return { ...metadata(record), tabs };
+      }
+    });
   }
 
   async function start(

@@ -267,7 +267,7 @@ def withheld_deb_owner(node_pid, owner):
 
 
 def require_withheld_reply(reply, kind):
-    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "tidy-plan", "process-list", "process-read", "process-write", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "context", "inspect-symbol", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "work-stop", "work-cancel"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "tidy-plan", "process-list", "process-read", "process-write", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "browser-status", "context", "inspect-symbol", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "work-stop", "work-cancel"), "Unknown withheld proof shape.")
     if kind == "resource":
         require("result" not in reply and reply.get("error", {}).get("message") == NATIVE_UNAVAILABLE,
                 "Withheld artifact redemption did not fail at the canonical owner.")
@@ -285,6 +285,11 @@ def require_withheld_reply(reply, kind):
         require(not any(key in value for key in ("stdout", "stderr", "metadataRevision", "stdoutBytes", "stderrBytes"))
                 and "managed-log-tail" not in json.dumps(reply),
                 "Withheld Process Read returned manager data.")
+    if kind == "browser-status":
+        require(not any(key in value for key in ("activeSessionCount", "sessions", "sessionId", "activeTabId",
+                                                  "tabs", "handoff", "profile", "browserEngine", "slot", "ordinal"))
+                and "chromium" not in json.dumps(reply),
+                "Withheld Browser status returned a session inventory.")
     if kind == "computer-status":
         require(not any(key in value for key in ("enabled", "available", "platform", "engine", "displays",
                                                   "approvedApps", "controlling", "lockedBy", "lockSince", "banner"))
@@ -518,6 +523,7 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_GOAL_UPDATE_DISPATCH=": ("relai_work:goal_update", 3),
     b"RELAI_DEB_TIDY_PLAN_DISPATCH=": ("relai_changes:tidy_plan", 2),
     b"RELAI_DEB_PLAN_DISPATCH=": ("relai_work:plan", 2),
+    b"RELAI_DEB_BROWSER_STATUS_DISPATCH=": ("relai_browser:status", 2),
     b"RELAI_DEB_COMPUTER_STATUS_DISPATCH=": ("relai_computer:status", 2),
     b"RELAI_DEB_INSPECT_DIAGNOSTICS_DISPATCH=": ("relai_inspect:diagnostics", 1),
     b"RELAI_DEB_CONTEXT_DISPATCH=": ("relai_work:context", 1),
@@ -609,6 +615,8 @@ ADDITIONAL_ACTION_PROBES = {
     303: "relai_work:goal_update",
     310: "relai_inspect:implementation",
     312: "relai_work:result",
+    340: "relai_browser:status",
+    341: "relai_browser:status",
 }
 READ_TRACE = re.compile(
     rb"([1-9][0-9]{0,9}) (tools/call|resources/read) "
@@ -670,6 +678,7 @@ def verify_read_dispatches(observations, frames, *, withheld):
                 or (110 <= number < 120 and binding == "relai_work:goal_status")
                 or (number in (120, 121) and binding == "relai_validate:checks")
                 or (number in (150, 151) and binding == "relai_validate:http")
+                or (number in (340, 341) and binding == "relai_browser:status")
                 or (number in (200, 201) and binding == "relai_computer:status")
                 or (number == 180 and binding == "relai_inspect:diagnostics")
                 or (number in (190, 191) and binding == "relai_work:goal_pause")
@@ -2065,6 +2074,8 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
     call(318, "tools/call", denied_implementation, admitted=False)
     # The withheld request must not reuse any previously completed signature.
     denied_inspect = tool("relai_inspect", {**inspect_args, "refresh": True})
+    denied_browser = tool("relai_browser", {"action": "status", "work_id": work})
+    call(348, "tools/call", denied_browser, admitted=False)
     denied_computer = tool("relai_computer", {"action": "status", "work_id": work})
     call(208, "tools/call", denied_computer, admitted=False)
     call(188, "tools/call", denied_inspect, admitted=False)
@@ -2120,6 +2131,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
             call(99, "tools/call", tool("relai_validate", diagnostic_args), refusal="diagnostics")
             call(129, "tools/call", tool("relai_validate", checks_args), refusal="checks")
             call(159, "tools/call", tool("relai_validate", probe_args), refusal="http")
+            call(349, "tools/call", denied_browser, refusal="browser-status")
             call(209, "tools/call", denied_computer, refusal="computer-status")
             call(189, "tools/call", denied_inspect, refusal="inspect")
             call(219, "tools/call", denied_context, refusal="context")
@@ -2493,6 +2505,20 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
     prove_selected_deb_cancel(call, tool, state)
     if WITHHELD_OBSERVER_ORIGIN is not None:
         print("RELAI_INSTALLED_DEB_WORK_CANCEL_OWNER_LOSS=same-app authenticated denied unchanged-plan", flush=True)
+
+    # The service is fresh and no browser is started by this metadata check.
+    for number, scope in ((340, {"workspace": PROJECT_ALIAS}), (341, {"work_id": fresh})):
+        result = call(number, "tools/call", {"name": "relai_browser", "arguments": {
+            "action": "status", **scope,
+        }}, canonical=True)
+        body = result.get("structuredContent", {})
+        require(body.get("ok") is True and body.get("action") == "status" and body.get("workspace") == PROJECT_ALIAS
+                and type(body.get("activeSessionCount")) is int and body["activeSessionCount"] == 0
+                and body.get("sessions", []) == []
+                and not any(k in body for k in ("sessionId", "tabs", "handoff", "profile", "slot", "ordinal")),
+                "Browser status did not return the empty attributed session inventory.")
+    if WITHHELD_OBSERVER_ORIGIN is not None:
+        print("RELAI_INSTALLED_DEB_BROWSER_STATUS_OWNER_LOSS=same-app authenticated denied restored", flush=True)
     return observations
 
 

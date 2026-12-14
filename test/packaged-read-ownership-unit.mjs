@@ -18,7 +18,7 @@ const { hasInstalledGoalUpdate, invokeInstalledGoalUpdate, hasInstalledGoalResum
   invokeInstalledRustAction, invokeInstalledWorkHistory, invokeInstalledWorkResult, invokeInstalledWorkStatus, invokeInstalledWorkPlan, invokeInstalledWorkContext, invokeInstalledWorkStop, invokeInstalledWorkCancel } = await import('../src/mcp/installedRustActions.ts');
 const { create: createTar } = await import('tar');
 const { compilePackagedRuntimeTypeScript } = await import('../scripts/packaged-runtime-ts.mjs');
-const { stagePackagedDraftPrOwnership, stagePackagedComputerStatusOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectReferencesOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectImplementationOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
+const { stagePackagedDraftPrOwnership, stagePackagedBrowserStatusOwnership, stagePackagedComputerStatusOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectReferencesOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectImplementationOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
   stagePackagedGoalUpdateOwnership, stagePackagedGoalResumeOwnership, stagePackagedGoalStopOwnership, stagePackagedGoalPauseOwnership, stagePackagedGoalStatusOwnership, stagePackagedHistoryOwnership, stagePackagedResultOwnership, stagePackagedWorkStatusOwnership, stagePackagedWorkPlanOwnership, stagePackagedWorkContextOwnership, stagePackagedWorkStopOwnership, stagePackagedWorkCancelOwnership, stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -680,6 +680,85 @@ async function checkInstalledDrains() {
     if (['done','disabled','failed'].includes(phase)) {
       assert.deepEqual(result,{...status,approvedApps:['app a','app b','label\ud800']});
     } else assert(result instanceof Error,'bad scope, cancelled, or lost owner cannot return metadata');
+  }
+
+  // Browser metadata is an ordinal-only private exchange. Inert slots below
+  // contain private display text so the wire assertions detect any disclosure.
+  const {browserStatus} = await import(staged('browser/statusOwner.js'));
+  for (const phase of ['inventory','detail','wrong-scope','early','cross-binding','extra','ordinal',
+    'duplicate','lost','cancel','stale','bad-slot','failure']) {
+    const owner = once(calls,'owner'), caller = new AbortController();
+    const latch = Promise.withResolvers(), release = Promise.withResolvers();
+    const detail = phase !== 'inventory';
+    const session = {id:'private-session',active:'private-tab',mode:'ephemeral',handoff:{active:true,reason:'private'}};
+    const args = {action:'status',...(detail ? {sessionId:session.id} : {})};
+    const tabs = [{tabId:'other',active:false,title:'private\ud800'},{tabId:session.active,active:true,title:'hidden'}];
+    const denied = Object.assign(new Error('inert session attribution error'),{code:'BROWSER_SESSION_TASK_MISMATCH'});
+    let observed = 0, closed = false;
+    const pending = browserStatus(project,config,args,{...context,signal:caller.signal},{
+      inventory() {
+        observed++;
+        assert(!detail);
+        return [{...session,tabs:2,task:true,product:'inert',created:'private-time'}];
+      },
+      async detail() {
+        observed++;
+        assert(detail);
+        if (phase === 'failure') throw denied;
+        if (phase === 'cancel') { latch.resolve(); await release.promise; }
+        return {...session,tabs};
+      }
+    }).catch(error => error).finally(() => { closed=true; });
+    const [{child}] = await owner;
+    const {version,requestId,request} = JSON.parse(child.stdin.read().toString());
+    assert.deepEqual(request,{method:'tools/call',tool:'relai_browser',arguments:{
+      action:'status',workspace:project.alias,work_id:null,clearRevision:null,detail}});
+    const emit = fields => child.stdout.write(JSON.stringify({version,requestId,...fields})+'\n');
+    const next = async () => {
+      if (!child.stdin.readableLength) await once(child.stdin,'readable');
+      return JSON.parse(child.stdin.read().toString());
+    };
+    emit({ready:{workspaceAlias:phase==='wrong-scope' ? 'other' : project.alias,workPhase:'host',workId:null,clearRevision:null}});
+    if (phase !== 'wrong-scope') {
+      assert.equal((await next()).runAdmitted,true);
+      assert.equal(observed,0);
+      if (phase !== 'early') emit({running:true});
+      if (phase === 'cross-binding') emit({computerStatusRequest:{ordinal:0}});
+      else emit({browserStatusRequest:phase === 'extra' ? {ordinal:0,sessionId:session.id} : {ordinal:phase==='ordinal' ? 1 : 0}});
+    }
+    const touched = !['wrong-scope','early','cross-binding','extra','ordinal'].includes(phase);
+    const terminal = ['inventory','detail','failure','stale','bad-slot'].includes(phase);
+    const base = {workspace:project.alias,action:'status',ok:true};
+    if (phase === 'cancel') {
+      await latch.promise;
+      caller.abort();
+    } else if (touched) {
+      const expected = phase === 'failure' ? {ordinal:0,kind:'failed'} : detail
+        ? {ordinal:0,kind:'detail',count:2,active:1} : {ordinal:0,kind:'inventory',rows:[{tabs:2,task:true}]};
+      assert.deepEqual(await next(),{version,requestId,browserStatus:expected});
+      if (phase === 'duplicate') emit({browserStatusRequest:{ordinal:0}});
+      if (phase === 'stale') args.sessionId = 'changed';
+      if (terminal) emit({ok:true,value:phase==='failure' ? {...base,ok:false,observationFailed:true} : detail
+        ? {...base,tabs:[{slot:phase==='bad-slot' ? 1 : 0,active:false},{slot:1,active:true}]}
+        : {...base,activeSessionCount:1,sessions:[{slot:0,tabCount:2,browserEngine:'chromium',inUse:true}]}});
+    }
+    await new Promise(resolve => setImmediate(resolve));
+    child.emit('close',terminal ? 0 : 1);
+    if (phase === 'cancel') {
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(closed,false,'a cancelled Browser status must drain its pending observation');
+      release.resolve();
+    }
+    const result=await pending;
+    assert.equal(observed,Number(touched));
+    if (phase === 'detail') assert.deepEqual(result,{...base,sessionId:session.id,activeTabId:session.active,
+      profile:session.mode,handoff:session.handoff,tabs});
+    else if (phase === 'inventory') assert.deepEqual(result,{...base,activeSessionCount:1,sessions:[
+      {sessionId:session.id,activeTabId:session.active,profile:session.mode,handoff:session.handoff,tabCount:2,
+        browserProduct:'inert',browserEngine:'chromium',inUse:true,createdAt:'private-time'}
+    ]});
+    else if (phase === 'failure') assert.equal(result,denied);
+    else assert(result instanceof Error,'an unverified Browser owner or stale observation cannot publish metadata');
   }
 
   // A public readiness observation may reach only its fixed indexed-query
@@ -2022,13 +2101,35 @@ try {
   assert.throws(() => verifyPackedReadSidecar(archive('computer-status-restored'),withComputer),/Computer status|oversized/);
   fs.writeFileSync(path.join(stage,computerFile),registeredComputer);
 
+  const browserFile = 'src/browser/statusOwner.js';
+  const oldBrowser = fs.readFileSync(path.join(stage,browserFile));
+  assert.throws(() => stagePackagedBrowserStatusOwnership({stagingRoot:stage,
+    nativeAction:{...receipts.nativeAction,sha256:'0'.repeat(64)}}),/canonical/);
+  assert.deepEqual(fs.readFileSync(path.join(stage,browserFile)),oldBrowser);
+  const installedBrowserStatusOwnership = stagePackagedBrowserStatusOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
+  const withBrowser = {...withComputer,installedBrowserStatusOwnership};
+  const registeredBrowser = fs.readFileSync(path.join(stage,browserFile));
+  assert.equal(registeredBrowser.toString(),"export { browserStatus } from '../mcp/installedBrowserStatus.js';\n");
+  archivedFiles.push(browserFile);
+  verifyPackedReadSidecar(archive('browser-status'),withBrowser);
+  fs.writeFileSync(path.join(stage,browserFile),oldBrowser);
+  assert.throws(() => verifyPackedReadSidecar(archive('browser-status-restored'),withBrowser),/Browser status|oversized/);
+  fs.writeFileSync(path.join(stage,browserFile),registeredBrowser);
+  probe("import assert from 'node:assert/strict';"+
+    "const reg = await import('./src/browser/statusOwner.js');"+
+    "const owner = await import('./src/mcp/installedBrowserStatus.js');"+
+    "assert.equal(reg.browserStatus,owner.browserStatus);"+
+    "assert.deepEqual(Object.keys(reg),['browserStatus']);"+
+    "await assert.rejects(reg.browserStatus({alias:'app'}, {}, {action:'status'}, {},{}), "+
+    "{code:'NATIVE_BROWSER_STATUS_UNAVAILABLE',retryable:false});");
+
   const symbolFile = 'src/repository/intelligence/publicSymbol.js';
   const oldSymbol = fs.readFileSync(path.join(stage,symbolFile));
   assert.throws(() => stagePackagedInspectSymbolOwnership({stagingRoot:stage,
     nativeAction:{...receipts.nativeAction,sha256:'0'.repeat(64)}}),/canonical/);
   assert.deepEqual(fs.readFileSync(path.join(stage,symbolFile)),oldSymbol);
   const installedInspectSymbolOwnership = stagePackagedInspectSymbolOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
-  const withSymbol = {...withComputer,installedInspectSymbolOwnership};
+  const withSymbol = {...withBrowser,installedInspectSymbolOwnership};
   const registeredSymbol = fs.readFileSync(path.join(stage,symbolFile));
   assert.equal(registeredSymbol.toString(),"export { inspectSymbol } from '../../mcp/installedInspectSymbol.js';\n");
   archivedFiles.push(symbolFile);

@@ -76,6 +76,34 @@ async function witnessed(peer,transport,invoke,params,receipt,alias = workspace)
   return row.result;
 }
 
+// Read only the attributed, initially empty session inventory. No browser,
+// driver, external page or reusable user profile is opened by this proof.
+export async function installedBrowserStatus({workspace:alias,work_id,transport,peer,invoke}) {
+  const {stage2Frames,stage2Correlations:correlations} = peer;
+  const frames = stage2Frames.length, before = peer.launches.length;
+  const scope = work_id ? {work_id} : {workspace:alias};
+  const reply = await invoke({name:'relai_browser',arguments:{action:'status',...scope}});
+  assert.equal(reply?.isError,false,'Installed Browser metadata failed');
+  const body = reply.structuredContent;
+  const dispatches = await waitForInstalledStage2Dispatch(stage2Frames,frames,{
+    transport,label:'public Browser status',routedBinding:'relai_browser:status',correlations
+  });
+  assert.deepEqual(peer.launches.slice(before),['canonical']);
+  assert.deepEqual([body.ok,body.action,body.workspace,body.activeSessionCount],[true,'status',alias,0]);
+  if (transport === 'stdio' || Object.hasOwn(body,'sessions')) assert.deepEqual(body.sessions,[]);
+  for (const key of ['sessionId','tabs','handoff','profile','slot','ordinal']) assert(!Object.hasOwn(body,key));
+  return {dispatches,workAfterRestart:Boolean(work_id),emptyInventory:true,verifyLoss:async () => {
+    const prior = [peer.launches.length,stage2Frames.length];
+    const denied = await invoke({name:'relai_browser',arguments:{workspace:'process-other',action:'status'}});
+    assert.equal(denied?.isError,true);
+    assert.equal(denied.structuredContent?.errorCode,'NATIVE_ACTION_UNAVAILABLE');
+    for (const key of ['activeSessionCount','sessions','sessionId','tabs','handoff','profile','slot','ordinal'])
+      assert(!Object.hasOwn(denied.structuredContent,key));
+    assert(!JSON.stringify(denied).includes('chromium'));
+    assert.deepEqual([peer.launches.length,stage2Frames.length],prior);
+  }};
+}
+
 // Only the normal disabled metadata action, on disposable profiles. Do not
 // copy environment diagnostics, approval names or lock values to the receipt.
 export async function installedComputerStatus({workspace:alias,work_id,transport,peer,invoke}) {

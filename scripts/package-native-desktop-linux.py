@@ -642,6 +642,17 @@ def verify_released_draft_pr_payload(resources):
                 "The installed local PR draft owner must be the canonical action.")
 
 
+def browser_status_release_modules():
+    return {"src/browser/statusOwner.js": b"export { browserStatus } from '../mcp/installedBrowserStatus.js';\n"}
+
+
+def verify_released_browser_status_payload(resources):
+    for relative, data in browser_status_release_modules().items():
+        target = resources / relative
+        require(target.is_file() and not target.is_symlink() and target.read_bytes() == data,
+                "The installed Browser status owner must be the canonical action.")
+
+
 def computer_status_release_modules():
     return {
         "src/computer/statusOwner.js": (
@@ -834,6 +845,7 @@ def stage_service_resources(directory, resource_root, *, package_role,
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
                                      {DIAGNOSTICS_MODULE: DEB_DIAGNOSTICS, CHECKS_MODULE: DEB_CHECKS,
                                       **http_probe_release_modules(), **inspect_readiness_release_modules(),
+                                      **browser_status_release_modules(),
                                       **computer_status_release_modules(), **draft_pr_release_modules()})
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
                                      result_release_modules())
@@ -1108,6 +1120,7 @@ def _build_package(args, version, sources, *, epoch, contract):
             verify_released_checks_payload(extracted / contract["resource_root"])
             verify_released_http_probe_payload(extracted / contract["resource_root"])
             verify_released_draft_pr_payload(extracted / contract["resource_root"])
+            verify_released_browser_status_payload(extracted / contract["resource_root"])
             verify_released_computer_status_payload(extracted / contract["resource_root"])
             verify_released_inspect_readiness_payload(extracted / contract["resource_root"])
             verify_released_diagnostics_payload(extracted / contract["resource_root"])

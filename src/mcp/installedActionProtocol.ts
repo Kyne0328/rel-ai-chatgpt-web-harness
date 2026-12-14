@@ -8,7 +8,7 @@ import { principalFingerprint, principalKind } from './principal.ts';
 import { PRINCIPAL_KIND } from './contracts.ts';
 
 type InstalledTransport = 'dashboard-work-cancel' | 'dashboard-work-stop' | 'stdio' | 'authenticated-http' | 'developer-loopback-http';
-type InstalledTool = 'relai_read' | 'relai_snapshot' | 'relai_search' | 'relai_changes' | 'relai_exec' | 'relai_process' | 'relai_work' | 'relai_validate' | 'relai_inspect' | 'relai_computer' | 'relai_publish';
+type InstalledTool = 'relai_read' | 'relai_snapshot' | 'relai_search' | 'relai_changes' | 'relai_exec' | 'relai_process' | 'relai_work' | 'relai_validate' | 'relai_inspect' | 'relai_computer' | 'relai_browser' | 'relai_publish';
 type InstalledRequest = Readonly<
   { method: 'tools/call'; tool: InstalledTool; arguments: Record<string, unknown> }
   | { method: 'resources/read'; uri: string }

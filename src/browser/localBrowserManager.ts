@@ -16,14 +16,14 @@ type LocalBrowserContext = AutomationContext & Readonly<Record<string, unknown> 
 
 async function runLocalBrowserAction(
   workspace: LocalBrowserWorkspace,
-  _config: unknown,
+  config: unknown,
   args: LocalBrowserArgs = {},
   context: LocalBrowserContext = {}
 ): Promise<Record<string, unknown>> {
   const action = String(args.action || '').trim();
   const options = context.signal ? { signal: context.signal } : {};
   switch (action) {
-    case 'status': return browserRuntime.status(workspace, args, context);
+    case 'status': return browserRuntime.status(workspace, args, context, config);
     case 'start': return browserRuntime.start(workspace, args, context, options);
     case 'tabs': return browserRuntime.listTabs(workspace, args, context);
     case 'open_tab': return browserRuntime.openTab(workspace, args, context, options);
