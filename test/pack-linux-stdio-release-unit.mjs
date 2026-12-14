@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
+import { mock } from 'node:test';
+import { installedStdioRpc } from './helpers/http-mcp.mjs';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -7,6 +11,55 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { packLinuxStdioRelease } from '../scripts/pack-linux-stdio-release.mjs';
 import { verifyPackedReadSidecar } from '../scripts/packaged-read-sidecar.mjs';
+
+// No real waiting, profile, or child. A healthy sequence longer than 40 s
+// must survive, but an unrelated frame must never prolong a stuck request.
+mock.timers.enable({apis:['Date','setTimeout']});
+try {
+  const fixture = () => {
+    const server = Object.assign(new EventEmitter(), {
+      stdout:new PassThrough(), stdin:new PassThrough(), kill(signal) { this.signalCode = signal; }
+    });
+    const call = installedStdioRpc(server,{watchdog:true});
+    const reply = id => server.stdout.write(JSON.stringify({jsonrpc:'2.0',id,result:{ok:true}}) + '\n');
+    return {server,call,reply};
+  };
+  const {server,call,reply} = fixture();
+  for (const id of [963,964]) {
+    const pending = call(id,'tools/call');
+    await assert.rejects(call(id,'tools/call'),/duplicate pending/);
+    mock.timers.tick(21_000);
+    reply(id);
+    assert.equal((await pending).id,id);
+    assert.equal(server.signalCode,undefined);
+  }
+  const stalled = call(965,'tools/call');
+  mock.timers.tick(39_999);
+  reply(964);
+  assert.equal(server.signalCode,undefined);
+  mock.timers.tick(1);
+  await assert.rejects(stalled,/watchdog fired: .*idleMs=40000 .*watchdog=idle/);
+  assert.equal(server.signalCode,'SIGKILL');
+  await assert.rejects(call(966,'tools/call'),/closed before request: .*watchdog=idle/);
+  const healthy = fixture();
+  for (let id = 1; id <= 3; id++) {
+    const request = healthy.call(id,'tools/call');
+    mock.timers.tick(29_000);
+    healthy.reply(id);
+    await request;
+  }
+  const over = healthy.call(4,'tools/call');
+  mock.timers.tick(3000);
+  await assert.rejects(over,/watchdog fired: .*watchdog=total/);
+  const closed = fixture();
+  const waiting = closed.call(1,'tools/call');
+  closed.server.stdout.emit('end');
+  closed.server.emit('close');
+  await assert.rejects(waiting,/closed before reply: .*watchdog=no/);
+  await assert.rejects(closed.call(2,'tools/call'),/closed before request: .*watchdog=no/);
+  mock.timers.tick(90_000);
+  assert.equal(closed.server.signalCode,undefined);
+} finally { mock.timers.reset(); }
 
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-linux-stdio-release-unit-'));
 const rootDir = path.join(temp, 'source');

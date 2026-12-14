@@ -1,3 +1,5 @@
+import assert from 'node:assert/strict';
+import { createInterface } from 'node:readline';
 import {
   CLIENT_CAPABILITIES_META_KEY,
   CLIENT_INFO_META_KEY,
@@ -44,6 +46,60 @@ export function mcpBody(id, method, params = {}, options = {}) {
       }
     }
   });
+}
+
+// One reader for Exec and its concurrent Work.cancel: replies may arrive in
+// either order. A completed request from this same child, not stderr, another
+// launcher, or an unsolicited notification, demonstrates forward progress.
+export function installedStdioRpc(server, {watchdog = false} = {}) {
+  const pending = new Map();
+  const lines = createInterface({input:server.stdout});
+  const started = Date.now();
+  let last = started, expired = '', timer;
+  const detail = () => 'elapsedMs=' + (Date.now()-started) + ' idleMs=' + (Date.now()-last)
+    + ' exit=' + (server.exitCode ?? '-') + ' signal=' + (server.signalCode ?? '-')
+    + ' watchdog=' + (expired || 'no');
+  const rejectPending = error => {
+    for (const {reject} of pending.values()) reject(error);
+    pending.clear();
+  };
+  function expire(reason) {
+    if (expired) return;
+    expired = reason;
+    rejectPending(Error('installed stdio watchdog fired: ' + detail()));
+    server.kill('SIGKILL');
+  }
+  // Keep the outer 90 s bound even when this CLI is run without its parent.
+  const total = watchdog ? setTimeout(() => expire('total'),90_000) : undefined;
+  function progress() {
+    if (!watchdog || expired) return;
+    clearTimeout(timer);
+    last = Date.now();
+    timer = setTimeout(() => expire('idle'),40_000);
+  }
+  progress();
+  server.once('close', () => { clearTimeout(timer); clearTimeout(total); });
+  lines.on('line',value => {
+    if (!value.trim()) return;
+    try {
+      assert(value.length <= 2*1024*1024,'oversized installed STDIO frame');
+      const message = JSON.parse(value), waiter = pending.get(message.id);
+      if (!waiter) return;
+      assert(message.jsonrpc === '2.0' && Object.hasOwn(message,'result') !== Object.hasOwn(message,'error'),
+        'invalid installed stdio reply');
+      pending.delete(message.id);
+      progress();
+      waiter.resolve(message);
+    } catch (error) { rejectPending(error); }
+  });
+  lines.once('close',() => rejectPending(Error('installed stdio closed before reply: ' + detail())));
+  return async function rpc(id, method, params = {}) {
+    assert(!pending.has(id),'duplicate pending installed stdio request');
+    assert(!expired && !lines.closed, 'installed stdio closed before request: ' + detail());
+    const result = new Promise((resolve,reject) => pending.set(id,{resolve,reject}));
+    server.stdin.write(mcpBody(id, method, params) + '\n');
+    return result;
+  };
 }
 
 export async function readMcpResponse(response) {

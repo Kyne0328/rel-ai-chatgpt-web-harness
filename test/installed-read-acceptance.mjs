@@ -12,7 +12,7 @@ import readline from 'node:readline';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { mcpBody } from './helpers/http-mcp.mjs';
+import { installedStdioRpc } from './helpers/http-mcp.mjs';
 import { installedReadSelection } from './helpers/installed-read-selection.mjs';
 import { installedExactReplace } from './helpers/installed-exact-replace.mjs';
 import { assertChecksOwnerUnavailable, installedChecks, installedBrowserStatus, installedComputerStatus, installedInspectActions, observeInstalledTypeScript, observeInstalledRelatedGit } from './helpers/installed-checks.mjs';
@@ -248,7 +248,7 @@ if (stage2Artifact) {
 }
 
 const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-installed-read-'));
-let child, timer, closed;
+let child, closed;
 try {
   const home = path.join(fixture, 'home'), project = path.join(fixture, 'project');
   const config = path.join(fixture, 'config.json'), state = path.join(fixture, 'state');
@@ -283,7 +283,6 @@ try {
     REL_AI_MCP_DISABLE_UPDATE_CHECK:'1', REL_AI_REDUCED_BACKGROUND_WORK:'1', NODE_DEBUG:'child_process',
   } };
   child = spawn(entry, [], options);
-  timer = setTimeout(() => child.kill('SIGKILL'), 40000);
   closed = new Promise(resolve => {
     child.once('error', error => resolve(error.code));
     child.once('close', status => resolve(status));
@@ -313,34 +312,7 @@ try {
     witnessedOwners.push(owner);
     observations.push(owner !== 'unverified');
   });
-  function clientRpc(server) {
-    // Work.cancel and the outstanding Exec can reply in either order. A
-    // separate reader per RPC would silently consume the other response.
-    const pending = new Map();
-    const lines = readline.createInterface({input:server.stdout});
-    const rejectPending = error => {
-      for (const {reject} of pending.values()) reject(error);
-      pending.clear();
-    };
-    lines.on('line',value => {
-      if (!value.trim()) return;
-      try {
-        assert(value.length <= 2*1024*1024,'oversized installed STDIO frame');
-        const message = JSON.parse(value), waiter = pending.get(message.id);
-        if (!waiter) return;
-        pending.delete(message.id);
-        waiter.resolve(message);
-      } catch (error) { rejectPending(error); }
-    });
-    lines.once('close',() => rejectPending(Error('installed stdio closed before reply')));
-    return async function rpc(id, method, params = {}) {
-      assert(!pending.has(id) && !lines.closed,'duplicate request or closed stdio');
-      const result = new Promise((resolve,reject) => pending.set(id,{resolve,reject}));
-      server.stdin.write(mcpBody(id, method, params) + '\n');
-      return result;
-    };
-  }
-  const rpc = clientRpc(child);
+  const rpc = installedStdioRpc(child,{watchdog:true});
   const stage2Correlations = new Set();
   const assertPerRequestStage2Dispatch = (start, label, method = 'tools/call') => stage2Artifact
     ? waitForInstalledStage2Dispatch(stage2DispatchEvidence, start, {
@@ -448,7 +420,7 @@ try {
     });
     peer.stdin.on('error', () => {});
     try {
-      await run(clientRpc(peer));
+      await run(installedStdioRpc(peer));
       peer.stdin.end();
       assert.equal(await exited, 0);
       assert.deepEqual(spawns, (stage2Artifact && nativeReadDenial) || (historyArtifact && nativeHistoryDenial)
@@ -794,7 +766,6 @@ try {
     paths:cases.map(row => row.file), sameDefaultStdioProcess:true, liveRustDispatches:observations.length,
     implicitWholeDefaultChecked:!noNative, retainedOutput, readSelection, reviewReplay:replay, httpHealthProbe, processList, processRead, workSummary, composeRead, workHistory, gitReview, diagnosticsAggregation, checks, ...(diagnosticPeer ? {inspectReadiness,inspectSymbol,inspectTrace,inspectHover,inspectReferences,inspectDefinition,inspectImplementation,inspectImpact,inspectRelated,computerStatus,browserStatus} : {}), exactReplace, legacyVerifierCallsChecked:Boolean(coverage) }));
 } finally {
-  clearTimeout(timer);
   if (child && child.exitCode === null && child.signalCode === null) {
     child.kill('SIGKILL');
     await closed;
