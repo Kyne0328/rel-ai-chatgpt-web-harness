@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """No build/install/service: explicit DEB declaration and staged receipt tests."""
+import ast
 import base64
 import copy
 import errno
@@ -1871,6 +1872,20 @@ class DebReadDispatch(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 SMOKE["require_withheld_reply"]({"result": {**fail, "structuredContent": {
                     **fail["structuredContent"], name: {}}}}, "goal-resume")
+
+    def test_goal_update_owner_loss_reuses_the_unauthenticated_request_after_plan(self):
+        # Between the two denials is a successful Work Plan. Its public
+        # structuredContent must never overwrite the tools/call envelope.
+        body = ast.parse(inspect.getsource(SMOKE["prove_selected_deb_read"]))
+        requests = {node.args[0].value: node.args[2].id for node in ast.walk(body)
+                    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "call"
+                    and len(node.args) >= 3 and isinstance(node.args[0], ast.Constant)
+                    and node.args[0].value in (308, 309) and isinstance(node.args[2], ast.Name)}
+        self.assertEqual(set(requests), {308, 309})
+        self.assertEqual(requests[308], requests[309])
+        stores = [node for node in ast.walk(body) if isinstance(node, ast.Name)
+                  and isinstance(node.ctx, ast.Store) and node.id == requests[309]]
+        self.assertEqual(len(stores), 1, "Goal Update request reassigned before the owner-loss probe")
 
     def test_installed_goal_update_requires_activation_and_two_mutations_and_bodyless_refusal(self):
         self.assertEqual([k for k, v in self.actions.items() if v == "relai_work:goal_update"], [300, 301, 303])

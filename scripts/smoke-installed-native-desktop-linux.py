@@ -2040,9 +2040,10 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
     call(118, "tools/call", projectless_goal[0], admitted=False)
     resume = {"name": "relai_work", "arguments": {**projectless_goal[0]["arguments"], "action": "goal_resume"}}
     call(288, "tools/call", resume, admitted=False)
-    update = {"name": "relai_work", "arguments": {"work_id": projectless_goal[0]["arguments"]["work_id"],
-                                                 "action": "goal_update", "objective": "Forbidden change"}}
-    call(308, "tools/call", update, admitted=False)
+    denied_goal_update = {"name": "relai_work", "arguments": {
+        "work_id": projectless_goal[0]["arguments"]["work_id"], "action": "goal_update", "objective": "Forbidden change",
+    }}
+    call(308, "tools/call", denied_goal_update, admitted=False)
     # The shared initial generation must contain the inert definition as
     # well as the recipe-free Makefile. Never rely on a delayed watch event.
     inspect_args = {"action": "diagnostics", "maxFiles": 100}
@@ -2132,7 +2133,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
             call(109, "tools/call", result_args, refusal="result")
             call(119, "tools/call", projectless_goal[0], refusal="goal-status")
             call(289, "tools/call", resume, refusal="goal-resume")
-            call(309, "tools/call", update, refusal="goal-update")
+            call(309, "tools/call", denied_goal_update, refusal="goal-update")
             require(digest(search_file) == search_sha, "Withheld canonical owner changed the Search fixture.")
             prove_local_service_access(token)
             call(179, "tools/call", denied_plan, refusal="plan")
