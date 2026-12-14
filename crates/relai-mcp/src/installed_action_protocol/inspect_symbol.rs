@@ -113,6 +113,22 @@ pub(super) fn valid_symbol(symbol: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"_$.:#-".contains(&c))
 }
 
+pub(super) fn identifier(raw: &str) -> Result<(&str, &str), &'static str> {
+    let symbol = trim(raw);
+    if !valid_symbol(symbol) {
+        return Err(if symbol.is_empty() {
+            "empty"
+        } else {
+            "identifier"
+        });
+    }
+    let simple = symbol
+        .rsplit(['.', ':', '#', '-'])
+        .find(|s| !s.is_empty())
+        .ok_or("identifier")?;
+    Ok((symbol, simple))
+}
+
 pub(super) fn run(
     input: &mut impl BufRead,
     output: &mut impl Write,
@@ -150,15 +166,10 @@ pub(super) fn query(
         return Err(DENIED);
     }
     let raw = String::from_utf16_lossy(requested);
-    let symbol = trim(&raw);
-    if !valid_symbol(symbol) {
-        return Ok(json!({"ok":false,"workspace":alias,
-            "invalid":if symbol.is_empty() {"empty"} else {"identifier"}}));
-    }
-    let simple = symbol
-        .rsplit(['.', ':', '#', '-'])
-        .find(|s| !s.is_empty())
-        .ok_or(DENIED)?;
+    let (symbol, simple) = match identifier(&raw) {
+        Ok(pair) => pair,
+        Err(invalid) => return Ok(json!({"ok":false,"workspace":alias,"invalid":invalid})),
+    };
     let mut definitions = Rows::default();
     let mut references = Rows::default();
     let mut calls = 0_u64;

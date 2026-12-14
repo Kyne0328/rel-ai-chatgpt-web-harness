@@ -1,4 +1,5 @@
 import { repositoryIntelligence } from '../repository/intelligence/service.js';
+import { inspectTrace } from '../repository/intelligence/publicTrace.js';
 import { inspectImpact } from '../repository/intelligence/publicImpact.js';
 import { inspectRelated } from '../repository/intelligence/publicRelated.js';
 import { inspectSymbol } from '../repository/intelligence/publicSymbol.js';
@@ -6,6 +7,10 @@ import { isTestPath } from '../repository/intelligence/languages.js';
 
 async function relaiCodeInspect(workspace, config, args = {}, context = {}) {
   const options = { signal: context.signal, watch: context.watch };
+  if (String(args.action || '').trim().toLowerCase() === 'trace') {
+    return inspectTrace(workspace,config,{...args,action:'trace'},context,(query,signal) =>
+      repositoryIntelligence.traceFacts(workspace,config,query,{...options,signal}));
+  }
   if (String(args.action || '').trim().toLowerCase() === 'related') {
     return inspectRelated(workspace,config,{...args,action:'related'},context,(query,signal) =>
       repositoryIntelligence.relatedFacts(workspace,config,query,{...options,signal}));

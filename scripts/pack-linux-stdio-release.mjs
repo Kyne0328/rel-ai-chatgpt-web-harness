@@ -55,6 +55,8 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
       'Browser status must be native in the Linux x64 archive');
     if (installedReadOwner === 'rust') requireFact(packed.installedInspectSymbolOwnership?.selected === true,
       'Inspect symbol must be native in the Linux x64 archive');
+    if (installedReadOwner === 'rust') requireFact(packed.installedInspectTraceOwnership?.selected === true,
+      'Inspect trace must be native in the Linux x64 archive');
     if (installedReadOwner === 'rust') requireFact(packed.installedInspectHoverOwnership?.selected === true,
       'Inspect hover must be native in the Linux x64 archive');
     if (installedReadOwner === 'rust') requireFact(packed.installedInspectReferencesOwnership?.selected === true,
@@ -154,6 +156,7 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
       ...(packed.installedComputerStatusOwnership ? {installedComputerStatusOwnership:packed.installedComputerStatusOwnership} : {}),
       ...(packed.installedBrowserStatusOwnership ? {installedBrowserStatusOwnership:packed.installedBrowserStatusOwnership} : {}),
       ...(packed.installedInspectSymbolOwnership ? {installedInspectSymbolOwnership:packed.installedInspectSymbolOwnership} : {}),
+      ...(packed.installedInspectTraceOwnership ? {installedInspectTraceOwnership:packed.installedInspectTraceOwnership} : {}),
       ...(packed.installedInspectHoverOwnership ? {installedInspectHoverOwnership:packed.installedInspectHoverOwnership} : {}),
       ...(packed.installedInspectReferencesOwnership ? {installedInspectReferencesOwnership:packed.installedInspectReferencesOwnership} : {}),
       ...(packed.installedDraftPrOwnership ? {installedDraftPrOwnership:packed.installedDraftPrOwnership} : {}),

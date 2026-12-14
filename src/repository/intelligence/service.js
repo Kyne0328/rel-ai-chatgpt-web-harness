@@ -149,6 +149,13 @@ function createRepositoryIntelligenceService() {
     // The installed Inspect owner requests unmerged index facts. Preserve
     // the original worker transaction and source-change retry, not its
     // private LSP anchor / semantic edit projection.
+    traceFacts: async (workspace, config, query, options) => {
+      const pages = await nativeCodeInspect(workspace, config, {
+        action:'trace', symbol:query.symbol, traceLookup:query.simple, maxDepth:query.depth,
+        maxResults:query.limit, maxFiles:query.maxFiles, refresh:query.refresh
+      }, options);
+      return Array.isArray(pages) ? pages : [{source:1,result:pages}];
+    },
     // Keep the same generation-checked worker for both retrieval and hydration.
     // Only an offset into these rows can be selected; the Rust process never
     // receives a path or a handle to an indexed workspace.
@@ -362,6 +369,7 @@ async function multiSourceCodeInspect(singleIndexedQuery, workspace, config, arg
   }
   if (action === 'related' && args.relatedLookup) return results.map(item => item.result);
   if (action === 'symbol' && args.symbolLookup) return results.map(item => item.result);
+  if (action === 'trace' && args.traceLookup) return results.map(({source,result}) => ({source:source.number,result}));
   if (action === 'impact' && args.impactLookup) return results.map(({source,result}) => ({source:source.number,result}));
   return mergeInspect(workspace, args, results);
 }

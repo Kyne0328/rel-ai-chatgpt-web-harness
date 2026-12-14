@@ -60,7 +60,7 @@ const checksArgs = {action:'checks',check,fullOutput:true,timeoutMs:11000};
 // Bind the original dispatch before requesting any separate retained result.
 async function witnessed(peer,transport,invoke,params,receipt,alias = workspace) {
   const inspect = params.name === 'relai_inspect';
-  if (inspect) assert(['diagnostics','symbol','hover','references','definition','implementation','impact','related'].includes(params.arguments.action));
+  if (inspect) assert(['diagnostics','symbol','trace','hover','references','definition','implementation','impact','related'].includes(params.arguments.action));
   const label = inspect ? 'Inspect ' + params.arguments.action : 'Checks';
   const {stage2Frames,stage2Correlations:correlations} = peer;
   const owners = before => peer.launches.slice(before).filter(owner => owner !== 'git-observation');
@@ -220,6 +220,27 @@ export async function installedInspectActions(options) {
     if (transport === 'stdio') assert.equal(body.intelligence.fallbackUsed,false);
     assert.equal(fs.readFileSync(file,'utf8'),source);
     inspectSymbol.definitionAndCall = true;
+
+    const inspectTrace = {dispatches:[],resultDispatches:[],workAfterRestart:Boolean(work_id)};
+    const traceArgs = {...args,action:'trace',maxDepth:2};
+    const trace = await witnessed(peer,transport,invoke,{name:'relai_inspect',arguments:traceArgs},inspectTrace,alias);
+    assert.deepEqual([trace.ok,trace.workspace,trace.action,trace.truncated],[true,alias,'trace',false]);
+    assert(Number.isSafeInteger(trace.index?.generation) && trace.index.generation > 0);
+    assert.deepEqual(trace.summary,{definitions:1,directCalls:1,imports:0,impactedPaths:1,affectedTests:0});
+    assert.deepEqual(trace.definitionPaths,[name]);
+    assert.deepEqual(trace.recommendedReadOrder,[name]);
+    assert.deepEqual(trace.definitions.map(row => [row.name,row.path,row.line,row.sourceSha256]),
+      [[symbol,name,1,createHash('sha256').update(source).digest('hex')]]);
+    assert.deepEqual(trace.directCallers.map(row => [row.path,row.line,row.classification]),[[name,2,'call']]);
+    assert.deepEqual(trace.indirectImpact.map(row => row.path),[name]);
+    for (const key of ['traceLookup','rootIdentity','secondaryIdentities','principal','observation','ordinal']) {
+      assert(!Object.hasOwn(trace,key));
+    }
+    assert(!JSON.stringify(trace).includes(project));
+    if (transport === 'stdio') assert.equal(trace.intelligence.fallbackUsed,false);
+    assert.equal(fs.readFileSync(file,'utf8'),source);
+    inspectTrace.orderedSurfaceProof = true;
+
     // Reuse this generation for both structural seed modes. Path-only
     // Impact must not gain calls from the previous symbol observation.
     const inspectImpact = {dispatches:[],resultDispatches:[],workAfterRestart:Boolean(work_id)};
@@ -397,7 +418,7 @@ export async function installedInspectActions(options) {
     }
     assert.equal(fs.readFileSync(file,'utf8'),source);
     inspectRelated.rankedSnippets = true;
-    return {inspectReadiness,inspectSymbol,inspectHover,inspectReferences,inspectDefinition,inspectImplementation,inspectImpact,inspectRelated,verifyLoss:async () => {
+    return {inspectReadiness,inspectSymbol,inspectTrace,inspectHover,inspectReferences,inspectDefinition,inspectImplementation,inspectImpact,inspectRelated,verifyLoss:async () => {
       await readinessLoss();
       const before = [peer.launches.length,peer.stage2Frames.length];
       const reply = await invoke({name:'relai_inspect',arguments:{...args,refresh:true}});
@@ -408,6 +429,15 @@ export async function installedInspectActions(options) {
       assert(!JSON.stringify(reply).includes(name));
       assert.deepEqual([peer.launches.length,peer.stage2Frames.length],before);
       inspectSymbol.canonicalUnavailable = true;
+      const missingTrace = await invoke({name:'relai_inspect',arguments:{...traceArgs,refresh:true}});
+      assert.equal(missingTrace?.isError,true);
+      assert.equal(missingTrace.structuredContent?.errorCode,'NATIVE_ACTION_UNAVAILABLE');
+      for (const key of ['definitions','references','indirectImpact','directCallers','recommendedReadOrder',
+        'summary','intelligence','index','symbol']) assert(!Object.hasOwn(missingTrace.structuredContent,key));
+      assert(!JSON.stringify(missingTrace).includes(name));
+      assert(!JSON.stringify(missingTrace).includes(symbol));
+      assert.deepEqual([peer.launches.length,peer.stage2Frames.length],before);
+      inspectTrace.canonicalUnavailable = true;
       const denied = await invoke({name:'relai_inspect',arguments:{...args,action:'hover',...position,refresh:true}});
       assert.equal(denied?.isError,true);
       assert.equal(denied.structuredContent?.errorCode,'NATIVE_ACTION_UNAVAILABLE');

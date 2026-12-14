@@ -26,6 +26,8 @@ async function executeCodeInspectQuery(workspace, config, args = {}, index = {},
   }
   // Selected References never enters this public projection. Its private
   // symbol lookup reuses only the generation-checked SQL row observations.
+  const legacyTrace = action === 'trace' && !args.traceLookup ? (await import('./publicTrace.js')).projectTrace : null;
+  if (action === 'trace' && !args.traceLookup && !legacyTrace) throw new Error('Public Trace requires the installed owner.');
   const legacyReferences = action === 'references' ? (await import('./publicReferences.js')).projectReferences : null;
   if (action === 'references' && !legacyReferences) throw new Error('Public References requires the installed owner.');
   const maxResults = Math.floor(clampNumber(args.maxResults, 1, 1000, DEFAULT_MAX_RESULTS));
@@ -140,7 +142,18 @@ async function executeCodeInspectQuery(workspace, config, args = {}, index = {},
     const impact = impactAnalysis(workspace, db, symbol, definitions, references, args, maxResults);
     const learnedValidationCommands = learnedValidationChecks(config, workspace.alias, impact.impactedPaths.map(item => item.path), { limit: 8 });
     const learnedValidation = learnedValidationCommands.length ? { validationCommands: { learned: learnedValidationCommands } } : {};
-    if (action === 'trace') return { ...base, symbol, ...traceAnalysis(db, symbol, definitions, references, impact, maxResults), ...learnedValidation };
+    if (action === 'trace') {
+      const relatedSymbols = symbolsInPaths(db, [...new Set(definitions.map(item => item.path))], simpleSymbol(symbol), maxResults);
+      if (args.traceLookup) {
+        // Keep the same transaction, ordering and missing-seed semantics.
+        // Do not select public callers, surfaces, summaries or reading order.
+        if (args.traceLookup !== simpleSymbol(symbol)) throw new Error('Invalid indexed lookup.');
+        return { ...base, definitions, references:references.items, relatedSymbols,
+          impactedPaths:impact.impactedPaths, impactedPathCount:impact.impactedPathCount,
+          affectedTests:impact.affectedTests, importEdges:impact.importEdges, truncated:impact.truncated, ...learnedValidation };
+      }
+      return { ...base, symbol, ...legacyTrace(definitions, references, impact, relatedSymbols, maxResults), ...learnedValidation };
+    }
     if (args.validationLookup) return { ...base, affectedTests:impact.affectedTests, impactedPaths:impact.impactedPaths };
     if (args.impactLookup) return { ...base, ...impact, ...learnedValidation };
     const {projectImpact} = await import('./publicImpact.js');
@@ -515,26 +528,6 @@ function impactAnalysis(workspace, db, symbol, definitions, references, args, ma
   };
 }
 
-function traceAnalysis(db, symbol, definitions, references, impact, maxResults) {
-  const definitionPaths = new Set(definitions.map(item => item.path));
-  const directCallers = references.items.filter(item => item.classification === 'call');
-  const importers = references.items.filter(item => item.classification === 'import');
-  const relatedSymbols = symbolsInPaths(db, [...definitionPaths], simpleSymbol(symbol), maxResults);
-  const uiSurfaces = impact.impactedPaths.filter(item => /(?:^|\/)(?:ui|electron|public|renderer|components?|features?)(?:\/|$)/i.test(item.path)).slice(0, maxResults);
-  const testSurfaces = impact.affectedTests.slice(0, maxResults);
-  const registrationSurfaces = impact.impactedPaths.filter(item => /(?:registry|schema|handlers|tools|routes?|mcpServer|http)/i.test(item.path)).slice(0, maxResults);
-  const recommendedReadOrder = [
-    ...definitions.map(item => item.path), ...directCallers.map(item => item.path), ...registrationSurfaces.map(item => item.path), ...testSurfaces
-  ].filter((value, index, values) => value && values.indexOf(value) === index).slice(0, maxResults);
-  return {
-    definitions, definitionPaths: [...definitionPaths], directCallers, importers,
-    references: references.items.slice(0, maxResults), indirectImpact: impact.impactedPaths.slice(0, maxResults),
-    importEdges: impact.importEdges, relatedSymbols, affectedTests: testSurfaces, uiSurfaces, registrationSurfaces, recommendedReadOrder,
-    summary: { definitions: definitions.length, directCalls: directCallers.length, imports: importers.length, impactedPaths: impact.impactedPathCount, affectedTests: impact.affectedTests.length },
-    truncated: impact.truncated,
-    next: 'Read recommendedReadOrder in sequence; validate affectedTests after the final mutation.'
-  };
-}
 // Preserve the existing query worker transaction, engine order, and shared
 // level discovery. Do not prefilter the public owner's command inventory.
 function diagnosticReadinessFacts(workspace, db) {

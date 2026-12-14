@@ -673,6 +673,8 @@ def inspect_readiness_release_modules():
     return {
         "src/repository/intelligence/publicSymbol.js":
             b"export { inspectSymbol } from '../../mcp/installedInspectSymbol.js';\n",
+        "src/repository/intelligence/publicTrace.js":
+            b"export { inspectTrace } from '../../mcp/installedInspectTrace.js';\n",
         "src/repository/intelligence/publicHover.js":
             b"export { inspectHover } from '../../mcp/installedInspectHover.js';\n",
         "src/repository/intelligence/publicReferences.js":

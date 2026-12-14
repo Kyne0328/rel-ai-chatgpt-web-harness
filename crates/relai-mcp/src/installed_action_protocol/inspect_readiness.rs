@@ -62,7 +62,7 @@ impl LiveReadProfile {
                 && scope.max_depth.is_none_or(|n| (1.0..=8.0).contains(&n))
                 && scope.max_results.is_none_or(|n| (1.0..=1000.0).contains(&n))
                 && scope.secondary_identities.is_some(),
-            "symbol" => scope.location.is_none() && scope.symbol.as_ref().is_some_and(|s| s.len() <= 512)
+            "symbol" | "trace" => scope.location.is_none() && scope.symbol.as_ref().is_some_and(|s| s.len() <= 512)
                 && scope.max_results.is_none_or(|n| (1.0..=1000.0).contains(&n))
                 && scope.secondary_identities.is_some(),
             "hover" | "references" | "definition" | "implementation" => scope.location.is_some_and(|explicit| explicit || scope.symbol.is_some())
@@ -73,7 +73,8 @@ impl LiveReadProfile {
         };
         if !action_valid || (scope.query.is_some() && scope.action != "related")
           || scope.work.as_deref().is_some_and(|id| trim(id).is_empty())
-          || (scope.action != "impact" && (scope.max_depth.is_some() || scope.path_count.is_some()))
+          || (scope.action != "impact" && scope.path_count.is_some())
+          || scope.max_depth.is_some_and(|n| !matches!(scope.action.as_str(), "impact" | "trace") || !(1.0..=8.0).contains(&n))
           || scope.work.is_some()!=scope.clear_revision.is_some()
           || scope.max_files.is_some_and(|n| !(1.0..=20_000.0).contains(&n)) {
             return Err(INVALID);
@@ -125,6 +126,9 @@ impl LiveReadProfile {
                     ),
                     (Some(explicit), symbol) => channel.inspect_location(
                         &scope.workspace, symbol, limit, roots.len(), explicit
+                    ),
+                    (None, Some(symbol)) if scope.action == "trace" => channel.inspect_trace(
+                        &scope.workspace, symbol, limit, roots.len(), scope.max_depth.unwrap_or(3.0) as usize
                     ),
                     (None, Some(symbol)) => channel.inspect_symbol(&scope.workspace, symbol, limit, roots.len()),
                     (None, None) => match scope.query.as_deref() {

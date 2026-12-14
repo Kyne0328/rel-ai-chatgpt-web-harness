@@ -18,7 +18,7 @@ const { hasInstalledGoalUpdate, invokeInstalledGoalUpdate, hasInstalledGoalResum
   invokeInstalledRustAction, invokeInstalledWorkHistory, invokeInstalledWorkResult, invokeInstalledWorkStatus, invokeInstalledWorkPlan, invokeInstalledWorkContext, invokeInstalledWorkStop, invokeInstalledWorkCancel } = await import('../src/mcp/installedRustActions.ts');
 const { create: createTar } = await import('tar');
 const { compilePackagedRuntimeTypeScript } = await import('../scripts/packaged-runtime-ts.mjs');
-const { stagePackagedInspectImpactOwnership, stagePackagedDraftPrOwnership, stagePackagedBrowserStatusOwnership, stagePackagedComputerStatusOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectReferencesOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectImplementationOwnership, stagePackagedInspectRelatedOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessStopOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
+const { stagePackagedInspectImpactOwnership, stagePackagedDraftPrOwnership, stagePackagedBrowserStatusOwnership, stagePackagedComputerStatusOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectReferencesOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectImplementationOwnership, stagePackagedInspectRelatedOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectTraceOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessStopOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
   stagePackagedGoalUpdateOwnership, stagePackagedGoalResumeOwnership, stagePackagedGoalStopOwnership, stagePackagedGoalPauseOwnership, stagePackagedGoalStatusOwnership, stagePackagedHistoryOwnership, stagePackagedResultOwnership, stagePackagedWorkStatusOwnership, stagePackagedWorkPlanOwnership, stagePackagedWorkContextOwnership, stagePackagedWorkStopOwnership, stagePackagedWorkCancelOwnership, stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -2219,13 +2219,35 @@ try {
     "await assert.rejects(reg.inspectSymbol({alias:'app'}, {}, {action:'symbol',symbol:'x'}, {},()=>assert.fail('observed')), "+
     "{code:'NATIVE_INSPECT_READINESS_UNAVAILABLE',retryable:false});");
 
+  const traceFile = 'src/repository/intelligence/publicTrace.js';
+  const oldTrace = fs.readFileSync(path.join(stage,traceFile));
+  assert.throws(() => stagePackagedInspectTraceOwnership({stagingRoot:stage,
+    nativeAction:{...receipts.nativeAction,sha256:'0'.repeat(64)}}),/canonical/);
+  assert.deepEqual(fs.readFileSync(path.join(stage,traceFile)),oldTrace);
+  const installedInspectTraceOwnership = stagePackagedInspectTraceOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
+  const withTrace = {...withSymbol,installedInspectTraceOwnership};
+  const registeredTrace = fs.readFileSync(path.join(stage,traceFile));
+  assert.equal(registeredTrace.toString(),"export { inspectTrace } from '../../mcp/installedInspectTrace.js';\n");
+  archivedFiles.push(traceFile);
+  verifyPackedReadSidecar(archive('inspect-trace'),withTrace);
+  fs.writeFileSync(path.join(stage,traceFile),oldTrace);
+  assert.throws(() => verifyPackedReadSidecar(archive('inspect-trace-restored'),withTrace),/Inspect trace|oversized/);
+  fs.writeFileSync(path.join(stage,traceFile),registeredTrace);
+  probe("import assert from 'node:assert/strict';"+
+    "const reg = await import('./src/repository/intelligence/publicTrace.js');"+
+    "const owner = await import('./src/mcp/installedInspectTrace.js');"+
+    "assert.equal(reg.inspectTrace,owner.inspectTrace);"+
+    "assert.deepEqual(Object.keys(reg),['inspectTrace']);"+
+    "await assert.rejects(reg.inspectTrace({alias:'app'}, {}, {action:'trace',symbol:'x'}, {},()=>assert.fail('observed')), "+
+    "{code:'NATIVE_INSPECT_READINESS_UNAVAILABLE',retryable:false});");
+
   const hoverFile = 'src/repository/intelligence/publicHover.js';
   const oldHover = fs.readFileSync(path.join(stage,hoverFile));
   assert.throws(() => stagePackagedInspectHoverOwnership({stagingRoot:stage,
     nativeAction:{...receipts.nativeAction,sha256:'0'.repeat(64)}}),/canonical/);
   assert.deepEqual(fs.readFileSync(path.join(stage,hoverFile)),oldHover);
   const installedInspectHoverOwnership = stagePackagedInspectHoverOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
-  const withHover = {...withSymbol,installedInspectHoverOwnership};
+  const withHover = {...withTrace,installedInspectHoverOwnership};
   const registeredHover = fs.readFileSync(path.join(stage,hoverFile));
   assert.equal(registeredHover.toString(),"export { inspectHover } from '../../mcp/installedInspectHover.js';\n");
   archivedFiles.push(hoverFile);

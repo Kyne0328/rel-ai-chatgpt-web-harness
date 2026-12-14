@@ -267,7 +267,7 @@ def withheld_deb_owner(node_pid, owner):
 
 
 def require_withheld_reply(reply, kind):
-    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "tidy-plan", "process-list", "process-read", "process-write", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "browser-status", "context", "inspect-symbol", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "work-stop", "work-cancel"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "tidy-plan", "process-list", "process-read", "process-write", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "browser-status", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "work-stop", "work-cancel"), "Unknown withheld proof shape.")
     if kind == "resource":
         require("result" not in reply and reply.get("error", {}).get("message") == NATIVE_UNAVAILABLE,
                 "Withheld artifact redemption did not fail at the canonical owner.")
@@ -326,6 +326,12 @@ def require_withheld_reply(reply, kind):
                                                   "index", "fallbackResultKind", "providerStatus"))
                 and "relaiInstalledSymbol" not in json.dumps(reply),
                 "Withheld Hover returned a provider or structural answer.")
+    if kind == "inspect-trace":
+        require(not any(key in value for key in ("definitions", "references", "definitionPaths", "indirectImpact",
+                                                 "directCallers", "recommendedReadOrder", "summary", "index",
+                                                 "intelligence", "symbol", "relatedSymbols", "importEdges"))
+                and "installed-symbol.js" not in json.dumps(reply) and "relaiInstalledSymbol" not in json.dumps(reply),
+                "Withheld Trace returned a structural result or graph metadata.")
     if kind == "inspect-symbol":
         require(not any(key in value for key in ("definitions", "references", "definitionCount", "referenceCount",
                                                   "callCount", "index", "intelligence", "symbol"))
@@ -530,8 +536,8 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_VALIDATE_HTTP_DISPATCH=": ("relai_validate:http", 2),
     b"RELAI_DEB_CHECKS_DISPATCH=": ("relai_validate:checks", 2),
     b"RELAI_DEB_DIAGNOSTICS_DISPATCH=": ("relai_validate:diagnostics", 2),
-    b"RELAI_DEB_RESULT_DISPATCH=": ("relai_work:result", 11),
-    b"RELAI_DEB_STATUS_DISPATCH=": ("relai_work:status", 23),
+    b"RELAI_DEB_RESULT_DISPATCH=": ("relai_work:result", 12),
+    b"RELAI_DEB_STATUS_DISPATCH=": ("relai_work:status", 24),
     b"RELAI_DEB_GOAL_STATUS_DISPATCH=": ("relai_work:goal_status", 2),
     b"RELAI_DEB_GOAL_PAUSE_DISPATCH=": ("relai_work:goal_pause", 2),
     b"RELAI_DEB_GOAL_STOP_DISPATCH=": ("relai_work:goal_stop", 4),
@@ -546,6 +552,7 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_INSPECT_SYMBOL_DISPATCH=": ("relai_inspect:symbol", 1),
     b"RELAI_DEB_INSPECT_DEFINITION_DISPATCH=": ("relai_inspect:definition", 1),
     b"RELAI_DEB_INSPECT_IMPLEMENTATION_DISPATCH=": ("relai_inspect:implementation", 1),
+    b"RELAI_DEB_INSPECT_TRACE_DISPATCH=": ("relai_inspect:trace", 1),
     b"RELAI_DEB_INSPECT_IMPACT_DISPATCH=": ("relai_inspect:impact", 1),
     b"RELAI_DEB_INSPECT_RELATED_DISPATCH=": ("relai_inspect:related", 1),
     b"RELAI_DEB_INSPECT_HOVER_DISPATCH=": ("relai_inspect:hover", 1),
@@ -556,7 +563,7 @@ TRACE_BINDINGS = {
 }
 # Register every additional successful request at its fixed position. A
 # missing action, extra dispatch or reused process must fail the entire proof.
-STATUS_OBSERVATIONS = (17, 31, 33, 43, 65, 83, 92, 100, 103, 122, 140, 141, 142, 152, 181, 221, 261, 271, 275, 291, 311, 381, 391)
+STATUS_OBSERVATIONS = (17, 31, 33, 43, 65, 83, 92, 100, 103, 122, 140, 141, 142, 152, 181, 221, 261, 271, 275, 291, 311, 371, 381, 391)
 ADDITIONAL_ACTION_PROBES = {
     **dict.fromkeys(STATUS_OBSERVATIONS, "relai_work:status"),
     26: "relai_exec:default",
@@ -637,6 +644,8 @@ ADDITIONAL_ACTION_PROBES = {
     312: "relai_work:result",
     340: "relai_browser:status",
     341: "relai_browser:status",
+    370: "relai_inspect:trace",
+    372: "relai_work:result",
     380: "relai_inspect:impact",
     382: "relai_work:result",
     390: "relai_inspect:related",
@@ -699,7 +708,7 @@ def verify_read_dispatches(observations, frames, *, withheld):
                 or (number in (360, 361) and binding == "relai_process:stop")
                 or (number in (80, 81, 82) and binding == "relai_work:history")
                 or (number in (90, 91) and binding == "relai_validate:diagnostics")
-                or (number in (101, 102, 182, 222, 262, 272, 276, 292, 312, 382, 392) and binding == "relai_work:result")
+                or (number in (101, 102, 182, 222, 262, 272, 276, 292, 312, 372, 382, 392) and binding == "relai_work:result")
                 or (110 <= number < 120 and binding == "relai_work:goal_status")
                 or (number in (120, 121) and binding == "relai_validate:checks")
                 or (number in (150, 151) and binding == "relai_validate:http")
@@ -713,6 +722,7 @@ def verify_read_dispatches(observations, frames, *, withheld):
                 or (number == 290 and binding == "relai_inspect:definition")
                 or (number == 380 and binding == "relai_inspect:impact")
                 or (number == 310 and binding == "relai_inspect:implementation")
+                or (number == 370 and binding == "relai_inspect:trace")
                 or (number == 390 and binding == "relai_inspect:related")
                 or (number == 260 and binding == "relai_inspect:hover")
                 or (number in (240, 241, 242, 243) and binding == "relai_work:goal_stop")
@@ -1943,7 +1953,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
         payload = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": {**params, "_meta": meta}}
         require(process_identity(node_pid) == identity, "The desktop-owned service changed before the request.")
         observed = {}
-        owner_fds = {} if request_id in (180, 220, 260, 270, 274, 290, 310, 380, 390) and canonical else None
+        owner_fds = {} if request_id in (180, 220, 260, 270, 274, 290, 310, 370, 380, 390) and canonical else None
         deadline = time.monotonic() + 5 if owner_fds is not None else None
         diagnostic_units = {} if validation_uses_check_unit(params) else None
         needs_ceiling = request_id in (51, 53)  # real single and batched non-Git regex effects
@@ -2103,6 +2113,9 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
     symbol_args = {"action": "symbol", "symbol": "relaiInstalledSymbol", "maxFiles": 100, "maxResults": 8}
     denied_symbol = tool("relai_inspect", {**symbol_args, "refresh": True})
     call(228, "tools/call", denied_symbol, admitted=False)
+    trace_args = {**symbol_args, "action": "trace", "maxDepth": 2}
+    denied_trace = tool("relai_inspect", {**trace_args, "refresh": True})
+    call(378, "tools/call", denied_trace, admitted=False)
     hover_args = {"action": "hover", "path": symbol_file.name, "line": 2, "column": 3}
     denied_hover = tool("relai_inspect", {**hover_args, "refresh": True})
     call(268, "tools/call", denied_hover, admitted=False)
@@ -2186,6 +2199,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
             call(189, "tools/call", denied_inspect, refusal="inspect")
             call(219, "tools/call", denied_context, refusal="context")
             call(229, "tools/call", denied_symbol, refusal="inspect-symbol")
+            call(379, "tools/call", denied_trace, refusal="inspect-trace")
             call(269, "tools/call", denied_hover, refusal="inspect-hover")
             call(279, "tools/call", denied_references, refusal="inspect-references")
             call(299, "tools/call", denied_definition, refusal="inspect-definition")
@@ -2571,6 +2585,28 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
                 "Browser status did not return the empty attributed session inventory.")
     if WITHHELD_OBSERVER_ORIGIN is not None:
         print("RELAI_INSTALLED_DEB_BROWSER_STATUS_OWNER_LOSS=same-app authenticated denied restored", flush=True)
+    for body in inspect_bodies(370, trace_args):
+        generation = body.get("index", {}).get("generation")
+        definitions = body.get("definitions", [])
+        callers = body.get("directCallers", [])
+        require(body.get("ok") is True and body.get("action") == "trace" and body.get("workspace") == PROJECT_ALIAS
+                and type(generation) is int and generation > 0 and body.get("truncated") is False
+                and body.get("definitionPaths") == body.get("recommendedReadOrder") == [symbol_file.name]
+                and body.get("summary") == {"definitions": 1, "directCalls": 1, "imports": 0,
+                                            "impactedPaths": 1, "affectedTests": 0}
+                and len(definitions) == 1 and definitions[0].get("name") == symbol_args["symbol"]
+                and definitions[0].get("path") == symbol_file.name and definitions[0].get("line") == 1
+                and definitions[0].get("sourceSha256") == hashlib.sha256(symbol_source).hexdigest()
+                and len(callers) == 1 and callers[0].get("path") == symbol_file.name
+                and callers[0].get("line") == 2 and callers[0].get("classification") == "call"
+                and [row.get("path") for row in body.get("indirectImpact", [])] == [symbol_file.name]
+                and str(project) not in json.dumps(body)
+                and not any(k in body for k in ("traceLookup", "rootIdentity", "secondaryIdentities",
+                                                "principal", "observation", "ordinal")),
+                "Inspect Trace did not return the same-generation definition, caller and read order.")
+    require(symbol_file.read_bytes() == symbol_source, "Trace changed its source.")
+    if WITHHELD_OBSERVER_ORIGIN is not None:
+        print("RELAI_INSTALLED_DEB_INSPECT_TRACE_OWNER_LOSS=same-app authenticated denied restored", flush=True)
     for body in inspect_bodies(380, impact_args):
         generation = body.get("index", {}).get("generation")
         definitions = body.get("definitions", [])

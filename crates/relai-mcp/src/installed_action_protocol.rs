@@ -195,6 +195,10 @@ pub trait EffectChannel {
         Err("PROCESS_STOP_UNAVAILABLE")
     }
     #[cfg(target_os = "linux")]
+    fn inspect_trace(&mut self, _alias: &str, _symbol: &[u16], _limit: usize, _sources: usize, _depth: usize) -> ActionResult {
+        Err("NATIVE_INSPECT_TRACE_UNAVAILABLE")
+    }
+    #[cfg(target_os = "linux")]
     fn process_write(&mut self, _plan: Value) -> ActionResult {
         Err("PROCESS_WRITE_UNAVAILABLE")
     }
@@ -281,6 +285,8 @@ struct HostChannel<'a, R, W> {
     inspect_related: bool,
     #[cfg(target_os = "linux")]
     inspect_symbol: bool,
+    #[cfg(target_os = "linux")]
+    inspect_trace: bool,
     #[cfg(target_os = "linux")]
     inspect_location: Option<inspect_hover::LocationAction>,
     #[cfg(target_os = "linux")]
@@ -633,6 +639,13 @@ impl<R: BufRead, W: Write> EffectChannel for HostChannel<'_, R, W> {
             return Err("NATIVE_INSPECT_SYMBOL_UNAVAILABLE");
         }
         inspect_symbol::run(self.input, self.output, self.request_id, alias, symbol, limit, sources)
+    }
+    #[cfg(target_os = "linux")]
+    fn inspect_trace(&mut self, alias: &str, symbol: &[u16], limit: usize, sources: usize, depth: usize) -> ActionResult {
+        if !self.started || !std::mem::take(&mut self.inspect_trace) {
+            return Err("NATIVE_INSPECT_TRACE_UNAVAILABLE");
+        }
+        inspect_trace::run(self.input, self.output, self.request_id, alias, symbol, limit, sources, depth)
     }
 
     #[cfg(target_os = "linux")]
@@ -1025,6 +1038,10 @@ fn observed_read(
             ("tools/call", "relai_inspect:symbol"),
         InstalledRequest::Call {
             tool: InstalledTool::Inspect, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("trace") =>
+            ("tools/call", "relai_inspect:trace"),
+        InstalledRequest::Call {
+            tool: InstalledTool::Inspect, arguments, ..
         } if arguments.get("action").and_then(Value::as_str) == Some("related") =>
             ("tools/call", "relai_inspect:related"),
         InstalledRequest::Call {
@@ -1169,6 +1186,8 @@ mod inspect_related;
 #[cfg(target_os = "linux")]
 mod inspect_symbol;
 #[cfg(target_os = "linux")]
+mod inspect_trace;
+#[cfg(target_os = "linux")]
 mod inspect_hover;
 #[cfg(target_os = "linux")]
 mod inspect_references;
@@ -1284,6 +1303,10 @@ fn serve_frame(
     let inspect_symbol = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Inspect, arguments, ..
     } if arguments.get("action").and_then(Value::as_str) == Some("symbol"));
+    #[cfg(target_os = "linux")]
+    let inspect_trace = matches!(&frame.request, InstalledRequest::Call {
+        tool: InstalledTool::Inspect, arguments, ..
+    } if arguments.get("action").and_then(Value::as_str) == Some("trace"));
     #[cfg(target_os = "linux")]
     let inspect_location = match &frame.request {
         InstalledRequest::Call {tool: InstalledTool::Inspect, arguments, ..} =>
@@ -1408,6 +1431,8 @@ fn serve_frame(
         inspect_related,
         #[cfg(target_os = "linux")]
         inspect_symbol,
+        #[cfg(target_os = "linux")]
+        inspect_trace,
         #[cfg(target_os = "linux")]
         inspect_location,
         #[cfg(target_os = "linux")]
