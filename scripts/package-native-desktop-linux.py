@@ -619,6 +619,8 @@ def inspect_readiness_release_modules():
             b"export { inspectReferences } from '../../mcp/installedInspectReferences.js';\n",
         "src/repository/intelligence/publicDefinition.js":
             b"export { inspectDefinition } from '../../mcp/installedInspectHover.js';\n",
+        "src/repository/intelligence/publicImplementation.js":
+            b"export { inspectImplementation } from '../../mcp/installedInspectHover.js';\n",
         "src/repository/intelligence/publicReadiness.js":
             b"export { inspectReadiness } from '../../mcp/installedInspectReadiness.js';\n",
     }

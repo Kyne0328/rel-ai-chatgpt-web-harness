@@ -249,7 +249,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
           return reply.body.result;
         }}) : {};
     let processWriteProof;
-    let verifyInspectLoss, inspectReadiness, inspectSymbol, inspectHover, inspectReferences, inspectDefinition, verifyComputerLoss, computerStatus;
+    let verifyInspectLoss, inspectReadiness, inspectSymbol, inspectHover, inspectReferences, inspectDefinition, inspectImplementation, verifyComputerLoss, computerStatus;
     const snapshot = await checkHttpSnapshot({session,call,workspace,work_id,canonical,peer,
       checkHistoryUnavailable:async () => {
         await goalProof.checkWithheld();
@@ -286,7 +286,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
           ({verifyLoss:verifyComputerLoss,...computerStatus} = await installedComputerStatus({
             workspace,work_id,transport:'streamable-http',peer,invoke:({name,arguments:args}) => request(name,args)
           }));
-          ({verifyLoss:verifyInspectLoss,inspectReadiness,inspectSymbol,inspectHover,inspectReferences,inspectDefinition} = await installedInspectActions({
+          ({verifyLoss:verifyInspectLoss,inspectReadiness,inspectSymbol,inspectHover,inspectReferences,inspectDefinition,inspectImplementation} = await installedInspectActions({
             project:projectDir,workspace,work_id,transport:'streamable-http',peer,
             invoke:({name,arguments:args}) => request(name,args)
           }));
@@ -312,6 +312,8 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
       Object.assign(computerStatus,{canonicalUnavailable:true,serviceSha256:stage2Artifact.serviceSha256,
         releaseArtifactSha256:stage2Artifact.archiveSha256});
       Object.assign(inspectDefinition,{serviceSha256:stage2Artifact.serviceSha256,
+        releaseArtifactSha256:stage2Artifact.archiveSha256});
+      Object.assign(inspectImplementation,{serviceSha256:stage2Artifact.serviceSha256,
         releaseArtifactSha256:stage2Artifact.archiveSha256});
       Object.assign(inspectReferences,{serviceSha256:stage2Artifact.serviceSha256,
         releaseArtifactSha256:stage2Artifact.archiveSha256});
@@ -344,7 +346,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
       workHistory:{dispatches:historyDispatches,canonicalWithheld:true,persistedAfterRestart:true},
       workStatus:{dispatches:statusDispatches,canonicalWithheld:true,persistedAfterRestart:true},
       ...(processWriteProof ? {processWrite:processWriteProof.receipt} : {}),
-      canonicalSha256:canonicalSha, snapshot, processList, processRead, reviewReplay, ...(stage2Artifact ? {diagnostics,checks,httpHealthProbe,inspectReadiness,inspectSymbol,inspectHover,inspectReferences,inspectDefinition,computerStatus} : {}), journalRetained:true, sameOwnerAfterRestart:true,
+      canonicalSha256:canonicalSha, snapshot, processList, processRead, reviewReplay, ...(stage2Artifact ? {diagnostics,checks,httpHealthProbe,inspectReadiness,inspectSymbol,inspectHover,inspectReferences,inspectDefinition,inspectImplementation,computerStatus} : {}), journalRetained:true, sameOwnerAfterRestart:true,
       publicFirstBindAndInlineProgress:true, persistedPlanAfterRestart:true,
       productionRustReadVerified:Boolean(stage2Artifact)};
   } finally {
@@ -591,6 +593,16 @@ try {
     for (const proof of [receipt.inspectDefinition,receipt.canonicalProfilePrerequisite.inspectDefinition]) {
       assert.equal(proof.dispatches.length,2);
       assert.equal(proof.workAfterRestart,proof !== receipt.inspectDefinition);
+      assert.equal(proof.languageServerAndStructure,true);
+      assert.equal(proof.canonicalUnavailable,true);
+      assert.equal(proof.serviceSha256,canonicalSha);
+      assert.equal(proof.releaseArtifactSha256,archiveSha);
+    }
+    assert.equal(fs.readFileSync(path.join(packageRoot,'src/repository/intelligence/publicImplementation.js'),'utf8'),
+      "export { inspectImplementation } from '../../mcp/installedInspectHover.js';\n");
+    for (const proof of [receipt.inspectImplementation,receipt.canonicalProfilePrerequisite.inspectImplementation]) {
+      assert.equal(proof.dispatches.length,2);
+      assert.equal(proof.workAfterRestart,proof !== receipt.inspectImplementation);
       assert.equal(proof.languageServerAndStructure,true);
       assert.equal(proof.canonicalUnavailable,true);
       assert.equal(proof.serviceSha256,canonicalSha);

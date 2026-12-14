@@ -38,7 +38,7 @@ const checksArgs = {action:'checks',check,fullOutput:true,timeoutMs:11000};
 // Bind the original dispatch before requesting any separate retained result.
 async function witnessed(peer,transport,invoke,params,receipt,alias = workspace) {
   const inspect = params.name === 'relai_inspect';
-  if (inspect) assert(['diagnostics','symbol','hover','definition','references'].includes(params.arguments.action));
+  if (inspect) assert(['diagnostics','symbol','hover','references','definition','implementation'].includes(params.arguments.action));
   const label = inspect ? 'Inspect ' + params.arguments.action : 'Checks';
   const {stage2Frames,stage2Correlations:correlations} = peer;
   const owners = before => peer.launches.slice(before).filter(owner => owner !== 'git-observation');
@@ -258,7 +258,42 @@ export async function installedInspectActions(options) {
     }
     assert.equal(fs.readFileSync(file,'utf8'),source);
     Object.assign(inspectReferences,{symbolPriority:true,providerLocations:true});
-    return {inspectReadiness,inspectSymbol,inspectHover,inspectDefinition,inspectReferences,verifyLoss:async () => {
+
+    // Exercise an abstract member, not a second definition lookup. Its two
+    // implementations must survive maxResults=1, which limits the index only.
+    const inspectImplementation = {dispatches:[],resultDispatches:[],workAfterRestart:Boolean(work_id)};
+    const implementation = arguments_ => witnessed(peer,transport,invoke,
+      {name:'relai_inspect',arguments:arguments_},inspectImplementation,alias);
+    const contract = 'implementation.ts', role = path.join(project,contract);
+    const program = 'export interface I { work(): number }\nclass A implements I { work() {return 1} }\n'
+      + 'class B implements I { work() {return 2} }\n';
+    const explicit = {action:'implementation',path:contract,line:1,column:22,maxResults:1,
+      ...(work_id ? {work_id} : {workspace:alias})};
+    fs.writeFileSync(role,program,{flag:'wx',mode:0o600});
+    try {
+      const answer = await implementation(explicit);
+      assert.deepEqual([answer.ok,answer.workspace,answer.action,answer.implementationCount],
+        [true,alias,'implementation',2]);
+      assert.deepEqual(answer.implementations.map(row => [row.path,row.line,row.column,row.provider]),
+        [[contract,2,24,'lsp'],[contract,3,24,'lsp']]);
+      assert.deepEqual([answer.intelligence.primary,answer.intelligence.authority,answer.intelligence.fallbackUsed],
+        ['typescript-native','language-server',false]);
+      for (const key of ['nativeDefinitions','definitionCount','definitions','indexResult','locations','anchor',
+        'rootIdentity','secondaryIdentities','ordinal','providerFailed','observation','principal']) {
+        assert(!Object.hasOwn(answer,key));
+      }
+      assert(!JSON.stringify(answer).includes(project));
+      assert.equal(fs.readFileSync(role,'utf8'),program);
+    } finally { fs.unlinkSync(role); }
+    const structuralImplementation = await implementation({...query,action:'implementation',path:'unsupported.relai-fixture'});
+    assert.deepEqual([structuralImplementation.ok,structuralImplementation.workspace,structuralImplementation.action,
+      structuralImplementation.fallbackResultKind],[true,alias,'implementation','symbol']);
+    assert.deepEqual(structuralImplementation.definitions,body.definitions);
+    assert.deepEqual([structuralImplementation.intelligence.primary,structuralImplementation.intelligence.fallbackUsed,
+      structuralImplementation.intelligence.fallbackReason],['relai-native',true,'no-language-server-provider']);
+    assert(!Object.hasOwn(structuralImplementation,'implementations'));
+    inspectImplementation.languageServerAndStructure = true;
+    return {inspectReadiness,inspectSymbol,inspectHover,inspectReferences,inspectDefinition,inspectImplementation,verifyLoss:async () => {
       await readinessLoss();
       const before = [peer.launches.length,peer.stage2Frames.length];
       const reply = await invoke({name:'relai_inspect',arguments:{...args,refresh:true}});
@@ -298,6 +333,14 @@ export async function installedInspectActions(options) {
       assert(!JSON.stringify(missingOwner).includes(name));
       assert.deepEqual([peer.launches.length,peer.stage2Frames.length],before);
       inspectDefinition.canonicalUnavailable = true;
+      const withheld = await invoke({name:'relai_inspect',arguments:{...query,action:'implementation',refresh:true}});
+      assert.equal(withheld?.isError,true);
+      assert.equal(withheld.structuredContent?.errorCode,'NATIVE_ACTION_UNAVAILABLE');
+      for (const key of ['implementations','implementationCount','symbol','definitions','fallbackResultKind','index',
+        'intelligence','references']) assert(!Object.hasOwn(withheld.structuredContent,key));
+      assert(!JSON.stringify(withheld).includes(name));
+      assert.deepEqual([peer.launches.length,peer.stage2Frames.length],before);
+      inspectImplementation.canonicalUnavailable = true;
     }};
   } finally { fs.unlinkSync(file); }
 }

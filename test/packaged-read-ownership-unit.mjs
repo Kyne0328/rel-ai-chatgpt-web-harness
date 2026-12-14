@@ -18,7 +18,7 @@ const { hasInstalledGoalResume, invokeInstalledGoalResume, hasInstalledGoalStop,
   invokeInstalledRustAction, invokeInstalledWorkHistory, invokeInstalledWorkResult, invokeInstalledWorkStatus, invokeInstalledWorkPlan, invokeInstalledWorkContext, invokeInstalledWorkStop } = await import('../src/mcp/installedRustActions.ts');
 const { create: createTar } = await import('tar');
 const { compilePackagedRuntimeTypeScript } = await import('../scripts/packaged-runtime-ts.mjs');
-const { stagePackagedComputerStatusOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectReferencesOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
+const { stagePackagedComputerStatusOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectReferencesOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectImplementationOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
   stagePackagedGoalResumeOwnership, stagePackagedGoalStopOwnership, stagePackagedGoalPauseOwnership, stagePackagedGoalStatusOwnership, stagePackagedHistoryOwnership, stagePackagedResultOwnership, stagePackagedWorkStatusOwnership, stagePackagedWorkPlanOwnership, stagePackagedWorkContextOwnership, stagePackagedWorkStopOwnership, stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -701,17 +701,19 @@ async function checkInstalledDrains() {
   // must never cross the owner pipe or outlive a denied or cancelled turn.
   const {inspectHover} = await import(staged('repository/intelligence/publicHover.js'));
   const {inspectDefinition} = await import(staged('repository/intelligence/publicDefinition.js'));
+  const {inspectImplementation} = await import(staged('repository/intelligence/publicImplementation.js'));
   const hoverPhases = ['before','ordinal','extra','slot','duplicate','lost','cancel','failed','private','done'];
-  const definitionPhases = ['empty','cardinality','native-count','other-action','done'];
+  const vectorPhases = ['empty','cardinality','native-count','other-action','done'];
   for (const [locate,action,phase] of [...hoverPhases.map(phase => [inspectHover,'hover',phase]),
-    ...definitionPhases.map(phase => [inspectDefinition,'definition',phase])]) {
+    ...vectorPhases.map(phase => [inspectDefinition,'definition',phase]),
+    ...vectorPhases.map(phase => [inspectImplementation,'implementation',phase])]) {
     const caller = new AbortController(), latch = Promise.withResolvers();
     const owner = once(calls,'owner');
     const position = {path:'src/fixture.ts',line:2,column:8};
     const hover = {text:'private provider observation'};
     const row = {path:'src/private-provider-file.ts',line:1,column:4};
     const locations = phase === 'empty' ? [] : [row,row];
-    const definition = action === 'definition';
+    const vector = action !== 'hover';
     let observations = 0;
     const pending = locate(project,config,{action,...position},{...context,signal:caller.signal},{
       options:{},async observe(actual,signal) {
@@ -723,7 +725,7 @@ async function checkInstalledDrains() {
           await once(signal,'abort');
           signal.throwIfAborted();
         }
-        return {available:true,provider:'typescript-native',result:definition ? locations : hover,status:{state:'ready'}};
+        return {available:true,provider:'typescript-native',result:vector ? locations : hover,status:{state:'ready'}};
       }
     }).catch(error => error);
     const [{child}] = await owner;
@@ -744,7 +746,7 @@ async function checkInstalledDrains() {
     if (phase !== 'before') emit({running:true});
     ask();
     const touched = !['before','ordinal','extra','slot'].includes(phase);
-    const terminal = definition || ['done','private','failed'].includes(phase);
+    const terminal = vector || ['done','private','failed'].includes(phase);
     if (phase === 'cancel') {
       await latch.promise;
       caller.abort();
@@ -755,10 +757,13 @@ async function checkInstalledDrains() {
         emit({ok:true,value:{ok:false,workspace:project.alias,providerFailed:true}});
       } else {
         assert.deepEqual(page,{ordinal:0,observation:{kind:'provider',available:true,
-          provider:'typescript-native',status:true,detail:false,...(definition ? {locations:locations.length} : {})}});
+          provider:'typescript-native',status:true,detail:false,...(vector ? {locations:locations.length} : {})}});
         if (phase === 'duplicate') ask();
-        const selection = definition ? {definitionCount:phase === 'cardinality' ? 1 : locations.length,
-          nativeDefinitions:phase === 'native-count' ? 1 : 0} : {hover:true,definitions:0};
+        const count = phase === 'cardinality' ? 1 : locations.length;
+        const selection = action === 'implementation' ? {implementationCount:count,
+          ...(phase === 'native-count' ? {nativeDefinitions:1} : {})}
+          : action === 'definition' ? {definitionCount:count,nativeDefinitions:phase === 'native-count' ? 1 : 0}
+            : {hover:true,definitions:0};
         if (terminal) emit({ok:true,value:{ok:true,workspace:project.alias,indexResult:null,result:{
           ok:true,action:phase === 'other-action' ? 'hover' : action,workspace:project.alias,...selection,intelligence:{
             mode:'hybrid',primary:'typescript-native',authority:'language-server',supporting:[],
@@ -770,7 +775,11 @@ async function checkInstalledDrains() {
     const result = await pending;
     assert.equal(observations,Number(touched));
     if (phase === 'done' || phase === 'empty') {
-      if (definition) {
+      if (action === 'implementation') {
+        assert.deepEqual(result.implementations,locations);
+        assert.equal(result.implementationCount,locations.length);
+        assert(!Object.hasOwn(result,'nativeDefinitions'));
+      } else if (action === 'definition') {
         assert.deepEqual(result.definitions,locations);
         assert.equal(result.definitionCount,locations.length);
         assert.deepEqual(result.nativeDefinitions,[]);
@@ -1899,6 +1908,28 @@ try {
     "assert.equal(reg.inspectDefinition,owner.inspectDefinition);"+
     "assert.deepEqual(Object.keys(reg),['inspectDefinition']);"+
     "await assert.rejects(reg.inspectDefinition({alias:'app'}, {}, {action:'definition',symbol:'x'}, {},{observe:()=>assert.fail('observed')}), "+
+    "{code:'NATIVE_INSPECT_READINESS_UNAVAILABLE',retryable:false});");
+
+  const implementationFile = 'src/repository/intelligence/publicImplementation.js';
+  const oldImplementation = fs.readFileSync(path.join(stage,implementationFile));
+  assert.throws(() => stagePackagedInspectImplementationOwnership({stagingRoot:stage,
+    nativeAction:{...receipts.nativeAction,sha256:'0'.repeat(64)}}),/canonical/);
+  assert.deepEqual(fs.readFileSync(path.join(stage,implementationFile)),oldImplementation);
+  const installedInspectImplementationOwnership = stagePackagedInspectImplementationOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
+  const withImplementation = {...withDefinition,installedInspectImplementationOwnership};
+  const registeredImplementation = fs.readFileSync(path.join(stage,implementationFile));
+  assert.equal(registeredImplementation.toString(),"export { inspectImplementation } from '../../mcp/installedInspectHover.js';\n");
+  archivedFiles.push(implementationFile);
+  verifyPackedReadSidecar(archive('inspect-implementation'),withImplementation);
+  fs.writeFileSync(path.join(stage,implementationFile),oldImplementation);
+  assert.throws(() => verifyPackedReadSidecar(archive('inspect-implementation-restored'),withImplementation),/Inspect implementation|oversized/);
+  fs.writeFileSync(path.join(stage,implementationFile),registeredImplementation);
+  probe("import assert from 'node:assert/strict';"+
+    "const reg = await import('./src/repository/intelligence/publicImplementation.js');"+
+    "const owner = await import('./src/mcp/installedInspectHover.js');"+
+    "assert.equal(reg.inspectImplementation,owner.inspectImplementation);"+
+    "assert.deepEqual(Object.keys(reg),['inspectImplementation']);"+
+    "await assert.rejects(reg.inspectImplementation({alias:'app'}, {}, {action:'implementation',symbol:'x'}, {},{observe:()=>assert.fail('observed')}), "+
     "{code:'NATIVE_INSPECT_READINESS_UNAVAILABLE',retryable:false});");
 
   probe('await (' + checkInstalledDrains.toString() + ')();');

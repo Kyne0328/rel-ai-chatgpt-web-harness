@@ -11,6 +11,7 @@ use std::io::{BufRead, Read, Write};
 pub(super) enum LocationAction {
     Hover,
     Definition,
+    Implementation,
     References,
 }
 
@@ -19,6 +20,7 @@ impl LocationAction {
         match self {
             Self::Hover => "hover",
             Self::Definition => "definition",
+            Self::Implementation => "implementation",
             Self::References => "references",
         }
     }
@@ -53,7 +55,7 @@ enum Observation {
         provider: Option<String>,
         status: bool,
         detail: bool,
-        // Display rows never cross this boundary. A successful definition
+        // Display rows never cross this boundary. A successful location-list
         // answer always carries a count, including the empty vector.
         locations: Option<u32>,
     },
@@ -186,7 +188,7 @@ pub(super) fn run(
             } => {
                 if provider.as_ref().is_some_and(|p| !valid_provider_id(p))
                     || (available && (provider.is_none() || detail))
-                    || locations.is_some() != (available && action == LocationAction::Definition)
+                    || locations.is_some() != (available && action != LocationAction::Hover)
                 {
                     return Err(DENIED);
                 }
@@ -220,6 +222,11 @@ pub(super) fn run(
             LocationAction::Hover => {
                 answer["hover"] = json!(true);
                 answer["definitions"] = json!(native_count);
+            }
+            LocationAction::Implementation => {
+                // Keep ordered locations, including duplicates and empty answers.
+                // Unlike Definition, the public result has no nativeDefinitions.
+                answer["implementationCount"] = json!(locations.ok_or(DENIED)?);
             }
             LocationAction::Definition => {
                 // Definition differs from references: preserve every provider
@@ -385,6 +392,57 @@ mod tests {
             assert!(query(action, true, false, vec![bad]).0.is_err());
         }
         assert!(exercise(true, false, vec![answer(1)]).0.is_err());
+    }
+
+    #[test]
+    fn implementation_keeps_the_ordered_vector_distinct_from_definition_and_symbol() {
+        let action = LocationAction::Implementation;
+        let answer = |n| json!({"kind":"provider","available":true,"provider":"typescript-native","status":true,"detail":false,"locations":n});
+        for count in [0, 2, 1001] {
+            let (result, calls) = query(action, true, false, vec![answer(count)]);
+            let body = result.unwrap();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0]["anchor"], "explicit");
+            assert_eq!(body["result"]["action"], "implementation");
+            assert_eq!(body["result"]["implementationCount"], count);
+            assert_eq!(
+                body["result"]["intelligence"]["authority"],
+                "language-server"
+            );
+            for key in [
+                "hover",
+                "definitions",
+                "definitionCount",
+                "nativeDefinitions",
+            ] {
+                assert!(body["result"].get(key).is_none());
+            }
+        }
+        let (result, calls) = query(
+            action,
+            false,
+            true,
+            vec![source(true), json!({"kind":"sealed"}), answer(2)],
+        );
+        let body = result.unwrap();
+        assert_eq!(calls[2]["slot"], json!([0, 0]));
+        assert_eq!(body["result"]["implementationCount"], 2);
+        assert!(body["result"].get("nativeDefinitions").is_none());
+        let (result, calls) = query(
+            action,
+            false,
+            true,
+            vec![source(false), json!({"kind":"sealed"})],
+        );
+        let body = result.unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(body["result"]["action"], "implementation");
+        assert_eq!(body["result"]["fallbackResultKind"], "symbol");
+        assert_eq!(body["result"]["intelligence"]["fallbackReason"], MISSING);
+        assert!(query(action, true, false, vec![answer(-1)]).0.is_err());
+        let mut fractional = answer(2);
+        fractional["locations"] = json!(1.5);
+        assert!(query(action, true, false, vec![fractional]).0.is_err());
     }
 
     #[test]

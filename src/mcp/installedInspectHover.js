@@ -87,6 +87,12 @@ export async function inspectDefinition(workspace,config,args,context,host) {
   return inspectLocation(workspace,config,args,context,host);
 }
 
+export async function inspectImplementation(workspace,config,args,context,host) {
+  const registration = await import('../repository/intelligence/publicImplementation.js');
+  requireTurn(registration.inspectImplementation === inspectImplementation && args.action === 'implementation');
+  return inspectLocation(workspace,config,args,context,host);
+}
+
 async function inspectLocation(workspace,config,args,context,{observe,options}) {
   requireTurn(typeof observe === 'function'
     && (!args.symbol || (typeof args.symbol === 'string' && args.symbol.length <= 512)));
@@ -95,7 +101,7 @@ async function inspectLocation(workspace,config,args,context,{observe,options}) 
     (query,signal) => repositoryIntelligence.symbolFacts(workspace,config,query,{...options,signal})) : null;
   const host = inspectLocationTurn({args,request,verify,alias,symbolTurn,observe,
     project(observation,provider) {
-      if (request.action !== 'definition' || !provider.available) return observation;
+      if (request.action === 'hover' || !provider.available) return observation;
       requireTurn(Array.isArray(provider.result));
       return {...observation,locations:provider.result.length};
     },
@@ -119,6 +125,11 @@ async function inspectLocation(workspace,config,args,context,{observe,options}) 
       requireTurn(provider?.available && intelligence.primary === provider.provider
         && intelligence.authority === 'language-server' && !intelligence.fallbackUsed);
       const scope = {ok:true,workspace:alias,action:result.action,symbol:args.symbol || native?.symbol};
+      if (result.action === 'implementation') {
+        requireTurn(result.implementationCount === provider.result.length
+          && !['hover','definitionCount','definitions','nativeDefinitions'].some(key => Object.hasOwn(result,key)));
+        return {...scope,implementations:provider.result,implementationCount:result.implementationCount,intelligence};
+      }
       if (result.action === 'definition') {
         requireTurn(result.definitionCount === provider.result.length && result.nativeDefinitions === definitions.length
           && !Object.hasOwn(result,'hover'));

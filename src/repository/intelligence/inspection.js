@@ -2,20 +2,21 @@ import { diagnosticsWithLsp, inspectWithLsp, providerStatuses } from '../../code
 import { inspectHover } from './publicHover.js';
 import { inspectReferences } from './publicReferences.js';
 import { inspectDefinition } from './publicDefinition.js';
+import { inspectImplementation } from './publicImplementation.js';
 import { inspectReadiness } from './publicReadiness.js';
 import { projectDiagnostics } from '../../bridge/diagnosticProjection.js';
 
 const GRAPH_ACTIONS = new Set(['symbol', 'related', 'impact', 'trace', 'architecture', 'audit']);
-const LSP_ACTIONS = new Set(['implementation']);
 const DEFAULT_DIAGNOSTIC_LIMIT = 200;
 const MAX_DIAGNOSTIC_LIMIT = 1_000;
 
 async function inspectRepositoryCode(nativeInspect, workspace, config = {}, args = {}, options = {}) {
   const action = String(args.action || '').toLowerCase();
 
-  if (action === 'hover' || action === 'definition' || action === 'references') {
+  if (action === 'hover' || action === 'references' || action === 'definition' || action === 'implementation') {
     const {locationContext = {}, ...workerOptions} = options;
-    const inspectLocation = action === 'hover' ? inspectHover : action === 'definition' ? inspectDefinition : inspectReferences;
+    const inspectLocation = action === 'hover' ? inspectHover : action === 'references' ? inspectReferences
+      : action === 'definition' ? inspectDefinition : inspectImplementation;
     return inspectLocation(workspace,config,{...args,action},locationContext,{
       nativeInspect,options:workerOptions,resolveAnchor,attachFallback,evidence,
       observe:(anchor,signal) => inspectWithLsp(workspace,{...args,action},anchor,{...workerOptions,signal})
@@ -68,28 +69,7 @@ async function inspectRepositoryCode(nativeInspect, workspace, config = {}, args
     return { ...native, intelligence: evidence('relai-native', [], false) };
   }
 
-  if (!LSP_ACTIONS.has(action)) {
-    return nativeInspect(workspace, config, args, options);
-  }
-
-  const native = args.symbol
-    ? await nativeInspect(workspace, config, { ...args, action: 'symbol' }, options)
-    : null;
-  const anchor = resolveAnchor(args, native);
-  if (!anchor) return attachFallback(native, null, 'No concrete symbol location was available for language-server resolution.', action);
-
-  const lsp = await inspectWithLsp(workspace, { ...args, action }, anchor, options);
-  if (!lsp.available) return attachFallback(native, lsp, lsp.error || lsp.reason, action);
-
-  return {
-    ok: true,
-    workspace: workspace.alias,
-    action,
-    symbol: args.symbol || native?.symbol,
-    implementations: lsp.result,
-    implementationCount: lsp.result.length,
-    intelligence: evidence(lsp.provider, native ? ['relai-native'] : [], false, lsp.status)
-  };
+  return nativeInspect(workspace, config, args, options);
 }
 
 function resolveAnchor(args, native) {

@@ -248,7 +248,7 @@ function isWorkContext(request: InstalledRequest): boolean {
 function isInstalledInspect(request: InstalledRequest): boolean {
   return request.method === 'tools/call' && request.tool === 'relai_inspect'
     && (request.arguments.action === 'diagnostics' || request.arguments.action === 'symbol' || request.arguments.action === 'hover'
-      || request.arguments.action === 'definition' || request.arguments.action === 'references');
+      || request.arguments.action === 'references' || request.arguments.action === 'definition' || request.arguments.action === 'implementation');
 }
 
 function isTextSearch(request: InstalledRequest): boolean {
@@ -399,7 +399,7 @@ function readyScope(request: InstalledRequest, value: unknown): ReadyScope {
 }
 
 type NativeReadDispatch = Readonly<{
-  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_process:list' | 'relai_process:read' | 'relai_process:write' | 'relai_changes:diff' | 'relai_changes:tidy_plan' | 'relai_changes:checkpoint' | 'relai_changes:replay' | 'relai_work:history' | 'relai_work:goal_status' | 'relai_work:goal_pause' | 'relai_work:goal_stop' | 'relai_work:goal_resume' | 'relai_computer:status' | 'relai_inspect:diagnostics' | 'relai_inspect:symbol' | 'relai_inspect:hover' | 'relai_inspect:references' | 'relai_inspect:definition' | 'relai_validate:http' | 'relai_validate:checks' | 'relai_validate:diagnostics' | 'relai_work:result' | 'relai_work:status' | 'relai_work:plan' | 'relai_work:stop' | 'relai_work:context';
+  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_process:list' | 'relai_process:read' | 'relai_process:write' | 'relai_changes:diff' | 'relai_changes:tidy_plan' | 'relai_changes:checkpoint' | 'relai_changes:replay' | 'relai_work:history' | 'relai_work:goal_status' | 'relai_work:goal_pause' | 'relai_work:goal_stop' | 'relai_work:goal_resume' | 'relai_computer:status' | 'relai_inspect:diagnostics' | 'relai_inspect:symbol' | 'relai_inspect:hover' | 'relai_inspect:references' | 'relai_inspect:definition' | 'relai_inspect:implementation' | 'relai_validate:http' | 'relai_validate:checks' | 'relai_validate:diagnostics' | 'relai_work:result' | 'relai_work:status' | 'relai_work:plan' | 'relai_work:stop' | 'relai_work:context';
 }>;
 
 function readDispatchReceipt(value: unknown, request: InstalledRequest, role: InstalledTransport): NativeReadDispatch {
@@ -415,7 +415,8 @@ function readDispatchReceipt(value: unknown, request: InstalledRequest, role: In
     && request.arguments.action === 'http';
   const routedBinding = isComputerStatus(request) ? 'relai_computer:status'
     : isInstalledInspect(request)
-    ? request.method === 'tools/call' && request.arguments.action === 'definition' ? 'relai_inspect:definition'
+    ? request.method === 'tools/call' && request.arguments.action === 'implementation' ? 'relai_inspect:implementation'
+      : request.method === 'tools/call' && request.arguments.action === 'definition' ? 'relai_inspect:definition'
       : request.method === 'tools/call' && request.arguments.action === 'hover' ? 'relai_inspect:hover'
       : request.method === 'tools/call' && request.arguments.action === 'references' ? 'relai_inspect:references'
       : request.method === 'tools/call' && request.arguments.action === 'symbol' ? 'relai_inspect:symbol' : 'relai_inspect:diagnostics'
@@ -815,7 +816,7 @@ export function invokeInstalledInspect(
   config: Record<string, unknown>, args: Record<string, unknown>,
   context: Context & {taskId?: string; authorizedWorkspaces?: string[]}, host: ObservationTurn
 ) {
-  if (INSTALLED_READ_OWNER === 'unselected' || (args.action !== 'diagnostics' && args.action !== 'symbol' && args.action !== 'hover' && args.action !== 'definition' && args.action !== 'references')
+  if (INSTALLED_READ_OWNER === 'unselected' || (args.action !== 'diagnostics' && args.action !== 'symbol' && args.action !== 'hover' && args.action !== 'references' && args.action !== 'definition' && args.action !== 'implementation')
     || typeof args.workspace !== 'string' || !context.authorizedWorkspaces?.includes(args.workspace)
     || (String(context.taskId || '').trim() || null) !== args.work_id) throw refusal('AUTHORIZATION_DENIED');
   assertAuthorizedToolCall({principal:context.principal,operationName:OP.INSPECT,workspace:args.workspace});

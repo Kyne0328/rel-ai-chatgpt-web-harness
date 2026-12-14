@@ -952,6 +952,10 @@ fn observed_read(
         } if arguments.get("action").and_then(Value::as_str) == Some("definition") =>
             ("tools/call", "relai_inspect:definition"),
         InstalledRequest::Call {
+            tool: InstalledTool::Inspect, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("implementation") =>
+            ("tools/call", "relai_inspect:implementation"),
+        InstalledRequest::Call {
             tool: InstalledTool::Validate, arguments, ..
         } if arguments.get("action").and_then(Value::as_str) == Some("http") =>
             ("tools/call", "relai_validate:http"),
@@ -1164,6 +1168,7 @@ fn serve_frame(
             match arguments.get("action").and_then(Value::as_str) {
                 Some("hover") => Some(inspect_hover::LocationAction::Hover),
                 Some("definition") => Some(inspect_hover::LocationAction::Definition),
+                Some("implementation") => Some(inspect_hover::LocationAction::Implementation),
                 Some("references") => Some(inspect_hover::LocationAction::References),
                 _ => None,
             },

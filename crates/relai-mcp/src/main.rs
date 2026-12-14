@@ -188,7 +188,7 @@ fn run_installed_action(transport: &str) -> Result<(), Box<dyn std::error::Error
                         profile.prepare_installed_computer_status(arguments, fingerprint, aliases),
                     InstalledRequest::Call {
                         tool: InstalledTool::Inspect, arguments, ..
-                    } if matches!(arguments.get("action").and_then(serde_json::Value::as_str), Some("diagnostics" | "symbol" | "hover" | "definition" | "references")) =>
+                    } if matches!(arguments.get("action").and_then(serde_json::Value::as_str), Some("diagnostics" | "symbol" | "hover" | "references" | "definition" | "implementation")) =>
                         profile.prepare_installed_inspect(arguments, fingerprint, aliases),
                     InstalledRequest::Call {
                         tool: InstalledTool::Validate, arguments, ..

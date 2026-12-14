@@ -53,7 +53,7 @@ impl LiveReadProfile {
             "symbol" => scope.location.is_none() && scope.symbol.as_ref().is_some_and(|s| s.len() <= 512)
                 && scope.max_results.is_none_or(|n| (1.0..=1000.0).contains(&n))
                 && scope.secondary_identities.is_some(),
-            "hover" | "definition" | "references" => scope.location.is_some_and(|explicit| explicit || scope.symbol.is_some())
+            "hover" | "references" | "definition" | "implementation" => scope.location.is_some_and(|explicit| explicit || scope.symbol.is_some())
                 && scope.symbol.as_ref().is_none_or(|s| !s.is_empty() && s.len() <= 512)
                 && scope.max_results.is_none_or(|n| (1.0..=1000.0).contains(&n))
                 && scope.secondary_identities.is_some(),
