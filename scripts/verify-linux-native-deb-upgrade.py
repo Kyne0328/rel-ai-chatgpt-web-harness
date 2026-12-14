@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import runpy
 import select
+import signal
 import stat
 import subprocess
 import sys
@@ -434,6 +435,45 @@ def run_installed_smoke(home, state, expected_version):
     require(sha256(NATIVE_MCP) == service_sha, "Installed native service changed during smoke")
 
 
+def cleanup_step(label, callback, *args):
+    # Cleanup failure is fatal on success. On failure, report it separately
+    # without replacing the actual failed assertion (or logging profile data).
+    failing = sys.exc_info()[1] is not None
+    try:
+        callback(*args)
+    except Exception as secondary:
+        if not failing:
+            raise
+        detail = type(secondary).__name__
+        if isinstance(secondary, OSError):
+            detail += f" errno={secondary.errno}"
+        print(f"Additional DEB proof cleanup failure ({label}): {detail}", file=sys.stderr)
+
+
+def drain_failed_upgrade(smoke, supervisor, pid, pidfd, env, closing):
+    """Failure only: keep the original subreaper and Openbox until app exit."""
+    # The caller verified the installed executable, parent and start ticks
+    # after opening this pidfd. Never target a window or PID by name alone.
+    if not closing and smoke["app_is_alive"](pidfd):
+        try:
+            windows = smoke["managed_windows"](env)
+            require(len(windows) == 1 and windows[0][1] == pid, "No owned upgrade window available.")
+            smoke["request_normal_close"](pid, pidfd, env, windows[0][0])
+            closing = True
+        except (RuntimeError, OSError, subprocess.SubprocessError):
+            # There may not yet be a window. Only the already failed proof
+            # can reach this path; no termination can satisfy a close gate.
+            closing = False
+    if smoke["app_is_alive"](pidfd) and (
+            not closing or not select.select([pidfd], [], [], smoke["CLOSE_TIMEOUT_S"])[0]):
+        try:
+            signal.pidfd_send_signal(pidfd, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    require(supervisor.wait(timeout=smoke["DRAIN_TIMEOUT_S"] + 1) == 0
+            and not smoke["app_is_alive"](pidfd), "Failed upgrade did not drain its owned desktop.")
+
+
 def run_saved_profile_desktop_smoke(home, state, before_profile, *, smoke, project, native_extract, native_deb,
                                     withheld_origin=None):
     """Open the installed release executable with the profile saved before apt."""
@@ -485,6 +525,8 @@ def run_saved_profile_desktop_smoke(home, state, before_profile, *, smoke, proje
     )
     supervisor = None
     pidfd = None
+    verified_pid = None
+    closing = False
     try:
         for _ in range(50):
             info = subprocess.run(
@@ -519,6 +561,7 @@ def run_saved_profile_desktop_smoke(home, state, before_profile, *, smoke, proje
             "The installed desktop process was not owned by its test supervisor",
         )
 
+        verified_pid = pid
         deadline = time.monotonic() + 45
         while True:
             require(smoke["app_is_alive"](pidfd), "The installed desktop exited before local service proof")
@@ -549,6 +592,7 @@ def run_saved_profile_desktop_smoke(home, state, before_profile, *, smoke, proje
             )
             time.sleep(0.15)
         requested_at = smoke["request_normal_close"](pid, pidfd, env, windows[0][0])
+        closing = True
         require(
             supervisor.wait(timeout=smoke["CLOSE_TIMEOUT_S"] + smoke["DRAIN_TIMEOUT_S"] + 1) == 0,
             "The installed desktop did not close and drain its owned service",
@@ -565,11 +609,13 @@ def run_saved_profile_desktop_smoke(home, state, before_profile, *, smoke, proje
         require_profile_unchanged(state, before_profile, "Installed native GUI and local service")
         smoke["report_installed_read"](observations, receipt, owner, native_deb, "upgrade")
     finally:
-        if pidfd is not None:
-            os.close(pidfd)
         if supervisor is not None and supervisor.poll() is None:
-            smoke["terminate"](supervisor)
-        smoke["terminate"](wm)
+            if verified_pid is not None and sys.exc_info()[1] is not None:
+                cleanup_step("desktop drain", drain_failed_upgrade, smoke, supervisor, verified_pid, pidfd, env, closing)
+            cleanup_step("supervisor", smoke["terminate"], supervisor)
+        if pidfd is not None:
+            cleanup_step("pidfd", os.close, pidfd)
+        cleanup_step("window manager", smoke["terminate"], wm)
 
 
 def verify_disposable_install_paths():
@@ -676,8 +722,9 @@ def main():
         verify_deb_metadata(native_deb, version)
         if not args.inspect:
             verify_disposable_install_paths()
-        with tempfile.TemporaryDirectory(prefix="relai-linux-deb-proof-", dir=runner_temp) as directory:
-            work = Path(directory)
+        temporary = tempfile.TemporaryDirectory(prefix="relai-linux-deb-proof-", dir=runner_temp)
+        try:
+            work = Path(temporary.name)
             native_extract = work / "native"
             extract_deb(native_deb, native_extract)
             manifest = native_payload(native_extract)
@@ -696,6 +743,8 @@ def main():
                 prove_fresh_deb(native_deb, manifest, version, work, withheld_origin=args.withheld_observer_origin)
             else:
                 prove_deb_upgrade(native_deb, manifest, version, work, withheld_origin=args.withheld_observer_origin)
+        finally:
+            cleanup_step("proof directory", temporary.cleanup)
     except (RuntimeError, OSError, subprocess.SubprocessError, TimeoutError, ValueError) as error:
         print(f"Linux native DEB proof failed: {error}", file=sys.stderr)
         return 1

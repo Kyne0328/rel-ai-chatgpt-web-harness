@@ -2,6 +2,7 @@
 """No build/install/service: explicit DEB declaration and staged receipt tests."""
 import base64
 import copy
+import errno
 import hashlib
 import io
 import inspect
@@ -10,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import runpy
+import select
 import subprocess
 import sys
 import tempfile
@@ -23,6 +25,7 @@ PACKAGE = runpy.run_path(str(PACKAGER))
 DECLARE = PACKAGE["declare_installed_read_owner"]
 STAGE = PACKAGE["stage_service_resources"]
 SMOKE = runpy.run_path(str(ROOT / "scripts/smoke-installed-native-desktop-linux.py"))
+UPGRADE = runpy.run_path(str(ROOT / "scripts/verify-linux-native-deb-upgrade.py"))
 DECLARED = SMOKE["declared_deb_read_owner"]
 SELECTION = SMOKE["require_deb_read_selection"]
 MODULE = "src/mcp/installedReadOwnership.js"
@@ -1425,6 +1428,65 @@ class DebReadDispatch(unittest.TestCase):
             invalid["read_frames"][0][2] = bad
             with self.assertRaises(RuntimeError):
                 read(io.StringIO(json.dumps(invalid, sort_keys=True, separators=(",", ":")) + "\n"))
+
+    def test_failed_upgrade_keeps_primary_error_and_cleanup_is_not_a_pass(self):
+        cleanup = UPGRADE["cleanup_step"]
+        late = mock.Mock(side_effect=OSError(errno.ENOTEMPTY, "private-profile-path"))
+        first = RuntimeError("original installed call assertion")
+        with mock.patch.object(sys, "stderr", io.StringIO()) as stderr:
+            with self.assertRaises(RuntimeError) as raised:
+                try:
+                    raise first
+                finally:
+                    cleanup("proof directory", late)
+            self.assertIs(raised.exception, first)
+            self.assertIn(f"proof directory): OSError errno={errno.ENOTEMPTY}", stderr.getvalue())
+            self.assertNotIn("private-profile-path", stderr.getvalue())
+        with self.assertRaises(OSError):
+            cleanup("proof directory", late)
+
+    @unittest.skipUnless(sys.platform == "linux" and hasattr(os, "pidfd_open"), "Linux upgrade supervisor")
+    def test_failed_upgrade_drains_only_verified_desktop_before_profile_cleanup(self):
+        # Synthetic app + descendant in a private subreaper. The descendant
+        # exits only after the original app exits; no GUI or installed files.
+        app = textwrap.dedent("""
+            import os, select, sys
+            owner = os.pidfd_open(os.getpid())
+            guest = os.fork()
+            if guest == 0:
+                os._exit(0 if select.select([owner], [], [], 5)[0] else 1)
+            print(os.getpid(), guest, flush=True)
+            if select.select([sys.stdin], [], [], 5)[0]:
+                sys.stdin.buffer.read(1)
+        """)
+        supervisor = textwrap.dedent("""
+            import runpy, subprocess, sys
+            smoke = runpy.run_path(sys.argv[1])
+            smoke["become_subreaper"]()
+            child = subprocess.Popen([sys.executable, "-I", "-c", sys.argv[2]])
+            child.wait(timeout=7)
+            print(smoke["drain_adopted_children"](2)[0], flush=True)
+        """)
+        command = [sys.executable, "-I", "-c", supervisor, SMOKE["__file__"], app]
+        for owned in (True, False):
+            with self.subTest(owned=owned), subprocess.Popen(
+                    command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
+                self.assertTrue(select.select([process.stdout], [], [], 5)[0])
+                pid, guest = map(int, process.stdout.readline(100).split())
+                self.assertEqual(SMOKE["process_identity"](pid)[0], process.pid)
+                pidfd, guestfd = os.pidfd_open(pid), os.pidfd_open(guest)
+                try:
+                    close = mock.Mock(side_effect=lambda *_: process.stdin.close())
+                    smoke = {**SMOKE, "managed_windows": lambda env: [(10, pid if owned else process.pid)],
+                             "request_normal_close": close, "CLOSE_TIMEOUT_S": 2, "DRAIN_TIMEOUT_S": 3}
+                    UPGRADE["drain_failed_upgrade"](smoke, process, pid, pidfd, {}, False)
+                    self.assertEqual(close.call_count, int(owned))
+                    self.assertFalse(SMOKE["app_is_alive"](pidfd))
+                    self.assertFalse(SMOKE["app_is_alive"](guestfd))
+                    self.assertEqual(process.stdout.read(8), b"1\n")
+                finally:
+                    os.close(guestfd)
+                    os.close(pidfd)
 
     def test_final_supervisor_receipt_requires_one_bounded_line_and_eof(self):
         encode, read = SMOKE["encode_supervisor_receipt"], SMOKE["read_supervisor_receipt"]
