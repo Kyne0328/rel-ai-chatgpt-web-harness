@@ -1596,9 +1596,20 @@ async function invokeInstalledAction(
             || !object(value.goalMutation) || goalSequence >= 2 || value.sequence !== goalSequence + 1) throw refusal();
           checkOpen();
           const sequence = ++goalSequence;
-          const goalMutation = mutation.exchange(sequence, value.goalMutation, principalFingerprint, checkOpen);
-          checkOpen();
-          child.stdin.write(JSON.stringify({version:INSTALLED_ACTION_VERSION,requestId,sequence,goalMutation}) + '\n');
+          const intent = value.goalMutation;
+          // An unrelated history flush may own the SQLite writer after Go.
+          // Wait on this same frame only before the updater enters; each
+          // attempt rechecks the original epoch, owner, revision and fence.
+          // Never replay a write or a lost acknowledgement.
+          writingHints = true;
+          void retryStateDatabaseBusy(() => {
+            checkOpen();
+            return mutation.exchange(sequence, intent, principalFingerprint, checkOpen);
+          }, {signal,deadlineAtMs,shouldRetry:() => !mutation.atRisk}).then(goalMutation => {
+            checkOpen();
+            writingHints = false;
+            child.stdin.write(JSON.stringify({version:INSTALLED_ACTION_VERSION,requestId,sequence,goalMutation}) + '\n');
+          }).catch(() => fail(refusal()));
           return;
         }
         if (Object.hasOwn(value, 'computerStatusRequest')) {

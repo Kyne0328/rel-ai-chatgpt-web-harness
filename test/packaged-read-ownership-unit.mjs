@@ -267,6 +267,69 @@ async function checkInstalledDrains() {
   const {installedActionEnvelope} = await import(staged('mcp/installedActionProtocol.runtime.js'));
   const {invokeInstalledWorkStop} = await import(runtime);
   const taskId = 'bound', actor = principalFingerprint(principal);
+  // An unrelated Work's queued history write can hold BEGIN IMMEDIATE
+  // after Ready/Go. Exercise the real writer and lock via the inert pipe.
+  const {invokeInstalledGoalPause} = await import(runtime);
+  const {withStateDatabase,stateDatabasePath} = await import(staged('stateDatabase.runtime.js'));
+  const {saveGoal,loadGoal} = await import(staged('chatgptGoalState.js'));
+  const {createHash} = await import('node:crypto');
+  const {DatabaseSync} = await import('node:sqlite');
+  for (const phase of ['abort','stale','lost']) {
+    const id = 'goal-'+phase;
+    const session = {id,workspace:project.alias,status:'running',events:[]};
+    const profile = {...config,stateDir:process.env.HOME+'/goal-'+phase};
+    const initial = saveGoal(profile,{workId:id,owner:actor,workspace:project.alias,state:'linking',active:true});
+    const fence = withStateDatabase(profile,db => {
+      db.exec("INSERT OR REPLACE INTO state_meta(key,value) VALUES('task_history_clear_revision_v1','0')");
+      db.prepare('INSERT INTO task_history(id,updated_at_ms,payload) VALUES(?,1,?)').run(id,JSON.stringify(session));
+      const row = db.prepare('SELECT h.payload AS task,s.payload AS summary FROM task_history h JOIN task_history_summaries s ON h.id=s.id WHERE h.id=?').get(id);
+      const hash = createHash('sha256');
+      for (const raw of [row.task,row.summary,JSON.stringify(initial),'']) hash.update(raw).update('\0');
+      return hash.digest('hex');
+    });
+    const caller = new AbortController(), owner = once(calls,'owner');
+    const result = invokeInstalledGoalPause(profile,{action:'goal_pause',work_id:id},{
+      ...context,taskId:id,signal:caller.signal,requestTaskContext:{taskId:id,session}
+    }).catch(error => error);
+    const [{child}] = await owner;
+    const {version,requestId} = JSON.parse(child.stdin.read().toString());
+    const send = fields => child.stdout.write(JSON.stringify({version,requestId,...fields})+'\n');
+    send({ready:{workspaceAlias:project.alias,workPhase:'host',workId:id,clearRevision:null}});
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(JSON.parse(child.stdin.read().toString()).runAdmitted,true);
+    send({running:true});
+    const stopped = Promise.withResolvers();
+    child.kill = () => {stopped.resolve(null);return true;};
+    const outcome = Promise.race([stopped.promise,once(child.stdin,'data')]);
+    const db = new DatabaseSync(stateDatabasePath(profile));
+    try {
+      db.exec('BEGIN IMMEDIATE');
+      send({sequence:1,goalMutation:{epoch:'0',revision:initial.revision,fence,
+        changes:{active:false,state:'paused',pauseReason:'user',updatedAt:Date.now(),nextAttemptAt:0}}});
+      if (phase === 'abort') caller.abort();
+      if (phase === 'stale') db.exec("UPDATE state_meta SET value='1' WHERE key='task_history_clear_revision_v1'");
+      db.exec('COMMIT');
+    } finally { db.close(); }
+    const ack = await outcome;
+    if (phase === 'lost') {
+      assert(ack,'the released writer must acknowledge the original Pause frame');
+      const reply = JSON.parse(ack[0].toString());
+      assert.deepEqual([reply.sequence,reply.goalMutation.saved],[1,initial.revision+1]);
+    } else {
+      assert.equal(ack,null);
+    }
+    child.emit('close',1);
+    const error = await result;
+    const current = loadGoal(profile,id);
+    if (phase === 'lost') {
+      assert.deepEqual([error.code,error.retryable],['GOAL_PAUSE_OUTCOME_UNKNOWN',false]);
+      assert.deepEqual([current.state,current.revision],['paused',initial.revision+1]);
+    } else {
+      assert.notEqual(error.code,'GOAL_PAUSE_OUTCOME_UNKNOWN');
+      assert.deepEqual(current,initial);
+    }
+  }
+
   const stopRequest = {method:'tools/call',tool:'relai_work',arguments:{action:'stop',work_id:taskId}};
   assert.equal(installedActionEnvelope(principal,stopRequest,false,true),null);
   assert.equal(installedActionEnvelope('local:trusted',stopRequest,true,true),null);
@@ -2093,6 +2156,7 @@ try {
     "assert.deepEqual(Object.keys(reg),['draftPr']);"+
     "await assert.rejects(reg.draftPr({alias:'app'}, {}, {action:'draft_pr'}, {},{}), {code:'AUTHORIZATION_DENIED'});");
 
+  stagePackagedGoalPauseOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
   probe('await (' + checkInstalledDrains.toString() + ')();');
 
   // The selected flag survives binary loss after startup. Real production
