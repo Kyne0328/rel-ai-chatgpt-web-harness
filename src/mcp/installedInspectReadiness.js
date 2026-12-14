@@ -1,36 +1,54 @@
-// Selected no-path Inspect only. The admitted query worker remains the only
+// Selected Inspect. The admitted query worker remains the only
 // source of facts. The Rust owner never names a path, command, or provider.
 import fs from 'node:fs';
+import { workspaceSourceEntries } from '../workspaceSources.js';
 import { installedActionTransport } from './installedActionProtocol.ts';
 
 const WINDOW = 8192;
 const BATCH = 64;
-function requireTurn(ok) {
+export function requireTurn(ok) {
   if (!ok) throw Object.assign(new Error('The admitted Inspect observation is unavailable.'),
     {code:'NATIVE_INSPECT_READINESS_UNAVAILABLE',retryable:false});
 }
 
-export async function inspectReadiness(workspace,config,args,context,observe) {
-  const registration = await import('../repository/intelligence/publicReadiness.js');
+export async function inspectScope(workspace,config,args,context) {
   const role = installedActionTransport(context.principal);
   const alias = workspace.alias, work = String(context.taskId || '').trim() || null;
-  requireTurn(registration.inspectReadiness === inspectReadiness && role && !context.isolatedExecution
+  requireTurn(role && !context.isolatedExecution
     && context.authorizedWorkspaces?.includes(alias) && (!args.work_id || String(args.work_id).trim() === work)
-    && args.action === 'diagnostics' && !Object.hasOwn(args,'path') && typeof observe === 'function');
+    && !Object.hasOwn(args,'path'));
   const {observeTaskHistoryClearRevision} = await import('../taskHistoryStorage.ts');
   const epoch = () => work ? Number(observeTaskHistoryClearRevision(config)) : null;
   const clearRevision = epoch();
   requireTurn(!work || (Number.isSafeInteger(clearRevision) && clearRevision >= 0));
-  const root = fs.statSync(workspace.path,{bigint:true});
-  const request = Object.freeze({action:'diagnostics',workspace:alias,work_id:work,clearRevision,
-    rootIdentity:[String(root.dev),String(root.ino)],maxFiles:args.maxFiles ?? null,refresh:args.refresh ?? null});
+  function identities() {
+    const roots = args.action === 'symbol' ? workspaceSourceEntries(workspace).map(s => s.root) : [workspace.path];
+    return roots.map(root => {
+      const stat = fs.statSync(root,{bigint:true});
+      requireTurn(stat.isDirectory());
+      return [String(stat.dev),String(stat.ino)];
+    });
+  }
+  const roots = identities();
+  const request = Object.freeze({action:args.action,workspace:alias,work_id:work,clearRevision,
+    rootIdentity:roots[0],maxFiles:args.maxFiles ?? null,refresh:args.refresh ?? null,
+    ...(args.action === 'symbol' ? {secondaryIdentities:roots.slice(1),maxResults:args.maxResults ?? null,
+      symbol:Array.from({length:args.symbol.length},(_,i) => args.symbol.charCodeAt(i))} : {})});
   function verify() {
-    const now = fs.statSync(workspace.path,{bigint:true});
-    requireTurn(now.isDirectory() && now.dev === root.dev && now.ino === root.ino
+    requireTurn(JSON.stringify(identities()) === JSON.stringify(roots)
       && workspace.alias === alias && context.authorizedWorkspaces?.includes(alias)
       && installedActionTransport(context.principal) === role && clearRevision === epoch()
       && (String(context.taskId || '').trim() || null) === work);
   }
+
+  return {request,verify,alias};
+}
+
+export async function inspectReadiness(workspace,config,args,context,observe) {
+  const registration = await import('../repository/intelligence/publicReadiness.js');
+  requireTurn(registration.inspectReadiness === inspectReadiness && args.action === 'diagnostics'
+    && typeof observe === 'function');
+  const {request,verify,alias} = await inspectScope(workspace,config,args,context);
 
   // Display slots may contain unpaired JS surrogates, or labels larger than
   // the entire private frame. Only matching input crosses the pipe, in UTF-16
@@ -123,6 +141,6 @@ export async function inspectReadiness(workspace,config,args,context,observe) {
         languageServers:source.languageServers,intelligence:body.intelligence};
     }
   };
-  const {invokeInstalledInspectReadiness} = await import('./installedRustActions.ts');
-  return invokeInstalledInspectReadiness(config,request,context,host);
+  const {invokeInstalledInspect} = await import('./installedRustActions.ts');
+  return invokeInstalledInspect(config,request,context,host);
 }

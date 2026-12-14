@@ -89,6 +89,16 @@ async function executeCodeInspectQuery(workspace, config, args = {}, index = {},
     if (!symbol && !pathOnlyImpact) throw new Error(`relai_inspect action "${action}" requires symbol${action === 'impact' ? ' or paths' : ''}.`);
     if (symbol && !/^[A-Za-z_$][A-Za-z0-9_$.:#-]{0,255}$/.test(symbol)) throw new Error('symbol must be a simple code identifier or qualified identifier.');
 
+    if (action === 'symbol' && args.symbolLookup) {
+      // Typed rows for the selected owner. Never run the private symbol
+      // projection, cap references, merge sources or choose public advice.
+      const simple = args.symbolLookup;
+      if (simple !== simpleSymbol(symbol)) throw new Error('Invalid indexed lookup.');
+      const definitions = findDefinitions(workspace, db, symbol, maxResults, sourceCache, simple);
+      const references = findReferences(workspace, db, symbol, maxResults, sourceCache, simple);
+      return { ...base, definitions, definitionCount: countDefinitions(db, symbol, simple),
+        references: references.items, referenceCount: references.referenceCount, callCount: references.callCount };
+    }
     const definitions = symbol ? findDefinitions(workspace, db, symbol, maxResults, sourceCache) : [];
     const references = symbol ? findReferences(workspace, db, symbol, maxResults, sourceCache) : emptyReferences();
     if (action === 'symbol') {
@@ -191,8 +201,7 @@ function boundSemanticResults(results, maxBytes) {
   return { results: bounded, truncated: false };
 }
 
-function findDefinitions(workspace, db, symbol, maxResults, sourceCache) {
-  const simple = simpleSymbol(symbol);
+function findDefinitions(workspace, db, symbol, maxResults, sourceCache, simple = simpleSymbol(symbol)) {
   const qualified = String(symbol);
   const rows = db.prepare(`
     SELECT s.id, s.name, s.qualified_name, s.kind, s.start_line, s.start_column, s.end_line, s.end_column,
@@ -214,8 +223,7 @@ function findDefinitions(workspace, db, symbol, maxResults, sourceCache) {
   });
 }
 
-function countDefinitions(db, symbol) {
-  const simple = simpleSymbol(symbol);
+function countDefinitions(db, symbol, simple = simpleSymbol(symbol)) {
   const qualified = String(symbol);
   return Number(db.prepare('SELECT count(*) AS count FROM symbols WHERE name=? OR qualified_name=?').get(simple, qualified)?.count || 0);
 }
@@ -224,8 +232,7 @@ function emptyReferences() {
   return { items: [], matchCount: 0, referenceCount: 0, callCount: 0, truncated: false };
 }
 
-function findReferences(workspace, db, symbol, maxResults, sourceCache) {
-  const simple = simpleSymbol(symbol);
+function findReferences(workspace, db, symbol, maxResults, sourceCache, simple = simpleSymbol(symbol)) {
   const total = Number(db.prepare('SELECT count(*) AS count FROM occurrences WHERE name=?').get(simple)?.count || 0);
   const rows = db.prepare(`
     SELECT o.name, o.role, o.line, o.column_no, o.end_line, o.end_column, o.provider, o.confidence,

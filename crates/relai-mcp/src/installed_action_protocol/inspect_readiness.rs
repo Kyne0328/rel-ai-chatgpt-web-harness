@@ -1,4 +1,4 @@
-//! Read-only relai_inspect:diagnostics, not Validate diagnostics. The
+//! Shared, owner-held Inspect scope and read-only diagnostics. The
 //! original authenticated worker owns its indexed transaction, command
 //! discovery and provider inventory. Only this owner decides readiness,
 //! ordered matches and presentation; there is no command or LSP request.
@@ -32,6 +32,9 @@ struct Scope {
     work:Option<String>,
     clear_revision:Option<u64>,
     root_identity:[String;2],
+    secondary_identities: Option<Vec<[String;2]>>,
+    symbol: Option<Vec<u16>>,
+    max_results: Option<f64>,
     max_files:Option<f64>,
     // Public flag, only audit uses it to choose a cached fast path.
     #[serde(rename="refresh")]
@@ -39,12 +42,19 @@ struct Scope {
 }
 
 impl LiveReadProfile {
-    pub fn prepare_installed_inspect_readiness(
+    pub fn prepare_installed_inspect(
         self, args:Map<String,Value>, principal:&str, aliases:BTreeSet<String>
     )->Result<InstalledAction,&'static str> {
         let scope:Scope=serde_json::from_value(Value::Object(args)).map_err(|_| INVALID)?;
-        if scope.action!="diagnostics"
-          || scope.work.as_deref().is_some_and(|id| trim(id).is_empty())
+        let action_valid = match scope.action.as_str() {
+            "diagnostics" => scope.symbol.is_none() && scope.max_results.is_none()
+                && scope.secondary_identities.is_none(),
+            "symbol" => scope.symbol.as_ref().is_some_and(|s| s.len() <= 512)
+                && scope.max_results.is_none_or(|n| (1.0..=1000.0).contains(&n))
+                && scope.secondary_identities.is_some(),
+            _ => false,
+        };
+        if !action_valid || scope.work.as_deref().is_some_and(|id| trim(id).is_empty())
           || scope.work.is_some()!=scope.clear_revision.is_some()
           || scope.max_files.is_some_and(|n| !(1.0..=20_000.0).contains(&n)) {
             return Err(INVALID);
@@ -60,19 +70,40 @@ impl LiveReadProfile {
             execute:Box::new(move|_,channel|self.with_verified_state(|_,_,config|{
                 let selected=workspace::resolve(config,&scope.workspace).map_err(|_| DENIED)?;
                 if selected.alias!=scope.workspace {return Err(DENIED);}
-                let root=File::open(&selected.root).map_err(|_| DENIED)?;
+                // The host attests identities, never paths. Only the verified owner
+                // configuration selects the roots or their source:N ordering.
+                let mut roots = vec![(selected.root, &scope.root_identity)];
+                if let Some(secondary) = &scope.secondary_identities {
+                    let paths = selected.source_paths.as_array().ok_or(DENIED)?;
+                    if paths.len() != secondary.len() + 1 { return Err(DENIED); }
+                    for (source, identity) in paths[1..].iter().zip(secondary) {
+                        let path = relai_config_domain::workspace_root(
+                            source.as_str().ok_or(DENIED)?, "Configured source"
+                        ).map_err(|_| DENIED)?;
+                        roots.push((path, identity));
+                    }
+                }
+                let files = roots.iter().map(|(path,_)| File::open(path).map_err(|_| DENIED))
+                    .collect::<Result<Vec<_>,_>>()?;
                 let verify=||{
-                    let held=root.metadata().map_err(|_| DENIED)?;
-                    let now=selected.root.metadata().map_err(|_| DENIED)?;
-                    if !held.is_dir() || (held.dev(),held.ino())!=(now.dev(),now.ino())
-                      || [held.dev().to_string(),held.ino().to_string()]!=scope.root_identity {
-                        return Err(DENIED);
+                    for ((path,identity),file) in roots.iter().zip(&files) {
+                        let held=file.metadata().map_err(|_| DENIED)?;
+                        let now=path.metadata().map_err(|_| DENIED)?;
+                        if !held.is_dir() || (held.dev(),held.ino())!=(now.dev(),now.ino())
+                          || &[held.dev().to_string(),held.ino().to_string()] != *identity {
+                            return Err(DENIED);
+                        }
                     }
                     Ok(())
                 };
                 verify()?;
                 channel.started()?;
-                let body=channel.inspect_readiness(&scope.workspace);
+                let body = match scope.symbol {
+                    Some(symbol) => channel.inspect_symbol(
+                        &scope.workspace, &symbol, scope.max_results.unwrap_or(200.0) as usize, roots.len()
+                    ),
+                    None => channel.inspect_readiness(&scope.workspace),
+                };
                 verify()?;
                 body
             }))

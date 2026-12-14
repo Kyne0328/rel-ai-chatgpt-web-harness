@@ -1,6 +1,7 @@
 // Exercise the public installed action and the real Edit -> Checks call on
 // disposable test-owned projects. Never call a private launcher directly.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { waitForInstalledStage2Dispatch } from './http-test-server.mjs';
@@ -13,8 +14,8 @@ const checksArgs = {action:'checks',check,fullOutput:true,timeoutMs:11000};
 // Bind the original dispatch before requesting any separate retained result.
 async function witnessed(peer,transport,invoke,params,receipt,alias = workspace) {
   const inspect = params.name === 'relai_inspect';
-  if (inspect) assert.equal(params.arguments.action,'diagnostics');
-  const label = inspect ? 'Inspect diagnostics' : 'Checks';
+  if (inspect) assert(['diagnostics','symbol'].includes(params.arguments.action));
+  const label = inspect ? 'Inspect ' + params.arguments.action : 'Checks';
   const {stage2Frames,stage2Correlations:correlations} = peer;
   const owners = before => peer.launches.slice(before).filter(owner => owner !== 'git-observation');
   const frames = stage2Frames.length, before = peer.launches.length;
@@ -22,7 +23,7 @@ async function witnessed(peer,transport,invoke,params,receipt,alias = workspace)
   assert.equal(reply?.isError,false,reply?.structuredContent?.error || label + ' operation failed');
   const value = reply.structuredContent;
   receipt.dispatches.push(...await waitForInstalledStage2Dispatch(stage2Frames,frames,{
-    transport,label:'public ' + label,routedBinding:inspect ? 'relai_inspect:diagnostics' : 'relai_validate:checks',correlations
+    transport,label:'public ' + label,routedBinding:inspect ? 'relai_inspect:' + params.arguments.action : 'relai_validate:checks',correlations
   }));
   // Inspect has no check unit. Git observations satisfy neither owner.
   assert.deepEqual(owners(before),inspect ? ['canonical'] : ['canonical','canonical']);
@@ -81,9 +82,9 @@ export async function installedComputerStatus({workspace:alias,work_id,transport
 
 // Only targets, no recipes. Never rerun a producer to test loss: refresh
 // makes the withheld request a distinct, previously unused valid signature.
-export async function installedInspectReadiness({project,workspace:alias,work_id,transport,peer,invoke}) {
+async function installedInspectReadiness({project,workspace:alias,work_id,transport,peer,invoke}) {
   const file = path.join(project,'Makefile'), targets = 'Doctor:\nbuild:\nlint:\n';
-  const args = {action:'diagnostics',maxFiles:1,...(work_id ? {work_id} : {workspace:alias})};
+  const args = {action:'diagnostics',maxFiles:100,...(work_id ? {work_id} : {workspace:alias})};
   const receipt = {dispatches:[],resultDispatches:[]};
   fs.writeFileSync(file,targets,{flag:'wx',mode:0o600});
   try {
@@ -109,6 +110,52 @@ export async function installedInspectReadiness({project,workspace:alias,work_id
     assert(!JSON.stringify(reply).includes('make:Doctor'));
     assert.deepEqual([peer.launches.length,peer.stage2Frames.length],before);
   }};
+}
+
+// Write both inert fixtures before the first index observation, without
+// depending on file-watch timing or querying any private index API.
+export async function installedInspectActions(options) {
+  const {project,workspace:alias,work_id,transport,peer,invoke} = options;
+  const symbol = 'relaiInstalledSymbol', name = 'installed-symbol.js';
+  const source = 'export function relaiInstalledSymbol() { return 42; }\nrelaiInstalledSymbol();\n';
+  const file = path.join(project,name);
+  const args = {action:'symbol',symbol,maxFiles:100,maxResults:8,...(work_id ? {work_id} : {workspace:alias})};
+  const inspectSymbol = {dispatches:[],resultDispatches:[],workAfterRestart:Boolean(work_id)};
+  fs.writeFileSync(file,source,{flag:'wx',mode:0o600});
+  try {
+    const {verifyLoss:readinessLoss,...inspectReadiness} = await installedInspectReadiness(options);
+    const body = await witnessed(peer,transport,invoke,{name:'relai_inspect',arguments:args},inspectSymbol,alias);
+    assert.deepEqual([body.workspace,body.ok,body.action],[alias,true,'symbol']);
+    // The HTTP connector prunes identical argument echoes. The definition,
+    // not an echo, must independently identify the requested symbol.
+    if (transport === 'stdio') assert.equal(body.symbol,symbol);
+    assert(Number.isSafeInteger(body.index?.generation) && body.index.generation > 0);
+    assert.deepEqual([body.definitionCount,body.definitions.length,body.callCount,body.truncated],[1,1,1,false]);
+    const definition = body.definitions[0];
+    assert.deepEqual([definition.name,definition.path,definition.line,definition.sourceSha256],
+      [symbol,name,1,createHash('sha256').update(source).digest('hex')]);
+    assert.equal(body.referenceCount,body.references.length);
+    assert(body.references.some(row => row.path === name && row.line === 2 && row.classification === 'call'));
+    for (const key of ['symbolLookup','rootIdentity','secondaryIdentities','principal','observation','ordinal']) {
+      assert(!Object.hasOwn(body,key));
+    }
+    assert(!JSON.stringify(body).includes(project));
+    if (transport === 'stdio') assert.equal(body.intelligence.fallbackUsed,false);
+    assert.equal(fs.readFileSync(file,'utf8'),source);
+    inspectSymbol.definitionAndCall = true;
+    return {inspectReadiness,inspectSymbol,verifyLoss:async () => {
+      await readinessLoss();
+      const before = [peer.launches.length,peer.stage2Frames.length];
+      const reply = await invoke({name:'relai_inspect',arguments:{...args,refresh:true}});
+      assert.equal(reply?.isError,true);
+      assert.equal(reply.structuredContent?.errorCode,'NATIVE_ACTION_UNAVAILABLE');
+      for (const key of ['symbol','definitionCount','definitions','references','referenceCount',
+        'callCount','index','intelligence']) assert(!Object.hasOwn(reply.structuredContent,key));
+      assert(!JSON.stringify(reply).includes(name));
+      assert.deepEqual([peer.launches.length,peer.stage2Frames.length],before);
+      inspectSymbol.canonicalUnavailable = true;
+    }};
+  } finally { fs.unlinkSync(file); }
 }
 
 function passed(body,alias) {

@@ -15,7 +15,7 @@ import { pathToFileURL } from 'node:url';
 import { mcpBody } from './helpers/http-mcp.mjs';
 import { installedReadSelection } from './helpers/installed-read-selection.mjs';
 import { installedExactReplace } from './helpers/installed-exact-replace.mjs';
-import { assertChecksOwnerUnavailable, installedChecks, installedComputerStatus, installedInspectReadiness } from './helpers/installed-checks.mjs';
+import { assertChecksOwnerUnavailable, installedChecks, installedComputerStatus, installedInspectActions } from './helpers/installed-checks.mjs';
 import { assertDiagnosticsOwnerUnavailable, installedDiagnostics } from './helpers/installed-diagnostics.mjs';
 import { installedGitReview } from './helpers/installed-git-review.mjs';
 import { installedWorkHistory } from './helpers/installed-work-history.mjs';
@@ -633,10 +633,10 @@ try {
     releaseArtifactSha256:packageSha256});
   assert.equal(otherLaunches.length, beforeProbe, 'HTTP probe spawned a non-helper executable');
   let inspectId = 18000;
-  const {verifyLoss:verifyInspectLoss,...inspectReadiness} = diagnosticPeer
-    ? await installedInspectReadiness({workspace:'process-empty',project:workspaces['process-empty'],
+  const {verifyLoss:verifyInspectLoss,inspectReadiness,inspectSymbol} = diagnosticPeer
+    ? await installedInspectActions({workspace:'process-empty',project:workspaces['process-empty'],
       transport:'stdio',peer:diagnosticPeer,invoke:async params => (await rpc(++inspectId,'tools/call',params)).result}) : {};
-  if (diagnosticPeer) Object.assign(inspectReadiness,{serviceSha256:stage2Artifact.serviceSha256,
+  if (diagnosticPeer) for (const proof of [inspectReadiness,inspectSymbol]) Object.assign(proof,{serviceSha256:stage2Artifact.serviceSha256,
     releaseArtifactSha256:packageSha256});
   assert.equal(otherLaunches.length,beforeProbe,'Inspect launched a non-owner executable');
   let computerId = 20000;
@@ -717,7 +717,7 @@ try {
   });
   child.stdin.end();
   assert.equal(await closed, 0, 'installed default did not shut down cleanly');
-  const expectedNativeSpawns = (goalProof ? 4 : 0) + cases.length + 9 + (diagnosticPeer ? 6 + diagnosticsAggregation.resultDispatches.length + httpHealthProbe.canonicalCalls + 1 + inspectReadiness.resultDispatches.length + computerStatus.dispatches.length : 1) + (checks ? 6 + checks.resultDispatches.length : 0) + (listPeer ? 3 : 0) + (processRead ? 3 : 0) + (normalReplayBinding ? 5 : 0) + historySpawns + (workResult ? 6 + workResult.planReceipt.dispatches.length : 0) + execDispatches.length + (execArtifact ? 1 : 0) + (stage2Artifact ? 4 + selectionDispatches : 0);
+  const expectedNativeSpawns = (goalProof ? 4 : 0) + cases.length + 9 + (diagnosticPeer ? 6 + diagnosticsAggregation.resultDispatches.length + httpHealthProbe.canonicalCalls + 2 + inspectReadiness.resultDispatches.length + inspectSymbol.resultDispatches.length + computerStatus.dispatches.length : 1) + (checks ? 6 + checks.resultDispatches.length : 0) + (listPeer ? 3 : 0) + (processRead ? 3 : 0) + (normalReplayBinding ? 5 : 0) + historySpawns + (workResult ? 6 + workResult.planReceipt.dispatches.length : 0) + execDispatches.length + (execArtifact ? 1 : 0) + (stage2Artifact ? 4 + selectionDispatches : 0);
   assert.deepEqual(observations, noNative ? [] : Array(expectedNativeSpawns).fill(true), 'unexpected native spawn before EOF');
   if (coverage) assertReplayVerifierCalls(coverage, child.pid, packageRoot, noNative ? 2 : 0,
     normalReplayBinding ? 'removed' : 'projectLegacyCheckpoint');
@@ -741,7 +741,7 @@ try {
     canonicalUnavailable, ...(stage2Artifact ? { stage2Evidence:{ canonicalProcess:witnessedOwners.includes('canonical') && observations.every(Boolean), exactArchive:true, readFallbackAbsent:true, productionDispatches:stage2Dispatches } } : {}),
     ...(goalProof ? {goalStatus:goalProof.receipt,goalPause:goalProof.pauseReceipt} : {}),
     paths:cases.map(row => row.file), sameDefaultStdioProcess:true, liveRustDispatches:observations.length,
-    implicitWholeDefaultChecked:!noNative, retainedOutput, readSelection, reviewReplay:replay, httpHealthProbe, processList, processRead, workSummary, composeRead, workHistory, gitReview, diagnosticsAggregation, checks, ...(diagnosticPeer ? {inspectReadiness,computerStatus} : {}), exactReplace, legacyVerifierCallsChecked:Boolean(coverage) }));
+    implicitWholeDefaultChecked:!noNative, retainedOutput, readSelection, reviewReplay:replay, httpHealthProbe, processList, processRead, workSummary, composeRead, workHistory, gitReview, diagnosticsAggregation, checks, ...(diagnosticPeer ? {inspectReadiness,inspectSymbol,computerStatus} : {}), exactReplace, legacyVerifierCallsChecked:Boolean(coverage) }));
 } finally {
   clearTimeout(timer);
   if (child && child.exitCode === null && child.signalCode === null) {

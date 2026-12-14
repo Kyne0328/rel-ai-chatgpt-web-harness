@@ -485,16 +485,27 @@ function stagePackagedComputerStatusOwnership({stagingRoot,nativeAction}) {
 const INSPECT_READINESS = 'src/repository/intelligence/publicReadiness.js';
 const SELECTED_READINESS = "export { inspectReadiness } from '../../mcp/installedInspectReadiness.js';\n";
 
-function stagePackagedInspectReadinessOwnership({stagingRoot,nativeAction}) {
+const INSPECT_SYMBOL = 'src/repository/intelligence/publicSymbol.js';
+const SELECTED_SYMBOL = "export { inspectSymbol } from '../../mcp/installedInspectSymbol.js';\n";
+
+function stagePackagedInspectReadinessOwnership(options) {
+  return stagePackagedInspect(options,INSPECT_READINESS,SELECTED_READINESS,'Inspect readiness');
+}
+
+function stagePackagedInspectSymbolOwnership(options) {
+  return stagePackagedInspect(options,INSPECT_SYMBOL,SELECTED_SYMBOL,'Inspect symbol');
+}
+
+function stagePackagedInspect({stagingRoot,nativeAction},modulePath,registration,label) {
   const root = fs.realpathSync(stagingRoot);
-  verifyPackagedOwner(root,nativeAction,'Inspect readiness');
-  const target = path.join(root,INSPECT_READINESS);
+  verifyPackagedOwner(root,nativeAction,label);
+  const target = path.join(root,modulePath);
   const before = fs.lstatSync(target);
   requireFact(before.isFile() && before.nlink === 1 && !(before.mode & 0o111) && fs.realpathSync(target) === target
-    && fs.readFileSync(target).equals(fs.readFileSync(new URL('../' + INSPECT_READINESS,import.meta.url))),
-  'unexpected staged Inspect readiness owner');
-  fs.writeFileSync(target,SELECTED_READINESS);
-  return {selected:true,modulePath:INSPECT_READINESS,owner:'relai-mcp'};
+    && fs.readFileSync(target).equals(fs.readFileSync(new URL('../' + modulePath,import.meta.url))),
+  'unexpected staged ' + label + ' owner');
+  fs.writeFileSync(target,registration);
+  return {selected:true,modulePath,owner:'relai-mcp'};
 }
 
 const HTTP_ACTION = 'src/bridge/httpProbe.js';
@@ -784,6 +795,7 @@ function stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin, i
   });
   if (ownership?.selected) {
     receipts.installedComputerStatusOwnership = stagePackagedComputerStatusOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
+    receipts.installedInspectSymbolOwnership = stagePackagedInspectSymbolOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedInspectReadinessOwnership = stagePackagedInspectReadinessOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedHttpProbeOwnership = stagePackagedHttpProbeOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedChecksOwnership = stagePackagedChecksOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
@@ -833,6 +845,15 @@ function verifyPackedReadSidecar(artifact, expected) {
     const bytes = Buffer.from(SELECTED_COMPUTER_STATUS);
     required.set('package/' + COMPUTER_STATUS,{mode:0,sha256:sha256(bytes),
       size:bytes.length,cap:256,label:'selected Computer status'});
+  }
+  if (expected?.installedInspectSymbolOwnership) {
+    const declaration = expected.installedInspectSymbolOwnership;
+    requireFact(declaration.selected === true && declaration.owner === 'relai-mcp'
+      && declaration.modulePath === INSPECT_SYMBOL && expected.installedReadOwnership?.selected
+      && expected.nativeAction, 'invalid Inspect symbol ownership receipt');
+    const bytes = Buffer.from(SELECTED_SYMBOL);
+    required.set('package/' + INSPECT_SYMBOL,{mode:0,sha256:sha256(bytes),
+      size:bytes.length,cap:256,label:'selected Inspect symbol'});
   }
   if (expected?.installedInspectReadinessOwnership) {
     const declaration = expected.installedInspectReadinessOwnership;
@@ -1123,6 +1144,7 @@ export { SELECTED_PROCESS_LIST_EFFECT, stagePackagedProcessListOwnership,
   SELECTED_PROCESS_READ_EFFECT, stagePackagedProcessReadOwnership,
   stagePackagedComputerStatusOwnership,
   stagePackagedInspectReadinessOwnership,
+  stagePackagedInspectSymbolOwnership,
   stagePackagedHttpProbeOwnership,
   stagePackagedChecksOwnership,
   stagePackagedDiagnosticsOwnership,

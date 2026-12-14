@@ -210,9 +210,9 @@ function isWorkContext(request: InstalledRequest): boolean {
     && request.arguments.action === 'context' && searchOwners.includes(INSTALLED_WORK_CONTEXT_OWNER);
 }
 
-function isInspectReadiness(request: InstalledRequest): boolean {
+function isInstalledInspect(request: InstalledRequest): boolean {
   return request.method === 'tools/call' && request.tool === 'relai_inspect'
-    && request.arguments.action === 'diagnostics';
+    && (request.arguments.action === 'diagnostics' || request.arguments.action === 'symbol');
 }
 
 function isTextSearch(request: InstalledRequest): boolean {
@@ -328,7 +328,7 @@ function readyScope(request: InstalledRequest, value: unknown): ReadyScope {
   }
   if (request.tool === 'relai_inspect') {
     const args = request.arguments;
-    if (!isInspectReadiness(request) || value.workspaceAlias !== args.workspace || !value.workspaceAlias
+    if (!isInstalledInspect(request) || value.workspaceAlias !== args.workspace || !value.workspaceAlias
       || value.workId !== args.work_id || value.clearRevision !== args.clearRevision || value.workPhase !== 'host') {
       throw refusal('NATIVE_INSPECT_READINESS_UNAVAILABLE');
     }
@@ -363,7 +363,7 @@ function readyScope(request: InstalledRequest, value: unknown): ReadyScope {
 }
 
 type NativeReadDispatch = Readonly<{
-  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_process:list' | 'relai_process:read' | 'relai_changes:diff' | 'relai_changes:tidy_plan' | 'relai_changes:checkpoint' | 'relai_changes:replay' | 'relai_work:history' | 'relai_work:goal_status' | 'relai_work:goal_pause' | 'relai_computer:status' | 'relai_inspect:diagnostics' | 'relai_validate:http' | 'relai_validate:checks' | 'relai_validate:diagnostics' | 'relai_work:result' | 'relai_work:status' | 'relai_work:plan' | 'relai_work:context';
+  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_process:list' | 'relai_process:read' | 'relai_changes:diff' | 'relai_changes:tidy_plan' | 'relai_changes:checkpoint' | 'relai_changes:replay' | 'relai_work:history' | 'relai_work:goal_status' | 'relai_work:goal_pause' | 'relai_computer:status' | 'relai_inspect:diagnostics' | 'relai_inspect:symbol' | 'relai_validate:http' | 'relai_validate:checks' | 'relai_validate:diagnostics' | 'relai_work:result' | 'relai_work:status' | 'relai_work:plan' | 'relai_work:context';
 }>;
 
 function readDispatchReceipt(value: unknown, request: InstalledRequest, role: InstalledTransport): NativeReadDispatch {
@@ -377,7 +377,9 @@ function readDispatchReceipt(value: unknown, request: InstalledRequest, role: In
   const httpProbe = request.method === 'tools/call' && request.tool === 'relai_validate'
     && request.arguments.action === 'http';
   const routedBinding = isComputerStatus(request) ? 'relai_computer:status'
-    : isInspectReadiness(request) ? 'relai_inspect:diagnostics' : httpProbe ? 'relai_validate:http' : checks ? 'relai_validate:checks' : diagnostics ? 'relai_validate:diagnostics' : processRead ? 'relai_process:read' : processList ? 'relai_process:list' : isHistory(request) ? 'relai_work:history'
+    : isInstalledInspect(request)
+    ? request.method === 'tools/call' && request.arguments.action === 'symbol' ? 'relai_inspect:symbol' : 'relai_inspect:diagnostics'
+    : httpProbe ? 'relai_validate:http' : checks ? 'relai_validate:checks' : diagnostics ? 'relai_validate:diagnostics' : processRead ? 'relai_process:read' : processList ? 'relai_process:list' : isHistory(request) ? 'relai_work:history'
     : isGoalStatus(request) ? 'relai_work:goal_status'
     : isGoalPause(request) ? 'relai_work:goal_pause'
     : isResult(request) ? 'relai_work:result'
@@ -390,7 +392,7 @@ function readDispatchReceipt(value: unknown, request: InstalledRequest, role: In
     : isCheckpoint(request) ? 'relai_changes:checkpoint'
     : request.method === 'tools/call' && request.tool === 'relai_changes' ? 'relai_changes:replay'
     : request.method === 'tools/call' && request.tool === 'relai_snapshot' ? 'relai_snapshot:default' : 'relai_read:default';
-  if (!transport || (request.method === 'tools/call' && !processList && !processRead && !diagnostics && !checks && !httpProbe && !isComputerStatus(request) && !isInspectReadiness(request) && !isHistory(request) && !isGoalStatus(request) && !isGoalPause(request) && !isResult(request) && !isWorkStatus(request) && !isWorkPlan(request) && !isWorkContext(request) && !isWorkLeasedAction(request))
+  if (!transport || (request.method === 'tools/call' && !processList && !processRead && !diagnostics && !checks && !httpProbe && !isComputerStatus(request) && !isInstalledInspect(request) && !isHistory(request) && !isGoalStatus(request) && !isGoalPause(request) && !isResult(request) && !isWorkStatus(request) && !isWorkPlan(request) && !isWorkContext(request) && !isWorkLeasedAction(request))
     || !object(value) || Object.keys(value).length !== 3 || value.method !== request.method
     || value.transport !== transport || value.routedBinding !== routedBinding) throw refusal();
   return { method:request.method, transport, routedBinding };
@@ -714,11 +716,11 @@ export function invokeInstalledComputerStatus(
 
 // No-path Inspect remains behind the existing optional Work admission,
 // first-bind, inline settlement, cancellation and read-only queue.
-export function invokeInstalledInspectReadiness(
+export function invokeInstalledInspect(
   config: Record<string, unknown>, args: Record<string, unknown>,
   context: Context & {taskId?: string; authorizedWorkspaces?: string[]}, host: ObservationTurn
 ) {
-  if (INSTALLED_READ_OWNER === 'unselected' || args.action !== 'diagnostics'
+  if (INSTALLED_READ_OWNER === 'unselected' || (args.action !== 'diagnostics' && args.action !== 'symbol')
     || typeof args.workspace !== 'string' || !context.authorizedWorkspaces?.includes(args.workspace)
     || (String(context.taskId || '').trim() || null) !== args.work_id) throw refusal('AUTHORIZATION_DENIED');
   assertAuthorizedToolCall({principal:context.principal,operationName:OP.INSPECT,workspace:args.workspace});
@@ -977,7 +979,7 @@ async function invokeInstalledAction(
     || (validation && !checks && !diagnostics && !httpProbe)) throw refusal();
   if (Boolean(computerStatus) !== isComputerStatus(request)
     || (request.method === 'tools/call' && request.tool === 'relai_computer' && !computerStatus)) throw refusal();
-  if (Boolean(readiness) !== isInspectReadiness(request)
+  if (Boolean(readiness) !== isInstalledInspect(request)
     || (request.method === 'tools/call' && request.tool === 'relai_inspect' && !readiness)) throw refusal();
   if (Boolean(resultSource) !== (isResult(request) || isWorkStatus(request))) throw refusal();
   if (Boolean(plan) !== isWorkPlan(request)) throw refusal();

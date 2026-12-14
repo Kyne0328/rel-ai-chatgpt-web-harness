@@ -183,8 +183,8 @@ fn run_installed_action(transport: &str) -> Result<(), Box<dyn std::error::Error
                         profile.prepare_installed_computer_status(arguments, fingerprint, aliases),
                     InstalledRequest::Call {
                         tool: InstalledTool::Inspect, arguments, ..
-                    } if arguments.get("action").and_then(serde_json::Value::as_str) == Some("diagnostics") =>
-                        profile.prepare_installed_inspect_readiness(arguments, fingerprint, aliases),
+                    } if matches!(arguments.get("action").and_then(serde_json::Value::as_str), Some("diagnostics" | "symbol")) =>
+                        profile.prepare_installed_inspect(arguments, fingerprint, aliases),
                     InstalledRequest::Call {
                         tool: InstalledTool::Validate, arguments, ..
                     } if arguments.get("action").and_then(serde_json::Value::as_str) == Some("http") =>

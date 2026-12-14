@@ -146,6 +146,16 @@ function createRepositoryIntelligenceService() {
     ensure: (workspace, config = {}, options = {}) => ensureRepositoryIndex(workspace, config, options),
     codeInspect: (workspace, config = {}, args = {}, options = {}) =>
       inspectRepositoryCode(nativeCodeInspect, workspace, config, args, options),
+    // Only the public symbol owner requests unmerged index facts. Preserve
+    // the original worker transaction and source-change retry, not its
+    // private LSP anchor / semantic edit projection.
+    symbolFacts: async (workspace, config, query, options) => {
+      const pages = await nativeCodeInspect(workspace, config, {
+        action: 'symbol', symbol: query.symbol, maxResults: query.limit,
+        maxFiles: query.maxFiles, refresh: query.refresh, symbolLookup: query.simple
+      }, options);
+      return Array.isArray(pages) ? pages : [pages];
+    },
     architecture: (workspace, config = {}, args = {}, options = {}) =>
       nativeCodeInspect(workspace, config, { ...args, action: 'architecture' }, options),
     audit: (workspace, config = {}, args = {}, options = {}) =>
@@ -310,6 +320,7 @@ async function multiSourceCodeInspect(singleIndexedQuery, workspace, config, arg
       next: 'Audit fast path: review modules/entryPoints/hotspots/cycles, then read recommended entry points and run relai_validate checks.'
     };
   }
+  if (action === 'symbol' && args.symbolLookup) return results.map(item => item.result);
   return mergeInspect(workspace, args, results);
 }
 
@@ -462,13 +473,17 @@ function qualifyModuleName(source, value) {
   return `${source.prefix}/${name}`;
 }
 
+export function mergedItemKey(item) {
+  return typeof item === 'string'
+    ? `s:${item}`
+    : `o:${item?.path || ''}:${item?.line || 0}:${item?.column || 0}:${item?.from || ''}:${item?.to || ''}:${item?.name || item?.qualifiedName || ''}:${item?.depth ?? ''}`;
+}
+
 function dedupeMergedItems(values) {
   const seen = new Set();
   const result = [];
   for (const item of values) {
-    const key = typeof item === 'string'
-      ? `s:${item}`
-      : `o:${item?.path || ''}:${item?.line || 0}:${item?.column || 0}:${item?.from || ''}:${item?.to || ''}:${item?.name || item?.qualifiedName || ''}:${item?.depth ?? ''}`;
+    const key = mergedItemKey(item);
     if (seen.has(key)) continue;
     seen.add(key);
     result.push(item);

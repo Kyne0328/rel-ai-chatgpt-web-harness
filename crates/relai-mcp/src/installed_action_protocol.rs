@@ -161,6 +161,10 @@ pub trait EffectChannel {
         Err("NATIVE_WORK_CONTEXT_UNAVAILABLE")
     }
     #[cfg(target_os = "linux")]
+    fn inspect_symbol(&mut self, _alias: &str, _symbol: &[u16], _limit: usize, _sources: usize) -> ActionResult {
+        Err("NATIVE_INSPECT_SYMBOL_UNAVAILABLE")
+    }
+    #[cfg(target_os = "linux")]
     fn inspect_readiness(&mut self, _alias: &str) -> ActionResult {
         Err("NATIVE_INSPECT_READINESS_UNAVAILABLE")
     }
@@ -227,6 +231,8 @@ struct HostChannel<'a, R, W> {
     work_context: bool,
     #[cfg(target_os = "linux")]
     inspect_readiness: bool,
+    #[cfg(target_os = "linux")]
+    inspect_symbol: bool,
     #[cfg(target_os = "linux")]
     http_probe: bool,
     #[cfg(target_os = "linux")]
@@ -472,6 +478,13 @@ impl<R: BufRead, W: Write> EffectChannel for HostChannel<'_, R, W> {
             return Err(FAIL);
         }
         Ok(facts.context_facts)
+    }
+    #[cfg(target_os = "linux")]
+    fn inspect_symbol(&mut self, alias: &str, symbol: &[u16], limit: usize, sources: usize) -> ActionResult {
+        if !self.started || !std::mem::take(&mut self.inspect_symbol) {
+            return Err("NATIVE_INSPECT_SYMBOL_UNAVAILABLE");
+        }
+        inspect_symbol::run(self.input, self.output, self.request_id, alias, symbol, limit, sources)
     }
 
     #[cfg(target_os = "linux")]
@@ -831,6 +844,10 @@ fn observed_read(
         } if arguments.get("action").and_then(Value::as_str) == Some("diagnostics") =>
             ("tools/call", "relai_inspect:diagnostics"),
         InstalledRequest::Call {
+            tool: InstalledTool::Inspect, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("symbol") =>
+            ("tools/call", "relai_inspect:symbol"),
+        InstalledRequest::Call {
             tool: InstalledTool::Validate, arguments, ..
         } if arguments.get("action").and_then(Value::as_str) == Some("http") =>
             ("tools/call", "relai_validate:http"),
@@ -936,6 +953,8 @@ mod computer_status;
 #[cfg(target_os = "linux")]
 mod inspect_readiness;
 #[cfg(target_os = "linux")]
+mod inspect_symbol;
+#[cfg(target_os = "linux")]
 mod http_probe;
 #[cfg(target_os = "linux")]
 mod checks;
@@ -1012,6 +1031,10 @@ fn serve_frame(
     let computer_status = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Computer, arguments, ..
     } if arguments.get("action").and_then(Value::as_str) == Some("status"));
+    #[cfg(target_os = "linux")]
+    let inspect_symbol = matches!(&frame.request, InstalledRequest::Call {
+        tool: InstalledTool::Inspect, arguments, ..
+    } if arguments.get("action").and_then(Value::as_str) == Some("symbol"));
     #[cfg(target_os = "linux")]
     let inspect_readiness = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Inspect, arguments, ..
@@ -1112,6 +1135,8 @@ fn serve_frame(
         work_context,
         #[cfg(target_os = "linux")]
         inspect_readiness,
+        #[cfg(target_os = "linux")]
+        inspect_symbol,
         #[cfg(target_os = "linux")]
         http_probe,
         #[cfg(target_os = "linux")]

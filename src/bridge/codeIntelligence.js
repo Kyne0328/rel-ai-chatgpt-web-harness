@@ -1,8 +1,13 @@
 import { repositoryIntelligence } from '../repository/intelligence/service.js';
+import { inspectSymbol } from '../repository/intelligence/publicSymbol.js';
 import { isTestPath } from '../repository/intelligence/languages.js';
 
 async function relaiCodeInspect(workspace, config, args = {}, context = {}) {
   const options = { signal: context.signal, watch: context.watch };
+  if (String(args.action || '').trim().toLowerCase() === 'symbol') {
+    return inspectSymbol(workspace,config,{...args,action:'symbol'},context,(query,signal) =>
+      repositoryIntelligence.symbolFacts(workspace,config,query,{...options,signal}));
+  }
   if (args.action === 'diagnostics' && !args.path) options.readinessContext = context;
   return repositoryIntelligence.codeInspect(workspace, config, args, options);
 }

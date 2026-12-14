@@ -554,6 +554,8 @@ def verify_released_computer_status_payload(resources):
 
 def inspect_readiness_release_modules():
     return {
+        "src/repository/intelligence/publicSymbol.js":
+            b"export { inspectSymbol } from '../../mcp/installedInspectSymbol.js';\n",
         "src/repository/intelligence/publicReadiness.js":
             b"export { inspectReadiness } from '../../mcp/installedInspectReadiness.js';\n",
     }

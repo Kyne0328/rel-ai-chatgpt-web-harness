@@ -18,7 +18,7 @@ const { hasInstalledGoalPause, invokeInstalledGoalPause, hasInstalledGoalStatus,
   invokeInstalledRustAction, invokeInstalledWorkHistory, invokeInstalledWorkResult, invokeInstalledWorkStatus, invokeInstalledWorkPlan, invokeInstalledWorkContext } = await import('../src/mcp/installedRustActions.ts');
 const { create: createTar } = await import('tar');
 const { compilePackagedRuntimeTypeScript } = await import('../scripts/packaged-runtime-ts.mjs');
-const { stagePackagedComputerStatusOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
+const { stagePackagedComputerStatusOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
   stagePackagedGoalPauseOwnership, stagePackagedGoalStatusOwnership, stagePackagedHistoryOwnership, stagePackagedResultOwnership, stagePackagedWorkStatusOwnership, stagePackagedWorkPlanOwnership, stagePackagedWorkContextOwnership, stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -423,6 +423,82 @@ async function checkInstalledDrains() {
           mode:'native',primary:'relai-native',supporting:[],authority:'repository-structural',fallbackUsed:false}});
     } else {
       assert(result instanceof Error,'bad readiness scope or owner cannot produce a public result');
+      if (phase === 'failed') assert.equal(result.code,'QUERY_SOURCE_CHANGED');
+    }
+  }
+
+  // Query authorization and ordinal binding must hold even if a peer
+  // asks for a different name/window, changes generation or vanishes.
+  const {inspectSymbol} = await import(staged('repository/intelligence/publicSymbol.js'));
+  for (const phase of ['before','alter','limit','extra','duplicate','failed','lost','cancel','slot','stale','private','done']) {
+    const caller = new AbortController(), latch = Promise.withResolvers();
+    let observations = 0;
+    const owner = once(calls,'owner');
+    const item = {path:'src/display.js',line:1,column:5,text:'private display row'};
+    const pending = inspectSymbol(project,config,{action:'symbol',symbol:' Obj.$name ',maxResults:3.5},
+      {...context,signal:caller.signal},async (query,signal) => {
+        observations++;
+        assert.deepEqual(query,{symbol:'Obj.$name',simple:'$name',limit:3,maxFiles:undefined,refresh:undefined});
+        if (phase === 'failed') throw Object.assign(new Error('index changed'),{code:'QUERY_SOURCE_CHANGED'});
+        if (phase === 'cancel') {
+          latch.resolve();
+          await once(signal,'abort');
+          signal.throwIfAborted();
+        }
+        return [{ok:true,action:'symbol',workspace:project.alias,index:{generation:4},
+          definitions:[item],definitionCount:1,references:[],referenceCount:0,callCount:0}];
+      }).catch(error => error);
+    const [{child}] = await owner;
+    const {version,requestId,request} = JSON.parse(child.stdin.read().toString());
+    assert.equal(request.arguments.action,'symbol');
+    assert.equal(String.fromCharCode(...request.arguments.symbol),' Obj.$name ');
+    assert.deepEqual(request.arguments.secondaryIdentities,[]);
+    const emit = fields => child.stdout.write(JSON.stringify({version,requestId,...fields})+'\n');
+    const next = async () => {
+      if (!child.stdin.readableLength) await once(child.stdin,'readable');
+      return JSON.parse(child.stdin.read().toString());
+    };
+    const ask = (ordinal,extra={}) => emit({readinessRequest:{ordinal,symbol:'Obj.$name',simple:'$name',limit:3,...extra}});
+    emit({ready:{workspaceAlias:project.alias,workPhase:'host',workId:null,clearRevision:null}});
+    assert.equal((await next()).runAdmitted,true);
+    assert.equal(observations,0);
+    if (phase !== 'before') emit({running:true});
+    ask(0,phase === 'alter' ? {simple:'other'} : phase === 'limit' ? {limit:4} : phase === 'extra' ? {path:'/'} : {});
+    const touched = !['before','alter','extra','limit'].includes(phase);
+    const terminal = ['done','failed','stale','slot','private'].includes(phase);
+    if (phase === 'cancel') {
+      await latch.promise;
+      caller.abort();
+    } else if (touched) {
+      const page = (await next()).readiness;
+      if (phase === 'failed') {
+        assert.deepEqual(page,{ordinal:0,observation:{kind:'failed'}});
+        emit({ok:true,value:{ok:false,workspace:project.alias,failed:true}});
+      } else {
+        assert.deepEqual(page,{ordinal:0,observation:{kind:'source',generation:4,
+          definitions:[0],definitionCount:1,references:[],referenceCount:0,callCount:0}});
+        if (phase === 'duplicate') ask(0);
+        if (terminal) {
+          ask(1);
+          assert.deepEqual((await next()).readiness,{ordinal:1,observation:{kind:'sealed'}});
+          emit({ok:true,value:{ok:true,workspace:project.alias,action:'symbol',index:[phase === 'stale' ? 5 : 4],
+            symbol:'Obj.$name',definitions:[[0,phase === 'slot' ? 1 : 0]],references:[],definitionCount:1,
+            referenceCount:0,callCount:0,truncated:false,next:'native next',intelligence:{mode:'native',
+              primary:'relai-native',supporting:[],authority:'repository-structural',fallbackUsed:false,
+              ...(phase === 'private' ? {rootIdentity:['1','2']} : {})}}});
+        }
+      }
+    }
+    await new Promise(resolve => setImmediate(resolve));
+    child.emit('close',terminal ? 0 : 1);
+    const result = await pending;
+    assert.equal(observations,Number(touched));
+    if (phase === 'done') {
+      assert.deepEqual(result.definitions,[item]);
+      assert.equal(result.symbol,'Obj.$name');
+      assert.equal(result.next,'native next');
+    } else {
+      assert(result instanceof Error,'invalid query, result or owner must not return source rows');
       if (phase === 'failed') assert.equal(result.code,'QUERY_SOURCE_CHANGED');
     }
   }
@@ -1396,6 +1472,28 @@ try {
   fs.writeFileSync(path.join(stage,computerFile),oldComputer);
   assert.throws(() => verifyPackedReadSidecar(archive('computer-status-restored'),withComputer),/Computer status|oversized/);
   fs.writeFileSync(path.join(stage,computerFile),registeredComputer);
+
+  const symbolFile = 'src/repository/intelligence/publicSymbol.js';
+  const oldSymbol = fs.readFileSync(path.join(stage,symbolFile));
+  assert.throws(() => stagePackagedInspectSymbolOwnership({stagingRoot:stage,
+    nativeAction:{...receipts.nativeAction,sha256:'0'.repeat(64)}}),/canonical/);
+  assert.deepEqual(fs.readFileSync(path.join(stage,symbolFile)),oldSymbol);
+  const installedInspectSymbolOwnership = stagePackagedInspectSymbolOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
+  const withSymbol = {...withComputer,installedInspectSymbolOwnership};
+  const registeredSymbol = fs.readFileSync(path.join(stage,symbolFile));
+  assert.equal(registeredSymbol.toString(),"export { inspectSymbol } from '../../mcp/installedInspectSymbol.js';\n");
+  archivedFiles.push(symbolFile);
+  verifyPackedReadSidecar(archive('inspect-symbol'),withSymbol);
+  fs.writeFileSync(path.join(stage,symbolFile),oldSymbol);
+  assert.throws(() => verifyPackedReadSidecar(archive('inspect-symbol-restored'),withSymbol),/Inspect symbol|oversized/);
+  fs.writeFileSync(path.join(stage,symbolFile),registeredSymbol);
+  probe("import assert from 'node:assert/strict';"+
+    "const reg = await import('./src/repository/intelligence/publicSymbol.js');"+
+    "const owner = await import('./src/mcp/installedInspectSymbol.js');"+
+    "assert.equal(reg.inspectSymbol,owner.inspectSymbol);"+
+    "assert.deepEqual(Object.keys(reg),['inspectSymbol']);"+
+    "await assert.rejects(reg.inspectSymbol({alias:'app'}, {}, {action:'symbol',symbol:'x'}, {},()=>assert.fail('observed')), "+
+    "{code:'NATIVE_INSPECT_READINESS_UNAVAILABLE',retryable:false});");
 
   probe('await (' + checkInstalledDrains.toString() + ')();');
 
