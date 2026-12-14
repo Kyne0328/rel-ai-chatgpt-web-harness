@@ -157,6 +157,16 @@ function createRepositoryIntelligenceService() {
       }, options);
       return Array.isArray(pages) ? pages : [pages];
     },
+    // Keep the existing read-only index transaction, generation checks and
+    // source qualification. The owner needs separate, unmerged graph pages.
+    impactFacts: async (workspace,config,query,options) => {
+      const result = await nativeCodeInspect(workspace,config,{...query,action:'impact',impactLookup:true},options);
+      return Array.isArray(result) ? result : [{source:1,result}];
+    },
+    // Validation planning consumes two connectivity fields, not the public
+    // action. It has neither a public principal nor an installed action turn.
+    validationImpact: (workspace,config,paths,options) =>
+      nativeCodeInspect(workspace,config,{action:'impact',paths,maxResults:200,maxDepth:3,validationLookup:true},options),
     architecture: (workspace, config = {}, args = {}, options = {}) =>
       nativeCodeInspect(workspace, config, { ...args, action: 'architecture' }, options),
     audit: (workspace, config = {}, args = {}, options = {}) =>
@@ -322,6 +332,7 @@ async function multiSourceCodeInspect(singleIndexedQuery, workspace, config, arg
     };
   }
   if (action === 'symbol' && args.symbolLookup) return results.map(item => item.result);
+  if (action === 'impact' && args.impactLookup) return results.map(({source,result}) => ({source:source.number,result}));
   return mergeInspect(workspace, args, results);
 }
 

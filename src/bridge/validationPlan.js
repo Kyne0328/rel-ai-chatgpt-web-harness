@@ -6,7 +6,7 @@ import { writeJsonAtomic } from '../durableState.ts';
 import { runReadOnlyProcess } from '../process.js';
 import { getStateDir } from '../statePaths.js';
 import { workspaceGitStatus } from '../repo/gitOps.js';
-import { relaiCodeInspect } from './codeIntelligence.js';
+import { repositoryIntelligence } from '../repository/intelligence/service.js';
 import { detectVerifyCheckUnits, detectVerifyChecks } from './checkDetection.js';
 import { buildCheckCatalog } from '../workflow/checkCatalog.js';
 import { classifyWorkflowRisk } from '../workflow/risk.js';
@@ -47,12 +47,7 @@ async function createValidationPlan(workspace, config, args = {}) {
   let impact = { affectedTests: [], impactedPaths: [] };
   if (changedFiles.length) {
     try {
-      impact = await relaiCodeInspect(
-        workspace,
-        config,
-        { action: 'impact', paths: changedFiles, maxResults: 200, maxDepth: 3 },
-        { watch: false, signal }
-      );
+      impact = await repositoryIntelligence.validationImpact(workspace,config,changedFiles,{watch:false,signal});
     } catch (error) {
       if (signal?.aborted) {
         if (signal.reason instanceof Error) throw signal.reason;

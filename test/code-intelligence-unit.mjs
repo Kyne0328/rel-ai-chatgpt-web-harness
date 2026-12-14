@@ -173,6 +173,17 @@ try {
   assert.ok(pathImpact.impactedPaths.some(item => item.path === 'src/index.js' && item.depth === 1));
   assert.equal(Object.hasOwn(pathImpact, 'symbol'), false);
 
+  // Validation is not a public Inspect caller. Its two private graph
+  // observations must survive the removal of the selected public renderer.
+  const validation = await repositoryIntelligence.validationImpact(workspace, {}, ['src/math.js'], {watch:false});
+  assert.deepEqual(validation.affectedTests, impact.affectedTests);
+  assert.deepEqual(validation.impactedPaths, impact.impactedPaths);
+  for (const key of ['calls','seeds','definitions','references','next','intelligence']) assert(!Object.hasOwn(validation,key));
+  const pages = await repositoryIntelligence.impactFacts(workspace, {}, {symbol:'add',maxDepth:3}, {watch:false});
+  assert.deepEqual(pages.map(page => page.source),[1]);
+  assert.deepEqual(pages[0].result.impactedPaths,impact.impactedPaths);
+  assert(!Object.hasOwn(pages[0].result,'calls') && !Object.hasOwn(pages[0].result,'next'));
+
   const related = await relaiCodeInspect(workspace, {}, { action: 'related', query: 'math add' });
   assert.equal(related.strategy, 'fts5-tree-sitter-graph');
   assert.equal(related.semanticEmbeddings, false);

@@ -1,4 +1,5 @@
 import { repositoryIntelligence } from '../repository/intelligence/service.js';
+import { inspectImpact } from '../repository/intelligence/publicImpact.js';
 import { inspectSymbol } from '../repository/intelligence/publicSymbol.js';
 import { isTestPath } from '../repository/intelligence/languages.js';
 
@@ -7,6 +8,10 @@ async function relaiCodeInspect(workspace, config, args = {}, context = {}) {
   if (String(args.action || '').trim().toLowerCase() === 'symbol') {
     return inspectSymbol(workspace,config,{...args,action:'symbol'},context,(query,signal) =>
       repositoryIntelligence.symbolFacts(workspace,config,query,{...options,signal}));
+  }
+  if (String(args.action || '').trim().toLowerCase() === 'impact') {
+    return inspectImpact(workspace,config,{...args,action:'impact'},context,(query,signal) =>
+      repositoryIntelligence.impactFacts(workspace,config,query,{...options,signal}));
   }
   if (args.action === 'diagnostics' && !args.path) options.readinessContext = context;
   if (['hover','references','definition','implementation'].includes(String(args.action || '').toLowerCase())) options.locationContext = context;

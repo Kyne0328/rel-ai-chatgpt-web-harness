@@ -35,6 +35,8 @@ struct Scope {
     secondary_identities: Option<Vec<[String;2]>>,
     location: Option<bool>,
     symbol: Option<Vec<u16>>,
+    max_depth: Option<f64>,
+    path_count: Option<usize>,
     max_results: Option<f64>,
     max_files:Option<f64>,
     // Public flag, only audit uses it to choose a cached fast path.
@@ -50,6 +52,11 @@ impl LiveReadProfile {
         let action_valid = match scope.action.as_str() {
             "diagnostics" => scope.location.is_none() && scope.symbol.is_none() && scope.max_results.is_none()
                 && scope.secondary_identities.is_none(),
+            "impact" => scope.location.is_none() && scope.path_count.is_some_and(|count| count <= 100)
+                && scope.symbol.as_ref().is_none_or(|s| s.len() <= 512)
+                && scope.max_depth.is_none_or(|n| (1.0..=8.0).contains(&n))
+                && scope.max_results.is_none_or(|n| (1.0..=1000.0).contains(&n))
+                && scope.secondary_identities.is_some(),
             "symbol" => scope.location.is_none() && scope.symbol.as_ref().is_some_and(|s| s.len() <= 512)
                 && scope.max_results.is_none_or(|n| (1.0..=1000.0).contains(&n))
                 && scope.secondary_identities.is_some(),
@@ -60,6 +67,7 @@ impl LiveReadProfile {
             _ => false,
         };
         if !action_valid || scope.work.as_deref().is_some_and(|id| trim(id).is_empty())
+          || (scope.action != "impact" && (scope.max_depth.is_some() || scope.path_count.is_some()))
           || scope.work.is_some()!=scope.clear_revision.is_some()
           || scope.max_files.is_some_and(|n| !(1.0..=20_000.0).contains(&n)) {
             return Err(INVALID);
@@ -105,6 +113,10 @@ impl LiveReadProfile {
                 channel.started()?;
                 let limit = scope.max_results.unwrap_or(200.0) as usize;
                 let body = match (scope.location, scope.symbol.as_deref()) {
+                    (None, symbol) if scope.action == "impact" => channel.inspect_impact(
+                        &scope.workspace, symbol, limit, roots.len(), scope.max_depth.unwrap_or(3.0) as usize,
+                        scope.path_count.ok_or(INVALID)?
+                    ),
                     (Some(explicit), symbol) => channel.inspect_location(
                         &scope.workspace, symbol, limit, roots.len(), explicit
                     ),

@@ -38,7 +38,7 @@ const checksArgs = {action:'checks',check,fullOutput:true,timeoutMs:11000};
 // Bind the original dispatch before requesting any separate retained result.
 async function witnessed(peer,transport,invoke,params,receipt,alias = workspace) {
   const inspect = params.name === 'relai_inspect';
-  if (inspect) assert(['diagnostics','symbol','hover','references','definition','implementation'].includes(params.arguments.action));
+  if (inspect) assert(['diagnostics','symbol','hover','references','definition','implementation','impact'].includes(params.arguments.action));
   const label = inspect ? 'Inspect ' + params.arguments.action : 'Checks';
   const {stage2Frames,stage2Correlations:correlations} = peer;
   const owners = before => peer.launches.slice(before).filter(owner => owner !== 'git-observation');
@@ -198,6 +198,35 @@ export async function installedInspectActions(options) {
     if (transport === 'stdio') assert.equal(body.intelligence.fallbackUsed,false);
     assert.equal(fs.readFileSync(file,'utf8'),source);
     inspectSymbol.definitionAndCall = true;
+    // Reuse this generation for both structural seed modes. Path-only
+    // Impact must not gain calls from the previous symbol observation.
+    const inspectImpact = {dispatches:[],resultDispatches:[],workAfterRestart:Boolean(work_id)};
+    const impact = fields => witnessed(peer,transport,invoke,{name:'relai_inspect',arguments:{
+      ...(work_id ? {work_id} : {workspace:alias}),action:'impact',maxFiles:100,maxResults:8,...fields
+    }},inspectImpact,alias);
+    const connected = await impact({symbol,paths:[name],maxDepth:2});
+    const direct = await impact({paths:[name]});
+    for (const response of [connected,direct]) {
+      assert.deepEqual([response.ok,response.workspace,response.action,response.impactedPathCount,response.truncated],
+        [true,alias,'impact',1,false]);
+      assert(Number.isSafeInteger(response.index?.generation) && response.index.generation > 0);
+      assert.deepEqual(response.seeds,[name]);
+      assert.deepEqual(response.impactedPaths,[{path:name,depth:0,reason:'seed'}]);
+      assert(!JSON.stringify(response).includes(project));
+      for (const key of ['impactLookup','pathCount','validationLookup','learnedCount','observation','ordinal',
+        'rootIdentity','secondaryIdentities','principal']) assert(!Object.hasOwn(response,key));
+    }
+    assert.deepEqual(connected.definitions,body.definitions);
+    assert.deepEqual(connected.calls,body.references.filter(item => item.classification === 'call'));
+    assert.equal(connected.referenceCount,body.referenceCount);
+    assert.deepEqual([direct.referenceCount,direct.maxDepth],[0,3]);
+    assert(!Object.hasOwn(direct,'symbol'));
+    if (transport === 'stdio') {
+      assert.deepEqual([direct.calls,direct.references,direct.definitions],[[],[],[]]);
+      assert.deepEqual([connected.maxDepth,connected.intelligence?.primary,connected.intelligence?.fallbackUsed],
+        [2,'relai-native',false]);
+    }
+    inspectImpact.bothSeedModes = true;
     // A language-server result, its symbol-derived anchor, and provider
     // degradation all belong to one installed binding. In particular the
     // structural fallback is never an alternative action implementation.
@@ -321,7 +350,7 @@ export async function installedInspectActions(options) {
       structuralImplementation.intelligence.fallbackReason],['relai-native',true,'no-language-server-provider']);
     assert(!Object.hasOwn(structuralImplementation,'implementations'));
     inspectImplementation.languageServerAndStructure = true;
-    return {inspectReadiness,inspectSymbol,inspectHover,inspectReferences,inspectDefinition,inspectImplementation,verifyLoss:async () => {
+    return {inspectReadiness,inspectSymbol,inspectHover,inspectReferences,inspectDefinition,inspectImplementation,inspectImpact,verifyLoss:async () => {
       await readinessLoss();
       const before = [peer.launches.length,peer.stage2Frames.length];
       const reply = await invoke({name:'relai_inspect',arguments:{...args,refresh:true}});
@@ -368,6 +397,14 @@ export async function installedInspectActions(options) {
         'intelligence','references']) assert(!Object.hasOwn(withheld.structuredContent,key));
       assert(!JSON.stringify(withheld).includes(name));
       assert.deepEqual([peer.launches.length,peer.stage2Frames.length],before);
+      const lostGraph = await invoke({name:'relai_inspect',arguments:{...args,action:'impact',paths:[name],refresh:true}});
+      assert.equal(lostGraph?.isError,true);
+      assert.equal(lostGraph.structuredContent?.errorCode,'NATIVE_ACTION_UNAVAILABLE');
+      for (const key of ['index','intelligence','calls','references','definitions','seeds','impactedPaths',
+        'impactedPathCount','affectedTests','importEdges','validationCommands']) assert(!Object.hasOwn(lostGraph.structuredContent,key));
+      assert(!JSON.stringify(lostGraph).includes(name));
+      assert.deepEqual([peer.launches.length,peer.stage2Frames.length],before);
+      inspectImpact.canonicalUnavailable = true;
       inspectImplementation.canonicalUnavailable = true;
     }};
   } finally { fs.unlinkSync(file); }

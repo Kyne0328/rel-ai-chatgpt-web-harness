@@ -124,7 +124,11 @@ async function executeCodeInspectQuery(workspace, config, args = {}, index = {},
     const learnedValidationCommands = learnedValidationChecks(config, workspace.alias, impact.impactedPaths.map(item => item.path), { limit: 8 });
     const learnedValidation = learnedValidationCommands.length ? { validationCommands: { learned: learnedValidationCommands } } : {};
     if (action === 'trace') return { ...base, symbol, ...traceAnalysis(db, symbol, definitions, references, impact, maxResults), ...learnedValidation };
-    return { ...base, ...(symbol ? { symbol } : {}), ...impact, ...learnedValidation };
+    if (args.validationLookup) return { ...base, affectedTests:impact.affectedTests, impactedPaths:impact.impactedPaths };
+    if (args.impactLookup) return { ...base, ...impact, ...learnedValidation };
+    const {projectImpact} = await import('./publicImpact.js');
+    if (!projectImpact) throw new Error('Public Impact requires the installed owner.');
+    return projectImpact(base,symbol,impact,learnedValidation);
   } finally {
     if (closeDatabase) db.close();
   }
@@ -479,15 +483,13 @@ function impactAnalysis(workspace, db, symbol, definitions, references, args, ma
     definitions,
     references: references.items,
     referenceCount: references.referenceCount,
-    calls: references.items.filter(item => item.classification === 'call'),
     seeds: [...seeds],
     maxDepth,
     impactedPaths: impactedPaths.slice(0, maxResults),
     impactedPathCount: impactedPaths.length,
     affectedTests: [...new Set(affectedTests)].slice(0, maxResults),
     importEdges,
-    truncated: impactedPaths.length > maxResults || references.truncated,
-    next: affectedTests.length ? 'Run the listed tests or relai_validate checks after the final mutation.' : 'No directly connected test file was identified; use diagnostics to review available validation commands.'
+    truncated: impactedPaths.length > maxResults || references.truncated
   };
 }
 

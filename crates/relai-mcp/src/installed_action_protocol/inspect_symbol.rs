@@ -104,6 +104,15 @@ impl Rows {
     }
 }
 
+pub(super) fn valid_symbol(symbol: &str) -> bool {
+    !symbol.is_empty()
+        && symbol.len() <= 256
+        && (symbol.as_bytes()[0].is_ascii_alphabetic() || b"_$".contains(&symbol.as_bytes()[0]))
+        && symbol
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_$.:#-".contains(&c))
+}
+
 pub(super) fn run(
     input: &mut impl BufRead,
     output: &mut impl Write,
@@ -142,13 +151,7 @@ pub(super) fn query(
     }
     let raw = String::from_utf16_lossy(requested);
     let symbol = trim(&raw);
-    if symbol.is_empty()
-        || symbol.len() > 256
-        || !(symbol.as_bytes()[0].is_ascii_alphabetic() || b"_$".contains(&symbol.as_bytes()[0]))
-        || !symbol
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"_$.:#-".contains(&c))
-    {
+    if !valid_symbol(symbol) {
         return Ok(json!({"ok":false,"workspace":alias,
             "invalid":if symbol.is_empty() {"empty"} else {"identifier"}}));
     }
