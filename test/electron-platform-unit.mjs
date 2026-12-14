@@ -3,7 +3,6 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
-import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -242,7 +241,6 @@ function verifyCurrentUnpackedOwner(owner, root) {
 // Stage inert builder outputs while both child handles are still live. Even
 // successful children cannot hand off a partial set or replace an existing feed.
 function stageArchiveOutputs(stage, targets, version, outcome) {
-  const { blake2b } = createRequire(new URL('../electron/package.json', import.meta.url))('@noble/hashes/blake2.js');
   const names = releaseArtifactNames(version);
   const nsis = path.join(targets, 'nsis-output');
   const portable = path.join(targets, 'portable-output');
@@ -251,7 +249,8 @@ function stageArchiveOutputs(stage, targets, version, outcome) {
   fs.mkdirSync(portable);
   const setup = Buffer.alloc(512);
   setup.write('MZ'); setup.writeUInt32LE(128, 60); setup.write('PE', 128); setup.writeUInt16LE(0x014c, 132);
-  const checksum = Buffer.from(blake2b(setup, { dkLen: 18 })).toString('base64');
+  // BLAKE2b-144 of the fixed 512-byte PE above, independent of the verifier.
+  const checksum = 'j5DDDtz1mjlBnVq0vy0Vajzf';
   const size = outcome === 'bad-map' ? setup.length - 1 : setup.length;
   fs.writeFileSync(path.join(nsis, names.installer), setup);
   fs.writeFileSync(path.join(nsis, names.blockmap), gzipSync(JSON.stringify({ version: '2', files: [
