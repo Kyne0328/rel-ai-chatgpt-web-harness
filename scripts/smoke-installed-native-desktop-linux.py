@@ -267,7 +267,7 @@ def withheld_deb_owner(node_pid, owner):
 
 
 def require_withheld_reply(reply, kind):
-    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "tidy-plan", "process-list", "process-read", "process-write", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "browser-status", "context", "inspect-symbol", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "work-stop", "work-cancel"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "tidy-plan", "process-list", "process-read", "process-write", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "browser-status", "context", "inspect-symbol", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "work-stop", "work-cancel"), "Unknown withheld proof shape.")
     if kind == "resource":
         require("result" not in reply and reply.get("error", {}).get("message") == NATIVE_UNAVAILABLE,
                 "Withheld artifact redemption did not fail at the canonical owner.")
@@ -277,6 +277,10 @@ def require_withheld_reply(reply, kind):
     require("error" not in reply and result.get("isError") is True and value.get("ok") is False
             and all(item.get("type") == "text" for item in result.get("content", [])),
             "Withheld Read returned a successful body or resource.")
+    if kind == "process-stop":
+        require(not any(key in value for key in ("duplicate", "terminationConfirmed", "metadataRevision",
+                                                  "stdoutTail", "stderrTail"))
+                and "managed-log-tail" not in json.dumps(reply), "Withheld Process Stop returned process data.")
     if kind == "process-write":
         require(not any(key in value for key in ("acceptedBytes", "resized", "inputDeliveryUnknown"))
                 and "must not reach cat" not in json.dumps(reply),
@@ -510,6 +514,7 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_PROCESS_LIST_DISPATCH=": ("relai_process:list", 10),
     b"RELAI_DEB_PROCESS_READ_DISPATCH=": ("relai_process:read", 10),
     b"RELAI_DEB_PROCESS_WRITE_DISPATCH=": ("relai_process:write", 2),
+    b"RELAI_DEB_PROCESS_STOP_DISPATCH=": ("relai_process:stop", 2),
     b"RELAI_DEB_HISTORY_DISPATCH=": ("relai_work:history", 3),
     b"RELAI_DEB_VALIDATE_HTTP_DISPATCH=": ("relai_validate:http", 2),
     b"RELAI_DEB_CHECKS_DISPATCH=": ("relai_validate:checks", 2),
@@ -570,6 +575,8 @@ ADDITIONAL_ACTION_PROBES = {
     230: "relai_process:write",
     231: "relai_process:write",
     232: "relai_process:read",
+    360: "relai_process:stop",
+    361: "relai_process:stop",
     80: "relai_work:history",
     81: "relai_work:history",
     82: "relai_work:history",
@@ -672,6 +679,7 @@ def verify_read_dispatches(observations, frames, *, withheld):
                 or (70 <= number < 74 and binding == "relai_process:list")
                 or ((74 <= number < 80 or number == 232) and binding == "relai_process:read")
                 or (number in (230, 231) and binding == "relai_process:write")
+                or (number in (360, 361) and binding == "relai_process:stop")
                 or (number in (80, 81, 82) and binding == "relai_work:history")
                 or (number in (90, 91) and binding == "relai_validate:diagnostics")
                 or (number in (101, 102, 182, 222, 262, 272, 276, 292, 312) and binding == "relai_work:result")
@@ -704,7 +712,7 @@ def verify_read_dispatches(observations, frames, *, withheld):
     goal_order = {241: (110, -1), 242: (190, 1), 243: (191, 1), 280: (110, 1), 281: (111, 1),
                   300: (110, 2), 301: (111, 2), 303: (111, 3)}
     # The two live writes and their readback must precede the stopped tail.
-    remaining = sorted(set(actions) - set(first), key=lambda n: (74, n) if n in (230, 231, 232) else goal_order.get(n, (n, 0)))
+    remaining = sorted(set(actions) - set(first), key=lambda n: (74, n) if n in (230, 231, 232, 360, 361) else goal_order.get(n, (n, 0)))
     scheduled = [n for n in first if n in probes or n in actions] + remaining
     require([row[0] for row in observations] == scheduled
             and isinstance(frames, list) and len(frames) == len(scheduled)
@@ -1547,10 +1555,13 @@ def prove_selected_deb_process_read(call, tool, work, node_pid, owner, state):
                 "The installed live Read did not return the expected private window.")
         write = {"action": "write", "processId": process_id}
         negative = tool("relai_process", {**write, "input": "must not reach cat\n"})
+        stop = tool("relai_process", {"action": "stop", "processId": process_id})
+        call(368, "tools/call", stop, admitted=False)
         call(238, "tools/call", negative, admitted=False)
         if WITHHELD_OBSERVER_ORIGIN is not None:
             with withheld_deb_owner(node_pid, owner):
                 call(239, "tools/call", negative, refusal="process-write")
+                call(369, "tools/call", stop, refusal="process-stop")
         # Exercise explicit, taskless recovery and then Work-inferred scope.
         # Each distinct input is submitted once, never retried after an ack.
         appended = ""
@@ -1578,12 +1589,22 @@ def prove_selected_deb_process_read(call, tool, work, node_pid, owner, state):
                 "Live Process Write delivered unexpected, missing or repeated bytes.")
         payload += appended
     finally:
-        stopped = call(77, "tools/call", tool("relai_process", {
-            "action": "stop", "processId": process_id, "work_id": work,
-        }))["structuredContent"]
+        stopped = call(360, "tools/call", {"name": "relai_process", "arguments": {
+            "action": "stop", "processId": process_id, "work_id": work, "graceMs": 1000,
+        }}, canonical=True)["structuredContent"]
         require(stopped.get("status") == "stopped" and stopped.get("terminationConfirmed") is True
-                and "canArchiveRecovery" not in stopped,
+                and stopped.get("duplicate") is False and "canArchiveRecovery" not in stopped,
                 "The installed fixture guest was not stopped and reaped.")
+    duplicate = call(361, "tools/call", stop, canonical=True)["structuredContent"]
+    require(duplicate.get("duplicate") is True, "A repeated Process Stop did not confirm the existing outcome.")
+    for result in (stopped, duplicate):
+        require(result.get("processId") == process_id and result.get("status") == "stopped"
+                and result.get("workspace") == PROJECT_ALIAS and result.get("workSessionId") == work
+                and result.get("terminationConfirmed") is True and result.get("stdoutBytes") == expected_size
+                and result.get("stdoutTail") == payload and result.get("stderrTail") == ""
+                and result.get("metadataRevision") == stopped.get("metadataRevision")
+                and not any(k in result for k in ("principalKey", "stdoutPath", "handle", "canArchiveRecovery")),
+                "Installed Process Stop lost final identity, retained output or its exact completion evidence.")
     read_tail = {"name": "relai_process", "arguments": {
         **args, "work_id": work, "stdoutOffset": 1000, "metadataRevision": live["metadataRevision"]}}
     if WITHHELD_OBSERVER_ORIGIN is not None:
@@ -1606,6 +1627,7 @@ def prove_selected_deb_process_read(call, tool, work, node_pid, owner, state):
     if WITHHELD_OBSERVER_ORIGIN is not None:
         print("RELAI_INSTALLED_DEB_PROCESS_READ_OWNER_LOSS=same-app authenticated denied restored", flush=True)
         print("RELAI_INSTALLED_DEB_PROCESS_WRITE_OWNER_LOSS=same-app authenticated denied restored", flush=True)
+        print("RELAI_INSTALLED_DEB_PROCESS_STOP_OWNER_LOSS=same-app authenticated denied unchanged restored", flush=True)
 
 
 def stopped_deb_goal(call, mode):

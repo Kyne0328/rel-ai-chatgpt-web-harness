@@ -21,6 +21,7 @@ import { INSTALLED_PROCESS_LIST_OWNER } from './mcp/installedProcessListOwnershi
 import { INSTALLED_PROCESS_READ_OWNER } from './mcp/installedProcessReadOwnership.js';
 import { legacyProcessRead } from './bridge/legacyProcessRead.js';
 import { INSTALLED_PROCESS_WRITE_OWNER, legacyProcessWrite } from './mcp/installedProcessWriteOwnership.js';
+import { INSTALLED_PROCESS_STOP_OWNER, legacyProcessStop } from './mcp/installedProcessStopOwnership.js';
 import { projectProcessPositions } from './bridge/processListProjection.js';
 import { currentMutationBootIdentity } from './mutationBootIdentity.js';
 import { readTaskHistorySession, readTaskHistorySessionRecord } from './taskHistoryStore.ts';
@@ -1128,8 +1129,9 @@ function readManagedProcess(config: ManagedProcessConfig, args: ManagedProcessAr
 // waits only for those predecessors; future appends and in-place trims wait
 // for the same child to close (including kill/reap on refusal or timeout).
 async function observeProcessRead(
-  config: ManagedProcessConfig, args: ManagedProcessArgs, context: ManagedProcessContext, childClosed: Promise<void>
-): Promise<ManagedProcessObservation> {
+  config: ManagedProcessConfig, args: ManagedProcessArgs, context: ManagedProcessContext, childClosed: Promise<void>,
+  fullStopMetadata = false
+): Promise<ReturnType<typeof observeProcessRoster>> {
   const principal = principalKeyForContext(context);
   if (!principal || context.internal || context.workspaceOverride) throw taskError('PROCESS_ACCESS_DENIED', 'Managed process is not available to this caller.');
   const workId = String(context.taskId || '').trim();
@@ -1152,7 +1154,7 @@ async function observeProcessRead(
   await Promise.race([prior, childClosed.then(() => { throw unavailable(); })]);
   if (processes.get(record.processId) !== record || record.discarded) throw unavailable();
   assertProcessAccess(config,record,args,context,{requireSession:false});
-  const fact = managedProcessFact(record,context.connector === true);
+  const fact = managedProcessFact(record,!fullStopMetadata && context.connector === true);
   const current = () => {
     if (workId) {
       const after = readTaskHistorySessionRecord(config, workId, {strict:true});
@@ -1223,13 +1225,9 @@ async function resizeManagedPty(config: ManagedProcessConfig, record: ManagedPro
   notifyProcessState(record);
 }
 
-// A single-use writer inside the existing authenticated operation. The
-// private process roster contains no input; Rust can release only this
-// call's immutable bytes to the same still-live handle, never choose bytes.
-function observeProcessWrite(config: ManagedProcessConfig, args: ManagedProcessArgs, context: ManagedProcessContext,
-  input: string | undefined) {
+function observeProcessControl(config: ManagedProcessConfig, args: ManagedProcessArgs, context: ManagedProcessContext,
+  requireSession: boolean) {
   const principal = principalKeyForContext(context);
-  const unavailable = () => taskError('PROCESS_WRITE_UNAVAILABLE','Managed process changed before input delivery.');
   if (!principal || context.internal || context.workspaceOverride) throw taskError('PROCESS_ACCESS_DENIED',
     'Managed process is not available to this caller.');
   const workId = String(context.taskId || '').trim();
@@ -1239,7 +1237,7 @@ function observeProcessWrite(config: ManagedProcessConfig, args: ManagedProcessA
   }
   const workWorkspace = String(session?.workspace || '').trim();
   const record = requireProcess(config,args.processId);
-  assertProcessAccess(config,record,args,context);
+  assertProcessAccess(config,record,args,context,{requireSession});
   const fact = managedProcessFact(record,true);
   const directory = processDirectory(config,record.processId);
   const revision = processStateVersion;
@@ -1249,12 +1247,22 @@ function observeProcessWrite(config: ManagedProcessConfig, args: ManagedProcessA
       if (!live || live.principalFingerprint !== principal || String(live.workspace || '').trim() !== workWorkspace
         || live.status !== session?.status) return false;
     }
-    return processes.get(fact.processId) === record && !record.discarded && !record.persistenceFailureHandled
+    return processes.get(fact.processId) === record && !record.discarded && (!requireSession || !record.persistenceFailureHandled)
       && record.principalKey === fact.principalKey && record.workspaceId === fact.workspaceId
       && record.workspacePath === fact.workspacePath && record.workSessionId === fact.workSessionId
       && record.startedAt === fact.startedAt && record.stdoutPath === path.join(directory,'stdout.log')
       && record.stderrPath === path.join(directory,'stderr.log');
   };
+  return {record,principal,workId,workWorkspace,fact,current,revision};
+}
+
+// A single-use writer inside the existing authenticated operation. The
+// private process roster contains no input; Rust can release only this
+// call's immutable bytes to the same still-live handle, never choose bytes.
+function observeProcessWrite(config: ManagedProcessConfig, args: ManagedProcessArgs, context: ManagedProcessContext,
+  input: string | undefined) {
+  const {record,principal,workId,workWorkspace,fact,current,revision} = observeProcessControl(config,args,context,true);
+  const unavailable = () => taskError('PROCESS_WRITE_UNAVAILABLE','Managed process changed before input delivery.');
   if (!current()) throw unavailable();
   const pty = record.ptyProcess, stream = record.child?.stdin;
   const inputBytes = input === undefined ? null : Buffer.byteLength(input,'utf8');
@@ -1348,6 +1356,109 @@ async function writeManagedProcess(config: ManagedProcessConfig, args: ManagedPr
     () => observeProcessWrite(config,scope,invocation,input));
 }
 
+function requiresRestoredIdentity(record: ManagedProcessRecord): boolean {
+  return record.runtimeId !== RUNTIME_ID || record.rootExitConfirmed
+    || record.child?.exitCode != null || Boolean(record.child?.signalCode) || (!record.child && !record.ptyProcess);
+}
+
+async function requireRestoredIdentity(config: ManagedProcessConfig, record: ManagedProcessRecord) {
+  const identity = await verifyRestoredProcessIdentity(config, record);
+  if (identity === 'mismatch' || identity === 'unverified') throw restoredProcessIdentityError(record, identity);
+}
+
+// Stop may be an authorized recovery of a process created by another Work.
+// Keep its only OS capability in the manager, held to this precise session,
+// record, controller and generation. Never accept a PID or caller-supplied
+// termination primitive and never retry a command after a lost acknowledgment.
+async function observeProcessStop(config: ManagedProcessConfig, args: ManagedProcessArgs, context: ManagedProcessContext,
+  childClosed: Promise<void>) {
+  const unavailable = () => taskError('PROCESS_STOP_UNAVAILABLE','Managed process changed before stop completion.');
+  let capture = observeProcessControl(config,args,context,false);
+  const {record} = capture;
+  if (record.windowsJobOwned) {
+    await loadManagedProcessBootIdentity();
+    if (!capture.current()) throw unavailable();
+    reconcileWindowsJobRecord(config,record);
+    capture = observeProcessControl(config,args,context,false);
+    if (capture.record !== record) throw unavailable();
+  }
+  const {principal,workId,workWorkspace,fact,current,revision} = capture;
+  if (!current()) throw unavailable();
+  const {child,ptyProcess,linuxCgroup,processCreationIdentity,pid,runtimeId,windowsJob} = record;
+  let spent = false, invoked = false;
+  let observed: ReturnType<typeof observeProcessRoster> | undefined;
+  let operation: unknown;
+  const stop = {
+    async deliver(plan: GenericRecord, signal: AbortSignal, holdLogs: () => void) {
+      if (spent) throw unavailable();
+      spent = true;
+      operation = plan.operation;
+      if (Object.keys(plan).length !== 4 || plan.processId !== fact.processId || plan.revision !== revision
+        || plan.graceMs !== clampNumber(args.graceMs,0,30000,DEFAULT_STOP_GRACE_MS)) throw unavailable();
+      const recheck = () => {
+        signal.throwIfAborted();
+        if (!current() || record.child !== child || record.ptyProcess !== ptyProcess || record.pid !== pid
+          || record.runtimeId !== runtimeId || record.processCreationIdentity !== processCreationIdentity
+          || record.linuxCgroup !== linuxCgroup || record.windowsJob !== windowsJob) throw unavailable();
+        assertProcessAccess(config,record,args,context,{requireSession:false});
+      };
+      recheck();
+      const unavailableController = fact.windowsControllerUnavailable && fact.terminationConfirmed !== true;
+      const joining = operation === 'terminate' && record.status === 'stopping' && record.stopPromise;
+      if (unavailableController !== (operation === 'snapshot')
+        || fact.windowsControllerUnavailable !== (record.windowsControllerUnavailable === true)
+        || fact.terminationConfirmed !== record.terminationConfirmed || (!joining && fact.status !== record.status)) throw unavailable();
+      if (joining) {
+        // Another admitted turn has already reserved this exact controller.
+        // Join its promise, never initiate a second termination.
+        invoked = true;
+        await joining;
+      } else if (operation === 'terminate') {
+        // OS identity proof can yield. Re-admit the same handles and Work
+        // immediately before joining/reserving the sole lifecycle operation.
+        if (TERMINAL_STATUSES.has(record.status) && record.terminationConfirmed === true) throw unavailable();
+        if (requiresRestoredIdentity(record)) {
+          await requireRestoredIdentity(config,record);
+          recheck();
+        }
+        invoked = true;
+        await stopRecordInternal(config,record,{graceMs:plan.graceMs});
+      } else if (operation === 'flush') {
+        if (!TERMINAL_STATUSES.has(record.status) || record.terminationConfirmed !== true) throw unavailable();
+        await flushManagedProcessPersistence(config,record);
+      } else if (operation !== 'snapshot') throw unavailable();
+      signal.throwIfAborted();
+      if (!current()) throw unavailable();
+      // Acquire the read fences only after stop has flushed both logs.
+      holdLogs();
+      const after = await observeProcessRead(config,args,context,childClosed,true);
+      if (!current() || !after.current()) throw unavailable();
+      observed = after;
+      return after;
+    },
+    completed(body: GenericRecord) {
+      const row = observed?.rows[0];
+      return Boolean(row && observed?.current() && body.processId === fact.processId
+        && body.status === row.status && body.metadataRevision === row.metadataRevision
+        && body.terminationConfirmed === row.terminationConfirmed && body.rootExitConfirmed === row.rootExitConfirmed
+        && body.duplicate === (operation === 'snapshot' ? undefined : operation === 'flush')
+        && typeof body.stdoutTail === 'string' && typeof body.stderrTail === 'string' && !Object.hasOwn(body,'canArchiveRecovery'));
+    },
+    failure(error: unknown) {
+      if (!invoked) return error;
+      return Object.assign(new Error('Managed process stop outcome is unknown. Check its state before any further action.'),
+        {code:'PROCESS_STOP_OUTCOME_UNKNOWN',processId:fact.processId,retryable:false,mutationUnknown:true});
+    }
+  };
+  return {principal,workId,workWorkspace,rows:[fact],current,revision,stop};
+}
+
+async function stopPublicProcess(config: ManagedProcessConfig, args: ManagedProcessArgs = {}, context: ManagedProcessContext = {}) {
+  if (INSTALLED_PROCESS_STOP_OWNER === 'unselected') return legacyProcessStop(config,args,context,stopManagedProcess);
+  const {invokeInstalledProcessStop} = await import('./mcp/installedRustActions.ts');
+  return invokeInstalledProcessStop(config,args,context,closed => observeProcessStop(config,args,context,closed));
+}
+
 async function stopManagedProcess(config: ManagedProcessConfig, args: ManagedProcessArgs = {}, context: ManagedProcessContext = {}) {
   const record = requireProcess(config, args.processId);
   assertProcessAccess(config, record, args, context, { requireSession: false });
@@ -1358,11 +1469,7 @@ async function stopManagedProcess(config: ManagedProcessConfig, args: ManagedPro
   }
   const duplicate = TERMINAL_STATUSES.has(record.status)
     && record.terminationConfirmed === true;
-  if (!duplicate && (record.runtimeId !== RUNTIME_ID || record.rootExitConfirmed
-    || record.child?.exitCode != null || record.child?.signalCode || (!record.child && !record.ptyProcess))) {
-    const identity = await verifyRestoredProcessIdentity(config, record);
-    if (identity === 'mismatch' || identity === 'unverified') throw restoredProcessIdentityError(record, identity);
-  }
+  if (!duplicate && requiresRestoredIdentity(record)) await requireRestoredIdentity(config,record);
   if (!duplicate) {
     await stopRecordInternal(config, record, {
       graceMs: clampNumber(args.graceMs, 0, 30000, DEFAULT_STOP_GRACE_MS)
@@ -1528,8 +1635,10 @@ function observeProcessRoster(config: ManagedProcessConfig, context: ManagedProc
 }
 
 export type ProcessWriteObservation = ReturnType<typeof observeProcessWrite>;
+export type ProcessStopObservation = Awaited<ReturnType<typeof observeProcessStop>>;
 export type ManagedProcessObservation = ReturnType<typeof observeProcessRoster> & {
   write?: ProcessWriteObservation['write'];
+  stop?: ProcessStopObservation['stop'];
 };
 
 async function listManagedProcessesAsync(config: ManagedProcessConfig, args: ManagedProcessArgs = {}, context: ManagedProcessContext = {}) {
@@ -3439,5 +3548,6 @@ export {
   startManagedProcess,
   stopAllManagedProcesses,
   stopManagedProcess,
+  stopPublicProcess,
   writeManagedProcess
 };

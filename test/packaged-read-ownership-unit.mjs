@@ -18,7 +18,7 @@ const { hasInstalledGoalUpdate, invokeInstalledGoalUpdate, hasInstalledGoalResum
   invokeInstalledRustAction, invokeInstalledWorkHistory, invokeInstalledWorkResult, invokeInstalledWorkStatus, invokeInstalledWorkPlan, invokeInstalledWorkContext, invokeInstalledWorkStop, invokeInstalledWorkCancel } = await import('../src/mcp/installedRustActions.ts');
 const { create: createTar } = await import('tar');
 const { compilePackagedRuntimeTypeScript } = await import('../scripts/packaged-runtime-ts.mjs');
-const { stagePackagedDraftPrOwnership, stagePackagedBrowserStatusOwnership, stagePackagedComputerStatusOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectReferencesOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectImplementationOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
+const { stagePackagedDraftPrOwnership, stagePackagedBrowserStatusOwnership, stagePackagedComputerStatusOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectReferencesOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectImplementationOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessStopOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
   stagePackagedGoalUpdateOwnership, stagePackagedGoalResumeOwnership, stagePackagedGoalStopOwnership, stagePackagedGoalPauseOwnership, stagePackagedGoalStatusOwnership, stagePackagedHistoryOwnership, stagePackagedResultOwnership, stagePackagedWorkStatusOwnership, stagePackagedWorkPlanOwnership, stagePackagedWorkContextOwnership, stagePackagedWorkStopOwnership, stagePackagedWorkCancelOwnership, stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -43,7 +43,7 @@ async function checkProcessWriteTurn() {
   const hook = registerHooks({load(url,context,next) {
     if (url !== target.href) return next(url,context);
     return {format:'module-typescript',shortCircuit:true,source:fs.readFileSync(target,'utf8')
-      + '\nexport { observeProcessWrite, requireProcess };'};
+      + '\nexport { observeProcessWrite, observeProcessStop, requireProcess, RUNTIME_ID };'};
   }});
   const manager = await import(target.href).finally(()=>hook.deregister());
   const {createStdioPrincipal,principalFingerprint} = await import('../src/mcp/principal.ts');
@@ -109,6 +109,60 @@ async function checkProcessWriteTurn() {
   await assert.rejects(inflight,{code:'TASK_CANCELLED',inputDeliveryUnknown:true,inputQueuedBytes:bytes,retryable:false});
   release();
   assert.equal(effects.length,5);
+
+  // Stop may join only this exact live controller's in-flight operation.
+  // No OS process or signal is involved in these private channel controls.
+  record.runtimeId = manager.RUNTIME_ID;
+  record.terminationConfirmed = false;
+  record.rootExitConfirmed = false;
+  record.status = 'running';
+  const closed = Promise.withResolvers();
+  let holds = 0;
+  const hold = () => {holds++;};
+  const observe = () => manager.observeProcessStop(config,args,{principal},closed.promise);
+  const intent = owner => ({processId,revision:owner.revision,operation:'terminate',graceMs:3000});
+  await assert.rejects(manager.observeProcessStop(config,{...args,workspace:'other'},{principal},closed.promise),
+    {code:'PROCESS_WORKSPACE_MISMATCH'});
+  for (const bad of [{processId:'other'},{pid:22},{revision:-1},{graceMs:0},{operation:'flush'},{operation:'snapshot'}]) {
+    const owner = await observe();
+    await assert.rejects(owner.stop.deliver({...intent(owner),...bad},signal,hold),{code:'PROCESS_STOP_UNAVAILABLE'});
+    await assert.rejects(owner.stop.deliver(intent(owner),signal,hold),{code:'PROCESS_STOP_UNAVAILABLE'});
+  }
+  const swapped = await observe();
+  record.child = {...record.child};
+  await assert.rejects(swapped.stop.deliver(intent(swapped),signal,hold),{code:'PROCESS_STOP_UNAVAILABLE'});
+  const cancelled = await observe();
+  await assert.rejects(cancelled.stop.deliver(intent(cancelled),AbortSignal.abort(),hold),{name:'AbortError'});
+  const before = new Error('no effect');
+  assert.equal(cancelled.stop.failure(before),before);
+  const stop = await observe(), terminal = Promise.withResolvers();
+  record.stopPromise = terminal.promise;
+  record.status = 'stopping';
+  const drained = stop.stop.deliver(intent(stop),signal,hold);
+  await assert.rejects(stop.stop.deliver(intent(stop),signal,hold),{code:'PROCESS_STOP_UNAVAILABLE'});
+  assert.equal(holds,0,'the log queues must not be held ahead of the actual controller');
+  record.status = 'stopped';
+  record.rootExitConfirmed = true;
+  record.terminationConfirmed = true;
+  terminal.resolve({});
+  const after = await drained;
+  const body = {status:'stopped',processId,terminationConfirmed:true,rootExitConfirmed:true,
+    duplicate:false,metadataRevision:after.rows[0].metadataRevision,stdoutTail:'',stderrTail:''};
+  assert.equal(holds,1);
+  assert.equal(stop.stop.completed(body),true);
+  assert.equal(stop.stop.completed({...body,duplicate:true}),false);
+  assert.equal(stop.stop.completed({...body,terminationConfirmed:false}),false);
+  const ambiguous = stop.stop.failure(new Error('lost acknowledgment'));
+  assert.equal(ambiguous.code,'PROCESS_STOP_OUTCOME_UNKNOWN');
+  assert.equal(ambiguous.retryable,false);
+  assert.equal(ambiguous.mutationUnknown,true);
+  await assert.rejects(stop.stop.deliver(intent(stop),signal,hold),{code:'PROCESS_STOP_UNAVAILABLE'});
+  assert.equal(holds,1);
+  closed.resolve();
+  record.stopPromise = null;
+  const confirmed = await observe();
+  await assert.rejects(confirmed.stop.deliver(intent(confirmed),signal,hold),{code:'PROCESS_STOP_UNAVAILABLE'});
+  assert.equal(holds,1,'a terminal process must never be sent a repeated terminate command');
 }
 
 // The existing host writer can receive only one fixed metadata operation.
@@ -1932,6 +1986,26 @@ try {
   archivedFiles.pop();
   fs.unlinkSync(legacyWriter);
 
+  const processStopMarker = 'src/mcp/installedProcessStopOwnership.js';
+  const processStopLegacy = 'src/bridge/legacyProcessStop.js';
+  const legacyController = path.join(stage,processStopLegacy);
+  const processStopLegacyBytes = fs.readFileSync(legacyController);
+  const stopInputs = {stagingRoot:stage,nativeAction:receipts.nativeAction};
+  fs.writeFileSync(legacyController,'tampered');
+  assert.throws(() => stagePackagedProcessStopOwnership(stopInputs), /does not match its owner/);
+  fs.writeFileSync(legacyController,processStopLegacyBytes);
+  const installedProcessStopOwnership = stagePackagedProcessStopOwnership(stopInputs);
+  const withProcessStop = {...withProcessWrite,installedProcessStopOwnership};
+  assert.equal(installedProcessStopOwnership.selected,true);
+  assert(!fs.existsSync(legacyController));
+  archivedFiles.push(processStopMarker);
+  verifyPackedReadSidecar(archive('process-stop'),withProcessStop);
+  fs.writeFileSync(legacyController,processStopLegacyBytes);
+  archivedFiles.push(processStopLegacy);
+  assert.throws(() => verifyPackedReadSidecar(archive('process-stop-restored'),withProcessStop));
+  archivedFiles.pop();
+  fs.unlinkSync(legacyController);
+
   const replayMarker = 'src/mcp/installedReplayOwnership.js';
   const replayEffect = 'src/legacyReviewReplay.js';
   const replayHelper = 'src/bridge/legacyNativeReplay.js';
@@ -1948,7 +2022,7 @@ try {
     nativeAction:{...receipts.nativeAction,sha256:'0'.repeat(64)}}), /canonical/);
   assert.deepEqual(fs.readFileSync(path.join(stage, replayEffect)), originalReplay);
   const installedReplayOwnership = stagePackagedReplayOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
-  const withReplay = {...withProcessWrite, installedReplayOwnership};
+  const withReplay = {...withProcessStop, installedReplayOwnership};
   const issuerStub = fs.readFileSync(issuerPath);
   assert.match(issuerStub.toString(), /LEGACY_CHECKPOINT_OWNER_REMOVED/);
   assert.doesNotMatch(issuerStub.toString(), /import|writeJsonAtomic|randomBytes/);
@@ -2275,8 +2349,8 @@ try {
     assert.equal(actions.isInstalledRustBinding('relai_process',{action:'list'}), true);
     assert.equal(actions.isInstalledRustBinding('relai_process',{action:'read'}), true);
     assert.equal(actions.isInstalledRustBinding('relai_process',{action:'write'}),true);
-    for (const action of ['start','stop'])
-      assert.equal(actions.isInstalledRustBinding('relai_process',{action}), false);
+    assert.equal(actions.isInstalledRustBinding('relai_process',{action:'stop'}),true);
+    assert.equal(actions.isInstalledRustBinding('relai_process',{action:'start'}),false);
     const {legacyProcessRead} = await import('./src/bridge/legacyProcessRead.js');
     assert.throws(() => legacyProcessRead(), error => error.code === 'LEGACY_PROCESS_READ_OWNER_REMOVED');
     const {legacyProcessList} = await import('./src/bridge/legacyProcessList.js');
@@ -2323,6 +2397,8 @@ try {
     error => error.code === 'NATIVE_ACTION_UNAVAILABLE');
     await assert.rejects(actions.invokeInstalledProcessWrite(config, {workspace:'fixture',processId:'proc_'+'3'.repeat(24),inputBytes:1},
       {principal}, () => assert.fail('no writer until the canonical owner starts')), {code:'NATIVE_ACTION_UNAVAILABLE'});
+    await assert.rejects(actions.invokeInstalledProcessStop(config, {workspace:'fixture',processId:'proc_'+'3'.repeat(24)},
+      {principal}, () => assert.fail('no stop controller until the canonical owner starts')), {code:'NATIVE_ACTION_UNAVAILABLE'});
     await assert.rejects(actions.invokeInstalledProcessList(config, {workspace:'fixture'}, {principal},
       () => assert.fail('no manager effect before the canonical owner starts')),
     error => error.code === 'NATIVE_ACTION_UNAVAILABLE');

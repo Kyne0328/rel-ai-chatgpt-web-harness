@@ -512,6 +512,7 @@ const OBSERVED_SNAPSHOT: &str = "RELAI_DEB_SNAPSHOT_DISPATCH=";
 const OBSERVED_PROCESS_LIST: &str = "RELAI_DEB_PROCESS_LIST_DISPATCH=";
 const OBSERVED_PROCESS_READ: &str = "RELAI_DEB_PROCESS_READ_DISPATCH=";
 const OBSERVED_PROCESS_WRITE: &str = "RELAI_DEB_PROCESS_WRITE_DISPATCH=";
+const OBSERVED_PROCESS_STOP: &str = "RELAI_DEB_PROCESS_STOP_DISPATCH=";
 const OBSERVED_DRAFT_PR: &str = "RELAI_DEB_DRAFT_PR_DISPATCH=";
 const OBSERVED_DIFF: &str = "RELAI_DEB_DIFF_DISPATCH=";
 const OBSERVED_TIDY_PLAN: &str = "RELAI_DEB_TIDY_PLAN_DISPATCH=";
@@ -588,6 +589,7 @@ fn deb_action_observation(frame: &[u8]) -> Option<String> {
         ("relai_process:list", "tools/call") => OBSERVED_PROCESS_LIST,
         ("relai_process:read", "tools/call") => OBSERVED_PROCESS_READ,
         ("relai_process:write", "tools/call") => OBSERVED_PROCESS_WRITE,
+        ("relai_process:stop", "tools/call") => OBSERVED_PROCESS_STOP,
         ("relai_publish:draft_pr", "tools/call") => OBSERVED_DRAFT_PR,
         ("relai_changes:diff", "tools/call") => OBSERVED_DIFF,
         ("relai_changes:tidy_plan", "tools/call") => OBSERVED_TIDY_PLAN,
@@ -1038,6 +1040,7 @@ mod tests {
             ("relai_process:list", OBSERVED_PROCESS_LIST),
             ("relai_process:read", OBSERVED_PROCESS_READ),
             ("relai_process:write", OBSERVED_PROCESS_WRITE),
+            ("relai_process:stop", OBSERVED_PROCESS_STOP),
             ("relai_publish:draft_pr", OBSERVED_DRAFT_PR),
             ("relai_changes:diff", OBSERVED_DIFF),
             ("relai_changes:tidy_plan", OBSERVED_TIDY_PLAN),

@@ -766,3 +766,210 @@ fn process_write_go_scope_one_delivery_and_no_replay_on_broken_ack() {
         assert!(got.iter().all(|v| v.get("dispatchReceipt").is_none()));
     }
 }
+
+// Exercise the actual private channel against disposable held log files.
+// No controller, PID or operating-system effect exists in this fixture.
+#[test]
+fn process_stop_binds_live_identity_and_never_replays_an_uncertain_outcome() {
+    use crate::installed_action_protocol::{
+        InstalledRequest, InstalledTransport, serve_installed_action,
+    };
+    let id = format!("proc_{:024}", 1);
+    let exchange = |case: &str, args: Value| {
+        let mut args = args;
+        args["action"] = json!("stop");
+        args["processId"] = json!(id);
+        // Recovery is deliberately attributed to a Work other than the creator.
+        args["work_id"] = json!("recovery");
+        let mut frames = vec![
+            json!({"version":VERSION,"requestId":REQUEST,"principalFingerprint":PRINCIPAL,"traceDispatch":true,
+                "request":{"method":"tools/call","tool":"relai_process","arguments":args}}),
+            json!({"version":VERSION,"requestId":REQUEST,"runAdmitted":case!="no-go"}),
+        ];
+        let mut start = lines(1);
+        start[0]["workId"] = json!("recovery");
+        start[0]["workWorkspace"] = json!("team");
+        start[1] = fact(1);
+        start[1]["status"] = json!(if case == "duplicate" {
+            "exited"
+        } else if case == "recovery" {
+            "orphaned"
+        } else {
+            "running"
+        });
+        start[1]["terminationConfirmed"] = json!(case == "duplicate");
+        if case == "principal" {
+            start[1]["principalKey"] = json!("foreign");
+        }
+        if case == "workspace" {
+            start[1]["workspaceId"] = json!("foreign");
+        }
+        frames.extend(start.clone());
+        let mut bytes = vec![b'x'; 120];
+        bytes.extend(vec![b'y'; 8192]);
+        let (_tmp, state, record) = retained_logs(&bytes, b"stderr");
+        if case == "linked" {
+            let file = _tmp.path().join("processes").join(&id).join("stderr.log");
+            std::fs::hard_link(file, _tmp.path().join("outside")).unwrap();
+        }
+        if case != "lost" {
+            frames.push(
+                json!({"version":VERSION,"requestId":if case=="foreign" {"wrong"} else {REQUEST},
+                "processStopRevision":if case=="wrong-revision" {11} else {12}}),
+            );
+            let mut after = start;
+            after[1]["status"] = json!(match case {
+                "duplicate" => "exited",
+                "unconfirmed" => "orphaned",
+                "running" => "running",
+                _ => "stopped",
+            });
+            after[1]["terminationConfirmed"] = json!(case != "unconfirmed");
+            after[1]["stdoutBytes"] = json!(record.stdout_bytes);
+            after[1]["stderrBytes"] = json!(record.stderr_bytes);
+            after[1]["stdoutStartOffset"] = json!(record.stdout_start_offset);
+            after[1]["stderrStartOffset"] = json!(record.stderr_start_offset);
+            if case == "replaced" {
+                after[1]["startedAt"] = json!("replacement");
+            }
+            if case == "owner-change" {
+                after[1]["principalKey"] = json!("foreign");
+            }
+            if case == "wrong-work" {
+                after[0]["workId"] = json!("other");
+            }
+            if case == "incomplete" {
+                after.pop();
+            }
+            frames.extend(after);
+            if case == "extra" {
+                frames.push(json!({}));
+            }
+        }
+        let data = frames.iter().map(|r| format!("{r}\n")).collect::<String>();
+        let mut output = Vec::new();
+        serve_installed_action(
+            &mut Cursor::new(data),
+            &mut output,
+            InstalledTransport::AuthenticatedHttp,
+            |transport, principal, request| {
+                let InstalledRequest::Call { arguments, .. } = request else {
+                    panic!()
+                };
+                let stop = match super::stop::ProcessStop::parse(
+                    &arguments,
+                    principal,
+                    BTreeSet::from(["team".to_owned()]),
+                    transport.connector(),
+                ) {
+                    Ok(stop) => stop,
+                    Err(code) => return InstalledAction::Complete(Err(code)),
+                };
+                InstalledAction::Ready(InstalledPreparedAction {
+                    scope: InstalledPreparedScope {
+                        workspace_alias: String::new(),
+                        work_id: Some("recovery".into()),
+                        work_phase: WorkPhase::Host,
+                        clear_revision: None,
+                    },
+                    execute: Box::new(move |_, channel| {
+                        assert!(channel.process_stop(json!({})).is_err());
+                        channel.started()?;
+                        let observed = channel.process_roster()?;
+                        let result = stop.call(&state, observed, channel);
+                        assert!(channel.process_stop(json!({})).is_err());
+                        result
+                    }),
+                })
+            },
+        )
+        .unwrap();
+        String::from_utf8(output)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .collect::<Vec<_>>()
+    };
+    for (case, args, grace) in [
+        ("live", json!({}), 3000),
+        ("duplicate", json!({"graceMs":0}), 0),
+        ("recovery", json!({"graceMs":4.9}), 4),
+        ("unconfirmed", json!({"graceMs":30000}), 30000),
+    ] {
+        let frames = exchange(case, args);
+        assert_eq!(frames.len(), if case == "unconfirmed" { 4 } else { 5 });
+        assert_eq!(frames[0]["ready"]["workPhase"], "host");
+        assert_eq!(frames[1]["running"], true);
+        assert_eq!(
+            frames[2]["processStop"],
+            json!({"processId":id,"revision":12,
+            "operation":if case=="duplicate" {"flush"}else{"terminate"},"graceMs":grace})
+        );
+        if case == "unconfirmed" {
+            // A valid orphaned outcome is public, not a successful receipt.
+            assert!(frames.iter().all(|f| f.get("dispatchReceipt").is_none()));
+        } else {
+            assert_eq!(
+                frames[3]["dispatchReceipt"],
+                json!({"transport":"streamable-http",
+                "method":"tools/call","routedBinding":"relai_process:stop"})
+            );
+        }
+        let value = &frames.last().unwrap()["value"];
+        assert_eq!(value["duplicate"], case == "duplicate");
+        assert_eq!(value["ok"], case != "unconfirmed");
+        assert_eq!(value["terminationConfirmed"], case != "unconfirmed");
+        assert_eq!(value["stdoutTail"], "y".repeat(8192));
+        assert_eq!(value["stderrTail"], "stderr");
+        assert_eq!(value["workSessionId"], "prior");
+        assert!(value.get("canArchiveRecovery").is_none());
+        assert!(value.get("principalKey").is_none());
+    }
+    for (case, args) in [
+        ("no-go", json!({})),
+        ("principal", json!({})),
+        ("workspace", json!({})),
+        ("injected", json!({"pid":17})),
+        ("injected", json!({"operation":"terminate"})),
+        ("invalid", json!({"graceMs":30001})),
+        ("invalid", json!({"graceMs":-1})),
+        ("invalid", json!({"independent":true})),
+    ] {
+        let frames = exchange(case, args);
+        assert_eq!(frames.last().unwrap()["ok"], false);
+        assert!(
+            frames
+                .iter()
+                .all(|v| v.get("processStop").is_none() && v.get("dispatchReceipt").is_none())
+        );
+    }
+    for case in [
+        "lost",
+        "wrong-revision",
+        "foreign",
+        "wrong-work",
+        "replaced",
+        "owner-change",
+        "running",
+        "incomplete",
+        "extra",
+        "linked",
+    ] {
+        let frames = exchange(case, json!({}));
+        assert_eq!(
+            frames
+                .iter()
+                .filter(|v| v.get("processStop").is_some())
+                .count(),
+            1,
+            "{case}"
+        );
+        assert_eq!(frames.last().unwrap()["ok"], false, "{case}");
+        assert!(
+            frames
+                .iter()
+                .all(|v| v.get("dispatchReceipt").is_none() && v.get("value").is_none()),
+            "{case}"
+        );
+    }
+}

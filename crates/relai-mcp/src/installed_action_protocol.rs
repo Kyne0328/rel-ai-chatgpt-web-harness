@@ -183,6 +183,10 @@ pub trait EffectChannel {
         Err("NATIVE_INSPECT_SYMBOL_UNAVAILABLE")
     }
     #[cfg(target_os = "linux")]
+    fn process_stop(&mut self, _plan: Value) -> Result<crate::process_list::Roster, &'static str> {
+        Err("PROCESS_STOP_UNAVAILABLE")
+    }
+    #[cfg(target_os = "linux")]
     fn process_write(&mut self, _plan: Value) -> ActionResult {
         Err("PROCESS_WRITE_UNAVAILABLE")
     }
@@ -241,6 +245,9 @@ enum ProcessObservation {
     Write,
     #[cfg(target_os = "linux")]
     WriteAdmitted,
+    Stop,
+    #[cfg(target_os = "linux")]
+    StopAdmitted,
 }
 
 struct HostChannel<'a, R, W> {
@@ -471,14 +478,28 @@ impl<R: BufRead, W: Write> EffectChannel for HostChannel<'_, R, W> {
         if matches!(observation, ProcessObservation::WriteAdmitted) {
             return Err("PROCESS_WRITE_UNAVAILABLE");
         }
+        if matches!(observation, ProcessObservation::StopAdmitted) {
+            return Err("PROCESS_STOP_UNAVAILABLE");
+        }
         let write = matches!(observation, ProcessObservation::Write);
+        let stop = matches!(observation, ProcessObservation::Stop);
         let roster = crate::process_list::read_roster(
-            self.input, self.request_id, !matches!(observation, ProcessObservation::List), !write,
+            self.input, self.request_id, !matches!(observation, ProcessObservation::List), !write && !stop,
         )?;
         if write {
             self.process_observation = Some(ProcessObservation::WriteAdmitted);
+        } else if stop {
+            self.process_observation = Some(ProcessObservation::StopAdmitted);
         }
         Ok(roster)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn process_stop(&mut self, plan: Value) -> Result<crate::process_list::Roster, &'static str> {
+        if !self.started || !matches!(self.process_observation.take(), Some(ProcessObservation::StopAdmitted)) {
+            return Err("PROCESS_STOP_UNAVAILABLE");
+        }
+        crate::process_list::stop_delivery(self.input, self.output, self.request_id, plan)
     }
 
     #[cfg(target_os = "linux")]
@@ -900,6 +921,10 @@ fn observed_read(
         } if arguments.get("action").and_then(Value::as_str) == Some("write") =>
             ("tools/call", "relai_process:write"),
         InstalledRequest::Call {
+            tool: InstalledTool::Process, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("stop") =>
+            ("tools/call", "relai_process:stop"),
+        InstalledRequest::Call {
             tool: InstalledTool::Changes, arguments, ..
         } if arguments.get("action").and_then(Value::as_str) == Some("checkpoint") =>
             ("tools/call", "relai_changes:checkpoint"),
@@ -1243,6 +1268,7 @@ fn serve_frame(
                 Some("list") => Some(ProcessObservation::List),
                 Some("read") => Some(ProcessObservation::Read),
                 Some("write") => Some(ProcessObservation::Write),
+                Some("stop") => Some(ProcessObservation::Stop),
                 _ => None,
             },
         _ => None,

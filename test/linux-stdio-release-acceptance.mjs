@@ -304,7 +304,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
             serviceSha256:canonicalSha,releaseArtifactSha256:archiveSha});
         }
         return proof.assertWithheld;
-      }}).finally(() => processWriteProof?.close());
+      }});
     assert.equal(reviewReplay.draftPr.dispatches.length,2);
     assert.equal(reviewReplay.draftPr.canonicalWithheld,true);
     Object.assign(reviewReplay.draftPr,{serviceSha256:canonicalSha,releaseArtifactSha256:archiveSha});
@@ -345,6 +345,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
     // The withheld inode changed ctime and is intentionally untrusted in
     // this process. Restart normally before proving the unchanged plan.
     await stopNormally(server);
+    processWriteProof?.verifyShutdown();
     server = await start();
     session = await createHttpMcpSession(server.base, {token});
     await checkSettledPlan();
@@ -355,7 +356,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
       goalStatus:goalProof.receipt,goalPause:goalProof.pauseReceipt,goalStop:goalProof.stopReceipt,goalResume:goalProof.resumeReceipt,goalUpdate:goalProof.updateReceipt,
       workHistory:{dispatches:historyDispatches,canonicalWithheld:true,persistedAfterRestart:true},
       workStatus:{dispatches:statusDispatches,canonicalWithheld:true,persistedAfterRestart:true},
-      ...(processWriteProof ? {processWrite:processWriteProof.receipt} : {}),
+      ...(processWriteProof ? {processWrite:processWriteProof.receipt,processStop:processWriteProof.stopReceipt} : {}),
       canonicalSha256:canonicalSha, snapshot, processList, processRead, reviewReplay, ...(stage2Artifact ? {diagnostics,checks,httpHealthProbe,inspectReadiness,inspectSymbol,inspectHover,inspectReferences,inspectDefinition,inspectImplementation,computerStatus,browserStatus} : {}), journalRetained:true, sameOwnerAfterRestart:true,
       publicFirstBindAndInlineProgress:true, persistedPlanAfterRestart:true,
       productionRustReadVerified:Boolean(stage2Artifact)};
@@ -442,6 +443,10 @@ try {
   assert.equal(fs.readFileSync(path.join(packageRoot,'src/mcp/installedProcessWriteOwnership.js'),'utf8'),
     "export const INSTALLED_PROCESS_WRITE_OWNER = 'linux-x64-npm-rust';\nexport const legacyProcessWrite = undefined;\n");
   assert(!fs.existsSync(path.join(packageRoot,'src/bridge/legacyProcessWrite.js')));
+  assert.equal(isInstalledRustBinding('relai_process',{action:'stop'}),true);
+  assert.equal(fs.readFileSync(path.join(packageRoot,'src/mcp/installedProcessStopOwnership.js'),'utf8'),
+    "export const INSTALLED_PROCESS_STOP_OWNER = 'linux-x64-npm-rust';\nexport const legacyProcessStop = undefined;\n");
+  assert(!fs.existsSync(path.join(packageRoot,'src/bridge/legacyProcessStop.js')));
   assert.equal(fs.readFileSync(path.join(packageRoot,'src/mcp/installedProcessReadOwnership.js'),'utf8'),
     "export const INSTALLED_PROCESS_READ_OWNER = 'linux-x64-npm-rust';\n");
   const readAdapter = fs.readFileSync(path.join(packageRoot,'src/bridge/legacyProcessRead.js'),'utf8');
@@ -608,6 +613,15 @@ try {
       assert.equal(proof.workAfterRestart,proof !== receipt.inspectSymbol);
       assert.equal(proof.definitionAndCall,true);
       assert.equal(proof.canonicalUnavailable,true);
+      assert.equal(proof.serviceSha256,canonicalSha);
+      assert.equal(proof.releaseArtifactSha256,archiveSha);
+    }
+    for (const proof of [receipt.processStop,receipt.canonicalProfilePrerequisite.processStop]) {
+      assert.equal(proof.dispatches.length,2);
+      assert.equal(proof.canonicalUnavailable,true);
+      assert.equal(proof.terminalTail,true);
+      assert.equal(proof.liveControlUnchanged,true);
+      assert.equal(proof.idempotent,true);
       assert.equal(proof.serviceSha256,canonicalSha);
       assert.equal(proof.releaseArtifactSha256,archiveSha);
     }

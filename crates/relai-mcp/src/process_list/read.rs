@@ -25,6 +25,21 @@ pub(super) struct ProcessRead {
 }
 
 impl ProcessRead {
+    // Stop shares the descriptor and stream fences, not a second public
+    // call. It always returns the last 8 KiB from each retained log.
+    pub(super) fn stop_tails(scope: ProcessScope, record: &Fact) -> Self {
+        const TAIL: u64 = 8192;
+        Self {
+            scope,
+            process_id: record.process_id.clone(),
+            stdout_offset: record.stdout_bytes.saturating_sub(TAIL) as f64,
+            stderr_offset: record.stderr_bytes.saturating_sub(TAIL) as f64,
+            max_bytes: TAIL,
+            metadata: false,
+            revision: None,
+        }
+    }
+
     pub(super) fn parse(
         args: &Map<String, Value>,
         principal: &str,

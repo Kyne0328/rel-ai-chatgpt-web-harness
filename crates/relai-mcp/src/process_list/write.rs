@@ -40,20 +40,7 @@ impl ProcessWrite {
             return Err(INVALID);
         }
         let scope = ProcessScope::parse(args, principal, aliases, connector)?;
-        let process_id = args
-            .get("processId")
-            .and_then(Value::as_str)
-            .filter(|id| (1..=200).contains(&id.encode_utf16().count()))
-            .map(trim)
-            .ok_or(INVALID)?;
-        let suffix = process_id.strip_prefix("proc_").ok_or(INVALID)?;
-        if !(20..=160).contains(&suffix.len())
-            || !suffix
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-        {
-            return Err(INVALID);
-        }
+        let process_id = control_process_id(args)?;
         let dimension = |key: &str| {
             args.get(key)
                 .map(|v| {

@@ -141,7 +141,7 @@ let normalGoalPause = false;
 let normalGoalStop = false;
 let normalGoalResume = false;
 let normalGoalUpdate = false;
-let normalReadBinding = false, normalListBinding = false, normalProcessReadBinding = false, normalProcessWriteBinding = false, normalReplayBinding = false, normalHistoryBinding = false;
+let normalReadBinding = false, normalListBinding = false, normalProcessReadBinding = false, normalProcessWriteBinding = false, normalProcessStopBinding = false, normalReplayBinding = false, normalHistoryBinding = false;
 if (!noNative) {
   const bindingModule = path.join(packageRoot, 'src', 'mcp', 'installedRustActions.runtime.js');
   if (fs.lstatSync(bindingModule, { throwIfNoEntry:false })) {
@@ -151,6 +151,7 @@ if (!noNative) {
       normalListBinding = installedBindings.isInstalledRustBinding?.('relai_process',{action:'list'}) === true;
       normalProcessReadBinding = installedBindings.isInstalledRustBinding?.('relai_process',{action:'read'}) === true;
       normalProcessWriteBinding = installedBindings.isInstalledRustBinding?.('relai_process',{action:'write'}) === true;
+      normalProcessStopBinding = installedBindings.isInstalledRustBinding?.('relai_process',{action:'stop'}) === true;
       normalReplayBinding = installedBindings.isInstalledRustBinding?.('relai_changes',{action:'replay'}) === true;
       normalHistoryBinding = installedBindings.hasInstalledWorkHistory?.() === true;
       normalGoalStatus = installedBindings.hasInstalledGoalStatus?.() === true;
@@ -164,6 +165,7 @@ if (!noNative) {
 if (!noNative) assert(normalListBinding, 'the normal Linux archive must select Process List');
 if (!noNative) assert(normalProcessReadBinding, 'the normal Linux archive must select Process Read');
 if (!noNative) assert(normalProcessWriteBinding, 'the normal Linux archive must select Process Write');
+if (!noNative) assert(normalProcessStopBinding, 'the normal Linux archive must select Process Stop');
 const stage2Artifact = detectInstalledStage2Artifact({ packageRoot, archive, archiveSha256:packageSha256,
   readBindingEnabled:normalReadBinding });
 const execArtifact = noNative ? null : stage2Artifact ?? detectInstalledStage2Artifact({
@@ -759,10 +761,11 @@ try {
         counts:() => [observations.length,otherLaunches.length,stage2DispatchEvidence.length]
       });
     }
-  }).finally(() => processWriteProof?.close());
+  });
   child.stdin.end();
   assert.equal(await closed, 0, 'installed default did not shut down cleanly');
-  const expectedNativeSpawns = (goalProof ? 14 : 0) + cases.length + 9 + (diagnosticPeer ? 6 + diagnosticsAggregation.resultDispatches.length + httpHealthProbe.canonicalCalls + 2 + inspectReadiness.resultDispatches.length + inspectSymbol.resultDispatches.length + inspectHover.dispatches.length + inspectHover.resultDispatches.length + inspectReferences.dispatches.length + inspectReferences.resultDispatches.length + inspectDefinition.dispatches.length + inspectDefinition.resultDispatches.length + inspectImplementation.dispatches.length + inspectImplementation.resultDispatches.length + computerStatus.dispatches.length + browserStatus.dispatches.length : 1) + (checks ? 6 + checks.resultDispatches.length : 0) + (listPeer ? 3 : 0) + (processRead ? 3 : 0) + (processWriteProof ? 3 : 0) + (normalReplayBinding ? 5 : 0) + historySpawns + (workResult ? 6 + workResult.planReceipt.dispatches.length + workResult.contextReceipt.dispatches.length + 2 + workResult.stopReceipt.dispatches.length + workResult.cancelReceipt.dispatches.length : 0) + execDispatches.length + (execArtifact ? 1 : 0) + (stage2Artifact ? 4 + selectionDispatches : 0);
+  processWriteProof?.verifyShutdown();
+  const expectedNativeSpawns = (goalProof ? 14 : 0) + cases.length + 9 + (diagnosticPeer ? 6 + diagnosticsAggregation.resultDispatches.length + httpHealthProbe.canonicalCalls + 2 + inspectReadiness.resultDispatches.length + inspectSymbol.resultDispatches.length + inspectHover.dispatches.length + inspectHover.resultDispatches.length + inspectReferences.dispatches.length + inspectReferences.resultDispatches.length + inspectDefinition.dispatches.length + inspectDefinition.resultDispatches.length + inspectImplementation.dispatches.length + inspectImplementation.resultDispatches.length + computerStatus.dispatches.length + browserStatus.dispatches.length : 1) + (checks ? 6 + checks.resultDispatches.length : 0) + (listPeer ? 3 : 0) + (processRead ? 3 : 0) + (processWriteProof ? 5 : 0) + (normalReplayBinding ? 5 : 0) + historySpawns + (workResult ? 6 + workResult.planReceipt.dispatches.length + workResult.contextReceipt.dispatches.length + 2 + workResult.stopReceipt.dispatches.length + workResult.cancelReceipt.dispatches.length : 0) + execDispatches.length + (execArtifact ? 1 : 0) + (stage2Artifact ? 4 + selectionDispatches : 0);
   assert.deepEqual(observations, noNative ? [] : Array(expectedNativeSpawns).fill(true), 'unexpected native spawn before EOF');
   if (coverage) assertReplayVerifierCalls(coverage, child.pid, packageRoot, noNative ? 2 : 0,
     normalReplayBinding ? 'removed' : 'projectLegacyCheckpoint');
@@ -785,7 +788,7 @@ try {
       productionDispatches:execDispatches,cancellation}} : {}),
     canonicalUnavailable, ...(stage2Artifact ? { stage2Evidence:{ canonicalProcess:witnessedOwners.includes('canonical') && observations.every(Boolean), exactArchive:true, readFallbackAbsent:true, productionDispatches:stage2Dispatches } } : {}),
     ...(goalProof ? {goalStatus:goalProof.receipt,goalPause:goalProof.pauseReceipt,goalStop:goalProof.stopReceipt,goalResume:goalProof.resumeReceipt,goalUpdate:goalProof.updateReceipt} : {}),
-    ...(processWriteProof ? {processWrite:processWriteProof.receipt} : {}),
+    ...(processWriteProof ? {processWrite:processWriteProof.receipt,processStop:processWriteProof.stopReceipt} : {}),
     paths:cases.map(row => row.file), sameDefaultStdioProcess:true, liveRustDispatches:observations.length,
     implicitWholeDefaultChecked:!noNative, retainedOutput, readSelection, reviewReplay:replay, httpHealthProbe, processList, processRead, workSummary, composeRead, workHistory, gitReview, diagnosticsAggregation, checks, ...(diagnosticPeer ? {inspectReadiness,inspectSymbol,inspectHover,inspectReferences,inspectDefinition,inspectImplementation,computerStatus,browserStatus} : {}), exactReplace, legacyVerifierCallsChecked:Boolean(coverage) }));
 } finally {

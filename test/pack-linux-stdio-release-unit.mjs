@@ -54,6 +54,7 @@ try {
       'mcp/installedProcessListOwnership','bridge/legacyProcessList',
       'mcp/installedProcessReadOwnership','bridge/legacyProcessRead',
       'mcp/installedProcessWriteOwnership','bridge/legacyProcessWrite',
+      'mcp/installedProcessStopOwnership','bridge/legacyProcessStop',
       'mcp/installedReplayOwnership','legacyReviewReplay','bridge/legacyNativeReplay',
       'reviewCheckpointIssuer','bridge/legacyPublicDiff','bridge/legacyTidyPlan','bridge/reviewReplayChecksum',
       'mcp/installedWorkHistoryOwnership','tools/legacyHistoryProjection',
@@ -83,6 +84,7 @@ try {
       + 'export function invokeInstalledWorkPlan() { throw Error("synthetic owner must not run"); }\n'
       + 'export function invokeInstalledWorkContext() { throw Error("synthetic owner must not run"); }\n'
       + 'export function invokeInstalledProcessWrite() { throw Error("synthetic owner must not run"); }\n'
+      + 'export function invokeInstalledProcessStop() { throw Error("synthetic owner must not run"); }\n'
       + 'export function invokeInstalledWorkStop() { throw Error("synthetic owner must not run"); }\n'
       + 'export function invokeInstalledWorkCancel() { throw Error("synthetic owner must not run"); }\n'
       + 'export function invokeInstalledWorkResult() { throw Error("synthetic owner must not run"); }\n');
@@ -127,9 +129,11 @@ try {
       assert.equal(receipt.installedProcessListOwnership.selected,true);
       assert.equal(receipt.installedProcessReadOwnership.selected,true);
       assert.equal(receipt.installedProcessWriteOwnership.selected,true);
+      assert.equal(receipt.installedProcessStopOwnership.selected,true);
       assert.equal(receipt.installedProcessListOwnership.modulePath,'src/mcp/installedProcessListOwnership.js');
       assert.equal(receipt.installedProcessReadOwnership.modulePath,'src/mcp/installedProcessReadOwnership.js');
       assert.equal(receipt.installedProcessWriteOwnership.modulePath,'src/mcp/installedProcessWriteOwnership.js');
+      assert.equal(receipt.installedProcessStopOwnership.modulePath,'src/mcp/installedProcessStopOwnership.js');
       assert.equal(receipt.installedReplayOwnership.selected,true);
       assert.equal(receipt.installedReplayOwnership.modulePath,'src/mcp/installedReplayOwnership.js');
       assert.equal(receipt.installedGoalStatusOwnership.selected,true);

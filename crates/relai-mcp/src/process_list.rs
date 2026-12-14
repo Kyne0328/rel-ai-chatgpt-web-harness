@@ -1,4 +1,4 @@
-//! Normal installed Process List, Read and Write over the live manager's observation.
+//! Normal installed Process List, Read, Write and Stop over the live manager's observation.
 //! No second process registry or Work writer. The host supplies only the
 //! synchronous lifecycle facts; this action owns scope, selection and response.
 use crate::{
@@ -20,7 +20,9 @@ use std::{
 
 mod historical_order;
 mod read;
+mod stop;
 mod write;
+pub(crate) use stop::stop_delivery;
 pub(crate) use write::deliver;
 const INVALID: &str = "INVALID_TOOL_ARGUMENTS";
 const UNAVAILABLE: &str = "PROCESS_LIST_UNAVAILABLE";
@@ -29,6 +31,24 @@ const MAX_ROSTER_BYTES: usize = 140 * 1024 * 1024;
 
 fn trim(value: &str) -> &str {
     relai_config_domain::config::trim(value)
+}
+
+fn control_process_id(args: &Map<String, Value>) -> Result<&str, &'static str> {
+    let process_id = args
+        .get("processId")
+        .and_then(Value::as_str)
+        .filter(|id| (1..=200).contains(&id.encode_utf16().count()))
+        .map(trim)
+        .ok_or(INVALID)?;
+    let suffix = process_id.strip_prefix("proc_").ok_or(INVALID)?;
+    if !(20..=160).contains(&suffix.len())
+        || !suffix
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return Err(INVALID);
+    }
+    Ok(process_id)
 }
 
 fn phase(value: &str) -> Option<Phase> {

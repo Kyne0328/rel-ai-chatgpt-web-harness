@@ -28,7 +28,7 @@ import { relaiExec } from '../bridge/exec.js';
 import { retryStateDatabaseBusy } from '../stateDatabase.ts';
 import { startTask } from './task.js';
 import { compactProjectInstructions } from '../context/repository-context.js';
-import { startManagedProcess, readManagedProcessAsync, writeManagedProcess, stopManagedProcess, listManagedProcessesAsync } from '../processManager.js';
+import { startManagedProcess, readManagedProcessAsync, writeManagedProcess, stopPublicProcess, listManagedProcessesAsync } from '../processManager.js';
 import { runUiAction } from '../webAutomationManager.js';
 import { runLocalBrowserAction } from '../browser/localBrowserManager.ts';
 import { runDesktopAction } from '../desktopManager.ts';
@@ -145,7 +145,7 @@ const HANDLERS = Object.freeze({
   processStart: inWorkspace((workspace, config, args, context) => publicProcessResult(startManagedProcess(workspace, config, args, context))),
   processRead: (config, args, context) => publicProcessResult(readManagedProcessAsync(config, args, context)),
   processWrite: (config, args, context) => writeManagedProcess(config, args, context),
-  processStop: (config, args, context) => publicProcessResult(stopManagedProcess(config, args, context)),
+  processStop: (config, args, context) => stopPublicProcess(config, args, context),
   processList: (config, args, context) => listManagedProcessesAsync(config, args, context),
   ui: inWorkspace((workspace, config, args, context) => runUiAction(workspace, config, args, context)),
   browser: inWorkspace((workspace, config, args, context) => runLocalBrowserAction(workspace, config, args, context)),

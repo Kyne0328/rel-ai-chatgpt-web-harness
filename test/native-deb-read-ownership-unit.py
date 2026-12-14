@@ -832,7 +832,8 @@ await assert.rejects(artifact.readArtifactResource(), refused);
     def seed_process_actions(self):
         for relative in ("src/mcp/installedProcessListOwnership.js", "src/bridge/legacyProcessList.js",
                          "src/mcp/installedProcessReadOwnership.js", "src/bridge/legacyProcessRead.js",
-                         "src/mcp/installedProcessWriteOwnership.js", "src/bridge/legacyProcessWrite.js"):
+                         "src/mcp/installedProcessWriteOwnership.js", "src/bridge/legacyProcessWrite.js",
+                         "src/mcp/installedProcessStopOwnership.js", "src/bridge/legacyProcessStop.js"):
             data = (ROOT / relative).read_bytes()
             (self.stage / relative).write_bytes(data)
             self.receipt["files"].append({"path": relative, "bytes": len(data),
@@ -873,6 +874,13 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         with self.assertRaises(SystemExit):
             verify(self.stage)
         write.unlink()
+        stop = self.stage / PACKAGE["PROCESS_STOP_RETIRED"]
+        self.assertEqual((self.stage / PACKAGE["PROCESS_STOP_MODULE"]).read_bytes(), PACKAGE["DEB_PROCESS_STOP"])
+        self.assertFalse(os.path.lexists(stop))
+        stop.write_bytes((ROOT / PACKAGE["PROCESS_STOP_RETIRED"]).read_bytes())
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
+        stop.unlink()
         read = self.stage / PACKAGE["PROCESS_READ_ADAPTER"]
         self.assertEqual((self.stage / PACKAGE["PROCESS_READ_MODULE"]).read_bytes(), PACKAGE["DEB_PROCESS_READ"])
         self.assertIn(b"LEGACY_PROCESS_READ_OWNER_REMOVED", read.read_bytes())
@@ -1441,6 +1449,7 @@ class DebReadDispatch(unittest.TestCase):
         self.actions = dict(SMOKE["ADDITIONAL_ACTION_PROBES"])
         self.assertEqual(self.actions.get(26), "relai_exec:default")
         self.assertEqual([k for k, v in self.actions.items() if v == "relai_process:write"], [230, 231])
+        self.assertEqual([k for k, v in self.actions.items() if v == "relai_process:stop"], [360, 361])
         self.assertEqual(self.actions[232], "relai_process:read")
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_changes:replay"], [60, 61])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_changes:checkpoint"], [64, 66])
@@ -1528,10 +1537,10 @@ class DebReadDispatch(unittest.TestCase):
                        *sorted(set(actions) - {26, 64, 66, 17, 31, 100, 140, 130, 131, 132, 133, 160, 161, 330, 331, 170, 171,
                                                240, 241, 242, 243, 280, 281, 300, 301, 303})]
             if 230 in actions:
-                for number in (230, 231, 232):
+                for number in (230, 231, 232, 360, 361):
                     numbers.remove(number)
                 live = numbers.index(74) + 1
-                numbers[live:live] = [230, 231, 232]
+                numbers[live:live] = [230, 231, 232, 360, 361]
             if 240 in actions:
                 numbers.insert(numbers.index(110), 241)
                 numbers.insert(numbers.index(190) + 1, 242)
@@ -1552,6 +1561,8 @@ class DebReadDispatch(unittest.TestCase):
                     label = "PROCESS_READ"
                 if actions.get(number) == "relai_process:write":
                     label = "PROCESS_WRITE"
+                if actions.get(number) == "relai_process:stop":
+                    label = "PROCESS_STOP"
                 if actions.get(number) == "relai_changes:replay":
                     label = "REPLAY"
                 if actions.get(number) == "relai_changes:checkpoint":
