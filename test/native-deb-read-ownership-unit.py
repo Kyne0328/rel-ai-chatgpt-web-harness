@@ -734,7 +734,8 @@ await assert.rejects(artifact.readArtifactResource(), refused);
 
     def seed_inspect_readiness(self):
         for relative in ("src/repository/intelligence/publicSymbol.js", "src/repository/intelligence/publicHover.js",
-                         "src/repository/intelligence/publicDefinition.js", "src/repository/intelligence/publicReadiness.js"):
+                         "src/repository/intelligence/publicDefinition.js", "src/repository/intelligence/publicReferences.js",
+                         "src/repository/intelligence/publicReadiness.js"):
             data = (ROOT / relative).read_bytes()
             file = self.stage / relative
             file.parent.mkdir(parents=True, exist_ok=True)
@@ -750,7 +751,8 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         symbol = "src/repository/intelligence/publicSymbol.js"
         hover = "src/repository/intelligence/publicHover.js"
         definition = "src/repository/intelligence/publicDefinition.js"
-        self.assertEqual(set(modules), {relative, symbol, hover, definition})
+        references = "src/repository/intelligence/publicReferences.js"
+        self.assertEqual(set(modules), {relative, symbol, hover, definition, references})
         PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt, modules)
         verify = PACKAGE["verify_released_inspect_readiness_payload"]
         verify(self.stage)
@@ -760,6 +762,12 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         with self.assertRaises(SystemExit):
             verify(self.stage)
         selected.write_bytes(modules[hover])
+        selected = self.stage / references
+        self.assertEqual(selected.read_bytes(), b"export { inspectReferences } from '../../mcp/installedInspectReferences.js';\n")
+        selected.write_bytes((ROOT / references).read_bytes())
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
+        selected.write_bytes(modules[references])
         selected = self.stage / definition
         self.assertEqual(selected.read_bytes(), b"export { inspectDefinition } from '../../mcp/installedInspectHover.js';\n")
         selected.write_bytes((ROOT / definition).read_bytes())
@@ -1332,6 +1340,7 @@ class DebReadDispatch(unittest.TestCase):
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_inspect:symbol"], [220])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_inspect:definition"], [290])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_inspect:hover"], [260])
+        self.assertEqual([key for key, name in self.actions.items() if name == "relai_inspect:references"], [270, 274])
         patch = mock.patch.dict(SMOKE["verify_read_dispatches"].__globals__, ADDITIONAL_ACTION_PROBES={})
         patch.start()
         self.addCleanup(patch.stop)
@@ -1449,6 +1458,8 @@ class DebReadDispatch(unittest.TestCase):
                     label = "COMPUTER_STATUS"
                 if actions.get(number) == "relai_inspect:hover":
                     label = "INSPECT_HOVER"
+                if actions.get(number) == "relai_inspect:references":
+                    label = "INSPECT_REFERENCES"
                 if actions.get(number) == "relai_inspect:symbol":
                     label = "INSPECT_SYMBOL"
                 if actions.get(number) == "relai_inspect:definition":
@@ -1704,6 +1715,7 @@ class DebReadDispatch(unittest.TestCase):
             "relai_inspect:definition": source.index("for body in inspect_bodies(290,"),
             "relai_inspect:hover": source.index("for body in inspect_bodies(260,"),
             "relai_work:stop": source.index("prove_selected_deb_stop(call,"),
+            "relai_inspect:references": source.index("for body in inspect_bodies(270,"),
         }
         scheduled = [self.actions[n] for n in sorted(self.actions) if self.actions[n] in sites]
         self.assertEqual(list(dict.fromkeys(scheduled)), sorted(sites, key=sites.get))
@@ -1757,6 +1769,18 @@ class DebReadDispatch(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 check({"result": {"isError": True, "structuredContent": {**withheld, name: []}}}, "inspect-symbol")
 
+    def test_installed_references_withholding_never_exposes_provider_or_index_rows(self):
+        withheld = {"ok": False, "errorCode": "NATIVE_ACTION_UNAVAILABLE", "error": SMOKE["NATIVE_UNAVAILABLE"]}
+        check = SMOKE["require_withheld_reply"]
+        check({"result": {"isError": True, "structuredContent": withheld}}, "inspect-references")
+        for name in ("items", "definitions", "callCount", "matchCount", "referenceCount", "index", "intelligence"):
+            with self.assertRaises(RuntimeError):
+                check({"result": {"isError": True, "structuredContent": {**withheld, name: []}}}, "inspect-references")
+        for text in ("installed-symbol.js", "relaiInstalledSymbol"):
+            with self.assertRaises(RuntimeError):
+                check({"result": {"isError": True, "structuredContent": withheld,
+                                  "content": [{"type": "text", "text": text}]}}, "inspect-references")
+
     def test_installed_definition_withheld_never_exposes_locations_or_session(self):
         withheld = {"ok": False, "errorCode": "NATIVE_ACTION_UNAVAILABLE", "error": SMOKE["NATIVE_UNAVAILABLE"]}
         check = SMOKE["require_withheld_reply"]
@@ -1772,7 +1796,7 @@ class DebReadDispatch(unittest.TestCase):
 
     def test_installed_status_requires_every_observation_and_bodyless_refusal(self):
         self.assertEqual([k for k, v in self.actions.items() if v == "relai_work:status"],
-                         [17, 31, 33, 43, 65, 83, 92, 100, 103, 122, 140, 141, 142, 152, 181, 221, 261, 291])
+                         [17, 31, 33, 43, 65, 83, 92, 100, 103, 122, 140, 141, 142, 152, 181, 221, 261, 271, 275, 291])
         fail = {"isError": True, "structuredContent": {"ok": False, "errorCode": "NATIVE_ACTION_UNAVAILABLE",
                                                        "error": SMOKE["NATIVE_UNAVAILABLE"]}}
         SMOKE["require_withheld_reply"]({"result": fail}, "status")
@@ -1782,7 +1806,7 @@ class DebReadDispatch(unittest.TestCase):
                     **fail["structuredContent"], name: {}}}}, "status")
 
     def test_installed_result_requires_its_own_fresh_children(self):
-        self.assertEqual([k for k, v in self.actions.items() if v == "relai_work:result"], [101, 102, 182, 222, 262, 292])
+        self.assertEqual([k for k, v in self.actions.items() if v == "relai_work:result"], [101, 102, 182, 222, 262, 272, 276, 292])
         fail = {"isError": True, "structuredContent": {"ok": False, "errorCode": "NATIVE_ACTION_UNAVAILABLE",
                                                        "error": SMOKE["NATIVE_UNAVAILABLE"]}}
         SMOKE["require_withheld_reply"]({"result": fail}, "result")

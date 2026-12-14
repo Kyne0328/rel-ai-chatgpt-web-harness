@@ -1,5 +1,6 @@
 import { diagnosticsWithLsp, inspectWithLsp, providerStatuses } from '../../codeIntelligence/lspManager.js';
 import { inspectHover } from './publicHover.js';
+import { inspectReferences } from './publicReferences.js';
 import { inspectDefinition } from './publicDefinition.js';
 import { inspectReadiness } from './publicReadiness.js';
 import { projectDiagnostics } from '../../bridge/diagnosticProjection.js';
@@ -12,9 +13,9 @@ const MAX_DIAGNOSTIC_LIMIT = 1_000;
 async function inspectRepositoryCode(nativeInspect, workspace, config = {}, args = {}, options = {}) {
   const action = String(args.action || '').toLowerCase();
 
-  if (action === 'hover' || action === 'definition') {
+  if (action === 'hover' || action === 'definition' || action === 'references') {
     const {locationContext = {}, ...workerOptions} = options;
-    const inspectLocation = action === 'hover' ? inspectHover : inspectDefinition;
+    const inspectLocation = action === 'hover' ? inspectHover : action === 'definition' ? inspectDefinition : inspectReferences;
     return inspectLocation(workspace,config,{...args,action},locationContext,{
       nativeInspect,options:workerOptions,resolveAnchor,attachFallback,evidence,
       observe:(anchor,signal) => inspectWithLsp(workspace,{...args,action},anchor,{...workerOptions,signal})
@@ -67,18 +68,12 @@ async function inspectRepositoryCode(nativeInspect, workspace, config = {}, args
     return { ...native, intelligence: evidence('relai-native', [], false) };
   }
 
-  if (action === 'references' && args.symbol) {
-    const native = await nativeInspect(workspace, config, args, options);
-    return { ...native, intelligence: evidence('relai-native', [], false) };
-  }
-
-  if (!LSP_ACTIONS.has(action) && action !== 'references') {
+  if (!LSP_ACTIONS.has(action)) {
     return nativeInspect(workspace, config, args, options);
   }
 
-  const nativeAction = LSP_ACTIONS.has(action) ? 'symbol' : action;
   const native = args.symbol
-    ? await nativeInspect(workspace, config, { ...args, action: nativeAction }, options)
+    ? await nativeInspect(workspace, config, { ...args, action: 'symbol' }, options)
     : null;
   const anchor = resolveAnchor(args, native);
   if (!anchor) return attachFallback(native, null, 'No concrete symbol location was available for language-server resolution.', action);
@@ -86,18 +81,15 @@ async function inspectRepositoryCode(nativeInspect, workspace, config = {}, args
   const lsp = await inspectWithLsp(workspace, { ...args, action }, anchor, options);
   if (!lsp.available) return attachFallback(native, lsp, lsp.error || lsp.reason, action);
 
-  if (action === 'implementation') {
-    return {
-      ok: true,
-      workspace: workspace.alias,
-      action,
-      symbol: args.symbol || native?.symbol,
-      implementations: lsp.result,
-      implementationCount: lsp.result.length,
-      intelligence: evidence(lsp.provider, native ? ['relai-native'] : [], false, lsp.status)
-    };
-  }
-  return lspReferences(lsp, workspace.alias, args.symbol);
+  return {
+    ok: true,
+    workspace: workspace.alias,
+    action,
+    symbol: args.symbol || native?.symbol,
+    implementations: lsp.result,
+    implementationCount: lsp.result.length,
+    intelligence: evidence(lsp.provider, native ? ['relai-native'] : [], false, lsp.status)
+  };
 }
 
 function resolveAnchor(args, native) {
@@ -111,34 +103,6 @@ function resolveAnchor(args, native) {
     line: Number(definition.line || 1),
     column: Number(definition.column || 0) + 1
   };
-}
-
-function lspReferences(lsp, workspaceAlias, symbol) {
-  const items = dedupeLocations(lsp.result || []);
-  return {
-    ok: true,
-    workspace: workspaceAlias,
-    action: 'references',
-    ...(symbol ? { symbol } : {}),
-    items,
-    matchCount: items.length,
-    referenceCount: items.length,
-    callCount: 0,
-    truncated: false,
-    intelligence: evidence(lsp.provider, [], false, lsp.status)
-  };
-}
-
-function dedupeLocations(items) {
-  const seen = new Set();
-  const result = [];
-  for (const item of items) {
-    const key = `${item.path}:${item.line}:${item.column || 0}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    result.push(item);
-  }
-  return result;
 }
 
 function selectDiagnostics(rows, requestedLimit) {

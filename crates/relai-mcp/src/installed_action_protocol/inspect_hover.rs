@@ -11,6 +11,7 @@ use std::io::{BufRead, Read, Write};
 pub(super) enum LocationAction {
     Hover,
     Definition,
+    References,
 }
 
 impl LocationAction {
@@ -18,6 +19,7 @@ impl LocationAction {
         match self {
             Self::Hover => "hover",
             Self::Definition => "definition",
+            Self::References => "references",
         }
     }
 }
@@ -95,13 +97,21 @@ pub(super) fn observe_provider<T: serde::de::DeserializeOwned>(
     ordinal: usize,
     slot: Option<&Value>,
 ) -> Result<T, &'static str> {
-    const FRAME_MAX: u64 = 24 * 1024;
     let frame = json!({"version":VERSION,"requestId":id,"readinessRequest":{
         "ordinal":ordinal,"anchor":if slot.is_none() {"explicit"} else {"definition"},"slot":slot
     }});
     if !write_stdio_reply(output, &frame, true).map_err(|_| DENIED)? {
         return Err(DENIED);
     }
+    read_observation(input, id, ordinal)
+}
+
+pub(super) fn read_observation<T: serde::de::DeserializeOwned>(
+    input: &mut impl BufRead,
+    id: &str,
+    ordinal: usize,
+) -> Result<T, &'static str> {
+    const FRAME_MAX: u64 = 24 * 1024;
     let mut bytes = Vec::new();
     let n = input
         .by_ref()
@@ -135,6 +145,13 @@ pub(super) fn run(
 ) -> ActionResult {
     if !(1..=1000).contains(&limit) || sources == 0 || (symbol.is_none() && !explicit) {
         return Err(DENIED);
+    }
+    // References gives a supplied symbol priority over the location and
+    // deduplicates provider rows. It consumes this same one-use location turn.
+    if action == LocationAction::References {
+        return super::inspect_references::run(
+            input, output, id, alias, symbol, limit, sources, explicit,
+        );
     }
     let native = if let Some(requested) = symbol {
         let result = inspect_symbol::run(input, output, id, alias, requested, limit, sources)?;
@@ -199,6 +216,7 @@ pub(super) fn run(
         let mut answer = json!({"ok":true,"workspace":alias,"action":action.name(),
             "intelligence":evidence(source,support,false,status,None)});
         match action {
+            LocationAction::References => return Err(DENIED),
             LocationAction::Hover => {
                 answer["hover"] = json!(true);
                 answer["definitions"] = json!(native_count);

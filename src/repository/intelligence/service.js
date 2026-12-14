@@ -146,13 +146,14 @@ function createRepositoryIntelligenceService() {
     ensure: (workspace, config = {}, options = {}) => ensureRepositoryIndex(workspace, config, options),
     codeInspect: (workspace, config = {}, args = {}, options = {}) =>
       inspectRepositoryCode(nativeCodeInspect, workspace, config, args, options),
-    // Only the public symbol owner requests unmerged index facts. Preserve
+    // The installed Inspect owner requests unmerged index facts. Preserve
     // the original worker transaction and source-change retry, not its
     // private LSP anchor / semantic edit projection.
     symbolFacts: async (workspace, config, query, options) => {
       const pages = await nativeCodeInspect(workspace, config, {
         action: 'symbol', symbol: query.symbol, maxResults: query.limit,
-        maxFiles: query.maxFiles, refresh: query.refresh, symbolLookup: query.simple
+        maxFiles: query.maxFiles, refresh: query.refresh, symbolLookup: query.simple,
+        ...(query.path ? { path: query.path } : {})
       }, options);
       return Array.isArray(pages) ? pages : [pages];
     },

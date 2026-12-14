@@ -12,7 +12,7 @@ export function requireTurn(ok) {
 }
 
 export async function inspectScope(workspace,config,args,context) {
-  const locationQuery = args.action === 'hover' || args.action === 'definition';
+  const locationQuery = args.action === 'hover' || args.action === 'definition' || args.action === 'references';
   const role = installedActionTransport(context.principal);
   const alias = workspace.alias, work = String(context.taskId || '').trim() || null;
   requireTurn(role && !context.isolatedExecution

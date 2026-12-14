@@ -18,6 +18,7 @@ export async function inspectSymbol(workspace,config,args,context,observe) {
 // Hover uses the exact same typed pages and hydration, without dispatching
 // a second public call or admitting a separate index read.
 export function symbolObservationTurn(args,request,verify,alias,observe) {
+  const references = args.action === 'references';
   const sourceCount = request.secondaryIdentities.length + 1;
   const limit = Math.floor(request.maxResults ?? 200);
   const symbol = args.symbol.trim();
@@ -102,21 +103,30 @@ export function symbolObservationTurn(args,request,verify,alias,observe) {
         throw failed;
       }
       if (!next && body.ok === false && (body.invalid === 'empty' || body.invalid === 'identifier')) {
-        throw new Error(body.invalid === 'empty' ? 'relai_inspect action "symbol" requires symbol.'
+        throw new Error(body.invalid === 'empty' ? 'relai_inspect action "' + (references ? 'references' : 'symbol') + '" requires symbol.'
           : 'symbol must be a simple code identifier or qualified identifier.');
       }
-      requireTurn(sealed && body.ok === true && body.action === 'symbol'
+      requireTurn(sealed && body.ok === true && body.action === (references ? 'references' : 'symbol')
         && body.symbol === (sourceCount > 1 ? args.symbol : symbol)
         && Array.isArray(body.index) && body.index.length === sourceCount
         && pages.every((page,i) => body.index[i] === page.index.generation)
-        && [body.definitionCount,body.referenceCount,body.callCount].every(n => Number.isSafeInteger(n) && n >= 0)
-        && body.callCount <= body.referenceCount && typeof body.truncated === 'boolean' && typeof body.next === 'string'
+        && [references ? body.matchCount : body.definitionCount,body.referenceCount,body.callCount].every(n => Number.isSafeInteger(n) && n >= 0)
+        && body.callCount <= body.referenceCount && typeof body.truncated === 'boolean'
+        && (references && sourceCount === 1 ? !Object.hasOwn(body,'next') : typeof body.next === 'string')
         && body.intelligence?.mode === 'native' && body.intelligence.primary === 'relai-native'
         && body.intelligence.authority === 'repository-structural' && body.intelligence.fallbackUsed === false
         && Array.isArray(body.intelligence.supporting) && body.intelligence.supporting.length === 0
         && Object.keys(body.intelligence).length === 5);
       const index = sourceCount === 1 ? pages[0].index
         : {sources:pages.map((page,i) => ({source:i+1,metadata:page.index}))};
+      if (references) {
+        requireTurn(body.matchCount === body.referenceCount && !Object.hasOwn(body,'definitionCount')
+          && !Object.hasOwn(body,'references'));
+        return {ok:true,workspace:alias,action:body.action,index,symbol:body.symbol,
+          definitions:display(body.definitions,'definitions'),items:display(body.items,'references'),
+          matchCount:body.matchCount,referenceCount:body.referenceCount,callCount:body.callCount,
+          truncated:body.truncated,...(sourceCount > 1 ? {next:body.next} : {}),intelligence:body.intelligence};
+      }
       return {ok:true,workspace:alias,action:body.action,index,symbol:body.symbol,
         definitions:display(body.definitions,'definitions'),definitionCount:body.definitionCount,
         references:display(body.references,'references'),referenceCount:body.referenceCount,

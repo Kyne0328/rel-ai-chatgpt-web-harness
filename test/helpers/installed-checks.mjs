@@ -38,7 +38,7 @@ const checksArgs = {action:'checks',check,fullOutput:true,timeoutMs:11000};
 // Bind the original dispatch before requesting any separate retained result.
 async function witnessed(peer,transport,invoke,params,receipt,alias = workspace) {
   const inspect = params.name === 'relai_inspect';
-  if (inspect) assert(['diagnostics','symbol','hover','definition'].includes(params.arguments.action));
+  if (inspect) assert(['diagnostics','symbol','hover','definition','references'].includes(params.arguments.action));
   const label = inspect ? 'Inspect ' + params.arguments.action : 'Checks';
   const {stage2Frames,stage2Correlations:correlations} = peer;
   const owners = before => peer.launches.slice(before).filter(owner => owner !== 'git-observation');
@@ -226,7 +226,39 @@ export async function installedInspectActions(options) {
     }
     assert.equal(fs.readFileSync(file,'utf8'),source);
     inspectDefinition.languageServerAndStructure = true;
-    return {inspectReadiness,inspectSymbol,inspectHover,inspectDefinition,verifyLoss:async () => {
+    // References has two genuinely different sources. An explicit symbol wins
+    // over the Makefile location; path-only references reuse the same TS host.
+    const inspectReferences = {dispatches:[],resultDispatches:[],workAfterRestart:Boolean(work_id)};
+    const references = fields => witnessed(peer,transport,invoke,{name:'relai_inspect',arguments:{
+      ...(work_id ? {work_id} : {workspace:alias}),action:'references',...fields
+    }},inspectReferences,alias);
+    const indexed = await references({symbol,path:'Makefile',line:1,column:1,maxFiles:100,maxResults:8});
+    assert.deepEqual([indexed.ok,indexed.workspace,indexed.action,indexed.callCount,indexed.truncated,
+      indexed.intelligence?.primary,indexed.intelligence?.fallbackUsed],
+    [true,alias,'references',1,false,'relai-native',false]);
+    assert(Number.isSafeInteger(indexed.index?.generation) && indexed.index.generation > 0);
+    assert.deepEqual([indexed.definitions?.length,indexed.definitions?.[0]?.path,indexed.definitions?.[0]?.name,
+      indexed.definitions?.[0]?.line],[1,name,symbol,1]);
+    assert.deepEqual([indexed.matchCount,indexed.referenceCount],[indexed.items.length,indexed.items.length]);
+    assert(indexed.items.some(row => row.path === name && row.line === 2 && row.classification === 'call'));
+    for (const key of ['references','definitionCount','next']) assert(!Object.hasOwn(indexed,key));
+    // Unlike the indexed result, stock provider locations are not clipped by
+    // the structural maxResults argument. Both declaration and use survive.
+    const located = await references({...position,maxResults:1});
+    assert.deepEqual([located.ok,located.workspace,located.action,located.callCount,located.truncated,
+      located.intelligence?.primary,located.intelligence?.authority,located.intelligence?.fallbackUsed],
+    [true,alias,'references',0,false,'typescript-native','language-server',false]);
+    assert.deepEqual([located.matchCount,located.referenceCount],[2,2]);
+    assert.deepEqual(located.items.map(row => [row.path,row.line]),[[name,1],[name,2]]);
+    for (const key of ['definitions','index']) assert(!Object.hasOwn(located,key));
+    for (const answer of [indexed,located]) {
+      for (const key of ['rootIdentity','secondaryIdentities','principal','observation','ordinal','anchor','slot'])
+        assert(!Object.hasOwn(answer,key));
+      assert(!JSON.stringify(answer).includes(project));
+    }
+    assert.equal(fs.readFileSync(file,'utf8'),source);
+    Object.assign(inspectReferences,{symbolPriority:true,providerLocations:true});
+    return {inspectReadiness,inspectSymbol,inspectHover,inspectDefinition,inspectReferences,verifyLoss:async () => {
       await readinessLoss();
       const before = [peer.launches.length,peer.stage2Frames.length];
       const reply = await invoke({name:'relai_inspect',arguments:{...args,refresh:true}});
@@ -246,6 +278,18 @@ export async function installedInspectActions(options) {
       assert(!JSON.stringify(denied).includes('function relaiInstalledSymbol'));
       assert.deepEqual([peer.launches.length,peer.stage2Frames.length],before);
       inspectHover.canonicalUnavailable = true;
+      for (const query of [{symbol},position]) {
+        const refused = await invoke({name:'relai_inspect',arguments:{
+          ...(work_id ? {work_id} : {workspace:alias}),action:'references',...query,refresh:true
+        }});
+        assert.equal(refused?.isError,true);
+        assert.equal(refused.structuredContent?.errorCode,'NATIVE_ACTION_UNAVAILABLE');
+        for (const key of ['items','definitions','referenceCount','index','intelligence'])
+          assert(!Object.hasOwn(refused.structuredContent,key));
+        assert(!JSON.stringify(refused).includes('function relaiInstalledSymbol'));
+        assert.deepEqual([peer.launches.length,peer.stage2Frames.length],before);
+      }
+      inspectReferences.canonicalUnavailable = true;
       const missingOwner = await invoke({name:'relai_inspect',arguments:{...query,refresh:true}});
       assert.equal(missingOwner?.isError,true);
       assert.equal(missingOwner.structuredContent?.errorCode,'NATIVE_ACTION_UNAVAILABLE');

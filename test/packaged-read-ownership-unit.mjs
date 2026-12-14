@@ -18,7 +18,7 @@ const { hasInstalledGoalResume, invokeInstalledGoalResume, hasInstalledGoalStop,
   invokeInstalledRustAction, invokeInstalledWorkHistory, invokeInstalledWorkResult, invokeInstalledWorkStatus, invokeInstalledWorkPlan, invokeInstalledWorkContext, invokeInstalledWorkStop } = await import('../src/mcp/installedRustActions.ts');
 const { create: createTar } = await import('tar');
 const { compilePackagedRuntimeTypeScript } = await import('../scripts/packaged-runtime-ts.mjs');
-const { stagePackagedComputerStatusOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
+const { stagePackagedComputerStatusOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectReferencesOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
   stagePackagedGoalResumeOwnership, stagePackagedGoalStopOwnership, stagePackagedGoalPauseOwnership, stagePackagedGoalStatusOwnership, stagePackagedHistoryOwnership, stagePackagedResultOwnership, stagePackagedWorkStatusOwnership, stagePackagedWorkPlanOwnership, stagePackagedWorkContextOwnership, stagePackagedWorkStopOwnership, stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -1852,6 +1852,31 @@ try {
     "assert.equal(reg.inspectHover,owner.inspectHover);"+
     "assert.deepEqual(Object.keys(reg),['inspectHover']);"+
     "await assert.rejects(reg.inspectHover({alias:'app'}, {}, {action:'hover',path:'file.ts',line:1,column:1}, {},{observe:()=>assert.fail('observed')}), "+
+    "{code:'NATIVE_INSPECT_READINESS_UNAVAILABLE',retryable:false});");
+
+  const referencesFile = 'src/repository/intelligence/publicReferences.js';
+  const oldReferences = fs.readFileSync(path.join(stage,referencesFile));
+  assert.throws(() => stagePackagedInspectReferencesOwnership({stagingRoot:stage,
+    nativeAction:{...receipts.nativeAction,sha256:'0'.repeat(64)}}),/canonical/);
+  assert.deepEqual(fs.readFileSync(path.join(stage,referencesFile)),oldReferences);
+  const installedInspectReferencesOwnership = stagePackagedInspectReferencesOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
+  const withReferences = {...withHover,installedInspectReferencesOwnership};
+  const registeredReferences = fs.readFileSync(path.join(stage,referencesFile));
+  assert.equal(registeredReferences.toString(),"export { inspectReferences } from '../../mcp/installedInspectReferences.js';\n");
+  archivedFiles.push(referencesFile);
+  verifyPackedReadSidecar(archive('inspect-references'),withReferences);
+  fs.writeFileSync(path.join(stage,referencesFile),oldReferences);
+  assert.throws(() => verifyPackedReadSidecar(archive('inspect-references-restored'),withReferences),/Inspect references|oversized/);
+  fs.writeFileSync(path.join(stage,referencesFile),registeredReferences);
+  probe("import assert from 'node:assert/strict';"+
+    "const reg = await import('./src/repository/intelligence/publicReferences.js');"+
+    "const owner = await import('./src/mcp/installedInspectReferences.js');"+
+    "assert.equal(reg.inspectReferences,owner.inspectReferences);"+
+    "assert.deepEqual(Object.keys(reg),['inspectReferences']);"+
+    "assert.equal(reg.projectReferences,undefined);"+
+    "await assert.rejects(reg.inspectReferences({alias:'app'}, {}, {action:'references',symbol:'name'}, {},{observe:()=>assert.fail('observed')}), "+
+    "{code:'NATIVE_INSPECT_READINESS_UNAVAILABLE',retryable:false});"+
+    "await assert.rejects(reg.inspectReferences({alias:'app'}, {}, {action:'references',path:'file.ts',line:1,column:1}, {},{observe:()=>assert.fail('observed')}), "+
     "{code:'NATIVE_INSPECT_READINESS_UNAVAILABLE',retryable:false});");
 
   const definitionFile = 'src/repository/intelligence/publicDefinition.js';

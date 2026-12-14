@@ -1,4 +1,4 @@
-//! Public Inspect symbol. The indexed worker owns the generation-checked SQL
+//! Public Inspect symbol and indexed references. The worker owns the SQL
 //! transaction and its display records. This action owns the query plan,
 //! per-source windows, first-occurrence merge, totals and public answer.
 //! Rows cross the pipe as equality IDs only; no source text or path does.
@@ -50,6 +50,18 @@ enum Observation {
     Sealed,
 }
 
+pub(super) enum Query<'a> {
+    Symbol(&'a [u16]),
+    References(&'a [u16]),
+}
+
+enum Window {
+    SymbolDefinitions,
+    SymbolPreview,
+    ReferenceDefinitions,
+    ReferenceItems,
+}
+
 #[derive(Default)]
 struct Rows {
     seen: HashSet<u32>,
@@ -65,21 +77,20 @@ impl Rows {
         source: usize,
         limit: usize,
         multi: bool,
-        references: bool,
+        window: Window,
     ) -> Result<bool, &'static str> {
         if keys.len() as u64 != total.min(limit as u64) {
             return Err(DENIED);
         }
         self.total = self.total.checked_add(total).ok_or(DENIED)?;
-        // A definition page exactly filling its window is truncated. For
-        // references it takes overflow of the SQL window, not the 50-row
-        // presentation cap. Each source contributes its own capped page.
-        let mut truncated = if references {
-            total > keys.len() as u64
-        } else {
-            keys.len() == limit
+        // Symbol previews and References return different public windows.
+        // Filling a definitions page is not itself truncation for References.
+        let (cap, mut truncated) = match window {
+            Window::SymbolDefinitions => (limit, keys.len() == limit),
+            Window::SymbolPreview => (limit.min(50), total > keys.len() as u64),
+            Window::ReferenceDefinitions => (limit, false),
+            Window::ReferenceItems => (limit, total > keys.len() as u64),
         };
-        let cap = if references { limit.min(50) } else { limit };
         for (row, &key) in keys.iter().take(cap).enumerate() {
             if !multi || self.seen.insert(key) {
                 if self.selected.len() == limit {
@@ -102,6 +113,30 @@ pub(super) fn run(
     limit: usize,
     sources: usize,
 ) -> ActionResult {
+    query(
+        input,
+        output,
+        id,
+        alias,
+        Query::Symbol(requested),
+        limit,
+        sources,
+    )
+}
+
+pub(super) fn query(
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+    id: &str,
+    alias: &str,
+    operation: Query<'_>,
+    limit: usize,
+    sources: usize,
+) -> ActionResult {
+    let (requested, indexed_references) = match operation {
+        Query::Symbol(units) => (units, false),
+        Query::References(units) => (units, true),
+    };
     if !(1..=1000).contains(&limit) || sources == 0 {
         return Err(DENIED);
     }
@@ -177,8 +212,27 @@ pub(super) fn run(
         if ordinal == 0 {
             first_hit = !defs.is_empty();
         }
-        truncated |= definitions.add(&defs, definition_count, ordinal, limit, multi, false)?;
-        truncated |= references.add(&refs, reference_count, ordinal, limit, multi, true)?;
+        let (defs_window, refs_window) = if indexed_references {
+            (Window::ReferenceDefinitions, Window::ReferenceItems)
+        } else {
+            (Window::SymbolDefinitions, Window::SymbolPreview)
+        };
+        truncated |=
+            definitions.add(&defs, definition_count, ordinal, limit, multi, defs_window)?;
+        truncated |= references.add(&refs, reference_count, ordinal, limit, multi, refs_window)?;
+    }
+    if indexed_references {
+        let mut body = json!({"ok":true,"workspace":alias,"action":"references","index":generations,
+            "symbol":if multi {raw.as_str()} else {symbol},
+            "definitions":definitions.selected,"items":references.selected,"matchCount":references.total,
+            "referenceCount":references.total,"callCount":calls,"truncated":truncated,
+            "intelligence":{"mode":"native","primary":"relai-native","supporting":[],
+                "authority":"repository-structural","fallbackUsed":false}});
+        if multi {
+            body["next"] =
+                json!("Inspect the strongest source-scoped results before widening the query.");
+        }
+        return Ok(body);
     }
     let next = if first_hit {
         "Use action references or impact to trace structural callers, importers, and affected tests."
@@ -213,6 +267,20 @@ mod tests {
         sources: usize,
         rows: Vec<Value>,
     ) -> (ActionResult, Vec<Value>) {
+        collect(
+            Query::Symbol(&name.encode_utf16().collect::<Vec<_>>()),
+            limit,
+            sources,
+            rows,
+        )
+    }
+
+    fn collect(
+        operation: Query<'_>,
+        limit: usize,
+        sources: usize,
+        rows: Vec<Value>,
+    ) -> (ActionResult, Vec<Value>) {
         let mut input = Vec::new();
         for (ordinal, observation) in rows.into_iter().enumerate() {
             let packet = json!({"version":VERSION,"requestId":"job","readiness":{"ordinal":ordinal,"observation":observation}});
@@ -220,12 +288,12 @@ mod tests {
             input.push(b'\n');
         }
         let mut output = Vec::new();
-        let result = run(
+        let result = query(
             &mut Cursor::new(input),
             &mut output,
             "job",
             "ws",
-            &name.encode_utf16().collect::<Vec<_>>(),
+            operation,
             limit,
             sources,
         );
@@ -235,6 +303,57 @@ mod tests {
             .map(|row| serde_json::from_slice::<Value>(row).unwrap()["readinessRequest"].clone())
             .collect();
         (result, queries)
+    }
+
+    #[test]
+    fn references_own_the_full_page_and_ignore_definition_fill() {
+        let units: Vec<_> = "  A.field ".encode_utf16().collect();
+        let keys: Vec<_> = (0..55).collect();
+        let mut first = source(&keys, &keys);
+        first["definitionCount"] = json!(75);
+        first["callCount"] = json!(3);
+        let mut rows = vec![first, json!({"kind":"sealed"})];
+        let body = collect(Query::References(&units), 55, 1, rows.clone())
+            .0
+            .unwrap();
+        assert_eq!(body["symbol"], "A.field");
+        assert_eq!(body["action"], "references");
+        assert_eq!(body["matchCount"], 55);
+        assert_eq!(body["referenceCount"], 55);
+        assert_eq!(body["callCount"], 3);
+        assert_eq!(body["truncated"], false);
+        for key in ["next", "definitionCount", "references"] {
+            assert!(body.get(key).is_none());
+        }
+        assert_eq!(body["items"].as_array().unwrap().len(), 55);
+        rows[0]["referenceCount"] = json!(56);
+        let body = collect(Query::References(&units), 55, 1, rows).0.unwrap();
+        assert_eq!(body["matchCount"], 56);
+        assert_eq!(body["truncated"], true);
+    }
+
+    #[test]
+    fn references_merge_qualified_pages_but_sum_source_counts() {
+        let units: Vec<_> = " a ".encode_utf16().collect();
+        let rows = vec![
+            source(&[7, 7], &[1, 2]),
+            source(&[7, 8], &[2, 3, 4]),
+            json!({"kind":"sealed"}),
+        ];
+        let body = collect(Query::References(&units), 3, 2, rows).0.unwrap();
+        assert_eq!(body["symbol"], " a ");
+        assert_eq!(body["definitions"], json!([[0, 0], [1, 1]]));
+        assert_eq!(body["items"], json!([[0, 0], [0, 1], [1, 1]]));
+        assert_eq!(body["matchCount"], 5);
+        assert_eq!(body["referenceCount"], 5);
+        assert_eq!(body["callCount"], 5);
+        assert!(
+            body["next"]
+                .as_str()
+                .unwrap()
+                .starts_with("Inspect the strongest")
+        );
+        assert_eq!(body["truncated"], true);
     }
 
     #[test]

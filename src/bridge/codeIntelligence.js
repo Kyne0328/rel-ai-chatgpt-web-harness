@@ -9,7 +9,7 @@ async function relaiCodeInspect(workspace, config, args = {}, context = {}) {
       repositoryIntelligence.symbolFacts(workspace,config,query,{...options,signal}));
   }
   if (args.action === 'diagnostics' && !args.path) options.readinessContext = context;
-  if (['hover','definition'].includes(String(args.action || '').toLowerCase())) options.locationContext = context;
+  if (['hover','definition','references'].includes(String(args.action || '').toLowerCase())) options.locationContext = context;
   return repositoryIntelligence.codeInspect(workspace, config, args, options);
 }
 

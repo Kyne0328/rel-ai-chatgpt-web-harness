@@ -20,6 +20,7 @@ import { computerStatus } from '../src/mcp/installedComputerStatus.js';
 // The same installers replace the public Inspect registrations.
 import { inspectSymbol } from '../src/mcp/installedInspectSymbol.js';
 import { inspectHover, inspectDefinition } from '../src/mcp/installedInspectHover.js';
+import { inspectReferences } from '../src/mcp/installedInspectReferences.js';
 import { inspectReadiness } from '../src/mcp/installedInspectReadiness.js';
 
 void createDesktopGitVersionProbe;
@@ -32,6 +33,7 @@ void computerStatus;
 void inspectReadiness;
 void inspectSymbol;
 void inspectHover;
+void inspectReferences;
 void inspectDefinition;
 
 /**

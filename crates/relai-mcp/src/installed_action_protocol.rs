@@ -945,6 +945,10 @@ fn observed_read(
             ("tools/call", "relai_inspect:hover"),
         InstalledRequest::Call {
             tool: InstalledTool::Inspect, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("references") =>
+            ("tools/call", "relai_inspect:references"),
+        InstalledRequest::Call {
+            tool: InstalledTool::Inspect, arguments, ..
         } if arguments.get("action").and_then(Value::as_str) == Some("definition") =>
             ("tools/call", "relai_inspect:definition"),
         InstalledRequest::Call {
@@ -1061,6 +1065,8 @@ mod inspect_symbol;
 #[cfg(target_os = "linux")]
 mod inspect_hover;
 #[cfg(target_os = "linux")]
+mod inspect_references;
+#[cfg(target_os = "linux")]
 mod http_probe;
 #[cfg(target_os = "linux")]
 mod checks;
@@ -1158,6 +1164,7 @@ fn serve_frame(
             match arguments.get("action").and_then(Value::as_str) {
                 Some("hover") => Some(inspect_hover::LocationAction::Hover),
                 Some("definition") => Some(inspect_hover::LocationAction::Definition),
+                Some("references") => Some(inspect_hover::LocationAction::References),
                 _ => None,
             },
         _ => None,

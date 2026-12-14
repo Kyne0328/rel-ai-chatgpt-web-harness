@@ -24,6 +24,10 @@ async function executeCodeInspectQuery(workspace, config, args = {}, index = {},
   if (!['symbol', 'references', 'related', 'impact', 'trace', 'diagnostics', 'architecture', 'audit'].includes(action)) {
     throw new Error('relai_inspect action must be one of: symbol, references, related, impact, trace, diagnostics, architecture, audit.');
   }
+  // Selected References never enters this public projection. Its private
+  // symbol lookup reuses only the generation-checked SQL row observations.
+  const legacyReferences = action === 'references' ? (await import('./publicReferences.js')).projectReferences : null;
+  if (action === 'references' && !legacyReferences) throw new Error('Public References requires the installed owner.');
   const maxResults = Math.floor(clampNumber(args.maxResults, 1, 1000, DEFAULT_MAX_RESULTS));
   const sourceCache = options.sourceCache || new Map();
   const db = options.database || openIndexDatabase(repositoryIndexPath(config, workspace), { readonly: true });
@@ -114,7 +118,7 @@ async function executeCodeInspectQuery(workspace, config, args = {}, index = {},
         next: definitions.length ? 'Use action references or impact to trace structural callers, importers, and affected tests.' : 'No structural definition was recognized. Use related or relai_search for lexical evidence.'
       };
     }
-    if (action === 'references') return { ...base, symbol, definitions, ...references };
+    if (legacyReferences) return legacyReferences(base, symbol, definitions, references);
 
     const impact = impactAnalysis(workspace, db, symbol, definitions, references, args, maxResults);
     const learnedValidationCommands = learnedValidationChecks(config, workspace.alias, impact.impactedPaths.map(item => item.path), { limit: 8 });
