@@ -8,27 +8,28 @@ async function admittedUi(action,workspace,config,args,context,lease) {
   const principal = context.principal, role = installedActionTransport(principal);
   const alias = workspace.alias, work = String(context.taskId || '').trim() || null;
   const session = lease?.sessionId;
-  const viewport = action === 'viewport', snapshot = action === 'snapshot';
+  const viewport = action === 'viewport', snapshot = action === 'snapshot', reload = action === 'reload';
   const readTimeout = () => {
     const value = Number(args.timeoutMs);
     return Number.isFinite(value) ? value : null;
   };
   function guard(ok) {
     if (!ok) throw Object.assign(new Error('UI ' + action + ' unavailable.'),
-      {code:snapshot ? 'NATIVE_UI_SNAPSHOT_UNAVAILABLE' : viewport ? 'NATIVE_UI_VIEWPORT_UNAVAILABLE' : 'NATIVE_UI_STOP_UNAVAILABLE',retryable:false});
+      {code:reload ? 'NATIVE_UI_RELOAD_UNAVAILABLE' : snapshot ? 'NATIVE_UI_SNAPSHOT_UNAVAILABLE' : viewport ? 'NATIVE_UI_VIEWPORT_UNAVAILABLE' : 'NATIVE_UI_STOP_UNAVAILABLE',retryable:false});
   }
   guard(role && !context.isolatedExecution
     && context.authorizedWorkspaces?.includes(alias) && (!args.work_id || String(args.work_id).trim() === work)
     && args.action === action && typeof session === 'string' && session === String(args.sessionId || '').trim()
     && (viewport ? registration.uiViewport === uiViewport && typeof lease.check === 'function' && typeof lease.resize === 'function'
       : snapshot ? registration.uiSnapshot === uiSnapshot && typeof lease.check === 'function' && typeof lease.capture === 'function'
+      : reload ? registration.uiReload === uiReload && typeof lease.check === 'function' && typeof lease.reload === 'function'
       : registration.uiStop === uiStop && typeof lease.joining === 'function' && typeof lease.close === 'function'));
   const {observeTaskHistoryClearRevision} = await import('../taskHistoryStorage.ts');
   const epoch = () => work ? Number(observeTaskHistoryClearRevision(config)) : null;
   const clearRevision = epoch();
   guard(!work || (Number.isSafeInteger(clearRevision) && clearRevision >= 0));
   const request = Object.freeze({action,workspace:alias,work_id:work,clearRevision,
-    ...(viewport ? {width:args.width,height:args.height} : snapshot ? {timeoutMs:readTimeout()} : {})});
+    ...(viewport ? {width:args.width,height:args.height} : snapshot || reload ? {timeoutMs:readTimeout()} : {})});
   function verify() {
     context.signal?.throwIfAborted();
     guard(workspace.alias === alias && context.authorizedWorkspaces?.includes(alias)
@@ -39,7 +40,7 @@ async function admittedUi(action,workspace,config,args,context,lease) {
       guard(request.width === args.width && request.height === args.height);
       lease.check();
     }
-    if (snapshot) {
+    if (snapshot || reload) {
       guard(request.timeoutMs === readTimeout());
       lease.check();
     }
@@ -204,4 +205,48 @@ export function projectUiSnapshot(body,alias,session,captured) {
   return {ok:body.ok,workspace:body.workspace,action:body.action,sessionId:session,
     url:captured.url,title:captured.title,snapshot:captured.prefix.slice(0,body.units) + body.suffix,
     truncated:body.truncated};
+}
+
+// A side-effecting refresh of the one attributed page. No target URL, title,
+// session identifier, or browser handle is in the Rust exchange.
+export async function uiReload(workspace,config,args,context,lease) {
+  const {request,verify,guard,alias,session} = await admittedUi('reload',workspace,config,args,context,lease);
+  const {invokeInstalledUi} = await import('./installedRustActions.ts');
+  let pending, observed, failure, atRisk = false;
+  const host = {
+    async exchange(message,signal) {
+      const {timeoutMs} = message;
+      guard(!pending && Object.keys(message).length === 2 && message.ordinal === 0
+        && timeoutMs === timeoutFor(args.timeoutMs));
+      pending = Promise.resolve().then(async () => {
+        signal.throwIfAborted();
+        verify();
+        atRisk = true;
+        try { observed = await lease.reload(timeoutMs); }
+        catch (error) { failure = error; throw error; }
+      });
+      await pending;
+      signal.throwIfAborted();
+      verify();
+      guard(typeof observed?.url === 'string' && typeof observed.title === 'string'
+        && (observed.statusCode === null || (Number.isInteger(observed.statusCode)
+          && observed.statusCode >= 0 && observed.statusCode <= 65535)));
+      return {ordinal:0,statusCode:observed.statusCode};
+    },
+    async drain() { await pending?.catch(() => {}); },
+    async finish(body) {
+      verify();
+      guard(atRisk && observed && Object.keys(body).length === 4 && body.ok === true
+        && body.action === 'reload' && body.workspace === alias && body.statusCode === observed.statusCode);
+      return {...body,sessionId:session,url:observed.url,title:observed.title};
+    }
+  };
+  try { return await invokeInstalledUi(config,request,context,host); }
+  catch (error) {
+    await host.drain();
+    if (failure) throw failure;
+    if (!atRisk) throw error;
+    throw Object.assign(new Error('Unable to confirm UI reload.'),
+      {code:'UI_RELOAD_OUTCOME_UNKNOWN',retryable:false});
+  }
 }

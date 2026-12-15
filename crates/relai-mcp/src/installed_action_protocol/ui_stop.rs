@@ -1,5 +1,5 @@
-//! Execute one already-attributed UI teardown or viewport resize. The service retains the
-//! opaque browser/session and the shared task-cleanup promise.
+//! Execute one already-attributed UI effect. The service retains the opaque
+//! browser/session and the shared task-cleanup promise.
 use super::{
     ActionResult, InstalledAction, InstalledPreparedAction, InstalledPreparedScope, VERSION,
     WorkPhase,
@@ -29,9 +29,10 @@ struct Scope {
 const RESIZE_DENIED: &str = "NATIVE_UI_VIEWPORT_UNAVAILABLE";
 const INVALID: &str = "INVALID_TOOL_ARGUMENTS";
 const SNAPSHOT_DENIED: &str = "NATIVE_UI_SNAPSHOT_UNAVAILABLE";
+const RELOAD_DENIED: &str = "NATIVE_UI_RELOAD_UNAVAILABLE";
 const MAX_SNAPSHOT_UNITS: u32 = 64 * 1024;
 
-fn snapshot_timeout(args: &mut Map<String, Value>) -> Result<u64, &'static str> {
+fn ui_timeout(args: &mut Map<String, Value>) -> Result<u64, &'static str> {
     match args.remove("timeoutMs").ok_or(INVALID)? {
         Value::Null => Ok(10_000),
         value => value
@@ -67,14 +68,19 @@ impl LiveReadProfile {
         } else {
             None
         };
-        let snapshot = if args.get("action").and_then(Value::as_str) == Some("snapshot") {
-            Some(snapshot_timeout(&mut args)?)
+        let timed = if matches!(
+            args.get("action").and_then(Value::as_str),
+            Some("snapshot" | "reload")
+        ) {
+            Some(ui_timeout(&mut args)?)
         } else {
             None
         };
         let scope: Scope = serde_json::from_value(Value::Object(args)).map_err(|_| INVALID)?;
-        if !matches!(scope.action.as_str(), "stop" | "viewport" | "snapshot")
-            || scope.work.as_deref().is_some_and(|id| trim(id).is_empty())
+        if !matches!(
+            scope.action.as_str(),
+            "stop" | "viewport" | "snapshot" | "reload"
+        ) || scope.work.as_deref().is_some_and(|id| trim(id).is_empty())
             || scope.work.is_some() != scope.clear_revision.is_some()
         {
             return Err("INVALID_TOOL_ARGUMENTS");
@@ -98,20 +104,26 @@ impl LiveReadProfile {
                         .get(&scope.workspace)
                         .is_some_and(Value::is_object)
                     {
-                        return Err(if snapshot.is_some() {
-                            SNAPSHOT_DENIED
-                        } else if resize.is_some() {
-                            RESIZE_DENIED
-                        } else {
-                            DENIED
+                        return Err(match scope.action.as_str() {
+                            "snapshot" => SNAPSHOT_DENIED,
+                            "reload" => RELOAD_DENIED,
+                            "viewport" => RESIZE_DENIED,
+                            _ => DENIED,
                         });
                     }
                     channel.started()?;
-                    match (resize, snapshot) {
-                        (Some(size), None) => channel.ui_viewport(&scope.workspace, size),
-                        (None, Some(timeout)) => channel.ui_snapshot(&scope.workspace, timeout),
-                        (None, None) => channel.ui_stop(&scope.workspace),
-                        (Some(_), Some(_)) => Err(INVALID),
+                    match (scope.action.as_str(), resize, timed) {
+                        ("viewport", Some(size), None) => {
+                            channel.ui_viewport(&scope.workspace, size)
+                        }
+                        ("snapshot", None, Some(timeout)) => {
+                            channel.ui_snapshot(&scope.workspace, timeout)
+                        }
+                        ("reload", None, Some(timeout)) => {
+                            channel.ui_reload(&scope.workspace, timeout)
+                        }
+                        ("stop", None, None) => channel.ui_stop(&scope.workspace),
+                        _ => Err(INVALID),
                     }
                 })
             }),
@@ -262,6 +274,47 @@ pub(super) fn snapshot(
     )
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReloadHost {
+    version: u8,
+    request_id: String,
+    ui_reload: ReloadAck,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReloadAck {
+    ordinal: u8,
+    // Value is required (unlike Option); Playwright can reply with null.
+    status_code: Value,
+}
+
+pub(super) fn reload(
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+    id: &str,
+    alias: &str,
+    timeout: u64,
+) -> ActionResult {
+    let frame = json!({"version":VERSION,"requestId":id,
+        "uiReloadRequest":{"ordinal":0,"timeoutMs":timeout}});
+    let reply: ReloadHost = round_trip(input, output, &frame, RELOAD_DENIED)?;
+    let ack = reply.ui_reload;
+    if reply.version != VERSION
+        || reply.request_id != id
+        || ack.ordinal != 0
+        || !(ack.status_code.is_null()
+            || ack
+                .status_code
+                .as_u64()
+                .is_some_and(|code| u16::try_from(code).is_ok()))
+    {
+        return Err(RELOAD_DENIED);
+    }
+    Ok(json!({"ok":true,"workspace":alias,"action":"reload","statusCode":ack.status_code}))
+}
+
 pub(super) fn run(
     input: &mut impl BufRead,
     output: &mut impl Write,
@@ -289,6 +342,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ui_reload_observes_one_strict_browser_status_without_page_data() {
+        for status in [json!(200), json!(404), json!(599), Value::Null] {
+            let ack = format!(
+                "{}\n",
+                json!({"version":VERSION,"requestId":"id","uiReload":{"ordinal":0,"statusCode":status}})
+            );
+            let mut out = Vec::new();
+            assert_eq!(
+                reload(&mut ack.as_bytes(), &mut out, "id", "w", 421),
+                Ok(json!({"ok":true,"workspace":"w","action":"reload","statusCode":status}))
+            );
+            assert_eq!(
+                serde_json::from_slice::<Value>(&out).unwrap(),
+                json!({"version":VERSION,"requestId":"id","uiReloadRequest":{"ordinal":0,"timeoutMs":421}})
+            );
+            for bad in [
+                ack.replace(r#""id""#, r#""foreign""#),
+                ack.replace(r#""ordinal":0"#, r#""ordinal":0,"url":"private""#),
+                ack.replace(r#""ordinal":0"#, r#""ordinal":1"#),
+                ack.replace(&format!(r#","statusCode":{status}"#), ""),
+                ack.replace(
+                    &format!(r#""statusCode":{status}"#),
+                    r#""statusCode":false"#,
+                ),
+                ack.replace(
+                    &format!(r#""statusCode":{status}"#),
+                    r#""statusCode":65536"#,
+                ),
+                ack.trim_end().to_string(),
+            ] {
+                assert_eq!(
+                    reload(&mut bad.as_bytes(), &mut Vec::new(), "id", "w", 421),
+                    Err(RELOAD_DENIED)
+                );
+            }
+        }
+    }
+
+    #[test]
     fn ui_snapshot_uses_bounded_utf16_units_and_exact_observation() {
         for (value, expected) in [
             (Value::Null, 10_000),
@@ -297,16 +389,10 @@ mod tests {
             (json!(900_000), 30_000),
         ] {
             let mut args = json!({"timeoutMs":value});
-            assert_eq!(
-                snapshot_timeout(args.as_object_mut().unwrap()),
-                Ok(expected)
-            );
+            assert_eq!(ui_timeout(args.as_object_mut().unwrap()), Ok(expected));
         }
         let mut args = json!({"timeoutMs":"invalid"});
-        assert_eq!(
-            snapshot_timeout(args.as_object_mut().unwrap()),
-            Err(INVALID)
-        );
+        assert_eq!(ui_timeout(args.as_object_mut().unwrap()), Err(INVALID));
         for units in [0, 65_535, 65_536, 65_537] {
             let ack = format!(
                 "{}\n",

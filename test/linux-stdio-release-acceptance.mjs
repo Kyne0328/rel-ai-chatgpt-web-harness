@@ -161,7 +161,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
       return st.ino;
     });
   }
-  let server;
+  let server, closeUiPage;
   try {
     server = await start();
     let session = await createHttpMcpSession(server.base, {token});
@@ -275,7 +275,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
           return reply.body.result;
         }}) : {};
     let processWriteProof;
-    let verifyInspectLoss, inspectReadiness, inspectSymbol, inspectTrace, inspectHover, inspectReferences, inspectDefinition, inspectImplementation, inspectImpact, inspectRelated, inspectArchitecture, inspectAudit, semanticSearch, verifyComputerLoss, verifyComputerStopLoss, computerStatus, computerStop, verifyComputerAppLoss, computerApproveApp, computerRevokeApp, verifyBrowserLoss, browserStatus, verifyUiLoss, verifyUiShutdown, uiSnapshot, uiViewport, uiStop;
+    let verifyInspectLoss, inspectReadiness, inspectSymbol, inspectTrace, inspectHover, inspectReferences, inspectDefinition, inspectImplementation, inspectImpact, inspectRelated, inspectArchitecture, inspectAudit, semanticSearch, verifyComputerLoss, verifyComputerStopLoss, computerStatus, computerStop, verifyComputerAppLoss, computerApproveApp, computerRevokeApp, verifyBrowserLoss, browserStatus, verifyUiLoss, verifyUiShutdown, uiReload, uiSnapshot, uiViewport, uiStop;
     const snapshot = await checkHttpSnapshot({session,call,workspace,work_id,canonical,peer,
       checkHistoryUnavailable:async () => {
         await goalProof.checkWithheld();
@@ -322,7 +322,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
           ({verifyLoss:verifyBrowserLoss,...browserStatus} = await installedBrowserStatus({
             workspace,work_id,transport:'streamable-http',peer,invoke:({name,arguments:args}) => request(name,args)
           }));
-          ({verifyLoss:verifyUiLoss,verifyShutdown:verifyUiShutdown,uiSnapshot,uiViewport,...uiStop} = await installedUiStop({
+          ({verifyLoss:verifyUiLoss,verifyShutdown:verifyUiShutdown,closePage:closeUiPage,uiReload,uiSnapshot,uiViewport,...uiStop} = await installedUiStop({
             workspace,work_id,transport:'streamable-http',peer,parent:server.child.pid,tmp:home,
             invoke:({name,arguments:args}) => request(name,args)
           }));
@@ -366,7 +366,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
     if (stage2Artifact) {
       for (const proof of [computerStatus,computerStop,computerApproveApp,computerRevokeApp]) Object.assign(proof,{canonicalUnavailable:true,serviceSha256:stage2Artifact.serviceSha256,
         releaseArtifactSha256:stage2Artifact.archiveSha256});
-      for (const proof of [uiSnapshot,uiViewport,uiStop]) Object.assign(proof,{canonicalUnavailable:true,serviceSha256:stage2Artifact.serviceSha256,
+      for (const proof of [uiReload,uiSnapshot,uiViewport,uiStop]) Object.assign(proof,{canonicalUnavailable:true,serviceSha256:stage2Artifact.serviceSha256,
         releaseArtifactSha256:stage2Artifact.archiveSha256});
       Object.assign(browserStatus,{canonicalUnavailable:true,serviceSha256:stage2Artifact.serviceSha256,
         releaseArtifactSha256:stage2Artifact.archiveSha256});
@@ -420,10 +420,11 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
       workHistory:{dispatches:historyDispatches,canonicalWithheld:true,persistedAfterRestart:true},
       workStatus:{dispatches:statusDispatches,canonicalWithheld:true,persistedAfterRestart:true},
       ...(processWriteProof ? {processStart:processWriteProof.startReceipt,processWrite:processWriteProof.receipt,processStop:processWriteProof.stopReceipt} : {}),
-      canonicalSha256:canonicalSha, snapshot, processList, processRead, reviewReplay, ...(stage2Artifact ? {diagnostics,checks,httpHealthProbe,inspectReadiness,inspectSymbol,inspectTrace,inspectHover,inspectReferences,inspectDefinition,inspectImplementation,inspectImpact,inspectRelated,inspectArchitecture,inspectAudit,semanticSearch,computerStatus,computerStop,computerApproveApp,computerRevokeApp,browserStatus,uiSnapshot,uiViewport,uiStop} : {}), journalRetained:true, sameOwnerAfterRestart:true,
+      canonicalSha256:canonicalSha, snapshot, processList, processRead, reviewReplay, ...(stage2Artifact ? {diagnostics,checks,httpHealthProbe,inspectReadiness,inspectSymbol,inspectTrace,inspectHover,inspectReferences,inspectDefinition,inspectImplementation,inspectImpact,inspectRelated,inspectArchitecture,inspectAudit,semanticSearch,computerStatus,computerStop,computerApproveApp,computerRevokeApp,browserStatus,uiReload,uiSnapshot,uiViewport,uiStop} : {}), journalRetained:true, sameOwnerAfterRestart:true,
       publicFirstBindAndInlineProgress:true, persistedPlanAfterRestart:true,
       productionRustReadVerified:Boolean(stage2Artifact)};
   } finally {
+    await closeUiPage?.();
     if (server) await stopHttpTestServer(server.child);
     fs.rmSync(home, {recursive:true, force:true});
   }
@@ -680,7 +681,14 @@ try {
     assert.equal(fs.readFileSync(path.join(packageRoot,'src/repository/intelligence/publicReadiness.js'),'utf8'),
       "export { inspectReadiness } from '../../mcp/installedInspectReadiness.js';\n");
     assert.equal(fs.readFileSync(path.join(packageRoot,'src/computer/uiStopOwner.js'),'utf8'),
-      "export { uiSnapshot, uiStop, uiViewport } from '../mcp/installedUiStop.js';\n");
+      "export { uiReload, uiSnapshot, uiStop, uiViewport } from '../mcp/installedUiStop.js';\n");
+    for (const proof of [receipt.uiReload,receipt.canonicalProfilePrerequisite.uiReload]) {
+      assert.deepEqual([proof.samePageRefreshed,proof.wrongWorkspaceDenied,proof.canonicalUnavailable,proof.dispatches.length],
+        [true,true,true,1]);
+      assert.equal(proof.workAfterRestart,proof !== receipt.uiReload);
+      assert.equal(proof.serviceSha256,canonicalSha);
+      assert.equal(proof.releaseArtifactSha256,archiveSha);
+    }
     for (const proof of [receipt.uiSnapshot,receipt.canonicalProfilePrerequisite.uiSnapshot]) {
       assert.equal(proof.dispatches.length,1);
       assert.equal(proof.workAfterRestart,proof !== receipt.uiSnapshot);

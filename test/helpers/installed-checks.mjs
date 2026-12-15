@@ -174,6 +174,7 @@ export async function installedUiStop({workspace:alias,work_id,transport,peer,in
   const request = args => invoke({name:'relai_ui',arguments:args});
   const stop = sessionId => ({...scope,action:'stop',sessionId});
   const snapshot = sessionId => ({...scope,action:'snapshot',sessionId,timeoutMs:2500});
+  const reload = sessionId => ({...scope,action:'reload',sessionId,timeoutMs:2500});
   const viewport = sessionId => ({...scope,action:'viewport',sessionId,width:901.875,height:733.25});
   assert(fs.realpathSync('/usr/bin/google-chrome') === '/opt/google/chrome/google-chrome'
     && fs.statSync('/opt/google/chrome/chrome').isFile(),
@@ -186,9 +187,11 @@ export async function installedUiStop({workspace:alias,work_id,transport,peer,in
     res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'none'; base-uri 'none'",
       'Cache-Control':'no-store',Connection:'close'}).end('<!doctype html><title>Owned UI fixture</title><main><h1>Owned accessibility Ω</h1></main>');
   });
-  page.listen(0,'127.0.0.1');
-  await once(page,'listening');
-  const port = page.address().port;
+  let retained = false, port, closing;
+  const closePage = () => closing ??= new Promise(resolve => {
+    page.close(resolve);
+    page.closeAllConnections();
+  });
   const baseline = () => [peer.launches.length,peer.otherLaunches?.length,stage2Frames.length];
   const start = async () => {
     const children = directUiChildren(parent);
@@ -216,12 +219,15 @@ export async function installedUiStop({workspace:alias,work_id,transport,peer,in
     const response = await request(args);
     const value = response?.structuredContent;
     assert.deepEqual([response?.isError,value?.ok,value?.errorCode],[true,false,code]);
-    for (const key of ['sessionId','status','ordinal','closeFailed','browserEngine','url','viewport','width','height','title','snapshot','truncated','units','suffix'])
+    for (const key of ['sessionId','status','ordinal','closeFailed','browserEngine','url','viewport','width','height','title','snapshot','truncated','units','suffix','statusCode'])
       assert(!Object.hasOwn(value,key));
     assert.deepEqual(baseline(),before);
     chrome?.present();
   };
   try {
+    page.listen(0,'127.0.0.1');
+    await once(page,'listening');
+    port = page.address().port;
     const first = await start();
     await denied({workspace:'process-other',action:'stop',sessionId:first.id},
       'UI_SESSION_WORKSPACE_MISMATCH',first.chrome);
@@ -256,6 +262,23 @@ export async function installedUiStop({workspace:alias,work_id,transport,peer,in
     assert.deepEqual(peer.launches.slice(snapshotLaunch),['canonical']);
     assert.equal(peer.otherLaunches?.length,snapshotOther);
     first.chrome.present();
+    await denied({...reload(first.id),workspace:'process-other',work_id:undefined},
+      'UI_SESSION_WORKSPACE_MISMATCH',first.chrome);
+    assert.equal(visits,1,'Wrong-workspace reload reached the page');
+    const [reloadLaunch,reloadOther,reloadFrames] = baseline();
+    const reloadReply = await request(reload(first.id));
+    assert.equal(reloadReply?.isError,false,reloadReply?.structuredContent?.errorCode);
+    const refreshed = reloadReply.structuredContent;
+    assert.deepEqual([refreshed.ok,refreshed.action,refreshed.workspace,refreshed.sessionId,
+      refreshed.url,refreshed.title,refreshed.statusCode,visits],
+    [true,'reload',alias,first.id,data.url,data.title,200,2]);
+    for (const key of ['ordinal','profile','browserEngine','timeoutMs','snapshot']) assert(!Object.hasOwn(refreshed,key));
+    const reloadDispatches = await waitForInstalledStage2Dispatch(stage2Frames,reloadFrames,{
+      transport,label:'public UI Reload',routedBinding:'relai_ui:reload',correlations
+    });
+    assert.deepEqual(peer.launches.slice(reloadLaunch),['canonical']);
+    assert.equal(peer.otherLaunches?.length,reloadOther);
+    first.chrome.present();
     const [launch,other,frames] = baseline();
     const response = await request(stop(first.id));
     assert.equal(response?.isError,false,response?.structuredContent?.errorCode);
@@ -273,18 +296,24 @@ export async function installedUiStop({workspace:alias,work_id,transport,peer,in
     // Use a fresh live session and require ordinary shutdown to reap it.
     const second = await start();
     assert.notEqual(first.id,second.id);
+    retained = true;
     return {dispatches,workAfterRestart:Boolean(work_id),wrongWorkspaceDenied:true,closedAndReaped:true,
+      closePage,uiReload:{dispatches:reloadDispatches,workAfterRestart:Boolean(work_id),wrongWorkspaceDenied:true,samePageRefreshed:true},
       uiSnapshot:{dispatches:snapshotDispatches,workAfterRestart:Boolean(work_id),wrongWorkspaceDenied:true,retainedAccessibility:true},
       uiViewport:{dispatches:resizeDispatches,workAfterRestart:Boolean(work_id),wrongWorkspaceDenied:true,confirmedDimensions:true},
       verifiedAbsent:true,verifyLoss:async () => {
-        await denied(snapshot(second.id),'NATIVE_ACTION_UNAVAILABLE',second.chrome);
-        await denied(viewport(second.id),'NATIVE_ACTION_UNAVAILABLE',second.chrome);
-        await denied(stop(second.id),'NATIVE_ACTION_UNAVAILABLE',second.chrome);
+        try {
+          await denied(snapshot(second.id),'NATIVE_ACTION_UNAVAILABLE',second.chrome);
+          await denied(viewport(second.id),'NATIVE_ACTION_UNAVAILABLE',second.chrome);
+          const prior = visits;
+          await denied(reload(second.id),'NATIVE_ACTION_UNAVAILABLE',second.chrome);
+          assert.equal(visits,prior,'Withheld reload reached the original live page');
+          await denied(stop(second.id),'NATIVE_ACTION_UNAVAILABLE',second.chrome);
+        } finally { await closePage(); }
       },
       verifyShutdown:second.chrome.drained};
   } finally {
-    page.closeAllConnections();
-    await new Promise(resolve => page.close(resolve));
+    if (!retained) await closePage();
   }
 }
 

@@ -8,6 +8,7 @@ import {
 } from './computer/webPolicy.ts';
 import {
   pageResult,
+  reloadUiSession,
   snapshotUiSession,
   startUiSession,
   stopAllUiSessions,
@@ -66,11 +67,7 @@ async function runUiAction(
     case 'viewport':
       return viewportUiSession(workspace, _config, args, context);
     case 'reload':
-      return Promise.resolve(withUiSession(workspace, args, context, async record => pageResult(
-        record,
-        'reload',
-        await record.browser.reload(timeoutFor(args.timeoutMs))
-      )));
+      return reloadUiSession(workspace, _config, args, context);
     case 'stop':
       return stopUiSession(workspace, args, context, _config);
     default:

@@ -23,3 +23,8 @@ export async function uiSnapshot(workspace, _config, args, _context, lease) {
   return {ok:true,workspace:workspace.alias,action:'snapshot',sessionId:lease.sessionId,
     url,title,snapshot:bounded.text,truncated:bounded.truncated};
 }
+
+export async function uiReload(workspace, _config, args, _context, lease) {
+  const result = await lease.reload(timeoutFor(args.timeoutMs));
+  return {ok:true,workspace:workspace.alias,action:'reload',sessionId:lease.sessionId,...result};
+}

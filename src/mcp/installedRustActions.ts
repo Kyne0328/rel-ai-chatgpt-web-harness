@@ -309,6 +309,11 @@ function isWorkPlan(request: InstalledRequest): boolean {
     && request.arguments.action === 'plan' && searchOwners.includes(INSTALLED_WORK_PLAN_OWNER);
 }
 
+function isUiReload(request: InstalledRequest): boolean {
+  return request.method === 'tools/call' && request.tool === 'relai_ui'
+    && request.arguments.action === 'reload';
+}
+
 function isUiSnapshot(request: InstalledRequest): boolean {
   return request.method === 'tools/call' && request.tool === 'relai_ui'
     && request.arguments.action === 'snapshot';
@@ -469,9 +474,9 @@ function readyScope(request: InstalledRequest, value: unknown): ReadyScope {
     || typeof value.workspaceAlias !== 'string') throw refusal();
   if (request.tool === 'relai_ui') {
     const args = request.arguments;
-    if ((!isUiStop(request) && !isUiViewport(request) && !isUiSnapshot(request)) || !value.workspaceAlias || value.workspaceAlias !== args.workspace
+    if ((!isUiStop(request) && !isUiViewport(request) && !isUiSnapshot(request) && !isUiReload(request)) || !value.workspaceAlias || value.workspaceAlias !== args.workspace
       || value.workId !== args.work_id || value.clearRevision !== args.clearRevision || value.workPhase !== 'host') {
-      throw refusal(isUiSnapshot(request) ? 'NATIVE_UI_SNAPSHOT_UNAVAILABLE' : isUiViewport(request) ? 'NATIVE_UI_VIEWPORT_UNAVAILABLE' : 'NATIVE_UI_STOP_UNAVAILABLE');
+      throw refusal(isUiReload(request) ? 'NATIVE_UI_RELOAD_UNAVAILABLE' : isUiSnapshot(request) ? 'NATIVE_UI_SNAPSHOT_UNAVAILABLE' : isUiViewport(request) ? 'NATIVE_UI_VIEWPORT_UNAVAILABLE' : 'NATIVE_UI_STOP_UNAVAILABLE');
     }
     return value as unknown as ReadyScope;
   }
@@ -526,7 +531,7 @@ function readyScope(request: InstalledRequest, value: unknown): ReadyScope {
 }
 
 type NativeReadDispatch = Readonly<{
-  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_search:semantic' | 'relai_process:list' | 'relai_process:read' | 'relai_process:write' | 'relai_process:start' | 'relai_process:stop' | 'relai_publish:commit' | 'relai_publish:draft_pr' | 'relai_changes:diff' | 'relai_changes:restore' | 'relai_edit:default' | 'relai_changes:tidy_plan' | 'relai_changes:tidy_run' | 'relai_changes:checkpoint' | 'relai_changes:replay' | 'relai_work:history' | 'relai_work:goal_status' | 'relai_work:goal_pause' | 'relai_work:goal_stop' | 'relai_work:goal_resume' | 'relai_work:goal_update' | 'relai_compose:default' | 'relai_computer:status' | 'relai_computer:stop' | 'relai_computer:approve_app' | 'relai_computer:revoke_app' | 'relai_ui:stop' | 'relai_ui:viewport' | 'relai_ui:snapshot' | 'relai_browser:status' | 'relai_inspect:diagnostics' | 'relai_inspect:symbol' | 'relai_inspect:trace' | 'relai_inspect:related' | 'relai_inspect:architecture' | 'relai_inspect:audit' | 'relai_inspect:hover' | 'relai_inspect:references' | 'relai_inspect:definition' | 'relai_inspect:impact' | 'relai_inspect:implementation' | 'relai_validate:http' | 'relai_validate:checks' | 'relai_validate:diagnostics' | 'relai_work:result' | 'relai_work:status' | 'relai_work:begin' | 'relai_work:plan' | 'relai_work:finish' | 'relai_work:complete' | 'relai_work:stop' | 'relai_work:cancel' | 'relai_work:context';
+  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_search:semantic' | 'relai_process:list' | 'relai_process:read' | 'relai_process:write' | 'relai_process:start' | 'relai_process:stop' | 'relai_publish:commit' | 'relai_publish:draft_pr' | 'relai_changes:diff' | 'relai_changes:restore' | 'relai_edit:default' | 'relai_changes:tidy_plan' | 'relai_changes:tidy_run' | 'relai_changes:checkpoint' | 'relai_changes:replay' | 'relai_work:history' | 'relai_work:goal_status' | 'relai_work:goal_pause' | 'relai_work:goal_stop' | 'relai_work:goal_resume' | 'relai_work:goal_update' | 'relai_compose:default' | 'relai_computer:status' | 'relai_computer:stop' | 'relai_computer:approve_app' | 'relai_computer:revoke_app' | 'relai_ui:stop' | 'relai_ui:viewport' | 'relai_ui:snapshot' | 'relai_ui:reload' | 'relai_browser:status' | 'relai_inspect:diagnostics' | 'relai_inspect:symbol' | 'relai_inspect:trace' | 'relai_inspect:related' | 'relai_inspect:architecture' | 'relai_inspect:audit' | 'relai_inspect:hover' | 'relai_inspect:references' | 'relai_inspect:definition' | 'relai_inspect:impact' | 'relai_inspect:implementation' | 'relai_validate:http' | 'relai_validate:checks' | 'relai_validate:diagnostics' | 'relai_work:result' | 'relai_work:status' | 'relai_work:begin' | 'relai_work:plan' | 'relai_work:finish' | 'relai_work:complete' | 'relai_work:stop' | 'relai_work:cancel' | 'relai_work:context';
 }>;
 
 function readDispatchReceipt(value: unknown, request: InstalledRequest, role: InstalledTransport): NativeReadDispatch {
@@ -542,7 +547,8 @@ function readDispatchReceipt(value: unknown, request: InstalledRequest, role: In
     && request.arguments.action === 'checks';
   const httpProbe = request.method === 'tools/call' && request.tool === 'relai_validate'
     && request.arguments.action === 'http';
-  const routedBinding = isUiSnapshot(request) ? 'relai_ui:snapshot'
+  const routedBinding = isUiReload(request) ? 'relai_ui:reload'
+    : isUiSnapshot(request) ? 'relai_ui:snapshot'
     : isUiViewport(request) ? 'relai_ui:viewport'
     : isUiStop(request) ? 'relai_ui:stop'
     : isBrowserStatus(request) ? 'relai_browser:status'
@@ -589,7 +595,7 @@ function readDispatchReceipt(value: unknown, request: InstalledRequest, role: In
     : isCheckpoint(request) ? 'relai_changes:checkpoint'
     : request.method === 'tools/call' && request.tool === 'relai_changes' ? 'relai_changes:replay'
     : request.method === 'tools/call' && request.tool === 'relai_snapshot' ? 'relai_snapshot:default' : 'relai_read:default';
-  if (!transport || (request.method === 'tools/call' && !processList && !processRead && !processWrite && !processStart && !processStop && !diagnostics && !checks && !httpProbe && !isCompose(request) && !isUiStop(request) && !isUiViewport(request) && !isUiSnapshot(request) && !isComputerStatus(request) && !isComputerStop(request) && !isComputerApp(request) && !isBrowserStatus(request) && !isIndexedObservation(request) && !isHistory(request) && !isGoalStatus(request) && !isGoalPause(request) && !isGoalStop(request) && !isGoalResume(request) && !isGoalUpdate(request) && !isResult(request) && !isWorkStatus(request) && !isWorkBegin(request) && !isWorkPlan(request) && !isWorkFinish(request) && !isWorkStop(request) && !isWorkCancel(request) && !isWorkContext(request) && !isWorkLeasedAction(request))
+  if (!transport || (request.method === 'tools/call' && !processList && !processRead && !processWrite && !processStart && !processStop && !diagnostics && !checks && !httpProbe && !isCompose(request) && !isUiStop(request) && !isUiViewport(request) && !isUiSnapshot(request) && !isUiReload(request) && !isComputerStatus(request) && !isComputerStop(request) && !isComputerApp(request) && !isBrowserStatus(request) && !isIndexedObservation(request) && !isHistory(request) && !isGoalStatus(request) && !isGoalPause(request) && !isGoalStop(request) && !isGoalResume(request) && !isGoalUpdate(request) && !isResult(request) && !isWorkStatus(request) && !isWorkBegin(request) && !isWorkPlan(request) && !isWorkFinish(request) && !isWorkStop(request) && !isWorkCancel(request) && !isWorkContext(request) && !isWorkLeasedAction(request))
     || !object(value) || Object.keys(value).length !== 3 || value.method !== request.method
     || value.transport !== transport || value.routedBinding !== routedBinding) throw refusal();
   return { method:request.method, transport, routedBinding };
@@ -1179,7 +1185,7 @@ export function invokeInstalledUi(
   config: Record<string, unknown>, args: Record<string, unknown>,
   context: Context & {taskId?: string; authorizedWorkspaces?: string[]}, host: ObservationTurn
 ) {
-  if (INSTALLED_READ_OWNER === 'unselected' || (args.action !== 'stop' && args.action !== 'viewport' && args.action !== 'snapshot')
+  if (INSTALLED_READ_OWNER === 'unselected' || (args.action !== 'stop' && args.action !== 'viewport' && args.action !== 'snapshot' && args.action !== 'reload')
     || typeof args.workspace !== 'string' || !context.authorizedWorkspaces?.includes(args.workspace)
     || (String(context.taskId || '').trim() || null) !== args.work_id) throw refusal('AUTHORIZATION_DENIED');
   assertAuthorizedToolCall({principal:context.principal,operationName:OP.UI,workspace:args.workspace});
@@ -1613,14 +1619,14 @@ async function invokeInstalledAction(
     || Boolean(httpProbe) !== (validation && request.arguments.action === 'http')
     || (validation && !checks && !diagnostics && !httpProbe)) throw refusal();
   if (Boolean(compose) !== isCompose(request)) throw refusal();
-  const uiStop = isUiStop(request), uiViewport = isUiViewport(request), uiSnapshot = isUiSnapshot(request);
+  const uiStop = isUiStop(request), uiViewport = isUiViewport(request), uiSnapshot = isUiSnapshot(request), uiReload = isUiReload(request);
   const browserStatus = isBrowserStatus(request);
   const computerStop = isComputerStop(request);
   const computerApp = isComputerApp(request);
-  const statusFailure = uiSnapshot ? 'NATIVE_UI_SNAPSHOT_UNAVAILABLE' : uiViewport ? 'NATIVE_UI_VIEWPORT_UNAVAILABLE' : uiStop ? 'NATIVE_UI_STOP_UNAVAILABLE' : browserStatus ? 'NATIVE_BROWSER_STATUS_UNAVAILABLE'
+  const statusFailure = uiReload ? 'NATIVE_UI_RELOAD_UNAVAILABLE' : uiSnapshot ? 'NATIVE_UI_SNAPSHOT_UNAVAILABLE' : uiViewport ? 'NATIVE_UI_VIEWPORT_UNAVAILABLE' : uiStop ? 'NATIVE_UI_STOP_UNAVAILABLE' : browserStatus ? 'NATIVE_BROWSER_STATUS_UNAVAILABLE'
     : computerStop ? 'NATIVE_COMPUTER_STOP_UNAVAILABLE'
       : computerApp ? 'NATIVE_COMPUTER_APP_UNAVAILABLE' : 'NATIVE_COMPUTER_STATUS_UNAVAILABLE';
-  if (Boolean(automationStatus) !== (isComputerStatus(request) || computerStop || computerApp || browserStatus || uiStop || uiViewport || uiSnapshot)
+  if (Boolean(automationStatus) !== (isComputerStatus(request) || computerStop || computerApp || browserStatus || uiStop || uiViewport || uiSnapshot || uiReload)
     || (request.method === 'tools/call' && (request.tool === 'relai_computer' || request.tool === 'relai_browser' || request.tool === 'relai_ui')
       && !automationStatus)) throw refusal();
   if (Boolean(readiness) !== isIndexedObservation(request)
@@ -2079,9 +2085,9 @@ async function invokeInstalledAction(
           }).catch(() => fail(refusal('NATIVE_COMPOSE_UNAVAILABLE')));
           return;
         }
-        if (Object.hasOwn(value,'uiSnapshotRequest') || Object.hasOwn(value,'uiViewportRequest') || Object.hasOwn(value,'uiStopRequest') || Object.hasOwn(value,'browserStatusRequest') || Object.hasOwn(value,'computerStatusRequest')
+        if (Object.hasOwn(value,'uiReloadRequest') || Object.hasOwn(value,'uiSnapshotRequest') || Object.hasOwn(value,'uiViewportRequest') || Object.hasOwn(value,'uiStopRequest') || Object.hasOwn(value,'browserStatusRequest') || Object.hasOwn(value,'computerStatusRequest')
           || Object.hasOwn(value,'computerStopRequest') || Object.hasOwn(value,'computerAppRequest')) {
-          const observationRequest = uiSnapshot ? value.uiSnapshotRequest : uiViewport ? value.uiViewportRequest : uiStop ? value.uiStopRequest : browserStatus ? value.browserStatusRequest
+          const observationRequest = uiReload ? value.uiReloadRequest : uiSnapshot ? value.uiSnapshotRequest : uiViewport ? value.uiViewportRequest : uiStop ? value.uiStopRequest : browserStatus ? value.browserStatusRequest
             : computerStop ? value.computerStopRequest : computerApp ? value.computerAppRequest : value.computerStatusRequest;
           if (!automationStatus || !running || witnessed.receipt || sizeOfFrame > 1024
             || Object.keys(value).length !== 3 || !object(observationRequest)) throw refusal();
@@ -2089,8 +2095,8 @@ async function invokeInstalledAction(
           void automationStatus.exchange(observationRequest,signal,requestId).then(observation => {
             checkOpen();
             const message = JSON.stringify({version:INSTALLED_ACTION_VERSION,requestId,
-              [uiSnapshot ? 'uiSnapshot' : uiViewport ? 'uiViewport' : uiStop ? 'uiStop' : browserStatus ? 'browserStatus' : computerStop ? 'computerStop' : computerApp ? 'computerApp' : 'computerStatus']:observation}) + '\n';
-            if (Buffer.byteLength(message) > (browserStatus || uiStop || uiViewport || uiSnapshot ? 4096 : computerStop || computerApp ? 1024 : 1024 * 1024)) throw refusal(statusFailure);
+              [uiReload ? 'uiReload' : uiSnapshot ? 'uiSnapshot' : uiViewport ? 'uiViewport' : uiStop ? 'uiStop' : browserStatus ? 'browserStatus' : computerStop ? 'computerStop' : computerApp ? 'computerApp' : 'computerStatus']:observation}) + '\n';
+            if (Buffer.byteLength(message) > (browserStatus || uiStop || uiViewport || uiSnapshot || uiReload ? 4096 : computerStop || computerApp ? 1024 : 1024 * 1024)) throw refusal(statusFailure);
             writingHints = false;
             child.stdin.write(message);
           }).catch(() => fail(refusal(statusFailure)));
@@ -2515,7 +2521,7 @@ async function invokeInstalledAction(
             fail(Object.assign(new Error(String(final.value.error)), {code:final.value.errorCode,retryable:false}));
             return;
           }
-          if ((uiStop || uiViewport || uiSnapshot || computerStop || computerApp) && traceDispatch && Boolean(witnessed.receipt) !== (final.value.ok === true)) {
+          if ((uiStop || uiViewport || uiSnapshot || uiReload || computerStop || computerApp) && traceDispatch && Boolean(witnessed.receipt) !== (final.value.ok === true)) {
             fail(refusal(statusFailure)); return;
           }
           if (rosterSource) {

@@ -169,6 +169,10 @@ pub trait EffectChannel {
         Err("PROCESS_LIST_UNAVAILABLE")
     }
     #[cfg(target_os = "linux")]
+    fn ui_reload(&mut self, _alias: &str, _timeout_ms: u64) -> ActionResult {
+        Err("NATIVE_UI_RELOAD_UNAVAILABLE")
+    }
+    #[cfg(target_os = "linux")]
     fn ui_snapshot(&mut self, _alias: &str, _timeout_ms: u64) -> ActionResult {
         Err("NATIVE_UI_SNAPSHOT_UNAVAILABLE")
     }
@@ -320,6 +324,8 @@ struct HostChannel<'a, R, W> {
     process_observation: Option<ProcessObservation>,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     diagnostics: bool,
+    #[cfg(target_os = "linux")]
+    ui_reload: bool,
     #[cfg(target_os = "linux")]
     ui_snapshot: bool,
     #[cfg(target_os = "linux")]
@@ -651,6 +657,14 @@ impl<R: BufRead, W: Write> EffectChannel for HostChannel<'_, R, W> {
             return Err("PROCESS_WRITE_UNAVAILABLE");
         }
         crate::process_list::deliver(self.input, self.output, self.request_id, plan)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn ui_reload(&mut self, alias: &str, timeout_ms: u64) -> ActionResult {
+        if !self.started || !std::mem::take(&mut self.ui_reload) {
+            return Err("NATIVE_UI_RELOAD_UNAVAILABLE");
+        }
+        ui_stop::reload(self.input, self.output, self.request_id, alias, timeout_ms)
     }
 
     #[cfg(target_os = "linux")]
@@ -1276,6 +1290,10 @@ fn observed_read(
         } if arguments.get("action").and_then(Value::as_str) == Some("snapshot") =>
             ("tools/call", "relai_ui:snapshot"),
         InstalledRequest::Call {
+            tool: InstalledTool::Ui, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("reload") =>
+            ("tools/call", "relai_ui:reload"),
+        InstalledRequest::Call {
             tool: InstalledTool::Browser, arguments, ..
         } if arguments.get("action").and_then(Value::as_str) == Some("status") =>
             ("tools/call", "relai_browser:status"),
@@ -1600,6 +1618,10 @@ fn serve_frame(
         InstalledRequest::Call { tool: InstalledTool::Search, arguments, .. }
             if is_text_action(arguments));
     #[cfg(target_os = "linux")]
+    let ui_reload = matches!(&frame.request, InstalledRequest::Call {
+        tool: InstalledTool::Ui, arguments, ..
+    } if arguments.get("action").and_then(Value::as_str) == Some("reload"));
+    #[cfg(target_os = "linux")]
     let ui_snapshot = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Ui, arguments, ..
     } if arguments.get("action").and_then(Value::as_str) == Some("snapshot"));
@@ -1772,6 +1794,8 @@ fn serve_frame(
         input,
         process_observation,
         diagnostics,
+        #[cfg(target_os = "linux")]
+        ui_reload,
         #[cfg(target_os = "linux")]
         ui_snapshot,
         #[cfg(target_os = "linux")]
