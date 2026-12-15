@@ -8,6 +8,7 @@ import {
 } from './computer/webPolicy.ts';
 import {
   pageResult,
+  snapshotUiSession,
   startUiSession,
   stopAllUiSessions,
   stopUiSession,
@@ -37,11 +38,7 @@ async function runUiAction(
         await record.browser.navigate(resolveUiRoute(record.origin, args.route), timeoutFor(args.timeoutMs))
       )));
     case 'snapshot':
-      return Promise.resolve(withUiSession(workspace, args, context, async record => pageResult(
-        record,
-        'snapshot',
-        await record.browser.snapshot(timeoutFor(args.timeoutMs))
-      )));
+      return snapshotUiSession(workspace, _config, args, context);
     case 'interact':
       return Promise.resolve(withUiSession(workspace, args, context, async record => pageResult(
         record,

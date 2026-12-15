@@ -851,7 +851,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt, modules)
         verify = PACKAGE["verify_released_ui_stop_payload"]
         verify(self.stage)
-        self.assertEqual(file.read_bytes(), b"export { uiStop, uiViewport } from '../mcp/installedUiStop.js';\n")
+        self.assertEqual(file.read_bytes(), b"export { uiSnapshot, uiStop, uiViewport } from '../mcp/installedUiStop.js';\n")
         file.write_bytes(data)
         with self.assertRaises(SystemExit):
             verify(self.stage)
@@ -1740,6 +1740,7 @@ class DebReadDispatch(unittest.TestCase):
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_browser:status"], [340, 341])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_ui:stop"], [520])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_ui:viewport"], [550])
+        self.assertEqual([key for key, name in self.actions.items() if name == "relai_ui:snapshot"], [570])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_computer:status"], [200, 201])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_computer:stop"], [510])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_computer:approve_app"], [530])
@@ -1875,6 +1876,9 @@ class DebReadDispatch(unittest.TestCase):
             if 550 in actions:
                 numbers.remove(550)
                 numbers.insert(numbers.index(520), 550)
+            if 570 in actions:
+                numbers.remove(570)
+                numbers.insert(numbers.index(520), 570)
             if 12 in actions:
                 # Physical order of original Begin calls, not sorted IDs.
                 for issuer, next_call in ((12, 13), (112, 240), (30, 31), (114, 241), (302, 303),
@@ -1932,6 +1936,8 @@ class DebReadDispatch(unittest.TestCase):
                     label = "BROWSER_STATUS"
                 if actions.get(number) == "relai_ui:viewport":
                     label = "UI_VIEWPORT"
+                if actions.get(number) == "relai_ui:snapshot":
+                    label = "UI_SNAPSHOT"
                 if actions.get(number) == "relai_ui:stop":
                     label = "UI_STOP"
                 if actions.get(number) == "relai_computer:status":
@@ -2010,31 +2016,34 @@ class DebReadDispatch(unittest.TestCase):
             decoded = SMOKE["read_supervisor_receipt"](io.StringIO(line))
             self.assertEqual(decoded, receipt)
             if 74 in actions:
-                self.assertEqual((len(frames), len(line)), (156, 4086) if pending else (155, 4061))
+                self.assertEqual((len(frames), len(line)), (157, 4087) if pending else (156, 4061))
             if actions == self.actions:
-                # Exact whole-schedule receipt includes the existing revoke
-                # node once. A 157th row is a wire-size negative only.
-                exact_receipt = {**receipt, "drain_ms": 10**29}
-                exact = SMOKE["encode_supervisor_receipt"](exact_receipt)
+                # The complete pending schedule now has the real Snapshot
+                # between Viewport and Stop. An extra row is a size negative only.
+                stop = next(i for i, row in enumerate(frames) if row[3] == "relai_ui:stop")
+                self.assertEqual([row[3] for row in frames[stop - 2:stop + 1]],
+                                 ["relai_ui:viewport", "relai_ui:snapshot", "relai_ui:stop"])
+                encode, read = SMOKE["encode_supervisor_receipt"], SMOKE["read_supervisor_receipt"]
+                exact_receipt = {**receipt, "drain_ms": 10**28}
+                exact = encode(exact_receipt)
                 self.assertEqual(len(exact), 4096)
-                self.assertEqual(SMOKE["read_supervisor_receipt"](io.StringIO(exact)), exact_receipt)
+                self.assertEqual(read(io.StringIO(exact)), exact_receipt)
                 too_many = [*frames, [2, "tools/call", "01234567-89ab-4def-8123-0123456789ab", "relai_read:default"]]
                 with self.assertRaises(RuntimeError):
                     verify(rows, too_many, withheld=True, pending_start=pending)
                 with self.assertRaisesRegex(RuntimeError, "proof bound"):
-                    SMOKE["encode_supervisor_receipt"]({**receipt, "read_frames": too_many})
-                methods = SMOKE["SUPERVISOR_METHODS"]
-                bindings = [binding for binding, _ in SMOKE["TRACE_BINDINGS"].values()]
+                    encode({**receipt, "read_frames": too_many})
+                methods, bindings = SMOKE["SUPERVISOR_METHODS"], SMOKE["SUPERVISOR_BINDINGS"]
                 logical = [pid.to_bytes(4, "big") + uuid.UUID(key).bytes
-                           + bytes([methods.index(method) * 128 + bindings.index(binding)])
+                           + bytes([methods.index(method) * 64 + bindings.index(binding)])
                            for pid, method, key, binding in too_many]
                 oversized = json.loads(line)
-                oversized["f"] = "v4:157:" + self.pack_supervisor_rows(logical)
+                oversized["f"] = "v5:158:" + self.pack_supervisor_rows(logical)
                 too_long = json.dumps(oversized, sort_keys=True, separators=(",", ":")) + "\n"
-                self.assertEqual(len(too_long), 4111)
+                self.assertEqual(len(too_long), 4112)
                 with mock.patch.object(base64, "b85decode", side_effect=AssertionError("decoded an oversized line")):
                     with self.assertRaises(RuntimeError):
-                        SMOKE["read_supervisor_receipt"](io.StringIO(too_long))
+                        read(io.StringIO(too_long))
             frames = decoded["read_frames"]
             registered = self.actions if 74 in actions else actions
             with mock.patch.dict(verify.__globals__, ADDITIONAL_ACTION_PROBES=registered):
@@ -2078,7 +2087,7 @@ class DebReadDispatch(unittest.TestCase):
                 if 550 in actions:
                     reversed_session = list(range(len(rows)))
                     i, j = numbers.index(550), numbers.index(520)
-                    self.assertEqual(i + 1, j)
+                    self.assertEqual(i + (2 if 570 in actions else 1), j)
                     reversed_session[i], reversed_session[j] = j, i
                     with self.assertRaises(RuntimeError):
                         verify([rows[k] for k in reversed_session], ordered_frames(reversed_session),
@@ -2112,7 +2121,7 @@ class DebReadDispatch(unittest.TestCase):
         wire = {"c": -9, "e": 123456.123456789, "r": 17, "d": 1000, "b": 1, "f": None}
         self.assertEqual(json.loads(line), wire)
         self.assertEqual(read(io.StringIO(line)), full)
-        self.assertEqual(json.loads(encode(self.envelope([])))["f"], "v4:000:")
+        self.assertEqual(json.loads(encode(self.envelope([])))["f"], "v5:000:")
         for name in full:
             with self.assertRaises(RuntimeError):
                 encode({k: v for k, v in full.items() if k != name})
@@ -2139,8 +2148,9 @@ class DebReadDispatch(unittest.TestCase):
             self.assertEqual(row[0] >> 7, 0)
             pid_bits = f"{int.from_bytes(row[:4], 'big'):031b}"
             uuid_bits = f"{int.from_bytes(row[4:20], 'big'):0128b}"
-            fields.append(pid_bits + uuid_bits[:48] + uuid_bits[52:] + f"{row[20]:08b}")
-            self.assertEqual(len(fields[-1]), 163)
+            self.assertLess(row[20], 128)
+            fields.append(pid_bits + uuid_bits[:48] + uuid_bits[52:] + f"{row[20]:07b}")
+            self.assertEqual(len(fields[-1]), 162)
         bits = "".join(fields)
         bits += "0" * (-len(bits) % 8)
         raw = bytes(int(bits[i:i + 8], 2) for i in range(0, len(bits), 8))
@@ -2149,16 +2159,17 @@ class DebReadDispatch(unittest.TestCase):
     def test_private_receipt_method_and_binding_codec_is_exact_and_closed(self):
         encode, read = SMOKE["encode_supervisor_receipt"], SMOKE["read_supervisor_receipt"]
         names = [binding for binding, _ in SMOKE["TRACE_BINDINGS"].values()]
-        frames = [[2147483647 - i, "tools/call", f"00000000-0000-4000-8000-{i:012d}", name]
-                  for i, name in enumerate(names)]
-        frames[0][1] = "resources/read"
+        pairs = [(method, name) for method in ("resources/read", "tools/call") for name in names]
+        frames = [[2147483647 - i, method, f"00000000-0000-4000-8000-{i:012d}", name]
+                  for i, (method, name) in enumerate(pairs)]
         receipt = self.envelope(frames)
         line = encode(copy.deepcopy(receipt))
         self.assertEqual(read(io.StringIO(line)), receipt)
         wire = json.loads(line)
         expected = [row[0].to_bytes(4, "big") + uuid.UUID(row[2]).bytes
-                    + bytes([(128 if i == 0 else 0) + i]) for i, row in enumerate(frames)]
-        self.assertEqual(wire["f"], f"v4:{len(expected):03d}:" + self.pack_supervisor_rows(expected))
+                    + bytes([(64 if row[1] == "resources/read" else 0) + i % len(names)])
+                    for i, row in enumerate(frames)]
+        self.assertEqual(wire["f"], f"v5:{len(expected):03d}:" + self.pack_supervisor_rows(expected))
         identity = expected[0][:20]
 
         def invalid_row(row):
@@ -2172,14 +2183,19 @@ class DebReadDispatch(unittest.TestCase):
         # in either method, and any method missing from the receiver table.
         legacy = base64.urlsafe_b64encode(identity).decode("ascii")[:-1]
         invalid_row(legacy + "100")
-        invalid_row(f"v2:{len(expected):03d}:" + base64.b85encode(b"".join(expected)).decode())
-        v3_digits = "".join(row[:10].hex() + f"{row[10] & 15:x}" + row[11:].hex() for row in expected)
-        v3_raw = bytes.fromhex(v3_digits + "0" * (len(expected) % 2))
-        invalid_row(f"v3:{len(expected):03d}:" + base64.b85encode(v3_raw).decode())
-        for version in ("v3", "v5", "V4", "04"):
+        wide = [row[:-1] + bytes([((row[20] >> 6) << 7) | (row[20] & 63)]) for row in expected]
+        invalid_row(f"v2:{len(wide):03d}:" + base64.b85encode(b"".join(wide)).decode())
+        v3_rows = [row[:10].hex() + f"{row[10] & 15:x}" + row[11:].hex() for row in wide]
+        v3_raw = bytes.fromhex("".join(v3_rows) + "0" * (len(wide) % 2))
+        invalid_row(f"v3:{len(wide):03d}:" + base64.b85encode(v3_raw).decode())
+        v4_bits = "".join(f"{int(row, 16):0163b}" for row in v3_rows)
+        v4_bits += "0" * (-len(v4_bits) % 8)
+        v4_raw = bytes(int(v4_bits[i:i + 8], 2) for i in range(0, len(v4_bits), 8))
+        invalid_row(f"v4:{len(wide):03d}:" + base64.b85encode(v4_raw).decode())
+        for version in ("v4", "v6", "V5", "05"):
             invalid_row(version + wire["f"][2:])
-        for method in (0, 128):
-            for ordinal in range(len(names), 128):
+        for method in (0, 64):
+            for ordinal in range(len(names), 64):
                 invalid_row(identity + bytes([method + ordinal]))
         with mock.patch.dict(encode.__globals__, SUPERVISOR_METHODS=("tools/call",)):
             invalid_row(expected[0])
@@ -2187,11 +2203,15 @@ class DebReadDispatch(unittest.TestCase):
             invalid_row([legacy, invalid, 0])
         for invalid in (-1, len(names), False, True, 1.0, "0", names[0], None, 0):
             invalid_row([legacy, 0, invalid])
-        for table, expanded in (("SUPERVISOR_BINDINGS", tuple(str(i) for i in range(129))),
+        for table, expanded in (("SUPERVISOR_BINDINGS", tuple(str(i) for i in range(65))),
                                 ("SUPERVISOR_METHODS", tuple(str(i) for i in range(3))),
                                 ("SUPERVISOR_BINDINGS", ("a", "a")), ("SUPERVISOR_METHODS", ("a", "a"))):
-            with mock.patch.dict(encode.__globals__, {table: expanded}), self.assertRaises(RuntimeError):
-                encode(self.envelope([]))
+            with mock.patch.dict(encode.__globals__, {table: expanded}):
+                with self.assertRaisesRegex(RuntimeError, "receipt was ambiguous"):
+                    encode(self.envelope([]))
+                with mock.patch.object(base64, "b85decode", side_effect=AssertionError("decoded an invalid table")):
+                    with self.assertRaisesRegex(RuntimeError, "receipt was ambiguous"):
+                        read(io.StringIO(line))
         for malformed in ([*frames[0][:3], "unknown"], frames[0][:-1], [*frames[0], 0],
                           [frames[0][0], "tools/list", *frames[0][2:]],
                           [frames[0][0], 1, *frames[0][2:]]):
@@ -2205,9 +2225,9 @@ class DebReadDispatch(unittest.TestCase):
         rows = [[2147483647 - i, "tools/call", key, "relai_read:default"] for i, key in enumerate(ids)]
         receipt = self.envelope(rows)
         wire = json.loads(encode(receipt))
-        expected = ("|NsC0SDW4fMvBi7SDW4fMvBh>AOHXVs`GomNYPp1YV&)*NYPo~1ONa3?Otzq2^uRrRbFp+2^uRr0Du4"
-                    "g{Hx9H0V73ci>uA=0V73cfDixw|9^k~|NsC0|9}7g|NsC0{r~")
-        self.assertEqual(wire["f"], "v4:005:" + expected)
+        expected = ("|NsC0SDW4fMvBi7SDW4fMvBh>KmY&#Rp$4Ak)pH2)#mqrk)pG}5C8xFwRyeZBxtPhRe8POBxtPg1ONa"
+                    "3<z8=i2^uRrU0!c^2^uRr0RR90_xJz*|NsC0_y7O@|NsC0-~a")
+        self.assertEqual(wire["f"], "v5:005:" + expected)
         self.assertEqual(read(io.StringIO(encode(receipt))), receipt)
         mixed = self.envelope([rows[i] for i in (4, 1, 0, 3, 2)])
         self.assertNotEqual(encode(mixed), encode(receipt))
@@ -2237,7 +2257,7 @@ class DebReadDispatch(unittest.TestCase):
         wrong_bits = [self.pack_supervisor_rows([pid.to_bytes(4, "big") + uuid.UUID(key).bytes + b"\x00"])
                       for pid, key in ((1, full.replace("-8", "-c")), (0, full))]
         for bad_pid in (2**31, 2**32 - 1):
-            # A full-width v3 row cannot disguise a high PID bit as v4.
+            # A full-width v3 row cannot disguise a high PID bit as v5.
             row = bad_pid.to_bytes(4, "big") + uuid.UUID(full).bytes + b"\x00"
             digits = row[:10].hex() + f"{row[10] & 15:x}" + row[11:].hex()
             wire_old = "v3:001:" + base64.b85encode(bytes.fromhex(digits + "0")).decode()
@@ -2253,7 +2273,7 @@ class DebReadDispatch(unittest.TestCase):
                     first[:-1] + "/", first[:-1] + '"', first[:-1] + "\\", "~~~~~" + first[5:], alias,
                     bad_pad, *wrong_bits]:
             invalid = copy.deepcopy(wire)
-            invalid["f"] = "v4:001:" + bad if isinstance(bad, str) else [bad]
+            invalid["f"] = "v5:001:" + bad if isinstance(bad, str) else [bad]
             with self.assertRaises(RuntimeError):
                 SMOKE["supervisor_binding_codec"]({"read_frames": invalid["f"]}, decoding=True)
             with self.assertRaises(RuntimeError):
@@ -2268,7 +2288,7 @@ class DebReadDispatch(unittest.TestCase):
         self.assertEqual(read(io.StringIO(line)), receipt)
         self.assertEqual(read(io.StringIO(encode(self.envelope([])))), self.envelope([]))
         wire = json.loads(line)["f"]
-        self.assertEqual(wire[:7], "v4:128:")
+        self.assertEqual(wire[:7], "v5:128:")
         logical = [pid.to_bytes(4, "big") + uuid.UUID(key).bytes + b"\x00" for pid, _, key, _ in frames]
         self.assertEqual(wire[7:], self.pack_supervisor_rows(logical))
         # Replace exactly one logical row, not a 41-nibble slice of the
@@ -2285,8 +2305,8 @@ class DebReadDispatch(unittest.TestCase):
                 read(io.StringIO(invalid))
         padded = wire[:7] + base64.b85encode(base64.b85decode(wire[7:]) + b"\x00").decode()
         for bad in (wire[:-1], wire[:-26], wire + wire[7:33], wire.replace("128:", "127:"),
-                    wire.replace("128:", "１２８:"), wire.replace("v4:", "v1:"), wire.replace("v4:", "v2:"),
-                    wire.replace("v4:", "v3:"), wire[7:],
+                    wire.replace("128:", "１２８:"), wire.replace("v5:", "v1:"), wire.replace("v5:", "v2:"),
+                    wire.replace("v5:", "v3:"), wire.replace("v5:", "v4:"), wire[7:],
                     padded, [wire[7:33]], wire + "="):
             with self.assertRaises(RuntimeError):
                 read(io.StringIO(json.dumps({**json.loads(line), "f": bad}, sort_keys=True, separators=(",", ":")) + "\n"))
@@ -2413,7 +2433,7 @@ class DebReadDispatch(unittest.TestCase):
         limit = SMOKE["SUPERVISOR_RECEIPT_LIMIT"]
         self.assertEqual(limit, 4096)
         frames = [[i + 1, "tools/call", f"00000000-0000-4000-8000-{i:012d}", "relai_read:default"]
-                  for i in range(158)]
+                  for i in range(159)]
         self.assertEqual(SMOKE["SUPERVISOR_MAX_ROWS"], len(frames))
         payload = {**self.envelope(frames), "exited_at": 0.0, "drain_ms": 0}
         smallest = encode({**payload, "read_frames": []})
@@ -2423,12 +2443,12 @@ class DebReadDispatch(unittest.TestCase):
         # exact-limit and one-byte-over checks still exercise real framing.
         payload["drain_ms"] = 10 ** (limit - len(encode(payload)))
         exact = encode(payload)
-        overflow = [*frames, [159, "tools/call", "00000000-0000-4000-8000-000000000159", "relai_read:default"]]
+        overflow = [*frames, [160, "tools/call", "00000000-0000-4000-8000-000000000160", "relai_read:default"]]
         with self.assertRaises(RuntimeError):
             encode({**payload, "read_frames": overflow})
-        wire = "v4:159:" + self.pack_supervisor_rows(
+        wire = "v5:160:" + self.pack_supervisor_rows(
             [pid.to_bytes(4, "big") + uuid.UUID(key).bytes + b"\x00" for pid, _, key, _ in overflow])
-        self.assertEqual(len(smallest.replace("v4:000:", wire)), limit + 2)
+        self.assertEqual(len(smallest.replace("v5:000:", wire)), limit + 2)
         with mock.patch.object(base64, "b85decode", side_effect=AssertionError("decoded an excessive count")):
             with self.assertRaises(RuntimeError):
                 SMOKE["supervisor_binding_codec"]({"read_frames": wire}, decoding=True)
@@ -2576,6 +2596,7 @@ class DebReadDispatch(unittest.TestCase):
             521: "start",
             520: "stop", 523: "stop", 524: "stop", 528: "stop", 529: "stop",
             550: "viewport", 558: "viewport", 559: "viewport",
+            570: "snapshot", 578: "snapshot", 579: "snapshot",
         }
         self.assertEqual(SMOKE["UI_PROOF_HTTP_PROBES"], probes)
         self.assertEqual((SMOKE["CLOSE_TIMEOUT_S"], SMOKE["DRAIN_TIMEOUT_S"]), (15, 8))
@@ -2897,7 +2918,13 @@ class DebReadDispatch(unittest.TestCase):
         withheld = SMOKE["require_withheld_reply"]
         failure = {"ok": False, "errorCode": "NATIVE_ACTION_UNAVAILABLE", "error": SMOKE["NATIVE_UNAVAILABLE"]}
         proof = inspect.getsource(SMOKE["prove_selected_deb_ui_stop"])
-        self.assertLess(proof.index("call(550,"), proof.index("call(520,"))
+        self.assertLess(proof.index("call(550,"), proof.index("call(570,"))
+        self.assertLess(proof.index("call(570,"), proof.index("call(520,"))
+        withheld({"result": {"isError": True, "structuredContent": failure}}, "ui-snapshot")
+        for field in ("sessionId", "url", "title", "snapshot", "truncated", "ordinal", "units", "maxUnits",
+                      "suffix", "browserEngine"):
+            with self.assertRaises(RuntimeError):
+                withheld({"result": {"isError": True, "structuredContent": {**failure, field: "unexpected"}}}, "ui-snapshot")
         withheld({"result": {"isError": True, "structuredContent": failure}}, "ui-viewport")
         for field in ("sessionId", "status", "ordinal", "browserEngine", "url", "closeFailed", "viewport", "width", "height"):
             with self.assertRaises(RuntimeError):

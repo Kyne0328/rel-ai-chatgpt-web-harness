@@ -1,28 +1,34 @@
 // The authenticated registry retains the opaque session, Playwright handle
 // and browser errors. Rust orders each operation and owns its result.
 import { installedActionTransport } from './installedActionProtocol.ts';
+import { MAX_SNAPSHOT_CHARS, timeoutFor } from '../computer/webPolicy.ts';
 
 async function admittedUi(action,workspace,config,args,context,lease) {
   const registration = await import('../computer/uiStopOwner.js');
   const principal = context.principal, role = installedActionTransport(principal);
   const alias = workspace.alias, work = String(context.taskId || '').trim() || null;
   const session = lease?.sessionId;
-  const viewport = action === 'viewport';
+  const viewport = action === 'viewport', snapshot = action === 'snapshot';
+  const readTimeout = () => {
+    const value = Number(args.timeoutMs);
+    return Number.isFinite(value) ? value : null;
+  };
   function guard(ok) {
     if (!ok) throw Object.assign(new Error('UI ' + action + ' unavailable.'),
-      {code:viewport ? 'NATIVE_UI_VIEWPORT_UNAVAILABLE' : 'NATIVE_UI_STOP_UNAVAILABLE',retryable:false});
+      {code:snapshot ? 'NATIVE_UI_SNAPSHOT_UNAVAILABLE' : viewport ? 'NATIVE_UI_VIEWPORT_UNAVAILABLE' : 'NATIVE_UI_STOP_UNAVAILABLE',retryable:false});
   }
   guard(role && !context.isolatedExecution
     && context.authorizedWorkspaces?.includes(alias) && (!args.work_id || String(args.work_id).trim() === work)
     && args.action === action && typeof session === 'string' && session === String(args.sessionId || '').trim()
     && (viewport ? registration.uiViewport === uiViewport && typeof lease.check === 'function' && typeof lease.resize === 'function'
+      : snapshot ? registration.uiSnapshot === uiSnapshot && typeof lease.check === 'function' && typeof lease.capture === 'function'
       : registration.uiStop === uiStop && typeof lease.joining === 'function' && typeof lease.close === 'function'));
   const {observeTaskHistoryClearRevision} = await import('../taskHistoryStorage.ts');
   const epoch = () => work ? Number(observeTaskHistoryClearRevision(config)) : null;
   const clearRevision = epoch();
   guard(!work || (Number.isSafeInteger(clearRevision) && clearRevision >= 0));
   const request = Object.freeze({action,workspace:alias,work_id:work,clearRevision,
-    ...(viewport ? {width:args.width,height:args.height} : {})});
+    ...(viewport ? {width:args.width,height:args.height} : snapshot ? {timeoutMs:readTimeout()} : {})});
   function verify() {
     context.signal?.throwIfAborted();
     guard(workspace.alias === alias && context.authorizedWorkspaces?.includes(alias)
@@ -31,6 +37,10 @@ async function admittedUi(action,workspace,config,args,context,lease) {
       && args.action === action && String(args.sessionId || '').trim() === session);
     if (viewport) {
       guard(request.width === args.width && request.height === args.height);
+      lease.check();
+    }
+    if (snapshot) {
+      guard(request.timeoutMs === readTimeout());
       lease.check();
     }
   }
@@ -138,4 +148,60 @@ export async function uiStop(workspace,config,args,context,lease) {
     throw Object.assign(new Error('Unable to confirm UI session teardown.'),
       {code:'UI_STOP_OUTCOME_UNKNOWN',retryable:false});
   }
+}
+
+/** Rust selects the bounded read and owns the public length and truncation.
+ * The attributed Playwright page, YAML, title, URL and JS string stay here. */
+export async function uiSnapshot(workspace,config,args,context,lease) {
+  const {request,verify,guard,alias,session} = await admittedUi('snapshot',workspace,config,args,context,lease);
+  const {invokeInstalledUi} = await import('./installedRustActions.ts');
+  let pending, captured, failure;
+  const host = {
+    async exchange(message,signal) {
+      const {timeoutMs,maxUnits} = message;
+      guard(!pending && Object.keys(message).length === 3 && message.ordinal === 0
+        && timeoutMs === timeoutFor(args.timeoutMs) && maxUnits === MAX_SNAPSHOT_CHARS + 1);
+      pending = Promise.resolve().then(async () => {
+        signal.throwIfAborted();
+        verify();
+        try { captured = await lease.capture(timeoutMs,maxUnits); }
+        catch (error) { failure = error; throw error; }
+      });
+      await pending;
+      signal.throwIfAborted();
+      verify();
+      guard(typeof captured?.prefix === 'string' && captured.prefix.length <= maxUnits
+        && typeof captured.title === 'string' && typeof captured.url === 'string');
+      return {ordinal:0,units:captured.prefix.length};
+    },
+    async drain() { await pending?.catch(() => {}); },
+    async finish(body) {
+      verify();
+      return projectUiSnapshot(body,alias,session,captured);
+    }
+  };
+  try { return await invokeInstalledUi(config,request,context,host); }
+  catch (error) {
+    await host.drain();
+    if (failure) throw failure;
+    throw error;
+  }
+}
+
+// Reattach only data from the same verified host capture; no client input.
+export function projectUiSnapshot(body,alias,session,captured) {
+  const length = captured?.prefix.length;
+  if (!(captured && Object.keys(body).length === 6 && body.ok === true
+    && body.workspace === alias && body.action === 'snapshot'
+    && body.units === Math.min(length,MAX_SNAPSHOT_CHARS)
+    && body.truncated === (length > MAX_SNAPSHOT_CHARS)
+    && body.suffix === (body.truncated ? '\n[truncated]' : ''))) {
+    throw Object.assign(new Error('UI snapshot unavailable.'),
+      {code:'NATIVE_UI_SNAPSHOT_UNAVAILABLE',retryable:false});
+  }
+  // Slice in JS code units, including a possible unpaired surrogate at
+  // the limit, exactly as the former public formatter did.
+  return {ok:body.ok,workspace:body.workspace,action:body.action,sessionId:session,
+    url:captured.url,title:captured.title,snapshot:captured.prefix.slice(0,body.units) + body.suffix,
+    truncated:body.truncated};
 }

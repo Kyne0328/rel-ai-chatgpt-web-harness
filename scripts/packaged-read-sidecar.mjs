@@ -471,16 +471,16 @@ function stagePackagedChecksOwnership({stagingRoot, nativeAction}) {
 }
 
 const UI_STOP = 'src/computer/uiStopOwner.js';
-const SELECTED_UI_STOP = "export { uiStop, uiViewport } from '../mcp/installedUiStop.js';\n";
+const SELECTED_UI_STOP = "export { uiSnapshot, uiStop, uiViewport } from '../mcp/installedUiStop.js';\n";
 
-// The stock viewport coordinator imports the same sizing policy used at
-// startup. Compare only against the exact compiler rewrite of that import.
+// The stock UI coordinator imports the same policy used at startup.
+// Compare only against the exact compiler rewrite of that import.
 function compiledUiCoordinator(source) {
-  requireFact(sha256(source) === '7d092ac1a2bf3aa1462c88de8065291982734375b7ac1f6c7f867abf47c0278e',
+  requireFact(sha256(source) === '18ae7317d870dd30c098f72d2c8daa7957d43cf99e929a3bd5d1edbd2c4fa6d7',
     'unexpected UI source');
   return Buffer.from(source.toString('utf8').replace(
-    "import { normalizeViewport } from './webPolicy.ts';",
-    'import { normalizeViewport } from "./webPolicy.runtime.js";'));
+    "import { MAX_SNAPSHOT_CHARS, boundText, normalizeViewport, timeoutFor } from './webPolicy.ts';",
+    'import { MAX_SNAPSHOT_CHARS, boundText, normalizeViewport, timeoutFor } from "./webPolicy.runtime.js";'));
 }
 
 function stagePackagedUiStopOwnership(options) {

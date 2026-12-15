@@ -4,6 +4,8 @@ import { registerHooks } from 'node:module';
 import { getToolActionCatalog } from '../src/tools/actionCatalog.js';
 import { serializeConnectorResult } from '../src/tools/connector.js';
 import { validateToolOutput } from '../src/tools/outputValidation.js';
+import { projectUiSnapshot } from '../src/mcp/installedUiStop.js';
+import { uiSnapshot as stockUiSnapshot } from '../src/computer/uiStopOwner.js';
 import { toolResult } from '../src/mcp/results.js';
 import { recordInstalledUiStartPhase, withInstalledUiStartProbe } from '../src/transportTiming.ts';
 import {
@@ -268,10 +270,37 @@ for (const action of ['start', 'navigate', 'snapshot', 'interact', 'screenshot',
   assert.equal(uiByAction.get(action)?.behavior.taskScope, 'optional', `${action} must use principal/workspace/session authority without requiring a synthetic task`);
 }
 
+// Projection unit only: the real installed page observation is separately
+// required by both shipping gates. JS UTF-16 may split a surrogate.
+{
+  const limit = 65536;
+  const capture = {url:'http://127.0.0.1:3000/',title:'Owned UI fixture'};
+  const sessionId = 'ui_' + 'a'.repeat(32);
+  for (const [text,units,truncated,timeoutMs,timeout] of [
+    ['',0,false,undefined,10000],
+    ['a'.repeat(limit - 1),limit - 1,false,-1,100],
+    ['a'.repeat(limit - 2) + '😀',limit,false,625.5,625],
+    ['a'.repeat(limit - 1) + '😀',limit,true,'30000.99',30000],
+    ['a'.repeat(limit) + '😀',limit,true,'NaN',10000]
+  ]) {
+    const measured = {...capture,prefix:text.slice(0,limit + 1)};
+    const rustDecision = {ok:true,workspace:'app',action:'snapshot',units,truncated,suffix:truncated ? '\n[truncated]' : ''};
+    const stock = await stockUiSnapshot({alias:'app'}, {}, {timeoutMs}, {}, {sessionId,capture(ms,budget) {
+      assert.deepEqual([ms,budget],[timeout,limit + 1]);
+      return measured;
+    }});
+    assert.deepEqual(projectUiSnapshot(rustDecision,'app',sessionId,measured),stock);
+    if (truncated && text.charCodeAt(limit - 1) === 0xD83D) assert.equal(stock.snapshot.charCodeAt(limit - 1),0xD83D);
+    for (const bad of [{...rustDecision,units:units + 1},{...rustDecision,truncated:!truncated},
+      {...rustDecision,suffix:'...'}, {...rustDecision,snapshot:'leaked'}])
+      assert.throws(() => projectUiSnapshot(bad,'app',sessionId,measured), {code:'NATIVE_UI_SNAPSHOT_UNAVAILABLE'});
+  }
+}
+
 // Load the real registry in an isolated module instance with only its browser
 // adapter replaced. No Chromium process or network connection is created.
 {
-  const state = { launchBarrier: null, closeBarrier: null, failClose: false, closeCount: 0, resizes: [] };
+  const state = { launchBarrier: null, closeBarrier: null, failClose: false, closeCount: 0, resizes: [], captures: [] };
   globalThis.__relaiUiLifecycleFixture = {
     async launch() {
       if (state.launchBarrier) await state.launchBarrier.promise;
@@ -280,6 +309,10 @@ for (const action of ['start', 'navigate', 'snapshot', 'interact', 'screenshot',
         async setViewport(viewport) {
           state.resizes.push(viewport);
           return { viewport, url: 'http://127.0.0.1:3000/' };
+        },
+        async captureSnapshot(timeoutMs, maxUnits) {
+          state.captures.push([timeoutMs, maxUnits]);
+          return { url: 'http://127.0.0.1:3000/', title: 'Fixture', prefix: 'heading "Owned unit"' };
         },
         navigate: async url => ({ url, title: 'Fixture' }),
         onDisconnected() {},
@@ -342,12 +375,15 @@ for (const action of ['start', 'navigate', 'snapshot', 'interact', 'screenshot',
     let session = await registry.startUiSession(workspace, { port: 3000 }, owner);
     const closeCount = state.closeCount;
     const resize = { action: 'viewport', sessionId: session.sessionId, width: 901.875, height: 733.25 };
+    const capture = { action: 'snapshot', sessionId: session.sessionId, timeoutMs: 625.5 };
     state.closeBarrier = Promise.withResolvers();
     for (const [foreign, code] of [
       [{ ...owner, principal: { clientId: 'other-test-client' } }, 'UI_SESSION_PRINCIPAL_MISMATCH'],
       [{ ...owner, taskId: 'other_test_work' }, 'UI_SESSION_TASK_MISMATCH']
     ]) {
       await assert.rejects(() => registry.viewportUiSession(workspace, {}, resize, foreign),
+        error => error?.code === code);
+      await assert.rejects(() => registry.snapshotUiSession(workspace, {}, capture, foreign),
         error => error?.code === code);
       await assert.rejects(() => registry.stopUiSession(workspace, { sessionId: session.sessionId }, foreign),
         error => error?.code === code);
@@ -359,11 +395,20 @@ for (const action of ['start', 'navigate', 'snapshot', 'interact', 'screenshot',
     assert.deepEqual(resized, { ok: true, action: 'viewport', sessionId: session.sessionId,
       workspace: workspace.alias, url: 'http://127.0.0.1:3000/', viewport: { width: 901, height: 733 } });
     assert.deepEqual(state.resizes, [resized.viewport]);
+    assert.deepEqual(state.captures, []);
+    const captured = await registry.snapshotUiSession(workspace, {}, capture, owner);
+    assert.deepEqual(captured, { ok: true, action: 'snapshot', sessionId: session.sessionId,
+      workspace: workspace.alias, url: 'http://127.0.0.1:3000/', title: 'Fixture',
+      snapshot: 'heading "Owned unit"', truncated: false });
+    assert.deepEqual(state.captures, [[625, 65537]]);
     const stopping = registry.stopUiSession(workspace, { sessionId: session.sessionId }, owner);
     const duplicateStop = registry.stopUiSession(workspace, { sessionId: session.sessionId }, owner);
     await assert.rejects(() => registry.viewportUiSession(workspace, {}, resize, owner),
       error => error?.code === 'UI_SESSION_CLOSING');
+    await assert.rejects(() => registry.snapshotUiSession(workspace, {}, capture, owner),
+      error => error?.code === 'UI_SESSION_CLOSING');
     assert.deepEqual(state.resizes, [resized.viewport]);
+    assert.deepEqual(state.captures, [[625, 65537]]);
     assert.throws(() => registry.withUiSession(workspace, { sessionId: session.sessionId }, owner, () => true), error => error?.code === 'UI_SESSION_CLOSING');
     state.closeBarrier.resolve();
     assert.equal((await stopping).ok, true);

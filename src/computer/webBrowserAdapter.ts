@@ -2,7 +2,6 @@ import { chromium, type Browser, type BrowserContext, type Page } from 'playwrig
 import { taskError } from '../toolActivity.js';
 import { recordInstalledUiStartPhase } from '../transportTiming.ts';
 import {
-  MAX_SNAPSHOT_CHARS,
   boundText,
   clampInteger,
   isAllowedPageUrl,
@@ -35,12 +34,17 @@ interface BrowserActionResult extends Record<string, unknown> {
   readonly url: string;
 }
 
+interface SnapshotCapture extends BrowserActionResult {
+  readonly title: string;
+  readonly prefix: string;
+}
+
 interface WebBrowserSession {
   readonly browserProduct: string;
   readonly viewport: Viewport;
   navigate(targetUrl: string, timeoutMs: number): Promise<BrowserActionResult>;
   reload(timeoutMs: number): Promise<BrowserActionResult>;
-  snapshot(timeoutMs: number): Promise<BrowserActionResult>;
+  captureSnapshot(timeoutMs: number, maxUnits: number): Promise<SnapshotCapture>;
   interact(args: BrowserInteractionArgs, timeoutMs: number): Promise<BrowserActionResult>;
   screenshot(fullPage: boolean): Promise<BrowserActionResult>;
   setViewport(viewport: Viewport): Promise<BrowserActionResult>;
@@ -94,10 +98,11 @@ async function launchWebBrowserSession(options: LaunchWebBrowserOptions): Promis
         assertCurrentPageAllowed(page, options.allowedPorts);
         return pageResult(page, { statusCode: navigation?.status() ?? null, title: await safeTitle(page) });
       },
-      snapshot: async (timeoutMs: number) => {
+      captureSnapshot: async (timeoutMs: number, maxUnits: number) => {
         const yaml = await page.locator('body').ariaSnapshot({ timeout: timeoutMs });
-        const bounded = boundText(yaml, MAX_SNAPSHOT_CHARS);
-        return pageResult(page, { title: await safeTitle(page), snapshot: bounded.text, truncated: bounded.truncated });
+        const prefix = yaml.slice(0, maxUnits);
+        const title = await safeTitle(page);
+        return { url: sanitizeUiUrl(page.url()), title, prefix };
       },
       interact: async (args: BrowserInteractionArgs, timeoutMs: number) => {
         const interaction = await performStructuredInteraction(page, args, timeoutMs, 'UI');

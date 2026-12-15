@@ -2656,7 +2656,7 @@ try {
   const installedUiStopOwnership = stagePackagedUiStopOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
   const withUiStop = {...withBrowser,installedUiStopOwnership};
   const registeredUiStop = fs.readFileSync(path.join(stage,uiStopFile));
-  assert.equal(registeredUiStop.toString(),"export { uiStop, uiViewport } from '../mcp/installedUiStop.js';\n");
+  assert.equal(registeredUiStop.toString(),"export { uiSnapshot, uiStop, uiViewport } from '../mcp/installedUiStop.js';\n");
   archivedFiles.push(uiStopFile);
   verifyPackedReadSidecar(archive('ui-stop'),withUiStop);
   fs.writeFileSync(path.join(stage,uiStopFile),oldUiStop);
@@ -2666,12 +2666,14 @@ try {
     "const reg = await import('./src/computer/uiStopOwner.js');"+
     "const owner = await import('./src/mcp/installedUiStop.js');"+
     "assert.equal(reg.uiStop,owner.uiStop);"+
-    "assert.equal(reg.uiViewport,owner.uiViewport);"+
-    "assert.deepEqual(Object.keys(reg),['uiStop','uiViewport']);"+
+    "assert.equal(reg.uiViewport,owner.uiViewport);assert.equal(reg.uiSnapshot,owner.uiSnapshot);"+
+    "assert.deepEqual(Object.keys(reg),['uiSnapshot','uiStop','uiViewport']);"+
     "let attempts = 0; const sessionId = 'ui_' + 'a'.repeat(32);"+
     "const view = {action:'viewport',sessionId,width:901.875,height:733.25};"+
     "await assert.rejects(reg.uiViewport({alias:'app'}, {}, view, {authorizedWorkspaces:['app']}, "+
     "{sessionId,check(){},resize(){attempts++;}}), {code:'NATIVE_UI_VIEWPORT_UNAVAILABLE',retryable:false});"+
+    "await assert.rejects(reg.uiSnapshot({alias:'app'}, {}, {action:'snapshot',sessionId}, {authorizedWorkspaces:['app']}, "+
+    "{sessionId,check(){attempts++},capture(){attempts++}}), {code:'NATIVE_UI_SNAPSHOT_UNAVAILABLE',retryable:false});"+
     "assert.equal(attempts,0);"+
     "await assert.rejects(reg.uiStop({alias:'app'}, {}, {action:'stop'}, {},{}), "+
     "{code:'NATIVE_UI_STOP_UNAVAILABLE',retryable:false});");

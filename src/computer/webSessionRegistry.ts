@@ -1,6 +1,6 @@
 import * as crypto from 'node:crypto';
 import { throwIfAborted, withAbort } from '../abortablePromise.ts';
-import { uiStop, uiViewport } from './uiStopOwner.js';
+import { uiSnapshot, uiStop, uiViewport } from './uiStopOwner.js';
 import { taskError } from '../toolActivity.js';
 import { confirmInstalledUiStartLaunch, recordInstalledUiStartPhase } from '../transportTiming.ts';
 import {
@@ -217,6 +217,29 @@ async function viewportUiSession(
   });
 }
 
+async function snapshotUiSession(
+  workspace: AutomationWorkspace,
+  config: unknown,
+  args: UiArgs,
+  context: UiContext
+): Promise<Record<string, unknown>> {
+  return withUiSession(workspace, args, context, record => {
+    const check = () => {
+      throwIfAborted(context.signal, uiCancellationError);
+      if (requireUiSession(workspace, args, context) !== record) {
+        throw taskError('UI_SESSION_NOT_FOUND', 'UI test session is no longer available.');
+      }
+    };
+    return uiSnapshot(workspace, config, args, context, Object.freeze({
+      sessionId: record.sessionId, check,
+      capture(timeoutMs: number, maxUnits: number) {
+        check();
+        return record.browser.captureSnapshot(timeoutMs, maxUnits);
+      }
+    }));
+  });
+}
+
 async function stopUiSession(
   workspace: AutomationWorkspace,
   args: UiArgs = {},
@@ -314,6 +337,7 @@ function errorMessage(error: unknown): string {
 export {
   pageResult,
   startUiSession,
+  snapshotUiSession,
   stopAllUiSessions,
   stopUiSession,
   stopUiSessionsForTask,

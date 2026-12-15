@@ -28,6 +28,19 @@ struct Scope {
 
 const RESIZE_DENIED: &str = "NATIVE_UI_VIEWPORT_UNAVAILABLE";
 const INVALID: &str = "INVALID_TOOL_ARGUMENTS";
+const SNAPSHOT_DENIED: &str = "NATIVE_UI_SNAPSHOT_UNAVAILABLE";
+const MAX_SNAPSHOT_UNITS: u32 = 64 * 1024;
+
+fn snapshot_timeout(args: &mut Map<String, Value>) -> Result<u64, &'static str> {
+    match args.remove("timeoutMs").ok_or(INVALID)? {
+        Value::Null => Ok(10_000),
+        value => value
+            .as_f64()
+            .filter(|number| number.is_finite())
+            .map(|number| number.floor().clamp(100.0, 30_000.0) as u64)
+            .ok_or(INVALID),
+    }
+}
 
 // Public viewport dimensions are bounded numbers, not just integers.
 // Keep the established positive fractional floor; do not forward raw args.
@@ -54,8 +67,13 @@ impl LiveReadProfile {
         } else {
             None
         };
+        let snapshot = if args.get("action").and_then(Value::as_str) == Some("snapshot") {
+            Some(snapshot_timeout(&mut args)?)
+        } else {
+            None
+        };
         let scope: Scope = serde_json::from_value(Value::Object(args)).map_err(|_| INVALID)?;
-        if !matches!(scope.action.as_str(), "stop" | "viewport")
+        if !matches!(scope.action.as_str(), "stop" | "viewport" | "snapshot")
             || scope.work.as_deref().is_some_and(|id| trim(id).is_empty())
             || scope.work.is_some() != scope.clear_revision.is_some()
         {
@@ -80,16 +98,20 @@ impl LiveReadProfile {
                         .get(&scope.workspace)
                         .is_some_and(Value::is_object)
                     {
-                        return Err(if resize.is_some() {
+                        return Err(if snapshot.is_some() {
+                            SNAPSHOT_DENIED
+                        } else if resize.is_some() {
                             RESIZE_DENIED
                         } else {
                             DENIED
                         });
                     }
                     channel.started()?;
-                    match resize {
-                        Some(size) => channel.ui_viewport(&scope.workspace, size),
-                        None => channel.ui_stop(&scope.workspace),
+                    match (resize, snapshot) {
+                        (Some(size), None) => channel.ui_viewport(&scope.workspace, size),
+                        (None, Some(timeout)) => channel.ui_snapshot(&scope.workspace, timeout),
+                        (None, None) => channel.ui_stop(&scope.workspace),
+                        (Some(_), Some(_)) => Err(INVALID),
                     }
                 })
             }),
@@ -197,6 +219,49 @@ pub(super) fn resize(
     )
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SnapshotHost {
+    version: u8,
+    request_id: String,
+    ui_snapshot: SnapshotAck,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SnapshotAck {
+    ordinal: u8,
+    units: u32,
+}
+
+pub(super) fn snapshot(
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+    id: &str,
+    alias: &str,
+    timeout: u64,
+) -> ActionResult {
+    let max_units = MAX_SNAPSHOT_UNITS + 1;
+    let frame = json!({"version":VERSION,"requestId":id,
+        "uiSnapshotRequest":{"ordinal":0,"timeoutMs":timeout,"maxUnits":max_units}});
+    let reply: SnapshotHost = round_trip(input, output, &frame, SNAPSHOT_DENIED)?;
+    let ack = reply.ui_snapshot;
+    if reply.version != VERSION
+        || reply.request_id != id
+        || ack.ordinal != 0
+        || ack.units > max_units
+    {
+        return Err(SNAPSHOT_DENIED);
+    }
+    // The opaque host retains at most one code unit beyond the public limit.
+    // Only disclose the exact slice length and suffix, never page data.
+    let truncated = ack.units > MAX_SNAPSHOT_UNITS;
+    Ok(
+        json!({"ok":true,"workspace":alias,"action":"snapshot","units":ack.units.min(MAX_SNAPSHOT_UNITS),
+        "truncated":truncated,"suffix":if truncated { "\n[truncated]" } else { "" }}),
+    )
+}
+
 pub(super) fn run(
     input: &mut impl BufRead,
     output: &mut impl Write,
@@ -222,6 +287,59 @@ pub(super) fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ui_snapshot_uses_bounded_utf16_units_and_exact_observation() {
+        for (value, expected) in [
+            (Value::Null, 10_000),
+            (json!(-1.5), 100),
+            (json!(421.98), 421),
+            (json!(900_000), 30_000),
+        ] {
+            let mut args = json!({"timeoutMs":value});
+            assert_eq!(
+                snapshot_timeout(args.as_object_mut().unwrap()),
+                Ok(expected)
+            );
+        }
+        let mut args = json!({"timeoutMs":"invalid"});
+        assert_eq!(
+            snapshot_timeout(args.as_object_mut().unwrap()),
+            Err(INVALID)
+        );
+        for units in [0, 65_535, 65_536, 65_537] {
+            let ack = format!(
+                "{}\n",
+                json!({"version":VERSION,"requestId":"id","uiSnapshot":{"ordinal":0,"units":units}})
+            );
+            let mut out = Vec::new();
+            let expected = units > 65_536;
+            assert_eq!(
+                snapshot(&mut ack.as_bytes(), &mut out, "id", "w", 421),
+                Ok(
+                    json!({"ok":true,"workspace":"w","action":"snapshot","units":units.min(65_536),
+                    "truncated":expected,"suffix":if expected { "\n[truncated]" } else { "" }})
+                )
+            );
+            assert_eq!(
+                serde_json::from_slice::<Value>(&out).unwrap(),
+                json!({"version":VERSION,
+                "requestId":"id","uiSnapshotRequest":{"ordinal":0,"timeoutMs":421,"maxUnits":65_537}})
+            );
+            for bad in [
+                ack.replace(r#""id""#, r#""foreign""#),
+                ack.replace(r#""ordinal":0"#, r#""ordinal":0,"title":"private""#),
+                ack.replace(r#""ordinal":0"#, r#""ordinal":1"#),
+                ack.replace(&format!(r#""units":{units}"#), r#""units":65538"#),
+                ack.trim_end().to_string(),
+            ] {
+                assert_eq!(
+                    snapshot(&mut bad.as_bytes(), &mut Vec::new(), "id", "w", 421),
+                    Err(SNAPSHOT_DENIED)
+                );
+            }
+        }
+    }
 
     #[test]
     fn exact_bounded_viewport_receipt_does_not_carry_session_or_url() {
