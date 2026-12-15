@@ -1,6 +1,6 @@
 import * as crypto from 'node:crypto';
 import { throwIfAborted, withAbort } from '../abortablePromise.ts';
-import { uiReload, uiScreenshot, uiSnapshot, uiStop, uiViewport } from './uiStopOwner.js';
+import { uiNavigate, uiReload, uiScreenshot, uiSnapshot, uiStop, uiViewport } from './uiStopOwner.js';
 import { taskError } from '../toolActivity.js';
 import { confirmInstalledUiStartLaunch, recordInstalledUiStartPhase } from '../transportTiming.ts';
 import {
@@ -263,6 +263,32 @@ async function screenshotUiSession(
   });
 }
 
+async function navigateUiSession(
+  workspace: AutomationWorkspace,
+  config: unknown,
+  args: UiArgs,
+  context: UiContext
+): Promise<Record<string, unknown>> {
+  return withUiSession(workspace, args, context, record => {
+    const check = () => {
+      throwIfAborted(context.signal, uiCancellationError);
+      if (requireUiSession(workspace, args, context) !== record) {
+        throw taskError('UI_SESSION_NOT_FOUND', 'UI test session is no longer available.');
+      }
+    };
+    return uiNavigate(workspace, config, args, context, Object.freeze({
+      sessionId: record.sessionId, origin: record.origin, check,
+      navigate(target: string, timeoutMs: number) {
+        check();
+        if (new URL(target).origin !== record.origin) {
+          throw new Error('UI route escaped the configured local origin.');
+        }
+        return record.browser.navigate(target, timeoutMs);
+      }
+    }));
+  });
+}
+
 async function snapshotUiSession(
   workspace: AutomationWorkspace,
   config: unknown,
@@ -381,6 +407,7 @@ function errorMessage(error: unknown): string {
 }
 
 export {
+  navigateUiSession,
   pageResult,
   reloadUiSession,
   startUiSession,

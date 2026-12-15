@@ -177,17 +177,29 @@ export async function installedUiStop({workspace:alias,work_id,transport,peer,in
   const screenshot = sessionId => ({...scope,action:'screenshot',sessionId,...(fullPage ? {fullPage:true} : {})});
   const snapshot = sessionId => ({...scope,action:'snapshot',sessionId,timeoutMs:2500});
   const reload = sessionId => ({...scope,action:'reload',sessionId,timeoutMs:2500});
+  const navigate = sessionId => ({...scope,action:'navigate',sessionId,route:'/?navigate=begin'});
   const viewport = sessionId => ({...scope,action:'viewport',sessionId,width:901.875,height:733.25});
   assert(fs.realpathSync('/usr/bin/google-chrome') === '/opt/google/chrome/google-chrome'
     && fs.statSync('/opt/google/chrome/chrome').isFile(),
   'The existing runner Google Chrome installation is required; do not install another browser');
   let visits = 0;
+  const navigationVisits = [];
   const page = createServer((req,res) => {
-    if (req.socket.remoteAddress !== '127.0.0.1' || req.method !== 'GET' || req.url !== '/'
-      || req.headers.host !== '127.0.0.1:' + page.address().port) return res.writeHead(404).end();
+    if (req.socket.remoteAddress !== '127.0.0.1' || req.method !== 'GET'
+      || req.headers.host !== '127.0.0.1:' + page.address().port
+      || !['/','/?navigate=begin','/?navigate=end'].includes(req.url)) return res.writeHead(404).end();
+    const headers = {'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'none'; base-uri 'none'",
+      'Cache-Control':'no-store',Connection:'close'};
+    if (req.url === '/?navigate=begin') {
+      navigationVisits.push('redirect');
+      return res.writeHead(302,{...headers,Location:'/?navigate=end'}).end();
+    }
+    if (req.url === '/?navigate=end') {
+      navigationVisits.push('document');
+      return res.writeHead(200,headers).end('<!doctype html><title>Owned navigation fixture</title><main>Private fixture</main>');
+    }
     visits++;
-    res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'none'; base-uri 'none'",
-      'Cache-Control':'no-store',Connection:'close'}).end('<!doctype html><title>Owned UI fixture</title><main><h1>Owned accessibility Ω</h1><svg aria-hidden="true" width="1" height="860"></svg></main>');
+    res.writeHead(200,headers).end('<!doctype html><title>Owned UI fixture</title><main><h1>Owned accessibility Ω</h1><svg aria-hidden="true" width="1" height="860"></svg></main>');
   });
   let retained = false, port, closing;
   const closePage = () => closing ??= new Promise(resolve => {
@@ -223,8 +235,9 @@ export async function installedUiStop({workspace:alias,work_id,transport,peer,in
     assert.deepEqual([response?.isError,value?.ok,value?.errorCode],[true,false,code]);
     for (const key of ['sessionId','status','ordinal','closeFailed','browserEngine','url','viewport','width','height','title','snapshot','truncated','units','suffix','statusCode'])
       assert(!Object.hasOwn(value,key));
-    if (args.action === 'screenshot') {
+    if (args.action === 'screenshot' || args.action === 'navigate') {
       assert(!Object.hasOwn(value,'image') && response.content?.every(part => part.type === 'text'));
+      if (args.action === 'navigate') assert(!['route','routeFacts','timeoutMs'].some(key => Object.hasOwn(value,key)));
     }
     assert.deepEqual(baseline(),before);
     chrome?.present();
@@ -313,6 +326,24 @@ export async function installedUiStop({workspace:alias,work_id,transport,peer,in
     assert.deepEqual(peer.launches.slice(shotLaunch),['canonical']);
     assert.equal(peer.otherLaunches?.length,shotOther);
     first.chrome.present();
+    await denied({...navigate(first.id),workspace:'process-other',work_id:undefined},
+      'UI_SESSION_WORKSPACE_MISMATCH',first.chrome);
+    assert.equal(navigationVisits.length,0,'Wrong-workspace navigation reached the page');
+    const [navigateLaunch,navigateOther,navigateFrames] = baseline();
+    const navigated = await request(navigate(first.id));
+    assert.equal(navigated?.isError,false,navigated?.structuredContent?.errorCode);
+    const navigatedPage = navigated.structuredContent;
+    assert.deepEqual([navigatedPage.ok,navigatedPage.action,navigatedPage.workspace,navigatedPage.sessionId,
+      navigatedPage.url,navigatedPage.title,navigatedPage.statusCode,visits,navigationVisits],
+    [true,'navigate',alias,first.id,data.url + '?[redacted]','Owned navigation fixture',200,2,['redirect','document']]);
+    for (const key of ['ordinal','route','routeFacts','timeoutMs','profile','browserEngine','image'])
+      assert(!Object.hasOwn(navigatedPage,key));
+    const navigateDispatches = await waitForInstalledStage2Dispatch(stage2Frames,navigateFrames,{
+      transport,label:'public UI Navigate',routedBinding:'relai_ui:navigate',correlations
+    });
+    assert.deepEqual(peer.launches.slice(navigateLaunch),['canonical']);
+    assert.equal(peer.otherLaunches?.length,navigateOther);
+    first.chrome.present();
     const [launch,other,frames] = baseline();
     const response = await request(stop(first.id));
     assert.equal(response?.isError,false,response?.structuredContent?.errorCode);
@@ -333,6 +364,7 @@ export async function installedUiStop({workspace:alias,work_id,transport,peer,in
     retained = true;
     return {dispatches,workAfterRestart:Boolean(work_id),wrongWorkspaceDenied:true,closedAndReaped:true,
       closePage,uiScreenshot:{dispatches:shotDispatches,workAfterRestart:Boolean(work_id),wrongWorkspaceDenied:true,fullPage,confirmedPng:true},
+      uiNavigate:{dispatches:navigateDispatches,workAfterRestart:Boolean(work_id),wrongWorkspaceDenied:true,confirmedRedirect:true,redactedQuery:true},
       uiReload:{dispatches:reloadDispatches,workAfterRestart:Boolean(work_id),wrongWorkspaceDenied:true,samePageRefreshed:true},
       uiSnapshot:{dispatches:snapshotDispatches,workAfterRestart:Boolean(work_id),wrongWorkspaceDenied:true,retainedAccessibility:true},
       uiViewport:{dispatches:resizeDispatches,workAfterRestart:Boolean(work_id),wrongWorkspaceDenied:true,confirmedDimensions:true},
@@ -345,6 +377,9 @@ export async function installedUiStop({workspace:alias,work_id,transport,peer,in
           assert.equal(visits,prior,'Withheld reload reached the original live page');
           await denied(screenshot(second.id),'NATIVE_ACTION_UNAVAILABLE',second.chrome);
           assert.equal(visits,prior,'Withheld screenshot must not change the page');
+          await denied(navigate(second.id),'NATIVE_ACTION_UNAVAILABLE',second.chrome);
+          assert.deepEqual(navigationVisits,['redirect','document'],'Withheld navigation reached the same live listener');
+          assert.equal(visits,prior,'Withheld navigation unexpectedly loaded the root page');
           await denied(stop(second.id),'NATIVE_ACTION_UNAVAILABLE',second.chrome);
         } finally { await closePage(); }
       },

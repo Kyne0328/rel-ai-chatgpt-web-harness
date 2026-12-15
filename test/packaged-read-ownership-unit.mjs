@@ -2656,7 +2656,7 @@ try {
   const installedUiStopOwnership = stagePackagedUiStopOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
   const withUiStop = {...withBrowser,installedUiStopOwnership};
   const registeredUiStop = fs.readFileSync(path.join(stage,uiStopFile));
-  assert.equal(registeredUiStop.toString(),"export { uiReload, uiScreenshot, uiSnapshot, uiStop, uiViewport } from '../mcp/installedUiStop.js';\n");
+  assert.equal(registeredUiStop.toString(),"export { uiNavigate, uiReload, uiScreenshot, uiSnapshot, uiStop, uiViewport } from '../mcp/installedUiStop.js';\n");
   archivedFiles.push(uiStopFile);
   verifyPackedReadSidecar(archive('ui-stop'),withUiStop);
   fs.writeFileSync(path.join(stage,uiStopFile),oldUiStop);
@@ -2669,7 +2669,8 @@ try {
     "assert.equal(reg.uiViewport,owner.uiViewport);assert.equal(reg.uiSnapshot,owner.uiSnapshot);"+
     "assert.equal(reg.uiReload,owner.uiReload);"+
     "assert.equal(reg.uiScreenshot,owner.uiScreenshot);"+
-    "assert.deepEqual(Object.keys(reg),['uiReload','uiScreenshot','uiSnapshot','uiStop','uiViewport']);"+
+    "assert.equal(reg.uiNavigate,owner.uiNavigate);"+
+    "assert.deepEqual(Object.keys(reg),['uiNavigate','uiReload','uiScreenshot','uiSnapshot','uiStop','uiViewport']);"+
     "let attempts = 0; const sessionId = 'ui_' + 'a'.repeat(32);"+
     "const view = {action:'viewport',sessionId,width:901.875,height:733.25};"+
     "await assert.rejects(reg.uiViewport({alias:'app'}, {}, view, {authorizedWorkspaces:['app']}, "+
@@ -2680,6 +2681,8 @@ try {
     "{sessionId,check(){attempts++},reload(){attempts++}}), {code:'NATIVE_UI_RELOAD_UNAVAILABLE',retryable:false});"+
     "await assert.rejects(reg.uiScreenshot({alias:'app'}, {}, {action:'screenshot',sessionId}, {authorizedWorkspaces:['app']}, "+
     "{sessionId,check(){attempts++},captureImage(){attempts++}}), {code:'NATIVE_UI_SCREENSHOT_UNAVAILABLE',retryable:false});"+
+    "await assert.rejects(reg.uiNavigate({alias:'app'}, {}, {action:'navigate',sessionId,route:'/'}, {authorizedWorkspaces:['app']}, "+
+    "{sessionId,origin:'http://127.0.0.1:123',check(){attempts++},navigate(){attempts++}}), {code:'NATIVE_UI_NAVIGATE_UNAVAILABLE',retryable:false});"+
     "assert.equal(attempts,0);"+
     "await assert.rejects(reg.uiStop({alias:'app'}, {}, {action:'stop'}, {},{}), "+
     "{code:'NATIVE_UI_STOP_UNAVAILABLE',retryable:false});");

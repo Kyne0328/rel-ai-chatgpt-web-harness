@@ -1,5 +1,5 @@
 // Stock roles only. The Linux production packages replace this module in full.
-import { MAX_SNAPSHOT_CHARS, boundText, normalizeViewport, timeoutFor } from './webPolicy.ts';
+import { MAX_SNAPSHOT_CHARS, boundText, normalizeViewport, resolveUiRoute, timeoutFor } from './webPolicy.ts';
 
 export async function uiViewport(workspace, _config, args, _context, lease) {
   if (args.width == null || args.height == null) throw new Error('viewport requires width and height.');
@@ -32,4 +32,9 @@ export async function uiReload(workspace, _config, args, _context, lease) {
 export async function uiScreenshot(workspace, _config, args, _context, lease) {
   const result = await lease.captureImage(args.fullPage === true);
   return {ok:true,workspace:workspace.alias,action:'screenshot',sessionId:lease.sessionId,...result};
+}
+
+export async function uiNavigate(workspace, _config, args, _context, lease) {
+  const result = await lease.navigate(resolveUiRoute(lease.origin, args.route), timeoutFor(args.timeoutMs));
+  return {ok:true,workspace:workspace.alias,action:'navigate',sessionId:lease.sessionId,...result};
 }

@@ -7,6 +7,7 @@ import {
   timeoutFor
 } from './computer/webPolicy.ts';
 import {
+  navigateUiSession,
   pageResult,
   reloadUiSession,
   screenshotUiSession,
@@ -34,11 +35,7 @@ async function runUiAction(
     case 'start':
       return startUiSession(workspace, args, context);
     case 'navigate':
-      return Promise.resolve(withUiSession(workspace, args, context, async record => pageResult(
-        record,
-        'navigate',
-        await record.browser.navigate(resolveUiRoute(record.origin, args.route), timeoutFor(args.timeoutMs))
-      )));
+      return navigateUiSession(workspace, _config, args, context);
     case 'snapshot':
       return snapshotUiSession(workspace, _config, args, context);
     case 'interact':

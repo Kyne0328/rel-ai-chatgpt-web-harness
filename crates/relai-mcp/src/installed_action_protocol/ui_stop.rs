@@ -32,6 +32,7 @@ const SNAPSHOT_DENIED: &str = "NATIVE_UI_SNAPSHOT_UNAVAILABLE";
 const SCREENSHOT_DENIED: &str = "NATIVE_UI_SCREENSHOT_UNAVAILABLE";
 const MAX_SCREENSHOT_BYTES: u32 = 4 * 1024 * 1024;
 const RELOAD_DENIED: &str = "NATIVE_UI_RELOAD_UNAVAILABLE";
+const NAVIGATE_DENIED: &str = "NATIVE_UI_NAVIGATE_UNAVAILABLE";
 const MAX_SNAPSHOT_UNITS: u32 = 64 * 1024;
 
 fn ui_timeout(args: &mut Map<String, Value>) -> Result<u64, &'static str> {
@@ -72,7 +73,7 @@ impl LiveReadProfile {
         };
         let timed = if matches!(
             args.get("action").and_then(Value::as_str),
-            Some("snapshot" | "reload")
+            Some("snapshot" | "reload" | "navigate")
         ) {
             Some(ui_timeout(&mut args)?)
         } else {
@@ -87,10 +88,18 @@ impl LiveReadProfile {
         } else {
             None
         };
+        let route = if args.get("action").and_then(Value::as_str) == Some("navigate") {
+            Some(
+                serde_json::from_value::<RouteFacts>(args.remove("routeFacts").ok_or(INVALID)?)
+                    .map_err(|_| INVALID)?,
+            )
+        } else {
+            None
+        };
         let scope: Scope = serde_json::from_value(Value::Object(args)).map_err(|_| INVALID)?;
         if !matches!(
             scope.action.as_str(),
-            "stop" | "viewport" | "snapshot" | "reload" | "screenshot"
+            "stop" | "viewport" | "snapshot" | "reload" | "screenshot" | "navigate"
         ) || scope.work.as_deref().is_some_and(|id| trim(id).is_empty())
             || scope.work.is_some() != scope.clear_revision.is_some()
         {
@@ -119,9 +128,13 @@ impl LiveReadProfile {
                             "snapshot" => SNAPSHOT_DENIED,
                             "screenshot" => SCREENSHOT_DENIED,
                             "reload" => RELOAD_DENIED,
+                            "navigate" => NAVIGATE_DENIED,
                             "viewport" => RESIZE_DENIED,
                             _ => DENIED,
                         });
+                    }
+                    if let Some(route) = route {
+                        route.admit()?;
                     }
                     channel.started()?;
                     if let Some(full_page) = full_page {
@@ -136,6 +149,9 @@ impl LiveReadProfile {
                         }
                         ("reload", None, Some(timeout)) => {
                             channel.ui_reload(&scope.workspace, timeout)
+                        }
+                        ("navigate", None, Some(timeout)) => {
+                            channel.ui_navigate(&scope.workspace, timeout)
                         }
                         ("stop", None, None) => channel.ui_stop(&scope.workspace),
                         _ => Err(INVALID),
@@ -294,12 +310,12 @@ pub(super) fn snapshot(
 struct ReloadHost {
     version: u8,
     request_id: String,
-    ui_reload: ReloadAck,
+    ui_reload: NavigationAck,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ReloadAck {
+struct NavigationAck {
     ordinal: u8,
     // Value is required (unlike Option); Playwright can reply with null.
     status_code: Value,
@@ -381,6 +397,86 @@ pub(super) fn screenshot(
         "image":{"mimeType":"image/png","bytes":ack.bytes,"width":ack.width,"height":ack.height,"fullPage":full_page}}))
 }
 
+// The host performs the original WHATWG parse against the held origin.
+// These fixed lexical facts are inputs, not a delegated authorization.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RouteFacts {
+    leading_slash: bool,
+    protocol_relative: bool,
+    backslash: bool,
+    resolution: RouteResolution,
+}
+
+#[derive(Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+enum RouteResolution {
+    NotParsed,
+    Invalid,
+    OtherOrigin,
+    SameOrigin,
+}
+
+impl RouteFacts {
+    fn admit(self) -> Result<(), &'static str> {
+        let lexical = self.leading_slash && !self.protocol_relative && !self.backslash;
+        if (self.protocol_relative && !self.leading_slash)
+            || lexical == (self.resolution == RouteResolution::NotParsed)
+        {
+            return Err(INVALID);
+        }
+        // Keep the order of the stock normalizeUiRoute errors.
+        if !self.leading_slash {
+            return Err("UI_NAVIGATE_ROUTE_LOCAL_PATH");
+        }
+        if self.protocol_relative {
+            return Err("UI_NAVIGATE_ROUTE_PROTOCOL_RELATIVE");
+        }
+        if self.backslash {
+            return Err("UI_NAVIGATE_ROUTE_BACKSLASH");
+        }
+        match self.resolution {
+            RouteResolution::Invalid => Err("UI_NAVIGATE_ROUTE_INVALID_URL"),
+            RouteResolution::OtherOrigin => Err("UI_NAVIGATE_ROUTE_ORIGIN"),
+            RouteResolution::SameOrigin => Ok(()),
+            RouteResolution::NotParsed => Err(INVALID),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct NavigateHost {
+    version: u8,
+    request_id: String,
+    ui_navigate: NavigationAck,
+}
+
+pub(super) fn navigate(
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+    id: &str,
+    alias: &str,
+    timeout: u64,
+) -> ActionResult {
+    let frame = json!({"version":VERSION,"requestId":id,
+        "uiNavigateRequest":{"ordinal":0,"timeoutMs":timeout}});
+    let reply: NavigateHost = round_trip(input, output, &frame, NAVIGATE_DENIED)?;
+    let ack = reply.ui_navigate;
+    if reply.version != VERSION
+        || reply.request_id != id
+        || ack.ordinal != 0
+        || !(ack.status_code.is_null()
+            || ack
+                .status_code
+                .as_u64()
+                .is_some_and(|code| u16::try_from(code).is_ok()))
+    {
+        return Err(NAVIGATE_DENIED);
+    }
+    Ok(json!({"ok":true,"workspace":alias,"action":"navigate","statusCode":ack.status_code}))
+}
+
 pub(super) fn run(
     input: &mut impl BufRead,
     output: &mut impl Write,
@@ -441,6 +537,102 @@ mod tests {
                 assert_eq!(
                     reload(&mut bad.as_bytes(), &mut Vec::new(), "id", "w", 421),
                     Err(RELOAD_DENIED)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ui_navigate_admission_uses_exact_facts_and_timeout() {
+        for (leading, relative, backslash, resolution, expected) in [
+            (
+                false,
+                false,
+                true,
+                "notParsed",
+                Err("UI_NAVIGATE_ROUTE_LOCAL_PATH"),
+            ),
+            (
+                true,
+                true,
+                true,
+                "notParsed",
+                Err("UI_NAVIGATE_ROUTE_PROTOCOL_RELATIVE"),
+            ),
+            (
+                true,
+                false,
+                true,
+                "notParsed",
+                Err("UI_NAVIGATE_ROUTE_BACKSLASH"),
+            ),
+            (
+                true,
+                false,
+                false,
+                "invalid",
+                Err("UI_NAVIGATE_ROUTE_INVALID_URL"),
+            ),
+            (
+                true,
+                false,
+                false,
+                "otherOrigin",
+                Err("UI_NAVIGATE_ROUTE_ORIGIN"),
+            ),
+            (true, false, false, "sameOrigin", Ok(())),
+            (true, false, false, "notParsed", Err(INVALID)),
+            (false, false, false, "sameOrigin", Err(INVALID)),
+        ] {
+            let facts: RouteFacts = serde_json::from_value(json!({
+                "leadingSlash":leading,"protocolRelative":relative,"backslash":backslash,"resolution":resolution
+            })).unwrap();
+            assert_eq!(facts.admit(), expected);
+        }
+        assert!(serde_json::from_value::<RouteFacts>(json!({
+            "leadingSlash":true,"protocolRelative":false,"backslash":false,"resolution":"sameOrigin","url":"/private"
+        })).is_err());
+        for (value, expected) in [
+            (Value::Null, 10_000),
+            (json!(0), 100),
+            (json!(421.75), 421),
+            (json!(30001), 30_000),
+        ] {
+            let mut args = json!({"timeoutMs":value});
+            assert_eq!(ui_timeout(args.as_object_mut().unwrap()), Ok(expected));
+        }
+    }
+
+    #[test]
+    fn ui_navigate_has_a_nullable_scalar_receipt_and_no_second_effect() {
+        for status in [json!(200), json!(302), Value::Null] {
+            let ack = json!({"version":VERSION,"requestId":"id","uiNavigate":{"ordinal":0,"statusCode":status}});
+            let mut out = Vec::new();
+            assert_eq!(
+                navigate(&mut format!("{ack}\n").as_bytes(), &mut out, "id", "w", 421),
+                Ok(json!({"ok":true,"workspace":"w","action":"navigate","statusCode":status}))
+            );
+            assert_eq!(
+                serde_json::from_slice::<Value>(&out).unwrap(),
+                json!({"version":VERSION,"requestId":"id","uiNavigateRequest":{"ordinal":0,"timeoutMs":421}})
+            );
+            for (key, value) in [
+                ("ordinal", json!(1)),
+                ("statusCode", json!(-1)),
+                ("statusCode", json!(65536)),
+                ("url", json!("private")),
+            ] {
+                let mut wrong = ack.clone();
+                wrong["uiNavigate"][key] = value;
+                assert_eq!(
+                    navigate(
+                        &mut format!("{wrong}\n").as_bytes(),
+                        &mut Vec::new(),
+                        "id",
+                        "w",
+                        421
+                    ),
+                    Err(NAVIGATE_DENIED)
                 );
             }
         }

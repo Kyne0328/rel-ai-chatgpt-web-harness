@@ -3,12 +3,33 @@
 import { installedActionTransport } from './installedActionProtocol.ts';
 import { MAX_SCREENSHOT_BYTES, MAX_SNAPSHOT_CHARS, timeoutFor } from '../computer/webPolicy.ts';
 
+// Parse the exact existing JS input without observing the browser. Only
+// fixed lexical facts reach Rust; the WHATWG URL belongs to this host.
+function navigationFacts(origin,value) {
+  const route = String(value ?? '').trim();
+  const leadingSlash = route.startsWith('/');
+  const protocolRelative = route.startsWith('//');
+  const backslash = route.includes('\\');
+  let resolution = 'notParsed', target, parseFailure;
+  if (leadingSlash && !protocolRelative && !backslash) {
+    try {
+      const url = new URL(route,origin + '/');
+      resolution = url.origin === origin ? 'sameOrigin' : 'otherOrigin';
+      if (resolution === 'sameOrigin') target = url.href;
+    } catch (error) {
+      resolution = 'invalid';
+      parseFailure = error;
+    }
+  }
+  return Object.freeze({facts:Object.freeze({leadingSlash,protocolRelative,backslash,resolution}),target,parseFailure});
+}
+
 async function admittedUi(action,workspace,config,args,context,lease) {
   const registration = await import('../computer/uiStopOwner.js');
   const principal = context.principal, role = installedActionTransport(principal);
   const alias = workspace.alias, work = String(context.taskId || '').trim() || null;
   const session = lease?.sessionId;
-  const screenshot = action === 'screenshot';
+  const navigate = action === 'navigate', screenshot = action === 'screenshot';
   const viewport = action === 'viewport', snapshot = action === 'snapshot', reload = action === 'reload';
   const readTimeout = () => {
     const value = Number(args.timeoutMs);
@@ -16,12 +37,14 @@ async function admittedUi(action,workspace,config,args,context,lease) {
   };
   function guard(ok) {
     if (!ok) throw Object.assign(new Error('UI ' + action + ' unavailable.'),
-      {code:screenshot ? 'NATIVE_UI_SCREENSHOT_UNAVAILABLE' : reload ? 'NATIVE_UI_RELOAD_UNAVAILABLE' : snapshot ? 'NATIVE_UI_SNAPSHOT_UNAVAILABLE' : viewport ? 'NATIVE_UI_VIEWPORT_UNAVAILABLE' : 'NATIVE_UI_STOP_UNAVAILABLE',retryable:false});
+      {code:navigate ? 'NATIVE_UI_NAVIGATE_UNAVAILABLE' : screenshot ? 'NATIVE_UI_SCREENSHOT_UNAVAILABLE' : reload ? 'NATIVE_UI_RELOAD_UNAVAILABLE' : snapshot ? 'NATIVE_UI_SNAPSHOT_UNAVAILABLE' : viewport ? 'NATIVE_UI_VIEWPORT_UNAVAILABLE' : 'NATIVE_UI_STOP_UNAVAILABLE',retryable:false});
   }
   guard(role && !context.isolatedExecution
     && context.authorizedWorkspaces?.includes(alias) && (!args.work_id || String(args.work_id).trim() === work)
     && args.action === action && typeof session === 'string' && session === String(args.sessionId || '').trim()
     && (viewport ? registration.uiViewport === uiViewport && typeof lease.check === 'function' && typeof lease.resize === 'function'
+      : navigate ? registration.uiNavigate === uiNavigate && typeof lease.check === 'function'
+        && typeof lease.origin === 'string' && typeof lease.navigate === 'function'
       : screenshot ? registration.uiScreenshot === uiScreenshot && typeof lease.check === 'function' && typeof lease.captureImage === 'function'
       : snapshot ? registration.uiSnapshot === uiSnapshot && typeof lease.check === 'function' && typeof lease.capture === 'function'
       : reload ? registration.uiReload === uiReload && typeof lease.check === 'function' && typeof lease.reload === 'function'
@@ -30,8 +53,11 @@ async function admittedUi(action,workspace,config,args,context,lease) {
   const epoch = () => work ? Number(observeTaskHistoryClearRevision(config)) : null;
   const clearRevision = epoch();
   guard(!work || (Number.isSafeInteger(clearRevision) && clearRevision >= 0));
+  const routeInput = navigate ? args.route : undefined;
+  if (navigate) lease.check();
+  const navigation = navigate ? navigationFacts(lease.origin,routeInput) : undefined;
   const request = Object.freeze({action,workspace:alias,work_id:work,clearRevision,
-    ...(screenshot ? {fullPage:args.fullPage === true} : viewport ? {width:args.width,height:args.height} : snapshot || reload ? {timeoutMs:readTimeout()} : {})});
+    ...(navigate ? {timeoutMs:readTimeout(),routeFacts:navigation.facts} : screenshot ? {fullPage:args.fullPage === true} : viewport ? {width:args.width,height:args.height} : snapshot || reload ? {timeoutMs:readTimeout()} : {})});
   function verify() {
     context.signal?.throwIfAborted();
     guard(workspace.alias === alias && context.authorizedWorkspaces?.includes(alias)
@@ -46,13 +72,13 @@ async function admittedUi(action,workspace,config,args,context,lease) {
       guard(request.width === args.width && request.height === args.height);
       lease.check();
     }
-    if (snapshot || reload) {
-      guard(request.timeoutMs === readTimeout());
+    if (snapshot || reload || navigate) {
+      guard(request.timeoutMs === readTimeout() && (!navigate || args.route === routeInput));
       lease.check();
     }
   }
   verify();
-  return {request,verify,guard,alias,session};
+  return {request,verify,guard,alias,session,navigation};
 }
 
 // A single bounded Playwright primitive. Rust selects the dimensions and
@@ -309,5 +335,63 @@ export async function uiScreenshot(workspace,config,args,context,lease) {
     await host.drain();
     if (failure) throw failure;
     throw error;
+  }
+}
+
+// A single owned Page navigation. This host only supplies lexical facts,
+// keeps the target and sanitized display data, and enforces its own lease.
+export async function uiNavigate(workspace,config,args,context,lease) {
+  const {request,verify,guard,alias,session,navigation} = await admittedUi('navigate',workspace,config,args,context,lease);
+  const {invokeInstalledUi} = await import('./installedRustActions.ts');
+  let pending, observed, failure, atRisk = false;
+  const host = {
+    async exchange(message,signal) {
+      const {timeoutMs} = message;
+      guard(!pending && Object.keys(message).length === 2 && message.ordinal === 0
+        && timeoutMs === timeoutFor(args.timeoutMs) && typeof navigation.target === 'string');
+      pending = Promise.resolve().then(async () => {
+        signal.throwIfAborted();
+        verify();
+        atRisk = true;
+        try { observed = await lease.navigate(navigation.target,timeoutMs); }
+        catch (error) { failure = error; throw error; }
+      });
+      await pending;
+      signal.throwIfAborted();
+      verify();
+      guard(typeof observed?.url === 'string' && typeof observed.title === 'string'
+        && (observed.statusCode === null || (Number.isInteger(observed.statusCode)
+          && observed.statusCode >= 0 && observed.statusCode <= 65535)));
+      return {ordinal:0,statusCode:observed.statusCode};
+    },
+    async drain() { await pending?.catch(() => {}); },
+    async finish(body) {
+      verify();
+      guard(atRisk && observed && Object.keys(body).length === 4 && body.ok === true
+        && body.action === 'navigate' && body.workspace === alias && body.statusCode === observed.statusCode);
+      return {...body,sessionId:session,url:observed.url,title:observed.title};
+    }
+  };
+  try { return await invokeInstalledUi(config,request,context,host); }
+  catch (error) {
+    await host.drain();
+    if (failure) throw failure;
+    if (!atRisk) {
+      // Restore stock argument errors from the fixed Rust decision codes,
+      // not from any raw route or child message.
+      switch (error?.code) {
+        case 'UI_NAVIGATE_ROUTE_LOCAL_PATH': verify(); throw new Error("UI route must be a local path beginning with '/'.", {cause:error});
+        case 'UI_NAVIGATE_ROUTE_PROTOCOL_RELATIVE': verify(); throw new Error('Protocol-relative UI routes are not accepted.', {cause:error});
+        case 'UI_NAVIGATE_ROUTE_BACKSLASH': verify(); throw new Error('Backslashes are not accepted in UI routes.', {cause:error});
+        case 'UI_NAVIGATE_ROUTE_ORIGIN': verify(); throw new Error('UI route escaped the configured local origin.', {cause:error});
+        case 'UI_NAVIGATE_ROUTE_INVALID_URL':
+          verify();
+          guard(navigation.parseFailure instanceof TypeError);
+          throw navigation.parseFailure;
+        default: throw error;
+      }
+    }
+    throw Object.assign(new Error('Unable to confirm UI navigation.'),
+      {code:'UI_NAVIGATE_OUTCOME_UNKNOWN',retryable:false});
   }
 }

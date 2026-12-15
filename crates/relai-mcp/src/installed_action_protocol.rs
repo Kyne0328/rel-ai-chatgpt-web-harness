@@ -169,6 +169,10 @@ pub trait EffectChannel {
         Err("PROCESS_LIST_UNAVAILABLE")
     }
     #[cfg(target_os = "linux")]
+    fn ui_navigate(&mut self, _alias: &str, _timeout_ms: u64) -> ActionResult {
+        Err("NATIVE_UI_NAVIGATE_UNAVAILABLE")
+    }
+    #[cfg(target_os = "linux")]
     fn ui_reload(&mut self, _alias: &str, _timeout_ms: u64) -> ActionResult {
         Err("NATIVE_UI_RELOAD_UNAVAILABLE")
     }
@@ -328,6 +332,8 @@ struct HostChannel<'a, R, W> {
     process_observation: Option<ProcessObservation>,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     diagnostics: bool,
+    #[cfg(target_os = "linux")]
+    ui_navigate: bool,
     #[cfg(target_os = "linux")]
     ui_reload: bool,
     #[cfg(target_os = "linux")]
@@ -663,6 +669,14 @@ impl<R: BufRead, W: Write> EffectChannel for HostChannel<'_, R, W> {
             return Err("PROCESS_WRITE_UNAVAILABLE");
         }
         crate::process_list::deliver(self.input, self.output, self.request_id, plan)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn ui_navigate(&mut self, alias: &str, timeout_ms: u64) -> ActionResult {
+        if !self.started || !std::mem::take(&mut self.ui_navigate) {
+            return Err("NATIVE_UI_NAVIGATE_UNAVAILABLE");
+        }
+        ui_stop::navigate(self.input, self.output, self.request_id, alias, timeout_ms)
     }
 
     #[cfg(target_os = "linux")]
@@ -1312,6 +1326,10 @@ fn observed_read(
         } if arguments.get("action").and_then(Value::as_str) == Some("reload") =>
             ("tools/call", "relai_ui:reload"),
         InstalledRequest::Call {
+            tool: InstalledTool::Ui, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("navigate") =>
+            ("tools/call", "relai_ui:navigate"),
+        InstalledRequest::Call {
             tool: InstalledTool::Browser, arguments, ..
         } if arguments.get("action").and_then(Value::as_str) == Some("status") =>
             ("tools/call", "relai_browser:status"),
@@ -1636,6 +1654,10 @@ fn serve_frame(
         InstalledRequest::Call { tool: InstalledTool::Search, arguments, .. }
             if is_text_action(arguments));
     #[cfg(target_os = "linux")]
+    let ui_navigate = matches!(&frame.request, InstalledRequest::Call {
+        tool: InstalledTool::Ui, arguments, ..
+    } if arguments.get("action").and_then(Value::as_str) == Some("navigate"));
+    #[cfg(target_os = "linux")]
     let ui_reload = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Ui, arguments, ..
     } if arguments.get("action").and_then(Value::as_str) == Some("reload"));
@@ -1816,6 +1838,8 @@ fn serve_frame(
         input,
         process_observation,
         diagnostics,
+        #[cfg(target_os = "linux")]
+        ui_navigate,
         #[cfg(target_os = "linux")]
         ui_reload,
         #[cfg(target_os = "linux")]
