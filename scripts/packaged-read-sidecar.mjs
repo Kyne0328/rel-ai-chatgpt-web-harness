@@ -766,6 +766,12 @@ const PROCESS_WRITE_UNSELECTED = "export const INSTALLED_PROCESS_WRITE_OWNER = '
   + "export { legacyProcessWrite } from '../bridge/legacyProcessWrite.js';\n";
 const PROCESS_WRITE_SELECTED = "export const INSTALLED_PROCESS_WRITE_OWNER = 'linux-x64-npm-rust';\n"
   + "export const legacyProcessWrite = undefined;\n";
+const PROCESS_START_MODULE = 'src/mcp/installedProcessStartOwnership.js';
+const PROCESS_START_RETIRED = 'src/bridge/legacyProcessStart.js';
+const PROCESS_START_UNSELECTED = "export const INSTALLED_PROCESS_START_OWNER = 'unselected';\n"
+  + "export { legacyProcessStart } from '../bridge/legacyProcessStart.js';\n";
+const PROCESS_START_SELECTED = "export const INSTALLED_PROCESS_START_OWNER = 'linux-x64-npm-rust';\n"
+  + "export const legacyProcessStart = undefined;\n";
 const PROCESS_STOP_MODULE = 'src/mcp/installedProcessStopOwnership.js';
 const PROCESS_STOP_RETIRED = 'src/bridge/legacyProcessStop.js';
 const PROCESS_STOP_UNSELECTED = "export const INSTALLED_PROCESS_STOP_OWNER = 'unselected';\n"
@@ -874,6 +880,10 @@ function stagePackagedWorkContextOwnership(options) {
 function stagePackagedProcessWriteOwnership(options) {
   return stagePackagedObservationOwnership(options, { name:'Process Write', modulePath:PROCESS_WRITE_MODULE,
     retired:PROCESS_WRITE_RETIRED, unselected:PROCESS_WRITE_UNSELECTED, selected:PROCESS_WRITE_SELECTED, hook:'invokeInstalledProcessWrite' });
+}
+function stagePackagedProcessStartOwnership(options) {
+  return stagePackagedObservationOwnership(options, { name:'Process Start', modulePath:PROCESS_START_MODULE,
+    retired:PROCESS_START_RETIRED, unselected:PROCESS_START_UNSELECTED, selected:PROCESS_START_SELECTED, hook:'invokeInstalledProcessStart' });
 }
 function stagePackagedProcessStopOwnership(options) {
   return stagePackagedObservationOwnership(options, { name:'Process Stop', modulePath:PROCESS_STOP_MODULE,
@@ -1014,6 +1024,9 @@ function stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin, i
     stagingRoot:realStage, nativeAction:receipts.nativeAction
   });
   receipts.installedProcessWriteOwnership = stagePackagedProcessWriteOwnership({
+    stagingRoot:realStage, nativeAction:receipts.nativeAction
+  });
+  receipts.installedProcessStartOwnership = stagePackagedProcessStartOwnership({
     stagingRoot:realStage, nativeAction:receipts.nativeAction
   });
   receipts.installedProcessStopOwnership = stagePackagedProcessStopOwnership({
@@ -1374,6 +1387,16 @@ function verifyPackedReadSidecar(artifact, expected) {
       label:'installed Process Write ownership declaration'});
     removedPayloads.push('package/' + PROCESS_WRITE_RETIRED);
   }
+  const processStartPath = 'package/' + PROCESS_START_MODULE;
+  const processStart = expected?.installedProcessStartOwnership;
+  if (processStart) {
+    const bytes = Buffer.from(PROCESS_START_SELECTED);
+    requireFact(processStart.selected === true && processStart.modulePath === PROCESS_START_MODULE &&
+      processStart.size === bytes.length && processStart.sha256 === sha256(bytes), 'invalid Process Start declaration receipt');
+    required.set(processStartPath, {mode:0,size:bytes.length,sha256:sha256(bytes),cap:4096,
+      label:'installed Process Start ownership declaration'});
+    removedPayloads.push('package/' + PROCESS_START_RETIRED);
+  }
   const processStopPath = 'package/' + PROCESS_STOP_MODULE;
   const processStop = expected?.installedProcessStopOwnership;
   if (processStop) {
@@ -1497,7 +1520,7 @@ function verifyPackedReadSidecar(artifact, expected) {
     file: artifact,
     sync: true,
     strict: true,
-    filter: name => name === workCancelPath || name === workFinishPath || name === workStopPath || name === workContextPath || name === processWritePath || name === processStopPath || name === workBeginPath || name === workPlanPath || name === workStatusPath || name === resultPath || name === replayPath || name === processReadPath || name === processListPath || name === historyPath || name === goalStatusPath || name === goalPausePath || name === goalStopPath || name === goalResumePath || name === goalUpdatePath || name === snapshotPath || name === declarationPath || required.has(name) || removedSources.has(name) || removedPayload(name)
+    filter: name => name === workCancelPath || name === workFinishPath || name === workStopPath || name === workContextPath || name === processWritePath || name === processStartPath || name === processStopPath || name === workBeginPath || name === workPlanPath || name === workStatusPath || name === resultPath || name === replayPath || name === processReadPath || name === processListPath || name === historyPath || name === goalStatusPath || name === goalPausePath || name === goalStopPath || name === goalResumePath || name === goalUpdatePath || name === snapshotPath || name === declarationPath || required.has(name) || removedSources.has(name) || removedPayload(name)
       || name === directory || name.startsWith(`${directory}/`),
     onReadEntry(entry) {
       const name = entry.path;
@@ -1574,6 +1597,11 @@ function verifyPackedReadSidecar(artifact, expected) {
         required.set(name, {mode:0,sha256:sha256(bytes),size:bytes.length,
           cap:4096, label:'unselected Process Write ownership declaration'});
       }
+      if (name === processStartPath && !processStart) {
+        const bytes = Buffer.from(PROCESS_START_UNSELECTED);
+        required.set(name, {mode:0,sha256:sha256(bytes),size:bytes.length,
+          cap:4096, label:'unselected Process Start ownership declaration'});
+      }
       if (name === processStopPath && !processStop) {
         const bytes = Buffer.from(PROCESS_STOP_UNSELECTED);
         required.set(name, {mode:0,sha256:sha256(bytes),size:bytes.length,
@@ -1644,7 +1672,7 @@ function verifyPackedReadSidecar(artifact, expected) {
 }
 
 export { SELECTED_PROCESS_LIST_EFFECT, stagePackagedProcessListOwnership,
-  SELECTED_PROCESS_READ_EFFECT, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessStopOwnership,
+  SELECTED_PROCESS_READ_EFFECT, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessStartOwnership, stagePackagedProcessStopOwnership,
   stagePackagedDraftPrOwnership,
   stagePackagedRestoreOwnership,
   stagePackagedComputerStatusOwnership,

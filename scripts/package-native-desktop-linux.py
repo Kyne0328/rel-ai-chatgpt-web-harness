@@ -787,6 +787,10 @@ PROCESS_WRITE_MODULE = "src/mcp/installedProcessWriteOwnership.js"
 PROCESS_WRITE_RETIRED = "src/bridge/legacyProcessWrite.js"
 DEB_PROCESS_WRITE = (b"export const INSTALLED_PROCESS_WRITE_OWNER = 'linux-x64-deb-rust';\n"
                      b"export const legacyProcessWrite = undefined;\n")
+PROCESS_START_MODULE = "src/mcp/installedProcessStartOwnership.js"
+PROCESS_START_RETIRED = "src/bridge/legacyProcessStart.js"
+DEB_PROCESS_START = (b"export const INSTALLED_PROCESS_START_OWNER = 'linux-x64-deb-rust';\n"
+                     b"export const legacyProcessStart = undefined;\n")
 PROCESS_STOP_MODULE = "src/mcp/installedProcessStopOwnership.js"
 PROCESS_STOP_RETIRED = "src/bridge/legacyProcessStop.js"
 DEB_PROCESS_STOP = (b"export const INSTALLED_PROCESS_STOP_OWNER = 'linux-x64-deb-rust';\n"
@@ -805,6 +809,7 @@ def process_release_modules():
     require(isinstance(stubs, list) and len(stubs) == 2, "Missing process release tripwires.")
     selected = {PROCESS_LIST_MODULE: DEB_PROCESS_LIST, PROCESS_READ_MODULE: DEB_PROCESS_READ,
                 PROCESS_WRITE_MODULE: DEB_PROCESS_WRITE, PROCESS_WRITE_RETIRED: None,
+                PROCESS_START_MODULE: DEB_PROCESS_START, PROCESS_START_RETIRED: None,
                 PROCESS_STOP_MODULE: DEB_PROCESS_STOP, PROCESS_STOP_RETIRED: None}
     for stub, adapter, marker in ((stubs[0], PROCESS_LIST_ADAPTER, "LEGACY_PROCESS_LIST_OWNER_REMOVED"),
                                   (stubs[1], PROCESS_READ_ADAPTER, "LEGACY_PROCESS_READ_OWNER_REMOVED")):
@@ -824,6 +829,10 @@ def declare_installed_process_owners(directory, resource_root, binary, receipt):
                 b"export const INSTALLED_PROCESS_WRITE_OWNER = 'unselected';\n"
                 b"export { legacyProcessWrite } from '../bridge/legacyProcessWrite.js';\n"),
             "Process Write requires the unselected source declaration.")
+    require((ROOT / PROCESS_START_MODULE).read_bytes() == (
+                b"export const INSTALLED_PROCESS_START_OWNER = 'unselected';\n"
+                b"export { legacyProcessStart } from '../bridge/legacyProcessStart.js';\n"),
+            "Process Start requires the unselected source declaration.")
     require((ROOT / PROCESS_STOP_MODULE).read_bytes() == (
                 b"export const INSTALLED_PROCESS_STOP_OWNER = 'unselected';\n"
                 b"export { legacyProcessStop } from '../bridge/legacyProcessStop.js';\n"),

@@ -107,7 +107,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
       const provider = typeScript(line);
       const launch = /^\s*file: '([^']+)',?$/u.exec(line);
       if (launch) launches.push(observe(line,pid) ??
-        (['git','/usr/bin/git','/bin/git'].includes(launch[1]) ? 'git-observation' : provider ? 'typescript-observation' : 'unverified'));
+        (launch[1] === '/usr/bin/cat' ? launch[1] : ['git','/usr/bin/git','/bin/git'].includes(launch[1]) ? 'git-observation' : provider ? 'typescript-observation' : 'unverified'));
     } : undefined,
     env:{HOME:home, TMPDIR:home, PATH:env.PATH, DISPLAY:'', WAYLAND_DISPLAY:'',
       REL_AI_MCP_ISOLATED:'0', REL_AI_MCP_DISABLE_UPDATE_CHECK:'1',
@@ -380,7 +380,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
       workBegin:{...goalProof.beginReceipt,supporting:beginIssuers},goalStatus:goalProof.receipt,goalPause:goalProof.pauseReceipt,goalStop:goalProof.stopReceipt,goalResume:goalProof.resumeReceipt,goalUpdate:goalProof.updateReceipt,workFinish:goalProof.finishReceipt,workComplete:goalProof.completeReceipt,
       workHistory:{dispatches:historyDispatches,canonicalWithheld:true,persistedAfterRestart:true},
       workStatus:{dispatches:statusDispatches,canonicalWithheld:true,persistedAfterRestart:true},
-      ...(processWriteProof ? {processWrite:processWriteProof.receipt,processStop:processWriteProof.stopReceipt} : {}),
+      ...(processWriteProof ? {processStart:processWriteProof.startReceipt,processWrite:processWriteProof.receipt,processStop:processWriteProof.stopReceipt} : {}),
       canonicalSha256:canonicalSha, snapshot, processList, processRead, reviewReplay, ...(stage2Artifact ? {diagnostics,checks,httpHealthProbe,inspectReadiness,inspectSymbol,inspectTrace,inspectHover,inspectReferences,inspectDefinition,inspectImplementation,inspectImpact,inspectRelated,inspectArchitecture,inspectAudit,semanticSearch,computerStatus,browserStatus} : {}), journalRetained:true, sameOwnerAfterRestart:true,
       publicFirstBindAndInlineProgress:true, persistedPlanAfterRestart:true,
       productionRustReadVerified:Boolean(stage2Artifact)};
@@ -467,6 +467,10 @@ try {
   assert.equal(fs.readFileSync(path.join(packageRoot,'src/mcp/installedProcessWriteOwnership.js'),'utf8'),
     "export const INSTALLED_PROCESS_WRITE_OWNER = 'linux-x64-npm-rust';\nexport const legacyProcessWrite = undefined;\n");
   assert(!fs.existsSync(path.join(packageRoot,'src/bridge/legacyProcessWrite.js')));
+  assert.equal(isInstalledRustBinding('relai_process',{action:'start'}),true);
+  assert.equal(fs.readFileSync(path.join(packageRoot,'src/mcp/installedProcessStartOwnership.js'),'utf8'),
+    "export const INSTALLED_PROCESS_START_OWNER = 'linux-x64-npm-rust';\nexport const legacyProcessStart = undefined;\n");
+  assert(!fs.existsSync(path.join(packageRoot,'src/bridge/legacyProcessStart.js')));
   assert.equal(isInstalledRustBinding('relai_process',{action:'stop'}),true);
   assert.equal(fs.readFileSync(path.join(packageRoot,'src/mcp/installedProcessStopOwnership.js'),'utf8'),
     "export const INSTALLED_PROCESS_STOP_OWNER = 'linux-x64-npm-rust';\nexport const legacyProcessStop = undefined;\n");
@@ -681,6 +685,14 @@ try {
       assert.equal(proof.workAfterRestart,proof !== receipt.inspectTrace);
       assert.equal(proof.orderedSurfaceProof,true);
       assert.equal(proof.canonicalUnavailable,true);
+      assert.equal(proof.serviceSha256,canonicalSha);
+      assert.equal(proof.releaseArtifactSha256,archiveSha);
+    }
+    for (const proof of [receipt.processStart,receipt.canonicalProfilePrerequisite.processStart]) {
+      assert.equal(proof.dispatches.length,3);
+      assert.equal(proof.exactReuse,true);
+      assert.equal(proof.canonicalUnavailable,true);
+      assert.equal(proof.liveControlUnchanged,true);
       assert.equal(proof.serviceSha256,canonicalSha);
       assert.equal(proof.releaseArtifactSha256,archiveSha);
     }

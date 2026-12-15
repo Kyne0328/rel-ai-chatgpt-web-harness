@@ -973,3 +973,111 @@ fn process_stop_binds_live_identity_and_never_replays_an_uncertain_outcome() {
         );
     }
 }
+
+fn start_request(args: Value) -> Result<start::Start, &'static str> {
+    start::Start::parse(
+        args.as_object().unwrap(),
+        PRINCIPAL,
+        BTreeSet::from(["team".into()]),
+        true,
+    )
+}
+
+#[test]
+fn start_reuses_first_matching_active_record_and_rejects_changed_scope() {
+    let args = json!({"action":"start","workspace":"team","work_id":"prior","kind":"service","purposeLength":1,"lifecycle":"task"});
+    let bucket = || {
+        let mut first = row(1);
+        first.status = "exited".into();
+        let mut active = row(2);
+        active.status = "running".into();
+        let mut next = row(3);
+        next.status = "starting".into();
+        let mut r = roster(vec![first, active, next]);
+        r.header.work_id = "prior".into();
+        r.header.work_workspace = "team".into();
+        r
+    };
+    let decide = |r| start_request(args.clone()).unwrap().call(r);
+    let d = decide(bucket()).unwrap();
+    assert_eq!(d["operation"], "reuse");
+    assert_eq!(d["processId"], row(2).process_id);
+    let mut r = bucket();
+    r.rows.truncate(1);
+    assert_eq!(decide(r).unwrap()["operation"], "launch");
+    let mut r = bucket();
+    r.header.work_workspace.clear();
+    assert_eq!(decide(r), Err("PROCESS_TASK_WORKSPACE_REQUIRED"));
+    let mut r = bucket();
+    r.rows[1].principal_key = "B".repeat(43);
+    assert_eq!(decide(r), Err("PROCESS_ACCESS_DENIED"));
+    let mut r = bucket();
+    r.rows[1].work_session_id = "other".into();
+    assert_eq!(decide(r), Err("PROCESS_START_UNAVAILABLE"));
+    let mut r = bucket();
+    r.header.expires_ms = 0;
+    assert!(decide(r).is_err());
+}
+
+#[test]
+fn start_only_accepts_metadata_and_preserves_stock_bounds() {
+    let args =
+        json!({"action":"start","workspace":"team","kind":"interactive","purposeLength":300});
+    let d = start_request(args.clone())
+        .unwrap()
+        .call(roster(vec![]))
+        .unwrap();
+    assert_eq!(d["operation"], "launch");
+    assert!(d["processId"].is_null());
+    assert_eq!(d["lifecycle"], "persistent");
+    assert_eq!(d["columns"], 80);
+    assert_eq!(d["rows"], 24);
+    assert_eq!(d["startupWaitMs"], 750);
+    assert_eq!(d["maxLogBytes"], 16 * 1024 * 1024);
+    let mut p = args.clone();
+    p["pty"] = json!(true);
+    p["columns"] = json!(123.5);
+    p["rows"] = json!(1800);
+    p["startupWaitMs"] = json!(0);
+    p["maxLogBytes"] = json!(1000);
+    p["reuseExisting"] = json!(false);
+    let d = start_request(p.clone())
+        .unwrap()
+        .call(roster(vec![]))
+        .unwrap();
+    assert_eq!(d["columns"], 123);
+    assert_eq!(d["rows"], 1000);
+    assert_eq!(d["startupWaitMs"], 0);
+    assert_eq!(d["maxLogBytes"], 65536);
+    assert!(
+        start_request(p)
+            .unwrap()
+            .call(roster(vec![row(1)]))
+            .is_err()
+    );
+    for (key, value) in [
+        ("kind", json!("other")),
+        ("purposeLength", json!(301)),
+        ("purposeLength", json!(0)),
+        ("lifecycle", json!("task")),
+        ("workspace", json!("foreign")),
+        ("rows", json!(10)),
+        ("input", json!("private")),
+        ("command", json!("never")),
+        ("processId", json!("untrusted")),
+        ("owner", json!("unknown")),
+        ("reuseExisting", json!(0)),
+        ("env", json!({})),
+    ] {
+        let mut p = args.clone();
+        p[key] = value;
+        assert!(start_request(p).is_err(), "{key}");
+    }
+    let mut p = args;
+    p["kind"] = json!("watcher");
+    p["pty"] = json!(true);
+    assert!(matches!(
+        start_request(p),
+        Err("PROCESS_START_PTY_REQUIRES_INTERACTIVE")
+    ));
+}

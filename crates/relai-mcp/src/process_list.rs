@@ -1,4 +1,4 @@
-//! Normal installed Process List, Read, Write and Stop over the live manager's observation.
+//! Normal installed Process Start, List, Read, Write and Stop over the live manager's observation.
 //! No second process registry or Work writer. The host supplies only the
 //! synchronous lifecycle facts; this action owns scope, selection and response.
 use crate::{
@@ -20,6 +20,7 @@ use std::{
 
 mod historical_order;
 mod read;
+mod start;
 mod stop;
 mod write;
 pub(crate) use stop::stop_delivery;

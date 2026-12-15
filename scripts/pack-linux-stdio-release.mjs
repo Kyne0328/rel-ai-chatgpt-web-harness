@@ -90,6 +90,7 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
     requireFact(packed.installedProcessListOwnership?.selected === true, 'Process List must be native in the Linux x64 archive');
     requireFact(packed.installedProcessReadOwnership?.selected === true, 'Process Read must be native in the Linux x64 archive');
     requireFact(packed.installedProcessWriteOwnership?.selected === true, 'Process Write must be native in the Linux x64 archive');
+    requireFact(packed.installedProcessStartOwnership?.selected === true, 'Process Start must be native in the Linux x64 archive');
     requireFact(packed.installedProcessStopOwnership?.selected === true, 'Process Stop must be native in the Linux x64 archive');
     requireFact(packed.installedGoalStatusOwnership?.selected === true,
       'the normal Linux package must select the canonical Goal Status owner');
@@ -150,6 +151,7 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
       installedProcessListOwnership:packed.installedProcessListOwnership,
       installedProcessReadOwnership:packed.installedProcessReadOwnership,
       installedProcessWriteOwnership:packed.installedProcessWriteOwnership,
+      installedProcessStartOwnership:packed.installedProcessStartOwnership,
       installedProcessStopOwnership:packed.installedProcessStopOwnership,
       installedGoalStatusOwnership:packed.installedGoalStatusOwnership,
       installedGoalPauseOwnership:packed.installedGoalPauseOwnership,

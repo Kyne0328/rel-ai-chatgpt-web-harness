@@ -267,7 +267,7 @@ def withheld_deb_owner(node_pid, owner):
 
 
 def require_withheld_reply(reply, kind):
-    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "restore", "tidy-plan", "tidy-run", "process-list", "process-read", "process-write", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "browser-status", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "inspect-architecture", "inspect-audit", "search-semantic", "work-stop", "work-finish", "work-complete", "work-cancel", "work-begin"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "restore", "tidy-plan", "tidy-run", "process-list", "process-read", "process-write", "process-start", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "browser-status", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "inspect-architecture", "inspect-audit", "search-semantic", "work-stop", "work-finish", "work-complete", "work-cancel", "work-begin"), "Unknown withheld proof shape.")
     if kind == "resource":
         require("result" not in reply and reply.get("error", {}).get("message") == NATIVE_UNAVAILABLE,
                 "Withheld artifact redemption did not fail at the canonical owner.")
@@ -277,6 +277,10 @@ def require_withheld_reply(reply, kind):
     require("error" not in reply and result.get("isError") is True and value.get("ok") is False
             and all(item.get("type") == "text" for item in result.get("content", [])),
             "Withheld Read returned a successful body or resource.")
+    if kind == "process-start":
+        require(not any(key in value for key in ("pid", "processId", "readiness", "reused", "input", "stdoutTail", "stderrTail"))
+                and "managed-log-tail" not in json.dumps(reply),
+                "Withheld Process Start disclosed input or reported a guest.")
     if kind == "process-stop":
         require(not any(key in value for key in ("duplicate", "terminationConfirmed", "metadataRevision",
                                                   "stdoutTail", "stderrTail"))
@@ -559,6 +563,7 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_PROCESS_LIST_DISPATCH=": ("relai_process:list", 10),
     b"RELAI_DEB_PROCESS_READ_DISPATCH=": ("relai_process:read", 10),
     b"RELAI_DEB_PROCESS_WRITE_DISPATCH=": ("relai_process:write", 2),
+    b"RELAI_DEB_PROCESS_START_DISPATCH=": ("relai_process:start", 1),
     b"RELAI_DEB_PROCESS_STOP_DISPATCH=": ("relai_process:stop", 2),
     b"RELAI_DEB_HISTORY_DISPATCH=": ("relai_work:history", 3),
     b"RELAI_DEB_VALIDATE_HTTP_DISPATCH=": ("relai_validate:http", 2),
@@ -640,6 +645,7 @@ ADDITIONAL_ACTION_PROBES = {
     171: "relai_work:plan",
     70: "relai_process:list",
     71: "relai_process:list",
+    73: "relai_process:start",
     74: "relai_process:read",
     75: "relai_process:read",
     78: "relai_process:read",
@@ -772,7 +778,8 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
                 or (number in (330, 331) and binding == "relai_publish:draft_pr")
                 or (number in (160, 161) and binding == "relai_changes:tidy_plan")
                 or (number in (470, 471) and binding == "relai_changes:tidy_run")
-                or (70 <= number < 74 and binding == "relai_process:list")
+                or (number in (70, 71) and binding == "relai_process:list")
+                or (number == 73 and binding == "relai_process:start")
                 or ((74 <= number < 80 or number == 232) and binding == "relai_process:read")
                 or (number in (230, 231) and binding == "relai_process:write")
                 or (number in (360, 361) and binding == "relai_process:stop")
@@ -1249,7 +1256,8 @@ def observe_owned_read_child(node_pid, pin, sha256, observed, *, exec_owner=Fals
 
 def wait_action_release(node_pid, identity, pin, key, owner_fd, deadline):
     # Only after a real, exactly pinned child was observed. The host releases
-    # its launch FD after child close and dispatch forwarding, not at grace.
+    # its launch FD after child close, not at grace. Start forwards its frame
+    # only after its resident manager also confirms the launch or reuse.
     require(re.fullmatch(rb"/proc/" + str(node_pid).encode() + rb"/fd/[0-9]+", owner_fd),
             "The observed launch descriptor was not owned by the service.")
     pid, started = key
@@ -1848,11 +1856,12 @@ def prove_selected_deb_process_read(call, tool, work, node_pid, owner, state):
     # Use the existing direct, shell-free command and a bounded input only.
     # Test Write against this same live guest, then stop it before archived Read.
     payload = "a" * 1000 + "managed-log-tail\n"
-    started = call(73, "tools/call", tool("relai_process", {
+    start_tool = tool("relai_process", {
         "action": "start", "executable": "/usr/bin/cat", "input": payload,
         "kind": "interactive", "purpose": "Verify installed process output", "lifecycle": "task",
         "work_id": work, "startupWaitMs": 600, "reuseExisting": False,
-    }))["structuredContent"]
+    })
+    started = call(73, "tools/call", start_tool, canonical=True)["structuredContent"]
     process_id, pending = deb_started_process(call, tool, work, started)
     args = {"action": "read", "processId": process_id, "maxBytes": 1000}
     try:
@@ -1868,12 +1877,18 @@ def prove_selected_deb_process_read(call, tool, work, node_pid, owner, state):
         write = {"action": "write", "processId": process_id}
         negative = tool("relai_process", {**write, "input": "must not reach cat\n"})
         stop = tool("relai_process", {"action": "stop", "processId": process_id})
+        process_root = state / "processes"
+        before = sorted(p.name for p in process_root.iterdir())
+        call(498, "tools/call", start_tool, admitted=False)
         call(368, "tools/call", stop, admitted=False)
         call(238, "tools/call", negative, admitted=False)
         if WITHHELD_OBSERVER_ORIGIN is not None:
             with withheld_deb_owner(node_pid, owner):
+                call(499, "tools/call", start_tool, refusal="process-start")
                 call(239, "tools/call", negative, refusal="process-write")
                 call(369, "tools/call", stop, refusal="process-stop")
+        require(sorted(p.name for p in process_root.iterdir()) == before,
+                "A denied or withheld Start created a guest.")
         # Exercise explicit, taskless recovery and then Work-inferred scope.
         # Each distinct input is submitted once, never retried after an ack.
         appended = ""
@@ -1939,6 +1954,7 @@ def prove_selected_deb_process_read(call, tool, work, node_pid, owner, state):
     if WITHHELD_OBSERVER_ORIGIN is not None:
         print("RELAI_INSTALLED_DEB_PROCESS_READ_OWNER_LOSS=same-app authenticated denied restored", flush=True)
         print("RELAI_INSTALLED_DEB_PROCESS_WRITE_OWNER_LOSS=same-app authenticated denied restored", flush=True)
+        print("RELAI_INSTALLED_DEB_PROCESS_START_OWNER_LOSS=same-app authenticated denied unchanged restored", flush=True)
         print("RELAI_INSTALLED_DEB_PROCESS_STOP_OWNER_LOSS=same-app authenticated denied unchanged restored", flush=True)
     return pending
 
@@ -2336,7 +2352,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
         payload = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": {**params, "_meta": meta}}
         require(process_identity(node_pid) == identity, "The desktop-owned service changed before the request.")
         observed = {}
-        owner_fds = {} if request_id in (26, 180, 220, 260, 270, 274, 290, 310, 370, 380, 390, 410, 420, 430) and canonical else None
+        owner_fds = {} if request_id in (26, 73, 180, 220, 260, 270, 274, 290, 310, 370, 380, 390, 410, 420, 430) and canonical else None
         deadline = time.monotonic() + 5 if owner_fds is not None else None
         diagnostic_units = {} if validation_uses_check_unit(params) else None
         needs_ceiling = request_id in (51, 53)  # real single and batched non-Git regex effects

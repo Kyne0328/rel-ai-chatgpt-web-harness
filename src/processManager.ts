@@ -21,10 +21,12 @@ import { INSTALLED_PROCESS_LIST_OWNER } from './mcp/installedProcessListOwnershi
 import { INSTALLED_PROCESS_READ_OWNER } from './mcp/installedProcessReadOwnership.js';
 import { legacyProcessRead } from './bridge/legacyProcessRead.js';
 import { INSTALLED_PROCESS_WRITE_OWNER, legacyProcessWrite } from './mcp/installedProcessWriteOwnership.js';
+import { INSTALLED_PROCESS_START_OWNER, legacyProcessStart } from './mcp/installedProcessStartOwnership.js';
 import { INSTALLED_PROCESS_STOP_OWNER, legacyProcessStop } from './mcp/installedProcessStopOwnership.js';
 import { projectProcessPositions } from './bridge/processListProjection.js';
 import { currentMutationBootIdentity } from './mutationBootIdentity.js';
 import { readTaskHistorySession, readTaskHistorySessionRecord } from './taskHistoryStore.ts';
+import { isTerminalTaskStatus } from './taskState.js';
 import { runSpan, addSpanEvent, traceContextEnvironment } from './telemetry.ts';
 import { measurePerformancePhase, measurePerformancePhaseSync } from './performanceObservability.ts';
 import type { TelemetryConfig } from './telemetry.types.ts';
@@ -280,7 +282,7 @@ interface ReuseFingerprintInput {
   readonly cwd?: unknown;
   readonly kind?: unknown;
   readonly purpose?: unknown;
-  readonly lifecycle?: ProcessLifetime;
+  readonly lifecycle?: string;
   readonly pty?: boolean;
   readonly columns?: unknown;
   readonly rows?: unknown;
@@ -305,7 +307,6 @@ const PROCESS_SCHEMA_VERSION = 4;
 const RUNTIME_ID = crypto.randomUUID();
 const RECENT_RETENTION_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_MAX_LOG_BYTES = 16 * 1024 * 1024;
-const DEFAULT_STARTUP_WAIT_MS = 750;
 const DEFAULT_PROCESS_COORDINATION_TIMEOUT_MS = 30_000;
 const DEFAULT_STOP_GRACE_MS = 3000;
 const DEFAULT_FORCE_WAIT_MS = 2000;
@@ -382,43 +383,25 @@ function validateProcessId(processId: unknown): string {
 async function startManagedProcess(workspace: ManagedWorkspace, config: ManagedProcessConfig, args: ManagedProcessArgs = {}, context: ManagedProcessContext = {}) {
   const invocation = normalizeExecutionInvocation(args, 'relai_process start');
   const kind = String(args.kind || '').trim().toLowerCase();
-  if (!['service', 'watcher', 'interactive'].includes(kind)) {
-    throw new Error('relai_process action "start" requires kind: service, watcher, or interactive. Use relai_exec or relai_validate with action "checks" for one-shot commands.');
-  }
   const purpose = String(args.purpose || '').trim();
-  if (!purpose) throw new Error('relai_process action "start" requires a persistent-process purpose.');
-  if (purpose.length > 300) throw new Error('relai_process action "start" purpose must be 300 characters or fewer.');
   const pty = args.pty === true;
-  if (pty && kind !== 'interactive') throw new Error('PTY mode is only available for kind: interactive.');
-  if (!pty && (args.columns !== undefined || args.rows !== undefined)) throw new Error('columns and rows require pty:true.');
+  const workSessionId = String(context.taskId || args.work_id || '').trim();
+  const lifetime = String(args.lifecycle ?? 'persistent').trim().toLowerCase();
+  const boundWorkspace = () => {
+    const requestedTask = asRecord(context.requestTaskContext);
+    return String(requestedTask.taskId || '') === workSessionId
+      ? String(asRecord(requestedTask.session).workspace || '').trim()
+      : workSessionWorkspace(config, workSessionId);
+  };
+  const selected = INSTALLED_PROCESS_START_OWNER !== 'unselected';
+  const legacy = selected ? null : legacyProcessStart(args,context,
+    {kind,purpose,pty,lifecycle:lifetime,workSessionId,workspace:workspace.alias},
+    {taskError,boundWorkspace,sameWorkspaceReference,clampNumber});
+  // Dimensions also participate in the existing execution fingerprint.
   const columns = clampNumber(args.columns, 1, 1000, 80);
   const rows = clampNumber(args.rows, 1, 1000, 24);
   const cwd = resolveCommandCwd(workspace, args.cwd, 'relai_process start');
   const env = normalizeCommandEnv(args.env, 'relai_process start');
-  const workSessionId = String(context.taskId || args.work_id || '').trim();
-  const lifecycle = String(args.lifecycle ?? 'persistent').trim().toLowerCase();
-  if (lifecycle !== 'persistent' && lifecycle !== 'task') {
-    throw new Error('relai_process start lifecycle must be persistent or task.');
-  }
-  if (lifecycle === 'task' && (!workSessionId
-    || (context.connector === true && String(context.taskId || '').trim() !== workSessionId))) {
-    throw taskError('PROCESS_TASK_LIFETIME_REQUIRES_WORK_ID', 'Task-lifetime processes require an active owning work_id.');
-  }
-  if (args.work_id && context.taskId && String(args.work_id).trim() !== String(context.taskId).trim()) {
-    throw taskError('PROCESS_SESSION_MISMATCH', 'The supplied work_id does not match the active process owner.');
-  }
-
-  if (lifecycle === 'task') {
-    const requestedTask = asRecord(context.requestTaskContext);
-    const requestedSession = asRecord(requestedTask.session);
-    const boundWorkspace = String(requestedTask.taskId || '') === workSessionId
-      ? String(requestedSession.workspace || '').trim()
-      : workSessionWorkspace(config, workSessionId);
-    if (!boundWorkspace || !sameWorkspaceReference(boundWorkspace, workspace.alias)) {
-      throw taskError('PROCESS_TASK_WORKSPACE_REQUIRED', 'Task-lifetime processes require a durable work_id already bound to this workspace. Begin a work session with this workspace, or use the default persistent lifecycle.');
-    }
-  }
-
   const principalKey = principalKeyForContext(context);
   const environmentKeys = Object.keys(env).sort();
   const reuseFingerprint = managedProcessReuseFingerprint({
@@ -431,7 +414,7 @@ async function startManagedProcess(workspace: ManagedWorkspace, config: ManagedP
     cwd: cwd.relativePath,
     kind,
     purpose,
-    lifecycle,
+    lifecycle:lifetime,
     pty,
     columns,
     rows,
@@ -457,10 +440,57 @@ async function startManagedProcess(workspace: ManagedWorkspace, config: ManagedP
       ? null
       : await acquireManagedProcessReuseReservation(reuseFingerprint, coordinationSignal);
     admissionSignal?.throwIfAborted?.();
-    hydrateProcessMetadata(config);
-    const reusable = args.reuseExisting === false ? null : findReusableManagedProcess(reuseFingerprint);
+    let reusable: ManagedProcessRecord | null;
+    let publish: (() => void) | undefined;
+    let assertStartCurrent: (() => void) | undefined;
+    let lifecycle: ProcessLifetime, maxLogBytes: number, startupWaitMs: number;
+    if (selected) {
+      const { invokeInstalledProcessStart } = await import('./mcp/installedRustActions.ts');
+      const stale = () => taskError('PROCESS_START_UNAVAILABLE','The managed process start changed before admission.');
+      const turn: { observation?: ReturnType<typeof observeProcessStart> } = {};
+      let decision;
+      try {
+        decision = await invokeInstalledProcessStart(config, {
+          workspace:workspace.alias, work_id:workSessionId, independent:args.independent,
+          kind,purposeLength:purpose.length,lifecycle:lifetime,pty,columns:args.columns,rows:args.rows,
+          maxLogBytes:args.maxLogBytes,startupWaitMs:args.startupWaitMs,reuseExisting:args.reuseExisting
+        }, {...context,signal:coordinationSignal ?? coordinationController.signal}, () => {
+          if (turn.observation) throw stale();
+          return turn.observation = observeProcessStart(config,args,context,workspace,workSessionId,principalKey,reuseFingerprint);
+        }, forward => {
+          if (publish) throw stale();
+          publish = forward;
+        });
+      } catch (error) {
+        throw processStartFailure(error);
+      }
+      coordinationSignal?.throwIfAborted?.();
+      const state = turn.observation;
+      if (!state || !state.current() || decision.ok !== true || decision.revision !== state.revision
+        || decision.workspace !== workspace.alias || decision.work_id !== workSessionId
+        || decision.kind !== kind || decision.pty !== pty || decision.lifecycle !== lifetime
+        || (decision.lifecycle !== 'persistent' && decision.lifecycle !== 'task')
+        || decision.columns !== columns || decision.rows !== rows
+        || typeof decision.maxLogBytes !== 'number' || !Number.isSafeInteger(decision.maxLogBytes)
+        || decision.maxLogBytes < 65536 || decision.maxLogBytes > 256 * 1024 * 1024
+        || typeof decision.startupWaitMs !== 'number' || !Number.isSafeInteger(decision.startupWaitMs)
+        || decision.startupWaitMs < 0 || decision.startupWaitMs > 30000
+        || Object.keys(decision).length !== 13) throw stale();
+      ({lifecycle,maxLogBytes,startupWaitMs} = decision);
+      if (decision.operation === 'reuse' && typeof decision.processId === 'string') {
+        reusable = state.records.get(decision.processId) ?? null;
+        if (!reusable || !['starting','running'].includes(reusable.status) || !releaseReuseReservation) throw stale();
+      } else if (decision.operation === 'launch' && decision.processId === null) {
+        reusable = null;
+        assertStartCurrent = () => { if (!state.currentWork()) throw stale(); };
+      } else throw stale();
+    } else {
+      hydrateProcessMetadata(config);
+      reusable = legacy!.select(processes,reuseFingerprint);
+      ({lifecycle,maxLogBytes,startupWaitMs} = legacy!);
+    }
     if (reusable) {
-      return {
+      const reused = {
         ...processSnapshot(reusable, { includeTail: true, tailBytes: 8192 }),
         reused: true,
         readiness: {
@@ -472,6 +502,8 @@ async function startManagedProcess(workspace: ManagedWorkspace, config: ManagedP
           stderrBytes: reusable.stderrBytes
         }
       };
+      if (reused.ok === true) publish?.();
+      return reused;
     }
     await reserveRestoredManagedProcessCapacity(config, coordinationSignal);
   const processId = `proc_${crypto.randomBytes(24).toString('base64url')}`;
@@ -525,7 +557,7 @@ async function startManagedProcess(workspace: ManagedWorkspace, config: ManagedP
     rows,
     ptyExitPromise: null,
     resolvePtyExit: null,
-    maxLogBytes: clampNumber(args.maxLogBytes, 65536, 256 * 1024 * 1024, DEFAULT_MAX_LOG_BYTES),
+    maxLogBytes,
     persistTimer: null,
     logBuffers: { stdout: [], stderr: [] },
     logBufferBytes: { stdout: 0, stderr: 0 },
@@ -562,7 +594,7 @@ async function startManagedProcess(workspace: ManagedWorkspace, config: ManagedP
     throw new Error(`Could not initialize managed process storage: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   }
 
-  return await runSpan(config, 'relai.process.start', {
+  const launched = await runSpan(config, 'relai.process.start', {
     'relai.workspace': workspace.alias,
     'relai.process.command': record.command,
     'relai.process.pty': pty
@@ -626,6 +658,8 @@ async function startManagedProcess(workspace: ManagedWorkspace, config: ManagedP
         record.windowsJobOwned = true;
       }
       if (startupSignal?.aborted) throw cancellationError('Managed process startup was cancelled before native launch.');
+      // Capacity acquisition can outlive the initial Work observation.
+      assertStartCurrent?.();
       record.linuxCgroup = prepareLinuxMutationCgroup();
       const containedCommand = record.linuxCgroup
         ? linuxMutationCgroupCommand(record.linuxCgroup, invocation.processExecutable, invocation.processArgv) : null;
@@ -637,6 +671,7 @@ async function startManagedProcess(workspace: ManagedWorkspace, config: ManagedP
       if (record.pty) {
         const ptyProcess = await measurePerformancePhase('process.spawn', async () => {
           const nodePty = await loadNodePty();
+          assertStartCurrent?.();
           if (startupSignal?.aborted) throw cancellationError('Managed process startup was cancelled before PTY launch.');
           return nodePty.spawn(processExecutable, processArgv, {
             name: String(process.env.TERM || 'xterm-256color'),
@@ -797,7 +832,6 @@ async function startManagedProcess(workspace: ManagedWorkspace, config: ManagedP
       }
     }
 
-    const startupWaitMs = clampNumber(args.startupWaitMs, 0, 30000, DEFAULT_STARTUP_WAIT_MS);
     const startupResult = await measurePerformancePhase(
       'process.readiness',
       () => waitDuringStartup(record, startupWaitMs, startupSignal)
@@ -832,6 +866,8 @@ async function startManagedProcess(workspace: ManagedWorkspace, config: ManagedP
       }
     };
   });
+  if (launched.ok === true) publish?.();
+  return launched;
   } finally {
     clearTimeout(coordinationTimer);
     startupReservation.release?.();
@@ -1985,14 +2021,60 @@ function managedProcessReuseFingerprint({ workspaceId = '', workSessionId = '', 
   ])).digest('base64url');
 }
 
-function findReusableManagedProcess(reuseFingerprint: string): ManagedProcessRecord | null {
-  if (!reuseFingerprint) return null;
-  return [...processes.values()].find(record =>
-    record.reuseFingerprint === reuseFingerprint
-    && ['starting', 'running'].includes(record.status)
-    && (record.lifecycle === 'persistent' || record.lifecycle === 'task')
-    && !record.discarded
-  ) || null;
+// A reservation covers only this invocation's exact fingerprint. The host
+// observes its whole bucket in insertion order, not the active record to
+// adopt. Never pass the approved invocation, input, env, cwd or handles.
+function observeProcessStart(config: ManagedProcessConfig, args: ManagedProcessArgs, context: ManagedProcessContext,
+  workspace: ManagedWorkspace, workId: string, principal: string, fingerprint: string) {
+  if (!principal || context.internal || context.workspaceOverride || (args.work_id && String(args.work_id).trim() !== workId)) {
+    throw taskError('PROCESS_ACCESS_DENIED','Managed process is not available to this caller.');
+  }
+  const session = workId ? readTaskHistorySessionRecord(config,workId,{strict:true}) : null;
+  const workWorkspace = String(session?.workspace || '').trim();
+  const live = () => {
+    if (!workId) return true;
+    const current = readTaskHistorySessionRecord(config,workId,{strict:true});
+    return !!current && current.principalFingerprint === principal && !current.cancellationRequestedAt
+      && !isTerminalTaskStatus(current.status) && current.status === session?.status
+      && String(current.workspace || '').trim() === workWorkspace;
+  };
+  if (!live()) throw taskError('TASK_NOT_FOUND','The supplied work_id is unknown or expired.');
+  hydrateProcessMetadata(config);
+  const root = processRoot(config);
+  const bucket = () => args.reuseExisting === false ? [] : [...processes.values()].filter(record =>
+    !record.discarded && record.reuseFingerprint === fingerprint && record.principalKey === principal
+    && record.workspaceId === workspace.alias && record.workSessionId === workId
+    && path.dirname(path.dirname(record.stdoutPath)) === root);
+  const records = new Map(bucket().map(record => [record.processId,record]));
+  const rows = [...records.values()].map(record => ({
+    ...managedProcessFact(record,true), workspacePath:'', label:'', purpose:'', error:'', terminationError:''
+  }));
+  const currentWork = () => live() && principalKeyForContext(context) === principal && String(context.taskId || '').trim() === workId;
+  const current = () => {
+    if (!currentWork()) return false;
+    const after = bucket();
+    return after.length === rows.length && after.every((record,i) => {
+      const before = rows[i];
+      return before && record === records.get(before.processId) && record.startedAt === before.startedAt
+        && record.status === before.status && record.kind === before.kind && record.pty === before.pty
+        && record.lifecycle === before.lifecycle;
+    });
+  };
+  return {principal,workId,workWorkspace,records,rows,current,currentWork,revision:processStateVersion};
+}
+
+function processStartFailure(error: unknown) {
+  switch (errorCode(error)) {
+    case 'PROCESS_START_KIND_REQUIRED': return new Error('relai_process action "start" requires kind: service, watcher, or interactive. Use relai_exec or relai_validate with action "checks" for one-shot commands.');
+    case 'PROCESS_START_PURPOSE_REQUIRED': return new Error('relai_process action "start" requires a persistent-process purpose.');
+    case 'PROCESS_START_PURPOSE_TOO_LONG': return new Error('relai_process action "start" purpose must be 300 characters or fewer.');
+    case 'PROCESS_START_PTY_REQUIRES_INTERACTIVE': return new Error('PTY mode is only available for kind: interactive.');
+    case 'PROCESS_START_SIZE_REQUIRES_PTY': return new Error('columns and rows require pty:true.');
+    case 'PROCESS_START_INVALID_LIFECYCLE': return new Error('relai_process start lifecycle must be persistent or task.');
+    case 'PROCESS_TASK_LIFETIME_REQUIRES_WORK_ID': return taskError('PROCESS_TASK_LIFETIME_REQUIRES_WORK_ID','Task-lifetime processes require an active owning work_id.');
+    case 'PROCESS_TASK_WORKSPACE_REQUIRED': return taskError('PROCESS_TASK_WORKSPACE_REQUIRED','Task-lifetime processes require a durable work_id already bound to this workspace. Begin a work session with this workspace, or use the default persistent lifecycle.');
+    default: return error;
+  }
 }
 
 async function acquireManagedProcessReuseReservation(

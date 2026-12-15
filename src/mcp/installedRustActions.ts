@@ -27,6 +27,7 @@ import type { ManagedProcessObservation, ProcessWriteObservation, ProcessStopObs
 import { INSTALLED_PROCESS_LIST_OWNER } from './installedProcessListOwnership.js';
 import { INSTALLED_PROCESS_READ_OWNER } from './installedProcessReadOwnership.js';
 import { INSTALLED_PROCESS_WRITE_OWNER } from './installedProcessWriteOwnership.js';
+import { INSTALLED_PROCESS_START_OWNER } from './installedProcessStartOwnership.js';
 import { INSTALLED_PROCESS_STOP_OWNER } from './installedProcessStopOwnership.js';
 import { INSTALLED_READ_OWNER } from './installedReadOwnership.js';
 import { INSTALLED_SNAPSHOT_OWNER } from './installedSnapshotOwnership.js';
@@ -108,6 +109,9 @@ if (!['unselected', 'linux-x64-npm-rust', 'linux-x64-deb-rust'].includes(INSTALL
 if (!['unselected', 'linux-x64-npm-rust', 'linux-x64-deb-rust'].includes(INSTALLED_PROCESS_WRITE_OWNER)) {
   throw new Error('Invalid installed Process Write ownership declaration.');
 }
+if (!['unselected', 'linux-x64-npm-rust', 'linux-x64-deb-rust'].includes(INSTALLED_PROCESS_START_OWNER)) {
+  throw new Error('Invalid installed Process Start ownership declaration.');
+}
 if (!['unselected', 'linux-x64-npm-rust', 'linux-x64-deb-rust'].includes(INSTALLED_PROCESS_STOP_OWNER)) {
   throw new Error('Invalid installed Process Stop ownership declaration.');
 }
@@ -171,6 +175,7 @@ export function isInstalledRustBinding(name: string, args: Record<string, unknow
   if (name === 'relai_process') return (args.action === 'list' && INSTALLED_PROCESS_LIST_OWNER !== 'unselected')
     || (args.action === 'read' && INSTALLED_PROCESS_READ_OWNER !== 'unselected')
     || (args.action === 'write' && INSTALLED_PROCESS_WRITE_OWNER !== 'unselected')
+    || (args.action === 'start' && INSTALLED_PROCESS_START_OWNER !== 'unselected')
     || (args.action === 'stop' && INSTALLED_PROCESS_STOP_OWNER !== 'unselected');
   if (!INSTALL_OWNERS.has(name as InstalledTool)) return false;
   if (name === 'relai_changes') {
@@ -469,7 +474,7 @@ function readyScope(request: InstalledRequest, value: unknown): ReadyScope {
 }
 
 type NativeReadDispatch = Readonly<{
-  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_search:semantic' | 'relai_process:list' | 'relai_process:read' | 'relai_process:write' | 'relai_process:stop' | 'relai_publish:draft_pr' | 'relai_changes:diff' | 'relai_changes:restore' | 'relai_changes:tidy_plan' | 'relai_changes:tidy_run' | 'relai_changes:checkpoint' | 'relai_changes:replay' | 'relai_work:history' | 'relai_work:goal_status' | 'relai_work:goal_pause' | 'relai_work:goal_stop' | 'relai_work:goal_resume' | 'relai_work:goal_update' | 'relai_computer:status' | 'relai_browser:status' | 'relai_inspect:diagnostics' | 'relai_inspect:symbol' | 'relai_inspect:trace' | 'relai_inspect:related' | 'relai_inspect:architecture' | 'relai_inspect:audit' | 'relai_inspect:hover' | 'relai_inspect:references' | 'relai_inspect:definition' | 'relai_inspect:impact' | 'relai_inspect:implementation' | 'relai_validate:http' | 'relai_validate:checks' | 'relai_validate:diagnostics' | 'relai_work:result' | 'relai_work:status' | 'relai_work:begin' | 'relai_work:plan' | 'relai_work:finish' | 'relai_work:complete' | 'relai_work:stop' | 'relai_work:cancel' | 'relai_work:context';
+  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_search:semantic' | 'relai_process:list' | 'relai_process:read' | 'relai_process:write' | 'relai_process:start' | 'relai_process:stop' | 'relai_publish:draft_pr' | 'relai_changes:diff' | 'relai_changes:restore' | 'relai_changes:tidy_plan' | 'relai_changes:tidy_run' | 'relai_changes:checkpoint' | 'relai_changes:replay' | 'relai_work:history' | 'relai_work:goal_status' | 'relai_work:goal_pause' | 'relai_work:goal_stop' | 'relai_work:goal_resume' | 'relai_work:goal_update' | 'relai_computer:status' | 'relai_browser:status' | 'relai_inspect:diagnostics' | 'relai_inspect:symbol' | 'relai_inspect:trace' | 'relai_inspect:related' | 'relai_inspect:architecture' | 'relai_inspect:audit' | 'relai_inspect:hover' | 'relai_inspect:references' | 'relai_inspect:definition' | 'relai_inspect:impact' | 'relai_inspect:implementation' | 'relai_validate:http' | 'relai_validate:checks' | 'relai_validate:diagnostics' | 'relai_work:result' | 'relai_work:status' | 'relai_work:begin' | 'relai_work:plan' | 'relai_work:finish' | 'relai_work:complete' | 'relai_work:stop' | 'relai_work:cancel' | 'relai_work:context';
 }>;
 
 function readDispatchReceipt(value: unknown, request: InstalledRequest, role: InstalledTransport): NativeReadDispatch {
@@ -479,6 +484,7 @@ function readDispatchReceipt(value: unknown, request: InstalledRequest, role: In
     && request.arguments.action === 'diagnostics';
   const processRead = request.method === 'tools/call' && request.tool === 'relai_process' && request.arguments.action === 'read';
   const processWrite = request.method === 'tools/call' && request.tool === 'relai_process' && request.arguments.action === 'write';
+  const processStart = request.method === 'tools/call' && request.tool === 'relai_process' && request.arguments.action === 'start';
   const processStop = request.method === 'tools/call' && request.tool === 'relai_process' && request.arguments.action === 'stop';
   const checks = request.method === 'tools/call' && request.tool === 'relai_validate'
     && request.arguments.action === 'checks';
@@ -498,7 +504,7 @@ function readDispatchReceipt(value: unknown, request: InstalledRequest, role: In
       : request.method === 'tools/call' && request.arguments.action === 'architecture' ? 'relai_inspect:architecture'
       : request.method === 'tools/call' && request.arguments.action === 'audit' ? 'relai_inspect:audit'
       : request.method === 'tools/call' && request.arguments.action === 'symbol' ? 'relai_inspect:symbol' : 'relai_inspect:diagnostics'
-    : httpProbe ? 'relai_validate:http' : checks ? 'relai_validate:checks' : diagnostics ? 'relai_validate:diagnostics' : processWrite ? 'relai_process:write' : processStop ? 'relai_process:stop' : processRead ? 'relai_process:read' : processList ? 'relai_process:list' : isHistory(request) ? 'relai_work:history'
+    : httpProbe ? 'relai_validate:http' : checks ? 'relai_validate:checks' : diagnostics ? 'relai_validate:diagnostics' : processWrite ? 'relai_process:write' : processStart ? 'relai_process:start' : processStop ? 'relai_process:stop' : processRead ? 'relai_process:read' : processList ? 'relai_process:list' : isHistory(request) ? 'relai_work:history'
     : isGoalStatus(request) ? 'relai_work:goal_status'
     : isGoalPause(request) ? 'relai_work:goal_pause'
     : isGoalStop(request) ? 'relai_work:goal_stop'
@@ -522,7 +528,7 @@ function readDispatchReceipt(value: unknown, request: InstalledRequest, role: In
     : isCheckpoint(request) ? 'relai_changes:checkpoint'
     : request.method === 'tools/call' && request.tool === 'relai_changes' ? 'relai_changes:replay'
     : request.method === 'tools/call' && request.tool === 'relai_snapshot' ? 'relai_snapshot:default' : 'relai_read:default';
-  if (!transport || (request.method === 'tools/call' && !processList && !processRead && !processWrite && !processStop && !diagnostics && !checks && !httpProbe && !isComputerStatus(request) && !isBrowserStatus(request) && !isIndexedObservation(request) && !isHistory(request) && !isGoalStatus(request) && !isGoalPause(request) && !isGoalStop(request) && !isGoalResume(request) && !isGoalUpdate(request) && !isResult(request) && !isWorkStatus(request) && !isWorkBegin(request) && !isWorkPlan(request) && !isWorkFinish(request) && !isWorkStop(request) && !isWorkCancel(request) && !isWorkContext(request) && !isWorkLeasedAction(request))
+  if (!transport || (request.method === 'tools/call' && !processList && !processRead && !processWrite && !processStart && !processStop && !diagnostics && !checks && !httpProbe && !isComputerStatus(request) && !isBrowserStatus(request) && !isIndexedObservation(request) && !isHistory(request) && !isGoalStatus(request) && !isGoalPause(request) && !isGoalStop(request) && !isGoalResume(request) && !isGoalUpdate(request) && !isResult(request) && !isWorkStatus(request) && !isWorkBegin(request) && !isWorkPlan(request) && !isWorkFinish(request) && !isWorkStop(request) && !isWorkCancel(request) && !isWorkContext(request) && !isWorkLeasedAction(request))
     || !object(value) || Object.keys(value).length !== 3 || value.method !== request.method
     || value.transport !== transport || value.routedBinding !== routedBinding) throw refusal();
   return { method:request.method, transport, routedBinding };
@@ -771,6 +777,22 @@ export async function invokeInstalledCheckpoint(
       {code:'REVIEW_CHECKPOINT_OUTCOME_UNKNOWN',retryable:false});
     throw error;
   }
+}
+
+// Start stays in the same authorized mutation turn. No command, environment,
+// stdin or executable is part of the native decision. Don't issue a successful
+// dispatch until the original manager confirms the launch or reuse.
+export function invokeInstalledProcessStart(
+  config: Record<string, unknown>, metadata: Record<string, unknown>, context: Context & {taskId?: unknown},
+  observe: () => ManagedProcessObservation, deferStart: (publish: () => void) => void
+) {
+  if (INSTALLED_PROCESS_START_OWNER === 'unselected'
+    || String(metadata.work_id || '').trim() !== String(context.taskId || '').trim()) throw refusal('AUTHORIZATION_DENIED');
+  const {workspace,work_id,independent,kind,purposeLength,lifecycle,pty,columns,rows,startupWaitMs,maxLogBytes,reuseExisting} = metadata;
+  return invokeInstalledAction(config, {method:'tools/call',tool:'relai_process',arguments:{
+    action:'start',workspace,work_id,independent,kind,purposeLength,lifecycle,pty,columns,rows,startupWaitMs,maxLogBytes,reuseExisting
+  }}, context, process.env.REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH === '1', undefined,
+  Object.assign(() => observe(), {deferStart}));
 }
 
 // Public Process List runs inside the single generic Work/queue turn. Its
@@ -1427,7 +1449,8 @@ function admittedObservation(alias: unknown, history?: {config: Record<string, u
 
 async function invokeInstalledAction(
   config: Record<string, unknown>, request: InstalledRequest, context: Context, traceDispatch: boolean,
-  workContext?: ObservationTurn, rosterSource?: (childClosed: Promise<void>) => ManagedProcessObservation | Promise<ManagedProcessObservation>,
+  workContext?: ObservationTurn, rosterSource?: ((childClosed: Promise<void>) => ManagedProcessObservation | Promise<ManagedProcessObservation>)
+    & {deferStart?: (publish: () => void) => void},
   diagnostics?: DiagnosticTurn, resultSource?: ResultSource, review?: CheckpointTurn | DiffTurn | ReviewReplyTurn | TidyTurn, checks?: ObservationTurn,
   httpProbe?: ObservationTurn, writer?: PlanTurn | StopTurn | FinishTurn | BeginTurn, readiness?: ObservationTurn, mutation?: GoalMutation, automationStatus?: ObservationTurn
 ): Promise<Record<string, unknown>> {
@@ -1466,8 +1489,10 @@ async function invokeInstalledAction(
   if (Boolean(rosterSource) !== (request.method === 'tools/call' && request.tool === 'relai_process')) throw refusal();
   const processRead = request.method === 'tools/call' && request.tool === 'relai_process' && request.arguments.action === 'read';
   const processWrite = request.method === 'tools/call' && request.tool === 'relai_process' && request.arguments.action === 'write';
+  const processStart = request.method === 'tools/call' && request.tool === 'relai_process' && request.arguments.action === 'start';
   const processStop = request.method === 'tools/call' && request.tool === 'relai_process' && request.arguments.action === 'stop';
-  const processFailure = processStop ? 'PROCESS_STOP_UNAVAILABLE' : processWrite ? 'PROCESS_WRITE_UNAVAILABLE' : processRead ? 'PROCESS_READ_UNAVAILABLE' : 'PROCESS_LIST_UNAVAILABLE';
+  if (Boolean(rosterSource?.deferStart) !== processStart) throw refusal();
+  const processFailure = processStart ? 'PROCESS_START_UNAVAILABLE' : processStop ? 'PROCESS_STOP_UNAVAILABLE' : processWrite ? 'PROCESS_WRITE_UNAVAILABLE' : processRead ? 'PROCESS_READ_UNAVAILABLE' : 'PROCESS_LIST_UNAVAILABLE';
   const started = Date.now();
   const frame = installedActionEnvelope(context.principal, request, traceDispatch,
     stop?.localControl && isWorkCancel(request) ? 'cancel' : stop?.localControl);
@@ -2130,7 +2155,7 @@ async function invokeInstalledAction(
           if (!traceDispatch || witnessed.receipt || Object.keys(value).length !== 3 || sizeOfFrame > 512
             || (lifecycle && !running)) throw refusal();
           witnessed.receipt = readDispatchReceipt(value.dispatchReceipt, request, role);
-          const owner = processStop ? INSTALLED_PROCESS_STOP_OWNER : processWrite ? INSTALLED_PROCESS_WRITE_OWNER : processRead ? INSTALLED_PROCESS_READ_OWNER : rosterSource ? INSTALLED_PROCESS_LIST_OWNER : request.method === 'tools/call' && request.tool === 'relai_snapshot'
+          const owner = processStart ? INSTALLED_PROCESS_START_OWNER : processStop ? INSTALLED_PROCESS_STOP_OWNER : processWrite ? INSTALLED_PROCESS_WRITE_OWNER : processRead ? INSTALLED_PROCESS_READ_OWNER : rosterSource ? INSTALLED_PROCESS_LIST_OWNER : request.method === 'tools/call' && request.tool === 'relai_snapshot'
             ? INSTALLED_SNAPSHOT_OWNER : request.method === 'tools/call' && request.tool === 'relai_changes'
               ? INSTALLED_REPLAY_OWNER : (isTextSearch(request) || isSemanticSearch(request)) ? INSTALLED_SEARCH_OWNER
               : isHistory(request) ? INSTALLED_WORK_HISTORY_OWNER
@@ -2283,7 +2308,7 @@ async function invokeInstalledAction(
           }
           if (rosterSource) {
             try {
-              if (!roster || !roster.current() || (processWrite
+              if (!roster || !roster.current() || (processStart && traceDispatch && !witnessed.receipt) || (processWrite
                 ? !processWriteDrain || !roster.write?.completed(final.value) || (traceDispatch && !witnessed.receipt)
                 : Date.now() >= rosterExpires || (processStop
                   && (!processStopDrain || !roster.stop?.completed(final.value)
@@ -2316,6 +2341,7 @@ async function invokeInstalledAction(
         catch { /* The gate can report missing evidence; the user's result is unchanged. */ }
       };
       if (begin) begin.deferDispatch(publish);
+      else if (rosterSource?.deferStart) rosterSource.deferStart(publish);
       else publish();
     }
     if (request.method === 'tools/call' && (request.tool === 'relai_snapshot' || workContext || search)

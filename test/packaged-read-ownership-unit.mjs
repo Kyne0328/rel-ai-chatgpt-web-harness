@@ -18,7 +18,7 @@ const { hasInstalledGoalUpdate, invokeInstalledGoalUpdate, hasInstalledGoalResum
   invokeInstalledRustAction, invokeInstalledWorkHistory, invokeInstalledWorkResult, invokeInstalledWorkStatus, invokeInstalledWorkBegin, invokeInstalledWorkPlan, invokeInstalledWorkContext, invokeInstalledWorkStop, invokeInstalledWorkFinish, invokeInstalledWorkCancel } = await import('../src/mcp/installedRustActions.ts');
 const { create: createTar } = await import('tar');
 const { compilePackagedRuntimeTypeScript } = await import('../scripts/packaged-runtime-ts.mjs');
-const { stagePackagedInspectImpactOwnership, stagePackagedDraftPrOwnership, stagePackagedRestoreOwnership, stagePackagedBrowserStatusOwnership, stagePackagedComputerStatusOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectReferencesOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectImplementationOwnership, stagePackagedInspectArchitectureOwnership, stagePackagedInspectAuditOwnership, stagePackagedSemanticSearchOwnership, stagePackagedInspectRelatedOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectTraceOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessStopOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
+const { stagePackagedInspectImpactOwnership, stagePackagedDraftPrOwnership, stagePackagedRestoreOwnership, stagePackagedBrowserStatusOwnership, stagePackagedComputerStatusOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectReferencesOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectImplementationOwnership, stagePackagedInspectArchitectureOwnership, stagePackagedInspectAuditOwnership, stagePackagedSemanticSearchOwnership, stagePackagedInspectRelatedOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectTraceOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessStartOwnership, stagePackagedProcessStopOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
   stagePackagedGoalUpdateOwnership, stagePackagedGoalResumeOwnership, stagePackagedGoalStopOwnership, stagePackagedGoalPauseOwnership, stagePackagedGoalStatusOwnership, stagePackagedHistoryOwnership, stagePackagedResultOwnership, stagePackagedWorkStatusOwnership, stagePackagedWorkBeginOwnership, stagePackagedWorkPlanOwnership, stagePackagedWorkContextOwnership, stagePackagedWorkStopOwnership, stagePackagedWorkFinishOwnership, stagePackagedWorkCancelOwnership, stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -2193,6 +2193,26 @@ try {
   archivedFiles.pop();
   fs.unlinkSync(legacyWriter);
 
+  const processStartMarker = 'src/mcp/installedProcessStartOwnership.js';
+  const processStartLegacy = 'src/bridge/legacyProcessStart.js';
+  const legacyStart = path.join(stage,processStartLegacy);
+  const processStartLegacyBytes = fs.readFileSync(legacyStart);
+  const startInputs = {stagingRoot:stage,nativeAction:receipts.nativeAction};
+  fs.writeFileSync(legacyStart,'tampered');
+  assert.throws(() => stagePackagedProcessStartOwnership(startInputs), /does not match its owner/);
+  fs.writeFileSync(legacyStart,processStartLegacyBytes);
+  const installedProcessStartOwnership = stagePackagedProcessStartOwnership(startInputs);
+  const withProcessStart = {...withProcessWrite,installedProcessStartOwnership};
+  assert.equal(installedProcessStartOwnership.selected,true);
+  assert(!fs.existsSync(legacyStart));
+  archivedFiles.push(processStartMarker);
+  verifyPackedReadSidecar(archive('process-start'),withProcessStart);
+  fs.writeFileSync(legacyStart,processStartLegacyBytes);
+  archivedFiles.push(processStartLegacy);
+  assert.throws(() => verifyPackedReadSidecar(archive('process-start-restored'),withProcessStart));
+  archivedFiles.pop();
+  fs.unlinkSync(legacyStart);
+
   const processStopMarker = 'src/mcp/installedProcessStopOwnership.js';
   const processStopLegacy = 'src/bridge/legacyProcessStop.js';
   const legacyController = path.join(stage,processStopLegacy);
@@ -2202,7 +2222,7 @@ try {
   assert.throws(() => stagePackagedProcessStopOwnership(stopInputs), /does not match its owner/);
   fs.writeFileSync(legacyController,processStopLegacyBytes);
   const installedProcessStopOwnership = stagePackagedProcessStopOwnership(stopInputs);
-  const withProcessStop = {...withProcessWrite,installedProcessStopOwnership};
+  const withProcessStop = {...withProcessStart,installedProcessStopOwnership};
   assert.equal(installedProcessStopOwnership.selected,true);
   assert(!fs.existsSync(legacyController));
   archivedFiles.push(processStopMarker);
@@ -2719,7 +2739,7 @@ try {
     assert.equal(actions.isInstalledRustBinding('relai_process',{action:'read'}), true);
     assert.equal(actions.isInstalledRustBinding('relai_process',{action:'write'}),true);
     assert.equal(actions.isInstalledRustBinding('relai_process',{action:'stop'}),true);
-    assert.equal(actions.isInstalledRustBinding('relai_process',{action:'start'}),false);
+    assert.equal(actions.isInstalledRustBinding('relai_process',{action:'start'}),true);
     const {legacyProcessRead} = await import('./src/bridge/legacyProcessRead.js');
     assert.throws(() => legacyProcessRead(), error => error.code === 'LEGACY_PROCESS_READ_OWNER_REMOVED');
     const {legacyProcessList} = await import('./src/bridge/legacyProcessList.js');
@@ -2773,6 +2793,9 @@ try {
     error => error.code === 'NATIVE_ACTION_UNAVAILABLE');
     await assert.rejects(actions.invokeInstalledProcessWrite(config, {workspace:'fixture',processId:'proc_'+'3'.repeat(24),inputBytes:1},
       {principal}, () => assert.fail('no writer until the canonical owner starts')), {code:'NATIVE_ACTION_UNAVAILABLE'});
+    await assert.rejects(actions.invokeInstalledProcessStart(config, {workspace:'fixture',kind:'interactive',purposeLength:4},
+      {principal}, () => assert.fail('no roster before the canonical owner starts'),
+      () => assert.fail('no receipt before the canonical owner starts')), {code:'NATIVE_ACTION_UNAVAILABLE'});
     await assert.rejects(actions.invokeInstalledProcessStop(config, {workspace:'fixture',processId:'proc_'+'3'.repeat(24)},
       {principal}, () => assert.fail('no stop controller until the canonical owner starts')), {code:'NATIVE_ACTION_UNAVAILABLE'});
     await assert.rejects(actions.invokeInstalledProcessList(config, {workspace:'fixture'}, {principal},

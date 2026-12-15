@@ -143,6 +143,7 @@ try {
       'src/mcp/installedProcessListOwnership.js', 'src/bridge/legacyProcessList.js',
       'src/mcp/installedProcessReadOwnership.js', 'src/bridge/legacyProcessRead.js',
       'src/mcp/installedProcessWriteOwnership.js', 'src/bridge/legacyProcessWrite.js',
+      'src/mcp/installedProcessStartOwnership.js', 'src/bridge/legacyProcessStart.js',
       'src/mcp/installedProcessStopOwnership.js', 'src/bridge/legacyProcessStop.js',
       'src/durableState.ts', 'src/mcp/installedReplayOwnership.js', 'src/reviewCheckpointIssuer.js', 'src/legacyReviewReplay.js',
       'src/bridge/legacyNativeReplay.js', 'src/bridge/legacyPublicDiff.js', 'src/bridge/legacyTidyRun.js', 'src/bridge/legacyTidyPlan.js',
@@ -159,6 +160,7 @@ try {
       + 'export function invokeInstalledWorkPlan() { throw Error("synthetic owner must not run"); }\n'
       + 'export function invokeInstalledWorkContext() { throw Error("synthetic owner must not run"); }\n'
       + 'export function invokeInstalledProcessWrite() { throw Error("synthetic owner must not run"); }\n'
+      + 'export function invokeInstalledProcessStart() { throw Error("synthetic owner must not run"); }\n'
       + 'export function invokeInstalledProcessStop() { throw Error("synthetic owner must not run"); }\n'
       + 'export function invokeInstalledWorkStop() { throw Error("synthetic owner must not run"); }\n'
       + 'export function invokeInstalledWorkCancel() { throw Error("synthetic owner must not run"); }\n'
@@ -207,8 +209,10 @@ try {
     assert.equal(candidate.installedProcessListOwnership.selected, true);
     assert.equal(candidate.installedProcessReadOwnership.selected, true);
     assert.equal(candidate.installedProcessWriteOwnership.selected, true);
+    assert.equal(candidate.installedProcessStartOwnership.selected, true);
     assert.equal(candidate.installedProcessStopOwnership.selected, true);
     assert(!candidate.files.some(entry => entry.path === 'src/bridge/legacyProcessWrite.js'));
+    assert(!candidate.files.some(entry => entry.path === 'src/bridge/legacyProcessStart.js'));
     assert(!candidate.files.some(entry => entry.path === 'src/bridge/legacyProcessStop.js'));
     assert.equal(candidate.installedReplayOwnership.selected, true);
     assert.equal(candidate.reviewReplayWasm, undefined);
@@ -233,6 +237,7 @@ try {
       installedProcessListOwnership: candidate.installedProcessListOwnership,
       installedProcessReadOwnership: candidate.installedProcessReadOwnership,
       installedProcessWriteOwnership: candidate.installedProcessWriteOwnership,
+      installedProcessStartOwnership: candidate.installedProcessStartOwnership,
       installedProcessStopOwnership: candidate.installedProcessStopOwnership,
       installedReplayOwnership: candidate.installedReplayOwnership };
     assert.deepEqual(candidate.files.filter(entry => entry.path.startsWith(archivedPath)).map(entry => entry.path).sort(),

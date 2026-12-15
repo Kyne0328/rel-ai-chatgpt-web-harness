@@ -237,6 +237,14 @@ fn run_installed_action(transport: &str) -> Result<(), Box<dyn std::error::Error
                         tool: InstalledTool::Process,
                         arguments,
                         ..
+                    } if arguments.get("action").and_then(serde_json::Value::as_str) == Some("start") =>
+                        profile.prepare_installed_process_start(
+                            arguments, fingerprint, aliases, mode.connector(),
+                        ),
+                    InstalledRequest::Call {
+                        tool: InstalledTool::Process,
+                        arguments,
+                        ..
                     } if arguments.get("action").and_then(serde_json::Value::as_str) == Some("stop") =>
                         profile.prepare_installed_process_stop(
                             arguments, fingerprint, aliases, mode.connector(),

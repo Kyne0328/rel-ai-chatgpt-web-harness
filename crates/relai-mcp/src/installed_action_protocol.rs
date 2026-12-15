@@ -268,6 +268,7 @@ impl<F: FnMut() -> Result<(), &'static str>> EffectChannel for F {
 }
 
 enum ProcessObservation {
+    Start,
     List,
     Read,
     Write,
@@ -533,7 +534,7 @@ impl<R: BufRead, W: Write> EffectChannel for HostChannel<'_, R, W> {
         let write = matches!(observation, ProcessObservation::Write);
         let stop = matches!(observation, ProcessObservation::Stop);
         let roster = crate::process_list::read_roster(
-            self.input, self.request_id, !matches!(observation, ProcessObservation::List), !write && !stop,
+            self.input, self.request_id, !matches!(observation, ProcessObservation::List | ProcessObservation::Start), !write && !stop,
         )?;
         if write {
             self.process_observation = Some(ProcessObservation::WriteAdmitted);
@@ -1051,6 +1052,10 @@ fn observed_read(
             ("tools/call", "relai_process:write"),
         InstalledRequest::Call {
             tool: InstalledTool::Process, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("start") =>
+            ("tools/call", "relai_process:start"),
+        InstalledRequest::Call {
+            tool: InstalledTool::Process, arguments, ..
         } if arguments.get("action").and_then(Value::as_str) == Some("stop") =>
             ("tools/call", "relai_process:stop"),
         InstalledRequest::Call {
@@ -1482,6 +1487,7 @@ fn serve_frame(
     let process_observation = match &frame.request {
         InstalledRequest::Call { tool: InstalledTool::Process, arguments, .. } =>
             match arguments.get("action").and_then(Value::as_str) {
+                Some("start") => Some(ProcessObservation::Start),
                 Some("list") => Some(ProcessObservation::List),
                 Some("read") => Some(ProcessObservation::Read),
                 Some("write") => Some(ProcessObservation::Write),
