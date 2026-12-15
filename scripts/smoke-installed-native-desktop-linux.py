@@ -269,7 +269,7 @@ def withheld_deb_owner(node_pid, owner):
 
 
 def require_withheld_reply(reply, kind):
-    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "restore", "commit", "edit", "tidy-plan", "tidy-run", "process-list", "process-read", "process-write", "process-start", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "computer-stop", "computer-approve-app", "computer-revoke-app", "browser-status", "ui-stop", "ui-viewport", "ui-snapshot", "ui-reload", "ui-screenshot", "ui-navigate", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "inspect-architecture", "inspect-audit", "search-semantic", "work-stop", "work-finish", "work-complete", "work-cancel", "work-begin"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "restore", "commit", "edit", "tidy-plan", "tidy-run", "process-list", "process-read", "process-write", "process-start", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "computer-stop", "computer-approve-app", "computer-revoke-app", "browser-status", "ui-start", "ui-stop", "ui-viewport", "ui-snapshot", "ui-reload", "ui-screenshot", "ui-navigate", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "inspect-architecture", "inspect-audit", "search-semantic", "work-stop", "work-finish", "work-complete", "work-cancel", "work-begin"), "Unknown withheld proof shape.")
     if kind == "resource":
         require("result" not in reply and reply.get("error", {}).get("message") == NATIVE_UNAVAILABLE,
                 "Withheld artifact redemption did not fail at the canonical owner.")
@@ -295,6 +295,11 @@ def require_withheld_reply(reply, kind):
         require(not any(key in value for key in ("stdout", "stderr", "metadataRevision", "stdoutBytes", "stderrBytes"))
                 and "managed-log-tail" not in json.dumps(reply),
                 "Withheld Process Read returned manager data.")
+    if kind == "ui-start":
+        require(not any(key in value for key in ("sessionId", "status", "origin", "statusCode", "title", "url",
+                                                 "viewport", "browserEngine", "browserProduct", "allowedPorts", "createdAt"))
+                and all(item.get("type") == "text" for item in result.get("content", [])),
+                "Withheld UI Start disclosed session data or reported a browser.")
     if kind == "ui-reload":
         require(not any(key in value for key in ("sessionId", "status", "statusCode", "title", "url", "ordinal",
                                                  "timeoutMs", "profile", "browserEngine")),
@@ -659,6 +664,7 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_UI_RELOAD_DISPATCH=": ("relai_ui:reload", 1),
     b"RELAI_DEB_UI_SCREENSHOT_DISPATCH=": ("relai_ui:screenshot", 1),
     b"RELAI_DEB_UI_NAVIGATE_DISPATCH=": ("relai_ui:navigate", 1),
+    b"RELAI_DEB_UI_START_DISPATCH=": ("relai_ui:start", 1),
 }
 # Each of these two serialized public requests has one outer coordinator
 # and exactly one nested action. Neither PID nor dispatch order is inferred.
@@ -785,6 +791,7 @@ ADDITIONAL_ACTION_PROBES = {
     430: "relai_search:semantic",
     432: "relai_work:result",
     520: "relai_ui:stop",
+    521: "relai_ui:start",
     550: "relai_ui:viewport",
     530: "relai_computer:approve_app",
     536: "relai_computer:revoke_app",
@@ -868,6 +875,7 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
                 or (number in (150, 151) and binding == "relai_validate:http")
                 or (number in (340, 341) and binding == "relai_browser:status")
                 or (number == 520 and binding == "relai_ui:stop")
+                or (number == 521 and binding == "relai_ui:start")
                 or (number == 550 and binding == "relai_ui:viewport")
                 or (number == 570 and binding == "relai_ui:snapshot")
                 or (number == 580 and binding == "relai_ui:reload")
@@ -915,7 +923,7 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
     # Each prior issuer is also an independently selected and observed Begin.
     probe_order = {104: (74, -1), 114: (110, -2), 192: (190, -1), 194: (191, -1), 322: (320, -1),
                   241: (110, -1), 242: (190, 1), 243: (191, 1), 280: (110, 1), 281: (111, 1),
-                  300: (110, 2), 301: (111, 2), 302: (111, 3), 303: (111, 4), 550: (520, -5), 570: (520, -4), 580: (520, -3), 590: (520, -2), 600: (520, -1)}
+                  300: (110, 2), 301: (111, 2), 302: (111, 3), 303: (111, 4), 521: (520, -6), 550: (520, -5), 570: (520, -4), 580: (520, -3), 590: (520, -2), 600: (520, -1)}
     # The two live writes and their readback must precede the stopped tail.
     remaining = sorted(set(actions) - set(first), key=lambda n: (74, n) if n in (230, 231, 232, 360, 361) else probe_order.get(n, (n, 0)))
     scheduled = [n for n in first if n in probes or n in actions] + remaining
@@ -992,23 +1000,26 @@ SUPERVISOR_RECEIPT_LIMIT = 4096
 # v4 omits the zero high PID bit. v5 omits the zero high binding bit
 # from the closed table of at most 64 bindings. v6 omits only the UUIDv4
 # variant's checked high bits (10), retaining both variable variant bits.
-SUPERVISOR_ROW_BITS = 31 + 122 + 7  # PID, UUIDv4 minus fixed bits, route
+# v7 numbers the explicit method/binding pairs the private log can emit.
+SUPERVISOR_ROW_BITS = 31 + 122 + 6  # PID, UUIDv4 minus fixed bits, route
 SUPERVISOR_UUID_VARIANT_TAIL_BITS = 62
 # Both ends run this same smoke file; no persisted or public wire reader.
-# Invert ceil(5 * ceil(N * 160 / 8) / 4) using the minimum LF-inclusive
-# envelope. Even the smallest 163-row receipt would take 4099 bytes.
-SUPERVISOR_MIN_ENVELOPE = len('[0,0,0,0.0,"v6:000:",0]\n')
+# Invert ceil(5 * ceil(N * 159 / 8) / 4) using the minimum LF-inclusive
+# envelope. Even the smallest 164-row receipt would take 4099 bytes.
+SUPERVISOR_MIN_ENVELOPE = len('[0,0,0,0.0,"v7:000:",0]\n')
 SUPERVISOR_FRAME_CAPACITY = (SUPERVISOR_RECEIPT_LIMIT - SUPERVISOR_MIN_ENVELOPE) * 4 // 5
 SUPERVISOR_MAX_ROWS = SUPERVISOR_FRAME_CAPACITY * 8 // SUPERVISOR_ROW_BITS
-SUPERVISOR_BINDINGS = tuple(binding for binding, _ in TRACE_BINDINGS.values())
-SUPERVISOR_METHODS = ("tools/call", "resources/read")
+# The Read marker alone allows resources/read. Each ordinal carries both
+# fields; the consumer never reconstructs either from a probe or position.
+SUPERVISOR_ROUTES = tuple(("tools/call", binding) for binding, _ in TRACE_BINDINGS.values()) + (
+    ("resources/read", "relai_read:default"),
+)
 SUPERVISOR_UUID = re.compile(r"([0-9a-f]{8})([0-9a-f]{4})(4[0-9a-f]{3})([89ab][0-9a-f]{3})([0-9a-f]{12})")
 
 
 def supervisor_binding_codec(receipt, *, decoding):
     require(isinstance(receipt, dict), "The final supervisor receipt was not an object.")
-    require(len(set(SUPERVISOR_BINDINGS)) == len(SUPERVISOR_BINDINGS) <= 64
-            and len(set(SUPERVISOR_METHODS)) == len(SUPERVISOR_METHODS) <= 2,
+    require(len(set(SUPERVISOR_ROUTES)) == len(SUPERVISOR_ROUTES) <= 64,
             "The installed action receipt was ambiguous.")
     frames = receipt.get("read_frames")
     if frames is None:
@@ -1020,7 +1031,7 @@ def supervisor_binding_codec(receipt, *, decoding):
     # One base85 block of ordered fixed-width rows.
     if decoding:
         require(isinstance(frames, str) and len(frames) <= SUPERVISOR_RECEIPT_LIMIT
-                and frames.isascii() and re.fullmatch(r"v6:[0-9]{3}:", frames[:7]) is not None,
+                and frames.isascii() and re.fullmatch(r"v7:[0-9]{3}:", frames[:7]) is not None,
                 "Malformed supervisor frame sequence.")
         count = int(frames[3:6])
         bits = count * SUPERVISOR_ROW_BITS
@@ -1042,7 +1053,7 @@ def supervisor_binding_codec(receipt, *, decoding):
         mask = (1 << SUPERVISOR_ROW_BITS) - 1
         frames = []
         for i in reversed(range(count)):
-            identity, route = divmod((packed >> (i * SUPERVISOR_ROW_BITS)) & mask, 128)
+            identity, route = divmod((packed >> (i * SUPERVISOR_ROW_BITS)) & mask, 64)
             high = (identity >> tail) << 2 | 0b10
             identity = (high << tail) | (identity & tail_mask)
             # Keep the original field slices with leading PID/route zeros.
@@ -1054,7 +1065,7 @@ def supervisor_binding_codec(receipt, *, decoding):
         if decoding:
             pid = int(row[:8], 16)
             compact = row[8:20] + "4" + row[20:39]
-            method, key = divmod(int(row[39:], 16), 64)
+            route = int(row[39:], 16)
         else:
             require(isinstance(row, list) and len(row) == 4, "Malformed installed dispatch frame.")
             pid, method, correlation, key = row
@@ -1068,18 +1079,14 @@ def supervisor_binding_codec(receipt, *, decoding):
         pids.add(pid)
         ids.add(canonical)
         if decoding:
-            require(type(method) is int and 0 <= method < len(SUPERVISOR_METHODS),
-                    "Unknown installed dispatch method ordinal.")
-            require(type(key) is int and 0 <= key < len(SUPERVISOR_BINDINGS),
-                    "Unknown installed dispatch ordinal.")
-            mapped.append([pid, SUPERVISOR_METHODS[method], canonical, SUPERVISOR_BINDINGS[key]])
+            require(route < len(SUPERVISOR_ROUTES), "Unknown installed dispatch route ordinal.")
+            method, key = SUPERVISOR_ROUTES[route]
+            mapped.append([pid, method, canonical, key])
         else:
             require(correlation == canonical, "Noncanonical dispatch correlation.")
-            require(isinstance(method, str) and method in SUPERVISOR_METHODS,
-                    "Unknown installed dispatch method.")
-            require(isinstance(key, str) and key in SUPERVISOR_BINDINGS,
-                    "Unknown installed dispatch binding.")
-            route = SUPERVISOR_METHODS.index(method) << 6 | SUPERVISOR_BINDINGS.index(key)
+            require(isinstance(method, str) and isinstance(key, str) and (method, key) in SUPERVISOR_ROUTES,
+                    "Unknown installed dispatch method/binding pair.")
+            route = SUPERVISOR_ROUTES.index((method, key))
             mapped.append(f"{pid:08x}{compact[:12]}{compact[13:]}{route:02x}")
     if decoding:
         return {**receipt, "read_frames": mapped}
@@ -1087,16 +1094,16 @@ def supervisor_binding_codec(receipt, *, decoding):
     for row in mapped:
         identity = int(row[:39], 16)
         reduced = ((identity >> (tail + 2)) << tail) | (identity & tail_mask)
-        packed = (packed << SUPERVISOR_ROW_BITS) | (reduced << 7) | int(row[39:], 16)
+        packed = (packed << SUPERVISOR_ROW_BITS) | (reduced << 6) | int(row[39:], 16)
     bits = len(mapped) * SUPERVISOR_ROW_BITS
     size = (bits + 7) // 8
     raw = (packed << (size * 8 - bits)).to_bytes(size, "big")
     encoded = base64.b85encode(raw).decode("ascii")
-    return {**receipt, "read_frames": f"v6:{len(mapped):03d}:" + encoded}
+    return {**receipt, "read_frames": f"v7:{len(mapped):03d}:" + encoded}
 
 
 # Six fixed positions in the former b,c,d,e,f,r wire order. Elide only
-# the 24 key bytes; all scalar values and the v6 frame string are unchanged.
+# the 24 key bytes; the scalar values and frame string remain separate.
 SUPERVISOR_FIELDS = ("rust_bootstraps", "code", "drain_ms", "exited_at", "read_frames", "reaped")
 
 
@@ -1180,7 +1187,7 @@ def require_service_port_closed():
 
 
 UI_PROOF_HTTP_PROBES = {
-    521: "start",
+    521: "start", 610: "start", 611: "start",
     520: "stop", 523: "stop", 524: "stop", 528: "stop", 529: "stop",
     550: "viewport", 558: "viewport", 559: "viewport",
     570: "snapshot", 578: "snapshot", 579: "snapshot",
@@ -2991,7 +2998,17 @@ def prove_selected_deb_ui_stop(call, node_pid, owner, work, other):
                 print(f"RELAI_INSTALLED_DEB_UI_START_TIMEOUT=inert-document-observed:{seen} "
                       f"owned-chrome-live:{chrome}", flush=True)
 
-            data = call(521, "tools/call", start, ui_proof=True, ui_start_timeout=timeout_observation, ui_start_launch=launch)["structuredContent"]
+            # Otherwise-admissible startup before any session exists; a
+            # duplicate/retained outcome cannot stand in for owner refusal.
+            denied_start = {**start, "arguments": {**start["arguments"], "width": 1441}}
+            call(610, "tools/call", denied_start, admitted=False, ui_proof=True)
+            if WITHHELD_OBSERVER_ORIGIN is not None:
+                with withheld_deb_owner(node_pid, owner):
+                    call(611, "tools/call", denied_start, refusal="ui-start", ui_proof=True)
+            require(page.visits == 0 and not owned_ui_browser_children(node_pid, previous)
+                    and ui_launch_profiles(root) == profiles,
+                    "An unauthenticated or withheld Start opened a disposable session.")
+            data = call(521, "tools/call", start, canonical=True, ui_proof=True, ui_start_timeout=timeout_observation, ui_start_launch=launch)["structuredContent"]
             sid = data.get("sessionId")
             require(data.get("ok") is True and data.get("action") == "start"
                     and data.get("workspace") == PROJECT_ALIAS and data.get("work_id", work) == work
@@ -3114,6 +3131,7 @@ def prove_selected_deb_ui_stop(call, node_pid, owner, work, other):
             "UI Stop did not reap the owned browser and temporary profile.")
     call(524, "tools/call", stop, ui_proof=True)
     if WITHHELD_OBSERVER_ORIGIN is not None:
+        print("RELAI_INSTALLED_DEB_UI_START_OWNER_LOSS=same-app authenticated denied restored launched", flush=True)
         print("RELAI_INSTALLED_DEB_UI_VIEWPORT_OWNER_LOSS=same-app authenticated denied restored measured", flush=True)
         print("RELAI_INSTALLED_DEB_UI_NAVIGATE_OWNER_LOSS=same-app authenticated denied restored redirected", flush=True)
         print("RELAI_INSTALLED_DEB_UI_SCREENSHOT_OWNER_LOSS=same-app authenticated denied restored captured", flush=True)
@@ -3168,7 +3186,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
         if ui_proof and ui_start_launch is not None:
             observation["ui_start_launch"] = ui_start_launch
         # These rejected UI requests must not launch a selected browser-effect turn.
-        if canonical or not admitted or request_id in (558, 559, 578, 579, 588, 589, 598, 599, 608, 609):
+        if canonical or not admitted or request_id in (558, 559, 578, 579, 588, 589, 598, 599, 608, 609, 611):
             with ThreadPoolExecutor(max_workers=1) as pool:
                 pending = pool.submit(local_service_request, "POST", "/mcp", token=credential, payload=payload,
                                       **observation)

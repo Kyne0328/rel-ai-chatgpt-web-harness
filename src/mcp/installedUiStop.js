@@ -81,6 +81,89 @@ async function admittedUi(action,workspace,config,args,context,lease) {
   return {request,verify,guard,alias,session,navigation};
 }
 
+export async function uiStart(workspace,config,args,context,lease) {
+  const registration = await import('../computer/uiStopOwner.js');
+  const principal = context.principal, role = installedActionTransport(principal);
+  const alias = workspace.alias, work = String(context.taskId || '').trim() || null;
+  const guard = ok => {
+    if (!ok) throw Object.assign(new Error('UI start unavailable.'),
+      {code:'NATIVE_UI_START_UNAVAILABLE',retryable:false});
+  };
+  guard(role && !context.isolatedExecution && registration.uiStart === uiStart
+    && context.authorizedWorkspaces?.includes(alias) && args.action === 'start');
+  const {observeTaskHistoryClearRevision} = await import('../taskHistoryStorage.ts');
+  const epoch = () => work ? Number(observeTaskHistoryClearRevision(config)) : null;
+  const clearRevision = epoch();
+  const number = value => {
+    const n = Number(value);
+    return Number.isFinite(n) ? n : null;
+  };
+  const request = Object.freeze({action:'start',workspace:alias,work_id:work,clearRevision,
+    width:number(args.width),height:number(args.height),timeoutMs:number(args.timeoutMs),
+    headless:args.headless !== false,allowedPortCount:lease.allowedPortCount});
+  const clamp = (value,min,max,otherwise) => value === null ? otherwise : Math.min(max,Math.max(min,Math.floor(value)));
+  const verify = () => {
+    lease.check();
+    guard(role && !context.isolatedExecution && registration.uiStart === uiStart
+      && workspace.alias === alias && context.authorizedWorkspaces?.includes(alias)
+      && context.principal === principal && installedActionTransport(principal) === role
+      && (String(context.taskId || '').trim() || null) === work
+      && (!args.work_id || String(args.work_id).trim() === work)
+      && (!work || (Number.isSafeInteger(clearRevision) && clearRevision >= 0))
+      && clearRevision === epoch() && args.action === 'start'
+      && request.width === number(args.width) && request.height === number(args.height)
+      && request.timeoutMs === number(args.timeoutMs) && request.headless === (args.headless !== false));
+  };
+  verify();
+  const {invokeInstalledUi} = await import('./installedRustActions.ts');
+  let pending, launched, atRisk = false, failure;
+  const host = {
+    deferStartDispatch(publish) { lease.deferDispatch(publish); },
+    async exchange(message,signal) {
+      const {ordinal,width,height,timeoutMs,headless} = message;
+      guard(!pending && Object.keys(message).length === 5 && ordinal === 0
+        && width === clamp(request.width,320,3840,1440) && height === clamp(request.height,240,2160,900)
+        && timeoutMs === timeoutFor(args.timeoutMs) && headless === request.headless);
+      pending = Promise.resolve().then(async () => {
+        signal.throwIfAborted();
+        verify();
+        atRisk = true;
+        try { launched = await lease.launch(width,height,headless,timeoutMs,signal); }
+        catch (error) { failure = error; throw error; }
+      });
+      await pending;
+      signal.throwIfAborted();
+      verify();
+      guard(launched?.viewport?.width === width && launched?.viewport?.height === height
+        && Array.isArray(launched.allowedPorts) && launched.allowedPorts.length === request.allowedPortCount);
+      return {ordinal:0,width,height,headless,statusCode:launched.statusCode};
+    },
+    async drain() { await pending?.catch(() => {}); },
+    async finish(body) {
+      verify();
+      guard(atRisk && launched && body.ok === true && body.workspace === alias && body.action === 'start'
+        && Object.keys(body).length === 5 && body.viewport?.width === launched.viewport.width
+        && body.viewport?.height === launched.viewport.height && Object.keys(body.viewport).length === 2
+        && body.statusCode === launched.statusCode);
+      return {...body,sessionId:launched.sessionId,url:launched.url,origin:launched.origin,
+        title:launched.title,browserEngine:launched.browserEngine,browserProduct:launched.browserProduct,
+        allowedPorts:launched.allowedPorts,createdAt:launched.createdAt};
+    }
+  };
+  try {
+    return await invokeInstalledUi(config,request,context,host);
+  } catch(error) {
+    await host.drain();
+    lease.check(); // Preserve caller / task cancellation over protocol failure.
+    if (failure) throw failure;
+    if (!atRisk) throw error;
+    // The registry retains and closes an acquired browser even when this
+    // owner acknowledgment is lost, and still owns any failed late cleanup.
+    throw Object.assign(new Error('Unable to confirm UI startup.'),
+      {code:'UI_START_OUTCOME_UNKNOWN',retryable:false});
+  }
+}
+
 // A single bounded Playwright primitive. Rust selects the dimensions and
 // confirms the measured result. No page URL, session id or handle crosses.
 export async function uiViewport(workspace,config,args,context,lease) {

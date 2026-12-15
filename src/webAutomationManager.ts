@@ -33,7 +33,7 @@ async function runUiAction(
   const action = String(args.action || '').trim();
   switch (action) {
     case 'start':
-      return startUiSession(workspace, args, context);
+      return startUiSession(workspace, args, context, _config);
     case 'navigate':
       return navigateUiSession(workspace, _config, args, context);
     case 'snapshot':

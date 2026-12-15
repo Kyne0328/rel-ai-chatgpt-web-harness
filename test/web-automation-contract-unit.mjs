@@ -300,9 +300,17 @@ for (const action of ['start', 'navigate', 'snapshot', 'interact', 'screenshot',
 // Load the real registry in an isolated module instance with only its browser
 // adapter replaced. No Chromium process or network connection is created.
 {
-  const state = { launchBarrier: null, closeBarrier: null, failClose: false, closeCount: 0, resizes: [], captures: [] };
+  const state = { launchBarrier: null, closeBarrier: null, failClose: false, closeCount: 0, resizes: [], captures: [],
+    launchCount: 0, startHook: null };
   globalThis.__relaiUiLifecycleFixture = {
+    async start(stock,workspace,config,args,context,lease) {
+      if (state.startHook) await state.startHook('before',lease);
+      const result = await stock(workspace,config,args,context,lease);
+      if (state.startHook) await state.startHook('after',lease);
+      return result;
+    },
     async launch() {
+      state.launchCount++;
       if (state.launchBarrier) await state.launchBarrier.promise;
       return {
         browserProduct: 'Lifecycle fixture',
@@ -329,11 +337,19 @@ for (const action of ['start', 'navigate', 'snapshot', 'interact', 'screenshot',
       if (context.parentURL?.endsWith('/webSessionRegistry.ts?lifecycle-fixture') && specifier === './webBrowserAdapter.ts') {
         return { url: new URL('./webBrowserAdapter.ts?lifecycle-fixture', context.parentURL).href, shortCircuit: true };
       }
+      if (context.parentURL?.endsWith('/webSessionRegistry.ts?lifecycle-fixture') && specifier === './uiStopOwner.js') {
+        return { url: new URL('./uiStopOwner.js?lifecycle-fixture', context.parentURL).href, shortCircuit: true };
+      }
       return nextResolve(specifier, context);
     },
     load(url, context, nextLoad) {
       if (url.endsWith('/webBrowserAdapter.ts?lifecycle-fixture')) {
         return { format: 'module', shortCircuit: true, source: 'export async function launchWebBrowserSession() { return globalThis.__relaiUiLifecycleFixture.launch(); }' };
+      }
+      if (url.endsWith('/uiStopOwner.js?lifecycle-fixture')) {
+        return { format:'module',shortCircuit:true,source:
+          "export * from './uiStopOwner.js'; import {uiStart as stock} from './uiStopOwner.js';" +
+          "export async function uiStart(...args) { return globalThis.__relaiUiLifecycleFixture.start(stock,...args); }" };
       }
       return nextLoad(url, context);
     }
@@ -343,6 +359,63 @@ for (const action of ['start', 'navigate', 'snapshot', 'interact', 'screenshot',
   const workspace = { alias: 'fixture' };
   const owner = { taskId: 'work_ui_lifecycle' };
   try {
+    // A selected owner can be delayed before Go without becoming a second
+    // registry writer or allowing a duplicate startup to reach the driver.
+    for (const cleanup of ['shutdown','task']) {
+      const go = Promise.withResolvers();
+      const previous = state.launchCount;
+      state.startHook = async (phase,lease) => {
+        if (phase === 'before') {
+          await go.promise;
+          lease.check();
+        }
+      };
+      const pending = assert.rejects(registry.startUiSession(workspace,{port:3000},owner),
+        {code:'UI_OPERATION_CANCELLED'});
+      await assert.rejects(registry.startUiSession(workspace,{port:3000},owner),
+        {code:'UI_SESSION_ALREADY_ACTIVE'});
+      const done = cleanup === 'task' ? registry.stopUiSessionsForTask(owner.taskId) : registry.stopAllUiSessions();
+      go.resolve();
+      await pending;
+      await done;
+      assert.equal(state.launchCount,previous,'Cancelled pre-Go admission must never launch a browser');
+    }
+    state.startHook = null;
+    for (let index = 0; index < 8; index++) await registry.startUiSession(workspace,{port:3000},{taskId:'cap_' + index});
+    await assert.rejects(registry.startUiSession(workspace,{port:3000},{taskId:'cap_full'}),
+      {code:'UI_SESSION_LIMIT'});
+    await registry.stopAllUiSessions();
+
+    let startReceipts = 0;
+    const lostAck = Object.assign(new Error('owner completion withheld'),{code:'UI_START_OUTCOME_UNKNOWN',retryable:false});
+    for (const failClose of [false,true]) {
+      state.startHook = async (phase,lease) => {
+        if (phase === 'after') {
+          lease.deferDispatch(() => { startReceipts++; });
+          throw lostAck;
+        }
+      };
+      state.failClose = failClose;
+      const beforeClose = state.closeCount;
+      await assert.rejects(registry.startUiSession(workspace,{port:3000},owner),error => error === lostAck);
+      assert.equal(state.closeCount,beforeClose + 1,'Unconfirmed browser must be closed once by its existing registry');
+      if (failClose) {
+        await assert.rejects(registry.startUiSession(workspace,{port:3000},owner),{code:'UI_SESSION_ALREADY_ACTIVE'});
+        await assert.rejects(registry.stopAllUiSessions(),/UI browser cleanup failed/);
+      }
+      state.failClose = false;
+      state.startHook = null;
+      await registry.stopAllUiSessions();
+    }
+    assert.equal(startReceipts,0,'An unconfirmed Start must not publish a private success receipt');
+    state.startHook = async (phase,lease) => {
+      if (phase === 'after') lease.deferDispatch(() => { startReceipts++; });
+    };
+    await registry.startUiSession(workspace,{port:3000},owner);
+    assert.equal(startReceipts,1,'The same registry commit releases only the confirmed Start receipt');
+    state.startHook = null;
+    await registry.stopAllUiSessions();
+
     for (const cleanup of ['shutdown', 'task']) {
       state.launchBarrier = Promise.withResolvers();
       const starting = assert.rejects(() => registry.startUiSession(workspace, { port: 3000 }, owner), error => error?.code === 'UI_OPERATION_CANCELLED');
@@ -445,6 +518,7 @@ for (const action of ['start', 'navigate', 'snapshot', 'interact', 'screenshot',
     state.launchBarrier?.resolve();
     state.closeBarrier?.resolve();
     await registry.stopAllUiSessions().catch(() => {});
+    state.startHook = null;
     delete globalThis.__relaiUiLifecycleFixture;
   }
 }

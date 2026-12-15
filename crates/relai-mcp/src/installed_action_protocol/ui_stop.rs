@@ -1,4 +1,4 @@
-//! Execute one already-attributed UI effect. The service retains the opaque
+//! Execute one UI effect on the existing authenticated browser registry. The service retains the opaque
 //! browser/session and the shared task-cleanup promise.
 use super::{
     ActionResult, InstalledAction, InstalledPreparedAction, InstalledPreparedScope, VERSION,
@@ -32,6 +32,7 @@ const SNAPSHOT_DENIED: &str = "NATIVE_UI_SNAPSHOT_UNAVAILABLE";
 const SCREENSHOT_DENIED: &str = "NATIVE_UI_SCREENSHOT_UNAVAILABLE";
 const MAX_SCREENSHOT_BYTES: u32 = 4 * 1024 * 1024;
 const RELOAD_DENIED: &str = "NATIVE_UI_RELOAD_UNAVAILABLE";
+const START_DENIED: &str = "NATIVE_UI_START_UNAVAILABLE";
 const NAVIGATE_DENIED: &str = "NATIVE_UI_NAVIGATE_UNAVAILABLE";
 const MAX_SNAPSHOT_UNITS: u32 = 64 * 1024;
 
@@ -59,6 +60,44 @@ fn viewport(args: &mut Map<String, Value>) -> Result<[u16; 2], &'static str> {
     Ok([take("width", 320, 3840)?, take("height", 240, 2160)?])
 }
 
+// The host keeps the admitted origin and exact normalized loopback port
+// set. Only its bounded cardinality and scalar launch inputs cross the wire.
+struct StartIntent {
+    size: [u16; 2],
+    timeout: u64,
+    headless: bool,
+}
+
+fn start_dimension(
+    args: &mut Map<String, Value>,
+    key: &str,
+    min: u16,
+    max: u16,
+    default: u16,
+) -> Result<u16, &'static str> {
+    match args.remove(key).ok_or(INVALID)? {
+        Value::Null => Ok(default),
+        value => value
+            .as_f64()
+            .filter(|number| number.is_finite())
+            .map(|number| number.floor().clamp(f64::from(min), f64::from(max)) as u16)
+            .ok_or(INVALID),
+    }
+}
+
+fn start_intent(args: &mut Map<String, Value>) -> Result<StartIntent, &'static str> {
+    if !args.remove("allowedPortCount").and_then(|v| v.as_u64())
+        .is_some_and(|count| (1..=10).contains(&count))
+    {
+        return Err(INVALID);
+    }
+    let width = start_dimension(args, "width", 320, 3840, 1440)?;
+    let height = start_dimension(args, "height", 240, 2160, 900)?;
+    let timeout = ui_timeout(args)?;
+    let headless = args.remove("headless").and_then(|v| v.as_bool()).ok_or(INVALID)?;
+    Ok(StartIntent { size: [width, height], timeout, headless })
+}
+
 impl LiveReadProfile {
     pub fn prepare_installed_ui(
         self,
@@ -66,6 +105,11 @@ impl LiveReadProfile {
         principal: &str,
         aliases: BTreeSet<String>,
     ) -> Result<InstalledAction, &'static str> {
+        let start = if args.get("action").and_then(Value::as_str) == Some("start") {
+            Some(start_intent(&mut args)?)
+        } else {
+            None
+        };
         let resize = if args.get("action").and_then(Value::as_str) == Some("viewport") {
             Some(viewport(&mut args)?)
         } else {
@@ -99,7 +143,7 @@ impl LiveReadProfile {
         let scope: Scope = serde_json::from_value(Value::Object(args)).map_err(|_| INVALID)?;
         if !matches!(
             scope.action.as_str(),
-            "stop" | "viewport" | "snapshot" | "reload" | "screenshot" | "navigate"
+            "stop" | "viewport" | "snapshot" | "reload" | "screenshot" | "navigate" | "start"
         ) || scope.work.as_deref().is_some_and(|id| trim(id).is_empty())
             || scope.work.is_some() != scope.clear_revision.is_some()
         {
@@ -129,6 +173,7 @@ impl LiveReadProfile {
                             "screenshot" => SCREENSHOT_DENIED,
                             "reload" => RELOAD_DENIED,
                             "navigate" => NAVIGATE_DENIED,
+                            "start" => START_DENIED,
                             "viewport" => RESIZE_DENIED,
                             _ => DENIED,
                         });
@@ -137,6 +182,9 @@ impl LiveReadProfile {
                         route.admit()?;
                     }
                     channel.started()?;
+                    if let Some(StartIntent { size, timeout, headless }) = start {
+                        return channel.ui_start(&scope.workspace, size, timeout, headless);
+                    }
                     if let Some(full_page) = full_page {
                         return channel.ui_screenshot(&scope.workspace, full_page);
                     }
@@ -397,6 +445,52 @@ pub(super) fn screenshot(
         "image":{"mimeType":"image/png","bytes":ack.bytes,"width":ack.width,"height":ack.height,"fullPage":full_page}}))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct StartHost {
+    version: u8,
+    request_id: String,
+    ui_start: StartAck,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct StartAck {
+    ordinal: u8,
+    width: u16,
+    height: u16,
+    headless: bool,
+    status_code: Value,
+}
+
+pub(super) fn start(
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+    id: &str,
+    alias: &str,
+    [width, height]: [u16; 2],
+    timeout: u64,
+    headless: bool,
+) -> ActionResult {
+    let frame = json!({"version":VERSION,"requestId":id,"uiStartRequest":{
+        "ordinal":0,"width":width,"height":height,"timeoutMs":timeout,"headless":headless}});
+    let reply: StartHost = round_trip(input, output, &frame, START_DENIED)?;
+    let ack = reply.ui_start;
+    if reply.version != VERSION
+        || reply.request_id != id
+        || ack.ordinal != 0
+        || ack.width != width
+        || ack.height != height
+        || ack.headless != headless
+        || !(ack.status_code.is_null()
+            || ack.status_code.as_u64().is_some_and(|code| u16::try_from(code).is_ok()))
+    {
+        return Err(START_DENIED);
+    }
+    Ok(json!({"ok":true,"workspace":alias,"action":"start","viewport":{"width":width,"height":height},
+        "statusCode":ack.status_code}))
+}
+
 // The host performs the original WHATWG parse against the held origin.
 // These fixed lexical facts are inputs, not a delegated authorization.
 #[derive(Deserialize)]
@@ -540,6 +634,53 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn start_intent_is_bounded_and_retains_optional_defaults() {
+        let mut input = json!({"width":null,"height":733.25,"timeoutMs":null,"headless":false,"allowedPortCount":2})
+            .as_object().unwrap().clone();
+        let intent = start_intent(&mut input).unwrap();
+        assert_eq!(intent.size, [1440, 733]);
+        assert_eq!(intent.timeout, 10_000);
+        assert!(!intent.headless);
+        assert!(input.is_empty());
+        for count in [0, 11] {
+            let mut invalid = json!({"width":null,"height":null,"timeoutMs":0,"headless":true,"allowedPortCount":count})
+                .as_object().unwrap().clone();
+            assert_eq!(start_intent(&mut invalid).err(), Some(INVALID));
+        }
+        let mut input = json!({"width":9000,"height":null,"timeoutMs":0,"headless":true,"allowedPortCount":1})
+            .as_object().unwrap().clone();
+        let intent = start_intent(&mut input).unwrap();
+        assert_eq!(intent.size, [3840, 900]);
+        assert_eq!(intent.timeout, 100);
+    }
+
+    #[test]
+    fn start_owns_the_reply_only_after_one_same_request_launch_ack() {
+        let parsed = |ack: Value| {
+            let mut input = std::io::Cursor::new(format!("{ack}\n").into_bytes());
+            let mut output = Vec::new();
+            let reply = start(&mut input, &mut output, "fixture", "app", [1440, 900], 10_000, true);
+            let emitted: Value = serde_json::from_slice(&output).unwrap();
+            (reply, emitted)
+        };
+        let ack = json!({"version":VERSION,"requestId":"fixture","uiStart":{
+            "ordinal":0,"width":1440,"height":900,"headless":true,"statusCode":200}});
+        let (reply, emitted) = parsed(ack.clone());
+        assert_eq!(emitted, json!({"version":VERSION,"requestId":"fixture","uiStartRequest":{
+            "ordinal":0,"width":1440,"height":900,"headless":true,"timeoutMs":10000}}));
+        assert_eq!(reply.unwrap(), json!({"ok":true,"workspace":"app","action":"start",
+            "viewport":{"width":1440,"height":900},"statusCode":200}));
+        for (field, value) in [("ordinal",json!(1)),("width",json!(1439)),("headless",json!(false)),("statusCode",json!("200")),("url",json!("discard"))] {
+            let mut other = ack.clone();
+            other["uiStart"][field] = value;
+            assert_eq!(parsed(other).0, Err(START_DENIED));
+        }
+        let mut other = ack.clone();
+        other["requestId"] = json!("wrong");
+        assert_eq!(parsed(other).0, Err(START_DENIED));
     }
 
     #[test]

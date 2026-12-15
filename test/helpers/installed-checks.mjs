@@ -217,16 +217,20 @@ export async function installedUiStop({workspace:alias,work_id,transport,peer,in
       body.statusCode,body.url,body.title,visits],[true,'start',alias,'chromium','Google Chrome',
       200,'http://127.0.0.1:' + port + '/','Owned UI fixture',prior + 1]);
     assert.match(body.sessionId,/^ui_[a-zA-Z0-9_-]{32}$/);
-    assert.equal(stage2Frames.length,frame);
-    if (peer.otherLaunches) assert.equal(peer.launches.length,launch);
-    const programs = peer.otherLaunches ? peer.otherLaunches.slice(other) : peer.launches.slice(launch);
+    const dispatches = await waitForInstalledStage2Dispatch(stage2Frames,frame,{
+      transport,label:'public UI Start',routedBinding:'relai_ui:start',correlations
+    });
+    const launches = peer.launches.slice(launch);
+    assert.equal(launches.filter(name => name === 'canonical').length,1);
+    const programs = peer.otherLaunches ? peer.otherLaunches.slice(other) : launches.filter(name => name !== 'canonical');
+    if (peer.otherLaunches) assert.deepEqual(launches,['canonical']);
     // Discovery uses six synchronous which calls. Only async spawn is
     // reported by some Node versions; always require the real Chrome launch.
     assert(programs.filter(name => name === '/usr/bin/google-chrome').length === 1
       && programs.filter(name => name === 'which').length <= 6
       && programs.every(name => ['which','/usr/bin/google-chrome'].includes(name)),
     'The UI fixture launched an unexpected program');
-    return {id:body.sessionId,chrome:disposableChrome(parent,children,tmp)};
+    return {id:body.sessionId,chrome:disposableChrome(parent,children,tmp),dispatches};
   };
   const denied = async (args,code,chrome) => {
     const before = baseline();
@@ -235,6 +239,10 @@ export async function installedUiStop({workspace:alias,work_id,transport,peer,in
     assert.deepEqual([response?.isError,value?.ok,value?.errorCode],[true,false,code]);
     for (const key of ['sessionId','status','ordinal','closeFailed','browserEngine','url','viewport','width','height','title','snapshot','truncated','units','suffix','statusCode'])
       assert(!Object.hasOwn(value,key));
+    if (args.action === 'start') {
+      for (const key of ['origin','allowedPorts','browserProduct','createdAt','image']) assert(!Object.hasOwn(value,key));
+      assert(response.content?.every(part => part.type === 'text'));
+    }
     if (args.action === 'screenshot' || args.action === 'navigate') {
       assert(!Object.hasOwn(value,'image') && response.content?.every(part => part.type === 'text'));
       if (args.action === 'navigate') assert(!['route','routeFacts','timeoutMs'].some(key => Object.hasOwn(value,key)));
@@ -363,13 +371,25 @@ export async function installedUiStop({workspace:alias,work_id,transport,peer,in
     assert.notEqual(first.id,second.id);
     retained = true;
     return {dispatches,workAfterRestart:Boolean(work_id),wrongWorkspaceDenied:true,closedAndReaped:true,
-      closePage,uiScreenshot:{dispatches:shotDispatches,workAfterRestart:Boolean(work_id),wrongWorkspaceDenied:true,fullPage,confirmedPng:true},
+      uiStart:{dispatches:[...first.dispatches,...second.dispatches],workAfterRestart:Boolean(work_id),
+        verifiedOwnedStarts:2,withheldProspectiveScope:true},closePage,uiScreenshot:{dispatches:shotDispatches,workAfterRestart:Boolean(work_id),wrongWorkspaceDenied:true,fullPage,confirmedPng:true},
       uiNavigate:{dispatches:navigateDispatches,workAfterRestart:Boolean(work_id),wrongWorkspaceDenied:true,confirmedRedirect:true,redactedQuery:true},
       uiReload:{dispatches:reloadDispatches,workAfterRestart:Boolean(work_id),wrongWorkspaceDenied:true,samePageRefreshed:true},
       uiSnapshot:{dispatches:snapshotDispatches,workAfterRestart:Boolean(work_id),wrongWorkspaceDenied:true,retainedAccessibility:true},
       uiViewport:{dispatches:resizeDispatches,workAfterRestart:Boolean(work_id),wrongWorkspaceDenied:true,confirmedDimensions:true},
       verifiedAbsent:true,verifyLoss:async () => {
         try {
+          const startVisits = visits;
+          const beforeChildren = [...directUiChildren(parent)].sort();
+          const getProfiles = () => fs.readdirSync(tmp).filter(name => /^playwright_chromiumdev_profile-[A-Za-z0-9]+$/.test(name)).sort();
+          const beforeProfiles = getProfiles();
+          // No Work id: the retained live Work-scoped browser cannot make
+          // this otherwise admissible request fail for a duplicate session.
+          // A distinct valid width avoids matching a completed replay.
+          await denied({workspace:alias,independent:true,action:'start',host:'127.0.0.1',port,route:'/',headless:true,width:1441},
+            'NATIVE_ACTION_UNAVAILABLE',second.chrome);
+          assert.deepEqual([visits,[...directUiChildren(parent)].sort(),getProfiles()],
+            [startVisits,beforeChildren,beforeProfiles],'Missing Start owner launched a prospective browser');
           await denied(snapshot(second.id),'NATIVE_ACTION_UNAVAILABLE',second.chrome);
           await denied(viewport(second.id),'NATIVE_ACTION_UNAVAILABLE',second.chrome);
           const prior = visits;

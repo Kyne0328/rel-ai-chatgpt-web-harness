@@ -169,6 +169,10 @@ pub trait EffectChannel {
         Err("PROCESS_LIST_UNAVAILABLE")
     }
     #[cfg(target_os = "linux")]
+    fn ui_start(&mut self, _alias: &str, _size: [u16; 2], _timeout_ms: u64, _headless: bool) -> ActionResult {
+        Err("NATIVE_UI_START_UNAVAILABLE")
+    }
+    #[cfg(target_os = "linux")]
     fn ui_navigate(&mut self, _alias: &str, _timeout_ms: u64) -> ActionResult {
         Err("NATIVE_UI_NAVIGATE_UNAVAILABLE")
     }
@@ -332,6 +336,8 @@ struct HostChannel<'a, R, W> {
     process_observation: Option<ProcessObservation>,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     diagnostics: bool,
+    #[cfg(target_os = "linux")]
+    ui_start: bool,
     #[cfg(target_os = "linux")]
     ui_navigate: bool,
     #[cfg(target_os = "linux")]
@@ -669,6 +675,14 @@ impl<R: BufRead, W: Write> EffectChannel for HostChannel<'_, R, W> {
             return Err("PROCESS_WRITE_UNAVAILABLE");
         }
         crate::process_list::deliver(self.input, self.output, self.request_id, plan)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn ui_start(&mut self, alias: &str, size: [u16; 2], timeout_ms: u64, headless: bool) -> ActionResult {
+        if !self.started || !std::mem::take(&mut self.ui_start) {
+            return Err("NATIVE_UI_START_UNAVAILABLE");
+        }
+        ui_stop::start(self.input, self.output, self.request_id, alias, size, timeout_ms, headless)
     }
 
     #[cfg(target_os = "linux")]
@@ -1330,6 +1344,10 @@ fn observed_read(
         } if arguments.get("action").and_then(Value::as_str) == Some("navigate") =>
             ("tools/call", "relai_ui:navigate"),
         InstalledRequest::Call {
+            tool: InstalledTool::Ui, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("start") =>
+            ("tools/call", "relai_ui:start"),
+        InstalledRequest::Call {
             tool: InstalledTool::Browser, arguments, ..
         } if arguments.get("action").and_then(Value::as_str) == Some("status") =>
             ("tools/call", "relai_browser:status"),
@@ -1654,6 +1672,10 @@ fn serve_frame(
         InstalledRequest::Call { tool: InstalledTool::Search, arguments, .. }
             if is_text_action(arguments));
     #[cfg(target_os = "linux")]
+    let ui_start = matches!(&frame.request, InstalledRequest::Call {
+        tool: InstalledTool::Ui, arguments, ..
+    } if arguments.get("action").and_then(Value::as_str) == Some("start"));
+    #[cfg(target_os = "linux")]
     let ui_navigate = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Ui, arguments, ..
     } if arguments.get("action").and_then(Value::as_str) == Some("navigate"));
@@ -1838,6 +1860,8 @@ fn serve_frame(
         input,
         process_observation,
         diagnostics,
+        #[cfg(target_os = "linux")]
+        ui_start,
         #[cfg(target_os = "linux")]
         ui_navigate,
         #[cfg(target_os = "linux")]

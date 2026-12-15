@@ -1,6 +1,6 @@
 import * as crypto from 'node:crypto';
 import { throwIfAborted, withAbort } from '../abortablePromise.ts';
-import { uiNavigate, uiReload, uiScreenshot, uiSnapshot, uiStop, uiViewport } from './uiStopOwner.js';
+import { uiNavigate, uiReload, uiScreenshot, uiSnapshot, uiStart, uiStop, uiViewport } from './uiStopOwner.js';
 import { taskError } from '../toolActivity.js';
 import { confirmInstalledUiStartLaunch, recordInstalledUiStartPhase } from '../transportTiming.ts';
 import {
@@ -76,7 +76,8 @@ let shutdownPromise: Promise<{ stopped: number }> | null = null;
 async function startUiSession(
   workspace: AutomationWorkspace,
   args: UiArgs = {},
-  context: UiContext = {}
+  context: UiContext = {},
+  config?: unknown
 ): Promise<Record<string, unknown>> {
   throwIfAborted(context.signal, uiCancellationError);
   if (shutdownPromise) throw taskError('UI_RUNTIME_SHUTTING_DOWN', 'Wait for UI browser shutdown to finish before starting another session.');
@@ -99,68 +100,87 @@ async function startUiSession(
   const origin = `${protocol}://${formatHost(host)}:${port}`;
   const initialUrl = resolveUiRoute(origin, args.route || '/');
   const viewport = normalizeViewport(args.width, args.height);
+  const attribution = createAutomationAttribution(workspace, args, context);
   const sessionId = `ui_${crypto.randomBytes(24).toString('base64url')}`;
   const createdAt = new Date().toISOString();
   let resolveStartDone: (() => void) | undefined;
   const startDone = new Promise<void>(resolve => { resolveStartDone = resolve; });
   const pendingStart = { taskId, cancelled: false, done: startDone };
   pendingStarts.add(pendingStart);
-  let record: UiSessionRecord | null = null;
-  let launching: Promise<UiSessionRecord> | null = null;
+  const startState: { launching?: Promise<UiSessionRecord>; record?: UiSessionRecord; publish?: () => void } = {};
   let launchSettled = false;
   let cleanupAttempted = false;
   const finishStart = () => { pendingStarts.delete(pendingStart); resolveStartDone?.(); };
-  const assertStartActive = () => {
+  const assertStartActive = (signal?: AbortSignal) => {
     throwIfAborted(context.signal, uiCancellationError);
-    if (pendingStart.cancelled) throw taskError('UI_OPERATION_CANCELLED', 'UI browser startup was cancelled during cleanup.');
+    throwIfAborted(signal, uiCancellationError);
+    if (pendingStart.cancelled || !pendingStarts.has(pendingStart)) {
+      throw taskError('UI_OPERATION_CANCELLED', 'UI browser startup was cancelled during cleanup.');
+    }
+    if (startState.record && sessions.get(sessionId) !== startState.record) {
+      throw taskError('UI_SESSION_NOT_FOUND', 'UI test session is no longer available.');
+    }
   };
   try {
-    recordInstalledUiStartPhase('admitted');
-    launching = launchWebBrowserSession({
-      protocol, viewport, headless: args.headless !== false, allowedPorts
-    }).then(async browser => {
-      const acquired: UiSessionRecord = Object.freeze({
-        sessionId, attribution: createAutomationAttribution(workspace, args, context),
-        origin, allowedPorts, browser, createdAt
-      });
-      record = acquired;
-      sessions.set(sessionId, acquired);
-      browser.onDisconnected(() => {
-        if (!closingSessions.has(sessionId)) sessions.delete(sessionId);
-      });
-      if (pendingStart.cancelled || context.signal?.aborted) {
-        cleanupAttempted = true;
-        await closeUiRecord(acquired);
+    // The existing synchronous reservation remains visible to task/global cleanup
+    // while the canonical owner prepares, runs and confirms the one browser.
+    const result = await uiStart(workspace, config, args, context, Object.freeze({
+      check: assertStartActive,
+      allowedPortCount: allowedPorts.size,
+      deferDispatch(publish: () => void) {
         assertStartActive();
+        if (startState.publish) throw taskError('NATIVE_UI_START_UNAVAILABLE', 'UI startup receipt was duplicated.');
+        startState.publish = publish;
+      },
+      async launch(width: number, height: number, headless: boolean, timeoutMs: number, signal?: AbortSignal) {
+        assertStartActive(signal);
+        if (startState.launching || viewport.width !== width || viewport.height !== height
+          || headless !== (args.headless !== false) || timeoutMs !== timeoutFor(args.timeoutMs)) {
+          throw taskError('NATIVE_UI_START_UNAVAILABLE', 'UI startup intent changed.');
+        }
+        const effectSignal = context.signal && signal ? AbortSignal.any([context.signal, signal]) : context.signal ?? signal;
+        recordInstalledUiStartPhase('admitted');
+        startState.launching = launchWebBrowserSession({ protocol, viewport, headless, allowedPorts }).then(async browser => {
+          const acquired: UiSessionRecord = Object.freeze({
+            sessionId, attribution, origin, allowedPorts, browser, createdAt
+          });
+          startState.record = acquired;
+          sessions.set(sessionId, acquired);
+          browser.onDisconnected(() => {
+            if (!closingSessions.has(sessionId)) sessions.delete(sessionId);
+          });
+          if (pendingStart.cancelled || effectSignal?.aborted) {
+            cleanupAttempted = true;
+            await closeUiRecord(acquired);
+            assertStartActive(effectSignal);
+          }
+          return acquired;
+        }).finally(() => { launchSettled = true; });
+        const acquired = await withAbort(startState.launching, effectSignal, uiCancellationError);
+        assertStartActive(effectSignal);
+        recordInstalledUiStartPhase('navigation-entered');
+        const initialNavigation = await withAbort(acquired.browser.navigate(initialUrl, timeoutMs), effectSignal, uiCancellationError);
+        assertStartActive(effectSignal);
+        return {
+          sessionId, url: initialNavigation.url, origin, statusCode: initialNavigation.statusCode ?? null,
+          title: initialNavigation.title ?? '', viewport, browserEngine: 'chromium',
+          browserProduct: acquired.browser.browserProduct,
+          allowedPorts: [...allowedPorts].sort((left, right) => left - right), createdAt
+        };
       }
-      return acquired;
-    }).finally(() => { launchSettled = true; });
-    record = await withAbort(launching, context.signal, uiCancellationError);
-    assertStartActive();
-    recordInstalledUiStartPhase('navigation-entered');
-    const initialNavigation = await withAbort(record.browser.navigate(initialUrl, timeoutFor(args.timeoutMs)), context.signal, uiCancellationError);
+    }));
     assertStartActive();
     confirmInstalledUiStartLaunch(sessionId);
-    return {
-      ok: true,
-      workspace: workspace.alias,
-      action: 'start',
-      sessionId,
-      url: initialNavigation.url,
-      origin,
-      statusCode: initialNavigation.statusCode ?? null,
-      title: initialNavigation.title ?? '',
-      viewport,
-      browserEngine: 'chromium',
-      browserProduct: record.browser.browserProduct,
-      allowedPorts: [...allowedPorts].sort((left, right) => left - right),
-      createdAt
-    };
+    // The exact held session is now ready to be returned. A failed/aborted
+    // native turn must never leave a successful Start receipt behind.
+    startState.publish?.();
+    return result;
   } catch (error) {
-    if (record && !cleanupAttempted) await closeUiRecord(record).catch(() => {});
+    const acquired = startState.record;
+    if (acquired && !cleanupAttempted) await closeUiRecord(acquired).catch(() => {});
     throw error;
   } finally {
-    if (launching && !launchSettled) void launching.catch(() => {}).finally(finishStart);
+    if (startState.launching && !launchSettled) void startState.launching.catch(() => {}).finally(finishStart);
     else finishStart();
   }
 }
