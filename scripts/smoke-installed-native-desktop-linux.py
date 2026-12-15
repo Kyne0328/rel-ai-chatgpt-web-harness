@@ -267,7 +267,7 @@ def withheld_deb_owner(node_pid, owner):
 
 
 def require_withheld_reply(reply, kind):
-    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "tidy-plan", "process-list", "process-read", "process-write", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "browser-status", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "inspect-architecture", "inspect-audit", "search-semantic", "work-stop", "work-finish", "work-complete", "work-cancel", "work-begin"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "tidy-plan", "tidy-run", "process-list", "process-read", "process-write", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "browser-status", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "inspect-architecture", "inspect-audit", "search-semantic", "work-stop", "work-finish", "work-complete", "work-cancel", "work-begin"), "Unknown withheld proof shape.")
     if kind == "resource":
         require("result" not in reply and reply.get("error", {}).get("message") == NATIVE_UNAVAILABLE,
                 "Withheld artifact redemption did not fail at the canonical owner.")
@@ -375,6 +375,9 @@ def require_withheld_reply(reply, kind):
                                                   "manifestContents", "skills", "projectInstructions"))
                 and "read-proof." not in json.dumps(reply),
                 "Withheld Snapshot returned project data.")
+    if kind == "tidy-run":
+        require(not any(key in value for key in ("applied", "appliedCount", "changedFiles", "mutationEffect"))
+                and "tidy-owned.txt" not in json.dumps(reply), "Withheld Tidy Run reported an effect.")
     if kind == "tidy-plan":
         require(not any(key in value for key in ("planId", "candidates", "skipped", "candidateCount", "expiresAt"))
                 and "tidy-owned.txt" not in json.dumps(reply), "Withheld Tidy Plan returned a result.")
@@ -565,6 +568,7 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_GOAL_STOP_DISPATCH=": ("relai_work:goal_stop", 4),
     b"RELAI_DEB_GOAL_RESUME_DISPATCH=": ("relai_work:goal_resume", 2),
     b"RELAI_DEB_GOAL_UPDATE_DISPATCH=": ("relai_work:goal_update", 3),
+    b"RELAI_DEB_TIDY_RUN_DISPATCH=": ("relai_changes:tidy_run", 2),
     b"RELAI_DEB_TIDY_PLAN_DISPATCH=": ("relai_changes:tidy_plan", 2),
     b"RELAI_DEB_BEGIN_DISPATCH=": ("relai_work:begin", 11),
     b"RELAI_DEB_PLAN_DISPATCH=": ("relai_work:plan", 2),
@@ -624,6 +628,8 @@ ADDITIONAL_ACTION_PROBES = {
     331: "relai_publish:draft_pr",
     160: "relai_changes:tidy_plan",
     161: "relai_changes:tidy_plan",
+    470: "relai_changes:tidy_run",
+    471: "relai_changes:tidy_run",
     170: "relai_work:plan",
     171: "relai_work:plan",
     70: "relai_process:list",
@@ -758,6 +764,7 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
                 or (number in (130, 131, 132, 133) and binding == "relai_changes:diff")
                 or (number in (330, 331) and binding == "relai_publish:draft_pr")
                 or (number in (160, 161) and binding == "relai_changes:tidy_plan")
+                or (number in (470, 471) and binding == "relai_changes:tidy_run")
                 or (70 <= number < 74 and binding == "relai_process:list")
                 or ((74 <= number < 80 or number == 232) and binding == "relai_process:read")
                 or (number in (230, 231) and binding == "relai_process:write")
@@ -796,7 +803,7 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
     # The two real issuances precede rollback/owner-loss and immutable Replay.
     # Public Status supplies #100's producer, checks owner loss and its
     # restoration (#17/#140), then precedes the projectless first Read.
-    first = [12, 13, 26, 27, 100, 14, 15, 16, 64, 66, 130, 131, 132, 133, 160, 161, 330, 331, 112, 240, 170, 171, 17, 140, 23, 30, 31, 32]
+    first = [12, 13, 26, 27, 100, 14, 15, 16, 64, 66, 130, 131, 132, 133, 160, 161, 470, 471, 330, 331, 112, 240, 170, 171, 17, 140, 23, 30, 31, 32]
     # Only the actual #26 running response may move the existing scoped
     # Result ahead of the cursor. Never infer the schedule from the frames.
     if pending_exec:
@@ -930,8 +937,22 @@ def supervisor_binding_codec(receipt, *, decoding):
     return {**receipt, "read_frames": mapped if decoding else f"v1:{len(mapped):03d}:" + "".join(mapped)}
 
 
+# At 142 dispatches the full private envelope was 4135 bytes. Abbreviate
+# only its six keys on this pipe; no counters, frame rows or precision lost.
+SUPERVISOR_FIELDS = {"code": "c", "exited_at": "e", "reaped": "r", "drain_ms": "d",
+                     "rust_bootstraps": "b", "read_frames": "f"}
+
+
 def encode_supervisor_receipt(receipt):
-    encoded = supervisor_binding_codec(receipt, decoding=False)
+    require(isinstance(receipt, dict) and receipt.keys() == SUPERVISOR_FIELDS.keys()
+            and len(set(SUPERVISOR_FIELDS.values())) == len(SUPERVISOR_FIELDS)
+            and type(receipt["code"]) is int
+            and type(receipt["exited_at"]) is float and math.isfinite(receipt["exited_at"])
+            and all(type(receipt[name]) is int and receipt[name] >= 0
+                    for name in ("reaped", "drain_ms", "rust_bootstraps")),
+            "Malformed final supervisor receipt.")
+    full = supervisor_binding_codec(receipt, decoding=False)
+    encoded = {key: full[name] for name, key in SUPERVISOR_FIELDS.items()}
     line = json.dumps(encoded, sort_keys=True, ensure_ascii=True, allow_nan=False, separators=(",", ":")) + "\n"
     require(len(line) <= SUPERVISOR_RECEIPT_LIMIT, "The final supervisor receipt exceeded its proof bound.")
     return line
@@ -942,7 +963,11 @@ def read_supervisor_receipt(stream):
     require(len(line) <= SUPERVISOR_RECEIPT_LIMIT and line.isascii()
             and line.endswith("\n") and line.count("\n") == 1,
             "Expected one complete bounded supervisor receipt at EOF.")
-    receipt = supervisor_binding_codec(json.loads(line), decoding=True)
+    wire = json.loads(line)
+    require(isinstance(wire, dict) and wire.keys() == set(SUPERVISOR_FIELDS.values()),
+            "Unknown final supervisor receipt fields.")
+    full = {name: wire[key] for name, key in SUPERVISOR_FIELDS.items()}
+    receipt = supervisor_binding_codec(full, decoding=True)
     require(encode_supervisor_receipt(receipt) == line,
             "The final supervisor receipt was not a canonical object.")
     return receipt
@@ -1454,7 +1479,7 @@ def tidy_stat_date(mtime_ns):
     return stamp.isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
-def prove_selected_deb_tidy_plan(call, tool, project, work, state):
+def prove_selected_deb_tidy_plan(call, tool, project, work, state, node_pid, owner):
     mode, operation = "session_untracked", "workspaceTidyPlan"
     explicit = tool("relai_changes", {"work_id": work, "action": "tidy_plan", "mode": mode})
     inferred = {"name": "relai_changes", "arguments": {"work_id": work, "maxCandidates": 1.9}}
@@ -1496,20 +1521,64 @@ def prove_selected_deb_tidy_plan(call, tool, project, work, state):
                     "results": [{"operation": operation, "mode": mode, "candidateCount": len(expected)}],
                 }, "Installed Tidy Plan persisted the wrong scope, expiry or operation.")
 
-    issue(160, explicit, [])
-    # A single disposable edit is made by the real Work owner. Never ask for
-    # tidy_run, delete a file, or inject a task-integrity/journal row.
+        return identifier
+
+    empty = issue(160, explicit, [])
+    # The only candidate is an inert fixture created here via the real
+    # authenticated Work writer. Never seed ownership or journal rows.
     call(162, "tools/call", tool("relai_edit", {
         "work_id": work, "path": target.name, "content": content, "runChecks": False,
     }))
     pin = target.lstat()
     require(stat.S_ISREG(pin.st_mode) and target.read_bytes() == content.encode(), "Work did not own an exact edit.")
-    issue(161, inferred, [{"path": target.name, "action": "tidy_untracked_file", "status": "untracked",
+    selected = issue(161, inferred, [{"path": target.name, "action": "tidy_untracked_file", "status": "untracked",
                            "owner": "session", "reason": "untracked file owned by the current workspace session",
                            "sha256": digest(target), "sizeBytes": pin.st_size,
                            "modifiedAt": tidy_stat_date(pin.st_mtime_ns)}])
     require(target.read_bytes() == content.encode() and ambient.read_bytes() == b"Ambient file.\n",
             "Tidy Plan changed a workspace file.")
+    journal = state / "operation-journal" / (PROJECT_ALIAS + ".jsonl")
+    def rows():
+        return [r for r in map(json.loads, journal.read_bytes().splitlines())
+                if r.get("type") in ("workspace_tidy_clear", "workspace_tidy_apply")]
+
+    selected_sha = digest(target)
+    explicit_run = tool("relai_changes", {"action":"tidy_run", "work_id":work, "planId":empty})
+    implicit_run = {"name":"relai_changes", "arguments":{"work_id":work, "planId":selected}}
+    def snapshot():
+        return tidy_inventory(state), rows(), target.lstat().st_ino, digest(target), digest(ambient)
+    prior = snapshot()
+    call(478, "tools/call", implicit_run, admitted=False)
+    require(snapshot() == prior, "Unauthenticated Tidy Run changed state.")
+    if WITHHELD_OBSERVER_ORIGIN is not None:
+        with withheld_deb_owner(node_pid, owner):
+            call(479, "tools/call", implicit_run, refusal="tidy-run")
+            require(snapshot() == prior, "Tidy Run used a legacy fallback or consumed a plan while withheld.")
+        print("RELAI_INSTALLED_DEB_TIDY_RUN_OWNER_LOSS=same-app authenticated implicit-denied unchanged-target-plan-journal",
+              flush=True)
+    for number, params, plan_id, paths in [(470, explicit_run, empty, []), (471, implicit_run, selected, [target.name])]:
+        plans, entries = tidy_inventory(state)
+        old = rows()
+        require(plans.pop(plan_id + ".json", None) is not None, "Expected a current authorized plan.")
+        result = call(number, "tools/call", params, canonical=True)["structuredContent"]
+        expected = [{"path":target.name, "action":"tidied_untracked_file",
+                     "sha256":selected_sha, "sizeBytes":pin.st_size}] if paths else []
+        require(result.get("ok") is True and result.get("operation") == "workspaceTidyApply"
+                and result.get("appliedCount") == len(paths) and result.get("applied", []) == expected
+                and result.get("changedFiles", []) == paths and result.get("changed") is bool(paths)
+                and result.get("mutationEffect") == ("applied" if paths else "none")
+                and not any(k in result for k in ("root", "taskId", "tidyProbe", "work_id", "planId")),
+                "Tidy Run returned an incorrect public result.")
+        after = rows()
+        require(tidy_inventory(state) == (plans, entries) and after[:len(old)] == old
+                and [r["type"] for r in after[len(old):]] == (["workspace_tidy_clear"] if paths else []) + ["workspace_tidy_apply"]
+                and all(r["paths"] == paths and r["ok"] is True and r["workspace"] == PROJECT_ALIAS
+                        and r["root"] == str(project) for r in after[len(old):])
+                and after[-1]["id"] == plan_id and after[-1]["results"] == [
+                    {"operation":"workspaceTidyApply", "appliedCount":len(paths)}]
+                and (not os.path.lexists(target) if paths else (target.lstat().st_ino == pin.st_ino and digest(target) == selected_sha))
+                and ambient.read_bytes() == b"Ambient file.\n", "Tidy Run changed an unclaimed file or wrote the wrong journal.")
+
 
 
 def prove_deb_local_draft(call, tool, project, work, file, node_pid, owner):
@@ -1652,7 +1721,7 @@ def issue_deb_review(call, tool, project, work, bucket, node_pid, owner):
         finally:
             sensitive.unlink()
         require(review_inventory(bucket) == now, "Live Diff changed the saved review shelf.")
-        prove_selected_deb_tidy_plan(call, tool, project, work, bucket.parent.parent)
+        prove_selected_deb_tidy_plan(call, tool, project, work, bucket.parent.parent, node_pid, owner)
         require(review_inventory(bucket) == now, "Tidy Plan changed the saved review shelf.")
         prove_deb_local_draft(call, tool, project, work, file, node_pid, owner)
         require(review_inventory(bucket) == now, "Local PR draft changed the saved review shelf.")

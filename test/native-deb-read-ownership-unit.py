@@ -968,6 +968,16 @@ await assert.rejects(artifact.readArtifactResource(), refused);
             self.assertIn(b"LEGACY_REPLAY_OWNER_REMOVED", file.read_bytes())
             self.assertEqual(entries[file.relative_to(self.stage).as_posix()]["sha256"],
                              hashlib.sha256(file.read_bytes()).hexdigest())
+        run = self.stage / PACKAGE["TIDY_RUN"]
+        stub = run.read_bytes()
+        self.assertIn(b"LEGACY_TIDY_RUN_OWNER_REMOVED", stub)
+        self.assertNotIn(b"import", stub)
+        self.assertNotIn(b"rmSync", stub)
+        self.assertEqual(entries[PACKAGE["TIDY_RUN"]]["sha256"], hashlib.sha256(stub).hexdigest())
+        run.write_bytes((ROOT / PACKAGE["TIDY_RUN"]).read_bytes())
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
+        run.write_bytes(stub)
         tidy = self.stage / "src/bridge/legacyTidyPlan.js"
         stub = tidy.read_bytes()
         self.assertIn(b"LEGACY_TIDY_PLAN_OWNER_REMOVED", stub)
@@ -1567,6 +1577,7 @@ class DebReadDispatch(unittest.TestCase):
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_changes:checkpoint"], [64, 66])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_changes:diff"], [130, 131, 132, 133])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_publish:draft_pr"], [330, 331])
+        self.assertEqual([key for key, name in self.actions.items() if name == "relai_changes:tidy_run"], [470, 471])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_changes:tidy_plan"], [160, 161])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_browser:status"], [340, 341])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_computer:status"], [200, 201])
@@ -1647,12 +1658,13 @@ class DebReadDispatch(unittest.TestCase):
             pending = 104 in actions
             numbers = [13, *([26] if 26 in actions else []), 27, *([100] if 100 in actions else []), 14, 15, 16,
                        *([64, 66] if 64 in actions else []), *([130, 131, 132, 133] if 130 in actions else []),
-                       *([160, 161] if 160 in actions else []), *([330, 331] if 330 in actions else []),
+                       *([160, 161] if 160 in actions else []), *([470, 471] if 470 in actions else []),
+                       *([330, 331] if 330 in actions else []),
                        *([240] if 240 in actions else []),
                        *([170, 171] if 170 in actions else []),
                        *([17, 140] if 17 in actions else []),
                        23, *([31] if 31 in actions else []), 32,
-                       *sorted(set(actions) - {26, 64, 66, 17, 31, 100, 140, 130, 131, 132, 133, 160, 161, 330, 331, 170, 171,
+                       *sorted(set(actions) - {26, 64, 66, 17, 31, 100, 140, 130, 131, 132, 133, 160, 161, 470, 471, 330, 331, 170, 171,
                                                240, 241, 242, 243, 280, 281, 300, 301, 303})]
             if pending:
                 numbers.remove(104)
@@ -1698,6 +1710,8 @@ class DebReadDispatch(unittest.TestCase):
                     label = "DIFF"
                 if actions.get(number) == "relai_publish:draft_pr":
                     label = "DRAFT_PR"
+                if actions.get(number) == "relai_changes:tidy_run":
+                    label = "TIDY_RUN"
                 if actions.get(number) == "relai_changes:tidy_plan":
                     label = "TIDY_PLAN"
                 if actions.get(number) == "relai_work:history":
@@ -1817,25 +1831,54 @@ class DebReadDispatch(unittest.TestCase):
                     with self.assertRaises(RuntimeError):
                         parse(self.end + lines[i])
 
+    @staticmethod
+    def envelope(frames):
+        return {"code": 0, "exited_at": 123456.123456789, "reaped": 0, "drain_ms": 1000,
+                "rust_bootstraps": 0, "read_frames": frames}
+
+    def test_private_supervisor_envelope_is_exact_and_lossless(self):
+        encode, read = SMOKE["encode_supervisor_receipt"], SMOKE["read_supervisor_receipt"]
+        full = {**self.envelope(None), "code": -9, "reaped": 17, "rust_bootstraps": 1}
+        line = encode(full)
+        wire = {"c": -9, "e": 123456.123456789, "r": 17, "d": 1000, "b": 1, "f": None}
+        self.assertEqual(json.loads(line), wire)
+        self.assertEqual(read(io.StringIO(line)), full)
+        self.assertEqual(json.loads(encode(self.envelope([])))["f"], "v1:000:")
+        for name in full:
+            with self.assertRaises(RuntimeError):
+                encode({k: v for k, v in full.items() if k != name})
+        with self.assertRaises(RuntimeError):
+            encode({**full, "f": None})
+        for bad in (full, {**wire, "code": 0}, {**wire, "r": -1}, {**wire, "d": 1.0},
+                    {**wire, "c": False}, {**wire, "b": True}, {**wire, "e": 1},
+                    {**wire, "e": float("inf")}, {**wire, "e": float("nan")},
+                    *({k: v for k, v in wire.items() if k != name} for name in wire)):
+            with self.assertRaises(RuntimeError):
+                read(io.StringIO(json.dumps(bad, sort_keys=True, separators=(",", ":")) + "\n"))
+        for bad in (line.replace('"b":1', '"b":1,"b":1'), line.replace('"c":-9', '"code":-9'),
+                    line.replace('"f":null', '"f":[]'), line.replace('"b"', '"\\u0062"')):
+            with self.assertRaises(RuntimeError):
+                read(io.StringIO(bad))
+
     def test_private_receipt_method_and_binding_codec_is_exact_and_closed(self):
         encode, read = SMOKE["encode_supervisor_receipt"], SMOKE["read_supervisor_receipt"]
         names = [binding for binding, _ in SMOKE["TRACE_BINDINGS"].values()]
         frames = [[2147483647 - i, "tools/call", f"00000000-0000-4000-8000-{i:012d}", name]
                   for i, name in enumerate(names)]
         frames[0][1] = "resources/read"
-        receipt = {"read_frames": frames}
+        receipt = self.envelope(frames)
         line = encode(copy.deepcopy(receipt))
         self.assertEqual(read(io.StringIO(line)), receipt)
         wire = json.loads(line)
         expected = [base64.urlsafe_b64encode(row[0].to_bytes(4, "big") + uuid.UUID(row[2]).bytes
                                              + bytes([(128 if i == 0 else 0) + i])).decode("ascii")
                     for i, row in enumerate(frames)]
-        self.assertEqual(wire["read_frames"], f"v1:{len(expected):03d}:" + "".join(expected))
+        self.assertEqual(wire["f"], f"v1:{len(expected):03d}:" + "".join(expected))
         identity = base64.urlsafe_b64decode(expected[0])[:20]
 
         def invalid_row(row):
             invalid_wire = copy.deepcopy(wire)
-            invalid_wire["read_frames"] = (wire["read_frames"][:7] + row + "".join(expected[1:])
+            invalid_wire["f"] = (wire["f"][:7] + row + "".join(expected[1:])
                                            if isinstance(row, str) else [row, *expected[1:]])
             with self.assertRaises(RuntimeError):
                 read(io.StringIO(json.dumps(invalid_wire, sort_keys=True, separators=(",", ":")) + "\n"))
@@ -1857,37 +1900,37 @@ class DebReadDispatch(unittest.TestCase):
                                 ("SUPERVISOR_METHODS", tuple(str(i) for i in range(3))),
                                 ("SUPERVISOR_BINDINGS", ("a", "a")), ("SUPERVISOR_METHODS", ("a", "a"))):
             with mock.patch.dict(encode.__globals__, {table: expanded}), self.assertRaises(RuntimeError):
-                encode({"read_frames": []})
+                encode(self.envelope([]))
         for malformed in ([*frames[0][:3], "unknown"], frames[0][:-1], [*frames[0], 0],
                           [frames[0][0], "tools/list", *frames[0][2:]],
                           [frames[0][0], 1, *frames[0][2:]]):
             with self.assertRaises(RuntimeError):
-                encode({"read_frames": [malformed]})
+                encode(self.envelope([malformed]))
 
     def test_supervisor_round_trips_only_canonical_pid_and_v4_uuid_base64url(self):
         encode, read = SMOKE["encode_supervisor_receipt"], SMOKE["read_supervisor_receipt"]
         ids = [f"abcdef01-2345-4678-{variant}abc-def012345678" for variant in "89ab"]
         ids.append("fbffffff-ffff-4fff-bfff-ffffffffffff")
         rows = [[2147483647 - i, "tools/call", key, "relai_read:default"] for i, key in enumerate(ids)]
-        receipt = {"read_frames": rows}
+        receipt = self.envelope(rows)
         wire = json.loads(encode(receipt))
         expected = ["f____6vN7wEjRUZ4irze8BI0Vng", "f____qvN7wEjRUZ4mrze8BI0Vng", "f____avN7wEjRUZ4qrze8BI0Vng",
                     "f____KvN7wEjRUZ4urze8BI0Vng", "f___-_v______0__v_________8"]
         expected = [prefix + "A" for prefix in expected]
-        self.assertEqual(wire["read_frames"], f"v1:{len(expected):03d}:" + "".join(expected))
+        self.assertEqual(wire["f"], f"v1:{len(expected):03d}:" + "".join(expected))
         self.assertEqual(read(io.StringIO(encode(receipt))), receipt)
         full = ids[0]
         raw = full.replace("-", "")
         for bad in [None, True, 1, "", expected[0], raw, full.upper(), full + "\n", full + "-", "-" + full,
                     full.replace("-4", "-5"), full.replace("-8", "-c"), full.replace("1-2", "-12")]:
             with self.assertRaises(RuntimeError):
-                encode({"read_frames": [[1, "tools/call", bad, "relai_read:default"]]})
+                encode(self.envelope([[1, "tools/call", bad, "relai_read:default"]]))
         first = expected[0]
-        self.assertEqual(read(io.StringIO(encode({"read_frames": [[1, *rows[0][1:]]]})))["read_frames"][0][0], 1)
+        self.assertEqual(read(io.StringIO(encode(self.envelope([[1, *rows[0][1:]]]))))["read_frames"][0][0], 1)
         for bad_pid in (None, False, True, 0, -1, 1.0, "1", 2**31, 2**32 - 1):
             with self.assertRaises(RuntimeError):
-                encode({"read_frames": [[bad_pid, *rows[0][1:]]]})
-        for bad_row in (wire["read_frames"][0][:-1], [*wire["read_frames"][0], 0], rows[0]):
+                encode(self.envelope([[bad_pid, *rows[0][1:]]]))
+        for bad_row in (wire["f"][0][:-1], [*wire["f"][0], 0], rows[0]):
             with self.assertRaises(RuntimeError):
                 SMOKE["supervisor_binding_codec"]({"read_frames": [bad_row]}, decoding=True)
         wrong_bits = [base64.urlsafe_b64encode(pid.to_bytes(4, "big") + uuid.UUID(key).bytes + b"\x00").decode("ascii")
@@ -1901,10 +1944,10 @@ class DebReadDispatch(unittest.TestCase):
                     first[:-1] + "０", first[:-1] + "\n", first[:-1] + "+", first[:-1] + "/",
                     *wrong_bits]:
             invalid = copy.deepcopy(wire)
-            invalid["read_frames"] = (wire["read_frames"][:7] + bad + "".join(expected[1:])
+            invalid["f"] = (wire["f"][:7] + bad + "".join(expected[1:])
                                       if isinstance(bad, str) else [bad, *expected[1:]])
             with self.assertRaises(RuntimeError):
-                SMOKE["supervisor_binding_codec"](invalid, decoding=True)
+                SMOKE["supervisor_binding_codec"]({"read_frames": invalid["f"]}, decoding=True)
             with self.assertRaises(RuntimeError):
                 read(io.StringIO(json.dumps(invalid, sort_keys=True, separators=(",", ":")) + "\n"))
 
@@ -1912,21 +1955,21 @@ class DebReadDispatch(unittest.TestCase):
         encode, read = SMOKE["encode_supervisor_receipt"], SMOKE["read_supervisor_receipt"]
         frames = [[i + 1, "tools/call", f"00000000-0000-4000-8000-{i:012d}", "relai_read:default"]
                   for i in range(128)]
-        receipt = {"read_frames": frames}
+        receipt = self.envelope(frames)
         line = encode(receipt)
         self.assertEqual(read(io.StringIO(line)), receipt)
-        self.assertEqual(read(io.StringIO(encode({"read_frames": []}))), {"read_frames": []})
-        wire = json.loads(line)["read_frames"]
+        self.assertEqual(read(io.StringIO(encode(self.envelope([])))), self.envelope([]))
+        wire = json.loads(line)["f"]
         self.assertEqual(wire[:7], "v1:128:")
         for bad in (wire[:-1], wire[:-28], wire + wire[7:35], wire.replace("128:", "127:"),
                     wire.replace("128:", "１２８:"), wire.replace("v1:", "v2:"), wire[7:],
                     wire[:35] + wire[7:35] + wire[63:], [wire[7:35]], wire + "="):
             with self.assertRaises(RuntimeError):
-                read(io.StringIO(json.dumps({"read_frames": bad}, separators=(",", ":")) + "\n"))
+                read(io.StringIO(json.dumps({**json.loads(line), "f": bad}, sort_keys=True, separators=(",", ":")) + "\n"))
         for bad in ([frames[0], frames[0]], [frames[0], [1, *frames[1][1:]]],
                     [frames[0], [2, *frames[0][1:]]]):
             with self.assertRaises(RuntimeError):
-                encode({"read_frames": bad})
+                encode(self.envelope(bad))
         with self.assertRaises(RuntimeError):
             encode({**receipt, "padding": "x" * 600})
 
@@ -2045,12 +2088,14 @@ class DebReadDispatch(unittest.TestCase):
         encode, read = SMOKE["encode_supervisor_receipt"], SMOKE["read_supervisor_receipt"]
         limit = SMOKE["SUPERVISOR_RECEIPT_LIMIT"]
         self.assertEqual(limit, 4096)
-        payload = "a" * (limit - len(encode({"field": ""})))
-        exact = encode({"field": payload})
+        frames = [[i + 1, "tools/call", f"00000000-0000-4000-8000-{i:012d}", "relai_read:default"]
+                  for i in range(144)]
+        payload = self.envelope(frames)
+        exact = encode(payload)
         self.assertEqual(len(exact), limit)
-        self.assertEqual(read(io.StringIO(exact)), {"field": payload})
+        self.assertEqual(read(io.StringIO(exact)), payload)
         with self.assertRaises(RuntimeError):
-            encode({"field": payload + "a"})
+            encode({**payload, "reaped": 10})
         for bad in ("", exact[:-1], exact + "x", exact[:-1] + " \n", "{}\n{}\n", "{}\n ", "[]\n",
                     "{\n", '{"a":1,"a":2}\n', '{"field":"é"}\n'):
             with self.assertRaises((RuntimeError, ValueError)):

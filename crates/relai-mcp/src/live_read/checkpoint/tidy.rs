@@ -9,8 +9,22 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::{collections::BTreeSet, fs::File, path::PathBuf};
 
+pub(super) mod apply;
 #[cfg(test)]
 mod tests;
+
+fn workspace_key(alias: &str) -> String {
+    alias
+        .encode_utf16()
+        .map(|v| {
+            u8::try_from(v)
+                .ok()
+                .filter(|b| b.is_ascii_alphanumeric() || b"_.-".contains(b))
+                .map(char::from)
+                .unwrap_or('_')
+        })
+        .collect()
+}
 
 const UNAVAILABLE: &str = "TIDY_PLAN_UNAVAILABLE";
 const MODE: &str = "session_untracked";
@@ -228,17 +242,7 @@ impl Owner<'_> {
         }
         // Match the existing plan consumer's non-unicode JS replacement:
         // one underscore per unsafe UTF-16 code unit, including surrogate pairs.
-        let key = self
-            .alias
-            .encode_utf16()
-            .map(|v| {
-                u8::try_from(v)
-                    .ok()
-                    .filter(|b| b.is_ascii_alphanumeric() || b"_.-".contains(b))
-                    .map(char::from)
-                    .unwrap_or('_')
-            })
-            .collect();
+        let key = workspace_key(self.alias);
         let record = Record {
             key,
             id,

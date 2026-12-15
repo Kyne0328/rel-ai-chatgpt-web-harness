@@ -15,7 +15,7 @@ use std::{
 
 type Failure = &'static str;
 
-fn private(dir: &File) -> Result<(u64, u64), Failure> {
+pub(super) fn private(dir: &File) -> Result<(u64, u64), Failure> {
     check_directory_owner(dir).map_err(|_| UNAVAILABLE)?;
     let m = dir.metadata().map_err(|_| UNAVAILABLE)?;
     if !m.is_dir() || m.mode() & 0o077 != 0 {
@@ -25,7 +25,7 @@ fn private(dir: &File) -> Result<(u64, u64), Failure> {
 }
 
 // Compare pinned mount identities too: a same-device bind is not a child.
-fn mount_id(file: &File) -> Result<u64, Failure> {
+pub(super) fn mount_id(file: &File) -> Result<u64, Failure> {
     let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{}", file.as_raw_fd()))
         .map_err(|_| UNAVAILABLE)?;
     info.lines()
@@ -34,7 +34,7 @@ fn mount_id(file: &File) -> Result<u64, Failure> {
         .ok_or(UNAVAILABLE)
 }
 
-fn child(parent: &File, name: &CStr, create: bool) -> Result<File, Failure> {
+pub(super) fn child(parent: &File, name: &CStr, create: bool) -> Result<File, Failure> {
     private(parent)?;
     if create {
         // SAFETY: fixed ASCII or an owner-derived, component-safe key.

@@ -221,6 +221,18 @@ impl ConfiguredReadRoot {
     }
 
 
+    /// The mutation owner must use this same primary, not merely a freshly
+    /// resolved directory with the same spelling.
+    pub fn verify_tidy_root(&self, profile: &File, root: &File) -> Result<(), &'static str> {
+        self.verify(profile)?;
+        let held = self.primary.dir.metadata().map_err(|_| OUTSIDE)?;
+        let current = root.metadata().map_err(|_| OUTSIDE)?;
+        if (held.dev(), held.ino()) != (current.dev(), current.ino()) {
+            return Err(OUTSIDE);
+        }
+        Ok(())
+    }
+
     /// Only candidate metadata leaves the descriptor owner. The untracked
     /// labels are Git observations, not a new filesystem grant; both the
     /// active task's ownership and the path policy must have been checked.

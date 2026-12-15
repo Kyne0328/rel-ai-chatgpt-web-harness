@@ -279,7 +279,7 @@ fn run_installed_action(transport: &str) -> Result<(), Box<dyn std::error::Error
                         tool: InstalledTool::Changes,
                         arguments,
                         ..
-                    } if matches!(arguments.get("action").and_then(serde_json::Value::as_str), Some("checkpoint" | "diff" | "tidy_plan")) =>
+                    } if matches!(arguments.get("action").and_then(serde_json::Value::as_str), Some("checkpoint" | "diff" | "tidy_plan" | "tidy_run")) =>
                         profile.prepare_installed_review(arguments, fingerprint, aliases, mode.connector()),
                     InstalledRequest::Call {
                         tool: InstalledTool::Changes,

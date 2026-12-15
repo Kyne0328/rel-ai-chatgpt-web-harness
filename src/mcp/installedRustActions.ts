@@ -175,7 +175,7 @@ export function isInstalledRustBinding(name: string, args: Record<string, unknow
   if (!INSTALL_OWNERS.has(name as InstalledTool)) return false;
   if (name === 'relai_changes') {
     const action = getCatalogAction(name, args)?.action;
-    return action === 'replay' || action === 'checkpoint' || action === 'diff' || action === 'tidy_plan';
+    return action === 'replay' || action === 'checkpoint' || action === 'diff' || action === 'tidy_plan' || action === 'tidy_run';
   }
   return true;
 }
@@ -242,6 +242,11 @@ function isDraftPr(request: InstalledRequest): boolean {
 function isDiff(request: InstalledRequest): boolean {
   return request.method === 'tools/call' && request.tool === 'relai_changes'
     && getCatalogAction(request.tool, request.arguments)?.action === 'diff';
+}
+
+function isTidyRun(request: InstalledRequest): boolean {
+  return request.method === 'tools/call' && request.tool === 'relai_changes'
+    && getCatalogAction(request.tool, request.arguments)?.action === 'tidy_run';
 }
 
 function isTidyPlan(request: InstalledRequest): boolean {
@@ -459,7 +464,7 @@ function readyScope(request: InstalledRequest, value: unknown): ReadyScope {
 }
 
 type NativeReadDispatch = Readonly<{
-  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_search:semantic' | 'relai_process:list' | 'relai_process:read' | 'relai_process:write' | 'relai_process:stop' | 'relai_publish:draft_pr' | 'relai_changes:diff' | 'relai_changes:tidy_plan' | 'relai_changes:checkpoint' | 'relai_changes:replay' | 'relai_work:history' | 'relai_work:goal_status' | 'relai_work:goal_pause' | 'relai_work:goal_stop' | 'relai_work:goal_resume' | 'relai_work:goal_update' | 'relai_computer:status' | 'relai_browser:status' | 'relai_inspect:diagnostics' | 'relai_inspect:symbol' | 'relai_inspect:trace' | 'relai_inspect:related' | 'relai_inspect:architecture' | 'relai_inspect:audit' | 'relai_inspect:hover' | 'relai_inspect:references' | 'relai_inspect:definition' | 'relai_inspect:impact' | 'relai_inspect:implementation' | 'relai_validate:http' | 'relai_validate:checks' | 'relai_validate:diagnostics' | 'relai_work:result' | 'relai_work:status' | 'relai_work:begin' | 'relai_work:plan' | 'relai_work:finish' | 'relai_work:complete' | 'relai_work:stop' | 'relai_work:cancel' | 'relai_work:context';
+  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_search:semantic' | 'relai_process:list' | 'relai_process:read' | 'relai_process:write' | 'relai_process:stop' | 'relai_publish:draft_pr' | 'relai_changes:diff' | 'relai_changes:tidy_plan' | 'relai_changes:tidy_run' | 'relai_changes:checkpoint' | 'relai_changes:replay' | 'relai_work:history' | 'relai_work:goal_status' | 'relai_work:goal_pause' | 'relai_work:goal_stop' | 'relai_work:goal_resume' | 'relai_work:goal_update' | 'relai_computer:status' | 'relai_browser:status' | 'relai_inspect:diagnostics' | 'relai_inspect:symbol' | 'relai_inspect:trace' | 'relai_inspect:related' | 'relai_inspect:architecture' | 'relai_inspect:audit' | 'relai_inspect:hover' | 'relai_inspect:references' | 'relai_inspect:definition' | 'relai_inspect:impact' | 'relai_inspect:implementation' | 'relai_validate:http' | 'relai_validate:checks' | 'relai_validate:diagnostics' | 'relai_work:result' | 'relai_work:status' | 'relai_work:begin' | 'relai_work:plan' | 'relai_work:finish' | 'relai_work:complete' | 'relai_work:stop' | 'relai_work:cancel' | 'relai_work:context';
 }>;
 
 function readDispatchReceipt(value: unknown, request: InstalledRequest, role: InstalledTransport): NativeReadDispatch {
@@ -506,6 +511,7 @@ function readDispatchReceipt(value: unknown, request: InstalledRequest, role: In
     : isTextSearch(request) ? 'relai_search:text'
     : isDraftPr(request) ? 'relai_publish:draft_pr'
     : isDiff(request) ? 'relai_changes:diff'
+    : isTidyRun(request) ? 'relai_changes:tidy_run'
     : isTidyPlan(request) ? 'relai_changes:tidy_plan'
     : isCheckpoint(request) ? 'relai_changes:checkpoint'
     : request.method === 'tools/call' && request.tool === 'relai_changes' ? 'relai_changes:replay'
@@ -522,7 +528,7 @@ export function invokeInstalledDefaultAction(config: Record<string, unknown>, re
   // fixture as production. Both actual public ingress paths use this table.
   const selected = request.method === 'tools/call'
     ? isInstalledRustBinding(request.tool, request.arguments) : isInstalledRustBinding('relai_read');
-  if (!selected || isDraftPr(request) || isDiff(request) || isTidyPlan(request) || (request.method === 'tools/call' && request.tool === 'relai_process')) throw refusal('NATIVE_ACTION_OWNER_UNAVAILABLE');
+  if (!selected || isDraftPr(request) || isDiff(request) || isTidyPlan(request) || isTidyRun(request) || (request.method === 'tools/call' && request.tool === 'relai_process')) throw refusal('NATIVE_ACTION_OWNER_UNAVAILABLE');
   const traceDispatch = process.env.REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH === '1'
     && (request.method === 'resources/read' || isWorkLeasedAction(request));
   return invokeInstalledAction(config, request, context, traceDispatch);
@@ -609,10 +615,44 @@ export async function invokeInstalledDiff(
 
 type TidyTurn = ReviewTurn & {
   readonly finishedTidy: boolean;
-  readonly journalReceipt?: {planId:string; candidateCount:number};
+  readonly runId: string | null;
+  readonly grantedPaths: string[];
+  readonly journalReceipt?: {planId:string; candidateCount?:number; appliedCount?:number};
   planAtRisk: boolean;
   observe: (input: unknown, signal: AbortSignal) => Promise<unknown>;
 };
+
+// Enter only through the existing admitted workspace mutation queue. No
+// plan or caller-selected path can bypass the WRITE gate or the Work lease.
+export async function invokeInstalledTidyRun(
+  config: Record<string, unknown>, project: {alias: string; path: string}, args: Record<string, unknown>,
+  context: Context & {taskId?: string; authorizedWorkspaces?: string[]; requestTaskContext?: {taskId?: string}}
+) {
+  const alias = project.alias;
+  const workId = String(context.taskId || '').trim();
+  if (!isInstalledRustBinding('relai_changes',{action:'tidy_run'}) || !alias || !workId
+    || !context.authorizedWorkspaces?.includes(alias) || context.requestTaskContext?.taskId !== workId
+    || String(args.work_id || '').trim() !== workId) throw refusal('AUTHORIZATION_DENIED');
+  const planId = args.planId;
+  if (typeof planId !== 'string' || !/^tidy_[a-z0-9]{1,13}_[a-f0-9]{12}$/.test(planId)
+    || args.dryRun !== undefined || args.apply !== undefined) throw refusal('INVALID_TOOL_ARGUMENTS');
+  const authorize = () => assertAuthorizedToolCall({principal:context.principal,operationName:OP.CHANGES_TIDY_RUN,workspace:alias});
+  authorize();
+  const {tidyObservation} = await import('./installedTidyObservation.js');
+  const turn: TidyTurn = tidyObservation(config,project,workId,authorize,planId);
+  await withTaskHistoryPersistenceBarrier(config,workId,() => {},context);
+  try {
+    return await invokeInstalledAction(config, {
+      method:'tools/call',tool:'relai_changes',arguments:{action:'tidy_run',workspace:alias,work_id:workId,planId}
+    },context,process.env.REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH === '1',
+    undefined,undefined,undefined,undefined,turn);
+  } catch (error) {
+    if (!turn.planAtRisk) throw error;
+    throw Object.assign(new Error('Tidy changes may have occurred. Inspect the workspace before continuing.'),{
+      code:'TIDY_RUN_OUTCOME_UNKNOWN',retryable:false,mutationEffect:'unknown',possibleChangedFiles:turn.grantedPaths
+    });
+  }
+}
 
 export async function invokeInstalledTidyPlan(
   config: Record<string, unknown>, project: {alias: string; path: string}, args: Record<string, unknown>,
@@ -1390,7 +1430,8 @@ async function invokeInstalledAction(
   const tidy = review && 'planAtRisk' in review ? review : undefined;
   if (Boolean(checkpoint) !== isCheckpoint(request) || Boolean(diff) !== (isDiff(request) || isDraftPr(request))
     || Boolean(draft) !== isDraftPr(request)
-    || Boolean(tidy) !== isTidyPlan(request)) throw refusal();
+    || Boolean(tidy) !== (isTidyPlan(request) || isTidyRun(request))
+    || Boolean(tidy?.runId) !== isTidyRun(request)) throw refusal();
   if (Boolean(rosterSource) !== (request.method === 'tools/call' && request.tool === 'relai_process')) throw refusal();
   const processRead = request.method === 'tools/call' && request.tool === 'relai_process' && request.arguments.action === 'read';
   const processWrite = request.method === 'tools/call' && request.tool === 'relai_process' && request.arguments.action === 'write';
@@ -1954,7 +1995,7 @@ async function invokeInstalledAction(
         }
         if (Object.hasOwn(value, 'tidyProbe')) {
           if (!tidy || !running || witnessed.receipt || tidy.finishedTidy || Object.keys(value).length !== 4
-            || sizeOfFrame > WORK_INTENT_LIMIT || value.sequence !== tidySequence + 1 || tidySequence >= 3) throw refusal();
+            || sizeOfFrame > WORK_INTENT_LIMIT || value.sequence !== tidySequence + 1 || tidySequence >= (tidy.runId ? 4 : 3)) throw refusal();
           const sequence = ++tidySequence;
           writingHints = true;
           tidyDrain = (async () => {
@@ -1964,8 +2005,8 @@ async function invokeInstalledAction(
             const bytes = JSON.stringify({version:INSTALLED_ACTION_VERSION,requestId,sequence,tidyFacts}) + '\n';
             if (Buffer.byteLength(bytes) > 8 * 1024 * 1024) throw refusal('TIDY_PLAN_UNAVAILABLE');
             writingHints = false;
-            // The second reply is the earliest instant Rust can publish.
-            if (sequence === 2) tidy.planAtRisk = true;
+            // Run needs a separate grant *after* all-or-nothing preflight.
+            if (sequence === (tidy.runId ? 3 : 2)) tidy.planAtRisk = true;
             if (tidy.finishedTidy) child.stdin.end(bytes);
             else child.stdin.write(bytes);
           })().catch(error => fail(error instanceof Error ? error : refusal('TIDY_PLAN_UNAVAILABLE')));
@@ -2082,7 +2123,20 @@ async function invokeInstalledAction(
         if (workContext && value.ok === true && object(value.value) && object(value.value.bootstrap)) {
           decodeSnapshotPrefixes(value.value.bootstrap);
         }
-        if (tidy && value.ok === true && object(value.value) && value.value.ok === true) {
+        if (tidy?.runId && value.ok === true && object(value.value) && value.value.ok === true) {
+          const body = value.value, ack = tidy.journalReceipt, paths = tidy.grantedPaths;
+          if (!tidy.finishedTidy || !tidy.planAtRisk || !ack || tidySequence !== 4
+            || body.workspace !== tidy.alias || body.operation !== 'workspaceTidyApply'
+            || body.planId !== tidy.runId || ack.planId !== tidy.runId || ack.appliedCount !== paths.length
+            || body.appliedCount !== paths.length || body.changed !== Boolean(paths.length)
+            || body.mutationEffect !== (paths.length ? 'applied' : 'none')
+            || JSON.stringify(body.changedFiles) !== JSON.stringify(paths) || !Array.isArray(body.applied)
+            || body.applied.length !== paths.length || body.applied.some((entry,i) => !object(entry)
+              || entry.path !== paths[i] || entry.action !== 'tidied_untracked_file'
+              || typeof entry.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(entry.sha256)
+              || !Number.isSafeInteger(entry.sizeBytes) || Object.keys(entry).length !== 4)
+            || typeof body.message !== 'string' || Object.keys(body).length !== 10) throw refusal();
+        } else if (tidy && value.ok === true && object(value.value) && value.value.ok === true) {
           const body = value.value, ack = tidy.journalReceipt;
           if (!tidy.finishedTidy || !tidy.planAtRisk || !ack || Object.keys(body).length !== 12
             || body.workspace !== tidy.alias || body.operation !== 'workspaceTidyPlan' || body.mode !== 'session_untracked'
@@ -2162,7 +2216,15 @@ async function invokeInstalledAction(
             }
           }
           if (!resolveEffect) { fail(refusal()); return; }
-          if (tidy && final.value.ok !== true) {
+          if (tidy?.runId && final.value.ok !== true) {
+            const body = final.value;
+            if (tidy.planAtRisk || tidy.journalReceipt || tidySequence !== 2
+              || body.operation !== 'workspaceTidyApply:preflight' || body.workspace !== tidy.alias
+              || body.planId !== tidy.runId || body.changed !== false || !Array.isArray(body.changedFiles)
+              || body.changedFiles.length || !Array.isArray(body.applied) || body.applied.length
+              || !Array.isArray(body.refused) || !body.refused.length || typeof body.message !== 'string'
+              || Object.keys(body).length !== 9) { fail(refusal()); return; }
+          } else if (tidy && final.value.ok !== true) {
             if (preEffectRefusal(final.value) && final.value.errorCode === 'TIDY_PLAN_NOT_PUBLISHED'
               && !tidy.journalReceipt && tidySequence === 2) {
               tidy.planAtRisk = false;

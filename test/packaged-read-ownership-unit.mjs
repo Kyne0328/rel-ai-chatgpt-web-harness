@@ -2165,6 +2165,8 @@ try {
   const issuerBytes = fs.readFileSync(issuerPath);
   const publicDiffPath = path.join(stage, 'src/bridge/legacyPublicDiff.js');
   const publicDiffBytes = fs.readFileSync(publicDiffPath);
+  const runPath = path.join(stage, 'src/bridge/legacyTidyRun.js');
+  const runBytes = fs.readFileSync(runPath);
   const tidyPath = path.join(stage, 'src/bridge/legacyTidyPlan.js');
   const tidyBytes = fs.readFileSync(tidyPath);
   assert.throws(() => stagePackagedReplayOwnership({stagingRoot:stage,
@@ -2180,8 +2182,14 @@ try {
   assert.match(publicDiffStub.toString(), /LEGACY_PUBLIC_DIFF_OWNER_REMOVED/);
   assert.doesNotMatch(publicDiffStub.toString(), /import|relaiDiff|review\.js/);
   archivedFiles.push(replayMarker, replayEffect, replayHelper, 'src/reviewCheckpointIssuer.js',
-    'src/bridge/legacyPublicDiff.js', 'src/bridge/legacyTidyPlan.js');
+    'src/bridge/legacyPublicDiff.js', 'src/bridge/legacyTidyRun.js', 'src/bridge/legacyTidyPlan.js');
   verifyPackedReadSidecar(archive('replay-owned'), withReplay);
+  const runStub = fs.readFileSync(runPath);
+  assert.match(runStub.toString(), /LEGACY_TIDY_RUN_OWNER_REMOVED/);
+  assert.doesNotMatch(runStub.toString(), /import|rmSync|clearTidyFiles|preflightTidyCandidates/);
+  fs.writeFileSync(runPath,runBytes);
+  assert.throws(() => verifyPackedReadSidecar(archive('legacy-tidy-run'),withReplay), /tripwire|oversized/);
+  fs.writeFileSync(runPath,runStub);
   const tidyStub = fs.readFileSync(tidyPath);
   assert.match(tidyStub.toString(), /LEGACY_TIDY_PLAN_OWNER_REMOVED/);
   assert.doesNotMatch(tidyStub.toString(), /import|writeJsonAtomic|randomBytes/);
@@ -2646,11 +2654,13 @@ try {
         {method:'tools/call',tool:'relai_changes',arguments:args},{}),
         {code:'NATIVE_ACTION_OWNER_UNAVAILABLE'});
     }
+    const {legacyTidyRun} = await import('./src/bridge/legacyTidyRun.js');
+    assert.throws(() => legacyTidyRun(), {code:'LEGACY_TIDY_RUN_OWNER_REMOVED',retryable:false});
     const {legacyTidyPlan} = await import('./src/bridge/legacyTidyPlan.js');
     assert.throws(() => legacyTidyPlan(), {code:'LEGACY_TIDY_PLAN_OWNER_REMOVED',retryable:false});
     const {legacyPublicDiff} = await import('./src/bridge/legacyPublicDiff.js');
     assert.throws(() => legacyPublicDiff(), {code:'LEGACY_PUBLIC_DIFF_OWNER_REMOVED',retryable:false});
-    for (const args of [{action:'tidy_plan'}, {mode:'session_untracked'}, {maxCandidates:1.9}, {action:' tidy_plan '}]) {
+    for (const args of [{action:'tidy_run'}, {planId:'x'}, {action:'tidy_plan'}, {mode:'session_untracked'}, {maxCandidates:1.9}, {action:' tidy_plan '}]) {
       assert.equal(actions.isInstalledRustBinding('relai_changes',args),true);
       assert.throws(() => actions.invokeInstalledDefaultAction(config,
         {method:'tools/call',tool:'relai_changes',arguments:args},{}),
@@ -2658,7 +2668,7 @@ try {
       await assert.rejects(actions.invokeInstalledRustAction(config,
         {method:'tools/call',tool:'relai_changes',arguments:args},{}),{code:'NATIVE_ACTION_UNAVAILABLE'});
     }
-    for (const args of [{action:'restore',paths:['x']}, {paths:['x']}, {action:'tidy_run'}, {planId:'x'}])
+    for (const args of [{action:'restore',paths:['x']}, {paths:['x']}])
       assert.equal(actions.isInstalledRustBinding('relai_changes', args), false);
     const legacy = await import('./src/reviewCheckpoints.js');
     assert.throws(() => legacy.createReviewCheckpoint(), {code:'LEGACY_CHECKPOINT_OWNER_REMOVED',retryable:false});

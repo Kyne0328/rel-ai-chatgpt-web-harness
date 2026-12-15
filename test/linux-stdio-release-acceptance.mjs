@@ -319,7 +319,10 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
     assert.equal(reviewReplay.checkpointWithheld,true);
     assert.equal(reviewReplay.diffDispatches.length,4);
     assert.equal(reviewReplay.diffWithheld,true);
-    assert.equal(reviewReplay.tidyPlan.dispatches.length,2);
+    assert.equal(reviewReplay.tidyRun.dispatches.length,2);
+    assert.equal(reviewReplay.tidyRun.canonicalWithheld,true);
+    Object.assign(reviewReplay.tidyRun,{serviceSha256:canonicalSha,releaseArtifactSha256:archiveSha});
+    assert.equal(reviewReplay.tidyPlan.dispatches.length,3);
     assert.equal(reviewReplay.tidyPlan.canonicalWithheld,true);
     if (stage2Artifact) {
       Object.assign(computerStatus,{canonicalUnavailable:true,serviceSha256:stage2Artifact.serviceSha256,
@@ -499,8 +502,14 @@ try {
   assert.equal(receipt.normalTidyPlanBinding,true);
   assert.equal(isInstalledRustBinding('relai_changes',{mode:'session_untracked'}),true);
   assert.equal(isInstalledRustBinding('relai_changes',{maxCandidates:1.9}),true);
-  assert.equal(isInstalledRustBinding('relai_changes',{action:'tidy_run'}),false);
-  assert.equal(isInstalledRustBinding('relai_changes',{planId:'tidy_fixture_0123456789ab'}),false);
+  receipt.normalTidyRunBinding = isInstalledRustBinding('relai_changes',{action:'tidy_run'});
+  assert.equal(receipt.normalTidyRunBinding,true);
+  assert.equal(isInstalledRustBinding('relai_changes',{planId:'tidy_fixture_0123456789ab'}),true);
+  const runOwner = fs.readFileSync(path.join(packageRoot,'src/bridge/legacyTidyRun.js'),'utf8');
+  assert.match(runOwner,/LEGACY_TIDY_RUN_OWNER_REMOVED/);
+  assert.doesNotMatch(runOwner,/import|rmSync|preflightTidyCandidates|clearTidyFiles/);
+  assert.doesNotMatch(fs.readFileSync(path.join(packageRoot,'src/bridge/tidy.js'),'utf8'),
+    /rmSync|preflightTidyCandidates|clearTidyFiles|workspace_tidy_apply/);
   const tidyOwner = fs.readFileSync(path.join(packageRoot,'src/bridge/legacyTidyPlan.js'),'utf8');
   assert.match(tidyOwner,/LEGACY_TIDY_PLAN_OWNER_REMOVED/);
   assert.doesNotMatch(tidyOwner,/import|writeJsonAtomic|randomBytes/);
@@ -537,7 +546,11 @@ try {
   assert.equal(receipt.stdioReviewReplay.checkpointWithheld,true);
   assert.equal(receipt.stdioReviewReplay.diffDispatches.length,4);
   assert.equal(receipt.stdioReviewReplay.diffWithheld,true);
-  assert.equal(receipt.stdioReviewReplay.tidyPlan.dispatches.length,2);
+  assert.equal(receipt.stdioReviewReplay.tidyRun.dispatches.length,2);
+  assert.equal(receipt.stdioReviewReplay.tidyRun.canonicalWithheld,true);
+  assert.equal(receipt.stdioReviewReplay.tidyRun.foreignPrincipalDenied,true);
+  Object.assign(receipt.stdioReviewReplay.tidyRun,{serviceSha256:canonicalSha,releaseArtifactSha256:archiveSha});
+  assert.equal(receipt.stdioReviewReplay.tidyPlan.dispatches.length,3);
   assert.equal(receipt.stdioReviewReplay.tidyPlan.canonicalWithheld,true);
   receipt.normalSnapshotBinding = isInstalledRustBinding('relai_snapshot');
   assert.equal(receipt.normalSnapshotBinding,true);

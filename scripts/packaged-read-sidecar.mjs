@@ -124,6 +124,10 @@ const SELECTED_REPLAY_EFFECTS = Object.freeze([
     + "  throw Object.assign(new Error('Legacy public Diff is absent from this package.'), {\n"
     + "    code: 'LEGACY_PUBLIC_DIFF_OWNER_REMOVED', retryable: false\n"
     + "  });\n}\n" },
+  { modulePath: 'src/bridge/legacyTidyRun.js', contents: "export function legacyTidyRun() {\n"
+    + "  throw Object.assign(new Error('Legacy Tidy Run is absent from this package.'), {\n"
+    + "    code: 'LEGACY_TIDY_RUN_OWNER_REMOVED', retryable: false\n"
+    + "  });\n}\n" },
   { modulePath: 'src/bridge/legacyTidyPlan.js', contents: "export function legacyTidyPlan() {\n"
     + "  throw Object.assign(new Error('Legacy Tidy Plan is absent from this package.'), {\n"
     + "    code: 'LEGACY_TIDY_PLAN_OWNER_REMOVED', retryable: false\n"

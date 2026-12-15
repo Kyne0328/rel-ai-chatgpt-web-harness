@@ -147,7 +147,13 @@ const HANDLERS = Object.freeze({
     }
     return workspaceTidyPlan(workspace, config, args, context);
   }),
-  tidyRun: inWorkspace((workspace, config, args, context) => workspaceTidyRun(workspace, config, args, context)),
+  tidyRun: inWorkspace(async (workspace, config, args, context) => {
+    if (isInstalledRustBinding('relai_changes', {action:'tidy_run'})) {
+      const { invokeInstalledTidyRun } = await import('../mcp/installedRustActions.ts');
+      return invokeInstalledTidyRun(config, workspace, args, context);
+    }
+    return workspaceTidyRun(workspace, config, args, context);
+  }),
   runChecks: inWorkspace((workspace, config, args, context) => relaiVerify(workspace, config, mapCheckArgs(args), context)),
   httpProbe: inWorkspace((workspace, config, args, context) => relaiHttpProbe(workspace, config, args, context)),
   diff: inWorkspace(async (workspace, config, args, context) => {

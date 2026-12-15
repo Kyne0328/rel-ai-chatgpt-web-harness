@@ -116,7 +116,7 @@ try {
       'mcp/installedProcessWriteOwnership','bridge/legacyProcessWrite',
       'mcp/installedProcessStopOwnership','bridge/legacyProcessStop',
       'mcp/installedReplayOwnership','legacyReviewReplay','bridge/legacyNativeReplay',
-      'reviewCheckpointIssuer','bridge/legacyPublicDiff','bridge/legacyTidyPlan','bridge/reviewReplayChecksum',
+      'reviewCheckpointIssuer','bridge/legacyPublicDiff','bridge/legacyTidyRun','bridge/legacyTidyPlan','bridge/reviewReplayChecksum',
       'mcp/installedWorkHistoryOwnership','tools/legacyHistoryProjection',
       'mcp/installedGoalStatusOwnership','tools/legacyGoalStatus',
       'mcp/installedGoalPauseOwnership','tools/legacyGoalPause',

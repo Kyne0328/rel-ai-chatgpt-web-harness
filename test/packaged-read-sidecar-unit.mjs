@@ -145,7 +145,7 @@ try {
       'src/mcp/installedProcessWriteOwnership.js', 'src/bridge/legacyProcessWrite.js',
       'src/mcp/installedProcessStopOwnership.js', 'src/bridge/legacyProcessStop.js',
       'src/durableState.ts', 'src/mcp/installedReplayOwnership.js', 'src/reviewCheckpointIssuer.js', 'src/legacyReviewReplay.js',
-      'src/bridge/legacyNativeReplay.js', 'src/bridge/legacyPublicDiff.js', 'src/bridge/legacyTidyPlan.js',
+      'src/bridge/legacyNativeReplay.js', 'src/bridge/legacyPublicDiff.js', 'src/bridge/legacyTidyRun.js', 'src/bridge/legacyTidyPlan.js',
       'src/bridge/reviewReplayChecksum.js'];
     for (const file of effects) put(file, fs.readFileSync(new URL('../' + file, import.meta.url)));
     put('src/tools/history.ts', 'export function workspaceHistory() { throw Error("synthetic history must not run"); }\n');

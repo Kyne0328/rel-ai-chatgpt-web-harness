@@ -1,7 +1,8 @@
 // This adapter lives only inside the already authenticated Work turn. It
 // provides existing Git/claim observations, path policy and a single fixed
-// journal append. Selection, hashing, TTL, plan publication and the response
-// belong to the live Rust owner. There is no apply or deletion capability.
+// journal acknowledgement. Rust alone claims and validates the plan, selects
+// candidates, verifies hashes and changes files. No host filesystem mutation
+// is exposed to the child. Apply requires a separate authenticated WRITE turn.
 import fs from 'node:fs';
 import { readTidyFacts } from '../bridge/tidy.js';
 import { assertTaskWorkspaceRoot, taskCommitOwnership } from '../taskIntegrity.ts';
@@ -13,7 +14,9 @@ function requireFact(condition) {
     {code:'TIDY_PLAN_UNAVAILABLE',retryable:false});
 }
 
-export function tidyObservation(config,project,workId,authorize) {
+export function tidyObservation(config,project,workId,authorize,runId = null) {
+  const applying = runId !== null;
+  requireFact(!applying || typeof runId === 'string' && /^tidy_[a-z0-9]{1,13}_[a-f0-9]{12}$/.test(runId));
   const alias = project.alias;
   const root = project.path;
   let phase = 'inventory', untracked, selected, acknowledged;
@@ -29,15 +32,17 @@ export function tidyObservation(config,project,workId,authorize) {
     requireFact(selected.every(label => owned.has(label) && !conflicting.has(label)));
   };
   return {
-    alias,workId,planAtRisk:false,
+    alias,workId,planAtRisk:false,runId,
+    get grantedPaths() { return applying && selected ? [...selected] : []; },
     get finishedTidy() { return phase === 'done' || phase === 'unavailable'; },
     get journalReceipt() { return acknowledged; },
     async observe(input,signal) {
       requireFact(input && typeof input === 'object' && !Array.isArray(input) && input.step === phase
-        && input.workspace === alias && input.root === root && input.workId === workId);
+        && input.workspace === alias && input.root === root && input.workId === workId
+        && (!applying || input.planId === runId));
       verify(signal);
       if (phase === 'inventory') {
-        requireFact(Object.keys(input).length === 4);
+        requireFact(Object.keys(input).length === (applying ? 5 : 4));
         // This is a read turn, so the mutation queue's root check is not
         // automatic. Missing integrity is still a normal no-baseline reply;
         // a present but moved Work must stop before any Git observation.
@@ -51,8 +56,8 @@ export function tidyObservation(config,project,workId,authorize) {
       }
       if (phase === 'labels') {
         const indices = input.indices;
-        requireFact(Object.keys(input).length === 5 && Array.isArray(indices) && indices.length <= 100
-          && indices.every((n,i) => Number.isSafeInteger(n) && n >= 0 && n < untracked.length && (!i || n > indices[i-1])));
+        requireFact(Object.keys(input).length === (applying ? 6 : 5) && Array.isArray(indices) && indices.length <= 100
+          && indices.every((n,i) => Number.isSafeInteger(n) && n >= 0 && n < untracked.length && (applying || !i || n > indices[i-1])));
         selected = indices.map(n => untracked[n]);
         requireFact(new Set(selected).size === selected.length);
         confirm();
@@ -60,13 +65,51 @@ export function tidyObservation(config,project,workId,authorize) {
           try {
             const ordinary = resolveSafePath(root,label);
             const readable = resolveSafePath(root,label,{operation:'read'});
-            return ordinary.relativePath === label && readable.relativePath === label
+            const writable = applying ? resolveSafePath(root,label,{operation:'delete'}) : ordinary;
+            return writable.relativePath === label && writable.realPath === writable.absolutePath
+              && ordinary.relativePath === label && readable.relativePath === label
               && readable.realPath === readable.absolutePath && ordinary.realPath === ordinary.absolutePath;
           } catch { return false; }
         });
         verify(signal);
-        phase = 'journal';
+        phase = applying ? (allowed.every(Boolean) ? 'grant' : 'unavailable') : 'journal';
         return {allowed};
+      }
+      if (applying) {
+        requireFact(Object.keys(input).length === 6 && input.appliedCount === selected.length);
+        const receipt = {planId:runId,appliedCount:selected.length};
+        if (phase === 'grant') {
+          phase = 'checking';
+          // Immediately before any mutation, re-check the exact session,
+          // Git untracked set, current exclusive claims and deletion policy.
+          const facts = await readTidyFacts(project,config,workId,{signal});
+          verify(signal);
+          confirm();
+          const current = new Set(facts.ownership.untrackedSession);
+          requireFact(facts.hasTaskIntegrity && selected.every(label => {
+            const safe = resolveSafePath(root,label,{operation:'delete'});
+            return current.has(label) && safe.relativePath === label && safe.absolutePath === safe.realPath;
+          }));
+          verify(signal);
+          phase = 'applyJournal';
+          return receipt;
+        }
+        requireFact(phase === 'applyJournal');
+        phase = 'appending';
+        requireFact(assertTaskWorkspaceRoot(config,workId,project));
+        const entries = [];
+        if (selected.length) entries.push(appendOperation(config,project,{
+          type:'workspace_tidy_clear',ok:true,paths:selected,results:[]
+        }));
+        entries.push(appendOperation(config,project,{id:runId,type:'workspace_tidy_apply',ok:true,paths:selected,
+          results:[{operation:'workspaceTidyApply',appliedCount:selected.length}]}));
+        const recent = readRecentOperations(config,project);
+        requireFact(entries.every(record => recent.filter(item => item.id === record.id && item.type === record.type
+          && JSON.stringify(item) === JSON.stringify(record)).length === 1));
+        verify(signal);
+        acknowledged = receipt;
+        phase = 'done';
+        return receipt;
       }
       const {planId,candidateCount} = input;
       requireFact(phase === 'journal' && Object.keys(input).length === 6

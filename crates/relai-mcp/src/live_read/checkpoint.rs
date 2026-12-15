@@ -39,6 +39,10 @@ struct Selection {
 }
 
 fn select(args: &Map<String, Value>) -> Result<Selection, &'static str> {
+    if args.get("action").and_then(Value::as_str) == Some("tidy_run") {
+        tidy::apply::validate(args)?;
+        return Ok(Selection { scope: "task", staged: false, redacted: false });
+    }
     if args.get("action").and_then(Value::as_str) == Some("tidy_plan") {
         tidy::limit(args)?;
         return Ok(Selection {
@@ -250,16 +254,20 @@ impl LiveReadProfile {
                         };
                         verify()?;
                         channel.started()?;
-                        if tidy_plan {
-                            return tidy::Owner {
+                        if tidy_plan || args["action"] == "tidy_run" {
+                            let owner = tidy::Owner {
                                 profile,
                                 held,
                                 private_paths: self.search_private_paths(),
                                 alias: effect.workspace(),
                                 root,
                                 work_id: effect.work_id().ok_or("TASK_NOT_ACTIVE")?,
-                            }
-                            .run(channel, tidy::limit(&args)?, &mut verify, &mut publication);
+                            };
+                            return if tidy_plan {
+                                owner.run(channel, tidy::limit(&args)?, &mut verify, &mut publication)
+                            } else {
+                                owner.apply(channel, tidy::apply::validate(&args)?, &mut verify)
+                            };
                         }
                         if args.get("action").and_then(Value::as_str) == Some("draft_pr") {
                             let body = draft_pr::run(
