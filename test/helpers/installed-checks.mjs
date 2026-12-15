@@ -356,7 +356,7 @@ export async function installedComputerStop({workspace:alias,work_id,transport,p
   }};
 }
 
-function assertComputerOwnerUnavailable(denied) {
+function assertComputerOwnerUnavailable(denied,expectedTaskId) {
   assert.equal(denied?.isError,true);
   // Non-Exec handlers enter "running" before checking policy/availability.
   // This is the queue timeline, not an acknowledgement of a session mutation.
@@ -368,7 +368,8 @@ function assertComputerOwnerUnavailable(denied) {
   assert.deepEqual(denied.structuredContent,{
     ok:false,errorCode,error:'The installed native action could not complete this request.',retryable:false,...facts,
     errorDetails:{code:errorCode,source:'rel-ai-mcp',operation:'write',retryable:false,
-      requiresUserConfirmation:false,allowedAlternatives:[],...facts}
+      requiresUserConfirmation:false,allowedAlternatives:[],...facts,
+      ...(expectedTaskId === undefined ? {} : {taskId:expectedTaskId})}
   });
 }
 
@@ -430,7 +431,10 @@ export async function installedComputerAppMembership({workspace:alias,work_id,tr
       const before = prior();
       await withDisposableStopPolicy(fixtureConfig,fixtureState,async () => {
         assertComputerOwnerUnavailable(await call('approve_app',{workspace:'process-other'}));
-        assertComputerOwnerUnavailable(await call('revoke_app',scope));
+        // An admitted HTTP Work failure carries only that fixture's exact
+        // identity. The existing taskless denials must not carry one.
+        assertComputerOwnerUnavailable(await call('revoke_app',scope),
+          transport === 'streamable-http' ? scope.work_id : undefined);
       });
       assert.deepEqual(prior(),before);
     }};
