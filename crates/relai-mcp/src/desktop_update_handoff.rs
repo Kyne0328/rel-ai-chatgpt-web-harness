@@ -15,6 +15,9 @@ mod windows_links;
 #[cfg(any(windows, test))]
 #[path = "desktop_build_status.rs"]
 pub(super) mod build_status;
+#[cfg(any(windows, test))]
+#[path = "desktop_diagnostic_export.rs"]
+pub(super) mod diagnostic_export;
 
 const FILE: &str = "update-installing.json";
 const LIMIT: u64 = 16 * 1024;

@@ -32,6 +32,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         return desktop_update_handoff::build_status::serve()
             .map_err(|_| "Desktop build status unavailable.".into());
     }
+    #[cfg(all(windows, feature = "desktop-update-handoff"))]
+    if matches!(args.as_slice(), [verb] if verb == "--desktop-export-diagnostics") {
+        return desktop_update_handoff::diagnostic_export::serve()
+            .map_err(|_| "Desktop diagnostic export unavailable.".into());
+    }
     #[cfg(feature = "desktop-update-handoff")]
     if matches!(args.as_slice(), [verb] if verb == "--desktop-update-handoff") {
         return desktop_update_handoff::serve()

@@ -180,17 +180,19 @@ if (platform === process.platform && targetArch === process.arch) {
     if (platform === 'win32') {
       // Exercise the exact ASAR adapter and the already-verified Windows
       // backend. No installer, updater network, or user profile is involved.
-      for (const entry of ['main.js', 'update-install-marker.js', 'desktop-host.js', 'build-provenance.js']) {
+      for (const entry of ['main.js', 'update-install-marker.js', 'desktop-host.js', 'build-provenance.js',
+        'diagnostic-files.js', 'ipc-security.js', 'ipc-handlers.js', 'ipc-handlers-dashboard.js']) {
         assert.deepEqual(extractFile(asarPath, entry), fs.readFileSync(path.join(root, 'electron', entry)));
       }
       const { verifyUpdateHandoff } = await import('../test/update-install-marker-race-unit.mjs');
       const unchanged = fs.readFileSync(config);
       await verifyUpdateHandoff(resourcesRoot, profile);
       await verifyWindowsBuildStatus(profile, packagedBuildProvenance);
+      await verifyWindowsDiagnosticExport(profile);
       assert.deepEqual(fs.readFileSync(config), unchanged);
       console.log('RELAI_WINDOWS_UPDATE_HANDOFF=rust preparing stopping closing installing updated-launch terminal stale disposable-profile fresh-preflight');
     } else {
-      for (const verb of ['--desktop-update-handoff', '--desktop-build-status']) {
+      for (const verb of ['--desktop-update-handoff', '--desktop-build-status', '--desktop-export-diagnostics']) {
         const absent = spawnSync(path.join(resourcesRoot, desktopBackendAssetPath(platform)), [verb],
           { input:'{"op":"read"}', cwd:profile, env, encoding:'utf8', timeout:15000, maxBuffer:2048, windowsHide:true });
         assert.equal(absent.status, 1);
@@ -353,6 +355,92 @@ async function verifyWindowsBuildStatus(profile, provenance) {
     assert.deepEqual(readBuildStatus({ app }), expected);
     assert.deepEqual(fs.readFileSync(receipt), original);
     console.log('RELAI_WINDOWS_BUILD_STATUS=rust verified-package version-bound fixed-input owner-withheld no-fallback restored');
+  } finally {
+    if (previous) Object.defineProperty(process, 'resourcesPath', previous);
+    else delete process.resourcesPath;
+  }
+}
+
+async function verifyWindowsDiagnosticExport(profile) {
+  // Existing dashboard-only contract and exact ASAR sources; no user profile,
+  // external service, live crash dump or raw diagnostic input is involved.
+  const previous = Object.getOwnPropertyDescriptor(process, 'resourcesPath');
+  const use = value => Object.defineProperty(process, 'resourcesPath', { value, configurable:true });
+  const owner = path.join(profile, 'Diagnostic session Ω');
+  const directory = path.join(owner, 'diagnostics');
+  const crashes = path.join(directory, 'crashes');
+  fs.mkdirSync(crashes, { recursive:true });
+  const dump = path.join(crashes, 'fixture.dmp');
+  fs.writeFileSync(dump, 'synthetic', { flag:'wx' });
+  const metadata = [{ name:'fixture.dmp', bytes:9, modifiedAt:fs.statSync(dump).mtime.toISOString() }];
+  try {
+    use(resourcesRoot);
+    const { createDiagnosticFiles, fileTimestamp } = await import('../electron/diagnostic-files.js');
+    const { registerDiagnosticsIpc } = await import('../electron/ipc-handlers-dashboard.js');
+    const { createContractIpcRegistrar } = await import('../electron/ipc-security.js');
+    const { DESKTOP_IPC, DESKTOP_IPC_INPUT_CONTRACT } =
+      await import(pathToFileURL(path.join(resourcesRoot, 'src/contracts/desktop.ts')));
+    const app = { isPackaged:true, getPath(key) {
+      assert.ok(key === 'userData' || key === 'crashDumps');
+      return key === 'userData' ? owner : crashes;
+    } };
+    const files = createDiagnosticFiles({ app, shell:{ openPath:() => assert.fail('No shell launch') } });
+    const handlers = new Map(), dashboard = {};
+    const ipc = createContractIpcRegistrar({
+      ipcMain:{ handle:(key, fn) => handlers.set(key, fn), on:() => assert.fail('Unexpected listener') },
+      BrowserWindow:{ fromWebContents:sender => sender.window }, windowGetters:{ dashboard:() => dashboard },
+      contract:DESKTOP_IPC_INPUT_CONTRACT
+    });
+    registerDiagnosticsIpc({ ipc, channels:DESKTOP_IPC, exportDiagnosticState:files.exportReport });
+    const invoke = handlers.get('desktop:diagnostics:export');
+    const send = report => invoke({ sender:{ window:dashboard } }, report);
+    assert.throws(() => invoke({ sender:{ window:{} } }, {}), /not available to this renderer/);
+    assert.deepEqual(fs.readdirSync(directory), ['crashes']);
+    const report = { token:'fixture secret', nested:{ password:'fixture pass', visible:'Ω' },
+      path:'../not-a-selector', desktopCrashDumps:['forged'] };
+    const expected = { token:'[redacted]', nested:{ password:'[redacted]', visible:'Ω' },
+      path:'../not-a-selector', desktopCrashDumps:metadata };
+    const saved = await send(report);
+    const text = fs.readFileSync(saved.path, 'utf8');
+    const { exportedAt } = JSON.parse(text);
+    const filename = 'relai-diagnostic-state-' + fileTimestamp(new Date(exportedAt)) + '.json';
+    assert.deepEqual(saved, { ok:true, directory, path:path.join(directory, filename), filename });
+    assert.equal(text, JSON.stringify({ schemaVersion:1, exportedAt, report:expected }, null, 2));
+    assert.equal(fs.existsSync(path.join(owner, 'not-a-selector')), false);
+    assert.equal(fs.readFileSync(dump, 'utf8'), 'synthetic');
+
+    // The sanitized input fits in the pipe; only the native envelope exceeds
+    // two MiB. Neither this nor a missing owner may change a previous export.
+    const edge = { pad:'' };
+    for (let i = 0; i < 521; i++) edge['sample' + i] = 'x'.repeat(4000);
+    const padding = 2 * 1024 * 1024 - Buffer.byteLength(JSON.stringify({ ...edge, desktopCrashDumps:metadata }, null, 2));
+    assert.ok(padding >= 0 && padding <= 4000);
+    edge.pad = 'x'.repeat(padding);
+    await assert.rejects(send(edge), /exceeds the 2 MiB safety limit/);
+    use(path.join(profile, 'missing-export-backend'));
+    await assert.rejects(send(report), /Desktop diagnostic export unavailable/);
+    assert.deepEqual(fs.readdirSync(directory).sort(), ['crashes', filename]);
+    assert.equal(fs.readFileSync(saved.path, 'utf8'), text);
+
+    const rejected = path.join(profile, 'linked-session');
+    const outside = path.join(profile, 'untouched');
+    fs.mkdirSync(rejected); fs.mkdirSync(outside);
+    fs.symlinkSync(outside, path.join(rejected, 'diagnostics'), 'junction');
+    const binary = path.join(resourcesRoot, desktopBackendAssetPath('win32'));
+    for (const args of [[], [outside]]) {
+      const denied = spawnSync(binary, ['--desktop-export-diagnostics', ...args], {
+        cwd:args.length ? owner : rejected, env:{ SystemRoot:process.env.SystemRoot }, windowsHide:true,
+        input:JSON.stringify(expected, null, 2), encoding:'utf8', timeout:10000, maxBuffer:2048
+      });
+      assert.equal(denied.status, 1);
+      assert.equal(denied.stdout, '');
+      assert.match(denied.stderr, args.length ? /Usage: relai-mcp --stdio/ : /Desktop diagnostic export unavailable/);
+    }
+    assert.deepEqual(fs.readdirSync(outside), []);
+    assert.equal(fs.readFileSync(saved.path, 'utf8'), text);
+    use(resourcesRoot);
+    assert.equal((await send(report)).ok, true);
+    console.log('RELAI_WINDOWS_DIAGNOSTIC_EXPORT=rust dashboard-only redacted metadata-only bounded fixed-target no-junction owner-withheld restored');
   } finally {
     if (previous) Object.defineProperty(process, 'resourcesPath', previous);
     else delete process.resourcesPath;
