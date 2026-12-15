@@ -248,7 +248,7 @@ jobs:
             --source "$source" --sha256 "$NORMAL_MCP_SHA"
           printf 'RELAI_INSTALLED_DEB_MCP_WORK=status+owner-isolation sha256=%s\n' "$NORMAL_MCP_SHA"
       - name: Verify exact Debian candidate on a clean Ubuntu runtime without the SDK
-        timeout-minutes: 72
+        timeout-minutes: 74
         run: |
           bash scripts/verify-native-desktop-linux-runtime.sh \
             "$RUNNER_TEMP/relai-native.deb" "$NORMAL_BINARY_SHA" "$NORMAL_MCP_SHA"

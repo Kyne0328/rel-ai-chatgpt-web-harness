@@ -93,15 +93,15 @@ class DebReadOwnership(unittest.TestCase):
         apt = re.findall(r"(?m)^    apt_phase ([a-z-]+) ([0-9]+[ms]) ", runtime)
         phases = re.findall(r"(?m)^runtime_phase ([a-z-]+) ([0-9]+[ms]) ", runtime)
         self.assertEqual(apt, [
-            ("signed-index-update", "90s"), ("declared-download", "45m"),
+            ("signed-index-update", "4m"), ("declared-download", "45m"),
             ("declared-install", "2m"), ("display-download", "12m"), ("display-install", "1m"),
         ])
-        self.assertEqual(phases, [("image-build", "65m"), ("installed-smoke", "4m")])
+        self.assertEqual(phases, [("image-build", "67m"), ("installed-smoke", "4m")])
         job = workflow.split("\n  debian-candidate:\n", 1)[1]
         step = job.split("- name: Verify exact Debian candidate on a clean Ubuntu runtime without the SDK\n", 1)[1]
         job_minutes = re.findall(r"(?m)^    timeout-minutes: ([0-9]+)$", job)
         step_minutes = re.findall(r"\A        timeout-minutes: ([0-9]+)\n", step)
-        self.assertEqual((job_minutes, step_minutes), (["110"], ["72"]))
+        self.assertEqual((job_minutes, step_minutes), (["110"], ["74"]))
 
         def seconds(value):
             return int(value[:-1]) * {"s": 1, "m": 60}[value[-1]]

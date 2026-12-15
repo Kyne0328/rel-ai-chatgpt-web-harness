@@ -44,7 +44,7 @@ install -Dm644 rust-port/backend/tests/backend-granted-read-smoke.py "$work/smok
 install -Dm644 scripts/smoke-installed-native-desktop-linux.py "$work/smoke/desktop-smoke.py"
 # The only image build inputs are these two verified package/bootstrap files.
 # The bind-mounted archive and CA never enter the image filesystem layers.
-runtime_phase image-build 65m env DOCKER_BUILDKIT=1 docker build \
+runtime_phase image-build 67m env DOCKER_BUILDKIT=1 docker build \
   --platform linux/amd64 --progress=plain --no-cache --tag "$image" \
   --build-arg "ARCHIVE_SHA=$archive_sha" \
   --build-arg "DESKTOP_SHA=$desktop_sha" --build-arg "MCP_SHA=$mcp_sha" \
@@ -94,7 +94,7 @@ RUN --mount=type=bind,source=relai-native.deb,target=/tmp/relai-native.deb,reado
     test "$(dpkg-deb -f /tmp/relai-native.deb Architecture)" = amd64; \
     plan=$("${apt[@]}" --print-uris update); \
     test "$(grep -Fc "$origin" <<<"$plan")" = "$(wc -l <<<"$plan")"; \
-    apt_phase signed-index-update 90s -o APT::Update::Error-Mode=any update; \
+    apt_phase signed-index-update 4m -o APT::Update::Error-Mode=any update; \
     metadata="/var/lib/apt/lists/snapshot.ubuntu.com_ubuntu_${snapshot}_dists"; \
     printf '%s  %s\n' \
         cdb2f31d809f589719a53c6ad15f255b27569c4059542ada282aaa21b8e164b0 "${metadata}_noble_InRelease" \
