@@ -69,10 +69,14 @@ pub(super) fn fixture_home() -> io::Result<PathBuf> {
 }
 
 pub(super) fn on_title(window: WebviewWindow, title: String) {
-    let (receipt, git) = if cfg!(all(
-        target_os = "linux",
-        target_arch = "x86_64",
-        target_pointer_width = "64"
+    // Match GitStatus::read: supported hosts must render a verified version.
+    let (receipt, git) = if cfg!(any(
+        target_os = "macos",
+        all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        )
     )) {
         ("relai-native-smoke:healthy:1:git=passed", "passed")
     } else {
