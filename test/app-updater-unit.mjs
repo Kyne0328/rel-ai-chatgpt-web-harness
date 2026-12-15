@@ -43,6 +43,14 @@ class FakeUpdater extends EventEmitter {
   quitAndInstall(silent, forceRunAfter) { this.installCalls.push({ silent, forceRunAfter }); }
 }
 
+// The Windows source gate already built this exact, ordinary private backend.
+const resourcesDescriptor = Object.getOwnPropertyDescriptor(process, 'resourcesPath');
+if (process.platform === 'win32') {
+  assert.equal(process.versions.electron, undefined);
+  const resources = fs.realpathSync(path.join(import.meta.dirname, '..'));
+  assert.ok(fs.lstatSync(path.join(resources, 'bin/relai-native/desktop-backend/relai-mcp.exe')).isFile());
+  Object.defineProperty(process, 'resourcesPath', { value:resources, configurable:true });
+}
 const roots = [];
 
 async function waitFor(condition, message, timeoutMs = 2000) {
@@ -735,5 +743,20 @@ const unsupported = createHarness({ packaged: false });
 assert.equal(unsupported.updater.start().state, 'unsupported');
 assert.equal((await unsupported.updater.checkForUpdates()).errorCode, 'update_not_supported');
 
+if (process.platform === 'win32') {
+  // Queue this final real store hydration and explicit fake-updater check
+  // after all earlier event writes, before deleting synthetic profiles.
+  const prior = Date.parse('2026-07-24T23:59:00.000Z');
+  const tail = createHarness({ lastCheckAt:prior });
+  const state = path.join(roots.at(-1), 'update-state.json');
+  tail.updater.start();
+  assert.equal((await tail.updater.checkForUpdates()).ok, true);
+  assert.equal(tail.fake.checkCalls, 1);
+  assert.deepEqual(JSON.parse(fs.readFileSync(state, 'utf8')), { lastCheckAt:Date.parse('2026-07-25T00:00:00.000Z') });
+  assert.equal(fs.readFileSync(state + '.bak', 'utf8'), JSON.stringify({ lastCheckAt:prior }) + '\n');
+  tail.updater.stop();
+  if (resourcesDescriptor) Object.defineProperty(process, 'resourcesPath', resourcesDescriptor);
+  else delete process.resourcesPath;
+}
 for (const root of roots) fs.rmSync(root, { recursive: true, force: true });
 console.log('App updater unit tests passed.');

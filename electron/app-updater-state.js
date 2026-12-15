@@ -4,16 +4,19 @@ import fs from 'node:fs';
 import * as path from "node:path";
 import { importResourceModule } from './resource-path.js';
 import { cleanText } from './app-updater-status.js';
-
-const { readJsonFileAsync, writeJsonAtomicAsync } = await importResourceModule('src/durableState.ts');
+import { updateCheckTime } from './update-install-marker.js';
 
 const AUTO_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const AUTO_CHECK_DELAY_MS = 15 * 1000;
 
 function createUpdateStateStore({ app, onLog = () => {} }) {
-  const statePath = path.join(safeUserDataPath(app), 'update-state.json');
+  const windows = process.platform === 'win32' && app.isPackaged === true;
+  // Packaged Windows never resolves the JS state file or a fallback cwd.
+  const statePath = windows ? null : path.join(safeUserDataPath(app), 'update-state.json');
+  const durable = windows ? null : importResourceModule('src/durableState.ts');
   let lastCheckAt = 0;
-  const hydrated = readJsonFileAsync(statePath, { backup: true, fallback: {} })
+  const hydrated = (windows ? updateCheckTime(app) : durable.then(({ readJsonFileAsync }) =>
+    readJsonFileAsync(statePath, { backup: true, fallback: {} })))
     .then(value => { lastCheckAt = Number(value.lastCheckAt || 0); })
     .catch(error => logStateError('read', error));
 
@@ -26,7 +29,12 @@ function createUpdateStateStore({ app, onLog = () => {} }) {
     await hydrated;
     lastCheckAt = Number(timestamp || 0);
     try {
-      await writeJsonAtomicAsync(statePath, { lastCheckAt }, { mode: 0o600, backup: true });
+      if (windows) await updateCheckTime(app, lastCheckAt);
+      else {
+        const state = { lastCheckAt };
+        const { writeJsonAtomicAsync } = await durable;
+        await writeJsonAtomicAsync(statePath, state, { mode: 0o600, backup: true });
+      }
     } catch (error) {
       logStateError('save', error);
     }

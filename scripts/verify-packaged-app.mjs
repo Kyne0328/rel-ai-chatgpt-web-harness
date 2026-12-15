@@ -181,6 +181,7 @@ if (platform === process.platform && targetArch === process.arch) {
       // Exercise the exact ASAR adapter and the already-verified Windows
       // backend. No installer, updater network, or user profile is involved.
       for (const entry of ['main.js', 'update-install-marker.js', 'desktop-host.js', 'build-provenance.js',
+        'app-updater.js', 'app-updater-state.js', 'app-updater-events.js',
         'diagnostic-files.js', 'ipc-security.js', 'ipc-handlers.js', 'ipc-handlers-dashboard.js']) {
         assert.deepEqual(extractFile(asarPath, entry), fs.readFileSync(path.join(root, 'electron', entry)));
       }

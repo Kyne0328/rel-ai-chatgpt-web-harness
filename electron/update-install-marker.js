@@ -38,16 +38,31 @@ let pending = Promise.resolve();
 function write(app, request) {
   const { binary, options } = invocation(app);
   const call = () => new Promise((resolve, reject) => {
+    let inputFailed = false;
     const child = execFile(binary, COMMAND, options, (error, stdout, stderr) => {
-      if (error || stderr) return reject(unavailable());
+      if (inputFailed || error || stderr) return reject(unavailable());
       try { resolve(JSON.parse(stdout)); } catch { reject(unavailable()); }
     });
-    child.stdin.on('error', () => reject(unavailable()));
+    // An input error must not let the next queued operation overlap a
+    // possibly still-running writer. Settle only on execFile completion.
+    if (!child.stdin) { inputFailed = true; return; }
+    child.stdin.on('error', () => { inputFailed = true; });
     child.stdin.end(JSON.stringify(request));
   });
   const current = pending.then(call);
   pending = current.catch(() => {});
   return current;
+}
+
+// A single queue also orders event and explicit update-check writes. No
+// timestamp request can select an installation phase, path, or launch clock.
+async function updateCheckTime(app, lastCheckAt) {
+  const save = lastCheckAt !== undefined;
+  if (save && (!Number.isSafeInteger(lastCheckAt) || lastCheckAt < 0)) throw unavailable();
+  const state = await write(app, save ? { op:'saveCheck', lastCheckAt } : { op:'readCheck' });
+  if (!Number.isSafeInteger(state?.lastCheckAt) || state.lastCheckAt < 0 || Object.keys(state).length !== 1
+    || (save && state.lastCheckAt !== lastCheckAt)) throw unavailable();
+  return state;
 }
 
 function withPath(app, marker) {
@@ -125,5 +140,5 @@ function cleanTimestamp(value) {
 }
 
 export {
-  clearUpdateInstallMarker, clearUpdateInstallMarkerSync, createUpdateInstallMarker, markUpdateInstallPhase, readUpdateInstallMarker, updateInstallLaunchGuard, updateInstallMarkerPath, updateInstallTiming
+  clearUpdateInstallMarker, clearUpdateInstallMarkerSync, createUpdateInstallMarker, markUpdateInstallPhase, readUpdateInstallMarker, updateCheckTime, updateInstallLaunchGuard, updateInstallMarkerPath, updateInstallTiming
 };

@@ -7,7 +7,7 @@ import { runInNewContext } from 'node:vm';
 import {
   clearUpdateInstallMarker, clearUpdateInstallMarkerSync, createUpdateInstallMarker,
   markUpdateInstallPhase, readUpdateInstallMarker, updateInstallLaunchGuard,
-  updateInstallMarkerPath, updateInstallTiming
+  updateCheckTime, updateInstallMarkerPath, updateInstallTiming
 } from '../electron/update-install-marker.js';
 
 // The existing package verifier supplies its already-checked resources and
@@ -157,9 +157,85 @@ export async function verifyUpdateHandoff(resources, profile) {
     assert.equal(await clearUpdateInstallMarker(app), true);
     assert.equal(await clearUpdateInstallMarker(app), false);
     assert.deepEqual(fs.readdirSync(profile), before, 'no extra state or temporary files');
+    await verifyCheckTime(resources, profile, direct);
+    assert.deepEqual(fs.readdirSync(profile), before, 'check-time persistence did not clean its fixture');
   } finally {
     if (previous) Object.defineProperty(process, 'resourcesPath', previous);
     else delete process.resourcesPath;
+  }
+}
+
+async function verifyCheckTime(resources, profile, direct) {
+  const dir = path.join(profile, 'Update check Ω');
+  fs.mkdirSync(dir, { mode:0o700 });
+  const app = { isPackaged:true, getPath(key) { assert.equal(key, 'userData'); return dir; } };
+  const file = path.join(dir, 'update-state.json');
+  const backup = file + '.bak';
+  const stamp = Date.parse('2026-07-24T23:59:00.000Z');
+  const pretty = lastCheckAt => JSON.stringify({ lastCheckAt }, null, 2) + '\n';
+  const stock = JSON.stringify({ lastCheckAt:stamp }) + '\n';
+  const read = name => fs.readFileSync(name, 'utf8');
+  const setRoot = value => Object.defineProperty(process, 'resourcesPath', { value, configurable:true });
+  try {
+    assert.equal(direct({ op:'saveCheck', lastCheckAt:stamp, file:'config.json' }).status, 1);
+    assert.equal(direct({ op:'readCheck', path:'config.json' }).status, 1);
+    fs.writeFileSync(backup, stock, { flag:'wx' });
+    assert.deepEqual(await updateCheckTime(app), { lastCheckAt:0 });
+    assert(!fs.existsSync(file), 'a missing primary is not a corrupt primary');
+    fs.writeFileSync(file, '{', { flag:'wx' });
+    assert.deepEqual(await updateCheckTime(app), { lastCheckAt:stamp });
+    assert.equal(read(backup), stock);
+    assert.equal(read(file), pretty(stamp));
+    fs.writeFileSync(file, stock);
+    await updateCheckTime(app, stamp + 1);
+    assert.equal(read(backup), stock);
+    assert.equal(read(file), pretty(stamp + 1));
+    const unrelated = path.join(dir, 'unrelated.json');
+    fs.linkSync(backup, unrelated);
+    await assert.rejects(updateCheckTime(app, stamp + 2));
+    assert.equal(read(file), pretty(stamp + 1));
+    assert.equal(read(unrelated), stock);
+    fs.unlinkSync(unrelated);
+    fs.linkSync(file, unrelated);
+    await assert.rejects(updateCheckTime(app));
+    await assert.rejects(updateCheckTime(app, stamp + 2));
+    assert.equal(read(unrelated), pretty(stamp + 1));
+    fs.unlinkSync(unrelated);
+    if (process.platform === 'win32') {
+      // Same ASAR-verified store used by startup, explicit checks and events.
+      const { createUpdateStateStore } = await import('../electron/app-updater-state.js');
+      const warnings = [];
+      const open = () => createUpdateStateStore({ app, onLog:(line, options) => warnings.push({ line, options }) });
+      const state = open();
+      assert.equal(await state.readLastCheck(), stamp + 1);
+      await Promise.all([state.writeLastCheck(stamp + 2), state.writeLastCheck(stamp + 3)]);
+      assert.equal(read(file), pretty(stamp + 3));
+      assert.equal(read(backup), pretty(stamp + 2));
+      assert.deepEqual(warnings, []);
+      setRoot(path.join(profile, 'withheld-check-owner'));
+      const missing = open();
+      assert.equal(await missing.readLastCheck(), 0);
+      await missing.writeLastCheck(stamp + 4);
+      assert.equal(await missing.readLastCheck(), stamp + 4, 'failure retains the process-local throttle');
+      assert.equal(warnings.length, 2);
+      assert.match(warnings[0].line, /^Could not read update-check time:/);
+      assert.match(warnings[1].line, /^Could not save update-check time:/);
+      for (const { options } of warnings) assert.deepEqual(options, { source:'updater', level:'warning' });
+      assert.equal(read(file), pretty(stamp + 3));
+      assert.equal(read(backup), pretty(stamp + 2));
+      setRoot(resources);
+      assert.equal(await open().readLastCheck(), stamp + 3);
+      fs.writeFileSync(file, '{');
+      assert.equal(await open().readLastCheck(), stamp + 2);
+      assert.equal(read(file), pretty(stamp + 2));
+      assert.equal(read(backup), pretty(stamp + 2));
+      assert.equal(warnings.length, 2);
+      console.log('RELAI_WINDOWS_UPDATE_CHECK=rust serialized fixed-state atomic-backup recovered owner-withheld no-fallback restored');
+    }
+    assert.deepEqual(fs.readdirSync(dir).sort(), ['update-state.json', 'update-state.json.bak']);
+  } finally {
+    setRoot(resources);
+    fs.rmSync(dir, { recursive:true });
   }
 }
 
@@ -180,6 +256,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === import.meta.filename) {
     const tests = cargo('test', 'desktop_update_handoff::tests::');
     assert.match(tests, /prior_complete_marker_until_publish .* ok/);
     assert.match(tests, /stale_boundaries .* ok/);
+    assert.match(tests, /check_time_recovers_only_corruption_and_publishes_backup_first .* ok/);
+    assert.match(tests, /check_time_rejects_links_overflow_and_unrelated_fields .* ok/);
     const artifacts = cargo('build', '--message-format=json').trim().split('\n').map(line => JSON.parse(line));
     const host = artifacts.find(row => row.target?.name === 'relai-mcp' && row.executable)?.executable;
     assert(host, 'the locked feature build must produce the real desktop backend');

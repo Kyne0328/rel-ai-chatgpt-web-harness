@@ -1,5 +1,5 @@
 //! Windows updater handoff for the private desktop backend. The shell selects
-//! the profile as cwd before taking the single-instance lock. No path, clock,
+//! the profile as cwd before taking the single-instance lock. No path, guard clock,
 //! liveness override, executable, or update URL is accepted over this pipe.
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -52,6 +52,10 @@ enum Request {
     },
     Read {},
     Clear {},
+    ReadCheck {},
+    SaveCheck {
+        last_check_at: u64,
+    },
 }
 
 #[derive(Serialize)]
@@ -265,6 +269,48 @@ fn alive(pid: u32) -> bool {
             || io::Error::last_os_error().kind() == io::ErrorKind::PermissionDenied)
 }
 
+#[cfg(windows)]
+fn directory_handle(path: &Path) -> io::Result<fs::File> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+    let dir = fs::OpenOptions::new()
+        .read(true)
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)?;
+    let meta = dir.metadata()?;
+    if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(invalid());
+    }
+    Ok(dir)
+}
+
+// Diagnostics and update-check persistence share the same userData owner.
+// Hold every directory against rename and reject junctions, including parents.
+#[cfg(windows)]
+fn pin_profile(profile: &Path) -> io::Result<Vec<File>> {
+    use std::path::{Component, Prefix};
+    if !profile.is_absolute()
+        || profile.parent().is_none()
+        || !matches!(profile.components().next(), Some(Component::Prefix(prefix))
+        if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
+    {
+        return Err(invalid());
+    }
+    profile
+        .ancestors()
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .skip(1)
+        .map(directory_handle)
+        .collect()
+}
+
 fn existing(path: &Path) -> io::Result<Option<File>> {
     let mut options = OpenOptions::new();
     options.read(true);
@@ -315,7 +361,7 @@ fn clear(path: &Path) -> io::Result<bool> {
     }
 }
 
-fn read(path: &Path) -> io::Result<Option<Marker>> {
+fn read_bytes(path: &Path) -> io::Result<Option<Vec<u8>>> {
     let Some(file) = existing(path)? else {
         return Ok(None);
     };
@@ -324,6 +370,13 @@ fn read(path: &Path) -> io::Result<Option<Marker>> {
     if bytes.len() as u64 > LIMIT {
         return Err(invalid());
     }
+    Ok(Some(bytes))
+}
+
+fn read(path: &Path) -> io::Result<Option<Marker>> {
+    let Some(bytes) = read_bytes(path)? else {
+        return Ok(None);
+    };
     match serde_json::from_slice::<Value>(&bytes) {
         Ok(value) if value.is_object() => Ok(Some(Marker::from_stock(&value))),
         Ok(_) => Ok(None),
@@ -334,11 +387,16 @@ fn read(path: &Path) -> io::Result<Option<Marker>> {
     }
 }
 
-fn publish(path: &Path, marker: &Marker, staged: impl FnOnce()) -> io::Result<()> {
+fn publish(path: &Path, value: &impl Serialize, staged: impl FnOnce()) -> io::Result<()> {
+    let mut bytes = serde_json::to_vec_pretty(value)?;
+    bytes.push(b'\n');
+    publish_bytes(path, &bytes, staged)
+}
+
+fn publish_bytes(path: &Path, bytes: &[u8], staged: impl FnOnce()) -> io::Result<()> {
     let dir = path.parent().ok_or_else(invalid)?;
     let mut file = tempfile::NamedTempFile::new_in(dir)?;
-    serde_json::to_writer_pretty(&mut file, marker)?;
-    file.write_all(b"\n")?;
+    file.write_all(bytes)?;
     file.as_file().sync_all()?;
     staged();
     // Do not replace an unrelated link, and never truncate a live marker.
@@ -347,6 +405,55 @@ fn publish(path: &Path, marker: &Marker, staged: impl FnOnce()) -> io::Result<()
     #[cfg(unix)]
     File::open(dir)?.sync_all()?;
     Ok(())
+}
+
+// Only lastCheckAt leaves the fixed timestamp store. Missing primary means
+// never checked, even if a backup exists. Restore a readable backup only for
+// a malformed primary, without first copying the bad primary over the backup.
+fn check_time(profile: &Path, save: Option<u64>, staged: impl FnOnce()) -> io::Result<Value> {
+    const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+    #[cfg(windows)]
+    let _profile = pin_profile(profile)?;
+    let path = profile.join("update-state.json");
+    let backup = profile.join("update-state.json.bak");
+    let current = read_bytes(&path)?;
+    if let Some(time) = save {
+        if time > MAX_SAFE_INTEGER {
+            return Err(invalid());
+        }
+        let state = json!({"lastCheckAt":time});
+        if let Some(bytes) = current {
+            // Exact bytes, including a legacy compact file and its trailing LF.
+            publish_bytes(&backup, &bytes, || {})?;
+        }
+        publish(&path, &state, staged)?;
+        return Ok(state);
+    }
+    let Some(bytes) = current else {
+        return Ok(json!({"lastCheckAt":0}));
+    };
+    let state = match serde_json::from_slice::<Value>(&bytes) {
+        Ok(value) => value,
+        Err(_) => {
+            let Some(value) =
+                read_bytes(&backup)?.and_then(|saved| serde_json::from_slice::<Value>(&saved).ok())
+            else {
+                return Ok(json!({"lastCheckAt":0}));
+            };
+            publish(&path, &value, staged)?;
+            value
+        }
+    };
+    if state.is_null() {
+        return Err(invalid());
+    }
+    let field = &state["lastCheckAt"];
+    let time = field
+        .as_u64()
+        .or_else(|| field.as_str()?.trim().parse::<u64>().ok())
+        .filter(|time| *time <= MAX_SAFE_INTEGER)
+        .unwrap_or(0);
+    Ok(json!({"lastCheckAt":time}))
 }
 
 fn handle(profile: &Path, request: Request, staged: impl FnOnce()) -> io::Result<Value> {
@@ -411,6 +518,8 @@ fn handle(profile: &Path, request: Request, staged: impl FnOnce()) -> io::Result
         }
         Request::Read {} => Ok(json!(read(&path)?)),
         Request::Clear {} => Ok(json!(clear(&path)?)),
+        Request::ReadCheck {} => check_time(profile, None, staged),
+        Request::SaveCheck { last_check_at } => check_time(profile, Some(last_check_at), staged),
     }
 }
 
@@ -429,6 +538,71 @@ pub(super) fn serve() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn check_time_recovers_only_corruption_and_publishes_backup_first() {
+        let temp = tempfile::tempdir().unwrap();
+        let profile = temp.path();
+        let state = profile.join("update-state.json");
+        let backup = profile.join("update-state.json.bak");
+        let read = || handle(profile, Request::ReadCheck {}, || {}).unwrap();
+        let previous = b"{\"lastCheckAt\":456}\n";
+        fs::write(&backup, previous).unwrap();
+        assert_eq!(read(), json!({"lastCheckAt":0}));
+        assert!(!state.exists());
+        fs::write(&state, b"{").unwrap();
+        assert_eq!(read(), json!({"lastCheckAt":456}));
+        assert_eq!(fs::read(&backup).unwrap(), previous);
+        assert_eq!(fs::read(&state).unwrap(), b"{\n  \"lastCheckAt\": 456\n}\n");
+        fs::write(&state, previous).unwrap();
+        let result = handle(profile, Request::SaveCheck { last_check_at: 789 }, || {
+            assert_eq!(fs::read(&state).unwrap(), previous);
+            assert_eq!(fs::read(&backup).unwrap(), previous);
+        })
+        .unwrap();
+        assert_eq!(result, json!({"lastCheckAt":789}));
+        assert_eq!(read(), result);
+        assert_eq!(fs::read(&state).unwrap(), b"{\n  \"lastCheckAt\": 789\n}\n");
+        fs::write(&state, b"{").unwrap();
+        fs::write(&backup, b"[").unwrap();
+        assert_eq!(read(), json!({"lastCheckAt":0}));
+        assert_eq!(fs::read(&state).unwrap(), b"{");
+        assert_eq!(fs::read(&backup).unwrap(), b"[");
+        assert_eq!(fs::read_dir(profile).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn check_time_rejects_links_overflow_and_unrelated_fields() {
+        let temp = tempfile::tempdir().unwrap();
+        let profile = temp.path();
+        let state = profile.join("update-state.json");
+        let backup = profile.join("update-state.json.bak");
+        let foreign = profile.join("unrelated.json");
+        let save = |last_check_at| handle(profile, Request::SaveCheck { last_check_at }, || {});
+        let original = b"{\"lastCheckAt\":123}";
+        fs::write(&foreign, original).unwrap();
+        fs::hard_link(&foreign, &state).unwrap();
+        assert!(handle(profile, Request::ReadCheck {}, || {}).is_err());
+        assert!(save(123).is_err());
+        fs::remove_file(&state).unwrap();
+        fs::write(&state, original).unwrap();
+        fs::hard_link(&foreign, &backup).unwrap();
+        assert!(save(987).is_err());
+        assert_eq!(fs::read(&state).unwrap(), original);
+        assert_eq!(fs::read(&foreign).unwrap(), original);
+        fs::remove_file(&backup).unwrap();
+        assert!(save(u64::MAX).is_err());
+        assert!(!backup.exists());
+        assert!(serde_json::from_str::<Request>(r#"{"op":"readCheck","path":"other"}"#).is_err());
+        assert!(
+            serde_json::from_str::<Request>(r#"{"op":"saveCheck","lastCheckAt":1,"file":"../"}"#)
+                .is_err()
+        );
+        fs::write(&state, vec![b' '; LIMIT as usize + 1]).unwrap();
+        assert!(save(234).is_err());
+        assert!(!backup.exists());
+        assert_eq!(fs::read_dir(profile).unwrap().count(), 2);
+    }
 
     #[test]
     fn prior_complete_marker_until_publish() {

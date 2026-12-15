@@ -48,26 +48,6 @@ fn render(report: &str, stamp: &str) -> io::Result<Option<(String, String)>> {
     )))
 }
 
-#[cfg(windows)]
-fn directory_handle(path: &Path) -> io::Result<fs::File> {
-    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-    use windows_sys::Win32::Storage::FileSystem::{
-        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-        FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    };
-    let dir = fs::OpenOptions::new()
-        .read(true)
-        .access_mode(FILE_READ_ATTRIBUTES)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
-        .open(path)?;
-    let meta = dir.metadata()?;
-    if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-        return Err(invalid());
-    }
-    Ok(dir)
-}
-
 fn export(profile: &Path, report: &str, stamp: &str) -> io::Result<Option<String>> {
     let Some((name, text)) = render(report, stamp)? else {
         return Ok(None);
@@ -78,21 +58,7 @@ fn export(profile: &Path, report: &str, stamp: &str) -> io::Result<Option<String
     // The Electron session's userData directory is the child cwd. Keep the
     // profile and every parent held against reparse/rename until publication.
     #[cfg(windows)]
-    let _profile = {
-        use std::path::{Component, Prefix};
-        if !matches!(profile.components().next(), Some(Component::Prefix(prefix))
-            if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
-        {
-            return Err(invalid());
-        }
-        let parents = profile.ancestors().collect::<Vec<_>>();
-        parents
-            .into_iter()
-            .rev()
-            .skip(1)
-            .map(directory_handle)
-            .collect::<io::Result<Vec<_>>>()?
-    };
+    let _profile = super::pin_profile(profile)?;
     let dir = profile.join("diagnostics");
     match fs::create_dir(&dir) {
         Ok(()) => {}
@@ -100,7 +66,7 @@ fn export(profile: &Path, report: &str, stamp: &str) -> io::Result<Option<String
         Err(err) => return Err(err),
     }
     #[cfg(windows)]
-    let _directory = directory_handle(&dir)?;
+    let _directory = super::directory_handle(&dir)?;
     if !dir.symlink_metadata()?.is_dir() {
         return Err(invalid());
     }
