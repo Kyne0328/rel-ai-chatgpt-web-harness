@@ -2506,6 +2506,38 @@ class DebReadDispatch(unittest.TestCase):
                 SMOKE["require_withheld_reply"]({"result": {**fail, "structuredContent": {
                     **fail["structuredContent"], name: {}}}}, "status")
 
+    def test_process_start_denials_never_replay_the_issuer(self):
+        prove = SMOKE["prove_selected_deb_process_read"]
+        observed = {}
+
+        def tool(name, args):
+            return {"name": name, "arguments": {"workspace": SMOKE["PROJECT_ALIAS"], **args}}
+
+        def call(number, method, params, **options):
+            if number in (73, 498, 499):
+                observed[number] = (method, copy.deepcopy(params), options)
+                if number == 499:
+                    raise StopIteration
+            if number == 74:
+                data = observed[73][1]["arguments"]["input"]
+                return {"structuredContent": {"processId": "fixture", "status": "running", "metadataRevision": "r1",
+                        "workspace": SMOKE["PROJECT_ALIAS"], "stderr": {"nextOffset": 0},
+                        "stdout": {"text": data[:1000], "nextOffset": 1000, "truncated": True, "totalBytes": len(data)}}}
+            return {"structuredContent": {"status": "stopped", "terminationConfirmed": True, "duplicate": False}}
+
+        with tempfile.TemporaryDirectory() as root, mock.patch.dict(prove.__globals__,
+                WITHHELD_OBSERVER_ORIGIN="fixture", withheld_deb_owner=mock.MagicMock(),
+                deb_started_process=mock.Mock(return_value=("fixture", True))):
+            (Path(root) / "processes").mkdir()
+            with self.assertRaises(StopIteration):
+                prove(call, tool, "work", 0, None, Path(root))
+        issuer = observed[73][1]
+        self.assertEqual(observed[73], ("tools/call", issuer, {"canonical": True}))
+        self.assertEqual(issuer["arguments"]["startupWaitMs"], 600)
+        denied = tool("relai_process", {**issuer["arguments"], "startupWaitMs": 601})
+        self.assertEqual(observed[498], ("tools/call", denied, {"admitted": False}))
+        self.assertEqual(observed[499], ("tools/call", denied, {"refusal": "process-start"}))
+
     def test_process_start_accepts_inline_or_one_exact_live_result_only(self):
         check = SMOKE["deb_started_process"]
         alias, work = SMOKE["PROJECT_ALIAS"], "fixture-work"

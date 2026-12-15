@@ -1895,12 +1895,15 @@ def prove_selected_deb_process_read(call, tool, work, node_pid, owner, state):
         stop = tool("relai_process", {"action": "stop", "processId": process_id})
         process_root = state / "processes"
         before = sorted(p.name for p in process_root.iterdir())
-        call(498, "tools/call", start_tool, admitted=False)
+        # A queued #73 can remain replayable after #104. Both negative
+        # controls need one distinct transport signature, not its cached reply.
+        denied_start = tool("relai_process", {**start_tool["arguments"], "startupWaitMs": 601})
+        call(498, "tools/call", denied_start, admitted=False)
         call(368, "tools/call", stop, admitted=False)
         call(238, "tools/call", negative, admitted=False)
         if WITHHELD_OBSERVER_ORIGIN is not None:
             with withheld_deb_owner(node_pid, owner):
-                call(499, "tools/call", start_tool, refusal="process-start")
+                call(499, "tools/call", denied_start, refusal="process-start")
                 call(239, "tools/call", negative, refusal="process-write")
                 call(369, "tools/call", stop, refusal="process-stop")
         require(sorted(p.name for p in process_root.iterdir()) == before,
