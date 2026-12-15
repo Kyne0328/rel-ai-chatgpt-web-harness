@@ -87,6 +87,33 @@ class DebReadOwnership(unittest.TestCase):
     def apply(self, owner="rust", root=None):
         DECLARE(self.stage, root or self.resource_root, owner, self.binary, self.owner_receipt)
 
+    def test_clean_candidate_runtime_preserves_nested_budgets(self):
+        runtime = (ROOT / "scripts/verify-native-desktop-linux-runtime.sh").read_text()
+        workflow = (ROOT / ".github/workflows/rust-native-desktop-package.yml").read_text()
+        apt = re.findall(r"(?m)^    apt_phase ([a-z-]+) ([0-9]+[ms]) ", runtime)
+        phases = re.findall(r"(?m)^runtime_phase ([a-z-]+) ([0-9]+[ms]) ", runtime)
+        self.assertEqual(apt, [
+            ("signed-index-update", "90s"), ("declared-download", "45m"),
+            ("declared-install", "2m"), ("display-download", "12m"), ("display-install", "1m"),
+        ])
+        self.assertEqual(phases, [("image-build", "65m"), ("installed-smoke", "4m")])
+        job = workflow.split("\n  debian-candidate:\n", 1)[1]
+        step = job.split("- name: Verify exact Debian candidate on a clean Ubuntu runtime without the SDK\n", 1)[1]
+        job_minutes = re.findall(r"(?m)^    timeout-minutes: ([0-9]+)$", job)
+        step_minutes = re.findall(r"\A        timeout-minutes: ([0-9]+)\n", step)
+        self.assertEqual((job_minutes, step_minutes), (["110"], ["72"]))
+
+        def seconds(value):
+            return int(value[:-1]) * {"s": 1, "m": 60}[value[-1]]
+
+        image, smoke = (seconds(value) for _, value in phases)
+        clean = int(step_minutes[0]) * 60
+        # Allow at least three minutes at each boundary for container setup/cleanup.
+        self.assertGreaterEqual(image - sum(seconds(value) for _, value in apt), 180)
+        self.assertGreaterEqual(clean - image - smoke, 180)
+        # Earlier separate package and ownership proof steps took about 28 minutes.
+        self.assertGreaterEqual(int(job_minutes[0]) - int(step_minutes[0]), 35)
+
     def test_candidate_workflow_selects_only_the_sealed_release_input(self):
         workflow = (ROOT / '.github/workflows/rust-native-desktop-package.yml').read_text()
 

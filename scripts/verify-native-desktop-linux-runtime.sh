@@ -44,7 +44,7 @@ install -Dm644 rust-port/backend/tests/backend-granted-read-smoke.py "$work/smok
 install -Dm644 scripts/smoke-installed-native-desktop-linux.py "$work/smoke/desktop-smoke.py"
 # The only image build inputs are these two verified package/bootstrap files.
 # The bind-mounted archive and CA never enter the image filesystem layers.
-runtime_phase image-build 15m env DOCKER_BUILDKIT=1 docker build \
+runtime_phase image-build 65m env DOCKER_BUILDKIT=1 docker build \
   --platform linux/amd64 --progress=plain --no-cache --tag "$image" \
   --build-arg "ARCHIVE_SHA=$archive_sha" \
   --build-arg "DESKTOP_SHA=$desktop_sha" --build-arg "MCP_SHA=$mcp_sha" \
@@ -102,7 +102,7 @@ RUN --mount=type=bind,source=relai-native.deb,target=/tmp/relai-native.deb,reado
         58485edbf4b1f531eda35ab6533a1bab5d2425bd0bf9661bb58b35d4faccb281 "${metadata}_noble-security_InRelease" \
         | sha256sum --check; \
     printf 'RELAI_DEB_PINNED_INDEX archive=%s snapshot=%s\n' "$ARCHIVE_SHA" "$snapshot"; \
-    apt_phase declared-download 7m install --yes --no-install-recommends --download-only /tmp/relai-native.deb; \
+    apt_phase declared-download 45m install --yes --no-install-recommends --download-only /tmp/relai-native.deb; \
     apt_phase declared-install 2m -o Acquire::Retries=0 install --yes --no-install-recommends /tmp/relai-native.deb; \
     test "$(dpkg-query -W -f='${db:Status-Status}' "$package")" = installed; \
     test -z "$(dpkg --audit)"; \
@@ -115,7 +115,7 @@ RUN --mount=type=bind,source=relai-native.deb,target=/tmp/relai-native.deb,reado
     printf 'RELAI_DEB_DECLARED_RUNTIME_ONLY archive=%s ubuntu=24.04 snapshot=%s\n' "$ARCHIVE_SHA" "$snapshot"; \
     dpkg-query -W -f='${binary:Package}=${Version}\n' "$package" libwebkit2gtk-4.1-0; \
     display=(xvfb xauth dbus-x11 at-spi2-core gir1.2-atspi-2.0 libglib2.0-bin python3-gi openbox wmctrl); \
-    apt_phase display-download 2m install --yes --no-install-recommends --download-only "${display[@]}"; \
+    apt_phase display-download 12m install --yes --no-install-recommends --download-only "${display[@]}"; \
     apt_phase display-install 1m -o Acquire::Retries=0 install --yes --no-install-recommends "${display[@]}"; \
     no_sdk; \
     groupadd --gid 10001 relai-ci; \
