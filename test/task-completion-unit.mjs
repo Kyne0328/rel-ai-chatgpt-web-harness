@@ -14,9 +14,10 @@ import { validateToolOutput } from '../src/tools/outputValidation.js';
 import { readSessionPolicy } from "../src/policyResolver.js";
 import { readTaskIntegrity, recordTaskIntegrityEvent } from '../src/taskIntegrity.ts';
 import { taskEphemeralDirectory } from '../src/taskEphemeral.ts';
-import { stateDatabasePath, withStateDatabase } from '../src/stateDatabase.ts';
+import { openStateDatabase, stateDatabasePath, withStateDatabase } from '../src/stateDatabase.ts';
 import { observeTaskHistoryClearRevision, readCommittedTaskHistoryAuthority } from '../src/taskHistoryStorage.ts';
 import { DatabaseSync } from 'node:sqlite';
+import { registerHooks } from 'node:module';
 import { HANDLERS } from '../src/tools/handlers.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -113,13 +114,49 @@ try {
       }
     }, { readonly: true, transaction: true });
   });
+  // Acquire the competing SQLite lock at the epoch read, not at the
+  // earlier Work lookup (which already has its own busy guard).
+  const control = 'relai-test-finish-epoch-lock', key = Symbol.for(control);
+  const lock = { holder: null, release: null, reads: 0 };
+  const moduleUrl = new URL('../src/tools/callTool.js?finish-epoch-lock', import.meta.url);
+  const historyUrl = new URL('../src/taskHistoryStorage.ts', import.meta.url).href;
+  const contendedHistory = 'data:text/javascript,' + encodeURIComponent(`
+    export * from ${JSON.stringify(historyUrl)};
+    import { observeTaskHistoryClearRevision as observe } from ${JSON.stringify(historyUrl)};
+    export function observeTaskHistoryClearRevision(config) {
+      globalThis[Symbol.for(${JSON.stringify(control)})](config);
+      return observe(config);
+    }`);
+  const hooks = registerHooks({resolve(specifier, context, next) {
+    if (context.parentURL === moduleUrl.href && specifier === '../taskHistoryStorage.ts') {
+      return {url:contendedHistory,shortCircuit:true};
+    }
+    return next(specifier, context);
+  }});
   let plainReadCompletion;
   try {
-    plainReadCompletion = await callTool('relai_work', {
+    globalThis[key] = config => {
+      assert.equal(config.stateDir, authorityConfig.stateDir);
+      if (++lock.reads !== 1) return;
+      lock.holder = openStateDatabase(config);
+      lock.holder.exec('PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE');
+      assert.throws(() => observeTaskHistoryClearRevision(config), error => error.errcode === 5);
+      lock.release = setImmediate(() => lock.holder.close());
+    };
+    const {callTool: callContendedFinish} = await import(moduleUrl.href);
+    plainReadCompletion = await callContendedFinish('relai_work', {
       action: 'finish', workspace: 'plain', work_id: plainReadTask.work_id,
       summary: 'Read-only non-Git task completed.'
-    }, { publicHttpOnly: true });
-  } finally { stopObserving(); }
+    }, { publicHttpOnly: true, principal: 'local:trusted' });
+    assert.ok(lock.reads > 1, 'the real epoch read must yield and be reattempted after a transient lock');
+    assert.equal(lock.holder.isOpen, false, 'Finish must wait for the competing SQLite lock before effects');
+  } finally {
+    hooks.deregister();
+    delete globalThis[key];
+    clearImmediate(lock.release);
+    if (lock.holder?.isOpen) lock.holder.close();
+    stopObserving();
+  }
   assert.ok(sawOldRowRevoked, 'the real terminal handler must revoke the settled active row before its effect');
   assert.equal(plainReadCompletion.completionKnown, true, 'read-only work in a non-Git project must finish normally');
   const settled = readCommittedTaskHistoryAuthority(authorityConfig, plainReadTask.work_id, authorityEpoch);

@@ -286,8 +286,12 @@ async function callToolObserved(name, args = {}, context = {}) {
       && context.trackTaskActivity !== false && taskOperationBindsProject(operationName));
     const inlinePlanWrite = Boolean(activeKnownTask && taskProgressPatch !== null);
     const preHandlerAuthorityWrite = !lifecycleWrite && (firstConfiguredWorkspaceBinding || inlinePlanWrite);
+    // This read is still before reservation or handler effects; a transient
+    // WAL lock must not turn an otherwise admitted Work request into a failure.
     const authorityEpoch = !reservedBeginId && (lifecycleWrite || preHandlerAuthorityWrite)
-      ? beginGrant?.epoch ?? observeTaskHistoryClearRevision(config) : null;
+      ? beginGrant?.epoch ?? await retryStateDatabaseBusy(() => observeTaskHistoryClearRevision(config),
+        { signal: context.signal, deadlineAtMs: context.deadlineAtMs })
+      : null;
     if (knownTask) {
       // The task record/principal/state was already validated above. Workspace
       // resolution cannot change that record, so validate ownership against the
