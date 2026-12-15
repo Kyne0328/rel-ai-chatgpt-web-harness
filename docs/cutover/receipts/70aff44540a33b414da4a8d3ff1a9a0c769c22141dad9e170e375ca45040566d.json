@@ -1,0 +1,51 @@
+{
+  "binding": "relai_browser:status",
+  "browserLaunched": false,
+  "candidateCommit": "ed0a044d5b1fc76e223938ac1cdaa02664902d3b",
+  "canonicalClosureSha256": "9b2678fb6a6dea89e490e4019a9b5a8a61706df6fabf99c6c72bb808e84b00a5",
+  "emptyInventory": true,
+  "evidenceVersion": 1,
+  "gate": "installed-deb-production-browser-status",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "d5d6ee88b18b0c9e538ff34687f7a327d4978877ce37235e2869aca4513c0247",
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49472680051/job/152296684482",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      340,
+      341
+    ],
+    "upgrade": [
+      340,
+      341
+    ]
+  },
+  "linkedVerificationSha256": "68648427ccc88bdde0e8b1f1dd82175992732908a49a7b21f30ec5eac1613948",
+  "linuxServiceSha256": "33afefe5d00c395e598a1441bd43584494e23d7a616c4ff983a6337ad6b1dbfb",
+  "passed": true,
+  "preservedSharedOwner": "The host holds the browser resources and private display fields. Rust selects authorized session slots and constructs the inventory without starting a browser.",
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "51fb6a48d25cb3822f84f7ef37da0a70d536274bb3f02be366406e3e315bd0f6",
+    "routedBinding": "relai_browser:status",
+    "serviceSha256": "33afefe5d00c395e598a1441bd43584494e23d7a616c4ff983a6337ad6b1dbfb",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "replacedWithDirectExports": [
+    "src/browser/statusOwner.js"
+  ],
+  "resourceRoot": "/usr/libexec/rel-ai-mcp-launcher/resources",
+  "role": "Linux x64 rel-ai-mcp-launcher DEB, normal --release recipe; authenticated app-owned streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "browserStatus": 349
+  },
+  "selectedAdapter": "src/mcp/installedBrowserStatus.js",
+  "selectedBridgeSha256": "b7037d35c6a79b64b2e816b50e48a0ad7a6d6d2070d1b2fe2aa08d55ee5b6b97",
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "unauthenticatedDenied": 348
+}
