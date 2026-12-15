@@ -2627,7 +2627,7 @@ class DebReadDispatch(unittest.TestCase):
                     return original_resolve(path, *args, **kwargs)
                 with mock.patch.object(Path, "resolve", resolve), \
                      mock.patch.dict(collect.__globals__, process_identity=lambda _: owned):
-                    with self.assertRaisesRegex(RuntimeError, r"\(check=headless\)\.$") as denied:
+                    with self.assertRaisesRegex(RuntimeError, r"\(check=headless; argv=unverified\)\.$") as denied:
                         collect(47, set())
                     self.assertNotIn(str(root), str(denied.exception))
                     self.assertNotIn("discarded-argv-sentinel", str(denied.exception))
@@ -2635,6 +2635,45 @@ class DebReadDispatch(unittest.TestCase):
         source = inspect.getsource(SMOKE["prove_selected_deb_ui_stop"])
         self.assertIn("check=no-verified-child", source)
         self.assertIn("check=multiple-verified-children", source)
+
+
+    def test_ui_start_headless_argv_shape_is_bounded_and_never_qualifies(self):
+        shape = SMOKE["ui_browser_headless_argv_shape"]
+        prefix = b"/opt/google/chrome/chrome"
+        pipe = b"--remote-debugging-pipe"
+        profile = b"--user-data-dir=private-path-sentinel"
+        for flags, wanted in (
+                ((b"--headless=new", pipe, profile), "mode=new-token, role=untyped, pipe=one, profile=one"),
+                ((b"--headless=old",), "mode=old-token, role=untyped, pipe=absent, profile=absent"),
+                ((b"--headless=false",), "mode=disable-token, role=untyped, pipe=absent, profile=absent"),
+                ((b"--disable-headless",), "mode=disable-token, role=untyped, pipe=absent, profile=absent"),
+                ((b"--headless=private-mode-sentinel",), "mode=unrecognized, role=untyped, pipe=absent, profile=absent"),
+                ((b"--headless=new", b"--headless=new"), "mode=ambiguous, role=untyped, pipe=absent, profile=absent"),
+                ((b"--headless=new", b"--headless=0"), "mode=ambiguous, role=untyped, pipe=absent, profile=absent"),
+                ((b"--version",), "mode=absent, role=version-probe, pipe=absent, profile=absent"),
+                ((b"--type=private-child-sentinel",), "mode=absent, role=typed-child, pipe=absent, profile=absent"),
+                ((b"--product-version", b"--type=renderer"), "mode=absent, role=ambiguous, pipe=absent, profile=absent"),
+                ((pipe, pipe, profile, profile), "mode=absent, role=untyped, pipe=multiple, profile=multiple"),
+                ((b"--", b"--headless=new", profile), "mode=absent, role=untyped, pipe=absent, profile=absent")):
+            with self.subTest(flags=flags):
+                result = shape(b"\0".join((prefix, *flags)) + b"\0")
+                self.assertEqual(result, "; argv=nul-vector, " + wanted)
+                self.assertNotIn("sentinel", result)
+        self.assertEqual(shape(b" ".join((prefix, b"--headless", pipe, profile)) + b"\0"),
+                         "; argv=flattened-title, mode=literal, role=untyped, pipe=one, profile=one")
+        self.assertEqual(shape(b"x" * (16 * 1024 + 1)), "; argv=over-limit")
+        for payload in (b"", b"\0\0"):
+            self.assertEqual(shape(payload), "; argv=empty-argv")
+        for payload in (b"argv-sentinel-full", prefix + b"\0\0--headless=new\0",
+                        prefix + b"\0x" * 256, prefix + b" --headless\r"):
+            self.assertEqual(shape(payload), "; argv=unverified")
+
+        custody = SMOKE["ui_browser_profile_refusal"]
+        for args in ([prefix, b"--headless=new", pipe, profile],
+                     [b" ".join((prefix, b"--headless", pipe, profile))]):
+            recheck = mock.Mock()
+            self.assertEqual(custody(47, (47, 155), args, [], recheck, timeout_sample=False), "headless")
+            recheck.assert_not_called()
 
 
     def test_ui_stop_must_follow_begin_and_require_clean_owner_loss(self):

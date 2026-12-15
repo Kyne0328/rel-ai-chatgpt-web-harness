@@ -2639,6 +2639,53 @@ def ui_browser_profile_root_alias(profile, resolved):
         return False
 
 
+def ui_browser_headless_argv_shape(payload):
+    # Supplemental labels only for the already refused, exact direct child.
+    # A flattened Chrome title cannot authenticate its original argv.
+    if len(payload) > 16 * 1024:
+        return "; argv=over-limit"
+    raw = payload.rstrip(b"\0")
+    if not raw:
+        return "; argv=empty-argv"
+    parts = raw.split(b"\0")
+    if not parts[0] or len(parts) > 256 or any(not part for part in parts):
+        return "; argv=unverified"
+    layout = "nul-vector"
+    if len(parts) == 1:
+        title = parts[0]
+        if (not title.startswith(b"/opt/google/chrome/chrome ")
+                or not all(32 <= byte <= 126 for byte in title)):
+            return "; argv=unverified"
+        parts = title.split()
+        if len(parts) > 256:
+            return "; argv=unverified"
+        layout = "flattened-title"
+    flags = parts[1:parts.index(b"--", 1)] if b"--" in parts[1:] else parts[1:]
+    modes = [flag for flag in flags if flag in (b"--headless", b"--disable-headless")
+             or flag.startswith((b"--headless=", b"--disable-headless="))]
+    if len(modes) > 1:
+        mode = "ambiguous"
+    elif not modes:
+        mode = "absent"
+    else:
+        mode = {
+            b"--headless": "literal",
+            b"--headless=new": "new-token",
+            b"--headless=old": "old-token",
+            b"--headless=false": "disable-token",
+            b"--headless=0": "disable-token",
+            b"--headless=off": "disable-token",
+            b"--disable-headless": "disable-token",
+        }.get(modes[0], "unrecognized")
+    roles = ["version-probe" for flag in flags if flag in (b"--version", b"--product-version")]
+    roles += ["typed-child" for flag in flags if flag.startswith(b"--type=")]
+    role = roles[0] if len(roles) == 1 else "ambiguous" if roles else "untyped"
+    pipes = flags.count(b"--remote-debugging-pipe")
+    profiles = sum(flag.startswith(b"--user-data-dir=") for flag in flags)
+    shape = ("absent", "one", "multiple")
+    return f"; argv={layout}, mode={mode}, role={role}, pipe={shape[min(pipes, 2)]}, profile={shape[min(profiles, 2)]}"
+
+
 def owned_ui_browser_children(node_pid, previous, *, timeout_sample=False):
     browsers = []
     children = direct_children(node_pid) - previous
@@ -2661,7 +2708,9 @@ def owned_ui_browser_children(node_pid, previous, *, timeout_sample=False):
             dirs = [Path(os.fsdecode(item[16:])) for item in args if item.startswith(b"--user-data-dir=")]
             refusal = ui_browser_profile_refusal(
                 node_pid, ident, args, dirs, lambda: process_identity(int(key)), timeout_sample=timeout_sample)
-            require(refusal is None, f"UI Start did not create an owned temporary headless browser (check={refusal}).")
+            shape = ui_browser_headless_argv_shape(payload) if refusal == "headless" and not timeout_sample else ""
+            require(refusal is None,
+                    f"UI Start did not create an owned temporary headless browser (check={refusal}{shape}).")
             if timeout_sample:
                 require((proc / "exe").resolve(strict=True) == Path("/opt/google/chrome/chrome")
                         and os.path.samestat((proc / "exe").stat(), Path("/opt/google/chrome/chrome").stat())
