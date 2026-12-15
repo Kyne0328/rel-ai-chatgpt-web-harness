@@ -774,7 +774,8 @@ await assert.rejects(artifact.readArtifactResource(), refused);
                          "src/repository/intelligence/publicTrace.js",
                          "src/repository/intelligence/publicDefinition.js", "src/repository/intelligence/publicReferences.js", "src/repository/intelligence/publicImplementation.js",
                          "src/repository/intelligence/publicImpact.js",
-                         "src/repository/intelligence/publicRelated.js", "src/repository/intelligence/publicArchitecture.js", "src/repository/intelligence/publicAudit.js", "src/repository/intelligence/publicReadiness.js"):
+                         "src/repository/intelligence/publicRelated.js", "src/repository/intelligence/publicArchitecture.js", "src/repository/intelligence/publicAudit.js",
+                         "src/repository/intelligence/publicSemantic.js", "src/repository/intelligence/publicReadiness.js"):
             data = (ROOT / relative).read_bytes()
             file = self.stage / relative
             file.parent.mkdir(parents=True, exist_ok=True)
@@ -797,7 +798,8 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         related = "src/repository/intelligence/publicRelated.js"
         architecture = "src/repository/intelligence/publicArchitecture.js"
         audit = "src/repository/intelligence/publicAudit.js"
-        self.assertEqual(set(modules), {relative, symbol, trace, hover, definition, references, implementation, impact, related, architecture, audit})
+        semantic = "src/repository/intelligence/publicSemantic.js"
+        self.assertEqual(set(modules), {relative, symbol, trace, hover, definition, references, implementation, impact, related, architecture, audit, semantic})
         PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt, modules)
         verify = PACKAGE["verify_released_inspect_readiness_payload"]
         verify(self.stage)
@@ -849,6 +851,12 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         with self.assertRaises(SystemExit):
             verify(self.stage)
         selected.write_bytes(modules[audit])
+        selected = self.stage / semantic
+        self.assertEqual(selected.read_bytes(), b"export { runSemanticSearch } from '../../mcp/installedSemanticSearch.js';\n")
+        selected.write_bytes((ROOT / semantic).read_bytes())
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
+        selected.write_bytes(modules[semantic])
         selected = self.stage / symbol
         self.assertEqual(selected.read_bytes(), b"export { inspectSymbol } from '../../mcp/installedInspectSymbol.js';\n")
         selected.write_bytes((ROOT / symbol).read_bytes())
@@ -1689,6 +1697,8 @@ class DebReadDispatch(unittest.TestCase):
                     label = "INSPECT_RELATED"
                 if actions.get(number) == "relai_inspect:architecture":
                     label = "INSPECT_ARCHITECTURE"
+                if actions.get(number) == "relai_search:semantic":
+                    label = "SEARCH_SEMANTIC"
                 if actions.get(number) == "relai_inspect:audit":
                     label = "INSPECT_AUDIT"
                 if actions.get(number) == "relai_inspect:diagnostics":
@@ -1779,12 +1789,13 @@ class DebReadDispatch(unittest.TestCase):
         expected = [base64.urlsafe_b64encode(row[0].to_bytes(4, "big") + uuid.UUID(row[2]).bytes
                                              + bytes([(128 if i == 0 else 0) + i])).decode("ascii")
                     for i, row in enumerate(frames)]
-        self.assertEqual(wire["read_frames"], expected)
+        self.assertEqual(wire["read_frames"], f"v1:{len(expected):03d}:" + "".join(expected))
         identity = base64.urlsafe_b64decode(expected[0])[:20]
 
         def invalid_row(row):
             invalid_wire = copy.deepcopy(wire)
-            invalid_wire["read_frames"][0] = row
+            invalid_wire["read_frames"] = (wire["read_frames"][:7] + row + "".join(expected[1:])
+                                           if isinstance(row, str) else [row, *expected[1:]])
             with self.assertRaises(RuntimeError):
                 read(io.StringIO(json.dumps(invalid_wire, sort_keys=True, separators=(",", ":")) + "\n"))
 
@@ -1822,7 +1833,7 @@ class DebReadDispatch(unittest.TestCase):
         expected = ["f____6vN7wEjRUZ4irze8BI0Vng", "f____qvN7wEjRUZ4mrze8BI0Vng", "f____avN7wEjRUZ4qrze8BI0Vng",
                     "f____KvN7wEjRUZ4urze8BI0Vng", "f___-_v______0__v_________8"]
         expected = [prefix + "A" for prefix in expected]
-        self.assertEqual(wire["read_frames"], expected)
+        self.assertEqual(wire["read_frames"], f"v1:{len(expected):03d}:" + "".join(expected))
         self.assertEqual(read(io.StringIO(encode(receipt))), receipt)
         full = ids[0]
         raw = full.replace("-", "")
@@ -1849,11 +1860,34 @@ class DebReadDispatch(unittest.TestCase):
                     first[:-1] + "０", first[:-1] + "\n", first[:-1] + "+", first[:-1] + "/",
                     *wrong_bits]:
             invalid = copy.deepcopy(wire)
-            invalid["read_frames"][0] = bad
+            invalid["read_frames"] = (wire["read_frames"][:7] + bad + "".join(expected[1:])
+                                      if isinstance(bad, str) else [bad, *expected[1:]])
             with self.assertRaises(RuntimeError):
                 SMOKE["supervisor_binding_codec"](invalid, decoding=True)
             with self.assertRaises(RuntimeError):
                 read(io.StringIO(json.dumps(invalid, sort_keys=True, separators=(",", ":")) + "\n"))
+
+    def test_supervisor_framing_rejects_missing_or_duplicate_rows_and_excess_bytes(self):
+        encode, read = SMOKE["encode_supervisor_receipt"], SMOKE["read_supervisor_receipt"]
+        frames = [[i + 1, "tools/call", f"00000000-0000-4000-8000-{i:012d}", "relai_read:default"]
+                  for i in range(128)]
+        receipt = {"read_frames": frames}
+        line = encode(receipt)
+        self.assertEqual(read(io.StringIO(line)), receipt)
+        self.assertEqual(read(io.StringIO(encode({"read_frames": []}))), {"read_frames": []})
+        wire = json.loads(line)["read_frames"]
+        self.assertEqual(wire[:7], "v1:128:")
+        for bad in (wire[:-1], wire[:-28], wire + wire[7:35], wire.replace("128:", "127:"),
+                    wire.replace("128:", "１２８:"), wire.replace("v1:", "v2:"), wire[7:],
+                    wire[:35] + wire[7:35] + wire[63:], [wire[7:35]], wire + "="):
+            with self.assertRaises(RuntimeError):
+                read(io.StringIO(json.dumps({"read_frames": bad}, separators=(",", ":")) + "\n"))
+        for bad in ([frames[0], frames[0]], [frames[0], [1, *frames[1][1:]]],
+                    [frames[0], [2, *frames[0][1:]]]):
+            with self.assertRaises(RuntimeError):
+                encode({"read_frames": bad})
+        with self.assertRaises(RuntimeError):
+            encode({**receipt, "padding": "x" * 600})
 
     def test_failed_upgrade_keeps_primary_error_and_cleanup_is_not_a_pass(self):
         cleanup = UPGRADE["cleanup_step"]
@@ -2101,6 +2135,7 @@ class DebReadDispatch(unittest.TestCase):
             "relai_inspect:trace": source.index("for body in inspect_bodies(370,"),
             "relai_inspect:related": source.index("for body in inspect_bodies(390,"),
             "relai_inspect:architecture": source.index("for body in inspect_bodies(420,"),
+            "relai_search:semantic": source.index("for body in inspect_bodies(430,"),
             "relai_inspect:audit": source.index("for body in inspect_bodies(410,"),
             "relai_inspect:hover": source.index("for body in inspect_bodies(260,"),
             "relai_work:stop": source.index("prove_selected_deb_stop(call,"),
@@ -2225,6 +2260,14 @@ class DebReadDispatch(unittest.TestCase):
                 check({"result": {"isError": True, "structuredContent": denied,
                                   "content": [{"type": "text", "text": text}]}}, "inspect-related")
 
+    def test_semantic_denial_does_not_return_ranked_or_index_data(self):
+        denied = {"ok": False, "errorCode": "NATIVE_ACTION_UNAVAILABLE", "error": SMOKE["NATIVE_UNAVAILABLE"]}
+        check = SMOKE["require_withheld_reply"]
+        check({"result": {"isError": True, "structuredContent": denied}}, "search-semantic")
+        for key in ("results", "positions", "index", "retrieval", "strategy", "fingerprint"):
+            with self.assertRaises(RuntimeError):
+                check({"result": {"isError": True, "structuredContent": {**denied, key: []}}}, "search-semantic")
+
     def test_audit_withheld_never_exposes_private_readiness(self):
         denied = {"ok": False, "errorCode": "NATIVE_ACTION_UNAVAILABLE", "error": SMOKE["NATIVE_UNAVAILABLE"]}
         check = SMOKE["require_withheld_reply"]
@@ -2267,7 +2310,7 @@ class DebReadDispatch(unittest.TestCase):
 
     def test_installed_status_requires_every_observation_and_bodyless_refusal(self):
         self.assertEqual([k for k, v in self.actions.items() if v == "relai_work:status"],
-                         [17, 31, 33, 43, 65, 83, 92, 100, 103, 122, 140, 141, 142, 152, 181, 221, 261, 271, 275, 291, 311, 371, 381, 391, 411, 421])
+                         [17, 31, 33, 43, 65, 83, 92, 100, 103, 122, 140, 141, 142, 152, 181, 221, 261, 271, 275, 291, 311, 371, 381, 391, 411, 421, 431])
         fail = {"isError": True, "structuredContent": {"ok": False, "errorCode": "NATIVE_ACTION_UNAVAILABLE",
                                                        "error": SMOKE["NATIVE_UNAVAILABLE"]}}
         SMOKE["require_withheld_reply"]({"result": fail}, "status")
@@ -2315,7 +2358,7 @@ class DebReadDispatch(unittest.TestCase):
                     check(call, tool, work, pending)
 
     def test_installed_result_requires_its_own_fresh_children(self):
-        self.assertEqual([k for k, v in self.actions.items() if v == "relai_work:result"], [101, 102, 104, 182, 222, 262, 272, 276, 292, 312, 372, 382, 392, 412, 422])
+        self.assertEqual([k for k, v in self.actions.items() if v == "relai_work:result"], [101, 102, 104, 182, 222, 262, 272, 276, 292, 312, 372, 382, 392, 412, 422, 432])
         fail = {"isError": True, "structuredContent": {"ok": False, "errorCode": "NATIVE_ACTION_UNAVAILABLE",
                                                        "error": SMOKE["NATIVE_UNAVAILABLE"]}}
         SMOKE["require_withheld_reply"]({"result": fail}, "result")

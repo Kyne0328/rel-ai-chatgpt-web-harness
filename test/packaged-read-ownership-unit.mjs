@@ -18,7 +18,7 @@ const { hasInstalledGoalUpdate, invokeInstalledGoalUpdate, hasInstalledGoalResum
   invokeInstalledRustAction, invokeInstalledWorkHistory, invokeInstalledWorkResult, invokeInstalledWorkStatus, invokeInstalledWorkPlan, invokeInstalledWorkContext, invokeInstalledWorkStop, invokeInstalledWorkFinish, invokeInstalledWorkCancel } = await import('../src/mcp/installedRustActions.ts');
 const { create: createTar } = await import('tar');
 const { compilePackagedRuntimeTypeScript } = await import('../scripts/packaged-runtime-ts.mjs');
-const { stagePackagedInspectImpactOwnership, stagePackagedDraftPrOwnership, stagePackagedBrowserStatusOwnership, stagePackagedComputerStatusOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectReferencesOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectImplementationOwnership, stagePackagedInspectArchitectureOwnership, stagePackagedInspectAuditOwnership, stagePackagedInspectRelatedOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectTraceOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessStopOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
+const { stagePackagedInspectImpactOwnership, stagePackagedDraftPrOwnership, stagePackagedBrowserStatusOwnership, stagePackagedComputerStatusOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectReferencesOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectImplementationOwnership, stagePackagedInspectArchitectureOwnership, stagePackagedInspectAuditOwnership, stagePackagedSemanticSearchOwnership, stagePackagedInspectRelatedOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectTraceOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessStopOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
   stagePackagedGoalUpdateOwnership, stagePackagedGoalResumeOwnership, stagePackagedGoalStopOwnership, stagePackagedGoalPauseOwnership, stagePackagedGoalStatusOwnership, stagePackagedHistoryOwnership, stagePackagedResultOwnership, stagePackagedWorkStatusOwnership, stagePackagedWorkPlanOwnership, stagePackagedWorkContextOwnership, stagePackagedWorkStopOwnership, stagePackagedWorkFinishOwnership, stagePackagedWorkCancelOwnership, stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -2534,6 +2534,29 @@ try {
     "assert.deepEqual(Object.keys(reg),['inspectAudit']);"+
     "await assert.rejects(reg.inspectAudit({alias:'app'}, {}, {action:'audit'}, {},()=>assert.fail('observed')), "+
     "{code:'NATIVE_INSPECT_READINESS_UNAVAILABLE',retryable:false});");
+  const semanticFile = 'src/repository/intelligence/publicSemantic.js';
+  const oldSemantic = fs.readFileSync(path.join(stage,semanticFile));
+  assert.match(oldSemantic.toString(),/reciprocalRankFusion/);
+  assert.match(oldSemantic.toString(),/shouldDiffuseSemanticResults/);
+  assert.throws(() => stagePackagedSemanticSearchOwnership({stagingRoot:stage,
+    nativeAction:{...receipts.nativeAction,sha256:'0'.repeat(64)}}),/canonical/);
+  assert.deepEqual(fs.readFileSync(path.join(stage,semanticFile)),oldSemantic);
+  const installedSemanticSearchOwnership = stagePackagedSemanticSearchOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
+  const withSemantic = {...withAudit,installedSemanticSearchOwnership};
+  const registeredSemantic = fs.readFileSync(path.join(stage,semanticFile));
+  assert.equal(registeredSemantic.toString(),"export { runSemanticSearch } from '../../mcp/installedSemanticSearch.js';\n");
+  archivedFiles.push(semanticFile);
+  verifyPackedReadSidecar(archive('search-semantic'),withSemantic);
+  fs.writeFileSync(path.join(stage,semanticFile),oldSemantic);
+  assert.throws(() => verifyPackedReadSidecar(archive('search-semantic-restored'),withSemantic),/Semantic search|oversized/);
+  fs.writeFileSync(path.join(stage,semanticFile),registeredSemantic);
+  probe("import assert from 'node:assert/strict';"+
+    "const reg = await import('./src/repository/intelligence/publicSemantic.js');"+
+    "const owner = await import('./src/mcp/installedSemanticSearch.js');"+
+    "assert.equal(reg.runSemanticSearch,owner.runSemanticSearch);"+
+    "assert.deepEqual(Object.keys(reg),['runSemanticSearch']);"+
+    "await assert.rejects(reg.runSemanticSearch({alias:'app'}, {}, {query:'needle'}, {}), "+
+    "{code:'NATIVE_INSPECT_READINESS_UNAVAILABLE',retryable:false});");
   const draftFile = 'src/repo/publicDraftPr.js';
   const oldDraft = fs.readFileSync(path.join(stage,draftFile));
   assert.match(oldDraft.toString(),/buildPrBodyFromFiles/);
@@ -2541,7 +2564,7 @@ try {
     nativeAction:{...receipts.nativeAction,sha256:'0'.repeat(64)}}),/canonical/);
   assert.deepEqual(fs.readFileSync(path.join(stage,draftFile)),oldDraft);
   const installedDraftPrOwnership = stagePackagedDraftPrOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
-  const withDraft = {...withAudit,installedDraftPrOwnership};
+  const withDraft = {...withSemantic,installedDraftPrOwnership};
   const registeredDraft = fs.readFileSync(path.join(stage,draftFile));
   assert.equal(registeredDraft.toString(),"export { draftPr } from '../mcp/installedDraftPr.js';\n");
   archivedFiles.push(draftFile);

@@ -525,7 +525,9 @@ const SELECTED_RELATED = "export { inspectRelated } from '../../mcp/installedIns
 const INSPECT_ARCHITECTURE = 'src/repository/intelligence/publicArchitecture.js';
 const SELECTED_ARCHITECTURE = "export { inspectArchitecture } from '../../mcp/installedInspectArchitecture.js';\n";
 const INSPECT_AUDIT = 'src/repository/intelligence/publicAudit.js';
+const SEARCH_SEMANTIC = 'src/repository/intelligence/publicSemantic.js';
 const SELECTED_AUDIT = "export { inspectAudit } from '../../mcp/installedInspectAudit.js';\n";
+const SELECTED_SEMANTIC = "export { runSemanticSearch } from '../../mcp/installedSemanticSearch.js';\n";
 
 function stagePackagedInspectReadinessOwnership(options) {
   return stagePackagedRegistration(options,INSPECT_READINESS,SELECTED_READINESS,'Inspect readiness');
@@ -569,6 +571,10 @@ function stagePackagedInspectArchitectureOwnership(options) {
 
 function stagePackagedInspectAuditOwnership(options) {
   return stagePackagedRegistration(options,INSPECT_AUDIT,SELECTED_AUDIT,'Inspect audit');
+}
+
+function stagePackagedSemanticSearchOwnership(options) {
+  return stagePackagedRegistration(options,SEARCH_SEMANTIC,SELECTED_SEMANTIC,'Semantic search');
 }
 
 function stagePackagedRegistration({stagingRoot,nativeAction},modulePath,registration,label) {
@@ -1012,6 +1018,7 @@ function stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin, i
     receipts.installedInspectRelatedOwnership = stagePackagedInspectRelatedOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedInspectArchitectureOwnership = stagePackagedInspectArchitectureOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedInspectAuditOwnership = stagePackagedInspectAuditOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
+    receipts.installedSemanticSearchOwnership = stagePackagedSemanticSearchOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedInspectReadinessOwnership = stagePackagedInspectReadinessOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedHttpProbeOwnership = stagePackagedHttpProbeOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedChecksOwnership = stagePackagedChecksOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
@@ -1169,6 +1176,15 @@ function verifyPackedReadSidecar(artifact, expected) {
     const bytes = Buffer.from(SELECTED_AUDIT);
     required.set('package/' + INSPECT_AUDIT,{mode:0,sha256:sha256(bytes),
       size:bytes.length,cap:256,label:'selected Inspect audit'});
+  }
+  if (expected?.installedSemanticSearchOwnership) {
+    const declaration = expected.installedSemanticSearchOwnership;
+    requireFact(declaration.selected === true && declaration.owner === 'relai-mcp'
+      && declaration.modulePath === SEARCH_SEMANTIC && expected.installedReadOwnership?.selected
+      && expected.nativeAction, 'invalid Semantic search ownership receipt');
+    const bytes = Buffer.from(SELECTED_SEMANTIC);
+    required.set('package/' + SEARCH_SEMANTIC,{mode:0,sha256:sha256(bytes),
+      size:bytes.length,cap:256,label:'selected Semantic search'});
   }
   if (expected?.installedInspectReadinessOwnership) {
     const declaration = expected.installedInspectReadinessOwnership;
@@ -1591,6 +1607,7 @@ export { SELECTED_PROCESS_LIST_EFFECT, stagePackagedProcessListOwnership,
   stagePackagedInspectRelatedOwnership,
   stagePackagedInspectArchitectureOwnership,
   stagePackagedInspectAuditOwnership,
+  stagePackagedSemanticSearchOwnership,
   stagePackagedHttpProbeOwnership,
   stagePackagedChecksOwnership,
   stagePackagedDiagnosticsOwnership,

@@ -66,6 +66,8 @@ try {
 const receiptSource = packLinuxStdioRelease.toString().split('const receipt = {')[1]?.split('return receipt;')[0];
 assert.match(receiptSource, /installedInspectAuditOwnership:\s*packed\.installedInspectAuditOwnership\b/,
   'the Linux archive receipt must forward the selected Inspect audit owner');
+assert.match(receiptSource, /installedSemanticSearchOwnership:\s*packed\.installedSemanticSearchOwnership\b/,
+  'the Linux archive receipt must forward the selected Semantic search owner');
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-linux-stdio-release-unit-'));
 const rootDir = path.join(temp, 'source');
 const destination = path.join(temp, 'output');

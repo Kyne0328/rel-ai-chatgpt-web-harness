@@ -187,6 +187,10 @@ pub trait EffectChannel {
         Err("NATIVE_INSPECT_IMPACT_UNAVAILABLE")
     }
     #[cfg(target_os = "linux")]
+    fn semantic_search(&mut self, _alias: &str, _input: &search_semantic::Input, _limit: Option<f64>, _sources: usize) -> ActionResult {
+        Err("NATIVE_SEMANTIC_SEARCH_UNAVAILABLE")
+    }
+    #[cfg(target_os = "linux")]
     fn inspect_related(&mut self, _alias: &str, _query: &[u16], _limit: usize, _sources: usize) -> ActionResult {
         Err("NATIVE_INSPECT_RELATED_UNAVAILABLE")
     }
@@ -295,6 +299,8 @@ struct HostChannel<'a, R, W> {
     inspect_readiness: bool,
     #[cfg(target_os = "linux")]
     inspect_impact: bool,
+    #[cfg(target_os = "linux")]
+    semantic_search: bool,
     #[cfg(target_os = "linux")]
     inspect_related: bool,
     #[cfg(target_os = "linux")]
@@ -644,6 +650,13 @@ impl<R: BufRead, W: Write> EffectChannel for HostChannel<'_, R, W> {
         })
     }
 
+    #[cfg(target_os = "linux")]
+    fn semantic_search(&mut self, alias: &str, input: &search_semantic::Input, limit: Option<f64>, sources: usize) -> ActionResult {
+        if !self.started || !std::mem::take(&mut self.semantic_search) {
+            return Err("NATIVE_SEMANTIC_SEARCH_UNAVAILABLE");
+        }
+        search_semantic::run(self.input, self.output, self.request_id, alias, input, limit, sources)
+    }
     #[cfg(target_os = "linux")]
     fn inspect_related(&mut self, alias: &str, query: &[u16], limit: usize, sources: usize) -> ActionResult {
         if !self.started || !std::mem::take(&mut self.inspect_related) {
@@ -1186,6 +1199,10 @@ fn observed_read(
             ..
         } if is_text_action(arguments) => ("tools/call", "relai_search:text"),
         InstalledRequest::Call {
+            tool: InstalledTool::Search, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("semantic") =>
+            ("tools/call", "relai_search:semantic"),
+        InstalledRequest::Call {
             tool: InstalledTool::Exec,
             ..
         } => ("tools/call", "relai_exec:default"),
@@ -1264,6 +1281,8 @@ mod computer_status;
 mod inspect_readiness;
 #[cfg(target_os = "linux")]
 mod inspect_impact;
+#[cfg(target_os = "linux")]
+mod search_semantic;
 #[cfg(target_os = "linux")]
 mod inspect_related;
 #[cfg(target_os = "linux")]
@@ -1386,6 +1405,10 @@ fn serve_frame(
     let inspect_impact = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Inspect, arguments, ..
     } if arguments.get("action").and_then(Value::as_str) == Some("impact"));
+    #[cfg(target_os = "linux")]
+    let semantic_search = matches!(&frame.request, InstalledRequest::Call {
+        tool: InstalledTool::Search, arguments, ..
+    } if arguments.get("action").and_then(Value::as_str) == Some("semantic"));
     #[cfg(target_os = "linux")]
     let inspect_related = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Inspect, arguments, ..
@@ -1528,6 +1551,8 @@ fn serve_frame(
         inspect_readiness,
         #[cfg(target_os = "linux")]
         inspect_impact,
+        #[cfg(target_os = "linux")]
+        semantic_search,
         #[cfg(target_os = "linux")]
         inspect_related,
         #[cfg(target_os = "linux")]

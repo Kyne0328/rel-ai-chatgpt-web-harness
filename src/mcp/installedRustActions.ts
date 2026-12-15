@@ -289,7 +289,12 @@ function isWorkContext(request: InstalledRequest): boolean {
     && request.arguments.action === 'context' && searchOwners.includes(INSTALLED_WORK_CONTEXT_OWNER);
 }
 
-function isInstalledInspect(request: InstalledRequest): boolean {
+function isSemanticSearch(request: InstalledRequest): boolean {
+  return request.method === 'tools/call' && request.tool === 'relai_search' && request.arguments.action === 'semantic';
+}
+
+function isIndexedObservation(request: InstalledRequest): boolean {
+  if (isSemanticSearch(request)) return true;
   return request.method === 'tools/call' && request.tool === 'relai_inspect'
     && (request.arguments.action === 'impact' || request.arguments.action === 'diagnostics' || request.arguments.action === 'symbol' || request.arguments.action === 'trace' || request.arguments.action === 'related' || request.arguments.action === 'architecture' || request.arguments.action === 'audit' || request.arguments.action === 'hover'
       || request.arguments.action === 'references' || request.arguments.action === 'definition' || request.arguments.action === 'implementation');
@@ -406,9 +411,9 @@ function readyScope(request: InstalledRequest, value: unknown): ReadyScope {
     }
     return value as unknown as ReadyScope;
   }
-  if (request.tool === 'relai_inspect') {
+  if (request.tool === 'relai_inspect' || isSemanticSearch(request)) {
     const args = request.arguments;
-    if (!isInstalledInspect(request) || value.workspaceAlias !== args.workspace || !value.workspaceAlias
+    if (!isIndexedObservation(request) || value.workspaceAlias !== args.workspace || !value.workspaceAlias
       || value.workId !== args.work_id || value.clearRevision !== args.clearRevision || value.workPhase !== 'host') {
       throw refusal('NATIVE_INSPECT_READINESS_UNAVAILABLE');
     }
@@ -443,7 +448,7 @@ function readyScope(request: InstalledRequest, value: unknown): ReadyScope {
 }
 
 type NativeReadDispatch = Readonly<{
-  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_process:list' | 'relai_process:read' | 'relai_process:write' | 'relai_process:stop' | 'relai_publish:draft_pr' | 'relai_changes:diff' | 'relai_changes:tidy_plan' | 'relai_changes:checkpoint' | 'relai_changes:replay' | 'relai_work:history' | 'relai_work:goal_status' | 'relai_work:goal_pause' | 'relai_work:goal_stop' | 'relai_work:goal_resume' | 'relai_work:goal_update' | 'relai_computer:status' | 'relai_browser:status' | 'relai_inspect:diagnostics' | 'relai_inspect:symbol' | 'relai_inspect:trace' | 'relai_inspect:related' | 'relai_inspect:architecture' | 'relai_inspect:audit' | 'relai_inspect:hover' | 'relai_inspect:references' | 'relai_inspect:definition' | 'relai_inspect:impact' | 'relai_inspect:implementation' | 'relai_validate:http' | 'relai_validate:checks' | 'relai_validate:diagnostics' | 'relai_work:result' | 'relai_work:status' | 'relai_work:plan' | 'relai_work:finish' | 'relai_work:complete' | 'relai_work:stop' | 'relai_work:cancel' | 'relai_work:context';
+  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_search:semantic' | 'relai_process:list' | 'relai_process:read' | 'relai_process:write' | 'relai_process:stop' | 'relai_publish:draft_pr' | 'relai_changes:diff' | 'relai_changes:tidy_plan' | 'relai_changes:checkpoint' | 'relai_changes:replay' | 'relai_work:history' | 'relai_work:goal_status' | 'relai_work:goal_pause' | 'relai_work:goal_stop' | 'relai_work:goal_resume' | 'relai_work:goal_update' | 'relai_computer:status' | 'relai_browser:status' | 'relai_inspect:diagnostics' | 'relai_inspect:symbol' | 'relai_inspect:trace' | 'relai_inspect:related' | 'relai_inspect:architecture' | 'relai_inspect:audit' | 'relai_inspect:hover' | 'relai_inspect:references' | 'relai_inspect:definition' | 'relai_inspect:impact' | 'relai_inspect:implementation' | 'relai_validate:http' | 'relai_validate:checks' | 'relai_validate:diagnostics' | 'relai_work:result' | 'relai_work:status' | 'relai_work:plan' | 'relai_work:finish' | 'relai_work:complete' | 'relai_work:stop' | 'relai_work:cancel' | 'relai_work:context';
 }>;
 
 function readDispatchReceipt(value: unknown, request: InstalledRequest, role: InstalledTransport): NativeReadDispatch {
@@ -460,7 +465,8 @@ function readDispatchReceipt(value: unknown, request: InstalledRequest, role: In
     && request.arguments.action === 'http';
   const routedBinding = isBrowserStatus(request) ? 'relai_browser:status'
     : isComputerStatus(request) ? 'relai_computer:status'
-    : isInstalledInspect(request)
+    : isSemanticSearch(request) ? 'relai_search:semantic'
+    : isIndexedObservation(request)
     ? request.method === 'tools/call' && request.arguments.action === 'impact' ? 'relai_inspect:impact'
       : request.method === 'tools/call' && request.arguments.action === 'implementation' ? 'relai_inspect:implementation'
       : request.method === 'tools/call' && request.arguments.action === 'definition' ? 'relai_inspect:definition'
@@ -492,7 +498,7 @@ function readDispatchReceipt(value: unknown, request: InstalledRequest, role: In
     : isCheckpoint(request) ? 'relai_changes:checkpoint'
     : request.method === 'tools/call' && request.tool === 'relai_changes' ? 'relai_changes:replay'
     : request.method === 'tools/call' && request.tool === 'relai_snapshot' ? 'relai_snapshot:default' : 'relai_read:default';
-  if (!transport || (request.method === 'tools/call' && !processList && !processRead && !processWrite && !processStop && !diagnostics && !checks && !httpProbe && !isComputerStatus(request) && !isBrowserStatus(request) && !isInstalledInspect(request) && !isHistory(request) && !isGoalStatus(request) && !isGoalPause(request) && !isGoalStop(request) && !isGoalResume(request) && !isGoalUpdate(request) && !isResult(request) && !isWorkStatus(request) && !isWorkPlan(request) && !isWorkFinish(request) && !isWorkStop(request) && !isWorkCancel(request) && !isWorkContext(request) && !isWorkLeasedAction(request))
+  if (!transport || (request.method === 'tools/call' && !processList && !processRead && !processWrite && !processStop && !diagnostics && !checks && !httpProbe && !isComputerStatus(request) && !isBrowserStatus(request) && !isIndexedObservation(request) && !isHistory(request) && !isGoalStatus(request) && !isGoalPause(request) && !isGoalStop(request) && !isGoalResume(request) && !isGoalUpdate(request) && !isResult(request) && !isWorkStatus(request) && !isWorkPlan(request) && !isWorkFinish(request) && !isWorkStop(request) && !isWorkCancel(request) && !isWorkContext(request) && !isWorkLeasedAction(request))
     || !object(value) || Object.keys(value).length !== 3 || value.method !== request.method
     || value.transport !== transport || value.routedBinding !== routedBinding) throw refusal();
   return { method:request.method, transport, routedBinding };
@@ -941,6 +947,22 @@ export function invokeInstalledBrowserStatus(
 
 // Inspect remains behind the existing optional Work admission,
 // first-bind, inline settlement, cancellation and read-only queue.
+// Semantic Search is admitted by the ordinary Work queue, like Related.
+// Its observation bridge is not authorized to run text Search or Inspect.
+export function invokeInstalledSemanticSearch(
+  config: Record<string, unknown>, args: Record<string, unknown>,
+  context: Context & {taskId?: string; authorizedWorkspaces?: string[]}, host: ObservationTurn
+) {
+  if (!searchOwners.includes(INSTALLED_SEARCH_OWNER) || INSTALLED_READ_OWNER === 'unselected'
+    || args.action !== 'semantic' || typeof args.workspace !== 'string'
+    || !context.authorizedWorkspaces?.includes(args.workspace)
+    || (String(context.taskId || '').trim() || null) !== args.work_id) throw refusal('AUTHORIZATION_DENIED');
+  assertAuthorizedToolCall({principal:context.principal,operationName:OP.SEARCH_SEMANTIC,workspace:args.workspace});
+  return invokeInstalledAction(config,{method:'tools/call',tool:'relai_search',arguments:args},
+    context,process.env.REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH === '1',
+    undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,host);
+}
+
 export function invokeInstalledInspect(
   config: Record<string, unknown>, args: Record<string, unknown>,
   context: Context & {taskId?: string; authorizedWorkspaces?: string[]}, host: ObservationTurn
@@ -1311,7 +1333,7 @@ async function invokeInstalledAction(
   if (Boolean(automationStatus) !== (isComputerStatus(request) || browserStatus)
     || (request.method === 'tools/call' && (request.tool === 'relai_computer' || request.tool === 'relai_browser')
       && !automationStatus)) throw refusal();
-  if (Boolean(readiness) !== isInstalledInspect(request)
+  if (Boolean(readiness) !== isIndexedObservation(request)
     || (request.method === 'tools/call' && request.tool === 'relai_inspect' && !readiness)) throw refusal();
   if (Boolean(resultSource) !== (isResult(request) || isWorkStatus(request))) throw refusal();
   const stop = writer && 'stopAtRisk' in writer ? writer : undefined;
@@ -1997,7 +2019,7 @@ async function invokeInstalledAction(
           witnessed.receipt = readDispatchReceipt(value.dispatchReceipt, request, role);
           const owner = processStop ? INSTALLED_PROCESS_STOP_OWNER : processWrite ? INSTALLED_PROCESS_WRITE_OWNER : processRead ? INSTALLED_PROCESS_READ_OWNER : rosterSource ? INSTALLED_PROCESS_LIST_OWNER : request.method === 'tools/call' && request.tool === 'relai_snapshot'
             ? INSTALLED_SNAPSHOT_OWNER : request.method === 'tools/call' && request.tool === 'relai_changes'
-              ? INSTALLED_REPLAY_OWNER : isTextSearch(request) ? INSTALLED_SEARCH_OWNER
+              ? INSTALLED_REPLAY_OWNER : (isTextSearch(request) || isSemanticSearch(request)) ? INSTALLED_SEARCH_OWNER
               : isHistory(request) ? INSTALLED_WORK_HISTORY_OWNER
               : isGoalStatus(request) ? INSTALLED_GOAL_STATUS_OWNER
               : isGoalPause(request) ? INSTALLED_GOAL_PAUSE_OWNER : isGoalStop(request) ? INSTALLED_GOAL_STOP_OWNER

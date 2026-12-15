@@ -132,7 +132,12 @@ function createRepositoryIntelligenceService() {
   const indexedQuery = async (kind, workspace, config, args, options = {}) => {
     const sources = workspaceSourceEntries(workspace);
     if (sources.length <= 1) return singleIndexedQuery(kind, workspace, config, args, options);
-    if (kind === 'semanticSearch') return multiSourceSemanticSearch(singleIndexedQuery, workspace, config, args, options, sources);
+    if (kind === 'semanticSearch') {
+      const {multiSourceSemanticSearch} = await import('./publicSemantic.js');
+      if (!multiSourceSemanticSearch) throw new Error('Semantic search requires its installed owner.');
+      return multiSourceSemanticSearch({selectSourcesForPrefix,mapWithConcurrency,sourceWorkspace,
+        qualifyResultPaths,combinedFingerprint},singleIndexedQuery,workspace,config,args,options,sources);
+    }
     if (kind === 'codeInspect' && String(args.action || '').toLowerCase() !== 'diagnostics') {
       return multiSourceCodeInspect(singleIndexedQuery, workspace, config, args, options, sources);
     }
@@ -159,6 +164,31 @@ function createRepositoryIntelligenceService() {
     // Keep the same generation-checked worker for both retrieval and hydration.
     // Only an offset into these rows can be selected; the Rust process never
     // receives a path or a handle to an indexed workspace.
+    semanticFacts: async (workspace, config, query, options) => {
+      const sources = workspaceSourceEntries(workspace);
+      const many = sources.length > 1;
+      const selected = many ? selectSourcesForPrefix(workspace,sources,query.pathPrefix) : {sources};
+      const scoped = {...query, ...(selected.explicitSource ? {pathPrefix:selected.relativePath} : {})};
+      return mapWithConcurrency(selected.sources,4,async source => {
+        const target = many ? sourceWorkspace(workspace,source) : workspace;
+        const page = await singleIndexedQuery('semanticSearch',target,config,{...scoped,semanticLookup:true},options);
+        const rows = page.lists.flat();
+        const verify = () => {
+          if (repositoryIndexChanged(repositoryIndexStatus(target,config),page.index.generation))
+            throw Object.assign(new Error('Repository changed during semantic selection.'),{code:'QUERY_SOURCE_CHANGED'});
+        };
+        const observe = async (kind,args) => {
+          verify();
+          const result = await runRepositoryQuery(kind,target,config,{index:page.index,args},options);
+          verify();
+          return result;
+        };
+        return {page,verify,source:source.number,
+          display:path => many ? qualifyWorkspaceSourcePath(source,path) : path,
+          snippets:slots => observe('codeInspect',{action:'related',query:query.query,relatedSnippets:slots.map(i => rows[i].path)}),
+          graph:semanticGraph => observe('semanticSearch',{...scoped,semanticGraph})};
+      });
+    },
     relatedFacts: async (workspace, config, query, options) => {
       const sources = workspaceSourceEntries(workspace);
       const data = await nativeCodeInspect(workspace, config, {...query, action: 'related', relatedLookup: true}, options);
@@ -285,50 +315,6 @@ async function disposeWorkspaceIntelligence(workspace, config = {}, options = {}
     }
   }
   return { ok: results.every(item => item.detached !== false), sources: results };
-}
-
-async function multiSourceSemanticSearch(singleIndexedQuery, workspace, config, args, options, sources) {
-  const selected = selectSourcesForPrefix(workspace, sources, args.pathPrefix);
-  const results = await mapWithConcurrency(selected.sources, 4, async source => {
-    const scopedArgs = { ...args };
-    if (selected.explicitSource) scopedArgs.pathPrefix = selected.relativePath;
-    const result = await singleIndexedQuery('semanticSearch', sourceWorkspace(workspace, source), config, scopedArgs, options);
-    return { source, result: qualifyResultPaths(result, source) };
-  });
-
-  const maxResults = Math.max(1, Math.min(100, Number(args.maxResults || 20)));
-  const maxBytes = args.maxBytes == null ? 393216 : Math.max(1000, Math.min(393216, Number(args.maxBytes) || 393216));
-  const ranked = results.flatMap(item => item.result.results || [])
-    .sort((left, right) => Number(right.score || 0) - Number(left.score || 0) || String(left.path || '').localeCompare(String(right.path || '')));
-  const bounded = [];
-  let returnedBytes = 0;
-  for (const item of ranked) {
-    if (bounded.length >= maxResults) break;
-    const bytes = Buffer.byteLength(JSON.stringify(item), 'utf8');
-    if (returnedBytes + bytes > maxBytes) break;
-    bounded.push(item);
-    returnedBytes += bytes;
-  }
-  const resultCount = results.reduce((sum, item) => sum + Number(item.result.resultCount || 0), 0);
-  const fingerprints = results.map(item => String(item.result.fingerprint || '')).filter(Boolean);
-  return {
-    ok: true,
-    workspace: workspace.alias,
-    query: String(args.query || ''),
-    strategy: 'multi-source-local-hybrid',
-    retrieval: {
-      degraded: results.some(item => item.result.retrieval?.degraded === true),
-      sources: results.map(item => ({ source: item.source.number, ...(item.result.retrieval || {}) }))
-    },
-    neuralEmbeddings: false,
-    privacy: 'All parsing, graph indexing, and ranking run locally. No source text is sent to an external service.',
-    fingerprint: combinedFingerprint(fingerprints),
-    cacheHit: results.length > 0 && results.every(item => item.result.cacheHit === true),
-    results: bounded,
-    resultCount,
-    returnedBytes,
-    truncated: results.some(item => item.result.truncated === true) || ranked.length > bounded.length
-  };
 }
 
 async function mapWithConcurrency(items, limit, mapper) {
@@ -573,7 +559,7 @@ function scoreThenPath(left, right) {
   return Number(right?.score || 0) - Number(left?.score || 0) || String(left?.path || '').localeCompare(String(right?.path || ''));
 }
 
-function combinedFingerprint(values) {
+export function combinedFingerprint(values) {
   if (!values.length) return '';
   if (values.length === 1) return values[0];
   return crypto.createHash('sha256').update(values.join('\0')).digest('base64url').slice(0, 32);

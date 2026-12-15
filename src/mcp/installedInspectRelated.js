@@ -8,7 +8,7 @@ const WINDOW = 96;
 
 // localeCompare depends on the service's ICU tables. Report only collation
 // classes, including ties, not ranks, scores or a selected result ordering.
-function collation(values) {
+export function collation(values) {
   const classes = new Map();
   let previous, code = 0;
   for (const value of [...new Set(values)].sort((a,b) => a.localeCompare(b))) {
@@ -19,12 +19,12 @@ function collation(values) {
   return classes;
 }
 
-function observations(sources,alias,limit) {
+export function observations(sources,alias,limit,action='related') {
   const candidateLimit = Math.min(1000,Math.max(100,limit*20));
-  const external = Math.min(1000,limit*10);
+  const external = Math.min(1000,limit*(action === 'semantic' ? 20 : 10));
   const keys = new Map(), paths = [];
   const pages = sources.map(({page,verify,display,snippets}) => {
-    requireTurn(page?.ok === true && page.workspace === alias && page.action === 'related'
+    requireTurn(page?.ok === true && page.workspace === alias && page.action === action
       && Number.isSafeInteger(page.index?.generation) && page.index.generation > 0
       && Array.isArray(page.lists) && page.lists.length === 4);
     const items = [];
@@ -47,7 +47,7 @@ function observations(sources,alias,limit) {
   return pages;
 }
 
-function windowFacts({page,items,local,global},offset) {
+export function windowFacts({page,items,local,global},offset) {
   const {zoekt,fallback} = page;
   return {kind:'rows',generation:page.index.generation,total:items.length,terms:page.hasTerms,
     available:zoekt.available,current:zoekt.current,used:!fallback.skipped,backup:fallback.available,
@@ -59,7 +59,7 @@ function windowFacts({page,items,local,global},offset) {
     }))};
 }
 
-function expandFile({source,slot,score,contributors},pages) {
+export function expandFile({source,slot,score,contributors},pages) {
   const entry = pages[source];
   requireTurn(entry?.files.has(slot) && Number.isFinite(score) && score >= 0
     && Array.isArray(contributors) && contributors[0] === slot);

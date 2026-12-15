@@ -18,7 +18,7 @@ const ADVICE: &str = "Results combine persistent lexical retrieval, symbol struc
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Fact {
+pub(super) struct Fact {
     list: usize,
     id: u32,
     local: u32,
@@ -26,7 +26,7 @@ struct Fact {
     provider: String,
     structural: String,
     flow: usize,
-    exact: bool,
+    pub(super) exact: bool,
 }
 
 #[derive(Deserialize, PartialEq)]
@@ -62,21 +62,21 @@ enum Observation {
     Failed,
 }
 
-struct Candidate {
+pub(super) struct Candidate {
     id: u32,
     local: u32,
     global: u32,
     flow: usize,
-    contributors: Vec<usize>,
-    exact: bool,
-    path: bool,
+    pub(super) contributors: Vec<usize>,
+    pub(super) exact: bool,
+    pub(super) path: bool,
     structural: f64,
-    score: f64,
+    pub(super) score: f64,
 }
 
 // JS Number(score.toFixed(6)), including a tie exactly halfway between
 // adjacent decimal values. At least one provider contributes >= 1/2060.
-fn rounded(score: f64) -> f64 {
+pub(super) fn rounded(score: f64) -> f64 {
     let bits = score.to_bits();
     let shift = 1075 - ((bits >> 52) & 2047) as usize;
     let significand = ((bits & ((1u64 << 52) - 1)) | (1u64 << 52)) as u128;
@@ -85,8 +85,17 @@ fn rounded(score: f64) -> f64 {
 }
 
 fn rank(rows: Vec<Fact>, limit: usize) -> Result<(Vec<Candidate>, &'static str), &'static str> {
+    rank_lists(rows, limit, (limit * 10).min(MAX_CANDIDATES))
+}
+
+// Semantic Search uses the same reciprocal rank and workflow boosts, but
+// its stock external provider budget is twenty, not ten, per result.
+pub(super) fn rank_lists(
+    rows: Vec<Fact>,
+    limit: usize,
+    external: usize,
+) -> Result<(Vec<Candidate>, &'static str), &'static str> {
     let cap = (limit * 20).clamp(100, MAX_CANDIDATES);
-    let external = (limit * 10).min(MAX_CANDIDATES);
     let mut ranks = [0usize; 4];
     let mut previous = 0;
     let mut ids: BTreeMap<u32, usize> = BTreeMap::new();

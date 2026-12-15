@@ -267,7 +267,7 @@ def withheld_deb_owner(node_pid, owner):
 
 
 def require_withheld_reply(reply, kind):
-    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "tidy-plan", "process-list", "process-read", "process-write", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "browser-status", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "inspect-architecture", "inspect-audit", "work-stop", "work-finish", "work-complete", "work-cancel"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "tidy-plan", "process-list", "process-read", "process-write", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "browser-status", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "inspect-architecture", "inspect-audit", "search-semantic", "work-stop", "work-finish", "work-complete", "work-cancel"), "Unknown withheld proof shape.")
     if kind == "resource":
         require("result" not in reply and reply.get("error", {}).get("message") == NATIVE_UNAVAILABLE,
                 "Withheld artifact redemption did not fail at the canonical owner.")
@@ -320,6 +320,11 @@ def require_withheld_reply(reply, kind):
         require(not any(key in value for key in ("modules", "index", "architecture", "entryPoints", "summary", "hotspots", "intelligence"))
                 and "installed-symbol.js" not in json.dumps(reply) and "bounded-file-graph" not in json.dumps(reply),
                 "Withheld Architecture returned an indexed graph or summary.")
+    if kind == "search-semantic":
+        require(not any(key in value for key in ("results", "snippets", "strategy", "index", "resultCount",
+                                                  "retrieval", "fingerprint", "positions"))
+                and "installed-symbol.js" not in json.dumps(reply) and "tree-sitter" not in json.dumps(reply),
+                "Withheld Semantic search returned indexed data or retrieval metadata.")
     if kind == "inspect-audit":
         require(not any(key in value for key in ("modules", "index", "architecture", "entryPoints", "summary",
                                                   "hotspots", "intelligence", "readiness", "diagnosticCommands"))
@@ -549,8 +554,8 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_VALIDATE_HTTP_DISPATCH=": ("relai_validate:http", 2),
     b"RELAI_DEB_CHECKS_DISPATCH=": ("relai_validate:checks", 2),
     b"RELAI_DEB_DIAGNOSTICS_DISPATCH=": ("relai_validate:diagnostics", 2),
-    b"RELAI_DEB_RESULT_DISPATCH=": ("relai_work:result", 15),
-    b"RELAI_DEB_STATUS_DISPATCH=": ("relai_work:status", 26),
+    b"RELAI_DEB_RESULT_DISPATCH=": ("relai_work:result", 16),
+    b"RELAI_DEB_STATUS_DISPATCH=": ("relai_work:status", 27),
     b"RELAI_DEB_GOAL_STATUS_DISPATCH=": ("relai_work:goal_status", 2),
     b"RELAI_DEB_GOAL_PAUSE_DISPATCH=": ("relai_work:goal_pause", 2),
     b"RELAI_DEB_GOAL_STOP_DISPATCH=": ("relai_work:goal_stop", 4),
@@ -568,6 +573,7 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_INSPECT_TRACE_DISPATCH=": ("relai_inspect:trace", 1),
     b"RELAI_DEB_INSPECT_IMPACT_DISPATCH=": ("relai_inspect:impact", 1),
     b"RELAI_DEB_INSPECT_RELATED_DISPATCH=": ("relai_inspect:related", 1),
+    b"RELAI_DEB_SEARCH_SEMANTIC_DISPATCH=": ("relai_search:semantic", 1),
     b"RELAI_DEB_INSPECT_AUDIT_DISPATCH=": ("relai_inspect:audit", 1),
     b"RELAI_DEB_INSPECT_ARCHITECTURE_DISPATCH=": ("relai_inspect:architecture", 1),
     b"RELAI_DEB_INSPECT_HOVER_DISPATCH=": ("relai_inspect:hover", 1),
@@ -580,7 +586,7 @@ TRACE_BINDINGS = {
 }
 # Register every additional successful request at its fixed position. A
 # missing action, extra dispatch or reused process must fail the entire proof.
-STATUS_OBSERVATIONS = (17, 31, 33, 43, 65, 83, 92, 100, 103, 122, 140, 141, 142, 152, 181, 221, 261, 271, 275, 291, 311, 371, 381, 391, 411, 421)
+STATUS_OBSERVATIONS = (17, 31, 33, 43, 65, 83, 92, 100, 103, 122, 140, 141, 142, 152, 181, 221, 261, 271, 275, 291, 311, 371, 381, 391, 411, 421, 431)
 ADDITIONAL_ACTION_PROBES = {
     **dict.fromkeys(STATUS_OBSERVATIONS, "relai_work:status"),
     26: "relai_exec:default",
@@ -676,6 +682,8 @@ ADDITIONAL_ACTION_PROBES = {
     412: "relai_work:result",
     420: "relai_inspect:architecture",
     422: "relai_work:result",
+    430: "relai_search:semantic",
+    432: "relai_work:result",
 }
 READ_TRACE = re.compile(
     rb"([1-9][0-9]{0,9}) (tools/call|resources/read) "
@@ -740,7 +748,7 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
                 or (number in (360, 361) and binding == "relai_process:stop")
                 or (number in (80, 81, 82) and binding == "relai_work:history")
                 or (number in (90, 91) and binding == "relai_validate:diagnostics")
-                or (number in (101, 102, 104, 182, 222, 262, 272, 276, 292, 312, 372, 382, 392, 412, 422) and binding == "relai_work:result")
+                or (number in (101, 102, 104, 182, 222, 262, 272, 276, 292, 312, 372, 382, 392, 412, 422, 432) and binding == "relai_work:result")
                 or (110 <= number < 120 and binding == "relai_work:goal_status")
                 or (number in (120, 121) and binding == "relai_validate:checks")
                 or (number in (150, 151) and binding == "relai_validate:http")
@@ -758,6 +766,7 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
                 or (number == 390 and binding == "relai_inspect:related")
                 or (number == 410 and binding == "relai_inspect:audit")
                 or (number == 420 and binding == "relai_inspect:architecture")
+                or (number == 430 and binding == "relai_search:semantic")
                 or (number == 260 and binding == "relai_inspect:hover")
                 or (number in (240, 241, 242, 243) and binding == "relai_work:goal_stop")
                 or (number in (280, 281) and binding == "relai_work:goal_resume")
@@ -852,10 +861,17 @@ def supervisor_binding_codec(receipt, *, decoding):
     frames = receipt.get("read_frames")
     if frames is None:
         return receipt
-    require(isinstance(frames, list) and len(set(SUPERVISOR_BINDINGS)) == len(SUPERVISOR_BINDINGS) <= 128
+    # A JSON array adds three bytes per token, enough to exceed PIPE_BUF
+    # at 128 dispatches. Keep every byte and its position; both endpoints
+    # run this same verifier. Reject any ambiguous or incomplete sequence.
+    if decoding:
+        require(isinstance(frames, str) and re.fullmatch(r"v1:[0-9]{3}:[A-Za-z0-9_-]*", frames) is not None
+                and len(frames) == 7 + 28 * int(frames[3:6]), "Malformed supervisor frame sequence.")
+        frames = [frames[i:i + 28] for i in range(7, len(frames), 28)]
+    require(isinstance(frames, list) and len(frames) <= 999 and len(set(SUPERVISOR_BINDINGS)) == len(SUPERVISOR_BINDINGS) <= 128
             and len(set(SUPERVISOR_METHODS)) == len(SUPERVISOR_METHODS) <= 2,
             "The installed action receipt was ambiguous.")
-    mapped = []
+    mapped, pids, ids = [], set(), set()
     for row in frames:
         if decoding:
             require(isinstance(row, str) and re.fullmatch(r"[A-Za-z0-9_-]{28}", row) is not None,
@@ -873,6 +889,9 @@ def supervisor_binding_codec(receipt, *, decoding):
         match = SUPERVISOR_UUID.fullmatch(compact)
         require(match is not None, "Malformed dispatch correlation.")
         canonical = "-".join(match.groups())
+        require(pid not in pids and canonical not in ids, "Duplicate supervisor dispatch identity.")
+        pids.add(pid)
+        ids.add(canonical)
         if decoding:
             require(type(method) is int and 0 <= method < len(SUPERVISOR_METHODS),
                     "Unknown installed dispatch method ordinal.")
@@ -888,7 +907,7 @@ def supervisor_binding_codec(receipt, *, decoding):
             route = SUPERVISOR_METHODS.index(method) << 7 | SUPERVISOR_BINDINGS.index(key)
             wire = pid.to_bytes(4, "big") + bytes.fromhex(compact) + bytes([route])
             mapped.append(base64.urlsafe_b64encode(wire).decode("ascii"))
-    return {**receipt, "read_frames": mapped}
+    return {**receipt, "read_frames": mapped if decoding else f"v1:{len(mapped):03d}:" + "".join(mapped)}
 
 
 def encode_supervisor_receipt(receipt):
@@ -2124,7 +2143,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
         payload = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": {**params, "_meta": meta}}
         require(process_identity(node_pid) == identity, "The desktop-owned service changed before the request.")
         observed = {}
-        owner_fds = {} if request_id in (26, 180, 220, 260, 270, 274, 290, 310, 370, 380, 390, 410, 420) and canonical else None
+        owner_fds = {} if request_id in (26, 180, 220, 260, 270, 274, 290, 310, 370, 380, 390, 410, 420, 430) and canonical else None
         deadline = time.monotonic() + 5 if owner_fds is not None else None
         diagnostic_units = {} if validation_uses_check_unit(params) else None
         needs_ceiling = request_id in (51, 53)  # real single and batched non-Git regex effects
@@ -2315,6 +2334,9 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
     denied_audit = tool("relai_inspect", {**audit_args, "maxResults": 98})
     call(418, "tools/call", denied_audit, admitted=False)
     call(428, "tools/call", denied_architecture, admitted=False)
+    semantic_args = {**related_args, "action": "semantic", "maxBytes": 12000}
+    denied_semantic = tool("relai_search", {**semantic_args, "maxResults": 2})
+    call(438, "tools/call", denied_semantic, admitted=False)
     # The withheld request must not reuse any previously completed signature.
     denied_inspect = tool("relai_inspect", {**inspect_args, "refresh": True})
     denied_browser = tool("relai_browser", {"action": "status", "work_id": work})
@@ -2386,6 +2408,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
             call(259, "tools/call", denied_stop, refusal="work-stop")
             call(319, "tools/call", denied_implementation, refusal="inspect-implementation")
             call(419, "tools/call", denied_audit, refusal="inspect-audit")
+            call(439, "tools/call", denied_semantic, refusal="search-semantic")
             call(429, "tools/call", denied_architecture, refusal="inspect-architecture")
             call(329, "tools/call", denied_cancel, refusal="work-cancel")
             call(389, "tools/call", denied_impact, refusal="inspect-impact")
@@ -2560,10 +2583,14 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
         stream.write(targets)
     witnessed_inspects = set()
 
-    def inspect_bodies(number, arguments):
+    prior_search = set()
+
+    def inspect_bodies(number, arguments, *, name="relai_inspect"):
+        require((name, arguments.get("action")) == ("relai_search", "semantic") if number == 430
+                else name == "relai_inspect", "The indexed observation used the wrong public route.")
         # A single producer may finish during grace or return its running handle.
         # Status and Result always witness the same operation, never a replay.
-        observed = call(number, "tools/call", {"name": "relai_inspect", "arguments": {
+        observed = call(number, "tools/call", {"name": name, "arguments": {
             **arguments, "work_id": fresh,
         }}, canonical=True)["structuredContent"]
         inventory = call(number + 1, "tools/call", tool("relai_work", {
@@ -2572,9 +2599,15 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
         require(compact_work_proof(inventory, fresh) == (fresh, after_status, after_plan),
                 "Inspect changed the bound Work scope or plan.")
         page = inventory["structuredContent"]
-        rows = [row for row in page.get("backgroundOperations", []) if row.get("tool") == "relai_inspect"]
-        prior = {row.get("operationId") for row in rows if row.get("operationId") in witnessed_inspects}
-        require(not page.get("operationsHasMore") and prior == witnessed_inspects and len(rows) == len(prior) + 1,
+        # Search:text may already have operated on this Work. The final
+        # Architecture status is the inventory immediately before Semantic.
+        if number == 420:
+            prior_search.update(row.get("operationId") for row in page.get("backgroundOperations", [])
+                                if row.get("tool") == "relai_search")
+        witnessed = prior_search if number == 430 else witnessed_inspects
+        rows = [row for row in page.get("backgroundOperations", []) if row.get("tool") == name]
+        prior = {row.get("operationId") for row in rows if row.get("operationId") in witnessed}
+        require(not page.get("operationsHasMore") and prior == witnessed and len(rows) == len(prior) + 1,
                 "The fresh Work lost or duplicated an Inspect operation.")
         rows = [row for row in rows if row.get("operationId") not in prior]
         require(len(rows) == 1 and rows[0].get("work_id") == fresh
@@ -2582,12 +2615,12 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
                 and re.fullmatch(r"fallback_[A-Za-z0-9_-]{20,160}", rows[0].get("operationId", "")),
                 "Inspect did not have exactly one new receipt in the fresh Work.")
         operation_id = rows[0]["operationId"]
-        witnessed_inspects.add(operation_id)
+        witnessed.add(operation_id)
         retained = call(number + 2, "tools/call", tool("relai_work", {
             "action": "result", "operationId": operation_id, "work_id": fresh, "waitMs": 5000, "maxResponseBytes": 524288,
         }), canonical=True)["structuredContent"]
         row = retained.get("backgroundOperation", {})
-        require(retained.get("ok") is True and row.get("tool") == "relai_inspect" and row.get("operationId") == operation_id
+        require(retained.get("ok") is True and row.get("tool") == name and row.get("operationId") == operation_id
                 and row.get("work_id") == fresh and row.get("workspace") == PROJECT_ALIAS
                 and row.get("status") == "completed" and row.get("resultAvailable") is True
                 and row.get("resultSource") in ("live", "retained"), "Inspect did not return its own completed receipt.")
@@ -2862,6 +2895,22 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
     require(symbol_file.read_bytes() == symbol_source, "Architecture changed the source.")
     if WITHHELD_OBSERVER_ORIGIN is not None:
         print("RELAI_INSTALLED_DEB_INSPECT_ARCHITECTURE_OWNER_LOSS=same-app authenticated denied restored", flush=True)
+    for body in inspect_bodies(430, semantic_args, name="relai_search"):
+        rows = body.get("results", [])
+        require(body.get("ok") is True and body.get("workspace") == PROJECT_ALIAS
+                and body.get("index", {}).get("generation", 0) > 0 and body.get("neuralEmbeddings") is False
+                and body.get("strategy", "").startswith("local-hybrid-")
+                and body.get("strategy", "").endswith("fts5-tree-sitter-graph-graph-diffusion")
+                and body.get("resultCount", 0) >= 1 and len(rows) == 1 and rows[0].get("path") == symbol_file.name
+                and "tree-sitter" in rows[0].get("providers", [])
+                and "exact-symbol:" + semantic_args["query"] in rows[0].get("reasons", [])
+                and rows[0].get("snippets") and str(project) not in json.dumps(body)
+                and not any(k in body or k in rows[0] for k in
+                            ("generations", "positions", "lists", "slot", "ordinal", "principal", "contributors")),
+                "Semantic search did not return the admitted generation and exact indexed winner.")
+    require(symbol_file.read_bytes() == symbol_source, "Semantic search changed its input.")
+    if WITHHELD_OBSERVER_ORIGIN is not None:
+        print("RELAI_INSTALLED_DEB_SEARCH_SEMANTIC_OWNER_LOSS=same-app authenticated denied restored", flush=True)
     return observations, pending_start, pending_exec
 
 

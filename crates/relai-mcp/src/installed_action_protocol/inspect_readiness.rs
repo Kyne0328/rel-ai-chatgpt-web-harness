@@ -38,6 +38,7 @@ struct Scope {
     max_depth: Option<f64>,
     path_count: Option<usize>,
     query: Option<Vec<u16>>,
+    semantic: Option<super::search_semantic::Input>,
     max_results: Option<f64>,
     max_files:Option<f64>,
     // Public flag, only audit uses it to choose a cached fast path.
@@ -51,6 +52,9 @@ impl LiveReadProfile {
     )->Result<InstalledAction,&'static str> {
         let scope:Scope=serde_json::from_value(Value::Object(args)).map_err(|_| INVALID)?;
         let action_valid = match scope.action.as_str() {
+            "semantic" => scope.location.is_none() && scope.symbol.is_none()
+                && scope.secondary_identities.is_some()
+                && scope.semantic.as_ref().is_some_and(|plan| plan.valid(scope.max_results)),
             "related" => scope.location.is_none() && scope.symbol.is_none()
                 && scope.query.as_ref().is_some_and(|q| q.len() <= 2000)
                 && scope.max_results.is_none_or(|n| (1.0..=1000.0).contains(&n))
@@ -74,7 +78,8 @@ impl LiveReadProfile {
                 && scope.secondary_identities.is_some(),
             _ => false,
         };
-        if !action_valid || (scope.query.is_some() && scope.action != "related")
+        if !action_valid || (scope.semantic.is_some() != (scope.action == "semantic"))
+          || (scope.query.is_some() && scope.action != "related")
           || scope.work.as_deref().is_some_and(|id| trim(id).is_empty())
           || (scope.action != "impact" && scope.path_count.is_some())
           || scope.max_depth.is_some_and(|n| !matches!(scope.action.as_str(), "impact" | "trace") || !(1.0..=8.0).contains(&n))
@@ -134,6 +139,9 @@ impl LiveReadProfile {
                         &scope.workspace, symbol, limit, roots.len(), scope.max_depth.unwrap_or(3.0) as usize
                     ),
                     (None, Some(symbol)) => channel.inspect_symbol(&scope.workspace, symbol, limit, roots.len()),
+                    (None, None) if scope.action == "semantic" => channel.semantic_search(
+                        &scope.workspace, scope.semantic.as_ref().ok_or(INVALID)?, scope.max_results, roots.len()
+                    ),
                     (None, None) if scope.action == "audit" =>
                         channel.inspect_audit(&scope.workspace, limit, roots.len()),
                     (None, None) if scope.action == "architecture" =>

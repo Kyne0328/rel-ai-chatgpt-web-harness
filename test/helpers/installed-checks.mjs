@@ -59,9 +59,10 @@ const workspace = 'diagnostics-fixture';
 const checksArgs = {action:'checks',check,fullOutput:true,timeoutMs:11000};
 // Bind the original dispatch before requesting any separate retained result.
 async function witnessed(peer,transport,invoke,params,receipt,alias = workspace) {
+  const semantic = params.name === 'relai_search' && params.arguments.action === 'semantic';
   const inspect = params.name === 'relai_inspect';
   if (inspect) assert(['diagnostics','symbol','trace','hover','references','definition','implementation','impact','related','architecture','audit'].includes(params.arguments.action));
-  const label = inspect ? 'Inspect ' + params.arguments.action : 'Checks';
+  const label = semantic ? 'Semantic search' : inspect ? 'Inspect ' + params.arguments.action : 'Checks';
   const {stage2Frames,stage2Correlations:correlations} = peer;
   const owners = before => peer.launches.slice(before).filter(owner => owner !== 'git-observation');
   const frames = stage2Frames.length, before = peer.launches.length;
@@ -69,13 +70,13 @@ async function witnessed(peer,transport,invoke,params,receipt,alias = workspace)
   assert.equal(reply?.isError,false,reply?.structuredContent?.error || label + ' operation failed');
   const value = reply.structuredContent;
   receipt.dispatches.push(...await waitForInstalledStage2Dispatch(stage2Frames,frames,{
-    transport,label:'public ' + label,routedBinding:inspect ? 'relai_inspect:' + params.arguments.action : 'relai_validate:checks',correlations
+    transport,label:'public ' + label,routedBinding:semantic ? 'relai_search:semantic' : inspect ? 'relai_inspect:' + params.arguments.action : 'relai_validate:checks',correlations
   }));
   // Only the initial Hover starts the installed provider. Stdio tracks
   // non-owner executables separately and asserts the same unique launch.
   const firstHover = inspect && params.arguments.action === 'hover' && receipt.dispatches.length === 1;
   assert.deepEqual(owners(before),firstHover && transport === 'streamable-http'
-    ? ['canonical','typescript-observation'] : inspect ? ['canonical'] : ['canonical','canonical']);
+    ? ['canonical','typescript-observation'] : (inspect || semantic) ? ['canonical'] : ['canonical','canonical']);
   if (value.status !== 'running') return value;
 
   // Work.status omits retained bodies. Retrieve this operationId exactly once
@@ -418,6 +419,32 @@ export async function installedInspectActions(options) {
     }
     assert.equal(fs.readFileSync(file,'utf8'),source);
     inspectRelated.rankedSnippets = true;
+    const semanticSearch = {dispatches:[],resultDispatches:[],workAfterRestart:Boolean(work_id)};
+    const semanticScope = {...relatedScope,action:'semantic',maxBytes:12000};
+    for (const term of [{query:exact},{queries:[exact,exact]}]) {
+      const beforeLookup = transport === 'stdio' ? peer.otherLaunches.length : null;
+      const found = await witnessed(peer,transport,invoke,
+        {name:'relai_search',arguments:{...semanticScope,...term}},semanticSearch,alias);
+      if (transport === 'stdio') assert.deepEqual(peer.otherLaunches.slice(beforeLookup),['related-git-observation']);
+      assert.deepEqual([found.ok,found.workspace],[true,alias]);
+      if (term.queries) {
+        assert.deepEqual([found.strategy,found.queryCount,found.resultCount,found.uniqueFileCount,found.results.length],
+          ['batched-hybrid-read-pool',1,1,1,1]);
+        assert(found.returnedBytes > 0 && found.returnedBytes <= semanticScope.maxBytes);
+      }
+      const row = term.queries ? found.results[0] : found;
+      assert.match(row.strategy,/^local-hybrid-.*fts5-tree-sitter-graph-graph-diffusion$/);
+      assert.equal(row.neuralEmbeddings,false);
+      assert(row.index?.generation > 0 && row.resultCount >= 1 && row.results.length === 1);
+      const winner = row.results[0];
+      assert.equal(winner.path,name);
+      assert(winner.providers.includes('tree-sitter') && winner.reasons.includes('exact-symbol:'+exact));
+      assert.deepEqual(winner.snippets.map(snippet => [snippet.line,snippet.text]),source.trim().split('\n').map((line,i) => [i+1,line]));
+      for (const key of ['ordinal','rootIdentity','secondaryIdentities','positions','generations','lists','slot','contributors'])
+        assert(!Object.hasOwn(row,key) && !Object.hasOwn(winner,key));
+      assert(!JSON.stringify(found).includes(project));
+    }
+    semanticSearch.rankedSingleAndBatch = true;
     const inspectArchitecture = {dispatches:[],resultDispatches:[],workAfterRestart:Boolean(work_id)};
     const architectureScope = {action:'architecture',maxFiles:100,maxResults:100,refresh:true,
       ...(work_id ? {work_id} : {workspace:alias})};
@@ -470,7 +497,7 @@ export async function installedInspectActions(options) {
       assert.equal(fs.readFileSync(file,'utf8'),source);
       inspectAudit.cachedGenerationAndReadiness = true;
     } finally { fs.unlinkSync(makefile); }
-    return {inspectReadiness,inspectSymbol,inspectTrace,inspectHover,inspectReferences,inspectDefinition,inspectImplementation,inspectImpact,inspectRelated,inspectArchitecture,inspectAudit,verifyLoss:async () => {
+    return {inspectReadiness,inspectSymbol,inspectTrace,inspectHover,inspectReferences,inspectDefinition,inspectImplementation,inspectImpact,inspectRelated,inspectArchitecture,inspectAudit,semanticSearch,verifyLoss:async () => {
       await readinessLoss();
       const before = [peer.launches.length,peer.stage2Frames.length];
       const reply = await invoke({name:'relai_inspect',arguments:{...args,refresh:true}});
@@ -561,6 +588,14 @@ export async function installedInspectActions(options) {
       assert(!JSON.stringify(noAudit).includes(name) && !JSON.stringify(noAudit).includes('make:Doctor'));
       assert.deepEqual([peer.launches.length,peer.stage2Frames.length],before);
       inspectAudit.canonicalUnavailable = true;
+      const deniedSemantic = await invoke({name:'relai_search',arguments:{...semanticScope,query:exact,maxResults:2}});
+      assert.equal(deniedSemantic?.isError,true);
+      assert.equal(deniedSemantic.structuredContent?.errorCode,'NATIVE_ACTION_UNAVAILABLE');
+      for (const key of ['results','strategy','retrieval','fingerprint','index','resultCount'])
+        assert(!Object.hasOwn(deniedSemantic.structuredContent,key));
+      assert(!JSON.stringify(deniedSemantic).includes(name));
+      assert.deepEqual([peer.launches.length,peer.stage2Frames.length],before);
+      semanticSearch.canonicalUnavailable = true;
     }};
   } finally { fs.unlinkSync(file); }
 }

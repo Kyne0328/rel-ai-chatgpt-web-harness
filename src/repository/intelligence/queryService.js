@@ -8,7 +8,6 @@ import { clampNumber } from '../../bridge/limits.js';
 import { observeArchitecture } from './architecture.js';
 import { analyzeCrossWorkspace } from './crossWorkspace.js';
 import { openIndexDatabase, repositoryIndexPath } from './database.js';
-import { reciprocalRankFusion } from './fusion.js';
 import { rankWithGraphDiffusion } from './graphDiffusion.js';
 import { queryTerms, simpleSymbol } from './languages.js';
 import { searchZoekt } from './zoekt.js';
@@ -91,8 +90,9 @@ async function executeCodeInspectQuery(workspace, config, args = {}, index = {},
           zoekt: { available: zoekt.available === true, current: zoekt.current === true, reason: zoekt.reason },
           fallback: { available: fallback.available === true, skipped: fallback.skipped === true, reason: fallback.reason } };
       }
+      const { relatedFiles } = await import('./publicSemantic.js');
       return project(base, query, zoekt, fallback, retrievalStatus, candidates =>
-        relatedFiles(workspace, db, query, maxResults, args._workflowContext, {}, candidates, sourceCache));
+        relatedFiles({lexicalLists,workflowSource,readSourceLines,bestSnippets},workspace, db, query, maxResults, args._workflowContext, {}, candidates, sourceCache));
     }
 
     const symbol = String(args.symbol || '').trim();
@@ -162,70 +162,44 @@ async function executeSemanticSearchQuery(workspace, config, args = {}, index = 
   const db = options.database || openIndexDatabase(repositoryIndexPath(config, workspace), { readonly: true });
   const closeDatabase = !options.database;
   try {
+    const filters = {
+      pathPrefix: String(args.pathPrefix || '').replaceAll('\\', '/').replace(/^\.\//, ''),
+      language: String(args.language || '').toLowerCase()
+    };
+    // A graph query can only rehydrate the worker's own held candidates.
+    // It shares the Context provider; Rust decides whether to expand and
+    // which provider observations may enter this public result.
+    if (args.semanticGraph) {
+      const {seeds,maxSeeds,maxEdges} = args.semanticGraph;
+      const graph = rankWithGraphDiffusion(db,seeds,{query,maxSeeds,maxEdges,maxResults});
+      const baseline = new Set(seeds.map(seed => seed.path));
+      return {truncated:graph.truncated,rows:graph.results.map(row => {
+        const eligible = filterRow(row,filters);
+        return {row,eligible,snippets:eligible && !baseline.has(row.path)
+          ? structuralSnippets(workspace,db,row.path,3,sourceCache) : null};
+      })};
+    }
     const candidateLimit = Math.min(MAX_QUERY_CANDIDATES, maxResults * 20);
     const zoekt = await searchZoekt(workspace, repositoryIndexPath(config, workspace), config.repositoryIntelligence || {}, index, query, candidateLimit, { signal: options.signal });
     const fallback = zoekt.available && zoekt.current
       ? { available: true, skipped: true, results: [] }
       : await searchGitCandidates(workspace, queryTerms(query, 20), candidateLimit, { signal: options.signal });
-    const filters = {
-      pathPrefix: String(args.pathPrefix || '').replaceAll('\\', '/').replace(/^\.\//, ''),
-      language: String(args.language || '').toLowerCase()
-    };
-    const related = relatedFiles(workspace, db, query, maxResults, args._workflowContext, filters, [...zoekt.results, ...fallback.results], sourceCache);
-    const diffusionEnabled = options.graphDiffusion !== false && shouldDiffuseSemanticResults(related, query, maxResults);
-    const diffused = diffusionEnabled
-      ? diffuseRelatedFiles(workspace, db, query, related, filters, maxResults, sourceCache)
-      : { files: related.files, expandedCount: 0, truncated: false };
-    const bounded = boundSemanticResults(diffused.files, maxBytes);
-    return {
-      ok: true,
-      workspace: workspace.alias,
-      query,
-      strategy: 'local-hybrid-' + related.strategy + (diffusionEnabled ? '-graph-diffusion' : ''),
-      neuralEmbeddings: false,
-      privacy: 'All parsing, graph indexing, and ranking run locally. No source text is sent to an external service.',
-      fingerprint: index.fingerprint,
-      cacheHit: index.cacheHit,
-      index,
-      retrieval: retrievalStatus(zoekt, fallback),
-      results: bounded.results,
-      resultCount: Math.max(related.matchCount, diffused.files.length),
-      truncated: index.truncated === true || related.truncated || diffused.truncated || bounded.truncated
-    };
+    if (args.semanticLookup) {
+      const terms = queryTerms(query,20);
+      const lists = terms.length ? lexicalLists(db,terms,Math.max(100,candidateLimit),filters,
+        [...zoekt.results,...fallback.results]) : [[],[],[],[]];
+      for (const list of lists) for (const row of list) row.workflow = workflowSource(row.path,args._workflowContext);
+      return {ok:true,workspace:workspace.alias,action:'semantic',index,lists,hasTerms:Boolean(terms.length),
+        zoekt:{available:zoekt.available === true,current:zoekt.current === true,reason:zoekt.reason},
+        fallback:{available:fallback.available === true,skipped:fallback.skipped === true,reason:fallback.reason}};
+    }
+    const {projectSemantic} = await import('./publicSemantic.js');
+    if (!projectSemantic) throw new Error('Semantic search requires its installed owner.');
+    return projectSemantic({lexicalLists,workflowSource,readSourceLines,bestSnippets,filterRow,structuralSnippets,
+      retrievalStatus},workspace,db,query,maxResults,maxBytes,args,filters,zoekt,fallback,sourceCache,index,options);
   } finally {
     if (closeDatabase) db.close();
   }
-}
-
-function shouldDiffuseSemanticResults(related, _query, maxResults) {
-  const files = related?.files || [];
-  if (!files.length) return false;
-  if (files.length >= Math.min(maxResults, 8)) return true;
-  const top = files.slice(0, 3);
-  const coverages = top.flatMap(item => (item.reasons || []).map(reason => {
-    const match = String(reason).match(/^query-coverage:(\d+(?:\.\d+)?)$/);
-    return match ? Number(match[1]) : null;
-  }).filter(Number.isFinite));
-  const bestCoverage = coverages.length ? Math.max(...coverages) : 0;
-  const scoreGap = files.length > 1 ? Number(files[0].score || 0) - Number(files[1].score || 0) : Number(files[0].score || 0);
-  const hasExactSymbol = top.some(item => (item.reasons || []).some(reason => reason.startsWith('exact-symbol:')));
-  if (hasExactSymbol && bestCoverage >= 0.75) return false;
-  const hasPathEvidence = top.some(item => (item.reasons || []).some(reason => reason.startsWith('path:')));
-  if (hasPathEvidence && bestCoverage >= 0.9 && scoreGap >= 0.03) return false;
-  return files.length < 3 || bestCoverage < 0.9 || scoreGap < 0.03;
-}
-
-function boundSemanticResults(results, maxBytes) {
-  if (!maxBytes) return { results, truncated: false };
-  const bounded = [];
-  let bytes = 2;
-  for (const result of results) {
-    const resultBytes = Buffer.byteLength(JSON.stringify(result), 'utf8') + (bounded.length ? 1 : 0);
-    if (bytes + resultBytes > maxBytes) return { results: bounded, truncated: true };
-    bounded.push(result);
-    bytes += resultBytes;
-  }
-  return { results: bounded, truncated: false };
 }
 
 function findDefinitions(workspace, db, symbol, maxResults, sourceCache, simple = simpleSymbol(symbol)) {
@@ -288,79 +262,6 @@ function lexicalLists(db, terms, limit, filters, externalCandidates) {
     symbolCandidates(db, terms, limit, filters), pathCandidates(db, terms, limit, filters)];
 }
 
-function relatedFiles(workspace, db, query, maxResults, workflowContext = {}, filters = {}, externalCandidates = [], sourceCache = new Map()) {
-  const terms = queryTerms(query, 20);
-  if (!terms.length) return { strategy: 'fts5-tree-sitter-graph', semanticEmbeddings: false, files: [], matchCount: 0, truncated: false, next: 'Use a more specific query.' };
-  const candidateLimit = Math.min(MAX_QUERY_CANDIDATES, Math.max(100, maxResults * 20));
-  const lists = lexicalLists(db, terms, candidateLimit, filters, externalCandidates);
-  const filteredExternal = lists[0];
-  const fused = reciprocalRankFusion(lists, { limit: candidateLimit });
-  const ranked = fused.map(item => {
-    const structuralScore = workflowContextBoost(item.path, workflowContext)
-      + (item.reasons?.some(reason => reason.startsWith('exact-symbol:')) ? 0.08 : 0)
-      + (item.reasons?.some(reason => reason.startsWith('path:')) ? 0.04 : 0);
-    return { ...item, score: item.score + structuralScore };
-  }).sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));
-
-  const results = [];
-  for (const candidate of ranked.slice(0, maxResults)) {
-    const lines = readSourceLines(workspace, candidate.path, sourceCache);
-    if (!lines) continue;
-    results.push({
-      path: candidate.path,
-      language: candidate.language,
-      test: candidate.test,
-      score: Number(candidate.score.toFixed(6)),
-      providers: candidate.providers,
-      reasons: candidate.reasons,
-      snippets: bestSnippets(lines, terms, 3, 500)
-    });
-  }
-  return {
-    strategy: externalStrategy(filteredExternal),
-    semanticEmbeddings: false,
-    files: results,
-    matchCount: ranked.length,
-    truncated: ranked.length > maxResults,
-    next: 'Results combine persistent lexical retrieval, symbol structure, and workflow context. Use symbol, references, trace, or impact for graph-native questions.'
-  };
-}
-
-
-function diffuseRelatedFiles(workspace, db, query, related, filters, maxResults, sourceCache) {
-  const ranked = rankWithGraphDiffusion(db, related.files, {
-    query,
-    maxResults,
-    maxSeeds: Math.min(20, Math.max(8, maxResults)),
-    maxEdges: Math.min(4000, Math.max(500, maxResults * 200))
-  });
-  if (!ranked.results.length) return { files: related.files, expandedCount: 0, truncated: ranked.truncated };
-
-  const baselineByPath = new Map(related.files.map(item => [item.path, item]));
-  const files = [];
-  let expandedCount = 0;
-  for (const item of ranked.results) {
-    if (!filterRow(item, filters)) continue;
-    const baseline = baselineByPath.get(item.path);
-    if (baseline) {
-      files.push({ ...baseline, score: item.score });
-      continue;
-    }
-    expandedCount += 1;
-    files.push({
-      path: item.path,
-      language: item.language,
-      test: item.test,
-      score: item.score,
-      providers: ['graph-diffusion'],
-      reasons: item.reasons,
-      snippets: structuralSnippets(workspace, db, item.path, 3, sourceCache)
-    });
-    if (files.length >= maxResults) break;
-  }
-  return { files, expandedCount, truncated: ranked.truncated };
-}
-
 function structuralSnippets(workspace, db, relativePath, limit = 3, sourceCache = new Map()) {
   const lines = readSourceLines(workspace, relativePath, sourceCache);
   if (!lines) return [];
@@ -400,12 +301,6 @@ function retrievalStatus(zoekt, fallback) {
       ...(fallback.reason ? { reason: String(fallback.reason) } : {})
     }
   };
-}
-
-function externalStrategy(candidates) {
-  if (candidates.some(item => item.provider === 'zoekt')) return 'zoekt-fts5-tree-sitter-graph';
-  if (candidates.some(item => item.provider === 'git-grep')) return 'git-grep-fts5-tree-sitter-graph';
-  return 'fts5-tree-sitter-graph';
 }
 
 function ftsCandidates(db, terms, limit, filters) {
@@ -541,10 +436,6 @@ function filterRow(row, filters = {}) {
   if (filters.pathPrefix && !path.startsWith(filters.pathPrefix)) return false;
   if (filters.language && String(row.language || '').toLowerCase() !== filters.language) return false;
   return true;
-}
-
-function workflowContextBoost(filePath, context) {
-  return [0, 0.04, 0.08, 0.12][workflowSource(filePath, context)];
 }
 
 function workflowSource(filePath, context = {}) {

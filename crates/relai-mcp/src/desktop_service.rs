@@ -527,6 +527,7 @@ const OBSERVED_INSPECT_SYMBOL: &str = "RELAI_DEB_INSPECT_SYMBOL_DISPATCH=";
 const OBSERVED_INSPECT_TRACE: &str = "RELAI_DEB_INSPECT_TRACE_DISPATCH=";
 const OBSERVED_INSPECT_RELATED: &str = "RELAI_DEB_INSPECT_RELATED_DISPATCH=";
 const OBSERVED_INSPECT_ARCHITECTURE: &str = "RELAI_DEB_INSPECT_ARCHITECTURE_DISPATCH=";
+const OBSERVED_SEARCH_SEMANTIC: &str = "RELAI_DEB_SEARCH_SEMANTIC_DISPATCH=";
 const OBSERVED_INSPECT_AUDIT: &str = "RELAI_DEB_INSPECT_AUDIT_DISPATCH=";
 const OBSERVED_INSPECT_DEFINITION: &str = "RELAI_DEB_INSPECT_DEFINITION_DISPATCH=";
 const OBSERVED_INSPECT_IMPACT: &str = "RELAI_DEB_INSPECT_IMPACT_DISPATCH=";
@@ -611,6 +612,7 @@ fn deb_action_observation(frame: &[u8]) -> Option<String> {
         ("relai_inspect:trace", "tools/call") => OBSERVED_INSPECT_TRACE,
         ("relai_inspect:related", "tools/call") => OBSERVED_INSPECT_RELATED,
         ("relai_inspect:architecture", "tools/call") => OBSERVED_INSPECT_ARCHITECTURE,
+        ("relai_search:semantic", "tools/call") => OBSERVED_SEARCH_SEMANTIC,
         ("relai_inspect:audit", "tools/call") => OBSERVED_INSPECT_AUDIT,
         ("relai_inspect:definition", "tools/call") => OBSERVED_INSPECT_DEFINITION,
         ("relai_inspect:impact", "tools/call") => OBSERVED_INSPECT_IMPACT,
@@ -1071,6 +1073,7 @@ mod tests {
             ("relai_inspect:related", OBSERVED_INSPECT_RELATED),
             ("relai_inspect:architecture", OBSERVED_INSPECT_ARCHITECTURE),
             ("relai_inspect:audit", OBSERVED_INSPECT_AUDIT),
+            ("relai_search:semantic", OBSERVED_SEARCH_SEMANTIC),
             ("relai_inspect:definition", OBSERVED_INSPECT_DEFINITION),
             ("relai_inspect:impact", OBSERVED_INSPECT_IMPACT),
             ("relai_inspect:implementation", OBSERVED_INSPECT_IMPLEMENTATION),
@@ -1099,7 +1102,7 @@ mod tests {
             line.replace("false", "true"),
             line.replace("relai_read:default", "foreign"),
             line.replace("relai_read:default", "relai_work:begin"),
-            line.replace("relai_read:default", "relai_search:semantic"),
+            line.replace("relai_read:default", "relai_search:unknown"),
             exec.replace("tools/call", "resources/read"),
             line.replace("tools/call", "tools/list"),
             line.replace(id, "private"),

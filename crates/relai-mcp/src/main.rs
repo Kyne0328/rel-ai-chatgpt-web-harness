@@ -245,6 +245,10 @@ fn run_installed_action(transport: &str) -> Result<(), Box<dyn std::error::Error
                         arguments, fingerprint, aliases, mode.connector(),
                     ),
                     InstalledRequest::Call {
+                        tool: InstalledTool::Search, arguments, ..
+                    } if arguments.get("action").and_then(serde_json::Value::as_str) == Some("semantic") =>
+                        profile.prepare_installed_inspect(arguments, fingerprint, aliases),
+                    InstalledRequest::Call {
                         tool: InstalledTool::Search,
                         arguments,
                         ..
