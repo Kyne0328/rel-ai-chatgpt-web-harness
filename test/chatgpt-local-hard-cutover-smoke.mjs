@@ -83,6 +83,34 @@ try {
   const failedCheck = await client.waitFor(requestId);
   assert.equal(failedCheck.result.isError, true);
   assert.equal(failedCheck.result.structuredContent.ok, false);
+  const check = failedCheck.result.structuredContent;
+  if (!Array.isArray(check.results) || check.results[0] == null) {
+    // Report only fixed categories, never the error message, IDs, or command output.
+    const category = (value, allowed) => value == null ? 'absent' : allowed.includes(value) ? value : 'other';
+    const flag = value => typeof value === 'boolean' ? value : null;
+    const timeline = check.timeline ?? check.errorDetails?.timeline;
+    assert.fail('Missing failed validation command result: ' + JSON.stringify({
+      results: Array.isArray(check.results) ? (check.results.length ? 'missing-first' : 'empty')
+        : check.results == null ? 'absent' : 'invalid',
+      workIdPresent: typeof task.work_id === 'string' && task.work_id.length > 0,
+      code: category(check.errorCode ?? check.errorDetails?.code ?? timeline?.errorCode, [
+        'AUTHORIZATION_DENIED', 'INVALID_TOOL_ARGUMENTS', 'INVALID_TASK_STATE', 'TASK_NOT_FOUND',
+        'TASK_ID_REQUIRED', 'TASK_HISTORY_UNAVAILABLE', 'TASK_HISTORY_WRITE_CONFLICT', 'TASK_SCOPE_CONFLICT',
+        'TASK_OWNERSHIP_MISMATCH', 'TASK_INTEGRITY_STATE_MISSING', 'TASK_INTEGRITY_PERSISTENCE_FAILED',
+        'TASK_WORKSPACE_UNAVAILABLE', 'TASK_WORKSPACE_ROOT_CHANGED', 'WORKSPACE_IDENTITY_BUSY',
+        'WORKSPACE_MUTATION_BLOCKED', 'WORKSPACE_MUTATION_TIMEOUT', 'WORKSPACE_OPERATION_ABORTED',
+        'WORKSPACE_OPERATION_QUEUE_TIMEOUT', 'FALLBACK_PERSISTENCE_FAILED', 'ERR_SQLITE_ERROR', 'SQLITE_BUSY',
+        'HOST_RESOURCE_ABORTED', 'HOST_RESOURCE_QUEUE_FULL', 'HOST_RESOURCE_QUEUE_TIMEOUT', 'PROCESS_SETUP_FAILED',
+        'TASK_ATTRIBUTION_REQUIRED', 'TASK_HISTORY_HANDOFF_UNAVAILABLE', 'TASK_PLAN_REQUIRED', 'TRANSPORT_INTERRUPTED',
+        'TIMEOUT', 'CANCELLED', 'ABORT_ERR', 'ENOENT', 'EAGAIN', 'ENOMEM', 'EMFILE', 'ENFILE', 'ENOSPC'
+      ]),
+      phase: category(timeline?.phase, ['accepted', 'queued', 'admitted', 'preparing', 'running', 'host-queued',
+        'spawned', 'exited', 'draining-output', 'drained', 'reconciling', 'persisting', 'result-ready', 'delivered']),
+      deadline: category(check.deadlineKind ?? timeline?.deadlineKind, ['admission', 'operation']),
+      executed: flag(check.executed ?? timeline?.executed), retryable: flag(check.retryable),
+      timedOut: flag(check.timedOut), cancelled: flag(check.cancelled)
+    }));
+  }
   assert.equal(failedCheck.result.structuredContent.results[0].exitCode, 1);
 
   console.log('Hard cutover exposes only the current canonical public tool surface and canonical internal operation IDs.');
