@@ -2,13 +2,18 @@
 //! login-item integration. Its packaged Windows records live in exactly one
 //! userData slot and its backup. No paths, programs, or login actions on stdin.
 use super::{invalid, publish, publish_bytes, read_bytes};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{io, path::Path};
 
 const MAX_INPUT: usize = 8192;
 const VERSION: &str = env!("RELAI_MANIFEST_APPLICATION_VERSION");
-const RELEASE: &[u8] = include_bytes!("../../../../release-manifest.json");
+const RELEASE_BASE64: &str = env!("RELAI_MANIFEST_BYTES_BASE64");
+
+fn compiled_manifest() -> io::Result<Vec<u8>> {
+    STANDARD.decode(RELEASE_BASE64).map_err(|_| invalid())
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -24,7 +29,7 @@ struct Release {
 // Derive the same refresh key as the original dashboard, but only from
 // the exact six bound release fields. No profile or client supplies a key.
 fn revision(bytes: &[u8]) -> io::Result<String> {
-    if bytes != RELEASE {
+    if bytes != compiled_manifest()?.as_slice() {
         return Err(invalid());
     }
     let m: Release = serde_json::from_slice(bytes).map_err(|_| invalid())?;
@@ -206,13 +211,15 @@ mod tests {
     const READ: &[u8] = br#"{"op":"read"}"#;
 
     fn handle(profile: &Path, bytes: &[u8]) -> io::Result<Value> {
-        dispatch(profile, bytes, RELEASE)
+        dispatch(profile, bytes, &compiled_manifest().unwrap())
     }
 
     #[test]
     fn revision_uses_only_the_matching_release() {
-        let manifest: Value = serde_json::from_slice(RELEASE).unwrap();
-        let actual = revision(RELEASE).unwrap();
+        let release = compiled_manifest().unwrap();
+        assert_eq!(base64::Engine::encode(&STANDARD, &release), RELEASE_BASE64);
+        let manifest: Value = serde_json::from_slice(&release).unwrap();
+        let actual = revision(&release).unwrap();
         assert_eq!(
             actual,
             format!(
@@ -225,6 +232,13 @@ mod tests {
             )
         );
         assert!(revision(b"").is_err());
+        let mut wrong = release.clone();
+        wrong[0] ^= 1;
+        assert!(revision(&wrong).is_err());
+        let mut padded = release;
+        padded.push(b' ');
+        assert_eq!(serde_json::from_slice::<Value>(&padded).unwrap(), manifest);
+        assert!(revision(&padded).is_err());
         for (name, wrong) in [
             ("applicationVersion", json!("0.0.1")),
             ("protocolVersion", json!("old")),
@@ -240,7 +254,7 @@ mod tests {
     }
 
     fn request() -> Value {
-        let key = revision(RELEASE).unwrap();
+        let key = revision(&compiled_manifest().unwrap()).unwrap();
         json!({"op":"save","state":{
             "version":VERSION,"connectorRevision":key,"pendingConnectorRefreshRevision":key,
             "running":true,"launchId":"00000000-0000-4000-8000-000000000001","launchCount":2,
@@ -258,7 +272,7 @@ mod tests {
         let backup = path.join("desktop-lifecycle.json.bak");
         let prior = br#"{"version":"1.1.0","keepAwake":true,"extra":"not returned"}"#;
         fs::write(&backup, prior).unwrap();
-        let key = revision(RELEASE).unwrap();
+        let key = revision(&compiled_manifest().unwrap()).unwrap();
         assert_eq!(
             handle(path, READ).unwrap(),
             json!({"state":{},"version":VERSION,"connectorRevision":key})

@@ -1,4 +1,5 @@
 //! Bind the public server identity to the repository release at build time.
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use std::{env, fs, io::Read, path::PathBuf};
 
@@ -80,5 +81,11 @@ fn main() {
     println!(
         "cargo:rustc-env=RELAI_MANIFEST_APPLICATION_VERSION={}",
         release.application_version
+    );
+    // Bind the Windows lifecycle check to this same validated capture.
+    // Standard base64 keeps the exact bytes on one Cargo directive line.
+    println!(
+        "cargo:rustc-env=RELAI_MANIFEST_BYTES_BASE64={}",
+        STANDARD.encode(&bytes)
     );
 }
