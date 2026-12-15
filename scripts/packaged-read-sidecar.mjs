@@ -470,6 +470,13 @@ function stagePackagedChecksOwnership({stagingRoot, nativeAction}) {
   return { selected:true, modulePath:CHECKS_ACTION, owner:'relai-mcp' };
 }
 
+const UI_STOP = 'src/computer/uiStopOwner.js';
+const SELECTED_UI_STOP = "export { uiStop } from '../mcp/installedUiStop.js';\n";
+
+function stagePackagedUiStopOwnership(options) {
+  return stagePackagedRegistration(options,UI_STOP,SELECTED_UI_STOP,'UI Stop');
+}
+
 const BROWSER_STATUS = 'src/browser/statusOwner.js';
 const SELECTED_BROWSER_STATUS = "export { browserStatus } from '../mcp/installedBrowserStatus.js';\n";
 
@@ -1083,6 +1090,7 @@ function stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin, i
     receipts.installedRestoreOwnership = stagePackagedRestoreOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedEditOwnership = stagePackagedEditOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedComputerStatusOwnership = stagePackagedComputerStatusOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
+    receipts.installedUiStopOwnership = stagePackagedUiStopOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedBrowserStatusOwnership = stagePackagedBrowserStatusOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedInspectSymbolOwnership = stagePackagedInspectSymbolOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedInspectTraceOwnership = stagePackagedInspectTraceOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
@@ -1145,6 +1153,15 @@ function verifyPackedReadSidecar(artifact, expected) {
     const bytes = Buffer.from(SELECTED_COMPUTER_STATUS);
     required.set('package/' + COMPUTER_STATUS,{mode:0,sha256:sha256(bytes),
       size:bytes.length,cap:256,label:'selected Computer status'});
+  }
+  if (expected?.installedUiStopOwnership) {
+    const declaration = expected.installedUiStopOwnership;
+    requireFact(declaration.selected === true && declaration.owner === 'relai-mcp'
+      && declaration.modulePath === UI_STOP && expected.installedReadOwnership?.selected
+      && expected.nativeAction, 'invalid UI Stop ownership receipt');
+    const bytes = Buffer.from(SELECTED_UI_STOP);
+    required.set('package/' + UI_STOP,{mode:0,sha256:sha256(bytes),
+      size:bytes.length,cap:256,label:'selected UI Stop'});
   }
   if (expected?.installedBrowserStatusOwnership) {
     const declaration = expected.installedBrowserStatusOwnership;
@@ -1741,6 +1758,7 @@ export { SELECTED_PROCESS_LIST_EFFECT, stagePackagedProcessListOwnership,
   stagePackagedRestoreOwnership,
   stagePackagedEditOwnership,
   stagePackagedComputerStatusOwnership,
+  stagePackagedUiStopOwnership,
   stagePackagedBrowserStatusOwnership,
   stagePackagedInspectReadinessOwnership,
   stagePackagedInspectSymbolOwnership,

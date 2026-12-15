@@ -712,6 +712,17 @@ def verify_released_edit_payload(resources):
                 "The installed Edit owner must be the canonical action.")
 
 
+def ui_stop_release_modules():
+    return {"src/computer/uiStopOwner.js": b"export { uiStop } from '../mcp/installedUiStop.js';\n"}
+
+
+def verify_released_ui_stop_payload(resources):
+    for relative, data in ui_stop_release_modules().items():
+        target = resources / relative
+        require(target.is_file() and not target.is_symlink() and target.read_bytes() == data,
+                "The installed UI Stop owner must be the canonical action.")
+
+
 def browser_status_release_modules():
     return {"src/browser/statusOwner.js": b"export { browserStatus } from '../mcp/installedBrowserStatus.js';\n"}
 
@@ -958,6 +969,7 @@ def stage_service_resources(directory, resource_root, *, package_role,
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
                                      {DIAGNOSTICS_MODULE: DEB_DIAGNOSTICS, CHECKS_MODULE: DEB_CHECKS,
                                       **compose_release_modules(), **http_probe_release_modules(), **inspect_readiness_release_modules(),
+                                      **ui_stop_release_modules(),
                                       **browser_status_release_modules(),
                                       **computer_status_release_modules(), **draft_pr_release_modules(), **commit_release_modules(),
                                       **restore_release_modules(), **edit_release_modules()})
@@ -1241,6 +1253,7 @@ def _build_package(args, version, sources, *, epoch, contract):
             verify_released_commit_payload(extracted / contract["resource_root"])
             verify_released_restore_payload(extracted / contract["resource_root"])
             verify_released_edit_payload(extracted / contract["resource_root"])
+            verify_released_ui_stop_payload(extracted / contract["resource_root"])
             verify_released_browser_status_payload(extracted / contract["resource_root"])
             verify_released_computer_status_payload(extracted / contract["resource_root"])
             verify_released_compose_payload(extracted / contract["resource_root"])

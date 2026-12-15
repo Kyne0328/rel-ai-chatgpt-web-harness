@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 import errno
 import hashlib
 from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import math
 import os
@@ -23,6 +24,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+from threading import Thread
 import time
 
 BINARY = Path("/usr/bin/relai-desktop")
@@ -267,7 +269,7 @@ def withheld_deb_owner(node_pid, owner):
 
 
 def require_withheld_reply(reply, kind):
-    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "restore", "commit", "edit", "tidy-plan", "tidy-run", "process-list", "process-read", "process-write", "process-start", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "computer-stop", "browser-status", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "inspect-architecture", "inspect-audit", "search-semantic", "work-stop", "work-finish", "work-complete", "work-cancel", "work-begin"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "restore", "commit", "edit", "tidy-plan", "tidy-run", "process-list", "process-read", "process-write", "process-start", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "computer-stop", "browser-status", "ui-stop", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "inspect-architecture", "inspect-audit", "search-semantic", "work-stop", "work-finish", "work-complete", "work-cancel", "work-begin"), "Unknown withheld proof shape.")
     if kind == "resource":
         require("result" not in reply and reply.get("error", {}).get("message") == NATIVE_UNAVAILABLE,
                 "Withheld artifact redemption did not fail at the canonical owner.")
@@ -293,6 +295,9 @@ def require_withheld_reply(reply, kind):
         require(not any(key in value for key in ("stdout", "stderr", "metadataRevision", "stdoutBytes", "stderrBytes"))
                 and "managed-log-tail" not in json.dumps(reply),
                 "Withheld Process Read returned manager data.")
+    if kind == "ui-stop":
+        require(not any(key in value for key in ("sessionId", "status", "browserEngine", "url", "ordinal", "closeFailed")),
+                "Withheld UI Stop disclosed session metadata or reported a close.")
     if kind == "browser-status":
         require(not any(key in value for key in ("activeSessionCount", "sessions", "sessionId", "activeTabId",
                                                   "tabs", "handoff", "profile", "browserEngine", "slot", "ordinal"))
@@ -626,6 +631,7 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_DRAFT_PR_DISPATCH=": ("relai_publish:draft_pr", 2),
     b"RELAI_DEB_WORK_CANCEL_DISPATCH=": ("relai_work:cancel", 2),
     b"RELAI_DEB_COMPOSE_DISPATCH=": ("relai_compose:default", 2),
+    b"RELAI_DEB_UI_STOP_DISPATCH=": ("relai_ui:stop", 1),
 }
 # Each of these two serialized public requests has one outer coordinator
 # and exactly one nested action. Neither PID nor dispatch order is inferred.
@@ -751,6 +757,7 @@ ADDITIONAL_ACTION_PROBES = {
     422: "relai_work:result",
     430: "relai_search:semantic",
     432: "relai_work:result",
+    520: "relai_ui:stop",
 }
 READ_TRACE = re.compile(
     rb"([1-9][0-9]{0,9}) (tools/call|resources/read) "
@@ -826,6 +833,7 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
                 or (number in (120, 121) and binding == "relai_validate:checks")
                 or (number in (150, 151) and binding == "relai_validate:http")
                 or (number in (340, 341) and binding == "relai_browser:status")
+                or (number == 520 and binding == "relai_ui:stop")
                 or (number in (200, 201) and binding == "relai_computer:status")
                 or (number == 510 and binding == "relai_computer:stop")
                 or (number == 180 and binding == "relai_inspect:diagnostics")
@@ -2523,6 +2531,98 @@ def prove_selected_deb_computer_stop(call, tool, project, state, node_pid, owner
         print("RELAI_INSTALLED_DEB_COMPUTER_STOP_OWNER_LOSS=same-app authenticated denied restored", flush=True)
 
 
+def prove_selected_deb_ui_stop(call, node_pid, owner, work, other):
+    # Only a fresh disposable browser owned by this private service. The
+    # service chooses the installed Chromium runtime and Playwright temp dir.
+    class InertPage(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if (self.path != "/" or self.client_address[0] != "127.0.0.1"
+                    or self.headers.get("Host") != f"127.0.0.1:{self.server.server_port}"):
+                self.send_error(404)
+                return
+            self.server.visits += 1
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Security-Policy", "default-src 'none'; base-uri 'none'")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(b"<!doctype html><title>Owned UI fixture</title>")
+
+        def log_message(self, *_):
+            pass
+
+    require(work and other and work != other, "UI Stop requires two distinct disposable Works.")
+    require(Path("/usr/bin/google-chrome").resolve(strict=True) == Path("/opt/google/chrome/google-chrome")
+            and Path("/opt/google/chrome/chrome").is_file(),
+            "The runner's existing Google Chrome installation is required for the disposable UI session.")
+    previous = direct_children(node_pid)
+    with ThreadingHTTPServer(("127.0.0.1", 0), InertPage) as page:
+        page.visits = 0
+        server = Thread(target=page.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        server.start()
+        try:
+            start = {"name": "relai_ui", "arguments": {
+                "workspace": PROJECT_ALIAS, "work_id": work, "action": "start", "headless": True,
+                "host": "127.0.0.1", "port": page.server_port, "route": "/"}}
+            data = call(521, "tools/call", start)["structuredContent"]
+            sid = data.get("sessionId")
+            require(data.get("ok") is True and data.get("action") == "start"
+                    and data.get("workspace") == PROJECT_ALIAS and data.get("work_id", work) == work
+                    and data.get("title") == "Owned UI fixture" and data.get("statusCode") == 200
+                    and data.get("browserEngine") == "chromium" and data.get("browserProduct") == "Google Chrome"
+                    and data.get("url") == f"http://127.0.0.1:{page.server_port}/" and page.visits == 1
+                    and re.fullmatch(r"ui_[A-Za-z0-9_-]{32}", sid or ""),
+                    "The disposable UI browser did not serve the one inert loopback page.")
+        finally:
+            page.shutdown()
+            server.join()
+
+    browsers = []
+    for key in direct_children(node_pid) - previous:
+        proc = Path("/proc") / key
+        try:
+            if (proc / "exe").resolve(strict=True) != Path("/opt/google/chrome/chrome"):
+                continue
+            ident = process_identity(int(key))
+            args = (proc / "cmdline").read_bytes().rstrip(b"\0").split(b"\0")
+            dirs = [Path(os.fsdecode(item[16:])) for item in args if item.startswith(b"--user-data-dir=")]
+            require(ident[0] == node_pid and b"--headless" in args and b"--remote-debugging-pipe" in args
+                    and len(dirs) == 1 and dirs[0].is_dir() and dirs[0].resolve(strict=True) == dirs[0]
+                    and dirs[0].parent in (Path(tempfile.gettempdir()).resolve(), Path("/tmp"))
+                    and re.fullmatch(r"playwright_chromiumdev_profile-[A-Za-z0-9]+", dirs[0].name)
+                    and process_identity(int(key)) == ident,
+                    "UI Start did not create an owned temporary headless browser.")
+            browsers.append((int(key), ident, dirs[0]))
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+    require(len(browsers) == 1, "Missing or ambiguous UI browser process.")
+    pid, ident, temporary = browsers[0]
+    stop = {"name": "relai_ui", "arguments": {
+        "workspace": PROJECT_ALIAS, "work_id": work, "action": "stop", "sessionId": sid}}
+    call(528, "tools/call", stop, admitted=False)
+    call(523, "tools/call", {**stop, "arguments": {**stop["arguments"], "work_id": other}})
+    require(process_identity(pid) == ident and temporary.is_dir(), "Unauthorized Stop closed the UI session.")
+    if WITHHELD_OBSERVER_ORIGIN is not None:
+        with withheld_deb_owner(node_pid, owner):
+            call(529, "tools/call", stop, refusal="ui-stop")
+        require(process_identity(pid) == ident and temporary.is_dir(), "Withheld Stop closed the UI session.")
+    result = call(520, "tools/call", stop, canonical=True)["structuredContent"]
+    require(result.get("ok") is True and result.get("workspace") == PROJECT_ALIAS and result.get("action") == "stop"
+            and result.get("status") == "stopped" and result.get("sessionId") == sid
+            and result.get("work_id", work) == work
+            and not any(key in result for key in ("ordinal", "closeFailed", "url", "profile", "browserEngine")),
+            "UI Stop did not confirm the exact attributed session.")
+    deadline = time.monotonic() + 5
+    while (Path(f"/proc/{pid}").exists() or temporary.exists()) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    require(not Path(f"/proc/{pid}").exists() and not temporary.exists(),
+            "UI Stop did not reap the owned browser and temporary profile.")
+    call(524, "tools/call", stop)
+    if WITHHELD_OBSERVER_ORIGIN is not None:
+        print("RELAI_INSTALLED_DEB_UI_STOP_OWNER_LOSS=same-app authenticated denied restored reaped", flush=True)
+
+
 def prove_selected_deb_read(node_pid, token, project, owner, state):
     pin, sha256 = owner
     identity = process_identity(node_pid)
@@ -2597,6 +2697,16 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
         label = params.get("name") if method == "tools/call" else method
         require(status == 200 and reply.get("id") == request_id,
                 f"The authenticated installed {label} request failed (HTTP {status}).")
+        if request_id in (523, 524):
+            expected = "UI_SESSION_TASK_MISMATCH" if request_id == 523 else "UI_SESSION_NOT_FOUND"
+            denied = reply.get("result", {})
+            body = denied.get("structuredContent", {})
+            require(label == "relai_ui" and params["arguments"]["action"] == "stop"
+                    and not canonical and refusal is None and "error" not in reply
+                    and denied.get("isError") is True and body.get("ok") is False and body.get("errorCode") == expected
+                    and not any(key in body for key in ("sessionId", "status", "url", "ordinal", "closeFailed")),
+                    "The installed UI owner did not refuse a foreign or absent session.")
+            return denied
         if refusal is not None:
             require_withheld_reply(reply, refusal)
             framed = json.dumps(reply)
@@ -3331,6 +3441,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
         print("RELAI_INSTALLED_DEB_SEARCH_SEMANTIC_OWNER_LOSS=same-app authenticated denied restored", flush=True)
     prove_selected_deb_begin(call, node_pid, owner, state)
     prove_selected_deb_computer_stop(call, tool, project, state, node_pid, owner)
+    prove_selected_deb_ui_stop(call, node_pid, owner, fresh, work)
     return observations, pending_start, pending_exec
 
 

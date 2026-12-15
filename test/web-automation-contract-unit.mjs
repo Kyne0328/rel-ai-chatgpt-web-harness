@@ -163,6 +163,15 @@ for (const action of ['start', 'navigate', 'snapshot', 'interact', 'screenshot',
     let session = await registry.startUiSession(workspace, { port: 3000 }, owner);
     const closeCount = state.closeCount;
     state.closeBarrier = Promise.withResolvers();
+    for (const [foreign, code] of [
+      [{ ...owner, principal: { clientId: 'other-test-client' } }, 'UI_SESSION_PRINCIPAL_MISMATCH'],
+      [{ ...owner, taskId: 'other_test_work' }, 'UI_SESSION_TASK_MISMATCH']
+    ]) {
+      await assert.rejects(() => registry.stopUiSession(workspace, { sessionId: session.sessionId }, foreign),
+        error => error?.code === code);
+    }
+    assert.equal(state.closeCount, closeCount, 'denied stops must not submit or reserve a close');
+    assert.equal(registry.withUiSession(workspace, { sessionId: session.sessionId }, owner, () => true), true);
     const stopping = registry.stopUiSession(workspace, { sessionId: session.sessionId }, owner);
     const duplicateStop = registry.stopUiSession(workspace, { sessionId: session.sessionId }, owner);
     assert.throws(() => registry.withUiSession(workspace, { sessionId: session.sessionId }, owner, () => true), error => error?.code === 'UI_SESSION_CLOSING');

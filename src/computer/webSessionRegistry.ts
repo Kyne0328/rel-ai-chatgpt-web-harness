@@ -1,5 +1,6 @@
 import * as crypto from 'node:crypto';
 import { throwIfAborted, withAbort } from '../abortablePromise.ts';
+import { uiStop } from './uiStopOwner.js';
 import { taskError } from '../toolActivity.js';
 import {
   assertAutomationAttribution,
@@ -63,6 +64,11 @@ type SessionCallback<T> = (record: UiSessionRecord) => Promise<T> | T;
 const sessions = new Map<string, UiSessionRecord>();
 const pendingStarts = new Set<{ taskId: string; cancelled: boolean; done: Promise<void> }>();
 const closingSessions = new Map<string, Promise<void>>();
+// Reserve synchronously across owner admission, so concurrent uses cannot
+// slip through before Go. Public stops and task/global cleanup share one
+// teardown attempt; a failed close remains retryable once the callers drain.
+type StopReservation = { callers: number; attempt: Promise<void> | undefined };
+const reservedStops = new Map<UiSessionRecord, StopReservation>();
 const taskCleanups = new Map<string, Promise<{ stopped: number }>>();
 let shutdownPromise: Promise<{ stopped: number }> | null = null;
 
@@ -178,33 +184,35 @@ function requireUiSession(
     throw taskError('UI_SESSION_NOT_FOUND', `Unknown or closed UI test session: ${sessionId}.`);
   }
   assertAutomationAttribution(record.attribution, workspace, args, context);
-  if (!allowClosing && closingSessions.has(sessionId)) throw taskError('UI_SESSION_CLOSING', 'Wait for UI browser cleanup to finish before using this session.');
+  if (!allowClosing && (closingSessions.has(sessionId) || reservedStops.has(record))) throw taskError('UI_SESSION_CLOSING', 'Wait for UI browser cleanup to finish before using this session.');
   return record;
 }
 
 async function stopUiSession(
   workspace: AutomationWorkspace,
   args: UiArgs = {},
-  context: UiContext = {}
+  context: UiContext = {},
+  config?: unknown
 ): Promise<Record<string, unknown>> {
   const record = requireUiSession(workspace, args, context, true);
+  const slot = reservedStops.get(record) ?? { callers: 0, attempt: closingSessions.get(record.sessionId) };
+  slot.callers++;
+  reservedStops.set(record, slot);
   try {
-    await closeUiRecord(record);
-    return {
-      ok: true,
-      workspace: workspace.alias,
-      action: 'stop',
+    return await uiStop(workspace, config, args, context, Object.freeze({
       sessionId: record.sessionId,
-      status: 'stopped'
-    };
-  } catch (error) {
-    return {
-      ok: false,
-      workspace: workspace.alias,
-      action: 'stop',
-      sessionId: record.sessionId,
-      error: errorMessage(error)
-    };
+      joining: () => Boolean(slot.attempt),
+      close() {
+        assertAutomationAttribution(record.attribution, workspace, args, context);
+        if (slot.attempt) return slot.attempt;
+        if (sessions.get(record.sessionId) !== record) {
+          throw taskError('UI_SESSION_NOT_FOUND', 'UI test session is no longer available.');
+        }
+        return closeUiRecord(record);
+      }
+    }));
+  } finally {
+    if (--slot.callers === 0) reservedStops.delete(record);
   }
 }
 
@@ -249,12 +257,14 @@ function pageResult(record: UiSessionRecord, action: string, result: BrowserActi
 }
 
 function closeUiRecord(record: UiSessionRecord): Promise<void> {
-  const existing = closingSessions.get(record.sessionId);
+  const slot = reservedStops.get(record);
+  const existing = closingSessions.get(record.sessionId) ?? slot?.attempt;
   if (existing) return existing;
   const closing = Promise.resolve().then(() => record.browser.close())
     .then(() => { sessions.delete(record.sessionId); })
     .finally(() => { closingSessions.delete(record.sessionId); });
   closingSessions.set(record.sessionId, closing);
+  if (slot) slot.attempt = closing;
   return closing;
 }
 

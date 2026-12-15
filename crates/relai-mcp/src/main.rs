@@ -205,6 +205,10 @@ fn run_installed_action(transport: &str) -> Result<(), Box<dyn std::error::Error
                         }
                     },
                     InstalledRequest::Call {
+                        tool: InstalledTool::Ui, arguments, ..
+                    } if arguments.get("action").and_then(serde_json::Value::as_str) == Some("stop") =>
+                        profile.prepare_installed_ui_stop(arguments, fingerprint, aliases),
+                    InstalledRequest::Call {
                         tool: InstalledTool::Browser, arguments, ..
                     } if arguments.get("action").and_then(serde_json::Value::as_str) == Some("status") =>
                         profile.prepare_installed_browser_status(arguments, fingerprint, aliases),

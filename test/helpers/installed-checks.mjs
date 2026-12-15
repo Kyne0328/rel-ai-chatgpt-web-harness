@@ -5,6 +5,8 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
 import { inspect } from 'node:util';
 import { waitForInstalledStage2Dispatch } from './http-test-server.mjs';
 
@@ -113,6 +115,138 @@ async function witnessed(peer,transport,invoke,params,receipt,alias = workspace)
   assert.deepEqual([row?.workspace,row?.tool,row?.operationId,row?.work_id],[alias,params.name,operationId,workId]);
   assert.deepEqual([row.status,row.resultAvailable,row.result?.ok],['completed',true,true]);
   return row.result;
+}
+
+// Inspect only *new direct children of this disposable service*, never
+// ambient browsers. Neither the PID, the temporary path nor browser argv
+// enters the public result or the release evidence.
+function directUiChildren(parent) {
+  const tasks = '/proc/' + parent + '/task/';
+  const children = new Set();
+  for (const tid of fs.readdirSync(tasks)) {
+    try {
+      for (const pid of fs.readFileSync(tasks + tid + '/children','ascii').trim().split(/\s+/)) {
+        if (pid) children.add(pid);
+      }
+    } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  }
+  return children;
+}
+
+function disposableChrome(parent,previous,tmp) {
+  const matches = [];
+  for (const pid of directUiChildren(parent)) {
+    if (previous.has(pid)) continue;
+    const proc = '/proc/' + pid;
+    try {
+      if (fs.realpathSync(proc + '/exe') !== '/opt/google/chrome/chrome') continue;
+      const args = fs.readFileSync(proc + '/cmdline','utf8').split('\0');
+      const profiles = args.filter(arg => arg.startsWith('--user-data-dir='));
+      assert(args.includes('--headless') && args.includes('--remote-debugging-pipe') && profiles.length === 1);
+      const profile = profiles[0].slice('--user-data-dir='.length);
+      assert(path.dirname(profile) === tmp && /^playwright_chromiumdev_profile-[A-Za-z0-9]+$/.test(path.basename(profile)));
+      assert(fs.lstatSync(profile).isDirectory() && fs.realpathSync(profile) === profile);
+      const identity = () => {
+        const stat = fs.readFileSync(proc + '/stat','utf8');
+        const columns = stat.slice(stat.lastIndexOf(') ') + 2).split(' ');
+        assert.equal(Number(columns[1]),parent);
+        return columns[19];
+      };
+      const startTime = identity();
+      matches.push({
+        present() { assert.equal(identity(),startTime); assert(fs.existsSync(profile)); },
+        async drained() {
+          const deadline = Date.now() + 5000;
+          while ((fs.existsSync(proc) || fs.existsSync(profile)) && Date.now() < deadline)
+            await new Promise(resolve => setTimeout(resolve,10));
+          assert(!fs.existsSync(proc) && !fs.existsSync(profile),'The owned browser or temporary profile did not drain');
+        }
+      });
+    } catch (error) { if (!['ENOENT','ESRCH'].includes(error.code)) throw error; }
+  }
+  assert.equal(matches.length,1,'Expected one new owned disposable Playwright Chromium');
+  return matches[0];
+}
+
+export async function installedUiStop({workspace:alias,work_id,transport,peer,invoke,parent,tmp}) {
+  const {stage2Frames,stage2Correlations:correlations} = peer;
+  const scope = {workspace:alias,...(work_id ? {work_id} : {})};
+  const request = args => invoke({name:'relai_ui',arguments:args});
+  const stop = sessionId => ({...scope,action:'stop',sessionId});
+  assert(fs.realpathSync('/usr/bin/google-chrome') === '/opt/google/chrome/google-chrome'
+    && fs.statSync('/opt/google/chrome/chrome').isFile(),
+  'The existing runner Google Chrome installation is required; do not install another browser');
+  let visits = 0;
+  const page = createServer((req,res) => {
+    if (req.socket.remoteAddress !== '127.0.0.1' || req.method !== 'GET' || req.url !== '/'
+      || req.headers.host !== '127.0.0.1:' + page.address().port) return res.writeHead(404).end();
+    visits++;
+    res.writeHead(200,{'Content-Type':'text/html','Content-Security-Policy':"default-src 'none'; base-uri 'none'",
+      'Cache-Control':'no-store',Connection:'close'}).end('<!doctype html><title>Owned UI fixture</title>');
+  });
+  page.listen(0,'127.0.0.1');
+  await once(page,'listening');
+  const port = page.address().port;
+  const baseline = () => [peer.launches.length,peer.otherLaunches?.length,stage2Frames.length];
+  const start = async () => {
+    const children = directUiChildren(parent);
+    const prior = visits, [launch,other,frame] = baseline();
+    const reply = await request({...scope,action:'start',host:'127.0.0.1',port,route:'/',headless:true});
+    assert.equal(reply?.isError,false,reply?.structuredContent?.errorCode);
+    const body = reply.structuredContent;
+    assert.deepEqual([body.ok,body.action,body.workspace,body.browserEngine,body.browserProduct,
+      body.statusCode,body.url,body.title,visits],[true,'start',alias,'chromium','Google Chrome',
+      200,'http://127.0.0.1:' + port + '/','Owned UI fixture',prior + 1]);
+    assert.match(body.sessionId,/^ui_[a-zA-Z0-9_-]{32}$/);
+    assert.equal(stage2Frames.length,frame);
+    if (peer.otherLaunches) assert.equal(peer.launches.length,launch);
+    const programs = peer.otherLaunches ? peer.otherLaunches.slice(other) : peer.launches.slice(launch);
+    // Discovery uses six synchronous which calls. Only async spawn is
+    // reported by some Node versions; always require the real Chrome launch.
+    assert(programs.filter(name => name === '/usr/bin/google-chrome').length === 1
+      && programs.filter(name => name === 'which').length <= 6
+      && programs.every(name => ['which','/usr/bin/google-chrome'].includes(name)),
+    'The UI fixture launched an unexpected program');
+    return {id:body.sessionId,chrome:disposableChrome(parent,children,tmp)};
+  };
+  const denied = async (args,code,chrome) => {
+    const before = baseline();
+    const response = await request(args);
+    const value = response?.structuredContent;
+    assert.deepEqual([response?.isError,value?.ok,value?.errorCode],[true,false,code]);
+    for (const key of ['sessionId','status','ordinal','closeFailed','browserEngine','url'])
+      assert(!Object.hasOwn(value,key));
+    assert.deepEqual(baseline(),before);
+    chrome?.present();
+  };
+  try {
+    const first = await start();
+    await denied({workspace:'process-other',action:'stop',sessionId:first.id},
+      'UI_SESSION_WORKSPACE_MISMATCH',first.chrome);
+    const [launch,other,frames] = baseline();
+    const response = await request(stop(first.id));
+    assert.equal(response?.isError,false,response?.structuredContent?.errorCode);
+    const body = response.structuredContent;
+    assert.deepEqual([body.ok,body.action,body.workspace,body.sessionId,body.status],[true,'stop',alias,first.id,'stopped']);
+    for (const key of ['ordinal','closeFailed','profile','browserEngine','url']) assert(!Object.hasOwn(body,key));
+    const dispatches = await waitForInstalledStage2Dispatch(stage2Frames,frames,{
+      transport,label:'public UI Stop',routedBinding:'relai_ui:stop',correlations
+    });
+    assert.deepEqual(peer.launches.slice(launch),['canonical']);
+    assert.equal(peer.otherLaunches?.length,other);
+    await first.chrome.drained();
+    await denied(stop(first.id),'UI_SESSION_NOT_FOUND');
+    // Inode withholding invalidates the owner for this service lifetime.
+    // Use a fresh live session and require ordinary shutdown to reap it.
+    const second = await start();
+    assert.notEqual(first.id,second.id);
+    return {dispatches,workAfterRestart:Boolean(work_id),wrongWorkspaceDenied:true,closedAndReaped:true,
+      verifiedAbsent:true,verifyLoss:() => denied(stop(second.id),'NATIVE_ACTION_UNAVAILABLE',second.chrome),
+      verifyShutdown:second.chrome.drained};
+  } finally {
+    page.closeAllConnections();
+    await new Promise(resolve => page.close(resolve));
+  }
 }
 
 // Read only the attributed, initially empty session inventory. No browser,

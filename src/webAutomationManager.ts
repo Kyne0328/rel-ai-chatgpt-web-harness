@@ -79,7 +79,7 @@ async function runUiAction(
         await record.browser.reload(timeoutFor(args.timeoutMs))
       )));
     case 'stop':
-      return stopUiSession(workspace, args, context);
+      return stopUiSession(workspace, args, context, _config);
     default:
       throw new Error(`Unsupported relai_ui action '${action || '(missing)'}.`);
   }

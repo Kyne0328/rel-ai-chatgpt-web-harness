@@ -806,8 +806,8 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         with self.assertRaises(SystemExit):
             verify(self.stage)
 
-    def seed_automation_status(self, resource):
-        relative = f"src/{resource}/statusOwner.js"
+    def seed_automation_status(self, resource, module="statusOwner.js"):
+        relative = f"src/{resource}/{module}"
         data = (ROOT / relative).read_bytes()
         file = self.stage / relative
         file.parent.mkdir(parents=True, exist_ok=True)
@@ -816,6 +816,18 @@ await assert.rejects(artifact.readArtifactResource(), refused);
             "sha256": hashlib.sha256(data).hexdigest(), "executable": False})
         self.write_runtime()
         return relative, file, data
+
+    def test_ui_stop_replaces_only_the_public_registration(self):
+        relative, file, data = self.seed_automation_status("computer", "uiStopOwner.js")
+        modules = PACKAGE["ui_stop_release_modules"]()
+        self.assertEqual(set(modules), {relative})
+        PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt, modules)
+        verify = PACKAGE["verify_released_ui_stop_payload"]
+        verify(self.stage)
+        self.assertEqual(file.read_bytes(), b"export { uiStop } from '../mcp/installedUiStop.js';\n")
+        file.write_bytes(data)
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
 
     def test_browser_status_replaces_only_the_public_registration(self):
         relative, file, data = self.seed_automation_status("browser")
@@ -1126,6 +1138,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.seed_edit()
         self.seed_automation_status("computer")
         self.seed_automation_status("browser")
+        self.seed_automation_status("computer", "uiStopOwner.js")
         self.seed_snapshot()
         self.seed_process_actions()
         self.seed_search()
@@ -1593,6 +1606,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.seed_edit()
         self.seed_automation_status("computer")
         self.seed_automation_status("browser")
+        self.seed_automation_status("computer", "uiStopOwner.js")
         self.seed_snapshot()
         self.seed_process_actions()
         self.seed_search()
@@ -1625,6 +1639,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         PACKAGE["verify_released_draft_pr_payload"](self.stage)
         PACKAGE["verify_released_commit_payload"](self.stage)
         PACKAGE["verify_released_restore_payload"](self.stage)
+        PACKAGE["verify_released_ui_stop_payload"](self.stage)
         PACKAGE["verify_released_browser_status_payload"](self.stage)
         PACKAGE["verify_released_computer_status_payload"](self.stage)
         PACKAGE["verify_released_inspect_readiness_payload"](self.stage)
@@ -1696,6 +1711,7 @@ class DebReadDispatch(unittest.TestCase):
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_changes:tidy_run"], [470, 471])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_changes:tidy_plan"], [160, 161])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_browser:status"], [340, 341])
+        self.assertEqual([key for key, name in self.actions.items() if name == "relai_ui:stop"], [520])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_computer:status"], [200, 201])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_computer:stop"], [510])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_inspect:diagnostics"], [180])
@@ -1881,6 +1897,8 @@ class DebReadDispatch(unittest.TestCase):
                     label = "VALIDATE_HTTP"
                 if actions.get(number) == "relai_browser:status":
                     label = "BROWSER_STATUS"
+                if actions.get(number) == "relai_ui:stop":
+                    label = "UI_STOP"
                 if actions.get(number) == "relai_computer:status":
                     label = "COMPUTER_STATUS"
                 if actions.get(number) == "relai_computer:stop":
@@ -2424,6 +2442,16 @@ class DebReadDispatch(unittest.TestCase):
         SMOKE["prove_selected_deb_completion"](call, None, None)
         self.assertEqual(calls, [350, 351, 352, 356, 357, 353, 354, 355])
 
+    def test_ui_stop_must_follow_begin_and_require_clean_owner_loss(self):
+        source = inspect.getsource(SMOKE["prove_selected_deb_read"])
+        self.assertLess(source.index("prove_selected_deb_begin(call,"), source.index("prove_selected_deb_ui_stop(call,"))
+        withheld = SMOKE["require_withheld_reply"]
+        failure = {"ok": False, "errorCode": "NATIVE_ACTION_UNAVAILABLE", "error": SMOKE["NATIVE_UNAVAILABLE"]}
+        withheld({"result": {"isError": True, "structuredContent": failure}}, "ui-stop")
+        for field in ("sessionId", "status", "ordinal", "browserEngine", "url", "closeFailed"):
+            with self.assertRaises(RuntimeError):
+                withheld({"result": {"isError": True, "structuredContent": {**failure, field: "unexpected"}}}, "ui-stop")
+
     def test_installed_context_cannot_reuse_a_snapshot_or_return_work_when_withheld(self):
         # Synthetic receipt rows are already sorted. Check the live fixture's
         # call sites too: a merge can move Context ahead of an older issuer.
@@ -2431,6 +2459,7 @@ class DebReadDispatch(unittest.TestCase):
         sites = {
             "relai_work:goal_pause": source.index("prove_selected_deb_goal_pause(call,"),
             "relai_browser:status": source.index("for number, scope in ((340,"),
+            "relai_ui:stop": source.index("prove_selected_deb_ui_stop(call,"),
             "relai_computer:status": source.index("for number, scope in ((200,"),
             "relai_computer:stop": source.index("prove_selected_deb_computer_stop(call,"),
             "relai_work:context": source.index("context = call(210,"),

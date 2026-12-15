@@ -18,7 +18,7 @@ const { hasInstalledGoalUpdate, invokeInstalledGoalUpdate, hasInstalledGoalResum
   invokeInstalledRustAction, invokeInstalledWorkHistory, invokeInstalledWorkResult, invokeInstalledWorkStatus, invokeInstalledWorkBegin, invokeInstalledWorkPlan, invokeInstalledWorkContext, invokeInstalledWorkStop, invokeInstalledWorkFinish, invokeInstalledWorkCancel } = await import('../src/mcp/installedRustActions.ts');
 const { create: createTar } = await import('tar');
 const { compilePackagedRuntimeTypeScript } = await import('../scripts/packaged-runtime-ts.mjs');
-const { stagePackagedInspectImpactOwnership, stagePackagedDraftPrOwnership, stagePackagedCommitOwnership, stagePackagedRestoreOwnership, stagePackagedEditOwnership, stagePackagedBrowserStatusOwnership, stagePackagedComputerStatusOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectReferencesOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectImplementationOwnership, stagePackagedInspectArchitectureOwnership, stagePackagedComposeOwnership, stagePackagedInspectAuditOwnership, stagePackagedSemanticSearchOwnership, stagePackagedInspectRelatedOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectTraceOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessStartOwnership, stagePackagedProcessStopOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
+const { stagePackagedInspectImpactOwnership, stagePackagedDraftPrOwnership, stagePackagedCommitOwnership, stagePackagedRestoreOwnership, stagePackagedEditOwnership, stagePackagedUiStopOwnership, stagePackagedBrowserStatusOwnership, stagePackagedComputerStatusOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectReferencesOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectImplementationOwnership, stagePackagedInspectArchitectureOwnership, stagePackagedComposeOwnership, stagePackagedInspectAuditOwnership, stagePackagedSemanticSearchOwnership, stagePackagedInspectRelatedOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectTraceOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessStartOwnership, stagePackagedProcessStopOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
   stagePackagedGoalUpdateOwnership, stagePackagedGoalResumeOwnership, stagePackagedGoalStopOwnership, stagePackagedGoalPauseOwnership, stagePackagedGoalStatusOwnership, stagePackagedHistoryOwnership, stagePackagedResultOwnership, stagePackagedWorkStatusOwnership, stagePackagedWorkBeginOwnership, stagePackagedWorkPlanOwnership, stagePackagedWorkContextOwnership, stagePackagedWorkStopOwnership, stagePackagedWorkFinishOwnership, stagePackagedWorkCancelOwnership, stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -2559,13 +2559,35 @@ try {
     "await assert.rejects(reg.browserStatus({alias:'app'}, {}, {action:'status'}, {},{}), "+
     "{code:'NATIVE_BROWSER_STATUS_UNAVAILABLE',retryable:false});");
 
+  const uiStopFile = 'src/computer/uiStopOwner.js';
+  const oldUiStop = fs.readFileSync(path.join(stage,uiStopFile));
+  assert.throws(() => stagePackagedUiStopOwnership({stagingRoot:stage,
+    nativeAction:{...receipts.nativeAction,sha256:'0'.repeat(64)}}),/canonical/);
+  assert.deepEqual(fs.readFileSync(path.join(stage,uiStopFile)),oldUiStop);
+  const installedUiStopOwnership = stagePackagedUiStopOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
+  const withUiStop = {...withBrowser,installedUiStopOwnership};
+  const registeredUiStop = fs.readFileSync(path.join(stage,uiStopFile));
+  assert.equal(registeredUiStop.toString(),"export { uiStop } from '../mcp/installedUiStop.js';\n");
+  archivedFiles.push(uiStopFile);
+  verifyPackedReadSidecar(archive('ui-stop'),withUiStop);
+  fs.writeFileSync(path.join(stage,uiStopFile),oldUiStop);
+  assert.throws(() => verifyPackedReadSidecar(archive('ui-stop-restored'),withUiStop),/UI Stop|oversized/);
+  fs.writeFileSync(path.join(stage,uiStopFile),registeredUiStop);
+  probe("import assert from 'node:assert/strict';"+
+    "const reg = await import('./src/computer/uiStopOwner.js');"+
+    "const owner = await import('./src/mcp/installedUiStop.js');"+
+    "assert.equal(reg.uiStop,owner.uiStop);"+
+    "assert.deepEqual(Object.keys(reg),['uiStop']);"+
+    "await assert.rejects(reg.uiStop({alias:'app'}, {}, {action:'stop'}, {},{}), "+
+    "{code:'NATIVE_UI_STOP_UNAVAILABLE',retryable:false});");
+
   const symbolFile = 'src/repository/intelligence/publicSymbol.js';
   const oldSymbol = fs.readFileSync(path.join(stage,symbolFile));
   assert.throws(() => stagePackagedInspectSymbolOwnership({stagingRoot:stage,
     nativeAction:{...receipts.nativeAction,sha256:'0'.repeat(64)}}),/canonical/);
   assert.deepEqual(fs.readFileSync(path.join(stage,symbolFile)),oldSymbol);
   const installedInspectSymbolOwnership = stagePackagedInspectSymbolOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
-  const withSymbol = {...withBrowser,installedInspectSymbolOwnership};
+  const withSymbol = {...withUiStop,installedInspectSymbolOwnership};
   const registeredSymbol = fs.readFileSync(path.join(stage,symbolFile));
   assert.equal(registeredSymbol.toString(),"export { inspectSymbol } from '../../mcp/installedInspectSymbol.js';\n");
   archivedFiles.push(symbolFile);

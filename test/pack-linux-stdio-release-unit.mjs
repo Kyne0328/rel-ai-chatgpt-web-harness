@@ -64,6 +64,8 @@ try {
 // The synthetic package below is not Read-selected. Check the outer receipt,
 // not just the selected-owner precondition or the inner archive manifest.
 const receiptSource = packLinuxStdioRelease.toString().split('const receipt = {')[1]?.split('return receipt;')[0];
+assert.match(receiptSource, /installedUiStopOwnership:\s*packed\.installedUiStopOwnership\b/,
+  'UI Stop must remain in the outer archive receipt');
 assert.match(receiptSource, /installedComposeOwnership:\s*packed\.installedComposeOwnership\b/,
   'the Linux archive receipt must forward the selected Compose owner');
 assert.match(receiptSource, /installedInspectAuditOwnership:\s*packed\.installedInspectAuditOwnership\b/,

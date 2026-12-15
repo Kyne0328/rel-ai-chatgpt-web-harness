@@ -309,6 +309,11 @@ function isWorkPlan(request: InstalledRequest): boolean {
     && request.arguments.action === 'plan' && searchOwners.includes(INSTALLED_WORK_PLAN_OWNER);
 }
 
+function isUiStop(request: InstalledRequest): boolean {
+  return request.method === 'tools/call' && request.tool === 'relai_ui'
+    && request.arguments.action === 'stop';
+}
+
 function isBrowserStatus(request: InstalledRequest): boolean {
   return request.method === 'tools/call' && request.tool === 'relai_browser'
     && request.arguments.action === 'status';
@@ -447,6 +452,14 @@ function preEffectRefusal(value: Record<string, unknown>): boolean {
 function readyScope(request: InstalledRequest, value: unknown): ReadyScope {
   if (request.method !== 'tools/call' || !object(value) || Object.keys(value).length !== 4
     || typeof value.workspaceAlias !== 'string') throw refusal();
+  if (request.tool === 'relai_ui') {
+    const args = request.arguments;
+    if (!isUiStop(request) || !value.workspaceAlias || value.workspaceAlias !== args.workspace
+      || value.workId !== args.work_id || value.clearRevision !== args.clearRevision || value.workPhase !== 'host') {
+      throw refusal('NATIVE_UI_STOP_UNAVAILABLE');
+    }
+    return value as unknown as ReadyScope;
+  }
   if (request.tool === 'relai_compose') {
     const args = request.arguments;
     if (value.workspaceAlias !== args.workspace || value.workId !== args.work_id
@@ -498,7 +511,7 @@ function readyScope(request: InstalledRequest, value: unknown): ReadyScope {
 }
 
 type NativeReadDispatch = Readonly<{
-  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_search:semantic' | 'relai_process:list' | 'relai_process:read' | 'relai_process:write' | 'relai_process:start' | 'relai_process:stop' | 'relai_publish:commit' | 'relai_publish:draft_pr' | 'relai_changes:diff' | 'relai_changes:restore' | 'relai_edit:default' | 'relai_changes:tidy_plan' | 'relai_changes:tidy_run' | 'relai_changes:checkpoint' | 'relai_changes:replay' | 'relai_work:history' | 'relai_work:goal_status' | 'relai_work:goal_pause' | 'relai_work:goal_stop' | 'relai_work:goal_resume' | 'relai_work:goal_update' | 'relai_compose:default' | 'relai_computer:status' | 'relai_computer:stop' | 'relai_browser:status' | 'relai_inspect:diagnostics' | 'relai_inspect:symbol' | 'relai_inspect:trace' | 'relai_inspect:related' | 'relai_inspect:architecture' | 'relai_inspect:audit' | 'relai_inspect:hover' | 'relai_inspect:references' | 'relai_inspect:definition' | 'relai_inspect:impact' | 'relai_inspect:implementation' | 'relai_validate:http' | 'relai_validate:checks' | 'relai_validate:diagnostics' | 'relai_work:result' | 'relai_work:status' | 'relai_work:begin' | 'relai_work:plan' | 'relai_work:finish' | 'relai_work:complete' | 'relai_work:stop' | 'relai_work:cancel' | 'relai_work:context';
+  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_search:semantic' | 'relai_process:list' | 'relai_process:read' | 'relai_process:write' | 'relai_process:start' | 'relai_process:stop' | 'relai_publish:commit' | 'relai_publish:draft_pr' | 'relai_changes:diff' | 'relai_changes:restore' | 'relai_edit:default' | 'relai_changes:tidy_plan' | 'relai_changes:tidy_run' | 'relai_changes:checkpoint' | 'relai_changes:replay' | 'relai_work:history' | 'relai_work:goal_status' | 'relai_work:goal_pause' | 'relai_work:goal_stop' | 'relai_work:goal_resume' | 'relai_work:goal_update' | 'relai_compose:default' | 'relai_computer:status' | 'relai_computer:stop' | 'relai_ui:stop' | 'relai_browser:status' | 'relai_inspect:diagnostics' | 'relai_inspect:symbol' | 'relai_inspect:trace' | 'relai_inspect:related' | 'relai_inspect:architecture' | 'relai_inspect:audit' | 'relai_inspect:hover' | 'relai_inspect:references' | 'relai_inspect:definition' | 'relai_inspect:impact' | 'relai_inspect:implementation' | 'relai_validate:http' | 'relai_validate:checks' | 'relai_validate:diagnostics' | 'relai_work:result' | 'relai_work:status' | 'relai_work:begin' | 'relai_work:plan' | 'relai_work:finish' | 'relai_work:complete' | 'relai_work:stop' | 'relai_work:cancel' | 'relai_work:context';
 }>;
 
 function readDispatchReceipt(value: unknown, request: InstalledRequest, role: InstalledTransport): NativeReadDispatch {
@@ -514,7 +527,8 @@ function readDispatchReceipt(value: unknown, request: InstalledRequest, role: In
     && request.arguments.action === 'checks';
   const httpProbe = request.method === 'tools/call' && request.tool === 'relai_validate'
     && request.arguments.action === 'http';
-  const routedBinding = isBrowserStatus(request) ? 'relai_browser:status'
+  const routedBinding = isUiStop(request) ? 'relai_ui:stop'
+    : isBrowserStatus(request) ? 'relai_browser:status'
     : isCompose(request) ? 'relai_compose:default'
     : isComputerStatus(request) ? 'relai_computer:status'
     : isComputerStop(request) ? 'relai_computer:stop'
@@ -556,7 +570,7 @@ function readDispatchReceipt(value: unknown, request: InstalledRequest, role: In
     : isCheckpoint(request) ? 'relai_changes:checkpoint'
     : request.method === 'tools/call' && request.tool === 'relai_changes' ? 'relai_changes:replay'
     : request.method === 'tools/call' && request.tool === 'relai_snapshot' ? 'relai_snapshot:default' : 'relai_read:default';
-  if (!transport || (request.method === 'tools/call' && !processList && !processRead && !processWrite && !processStart && !processStop && !diagnostics && !checks && !httpProbe && !isCompose(request) && !isComputerStatus(request) && !isComputerStop(request) && !isBrowserStatus(request) && !isIndexedObservation(request) && !isHistory(request) && !isGoalStatus(request) && !isGoalPause(request) && !isGoalStop(request) && !isGoalResume(request) && !isGoalUpdate(request) && !isResult(request) && !isWorkStatus(request) && !isWorkBegin(request) && !isWorkPlan(request) && !isWorkFinish(request) && !isWorkStop(request) && !isWorkCancel(request) && !isWorkContext(request) && !isWorkLeasedAction(request))
+  if (!transport || (request.method === 'tools/call' && !processList && !processRead && !processWrite && !processStart && !processStop && !diagnostics && !checks && !httpProbe && !isCompose(request) && !isUiStop(request) && !isComputerStatus(request) && !isComputerStop(request) && !isBrowserStatus(request) && !isIndexedObservation(request) && !isHistory(request) && !isGoalStatus(request) && !isGoalPause(request) && !isGoalStop(request) && !isGoalResume(request) && !isGoalUpdate(request) && !isResult(request) && !isWorkStatus(request) && !isWorkBegin(request) && !isWorkPlan(request) && !isWorkFinish(request) && !isWorkStop(request) && !isWorkCancel(request) && !isWorkContext(request) && !isWorkLeasedAction(request))
     || !object(value) || Object.keys(value).length !== 3 || value.method !== request.method
     || value.transport !== transport || value.routedBinding !== routedBinding) throw refusal();
   return { method:request.method, transport, routedBinding };
@@ -1141,6 +1155,20 @@ export function invokeInstalledComputerStatus(
     undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,host);
 }
 
+// Keep the original authenticated UI queue entry, Work writer and session state.
+export function invokeInstalledUiStop(
+  config: Record<string, unknown>, args: Record<string, unknown>,
+  context: Context & {taskId?: string; authorizedWorkspaces?: string[]}, host: ObservationTurn
+) {
+  if (INSTALLED_READ_OWNER === 'unselected' || args.action !== 'stop'
+    || typeof args.workspace !== 'string' || !context.authorizedWorkspaces?.includes(args.workspace)
+    || (String(context.taskId || '').trim() || null) !== args.work_id) throw refusal('AUTHORIZATION_DENIED');
+  assertAuthorizedToolCall({principal:context.principal,operationName:OP.UI,workspace:args.workspace});
+  return invokeInstalledAction(config,{method:'tools/call',tool:'relai_ui',arguments:args},
+    context,process.env.REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH === '1',
+    undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,host);
+}
+
 // Keep the original authenticated Browser queue entry, Work writer and session state.
 export function invokeInstalledBrowserStatus(
   config: Record<string, unknown>, args: Record<string, unknown>,
@@ -1566,12 +1594,13 @@ async function invokeInstalledAction(
     || Boolean(httpProbe) !== (validation && request.arguments.action === 'http')
     || (validation && !checks && !diagnostics && !httpProbe)) throw refusal();
   if (Boolean(compose) !== isCompose(request)) throw refusal();
+  const uiStop = isUiStop(request);
   const browserStatus = isBrowserStatus(request);
   const computerStop = isComputerStop(request);
-  const statusFailure = browserStatus ? 'NATIVE_BROWSER_STATUS_UNAVAILABLE'
+  const statusFailure = uiStop ? 'NATIVE_UI_STOP_UNAVAILABLE' : browserStatus ? 'NATIVE_BROWSER_STATUS_UNAVAILABLE'
     : computerStop ? 'NATIVE_COMPUTER_STOP_UNAVAILABLE' : 'NATIVE_COMPUTER_STATUS_UNAVAILABLE';
-  if (Boolean(automationStatus) !== (isComputerStatus(request) || computerStop || browserStatus)
-    || (request.method === 'tools/call' && (request.tool === 'relai_computer' || request.tool === 'relai_browser')
+  if (Boolean(automationStatus) !== (isComputerStatus(request) || computerStop || browserStatus || uiStop)
+    || (request.method === 'tools/call' && (request.tool === 'relai_computer' || request.tool === 'relai_browser' || request.tool === 'relai_ui')
       && !automationStatus)) throw refusal();
   if (Boolean(readiness) !== isIndexedObservation(request)
     || (request.method === 'tools/call' && request.tool === 'relai_inspect' && !readiness)) throw refusal();
@@ -2029,9 +2058,9 @@ async function invokeInstalledAction(
           }).catch(() => fail(refusal('NATIVE_COMPOSE_UNAVAILABLE')));
           return;
         }
-        if (Object.hasOwn(value,'browserStatusRequest') || Object.hasOwn(value,'computerStatusRequest')
+        if (Object.hasOwn(value,'uiStopRequest') || Object.hasOwn(value,'browserStatusRequest') || Object.hasOwn(value,'computerStatusRequest')
           || Object.hasOwn(value,'computerStopRequest')) {
-          const observationRequest = browserStatus ? value.browserStatusRequest
+          const observationRequest = uiStop ? value.uiStopRequest : browserStatus ? value.browserStatusRequest
             : computerStop ? value.computerStopRequest : value.computerStatusRequest;
           if (!automationStatus || !running || witnessed.receipt || sizeOfFrame > 1024
             || Object.keys(value).length !== 3 || !object(observationRequest)) throw refusal();
@@ -2039,8 +2068,8 @@ async function invokeInstalledAction(
           void automationStatus.exchange(observationRequest,signal,requestId).then(observation => {
             checkOpen();
             const message = JSON.stringify({version:INSTALLED_ACTION_VERSION,requestId,
-              [browserStatus ? 'browserStatus' : computerStop ? 'computerStop' : 'computerStatus']:observation}) + '\n';
-            if (Buffer.byteLength(message) > (browserStatus ? 4096 : computerStop ? 1024 : 1024 * 1024)) throw refusal(statusFailure);
+              [uiStop ? 'uiStop' : browserStatus ? 'browserStatus' : computerStop ? 'computerStop' : 'computerStatus']:observation}) + '\n';
+            if (Buffer.byteLength(message) > (browserStatus || uiStop ? 4096 : computerStop ? 1024 : 1024 * 1024)) throw refusal(statusFailure);
             writingHints = false;
             child.stdin.write(message);
           }).catch(() => fail(refusal(statusFailure)));
@@ -2465,7 +2494,7 @@ async function invokeInstalledAction(
             fail(Object.assign(new Error(String(final.value.error)), {code:final.value.errorCode,retryable:false}));
             return;
           }
-          if (computerStop && traceDispatch && Boolean(witnessed.receipt) !== (final.value.ok === true)) {
+          if ((uiStop || computerStop) && traceDispatch && Boolean(witnessed.receipt) !== (final.value.ok === true)) {
             fail(refusal(statusFailure)); return;
           }
           if (rosterSource) {

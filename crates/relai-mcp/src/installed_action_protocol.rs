@@ -50,6 +50,8 @@ pub enum InstalledTool {
     Changes,
     #[serde(rename = "relai_exec")]
     Exec,
+    #[serde(rename = "relai_ui")]
+    Ui,
     #[serde(rename = "relai_browser")]
     Browser,
     #[serde(rename = "relai_compose")]
@@ -165,6 +167,10 @@ pub trait EffectChannel {
     #[cfg(target_os = "linux")]
     fn process_roster(&mut self) -> Result<crate::process_list::Roster, &'static str> {
         Err("PROCESS_LIST_UNAVAILABLE")
+    }
+    #[cfg(target_os = "linux")]
+    fn ui_stop(&mut self, _alias: &str) -> ActionResult {
+        Err("NATIVE_UI_STOP_UNAVAILABLE")
     }
     #[cfg(target_os = "linux")]
     fn browser_status(&mut self, _alias: &str, _detail: bool) -> ActionResult {
@@ -302,6 +308,8 @@ struct HostChannel<'a, R, W> {
     process_observation: Option<ProcessObservation>,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     diagnostics: bool,
+    #[cfg(target_os = "linux")]
+    ui_stop: bool,
     #[cfg(target_os = "linux")]
     browser_status: bool,
     #[cfg(target_os = "linux")]
@@ -627,6 +635,13 @@ impl<R: BufRead, W: Write> EffectChannel for HostChannel<'_, R, W> {
         crate::process_list::deliver(self.input, self.output, self.request_id, plan)
     }
 
+    #[cfg(target_os = "linux")]
+    fn ui_stop(&mut self, alias: &str) -> ActionResult {
+        if !self.started || !std::mem::take(&mut self.ui_stop) {
+            return Err("NATIVE_UI_STOP_UNAVAILABLE");
+        }
+        ui_stop::run(self.input, self.output, self.request_id, alias)
+    }
     #[cfg(target_os = "linux")]
     fn browser_status(&mut self, alias: &str, detail: bool) -> ActionResult {
         if !self.started || !std::mem::take(&mut self.browser_status) {
@@ -1209,6 +1224,10 @@ fn observed_read(
         } if arguments.get("action").and_then(Value::as_str) == Some("diagnostics") =>
             ("tools/call", "relai_validate:diagnostics"),
         InstalledRequest::Call {
+            tool: InstalledTool::Ui, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("stop") =>
+            ("tools/call", "relai_ui:stop"),
+        InstalledRequest::Call {
             tool: InstalledTool::Browser, arguments, ..
         } if arguments.get("action").and_then(Value::as_str) == Some("status") =>
             ("tools/call", "relai_browser:status"),
@@ -1394,6 +1413,8 @@ mod diagnostics;
 #[cfg(target_os = "linux")]
 mod browser_status;
 #[cfg(target_os = "linux")]
+mod ui_stop;
+#[cfg(target_os = "linux")]
 mod compose;
 #[cfg(target_os = "linux")]
 mod computer_status;
@@ -1522,6 +1543,10 @@ fn serve_frame(
     let search = matches!(&frame.request,
         InstalledRequest::Call { tool: InstalledTool::Search, arguments, .. }
             if is_text_action(arguments));
+    #[cfg(target_os = "linux")]
+    let ui_stop = matches!(&frame.request, InstalledRequest::Call {
+        tool: InstalledTool::Ui, arguments, ..
+    } if arguments.get("action").and_then(Value::as_str) == Some("stop"));
     #[cfg(target_os = "linux")]
     let browser_status = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Browser, arguments, ..
@@ -1673,6 +1698,8 @@ fn serve_frame(
         input,
         process_observation,
         diagnostics,
+        #[cfg(target_os = "linux")]
+        ui_stop,
         #[cfg(target_os = "linux")]
         browser_status,
         #[cfg(target_os = "linux")]

@@ -12,7 +12,7 @@ import { pathToFileURL } from 'node:url';
 import { checkInstalledStdioReplay, verifyPublicReviewReplay } from './helpers/installed-review-replay.mjs';
 import { checkInstalledSnapshot, checkHttpSnapshot } from './helpers/installed-snapshot.mjs';
 import { installedConfiguredHttp } from './helpers/installed-http-health-probe.mjs';
-import { checkHttpChecks, installedBrowserStatus, installedComputerStatus, installedComputerStop, installedInspectActions, observeInstalledTypeScript } from './helpers/installed-checks.mjs';
+import { checkHttpChecks, installedUiStop, installedBrowserStatus, installedComputerStatus, installedComputerStop, installedInspectActions, observeInstalledTypeScript } from './helpers/installed-checks.mjs';
 import { checkHttpDiagnostics } from './helpers/installed-diagnostics.mjs';
 import { checkInstalledProcessWrite } from './helpers/installed-process-write.mjs';
 import { checkHttpProcessList, checkInstalledProcessRead, seedInstalledProcessList } from './helpers/installed-process-list.mjs';
@@ -107,9 +107,9 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
       const provider = typeScript(line);
       const launch = /^\s*file: '([^']+)',?$/u.exec(line);
       if (launch) launches.push(observe(line,pid) ??
-        (launch[1] === '/usr/bin/cat' ? launch[1] : ['git','/usr/bin/git','/bin/git'].includes(launch[1]) ? 'git-observation' : provider ? 'typescript-observation' : 'unverified'));
+        (['/usr/bin/cat','/usr/bin/google-chrome','which'].includes(launch[1]) ? launch[1] : ['git','/usr/bin/git','/bin/git'].includes(launch[1]) ? 'git-observation' : provider ? 'typescript-observation' : 'unverified'));
     } : undefined,
-    env:{HOME:home, TMPDIR:home, PATH:env.PATH, DISPLAY:'', WAYLAND_DISPLAY:'',
+    env:{HOME:home, TMPDIR:home, PATH:env.PATH, DISPLAY:'', WAYLAND_DISPLAY:'', REL_AI_UI_CHROMIUM_PATH:'',
       REL_AI_MCP_ISOLATED:'0', REL_AI_MCP_DISABLE_UPDATE_CHECK:'1',
       REL_AI_CHATGPT_WEB_BEARER:'', REL_AI_CHATGPT_WEB_COOKIE:'',
       REL_AI_REDUCED_BACKGROUND_WORK:'1',
@@ -255,7 +255,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
           return reply.body.result;
         }}) : {};
     let processWriteProof;
-    let verifyInspectLoss, inspectReadiness, inspectSymbol, inspectTrace, inspectHover, inspectReferences, inspectDefinition, inspectImplementation, inspectImpact, inspectRelated, inspectArchitecture, inspectAudit, semanticSearch, verifyComputerLoss, verifyComputerStopLoss, computerStatus, computerStop, verifyBrowserLoss, browserStatus;
+    let verifyInspectLoss, inspectReadiness, inspectSymbol, inspectTrace, inspectHover, inspectReferences, inspectDefinition, inspectImplementation, inspectImpact, inspectRelated, inspectArchitecture, inspectAudit, semanticSearch, verifyComputerLoss, verifyComputerStopLoss, computerStatus, computerStop, verifyBrowserLoss, browserStatus, verifyUiLoss, verifyUiShutdown, uiStop;
     const snapshot = await checkHttpSnapshot({session,call,workspace,work_id,canonical,peer,
       checkHistoryUnavailable:async () => {
         await goalProof.checkWithheld();
@@ -282,6 +282,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
         if (verifyHttpLoss) await verifyHttpLoss();
         if (verifyInspectLoss) await verifyInspectLoss();
         if (verifyBrowserLoss) await verifyBrowserLoss();
+        if (verifyUiLoss) await verifyUiLoss();
         if (verifyComputerLoss) await verifyComputerLoss();
         if (verifyComputerStopLoss) await verifyComputerStopLoss();
       },beforeWithdrawal:async () => {
@@ -297,6 +298,10 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
           ({verifyLoss:verifyComputerStopLoss,...computerStop} = await installedComputerStop(computerOptions));
           ({verifyLoss:verifyBrowserLoss,...browserStatus} = await installedBrowserStatus({
             workspace,work_id,transport:'streamable-http',peer,invoke:({name,arguments:args}) => request(name,args)
+          }));
+          ({verifyLoss:verifyUiLoss,verifyShutdown:verifyUiShutdown,...uiStop} = await installedUiStop({
+            workspace,work_id,transport:'streamable-http',peer,parent:server.child.pid,tmp:home,
+            invoke:({name,arguments:args}) => request(name,args)
           }));
           ({verifyLoss:verifyInspectLoss,inspectReadiness,inspectSymbol,inspectTrace,inspectHover,inspectReferences,inspectDefinition,inspectImplementation,inspectImpact,inspectRelated,inspectArchitecture,inspectAudit,semanticSearch} = await installedInspectActions({
             project:projectDir,workspace,work_id,transport:'streamable-http',peer,
@@ -338,6 +343,8 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
     if (stage2Artifact) {
       for (const proof of [computerStatus,computerStop]) Object.assign(proof,{canonicalUnavailable:true,serviceSha256:stage2Artifact.serviceSha256,
         releaseArtifactSha256:stage2Artifact.archiveSha256});
+      Object.assign(uiStop,{canonicalUnavailable:true,serviceSha256:stage2Artifact.serviceSha256,
+        releaseArtifactSha256:stage2Artifact.archiveSha256});
       Object.assign(browserStatus,{canonicalUnavailable:true,serviceSha256:stage2Artifact.serviceSha256,
         releaseArtifactSha256:stage2Artifact.archiveSha256});
       Object.assign(inspectDefinition,{serviceSha256:stage2Artifact.serviceSha256,
@@ -377,6 +384,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
     // The withheld inode changed ctime and is intentionally untrusted in
     // this process. Restart normally before proving the unchanged plan.
     await stopNormally(server);
+    await verifyUiShutdown?.();
     processWriteProof?.verifyShutdown();
     server = await start();
     session = await createHttpMcpSession(server.base, {token});
@@ -389,7 +397,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
       workHistory:{dispatches:historyDispatches,canonicalWithheld:true,persistedAfterRestart:true},
       workStatus:{dispatches:statusDispatches,canonicalWithheld:true,persistedAfterRestart:true},
       ...(processWriteProof ? {processStart:processWriteProof.startReceipt,processWrite:processWriteProof.receipt,processStop:processWriteProof.stopReceipt} : {}),
-      canonicalSha256:canonicalSha, snapshot, processList, processRead, reviewReplay, ...(stage2Artifact ? {diagnostics,checks,httpHealthProbe,inspectReadiness,inspectSymbol,inspectTrace,inspectHover,inspectReferences,inspectDefinition,inspectImplementation,inspectImpact,inspectRelated,inspectArchitecture,inspectAudit,semanticSearch,computerStatus,computerStop,browserStatus} : {}), journalRetained:true, sameOwnerAfterRestart:true,
+      canonicalSha256:canonicalSha, snapshot, processList, processRead, reviewReplay, ...(stage2Artifact ? {diagnostics,checks,httpHealthProbe,inspectReadiness,inspectSymbol,inspectTrace,inspectHover,inspectReferences,inspectDefinition,inspectImplementation,inspectImpact,inspectRelated,inspectArchitecture,inspectAudit,semanticSearch,computerStatus,computerStop,browserStatus,uiStop} : {}), journalRetained:true, sameOwnerAfterRestart:true,
       publicFirstBindAndInlineProgress:true, persistedPlanAfterRestart:true,
       productionRustReadVerified:Boolean(stage2Artifact)};
   } finally {
@@ -648,6 +656,18 @@ try {
       "export { relaiHttpProbe } from '../mcp/installedHttpProbe.js';\n");
     assert.equal(fs.readFileSync(path.join(packageRoot,'src/repository/intelligence/publicReadiness.js'),'utf8'),
       "export { inspectReadiness } from '../../mcp/installedInspectReadiness.js';\n");
+    assert.equal(fs.readFileSync(path.join(packageRoot,'src/computer/uiStopOwner.js'),'utf8'),
+      "export { uiStop } from '../mcp/installedUiStop.js';\n");
+    for (const proof of [receipt.uiStop,receipt.canonicalProfilePrerequisite.uiStop]) {
+      assert.equal(proof.dispatches.length,1);
+      assert.equal(proof.workAfterRestart,proof !== receipt.uiStop);
+      assert.equal(proof.wrongWorkspaceDenied,true);
+      assert.equal(proof.closedAndReaped,true);
+      assert.equal(proof.verifiedAbsent,true);
+      assert.equal(proof.canonicalUnavailable,true);
+      assert.equal(proof.serviceSha256,canonicalSha);
+      assert.equal(proof.releaseArtifactSha256,archiveSha);
+    }
     assert.equal(fs.readFileSync(path.join(packageRoot,'src/browser/statusOwner.js'),'utf8'),
       "export { browserStatus } from '../mcp/installedBrowserStatus.js';\n");
     for (const proof of [receipt.browserStatus,receipt.canonicalProfilePrerequisite.browserStatus]) {
