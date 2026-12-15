@@ -2229,8 +2229,10 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
 
     direct = call(13, "tools/call", tool("relai_read", {**read_args, "work_id": work}), canonical=True)
     require_read(direct.get("structuredContent", {}))
+    # Keep both denials distinct from #26's 1000-byte signature: reading
+    # its queued Result does not acknowledge delivery of the original Exec.
     exec_params = tool("relai_exec", {
-        "work_id": work, "executable": "/usr/bin/cat", "argv": ["read-proof.bin"], "maxOutputBytes": 1000,
+        "work_id": work, "executable": "/usr/bin/cat", "argv": ["read-proof.bin"], "maxOutputBytes": 1001,
     })
     call(25, "tools/call", exec_params, admitted=False)
     output_ref, pending_operation = prove_retained_deb_read(call, tool, work, artifact)
