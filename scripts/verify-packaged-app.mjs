@@ -182,6 +182,7 @@ if (platform === process.platform && targetArch === process.arch) {
       // backend. No installer, updater network, or user profile is involved.
       for (const entry of ['main.js', 'update-install-marker.js', 'desktop-host.js', 'build-provenance.js',
         'app-updater.js', 'app-updater-state.js', 'app-updater-events.js',
+        'desktop-notifications.js',
         'diagnostic-files.js', 'ipc-security.js', 'ipc-handlers.js', 'ipc-handlers-dashboard.js']) {
         assert.deepEqual(extractFile(asarPath, entry), fs.readFileSync(path.join(root, 'electron', entry)));
       }
@@ -190,6 +191,7 @@ if (platform === process.platform && targetArch === process.arch) {
       await verifyUpdateHandoff(resourcesRoot, profile);
       await verifyWindowsBuildStatus(profile, packagedBuildProvenance);
       await verifyWindowsDiagnosticExport(profile);
+      await verifyWindowsNotificationPreferences(profile);
       assert.deepEqual(fs.readFileSync(config), unchanged);
       console.log('RELAI_WINDOWS_UPDATE_HANDOFF=rust preparing stopping closing installing updated-launch terminal stale disposable-profile fresh-preflight');
     } else {
@@ -442,6 +444,110 @@ async function verifyWindowsDiagnosticExport(profile) {
     use(resourcesRoot);
     assert.equal((await send(report)).ok, true);
     console.log('RELAI_WINDOWS_DIAGNOSTIC_EXPORT=rust dashboard-only redacted metadata-only bounded fixed-target no-junction owner-withheld restored');
+  } finally {
+    if (previous) Object.defineProperty(process, 'resourcesPath', previous);
+    else delete process.resourcesPath;
+  }
+}
+
+async function verifyWindowsNotificationPreferences(profile) {
+  const previous = Object.getOwnPropertyDescriptor(process, 'resourcesPath');
+  const use = value => Object.defineProperty(process, 'resourcesPath', { value, configurable:true });
+  const dir = path.join(profile, 'Notification controls Ω');
+  fs.mkdirSync(dir);
+  const file = path.join(dir, 'desktop-notifications.json');
+  const backup = file + '.bak';
+  const app = { isPackaged:true, getPath(key) { assert.equal(key, 'userData'); return dir; } };
+  const logs = [];
+  try {
+    use(resourcesRoot);
+    const { createDesktopNotifications, DEFAULT_NOTIFICATION_PREFERENCES:defaults } =
+      await import('../electron/desktop-notifications.js');
+    const { registerDesktopSettingsIpc } = await import('../electron/ipc-handlers-dashboard.js');
+    const { createContractIpcRegistrar } = await import('../electron/ipc-security.js');
+    const { DESKTOP_IPC:channels, DESKTOP_IPC_INPUT_CONTRACT:contract } =
+      await import(pathToFileURL(path.join(resourcesRoot, 'src/contracts/desktop.ts')));
+    const dashboard = {};
+    const sender = { sender:{ window:dashboard } };
+    const open = () => {
+      const settings = createDesktopNotifications({ app, isReady:() => false,
+        onLog:(line, meta) => logs.push({ line, meta }) });
+      const handlers = new Map();
+      const ipc = createContractIpcRegistrar({
+        ipcMain:{ handle:(key, fn) => handlers.set(key, fn), on:() => assert.fail('Unexpected listener') },
+        BrowserWindow:{ fromWebContents:contents => contents.window }, windowGetters:{ dashboard:() => dashboard },
+        contract
+      });
+      registerDesktopSettingsIpc({ ipc, channels, getNotificationPreferences:settings.getPreferences,
+        updateNotificationPreferences:settings.updatePreferences, setNotificationsEnabled:settings.setEnabled });
+      return { read:handlers.get(channels.DESKTOP_NOTIFICATION_PREFERENCES_GET),
+        save:handlers.get(channels.DESKTOP_NOTIFICATION_PREFERENCES_SET),
+        master:handlers.get(channels.DESKTOP_NOTIFICATIONS_SET) };
+    };
+    const first = open();
+    assert.deepEqual(first.read(sender), { ok:true, preferences:defaults });
+    for (const fn of Object.values(first)) {
+      assert.throws(() => fn({ sender:{ window:{} } }, {}), /not available to this renderer/);
+    }
+    assert.deepEqual(fs.readdirSync(dir), []);
+    const muted = { ...defaults, enabled:false, connectionStatus:false, ignoredUpdateVersion:'1.4.0' };
+    assert.deepEqual(first.save(sender, { enabled:false, errors:'yes', connectionStatus:false,
+      ignoredUpdateVersion:' 1.4.0  ', path:'../not-a-selector' }), { ok:true, preferences:muted });
+    const expected = JSON.stringify(muted, null, 2) + '\n';
+    assert.equal(fs.readFileSync(file, 'utf8'), expected);
+    assert.equal(fs.existsSync(path.join(profile, 'not-a-selector')), false);
+    const second = open();
+    assert.deepEqual(second.read(sender).preferences, muted);
+    assert.deepEqual(second.master(sender, true), { ok:true, enabled:true });
+    assert.deepEqual(second.read(sender).preferences, { ...muted, enabled:true });
+    assert.equal(fs.readFileSync(backup, 'utf8'), expected);
+    assert.deepEqual(logs, []);
+    fs.writeFileSync(file, '{');
+    const recovered = open();
+    assert.deepEqual(recovered.read(sender).preferences, muted);
+    assert.equal(fs.readFileSync(file, 'utf8'), expected);
+    assert.equal(logs.length, 1);
+    assert.equal(logs[0].meta.reason, 'malformed_json');
+    assert.equal(logs[0].meta.level, 'warning');
+    const linked = path.join(profile, 'second-link');
+    fs.linkSync(backup, linked);
+    assert.equal(recovered.save(sender, { enabled:true }).ok, false);
+    assert.equal(fs.readFileSync(linked, 'utf8'), expected);
+    fs.unlinkSync(linked);
+    const exe = path.join(resourcesRoot, desktopBackendAssetPath('win32'));
+    for (const input of [{ op:'read', path:'../config.json' }, { op:'show' }]) {
+      const denied = spawnSync(exe, ['--desktop-window-session', 'notification-preferences'], {
+        input:JSON.stringify(input), cwd:dir, encoding:'utf8', timeout:10000, windowsHide:true,
+        env:{ SystemRoot:process.env.SystemRoot }, maxBuffer:2048
+      });
+      assert.equal(denied.status, 1);
+      assert.equal(denied.stdout, '');
+      assert.match(denied.stderr, /Desktop notification preferences unavailable/);
+    }
+    use(path.join(profile, 'withheld-preference-owner'));
+    const outage = open();
+    assert.deepEqual(outage.read(sender).preferences, { ...defaults, enabled:false });
+    assert.equal(outage.save(sender, { enabled:true }).ok, false, 'never save an invented default snapshot');
+    assert.match(logs.at(-2).line, /could not be read/);
+    const denied = recovered.save(sender, { enabled:true });
+    assert.equal(denied.ok, false);
+    assert.deepEqual(denied.preferences, muted);
+    assert.equal(logs.at(-1).meta.code, 'notification_preferences_save_failed');
+    assert.throws(() => recovered.master(sender, true), /could not be saved/);
+    assert.deepEqual(recovered.read(sender).preferences, muted);
+    assert.equal(fs.readFileSync(file, 'utf8'), expected);
+    assert.equal(fs.readFileSync(backup, 'utf8'), expected);
+    use(resourcesRoot);
+    assert.deepEqual(outage.read(sender).preferences, muted, 'the existing session can rehydrate after owner recovery');
+    assert.deepEqual(open().read(sender).preferences, muted);
+    assert.deepEqual(fs.readdirSync(dir).sort(), ['desktop-notifications.json', 'desktop-notifications.json.bak']);
+    // A malformed pair is the documented default policy, not an owner outage.
+    fs.writeFileSync(file, '{');
+    fs.writeFileSync(backup, '[');
+    assert.deepEqual(open().read(sender).preferences, defaults);
+    assert.equal(fs.readFileSync(file, 'utf8'), '{');
+    assert.equal(fs.readFileSync(backup, 'utf8'), '[');
+    console.log('RELAI_WINDOWS_NOTIFICATION_PREFERENCES=rust dashboard-only muted atomic-backup recovered owner-withheld no-fallback restored');
   } finally {
     if (previous) Object.defineProperty(process, 'resourcesPath', previous);
     else delete process.resourcesPath;

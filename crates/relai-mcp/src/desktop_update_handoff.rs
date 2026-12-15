@@ -18,6 +18,9 @@ pub(super) mod build_status;
 #[cfg(any(windows, test))]
 #[path = "desktop_diagnostic_export.rs"]
 pub(super) mod diagnostic_export;
+#[cfg(any(all(windows, feature = "desktop-window-session"), test))]
+#[path = "desktop_window_session/notification_preferences.rs"]
+pub(super) mod notification_preferences;
 
 const FILE: &str = "update-installing.json";
 const LIMIT: u64 = 16 * 1024;

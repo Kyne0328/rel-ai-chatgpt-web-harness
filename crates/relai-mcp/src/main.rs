@@ -47,6 +47,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if let [mode, rest @ ..] = args.as_slice()
         && mode == "--desktop-window-session"
     {
+        #[cfg(all(windows, feature = "desktop-update-handoff"))]
+        if matches!(rest, [verb] if verb == "notification-preferences") {
+            return desktop_update_handoff::notification_preferences::serve()
+                .map_err(|_| "Desktop notification preferences unavailable.".into());
+        }
         return relai_mcp::desktop_window_session::shell_command(&env::current_dir()?, rest);
     }
     // Private desktop compatibility invocation. It does not register an MCP

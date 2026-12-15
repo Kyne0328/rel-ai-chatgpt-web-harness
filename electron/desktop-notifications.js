@@ -1,4 +1,5 @@
 import * as path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { importResourceModule } from './resource-path.js';
 
 const { readJsonFile, writeJsonAtomic } = await importResourceModule('src/durableState.ts');
@@ -37,6 +38,31 @@ function normalizeNotificationPreferences(value, fallback = DEFAULT_NOTIFICATION
   };
 }
 
+// The existing synchronous settings IPC must not acknowledge a save before
+// the Rust owner finishes. Do not resolve a missing installed PE from source.
+function dashboardNotificationPreferences(profile, preferences) {
+  const unavailable = () => new Error('Desktop notification preferences unavailable.');
+  if (process.platform !== 'win32' || typeof profile !== 'string' || !path.isAbsolute(profile)
+    || typeof process.resourcesPath !== 'string' || !path.isAbsolute(process.resourcesPath)) throw unavailable();
+  const binary = path.join(process.resourcesPath, 'bin/relai-native/desktop-backend/relai-mcp.exe');
+  const env = process.env.SystemRoot ? { SystemRoot:process.env.SystemRoot } : {};
+  const saving = preferences !== undefined;
+  const result = spawnSync(binary, ['--desktop-window-session', 'notification-preferences'], {
+    cwd:profile, env, shell:false, windowsHide:true, timeout:4000, maxBuffer:32 * 1024, killSignal:'SIGKILL',
+    input:JSON.stringify(saving ? { op:'save', preferences } : { op:'read' }), encoding:'utf8'
+  });
+  if (result.status !== 0 || result.error || result.stderr) throw unavailable();
+  let receipt;
+  try { receipt = JSON.parse(result.stdout); } catch { throw unavailable(); }
+  if (saving) {
+    if (receipt?.saved !== true || Object.keys(receipt).length !== 1) throw unavailable();
+    return;
+  }
+  if (typeof receipt?.recovered !== 'boolean' || Object.keys(receipt).length !== 2
+    || !receipt.preferences || typeof receipt.preferences !== 'object' || Array.isArray(receipt.preferences)) throw unavailable();
+  return receipt;
+}
+
 function createDesktopNotifications(options = {}) {
   const {
     app,
@@ -50,43 +76,63 @@ function createDesktopNotifications(options = {}) {
   } = options;
   if (!app || typeof app.getPath !== 'function') throw new TypeError('Electron app is required.');
 
-  const statePath = path.join(safeUserDataPath(app), 'desktop-notifications.json');
+  const windows = process.platform === 'win32' && app.isPackaged === true;
+  const statePath = windows ? null : path.join(safeUserDataPath(app), 'desktop-notifications.json');
   const notifiedKeys = new Set();
+  let ownerUnavailable = false;
   let preferences = readPreferences();
   let lastDeliveryIssueKey = '';
 
   function readPreferences() {
     try {
-      const stored = readJsonFile(statePath, {
-        backup: true,
-        fallback: DEFAULT_NOTIFICATION_PREFERENCES,
-        onRecovery: details => onLog('Recovered desktop notification preferences from backup.', {
-          source: 'desktop-notifications',
-          level: 'warning',
-          ...details
-        })
+      const onRecovery = details => onLog('Recovered desktop notification preferences from backup.', {
+        source: 'desktop-notifications',
+        level: 'warning',
+        ...details
       });
-      return normalizeNotificationPreferences(stored);
+      if (windows) {
+        const profile = app.getPath('userData');
+        const receipt = dashboardNotificationPreferences(profile);
+        if (receipt.recovered) {
+          const file = path.join(profile, 'desktop-notifications.json');
+          onRecovery({ path:file, backupPath:file + '.bak', reason:'malformed_json' });
+        }
+        ownerUnavailable = false;
+        return normalizeNotificationPreferences(receipt.preferences);
+      }
+      return normalizeNotificationPreferences(readJsonFile(statePath, {
+        backup: true, fallback: DEFAULT_NOTIFICATION_PREFERENCES, onRecovery
+      }));
     } catch (error) {
       onLog(`Desktop notification preferences could not be read: ${cleanText(error?.message || error, 240)}`, {
         source: 'desktop-notifications',
         level: 'warning'
       });
+      // An unavailable owner must not silently unmute an existing profile.
+      // No defaults are written. A later settings read/change can recover.
+      if (windows) {
+        ownerUnavailable = true;
+        return { ...DEFAULT_NOTIFICATION_PREFERENCES, enabled:false };
+      }
       return { ...DEFAULT_NOTIFICATION_PREFERENCES };
     }
   }
 
   function getPreferences() {
+    if (ownerUnavailable) preferences = readPreferences();
     return { ...preferences };
   }
 
   function updatePreferences(patch = {}) {
+    if (ownerUnavailable) preferences = readPreferences();
     const next = normalizeNotificationPreferences(
       patch && typeof patch === 'object' ? { ...preferences, ...patch } : preferences,
       preferences
     );
     try {
-      writeJsonAtomic(statePath, next, { mode: 0o600, backup: true });
+      if (ownerUnavailable) throw new Error('Desktop notification preferences unavailable.');
+      if (windows) dashboardNotificationPreferences(app.getPath('userData'), next);
+      else writeJsonAtomic(statePath, next, { mode: 0o600, backup: true });
       preferences = next;
       return { ok: true, preferences: getPreferences() };
     } catch (error) {
@@ -95,7 +141,7 @@ function createDesktopNotifications(options = {}) {
       return {
         ok: false,
         error: 'Desktop notification settings could not be saved. Try again. Open Troubleshooting if the problem continues.',
-        preferences: getPreferences()
+        preferences: { ...preferences }
       };
     }
   }
