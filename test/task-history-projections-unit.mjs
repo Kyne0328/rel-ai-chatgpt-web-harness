@@ -829,6 +829,8 @@ if (process.platform === 'linux') {
   const selectionUrl = moduleUrl(`export const isInstalledRustBinding = name =>
     name==='relai_read' && globalThis.${fixtureKey}.selected;
     export const hasInstalledWorkReader = () => isInstalledRustBinding('relai_read');
+    export const hasInstalledWorkBegin = () => false;
+    export const invokeInstalledWorkBegin = () => {throw new Error('No Begin dispatch in this Work fixture.');};
     export const invokeInstalledDefaultAction = () => {throw new Error('No Read dispatch in this Work fixture.');};`);
   const ownerUrl = moduleUrl(`export async function openInstalledActionOwner() {
     const fixture=globalThis.${fixtureKey}; fixture.opened++;
