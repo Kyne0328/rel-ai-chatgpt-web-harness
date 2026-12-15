@@ -1947,12 +1947,18 @@ def prove_selected_deb_cancel(call, tool, state):
             "Work Cancel duplicate altered terminal custody or replayed cleanup.")
 
 
-def prove_selected_deb_completion(call, tool, node_pid, owner):
+def prove_selected_deb_completion(call, node_pid, owner):
+    # The general tool() helper injects PROJECT_ALIAS. Only the Loop Begin
+    # chooses a project; Finish and Complete use the authenticated Work ID.
+    def request(arguments):
+        return {"name": "relai_work", "arguments": arguments}
+
     # Only disposable Work. No external account or running monitor is needed.
-    plain = call(350, "tools/call", tool("relai_work", {
+    plain = call(350, "tools/call", request({
         "action": "begin", "mode": "normal", "bootstrap": "none", "title": "Ordinary Finish issuer"
     }))["structuredContent"]
-    require(plain.get("work_id") and not plain.get("workspace"), "The Finish issuer must be projectless.")
+    require(plain.get("ok") is True and plain.get("work_id") and "workspace" not in plain,
+            "The Finish issuer must be projectless.")
 
     def close(number, payload):
         body = call(number, "tools/call", payload, canonical=True)["structuredContent"]
@@ -1962,12 +1968,13 @@ def prove_selected_deb_completion(call, tool, node_pid, owner):
                 "The installed Work closure returned private state or another Work.")
         return body
 
-    ended = close(351, tool("relai_work", {"action": "finish", "work_id": plain["work_id"],
-                                            "summary": "Ordinary completion"}))
+    ended = close(351, request({
+        "action": "finish", "work_id": plain["work_id"], "summary": "Ordinary completion",
+    }))
     require(ended.get("completionKnown") is True and ended.get("completionSource") == "relai_work:finish"
             and ended.get("duplicate") is False and ended.get("endReason") == "explicit_completion",
             "Ordinary Finish did not close the exact projectless issuer.")
-    loop = call(352, "tools/call", tool("relai_work", {
+    loop = call(352, "tools/call", request({
         "action": "begin", "mode": "loop", "strategy": "fixed", "workspace": PROJECT_ALIAS, "bootstrap": "none",
         "title": "Loop completion issuer", "objective": "Close only on explicit Complete.",
         "steps": [{"title": "Observe once", "status": "pending"}],
@@ -1975,8 +1982,8 @@ def prove_selected_deb_completion(call, tool, node_pid, owner):
     work = loop.get("work_id")
     require(work and work != plain["work_id"] and loop.get("workspace") == PROJECT_ALIAS,
             "Work Complete did not receive its own scoped Loop.")
-    finish = tool("relai_work", {"action": "finish", "work_id": work, "summary": "Record one iteration"})
-    complete = tool("relai_work", {"action": "complete", "work_id": work, "summary": "Complete the fixture"})
+    finish = request({"action": "finish", "work_id": work, "summary": "Record one iteration"})
+    complete = request({"action": "complete", "work_id": work, "summary": "Complete the fixture"})
     call(356, "tools/call", finish, admitted=False)
     call(357, "tools/call", complete, admitted=False)
     if WITHHELD_OBSERVER_ORIGIN is not None:
@@ -1992,7 +1999,7 @@ def prove_selected_deb_completion(call, tool, node_pid, owner):
     require(closed.get("completionKnown") is True and closed.get("completionSource") == "relai_work:complete"
             and closed.get("duplicate") is False and closed.get("endReason") == "explicit_completion",
             "Explicit Work Complete did not close the live Loop.")
-    duplicate = close(355, tool("relai_work", {"action": "complete", "work_id": work, "summary": "No second close"}))
+    duplicate = close(355, request({"action": "complete", "work_id": work, "summary": "No second close"}))
     require(duplicate.get("completionKnown") is True and duplicate.get("duplicate") is True
             and closed.get("summary") and duplicate.get("summary") == closed["summary"],
             "Duplicate Work Complete overwrote an existing summary or closed twice.")
@@ -2675,7 +2682,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
                 "Browser status did not return the empty attributed session inventory.")
     if WITHHELD_OBSERVER_ORIGIN is not None:
         print("RELAI_INSTALLED_DEB_BROWSER_STATUS_OWNER_LOSS=same-app authenticated denied restored", flush=True)
-    prove_selected_deb_completion(call, tool, node_pid, owner)
+    prove_selected_deb_completion(call, node_pid, owner)
     for body in inspect_bodies(370, trace_args):
         generation = body.get("index", {}).get("generation")
         definitions = body.get("definitions", [])

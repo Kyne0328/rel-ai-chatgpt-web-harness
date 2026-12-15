@@ -2034,6 +2034,34 @@ class DebReadDispatch(unittest.TestCase):
                 SMOKE["require_withheld_reply"]({"result": {**fail, "structuredContent": {
                     **fail["structuredContent"], name: {}}}}, "goal-update")
 
+    def test_work_completion_only_scopes_the_loop_issuer(self):
+        calls = []
+
+        def call(number, method, params, **options):
+            calls.append(number)
+            args = params["arguments"]
+            self.assertEqual((method, params["name"]), ("tools/call", "relai_work"))
+            if number == 352:
+                self.assertEqual(args["workspace"], SMOKE["PROJECT_ALIAS"])
+            else:
+                self.assertNotIn("workspace", args)
+            if number in (350, 352):
+                return {"structuredContent": {"ok": True, "work_id": str(number),
+                                              **({"workspace": args["workspace"]} if number == 352 else {})}}
+            self.assertEqual(args["work_id"], "350" if number == 351 else "352")
+            if options.get("admitted") is False or options.get("refusal"):
+                return
+            self.assertTrue(options["canonical"])
+            return {"structuredContent": {
+                "ok": True, "work_id": args["work_id"], "completionSource": "relai_work:" + args["action"],
+                "completionKnown": number != 353, "duplicate": number == 355, "summary": "Committed once",
+                "endReason": "loop_iteration" if number == 353 else "explicit_completion",
+                "iterationCompleted": number == 353, "iterationCount": 1,
+            }}
+
+        SMOKE["prove_selected_deb_completion"](call, None, None)
+        self.assertEqual(calls, [350, 351, 352, 356, 357, 353, 354, 355])
+
     def test_installed_context_cannot_reuse_a_snapshot_or_return_work_when_withheld(self):
         # Synthetic receipt rows are already sorted. Check the live fixture's
         # call sites too: a merge can move Context ahead of an older issuer.
