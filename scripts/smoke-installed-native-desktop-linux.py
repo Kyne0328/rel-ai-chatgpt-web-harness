@@ -463,12 +463,8 @@ def require_withheld_reply(reply, kind):
                 "Withheld Exec did not fail before starting the guest.")
         return
     if kind == "compose":
-        calls, outputs = value.get("calls", []), value.get("outputs", [])
-        require(value.get("errorCode") == "COMPOSITION_CHILD_FAILED" and len(calls) == len(outputs) == 1
-                and calls[0].get("tool") == "relai_read" and calls[0].get("ok") is False
-                and calls[0].get("status") == "failed" and calls[0].get("errorCode") == "NATIVE_ACTION_UNAVAILABLE"
-                and outputs[0].get("type") == "text", "Compose did not retain the native Read refusal.")
-        value = json.loads(outputs[0]["text"])
+        require(not any(key in value for key in ("calls", "outputs", "compositionId", "compositionOutputRef")),
+                "Withheld Compose entered a coordinator or returned data.")
     require(value.get("ok") is False and value.get("errorCode") == "NATIVE_ACTION_UNAVAILABLE"
             and value.get("error") == NATIVE_UNAVAILABLE
             and not any(key in value for key in ("items", "contents", "blob", "resourceLink", "resourceUri")),
@@ -601,7 +597,11 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_RESTORE_DISPATCH=": ("relai_changes:restore", 2),
     b"RELAI_DEB_DRAFT_PR_DISPATCH=": ("relai_publish:draft_pr", 2),
     b"RELAI_DEB_WORK_CANCEL_DISPATCH=": ("relai_work:cancel", 2),
+    b"RELAI_DEB_COMPOSE_DISPATCH=": ("relai_compose:default", 2),
 }
+# Each of these two serialized public requests has one outer coordinator
+# and exactly one nested action. Neither PID nor dispatch order is inferred.
+COMPOSE_PROBES = (14, 52)
 # Register every additional successful request at its fixed position. A
 # missing action, extra dispatch or reused process must fail the entire proof.
 STATUS_OBSERVATIONS = (17, 31, 33, 43, 65, 83, 92, 100, 103, 122, 140, 141, 142, 152, 181, 221, 261, 271, 275, 291, 311, 371, 381, 391, 411, 421, 431)
@@ -835,17 +835,31 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
     remaining = sorted(set(actions) - set(first), key=lambda n: (74, n) if n in (230, 231, 232, 360, 361) else probe_order.get(n, (n, 0)))
     scheduled = [n for n in first if n in probes or n in actions] + remaining
     require([row[0] for row in observations] == scheduled
-            and isinstance(frames, list) and len(frames) == len(scheduled)
+            and isinstance(frames, list) and len(frames) == len(scheduled) + sum(n in COMPOSE_PROBES for n in scheduled)
             and all(isinstance(frame, list) and len(frame) == 4 for frame in frames),
             "The installed action proof is missing a required request or private dispatch.")
     pids, correlations = set(), set()
-    for (probe, method, pid), (child, emitted_method, correlation, binding) in zip(observations, frames, strict=True):
-        require(pid == child and pid not in pids and correlation not in correlations
-                and binding == actions.get(probe, "relai_read:default")
-                and emitted_method == method == ("resources/read" if probe == 16 else "tools/call"),
-                f"Action probe {probe} did not have a unique matching canonical dispatch.")
-        pids.add(pid)
-        correlations.add(correlation)
+    cursor = 0
+    for probe, method, observed in observations:
+        grouped = probe in COMPOSE_PROBES
+        expected = {actions.get(probe, "relai_read:default")}
+        if grouped:
+            expected.add("relai_compose:default")
+        count = 2 if grouped else 1
+        witnessed = observed if grouped else (observed,)
+        joined = frames[cursor:cursor + count]
+        cursor += count
+        require(isinstance(witnessed, tuple) and len(witnessed) == count
+                and all(type(pid) is int and pid > 0 for pid in witnessed)
+                and len(set(witnessed)) == count and set(witnessed) == {frame[0] for frame in joined}
+                and len(expected) == count and expected == {frame[3] for frame in joined},
+                f"Action probe {probe} did not have the expected pinned owner set.")
+        for child, emitted_method, correlation, _binding in joined:
+            require(child not in pids and correlation not in correlations
+                    and emitted_method == method == ("resources/read" if probe == 16 else "tools/call"),
+                    f"Action probe {probe} did not have a unique matching canonical dispatch.")
+            pids.add(child)
+            correlations.add(correlation)
     return probes
 
 
@@ -870,6 +884,8 @@ def report_installed_read(proof, receipt, owner, archive, lifecycle):
     }, separators=(",", ":")), flush=True)
     for prefix, (binding, _) in TRACE_BINDINGS.items():
         verified = sorted(key for key, _, _ in observations if ADDITIONAL_ACTION_PROBES.get(key) == binding)
+        if binding == "relai_compose:default":
+            verified = sorted(key for key, _, _ in observations if key in COMPOSE_PROBES)
         if verified:
             marker = prefix.decode("ascii").replace("RELAI_DEB_", "RELAI_INSTALLED_DEB_")
             print(marker + json.dumps({
@@ -2371,7 +2387,8 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
                 status, response = pending.result()
             require(not needs_ceiling or budget_seen,
                     f"Missing the installed Search child address-space ceiling for request {request_id}.")
-            require(list(observed.values()) == ([True] if canonical else []),
+            expected_owners = 2 if request_id in COMPOSE_PROBES else 1
+            require(list(observed.values()) == ([True] * expected_owners if canonical else []),
                     "Did not observe exactly the expected pinned native Read child for the actual request.")
             if diagnostic_units is not None:
                 require(list(diagnostic_units.values()) == ([True] if canonical else [])
@@ -2412,7 +2429,8 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
                         "Only the unfinished Stop fixture may defer its producer receipt.")
                 finite_owner.update(observed)
             else:
-                observations.append((request_id, method, key[0]))
+                owners = tuple(pid for pid, _ in observed) if request_id in COMPOSE_PROBES else key[0]
+                observations.append((request_id, method, owners))
         return result
 
     def tool(name, arguments):
@@ -2580,8 +2598,10 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
         require(before[2] == expected_plan, "Installed Work Plan did not publish its exact revision.")
         with withheld_deb_owner(node_pid, owner):
             call(18, "tools/call", tool("relai_read", {**read_args, "work_id": work}), refusal="read")
+            # Same inert Read, distinct Compose signature from #14: an exact
+            # retry can legitimately replay that Work's undelivered result.
             call(19, "tools/call", tool("relai_compose", {"work_id": work, "code":
-                "const read = await tools.relai_read(" + json.dumps(read_args) + "); text(read);"}), refusal="compose")
+                "const fresh = await tools.relai_read(" + json.dumps(read_args) + "); text(fresh);"}), refusal="compose")
             call(20, "tools/call", artifact_params, refusal="read")
             call(21, "resources/read", {"uri": uri}, refusal="resource")
             call(24, "tools/call", exec_params, refusal="exec")

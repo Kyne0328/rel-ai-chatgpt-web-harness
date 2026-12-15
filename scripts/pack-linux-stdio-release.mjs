@@ -75,6 +75,8 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
       'Inspect related must be native in the Linux x64 archive');
     if (installedReadOwner === 'rust') requireFact(packed.installedInspectArchitectureOwnership?.selected === true,
       'Inspect architecture must be native in the Linux x64 archive');
+    if (installedReadOwner === 'rust') requireFact(packed.installedComposeOwnership?.selected === true,
+      'Compose must be native in the Linux x64 archive');
     if (installedReadOwner === 'rust') requireFact(packed.installedInspectAuditOwnership?.selected === true,
       'Inspect audit must be native in the Linux x64 archive');
     if (installedReadOwner === 'rust') requireFact(packed.installedSemanticSearchOwnership?.selected === true,
@@ -182,6 +184,7 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
       ...(packed.installedInspectImpactOwnership ? {installedInspectImpactOwnership:packed.installedInspectImpactOwnership} : {}),
       ...(packed.installedInspectRelatedOwnership ? {installedInspectRelatedOwnership:packed.installedInspectRelatedOwnership} : {}),
       ...(packed.installedInspectArchitectureOwnership ? {installedInspectArchitectureOwnership:packed.installedInspectArchitectureOwnership} : {}),
+      ...(packed.installedComposeOwnership ? {installedComposeOwnership:packed.installedComposeOwnership} : {}),
       ...(packed.installedInspectAuditOwnership ? {installedInspectAuditOwnership:packed.installedInspectAuditOwnership} : {}),
       ...(packed.installedSemanticSearchOwnership ? {installedSemanticSearchOwnership:packed.installedSemanticSearchOwnership} : {}),
       ...(packed.installedInspectReadinessOwnership ? {installedInspectReadinessOwnership:packed.installedInspectReadinessOwnership} : {}),

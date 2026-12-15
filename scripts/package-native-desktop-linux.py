@@ -717,6 +717,17 @@ def verify_released_computer_status_payload(resources):
                 "The installed Computer status owner must be the canonical action.")
 
 
+def compose_release_modules():
+    return {"src/tools/composition.js": b"export { composeTools } from '../mcp/installedCompose.js';\n"}
+
+
+def verify_released_compose_payload(resources):
+    for relative, data in compose_release_modules().items():
+        target = resources / relative
+        require(target.is_file() and not target.is_symlink() and target.read_bytes() == data,
+                "The installed Compose owner must be the canonical action.")
+
+
 def inspect_readiness_release_modules():
     return {
         "src/repository/intelligence/publicSymbol.js":
@@ -924,7 +935,7 @@ def stage_service_resources(directory, resource_root, *, package_role,
                                       **goal_update_release_modules()})
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
                                      {DIAGNOSTICS_MODULE: DEB_DIAGNOSTICS, CHECKS_MODULE: DEB_CHECKS,
-                                      **http_probe_release_modules(), **inspect_readiness_release_modules(),
+                                      **compose_release_modules(), **http_probe_release_modules(), **inspect_readiness_release_modules(),
                                       **browser_status_release_modules(),
                                       **computer_status_release_modules(), **draft_pr_release_modules(),
                                       **restore_release_modules()})
@@ -1208,6 +1219,7 @@ def _build_package(args, version, sources, *, epoch, contract):
             verify_released_restore_payload(extracted / contract["resource_root"])
             verify_released_browser_status_payload(extracted / contract["resource_root"])
             verify_released_computer_status_payload(extracted / contract["resource_root"])
+            verify_released_compose_payload(extracted / contract["resource_root"])
             verify_released_inspect_readiness_payload(extracted / contract["resource_root"])
             verify_released_diagnostics_payload(extracted / contract["resource_root"])
             verify_released_result_payload(extracted / contract["resource_root"])

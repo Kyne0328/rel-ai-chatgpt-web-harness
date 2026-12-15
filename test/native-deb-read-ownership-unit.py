@@ -793,6 +793,28 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         with self.assertRaises(SystemExit):
             verify(self.stage)
 
+    def seed_compose(self):
+        relative = "src/tools/composition.js"
+        file = self.stage / relative
+        file.parent.mkdir(parents=True, exist_ok=True)
+        data = (ROOT / relative).read_bytes()
+        file.write_bytes(data)
+        self.receipt["files"].append({"path": relative, "bytes": len(data),
+            "sha256": hashlib.sha256(data).hexdigest(), "executable": False})
+        self.write_runtime()
+        return relative, file, data
+
+    def test_compose_registration_rejects_restored_legacy_owner(self):
+        modules = PACKAGE["compose_release_modules"]()
+        relative, file, data = self.seed_compose()
+        self.assertEqual(modules, {relative: b"export { composeTools } from '../mcp/installedCompose.js';\n"})
+        PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt, modules)
+        verify = PACKAGE["verify_released_compose_payload"]
+        verify(self.stage)
+        file.write_bytes(data)
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
+
     def seed_inspect_readiness(self):
         for relative in ("src/repository/intelligence/publicSymbol.js", "src/repository/intelligence/publicHover.js",
                          "src/repository/intelligence/publicTrace.js",
@@ -1512,6 +1534,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.seed_history()
         self.seed_diagnostics()
         self.seed_checks()
+        self.seed_compose()
         self.seed_http_probe()
         self.seed_inspect_readiness()
         self.seed_draft_pr()
@@ -1567,6 +1590,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         PACKAGE["verify_released_work_context_payload"](self.stage)
         PACKAGE["verify_released_work_stop_payload"](self.stage)
         PACKAGE["verify_released_work_cancel_payload"](self.stage)
+        PACKAGE["verify_released_compose_payload"](self.stage)
         PACKAGE["verify_released_work_finish_payload"](self.stage)
 
     def test_cli_rejects_obsolete_candidate_owner_override(self):
@@ -1636,7 +1660,16 @@ class DebReadDispatch(unittest.TestCase):
                          for request in (13, 27, 14, 15, 16, 23, 32)]
         self.lines = [f"RELAI_DEB_READ_DISPATCH={pid} {method} 00000000-0000-4000-8000-{request:012d}\n".encode()
                       for request, method, pid in self.requests]
+        self.add_compose_observations(self.requests, self.lines)
         self.end = b"RELAI_DEB_READ_DISPATCH=end\n"
+
+    @staticmethod
+    def add_compose_observations(rows, lines):
+        for i, (number, method, pid) in enumerate(rows):
+            if number in (14, 52):
+                outer = 30000 + number
+                rows[i] = (number, method, (outer, pid))
+                lines[i] += f"RELAI_DEB_COMPOSE_DISPATCH={outer} {method} 00000000-0000-4000-8000-{number + 1000:012d}\n".encode()
 
     def test_validation_unit_observer_distinguishes_implicit_diagnostics_and_http(self):
         uses_unit = SMOKE["validation_uses_check_unit"]
@@ -1823,6 +1856,12 @@ class DebReadDispatch(unittest.TestCase):
                 if actions.get(number) == "relai_work:status":
                     label = "STATUS"
                 lines.append(f"RELAI_DEB_{label}_DISPATCH={pid} {method} 00000000-0000-4000-8000-{number:012d}\n".encode())
+            self.add_compose_observations(rows, lines)
+            groups = [parse(line + self.end) for line in lines]
+
+            def ordered_frames(order):
+                return [frame for i in order for frame in groups[i]]
+
             frames = parse(b"".join(lines) + self.end)
             # Stress every counter and the LF within the unchanged 4096-byte pipe.
             receipt = {"code": -255, "exited_at": 1.7976931348623157e+308, "reaped": 2**64 - 1,
@@ -1847,7 +1886,7 @@ class DebReadDispatch(unittest.TestCase):
                     # independent schedule cannot justify a different order.
                     early = list(range(len(rows)))
                     early.insert(numbers.index(27), early.pop(numbers.index(101)))
-                    moved, joined = [rows[i] for i in early], [frames[i] for i in early]
+                    moved, joined = [rows[i] for i in early], ordered_frames(early)
                     flags = {"withheld": True, "pending_start": pending, "pending_exec": True}
                     self.assertEqual(verify(moved, joined, **flags), [13, 27, 14, 15, 16, 23, 32])
                     with self.assertRaises(RuntimeError):
@@ -1860,16 +1899,17 @@ class DebReadDispatch(unittest.TestCase):
                             verify(wrong, private, **flags)
                 self.assertEqual(verify(rows, frames, withheld=True, pending_start=pending), [13, 27, 14, 15, 16, 23, 32])
                 normal = [i for i, n in enumerate(numbers) if n not in (17, 23, 140)]
-                self.assertEqual(verify([rows[i] for i in normal], [frames[i] for i in normal], withheld=False, pending_start=pending),
+                self.assertEqual(verify([rows[i] for i in normal], ordered_frames(normal), withheld=False, pending_start=pending),
                                  [13, 27, 14, 15, 16, 32])
                 for number in actions:
                     i = numbers.index(number)
                     bad = copy.deepcopy(frames)
-                    bad[i][3] = "relai_read:default"
+                    index = sum(map(len, groups[:i]))
+                    bad[index][3] = "relai_read:default"
                     with self.assertRaises(RuntimeError):
                         verify(rows, bad, withheld=True, pending_start=pending)
                     with self.assertRaises(RuntimeError):
-                        verify(rows[:i] + rows[i + 1:], frames[:i] + frames[i + 1:], withheld=True, pending_start=pending)
+                        verify(rows[:i] + rows[i + 1:], frames[:index] + frames[index + len(groups[i]):], withheld=True, pending_start=pending)
                     with self.assertRaises(RuntimeError):
                         parse(lines[i].replace(b"tools/call", b"resources/read") + self.end)
                     with self.assertRaises(RuntimeError):
@@ -2536,6 +2576,20 @@ class DebReadDispatch(unittest.TestCase):
             self.assertEqual(SMOKE["verify_read_dispatches"](rows, frames, withheld=withheld),
                              [row[0] for row in rows])
 
+    def test_compose_requires_two_distinct_pinned_owners_and_exact_nested_action(self):
+        frames = SMOKE["private_read_dispatches"](b"".join(self.lines) + self.end)
+        verify = SMOKE["verify_read_dispatches"]
+        self.assertEqual(verify(self.requests, frames[:2] + frames[2:4][::-1] + frames[4:], withheld=True),
+                         [row[0] for row in self.requests])
+        for field, replacement in ((0, 99999), (0, frames[2][0]), (2, frames[2][2]),
+                                   (3, "relai_read:default"), (3, "relai_snapshot:default")):
+            altered = copy.deepcopy(frames)
+            altered[3][field] = replacement
+            with self.assertRaises(RuntimeError):
+                verify(self.requests, altered, withheld=True)
+        with self.assertRaises(RuntimeError):
+            verify(self.requests, frames[:3] + frames[4:], withheld=True)
+
     def test_missing_duplicate_wrong_child_method_and_extra_frame_fail(self):
         frames = SMOKE["private_read_dispatches"](b"".join(self.lines) + self.end)
         bad = ([], frames[1:], frames + frames[:1], frames[::-1])
@@ -2921,7 +2975,11 @@ class WithheldObserverTests(unittest.TestCase):
         nested = {"ok": False, "errorCode": "COMPOSITION_CHILD_FAILED", "calls": [
             {"tool": "relai_read", "status": "failed", "ok": False, "errorCode": "NATIVE_ACTION_UNAVAILABLE"}],
             "outputs": [{"type": "text", "text": json.dumps(unavailable)}]}
-        refusal(tool(nested), "compose")
+        refusal(tool(unavailable), "compose")
+        for incorrect in (nested, {**unavailable, "calls": []}, {**unavailable, "outputs": []},
+                          {**unavailable, "compositionId": "stale"}, {**unavailable, "compositionOutputRef": "stale"}):
+            with self.assertRaises(RuntimeError):
+                refusal(tool(incorrect), "compose")
         with self.assertRaises(RuntimeError):
             refusal(tool({**nested, "outputs": []}), "compose")
         with self.assertRaises(RuntimeError):

@@ -218,9 +218,10 @@ export async function verifyInstalledTextSearch({fixture,request,launches,stage2
     const start = stage2Frames.length, child = launches.length;
     const data = await invoke(tool,args);
     evidence.push(...await waitForInstalledStage2Dispatch(stage2Frames,start,{
-      transport,label,correlations:stage2Correlations,routedBinding:'relai_search:text'
+      transport,label,correlations:stage2Correlations,routedBinding:'relai_search:text',
+      composeFrames:tool === 'relai_compose' ? [] : undefined
     }));
-    assert.deepEqual(launches.slice(child),[transport === 'stdio' ? true : 'canonical'],
+    assert.deepEqual(launches.slice(child),Array(tool === 'relai_compose' ? 2 : 1).fill(transport === 'stdio' ? true : 'canonical'),
       label + ' must use only the pinned canonical executable');
     return data;
   };

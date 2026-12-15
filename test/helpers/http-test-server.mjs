@@ -287,15 +287,31 @@ function assertInstalledStage2Dispatch(evidence, { transport, bindings, exactCou
 // returning that response. Wait for pipe delivery, not an arbitrary quiet time.
 // Correlations are opaque native request IDs; this is not an MCP-ID mapping.
 export async function waitForInstalledStage2Dispatch(evidence, start, {
-  transport, method = 'tools/call', label, correlations, routedBinding = 'relai_read:default'
+  transport, method = 'tools/call', label, correlations, routedBinding = 'relai_read:default', composeFrames
 }) {
   const deadline = Date.now() + 5_000;
-  while (evidence.length < start + 1 && Date.now() < deadline) {
+  const count = composeFrames ? 2 : 1;
+  while (evidence.length < start + count && Date.now() < deadline) {
     await new Promise(resolve => setTimeout(resolve, 5));
   }
-  const selected = assertInstalledStage2Dispatch(evidence.slice(start), {
-    transport, exactCount:1, bindings:[{routedBinding, method}]
+  const slice = evidence.slice(start);
+  const selected = assertInstalledStage2Dispatch(slice, {
+    transport, exactCount:count, bindings:[{routedBinding, method}, ...(composeFrames ? ['relai_compose:default'] : [])]
   });
+  if (composeFrames) {
+    // Observe the exact pair, not a guessed order or two matching child frames.
+    // Only the desktop supervisor gets PID join keys. The npm callers
+    // independently require two pinned executable-descriptor launches.
+    assert.equal(new Set(selected.map(row => row.correlation)).size,2);
+    const index = selected.findIndex(row => row.routedBinding === 'relai_compose:default');
+    assert.notEqual(index,-1);
+    const [outer] = selected.splice(index,1);
+    if (correlations) {
+      assert(!correlations.has(outer.correlation),'Compose reused an earlier private correlation');
+      correlations.add(outer.correlation);
+    }
+    composeFrames.push(outer);
+  }
   assert.equal(selected.length, 1, `${label} must match exactly one canonical ${routedBinding} dispatch`);
   if (correlations) {
     assert(!correlations.has(selected[0].correlation), `${label} reused another request's private correlation`);

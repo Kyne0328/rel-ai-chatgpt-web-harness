@@ -50,6 +50,8 @@ pub enum InstalledTool {
     Exec,
     #[serde(rename = "relai_browser")]
     Browser,
+    #[serde(rename = "relai_compose")]
+    Compose,
     #[serde(rename = "relai_computer")]
     Computer,
     #[serde(rename = "relai_inspect")]
@@ -161,6 +163,10 @@ pub trait EffectChannel {
     #[cfg(target_os = "linux")]
     fn browser_status(&mut self, _alias: &str, _detail: bool) -> ActionResult {
         Err("NATIVE_BROWSER_STATUS_UNAVAILABLE")
+    }
+    #[cfg(target_os = "linux")]
+    fn compose(&mut self, _timeout: u64, _has_owner: bool) -> ActionResult {
+        Err("NATIVE_COMPOSE_UNAVAILABLE")
     }
     #[cfg(target_os = "linux")]
     fn computer_status(&mut self, _alias: &str, _enabled: bool) -> ActionResult {
@@ -288,6 +294,8 @@ struct HostChannel<'a, R, W> {
     diagnostics: bool,
     #[cfg(target_os = "linux")]
     browser_status: bool,
+    #[cfg(target_os = "linux")]
+    compose: bool,
     #[cfg(target_os = "linux")]
     computer_status: bool,
     #[cfg(target_os = "linux")]
@@ -566,6 +574,13 @@ impl<R: BufRead, W: Write> EffectChannel for HostChannel<'_, R, W> {
             return Err("NATIVE_BROWSER_STATUS_UNAVAILABLE");
         }
         browser_status::run(self.input, self.output, self.request_id, alias, detail)
+    }
+    #[cfg(target_os = "linux")]
+    fn compose(&mut self, timeout: u64, has_owner: bool) -> ActionResult {
+        if !self.started || !std::mem::take(&mut self.compose) {
+            return Err("NATIVE_COMPOSE_UNAVAILABLE");
+        }
+        compose::run(self.input, self.output, self.request_id, timeout, has_owner)
     }
     #[cfg(target_os = "linux")]
     fn computer_status(&mut self, alias: &str, enabled: bool) -> ActionResult {
@@ -1124,6 +1139,8 @@ fn observed_read(
             tool: InstalledTool::Browser, arguments, ..
         } if arguments.get("action").and_then(Value::as_str) == Some("status") =>
             ("tools/call", "relai_browser:status"),
+        InstalledRequest::Call { tool: InstalledTool::Compose, .. } =>
+            ("tools/call", "relai_compose:default"),
         InstalledRequest::Call {
             tool: InstalledTool::Computer, arguments, ..
         } if arguments.get("action").and_then(Value::as_str) == Some("status") =>
@@ -1300,6 +1317,8 @@ mod diagnostics;
 #[cfg(target_os = "linux")]
 mod browser_status;
 #[cfg(target_os = "linux")]
+mod compose;
+#[cfg(target_os = "linux")]
 mod computer_status;
 #[cfg(target_os = "linux")]
 mod inspect_readiness;
@@ -1425,6 +1444,8 @@ fn serve_frame(
     let browser_status = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Browser, arguments, ..
     } if arguments.get("action").and_then(Value::as_str) == Some("status"));
+    #[cfg(target_os = "linux")]
+    let compose = matches!(&frame.request, InstalledRequest::Call { tool: InstalledTool::Compose, .. });
     #[cfg(target_os = "linux")]
     let computer_status = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Computer, arguments, ..
@@ -1568,6 +1589,8 @@ fn serve_frame(
         diagnostics,
         #[cfg(target_os = "linux")]
         browser_status,
+        #[cfg(target_os = "linux")]
+        compose,
         #[cfg(target_os = "linux")]
         computer_status,
         #[cfg(target_os = "linux")]

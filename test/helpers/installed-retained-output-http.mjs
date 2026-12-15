@@ -74,11 +74,11 @@ export async function checkPackagedHttpSpill(packageRoot, {includeBatch = false,
         ? observeInstalledBegin({launches:witnessedOwners,stage2Frames,stage2Correlations},
           'streamable-http',beginIssuers,send) : send();
     };
-    const requestRead = async (method, params, label) => {
+    const requestRead = async (method, params, label, composeFrames) => {
       const start = stage2Frames.length;
       const reply = await session.request(method, params);
       if (stage2Artifact) stage2Dispatches[label] = await waitForInstalledStage2Dispatch(stage2Frames, start, {
-        transport:'streamable-http', method, label:`HTTP ${label}`, correlations:stage2Correlations
+        transport:'streamable-http', method, label:`HTTP ${label}`, correlations:stage2Correlations, composeFrames
       });
       return reply;
     };
@@ -238,7 +238,8 @@ export async function checkPackagedHttpSpill(packageRoot, {includeBatch = false,
       const rejected = await postMcp(server.base,{id:6,method:'tools/call',params:composeParams,token:'foreign-synthetic'});
       assert.equal(rejected.response.status,401);
       assert.equal(launches(),beforeCompose,'bad Compose bearer reached the installed service');
-      const reply = await requestRead('tools/call',composeParams,'composeNestedReadDispatches');
+      const outerCompose = [];
+      const reply = await requestRead('tools/call',composeParams,'composeNestedReadDispatches',outerCompose);
       assert.equal(reply.response.status,200);
       assert.equal(reply.body.result?.isError,false,reply.body.result?.structuredContent?.error);
       const composition = reply.body.result.structuredContent;
@@ -248,9 +249,14 @@ export async function checkPackagedHttpSpill(packageRoot, {includeBatch = false,
       const nestedRead = JSON.parse(composition.outputs[0].text);
       assert.deepEqual([nestedRead.ok,nestedRead.workspace,nestedRead.returnedCount,nestedRead.items[0].path,nestedRead.items[0].content],
         [true,'acceptance',1,'compose-read.txt','Packaged HTTP Compose Read fixture\n']);
-      checkReadLaunches(beforeCompose,1,'packaged HTTP Compose did not dispatch the installed Read route');
+      assert.equal(composition.calls[0].dispatched,true);
+      assert.equal(composition.unsettledCalls,0);
+      assert.match(composition.compositionOutputRef,/^spill_[A-Za-z0-9_-]{20,80}$/);
+      checkReadLaunches(beforeCompose,stage2Artifact ? 2 : 1,'packaged HTTP Compose did not dispatch the installed Read route');
       receipt.composedRead = {samePackagedHttpInstall:true,nestedRead:true,nestedTool:'relai_read',
-        badBearerDeniedBeforeDispatch:true,verifiedHelperDispatches:1};
+        badBearerDeniedBeforeDispatch:true,verifiedHelperDispatches:stage2Artifact ? 2 : 1,
+        ...(stage2Artifact ? {dispatches:outerCompose,serviceSha256:stage2Artifact.serviceSha256,
+          releaseArtifactSha256:stage2Artifact.archiveSha256} : {})};
     }
     if (includeWorkArtifact) {
       const workArgs = {action:'begin',workspace:'acceptance',mode:'normal',bootstrap:'none',
@@ -352,6 +358,16 @@ export async function checkPackagedHttpSpill(packageRoot, {includeBatch = false,
             arguments:{...args, paths:['artifact.bin'], guidanceMode:'none'}});
           assert(readUnavailable.body?.error || readUnavailable.body?.result?.isError);
           assert.equal(readUnavailable.body?.result?.structuredContent?.items,undefined);
+          if (includeCompose) {
+            const deniedCompose = await session.request('tools/call',{name:'relai_compose',arguments:{
+              workspace:'acceptance',code:"const read = await tools.relai_read({paths:['compose-read.txt']}); text(read);"
+            }});
+            assert.equal(deniedCompose.body?.result?.isError,true);
+            const lost = deniedCompose.body.result.structuredContent;
+            assert.equal(lost.errorCode,'NATIVE_ACTION_UNAVAILABLE');
+            for (const key of ['calls','outputs','compositionId','compositionOutputRef']) assert(!Object.hasOwn(lost,key));
+            receipt.composedRead.canonicalUnavailable = true;
+          }
           await checkExecLoss(true);
           assert.equal(launches(),beforeRedeemUnavailable,
             'HTTP Read and artifact redemption after canonical loss must not launch a fallback');
@@ -390,7 +406,7 @@ export async function checkPackagedHttpSpill(packageRoot, {includeBatch = false,
       receipt.stage2Evidence = {
         canonicalProcess:witnessedOwners.includes('canonical'), exactArchive:true, readFallbackAbsent:true,
         canonicalReadLaunches:witnessedOwners.slice(execStart).filter(owner => owner === 'canonical').length
-          - execDispatches.length - 2 * Number(includeWorkArtifact),
+          - execDispatches.length - 2 * Number(includeWorkArtifact) - Number(includeCompose),
         ...stage2Dispatches
       };
     }

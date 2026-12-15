@@ -764,6 +764,8 @@ try {
       assert.equal(proof.serviceSha256,canonicalSha);
       assert.equal(proof.releaseArtifactSha256,archiveSha);
     }
+    assert.equal(fs.readFileSync(path.join(packageRoot,'src/tools/composition.js'),'utf8'),
+      "export { composeTools } from '../mcp/installedCompose.js';\n");
     assert.equal(fs.readFileSync(path.join(packageRoot,'src/repository/intelligence/publicAudit.js'),'utf8'),
       "export { inspectAudit } from '../../mcp/installedInspectAudit.js';\n");
     for (const proof of [receipt.inspectAudit,receipt.canonicalProfilePrerequisite.inspectAudit]) {
@@ -831,6 +833,17 @@ try {
     includeBatch:true, includeSingle:true, includeSources:true, includeCompose:true, includeWorkArtifact:true,
     stage2Artifact, execArtifact
   });
+  if (stage2Artifact) {
+    for (const [proof, transport] of [[receipt.composeRead,'stdio'],[receipt.retainedOutputHttp.composedRead,'streamable-http']]) {
+      assert.equal(proof.canonicalUnavailable,true);
+      assert.equal(proof.serviceSha256,canonicalSha);
+      assert.equal(proof.releaseArtifactSha256,archiveSha);
+      assert.equal(proof.dispatches.length,1);
+      assert.equal(proof.dispatches[0].routedBinding,'relai_compose:default');
+      assert.equal(proof.dispatches[0].transport,transport);
+      assert.equal(proof.dispatches[0].usedLegacyFallback,false);
+    }
+  }
   assert.equal(receipt.retainedOutputHttp.execEvidence?.canonicalUnavailable,true);
   assert.deepEqual(receipt.retainedOutputHttp.beginIssuers.map(row => row.routedBinding),Array(6).fill('relai_work:begin'));
   for (const transport of [receipt,receipt.retainedOutputHttp]) {

@@ -18,7 +18,7 @@ const { hasInstalledGoalUpdate, invokeInstalledGoalUpdate, hasInstalledGoalResum
   invokeInstalledRustAction, invokeInstalledWorkHistory, invokeInstalledWorkResult, invokeInstalledWorkStatus, invokeInstalledWorkBegin, invokeInstalledWorkPlan, invokeInstalledWorkContext, invokeInstalledWorkStop, invokeInstalledWorkFinish, invokeInstalledWorkCancel } = await import('../src/mcp/installedRustActions.ts');
 const { create: createTar } = await import('tar');
 const { compilePackagedRuntimeTypeScript } = await import('../scripts/packaged-runtime-ts.mjs');
-const { stagePackagedInspectImpactOwnership, stagePackagedDraftPrOwnership, stagePackagedRestoreOwnership, stagePackagedBrowserStatusOwnership, stagePackagedComputerStatusOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectReferencesOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectImplementationOwnership, stagePackagedInspectArchitectureOwnership, stagePackagedInspectAuditOwnership, stagePackagedSemanticSearchOwnership, stagePackagedInspectRelatedOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectTraceOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessStartOwnership, stagePackagedProcessStopOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
+const { stagePackagedInspectImpactOwnership, stagePackagedDraftPrOwnership, stagePackagedRestoreOwnership, stagePackagedBrowserStatusOwnership, stagePackagedComputerStatusOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectReferencesOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectImplementationOwnership, stagePackagedInspectArchitectureOwnership, stagePackagedComposeOwnership, stagePackagedInspectAuditOwnership, stagePackagedSemanticSearchOwnership, stagePackagedInspectRelatedOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectTraceOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessStartOwnership, stagePackagedProcessStopOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
   stagePackagedGoalUpdateOwnership, stagePackagedGoalResumeOwnership, stagePackagedGoalStopOwnership, stagePackagedGoalPauseOwnership, stagePackagedGoalStatusOwnership, stagePackagedHistoryOwnership, stagePackagedResultOwnership, stagePackagedWorkStatusOwnership, stagePackagedWorkBeginOwnership, stagePackagedWorkPlanOwnership, stagePackagedWorkContextOwnership, stagePackagedWorkStopOwnership, stagePackagedWorkFinishOwnership, stagePackagedWorkCancelOwnership, stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -2653,6 +2653,26 @@ try {
     "assert.deepEqual(Object.keys(reg),['inspectAudit']);"+
     "await assert.rejects(reg.inspectAudit({alias:'app'}, {}, {action:'audit'}, {},()=>assert.fail('observed')), "+
     "{code:'NATIVE_INSPECT_READINESS_UNAVAILABLE',retryable:false});");
+  const composeFile = 'src/tools/composition.js';
+  const oldCompose = fs.readFileSync(path.join(stage,composeFile));
+  assert.throws(() => stagePackagedComposeOwnership({stagingRoot:stage,
+    nativeAction:{...receipts.nativeAction,sha256:'0'.repeat(64)}}),/canonical/);
+  assert.deepEqual(fs.readFileSync(path.join(stage,composeFile)),oldCompose);
+  const installedComposeOwnership = stagePackagedComposeOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
+  const withCompose = {...withAudit,installedComposeOwnership};
+  const registeredCompose = fs.readFileSync(path.join(stage,composeFile));
+  assert.equal(registeredCompose.toString(),"export { composeTools } from '../mcp/installedCompose.js';\n");
+  archivedFiles.push(composeFile);
+  verifyPackedReadSidecar(archive('compose'),withCompose);
+  fs.writeFileSync(path.join(stage,composeFile),oldCompose);
+  assert.throws(() => verifyPackedReadSidecar(archive('compose-restored'),withCompose),/Compose|oversized/);
+  fs.writeFileSync(path.join(stage,composeFile),registeredCompose);
+  probe("import assert from 'node:assert/strict';"+
+    "const reg = await import('./src/tools/composition.js');"+
+    "const owner = await import('./src/mcp/installedCompose.js');"+
+    "assert.deepEqual(Object.keys(reg),['composeTools']);"+
+    "assert.equal(reg.composeTools,owner.composeTools);"+
+    "await assert.rejects(reg.composeTools({}, {code:'text(1)'}, {}), {code:'NATIVE_COMPOSE_UNAVAILABLE',retryable:false});");
   const semanticFile = 'src/repository/intelligence/publicSemantic.js';
   const oldSemantic = fs.readFileSync(path.join(stage,semanticFile));
   assert.match(oldSemantic.toString(),/reciprocalRankFusion/);
@@ -2661,7 +2681,7 @@ try {
     nativeAction:{...receipts.nativeAction,sha256:'0'.repeat(64)}}),/canonical/);
   assert.deepEqual(fs.readFileSync(path.join(stage,semanticFile)),oldSemantic);
   const installedSemanticSearchOwnership = stagePackagedSemanticSearchOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
-  const withSemantic = {...withAudit,installedSemanticSearchOwnership};
+  const withSemantic = {...withCompose,installedSemanticSearchOwnership};
   const registeredSemantic = fs.readFileSync(path.join(stage,semanticFile));
   assert.equal(registeredSemantic.toString(),"export { runSemanticSearch } from '../../mcp/installedSemanticSearch.js';\n");
   archivedFiles.push(semanticFile);
@@ -2726,6 +2746,20 @@ try {
   // The selected flag survives binary loss after startup. Real production
   // custody and the selected dispatcher refuse before any child can run.
   probe(`import assert from 'node:assert/strict'; import fs from 'node:fs';
+    const {registerHooks} = await import('node:module');
+    const sentinel = 'data:text/javascript,' + encodeURIComponent(
+      "export let starts = 0; export class Worker { constructor(){ starts++; throw new Error('unexpected guest'); } }");
+    const guard = await import(sentinel);
+    let linked = 0;
+    const hooks = registerHooks({resolve(specifier,context,next) {
+      if (specifier === 'node:worker_threads' && context.parentURL?.endsWith('/src/mcp/installedCompose.js')) {
+        linked++;
+        return {url:sentinel, shortCircuit:true};
+      }
+      return next(specifier,context);
+    }});
+    const {composeTools} = await import('./src/tools/composition.js').finally(() => hooks.deregister());
+    assert.equal(linked,1);
     const actions = await import('./src/mcp/installedRustActions.runtime.js');
     const custody = await import('./src/nativeOrdinaryRead.js');
     const {createStdioPrincipal} = await import('./src/mcp/principal.runtime.js');
@@ -2788,6 +2822,13 @@ try {
     assert.throws(() => custody.verifyInstalledActionOwnerAtStartup(config));
     await assert.rejects(custody.openInstalledActionOwner(config));
     const principal = createStdioPrincipal(); bindInstalledStdioPrincipal(principal);
+    const noNested = () => assert.fail('no child without the canonical Compose owner');
+    const args = {independent:true,code:"text(await tools.relai_read({paths:['inert.txt']}))"};
+    await assert.rejects(composeTools(config, args, {principal:createStdioPrincipal(), invokeTool:noNested}),
+      {code:'NATIVE_COMPOSE_UNAVAILABLE',retryable:false});
+    await assert.rejects(composeTools(config, args, {principal, invokeTool:noNested}),
+      {code:'NATIVE_ACTION_UNAVAILABLE',retryable:false});
+    assert.equal(guard.starts,0);
     await assert.rejects(actions.invokeInstalledProcessRead(config, {workspace:'fixture',processId:'proc_' + '3'.repeat(24)}, {principal},
       () => assert.fail('no log barrier before the canonical owner starts')),
     error => error.code === 'NATIVE_ACTION_UNAVAILABLE');

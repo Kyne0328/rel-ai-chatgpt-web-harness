@@ -1,36 +1,18 @@
 import { Worker } from 'node:worker_threads';
-import { randomUUID, createHash } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { combineAbortSignals } from '../abortSignals.js';
 import { getToolSchemas } from './schema.js';
 import { resolveToolOperation } from './actionCatalog.js';
 import { serializeToolError } from './errors.js';
 import { resolveWorkspace } from '../config.js';
-import { principalFingerprint } from '../mcp/principal.ts';
 import { outputSpillOwner, retainOutputStreams } from '../outputSpill.js';
 
-export const COMPOSITION_LIMITS = Object.freeze({
-  sourceBytes: 128 * 1024, memoryBytes: 64 * 1024 * 1024, cpuMs: 2000,
-  wallMs: 120_000, calls: 64, concurrentCalls: 8, argumentBytes: 1024 * 1024,
-  resultBytes: 8 * 1024 * 1024, totalResultBytes: 32 * 1024 * 1024,
-  textBytes: 128 * 1024, outputBytes: 12 * 1024 * 1024, outputItems: 64, images: 4,
-  activeRuns: 4, principalRuns: 2, settlementMs: 5000
-});
+import { COMPOSITION_LIMITS, WORK_ACTIONS, RECEIPT_FIELDS, imageKey, visitImages, principalFingerprint } from './compositionSlots.js';
+export { COMPOSITION_LIMITS };
 const leases = new Map();
-const WORK_ACTIONS = new Set(['context', 'status', 'result', 'history', 'plan']);
-const RECEIPT_FIELDS = ['operationId', 'processId', 'stdoutOutputRef', 'stderrOutputRef', 'mutationEffect', 'mutationUnknown', 'executed', 'commandSucceeded', 'exitCode', 'timedOut', 'cancelled', 'rootExitConfirmed', 'terminationConfirmed', 'validationStatus', 'committed', 'completionKnown', 'handlerCompleted', 'operationOk'];
 
 function failure(code, message) { return { ok: false, errorCode: code, error: message, retryable: false }; }
 function bytes(value) { return Buffer.byteLength(value, 'utf8'); }
-function imageKey(value) {
-  if (!value || typeof value !== 'object' || typeof value.data !== 'string' || typeof value.mimeType !== 'string') return '';
-  return createHash('sha256').update(value.mimeType).update('\0').update(value.data).digest('hex');
-}
-function visitImages(value, remember, depth = 0) {
-  if (!value || typeof value !== 'object' || depth > 30) return;
-  if (value.image) { const key = imageKey(value.image); if (key) remember(key); }
-  if (value.type === 'image') { const key = imageKey(value); if (key) remember(key); }
-  for (const child of Object.values(value)) visitImages(child, remember, depth + 1);
-}
 
 // No new durable lifecycle: the outer call uses ordinary operation receipts; every
 // child re-enters callTool and retains its existing authority and execution owner.
@@ -127,7 +109,7 @@ export async function composeTools(config, args = {}, context = {}) {
             const resolved = resolveToolOperation(message.name, childArgs);
             if (!resolved) throw new Error('Only public Rel.AI tools are available.');
             receipt.action = resolved.action;
-            if (message.name === 'relai_work' && !WORK_ACTIONS.has(resolved.action)
+            if (message.name === 'relai_work' && !WORK_ACTIONS.includes(resolved.action)
               || message.name === 'relai_validate' && childArgs.complete === true) {
               throw new Error('Task/Goal lifecycle controls and validate complete:true require direct calls outside composition.');
             }

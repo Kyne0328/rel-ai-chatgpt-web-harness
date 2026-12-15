@@ -13,10 +13,11 @@ function observe({ launches, stage2Frames, stage2Correlations }, transport, call
     const start = stage2Frames.length, before = launches.length;
     const body = await call(tool,args);
     const match = await waitForInstalledStage2Dispatch(stage2Frames,start,{
-      transport, label:tool + ' Snapshot', routedBinding:binding, correlations:stage2Correlations
+      transport, label:tool + ' Snapshot', routedBinding:binding, correlations:stage2Correlations,
+      composeFrames:tool === 'relai_compose' ? [] : undefined
     });
-    assert.deepEqual(launches.slice(before), [transport === 'stdio' ? true : 'canonical'],
-      'the public Snapshot request must use the one archived owner');
+    assert.deepEqual(launches.slice(before), Array(tool === 'relai_compose' ? 2 : 1).fill(transport === 'stdio' ? true : 'canonical'),
+      'each selected public action must use the archived owner');
     dispatches.push(...match);
     for (const privateName of ['snapshotBootstrap','snapshotProgress','requestId','principalFingerprint'])
       assert(!Object.hasOwn(body,privateName), 'private Snapshot protocol field in public result');

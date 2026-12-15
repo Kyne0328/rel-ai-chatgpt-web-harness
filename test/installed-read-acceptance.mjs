@@ -113,6 +113,13 @@ async function checkInstalledCanonicalUnavailable({ rpc, project, stage2Artifact
     } });
     assert(unavailableFile.error || unavailableFile.result?.isError);
     assert.equal(unavailableFile.result?.structuredContent?.items,undefined);
+    const deniedCompose = await rpc(986,'tools/call',{name:'relai_compose',arguments:{
+      workspace:'acceptance',code:"const read = await tools.relai_read({paths:['rust-issued-artifact.bin']}); text(read);"
+    }});
+    assert.equal(deniedCompose.result?.isError,true);
+    const lost = deniedCompose.result.structuredContent;
+    assert.equal(lost.errorCode,'NATIVE_ACTION_UNAVAILABLE');
+    for (const key of ['calls','outputs','compositionId','compositionOutputRef']) assert(!Object.hasOwn(lost,key));
     await checkExecLoss();
     assert.equal(observations.length, observationsBefore,
       'Read and artifact redemption after canonical loss must not launch a fallback');
@@ -120,7 +127,7 @@ async function checkInstalledCanonicalUnavailable({ rpc, project, stage2Artifact
       'artifact redemption after canonical loss must not launch another legacy owner');
     return { status:'passed', normalReadBinding:true, canonicalUnavailable:true,
       canonicalSha256, usedLegacyFallback:false, rustArtifactIssued:true, readDenied:true,
-      rustArtifactRedeemDenied:true, artifactLegacyFallback:false,
+      rustArtifactRedeemDenied:true, artifactLegacyFallback:false, composeDenied:true,
       artifactDispatchEvidence:{issue:issueDispatchEvidence, redeem:redeemDispatchEvidence} };
   } finally {
     if (fs.existsSync(withheld)) fs.renameSync(withheld, canonical);
@@ -546,9 +553,8 @@ try {
     });
     assert.deepEqual(witnessedOwners.slice(summaryLaunch),['canonical']);
   }
-  // Compose remains a coordinator during the migration. The nested public
-  // relai_read call must nevertheless use the same installed Read owner and
-  // retain the outer Work authority; a peer launcher cannot redeem its work.
+  // The coordinator and its child are two separate installed invocations.
+  const outerCompose = [];
   const composeBefore = observations.length;
   const composeStage2EvidenceStart = stage2DispatchEvidence.length;
   const composed = await rpc(114, 'tools/call', { name:'relai_compose', arguments:{
@@ -565,10 +571,15 @@ try {
   assert.deepEqual([nestedRead.ok, nestedRead.workspace, nestedRead.returnedCount,
     nestedRead.items[0].path, nestedRead.items[0].content],
     [true,'work-fixture',1,'compose-read.txt','Installed Compose Read fixture\n']);
-  assert.deepEqual(observations.slice(composeBefore), noNative ? [] : [true],
+  assert.deepEqual(observations.slice(composeBefore), noNative ? [] : stage2Artifact ? [true,true] : [true],
     'installed Compose Read did not use the expected production Read dispatch');
-  if (stage2Artifact) assert.deepEqual(witnessedOwners.slice(composeBefore),['canonical']);
-  const composeStage2Evidence = await assertPerRequestStage2Dispatch(composeStage2EvidenceStart, 'nested Compose Read');
+  if (stage2Artifact) assert.deepEqual(witnessedOwners.slice(composeBefore),['canonical','canonical']);
+  const composeStage2Evidence = stage2Artifact ? await waitForInstalledStage2Dispatch(stage2DispatchEvidence,composeStage2EvidenceStart,{
+    transport:'stdio',label:'nested Compose Read',correlations:stage2Correlations,composeFrames:outerCompose
+  }) : [];
+  assert.equal(composeBody.calls[0].dispatched,true);
+  assert.equal(composeBody.unsettledCalls,0);
+  assert.match(composeBody.compositionOutputRef,/^spill_[A-Za-z0-9_-]{20,80}$/);
   await foreignStatus(async send => {
     assert((await send(1, 'server/discover')).result?.capabilities?.tools);
     const denied = await send(2, 'tools/call', { name:'relai_compose', arguments:{
@@ -580,7 +591,9 @@ try {
     assert.equal(denied.result.structuredContent?.outputs, undefined);
   });
   const composeRead = { sameInstalledStdio:true, nestedRead:true, nestedTool:'relai_read',
-    workScoped:true, foreignWorkDenied:true, verifiedHelperDispatches:observations.length-composeBefore };
+    workScoped:true, foreignWorkDenied:true, verifiedHelperDispatches:observations.length-composeBefore,
+    ...(stage2Artifact ? {dispatches:outerCompose,serviceSha256:stage2Artifact.serviceSha256,
+      releaseArtifactSha256:stage2Artifact.archiveSha256} : {}) };
   const beforeHistory = [observations.length, otherLaunches.length];
   const historyDispatches = [];
   const historyRpc = async (id,method,params) => {
@@ -763,11 +776,12 @@ try {
       });
     }
   });
+  if (stage2Artifact) composeRead.canonicalUnavailable = canonicalUnavailable.composeDenied;
   child.stdin.end();
   assert.equal(await closed, 0, 'installed default did not shut down cleanly');
   processWriteProof?.verifyShutdown();
   if (execArtifact) assert.equal(beginIssuers.length,12);
-  const expectedNativeSpawns = beginIssuers.length + (goalProof ? 19 + goalProof.beginReceipt.dispatches.length : 0) + cases.length + 9 + (diagnosticPeer ? 6 + diagnosticsAggregation.resultDispatches.length + httpHealthProbe.canonicalCalls + 2 + inspectReadiness.resultDispatches.length + inspectSymbol.resultDispatches.length + inspectTrace.dispatches.length + inspectTrace.resultDispatches.length + inspectHover.dispatches.length + inspectHover.resultDispatches.length + inspectReferences.dispatches.length + inspectReferences.resultDispatches.length + inspectDefinition.dispatches.length + inspectDefinition.resultDispatches.length + inspectImplementation.dispatches.length + inspectImplementation.resultDispatches.length + inspectImpact.dispatches.length + inspectImpact.resultDispatches.length + inspectRelated.dispatches.length + inspectRelated.resultDispatches.length + inspectArchitecture.dispatches.length + inspectArchitecture.resultDispatches.length + inspectAudit.dispatches.length + inspectAudit.resultDispatches.length + semanticSearch.dispatches.length + semanticSearch.resultDispatches.length + computerStatus.dispatches.length + browserStatus.dispatches.length : 1) + (checks ? 7 + checks.resultDispatches.length : 0) + (listPeer ? 3 : 0) + (processRead ? 3 : 0) + (processWriteProof ? 5 + processWriteProof.startReceipt.dispatches.length : 0) + (normalReplayBinding ? 5 : 0) + historySpawns + (workResult ? 6 + workResult.planReceipt.dispatches.length + workResult.contextReceipt.dispatches.length + 2 + workResult.stopReceipt.dispatches.length + workResult.cancelReceipt.dispatches.length : 0) + execDispatches.length + (execArtifact ? 1 : 0) + (stage2Artifact ? 4 + selectionDispatches : 0);
+  const expectedNativeSpawns = beginIssuers.length + (goalProof ? 19 + goalProof.beginReceipt.dispatches.length : 0) + cases.length + 9 + (diagnosticPeer ? 6 + diagnosticsAggregation.resultDispatches.length + httpHealthProbe.canonicalCalls + 2 + inspectReadiness.resultDispatches.length + inspectSymbol.resultDispatches.length + inspectTrace.dispatches.length + inspectTrace.resultDispatches.length + inspectHover.dispatches.length + inspectHover.resultDispatches.length + inspectReferences.dispatches.length + inspectReferences.resultDispatches.length + inspectDefinition.dispatches.length + inspectDefinition.resultDispatches.length + inspectImplementation.dispatches.length + inspectImplementation.resultDispatches.length + inspectImpact.dispatches.length + inspectImpact.resultDispatches.length + inspectRelated.dispatches.length + inspectRelated.resultDispatches.length + inspectArchitecture.dispatches.length + inspectArchitecture.resultDispatches.length + inspectAudit.dispatches.length + inspectAudit.resultDispatches.length + semanticSearch.dispatches.length + semanticSearch.resultDispatches.length + computerStatus.dispatches.length + browserStatus.dispatches.length : 1) + (checks ? 7 + checks.resultDispatches.length : 0) + (listPeer ? 3 : 0) + (processRead ? 3 : 0) + (processWriteProof ? 5 + processWriteProof.startReceipt.dispatches.length : 0) + (normalReplayBinding ? 5 : 0) + historySpawns + (workResult ? 6 + workResult.planReceipt.dispatches.length + workResult.contextReceipt.dispatches.length + 2 + workResult.stopReceipt.dispatches.length + workResult.cancelReceipt.dispatches.length : 0) + execDispatches.length + (execArtifact ? 1 : 0) + (stage2Artifact ? 5 + selectionDispatches : 0);
   assert.deepEqual(observations, noNative ? [] : Array(expectedNativeSpawns).fill(true), 'unexpected native spawn before EOF');
   if (coverage) assertReplayVerifierCalls(coverage, child.pid, packageRoot, noNative ? 2 : 0,
     normalReplayBinding ? 'removed' : 'projectLegacyCheckpoint');
@@ -775,8 +789,6 @@ try {
   const artifactDispatchEvidence = stage2Artifact ? canonicalUnavailable.artifactDispatchEvidence : [];
   if (stage2Artifact) delete canonicalUnavailable.artifactDispatchEvidence;
   const stage2Dispatches = stage2Artifact ? {
-    // Compose itself may remain Node-owned; only its nested public Read must
-    // be Rust-owned with no fallback.
     directRead:directReadDispatchEvidence,
     retainedRead:retainedReadDispatchEvidence,
     composeNestedRead:composeStage2Evidence,
