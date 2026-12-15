@@ -2468,7 +2468,7 @@ class DebReadDispatch(unittest.TestCase):
         self.assertEqual(source.count("ui_proof=True"), len(probes))
         raw = TimeoutError("untrusted output; never report")
         for probe, action in probes.items():
-            self.assertRegex(source, rf"call\({probe},[^\n]+ui_proof=True\)")
+            self.assertRegex(source, rf"call\({probe},[^\n]+ui_proof=True(?:, ui_start_timeout=timeout_observation)?\)")
             base = {"jsonrpc": "2.0", "id": probe, "method": "tools/call", "params": {
                 "name": "relai_ui", "arguments": {"action": action, "work_id": "synthetic-private-test"}}}
             for phase, chain in (("send-request", "request"), ("response-headers", "getresponse"),
@@ -2477,27 +2477,75 @@ class DebReadDispatch(unittest.TestCase):
                 stream.configure_mock(**{f"{chain}.side_effect": raw})
                 factory = mock.Mock(return_value=stream)
                 with self.subTest(probe=probe, phase=phase), mock.patch.dict(request.__globals__, HTTPConnection=factory):
+                    observe = mock.Mock(side_effect=lambda: stream.close.assert_not_called())
                     with self.assertRaises(TimeoutError) as captured:
-                        request("POST", "/mcp", token="synthetic-secret", payload=base, ui_proof=True)
+                        request("POST", "/mcp", token="synthetic-secret", payload=base, ui_proof=True,
+                                ui_start_timeout=observe)
                     self.assertEqual(str(captured.exception), f"Installed UI fixture #{probe} timed out (phase={phase}).")
                     self.assertTrue(captured.exception.__suppress_context__)
-                    factory.assert_called_once_with(SMOKE["LOOPBACK"], SMOKE["SERVICE_PORT"], timeout=5)
+                    factory.assert_called_once_with(SMOKE["LOOPBACK"], SMOKE["SERVICE_PORT"],
+                                                    timeout=10 if probe == 521 else 5)
+                    self.assertEqual(observe.call_count, 1 if probe == 521 else 0)
                     stream.close.assert_called_once_with()
         start = {"jsonrpc": "2.0", "id": 521, "method": "tools/call", "params": {
             "name": "relai_ui", "arguments": {"action": "start"}}}
+        stream = mock.Mock()
+        stream.getresponse.return_value.status = 200
+        stream.getresponse.return_value.read.return_value = b'{"ok":true}'
+        factory, observe = mock.Mock(return_value=stream), mock.Mock()
+        with mock.patch.dict(request.__globals__, HTTPConnection=factory):
+            self.assertEqual(request("POST", "/mcp", token="synthetic-secret", payload=start, ui_proof=True,
+                                     ui_start_timeout=observe), (200, b'{"ok":true}'))
+            observe.assert_not_called()
+            factory.assert_called_once_with(SMOKE["LOOPBACK"], SMOKE["SERVICE_PORT"], timeout=10)
+            stream.request.assert_called_once()
+            self.assertEqual(json.loads(stream.request.call_args.kwargs["body"]), start)
+            self.assertEqual(stream.request.call_args.kwargs["headers"]["Authorization"], "Bearer synthetic-secret")
+            stream.getresponse.return_value.read.assert_called_once_with(262145)
+            stream.close.assert_called_once_with()
         stream = mock.Mock()
         stream.request.side_effect = raw
         for opt_in, other in ((False, start), (True, {**start, "id": 510}),
                               (True, {**start, "id": "521"}),
                               (True, {**start, "params": {"name": "relai_ui", "arguments": {"action": "stop"}}}),
                               (True, {**start, "params": {"name": "relai_browser", "arguments": {"action": "start"}}})):
-            with mock.patch.dict(request.__globals__, HTTPConnection=mock.Mock(return_value=stream)):
+            factory = mock.Mock(return_value=stream)
+            observe = mock.Mock()
+            with mock.patch.dict(request.__globals__, HTTPConnection=factory):
                 with self.assertRaises(TimeoutError) as captured:
-                    request("POST", "/mcp", payload=other, ui_proof=opt_in)
+                    request("POST", "/mcp", payload=other, ui_proof=opt_in, ui_start_timeout=observe)
                 self.assertIs(captured.exception, raw)
+                factory.assert_called_once_with(SMOKE["LOOPBACK"], SMOKE["SERVICE_PORT"], timeout=5)
+                observe.assert_not_called()
         self.assertIn('seen = "yes" if page.visits else "no"', source)
         self.assertIn('RELAI_INSTALLED_DEB_UI_START_TIMEOUT=inert-document-observed:{seen}', source)
+        self.assertIn('owned-chrome-live:{chrome}', source)
+        self.assertEqual(source.count('ui_start_timeout=timeout_observation'), 1)
         self.assertLess(source.index('call(521,'), source.index('page.shutdown()'))
+
+    def test_ui_start_timeout_chrome_status_requires_same_verified_parent_and_bounded_child(self):
+        status = SMOKE["ui_start_timeout_chrome_status"]
+        prior = {"3"}
+        owner = (7, 15)
+        for identities, reports, expected in (
+                ([owner, owner], [], "no"),
+                ([owner, owner], [(12, (9, 17), Path("/tmp/local-fixture"))], "yes"),
+                ([owner, owner], [None, None], "unverified"),
+                ([(7, 16)], [], "unverified"),
+                ([owner, (7, 16)], [], "unverified"),
+                ([owner], RuntimeError("untrusted diagnostic"), "unverified")):
+            inventory = mock.Mock()
+            if isinstance(reports, Exception):
+                inventory.side_effect = reports
+            else:
+                inventory.return_value = reports
+            with mock.patch.dict(status.__globals__, process_identity=mock.Mock(side_effect=identities),
+                                 owned_ui_browser_children=inventory):
+                self.assertEqual(status(9, owner, prior), expected)
+            if identities[0] == owner:
+                inventory.assert_called_once_with(9, prior, timeout_sample=True)
+            else:
+                inventory.assert_not_called()
 
     def test_ui_stop_must_follow_begin_and_require_clean_owner_loss(self):
         source = inspect.getsource(SMOKE["prove_selected_deb_read"])

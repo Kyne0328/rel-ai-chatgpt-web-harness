@@ -1107,7 +1107,21 @@ UI_PROOF_HTTP_PROBES = {
 }
 
 
-def local_service_request(method, route, *, token=None, payload=None, ui_proof=False):
+def ui_proof_http_probe(method, route, payload, ui_proof):
+    if ui_proof is not True or method != "POST" or route != "/mcp" or payload is None:
+        return None
+    probe = payload.get("id")
+    action = UI_PROOF_HTTP_PROBES.get(probe) if type(probe) is int else None
+    params = payload.get("params")
+    args = params.get("arguments") if isinstance(params, dict) else None
+    if (action is not None and payload.get("method") == "tools/call"
+            and isinstance(params, dict) and params.get("name") == "relai_ui"
+            and isinstance(args, dict) and args.get("action") == action):
+        return probe
+    return None
+
+
+def local_service_request(method, route, *, token=None, payload=None, ui_proof=False, ui_start_timeout=None):
     headers = {"Accept": "application/json, text/event-stream"}
     if token is not None:
         headers["Authorization"] = f"Bearer {token}"
@@ -1119,7 +1133,10 @@ def local_service_request(method, route, *, token=None, payload=None, ui_proof=F
             field = "name" if payload["method"] == "tools/call" else "uri"
             headers["MCP-Name"] = payload["params"][field]
         content = json.dumps(payload).encode()
-    connection = HTTPConnection(LOOPBACK, SERVICE_PORT, timeout=5)
+    ui_probe = ui_proof_http_probe(method, route, payload, ui_proof)
+    # Only the disposable cold-start request gets one navigation-default
+    # interval. This does not cover all of Playwright's launch allowance.
+    connection = HTTPConnection(LOOPBACK, SERVICE_PORT, timeout=10 if ui_probe == 521 else 5)
     phase = "send-request"
     try:
         connection.request(method, route, body=content, headers=headers)
@@ -1130,17 +1147,15 @@ def local_service_request(method, route, *, token=None, payload=None, ui_proof=F
         require(len(body) <= 262144, "Unexpected oversized response from local fixture.")
         return response.status, body
     except TimeoutError:
-        # The caller opts in only inside the disposable UI proof. Match the
-        # fixed route, request ID and action; never print payload or socket data.
-        if ui_proof is True and method == "POST" and route == "/mcp" and payload is not None:
-            probe = payload.get("id")
-            action = UI_PROOF_HTTP_PROBES.get(probe) if type(probe) is int else None
-            params = payload.get("params")
-            args = params.get("arguments") if isinstance(params, dict) else None
-            if (action is not None and payload.get("method") == "tools/call"
-                    and isinstance(params, dict) and params.get("name") == "relai_ui"
-                    and isinstance(args, dict) and args.get("action") == action):
-                raise TimeoutError(f"Installed UI fixture #{probe} timed out (phase={phase}).") from None
+        if ui_probe == 521 and ui_start_timeout is not None:
+            # Sample before closing the socket can cancel the original call
+            # and reap the browser. A diagnostic must not replace the timeout.
+            try:
+                ui_start_timeout()
+            except (OSError, RuntimeError, ValueError):
+                pass
+        if ui_probe is not None:
+            raise TimeoutError(f"Installed UI fixture #{ui_probe} timed out (phase={phase}).") from None
         raise
     finally:
         connection.close()
@@ -2561,6 +2576,56 @@ def prove_selected_deb_computer_stop(call, tool, project, state, node_pid, owner
         print("RELAI_INSTALLED_DEB_COMPUTER_STOP_OWNER_LOSS=same-app authenticated denied restored", flush=True)
 
 
+def owned_ui_browser_children(node_pid, previous, *, timeout_sample=False):
+    browsers = []
+    children = direct_children(node_pid) - previous
+    if timeout_sample:
+        require(len(children) <= 32, "Too many new children to sample.")
+    for key in children:
+        proc = Path("/proc") / key
+        try:
+            if (proc / "exe").resolve(strict=True) != Path("/opt/google/chrome/chrome"):
+                continue
+            ident = process_identity(int(key))
+            if timeout_sample:
+                require(ident[0] == node_pid, "The sampled child is no longer owned.")
+                with (proc / "cmdline").open("rb") as stream:
+                    payload = stream.read(16 * 1024 + 1)
+                require(len(payload) <= 16 * 1024, "The sampled child arguments exceeded their bound.")
+            else:
+                payload = (proc / "cmdline").read_bytes()
+            args = payload.rstrip(b"\0").split(b"\0")
+            dirs = [Path(os.fsdecode(item[16:])) for item in args if item.startswith(b"--user-data-dir=")]
+            require(ident[0] == node_pid and b"--headless" in args and b"--remote-debugging-pipe" in args
+                    and len(dirs) == 1 and dirs[0].is_dir() and dirs[0].resolve(strict=True) == dirs[0]
+                    and dirs[0].parent in (Path(tempfile.gettempdir()).resolve(), Path("/tmp"))
+                    and re.fullmatch(r"playwright_chromiumdev_profile-[A-Za-z0-9]+", dirs[0].name)
+                    and process_identity(int(key)) == ident,
+                    "UI Start did not create an owned temporary headless browser.")
+            if timeout_sample:
+                require((proc / "exe").resolve(strict=True) == Path("/opt/google/chrome/chrome")
+                        and os.path.samestat((proc / "exe").stat(), Path("/opt/google/chrome/chrome").stat())
+                        and process_identity(int(key)) == ident,
+                        "The sampled browser identity changed.")
+            browsers.append((int(key), ident, dirs[0]))
+        except (FileNotFoundError, ProcessLookupError):
+            if timeout_sample:
+                raise
+            continue
+    return browsers
+
+
+def ui_start_timeout_chrome_status(node_pid, parent_identity, previous):
+    try:
+        if process_identity(node_pid) == parent_identity:
+            browsers = owned_ui_browser_children(node_pid, previous, timeout_sample=True)
+            if process_identity(node_pid) == parent_identity and len(browsers) <= 1:
+                return "yes" if browsers else "no"
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return "unverified"
+
+
 def prove_selected_deb_ui_stop(call, node_pid, owner, work, other):
     # Only a fresh disposable browser owned by this private service. The
     # service chooses the installed Chromium runtime and Playwright temp dir.
@@ -2586,6 +2651,7 @@ def prove_selected_deb_ui_stop(call, node_pid, owner, work, other):
     require(Path("/usr/bin/google-chrome").resolve(strict=True) == Path("/opt/google/chrome/google-chrome")
             and Path("/opt/google/chrome/chrome").is_file(),
             "The runner's existing Google Chrome installation is required for the disposable UI session.")
+    parent_identity = process_identity(node_pid)
     previous = direct_children(node_pid)
     with ThreadingHTTPServer(("127.0.0.1", 0), InertPage) as page:
         page.visits = 0
@@ -2595,12 +2661,13 @@ def prove_selected_deb_ui_stop(call, node_pid, owner, work, other):
             start = {"name": "relai_ui", "arguments": {
                 "workspace": PROJECT_ALIAS, "work_id": work, "action": "start", "headless": True,
                 "host": "127.0.0.1", "port": page.server_port, "route": "/"}}
-            try:
-                data = call(521, "tools/call", start, ui_proof=True)["structuredContent"]
-            except TimeoutError:
+            def timeout_observation():
                 seen = "yes" if page.visits else "no"
-                print(f"RELAI_INSTALLED_DEB_UI_START_TIMEOUT=inert-document-observed:{seen}", flush=True)
-                raise
+                chrome = ui_start_timeout_chrome_status(node_pid, parent_identity, previous)
+                print(f"RELAI_INSTALLED_DEB_UI_START_TIMEOUT=inert-document-observed:{seen} "
+                      f"owned-chrome-live:{chrome}", flush=True)
+
+            data = call(521, "tools/call", start, ui_proof=True, ui_start_timeout=timeout_observation)["structuredContent"]
             sid = data.get("sessionId")
             require(data.get("ok") is True and data.get("action") == "start"
                     and data.get("workspace") == PROJECT_ALIAS and data.get("work_id", work) == work
@@ -2613,24 +2680,7 @@ def prove_selected_deb_ui_stop(call, node_pid, owner, work, other):
             page.shutdown()
             server.join()
 
-    browsers = []
-    for key in direct_children(node_pid) - previous:
-        proc = Path("/proc") / key
-        try:
-            if (proc / "exe").resolve(strict=True) != Path("/opt/google/chrome/chrome"):
-                continue
-            ident = process_identity(int(key))
-            args = (proc / "cmdline").read_bytes().rstrip(b"\0").split(b"\0")
-            dirs = [Path(os.fsdecode(item[16:])) for item in args if item.startswith(b"--user-data-dir=")]
-            require(ident[0] == node_pid and b"--headless" in args and b"--remote-debugging-pipe" in args
-                    and len(dirs) == 1 and dirs[0].is_dir() and dirs[0].resolve(strict=True) == dirs[0]
-                    and dirs[0].parent in (Path(tempfile.gettempdir()).resolve(), Path("/tmp"))
-                    and re.fullmatch(r"playwright_chromiumdev_profile-[A-Za-z0-9]+", dirs[0].name)
-                    and process_identity(int(key)) == ident,
-                    "UI Start did not create an owned temporary headless browser.")
-            browsers.append((int(key), ident, dirs[0]))
-        except (FileNotFoundError, ProcessLookupError):
-            continue
+    browsers = owned_ui_browser_children(node_pid, previous)
     require(len(browsers) == 1, "Missing or ambiguous UI browser process.")
     pid, ident, temporary = browsers[0]
     stop = {"name": "relai_ui", "arguments": {
@@ -2696,7 +2746,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
     observations = []
 
     def call(request_id, method, params, *, canonical=False, admitted=True, refusal=None,
-             finite_owner=None, pending_exec=None, ui_proof=False):
+             finite_owner=None, pending_exec=None, ui_proof=False, ui_start_timeout=None):
         if pending_exec is not None:
             # Only the just-pinned pending producer may overlap this call. It
             # cannot stand in for the independently measured Work Stop child.
@@ -2712,6 +2762,8 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
         budget_seen = False
         credential = token if admitted else None
         observation = {"ui_proof": True} if ui_proof else {}
+        if ui_proof and ui_start_timeout is not None:
+            observation["ui_start_timeout"] = ui_start_timeout
         # A foreign Work or withheld owner must not reach a resize turn.
         if canonical or not admitted or request_id in (558, 559):
             with ThreadPoolExecutor(max_workers=1) as pool:
