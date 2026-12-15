@@ -1,0 +1,51 @@
+{
+  "binding": "relai_computer:revoke_app",
+  "candidateCommit": "0b164036602252ece05f6220600dc5703dfbbb43",
+  "canonicalClosureSha256": "a4a931ab7095a19c65864dd0cf3388f5c5f8434a9f9309a0c74363918f35399f",
+  "deviceAcquired": false,
+  "evidenceVersion": 1,
+  "gate": "installed-deb-production-computer-revoke-app",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "5ff721fc9d25390527dd7122949cd3332f666a5b2bbbe1a735e4056479776de3",
+  "inertSessionMemberIssuer": 530,
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49537197964/job/152516511201",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      536
+    ],
+    "upgrade": [
+      536
+    ]
+  },
+  "linkedVerificationSha256": "095872dd97d8b422d6c10a89c67b92328766085615484386f578cf2d7b3976fb",
+  "linuxServiceSha256": "66434c18a58a2ed60db1fc55b10247854fc1ac84ab0df90d92b836e9938ca47e",
+  "passed": true,
+  "preservedSharedOwner": "The host retains the existing approval set and session barrier. Rust admits only the targeted same-session removal and validates its result.",
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "1b0609d7171bdfdb1a1b03b84312e81be441bb1699d38b31f11d5051cd760500",
+    "routedBinding": "relai_computer:revoke_app",
+    "serviceSha256": "66434c18a58a2ed60db1fc55b10247854fc1ac84ab0df90d92b836e9938ca47e",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "replacedWithDirectExports": [
+    "src/computer/statusOwner.js"
+  ],
+  "resourceRoot": "/usr/libexec/rel-ai-mcp-launcher/resources",
+  "role": "Linux x64 rel-ai-mcp-launcher DEB, normal --release recipe; authenticated app-owned streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "computerRevokeApp": 535
+  },
+  "sameMemberRemoved": true,
+  "selectedAdapter": "src/mcp/installedComputerStatus.js",
+  "selectedBridgeSha256": "b440d163c37ddd47efed921f9565944f5e0e97cfe89bb3d916a9d9118ab7ece9",
+  "sessionOnly": true,
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "unauthenticatedDenied": 533
+}

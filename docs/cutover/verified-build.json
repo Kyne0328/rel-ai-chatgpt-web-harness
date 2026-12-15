@@ -32,9 +32,25 @@
       "installed-deb-fresh-compose-default-14",
       "installed-deb-upgrade-compose-default-14"
     ],
+    "relai_computer:approve_app": [
+      "installed-deb-fresh-computer-approve-app-530",
+      "installed-deb-upgrade-computer-approve-app-530"
+    ],
+    "relai_computer:revoke_app": [
+      "installed-deb-fresh-computer-revoke-app-536",
+      "installed-deb-upgrade-computer-revoke-app-536"
+    ],
     "relai_computer:status": [
       "installed-deb-fresh-computer-status-200",
       "installed-deb-upgrade-computer-status-200"
+    ],
+    "relai_computer:stop": [
+      "installed-deb-fresh-computer-stop-510",
+      "installed-deb-upgrade-computer-stop-510"
+    ],
+    "relai_edit:default": [
+      "installed-deb-fresh-edit-162",
+      "installed-deb-upgrade-edit-162"
     ],
     "relai_exec:default": [
       "installed-deb-fresh-retained-exec-26",
@@ -128,6 +144,18 @@
       "installed-deb-fresh-configured-snapshot-40",
       "installed-deb-upgrade-configured-snapshot-40"
     ],
+    "relai_ui:snapshot": [
+      "installed-deb-fresh-ui-snapshot-570",
+      "installed-deb-upgrade-ui-snapshot-570"
+    ],
+    "relai_ui:stop": [
+      "installed-deb-fresh-ui-stop-520",
+      "installed-deb-upgrade-ui-stop-520"
+    ],
+    "relai_ui:viewport": [
+      "installed-deb-fresh-ui-viewport-550",
+      "installed-deb-upgrade-ui-viewport-550"
+    ],
     "relai_validate:checks": [
       "installed-deb-fresh-work-validation-checks-121",
       "installed-deb-upgrade-work-validation-checks-121"
@@ -201,16 +229,14 @@
       "installed-deb-upgrade-work-stop-250"
     ]
   },
-  "boundedPriorOnlyWitnesses": [
-    "relai_edit:default"
-  ],
-  "candidateCommit": "ed0a044d5b1fc76e223938ac1cdaa02664902d3b",
+  "boundedPriorOnlyWitnesses": [],
+  "candidateCommit": "0b164036602252ece05f6220600dc5703dfbbb43",
   "evidenceVersion": 1,
-  "linuxServiceSha256": "33afefe5d00c395e598a1441bd43584494e23d7a616c4ff983a6337ad6b1dbfb",
+  "linuxServiceSha256": "66434c18a58a2ed60db1fc55b10247854fc1ac84ab0df90d92b836e9938ca47e",
   "sourceArtifactsSha256": {
-    "boundedLedger": "6fe35a4909faeec50cb155e1d435e9f8e0cdbab323223b03a1c07a4818ad46c5",
-    "linkedVerification": "68648427ccc88bdde0e8b1f1dd82175992732908a49a7b21f30ec5eac1613948"
+    "boundedLedger": "42a8a23c63f016589e3af8bf6ee39a407a92cdd7d11034a2ed34f3b9b6583516",
+    "linkedVerification": "095872dd97d8b422d6c10a89c67b92328766085615484386f578cf2d7b3976fb"
   },
   "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
-  "verifiedGateCount": 100
+  "verifiedGateCount": 114
 }
