@@ -61,6 +61,11 @@ try {
   assert.equal(closed.server.signalCode,undefined);
 } finally { mock.timers.reset(); }
 
+// The synthetic package below is not Read-selected. Check the outer receipt,
+// not just the selected-owner precondition or the inner archive manifest.
+const receiptSource = packLinuxStdioRelease.toString().split('const receipt = {')[1]?.split('return receipt;')[0];
+assert.match(receiptSource, /installedInspectAuditOwnership:\s*packed\.installedInspectAuditOwnership\b/,
+  'the Linux archive receipt must forward the selected Inspect audit owner');
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-linux-stdio-release-unit-'));
 const rootDir = path.join(temp, 'source');
 const destination = path.join(temp, 'output');

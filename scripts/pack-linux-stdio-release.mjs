@@ -172,6 +172,7 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
       ...(packed.installedInspectImpactOwnership ? {installedInspectImpactOwnership:packed.installedInspectImpactOwnership} : {}),
       ...(packed.installedInspectRelatedOwnership ? {installedInspectRelatedOwnership:packed.installedInspectRelatedOwnership} : {}),
       ...(packed.installedInspectArchitectureOwnership ? {installedInspectArchitectureOwnership:packed.installedInspectArchitectureOwnership} : {}),
+      ...(packed.installedInspectAuditOwnership ? {installedInspectAuditOwnership:packed.installedInspectAuditOwnership} : {}),
       ...(packed.installedInspectReadinessOwnership ? {installedInspectReadinessOwnership:packed.installedInspectReadinessOwnership} : {}),
       ...(packed.installedHttpProbeOwnership ? {installedHttpProbeOwnership:packed.installedHttpProbeOwnership} : {}),
       ...(packed.installedChecksOwnership ? {installedChecksOwnership:packed.installedChecksOwnership} : {}),
