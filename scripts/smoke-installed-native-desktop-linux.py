@@ -621,7 +621,7 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_WORK_COMPLETE_DISPATCH=": ("relai_work:complete", 2),
     b"RELAI_DEB_INSPECT_REFERENCES_DISPATCH=": ("relai_inspect:references", 2),
     b"RELAI_DEB_COMMIT_DISPATCH=": ("relai_publish:commit", 2),
-    b"RELAI_DEB_EDIT_DISPATCH=": ("relai_edit:default", 1),
+    b"RELAI_DEB_EDIT_DISPATCH=": ("relai_edit:default", 2),
     b"RELAI_DEB_RESTORE_DISPATCH=": ("relai_changes:restore", 2),
     b"RELAI_DEB_DRAFT_PR_DISPATCH=": ("relai_publish:draft_pr", 2),
     b"RELAI_DEB_WORK_CANCEL_DISPATCH=": ("relai_work:cancel", 2),
@@ -668,6 +668,7 @@ ADDITIONAL_ACTION_PROBES = {
     480: "relai_publish:commit",
     481: "relai_publish:commit",
     162: "relai_edit:default",
+    485: "relai_edit:default",
     160: "relai_changes:tidy_plan",
     161: "relai_changes:tidy_plan",
     470: "relai_changes:tidy_run",
@@ -809,7 +810,7 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
                 or (number in (480, 481) and binding == "relai_publish:commit")
                 or (number in (460, 461) and binding == "relai_changes:restore")
                 or (number in (330, 331) and binding == "relai_publish:draft_pr")
-                or (number == 162 and binding == "relai_edit:default")
+                or (number in (162, 485) and binding == "relai_edit:default")
                 or (number in (160, 161) and binding == "relai_changes:tidy_plan")
                 or (number in (470, 471) and binding == "relai_changes:tidy_run")
                 or (number in (70, 71) and binding == "relai_process:list")
@@ -852,7 +853,7 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
     # The two real issuances precede rollback/owner-loss and immutable Replay.
     # Public Status supplies #100's producer, checks owner loss and its
     # restoration (#17/#140), then precedes the projectless first Read.
-    first = [12, 13, 26, 27, 100, 14, 15, 16, 64, 66, 130, 131, 132, 133, 160, 162, 161, 470, 471, 330, 331, 460, 461, 480, 481, 112, 240, 170, 171, 17, 140, 23, 30, 31, 32]
+    first = [12, 13, 26, 27, 100, 14, 15, 16, 64, 66, 130, 131, 132, 133, 160, 162, 161, 470, 471, 330, 331, 460, 461, 485, 480, 481, 112, 240, 170, 171, 17, 140, 23, 30, 31, 32]
     # Only the actual #26 running response may move the existing scoped
     # Result ahead of the cursor. Never infer the schedule from the frames.
     if pending_exec:
@@ -937,13 +938,12 @@ def report_installed_read(proof, receipt, owner, archive, lifecycle):
 SUPERVISOR_RECEIPT_LIMIT = 4096
 
 
-# Both ends run this private verifier. Encode the 4-byte big-endian PID,
-# 16-byte UUIDv4 and one method/binding byte (one high bit for the two
-# methods, seven bits for any of the 101 bindings) together. Concatenated
-# 21-byte records fit 154 rows at most in one 4096-byte ASCII JSON line.
-# The actual envelope size, including its counters and LF, is checked too.
-# This is a pipe encoding, not a new source of dispatch authority.
+# Both ends run this same private verifier. At 152 dispatches v2 needed
+# 4102 bytes. Drop only the constant UUID version nibble, checked by both
+# READ_TRACE and SUPERVISOR_UUID. Keep every PID, variant, correlation bit
+# and method/binding ordinal, the row ceiling and the LF-inclusive cap.
 SUPERVISOR_MAX_ROWS = 154
+SUPERVISOR_ROW_NIBBLES = 8 + 31 + 2  # big-endian PID, UUIDv4 minus version, route
 SUPERVISOR_BINDINGS = tuple(binding for binding, _ in TRACE_BINDINGS.values())
 SUPERVISOR_METHODS = ("tools/call", "resources/read")
 SUPERVISOR_UUID = re.compile(r"([0-9a-f]{8})([0-9a-f]{4})(4[0-9a-f]{3})([89ab][0-9a-f]{3})([0-9a-f]{12})")
@@ -954,14 +954,14 @@ def supervisor_binding_codec(receipt, *, decoding):
     frames = receipt.get("read_frames")
     if frames is None:
         return receipt
-    # At 144 dispatches v1 needed 4144 bytes. Base85 encodes all rows in
-    # one block, with no quote, backslash, whitespace or per-row padding.
+    # One base85 block. Only an odd count has a final zero pad nibble.
     if decoding:
         require(isinstance(frames, str) and len(frames) <= SUPERVISOR_RECEIPT_LIMIT
-                and frames.isascii() and re.fullmatch(r"v2:[0-9]{3}:", frames[:7]) is not None,
+                and frames.isascii() and re.fullmatch(r"v3:[0-9]{3}:", frames[:7]) is not None,
                 "Malformed supervisor frame sequence.")
         count = int(frames[3:6])
-        size = count * 21
+        nibbles = count * SUPERVISOR_ROW_NIBBLES
+        size = (nibbles + 1) // 2
         require(count <= SUPERVISOR_MAX_ROWS and len(frames) == 7 + (size * 5 + 3) // 4,
                 "Malformed supervisor frame sequence.")
         payload = frames[7:].encode("ascii")
@@ -972,7 +972,9 @@ def supervisor_binding_codec(receipt, *, decoding):
         # A partial terminal group can admit more than one spelling.
         require(len(raw) == size and base64.b85encode(raw) == payload,
                 "Noncanonical supervisor frame sequence.")
-        frames = [raw[i:i + 21] for i in range(0, size, 21)]
+        digits = raw.hex()
+        require(not nibbles % 2 or digits[-1] == "0", "Noncanonical supervisor frame padding.")
+        frames = [digits[i:i + SUPERVISOR_ROW_NIBBLES] for i in range(0, nibbles, SUPERVISOR_ROW_NIBBLES)]
     require(isinstance(frames, list) and len(frames) <= SUPERVISOR_MAX_ROWS
             and len(set(SUPERVISOR_BINDINGS)) == len(SUPERVISOR_BINDINGS) <= 128
             and len(set(SUPERVISOR_METHODS)) == len(SUPERVISOR_METHODS) <= 2,
@@ -980,10 +982,9 @@ def supervisor_binding_codec(receipt, *, decoding):
     mapped, pids, ids = [], set(), set()
     for row in frames:
         if decoding:
-            wire = row
-            pid = int.from_bytes(wire[:4], "big")
-            compact = wire[4:20].hex()
-            method, key = divmod(wire[20], 128)
+            pid = int(row[:8], 16)
+            compact = row[8:20] + "4" + row[20:39]
+            method, key = divmod(int(row[39:], 16), 128)
         else:
             require(isinstance(row, list) and len(row) == 4, "Malformed installed dispatch frame.")
             pid, method, correlation, key = row
@@ -1009,12 +1010,12 @@ def supervisor_binding_codec(receipt, *, decoding):
             require(isinstance(key, str) and key in SUPERVISOR_BINDINGS,
                     "Unknown installed dispatch binding.")
             route = SUPERVISOR_METHODS.index(method) << 7 | SUPERVISOR_BINDINGS.index(key)
-            wire = pid.to_bytes(4, "big") + bytes.fromhex(compact) + bytes([route])
-            mapped.append(wire)
+            mapped.append(f"{pid:08x}{compact[:12]}{compact[13:]}{route:02x}")
     if decoding:
         return {**receipt, "read_frames": mapped}
-    encoded = base64.b85encode(b"".join(mapped)).decode("ascii")
-    return {**receipt, "read_frames": f"v2:{len(mapped):03d}:" + encoded}
+    digits = "".join(mapped) + ("0" if len(mapped) % 2 else "")
+    encoded = base64.b85encode(bytes.fromhex(digits)).decode("ascii")
+    return {**receipt, "read_frames": f"v3:{len(mapped):03d}:" + encoded}
 
 
 # At 142 dispatches the full private envelope was 4135 bytes. Abbreviate
@@ -1560,6 +1561,15 @@ def tidy_stat_date(mtime_ns):
     return stamp.isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
+def require_work_edit(edited, work, target):
+    require(edited.get("ok") is True and edited.get("workspace") == PROJECT_ALIAS
+            and edited.get("work_id") == work and edited.get("path") == target.name
+            and edited.get("plannerPath") == "write" and edited.get("mutationEffect") == "applied"
+            and edited.get("changedFiles") == [target.name]
+            and not any(key in edited for key in ("root", "content", "recipes", "editOpen", "editPrepare", "writeId")),
+            "Edit did not return its exact scoped mutation.")
+
+
 def prove_selected_deb_tidy_plan(call, tool, project, work, state, node_pid, owner):
     mode, operation = "session_untracked", "workspaceTidyPlan"
     explicit = tool("relai_changes", {"work_id": work, "action": "tidy_plan", "mode": mode})
@@ -1618,12 +1628,7 @@ def prove_selected_deb_tidy_plan(call, tool, project, work, state, node_pid, own
         require(not os.path.lexists(target), "Withheld Edit used a legacy writer.")
         print("RELAI_INSTALLED_DEB_EDIT_OWNER_LOSS=same-app authenticated denied unchanged", flush=True)
     edited = call(162, "tools/call", edit, canonical=True)["structuredContent"]
-    require(edited.get("ok") is True and edited.get("workspace") == PROJECT_ALIAS
-            and edited.get("work_id") == work and edited.get("path") == target.name
-            and edited.get("plannerPath") == "write" and edited.get("mutationEffect") == "applied"
-            and edited.get("changedFiles") == [target.name]
-            and not any(key in edited for key in ("root", "content", "recipes", "editOpen", "editPrepare", "writeId")),
-            "Edit did not return its exact scoped mutation.")
+    require_work_edit(edited, work, target)
     pin = target.lstat()
     require(stat.S_ISREG(pin.st_mode) and target.read_bytes() == content.encode(), "Work did not own an exact edit.")
     selected = issue(161, inferred, [{"path": target.name, "action": "tidy_untracked_file", "status": "untracked",
@@ -1751,9 +1756,11 @@ def prove_deb_commit(call, tool, project, work, file, current, staged, git, node
     git("remote", expected=b"")
     old_head = git("rev-parse", "HEAD")
     content = b"Single local fixture change.\n"
-    call(485, "tools/call", tool("relai_edit", {
+    # This public setup write has its own Rust child, just like Tidy's #162.
+    edited = call(485, "tools/call", tool("relai_edit", {
         "work_id": work, "path": target.name, "content": content.decode(), "runChecks": False,
-    }))
+    }), canonical=True)["structuredContent"]
+    require_work_edit(edited, work, target)
 
     def inventory():
         return [digest(project / name) for name in
