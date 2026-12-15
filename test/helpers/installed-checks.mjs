@@ -173,6 +173,7 @@ export async function installedUiStop({workspace:alias,work_id,transport,peer,in
   const scope = {workspace:alias,...(work_id ? {work_id} : {})};
   const request = args => invoke({name:'relai_ui',arguments:args});
   const stop = sessionId => ({...scope,action:'stop',sessionId});
+  const viewport = sessionId => ({...scope,action:'viewport',sessionId,width:901.875,height:733.25});
   assert(fs.realpathSync('/usr/bin/google-chrome') === '/opt/google/chrome/google-chrome'
     && fs.statSync('/opt/google/chrome/chrome').isFile(),
   'The existing runner Google Chrome installation is required; do not install another browser');
@@ -214,7 +215,7 @@ export async function installedUiStop({workspace:alias,work_id,transport,peer,in
     const response = await request(args);
     const value = response?.structuredContent;
     assert.deepEqual([response?.isError,value?.ok,value?.errorCode],[true,false,code]);
-    for (const key of ['sessionId','status','ordinal','closeFailed','browserEngine','url'])
+    for (const key of ['sessionId','status','ordinal','closeFailed','browserEngine','url','viewport','width','height'])
       assert(!Object.hasOwn(value,key));
     assert.deepEqual(baseline(),before);
     chrome?.present();
@@ -223,6 +224,21 @@ export async function installedUiStop({workspace:alias,work_id,transport,peer,in
     const first = await start();
     await denied({workspace:'process-other',action:'stop',sessionId:first.id},
       'UI_SESSION_WORKSPACE_MISMATCH',first.chrome);
+    await denied({workspace:'process-other',action:'viewport',sessionId:first.id,width:901.875,height:733.25},
+      'UI_SESSION_WORKSPACE_MISMATCH',first.chrome);
+    const [resizeLaunch,resizeOther,resizeFrames] = baseline();
+    const resized = await request(viewport(first.id));
+    assert.equal(resized?.isError,false,resized?.structuredContent?.errorCode);
+    const view = resized.structuredContent;
+    assert.deepEqual([view.ok,view.action,view.workspace,view.sessionId,view.viewport,view.url,visits],
+      [true,'viewport',alias,first.id,{width:901,height:733},'http://127.0.0.1:' + port + '/',1]);
+    for (const key of ['width','height','ordinal','profile','closeFailed','browserEngine']) assert(!Object.hasOwn(view,key));
+    const resizeDispatches = await waitForInstalledStage2Dispatch(stage2Frames,resizeFrames,{
+      transport,label:'public UI Viewport',routedBinding:'relai_ui:viewport',correlations
+    });
+    assert.deepEqual(peer.launches.slice(resizeLaunch),['canonical']);
+    assert.equal(peer.otherLaunches?.length,resizeOther);
+    first.chrome.present();
     const [launch,other,frames] = baseline();
     const response = await request(stop(first.id));
     assert.equal(response?.isError,false,response?.structuredContent?.errorCode);
@@ -241,7 +257,11 @@ export async function installedUiStop({workspace:alias,work_id,transport,peer,in
     const second = await start();
     assert.notEqual(first.id,second.id);
     return {dispatches,workAfterRestart:Boolean(work_id),wrongWorkspaceDenied:true,closedAndReaped:true,
-      verifiedAbsent:true,verifyLoss:() => denied(stop(second.id),'NATIVE_ACTION_UNAVAILABLE',second.chrome),
+      uiViewport:{dispatches:resizeDispatches,workAfterRestart:Boolean(work_id),wrongWorkspaceDenied:true,confirmedDimensions:true},
+      verifiedAbsent:true,verifyLoss:async () => {
+        await denied(viewport(second.id),'NATIVE_ACTION_UNAVAILABLE',second.chrome);
+        await denied(stop(second.id),'NATIVE_ACTION_UNAVAILABLE',second.chrome);
+      },
       verifyShutdown:second.chrome.drained};
   } finally {
     page.closeAllConnections();

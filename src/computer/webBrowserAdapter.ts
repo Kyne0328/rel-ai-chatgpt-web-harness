@@ -103,7 +103,11 @@ async function launchWebBrowserSession(options: LaunchWebBrowserOptions): Promis
       }),
       setViewport: async (viewport: Viewport) => {
         await page.setViewportSize(viewport);
-        return pageResult(page, { viewport });
+        const measured = page.viewportSize();
+        if (!measured || measured.width !== viewport.width || measured.height !== viewport.height) {
+          throw new Error('Unable to confirm the UI viewport.');
+        }
+        return pageResult(page, { viewport: measured });
       },
       readEntries: (kind: 'console' | 'network', maxEntries: unknown, clear: boolean) => {
         const source = kind === 'console' ? consoleEntries : networkEntries;

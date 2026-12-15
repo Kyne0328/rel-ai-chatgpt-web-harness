@@ -1,6 +1,6 @@
 import * as crypto from 'node:crypto';
 import { throwIfAborted, withAbort } from '../abortablePromise.ts';
-import { uiStop } from './uiStopOwner.js';
+import { uiStop, uiViewport } from './uiStopOwner.js';
 import { taskError } from '../toolActivity.js';
 import {
   assertAutomationAttribution,
@@ -188,6 +188,31 @@ function requireUiSession(
   return record;
 }
 
+async function viewportUiSession(
+  workspace: AutomationWorkspace,
+  config: unknown,
+  args: UiArgs,
+  context: UiContext
+): Promise<Record<string, unknown>> {
+  return withUiSession(workspace, args, context, record => {
+    // Keep the browser and session identifier on this side of the owner turn.
+    // Reject a close, task teardown or changed attribution before resizing.
+    const check = () => {
+      throwIfAborted(context.signal, uiCancellationError);
+      if (requireUiSession(workspace, args, context) !== record) {
+        throw taskError('UI_SESSION_NOT_FOUND', 'UI test session is no longer available.');
+      }
+    };
+    return uiViewport(workspace, config, args, context, Object.freeze({
+      sessionId: record.sessionId, check,
+      resize(size: { width: number; height: number }) {
+        check();
+        return record.browser.setViewport(size);
+      }
+    }));
+  });
+}
+
 async function stopUiSession(
   workspace: AutomationWorkspace,
   args: UiArgs = {},
@@ -288,6 +313,7 @@ export {
   stopAllUiSessions,
   stopUiSession,
   stopUiSessionsForTask,
+  viewportUiSession,
   withUiSession
 };
 export type { UiArgs, UiContext };

@@ -269,7 +269,7 @@ def withheld_deb_owner(node_pid, owner):
 
 
 def require_withheld_reply(reply, kind):
-    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "restore", "commit", "edit", "tidy-plan", "tidy-run", "process-list", "process-read", "process-write", "process-start", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "computer-stop", "browser-status", "ui-stop", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "inspect-architecture", "inspect-audit", "search-semantic", "work-stop", "work-finish", "work-complete", "work-cancel", "work-begin"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "restore", "commit", "edit", "tidy-plan", "tidy-run", "process-list", "process-read", "process-write", "process-start", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "computer-stop", "browser-status", "ui-stop", "ui-viewport", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "inspect-architecture", "inspect-audit", "search-semantic", "work-stop", "work-finish", "work-complete", "work-cancel", "work-begin"), "Unknown withheld proof shape.")
     if kind == "resource":
         require("result" not in reply and reply.get("error", {}).get("message") == NATIVE_UNAVAILABLE,
                 "Withheld artifact redemption did not fail at the canonical owner.")
@@ -295,6 +295,10 @@ def require_withheld_reply(reply, kind):
         require(not any(key in value for key in ("stdout", "stderr", "metadataRevision", "stdoutBytes", "stderrBytes"))
                 and "managed-log-tail" not in json.dumps(reply),
                 "Withheld Process Read returned manager data.")
+    if kind == "ui-viewport":
+        require(not any(key in value for key in ("sessionId", "status", "browserEngine", "url", "ordinal", "closeFailed",
+                                                 "viewport", "width", "height")),
+                "Withheld UI Viewport disclosed session metadata or reported a resize.")
     if kind == "ui-stop":
         require(not any(key in value for key in ("sessionId", "status", "browserEngine", "url", "ordinal", "closeFailed")),
                 "Withheld UI Stop disclosed session metadata or reported a close.")
@@ -632,6 +636,7 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_WORK_CANCEL_DISPATCH=": ("relai_work:cancel", 2),
     b"RELAI_DEB_COMPOSE_DISPATCH=": ("relai_compose:default", 2),
     b"RELAI_DEB_UI_STOP_DISPATCH=": ("relai_ui:stop", 1),
+    b"RELAI_DEB_UI_VIEWPORT_DISPATCH=": ("relai_ui:viewport", 1),
 }
 # Each of these two serialized public requests has one outer coordinator
 # and exactly one nested action. Neither PID nor dispatch order is inferred.
@@ -758,6 +763,7 @@ ADDITIONAL_ACTION_PROBES = {
     430: "relai_search:semantic",
     432: "relai_work:result",
     520: "relai_ui:stop",
+    550: "relai_ui:viewport",
 }
 READ_TRACE = re.compile(
     rb"([1-9][0-9]{0,9}) (tools/call|resources/read) "
@@ -834,6 +840,7 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
                 or (number in (150, 151) and binding == "relai_validate:http")
                 or (number in (340, 341) and binding == "relai_browser:status")
                 or (number == 520 and binding == "relai_ui:stop")
+                or (number == 550 and binding == "relai_ui:viewport")
                 or (number in (200, 201) and binding == "relai_computer:status")
                 or (number == 510 and binding == "relai_computer:stop")
                 or (number == 180 and binding == "relai_inspect:diagnostics")
@@ -874,7 +881,7 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
     # Each prior issuer is also an independently selected and observed Begin.
     probe_order = {104: (74, -1), 114: (110, -2), 192: (190, -1), 194: (191, -1), 322: (320, -1),
                   241: (110, -1), 242: (190, 1), 243: (191, 1), 280: (110, 1), 281: (111, 1),
-                  300: (110, 2), 301: (111, 2), 302: (111, 3), 303: (111, 4)}
+                  300: (110, 2), 301: (111, 2), 302: (111, 3), 303: (111, 4), 550: (520, -1)}
     # The two live writes and their readback must precede the stopped tail.
     remaining = sorted(set(actions) - set(first), key=lambda n: (74, n) if n in (230, 231, 232, 360, 361) else probe_order.get(n, (n, 0)))
     scheduled = [n for n in first if n in probes or n in actions] + remaining
@@ -2600,13 +2607,25 @@ def prove_selected_deb_ui_stop(call, node_pid, owner, work, other):
     pid, ident, temporary = browsers[0]
     stop = {"name": "relai_ui", "arguments": {
         "workspace": PROJECT_ALIAS, "work_id": work, "action": "stop", "sessionId": sid}}
+    viewport = {"name": "relai_ui", "arguments": {
+        **stop["arguments"], "action": "viewport", "width": 901.875, "height": 733.25}}
+    call(558, "tools/call", {**viewport, "arguments": {**viewport["arguments"], "work_id": other}})
     call(528, "tools/call", stop, admitted=False)
     call(523, "tools/call", {**stop, "arguments": {**stop["arguments"], "work_id": other}})
     require(process_identity(pid) == ident and temporary.is_dir(), "Unauthorized Stop closed the UI session.")
     if WITHHELD_OBSERVER_ORIGIN is not None:
         with withheld_deb_owner(node_pid, owner):
+            call(559, "tools/call", viewport, refusal="ui-viewport")
             call(529, "tools/call", stop, refusal="ui-stop")
         require(process_identity(pid) == ident and temporary.is_dir(), "Withheld Stop closed the UI session.")
+    resized = call(550, "tools/call", viewport, canonical=True)["structuredContent"]
+    require(resized.get("ok") is True and resized.get("action") == "viewport"
+            and resized.get("workspace") == PROJECT_ALIAS and resized.get("sessionId") == sid
+            and resized.get("work_id", work) == work and resized.get("url") == data["url"]
+            and resized.get("viewport") == {"width": 901, "height": 733}
+            and not any(key in resized for key in ("ordinal", "width", "height", "closeFailed", "profile", "browserEngine"))
+            and process_identity(pid) == ident and temporary.is_dir(),
+            "UI Viewport did not confirm one measured resize of the exact owned session.")
     result = call(520, "tools/call", stop, canonical=True)["structuredContent"]
     require(result.get("ok") is True and result.get("workspace") == PROJECT_ALIAS and result.get("action") == "stop"
             and result.get("status") == "stopped" and result.get("sessionId") == sid
@@ -2620,6 +2639,7 @@ def prove_selected_deb_ui_stop(call, node_pid, owner, work, other):
             "UI Stop did not reap the owned browser and temporary profile.")
     call(524, "tools/call", stop)
     if WITHHELD_OBSERVER_ORIGIN is not None:
+        print("RELAI_INSTALLED_DEB_UI_VIEWPORT_OWNER_LOSS=same-app authenticated denied restored measured", flush=True)
         print("RELAI_INSTALLED_DEB_UI_STOP_OWNER_LOSS=same-app authenticated denied restored reaped", flush=True)
 
 
@@ -2663,7 +2683,8 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
         needs_ceiling = request_id in (51, 53)  # real single and batched non-Git regex effects
         budget_seen = False
         credential = token if admitted else None
-        if canonical or not admitted:
+        # A foreign Work or withheld owner must not reach a resize turn.
+        if canonical or not admitted or request_id in (558, 559):
             with ThreadPoolExecutor(max_workers=1) as pool:
                 pending = pool.submit(local_service_request, "POST", "/mcp", token=credential, payload=payload)
                 while not pending.done():
@@ -2697,14 +2718,14 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
         label = params.get("name") if method == "tools/call" else method
         require(status == 200 and reply.get("id") == request_id,
                 f"The authenticated installed {label} request failed (HTTP {status}).")
-        if request_id in (523, 524):
-            expected = "UI_SESSION_TASK_MISMATCH" if request_id == 523 else "UI_SESSION_NOT_FOUND"
+        if request_id in (523, 524, 558):
+            expected = "UI_SESSION_TASK_MISMATCH" if request_id in (523, 558) else "UI_SESSION_NOT_FOUND"
             denied = reply.get("result", {})
             body = denied.get("structuredContent", {})
-            require(label == "relai_ui" and params["arguments"]["action"] == "stop"
+            require(label == "relai_ui" and params["arguments"]["action"] == ("viewport" if request_id == 558 else "stop")
                     and not canonical and refusal is None and "error" not in reply
                     and denied.get("isError") is True and body.get("ok") is False and body.get("errorCode") == expected
-                    and not any(key in body for key in ("sessionId", "status", "url", "ordinal", "closeFailed")),
+                    and not any(key in body for key in ("sessionId", "status", "url", "ordinal", "closeFailed", "viewport", "width", "height")),
                     "The installed UI owner did not refuse a foreign or absent session.")
             return denied
         if refusal is not None:

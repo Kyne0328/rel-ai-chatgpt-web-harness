@@ -169,6 +169,10 @@ pub trait EffectChannel {
         Err("PROCESS_LIST_UNAVAILABLE")
     }
     #[cfg(target_os = "linux")]
+    fn ui_viewport(&mut self, _alias: &str, _size: [u16; 2]) -> ActionResult {
+        Err("NATIVE_UI_VIEWPORT_UNAVAILABLE")
+    }
+    #[cfg(target_os = "linux")]
     fn ui_stop(&mut self, _alias: &str) -> ActionResult {
         Err("NATIVE_UI_STOP_UNAVAILABLE")
     }
@@ -308,6 +312,8 @@ struct HostChannel<'a, R, W> {
     process_observation: Option<ProcessObservation>,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     diagnostics: bool,
+    #[cfg(target_os = "linux")]
+    ui_viewport: bool,
     #[cfg(target_os = "linux")]
     ui_stop: bool,
     #[cfg(target_os = "linux")]
@@ -635,6 +641,13 @@ impl<R: BufRead, W: Write> EffectChannel for HostChannel<'_, R, W> {
         crate::process_list::deliver(self.input, self.output, self.request_id, plan)
     }
 
+    #[cfg(target_os = "linux")]
+    fn ui_viewport(&mut self, alias: &str, size: [u16; 2]) -> ActionResult {
+        if !self.started || !std::mem::take(&mut self.ui_viewport) {
+            return Err("NATIVE_UI_VIEWPORT_UNAVAILABLE");
+        }
+        ui_stop::resize(self.input, self.output, self.request_id, alias, size)
+    }
     #[cfg(target_os = "linux")]
     fn ui_stop(&mut self, alias: &str) -> ActionResult {
         if !self.started || !std::mem::take(&mut self.ui_stop) {
@@ -1228,6 +1241,10 @@ fn observed_read(
         } if arguments.get("action").and_then(Value::as_str) == Some("stop") =>
             ("tools/call", "relai_ui:stop"),
         InstalledRequest::Call {
+            tool: InstalledTool::Ui, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("viewport") =>
+            ("tools/call", "relai_ui:viewport"),
+        InstalledRequest::Call {
             tool: InstalledTool::Browser, arguments, ..
         } if arguments.get("action").and_then(Value::as_str) == Some("status") =>
             ("tools/call", "relai_browser:status"),
@@ -1544,6 +1561,10 @@ fn serve_frame(
         InstalledRequest::Call { tool: InstalledTool::Search, arguments, .. }
             if is_text_action(arguments));
     #[cfg(target_os = "linux")]
+    let ui_viewport = matches!(&frame.request, InstalledRequest::Call {
+        tool: InstalledTool::Ui, arguments, ..
+    } if arguments.get("action").and_then(Value::as_str) == Some("viewport"));
+    #[cfg(target_os = "linux")]
     let ui_stop = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Ui, arguments, ..
     } if arguments.get("action").and_then(Value::as_str) == Some("stop"));
@@ -1698,6 +1719,8 @@ fn serve_frame(
         input,
         process_observation,
         diagnostics,
+        #[cfg(target_os = "linux")]
+        ui_viewport,
         #[cfg(target_os = "linux")]
         ui_stop,
         #[cfg(target_os = "linux")]

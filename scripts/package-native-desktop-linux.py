@@ -713,7 +713,7 @@ def verify_released_edit_payload(resources):
 
 
 def ui_stop_release_modules():
-    return {"src/computer/uiStopOwner.js": b"export { uiStop } from '../mcp/installedUiStop.js';\n"}
+    return {"src/computer/uiStopOwner.js": b"export { uiStop, uiViewport } from '../mcp/installedUiStop.js';\n"}
 
 
 def verify_released_ui_stop_payload(resources):

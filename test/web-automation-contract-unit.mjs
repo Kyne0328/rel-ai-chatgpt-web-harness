@@ -96,12 +96,16 @@ for (const action of ['start', 'navigate', 'snapshot', 'interact', 'screenshot',
 // Load the real registry in an isolated module instance with only its browser
 // adapter replaced. No Chromium process or network connection is created.
 {
-  const state = { launchBarrier: null, closeBarrier: null, failClose: false, closeCount: 0 };
+  const state = { launchBarrier: null, closeBarrier: null, failClose: false, closeCount: 0, resizes: [] };
   globalThis.__relaiUiLifecycleFixture = {
     async launch() {
       if (state.launchBarrier) await state.launchBarrier.promise;
       return {
         browserProduct: 'Lifecycle fixture',
+        async setViewport(viewport) {
+          state.resizes.push(viewport);
+          return { viewport, url: 'http://127.0.0.1:3000/' };
+        },
         navigate: async url => ({ url, title: 'Fixture' }),
         onDisconnected() {},
         async close() {
@@ -162,18 +166,29 @@ for (const action of ['start', 'navigate', 'snapshot', 'interact', 'screenshot',
     }
     let session = await registry.startUiSession(workspace, { port: 3000 }, owner);
     const closeCount = state.closeCount;
+    const resize = { action: 'viewport', sessionId: session.sessionId, width: 901.875, height: 733.25 };
     state.closeBarrier = Promise.withResolvers();
     for (const [foreign, code] of [
       [{ ...owner, principal: { clientId: 'other-test-client' } }, 'UI_SESSION_PRINCIPAL_MISMATCH'],
       [{ ...owner, taskId: 'other_test_work' }, 'UI_SESSION_TASK_MISMATCH']
     ]) {
+      await assert.rejects(() => registry.viewportUiSession(workspace, {}, resize, foreign),
+        error => error?.code === code);
       await assert.rejects(() => registry.stopUiSession(workspace, { sessionId: session.sessionId }, foreign),
         error => error?.code === code);
     }
     assert.equal(state.closeCount, closeCount, 'denied stops must not submit or reserve a close');
     assert.equal(registry.withUiSession(workspace, { sessionId: session.sessionId }, owner, () => true), true);
+    assert.deepEqual(state.resizes, []);
+    const resized = await registry.viewportUiSession(workspace, {}, resize, owner);
+    assert.deepEqual(resized, { ok: true, action: 'viewport', sessionId: session.sessionId,
+      workspace: workspace.alias, url: 'http://127.0.0.1:3000/', viewport: { width: 901, height: 733 } });
+    assert.deepEqual(state.resizes, [resized.viewport]);
     const stopping = registry.stopUiSession(workspace, { sessionId: session.sessionId }, owner);
     const duplicateStop = registry.stopUiSession(workspace, { sessionId: session.sessionId }, owner);
+    await assert.rejects(() => registry.viewportUiSession(workspace, {}, resize, owner),
+      error => error?.code === 'UI_SESSION_CLOSING');
+    assert.deepEqual(state.resizes, [resized.viewport]);
     assert.throws(() => registry.withUiSession(workspace, { sessionId: session.sessionId }, owner, () => true), error => error?.code === 'UI_SESSION_CLOSING');
     state.closeBarrier.resolve();
     assert.equal((await stopping).ok, true);

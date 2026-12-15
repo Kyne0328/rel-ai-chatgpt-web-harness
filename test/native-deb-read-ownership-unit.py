@@ -824,7 +824,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt, modules)
         verify = PACKAGE["verify_released_ui_stop_payload"]
         verify(self.stage)
-        self.assertEqual(file.read_bytes(), b"export { uiStop } from '../mcp/installedUiStop.js';\n")
+        self.assertEqual(file.read_bytes(), b"export { uiStop, uiViewport } from '../mcp/installedUiStop.js';\n")
         file.write_bytes(data)
         with self.assertRaises(SystemExit):
             verify(self.stage)
@@ -1712,6 +1712,7 @@ class DebReadDispatch(unittest.TestCase):
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_changes:tidy_plan"], [160, 161])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_browser:status"], [340, 341])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_ui:stop"], [520])
+        self.assertEqual([key for key, name in self.actions.items() if name == "relai_ui:viewport"], [550])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_computer:status"], [200, 201])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_computer:stop"], [510])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_inspect:diagnostics"], [180])
@@ -1842,6 +1843,9 @@ class DebReadDispatch(unittest.TestCase):
                 numbers.insert(numbers.index(280) + 1, 300)
                 numbers.insert(numbers.index(281) + 1, 301)
                 numbers.insert(numbers.index(301) + 1, 303)
+            if 550 in actions:
+                numbers.remove(550)
+                numbers.insert(numbers.index(520), 550)
             if 12 in actions:
                 # Physical order of original Begin calls, not sorted IDs.
                 for issuer, next_call in ((12, 13), (112, 240), (30, 31), (114, 241), (302, 303),
@@ -1897,6 +1901,8 @@ class DebReadDispatch(unittest.TestCase):
                     label = "VALIDATE_HTTP"
                 if actions.get(number) == "relai_browser:status":
                     label = "BROWSER_STATUS"
+                if actions.get(number) == "relai_ui:viewport":
+                    label = "UI_VIEWPORT"
                 if actions.get(number) == "relai_ui:stop":
                     label = "UI_STOP"
                 if actions.get(number) == "relai_computer:status":
@@ -2010,6 +2016,14 @@ class DebReadDispatch(unittest.TestCase):
                     extra = b"RELAI_DEB_EDIT_DISPATCH=99999 tools/call 00000000-0000-4000-8000-000000099999\n"
                     with self.assertRaises(RuntimeError):
                         parse(lines[tidy] + lines[commit] + extra + self.end)
+                if 550 in actions:
+                    reversed_session = list(range(len(rows)))
+                    i, j = numbers.index(550), numbers.index(520)
+                    self.assertEqual(i + 1, j)
+                    reversed_session[i], reversed_session[j] = j, i
+                    with self.assertRaises(RuntimeError):
+                        verify([rows[k] for k in reversed_session], ordered_frames(reversed_session),
+                               withheld=True, pending_start=pending)
                 normal = [i for i, n in enumerate(numbers) if n not in (17, 23, 140)]
                 self.assertEqual(verify([rows[i] for i in normal], ordered_frames(normal), withheld=False, pending_start=pending),
                                  [13, 27, 14, 15, 16, 32])
@@ -2447,6 +2461,12 @@ class DebReadDispatch(unittest.TestCase):
         self.assertLess(source.index("prove_selected_deb_begin(call,"), source.index("prove_selected_deb_ui_stop(call,"))
         withheld = SMOKE["require_withheld_reply"]
         failure = {"ok": False, "errorCode": "NATIVE_ACTION_UNAVAILABLE", "error": SMOKE["NATIVE_UNAVAILABLE"]}
+        proof = inspect.getsource(SMOKE["prove_selected_deb_ui_stop"])
+        self.assertLess(proof.index("call(550,"), proof.index("call(520,"))
+        withheld({"result": {"isError": True, "structuredContent": failure}}, "ui-viewport")
+        for field in ("sessionId", "status", "ordinal", "browserEngine", "url", "closeFailed", "viewport", "width", "height"):
+            with self.assertRaises(RuntimeError):
+                withheld({"result": {"isError": True, "structuredContent": {**failure, field: "unexpected"}}}, "ui-viewport")
         withheld({"result": {"isError": True, "structuredContent": failure}}, "ui-stop")
         for field in ("sessionId", "status", "ordinal", "browserEngine", "url", "closeFailed"):
             with self.assertRaises(RuntimeError):

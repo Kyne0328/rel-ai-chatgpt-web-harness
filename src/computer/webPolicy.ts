@@ -72,8 +72,7 @@ function normalizeAllowedPorts(primaryPort: number, values: unknown): Set<number
   return ports;
 }
 
-function normalizeViewport(width: unknown, height: unknown, requireBoth = false): { width: number; height: number } {
-  if (requireBoth && (width == null || height == null)) throw new Error('viewport requires width and height.');
+function normalizeViewport(width: unknown, height: unknown): { width: number; height: number } {
   return {
     width: clampInteger(width, 320, 3840, DEFAULT_VIEWPORT.width),
     height: clampInteger(height, 240, 2160, DEFAULT_VIEWPORT.height)

@@ -20,7 +20,7 @@ import { commit } from '../src/mcp/installedCommit.js';
 import { executeEdit } from '../src/mcp/installedEdit.js';
 import { relaiRestorePaths } from '../src/mcp/installedRestore.js';
 // Both Linux packages replace the stock Computer and Browser status modules.
-import { uiStop } from '../src/mcp/installedUiStop.js';
+import { uiStop, uiViewport } from '../src/mcp/installedUiStop.js';
 import { browserStatus } from '../src/mcp/installedBrowserStatus.js';
 import { computerStatus, computerStop } from '../src/mcp/installedComputerStatus.js';
 import { composeTools } from '../src/mcp/installedCompose.js';
@@ -47,6 +47,7 @@ void commit;
 void relaiRestorePaths;
 void executeEdit;
 void uiStop;
+void uiViewport;
 void browserStatus;
 void computerStatus;
 void computerStop;

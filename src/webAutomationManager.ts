@@ -2,7 +2,6 @@ import { registerTerminalTaskCleanup, type AutomationWorkspace } from './compute
 import {
   isAllowedResourceUrl,
   normalizeUiRoute,
-  normalizeViewport,
   resolveUiRoute,
   sanitizeUiUrl,
   timeoutFor
@@ -13,6 +12,7 @@ import {
   stopAllUiSessions,
   stopUiSession,
   stopUiSessionsForTask,
+  viewportUiSession,
   withUiSession,
   type UiArgs,
   type UiContext
@@ -67,11 +67,7 @@ async function runUiAction(
         record.browser.readEntries('network', args.maxEntries, args.clear === true)
       )));
     case 'viewport':
-      return Promise.resolve(withUiSession(workspace, args, context, async record => pageResult(
-        record,
-        'viewport',
-        await record.browser.setViewport(normalizeViewport(args.width, args.height, true))
-      )));
+      return viewportUiSession(workspace, _config, args, context);
     case 'reload':
       return Promise.resolve(withUiSession(workspace, args, context, async record => pageResult(
         record,

@@ -1,4 +1,4 @@
-//! Execute one already-attributed UI teardown. The service retains the
+//! Execute one already-attributed UI teardown or viewport resize. The service retains the
 //! opaque browser/session and the shared task-cleanup promise.
 use super::{
     ActionResult, InstalledAction, InstalledPreparedAction, InstalledPreparedScope, VERSION,
@@ -26,16 +26,36 @@ struct Scope {
     clear_revision: Option<u64>,
 }
 
+const RESIZE_DENIED: &str = "NATIVE_UI_VIEWPORT_UNAVAILABLE";
+const INVALID: &str = "INVALID_TOOL_ARGUMENTS";
+
+// Public viewport dimensions are bounded numbers, not just integers.
+// Keep the established positive fractional floor; do not forward raw args.
+fn viewport(args: &mut Map<String, Value>) -> Result<[u16; 2], &'static str> {
+    let mut take = |key: &str, min: u16, max: u16| {
+        args.remove(key)
+            .and_then(|v| v.as_f64())
+            .filter(|n| (f64::from(min)..=f64::from(max)).contains(n))
+            .map(|n| n.floor() as u16)
+            .ok_or(INVALID)
+    };
+    Ok([take("width", 320, 3840)?, take("height", 240, 2160)?])
+}
+
 impl LiveReadProfile {
-    pub fn prepare_installed_ui_stop(
+    pub fn prepare_installed_ui(
         self,
-        args: Map<String, Value>,
+        mut args: Map<String, Value>,
         principal: &str,
         aliases: BTreeSet<String>,
     ) -> Result<InstalledAction, &'static str> {
-        let scope: Scope =
-            serde_json::from_value(Value::Object(args)).map_err(|_| "INVALID_TOOL_ARGUMENTS")?;
-        if scope.action != "stop"
+        let resize = if args.get("action").and_then(Value::as_str) == Some("viewport") {
+            Some(viewport(&mut args)?)
+        } else {
+            None
+        };
+        let scope: Scope = serde_json::from_value(Value::Object(args)).map_err(|_| INVALID)?;
+        if !matches!(scope.action.as_str(), "stop" | "viewport")
             || scope.work.as_deref().is_some_and(|id| trim(id).is_empty())
             || scope.work.is_some() != scope.clear_revision.is_some()
         {
@@ -60,10 +80,17 @@ impl LiveReadProfile {
                         .get(&scope.workspace)
                         .is_some_and(Value::is_object)
                     {
-                        return Err(DENIED);
+                        return Err(if resize.is_some() {
+                            RESIZE_DENIED
+                        } else {
+                            DENIED
+                        });
                     }
                     channel.started()?;
-                    channel.ui_stop(&scope.workspace)
+                    match resize {
+                        Some(size) => channel.ui_viewport(&scope.workspace, size),
+                        None => channel.ui_stop(&scope.workspace),
+                    }
                 })
             }),
         }))
@@ -103,26 +130,71 @@ fn exchange(
 ) -> Result<State, &'static str> {
     let frame =
         json!({"version":VERSION,"requestId":id,"uiStopRequest":{"ordinal":ordinal,"kind":kind}});
-    if !write_stdio_reply(output, &frame, true).map_err(|_| DENIED)? {
+    let reply: Host = round_trip(input, output, &frame, DENIED)?;
+    if reply.version != VERSION || reply.request_id != id || reply.ui_stop.ordinal != ordinal {
         return Err(DENIED);
+    }
+    Ok(reply.ui_stop.kind)
+}
+
+fn round_trip<T: serde::de::DeserializeOwned>(
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+    frame: &Value,
+    denied: &'static str,
+) -> Result<T, &'static str> {
+    if !write_stdio_reply(output, frame, true).map_err(|_| denied)? {
+        return Err(denied);
     }
     let mut bytes = Vec::new();
     let n = input
         .by_ref()
         .take(MAX_FRAME + 1)
         .read_until(b'\n', &mut bytes)
-        .map_err(|_| DENIED)?;
+        .map_err(|_| denied)?;
     if n as u64 > MAX_FRAME || !bytes.ends_with(b"\n") {
-        return Err(DENIED);
+        return Err(denied);
     }
-    let reply: Host = serde_json::from_slice(&bytes).map_err(|_| DENIED)?;
-    if reply.version != VERSION || reply.request_id != id {
-        return Err(DENIED);
+    serde_json::from_slice(&bytes).map_err(|_| denied)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ViewportHost {
+    version: u8,
+    request_id: String,
+    ui_viewport: ViewportAck,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ViewportAck {
+    ordinal: u8,
+    width: u16,
+    height: u16,
+}
+
+pub(super) fn resize(
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+    id: &str,
+    alias: &str,
+    [width, height]: [u16; 2],
+) -> ActionResult {
+    let frame = json!({"version":VERSION,"requestId":id,"uiViewportRequest":{"ordinal":0,"width":width,"height":height}});
+    let reply: ViewportHost = round_trip(input, output, &frame, RESIZE_DENIED)?;
+    let ack = reply.ui_viewport;
+    if reply.version != VERSION
+        || reply.request_id != id
+        || ack.ordinal != 0
+        || ack.width != width
+        || ack.height != height
+    {
+        return Err(RESIZE_DENIED);
     }
-    if reply.ui_stop.ordinal != ordinal {
-        return Err(DENIED);
-    }
-    Ok(reply.ui_stop.kind)
+    Ok(
+        json!({"ok":true,"workspace":alias,"action":"viewport","viewport":{"width":width,"height":height}}),
+    )
 }
 
 pub(super) fn run(
@@ -150,6 +222,60 @@ pub(super) fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_bounded_viewport_receipt_does_not_carry_session_or_url() {
+        for (w, h, expected) in [
+            (320., 240., [320, 240]),
+            (901.875, 733.25, [901, 733]),
+            (3840., 2160., [3840, 2160]),
+        ] {
+            let mut args = json!({"width":w,"height":h});
+            assert_eq!(viewport(args.as_object_mut().unwrap()), Ok(expected));
+            assert_eq!(args, json!({}));
+        }
+        for mut bad in [
+            json!({"width":900}),
+            json!({"width":"900","height":700}),
+            json!({"width":319.9,"height":700}),
+            json!({"width":3841,"height":700}),
+            json!({"width":800,"height":239}),
+            json!({"width":800,"height":2161}),
+        ] {
+            assert_eq!(viewport(bad.as_object_mut().unwrap()), Err(INVALID));
+        }
+        let ack = format!(
+            "{}\n",
+            json!({"version":VERSION,"requestId":"id","uiViewport":{"ordinal":0,"width":901,"height":733}})
+        );
+        let mut out = Vec::new();
+        assert_eq!(
+            resize(&mut ack.as_bytes(), &mut out, "id", "w", [901, 733]),
+            Ok(
+                json!({"ok":true,"workspace":"w","action":"viewport","viewport":{"width":901,"height":733}})
+            )
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&out).unwrap(),
+            json!({"version":VERSION,"requestId":"id","uiViewportRequest":{"ordinal":0,"width":901,"height":733}})
+        );
+        for bad in [
+            ack.replace("\"id\"", "\"foreign\""),
+            ack.replace("901", "902"),
+            ack.replace("733", "734"),
+            ack.replace("\"ordinal\":0", "\"ordinal\":1"),
+            ack.replace("\"ordinal\":0", "\"ordinal\":0,\"ordinal\":0"),
+            ack.replace("\"width\":901", "\"url\":\"private\",\"width\":901"),
+            ack.trim_end().to_owned(),
+            reply("id", 0, "closed"),
+            " ".repeat(MAX_FRAME as usize) + &ack,
+        ] {
+            assert_eq!(
+                resize(&mut bad.as_bytes(), &mut Vec::new(), "id", "w", [901, 733]),
+                Err(RESIZE_DENIED)
+            );
+        }
+    }
 
     fn reply(id: &str, ordinal: u8, kind: &str) -> String {
         format!(
