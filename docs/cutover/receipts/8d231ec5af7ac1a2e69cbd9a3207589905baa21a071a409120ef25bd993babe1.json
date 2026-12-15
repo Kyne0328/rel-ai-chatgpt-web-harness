@@ -1,0 +1,58 @@
+{
+  "binding": "relai_changes:diff",
+  "candidateCommit": "4d35d0a17db64b5a1a4722c92a8a130852b72f13",
+  "canonicalClosureSha256": "e42c54cbea639faed821d6dd08484e4f4dd45b8461c1431b55cc12d865679641",
+  "evidenceVersion": 1,
+  "gate": "installed-deb-production-changes-diff",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "d5d6ee88b18b0c9e538ff34687f7a327d4978877ce37235e2869aca4513c0247",
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49468412898/job/152282429798",
+  "keyOnlyProbe": 133,
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      130,
+      131,
+      132,
+      133
+    ],
+    "upgrade": [
+      130,
+      131,
+      132,
+      133
+    ]
+  },
+  "linkedVerificationSha256": "46ed82587287654930a504841915ac229b135c811c5cf179c4db5cc7884cde9a",
+  "linuxServiceSha256": "3f79cb9bbf772b70fd1449b6f23f3d04a3da34ad3b66d0a44eaca1bc06ea7d37",
+  "passed": true,
+  "preservedSharedOwner": "The host provides scoped Git observations and bounded file prefixes. Rust plans the public Diff, enforces its scope, redacts sensitive values and constructs the review digest and response.",
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "b4b449d41d364a27d8d3f770ed227b7d8613823660db522f34e9062f2074eaa9",
+    "routedBinding": "relai_changes:diff",
+    "serviceSha256": "3f79cb9bbf772b70fd1449b6f23f3d04a3da34ad3b66d0a44eaca1bc06ea7d37",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "replacedWithImportFreeTripwires": [
+    "src/bridge/legacyPublicDiff.js"
+  ],
+  "resourceRoot": "/usr/libexec/rel-ai-mcp-launcher/resources",
+  "role": "Linux x64 rel-ai-mcp-launcher DEB, normal --release recipe; authenticated app-owned streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "implicitDiff": 139,
+    "shelfUnchanged": true,
+    "workUnchanged": 140
+  },
+  "selectedOwnerDeclaration": "src/mcp/installedReplayOwnership.js",
+  "stage": 2,
+  "stagedProbe": 132,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "taskProbe": 131,
+  "unauthenticatedDenied": 138,
+  "workspaceProbe": 130
+}

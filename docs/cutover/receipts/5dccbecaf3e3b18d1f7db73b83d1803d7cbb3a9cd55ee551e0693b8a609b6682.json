@@ -1,0 +1,53 @@
+{
+  "binding": "relai_work:stop",
+  "candidateCommit": "4d35d0a17db64b5a1a4722c92a8a130852b72f13",
+  "canonicalClosureSha256": "e42c54cbea639faed821d6dd08484e4f4dd45b8461c1431b55cc12d865679641",
+  "emptyProbe": 251,
+  "evidenceVersion": 1,
+  "gate": "installed-deb-production-work-stop",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "d5d6ee88b18b0c9e538ff34687f7a327d4978877ce37235e2869aca4513c0247",
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49468412898/job/152282429798",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      250,
+      251
+    ],
+    "upgrade": [
+      250,
+      251
+    ]
+  },
+  "linkedVerificationSha256": "46ed82587287654930a504841915ac229b135c811c5cf179c4db5cc7884cde9a",
+  "linuxServiceSha256": "3f79cb9bbf772b70fd1449b6f23f3d04a3da34ad3b66d0a44eaca1bc06ea7d37",
+  "passed": true,
+  "preservedSharedOwner": "Rust selects the admitted operation set and validates one stop acknowledgement. The host retains live abort controllers and waits for cleanup. This does not cancel the Work.",
+  "producerProbe": 252,
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "b4b449d41d364a27d8d3f770ed227b7d8613823660db522f34e9062f2074eaa9",
+    "routedBinding": "relai_work:stop",
+    "serviceSha256": "3f79cb9bbf772b70fd1449b6f23f3d04a3da34ad3b66d0a44eaca1bc06ea7d37",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "resourceRoot": "/usr/libexec/rel-ai-mcp-launcher/resources",
+  "retiredFiles": [
+    "src/tools/legacyWorkStop.js"
+  ],
+  "role": "Linux x64 rel-ai-mcp-launcher DEB, normal --release recipe; authenticated app-owned streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "workStop": 259
+  },
+  "selectedAdapter": "src/mcp/installedWorkStopOwnership.js",
+  "selectedAdapterSha256": "8287b60fc4ecb6f73216c0812633fa9bcf241eeaafbd6911cfb4c653d6c20256",
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "targetedProbe": 250,
+  "unauthenticatedDenied": 258,
+  "workRemainsOpen": true
+}

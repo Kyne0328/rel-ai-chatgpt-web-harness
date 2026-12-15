@@ -1,0 +1,53 @@
+{
+  "binding": "relai_process:write",
+  "candidateCommit": "4d35d0a17db64b5a1a4722c92a8a130852b72f13",
+  "canonicalClosureSha256": "e42c54cbea639faed821d6dd08484e4f4dd45b8461c1431b55cc12d865679641",
+  "evidenceVersion": 1,
+  "gate": "installed-deb-production-process-write",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "d5d6ee88b18b0c9e538ff34687f7a327d4978877ce37235e2869aca4513c0247",
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49468412898/job/152282429798",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      230,
+      231
+    ],
+    "upgrade": [
+      230,
+      231
+    ]
+  },
+  "linkedVerificationSha256": "46ed82587287654930a504841915ac229b135c811c5cf179c4db5cc7884cde9a",
+  "linuxServiceSha256": "3f79cb9bbf772b70fd1449b6f23f3d04a3da34ad3b66d0a44eaca1bc06ea7d37",
+  "liveReadbackProbe": 232,
+  "managedProcessStart": 73,
+  "passed": true,
+  "preservedSharedOwner": "The live process manager retains input and pipe or PTY handles. Rust verifies the selected process, chooses the delivery and validates the byte acknowledgement without replay.",
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "b4b449d41d364a27d8d3f770ed227b7d8613823660db522f34e9062f2074eaa9",
+    "routedBinding": "relai_process:write",
+    "serviceSha256": "3f79cb9bbf772b70fd1449b6f23f3d04a3da34ad3b66d0a44eaca1bc06ea7d37",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "resourceRoot": "/usr/libexec/rel-ai-mcp-launcher/resources",
+  "retiredFiles": [
+    "src/bridge/legacyProcessWrite.js"
+  ],
+  "role": "Linux x64 rel-ai-mcp-launcher DEB, normal --release recipe; authenticated app-owned streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "processWrite": 239
+  },
+  "selectedOwnerDeclaration": "src/mcp/installedProcessWriteOwnership.js",
+  "selectedOwnerDeclarationSha256": "ef8164ace5226bd9dd07f367f71d11ed5b5c9a1cfd5f0ce46a56c51bd3bfaf30",
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "taskProbe": 231,
+  "unauthenticatedDenied": 238,
+  "workspaceProbe": 230
+}
