@@ -52,6 +52,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             return desktop_update_handoff::notification_preferences::serve()
                 .map_err(|_| "Desktop notification preferences unavailable.".into());
         }
+        #[cfg(all(windows, feature = "desktop-update-handoff"))]
+        if matches!(rest, [verb] if verb == "lifecycle-state") {
+            return desktop_update_handoff::lifecycle_state::serve()
+                .map_err(|_| "Desktop lifecycle state unavailable.".into());
+        }
         return relai_mcp::desktop_window_session::shell_command(&env::current_dir()?, rest);
     }
     // Private desktop compatibility invocation. It does not register an MCP

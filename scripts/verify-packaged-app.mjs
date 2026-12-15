@@ -182,7 +182,7 @@ if (platform === process.platform && targetArch === process.arch) {
       // backend. No installer, updater network, or user profile is involved.
       for (const entry of ['main.js', 'update-install-marker.js', 'desktop-host.js', 'build-provenance.js',
         'app-updater.js', 'app-updater-state.js', 'app-updater-events.js',
-        'desktop-notifications.js',
+        'desktop-notifications.js', 'desktop-lifecycle.js',
         'diagnostic-files.js', 'ipc-security.js', 'ipc-handlers.js', 'ipc-handlers-dashboard.js']) {
         assert.deepEqual(extractFile(asarPath, entry), fs.readFileSync(path.join(root, 'electron', entry)));
       }
@@ -192,6 +192,7 @@ if (platform === process.platform && targetArch === process.arch) {
       await verifyWindowsBuildStatus(profile, packagedBuildProvenance);
       await verifyWindowsDiagnosticExport(profile);
       await verifyWindowsNotificationPreferences(profile);
+      await verifyWindowsLifecycleState(profile);
       assert.deepEqual(fs.readFileSync(config), unchanged);
       console.log('RELAI_WINDOWS_UPDATE_HANDOFF=rust preparing stopping closing installing updated-launch terminal stale disposable-profile fresh-preflight');
     } else {
@@ -548,6 +549,114 @@ async function verifyWindowsNotificationPreferences(profile) {
     assert.equal(fs.readFileSync(file, 'utf8'), '{');
     assert.equal(fs.readFileSync(backup, 'utf8'), '[');
     console.log('RELAI_WINDOWS_NOTIFICATION_PREFERENCES=rust dashboard-only muted atomic-backup recovered owner-withheld no-fallback restored');
+  } finally {
+    if (previous) Object.defineProperty(process, 'resourcesPath', previous);
+    else delete process.resourcesPath;
+  }
+}
+
+async function verifyWindowsLifecycleState(profile) {
+  const previous = Object.getOwnPropertyDescriptor(process, 'resourcesPath');
+  const use = value => Object.defineProperty(process, 'resourcesPath', { value, configurable:true });
+  const dir = path.join(profile, 'Launch recovery Ω');
+  fs.mkdirSync(dir);
+  const file = path.join(dir, 'desktop-lifecycle.json'), backup = file + '.bak';
+  const read = () => JSON.parse(fs.readFileSync(file, 'utf8'));
+  const app = {
+    isPackaged:true, getPath(key) { assert.equal(key, 'userData'); return dir; },
+    getVersion:() => '1.3.0', getLoginItemSettings:() => ({ openAtLogin:false }),
+    setLoginItemSettings:() => assert.fail('Never change login settings')
+  };
+  const messages = [];
+  try {
+    use(resourcesRoot);
+    const { createDesktopLifecycleManager } = await import('../electron/desktop-lifecycle.js');
+    const session = connectorRevision => createDesktopLifecycleManager({
+      app, env:{}, argv:[], connectorRevision, now:() => '2026-07-25T08:00:00.123Z',
+      onLog:(line, meta) => messages.push({ line, meta })
+    });
+    const first = session('surface-a');
+    assert.equal((await first.start()).firstLaunch, true);
+    const launched = read();
+    assert.equal(launched.running, true);
+    assert.equal(launched.launchCount, 1);
+    assert.equal(launched.version, app.getVersion());
+    assert.match(launched.launchId, /^[a-f0-9-]{36}$/);
+    assert.equal(fs.existsSync(backup), false);
+    assert.deepEqual(messages.filter(entry => entry.meta.level === 'warning'), []);
+    const [theme, pulse, closed] = await Promise.all([
+      first.setPreferences({ themePreference:'dark', autoDownloadUpdates:false }),
+      first.setPreferences({ pulseEnabled:false }), first.markCleanShutdown()
+    ]);
+    assert.ok(theme.ok && pulse.ok);
+    const clean = read();
+    assert.deepEqual(clean, { ...launched, running:false, lastCleanExitAt:closed.lastCleanExitAt,
+      themePreference:'dark', pulseEnabled:false, autoDownloadUpdates:false });
+    const saved = Buffer.from(JSON.stringify(clean, null, 2) + '\n');
+    assert.deepEqual(fs.readFileSync(file), saved);
+    assert.deepEqual(JSON.parse(fs.readFileSync(backup,'utf8')), { ...clean, running:true, lastCleanExitAt:'' });
+    assert.equal((await first.resumeAfterShutdown()).launchCount, 1);
+    assert.equal(read().running, true);
+    assert.deepEqual(fs.readFileSync(backup), saved);
+    const second = session('surface-b');
+    const restarted = await second.start();
+    assert.equal(restarted.recoveredAfterUncleanShutdown, true);
+    assert.equal(restarted.pendingConnectorRefreshRevision, 'surface-b');
+    assert.equal(restarted.launchCount, 2);
+    assert.equal(restarted.themePreference, 'dark');
+    const before = fs.readFileSync(file), beforeBackup = fs.readFileSync(backup);
+    use(path.join(profile, 'withheld-lifecycle-owner'));
+    await assert.rejects(session('surface-b').start(), { code:'lifecycle_state_failed' });
+    assert.equal((await second.acknowledgeConnectorRefresh()).ok, false);
+    assert.equal(second.getStatus().connectorRefreshRequired, true);
+    assert.equal((await second.setPreferences({ pulseEnabled:true })).ok, false);
+    assert.equal(second.getStatus().pulseEnabled, false);
+    await assert.rejects(second.markCleanShutdown(), /clean shutdown state could not be saved/);
+    assert.equal(messages.at(-1).meta.code, 'lifecycle_state_failed');
+    assert.equal(messages.at(-1).meta.level, 'warning');
+    assert.deepEqual(fs.readFileSync(file), before);
+    assert.deepEqual(fs.readFileSync(backup), beforeBackup);
+
+    use(resourcesRoot);
+    assert.equal((await second.acknowledgeConnectorRefresh()).ok, true);
+    const link = path.join(profile, 'retained-lifecycle-backup');
+    fs.linkSync(backup, link);
+    assert.equal((await second.setKeepAwake(true)).ok, false);
+    assert.equal(second.getStatus().keepAwake, false);
+    assert.deepEqual(fs.readFileSync(link), before);
+    fs.unlinkSync(link);
+    await second.markCleanShutdown();
+    assert.equal(read().running, false);
+    assert.equal(read().pendingConnectorRefreshRevision, '');
+
+    // An older release lacked pendingConnectorRefreshRevision; retain this
+    // distinction after recovery instead of defaulting to an acknowledged value.
+    const legacy = read();
+    delete legacy.pendingConnectorRefreshRevision;
+    fs.writeFileSync(backup, JSON.stringify(legacy, null, 2) + '\n');
+    fs.writeFileSync(file, '{');
+    const third = session('surface-b');
+    const migrated = await third.start();
+    assert.equal(migrated.launchCount, 3);
+    assert.equal(migrated.recoveredAfterUncleanShutdown, false);
+    assert.equal(migrated.connectorRefreshRequired, true);
+    assert.deepEqual(JSON.parse(fs.readFileSync(backup, 'utf8')), legacy);
+    await third.markCleanShutdown();
+    const final = fs.readFileSync(file);
+    const exe = path.join(resourcesRoot, desktopBackendAssetPath('win32'));
+    for (const request of [{ op:'read', path:'../config.json' }, { op:'login' },
+      { op:'save', state:{ ...read(), launchAtLogin:true } }]) {
+      const denied = spawnSync(exe, ['--desktop-window-session', 'lifecycle-state'], {
+        input:JSON.stringify(request), cwd:dir, encoding:'utf8', timeout:10000, windowsHide:true,
+        env:{ SystemRoot:process.env.SystemRoot }, maxBuffer:2048
+      });
+      assert.equal(denied.status, 1);
+      assert.equal(denied.stdout, '');
+      assert.match(denied.stderr, /Desktop lifecycle state unavailable/);
+    }
+    assert.deepEqual(fs.readFileSync(file), final);
+    assert.deepEqual(fs.readdirSync(dir).sort(), ['desktop-lifecycle.json', 'desktop-lifecycle.json.bak']);
+    console.log('RELAI_WINDOWS_LIFECYCLE_STATE=rust serialized launch shutdown resume rollback recovered no-login owner-withheld no-fallback restored');
   } finally {
     if (previous) Object.defineProperty(process, 'resourcesPath', previous);
     else delete process.resourcesPath;

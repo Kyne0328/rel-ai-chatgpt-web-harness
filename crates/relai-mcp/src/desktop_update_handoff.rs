@@ -19,6 +19,9 @@ pub(super) mod build_status;
 #[path = "desktop_diagnostic_export.rs"]
 pub(super) mod diagnostic_export;
 #[cfg(any(all(windows, feature = "desktop-window-session"), test))]
+#[path = "desktop_window_session/lifecycle_state.rs"]
+pub(super) mod lifecycle_state;
+#[cfg(any(all(windows, feature = "desktop-window-session"), test))]
 #[path = "desktop_window_session/notification_preferences.rs"]
 pub(super) mod notification_preferences;
 

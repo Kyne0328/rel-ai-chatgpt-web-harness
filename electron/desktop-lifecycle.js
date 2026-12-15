@@ -1,12 +1,43 @@
 
 
+import { execFile } from "node:child_process";
 import * as path from "node:path";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import { importResourceModule } from './resource-path.js';
 
-const { readJsonFileAsync, writeJsonAtomicAsync } = await importResourceModule('src/durableState.ts');
+// Packaged Windows lifecycle state stays inside the existing async mutation
+// queue. The native owner must acknowledge the fixed profile write before a
+// clean exit or settings change is visible. Never retry via the JS store.
+async function windowsLifecycleState(profile, state) {
+  const unavailable = () => new Error('Desktop lifecycle state unavailable.');
+  if (typeof profile !== 'string' || !path.isAbsolute(profile)
+    || typeof process.resourcesPath !== 'string' || !path.isAbsolute(process.resourcesPath)) throw unavailable();
+  const binary = path.join(process.resourcesPath, 'bin/relai-native/desktop-backend/relai-mcp.exe');
+  const env = process.env.SystemRoot ? { SystemRoot:process.env.SystemRoot } : {};
+  const saving = state !== undefined;
+  const input = JSON.stringify(saving ? { op:'save', state } : { op:'read' });
+  const receipt = await new Promise((resolve, reject) => {
+    let failed = false;
+    const child = execFile(binary, ['--desktop-window-session', 'lifecycle-state'], {
+      cwd:profile, env, encoding:'utf8', shell:false, windowsHide:true, timeout:10000, maxBuffer:32 * 1024, killSignal:'SIGKILL'
+    }, (error, stdout, stderr) => {
+      if (failed || error || stderr) return reject(unavailable());
+      try { resolve(JSON.parse(stdout)); } catch { reject(unavailable()); }
+    });
+    if (!child.stdin) return reject(unavailable());
+    child.stdin.on('error', () => { failed = true; });
+    child.stdin.end(input);
+  });
+  if (!receipt || Object.keys(receipt).length !== 1) throw unavailable();
+  if (saving) {
+    if (receipt.saved !== true) throw unavailable();
+    return;
+  }
+  if (!receipt.state || typeof receipt.state !== 'object' || Array.isArray(receipt.state)) throw unavailable();
+  return receipt.state;
+}
 
 function createDesktopLifecycleManager(options = {}) {
   const {
@@ -17,13 +48,17 @@ function createDesktopLifecycleManager(options = {}) {
     execPath = process.execPath,
     now = () => new Date().toISOString(),
     onLog = () => {},
-    readStateFile = readJsonFileAsync,
-    writeStateFile = writeJsonAtomicAsync,
+    readStateFile,
+    writeStateFile,
     errorCodes = {},
     connectorRevision = readConnectorRevision(app)
   } = options;
   if (!app || typeof app.getVersion !== 'function') throw new TypeError('Electron app is required.');
-  const statePath = path.join(safeUserDataPath(app), 'desktop-lifecycle.json');
+  const windows = process.platform === 'win32' && app.isPackaged === true;
+  // Capture the session's fixed userData directory once. Never use a
+  // fallback working directory or resolve the JS store in packaged Windows.
+  const profile = windows ? app.getPath('userData') : null;
+  const statePath = windows ? null : path.join(safeUserDataPath(app), 'desktop-lifecycle.json');
   const loginItemIdentity = { path: execPath, args: ['--background'] };
   const startupSupport = detectStartupSupport({ app, platform, env });
   const currentConnectorRevision = cleanText(connectorRevision, 240);
@@ -241,13 +276,27 @@ function createDesktopLifecycleManager(options = {}) {
     }
   }
 
-  function readState() {
-    return readStateFile(statePath, { backup: true, fallback: {} });
+  async function readState() {
+    if (!windows) {
+      const read = readStateFile ?? (await importResourceModule('src/durableState.ts')).readJsonFileAsync;
+      return read(statePath, { backup: true, fallback: {} });
+    }
+    try {
+      return await windowsLifecycleState(profile);
+    } catch {
+      const message = 'Desktop launch recovery state could not be read.';
+      onLog(message, { source:'desktop-lifecycle', level:'warning', code:codes.state });
+      throw Object.assign(new Error(message), { code:codes.state });
+    }
   }
 
   async function writeState(value) {
     try {
-      await writeStateFile(statePath, value, { mode: 0o600, backup: true });
+      if (windows) await windowsLifecycleState(profile, value);
+      else {
+        const write = writeStateFile ?? (await importResourceModule('src/durableState.ts')).writeJsonAtomicAsync;
+        await write(statePath, value, { mode: 0o600, backup: true });
+      }
       return true;
     } catch (error) {
       onLog(`Desktop lifecycle state could not be saved: ${cleanText(error?.message || error, 240)}`, {

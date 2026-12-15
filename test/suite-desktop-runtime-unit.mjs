@@ -205,7 +205,7 @@ async function case_desktop_lifecycle_unit() {
   let writesInFlight = 0;
   let maxWritesInFlight = 0;
   const isolated = createDesktopLifecycleManager({
-    app, platform: 'win32', env: {}, now, connectorRevision: 'fixture',
+    app: { ...app, isPackaged: false }, platform: 'win32', env: {}, now, connectorRevision: 'fixture',
     readStateFile: async () => durable,
     writeStateFile: async (_path, value) => {
       writesInFlight += 1;
@@ -242,7 +242,28 @@ async function case_desktop_lifecycle_unit() {
 
   console.log('Desktop lifecycle unit tests passed.');
 }
-await case_desktop_lifecycle_unit();
+// On Windows run the production storage branch with the existing prebuilt
+// backend. The fixture still supplies only temporary profiles and fake OS APIs.
+{
+  const previous = Object.getOwnPropertyDescriptor(process, 'resourcesPath');
+  try {
+    if (process.platform === 'win32') {
+      const { default:assert } = await import('node:assert/strict');
+      const { default:fs } = await import('node:fs');
+      const { default:path } = await import('node:path');
+      assert.equal(process.versions.electron, undefined);
+      const resources = fs.realpathSync(path.join(import.meta.dirname, '..'));
+      assert.ok(fs.lstatSync(path.join(resources, 'bin/relai-native/desktop-backend/relai-mcp.exe')).isFile());
+      Object.defineProperty(process, 'resourcesPath', { value:resources, configurable:true });
+    }
+    await case_desktop_lifecycle_unit();
+  } finally {
+    if (process.platform === 'win32') {
+      if (previous) Object.defineProperty(process, 'resourcesPath', previous);
+      else delete process.resourcesPath;
+    }
+  }
+}
 
 // Formerly desktop-local-data-unit.mjs
 async function case_desktop_local_data_unit() {
