@@ -130,8 +130,28 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
     const closed = once(server.child, 'close');
     const timer = setTimeout(() => server.child.kill('SIGKILL'), 10_000);
     try {
-      server.child.kill('SIGTERM');
-      assert.deepEqual(await closed, [0, null], 'installed service did not close cleanly');
+      const exitObservedBeforeSignal = server.child.exitCode !== null || server.child.signalCode !== null;
+      const signalSent = server.child.kill('SIGTERM');
+      const result = await closed;
+      let diagnostic = 'installed service did not close cleanly';
+      if (result[0] !== 0 || result[1] !== null) {
+        // Keep stderr private: NODE_DEBUG includes child environments and paths.
+        const stderr = server.getStderr();
+        const tail = stderr.slice(-16_384), firstBreak = tail.indexOf('\n');
+        const lines = stderr.length <= tail.length ? tail : firstBreak < 0 ? '' : tail.slice(firstBreak + 1);
+        const facts = [
+          [/^\[rel-ai-mcp-http\] Shutdown cleanup could not be confirmed\.$/m, 'close-or-cleanup-unconfirmed'],
+          [/^\[rel-ai-mcp-http\] SIGTERM shutdown failed: /m, 'shutdown-threw'],
+          [/^\[rel-ai-mcp-http\] fatal: /m, 'launcher-fatal'],
+          [/^\[rel-ai-mcp\] Server error: /m, 'http-listener-error'],
+          [/^node:internal\/(?:modules\/run_main|process\/promises):\d+\n[ \t]+triggerUncaughtException\($/m, 'node-uncaught'],
+          [/^\[rel-ai-mcp\] Port \d+ is already in use\. Stop the other process or use --port to pick a different port\.$/m,
+            'http-port-in-use']
+        ].filter(([pattern]) => pattern.test(lines)).map(([,label]) => label);
+        const marker = facts.length === 1 ? facts[0] : facts.length ? 'ambiguous' : 'none';
+        diagnostic += ` (marker=${marker}, exitObservedBeforeSignal=${exitObservedBeforeSignal}, signalSent=${signalSent})`;
+      }
+      assert.deepEqual(result, [0, null], diagnostic);
     } finally { clearTimeout(timer); }
   }
   function journalInodes() {

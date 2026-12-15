@@ -2560,6 +2560,83 @@ class DebReadDispatch(unittest.TestCase):
             else:
                 inventory.assert_not_called()
 
+    def test_ui_start_custody_refusals_are_fixed_and_fail_closed(self):
+        check = SMOKE["ui_browser_profile_refusal"]
+        collect = SMOKE["owned_ui_browser_children"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            profile = root / "playwright_chromiumdev_profile-A1b2C3"
+            profile.mkdir()
+            other = root / "unrelated"
+            other.mkdir()
+            bad_root = other / profile.name
+            bad_root.mkdir()
+            link = root / "leaf-link"
+            link.symlink_to(profile, target_is_directory=True)
+            alias = root / "root-alias"
+            alias.symlink_to(other, target_is_directory=True)
+            via_alias = alias / profile.name
+            flags = [b"--headless", b"--remote-debugging-pipe", b"discarded-argv-sentinel"]
+            owned = (47, 155)
+            with mock.patch.object(tempfile, "gettempdir", return_value=str(root)):
+                for ident, args, dirs, last, wanted in (
+                        ((9, 0), [], [], None, "parent"),
+                        (owned, flags[1:], [], None, "headless"),
+                        (owned, flags[:1], [], None, "debug-pipe"),
+                        (owned, flags, [], None, "profile-arity"),
+                        (owned, flags, [profile, profile], None, "profile-arity"),
+                        (owned, flags, [root / "absent"], None, "profile-directory"),
+                        (owned, flags, [link], None, "profile-canonical"),
+                        (owned, flags, [bad_root], None, "profile-root"),
+                        (owned, flags, [other], None, "profile-name"),
+                        (owned, flags, [profile], (47, 156), "identity-recheck"),
+                        (owned, flags, [profile], owned, None)):
+                    sample = mock.Mock(return_value=last)
+                    with self.subTest(reason=wanted):
+                        self.assertEqual(check(47, ident, args, dirs, sample, timeout_sample=False), wanted)
+                        self.assertEqual(sample.call_count, int(last is not None))
+
+            with mock.patch.object(tempfile, "gettempdir", return_value=str(alias)), \
+                 mock.patch.dict(os.environ, {"TMPDIR": str(alias)}):
+                sample = mock.Mock()
+                self.assertEqual(check(47, owned, flags, [via_alias], sample, timeout_sample=False),
+                                 "profile-root-alias")
+                self.assertEqual(check(47, owned, flags, [via_alias], sample, timeout_sample=True),
+                                 "profile-canonical")
+                sample.assert_not_called()
+                with mock.patch.object(Path, "resolve", side_effect=RuntimeError("discarded-path-sentinel")):
+                    self.assertFalse(SMOKE["ui_browser_profile_root_alias"](via_alias, bad_root))
+
+            # Use only synthetic process metadata. An ignored pre-existing
+            # child and an unrelated new executable never acquire custody.
+            proc = root / "processes"
+            (proc / "97").mkdir(parents=True)
+            (proc / "98").mkdir()
+            wrong = proc / "98" / "exe"
+            wrong.write_bytes(b"not-chrome")
+            with mock.patch.dict(collect.__globals__,
+                                 Path=lambda value: proc if value == "/proc" else Path(value),
+                                 direct_children=lambda _: {"97", "98"}):
+                self.assertEqual(collect(47, {"97"}), [])
+                argv = proc / "97" / "cmdline"
+                argv.write_bytes(b"discarded-argv-sentinel\0")
+                original_resolve = Path.resolve
+                def resolve(path, *args, **kwargs):
+                    if path == proc / "97" / "exe":
+                        return Path("/opt/google/chrome/chrome")
+                    return original_resolve(path, *args, **kwargs)
+                with mock.patch.object(Path, "resolve", resolve), \
+                     mock.patch.dict(collect.__globals__, process_identity=lambda _: owned):
+                    with self.assertRaisesRegex(RuntimeError, r"\(check=headless\)\.$") as denied:
+                        collect(47, set())
+                    self.assertNotIn(str(root), str(denied.exception))
+                    self.assertNotIn("discarded-argv-sentinel", str(denied.exception))
+
+        source = inspect.getsource(SMOKE["prove_selected_deb_ui_stop"])
+        self.assertIn("check=no-verified-child", source)
+        self.assertIn("check=multiple-verified-children", source)
+
+
     def test_ui_stop_must_follow_begin_and_require_clean_owner_loss(self):
         source = inspect.getsource(SMOKE["prove_selected_deb_read"])
         self.assertLess(source.index("prove_selected_deb_begin(call,"), source.index("prove_selected_deb_ui_stop(call,"))

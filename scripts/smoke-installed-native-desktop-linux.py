@@ -2594,6 +2594,51 @@ def prove_selected_deb_computer_stop(call, tool, project, state, node_pid, owner
         print("RELAI_INSTALLED_DEB_COMPUTER_STOP_OWNER_LOSS=same-app authenticated denied restored", flush=True)
 
 
+def ui_browser_profile_refusal(node_pid, ident, args, dirs, read_identity, *, timeout_sample):
+    # These fixed labels identify the first failed existing ownership check.
+    # Never include an argv value, path, PID or error representation.
+    if ident[0] != node_pid:
+        return "parent"
+    if b"--headless" not in args:
+        return "headless"
+    if b"--remote-debugging-pipe" not in args:
+        return "debug-pipe"
+    if len(dirs) != 1:
+        return "profile-arity"
+    profile = dirs[0]
+    if not profile.is_dir():
+        return "profile-directory"
+    resolved = profile.resolve(strict=True)
+    if resolved != profile:
+        # Supplemental failure detail only, not permission to use an alias.
+        if not timeout_sample and ui_browser_profile_root_alias(profile, resolved):
+            return "profile-root-alias"
+        return "profile-canonical"
+    if profile.parent not in (Path(tempfile.gettempdir()).resolve(), Path("/tmp")):
+        return "profile-root"
+    if not re.fullmatch(r"playwright_chromiumdev_profile-[A-Za-z0-9]+", profile.name):
+        return "profile-name"
+    if read_identity() != ident:
+        return "identity-recheck"
+    return None
+
+
+def ui_browser_profile_root_alias(profile, resolved):
+    try:
+        configured = os.environ.get("TMPDIR")
+        if not configured or Path(configured) != profile.parent or not profile.parent.is_absolute():
+            return False
+        root = Path(configured)
+        leaf = profile.lstat()
+        return (root == Path(tempfile.gettempdir())
+                and resolved.parent == root.resolve(strict=True)
+                and resolved.name == profile.name
+                and stat.S_ISDIR(leaf.st_mode)
+                and os.path.samestat(leaf, resolved.stat()))
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
 def owned_ui_browser_children(node_pid, previous, *, timeout_sample=False):
     browsers = []
     children = direct_children(node_pid) - previous
@@ -2614,12 +2659,9 @@ def owned_ui_browser_children(node_pid, previous, *, timeout_sample=False):
                 payload = (proc / "cmdline").read_bytes()
             args = payload.rstrip(b"\0").split(b"\0")
             dirs = [Path(os.fsdecode(item[16:])) for item in args if item.startswith(b"--user-data-dir=")]
-            require(ident[0] == node_pid and b"--headless" in args and b"--remote-debugging-pipe" in args
-                    and len(dirs) == 1 and dirs[0].is_dir() and dirs[0].resolve(strict=True) == dirs[0]
-                    and dirs[0].parent in (Path(tempfile.gettempdir()).resolve(), Path("/tmp"))
-                    and re.fullmatch(r"playwright_chromiumdev_profile-[A-Za-z0-9]+", dirs[0].name)
-                    and process_identity(int(key)) == ident,
-                    "UI Start did not create an owned temporary headless browser.")
+            refusal = ui_browser_profile_refusal(
+                node_pid, ident, args, dirs, lambda: process_identity(int(key)), timeout_sample=timeout_sample)
+            require(refusal is None, f"UI Start did not create an owned temporary headless browser (check={refusal}).")
             if timeout_sample:
                 require((proc / "exe").resolve(strict=True) == Path("/opt/google/chrome/chrome")
                         and os.path.samestat((proc / "exe").stat(), Path("/opt/google/chrome/chrome").stat())
@@ -2699,7 +2741,8 @@ def prove_selected_deb_ui_stop(call, node_pid, owner, work, other):
             server.join()
 
     browsers = owned_ui_browser_children(node_pid, previous)
-    require(len(browsers) == 1, "Missing or ambiguous UI browser process.")
+    require(browsers, "Missing UI browser process (check=no-verified-child).")
+    require(len(browsers) == 1, "Ambiguous UI browser processes (check=multiple-verified-children).")
     pid, ident, temporary = browsers[0]
     stop = {"name": "relai_ui", "arguments": {
         "workspace": PROJECT_ALIAS, "work_id": work, "action": "stop", "sessionId": sid}}

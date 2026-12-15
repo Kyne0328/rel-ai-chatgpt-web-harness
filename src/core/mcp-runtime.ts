@@ -1,5 +1,6 @@
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import { timingSafeEqual } from 'node:crypto';
+import type { ServerResponse } from 'node:http';
 import { tunnelLocalToken } from '../mcp/tunnelIdentity.js';
 import { readConfig } from '../config.js';
 import { scheduleLocalTransportEvent } from '../localAnalytics.ts';
@@ -13,7 +14,7 @@ import {
   validateJsonRpcRequestEnvelope
 } from '../mcp/protocol.js';
 import { createHttpPrincipal, createStdioPrincipal, principalFingerprint } from '../mcp/principal.ts';
-import { bindInstalledHttpPrincipal, bindInstalledStdioPrincipal } from '../mcp/installedActionProtocol.ts';
+import { bindInstalledHttpPrincipal, bindInstalledStdioPrincipal, installedActionTransport } from '../mcp/installedActionProtocol.ts';
 import { handleMcpEventRequest } from '../mcp/events.ts';
 import { buildToolManifest } from '../mcp/toolManifest.js';
 import { acknowledgeFallbackCompletionDelivery } from '../mcp/fallbackExecutions.js';
@@ -26,6 +27,7 @@ import {
   withPerformanceBreakdownIfAbsent
 } from '../performanceObservability.ts';
 import { runSpan, setSpanAttributes } from '../telemetry.ts';
+import { withInstalledUiStartProbe as observeInstalledUiStart } from '../transportTiming.ts';
 
 export { LEGACY_LIFECYCLE_METHODS, MCP_PROTOCOL_VERSION, SERVER_INSTANCE_ID };
 export { recordTransportTiming } from '../transportTiming.ts';
@@ -96,6 +98,17 @@ export function createMcpRequestContext(authInfo: Record<string, unknown>, authM
   const principal = createHttpPrincipal(authInfo, authMode);
   bindInstalledHttpPrincipal(principal);
   return Object.freeze({ config: readConfig(), principal });
+}
+
+// The HTTP adapter selects the fixed fixture request; Core owns the installed
+// principal binding and delegates only an authenticated owner to the probe.
+export function withInstalledUiStartProbe<T>(
+  context: CoreMcpRequestContext,
+  response: ServerResponse,
+  dispatch: () => T
+): T {
+  return installedActionTransport(context.principal) === 'authenticated-http'
+    ? observeInstalledUiStart(response, dispatch) : dispatch();
 }
 
 export function validateMcpRequestEnvelope(message: unknown): McpEnvelopeValidation {
