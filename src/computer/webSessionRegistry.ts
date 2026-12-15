@@ -2,6 +2,7 @@ import * as crypto from 'node:crypto';
 import { throwIfAborted, withAbort } from '../abortablePromise.ts';
 import { uiStop, uiViewport } from './uiStopOwner.js';
 import { taskError } from '../toolActivity.js';
+import { recordInstalledUiStartPhase } from '../transportTiming.ts';
 import {
   assertAutomationAttribution,
   createAutomationAttribution,
@@ -114,6 +115,7 @@ async function startUiSession(
     if (pendingStart.cancelled) throw taskError('UI_OPERATION_CANCELLED', 'UI browser startup was cancelled during cleanup.');
   };
   try {
+    recordInstalledUiStartPhase('admitted');
     launching = launchWebBrowserSession({
       protocol, viewport, headless: args.headless !== false, allowedPorts
     }).then(async browser => {
@@ -135,6 +137,7 @@ async function startUiSession(
     }).finally(() => { launchSettled = true; });
     record = await withAbort(launching, context.signal, uiCancellationError);
     assertStartActive();
+    recordInstalledUiStartPhase('navigation-entered');
     const initialNavigation = await withAbort(record.browser.navigate(initialUrl, timeoutFor(args.timeoutMs)), context.signal, uiCancellationError);
     assertStartActive();
     return {

@@ -1,15 +1,87 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { registerHooks } from 'node:module';
 import { getToolActionCatalog } from '../src/tools/actionCatalog.js';
 import { serializeConnectorResult } from '../src/tools/connector.js';
 import { validateToolOutput } from '../src/tools/outputValidation.js';
 import { toolResult } from '../src/mcp/results.js';
+import { recordInstalledUiStartPhase, withInstalledUiStartProbe } from '../src/transportTiming.ts';
 import {
   isAllowedResourceUrl,
   normalizeUiRoute,
   resolveUiRoute,
   sanitizeUiUrl
 } from '../src/webAutomationManager.js';
+
+// Observer framing only: no browser, real socket, or production proof is mocked.
+{
+  const keys = ['REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH','REL_AI_MCP_PARENT_CONTROL'];
+  const saved = keys.map(key => process.env[key]);
+  const entry = process.argv[1];
+  const write = process.stderr.write;
+  const lines = [];
+  try {
+    process.stderr.write = value => { lines.push(value); return true; };
+    process.env[keys[0]] = '1';
+    process.env[keys[1]] = '1';
+    process.argv[1] = '/usr/libexec/rel-ai-mcp-launcher/resources/bin/rel-ai-mcp-http.js';
+
+    const interrupted = new EventEmitter();
+    const missing = new EventEmitter();
+    const broken = new EventEmitter();
+    const normal = Object.assign(new EventEmitter(), {writableFinished:true});
+    await Promise.all([
+      withInstalledUiStartProbe(interrupted, async () => {
+        recordInstalledUiStartPhase('admitted');
+        await new Promise(resolve => setImmediate(resolve));
+        recordInstalledUiStartPhase('launch-entered');
+        interrupted.emit('close');
+        recordInstalledUiStartPhase('launch-resolved');
+        interrupted.emit('close');
+      }),
+      withInstalledUiStartProbe(missing, async () => missing.emit('close')),
+      withInstalledUiStartProbe(normal, async () => {
+        recordInstalledUiStartPhase('admitted');
+        normal.emit('close');
+      })
+    ]);
+    assert.deepEqual(lines,['REL_AI_ACCEPTANCE_UI_START_INTERRUPTED=01\n']);
+    withInstalledUiStartProbe(broken, () => {
+      recordInstalledUiStartPhase('admitted');
+      recordInstalledUiStartPhase('context-created');
+      broken.emit('close');
+    });
+    assert.equal(lines.at(-1),'REL_AI_ACCEPTANCE_UI_START_INTERRUPTED=invalid\n');
+    const duplicate = new EventEmitter();
+    withInstalledUiStartProbe(duplicate, () => {
+      recordInstalledUiStartPhase('admitted');
+      recordInstalledUiStartPhase('admitted');
+      duplicate.emit('close');
+    });
+    assert.deepEqual(lines.slice(1),Array(2).fill('REL_AI_ACCEPTANCE_UI_START_INTERRUPTED=invalid\n'));
+
+    const disabled = new EventEmitter();
+    process.env[keys[0]] = '0';
+    withInstalledUiStartProbe(disabled, () => {
+      recordInstalledUiStartPhase('admitted');
+      disabled.emit('close');
+    });
+    process.env[keys[0]] = '1';
+    process.argv[1] = '/not-an-installed-service';
+    withInstalledUiStartProbe(disabled, () => {
+      recordInstalledUiStartPhase('admitted');
+      disabled.emit('close');
+    });
+    assert.equal(lines.length,3);
+  } finally {
+    process.stderr.write = write;
+    process.argv[1] = entry;
+    for (const [index,key] of keys.entries()) {
+      if (saved[index] === undefined) delete process.env[key];
+      else process.env[key] = saved[index];
+    }
+  }
+}
 
 assert.equal(normalizeUiRoute('/dashboard#settings'), '/dashboard#settings');
 assert.throws(() => normalizeUiRoute('https://example.com'), /local path/);

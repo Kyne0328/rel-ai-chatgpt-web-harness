@@ -1,5 +1,6 @@
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright-core';
 import { taskError } from '../toolActivity.js';
+import { recordInstalledUiStartPhase } from '../transportTiming.ts';
 import {
   MAX_SNAPSHOT_CHARS,
   boundText,
@@ -61,17 +62,22 @@ async function launchWebBrowserSession(options: LaunchWebBrowserOptions): Promis
   let browserContext: BrowserContext | undefined;
 
   try {
+    recordInstalledUiStartPhase('launch-entered');
     browser = await chromium.launch({
       headless: options.headless,
       executablePath: runtime.executablePath
     });
+    recordInstalledUiStartPhase('launch-resolved');
     browserContext = await browser.newContext({
       viewport: options.viewport,
       ignoreHTTPSErrors: options.protocol === 'https',
       serviceWorkers: 'block'
     });
+    recordInstalledUiStartPhase('context-created');
     await installNetworkBoundary(browserContext, options.allowedPorts, networkEntries);
+    recordInstalledUiStartPhase('routes-ready');
     const page = await browserContext.newPage();
+    recordInstalledUiStartPhase('page-created');
     installPageDiagnostics(page, consoleEntries, networkEntries);
 
     return Object.freeze({
@@ -79,6 +85,7 @@ async function launchWebBrowserSession(options: LaunchWebBrowserOptions): Promis
       viewport: options.viewport,
       navigate: async (targetUrl: string, timeoutMs: number) => {
         const navigation = await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
+        recordInstalledUiStartPhase('navigation-resolved');
         assertCurrentPageAllowed(page, options.allowedPorts);
         return pageResult(page, { statusCode: navigation?.status() ?? null, title: await safeTitle(page) });
       },

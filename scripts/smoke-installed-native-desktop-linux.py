@@ -1069,6 +1069,21 @@ def read_supervisor_receipt(stream):
     return receipt
 
 
+def ui_start_interrupted_stage(payload):
+    if len(payload) > READ_LOG_LIMIT:
+        return None
+    marker = b"RELAI_DEB_UI_START_INTERRUPTED="
+    lines = [line[len(marker):] for line in payload.splitlines(keepends=True) if line.startswith(marker)]
+    stages = ("admitted", "launch-entered", "launch-resolved", "context-created", "routes-ready", "page-created",
+              "navigation-entered", "navigation-resolved")
+    if len(lines) != 1:
+        return "unverified" if lines else None
+    for index, stage in enumerate(stages):
+        if lines[0] == b"01234567"[:index + 1] + b"\n":
+            return stage
+    return "unverified"
+
+
 def supervise_owned_desktop():
     require_disposable_ci()
     become_subreaper()
@@ -1086,6 +1101,9 @@ def supervise_owned_desktop():
         bootstrap_count = payload[:64 * 1024].splitlines().count(owner_marker)
         frames = None
         if RELEASE_INPUT and os.environ.get("REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH") == "1":
+            stage = ui_start_interrupted_stage(payload)
+            if stage is not None:
+                print(f"RELAI_INSTALLED_DEB_UI_START_LAST_PHASE={stage}", file=sys.stderr, flush=True)
             frames = private_read_dispatches(payload)
     print(encode_supervisor_receipt({
         "code": exit_code, "exited_at": exited_at, "reaped": during_run + reaped,

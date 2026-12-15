@@ -650,6 +650,18 @@ fn deb_action_observation(frame: &[u8]) -> Option<String> {
     ))
 }
 
+const UI_START_INTERRUPTED: &[u8] = b"REL_AI_ACCEPTANCE_UI_START_INTERRUPTED=";
+const OBSERVED_UI_START_INTERRUPTED: &str = "RELAI_DEB_UI_START_INTERRUPTED=";
+
+fn ui_start_interrupted_prefix(line: &[u8]) -> Option<&str> {
+    let prefix = line.strip_suffix(b"\n")?;
+    if !prefix.is_empty() && b"01234567".starts_with(prefix) {
+        std::str::from_utf8(prefix).ok()
+    } else {
+        None
+    }
+}
+
 fn read_ready_receipt(
     stderr: impl io::Read,
     ready: mpsc::Sender<Option<u16>>,
@@ -686,6 +698,17 @@ fn read_ready_receipt(
                 if reader.skip_until(b'\n').is_err() {
                     break;
                 }
+                continue;
+            }
+            // Independent diagnostic, never a production dispatch or an
+            // installed proof row. Forward only a complete fixed prefix.
+            if let Some(stage) = line.strip_prefix(UI_START_INTERRUPTED) {
+                let stage = if receipt_sent {
+                    ui_start_interrupted_prefix(stage).unwrap_or("invalid")
+                } else {
+                    "invalid"
+                };
+                let _ = writeln!(sink, "{OBSERVED_UI_START_INTERRUPTED}{stage}");
                 continue;
             }
             if let Some(frame) = line.strip_prefix(DISPATCH_LINE) {
@@ -1020,6 +1043,33 @@ mod tests {
             assert_eq!(data, expected_store.as_path());
             assert!(profile.bind(&mut child, &store).is_err());
         }
+    }
+
+    #[test]
+    fn ui_start_diagnostic_is_strict_separate_and_opt_in() {
+        let ready = format!("{READY_PREFIX}127.0.0.1:3333\n");
+        let input = [
+            b"REL_AI_ACCEPTANCE_UI_START_INTERRUPTED=01\n".as_slice(),
+            ready.as_bytes(),
+            b"REL_AI_ACCEPTANCE_UI_START_INTERRUPTED=0123\n",
+            b"REL_AI_ACCEPTANCE_UI_START_INTERRUPTED=013\n",
+            b"REL_AI_ACCEPTANCE_UI_START_INTERRUPTED=0123 sensitive\n",
+            b"REL_AI_ACCEPTANCE_UI_START_INTERRUPTED=0123",
+        ]
+        .concat();
+        let sample = |enabled| {
+            let (tx, rx) = mpsc::channel();
+            let mut bytes = Vec::new();
+            read_ready_receipt(input.as_slice(), tx, if enabled { Some(&mut bytes) } else { None });
+            assert_eq!(rx.recv().unwrap(), Some(3333));
+            String::from_utf8(bytes).unwrap()
+        };
+        assert_eq!(sample(false), "");
+        assert_eq!(
+            sample(true),
+            format!("{p}invalid\n{p}0123\n{p}invalid\n{p}invalid\n{p}invalid\n{OBSERVED_READ}end\n",
+                p = OBSERVED_UI_START_INTERRUPTED)
+        );
     }
 
     #[test]

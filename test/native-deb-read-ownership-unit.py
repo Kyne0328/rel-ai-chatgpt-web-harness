@@ -2456,6 +2456,19 @@ class DebReadDispatch(unittest.TestCase):
         SMOKE["prove_selected_deb_completion"](call, None, None)
         self.assertEqual(calls, [350, 351, 352, 356, 357, 353, 354, 355])
 
+    def test_ui_start_interrupted_stage_is_bounded_and_never_a_dispatch(self):
+        observe = SMOKE["ui_start_interrupted_stage"]
+        marker = b"RELAI_DEB_UI_START_INTERRUPTED="
+        self.assertIsNone(observe(b"raw exception\nRELAI_DEB_READ_DISPATCH=end\n"))
+        self.assertEqual(observe(marker + b"0\n"), "admitted")
+        self.assertEqual(observe(marker + b"012345\n"), "page-created")
+        for payload in (marker + b"invalid\n", marker + b"012345", marker + b"01235\n",
+                        marker + b"012\n" + marker + b"0123\n", marker + b"012 secret\n",
+                        marker + b"012\r\n"):
+            self.assertEqual(observe(payload), "unverified")
+        self.assertIsNone(observe(marker + b"012\n" + b"x" * SMOKE["READ_LOG_LIMIT"]))
+        self.assertEqual(SMOKE["private_read_dispatches"](marker + b"012\nRELAI_DEB_READ_DISPATCH=end\n"), [])
+
     def test_ui_http_timeout_reports_only_fixed_proof_probe_and_phase(self):
         request = SMOKE["local_service_request"]
         probes = {

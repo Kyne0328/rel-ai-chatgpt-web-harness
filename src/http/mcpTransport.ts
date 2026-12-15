@@ -31,6 +31,8 @@ import {
   type McpTransportResponse
 } from '../core/mcp-runtime.ts';
 import { mcpAuthorization, unauthorizedMcp } from './mcpAuth.ts';
+import { installedActionTransport } from '../mcp/installedActionProtocol.ts';
+import { withInstalledUiStartProbe } from '../transportTiming.ts';
 import { readRawBody, sendJson } from './io.ts';
 import { sendMcpProtocolError, sendMcpTransportError } from './mcpResponses.ts';
 import type { HttpRouteContext, JsonRecord } from './types.ts';
@@ -264,7 +266,18 @@ async function handleMcpStreamableObserved(ctx: HttpRouteContext): Promise<void>
           sendTransportResponse(ctx, { status: 200, body: eventResponse });
           return;
         }
-        await getCoreNodeHandler()(ctx.req as unknown as Parameters<CoreNodeHandler>[0], ctx.res, message);
+        const dispatch = () => getCoreNodeHandler()(ctx.req as unknown as Parameters<CoreNodeHandler>[0], ctx.res, message);
+        const ui = message?.id === 521 && message.method === 'tools/call' && params.name === 'relai_ui'
+          ? objectValue(params.arguments) : null;
+        if (ui?.action === 'start' && ui.workspace === 'RelaiLinuxProjectsProof'
+          && ui.headless === true && ui.host === '127.0.0.1' && ui.route === '/'
+          && typeof ui.work_id === 'string' && ui.work_id.length > 0
+          && ctx.req.socket.remoteAddress === '127.0.0.1'
+          && installedActionTransport(requestContext.principal) === 'authenticated-http') {
+          await withInstalledUiStartProbe(ctx.res, dispatch);
+        } else {
+          await dispatch();
+        }
         finishRequest(ctx.res.statusCode < 400);
       } finally {
         finishMcpSpanTimings();
