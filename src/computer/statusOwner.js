@@ -33,3 +33,12 @@ export async function computerStop(workspace,_config,_args,_context,observe) {
     executed:true,released,controlling:false,
     ...(slot.active ? {message:'Older queued actions were stopped. Input already sent to an app may still finish; check its state before retrying.'} : {})};
 }
+
+// Only the unselected registration decides app changes locally.
+export async function computerApp(workspace,_config,_args,_context,observe) {
+  const slot = observe();
+  if (!slot.app) throw new Error('approve_app requires a non-empty app name.');
+  const approvedApps = slot.apply(slot.member ? 'keep' : 'add',false);
+  return {ok:true,workspace:workspace.alias,action:'approve_app',platform:process.platform,
+    app:slot.app,approved:true,approvedApps,tier:slot.tier,...(slot.warning ? {warning:slot.warning} : {})};
+}

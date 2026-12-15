@@ -848,7 +848,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt, modules)
         verify = PACKAGE["verify_released_computer_status_payload"]
         verify(self.stage)
-        self.assertEqual(file.read_bytes(), b"export { computerStatus, computerStop } from '../mcp/installedComputerStatus.js';\nexport async function renderComputerStatus() { throw new Error('LEGACY_COMPUTER_STATUS_OWNER_REMOVED'); }\n")
+        self.assertEqual(file.read_bytes(), b"export { computerStatus, computerStop, computerApp } from '../mcp/installedComputerStatus.js';\nexport async function renderComputerStatus() { throw new Error('LEGACY_COMPUTER_STATUS_OWNER_REMOVED'); }\n")
         file.write_bytes(data)
         with self.assertRaises(SystemExit):
             verify(self.stage)
@@ -1715,6 +1715,7 @@ class DebReadDispatch(unittest.TestCase):
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_ui:viewport"], [550])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_computer:status"], [200, 201])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_computer:stop"], [510])
+        self.assertEqual([key for key, name in self.actions.items() if name == "relai_computer:approve_app"], [530])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_inspect:diagnostics"], [180])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_inspect:symbol"], [220])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_inspect:definition"], [290])
@@ -1909,6 +1910,8 @@ class DebReadDispatch(unittest.TestCase):
                     label = "COMPUTER_STATUS"
                 if actions.get(number) == "relai_computer:stop":
                     label = "COMPUTER_STOP"
+                if actions.get(number) == "relai_computer:approve_app":
+                    label = "COMPUTER_APPROVE_APP"
                 if actions.get(number) == "relai_inspect:hover":
                     label = "INSPECT_HOVER"
                 if actions.get(number) == "relai_inspect:references":
@@ -2319,18 +2322,25 @@ class DebReadDispatch(unittest.TestCase):
         limit = SMOKE["SUPERVISOR_RECEIPT_LIMIT"]
         self.assertEqual(limit, 4096)
         frames = [[i + 1, "tools/call", f"00000000-0000-4000-8000-{i:012d}", "relai_read:default"]
-                  for i in range(154)]
-        payload = {**self.envelope(frames), "exited_at": 123456.0, "drain_ms": 0}
+                  for i in range(157)]
+        self.assertEqual(SMOKE["SUPERVISOR_MAX_ROWS"], len(frames))
+        payload = {**self.envelope(frames), "exited_at": 0.0, "drain_ms": 0}
+        smallest = encode({**payload, "read_frames": []})
+        self.assertEqual(len(smallest), SMOKE["SUPERVISOR_MIN_ENVELOPE"])
+        self.assertEqual(len(encode(payload)), 4072)
         # Fill the savings with a synthetic counter, not extra rows, so
         # exact-limit and one-byte-over checks still exercise real framing.
         payload["drain_ms"] = 10 ** (limit - len(encode(payload)))
         exact = encode(payload)
+        overflow = [*frames, [158, "tools/call", "00000000-0000-4000-8000-000000000158", "relai_read:default"]]
         with self.assertRaises(RuntimeError):
-            encode({**payload, "read_frames": [*frames, [155, "tools/call",
-                    "00000000-0000-4000-8000-000000000155", "relai_read:default"]]})
+            encode({**payload, "read_frames": overflow})
+        wire = "v3:158:" + self.pack_supervisor_rows(
+            [pid.to_bytes(4, "big") + uuid.UUID(key).bytes + b"\x00" for pid, _, key, _ in overflow])
+        self.assertEqual(len(smallest.replace("v3:000:", wire)), limit + 1)
         with mock.patch.object(base64, "b85decode", side_effect=AssertionError("decoded an excessive count")):
             with self.assertRaises(RuntimeError):
-                SMOKE["supervisor_binding_codec"]({"read_frames": "v3:155:" + "0" * 3973}, decoding=True)
+                SMOKE["supervisor_binding_codec"]({"read_frames": wire}, decoding=True)
         self.assertEqual(len(exact), limit)
         self.assertEqual(read(io.StringIO(exact)), payload)
         with self.assertRaises(RuntimeError):
@@ -2816,6 +2826,7 @@ class DebReadDispatch(unittest.TestCase):
             "relai_ui:stop": source.index("prove_selected_deb_ui_stop(call,"),
             "relai_computer:status": source.index("for number, scope in ((200,"),
             "relai_computer:stop": source.index("prove_selected_deb_computer_stop(call,"),
+            "relai_computer:approve_app": source.index("prove_selected_deb_computer_approve(call,"),
             "relai_work:context": source.index("context = call(210,"),
             "relai_inspect:symbol": source.index("for body in inspect_bodies(220,"),
             "relai_inspect:definition": source.index("for body in inspect_bodies(290,"),
@@ -3512,6 +3523,16 @@ class WithheldObserverTests(unittest.TestCase):
         details = {"code": code, "operation": "write", "source": "rel-ai-mcp", "retryable": False,
                    "requiresUserConfirmation": False, "allowedAlternatives": [], "timeline": timeline, **timing}
         stopped = {**unavailable, **timing, "retryable": False, "timeline": timeline, "errorDetails": details}
+        for kind in ("computer-approve-app",):
+            refusal(tool(stopped), kind)
+            for key in ("approved", "app", "approvedApps", "warning", "tier", "change",
+                        "evict", "member", "configured", "approvedCount", "slot", "ordinal"):
+                with self.assertRaises(RuntimeError):
+                    refusal(tool({**stopped, key: False}), kind)
+            for malformed in (unavailable, {**stopped, "timeline": {**timeline, "phase": "spawned"}},
+                              {**stopped, "errorDetails": {**details, "approved": True}}, {**stopped, "retryable": True}):
+                with self.assertRaises(RuntimeError):
+                    refusal(tool(malformed), kind)
         refusal(tool(stopped), "computer-stop")
         for key in ("executed", "released", "controlling", "lockedBy", "approvedApps", "cancel", "clear", "slot", "ordinal"):
             with self.assertRaises(RuntimeError):

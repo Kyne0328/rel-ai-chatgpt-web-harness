@@ -1,6 +1,6 @@
 //! Only the authenticated service can observe its adapter, approval set and
 //! session lock. No device handles, commands or user arguments cross this
-//! turn. Rust owns status projection and the logical Stop decision.
+//! turn. Rust owns status, Stop and the exact single-session app decision.
 use super::{
     ActionResult, InstalledAction, InstalledPreparedAction, InstalledPreparedScope, VERSION,
     WorkPhase,
@@ -37,7 +37,9 @@ impl LiveReadProfile {
     ) -> Result<InstalledAction, &'static str> {
         let scope: Scope =
             serde_json::from_value(Value::Object(args)).map_err(|_| "INVALID_TOOL_ARGUMENTS")?;
-        if !(scope.action == "status" || (scope.action == "stop" && scope.enabled))
+        if !(scope.action == "status"
+            || scope.enabled
+                && matches!(scope.action.as_str(), "stop" | "approve_app"))
             || scope.work.as_deref().is_some_and(|id| trim(id).is_empty())
             || scope.work.is_some() != scope.clear_revision.is_some()
         {
@@ -67,10 +69,11 @@ impl LiveReadProfile {
                         return Err(DENIED);
                     }
                     channel.started()?;
-                    if scope.action == "stop" {
-                        channel.computer_stop(&scope.workspace)
-                    } else {
-                        channel.computer_status(&scope.workspace, scope.enabled)
+                    match scope.action.as_str() {
+                        "stop" => channel.computer_stop(&scope.workspace),
+                        "approve_app" => channel.computer_app(&scope.workspace),
+                        "status" => channel.computer_status(&scope.workspace, scope.enabled),
+                        _ => Err(DENIED),
                     }
                 })
             }),
@@ -375,6 +378,166 @@ mod stop_tests {
             let mut changed = facts.clone();
             changed[k] = v;
             assert!(decide(changed, "test").is_err(), "{k}");
+        }
+    }
+}
+
+// The child gets only the relation between one held app and an authenticated
+// session. The sorted list, label and target binding are confined to the host.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AppReply {
+    version: u8,
+    request_id: String,
+    computer_app: AppFacts,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AppFacts {
+    ordinal: u8,
+    named: bool,
+    member: bool,
+    configured: bool,
+    count: u32,
+    tier: String,
+    warning: bool,
+}
+
+pub(super) fn app(
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+    id: &str,
+    alias: &str,
+) -> ActionResult {
+    const UNAVAILABLE: &str = "NATIVE_COMPUTER_APP_UNAVAILABLE";
+    let frame = json!({"version":VERSION,"requestId":id,"computerAppRequest":{"ordinal":0}});
+    if !write_stdio_reply(output, &frame, true).map_err(|_| UNAVAILABLE)? {
+        return Err(UNAVAILABLE);
+    }
+    let mut bytes = Vec::new();
+    let count = input
+        .by_ref()
+        .take(1025)
+        .read_until(b'\n', &mut bytes)
+        .map_err(|_| UNAVAILABLE)?;
+    if count > 1024 || !bytes.ends_with(b"\n") {
+        return Err(UNAVAILABLE);
+    }
+    let reply: AppReply = serde_json::from_slice(&bytes).map_err(|_| UNAVAILABLE)?;
+    let facts = reply.computer_app;
+    if reply.version != VERSION
+        || reply.request_id != id
+        || facts.ordinal != 0
+        || !matches!(facts.tier.as_str(), "read" | "click" | "full")
+        || (facts.member || facts.configured) && (!facts.named || facts.count == 0)
+        || !facts.named && (facts.warning || facts.tier != "full")
+    {
+        return Err(UNAVAILABLE);
+    }
+    if !facts.named {
+        return Ok(json!({"ok":false,"error":"approve_app requires a non-empty app name."}));
+    }
+
+    // Configured approvals are the persistent baseline, never a write target.
+    // Adding a matching session member still matters if the baseline changes.
+    let change = if facts.member { "keep" } else { "add" };
+    let total = if facts.configured || facts.member {
+        facts.count
+    } else {
+        facts.count.checked_add(1).ok_or(UNAVAILABLE)?
+    };
+    Ok(json!({
+        "ok":true, "workspace":alias, "platform":"linux",
+        "action":"approve_app", "approved":true, "approvedCount":total,
+        "change":change, "evict":false, "tier":facts.tier, "warningSlot":facts.warning
+    }))
+}
+
+#[cfg(test)]
+mod app_tests {
+    use super::*;
+    use std::io::Cursor;
+
+    fn invoke(facts: Value, request_id: &str) -> ActionResult {
+        let reply = json!({"version":VERSION,"requestId":request_id,"computerApp":facts});
+        let mut frame = Vec::new();
+        let result = app(
+            &mut Cursor::new(format!("{reply}\n")),
+            &mut frame,
+            "call",
+            "repo",
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&frame).unwrap(),
+            json!({"version":VERSION,"requestId":"call","computerAppRequest":{"ordinal":0}})
+        );
+        result
+    }
+
+    fn fixture() -> Value {
+        json!({"ordinal":0,"named":true,"member":false,"configured":false,
+            "count":0,"tier":"full","warning":false})
+    }
+
+    #[test]
+    fn one_session_membership_change_preserves_config_and_ordered_set_count() {
+        for configured in [false, true] {
+            for member in [false, true] {
+                let mut facts = fixture();
+                facts["member"] = json!(member);
+                facts["configured"] = json!(configured);
+                facts["count"] = json!(if member || configured { 2 } else { 1 });
+                let body = invoke(facts, "call").unwrap();
+                assert_eq!(body["approved"], true);
+                assert_eq!(body["approvedCount"], 2);
+                assert_eq!(body["evict"], false);
+                assert_eq!(body["change"], if member { "keep" } else { "add" });
+                assert_eq!(body["tier"], "full");
+                assert!(body.get("app").is_none() && body.get("approvedApps").is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn approve_preserves_policy_tier_and_warning_and_rejects_empty_label() {
+        let mut facts = fixture();
+        facts["tier"] = json!("click");
+        facts["warning"] = json!(true);
+        let body = invoke(facts, "call").unwrap();
+        assert_eq!(body["tier"], "click");
+        assert_eq!(body["warningSlot"], true);
+        let mut blank = fixture();
+        blank["named"] = json!(false);
+        assert_eq!(invoke(blank, "call").unwrap()["ok"], false);
+    }
+
+    #[test]
+    fn no_unbound_app_mutation_or_extra_authority_is_accepted() {
+        assert!(invoke(fixture(), "other").is_err());
+        for (field, value) in [
+            ("app", json!("unexpected")),
+            ("session", json!("unexpected")),
+            ("ordinal", json!(1)),
+            ("tier", json!("other")),
+            ("count", json!(u32::MAX)),
+            ("member", json!(true)),
+            ("configured", json!(true)),
+        ] {
+            let mut facts = fixture();
+            facts[field] = value;
+            assert!(invoke(facts, "call").is_err());
+        }
+        for payload in [vec![0; 1025], b"{}".to_vec()] {
+            assert!(
+                app(
+                    &mut Cursor::new(payload),
+                    &mut Vec::new(),
+                    "call",
+                    "repo",
+                )
+                .is_err()
+            );
         }
     }
 }

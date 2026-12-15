@@ -1,7 +1,7 @@
 // Exercise the public installed action and the real Edit -> Checks call on
 // disposable test-owned projects. Never call a private launcher directly.
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -297,8 +297,8 @@ export async function installedBrowserStatus({workspace:alias,work_id,transport,
   }};
 }
 
-// Temporary smoke profiles only. Keep every app unapproved, use only the
-// logical Stop verb on a never-used session, and put the exact bytes back.
+// Temporary smoke profiles only. The only app label ever exercised below
+// is freshly generated and inert. No installed app or adapter is targeted.
 async function withDisposableStopPolicy(file,state,body) {
   const directory = path.dirname(file);
   const relative = path.relative(fs.realpathSync(os.tmpdir()),fs.realpathSync(directory));
@@ -351,21 +351,80 @@ export async function installedComputerStop({workspace:alias,work_id,transport,p
   return {dispatches,workAfterRestart:Boolean(work_id),disabledRefused:true,absentSession:true,verifyLoss:async () => {
     const prior = [peer.launches.length,stage2Frames.length];
     const denied = await withDisposableStopPolicy(fixtureConfig,fixtureState,() => call({workspace:'process-other'}));
-    assert.equal(denied?.isError,true);
-    // Non-Exec handlers enter "running" before checking policy/availability.
-    // This is the queue timeline, not an acknowledgement of session cleanup.
-    const {timeline} = denied.structuredContent;
-    const errorCode = 'NATIVE_ACTION_UNAVAILABLE';
-    const facts = {executed:true,deadlineKind:'admission',terminationCertainty:'unknown',timeline};
-    assert.deepEqual([timeline.phase,timeline.errorCode,timeline.executed,
-      timeline.deadlineKind,timeline.terminationCertainty],['running',errorCode,true,'admission','unknown']);
-    assert.deepEqual(denied.structuredContent,{
-      ok:false,errorCode,error:'The installed native action could not complete this request.',retryable:false,...facts,
-      errorDetails:{code:errorCode,source:'rel-ai-mcp',operation:'write',retryable:false,
-        requiresUserConfirmation:false,allowedAlternatives:[],...facts}
-    });
+    assertComputerOwnerUnavailable(denied);
     assert.deepEqual([peer.launches.length,stage2Frames.length],prior);
   }};
+}
+
+function assertComputerOwnerUnavailable(denied) {
+  assert.equal(denied?.isError,true);
+  // Non-Exec handlers enter "running" before checking policy/availability.
+  // This is the queue timeline, not an acknowledgement of a session mutation.
+  const {timeline} = denied.structuredContent;
+  const errorCode = 'NATIVE_ACTION_UNAVAILABLE';
+  const facts = {executed:true,deadlineKind:'admission',terminationCertainty:'unknown',timeline};
+  assert.deepEqual([timeline.phase,timeline.errorCode,timeline.executed,
+    timeline.deadlineKind,timeline.terminationCertainty],['running',errorCode,true,'admission','unknown']);
+  assert.deepEqual(denied.structuredContent,{
+    ok:false,errorCode,error:'The installed native action could not complete this request.',retryable:false,...facts,
+    errorDetails:{code:errorCode,source:'rel-ai-mcp',operation:'write',retryable:false,
+      requiresUserConfirmation:false,allowedAlternatives:[],...facts}
+  });
+}
+
+// One normal authenticated session. No app launch, input, image or display.
+export async function installedComputerApproveApp({workspace:alias,work_id,transport,peer,invoke,
+  fixtureConfig,fixtureState,foreign}) {
+  const {stage2Frames,stage2Correlations:correlations} = peer;
+  const id = randomUUID();
+  const name = 'RelAI   Inert ' + id, normalized = 'relai inert ' + id;
+  const call = (action,scope) => invoke({name:'relai_computer',arguments:{action,app:name,...scope}});
+  const prior = () => [peer.launches.length,stage2Frames.length];
+  const hidden = ['session','sessionId','ordinal','member','configured','change','count','evict',
+    'approvedCount','warningSlot','targetId','image','displays','warning'];
+  const initial = prior();
+  const disabled = await call('approve_app',{workspace:alias});
+  assert.equal(disabled?.isError,true);
+  assert.equal(disabled.structuredContent?.errorCode,'COMPUTER_CONTROL_DISABLED');
+  assert.equal(disabled.structuredContent?.executed,true);
+  for (const key of [...hidden,'approved','approvedApps','tier','app']) assert(!Object.hasOwn(disabled.structuredContent,key));
+  assert.deepEqual(prior(),initial);
+  const dispatches = await withDisposableStopPolicy(fixtureConfig,fixtureState,async () => {
+    if (foreign) await foreign(name);
+    const [n,start] = prior();
+    const scope = work_id ? {work_id} : {workspace:alias};
+    const reply = await call('approve_app',scope);
+    const body = reply?.structuredContent;
+    assert.equal(reply?.isError,false,body?.error);
+    assert.deepEqual([body.ok,body.workspace,body.action,body.platform,body.app,body.approved,body.tier,body.approvedApps],
+      [true,alias,'approve_app','linux',normalized,true,'full',[normalized]]);
+    for (const key of hidden) assert(!Object.hasOwn(body,key));
+    const proof = await waitForInstalledStage2Dispatch(stage2Frames,start,{
+      transport,label:'public Computer approve_app',routedBinding:'relai_computer:approve_app',correlations
+    });
+    assert.deepEqual(peer.launches.slice(n),['canonical']);
+    // The existing Node revoke uses the same session Set and app key. It is
+    // cleanup only: retain its ordinary output and assert no Rust dispatch.
+    const beforeCleanup = prior();
+    const cleanup = await call('revoke_app',scope);
+    assert.equal(cleanup?.isError,false,cleanup?.structuredContent?.error);
+    const removed = cleanup.structuredContent;
+    assert.deepEqual([removed.ok,removed.workspace,removed.action,removed.platform,removed.app,removed.approved],
+      [true,alias,'revoke_app','linux',normalized,false]);
+    for (const key of [...hidden,'tier']) assert(!Object.hasOwn(removed,key));
+    if (transport === 'stdio') assert.deepEqual(removed.approvedApps,[]);
+    else assert(!Object.hasOwn(removed,'approvedApps'));
+    assert.deepEqual(prior(),beforeCleanup);
+    return proof;
+  });
+  return {dispatches,workAfterRestart:Boolean(work_id),disabledRefused:true,sessionOnly:true,
+    exactList:true,stockRevokeCleanup:true,...(foreign ? {foreignPrincipalDenied:true} : {}),verifyLoss:async () => {
+      const before = prior();
+      const denied = await withDisposableStopPolicy(fixtureConfig,fixtureState,() =>
+        call('approve_app',{workspace:'process-other'}));
+      assertComputerOwnerUnavailable(denied);
+      assert.deepEqual(prior(),before);
+    }};
 }
 
 // Only the normal disabled metadata action, on disposable profiles. Do not

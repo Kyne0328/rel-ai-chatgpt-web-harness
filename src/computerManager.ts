@@ -2,14 +2,14 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import type { ComputerControlResultDto, ComputerControlStatusDto } from './contracts/computer.ts';
 import {
-  approveComputerApp,
+  computerAppSlot,
+  revokeComputerApp,
   assertComputerAppApproved,
   assertComputerControlEnabled,
   assertComputerTierAllowed,
   computerControlSettings,
   listComputerApprovedApps,
   normalizeAppName,
-  revokeComputerApp,
   tierForComputerApp,
   warningForComputerApp,
   ComputerSessionLockedError,
@@ -37,7 +37,7 @@ import {
 } from './computer/windowsUiaAdapter.ts';
 import { appCaptureUnavailable, appInputTargetUnverified, validateAppImage, validateAppPixelProvenance } from './computer/appCapture.ts';
 import { isResolvedAppApproved, type ResolvedAppTarget } from './computer/appTarget.ts';
-import { computerStatus, computerStop, renderComputerStatus } from './computer/statusOwner.js';
+import { computerApp, computerStatus, computerStop, renderComputerStatus } from './computer/statusOwner.js';
 import { principalFingerprint } from './mcp/principal.ts';
 
 const COMPUTER_ACTIONS = new Set([
@@ -153,8 +153,8 @@ type ComputerRunControl = { signal: AbortSignal; nativeSignal: AbortSignal | und
 const activeComputerSessions = new Map<string, { stop: AbortController; calls: number }>();
 const appTargetBindings = new Map<string, ResolvedAppTarget>();
 
-// Same-session calls cannot enter a new generation while its installed Stop
-// is deciding. A denied turn simply releases this barrier; no signals fire.
+// Stop and app membership changes serialize against the same session's
+// input queue. An aborted or denied decision releases the barrier unchanged.
 const sessionStops = new Map<string, Promise<void>>();
 
 function observeStopSlot(sessionId: string, context: ComputerContext) {
@@ -288,12 +288,32 @@ async function runComputerAction(
     await sessionStops.get(sessionId);
     context.signal?.throwIfAborted?.();
   }
-  if (action === 'stop') {
+  if (action === 'stop' || action === 'approve_app') {
     let release!: () => void;
     const pending = new Promise<void>(resolve => { release = resolve; });
     sessionStops.set(sessionId,pending);
     try {
-      return await computerStop(workspace, config, { ...args, action }, context, () => observeStopSlot(sessionId,context));
+      if (action === 'stop') {
+        return await computerStop(workspace, config, { ...args, action }, context, () => observeStopSlot(sessionId,context));
+      }
+      const requestedApp = args.app;
+      return await computerApp(workspace, config, { ...args, action, app: requestedApp }, context, () => {
+        const slot = computerAppSlot(requestedApp, sessionId, config);
+        return Object.freeze({
+          ...slot,
+          apply(change: 'add' | 'keep', evict: boolean) {
+            context.signal?.throwIfAborted?.();
+            assertComputerControlEnabled(config);
+            if (computerControlSessionId(context) !== sessionId || sessionStops.get(sessionId) !== pending
+                || evict !== false) {
+              throw Object.assign(new Error('Computer approval scope changed.'), {
+                code: 'NATIVE_COMPUTER_APP_UNAVAILABLE', retryable: false
+              });
+            }
+            return slot.apply(change);
+          }
+        });
+      });
     } finally {
       sessionStops.delete(sessionId);
       release();
@@ -303,15 +323,6 @@ async function runComputerAction(
 
   const adapter = resolveAdapter(context);
   const semanticAdapter = resolveSemanticAdapter(context);
-  if (action === 'approve_app') {
-    const app = approveComputerApp(args.app, sessionId);
-    const warning = warningForComputerApp(app);
-    return baseResult(workspace, action, {
-      app, tier: tierForComputerApp(app), approved: true,
-      ...(warning ? { warning } : {}),
-      approvedApps: listComputerApprovedApps(config, sessionId)
-    });
-  }
   if (action === 'revoke_app') {
     const app = revokeComputerApp(args.app, sessionId);
     for (const key of appTargetBindings.keys()) if (key.startsWith(`${sessionId}\u0000${app}\u0000`)) appTargetBindings.delete(key);

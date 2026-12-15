@@ -921,6 +921,82 @@ async function checkInstalledDrains() {
     else assert(reply instanceof Error,'failed or stale Stop cannot retire the session');
   }
 
+  // Session-only membership borrows the same owner barrier as Stop. Neither
+  // device setup nor application/session text may cross this private exchange.
+  const inertApp = 'RelAI   Inert ' + crypto.randomUUID();
+  const normalized = inertApp.toLowerCase().replace(/ +/g,' ');
+  const action = 'approve_app';
+  const successful = ['approve','repeat','overlap-add','overlap-keep','confirm-empty'];
+  await assert.rejects(runComputerAction(project,{...config,computerControl:{enabled:false}},
+    {action,app:inertApp},noAdapter),{code:'COMPUTER_CONTROL_DISABLED'});
+  async function stockCleanup(settings,configured) {
+    const cleanup = await runComputerAction(project,{...config,computerControl:settings},
+      {action:'revoke_app',app:inertApp},{...context,computerAdapter:{
+        environment:async () => assert.fail('Stock revoke opened an adapter')
+      }});
+    assert.deepEqual(cleanup,{ok:true,workspace:project.alias,action:'revoke_app',platform:'linux',
+      app:normalized,approved:false,approvedApps:configured ? [normalized] : []});
+  }
+  let member = false;
+  for (const phase of ['wrong-scope','early','extra','ordinal','duplicate','cross-binding','stale','lost',
+    'bad-change','wrong-evict','bad-count','foreign-field','failed-close',...successful]) {
+    const configured = phase.startsWith('overlap-');
+    const settings = {enabled:true,approvedApps:configured ? [inertApp] : []};
+    const owner = once(calls,'owner');
+    const pending = runComputerAction(project,{...config,computerControl:settings},
+      {action,app:inertApp},noAdapter).catch(error => error);
+    const [{child}] = await owner;
+    const {version,requestId,request} = JSON.parse(child.stdin.read().toString());
+    assert.deepEqual(request,{method:'tools/call',tool:'relai_computer',arguments:{
+      workspace:project.alias,work_id:null,clearRevision:null,action,enabled:true}});
+    const emit = fields => child.stdout.write(JSON.stringify({version,requestId,...fields})+'\n');
+    const next = async () => {
+      if (!child.stdin.readableLength) await once(child.stdin,'readable');
+      return JSON.parse(child.stdin.read().toString());
+    };
+    emit({ready:{workspaceAlias:phase === 'wrong-scope' ? 'wrong' : project.alias,
+      workPhase:'host',workId:null,clearRevision:null}});
+    if (phase !== 'wrong-scope') {
+      assert.equal((await next()).runAdmitted,true);
+      if (phase !== 'early') emit({running:true});
+      if (phase === 'cross-binding') emit({computerStopRequest:{ordinal:0}});
+      else emit({computerAppRequest:phase === 'extra' ? {ordinal:0,app:inertApp} :
+        {ordinal:phase === 'ordinal' ? 1 : 0}});
+    }
+    const touched = !['wrong-scope','early','extra','ordinal','cross-binding'].includes(phase);
+    const terminal = touched && !['lost','duplicate'].includes(phase);
+    const expected = {ok:true,workspace:project.alias,action,platform:'linux',approved:true,tier:'full'};
+    if (touched) {
+      assert.deepEqual((await next()).computerApp,{ordinal:0,named:true,member,configured,
+        count:Number(member || configured),tier:'full',warning:false},phase);
+      if (phase === 'duplicate') emit({computerAppRequest:{ordinal:0}});
+      if (phase === 'stale') settings.enabled = false;
+      const change = member ? 'keep' : 'add';
+      if (terminal) emit({ok:true,value:{...expected,
+        change:phase === 'bad-change' ? 'delete' : change,evict:phase === 'wrong-evict',
+        approvedCount:phase === 'bad-count' ? 3 : 1,
+        warningSlot:false,...(phase === 'foreign-field' ? {app:inertApp} : {})}});
+    }
+    let cleanup, cleaned = false;
+    if (phase === 'overlap-keep') {
+      cleanup = stockCleanup(settings,configured).then(() => { cleaned = true; });
+    }
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(cleaned,false,'stock revoke crossed the session barrier before child close');
+    child.emit('close',terminal && phase !== 'failed-close' ? 0 : 1);
+    const reply = await pending;
+    if (successful.includes(phase)) {
+      member = true;
+      assert.deepEqual(reply,{...expected,app:normalized,approvedApps:[normalized]});
+    } else assert(reply instanceof Error,'failed or stale owner cannot change session approval: ' + phase);
+    if (cleanup) { await cleanup; member = false; }
+    if (phase === 'repeat' || phase === 'confirm-empty') {
+      await stockCleanup(settings,configured);
+      member = false;
+    }
+    assert.deepEqual(settings.approvedApps,configured ? [inertApp] : []);
+  }
+
   // Browser metadata is an ordinal-only private exchange. Inert slots below
   // contain private display text so the wire assertions detect any disclosure.
   const {browserStatus} = await import(staged('browser/statusOwner.js'));
@@ -2530,7 +2606,7 @@ try {
     stagingRoot:stage,nativeAction:receipts.nativeAction});
   const withComputer = {...withReadiness, installedComputerStatusOwnership};
   const registeredComputer = fs.readFileSync(path.join(stage,computerFile));
-  assert.equal(registeredComputer.toString(),"export { computerStatus, computerStop } from '../mcp/installedComputerStatus.js';\nexport async function renderComputerStatus() { throw new Error('LEGACY_COMPUTER_STATUS_OWNER_REMOVED'); }\n");
+  assert.equal(registeredComputer.toString(),"export { computerStatus, computerStop, computerApp } from '../mcp/installedComputerStatus.js';\nexport async function renderComputerStatus() { throw new Error('LEGACY_COMPUTER_STATUS_OWNER_REMOVED'); }\n");
   archivedFiles.push(computerFile);
   verifyPackedReadSidecar(archive('computer-status'),withComputer);
   fs.writeFileSync(path.join(stage,computerFile),oldComputer);

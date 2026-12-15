@@ -66,13 +66,37 @@ function listComputerApprovedApps(
   return [...new Set([...fromConfig, ...(sessionApprovedApps(sessionId) || [])])].sort();
 }
 
-function approveComputerApp(value: unknown, sessionId: unknown): string {
+// A synchronous compare-and-apply slot over the existing session Set.
+// Never make a persistent grant or address another session from the wire.
+function computerAppSlot(value: unknown, sessionId: string, config: ComputerControlConfig | null | undefined) {
   const app = normalizeAppName(value);
-  if (!app) throw new Error('approve_app requires a non-empty app name.');
-  const approved = sessionApprovedApps(sessionId, true);
-  if (!approved) throw new Error('approve_app requires an active computer-control session.');
-  approved.add(app);
-  return app;
+  const session = sessionApprovedApps(sessionId);
+  const member = session?.has(app) === true;
+  const configured = listComputerApprovedApps(config).includes(app);
+  const before = listComputerApprovedApps(config, sessionId);
+  let used = false;
+  return Object.freeze({
+    app, configured, member, count: before.length,
+    tier: tierForComputerApp(app), warning: warningForComputerApp(app),
+    apply(change: 'add' | 'keep') {
+      const now = listComputerApprovedApps(config, sessionId);
+      if (used || !sessionId || session !== sessionApprovedApps(sessionId)
+          || member !== (session?.has(app) === true) || configured !== listComputerApprovedApps(config).includes(app)
+          || now.length !== before.length || now.some((name, i) => name !== before[i])) {
+        throw Object.assign(new Error('Computer session approvals changed.'), {
+          code: 'NATIVE_COMPUTER_APP_UNAVAILABLE', retryable: false
+        });
+      }
+      used = true;
+      if (change === 'add') {
+        if (!app || member) throw new Error('Invalid session approval.');
+        sessionApprovedApps(sessionId, true)!.add(app);
+      } else if (change !== 'keep' || !member) {
+        throw new Error('Invalid session change.');
+      }
+      return listComputerApprovedApps(config, sessionId);
+    }
+  });
 }
 
 function revokeComputerApp(value: unknown, sessionId: unknown): string {
@@ -210,7 +234,7 @@ function assertComputerTierAllowed(value: unknown, action: string): void {
 }
 
 export {
-  approveComputerApp, assertComputerAppApproved, assertComputerControlEnabled, assertComputerTierAllowed, computerControlSettings, listComputerApprovedApps, normalizeAppName, revokeComputerApp, tierForComputerApp, warningForComputerApp
+  computerAppSlot, revokeComputerApp, assertComputerAppApproved, assertComputerControlEnabled, assertComputerTierAllowed, computerControlSettings, listComputerApprovedApps, normalizeAppName, tierForComputerApp, warningForComputerApp
 };
 export type { ComputerControlConfig };
 export { ComputerSessionLockedError };

@@ -269,7 +269,7 @@ def withheld_deb_owner(node_pid, owner):
 
 
 def require_withheld_reply(reply, kind):
-    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "restore", "commit", "edit", "tidy-plan", "tidy-run", "process-list", "process-read", "process-write", "process-start", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "computer-stop", "browser-status", "ui-stop", "ui-viewport", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "inspect-architecture", "inspect-audit", "search-semantic", "work-stop", "work-finish", "work-complete", "work-cancel", "work-begin"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "restore", "commit", "edit", "tidy-plan", "tidy-run", "process-list", "process-read", "process-write", "process-start", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "computer-stop", "computer-approve-app", "browser-status", "ui-stop", "ui-viewport", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "inspect-architecture", "inspect-audit", "search-semantic", "work-stop", "work-finish", "work-complete", "work-cancel", "work-begin"), "Unknown withheld proof shape.")
     if kind == "resource":
         require("result" not in reply and reply.get("error", {}).get("message") == NATIVE_UNAVAILABLE,
                 "Withheld artifact redemption did not fail at the canonical owner.")
@@ -307,7 +307,7 @@ def require_withheld_reply(reply, kind):
                                                   "tabs", "handoff", "profile", "browserEngine", "slot", "ordinal"))
                 and "chromium" not in json.dumps(reply),
                 "Withheld Browser status returned a session inventory.")
-    if kind == "computer-stop":
+    if kind in ("computer-stop", "computer-approve-app"):
         # The queue enters "running" before a non-Exec handler checks
         # availability. Only that admission timeline may report execution.
         timeline = value.get("timeline")
@@ -323,7 +323,7 @@ def require_withheld_reply(reply, kind):
                               "errorDetails": {"code": code, "source": "rel-ai-mcp", "operation": "write",
                                                "retryable": False, "requiresUserConfirmation": False,
                                                "allowedAlternatives": [], **facts}},
-                "Withheld Computer Stop returned a session effect or private metadata.")
+                "Withheld Computer action returned a session effect or private metadata.")
     if kind == "computer-status":
         require(not any(key in value for key in ("enabled", "available", "platform", "engine", "displays",
                                                   "approvedApps", "controlling", "lockedBy", "lockSince", "banner"))
@@ -613,6 +613,7 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_BROWSER_STATUS_DISPATCH=": ("relai_browser:status", 2),
     b"RELAI_DEB_COMPUTER_STATUS_DISPATCH=": ("relai_computer:status", 2),
     b"RELAI_DEB_COMPUTER_STOP_DISPATCH=": ("relai_computer:stop", 1),
+    b"RELAI_DEB_COMPUTER_APPROVE_APP_DISPATCH=": ("relai_computer:approve_app", 1),
     b"RELAI_DEB_INSPECT_DIAGNOSTICS_DISPATCH=": ("relai_inspect:diagnostics", 1),
     b"RELAI_DEB_CONTEXT_DISPATCH=": ("relai_work:context", 1),
     b"RELAI_DEB_INSPECT_SYMBOL_DISPATCH=": ("relai_inspect:symbol", 1),
@@ -764,6 +765,7 @@ ADDITIONAL_ACTION_PROBES = {
     432: "relai_work:result",
     520: "relai_ui:stop",
     550: "relai_ui:viewport",
+    530: "relai_computer:approve_app",
 }
 READ_TRACE = re.compile(
     rb"([1-9][0-9]{0,9}) (tools/call|resources/read) "
@@ -843,6 +845,7 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
                 or (number == 550 and binding == "relai_ui:viewport")
                 or (number in (200, 201) and binding == "relai_computer:status")
                 or (number == 510 and binding == "relai_computer:stop")
+                or (number == 530 and binding == "relai_computer:approve_app")
                 or (number == 180 and binding == "relai_inspect:diagnostics")
                 or (number in (190, 191) and binding == "relai_work:goal_pause")
                 or (number == 210 and binding == "relai_work:context")
@@ -956,9 +959,14 @@ SUPERVISOR_RECEIPT_LIMIT = 4096
 # Both ends run this same private verifier. At 152 dispatches v2 needed
 # 4102 bytes. Drop only the constant UUID version nibble, checked by both
 # READ_TRACE and SUPERVISOR_UUID. Keep every PID, variant, correlation bit
-# and method/binding ordinal, the row ceiling and the LF-inclusive cap.
-SUPERVISOR_MAX_ROWS = 154
+# and method/binding ordinal. Check the actual LF-inclusive size as well.
 SUPERVISOR_ROW_NIBBLES = 8 + 31 + 2  # big-endian PID, UUIDv4 minus version, route
+# Smallest valid envelope including prefix and LF. For N rows, base85
+# needs ceil(5 * ceil(N * 41 / 2) / 4) characters. Invert both ceilings
+# before decoding; even the smallest 158-row receipt would take 4097.
+SUPERVISOR_MIN_ENVELOPE = len('{"b":0,"c":0,"d":0,"e":0.0,"f":"v3:000:","r":0}\n')
+SUPERVISOR_FRAME_CAPACITY = (SUPERVISOR_RECEIPT_LIMIT - SUPERVISOR_MIN_ENVELOPE) * 4 // 5
+SUPERVISOR_MAX_ROWS = SUPERVISOR_FRAME_CAPACITY * 2 // SUPERVISOR_ROW_NIBBLES
 SUPERVISOR_BINDINGS = tuple(binding for binding, _ in TRACE_BINDINGS.values())
 SUPERVISOR_METHODS = ("tools/call", "resources/read")
 SUPERVISOR_UUID = re.compile(r"([0-9a-f]{8})([0-9a-f]{4})(4[0-9a-f]{3})([89ab][0-9a-f]{3})([0-9a-f]{12})")
@@ -2605,6 +2613,34 @@ def prove_selected_deb_computer_stop(call, tool, project, state, node_pid, owner
         print("RELAI_INSTALLED_DEB_COMPUTER_STOP_OWNER_LOSS=same-app authenticated denied restored", flush=True)
 
 
+def prove_selected_deb_computer_approve(call, tool, project, state, node_pid, owner):
+    # No native input or app target. This generated name is never persisted
+    # as an approval or included in the evidence.
+    suffix = secrets.token_hex(16)
+    label = "RelAI   Inert " + suffix
+    normalized = "relai inert " + suffix
+    params = tool("relai_computer", {"action": "approve_app", "app": label})
+    with disposable_computer_stop_policy(state, project):
+        call(532, "tools/call", params, admitted=False)
+        if WITHHELD_OBSERVER_ORIGIN is not None:
+            with withheld_deb_owner(node_pid, owner):
+                call(534, "tools/call", params, refusal="computer-approve-app")
+        data = call(530, "tools/call", params, canonical=True)["structuredContent"]
+        require({key: value for key, value in data.items() if key != "timeline"} == {"ok": True, "workspace": PROJECT_ALIAS, "action": "approve_app",
+                         "platform": "linux", "app": normalized, "approved": True,
+                         "tier": "full", "approvedApps": [normalized]},
+                "Installed approval did not return the one inert session member.")
+        # Stock cleanup, not an extra selected dispatch or ledger witness.
+        cleanup = tool("relai_computer", {"action": "revoke_app", "app": label})
+        removed = call(536, "tools/call", cleanup)["structuredContent"]
+        require({key: value for key, value in removed.items() if key != "timeline"} == {"ok": True, "workspace": PROJECT_ALIAS, "action": "revoke_app",
+                            "platform": "linux", "app": normalized, "approved": False},
+                "Current stock revoke did not clear the same session.")
+    if WITHHELD_OBSERVER_ORIGIN is not None:
+        print("RELAI_INSTALLED_DEB_COMPUTER_APPROVE_APP_OWNER_LOSS=same-app authenticated denied restored", flush=True)
+
+
+
 def ui_browser_profile_refusal(node_pid, ident, args, dirs, read_identity, *, timeout_sample):
     # These fixed labels identify the first failed existing ownership check.
     # Never include an argv value, path, PID or error representation.
@@ -3760,6 +3796,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
     prove_selected_deb_begin(call, node_pid, owner, state)
     prove_selected_deb_computer_stop(call, tool, project, state, node_pid, owner)
     prove_selected_deb_ui_stop(call, node_pid, owner, fresh, work)
+    prove_selected_deb_computer_approve(call, tool, project, state, node_pid, owner)
     return observations, pending_start, pending_exec
 
 

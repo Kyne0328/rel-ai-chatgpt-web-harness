@@ -15,7 +15,7 @@ import { pathToFileURL } from 'node:url';
 import { installedStdioRpc } from './helpers/http-mcp.mjs';
 import { installedReadSelection } from './helpers/installed-read-selection.mjs';
 import { installedExactReplace } from './helpers/installed-exact-replace.mjs';
-import { assertChecksOwnerUnavailable, installedChecks, installedUiStop, installedBrowserStatus, installedComputerStatus, installedComputerStop, installedInspectActions, observeInstalledTypeScript, observeInstalledRelatedGit } from './helpers/installed-checks.mjs';
+import { assertChecksOwnerUnavailable, installedChecks, installedUiStop, installedBrowserStatus, installedComputerStatus, installedComputerStop, installedComputerApproveApp, installedInspectActions, observeInstalledTypeScript, observeInstalledRelatedGit } from './helpers/installed-checks.mjs';
 import { assertDiagnosticsOwnerUnavailable, installedDiagnostics } from './helpers/installed-diagnostics.mjs';
 import { installedGitReview } from './helpers/installed-git-review.mjs';
 import { installedWorkHistory } from './helpers/installed-work-history.mjs';
@@ -685,8 +685,20 @@ try {
     transport:'stdio',peer:diagnosticPeer,invoke:async params => (await rpc(++computerId,'tools/call',params)).result};
   const {verifyLoss:verifyComputerLoss,...computerStatus} = diagnosticPeer ? await installedComputerStatus(computerOptions) : {};
   const {verifyLoss:verifyComputerStopLoss,...computerStop} = diagnosticPeer ? await installedComputerStop(computerOptions) : {};
-  if (diagnosticPeer) for (const proof of [computerStatus,computerStop]) Object.assign(proof,{serviceSha256:stage2Artifact.serviceSha256,
-    releaseArtifactSha256:packageSha256});
+  const {verifyLoss:verifyComputerAppLoss,...computerApproveApp} = diagnosticPeer
+    ? await installedComputerApproveApp({...computerOptions,foreign:app => foreignStatus(async send => {
+      assert((await send(1,'server/discover')).result?.capabilities?.tools);
+      const reply = await send(2,'tools/call',{name:'relai_computer',arguments:{action:'approve_app',app,
+        workspace:'work-fixture',work_id:workSummary.work_id}});
+      assert.equal(reply.result?.isError,true);
+      assert.equal(reply.result.structuredContent?.errorCode,'TASK_NOT_FOUND');
+      assert.equal(reply.result.structuredContent?.approvedApps,undefined);
+    })}) : {};
+  if (diagnosticPeer) {
+    assert.deepEqual([typeof verifyComputerAppLoss,computerApproveApp.dispatches.length],['function',1]);
+    for (const proof of [computerStatus,computerStop,computerApproveApp]) Object.assign(proof,{
+      serviceSha256:stage2Artifact.serviceSha256,releaseArtifactSha256:packageSha256});
+  }
   assert.equal(otherLaunches.length,beforeComputer,'Computer status launched a non-owner executable');
   const beforeBrowser = otherLaunches.length;
   let browserId = 34000;
@@ -777,6 +789,8 @@ try {
             uiStop.canonicalUnavailable = true;
             await verifyComputerLoss();
             await verifyComputerStopLoss();
+            await verifyComputerAppLoss();
+            computerApproveApp.canonicalUnavailable = true;
             computerStatus.canonicalUnavailable = true;
             computerStop.canonicalUnavailable = true;
           }
@@ -796,7 +810,7 @@ try {
   // Exact Edit reached three admitted calls (including its context
   // mismatch) plus the one outer Edit whose nested validation was checked.
   const editOwnerSpawns = diagnosticPeer ? 3 + checks.editDispatches.length : 0;
-  const expectedNativeSpawns = editOwnerSpawns + beginIssuers.length + (goalProof ? 19 + goalProof.beginReceipt.dispatches.length : 0) + cases.length + 9 + (diagnosticPeer ? 6 + diagnosticsAggregation.resultDispatches.length + httpHealthProbe.canonicalCalls + 2 + inspectReadiness.resultDispatches.length + inspectSymbol.resultDispatches.length + inspectTrace.dispatches.length + inspectTrace.resultDispatches.length + inspectHover.dispatches.length + inspectHover.resultDispatches.length + inspectReferences.dispatches.length + inspectReferences.resultDispatches.length + inspectDefinition.dispatches.length + inspectDefinition.resultDispatches.length + inspectImplementation.dispatches.length + inspectImplementation.resultDispatches.length + inspectImpact.dispatches.length + inspectImpact.resultDispatches.length + inspectRelated.dispatches.length + inspectRelated.resultDispatches.length + inspectArchitecture.dispatches.length + inspectArchitecture.resultDispatches.length + inspectAudit.dispatches.length + inspectAudit.resultDispatches.length + semanticSearch.dispatches.length + semanticSearch.resultDispatches.length + computerStatus.dispatches.length + computerStop.dispatches.length + browserStatus.dispatches.length + uiViewport.dispatches.length + uiStop.dispatches.length : 1) + (checks ? 7 + checks.resultDispatches.length : 0) + (listPeer ? 3 : 0) + (processRead ? 3 : 0) + (processWriteProof ? 5 + processWriteProof.startReceipt.dispatches.length : 0) + (normalReplayBinding ? 5 : 0) + historySpawns + (workResult ? 6 + workResult.planReceipt.dispatches.length + workResult.contextReceipt.dispatches.length + 2 + workResult.stopReceipt.dispatches.length + workResult.cancelReceipt.dispatches.length : 0) + execDispatches.length + (execArtifact ? 1 : 0) + (stage2Artifact ? 5 + selectionDispatches : 0);
+  const expectedNativeSpawns = editOwnerSpawns + beginIssuers.length + (goalProof ? 19 + goalProof.beginReceipt.dispatches.length : 0) + cases.length + 9 + (diagnosticPeer ? 6 + diagnosticsAggregation.resultDispatches.length + httpHealthProbe.canonicalCalls + 2 + inspectReadiness.resultDispatches.length + inspectSymbol.resultDispatches.length + inspectTrace.dispatches.length + inspectTrace.resultDispatches.length + inspectHover.dispatches.length + inspectHover.resultDispatches.length + inspectReferences.dispatches.length + inspectReferences.resultDispatches.length + inspectDefinition.dispatches.length + inspectDefinition.resultDispatches.length + inspectImplementation.dispatches.length + inspectImplementation.resultDispatches.length + inspectImpact.dispatches.length + inspectImpact.resultDispatches.length + inspectRelated.dispatches.length + inspectRelated.resultDispatches.length + inspectArchitecture.dispatches.length + inspectArchitecture.resultDispatches.length + inspectAudit.dispatches.length + inspectAudit.resultDispatches.length + semanticSearch.dispatches.length + semanticSearch.resultDispatches.length + computerStatus.dispatches.length + computerStop.dispatches.length + computerApproveApp.dispatches.length + browserStatus.dispatches.length + uiViewport.dispatches.length + uiStop.dispatches.length : 1) + (checks ? 7 + checks.resultDispatches.length : 0) + (listPeer ? 3 : 0) + (processRead ? 3 : 0) + (processWriteProof ? 5 + processWriteProof.startReceipt.dispatches.length : 0) + (normalReplayBinding ? 5 : 0) + historySpawns + (workResult ? 6 + workResult.planReceipt.dispatches.length + workResult.contextReceipt.dispatches.length + 2 + workResult.stopReceipt.dispatches.length + workResult.cancelReceipt.dispatches.length : 0) + execDispatches.length + (execArtifact ? 1 : 0) + (stage2Artifact ? 5 + selectionDispatches : 0);
   assert.deepEqual(observations, noNative ? [] : Array(expectedNativeSpawns).fill(true), 'unexpected native spawn before EOF');
   if (coverage) assertReplayVerifierCalls(coverage, child.pid, packageRoot, noNative ? 2 : 0,
     normalReplayBinding ? 'removed' : 'projectLegacyCheckpoint');
@@ -819,7 +833,7 @@ try {
     ...(goalProof ? {workBegin:{...goalProof.beginReceipt,supporting:beginIssuers},goalStatus:goalProof.receipt,goalPause:goalProof.pauseReceipt,goalStop:goalProof.stopReceipt,goalResume:goalProof.resumeReceipt,goalUpdate:goalProof.updateReceipt,workFinish:goalProof.finishReceipt,workComplete:goalProof.completeReceipt} : {}),
     ...(processWriteProof ? {processStart:processWriteProof.startReceipt,processWrite:processWriteProof.receipt,processStop:processWriteProof.stopReceipt} : {}),
     paths:cases.map(row => row.file), sameDefaultStdioProcess:true, liveRustDispatches:observations.length,
-    implicitWholeDefaultChecked:!noNative, retainedOutput, readSelection, reviewReplay:replay, httpHealthProbe, processList, processRead, workSummary, composeRead, workHistory, gitReview, diagnosticsAggregation, checks, ...(diagnosticPeer ? {inspectReadiness,inspectSymbol,inspectTrace,inspectHover,inspectReferences,inspectDefinition,inspectImplementation,inspectImpact,inspectRelated,inspectArchitecture,inspectAudit,semanticSearch,computerStatus,computerStop,browserStatus,uiViewport,uiStop} : {}), exactReplace, legacyVerifierCallsChecked:Boolean(coverage) }));
+    implicitWholeDefaultChecked:!noNative, retainedOutput, readSelection, reviewReplay:replay, httpHealthProbe, processList, processRead, workSummary, composeRead, workHistory, gitReview, diagnosticsAggregation, checks, ...(diagnosticPeer ? {inspectReadiness,inspectSymbol,inspectTrace,inspectHover,inspectReferences,inspectDefinition,inspectImplementation,inspectImpact,inspectRelated,inspectArchitecture,inspectAudit,semanticSearch,computerStatus,computerStop,computerApproveApp,browserStatus,uiViewport,uiStop} : {}), exactReplace, legacyVerifierCallsChecked:Boolean(coverage) }));
 } finally {
   if (child && child.exitCode === null && child.signalCode === null) {
     child.kill('SIGKILL');

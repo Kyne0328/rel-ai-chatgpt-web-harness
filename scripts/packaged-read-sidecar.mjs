@@ -495,7 +495,7 @@ function stagePackagedBrowserStatusOwnership(options) {
 }
 
 const COMPUTER_STATUS = 'src/computer/statusOwner.js';
-const SELECTED_COMPUTER_STATUS = "export { computerStatus, computerStop } from '../mcp/installedComputerStatus.js';\n"
+const SELECTED_COMPUTER_STATUS = "export { computerStatus, computerStop, computerApp } from '../mcp/installedComputerStatus.js';\n"
   + "export async function renderComputerStatus() { throw new Error('LEGACY_COMPUTER_STATUS_OWNER_REMOVED'); }\n";
 
 function stagePackagedComputerStatusOwnership({stagingRoot,nativeAction}) {

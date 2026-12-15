@@ -127,3 +127,65 @@ export async function computerStop(workspace,config,args,context,observe) {
   const request = Object.freeze({action:'stop',workspace:alias,work_id:work,clearRevision,enabled:true});
   return invokeInstalledComputerStatus(config,request,context,host);
 }
+
+// A request names exactly one authenticated host slot. A Rust verdict can
+// only change this session's membership of that app. No device call, name,
+// credential, target or mutable session handle is sent to the worker.
+export async function computerApp(workspace,config,args,context,observe) {
+  const requireApp = ok => {
+    if (!ok) throw Object.assign(new Error('Computer session application decision unavailable.'),
+      {code:'NATIVE_COMPUTER_APP_UNAVAILABLE',retryable:false});
+  };
+  const registration = await import('../computer/statusOwner.js');
+  const principal = context.principal, role = installedActionTransport(principal);
+  const alias = workspace.alias, work = String(context.taskId || '').trim() || null;
+  const action = args.action;
+  requireApp(registration.computerApp === computerApp && role && !context.isolatedExecution
+    && action === 'approve_app' && typeof observe === 'function'
+    && (!args.work_id || String(args.work_id).trim() === work));
+  const {observeTaskHistoryClearRevision} = await import('../taskHistoryStorage.ts');
+  const epoch = () => work ? Number(observeTaskHistoryClearRevision(config)) : null;
+  const clearRevision = epoch();
+  requireApp(!work || (Number.isSafeInteger(clearRevision) && clearRevision >= 0));
+  function verify() {
+    context.signal?.throwIfAborted();
+    requireApp(workspace.alias === alias && context.authorizedWorkspaces?.includes(alias)
+      && context.principal === principal && installedActionTransport(principal) === role
+      && clearRevision === epoch() && config.computerControl?.enabled === true
+      && (String(context.taskId || '').trim() || null) === work && args.action === action);
+  }
+  verify();
+  let slot, finished = false;
+  const host = {
+    async exchange(message,signal) {
+      signal.throwIfAborted();
+      verify();
+      requireApp(!slot && Object.keys(message).length === 1 && message.ordinal === 0);
+      slot = observe();
+      return {ordinal:0,named:Boolean(slot.app),member:slot.member,configured:slot.configured,
+        count:slot.count,tier:slot.tier,warning:Boolean(slot.warning)};
+    },
+    async drain() {},
+    async finish(body) {
+      verify();
+      requireApp(slot && !finished);
+      finished = true;
+      if (!slot.app) {
+        requireApp(body.ok === false && body.error === 'approve_app requires a non-empty app name.'
+          && Object.keys(body).length === 2);
+        throw new Error(body.error);
+      }
+      const {change,evict,approvedCount,warningSlot,...result} = body;
+      requireApp(result.ok === true && result.action === action && result.workspace === alias
+        && result.platform === 'linux' && result.approved === true && evict === false
+        && Object.keys(result).length === 6 && result.tier === slot.tier
+        && warningSlot === Boolean(slot.warning) && change === (slot.member ? 'keep' : 'add')
+        && approvedCount === slot.count + Number(!slot.configured && !slot.member));
+      const approvedApps = slot.apply(change,evict);
+      return {...result,app:slot.app,approvedApps,...(warningSlot ? {warning:slot.warning} : {})};
+    }
+  };
+  const {invokeInstalledComputerStatus} = await import('./installedRustActions.ts');
+  const request = Object.freeze({action,workspace:alias,work_id:work,clearRevision,enabled:true});
+  return invokeInstalledComputerStatus(config,request,context,host);
+}
