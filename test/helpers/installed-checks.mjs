@@ -69,14 +69,29 @@ async function witnessed(peer,transport,invoke,params,receipt,alias = workspace)
   const reply = await invoke(params);
   assert.equal(reply?.isError,false,reply?.structuredContent?.error || label + ' operation failed');
   const value = reply.structuredContent;
-  receipt.dispatches.push(...await waitForInstalledStage2Dispatch(stage2Frames,frames,{
+  const edit = params.name === 'relai_edit';
+  if (edit) {
+    // The outer Edit acknowledgement follows its nested validation. Each
+    // must have an independent per-request receipt, not just a visible child.
+    const until = Date.now() + 5_000;
+    while (stage2Frames.length < frames + 2 && Date.now() < until) {
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    assert.equal(stage2Frames.length,frames + 2);
+    receipt.dispatches.push(...await waitForInstalledStage2Dispatch(stage2Frames.slice(frames,frames+1),0,{
+      transport,label:'post-Edit Checks',routedBinding:'relai_validate:checks',correlations
+    }));
+    receipt.editDispatches = await waitForInstalledStage2Dispatch(stage2Frames,frames+1,{
+      transport,label:'outer Edit',routedBinding:'relai_edit:default',correlations
+    });
+  } else receipt.dispatches.push(...await waitForInstalledStage2Dispatch(stage2Frames,frames,{
     transport,label:'public ' + label,routedBinding:semantic ? 'relai_search:semantic' : inspect ? 'relai_inspect:' + params.arguments.action : 'relai_validate:checks',correlations
   }));
   // Only the initial Hover starts the installed provider. Stdio tracks
   // non-owner executables separately and asserts the same unique launch.
   const firstHover = inspect && params.arguments.action === 'hover' && receipt.dispatches.length === 1;
   assert.deepEqual(owners(before),firstHover && transport === 'streamable-http'
-    ? ['canonical','typescript-observation'] : (inspect || semantic) ? ['canonical'] : ['canonical','canonical']);
+    ? ['canonical','typescript-observation'] : (inspect || semantic) ? ['canonical'] : Array(edit ? 3 : 2).fill('canonical'));
   if (value.status !== 'running') return value;
 
   // Work.status omits retained bodies. Retrieve this operationId exactly once

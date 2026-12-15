@@ -29,8 +29,11 @@ pub(super) fn leased_work_stamp(
         db,
         id,
         &effect.fingerprint,
-        ActiveWorkPolicy::Bound {
-            selected_workspace: Some(effect.workspace()),
+        match &effect.target {
+            ReadTarget::Direct(_) => ActiveWorkPolicy::Unbound,
+            ReadTarget::Configured { .. } => ActiveWorkPolicy::Bound {
+                selected_workspace: Some(effect.workspace()),
+            },
         },
     )
     .map_err(ReadWorkError::code)?;

@@ -522,6 +522,7 @@ const OBSERVED_DRAFT_PR: &str = "RELAI_DEB_DRAFT_PR_DISPATCH=";
 const OBSERVED_DIFF: &str = "RELAI_DEB_DIFF_DISPATCH=";
 const OBSERVED_TIDY_PLAN: &str = "RELAI_DEB_TIDY_PLAN_DISPATCH=";
 const OBSERVED_TIDY_RUN: &str = "RELAI_DEB_TIDY_RUN_DISPATCH=";
+const OBSERVED_EDIT: &str = "RELAI_DEB_EDIT_DISPATCH=";
 const OBSERVED_RESTORE: &str = "RELAI_DEB_RESTORE_DISPATCH=";
 const OBSERVED_CHECKPOINT: &str = "RELAI_DEB_CHECKPOINT_DISPATCH=";
 const OBSERVED_REPLAY: &str = "RELAI_DEB_REPLAY_DISPATCH=";
@@ -613,6 +614,7 @@ fn deb_action_observation(frame: &[u8]) -> Option<String> {
         ("relai_changes:diff", "tools/call") => OBSERVED_DIFF,
         ("relai_changes:tidy_plan", "tools/call") => OBSERVED_TIDY_PLAN,
         ("relai_changes:tidy_run", "tools/call") => OBSERVED_TIDY_RUN,
+        ("relai_edit:default", "tools/call") => OBSERVED_EDIT,
         ("relai_changes:restore", "tools/call") => OBSERVED_RESTORE,
         ("relai_changes:checkpoint", "tools/call") => OBSERVED_CHECKPOINT,
         ("relai_changes:replay", "tools/call") => OBSERVED_REPLAY,
@@ -1078,6 +1080,7 @@ mod tests {
             ("relai_changes:diff", OBSERVED_DIFF),
             ("relai_changes:tidy_plan", OBSERVED_TIDY_PLAN),
             ("relai_changes:tidy_run", OBSERVED_TIDY_RUN),
+            ("relai_edit:default", OBSERVED_EDIT),
             ("relai_changes:restore", OBSERVED_RESTORE),
             ("relai_changes:checkpoint", OBSERVED_CHECKPOINT),
             ("relai_changes:replay", OBSERVED_REPLAY),

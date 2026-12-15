@@ -4,13 +4,14 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { waitForInstalledStage2Dispatch } from './http-test-server.mjs';
 
 const workspace = 'edit-fixture', file = 'owned-edit.txt';
 const source = '🦊 aaaaa\r\n' + 'aa\r\n'.repeat(9);
 const updated = '🦊 aaZXa\r\n' + 'aa\r\n'.repeat(9);
 const sha = text => createHash('sha256').update(text).digest('hex');
 
-export async function installedExactReplace({ rpc, nativeBegin = false, repo, other, home, otherLaunches, nativeLaunches }) {
+export async function installedExactReplace({ rpc, peer, nativeBegin = false, repo, other, home, otherLaunches, nativeLaunches }) {
   assert.equal(path.basename(repo),workspace);
   assert.deepEqual(fs.readdirSync(repo),[]);
   const init = spawnSync('/usr/bin/git',['init','--initial-branch=main','--template='],{
@@ -30,10 +31,19 @@ export async function installedExactReplace({ rpc, nativeBegin = false, repo, ot
     assert.equal(body.ok,true);
     return body;
   };
-  const launchDeltas = [];
+  const launchDeltas = [], dispatches = [];
   const observe = async (name,args) => {
     const before = otherLaunches.length;
+    const n = peer?.launches.length, start = peer?.stage2Frames.length;
     const reply = await call(name,args);
+    if (peer && name === 'relai_edit') {
+      const body = reply.result?.structuredContent;
+      assert.deepEqual(peer.launches.slice(n),body?.errorCode === 'TASK_OWNERSHIP_MISMATCH' ? [] : ['canonical']);
+      if (reply.result?.isError) assert.equal(peer.stage2Frames.length,start);
+      else dispatches.push(...await waitForInstalledStage2Dispatch(peer.stage2Frames,start,{
+        transport:'stdio',label:'public exact Edit',routedBinding:'relai_edit:default',correlations:peer.stage2Correlations
+      }));
+    }
     launchDeltas.push(otherLaunches.slice(before));
     return reply;
   };
@@ -76,9 +86,11 @@ export async function installedExactReplace({ rpc, nativeBegin = false, repo, ot
   assert.equal(denied.result.structuredContent?.errorCode,'TASK_OWNERSHIP_MISMATCH');
   assert(!fs.existsSync(deniedTarget));
   bytes(updated);
-  assert.equal(nativeLaunches.length,nativeBefore,'exact Edit projection must not spawn an external helper');
+  assert.deepEqual(nativeLaunches.slice(nativeBefore),peer ? [true,true,true] : [],
+    'only canonical Edit owners may accompany in-process exact replacement');
+  assert.equal(dispatches.length,peer ? 2 : 0);
   assert.deepEqual(launchDeltas,[[],Array(3).fill('/usr/bin/git'),[],[],[]],
     'only the original first-edit Git ownership observations may spawn');
-  return {cases:5,firstEight:true,nonoverlapDryRun:true,ownedWriteVerified:true,wrongWorkspaceDenied:true,
+  return {dispatches,cases:5,firstEight:true,nonoverlapDryRun:true,ownedWriteVerified:true,wrongWorkspaceDenied:true,
     existingGitLaunches:launchDeltas.map(files=>files.length)};
 }

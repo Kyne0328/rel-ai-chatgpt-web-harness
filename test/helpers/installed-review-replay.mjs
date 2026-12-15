@@ -212,9 +212,23 @@ async function verifyPublicTidyPlan({workspace,project,state,work_id,request,pee
     return planId;
   };
   const empty = await issue(explicit,[]);
-  const edit = await request('relai_edit',{work_id,path:owned,content,runChecks:false});
-  assert.equal(edit?.isError,false,edit?.structuredContent?.error);
-  assert.equal(fs.readFileSync(target,'utf8'),content);
+  const editReceipt = {dispatches:[],canonicalWithheld:false};
+  const editArgs = value => ({work_id,path:owned,content:value,runChecks:false});
+  const create = async value => {
+    const start = stage2Frames.length, n = launches.length;
+    const edit = await request('relai_edit',editArgs(value));
+    const body = edit?.structuredContent;
+    assert.equal(edit?.isError,false,body?.error);
+    editReceipt.dispatches.push(...await waitForInstalledStage2Dispatch(stage2Frames,start,{
+      transport,label:'public Work Edit',routedBinding:'relai_edit:default',correlations:stage2Correlations
+    }));
+    assert.deepEqual(launches.slice(n).filter(kind => kind !== 'git-observation'),[stdio ? true : 'canonical']);
+    assert.deepEqual([body.ok,body.workspace,body.work_id,body.path,body.plannerPath,body.mutationEffect,body.changedFiles],
+      [true,workspace,work_id,owned,'write','applied',[owned]]);
+    for (const key of ['root','content','recipes','editOpen','editPrepare','writeId']) assert(!Object.hasOwn(body,key));
+    assert.equal(fs.readFileSync(target,'utf8'),value);
+  };
+  await create(content);
   const expected = content => [{path:owned,action:'tidy_untracked_file',status:'untracked',owner:'session',
     reason:'untracked file owned by the current workspace session',sha256:sha256(content),
     sizeBytes:Buffer.byteLength(content),modifiedAt:fs.statSync(target).mtime.toISOString()}];
@@ -272,14 +286,23 @@ async function verifyPublicTidyPlan({workspace,project,state,work_id,request,pee
   assert.equal(stage2Frames.length,start);
   // Never test owner loss with an expired or spent plan. The replacement
   // file and new private plan must remain unchanged when Rust is withheld.
-  const freshContent = content+'New unspent plan.\n'; const again = await request('relai_edit',{work_id,path:owned,content:freshContent,runChecks:false});
-  assert.equal(again?.isError,false,again?.structuredContent?.error);
+  const freshContent = content+'New unspent plan.\n';
+  await create(freshContent);
   const pending = await issue({work_id,action:'tidy_plan',maxCandidates:1},expected(freshContent));
   const receipt = {dispatches,exactWorkScope:true,atomicPrivatePlan:true,ttlSeconds:900,
     oneJournalEntryPerPlan:true,ambientExcluded:true,canonicalWithheld:false};
   const assertWithheld = async () => {
     const prior = before(), start = stage2Frames.length, n = launches.length;
     const unchanged = snapshot();
+    const deniedEdit = await request('relai_edit',editArgs('Not authorized while owner is absent.\n'));
+    assert.equal(deniedEdit?.isError,true);
+    assert.equal(deniedEdit.structuredContent?.errorCode,'NATIVE_ACTION_UNAVAILABLE');
+    assert.equal(deniedEdit.structuredContent?.mutationEffect ?? 'none','none');
+    for (const key of ['content','plannerPath','changedFiles','possibleChangedFiles','writeId','recipes'])
+      assert(!Object.hasOwn(deniedEdit.structuredContent,key));
+    assert.deepEqual(snapshot(),unchanged);
+    assert.equal(stage2Frames.length,start);
+    editReceipt.canonicalWithheld = true;
     const deniedRun = await request('relai_changes',{work_id,planId:pending});
     assert.equal(deniedRun?.isError,true);
     assert.equal(deniedRun.structuredContent?.errorCode,'NATIVE_ACTION_UNAVAILABLE');
@@ -300,7 +323,7 @@ async function verifyPublicTidyPlan({workspace,project,state,work_id,request,pee
     assert.equal(launches.length,n);
     receipt.canonicalWithheld = true;
   };
-  return {receipt,runReceipt,assertWithheld};
+  return {receipt,runReceipt,editReceipt,assertWithheld};
 }
 
 // Reuse the asserted disposable repository. HEAD~1 is its empty parent;
@@ -739,7 +762,7 @@ export async function verifyPublicReviewReplay({workspace,project,state,work_id,
   assert.deepEqual(inventory(),immutable);
   const local = await verifyLocalCommit({project,workspace,work_id,fixture,request,peer,transport,foreign});
   assert.deepEqual(inventory(),immutable);
-  const receipt = {dispatches,checkpointDispatches,diffDispatches,commit:local.receipt,restore:restore.receipt,draftPr:draft.receipt,tidyPlan:tidy.receipt,tidyRun:tidy.runReceipt,diffWithheld:false,checkpointWithheld:false,taskScopeBounded:true,publicCheckpoint:true,explicit:true,inferredFromWork:true,unknownWorkspaceDenied:true,
+  const receipt = {dispatches,checkpointDispatches,diffDispatches,commit:local.receipt,restore:restore.receipt,draftPr:draft.receipt,tidyPlan:tidy.receipt,tidyRun:tidy.runReceipt,edit:tidy.editReceipt,diffWithheld:false,checkpointWithheld:false,taskScopeBounded:true,publicCheckpoint:true,explicit:true,inferredFromWork:true,unknownWorkspaceDenied:true,
     sameSavedBytes:true,tamperDenied:true,canonicalWithheld:false,...(stdio ? {foreignPrincipalDenied:true} : {})};
   const assertWithheld = async () => {
     const start = launches.length;

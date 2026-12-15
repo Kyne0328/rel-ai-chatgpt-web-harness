@@ -67,6 +67,8 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
       'Local commit must be native in the Linux x64 archive');
     if (installedReadOwner === 'rust') requireFact(packed.installedRestoreOwnership?.selected === true,
       'Restore must be native in the Linux x64 archive');
+    if (installedReadOwner === 'rust') requireFact(packed.installedEditOwnership?.selected === true,
+      'Edit must be native in the Linux x64 archive');
     if (installedReadOwner === 'rust') requireFact(packed.installedInspectDefinitionOwnership?.selected === true,
       'Inspect definition must be native in the Linux x64 archive');
     if (installedReadOwner === 'rust') requireFact(packed.installedInspectImplementationOwnership?.selected === true,
@@ -182,6 +184,7 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
       ...(packed.installedDraftPrOwnership ? {installedDraftPrOwnership:packed.installedDraftPrOwnership} : {}),
       ...(packed.installedCommitOwnership ? {installedCommitOwnership:packed.installedCommitOwnership} : {}),
       ...(packed.installedRestoreOwnership ? {installedRestoreOwnership:packed.installedRestoreOwnership} : {}),
+      ...(packed.installedEditOwnership ? {installedEditOwnership:packed.installedEditOwnership} : {}),
       ...(packed.installedInspectDefinitionOwnership ? {installedInspectDefinitionOwnership:packed.installedInspectDefinitionOwnership} : {}),
       ...(packed.installedInspectImplementationOwnership ? {installedInspectImplementationOwnership:packed.installedInspectImplementationOwnership} : {}),
       ...(packed.installedInspectImpactOwnership ? {installedInspectImpactOwnership:packed.installedInspectImpactOwnership} : {}),

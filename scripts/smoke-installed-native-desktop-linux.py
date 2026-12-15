@@ -267,7 +267,7 @@ def withheld_deb_owner(node_pid, owner):
 
 
 def require_withheld_reply(reply, kind):
-    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "restore", "commit", "tidy-plan", "tidy-run", "process-list", "process-read", "process-write", "process-start", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "browser-status", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "inspect-architecture", "inspect-audit", "search-semantic", "work-stop", "work-finish", "work-complete", "work-cancel", "work-begin"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "restore", "commit", "edit", "tidy-plan", "tidy-run", "process-list", "process-read", "process-write", "process-start", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "browser-status", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "inspect-architecture", "inspect-audit", "search-semantic", "work-stop", "work-finish", "work-complete", "work-cancel", "work-begin"), "Unknown withheld proof shape.")
     if kind == "resource":
         require("result" not in reply and reply.get("error", {}).get("message") == NATIVE_UNAVAILABLE,
                 "Withheld artifact redemption did not fail at the canonical owner.")
@@ -385,6 +385,11 @@ def require_withheld_reply(reply, kind):
     if kind == "tidy-plan":
         require(not any(key in value for key in ("planId", "candidates", "skipped", "candidateCount", "expiresAt"))
                 and "tidy-owned.txt" not in json.dumps(reply), "Withheld Tidy Plan returned a result.")
+    if kind == "edit":
+        require(not any(key in value for key in ("content", "oldSha256", "newSha256", "plannerPath", "changedFiles",
+                                                  "possibleChangedFiles", "writeId", "recipes", "editOpen", "editPrepare"))
+                and not value.get("changed") and value.get("mutationEffect", "none") == "none",
+                "Withheld Edit reported a file effect.")
     if kind == "restore":
         require(not any(key in value for key in ("exitCode", "stdout", "stderr", "possibleChangedFiles"))
                 and "ReplayFixture" not in json.dumps(reply), "Withheld Restore returned Git output.")
@@ -598,6 +603,7 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_WORK_COMPLETE_DISPATCH=": ("relai_work:complete", 2),
     b"RELAI_DEB_INSPECT_REFERENCES_DISPATCH=": ("relai_inspect:references", 2),
     b"RELAI_DEB_COMMIT_DISPATCH=": ("relai_publish:commit", 2),
+    b"RELAI_DEB_EDIT_DISPATCH=": ("relai_edit:default", 1),
     b"RELAI_DEB_RESTORE_DISPATCH=": ("relai_changes:restore", 2),
     b"RELAI_DEB_DRAFT_PR_DISPATCH=": ("relai_publish:draft_pr", 2),
     b"RELAI_DEB_WORK_CANCEL_DISPATCH=": ("relai_work:cancel", 2),
@@ -643,6 +649,7 @@ ADDITIONAL_ACTION_PROBES = {
     461: "relai_changes:restore",
     480: "relai_publish:commit",
     481: "relai_publish:commit",
+    162: "relai_edit:default",
     160: "relai_changes:tidy_plan",
     161: "relai_changes:tidy_plan",
     470: "relai_changes:tidy_run",
@@ -783,6 +790,7 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
                 or (number in (480, 481) and binding == "relai_publish:commit")
                 or (number in (460, 461) and binding == "relai_changes:restore")
                 or (number in (330, 331) and binding == "relai_publish:draft_pr")
+                or (number == 162 and binding == "relai_edit:default")
                 or (number in (160, 161) and binding == "relai_changes:tidy_plan")
                 or (number in (470, 471) and binding == "relai_changes:tidy_run")
                 or (number in (70, 71) and binding == "relai_process:list")
@@ -824,7 +832,7 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
     # The two real issuances precede rollback/owner-loss and immutable Replay.
     # Public Status supplies #100's producer, checks owner loss and its
     # restoration (#17/#140), then precedes the projectless first Read.
-    first = [12, 13, 26, 27, 100, 14, 15, 16, 64, 66, 130, 131, 132, 133, 160, 161, 470, 471, 330, 331, 460, 461, 480, 481, 112, 240, 170, 171, 17, 140, 23, 30, 31, 32]
+    first = [12, 13, 26, 27, 100, 14, 15, 16, 64, 66, 130, 131, 132, 133, 160, 162, 161, 470, 471, 330, 331, 460, 461, 480, 481, 112, 240, 170, 171, 17, 140, 23, 30, 31, 32]
     # Only the actual #26 running response may move the existing scoped
     # Result ahead of the cursor. Never infer the schedule from the frames.
     if pending_exec:
@@ -1579,9 +1587,23 @@ def prove_selected_deb_tidy_plan(call, tool, project, work, state, node_pid, own
     empty = issue(160, explicit, [])
     # The only candidate is an inert fixture created here via the real
     # authenticated Work writer. Never seed ownership or journal rows.
-    call(162, "tools/call", tool("relai_edit", {
+    edit = tool("relai_edit", {
         "work_id": work, "path": target.name, "content": content, "runChecks": False,
-    }))
+    })
+    call(508, "tools/call", edit, admitted=False)
+    require(not os.path.lexists(target), "An unauthenticated Edit created a file.")
+    if WITHHELD_OBSERVER_ORIGIN is not None:
+        with withheld_deb_owner(node_pid, owner):
+            call(509, "tools/call", edit, refusal="edit")
+        require(not os.path.lexists(target), "Withheld Edit used a legacy writer.")
+        print("RELAI_INSTALLED_DEB_EDIT_OWNER_LOSS=same-app authenticated denied unchanged", flush=True)
+    edited = call(162, "tools/call", edit, canonical=True)["structuredContent"]
+    require(edited.get("ok") is True and edited.get("workspace") == PROJECT_ALIAS
+            and edited.get("work_id") == work and edited.get("path") == target.name
+            and edited.get("plannerPath") == "write" and edited.get("mutationEffect") == "applied"
+            and edited.get("changedFiles") == [target.name]
+            and not any(key in edited for key in ("root", "content", "recipes", "editOpen", "editPrepare", "writeId")),
+            "Edit did not return its exact scoped mutation.")
     pin = target.lstat()
     require(stat.S_ISREG(pin.st_mode) and target.read_bytes() == content.encode(), "Work did not own an exact edit.")
     selected = issue(161, inferred, [{"path": target.name, "action": "tidy_untracked_file", "status": "untracked",

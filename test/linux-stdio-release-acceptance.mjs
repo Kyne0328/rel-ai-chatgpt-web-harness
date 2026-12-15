@@ -325,6 +325,9 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
     assert.equal(reviewReplay.checkpointWithheld,true);
     assert.equal(reviewReplay.diffDispatches.length,4);
     assert.equal(reviewReplay.diffWithheld,true);
+    assert.equal(reviewReplay.edit.dispatches.length,2);
+    assert.equal(reviewReplay.edit.canonicalWithheld,true);
+    Object.assign(reviewReplay.edit,{serviceSha256:canonicalSha,releaseArtifactSha256:archiveSha});
     assert.equal(reviewReplay.tidyRun.dispatches.length,2);
     assert.equal(reviewReplay.tidyRun.canonicalWithheld,true);
     Object.assign(reviewReplay.tidyRun,{serviceSha256:canonicalSha,releaseArtifactSha256:archiveSha});
@@ -548,6 +551,8 @@ try {
     "export { commit } from '../mcp/installedCommit.js';\n");
   assert.equal(fs.readFileSync(path.join(packageRoot,'src/bridge/restore.js'),'utf8'),
     "export { relaiRestorePaths } from '../mcp/installedRestore.js';\n");
+  assert.equal(fs.readFileSync(path.join(packageRoot,'src/bridge/editOwner.js'),'utf8'),
+    "export { executeEdit } from '../mcp/installedEdit.js';\n");
   for (const file of ['gitOps.ts','gitOps.runtime.js']) {
     const target = path.join(packageRoot,'src/repo',file);
     if (fs.existsSync(target)) assert.doesNotMatch(fs.readFileSync(target,'utf8'),/buildPrBodyFromFiles|detectDefaultBaseBranch|beginGitIndexTransaction|runIndexMutation/);
@@ -568,6 +573,9 @@ try {
   assert.equal(receipt.stdioReviewReplay.checkpointWithheld,true);
   assert.equal(receipt.stdioReviewReplay.diffDispatches.length,4);
   assert.equal(receipt.stdioReviewReplay.diffWithheld,true);
+  assert.equal(receipt.stdioReviewReplay.edit.dispatches.length,2);
+  assert.equal(receipt.stdioReviewReplay.edit.canonicalWithheld,true);
+  Object.assign(receipt.stdioReviewReplay.edit,{serviceSha256:canonicalSha,releaseArtifactSha256:archiveSha});
   assert.equal(receipt.stdioReviewReplay.tidyRun.dispatches.length,2);
   assert.equal(receipt.stdioReviewReplay.tidyRun.canonicalWithheld,true);
   assert.equal(receipt.stdioReviewReplay.tidyRun.foreignPrincipalDenied,true);

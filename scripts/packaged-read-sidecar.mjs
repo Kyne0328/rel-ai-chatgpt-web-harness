@@ -525,6 +525,13 @@ function stagePackagedRestoreOwnership(options) {
   return stagePackagedRegistration(options,RESTORE,SELECTED_RESTORE,'Restore');
 }
 
+const EDIT_OWNER = 'src/bridge/editOwner.js';
+const SELECTED_EDIT_OWNER = "export { executeEdit } from '../mcp/installedEdit.js';\n";
+
+function stagePackagedEditOwnership(options) {
+  return stagePackagedRegistration(options,EDIT_OWNER,SELECTED_EDIT_OWNER,'Edit');
+}
+
 const INSPECT_READINESS = 'src/repository/intelligence/publicReadiness.js';
 const SELECTED_READINESS = "export { inspectReadiness } from '../../mcp/installedInspectReadiness.js';\n";
 
@@ -1074,6 +1081,7 @@ function stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin, i
     receipts.installedDraftPrOwnership = stagePackagedDraftPrOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedCommitOwnership = stagePackagedCommitOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedRestoreOwnership = stagePackagedRestoreOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
+    receipts.installedEditOwnership = stagePackagedEditOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedComputerStatusOwnership = stagePackagedComputerStatusOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedBrowserStatusOwnership = stagePackagedBrowserStatusOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedInspectSymbolOwnership = stagePackagedInspectSymbolOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
@@ -1209,6 +1217,15 @@ function verifyPackedReadSidecar(artifact, expected) {
     const bytes = Buffer.from(SELECTED_RESTORE);
     required.set('package/' + RESTORE,{mode:0,sha256:sha256(bytes),
       size:bytes.length,cap:256,label:'selected Restore'});
+  }
+  if (expected?.installedEditOwnership) {
+    const declaration = expected.installedEditOwnership;
+    requireFact(declaration.selected === true && declaration.owner === 'relai-mcp'
+      && declaration.modulePath === EDIT_OWNER && expected.installedReadOwnership?.selected
+      && expected.nativeAction, 'invalid Edit ownership receipt');
+    const bytes = Buffer.from(SELECTED_EDIT_OWNER);
+    required.set('package/' + EDIT_OWNER,{mode:0,sha256:sha256(bytes),
+      size:bytes.length,cap:256,label:'selected Edit'});
   }
   if (expected?.installedInspectDefinitionOwnership) {
     const declaration = expected.installedInspectDefinitionOwnership;
@@ -1722,6 +1739,7 @@ export { SELECTED_PROCESS_LIST_EFFECT, stagePackagedProcessListOwnership,
   stagePackagedDraftPrOwnership,
   stagePackagedCommitOwnership,
   stagePackagedRestoreOwnership,
+  stagePackagedEditOwnership,
   stagePackagedComputerStatusOwnership,
   stagePackagedBrowserStatusOwnership,
   stagePackagedInspectReadinessOwnership,

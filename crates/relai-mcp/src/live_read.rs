@@ -18,6 +18,7 @@ mod effect;
 mod goal_status;
 mod profile;
 mod checkpoint;
+mod edit;
 mod diff;
 mod replay;
 mod settlement;

@@ -1,5 +1,4 @@
-
-
+import { executeEdit } from './bridge/editOwner.js';
 import { beginStructuredPatchTransaction, prepareStructuredPatchEntry, completeStructuredPatchTransaction, recoverStructuredPatchTransaction } from './structuredPatchTransaction.js';
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -73,7 +72,7 @@ async function runStagedWrite(workspace: PlannerWorkspace, config: PlannerConfig
 
 // Apply one logical edit: exact replacement when oldText is given, otherwise a
 // full-file write (large content auto-routes to the staged chunked write).
-async function applyOneEdit(workspace: PlannerWorkspace, config: PlannerConfig, edit: PlannerEdit, dryRun: boolean, options: ApplyEditOptions = {}): Promise<PlannerResult> {
+async function applyOneEdit(workspace: PlannerWorkspace, config: PlannerConfig, edit: PlannerEdit, recipe:string, dryRun: boolean, options: ApplyEditOptions = {}): Promise<PlannerResult> {
   const path = edit.path;
   const hasOldText = typeof edit.oldText === 'string' && edit.oldText.length > 0;
   const hasReplacements = Array.isArray(edit.replacements) && edit.replacements.length > 0;
@@ -90,7 +89,8 @@ async function applyOneEdit(workspace: PlannerWorkspace, config: PlannerConfig, 
     throw new TypeError(`edit for ${path}: must provide oldText+newText, replacements:[...], or content`);
   }
 
-  if (hasReplacement) {
+  if (recipe === 'replace') {
+    if (!hasReplacement) throw new Error('Invalid exact edit recipe.');
     if (hasOldText && typeof edit.newText !== 'string') {
       throw new TypeError(`edit for ${path}: newText is required (and must be a string) alongside oldText`);
     }
@@ -108,9 +108,8 @@ async function applyOneEdit(workspace: PlannerWorkspace, config: PlannerConfig, 
     return { ...result, path, plannerPath: 'replace' };
   }
 
-  const contentBytes = Buffer.byteLength(edit.content, 'utf8');
-  const lineCount = edit.content.split(/\r?\n/).length;
-  if (contentBytes > STAGED_WRITE_BYTE_THRESHOLD || lineCount > STAGED_WRITE_LINE_THRESHOLD) {
+  if (!hasContent || !['write','write:staged'].includes(recipe)) throw new Error('Invalid content edit recipe.');
+  if (recipe === 'write:staged') {
     if (dryRun) {
       const result = workspaceWrite(workspace, config, { path, content: edit.content, expectedSha256: edit.expectedSha256, dryRun: true, suppressJournal: true });
       return { ...result, path, plannerPath: 'write:staged' };
@@ -191,7 +190,7 @@ function estimateBatchSnapshotBytes(workspace: PlannerWorkspace, edits: PlannerE
   return bytes;
 }
 
-async function preflightBatchEdits(workspace: PlannerWorkspace, config: PlannerConfig, edits: PlannerEdit[], dryRun: boolean): Promise<PlannerRecord> {
+async function preflightBatchEdits(workspace: PlannerWorkspace, config: PlannerConfig, edits: PlannerEdit[], recipes:string[], dryRun: boolean): Promise<PlannerRecord> {
   const results: PlannerResult[] = [];
   let allOk = true;
 
@@ -202,7 +201,7 @@ async function preflightBatchEdits(workspace: PlannerWorkspace, config: PlannerC
       continue;
     }
     try {
-      const result = await applyOneEdit(workspace, config, edit, true, { suppressJournal: true });
+      const result = await applyOneEdit(workspace, config, edit, recipes[results.length]!, true, { suppressJournal: true });
       results.push({ ...result, preflight: true });
       if (result.ok === false) allOk = false;
     } catch (error) {
@@ -363,8 +362,8 @@ function attachPost(result: PlannerResult, post: PlannerRecord): PlannerResult {
 // Stream either a large patch (updateText) or a full-file replacement (content)
 // through the same bounded payload store without exposing separate write tools.
 
-async function handleStagedEdit(workspace: PlannerWorkspace, config: PlannerConfig, args: PlannerArgs, context: PlannerContext): Promise<PlannerResult> {
-  const stage = String(args.stage || '').trim().toLowerCase();
+async function handleStagedEdit(workspace: PlannerWorkspace, config: PlannerConfig, args: PlannerArgs, context: PlannerContext,
+  stage:string, patchPayload:boolean, preparedId?:string): Promise<PlannerResult> {
   const hasPatchChunk = typeof args.updateText === 'string';
   const hasContentChunk = typeof args.content === 'string';
   if (args.dryRun && ['start', 'append', 'abort'].includes(stage)) {
@@ -375,7 +374,7 @@ async function handleStagedEdit(workspace: PlannerWorkspace, config: PlannerConf
     if (hasPatchChunk === hasContentChunk) {
       throw new Error("relai_edit stage='start' requires exactly one of updateText or content.");
     }
-    if (hasContentChunk) {
+    if (!patchPayload) {
       const result = workspaceWrite(workspace, config, args);
       return { ...result, plannerPath: 'write:staged', plannerReason: 'content chunk provided — starting a staged full-file write' };
     }
@@ -394,7 +393,8 @@ async function handleStagedEdit(workspace: PlannerWorkspace, config: PlannerConf
     }
     const writeId = resolveStagedWriteId(config, workspace, args.writeId, args.path, args.work_id);
     const payload = readStagedPayload(config, workspace, writeId, args.work_id);
-    if (hasContentChunk) {
+    if (writeId !== preparedId || patchPayload !== (payload.kind === 'patch')) throw new Error('Staged payload changed.');
+    if (!patchPayload) {
       if (payload.kind === 'patch') throw new Error('Staged payload is a patch, not a full-file write. Append updateText instead.');
       const result = workspaceWrite(workspace, config, { ...args, writeId });
       return { ...result, plannerPath: 'write:staged', plannerReason: 'content chunk provided — appending to a staged full-file write' };
@@ -407,10 +407,11 @@ async function handleStagedEdit(workspace: PlannerWorkspace, config: PlannerConf
   if (stage === 'commit' || stage === 'abort') {
     const writeId = resolveStagedWriteId(config, workspace, args.writeId, args.path, args.work_id);
     const payload = readStagedPayload(config, workspace, writeId, args.work_id);
-    if (payload.kind !== 'patch') {
+    if (writeId !== preparedId || patchPayload !== (payload.kind === 'patch')) throw new Error('Staged payload changed.');
+    if (!patchPayload) {
       const result = workspaceWrite(workspace, config, { ...args, writeId });
       const out = { ...result, plannerPath: 'write:staged', plannerReason: `staged full-file write ${stage}` };
-      return stage === 'commit' ? attachPost(out, await runPostActions(workspace, config, args, out.changedFiles, context, out)) : out;
+      return out;
     }
     if (stage === 'abort') {
       const existed = clearStagedPayload(config, workspace, writeId, args.work_id);
@@ -428,17 +429,17 @@ async function handleStagedEdit(workspace: PlannerWorkspace, config: PlannerConf
         throw Object.assign(error instanceof Error ? error : new Error(String(error)), { handlerResult: { ...out, ok: false, error: 'Patch processing returned, but the staged payload could not be retired. Reconcile the recorded effects before retrying.' } });
       }
     }
-    return attachPost(out, await runPostActions(workspace, config, args, out.changedFiles, context, out));
+    return out;
   }
 
   throw new Error("relai_edit stage must be one of: start, append, commit, abort.");
 }
 
-async function _handleBatchEdits(workspace: PlannerWorkspace, config: PlannerConfig, args: PlannerArgs, context: PlannerContext): Promise<PlannerResult> {
+async function applyBatch(workspace: PlannerWorkspace, config: PlannerConfig, args: PlannerArgs, context: PlannerContext, recipes:string[]): Promise<PlannerResult> {
   const { signal } = context;
   const metrics = validateBatchEdits(workspace, args.edits);
   const { compactResults } = metrics;
-  const preflight = await preflightBatchEdits(workspace, config, args.edits, Boolean(args.dryRun));
+  const preflight = await preflightBatchEdits(workspace, config, args.edits, recipes, Boolean(args.dryRun));
   if (!preflight.ok || args.dryRun) {
     const failure = preflight.ok ? null : batchFailureDetails(preflight.results, {
       phase: 'preflight',
@@ -462,7 +463,7 @@ async function _handleBatchEdits(workspace: PlannerWorkspace, config: PlannerCon
       ...(failure || {}),
       results: formatBatchResults(preflight.results, compactResults)
     };
-    return attachPost(out, await runPostActions(workspace, config, args, out.changedFiles, context, out));
+    return out;
   }
 
   const snapshotCapture = captureEditSnapshots(workspace, args.edits);
@@ -477,11 +478,11 @@ async function _handleBatchEdits(workspace: PlannerWorkspace, config: PlannerCon
   try {
     for (const edit of args.edits) {
       signal?.throwIfAborted?.();
-      const preview = await applyOneEdit(workspace, config, edit, true, { suppressJournal: true });
+      const preview = await applyOneEdit(workspace, config, edit, recipes[results.length]!, true, { suppressJournal: true });
       signal?.throwIfAborted?.();
       if (preview.ok === false) throw new Error(preview.error || 'Edit preflight failed.');
       prepareStructuredPatchEntry(config, workspace, edit.path, preview.newSha256 || preview.result?.newSha256);
-      const r = await applyOneEdit(workspace, config, edit, false, { suppressJournal: true, work_id: args.work_id });
+      const r = await applyOneEdit(workspace, config, edit, recipes[results.length]!, false, { suppressJournal: true, work_id: args.work_id });
       results.push(r);
       if (r.ok === false) throw new Error(r.error || 'Edit application failed.');
     }
@@ -537,7 +538,7 @@ async function _handleBatchEdits(workspace: PlannerWorkspace, config: PlannerCon
     preflight: formatBatchResults(preflight.results, compactResults),
     results: formatBatchResults(results, compactResults)
   };
-  return attachPost(out, await runPostActions(workspace, config, args, out.changedFiles, context, out));
+  return out;
 }
 
 function batchFailureDetails(results: PlannerResult[], { phase, unchanged }: BatchFailureOptions): PlannerRecord {
@@ -614,10 +615,10 @@ function singlePlannerReason(hasReplacement: boolean, plannerPath: unknown): str
 async function _handleUpdateTextEdit(workspace: PlannerWorkspace, config: PlannerConfig, args: PlannerArgs, context: PlannerContext): Promise<PlannerResult> {
   const result = await relaiApplyPatch(workspace, config, { ...args, patch: args.updateText, returnDiff: false }, { signal:context.signal });
   const out = { ...result, plannerPath: 'apply-update', plannerReason: 'updateText provided — routing to patch-shaped apply-update' };
-  return attachPost(out, await runPostActions(workspace, config, args, out.changedFiles, context, out));
+  return out;
 }
 
-async function _handleSymbolEdit(workspace: PlannerWorkspace, config: PlannerConfig, args: PlannerArgs, context: PlannerContext): Promise<PlannerResult> {
+async function _handleSymbolEdit(workspace: PlannerWorkspace, config: PlannerConfig, args: PlannerArgs): Promise<PlannerResult> {
   const semantic = await resolveSymbolEdit(workspace, config, args.symbolEdit, { expectedSha256: args.expectedSha256 });
   const result = workspaceReplace(workspace, config, {
     path: semantic.path,
@@ -635,10 +636,10 @@ async function _handleSymbolEdit(workspace: PlannerWorkspace, config: PlannerCon
     plannerReason: `${semantic.target.action} resolved structurally to ${semantic.target.qualifiedName || semantic.target.name} in ${semantic.path}`,
     semanticTarget: semantic.target
   };
-  return attachPost(out, await runPostActions(workspace, config, args, result.changedFiles, context, out));
+  return out;
 }
 
-async function _handleSingleEdit(workspace: PlannerWorkspace, config: PlannerConfig, args: PlannerArgs, context: PlannerContext): Promise<PlannerResult> {
+async function _handleSingleEdit(workspace: PlannerWorkspace, config: PlannerConfig, args: PlannerArgs, recipe:string): Promise<PlannerResult> {
   const hasOldText = typeof args.oldText === 'string' && args.oldText.length > 0;
   const hasReplacements = Array.isArray(args.replacements) && args.replacements.length > 0;
   const hasReplacement = hasOldText || hasReplacements;
@@ -660,20 +661,12 @@ async function _handleSingleEdit(workspace: PlannerWorkspace, config: PlannerCon
     replacements: args.replacements,
     content: args.content,
     expectedSha256: args.expectedSha256
-  }, args.dryRun, { work_id: args.work_id });
+  }, recipe, args.dryRun, { work_id: args.work_id });
   single.plannerReason = singlePlannerReason(hasReplacement, single.plannerPath);
-  return attachPost(single, await runPostActions(workspace, config, args, single.changedFiles, context, single));
+  return single;
 }
 
-async function planEditResult(workspace: PlannerWorkspace, config: PlannerConfig, args: PlannerArgs, context: PlannerContext = {}): Promise<PlannerResult> {
-  assertSupportedEditForm(args);
-  if (args.file && typeof args.file === 'object' && !Array.isArray(args.file)) {
-    const result = await importNativeArtifact(workspace, config, args, { signal: context.signal });
-    return attachPost(result, await runPostActions(workspace, config, args, result.changedFiles, context, result));
-  }
-  if (args.semantic && typeof args.semantic === 'object') {
-    const proposal = await repositoryIntelligence.semanticRename(workspace, args.semantic, { signal: context.signal });
-    const result = await _handleBatchEdits(workspace, config, { ...args, semantic: undefined, edits: proposal.edits }, context);
+function decorateRename(result:PlannerResult, proposal:PlannerRecord):PlannerResult {
     return {
       ...result,
       plannerPath: 'semantic:rename',
@@ -689,115 +682,123 @@ async function planEditResult(workspace: PlannerWorkspace, config: PlannerConfig
         fileCount: proposal.edits.length
       }
     };
-  }
-  if (typeof args.envAction === 'string' && args.envAction.trim()) {
-    const result = runEnvOperation(workspace, config, args);
-    return attachPost(result, await runPostActions(workspace, config, { ...args, returnDiff: false }, result.changedFiles, context));
-  }
-  if (typeof args.stage === 'string' && args.stage.trim()) return handleStagedEdit(workspace, config, args, context);
-  if (Array.isArray(args.edits) && args.edits.length > 0) return _handleBatchEdits(workspace, config, args, context);
-  if (args.symbolEdit && typeof args.symbolEdit === 'object') return _handleSymbolEdit(workspace, config, args, context);
-  if (typeof args.updateText === 'string' && args.updateText.length > 0) return _handleUpdateTextEdit(workspace, config, args, context);
-  return _handleSingleEdit(workspace, config, args, context);
 }
 
-const EDIT_FORM_GUIDANCE = 'Use exactly one public edit form: { semantic:{ action:"rename", path, line, column, newName } } for language-server rename, { symbolEdit:{ action, symbol, content, path? } } for an indexed structural symbol edit, { path, content } for a complete text file, { path, file } for a native ChatGPT file, { path, oldText, newText } or { path, replacements } for exact replacement, { updateText } for a patch, { edits } for an atomic batch, or { envAction, ... } for secret-safe environment work.';
+// All payload bytes and recovery handles stay in the existing workspace
+// authority. The registered owner receives facts, not their values. This API
+// executes one fully specified recipe and cannot pick a different public form.
+const EDIT_FIELDS = ['envAction','stage','semantic','symbolEdit','edits','updateText','content',
+  'file','writeId','oldText','newText','replacements','occurrence'];
 
-function assertSupportedEditForm(args: PlannerArgs = {}): void {
-  const has = (field: string): boolean => Object.hasOwn(args, field);
-  const hasEnv = typeof args.envAction === 'string' && args.envAction.trim().length > 0;
-  const hasStage = typeof args.stage === 'string' && args.stage.trim().length > 0;
-  const hasSemantic = has('semantic');
-  const hasSymbol = has('symbolEdit');
-  const hasBatch = has('edits');
-  const hasPatch = has('updateText');
-  const hasContent = has('content');
-  const hasFile = has('file');
-  const hasExact = ['oldText', 'newText', 'replacements', 'occurrence'].some(has);
-
-  if (hasEnv) {
-    if (hasStage || hasSemantic || hasSymbol || hasBatch || hasPatch || hasContent || hasFile || hasExact || has('writeId')) {
-      throw new Error(`relai_edit envAction cannot be combined with another edit form. ${EDIT_FORM_GUIDANCE}`);
-    }
-    return;
-  }
-
-  if (hasStage) {
-    if (hasSemantic || hasSymbol || hasBatch || hasFile || hasExact || has('envAction')) {
-      throw new Error(`relai_edit staged operations cannot be combined with exact, batch, or environment fields. ${EDIT_FORM_GUIDANCE}`);
-    }
-    const stage = String(args.stage).trim().toLowerCase();
-    const chunkCount = Number(hasPatch) + Number(hasContent);
-    if ((stage === 'start' || stage === 'append') && chunkCount !== 1) {
-      throw new Error(`relai_edit stage='${stage}' requires exactly one of content or updateText.`);
-    }
-    if ((stage === 'commit' || stage === 'abort') && chunkCount !== 0) {
-      throw new Error(`relai_edit stage='${stage}' does not accept content or updateText; pass only writeId or path to identify the staged edit.`);
-    }
-    if (stage === 'start' && hasContent && !String(args.path || '').trim()) {
-      throw new Error("relai_edit stage='start' requires path when staging complete-file content.");
-    }
-    return;
-  }
-
-  if (has('envAction')) {
-    throw new Error(`relai_edit envAction must be a non-empty supported action. ${EDIT_FORM_GUIDANCE}`);
-  }
-  if (hasSemantic) {
-    if (hasSymbol || hasBatch || hasPatch || hasContent || hasFile || hasExact || has('writeId')) {
-      throw new Error(`relai_edit semantic rename cannot be combined with another edit form. ${EDIT_FORM_GUIDANCE}`);
-    }
-    if (!args.semantic || typeof args.semantic !== 'object' || Array.isArray(args.semantic) || args.semantic.action !== 'rename') {
-      throw new Error('relai_edit semantic currently supports only { action:"rename", path, line, column, newName }.');
-    }
-    return;
-  }
-  if (hasSymbol) {
-    if (hasBatch || hasPatch || hasContent || hasFile || hasExact || has('writeId')) {
-      throw new Error(`relai_edit symbolEdit cannot be combined with another edit form. ${EDIT_FORM_GUIDANCE}`);
-    }
-    if (!args.symbolEdit || typeof args.symbolEdit !== 'object' || Array.isArray(args.symbolEdit)) {
-      throw new Error('relai_edit symbolEdit must be an object.');
-    }
-    return;
-  }
-  if (has('writeId')) {
-    throw new Error(`relai_edit writeId is valid only with stage. ${EDIT_FORM_GUIDANCE}`);
-  }
-
-  const selected = [hasBatch, hasPatch, hasContent, hasFile, hasExact].filter(Boolean).length;
-  if (selected > 1) {
-    throw new Error(`relai_edit received ambiguous, conflicting primary edit forms. ${EDIT_FORM_GUIDANCE}`);
-  }
-  if (selected === 0) {
-    throw new Error(`relai_edit received no primary edit forms and must provide one of them. ${EDIT_FORM_GUIDANCE}`);
-  }
-  if (hasBatch || hasPatch) return;
-  if (!String(args.path || '').trim()) {
-    throw new Error(`relai_edit path is required for complete content and exact replacement forms. ${EDIT_FORM_GUIDANCE}`);
-  }
-  if (hasContent || hasFile) return;
-
-  const hasOldText = has('oldText');
-  const hasNewText = has('newText');
-  const hasReplacements = has('replacements');
-  if (hasReplacements && (hasOldText || hasNewText || has('occurrence'))) {
-    throw new Error('relai_edit exact replacement accepts oldText+newText+occurrence OR replacements:[...], not both.');
-  }
-  if (!hasReplacements && (!hasOldText || !hasNewText)) {
-    throw new Error('relai_edit exact replacement requires both oldText and newText.');
-  }
-  if (hasOldText && (typeof args.oldText !== 'string' || args.oldText.length === 0)) {
-    throw new Error('relai_edit oldText must be a non-empty string. Use content for a complete file replacement.');
-  }
+function entryFacts(entry: PlannerArgs | undefined) {
+  const text = typeof entry?.content === 'string';
+  const replacements = Array.isArray(entry?.replacements) ? entry.replacements.length : null;
+  return {
+    bytes: text ? Buffer.byteLength(entry!.content, 'utf8') : null,
+    lines: text ? entry!.content.split(/\r?\n/).length : 0,
+    old: typeof entry?.oldText === 'string' && entry.oldText.length > 0,
+    scalar: Boolean(entry && (Object.hasOwn(entry,'oldText') || Object.hasOwn(entry,'newText'))),
+    replacements
+  };
 }
 
 async function planEdit(workspace: PlannerWorkspace, config: PlannerConfig, args: PlannerArgs, context: PlannerContext = {}): Promise<PlannerResult> {
-  const result = await planEditResult(workspace, config, args, context);
-  return {
-    ...result,
-    mutationEffect: result.mutationEffect || (args.dryRun || !result.changedFiles?.length ? 'none' : 'applied')
+  let form = '', phase = '', consumed = false, proposal: PlannerRecord | undefined, payload: PlannerRecord | undefined;
+  let result: PlannerResult | undefined;
+  let rows: ReturnType<typeof entryFacts>[] = [];
+  const stage = typeof args.stage === 'string' ? args.stage.trim().toLowerCase() : '';
+  const fields = EDIT_FIELDS.filter(field => Object.hasOwn(args,field));
+  const facts = {
+    fields, stage:stage ? (['start','append','commit','abort'].includes(stage) ? stage : 'invalid') : null,
+    env:typeof args.envAction === 'string' && Boolean(args.envAction.trim()),
+    rename:args.semantic?.action === 'rename' && !Array.isArray(args.semantic),
+    symbol:Boolean(args.symbolEdit && typeof args.symbolEdit === 'object' && !Array.isArray(args.symbolEdit)),
+    path:Boolean(String(args.path || '').trim()), old:typeof args.oldText === 'string' && Boolean(args.oldText.length),
+    dryRun:Boolean(args.dryRun),runChecks:args.runChecks === true,returnDiff:args.returnDiff === true
   };
+  function requirePlan(value: unknown): asserts value {
+    if (!value) throw Object.assign(new Error('Edit owner unavailable.'), {code:'EDIT_OWNER_UNAVAILABLE',retryable:false});
+  }
+  async function prepare(mode:string, step:string | null) {
+    requirePlan(!form && mode && step === facts.stage);
+    form = mode;
+    phase = step || '';
+    if (form === 'semantic') {
+      requirePlan(facts.rename);
+      proposal = await repositoryIntelligence.semanticRename(workspace, args.semantic, { signal: context.signal });
+    }
+    if (form === 'stage' && phase !== 'start') {
+      const id = resolveStagedWriteId(config, workspace, args.writeId, args.path, args.work_id);
+      payload = {id, patch:readStagedPayload(config, workspace, id, args.work_id).kind === 'patch'};
+    }
+    const entries = proposal?.edits ?? args.edits;
+    let inputBytes = 0;
+    if (form === 'semantic' || form === 'batch') {
+      if (Array.isArray(entries)) {
+        if (entries.length > MAX_BATCH_EDITS) throw new Error('relai_edit accepts at most ' + MAX_BATCH_EDITS + ' structured batch edits. Keep a larger repository-wide change together as one updateText patch when it fits the request limit; otherwise split it at a coherent file or feature boundary.');
+        inputBytes = Buffer.byteLength(JSON.stringify(entries), 'utf8');
+        rows = entries.map(entryFacts);
+      }
+    } else if (form === 'content' || form === 'exact') rows = [entryFacts(args)];
+    return {rows,inputBytes,payloadPatch:payload?.patch ?? null};
+  }
+  async function perform(plan:PlannerRecord):Promise<PlannerRecord> {
+    requirePlan(!consumed && form === plan.form && plan.stage === facts.stage && typeof plan.patch === 'boolean'
+      && plan.dryRun === facts.dryRun && Array.isArray(plan.recipes) && plan.recipes.length === rows.length
+      && Object.keys(plan).length === 5);
+    consumed = true;
+    for (const [i,row] of rows.entries()) {
+      const staged = (row.bytes ?? 0) > STAGED_WRITE_BYTE_THRESHOLD || row.lines > STAGED_WRITE_LINE_THRESHOLD;
+      const exact = row.old || Boolean(row.replacements);
+      requirePlan((exact && plan.recipes[i] === 'replace')
+        || (!exact && staged && plan.recipes[i] === 'write:staged')
+        || (!exact && !staged && plan.recipes[i] === 'write'));
+    }
+    switch (form) {
+      case 'artifact':
+        requirePlan(args.file && typeof args.file === 'object' && !Array.isArray(args.file));
+        result = await importNativeArtifact(workspace, config, args, { signal: context.signal }); break;
+      case 'environment':
+        requirePlan(facts.env);
+        result = runEnvOperation(workspace, config, args); break;
+      case 'stage':
+        requirePlan(phase && (payload ? payload.patch === plan.patch : fields.includes('updateText') === plan.patch));
+        result = await handleStagedEdit(workspace,config,args,context,phase,plan.patch,payload?.id); break;
+      case 'semantic':
+        requirePlan(proposal);
+        result = await applyBatch(workspace,config,{...args,semantic:undefined,edits:proposal.edits},context,plan.recipes); break;
+      case 'batch':
+        requirePlan(Array.isArray(args.edits));
+        result = await applyBatch(workspace,config,args,context,plan.recipes); break;
+      case 'symbol':
+        requirePlan(facts.symbol);
+        result = await _handleSymbolEdit(workspace,config,args); break;
+      case 'patch':
+        if (typeof args.updateText !== 'string' || !args.updateText.length) {
+          throw new Error('relai_edit: must provide one of: (1) oldText+newText or replacements:[...] for exact replacement, (2) content for full-file write, (3) updateText for patch-shaped update, (4) edits:[...] for a batch');
+        }
+        result = await _handleUpdateTextEdit(workspace,config,args,context); break;
+      case 'exact': case 'content':
+        requirePlan((form === 'content' && fields.includes('content')) || (form === 'exact' && !fields.includes('content')));
+        result = await _handleSingleEdit(workspace,config,args,plan.recipes[0]); break;
+      default: throw new Error('Unsupported Edit recipe.');
+    }
+    requirePlan(result);
+    return {ok:result.ok !== false,mutationEffect:result.mutationEffect || null,changed:Boolean(result.changedFiles?.length)};
+  }
+  async function complete(ack:PlannerRecord):Promise<PlannerResult> {
+    requirePlan(result && ack.form === form && ack.ok === (result.ok !== false)
+      && ['none','unknown','applied'].includes(ack.mutationEffect) && (!result.mutationEffect || ack.mutationEffect === result.mutationEffect)
+      && typeof ack.post === 'boolean' && typeof ack.runChecks === 'boolean' && typeof ack.returnDiff === 'boolean'
+      && (!ack.runChecks || (facts.runChecks && !facts.dryRun)) && (!ack.returnDiff || (facts.returnDiff && !facts.dryRun && !facts.env))
+      && Object.keys(ack).length === 6);
+    const options = {...args,runChecks:ack.runChecks,returnDiff:ack.returnDiff,
+      ...(proposal && {semantic:undefined,edits:proposal.edits})};
+    if (ack.post) attachPost(result, await runPostActions(workspace,config,options,result.changedFiles,context,form === 'environment' ? {} : result));
+    if (proposal) result = decorateRename(result,proposal);
+    return {...result,mutationEffect:ack.mutationEffect};
+  }
+  return executeEdit(workspace,config,args,context,{facts,prepare,perform,complete,effect:() => result});
 }
 
 export { planEdit, postActionRecommendation };

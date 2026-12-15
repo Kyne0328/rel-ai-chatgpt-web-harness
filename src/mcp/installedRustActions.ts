@@ -249,6 +249,10 @@ function isDraftPr(request: InstalledRequest): boolean {
     && request.arguments.action === 'draft_pr';
 }
 
+function isEdit(request: InstalledRequest): boolean {
+  return request.method === 'tools/call' && request.tool === 'relai_edit';
+}
+
 function isRestore(request: InstalledRequest): boolean {
   return request.method === 'tools/call' && request.tool === 'relai_changes'
     && getCatalogAction(request.tool, request.arguments)?.action === 'restore';
@@ -341,7 +345,7 @@ function isTextSearch(request: InstalledRequest): boolean {
 }
 
 function isWorkLeasedAction(request: InstalledRequest): request is InstalledCall {
-  return request.method === 'tools/call' && (usesReadHandoff(request.tool) || isTextSearch(request) || isDraftPr(request) || isCommit(request));
+  return request.method === 'tools/call' && (usesReadHandoff(request.tool) || isTextSearch(request) || isDraftPr(request) || isCommit(request) || isEdit(request));
 }
 
 function searchHintQuery(input: unknown) {
@@ -489,7 +493,7 @@ function readyScope(request: InstalledRequest, value: unknown): ReadyScope {
 }
 
 type NativeReadDispatch = Readonly<{
-  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_search:semantic' | 'relai_process:list' | 'relai_process:read' | 'relai_process:write' | 'relai_process:start' | 'relai_process:stop' | 'relai_publish:commit' | 'relai_publish:draft_pr' | 'relai_changes:diff' | 'relai_changes:restore' | 'relai_changes:tidy_plan' | 'relai_changes:tidy_run' | 'relai_changes:checkpoint' | 'relai_changes:replay' | 'relai_work:history' | 'relai_work:goal_status' | 'relai_work:goal_pause' | 'relai_work:goal_stop' | 'relai_work:goal_resume' | 'relai_work:goal_update' | 'relai_compose:default' | 'relai_computer:status' | 'relai_browser:status' | 'relai_inspect:diagnostics' | 'relai_inspect:symbol' | 'relai_inspect:trace' | 'relai_inspect:related' | 'relai_inspect:architecture' | 'relai_inspect:audit' | 'relai_inspect:hover' | 'relai_inspect:references' | 'relai_inspect:definition' | 'relai_inspect:impact' | 'relai_inspect:implementation' | 'relai_validate:http' | 'relai_validate:checks' | 'relai_validate:diagnostics' | 'relai_work:result' | 'relai_work:status' | 'relai_work:begin' | 'relai_work:plan' | 'relai_work:finish' | 'relai_work:complete' | 'relai_work:stop' | 'relai_work:cancel' | 'relai_work:context';
+  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_search:semantic' | 'relai_process:list' | 'relai_process:read' | 'relai_process:write' | 'relai_process:start' | 'relai_process:stop' | 'relai_publish:commit' | 'relai_publish:draft_pr' | 'relai_changes:diff' | 'relai_changes:restore' | 'relai_edit:default' | 'relai_changes:tidy_plan' | 'relai_changes:tidy_run' | 'relai_changes:checkpoint' | 'relai_changes:replay' | 'relai_work:history' | 'relai_work:goal_status' | 'relai_work:goal_pause' | 'relai_work:goal_stop' | 'relai_work:goal_resume' | 'relai_work:goal_update' | 'relai_compose:default' | 'relai_computer:status' | 'relai_browser:status' | 'relai_inspect:diagnostics' | 'relai_inspect:symbol' | 'relai_inspect:trace' | 'relai_inspect:related' | 'relai_inspect:architecture' | 'relai_inspect:audit' | 'relai_inspect:hover' | 'relai_inspect:references' | 'relai_inspect:definition' | 'relai_inspect:impact' | 'relai_inspect:implementation' | 'relai_validate:http' | 'relai_validate:checks' | 'relai_validate:diagnostics' | 'relai_work:result' | 'relai_work:status' | 'relai_work:begin' | 'relai_work:plan' | 'relai_work:finish' | 'relai_work:complete' | 'relai_work:stop' | 'relai_work:cancel' | 'relai_work:context';
 }>;
 
 function readDispatchReceipt(value: unknown, request: InstalledRequest, role: InstalledTransport): NativeReadDispatch {
@@ -538,6 +542,7 @@ function readDispatchReceipt(value: unknown, request: InstalledRequest, role: In
     : isTextSearch(request) ? 'relai_search:text'
     : isCommit(request) ? 'relai_publish:commit'
     : isDraftPr(request) ? 'relai_publish:draft_pr'
+    : isEdit(request) ? 'relai_edit:default'
     : isRestore(request) ? 'relai_changes:restore'
     : isDiff(request) ? 'relai_changes:diff'
     : isTidyRun(request) ? 'relai_changes:tidy_run'
@@ -557,7 +562,7 @@ export function invokeInstalledDefaultAction(config: Record<string, unknown>, re
   // fixture as production. Both actual public ingress paths use this table.
   const selected = request.method === 'tools/call'
     ? isInstalledRustBinding(request.tool, request.arguments) : isInstalledRustBinding('relai_read');
-  if (!selected || isCommit(request) || isDraftPr(request) || isDiff(request) || isRestore(request) || isTidyPlan(request) || isTidyRun(request) || (request.method === 'tools/call' && request.tool === 'relai_process')) throw refusal('NATIVE_ACTION_OWNER_UNAVAILABLE');
+  if (!selected || isCommit(request) || isEdit(request) || isDraftPr(request) || isDiff(request) || isRestore(request) || isTidyPlan(request) || isTidyRun(request) || (request.method === 'tools/call' && request.tool === 'relai_process')) throw refusal('NATIVE_ACTION_OWNER_UNAVAILABLE');
   const traceDispatch = process.env.REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH === '1'
     && (request.method === 'resources/read' || isWorkLeasedAction(request));
   return invokeInstalledAction(config, request, context, traceDispatch);
@@ -623,7 +628,10 @@ type DiffTurn = ReviewTurn & {
   observe: (input: unknown, signal: AbortSignal) => Promise<unknown>;
 };
 
-type ReviewReplyTurn = DiffTurn & {finish: (value: Record<string, unknown>) => Record<string, unknown>};
+type ReviewReplyTurn = DiffTurn & {
+  finish: (value: Record<string, unknown>) => Record<string, unknown>;
+  after?: (value: Record<string, unknown>) => Promise<Record<string, unknown>>;
+};
 
 // Only the selected ordinary local draft owner can create this observation
 // turn. No Git arguments or user-provided text become private authority.
@@ -647,6 +655,35 @@ export async function invokeInstalledDraftPr(
     arguments:{action:'draft_pr',workspace:alias,...(workId && {work_id:workId})}
   }, context, process.env.REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH === '1',
   undefined, undefined, undefined, undefined, turn);
+}
+
+// Edit enters only through its admitted WRITE queue. The ordinary direct
+// filesystem override is the sole exception to a configured project alias.
+export async function invokeInstalledEdit(
+  config: Record<string,unknown>, project: {alias:string;path:string;directFilesystem?:boolean},
+  args: Record<string,unknown>,
+  context: Context & {taskId?:string;authorizedWorkspaces?:string[];requestTaskContext?:{taskId?:string};workspaceOverride?:unknown},
+  create:(workId:string|null,authorize:()=>void)=>ReviewReplyTurn
+) {
+  const alias = project.alias;
+  const workId = String(context.taskId || '').trim() || null;
+  const direct = project.directFilesystem === true;
+  const access = config.projectAccess;
+  if (!INSTALL_OWNERS.has('relai_changes') || !alias
+    || (direct ? alias !== '@filesystem' || context.workspaceOverride !== project || !object(access)
+      || access.directFilesystem !== true : !context.authorizedWorkspaces?.includes(alias))
+    || (workId && context.requestTaskContext?.taskId !== workId)
+    || (args.work_id && String(args.work_id).trim() !== workId)) throw refusal('AUTHORIZATION_DENIED');
+  const authorize = () => assertAuthorizedToolCall({principal:context.principal,operationName:OP.EDIT,workspace:direct?'':alias});
+  authorize();
+  const turn = create(workId,authorize);
+  if (turn.alias !== alias || turn.workId !== workId || turn.scope !== 'edit' || !turn.after) throw refusal();
+  if (workId) await withTaskHistoryPersistenceBarrier(config,workId,()=>{},context);
+  return invokeInstalledAction(config,{
+    method:'tools/call',tool:'relai_edit',
+    arguments:{...(direct ? {root:project.path} : {workspace:alias}),...(workId && {work_id:workId})}
+  },context,process.env.REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH === '1',
+  undefined,undefined,undefined,undefined,turn);
 }
 
 // Enter only from the ordinary authorized mutation queue, never from a
@@ -1547,9 +1584,9 @@ async function invokeInstalledAction(
   const commit = review && 'commitOnly' in review ? review : undefined;
   if (Boolean(commit) !== isCommit(request)) throw refusal();
   const tidy = review && 'planAtRisk' in review ? review : undefined;
-  if (Boolean(checkpoint) !== isCheckpoint(request) || Boolean(diff) !== (isDiff(request) || isDraftPr(request) || isRestore(request))
-    || Boolean(reviewReply) !== (isDraftPr(request) || isRestore(request))
-    || (reviewReply && reviewReply.scope !== (isRestore(request) ? 'restore' : 'draft_pr'))
+  if (Boolean(checkpoint) !== isCheckpoint(request) || Boolean(diff) !== (isDiff(request) || isDraftPr(request) || isRestore(request) || isEdit(request))
+    || Boolean(reviewReply) !== (isDraftPr(request) || isRestore(request) || isEdit(request))
+    || (reviewReply && reviewReply.scope !== (isEdit(request) ? 'edit' : isRestore(request) ? 'restore' : 'draft_pr'))
     || Boolean(tidy) !== (isTidyPlan(request) || isTidyRun(request))
     || Boolean(tidy?.runId) !== isTidyRun(request)) throw refusal();
   if (Boolean(rosterSource) !== (request.method === 'tools/call' && request.tool === 'relai_process')) throw refusal();
@@ -1602,7 +1639,7 @@ async function invokeInstalledAction(
     const search = isTextSearch(request);
     let searchScope: ReadyScope | null = null;
     const witnessed: { receipt: NativeReadDispatch | null; childPid?: number } = { receipt:null };
-    const reply = await new Promise<Record<string, unknown>>((resolve, reject) => {
+    const completed = await new Promise<Record<string, unknown>>((resolve, reject) => {
       // Execute the descriptor verified at startup and hashed for this
       // invocation. There is no PATH lookup, shell, or fallback child.
       const child = spawn(`/proc/${process.pid}/fd/${binary.fd}`, ['--installed-mcp-action', role], {
@@ -2386,7 +2423,7 @@ async function invokeInstalledAction(
             }
           }
           if (!resolveEffect) { fail(refusal()); return; }
-          if ((isRestore(request) || isCommit(request)) && !reviewAcknowledged) { fail(refusal()); return; }
+          if ((isRestore(request) || isCommit(request) || isEdit(request)) && !reviewAcknowledged) { fail(refusal()); return; }
           if (tidy?.runId && final.value.ok !== true) {
             const body = final.value;
             if (tidy.planAtRisk || tidy.journalReceipt || tidySequence !== 2
@@ -2439,6 +2476,7 @@ async function invokeInstalledAction(
       });
       child.stdin.write(frame.bytes);
     });
+    const reply = isEdit(request) && reviewReply?.after ? await reviewReply.after(completed) : completed;
     if (witnessed.receipt && (request.method === 'resources/read' || reply.ok === true)) {
       // Child stderr is still ignored. Forward only the validated fixed
       // protocol evidence after the same operation's public success, never

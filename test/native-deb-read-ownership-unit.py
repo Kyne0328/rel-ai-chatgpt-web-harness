@@ -782,6 +782,30 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         with self.assertRaises(SystemExit):
             verify(self.stage)
 
+    def seed_edit(self):
+        relative = "src/bridge/editOwner.js"
+        data = (ROOT / relative).read_bytes()
+        file = self.stage / relative
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(data)
+        self.receipt["files"].append({"path": relative, "bytes": len(data),
+            "sha256": hashlib.sha256(data).hexdigest(), "executable": False})
+        self.write_runtime()
+        return relative, file, data
+
+    def test_edit_replaces_only_the_public_registration(self):
+        relative, file, data = self.seed_edit()
+        modules = PACKAGE["edit_release_modules"]()
+        self.assertEqual(set(modules), {relative})
+        PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt, modules)
+        verify = PACKAGE["verify_released_edit_payload"]
+        verify(self.stage)
+        self.assertEqual(file.read_bytes(), b"export { executeEdit } from '../mcp/installedEdit.js';\n")
+        self.assertNotIn(b"assertSupportedEditForm", file.read_bytes())
+        file.write_bytes(data)
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
+
     def seed_automation_status(self, resource):
         relative = f"src/{resource}/statusOwner.js"
         data = (ROOT / relative).read_bytes()
@@ -1099,6 +1123,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.seed_draft_pr()
         self.seed_commit()
         self.seed_restore()
+        self.seed_edit()
         self.seed_automation_status("computer")
         self.seed_automation_status("browser")
         self.seed_snapshot()
@@ -1565,6 +1590,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.seed_draft_pr()
         self.seed_commit()
         self.seed_restore()
+        self.seed_edit()
         self.seed_automation_status("computer")
         self.seed_automation_status("browser")
         self.seed_snapshot()
@@ -1665,6 +1691,7 @@ class DebReadDispatch(unittest.TestCase):
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_changes:diff"], [130, 131, 132, 133])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_publish:draft_pr"], [330, 331])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_publish:commit"], [480, 481])
+        self.assertEqual([key for key, name in self.actions.items() if name == "relai_edit:default"], [162])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_changes:restore"], [460, 461])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_changes:tidy_run"], [470, 471])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_changes:tidy_plan"], [160, 161])
@@ -1756,14 +1783,14 @@ class DebReadDispatch(unittest.TestCase):
             pending = 104 in actions
             numbers = [13, *([26] if 26 in actions else []), 27, *([100] if 100 in actions else []), 14, 15, 16,
                        *([64, 66] if 64 in actions else []), *([130, 131, 132, 133] if 130 in actions else []),
-                       *([160, 161] if 160 in actions else []), *([470, 471] if 470 in actions else []),
+                       *([160] if 160 in actions else []), *([162] if 162 in actions else []), *([161] if 161 in actions else []), *([470, 471] if 470 in actions else []),
                        *([330, 331] if 330 in actions else []),
                        *([460, 461] if 460 in actions else []), *([480, 481] if 480 in actions else []),
                        *([240] if 240 in actions else []),
                        *([170, 171] if 170 in actions else []),
                        *([17, 140] if 17 in actions else []),
                        23, *([31] if 31 in actions else []), 32,
-                       *sorted(set(actions) - {26, 64, 66, 17, 31, 100, 140, 130, 131, 132, 133, 160, 161, 470, 471, 330, 331, 460, 461, 480, 481, 170, 171,
+                       *sorted(set(actions) - {26, 64, 66, 17, 31, 100, 140, 130, 131, 132, 133, 160, 162, 161, 470, 471, 330, 331, 460, 461, 480, 481, 170, 171,
                                                240, 241, 242, 243, 280, 281, 300, 301, 303})]
             if pending:
                 numbers.remove(104)
@@ -1814,6 +1841,8 @@ class DebReadDispatch(unittest.TestCase):
                     label = "DIFF"
                 if actions.get(number) == "relai_publish:commit":
                     label = "COMMIT"
+                if actions.get(number) == "relai_edit:default":
+                    label = "EDIT"
                 if actions.get(number) == "relai_changes:restore":
                     label = "RESTORE"
                 if actions.get(number) == "relai_publish:draft_pr":
@@ -2371,6 +2400,17 @@ class DebReadDispatch(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 SMOKE["require_withheld_reply"]({"result": {**fail, "structuredContent":
                     {**fail["structuredContent"], key: {}}}}, "context")
+
+    def test_installed_edit_withheld_cannot_report_payload_plan_or_effect(self):
+        body = {"ok": False, "errorCode": "NATIVE_ACTION_UNAVAILABLE", "error": SMOKE["NATIVE_UNAVAILABLE"]}
+        def verify(**values):
+            SMOKE["require_withheld_reply"]({"result": {"isError": True, "structuredContent": {**body, **values}}}, "edit")
+        verify()
+        verify(mutationEffect="none")
+        for field in ("content", "plannerPath", "changedFiles", "possibleChangedFiles", "writeId",
+                      "recipes", "editOpen", "editPrepare", "changed", "mutationEffect"):
+            with self.assertRaises(RuntimeError):
+                verify(**{field: "applied"})
 
     def test_installed_finish_and_complete_need_distinct_dispatches_and_bodyless_denials(self):
         fail = {"isError": True, "structuredContent": {"ok": False, "errorCode": "NATIVE_ACTION_UNAVAILABLE",

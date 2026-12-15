@@ -285,6 +285,9 @@ fn run_installed_action(transport: &str) -> Result<(), Box<dyn std::error::Error
                         bound_installed_text_search,
                     ),
                     InstalledRequest::Call {
+                        tool: InstalledTool::Edit, arguments, ..
+                    } => profile.prepare_installed_edit(arguments, fingerprint, aliases, mode.connector()),
+                    InstalledRequest::Call {
                         tool: InstalledTool::Publish,
                         arguments,
                         ..

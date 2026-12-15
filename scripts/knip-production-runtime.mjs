@@ -17,6 +17,7 @@ import { stopAllBrowserSessions } from '../src/browser/browserRuntime.ts';
 import { relaiHttpProbe } from '../src/mcp/installedHttpProbe.js';
 import { draftPr } from '../src/mcp/installedDraftPr.js';
 import { commit } from '../src/mcp/installedCommit.js';
+import { executeEdit } from '../src/mcp/installedEdit.js';
 import { relaiRestorePaths } from '../src/mcp/installedRestore.js';
 // Both Linux packages replace the stock Computer and Browser status modules.
 import { browserStatus } from '../src/mcp/installedBrowserStatus.js';
@@ -43,6 +44,7 @@ void relaiHttpProbe;
 void draftPr;
 void commit;
 void relaiRestorePaths;
+void executeEdit;
 void browserStatus;
 void computerStatus;
 void composeTools;

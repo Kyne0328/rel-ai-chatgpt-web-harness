@@ -18,7 +18,7 @@ const { hasInstalledGoalUpdate, invokeInstalledGoalUpdate, hasInstalledGoalResum
   invokeInstalledRustAction, invokeInstalledWorkHistory, invokeInstalledWorkResult, invokeInstalledWorkStatus, invokeInstalledWorkBegin, invokeInstalledWorkPlan, invokeInstalledWorkContext, invokeInstalledWorkStop, invokeInstalledWorkFinish, invokeInstalledWorkCancel } = await import('../src/mcp/installedRustActions.ts');
 const { create: createTar } = await import('tar');
 const { compilePackagedRuntimeTypeScript } = await import('../scripts/packaged-runtime-ts.mjs');
-const { stagePackagedInspectImpactOwnership, stagePackagedDraftPrOwnership, stagePackagedCommitOwnership, stagePackagedRestoreOwnership, stagePackagedBrowserStatusOwnership, stagePackagedComputerStatusOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectReferencesOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectImplementationOwnership, stagePackagedInspectArchitectureOwnership, stagePackagedComposeOwnership, stagePackagedInspectAuditOwnership, stagePackagedSemanticSearchOwnership, stagePackagedInspectRelatedOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectTraceOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessStartOwnership, stagePackagedProcessStopOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
+const { stagePackagedInspectImpactOwnership, stagePackagedDraftPrOwnership, stagePackagedCommitOwnership, stagePackagedRestoreOwnership, stagePackagedEditOwnership, stagePackagedBrowserStatusOwnership, stagePackagedComputerStatusOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectReferencesOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectImplementationOwnership, stagePackagedInspectArchitectureOwnership, stagePackagedComposeOwnership, stagePackagedInspectAuditOwnership, stagePackagedSemanticSearchOwnership, stagePackagedInspectRelatedOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectTraceOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessStartOwnership, stagePackagedProcessStopOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
   stagePackagedGoalUpdateOwnership, stagePackagedGoalResumeOwnership, stagePackagedGoalStopOwnership, stagePackagedGoalPauseOwnership, stagePackagedGoalStatusOwnership, stagePackagedHistoryOwnership, stagePackagedResultOwnership, stagePackagedWorkStatusOwnership, stagePackagedWorkBeginOwnership, stagePackagedWorkPlanOwnership, stagePackagedWorkContextOwnership, stagePackagedWorkStopOwnership, stagePackagedWorkFinishOwnership, stagePackagedWorkCancelOwnership, stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -605,6 +605,63 @@ async function checkInstalledDrains() {
     assert.equal(lost.handlerResult.mutationEffect,'unknown');
     assert.deepEqual(lost.handlerResult.possibleChangedFiles,['note.txt']);
     assert.deepEqual([restored.index,restored.writes],[1,1]);
+  }
+
+  // The registered Edit owner receives no text. A lost acknowledgement
+  // keeps the caller draining the single pending guest write, never retries
+  // it and cannot launch a post action. The host here is completely inert.
+  const {executeEdit} = await import(staged('bridge/editOwner.js'));
+  {
+    const owner = once(calls,'owner'), release = Promise.withResolvers();
+    const data = {path:'inert-only.txt',content:'private fixture data'};
+    let writes = 0, completed = 0;
+    const facts = {fields:['content'],stage:null,env:false,rename:false,symbol:false,path:true,old:false,
+      dryRun:false,runChecks:false,returnDiff:false};
+    const receipt = {ok:true,changedFiles:[data.path]};
+    const pending = executeEdit(project,config,data,context,{
+      facts,
+      async prepare(form,stage) {
+        assert.deepEqual([form,stage],['content',null]);
+        return {rows:[{bytes:20,lines:1,old:false,scalar:false,replacements:null}],inputBytes:0,payloadPatch:null};
+      },
+      async perform(plan) {
+        assert.equal(plan.form,'content');
+        writes++;
+        await release.promise;
+        return {ok:true,mutationEffect:null,changed:true};
+      },
+      effect:() => receipt,
+      async complete() { completed++; return receipt; }
+    }).catch(error => error);
+    const [{child}] = await Promise.race([owner,pending.then(error => { throw error; })]);
+    const {version,requestId,request} = JSON.parse(child.stdin.read().toString());
+    assert.deepEqual(request,{method:'tools/call',tool:'relai_edit',arguments:{workspace:project.alias}});
+    const send = body => child.stdout.write(JSON.stringify({version,requestId,...body})+'\n');
+    const tick = () => new Promise(resolve => setImmediate(resolve));
+    send({ready:{workspaceAlias:project.alias,workPhase:'independent',workId:null,clearRevision:null}});
+    await tick();
+    assert.deepEqual(JSON.parse(child.stdin.read().toString()),{version,requestId,runAdmitted:true});
+    send({running:true});
+    send({sequence:1,diffProbe:{step:'editOpen',alias:project.alias,root:project.path,workId:null,direct:false}});
+    await tick();
+    assert.deepEqual(JSON.parse(child.stdin.read().toString()).diffFacts,facts);
+    send({sequence:2,diffProbe:{step:'editPrepare',form:'content',stage:null}});
+    await tick();
+    assert.deepEqual(JSON.parse(child.stdin.read().toString()).diffFacts,
+      {rows:[{bytes:20,lines:1,old:false,scalar:false,replacements:null}],inputBytes:0,payloadPatch:null});
+    assert.deepEqual([writes,completed],[0,0]);
+    send({sequence:3,diffProbe:{step:'summaries',plan:{form:'content',recipes:['write'],stage:null,patch:false,dryRun:false}}});
+    await tick();
+    assert.equal(writes,1);
+    child.emit('close',1);
+    assert.equal(await Promise.race([pending,tick().then(() => 'draining')]),'draining');
+    release.resolve();
+    const lost = await pending;
+    assert.equal(lost.code,'EDIT_OUTCOME_UNKNOWN');
+    assert.equal(lost.retryable,false);
+    assert.deepEqual(lost.handlerResult.changedFiles,[data.path]);
+    assert.equal(lost.handlerResult.mutationEffect,'unknown');
+    assert.deepEqual([writes,completed],[1,0]);
   }
 
   // Same registered principal and inert pipe: an ack can be lost after the
@@ -2773,6 +2830,27 @@ try {
     "assert.equal(reg.relaiRestorePaths,owner.relaiRestorePaths);"+
     "assert.deepEqual(Object.keys(reg),['relaiRestorePaths']);"+
     "await assert.rejects(reg.relaiRestorePaths({alias:'app'}, {}, {paths:['x']}, {}), {code:'AUTHORIZATION_DENIED'});");
+  const editFile = 'src/bridge/editOwner.js';
+  const oldEdit = fs.readFileSync(path.join(stage,editFile));
+  assert.match(oldEdit.toString(),/assertSupportedEditForm/);
+  assert.throws(() => stagePackagedEditOwnership({stagingRoot:stage,
+    nativeAction:{...receipts.nativeAction,sha256:'0'.repeat(64)}}),/canonical/);
+  assert.deepEqual(fs.readFileSync(path.join(stage,editFile)),oldEdit);
+  const installedEditOwnership = stagePackagedEditOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
+  const withEdit = {...withRestore,installedEditOwnership};
+  const registeredEdit = fs.readFileSync(path.join(stage,editFile));
+  assert.equal(registeredEdit.toString(),"export { executeEdit } from '../mcp/installedEdit.js';\n");
+  archivedFiles.push(editFile);
+  verifyPackedReadSidecar(archive('edit'),withEdit);
+  fs.writeFileSync(path.join(stage,editFile),oldEdit);
+  assert.throws(() => verifyPackedReadSidecar(archive('edit-restored'),withEdit),/Edit|oversized/);
+  fs.writeFileSync(path.join(stage,editFile),registeredEdit);
+  probe("import assert from 'node:assert/strict';"+
+    "const reg = await import('./src/bridge/editOwner.js');"+
+    "const owner = await import('./src/mcp/installedEdit.js');"+
+    "assert.equal(reg.executeEdit,owner.executeEdit);"+
+    "assert.deepEqual(Object.keys(reg),['executeEdit']);"+
+    "await assert.rejects(reg.executeEdit({alias:'app'}, {}, {path:'inert.txt',content:'not written'}, {}), {code:'AUTHORIZATION_DENIED'});");
 
   stagePackagedGoalPauseOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
   probe('await (' + checkInstalledDrains.toString() + ')();');
