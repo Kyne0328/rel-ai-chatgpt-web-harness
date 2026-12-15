@@ -132,6 +132,7 @@ try {
       'src/mcp/installedGoalUpdateOwnership.js', 'src/tools/legacyGoalUpdate.js',
       'src/mcp/installedWorkResultOwnership.js', 'src/tools/legacyOperationResult.js',
       'src/mcp/installedWorkStatusOwnership.js', 'src/tools/legacyWorkStatus.js',
+      'src/mcp/installedWorkBeginOwnership.js', 'src/tools/legacyWorkBegin.js',
       'src/mcp/installedWorkPlanOwnership.js', 'src/tools/legacyWorkPlan.js',
       'src/mcp/installedWorkContextOwnership.js', 'src/tools/legacyWorkContext.js',
       'src/mcp/installedWorkStopOwnership.js', 'src/tools/legacyWorkStop.js',
@@ -154,6 +155,7 @@ try {
       + 'export function invokeInstalledGoalResume() { throw Error("synthetic owner must not run"); }\n'
       + 'export function invokeInstalledGoalUpdate() { throw Error("synthetic owner must not run"); }\n'
       + 'export function invokeInstalledWorkStatus() { throw Error("synthetic owner must not run"); }\n'
+      + 'export function invokeInstalledWorkBegin() { throw Error("synthetic owner must not run"); }\n'
       + 'export function invokeInstalledWorkPlan() { throw Error("synthetic owner must not run"); }\n'
       + 'export function invokeInstalledWorkContext() { throw Error("synthetic owner must not run"); }\n'
       + 'export function invokeInstalledProcessWrite() { throw Error("synthetic owner must not run"); }\n'
@@ -187,6 +189,7 @@ try {
     assert(!candidate.files.some(entry => entry.path === 'src/tools/legacyGoalUpdate.js'));
     assert.equal(candidate.installedWorkResultOwnership.selected, true);
     assert.equal(candidate.installedWorkStatusOwnership.selected, true);
+    assert.equal(candidate.installedWorkBeginOwnership.selected, true);
     assert.equal(candidate.installedWorkPlanOwnership.selected, true);
     assert.equal(candidate.installedWorkContextOwnership.selected, true);
     assert.equal(candidate.installedWorkStopOwnership.selected, true);
@@ -194,6 +197,7 @@ try {
     assert.equal(candidate.installedWorkFinishOwnership.selected, true);
     assert.equal(candidate.files.some(({path}) => path === 'src/tools/legacyOperationResult.js'),false);
     assert.equal(candidate.files.some(({path}) => path === 'src/tools/legacyWorkStatus.js'),false);
+    assert.equal(candidate.files.some(({path}) => path === 'src/tools/legacyWorkBegin.js'),false);
     assert.equal(candidate.files.some(({path}) => path === 'src/tools/legacyWorkPlan.js'),false);
     assert.equal(candidate.files.some(({path}) => path === 'src/tools/legacyWorkContext.js'),false);
     assert.equal(candidate.files.some(({path}) => path === 'src/tools/legacyWorkStop.js'),false);
@@ -220,6 +224,7 @@ try {
       installedWorkHistoryOwnership: candidate.installedWorkHistoryOwnership,
       installedWorkResultOwnership: candidate.installedWorkResultOwnership,
       installedWorkStatusOwnership: candidate.installedWorkStatusOwnership,
+      installedWorkBeginOwnership: candidate.installedWorkBeginOwnership,
       installedWorkPlanOwnership: candidate.installedWorkPlanOwnership,
       installedWorkContextOwnership: candidate.installedWorkContextOwnership,
       installedWorkStopOwnership: candidate.installedWorkStopOwnership,
