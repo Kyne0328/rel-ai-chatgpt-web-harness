@@ -734,6 +734,30 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         with self.assertRaises(SystemExit):
             verify(self.stage)
 
+    def seed_restore(self):
+        relative = "src/bridge/restore.js"
+        data = (ROOT / relative).read_bytes()
+        file = self.stage / relative
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(data)
+        self.receipt["files"].append({"path": relative, "bytes": len(data),
+            "sha256": hashlib.sha256(data).hexdigest(), "executable": False})
+        self.write_runtime()
+        return relative, file, data
+
+    def test_restore_replaces_only_the_public_registration(self):
+        relative, file, data = self.seed_restore()
+        modules = PACKAGE["restore_release_modules"]()
+        self.assertEqual(set(modules), {relative})
+        PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt, modules)
+        verify = PACKAGE["verify_released_restore_payload"]
+        verify(self.stage)
+        self.assertEqual(file.read_bytes(), b"export { relaiRestorePaths } from '../mcp/installedRestore.js';\n")
+        self.assertNotIn(b"normalizePaths", file.read_bytes())
+        file.write_bytes(data)
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
+
     def seed_automation_status(self, resource):
         relative = f"src/{resource}/statusOwner.js"
         data = (ROOT / relative).read_bytes()
@@ -1019,6 +1043,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.seed_http_probe()
         self.seed_inspect_readiness()
         self.seed_draft_pr()
+        self.seed_restore()
         self.seed_automation_status("computer")
         self.seed_automation_status("browser")
         self.seed_snapshot()
@@ -1482,6 +1507,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.seed_http_probe()
         self.seed_inspect_readiness()
         self.seed_draft_pr()
+        self.seed_restore()
         self.seed_automation_status("computer")
         self.seed_automation_status("browser")
         self.seed_snapshot()
@@ -1514,6 +1540,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         PACKAGE["verify_released_checks_payload"](self.stage)
         PACKAGE["verify_released_http_probe_payload"](self.stage)
         PACKAGE["verify_released_draft_pr_payload"](self.stage)
+        PACKAGE["verify_released_restore_payload"](self.stage)
         PACKAGE["verify_released_browser_status_payload"](self.stage)
         PACKAGE["verify_released_computer_status_payload"](self.stage)
         PACKAGE["verify_released_inspect_readiness_payload"](self.stage)
@@ -1577,6 +1604,7 @@ class DebReadDispatch(unittest.TestCase):
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_changes:checkpoint"], [64, 66])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_changes:diff"], [130, 131, 132, 133])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_publish:draft_pr"], [330, 331])
+        self.assertEqual([key for key, name in self.actions.items() if name == "relai_changes:restore"], [460, 461])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_changes:tidy_run"], [470, 471])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_changes:tidy_plan"], [160, 161])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_browser:status"], [340, 341])
@@ -1660,11 +1688,11 @@ class DebReadDispatch(unittest.TestCase):
                        *([64, 66] if 64 in actions else []), *([130, 131, 132, 133] if 130 in actions else []),
                        *([160, 161] if 160 in actions else []), *([470, 471] if 470 in actions else []),
                        *([330, 331] if 330 in actions else []),
-                       *([240] if 240 in actions else []),
+                       *([460, 461] if 460 in actions else []), *([240] if 240 in actions else []),
                        *([170, 171] if 170 in actions else []),
                        *([17, 140] if 17 in actions else []),
                        23, *([31] if 31 in actions else []), 32,
-                       *sorted(set(actions) - {26, 64, 66, 17, 31, 100, 140, 130, 131, 132, 133, 160, 161, 470, 471, 330, 331, 170, 171,
+                       *sorted(set(actions) - {26, 64, 66, 17, 31, 100, 140, 130, 131, 132, 133, 160, 161, 470, 471, 330, 331, 460, 461, 170, 171,
                                                240, 241, 242, 243, 280, 281, 300, 301, 303})]
             if pending:
                 numbers.remove(104)
@@ -1708,6 +1736,8 @@ class DebReadDispatch(unittest.TestCase):
                     label = "CHECKPOINT"
                 if actions.get(number) == "relai_changes:diff":
                     label = "DIFF"
+                if actions.get(number) == "relai_changes:restore":
+                    label = "RESTORE"
                 if actions.get(number) == "relai_publish:draft_pr":
                     label = "DRAFT_PR"
                 if actions.get(number) == "relai_changes:tidy_run":
@@ -1843,7 +1873,7 @@ class DebReadDispatch(unittest.TestCase):
         wire = {"c": -9, "e": 123456.123456789, "r": 17, "d": 1000, "b": 1, "f": None}
         self.assertEqual(json.loads(line), wire)
         self.assertEqual(read(io.StringIO(line)), full)
-        self.assertEqual(json.loads(encode(self.envelope([])))["f"], "v1:000:")
+        self.assertEqual(json.loads(encode(self.envelope([])))["f"], "v2:000:")
         for name in full:
             with self.assertRaises(RuntimeError):
                 encode({k: v for k, v in full.items() if k != name})
@@ -1870,16 +1900,15 @@ class DebReadDispatch(unittest.TestCase):
         line = encode(copy.deepcopy(receipt))
         self.assertEqual(read(io.StringIO(line)), receipt)
         wire = json.loads(line)
-        expected = [base64.urlsafe_b64encode(row[0].to_bytes(4, "big") + uuid.UUID(row[2]).bytes
-                                             + bytes([(128 if i == 0 else 0) + i])).decode("ascii")
-                    for i, row in enumerate(frames)]
-        self.assertEqual(wire["f"], f"v1:{len(expected):03d}:" + "".join(expected))
-        identity = base64.urlsafe_b64decode(expected[0])[:20]
+        expected = [row[0].to_bytes(4, "big") + uuid.UUID(row[2]).bytes
+                    + bytes([(128 if i == 0 else 0) + i]) for i, row in enumerate(frames)]
+        self.assertEqual(wire["f"], f"v2:{len(expected):03d}:" + base64.b85encode(b"".join(expected)).decode())
+        identity = expected[0][:20]
 
         def invalid_row(row):
             invalid_wire = copy.deepcopy(wire)
-            invalid_wire["f"] = (wire["f"][:7] + row + "".join(expected[1:])
-                                           if isinstance(row, str) else [row, *expected[1:]])
+            invalid_wire["f"] = (wire["f"][:7] + base64.b85encode(row + b"".join(expected[1:])).decode()
+                                 if isinstance(row, bytes) else row)
             with self.assertRaises(RuntimeError):
                 read(io.StringIO(json.dumps(invalid_wire, sort_keys=True, separators=(",", ":")) + "\n"))
 
@@ -1889,7 +1918,7 @@ class DebReadDispatch(unittest.TestCase):
         invalid_row(legacy + "100")
         for method in (0, 128):
             for ordinal in range(len(names), 128):
-                invalid_row(base64.urlsafe_b64encode(identity + bytes([method + ordinal])).decode("ascii"))
+                invalid_row(identity + bytes([method + ordinal]))
         with mock.patch.dict(encode.__globals__, SUPERVISOR_METHODS=("tools/call",)):
             invalid_row(expected[0])
         for invalid in (-1, 2, False, True, 1.0, "0", "tools/call", "resources/read", None, 0):
@@ -1907,25 +1936,23 @@ class DebReadDispatch(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 encode(self.envelope([malformed]))
 
-    def test_supervisor_round_trips_only_canonical_pid_and_v4_uuid_base64url(self):
+    def test_supervisor_round_trips_only_canonical_pid_and_v4_uuid_base85(self):
         encode, read = SMOKE["encode_supervisor_receipt"], SMOKE["read_supervisor_receipt"]
         ids = [f"abcdef01-2345-4678-{variant}abc-def012345678" for variant in "89ab"]
         ids.append("fbffffff-ffff-4fff-bfff-ffffffffffff")
         rows = [[2147483647 - i, "tools/call", key, "relai_read:default"] for i, key in enumerate(ids)]
         receipt = self.envelope(rows)
         wire = json.loads(encode(receipt))
-        expected = ["f____6vN7wEjRUZ4irze8BI0Vng", "f____qvN7wEjRUZ4mrze8BI0Vng", "f____avN7wEjRUZ4qrze8BI0Vng",
-                    "f____KvN7wEjRUZ4urze8BI0Vng", "f___-_v______0__v_________8"]
-        expected = [prefix + "A" for prefix in expected]
-        self.assertEqual(wire["f"], f"v1:{len(expected):03d}:" + "".join(expected))
+        expected = ("fB*mgtIh8LBSl7dioD+N5;RtL0Du4g{;SRJ0V735c$&Q4@DemucmRL@|NX1Y?*Su4MtG{c-tZDMR"
+                    "(Jq^|Ns1}&F=vtMMikKyx#B<G*);3fB*mc`~Uy{|Nl?_zyJUL|NsC000")
+        self.assertEqual(wire["f"], "v2:005:" + expected)
         self.assertEqual(read(io.StringIO(encode(receipt))), receipt)
         full = ids[0]
         raw = full.replace("-", "")
-        for bad in [None, True, 1, "", expected[0], raw, full.upper(), full + "\n", full + "-", "-" + full,
+        for bad in [None, True, 1, "", expected, raw, full.upper(), full + "\n", full + "-", "-" + full,
                     full.replace("-4", "-5"), full.replace("-8", "-c"), full.replace("1-2", "-12")]:
             with self.assertRaises(RuntimeError):
                 encode(self.envelope([[1, "tools/call", bad, "relai_read:default"]]))
-        first = expected[0]
         self.assertEqual(read(io.StringIO(encode(self.envelope([[1, *rows[0][1:]]]))))["read_frames"][0][0], 1)
         for bad_pid in (None, False, True, 0, -1, 1.0, "1", 2**31, 2**32 - 1):
             with self.assertRaises(RuntimeError):
@@ -1933,19 +1960,19 @@ class DebReadDispatch(unittest.TestCase):
         for bad_row in (wire["f"][0][:-1], [*wire["f"][0], 0], rows[0]):
             with self.assertRaises(RuntimeError):
                 SMOKE["supervisor_binding_codec"]({"read_frames": [bad_row]}, decoding=True)
-        wrong_bits = [base64.urlsafe_b64encode(pid.to_bytes(4, "big") + uuid.UUID(key).bytes + b"\x00").decode("ascii")
+        wrong_bits = [base64.b85encode(pid.to_bytes(4, "big") + uuid.UUID(key).bytes + b"\x00").decode()
                       for pid, key in ((1, full.replace("-4", "-5")), (1, full.replace("-8", "-c")),
                                        (0, full), (2**31, full), (2**32 - 1, full))]
-        # With no unused bits, the last two digits now also carry both
-        # route ordinals. The old 27-digit identity alone must never parse.
+        first = json.loads(encode(self.envelope(rows[:1])))["f"][7:]
+        self.assertEqual(first[-2:], "00")
+        alias = first[:-1] + "1"
+        self.assertEqual(base64.b85decode(alias), base64.b85decode(first))
         for bad in [None, True, 1, "", full, raw, first[:-1], first + "A", first + "\n", first + "==",
-                    first + "=", first[:-1] + "=", first[:-1] + "é", first[:-1] + " ",
-                    expected[-1].replace("-", "+"), expected[-1].replace("_", "/"),
-                    first[:-1] + "０", first[:-1] + "\n", first[:-1] + "+", first[:-1] + "/",
+                    first[:-1] + "é", first[:-1] + " ", first[:-1] + "０", first[:-1] + "\n",
+                    first[:-1] + "/", first[:-1] + '"', first[:-1] + "\\", "~~~~~" + first[5:], alias,
                     *wrong_bits]:
             invalid = copy.deepcopy(wire)
-            invalid["f"] = (wire["f"][:7] + bad + "".join(expected[1:])
-                                      if isinstance(bad, str) else [bad, *expected[1:]])
+            invalid["f"] = "v2:001:" + bad if isinstance(bad, str) else [bad]
             with self.assertRaises(RuntimeError):
                 SMOKE["supervisor_binding_codec"]({"read_frames": invalid["f"]}, decoding=True)
             with self.assertRaises(RuntimeError):
@@ -1960,10 +1987,12 @@ class DebReadDispatch(unittest.TestCase):
         self.assertEqual(read(io.StringIO(line)), receipt)
         self.assertEqual(read(io.StringIO(encode(self.envelope([])))), self.envelope([]))
         wire = json.loads(line)["f"]
-        self.assertEqual(wire[:7], "v1:128:")
-        for bad in (wire[:-1], wire[:-28], wire + wire[7:35], wire.replace("128:", "127:"),
-                    wire.replace("128:", "１２８:"), wire.replace("v1:", "v2:"), wire[7:],
-                    wire[:35] + wire[7:35] + wire[63:], [wire[7:35]], wire + "="):
+        self.assertEqual(wire[:7], "v2:128:")
+        raw = base64.b85decode(wire[7:])
+        duplicate = wire[:7] + base64.b85encode(raw[:21] + raw[:21] + raw[42:]).decode()
+        for bad in (wire[:-1], wire[:-26], wire + wire[7:33], wire.replace("128:", "127:"),
+                    wire.replace("128:", "１２８:"), wire.replace("v2:", "v1:"), wire[7:],
+                    duplicate, [wire[7:33]], wire + "="):
             with self.assertRaises(RuntimeError):
                 read(io.StringIO(json.dumps({**json.loads(line), "f": bad}, sort_keys=True, separators=(",", ":")) + "\n"))
         for bad in ([frames[0], frames[0]], [frames[0], [1, *frames[1][1:]]],
@@ -2089,9 +2118,15 @@ class DebReadDispatch(unittest.TestCase):
         limit = SMOKE["SUPERVISOR_RECEIPT_LIMIT"]
         self.assertEqual(limit, 4096)
         frames = [[i + 1, "tools/call", f"00000000-0000-4000-8000-{i:012d}", "relai_read:default"]
-                  for i in range(144)]
-        payload = self.envelope(frames)
+                  for i in range(154)]
+        payload = {**self.envelope(frames), "exited_at": 123456.0, "drain_ms": 0}
         exact = encode(payload)
+        with self.assertRaises(RuntimeError):
+            encode({**payload, "read_frames": [*frames, [155, "tools/call",
+                    "00000000-0000-4000-8000-000000000155", "relai_read:default"]]})
+        with mock.patch.object(base64, "b85decode", side_effect=AssertionError("decoded an excessive count")):
+            with self.assertRaises(RuntimeError):
+                SMOKE["supervisor_binding_codec"]({"read_frames": "v2:155:" + "0" * 4069}, decoding=True)
         self.assertEqual(len(exact), limit)
         self.assertEqual(read(io.StringIO(exact)), payload)
         with self.assertRaises(RuntimeError):

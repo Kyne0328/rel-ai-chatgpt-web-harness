@@ -1067,6 +1067,10 @@ fn observed_read(
             ("tools/call", "relai_changes:diff"),
         InstalledRequest::Call {
             tool: InstalledTool::Changes, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("restore") =>
+            ("tools/call", "relai_changes:restore"),
+        InstalledRequest::Call {
+            tool: InstalledTool::Changes, arguments, ..
         } if arguments.get("action").and_then(Value::as_str) == Some("tidy_plan") =>
             ("tools/call", "relai_changes:tidy_plan"),
         InstalledRequest::Call {
@@ -1374,7 +1378,7 @@ fn serve_frame(
     #[cfg(target_os = "linux")]
     let diff = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Changes, arguments, ..
-    } if arguments.get("action").and_then(Value::as_str) == Some("diff"))
+    } if matches!(arguments.get("action").and_then(Value::as_str), Some("diff" | "restore")))
         || matches!(&frame.request, InstalledRequest::Call {
             tool: InstalledTool::Publish, arguments, ..
         } if arguments.get("action").and_then(Value::as_str) == Some("draft_pr"));

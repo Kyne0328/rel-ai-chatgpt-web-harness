@@ -312,8 +312,11 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
         return proof.assertWithheld;
       }});
     assert.equal(reviewReplay.draftPr.dispatches.length,2);
+    assert.equal(reviewReplay.restore.dispatches.length,2);
     assert.equal(reviewReplay.draftPr.canonicalWithheld,true);
+    assert.equal(reviewReplay.restore.canonicalWithheld,true);
     Object.assign(reviewReplay.draftPr,{serviceSha256:canonicalSha,releaseArtifactSha256:archiveSha});
+    Object.assign(reviewReplay.restore,{serviceSha256:canonicalSha,releaseArtifactSha256:archiveSha});
     assert.equal(reviewReplay.canonicalWithheld,true);
     assert.equal(reviewReplay.checkpointDispatches.length,2);
     assert.equal(reviewReplay.checkpointWithheld,true);
@@ -534,14 +537,20 @@ try {
   receipt.stdioReviewReplay = await checkInstalledStdioReplay({install,root,helperSha,stage2Artifact:replayArtifact,statusSelected});
   assert.equal(fs.readFileSync(path.join(packageRoot,'src/repo/publicDraftPr.js'),'utf8'),
     "export { draftPr } from '../mcp/installedDraftPr.js';\n");
+  assert.equal(fs.readFileSync(path.join(packageRoot,'src/bridge/restore.js'),'utf8'),
+    "export { relaiRestorePaths } from '../mcp/installedRestore.js';\n");
   for (const file of ['gitOps.ts','gitOps.runtime.js']) {
     const target = path.join(packageRoot,'src/repo',file);
     if (fs.existsSync(target)) assert.doesNotMatch(fs.readFileSync(target,'utf8'),/buildPrBodyFromFiles|detectDefaultBaseBranch/);
   }
   assert.equal(receipt.stdioReviewReplay.draftPr.dispatches.length,2);
+  assert.equal(receipt.stdioReviewReplay.restore.dispatches.length,2);
   assert.equal(receipt.stdioReviewReplay.draftPr.foreignPrincipalDenied,true);
+  assert.equal(receipt.stdioReviewReplay.restore.foreignPrincipalDenied,true);
   assert.equal(receipt.stdioReviewReplay.draftPr.canonicalWithheld,true);
+  assert.equal(receipt.stdioReviewReplay.restore.canonicalWithheld,true);
   Object.assign(receipt.stdioReviewReplay.draftPr,{serviceSha256:canonicalSha,releaseArtifactSha256:archiveSha});
+  Object.assign(receipt.stdioReviewReplay.restore,{serviceSha256:canonicalSha,releaseArtifactSha256:archiveSha});
   assert.equal(receipt.stdioReviewReplay.checkpointDispatches.length,2);
   assert.equal(receipt.stdioReviewReplay.checkpointWithheld,true);
   assert.equal(receipt.stdioReviewReplay.diffDispatches.length,4);

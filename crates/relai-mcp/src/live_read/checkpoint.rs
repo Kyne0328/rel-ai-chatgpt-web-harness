@@ -15,6 +15,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod draft_pr;
+mod restore;
 mod store;
 mod tidy;
 #[cfg(test)]
@@ -55,7 +56,7 @@ fn select(args: &Map<String, Value>) -> Result<Selection, &'static str> {
         .get("work_id")
         .and_then(Value::as_str)
         .is_some_and(|v| !v.trim().is_empty());
-    if args.get("action").and_then(Value::as_str) == Some("draft_pr") {
+    if matches!(args.get("action").and_then(Value::as_str), Some("draft_pr" | "restore")) {
         if !args.get("workspace").is_some_and(Value::is_string)
             || args.keys().any(|key| !matches!(key.as_str(), "action" | "workspace" | "work_id"))
             || args.get("work_id").is_some() && !has_work
@@ -268,6 +269,9 @@ impl LiveReadProfile {
                             } else {
                                 owner.apply(channel, tidy::apply::validate(&args)?, &mut verify)
                             };
+                        }
+                        if args.get("action").and_then(Value::as_str) == Some("restore") {
+                            return restore::run(channel, effect.workspace(), root, effect.work_id(), &mut verify);
                         }
                         if args.get("action").and_then(Value::as_str) == Some("draft_pr") {
                             let body = draft_pr::run(

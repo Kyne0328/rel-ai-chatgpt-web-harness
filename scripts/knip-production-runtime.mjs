@@ -16,6 +16,7 @@ import { stopAllBrowserSessions } from '../src/browser/browserRuntime.ts';
 // Linux npm and Debian select this API by replacing src/bridge/httpProbe.js at staging.
 import { relaiHttpProbe } from '../src/mcp/installedHttpProbe.js';
 import { draftPr } from '../src/mcp/installedDraftPr.js';
+import { relaiRestorePaths } from '../src/mcp/installedRestore.js';
 // Both Linux packages replace the stock Computer and Browser status modules.
 import { browserStatus } from '../src/mcp/installedBrowserStatus.js';
 import { computerStatus } from '../src/mcp/installedComputerStatus.js';
@@ -38,6 +39,7 @@ void readPersistentBrowserSites;
 void stopAllBrowserSessions;
 void relaiHttpProbe;
 void draftPr;
+void relaiRestorePaths;
 void browserStatus;
 void computerStatus;
 void inspectReadiness;

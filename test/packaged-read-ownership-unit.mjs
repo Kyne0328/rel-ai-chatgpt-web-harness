@@ -18,7 +18,7 @@ const { hasInstalledGoalUpdate, invokeInstalledGoalUpdate, hasInstalledGoalResum
   invokeInstalledRustAction, invokeInstalledWorkHistory, invokeInstalledWorkResult, invokeInstalledWorkStatus, invokeInstalledWorkBegin, invokeInstalledWorkPlan, invokeInstalledWorkContext, invokeInstalledWorkStop, invokeInstalledWorkFinish, invokeInstalledWorkCancel } = await import('../src/mcp/installedRustActions.ts');
 const { create: createTar } = await import('tar');
 const { compilePackagedRuntimeTypeScript } = await import('../scripts/packaged-runtime-ts.mjs');
-const { stagePackagedInspectImpactOwnership, stagePackagedDraftPrOwnership, stagePackagedBrowserStatusOwnership, stagePackagedComputerStatusOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectReferencesOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectImplementationOwnership, stagePackagedInspectArchitectureOwnership, stagePackagedInspectAuditOwnership, stagePackagedSemanticSearchOwnership, stagePackagedInspectRelatedOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectTraceOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessStopOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
+const { stagePackagedInspectImpactOwnership, stagePackagedDraftPrOwnership, stagePackagedRestoreOwnership, stagePackagedBrowserStatusOwnership, stagePackagedComputerStatusOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectReferencesOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectImplementationOwnership, stagePackagedInspectArchitectureOwnership, stagePackagedInspectAuditOwnership, stagePackagedSemanticSearchOwnership, stagePackagedInspectRelatedOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectTraceOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessStopOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
   stagePackagedGoalUpdateOwnership, stagePackagedGoalResumeOwnership, stagePackagedGoalStopOwnership, stagePackagedGoalPauseOwnership, stagePackagedGoalStatusOwnership, stagePackagedHistoryOwnership, stagePackagedResultOwnership, stagePackagedWorkStatusOwnership, stagePackagedWorkBeginOwnership, stagePackagedWorkPlanOwnership, stagePackagedWorkContextOwnership, stagePackagedWorkStopOwnership, stagePackagedWorkFinishOwnership, stagePackagedWorkCancelOwnership, stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -547,6 +547,64 @@ async function checkInstalledDrains() {
       assert.equal(result.retryable,false);
       assert.equal(result.code==='WORK_CANCEL_OUTCOME_UNKNOWN',active);
     }
+  }
+
+  // Same staged Restore registration, with inert Git effects. An owner
+  // disappearing after the single permit must not be retried or reported
+  // as an unexecuted write, even if the process is still draining.
+  const restoreSource = staged('mcp/installedRestore.js');
+  const git = 'data:text/javascript,' + encodeURIComponent([
+    'import assert from "node:assert/strict";',
+    'export const audit = {index:0,writes:0,release:Promise.withResolvers()};',
+    'const specs = [":(literal)note.txt",":(exclude,literal)note.txt/"];',
+    'export async function runReadOnlyProcess(file,args) {',
+    '  assert.deepEqual([file,...args],["git","ls-files","--stage","-z","--",...specs]);',
+    '  audit.index++; return {executed:true,exitCode:0,stdout:"100644 abcd 0\\tnote.txt\\0"};',
+    '}',
+    'export async function runProcess(file,args) {',
+    '  assert.deepEqual([file,...args],["git","restore","--",...specs]);',
+    '  audit.writes++; await audit.release.promise; return {executed:true,exitCode:0};',
+    '}',
+    'export function summarizeCommand() {return {exitCode:0};}'
+  ].join('\n'));
+  const {audit:restored} = await import(git);
+  const restoreHooks = registerHooks({resolve(specifier,context,next) {
+    if (context.parentURL === restoreSource && specifier === '../process.js') return {url:git,shortCircuit:true};
+    return next(specifier,context);
+  }});
+  const {relaiRestorePaths} = await import(staged('bridge/restore.js')).finally(() => restoreHooks.deregister());
+  {
+    const owner = once(calls,'owner');
+    const settled = relaiRestorePaths(project,config,{paths:['note.txt','note.txt']},context).catch(error => error);
+    const [{child}] = await Promise.race([owner,settled.then(error => { throw error; })]);
+    const {version,requestId,request} = JSON.parse(child.stdin.read().toString());
+    assert.deepEqual(request,{method:'tools/call',tool:'relai_changes',
+      arguments:{action:'restore',workspace:project.alias}});
+    const send = body => child.stdout.write(JSON.stringify({version,requestId,...body})+'\n');
+    const tick = () => new Promise(resolve => setImmediate(resolve));
+    send({ready:{workspaceAlias:project.alias,workPhase:'independent',workId:null,clearRevision:null}});
+    await tick();
+    assert.deepEqual(JSON.parse(child.stdin.read().toString()),{version,requestId,runAdmitted:true});
+    send({running:true});
+    send({sequence:1,diffProbe:{step:'restoreOpen',alias:project.alias,root:project.path,workId:null}});
+    await tick();
+    assert.deepEqual(JSON.parse(child.stdin.read().toString()).diffFacts,['note.txt']);
+    send({sequence:2,diffProbe:{step:'restoreIndex',specs:[':(literal)note.txt',':(exclude,literal)note.txt/']}});
+    await tick();
+    assert.equal(JSON.parse(child.stdin.read().toString()).diffFacts.outcome.executed,true);
+    assert.deepEqual([restored.index,restored.writes],[1,0]);
+    send({sequence:3,diffProbe:{step:'summaries',apply:true}});
+    await tick();
+    assert.equal(restored.writes,1);
+    child.emit('close',1);
+    assert.equal(await Promise.race([settled,tick().then(() => 'draining')]),'draining');
+    restored.release.resolve();
+    const lost = await settled;
+    assert.equal(lost.code,'RESTORE_OUTCOME_UNKNOWN');
+    assert.equal(lost.retryable,false);
+    assert.equal(lost.handlerResult.mutationEffect,'unknown');
+    assert.deepEqual(lost.handlerResult.possibleChangedFiles,['note.txt']);
+    assert.deepEqual([restored.index,restored.writes],[1,1]);
   }
 
   // Same registered principal and inert pipe: an ack can be lost after the
@@ -2620,6 +2678,28 @@ try {
     "assert.deepEqual(Object.keys(reg),['draftPr']);"+
     "await assert.rejects(reg.draftPr({alias:'app'}, {}, {action:'draft_pr'}, {},{}), {code:'AUTHORIZATION_DENIED'});");
 
+  const restoreFile = 'src/bridge/restore.js';
+  const oldRestore = fs.readFileSync(path.join(stage,restoreFile));
+  assert.match(oldRestore.toString(),/normalizePaths/);
+  assert.throws(() => stagePackagedRestoreOwnership({stagingRoot:stage,
+    nativeAction:{...receipts.nativeAction,sha256:'0'.repeat(64)}}),/canonical/);
+  assert.deepEqual(fs.readFileSync(path.join(stage,restoreFile)),oldRestore);
+  const installedRestoreOwnership = stagePackagedRestoreOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
+  const withRestore = {...withDraft,installedRestoreOwnership};
+  const registeredRestore = fs.readFileSync(path.join(stage,restoreFile));
+  assert.equal(registeredRestore.toString(),"export { relaiRestorePaths } from '../mcp/installedRestore.js';\n");
+  archivedFiles.push(restoreFile);
+  verifyPackedReadSidecar(archive('restore'),withRestore);
+  fs.writeFileSync(path.join(stage,restoreFile),oldRestore);
+  assert.throws(() => verifyPackedReadSidecar(archive('restore-restored'),withRestore),/Restore|oversized/);
+  fs.writeFileSync(path.join(stage,restoreFile),registeredRestore);
+  probe("import assert from 'node:assert/strict';"+
+    "const reg = await import('./src/bridge/restore.js');"+
+    "const owner = await import('./src/mcp/installedRestore.js');"+
+    "assert.equal(reg.relaiRestorePaths,owner.relaiRestorePaths);"+
+    "assert.deepEqual(Object.keys(reg),['relaiRestorePaths']);"+
+    "await assert.rejects(reg.relaiRestorePaths({alias:'app'}, {}, {paths:['x']}, {}), {code:'AUTHORIZATION_DENIED'});");
+
   stagePackagedGoalPauseOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
   probe('await (' + checkInstalledDrains.toString() + ')();');
 
@@ -2668,8 +2748,13 @@ try {
       await assert.rejects(actions.invokeInstalledRustAction(config,
         {method:'tools/call',tool:'relai_changes',arguments:args},{}),{code:'NATIVE_ACTION_UNAVAILABLE'});
     }
-    for (const args of [{action:'restore',paths:['x']}, {paths:['x']}])
-      assert.equal(actions.isInstalledRustBinding('relai_changes', args), false);
+    for (const args of [{action:'restore',paths:['x']}, {paths:['x']}]) {
+      assert.equal(actions.isInstalledRustBinding('relai_changes',args),true);
+      assert.throws(() => actions.invokeInstalledDefaultAction(config,
+        {method:'tools/call',tool:'relai_changes',arguments:args},{}),{code:'NATIVE_ACTION_OWNER_UNAVAILABLE'});
+      await assert.rejects(actions.invokeInstalledRustAction(config,
+        {method:'tools/call',tool:'relai_changes',arguments:args},{}),{code:'NATIVE_ACTION_UNAVAILABLE'});
+    }
     const legacy = await import('./src/reviewCheckpoints.js');
     assert.throws(() => legacy.createReviewCheckpoint(), {code:'LEGACY_CHECKPOINT_OWNER_REMOVED',retryable:false});
     assert.throws(() => legacy.replayReviewCheckpoint({}, {}, checkpointId), {code:'LEGACY_REPLAY_OWNER_REMOVED'});

@@ -267,7 +267,7 @@ def withheld_deb_owner(node_pid, owner):
 
 
 def require_withheld_reply(reply, kind):
-    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "tidy-plan", "tidy-run", "process-list", "process-read", "process-write", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "browser-status", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "inspect-architecture", "inspect-audit", "search-semantic", "work-stop", "work-finish", "work-complete", "work-cancel", "work-begin"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "restore", "tidy-plan", "tidy-run", "process-list", "process-read", "process-write", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "browser-status", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "inspect-architecture", "inspect-audit", "search-semantic", "work-stop", "work-finish", "work-complete", "work-cancel", "work-begin"), "Unknown withheld proof shape.")
     if kind == "resource":
         require("result" not in reply and reply.get("error", {}).get("message") == NATIVE_UNAVAILABLE,
                 "Withheld artifact redemption did not fail at the canonical owner.")
@@ -381,6 +381,9 @@ def require_withheld_reply(reply, kind):
     if kind == "tidy-plan":
         require(not any(key in value for key in ("planId", "candidates", "skipped", "candidateCount", "expiresAt"))
                 and "tidy-owned.txt" not in json.dumps(reply), "Withheld Tidy Plan returned a result.")
+    if kind == "restore":
+        require(not any(key in value for key in ("exitCode", "stdout", "stderr", "possibleChangedFiles"))
+                and "ReplayFixture" not in json.dumps(reply), "Withheld Restore returned Git output.")
     if kind == "draft-pr":
         require(not any(key in value for key in ("body", "title", "changedFiles", "changedFileCount", "draftOnly",
                                                   "diff", "revisions", "fileList", "remoteChanged"))
@@ -590,6 +593,7 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_WORK_FINISH_DISPATCH=": ("relai_work:finish", 2),
     b"RELAI_DEB_WORK_COMPLETE_DISPATCH=": ("relai_work:complete", 2),
     b"RELAI_DEB_INSPECT_REFERENCES_DISPATCH=": ("relai_inspect:references", 2),
+    b"RELAI_DEB_RESTORE_DISPATCH=": ("relai_changes:restore", 2),
     b"RELAI_DEB_DRAFT_PR_DISPATCH=": ("relai_publish:draft_pr", 2),
     b"RELAI_DEB_WORK_CANCEL_DISPATCH=": ("relai_work:cancel", 2),
 }
@@ -626,6 +630,8 @@ ADDITIONAL_ACTION_PROBES = {
     133: "relai_changes:diff",
     330: "relai_publish:draft_pr",
     331: "relai_publish:draft_pr",
+    460: "relai_changes:restore",
+    461: "relai_changes:restore",
     160: "relai_changes:tidy_plan",
     161: "relai_changes:tidy_plan",
     470: "relai_changes:tidy_run",
@@ -762,6 +768,7 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
                 or (number in (60, 61) and binding == "relai_changes:replay")
                 or (number in (64, 66) and binding == "relai_changes:checkpoint")
                 or (number in (130, 131, 132, 133) and binding == "relai_changes:diff")
+                or (number in (460, 461) and binding == "relai_changes:restore")
                 or (number in (330, 331) and binding == "relai_publish:draft_pr")
                 or (number in (160, 161) and binding == "relai_changes:tidy_plan")
                 or (number in (470, 471) and binding == "relai_changes:tidy_run")
@@ -803,7 +810,7 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
     # The two real issuances precede rollback/owner-loss and immutable Replay.
     # Public Status supplies #100's producer, checks owner loss and its
     # restoration (#17/#140), then precedes the projectless first Read.
-    first = [12, 13, 26, 27, 100, 14, 15, 16, 64, 66, 130, 131, 132, 133, 160, 161, 470, 471, 330, 331, 112, 240, 170, 171, 17, 140, 23, 30, 31, 32]
+    first = [12, 13, 26, 27, 100, 14, 15, 16, 64, 66, 130, 131, 132, 133, 160, 161, 470, 471, 330, 331, 460, 461, 112, 240, 170, 171, 17, 140, 23, 30, 31, 32]
     # Only the actual #26 running response may move the existing scoped
     # Result ahead of the cursor. Never infer the schedule from the frames.
     if pending_exec:
@@ -874,10 +881,11 @@ SUPERVISOR_RECEIPT_LIMIT = 4096
 
 # Both ends run this private verifier. Encode the 4-byte big-endian PID,
 # 16-byte UUIDv4 and one method/binding byte (one high bit for the two
-# methods, seven bits for any of the 101 bindings) together. Exactly 21
-# bytes give 28 unpadded base64url characters without unused bits. Preserve
-# each separate row, original order and every dispatch identity.
+# methods, seven bits for any of the 101 bindings) together. Concatenated
+# 21-byte records fit 154 rows at most in one 4096-byte ASCII JSON line.
+# The actual envelope size, including its counters and LF, is checked too.
 # This is a pipe encoding, not a new source of dispatch authority.
+SUPERVISOR_MAX_ROWS = 154
 SUPERVISOR_BINDINGS = tuple(binding for binding, _ in TRACE_BINDINGS.values())
 SUPERVISOR_METHODS = ("tools/call", "resources/read")
 SUPERVISOR_UUID = re.compile(r"([0-9a-f]{8})([0-9a-f]{4})(4[0-9a-f]{3})([89ab][0-9a-f]{3})([0-9a-f]{12})")
@@ -888,22 +896,33 @@ def supervisor_binding_codec(receipt, *, decoding):
     frames = receipt.get("read_frames")
     if frames is None:
         return receipt
-    # A JSON array adds three bytes per token, enough to exceed PIPE_BUF
-    # at 128 dispatches. Keep every byte and its position; both endpoints
-    # run this same verifier. Reject any ambiguous or incomplete sequence.
+    # At 144 dispatches v1 needed 4144 bytes. Base85 encodes all rows in
+    # one block, with no quote, backslash, whitespace or per-row padding.
     if decoding:
-        require(isinstance(frames, str) and re.fullmatch(r"v1:[0-9]{3}:[A-Za-z0-9_-]*", frames) is not None
-                and len(frames) == 7 + 28 * int(frames[3:6]), "Malformed supervisor frame sequence.")
-        frames = [frames[i:i + 28] for i in range(7, len(frames), 28)]
-    require(isinstance(frames, list) and len(frames) <= 999 and len(set(SUPERVISOR_BINDINGS)) == len(SUPERVISOR_BINDINGS) <= 128
+        require(isinstance(frames, str) and len(frames) <= SUPERVISOR_RECEIPT_LIMIT
+                and frames.isascii() and re.fullmatch(r"v2:[0-9]{3}:", frames[:7]) is not None,
+                "Malformed supervisor frame sequence.")
+        count = int(frames[3:6])
+        size = count * 21
+        require(count <= SUPERVISOR_MAX_ROWS and len(frames) == 7 + (size * 5 + 3) // 4,
+                "Malformed supervisor frame sequence.")
+        payload = frames[7:].encode("ascii")
+        try:
+            raw = base64.b85decode(payload)
+        except ValueError as error:
+            raise RuntimeError("Invalid supervisor frame encoding.") from error
+        # A partial terminal group can admit more than one spelling.
+        require(len(raw) == size and base64.b85encode(raw) == payload,
+                "Noncanonical supervisor frame sequence.")
+        frames = [raw[i:i + 21] for i in range(0, size, 21)]
+    require(isinstance(frames, list) and len(frames) <= SUPERVISOR_MAX_ROWS
+            and len(set(SUPERVISOR_BINDINGS)) == len(SUPERVISOR_BINDINGS) <= 128
             and len(set(SUPERVISOR_METHODS)) == len(SUPERVISOR_METHODS) <= 2,
             "The installed action receipt was ambiguous.")
     mapped, pids, ids = [], set(), set()
     for row in frames:
         if decoding:
-            require(isinstance(row, str) and re.fullmatch(r"[A-Za-z0-9_-]{28}", row) is not None,
-                    "Malformed installed dispatch frame.")
-            wire = base64.urlsafe_b64decode(row)
+            wire = row
             pid = int.from_bytes(wire[:4], "big")
             compact = wire[4:20].hex()
             method, key = divmod(wire[20], 128)
@@ -933,8 +952,11 @@ def supervisor_binding_codec(receipt, *, decoding):
                     "Unknown installed dispatch binding.")
             route = SUPERVISOR_METHODS.index(method) << 7 | SUPERVISOR_BINDINGS.index(key)
             wire = pid.to_bytes(4, "big") + bytes.fromhex(compact) + bytes([route])
-            mapped.append(base64.urlsafe_b64encode(wire).decode("ascii"))
-    return {**receipt, "read_frames": mapped if decoding else f"v1:{len(mapped):03d}:" + "".join(mapped)}
+            mapped.append(wire)
+    if decoding:
+        return {**receipt, "read_frames": mapped}
+    encoded = base64.b85encode(b"".join(mapped)).decode("ascii")
+    return {**receipt, "read_frames": f"v2:{len(mapped):03d}:" + encoded}
 
 
 # At 142 dispatches the full private envelope was 4135 bytes. Abbreviate
@@ -1616,6 +1638,37 @@ def prove_deb_local_draft(call, tool, project, work, file, node_pid, owner):
         print("RELAI_INSTALLED_DEB_DRAFT_PR_OWNER_LOSS=same-app authenticated denied restored local-only", flush=True)
 
 
+def prove_deb_restore(call, tool, project, work, file, current, staged, git, node_pid, owner):
+    # This is the same disposable repository as Checkpoint. Its staged
+    # version is distinct from HEAD, which makes the source observable.
+    require(file == project / "replay-notes.txt" and file.is_file() and not file.is_symlink(),
+            "Restore is restricted to the synthetic tracked fixture.")
+
+    def verify(expected):
+        require(file.read_bytes() == expected and (project / "tidy-ambient.txt").read_bytes() == b"Ambient file.\n",
+                "Installed Restore changed an unselected file or did not preserve the selected bytes.")
+        git("show", ":" + file.name, expected=staged)
+
+    explicit = tool("relai_changes", {"action": "restore", "independent": True, "paths": [file.name, file.name]})
+    inferred = {"name": "relai_changes", "arguments": {"work_id": work, "paths": [file.name]}}
+    call(468, "tools/call", explicit, admitted=False)
+    verify(current)
+    if WITHHELD_OBSERVER_ORIGIN is not None:
+        with withheld_deb_owner(node_pid, owner):
+            call(469, "tools/call", explicit, refusal="restore")
+        verify(current)
+    for number, params in ((460, explicit), (461, inferred)):
+        data = call(number, "tools/call", params, canonical=True)["structuredContent"]
+        require(data.get("ok") is True and data.get("workspace") == PROJECT_ALIAS and data.get("exitCode") == 0
+                and data.get("mutationEffect") == "unknown" and data.get("possibleChangedFiles") == [file.name],
+                "Installed Restore did not report the exact bounded Git mutation.")
+        verify(staged)
+        file.write_bytes(current)
+    verify(current)
+    if WITHHELD_OBSERVER_ORIGIN is not None:
+        print("RELAI_INSTALLED_DEB_RESTORE_OWNER_LOSS=same-app authenticated denied restored index-preserved", flush=True)
+
+
 def issue_deb_review(call, tool, project, work, bucket, node_pid, owner):
     # A genuine public checkpoint of one disposable tracked file. The working
     # tree is then changed and our temporary Git metadata parked outside the
@@ -1626,13 +1679,16 @@ def issue_deb_review(call, tool, project, work, bucket, node_pid, owner):
     saved = 'ReplayFixture "café 雪"'
     current = b"Working tree changed after checkpoint issuance.\n"
     with tempfile.TemporaryDirectory(prefix="relai-review-", dir=project.parent) as temporary:
-        def git(*args):
+        def git(*args, expected=None):
             completed = subprocess.run(
                 ["/usr/bin/git", *args], cwd=project, timeout=10, stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+                stdout=subprocess.PIPE if expected is not None else subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, check=False,
                 env={"HOME": temporary, "PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1",
                      "GIT_CONFIG_GLOBAL": "/dev/null", "LC_ALL": "C"})
             require(completed.returncode == 0, "Could not prepare the isolated review fixture.")
+            if expected is not None:
+                require(completed.stdout == expected, "Restore changed the existing staged version.")
 
         git("init", "--initial-branch=main", "--template=")
         git("-c", "user.name=Replay Fixture", "-c", "user.email=fixture@example.invalid",
@@ -1725,6 +1781,8 @@ def issue_deb_review(call, tool, project, work, bucket, node_pid, owner):
         require(review_inventory(bucket) == now, "Tidy Plan changed the saved review shelf.")
         prove_deb_local_draft(call, tool, project, work, file, node_pid, owner)
         require(review_inventory(bucket) == now, "Local PR draft changed the saved review shelf.")
+        prove_deb_restore(call, tool, project, work, file, current, (saved + "\n").encode(), git, node_pid, owner)
+        require(review_inventory(bucket) == now, "Restore changed the saved review shelf.")
         repository.rename(Path(temporary) / "metadata")
     return issued, file, current
 

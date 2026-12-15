@@ -500,6 +500,13 @@ function stagePackagedDraftPrOwnership(options) {
   return stagePackagedRegistration(options,DRAFT_PR,SELECTED_DRAFT_PR,'Local PR draft');
 }
 
+const RESTORE = 'src/bridge/restore.js';
+const SELECTED_RESTORE = "export { relaiRestorePaths } from '../mcp/installedRestore.js';\n";
+
+function stagePackagedRestoreOwnership(options) {
+  return stagePackagedRegistration(options,RESTORE,SELECTED_RESTORE,'Restore');
+}
+
 const INSPECT_READINESS = 'src/repository/intelligence/publicReadiness.js';
 const SELECTED_READINESS = "export { inspectReadiness } from '../../mcp/installedInspectReadiness.js';\n";
 
@@ -1026,6 +1033,7 @@ function stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin, i
   });
   if (ownership?.selected) {
     receipts.installedDraftPrOwnership = stagePackagedDraftPrOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
+    receipts.installedRestoreOwnership = stagePackagedRestoreOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedComputerStatusOwnership = stagePackagedComputerStatusOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedBrowserStatusOwnership = stagePackagedBrowserStatusOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedInspectSymbolOwnership = stagePackagedInspectSymbolOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
@@ -1142,6 +1150,15 @@ function verifyPackedReadSidecar(artifact, expected) {
     const bytes = Buffer.from(SELECTED_DRAFT_PR);
     required.set('package/' + DRAFT_PR,{mode:0,sha256:sha256(bytes),
       size:bytes.length,cap:256,label:'selected Local PR draft'});
+  }
+  if (expected?.installedRestoreOwnership) {
+    const declaration = expected.installedRestoreOwnership;
+    requireFact(declaration.selected === true && declaration.owner === 'relai-mcp'
+      && declaration.modulePath === RESTORE && expected.installedReadOwnership?.selected
+      && expected.nativeAction, 'invalid Restore ownership receipt');
+    const bytes = Buffer.from(SELECTED_RESTORE);
+    required.set('package/' + RESTORE,{mode:0,sha256:sha256(bytes),
+      size:bytes.length,cap:256,label:'selected Restore'});
   }
   if (expected?.installedInspectDefinitionOwnership) {
     const declaration = expected.installedInspectDefinitionOwnership;
@@ -1629,6 +1646,7 @@ function verifyPackedReadSidecar(artifact, expected) {
 export { SELECTED_PROCESS_LIST_EFFECT, stagePackagedProcessListOwnership,
   SELECTED_PROCESS_READ_EFFECT, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessStopOwnership,
   stagePackagedDraftPrOwnership,
+  stagePackagedRestoreOwnership,
   stagePackagedComputerStatusOwnership,
   stagePackagedBrowserStatusOwnership,
   stagePackagedInspectReadinessOwnership,
