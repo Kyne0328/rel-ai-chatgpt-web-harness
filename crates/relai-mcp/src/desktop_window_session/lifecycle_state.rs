@@ -110,11 +110,32 @@ impl State {
     }
 }
 
-fn prior(value: Value) -> Value {
-    // Carry only fields consumed by start(). Don't synthesize a missing
-    // pending revision: its absence is how old refresh notices are migrated.
-    let Value::Object(mut fields) = value else {
-        return json!({});
+// Preserve the previous JS decisions for partial, legacy and malformed
+// records. Objects and arrays are filtered from this read before use.
+fn present(value: &Value) -> bool {
+    match value {
+        Value::String(text) => !text.is_empty(),
+        Value::Number(number) => number.as_f64().is_some_and(|n| n != 0.0),
+        Value::Bool(flag) => *flag,
+        _ => false,
+    }
+}
+
+fn matches_revision(value: &Value, key: &str) -> Option<bool> {
+    let Some(text) = value.as_str() else {
+        return present(value).then_some(false);
+    };
+    // The verified key is short, ASCII and has no whitespace. Collapsing
+    // embedded whitespace or clipping long text can never produce a match.
+    // ECMAScript whitespace includes BOM but not NEXT LINE.
+    let text = text.trim_matches(|c: char| c == '\u{feff}' || (c != '\u{85}' && c.is_whitespace()));
+    (!text.is_empty()).then_some(text == key)
+}
+
+fn startup_state(value: Value, key: &str) -> Value {
+    let mut fields = match value {
+        Value::Object(fields) => fields,
+        _ => Default::default(),
     };
     fields.retain(|name, value| {
         matches!(
@@ -135,6 +156,30 @@ fn prior(value: Value) -> Value {
         ) && !value.is_object()
             && !value.is_array()
     });
+    // A version-changing relaunch is not a crash, even if the old process
+    // left a running flag. Missing durable notice tracking means "migrate",
+    // whereas a present empty value means the user already acknowledged it.
+    let first_launch = !fields.get("version").is_some_and(present);
+    let updated = !first_launch && fields.get("version").and_then(Value::as_str) != Some(VERSION);
+    let running = fields.remove("running") == Some(Value::Bool(true));
+    let changed = fields
+        .remove("connectorRevision")
+        .as_ref()
+        .and_then(|old| matches_revision(old, key))
+        .map_or(updated, |same| !same);
+    let pending = fields.get("pendingConnectorRefreshRevision");
+    let notify = (!first_launch && (changed || pending.is_none()))
+        || pending.and_then(|old| matches_revision(old, key)) == Some(true);
+    fields.insert("firstLaunch".into(), json!(first_launch));
+    fields.insert("updated".into(), json!(updated));
+    fields.insert(
+        "recoveredAfterUncleanShutdown".into(),
+        json!(running && !updated),
+    );
+    fields.insert(
+        "pendingConnectorRefreshRevision".into(),
+        json!(if notify { key } else { "" }),
+    );
     Value::Object(fields)
 }
 
@@ -167,13 +212,16 @@ fn dispatch(profile: &Path, bytes: &[u8], manifest: &[u8]) -> io::Result<Value> 
             Ok(json!({"saved":true}))
         }
         Request::Read {} => {
-            let receipt =
-                |state: Value| json!({"state":state,"version":VERSION,"connectorRevision":key});
+            let receipt = |state: Value| {
+                json!({
+                    "state":startup_state(state, &key),"version":VERSION,"connectorRevision":key
+                })
+            };
             let Some(current) = current else {
                 return Ok(receipt(json!({})));
             };
             if let Ok(value) = serde_json::from_slice(&current) {
-                return Ok(receipt(prior(value)));
+                return Ok(receipt(value));
             }
             let Some(saved) = read_bytes(&backup)? else {
                 return Ok(receipt(json!({})));
@@ -186,7 +234,7 @@ fn dispatch(profile: &Path, bytes: &[u8], manifest: &[u8]) -> io::Result<Value> 
             } else {
                 publish(&path, &value, || {})?;
             }
-            Ok(receipt(prior(value)))
+            Ok(receipt(value))
         }
     }
 }
@@ -275,7 +323,9 @@ mod tests {
         let key = revision(&compiled_manifest().unwrap()).unwrap();
         assert_eq!(
             handle(path, READ).unwrap(),
-            json!({"state":{},"version":VERSION,"connectorRevision":key})
+            json!({"state":{"firstLaunch":true,"updated":false,
+                "recoveredAfterUncleanShutdown":false,"pendingConnectorRefreshRevision":""},
+                "version":VERSION,"connectorRevision":key})
         );
         assert!(!file.exists());
         fs::write(&file, b"{").unwrap();
@@ -283,7 +333,9 @@ mod tests {
         assert_eq!(fs::read(&file).unwrap(), b"{");
         assert_eq!(
             handle(path, READ).unwrap(),
-            json!({"state":{"version":"1.1.0","keepAwake":true},"version":VERSION,"connectorRevision":key})
+            json!({"state":{"version":"1.1.0","keepAwake":true,"firstLaunch":false,
+                "updated":true,"recoveredAfterUncleanShutdown":false,"pendingConnectorRefreshRevision":key},
+                "version":VERSION,"connectorRevision":key})
         );
         assert_eq!(fs::read(&backup).unwrap(), prior);
         let legacy = fs::read(&file).unwrap();
@@ -303,11 +355,65 @@ mod tests {
         handle(path, &serde_json::to_vec(&save).unwrap()).unwrap();
         assert_eq!(fs::read(&backup).unwrap(), running);
         let restored = &handle(path, READ).unwrap()["state"];
-        assert_eq!(restored["running"], false);
+        assert!(restored.get("running").is_none());
+        assert!(restored.get("connectorRevision").is_none());
+        assert_eq!(restored["recoveredAfterUncleanShutdown"], false);
         assert_eq!(restored["launchCount"], 2);
         assert_eq!(restored["pendingConnectorRefreshRevision"], key);
         assert!(restored.get("launchId").is_none());
         assert_eq!(fs::read_dir(path).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn read_decides_recovery_upgrade_and_refresh_without_consuming_the_notice() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("desktop-lifecycle.json");
+        let key = revision(&compiled_manifest().unwrap()).unwrap();
+        let older = format!("{VERSION}-previous");
+        let observe = |prior: Value| {
+            let bytes = serde_json::to_vec(&prior).unwrap();
+            fs::write(&file, &bytes).unwrap();
+            let result = handle(root.path(), READ).unwrap();
+            assert_eq!(fs::read(&file).unwrap(), bytes);
+            let state = &result["state"];
+            assert!(state.get("running").is_none() && state.get("connectorRevision").is_none());
+            json!([
+                state["firstLaunch"],
+                state["updated"],
+                state["recoveredAfterUncleanShutdown"],
+                state["pendingConnectorRefreshRevision"]
+            ])
+        };
+        let mut previous = request()["state"].clone();
+        assert_eq!(observe(previous.clone()), json!([false, false, true, key]));
+        previous["pendingConnectorRefreshRevision"] = json!("");
+        assert_eq!(observe(previous.clone()), json!([false, false, true, ""]));
+        previous["version"] = json!(older);
+        assert_eq!(observe(previous.clone()), json!([false, true, false, ""]));
+        previous
+            .as_object_mut()
+            .unwrap()
+            .remove("connectorRevision");
+        assert_eq!(observe(previous.clone()), json!([false, true, false, key]));
+        previous["version"] = json!(VERSION);
+        previous["running"] = json!(false);
+        previous["connectorRevision"] = json!("changed");
+        assert_eq!(observe(previous.clone()), json!([false, false, false, key]));
+        previous["connectorRevision"] = json!(format!("\u{feff} {key}\n"));
+        previous["pendingConnectorRefreshRevision"] = json!("obsolete");
+        assert_eq!(observe(previous.clone()), json!([false, false, false, ""]));
+        previous
+            .as_object_mut()
+            .unwrap()
+            .remove("pendingConnectorRefreshRevision");
+        assert_eq!(observe(previous), json!([false, false, false, key]));
+        // Computed decisions in an old file are not a trusted receipt.
+        assert_eq!(
+            observe(json!({"updated":true,"firstLaunch":false,
+            "recoveredAfterUncleanShutdown":true})),
+            json!([true, false, false, ""])
+        );
+        assert!(!root.path().join("desktop-lifecycle.json.bak").exists());
     }
 
     #[test]

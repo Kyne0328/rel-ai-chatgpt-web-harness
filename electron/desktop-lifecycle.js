@@ -39,6 +39,12 @@ async function windowsLifecycleState(profile, state) {
   if (typeof receipt.version !== 'string' || !receipt.version
     || typeof receipt.connectorRevision !== 'string' || !receipt.connectorRevision
     || cleanText(receipt.connectorRevision, 240) !== receipt.connectorRevision) throw unavailable();
+  const startup = receipt.state;
+  if (typeof startup.firstLaunch !== 'boolean' || typeof startup.updated !== 'boolean'
+    || typeof startup.recoveredAfterUncleanShutdown !== 'boolean'
+    || (startup.updated && (startup.firstLaunch || startup.recoveredAfterUncleanShutdown || !startup.version))
+    || (startup.pendingConnectorRefreshRevision !== '' && startup.pendingConnectorRefreshRevision !== receipt.connectorRevision)
+    || Object.hasOwn(startup, 'running') || Object.hasOwn(startup, 'connectorRevision')) throw unavailable();
   return receipt;
 }
 
@@ -85,33 +91,22 @@ function createDesktopLifecycleManager(options = {}) {
   async function start() {
     const previous = await readState();
     const currentVersion = cleanVersion(app.getVersion());
-    const previousConnectorRevision = cleanText(previous.connectorRevision, 240);
-    const previousPendingConnectorRevision = cleanText(previous.pendingConnectorRefreshRevision, 240);
-    const hasDurableConnectorRefreshState = Object.hasOwn(previous, 'pendingConnectorRefreshRevision');
-    const updated = Boolean(previous.version && previous.version !== currentVersion);
-    const connectorChanged = Boolean(previous.version && currentConnectorRevision && (
-      previousConnectorRevision
-        ? previousConnectorRevision !== currentConnectorRevision
-        : updated
-    ));
-    const migrateUntrackedConnectorRefresh = Boolean(previous.version && currentConnectorRevision && !hasDurableConnectorRefreshState);
-    const pendingConnectorRefreshRevision = connectorChanged || migrateUntrackedConnectorRefresh
-      ? currentConnectorRevision
-      : previousPendingConnectorRevision === currentConnectorRevision
-        ? currentConnectorRevision
-        : '';
+    // Windows receives the startup decision, not the old running flag or
+    // connector identity. It cannot reclassify a native recovery in JS.
+    const { firstLaunch, updated, recoveredAfterUncleanShutdown, pendingConnectorRefreshRevision } =
+      windows ? previous : legacyStartupDecision(previous, currentVersion, currentConnectorRevision);
     const connectorRefreshRequired = Boolean(pendingConnectorRefreshRevision);
     const launchAtLogin = readLaunchAtLogin();
     launchId = crypto.randomUUID();
     status = {
       ...baseStatus(app, startupSupport, currentConnectorRevision),
       currentVersion,
-      previousVersion: previous.version && previous.version !== currentVersion ? cleanVersion(previous.version) : '',
-      firstLaunch: !previous.version,
+      previousVersion: updated ? cleanVersion(previous.version) : '',
+      firstLaunch,
       updated,
       pendingConnectorRefreshRevision,
       connectorRefreshRequired,
-      recoveredAfterUncleanShutdown: previous.running === true && !updated,
+      recoveredAfterUncleanShutdown,
       launchCount: Math.max(0, Number(previous.launchCount || 0)) + 1,
       launchedAt: now(),
       lastCleanExitAt: cleanText(previous.lastCleanExitAt, 80),
@@ -365,6 +360,31 @@ function createDesktopLifecycleManager(options = {}) {
     setLaunchAtLogin,
     setKeepAwake: enabled => serialize(() => setKeepAwake(enabled)),
     setPreferences: patch => serialize(() => setPreferences(patch))
+  };
+}
+
+// Development and non-Windows packages still own their local JSON state.
+function legacyStartupDecision(previous, currentVersion, currentConnectorRevision) {
+  const previousConnectorRevision = cleanText(previous.connectorRevision, 240);
+  const previousPendingConnectorRevision = cleanText(previous.pendingConnectorRefreshRevision, 240);
+  const hasDurableConnectorRefreshState = Object.hasOwn(previous, 'pendingConnectorRefreshRevision');
+  const updated = Boolean(previous.version && previous.version !== currentVersion);
+  const connectorChanged = Boolean(previous.version && currentConnectorRevision && (
+    previousConnectorRevision
+      ? previousConnectorRevision !== currentConnectorRevision
+      : updated
+  ));
+  const migrateUntrackedConnectorRefresh = Boolean(previous.version && currentConnectorRevision && !hasDurableConnectorRefreshState);
+  const pendingConnectorRefreshRevision = connectorChanged || migrateUntrackedConnectorRefresh
+    ? currentConnectorRevision
+    : previousPendingConnectorRevision === currentConnectorRevision
+      ? currentConnectorRevision
+      : '';
+  return {
+    firstLaunch: !previous.version,
+    updated,
+    recoveredAfterUncleanShutdown: previous.running === true && !updated,
+    pendingConnectorRefreshRevision
   };
 }
 

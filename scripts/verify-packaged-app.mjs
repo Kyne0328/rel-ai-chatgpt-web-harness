@@ -642,7 +642,14 @@ async function verifyWindowsLifecycleState(profile) {
     });
     assert.equal(restored.status, 0);
     assert.equal(restored.stderr, '');
-    assert.equal(JSON.parse(restored.stdout).connectorRevision, revision);
+    const receipt = JSON.parse(restored.stdout);
+    assert.equal(receipt.connectorRevision, revision);
+    assert.equal(receipt.state.firstLaunch, false);
+    assert.equal(receipt.state.updated, false);
+    assert.equal(receipt.state.recoveredAfterUncleanShutdown, true);
+    assert.equal(receipt.state.pendingConnectorRefreshRevision, revision);
+    assert.equal(Object.hasOwn(receipt.state, 'running'), false);
+    assert.equal(Object.hasOwn(receipt.state, 'connectorRevision'), false);
     assert.deepEqual(fs.readFileSync(file), before);
     assert.deepEqual(fs.readFileSync(backup), beforeBackup);
     use(path.join(profile, 'withheld-lifecycle-owner'));
@@ -682,6 +689,32 @@ async function verifyWindowsLifecycleState(profile) {
     assert.equal(migrated.connectorRefreshRequired, true);
     assert.deepEqual(JSON.parse(fs.readFileSync(backup, 'utf8')), legacy);
     await third.markCleanShutdown();
+
+    // The notice must survive a normal close until it is acknowledged.
+    const pending = session();
+    const cleanRestart = await pending.start();
+    assert.equal(cleanRestart.connectorRefreshRequired, true);
+    assert.equal(cleanRestart.recoveredAfterUncleanShutdown, false);
+    assert.equal((await pending.acknowledgeConnectorRefresh()).ok, true);
+    await pending.markCleanShutdown();
+    const acknowledged = session();
+    assert.equal((await acknowledged.start()).connectorRefreshRequired, false);
+    await acknowledged.markCleanShutdown();
+
+    // Only the disposable *previous* state changes. A version transition
+    // from a pre-revision installation is an update, not a crash.
+    const prior = { ...read(), version:'0.20.7', running:true };
+    delete prior.connectorRevision;
+    fs.writeFileSync(file, JSON.stringify(prior));
+    const upgrade = session();
+    const updated = await upgrade.start();
+    assert.equal(updated.firstLaunch, false);
+    assert.equal(updated.updated, true);
+    assert.equal(updated.previousVersion, prior.version);
+    assert.equal(updated.recoveredAfterUncleanShutdown, false);
+    assert.equal(updated.pendingConnectorRefreshRevision, revision);
+    assert.equal(updated.launchCount, 6);
+    await upgrade.markCleanShutdown();
     const final = fs.readFileSync(file);
     for (const request of [{ op:'read', path:'../config.json' }, { op:'login' },
       { op:'save', state:{ ...read(), connectorRevision:'incorrect' } },
@@ -696,6 +729,7 @@ async function verifyWindowsLifecycleState(profile) {
     }
     assert.deepEqual(fs.readFileSync(file), final);
     assert.deepEqual(fs.readdirSync(dir).sort(), ['desktop-lifecycle.json', 'desktop-lifecycle.json.bak']);
+    console.log('RELAI_WINDOWS_STARTUP_RECOVERY=rust fresh unclean clean upgrade migration pending acknowledged owner-withheld no-fallback restored');
     console.log('RELAI_WINDOWS_CONNECTOR_REVISION=rust packaged-manifest exact-version notice migration missing changed no-fallback restored');
     console.log('RELAI_WINDOWS_LIFECYCLE_STATE=rust serialized launch shutdown resume rollback recovered no-login owner-withheld no-fallback restored');
   } finally {
