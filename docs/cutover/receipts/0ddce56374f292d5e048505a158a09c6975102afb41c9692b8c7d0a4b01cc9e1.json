@@ -1,0 +1,58 @@
+{
+  "binding": "relai_inspect:diagnostics",
+  "candidateCommit": "a60554d9046156529e5feb81fa999d43ef315cf2",
+  "canonicalClosureSha256": "9c6b9fc915eaf42ce851dd5ca921bd7ea54fd62f5cf3fa6460960922e2d93b0f",
+  "diagnosticsExecuted": false,
+  "evidenceVersion": 1,
+  "gate": "installed-deb-production-inspect-diagnostics",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "d5d6ee88b18b0c9e538ff34687f7a327d4978877ce37235e2869aca4513c0247",
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49235968082/job/151470755926",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      180
+    ],
+    "upgrade": [
+      180
+    ]
+  },
+  "linkedVerificationSha256": "2959427cf6edffd4cb092374073ed384cc5757be1243043a6bc8082d5a61ac00",
+  "linuxServiceSha256": "229a3188a6fa5c921cc81e7bd29d02cd091995f156218a9332415336c66551e0",
+  "orderedReadiness": [
+    "make:Doctor",
+    "make:lint"
+  ],
+  "originalResultProbe": 182,
+  "passed": true,
+  "preservedSharedOwner": "The host retains the authorized index transaction, command discovery, language-server inventory and Work operation storage. Rust selects the ordered public readiness commands and determines the non-executing result. Audit and private path diagnostics remain separate.",
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "86d7a22e2211d2c33011eb612e7d924527970cb59bf433ab25e50c4eadc86659",
+    "routedBinding": "relai_inspect:diagnostics",
+    "serviceSha256": "229a3188a6fa5c921cc81e7bd29d02cd091995f156218a9332415336c66551e0",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "replacedWithDirectExports": [
+    "src/repository/intelligence/publicReadiness.js"
+  ],
+  "resourceRoot": "/usr/libexec/rel-ai-mcp-launcher/resources",
+  "role": "Linux x64 rel-ai-mcp-launcher DEB, normal --release recipe; authenticated app-owned streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "inspectDiagnostics": 189,
+    "restoredInspect": 180,
+    "workBefore": 17,
+    "workUnchanged": 140
+  },
+  "selectedAdapter": "src/mcp/installedInspectReadiness.js",
+  "selectedBridgeSha256": "35fa4d2ff11c547c110a37f736a603640549cf498f22166ae541c04af42edc42",
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "taskProbe": 180,
+  "unauthenticatedDenied": 188,
+  "workStatusProbe": 181
+}
