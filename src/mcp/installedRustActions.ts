@@ -239,6 +239,11 @@ function isResult(request: InstalledRequest): boolean {
     && request.arguments.action === 'result' && searchOwners.includes(INSTALLED_WORK_RESULT_OWNER);
 }
 
+function isCommit(request: InstalledRequest): boolean {
+  return request.method === 'tools/call' && request.tool === 'relai_publish'
+    && request.arguments.action === 'commit';
+}
+
 function isDraftPr(request: InstalledRequest): boolean {
   return request.method === 'tools/call' && request.tool === 'relai_publish'
     && request.arguments.action === 'draft_pr';
@@ -336,7 +341,7 @@ function isTextSearch(request: InstalledRequest): boolean {
 }
 
 function isWorkLeasedAction(request: InstalledRequest): request is InstalledCall {
-  return request.method === 'tools/call' && (usesReadHandoff(request.tool) || isTextSearch(request) || isDraftPr(request));
+  return request.method === 'tools/call' && (usesReadHandoff(request.tool) || isTextSearch(request) || isDraftPr(request) || isCommit(request));
 }
 
 function searchHintQuery(input: unknown) {
@@ -484,7 +489,7 @@ function readyScope(request: InstalledRequest, value: unknown): ReadyScope {
 }
 
 type NativeReadDispatch = Readonly<{
-  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_search:semantic' | 'relai_process:list' | 'relai_process:read' | 'relai_process:write' | 'relai_process:start' | 'relai_process:stop' | 'relai_publish:draft_pr' | 'relai_changes:diff' | 'relai_changes:restore' | 'relai_changes:tidy_plan' | 'relai_changes:tidy_run' | 'relai_changes:checkpoint' | 'relai_changes:replay' | 'relai_work:history' | 'relai_work:goal_status' | 'relai_work:goal_pause' | 'relai_work:goal_stop' | 'relai_work:goal_resume' | 'relai_work:goal_update' | 'relai_compose:default' | 'relai_computer:status' | 'relai_browser:status' | 'relai_inspect:diagnostics' | 'relai_inspect:symbol' | 'relai_inspect:trace' | 'relai_inspect:related' | 'relai_inspect:architecture' | 'relai_inspect:audit' | 'relai_inspect:hover' | 'relai_inspect:references' | 'relai_inspect:definition' | 'relai_inspect:impact' | 'relai_inspect:implementation' | 'relai_validate:http' | 'relai_validate:checks' | 'relai_validate:diagnostics' | 'relai_work:result' | 'relai_work:status' | 'relai_work:begin' | 'relai_work:plan' | 'relai_work:finish' | 'relai_work:complete' | 'relai_work:stop' | 'relai_work:cancel' | 'relai_work:context';
+  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_search:semantic' | 'relai_process:list' | 'relai_process:read' | 'relai_process:write' | 'relai_process:start' | 'relai_process:stop' | 'relai_publish:commit' | 'relai_publish:draft_pr' | 'relai_changes:diff' | 'relai_changes:restore' | 'relai_changes:tidy_plan' | 'relai_changes:tidy_run' | 'relai_changes:checkpoint' | 'relai_changes:replay' | 'relai_work:history' | 'relai_work:goal_status' | 'relai_work:goal_pause' | 'relai_work:goal_stop' | 'relai_work:goal_resume' | 'relai_work:goal_update' | 'relai_compose:default' | 'relai_computer:status' | 'relai_browser:status' | 'relai_inspect:diagnostics' | 'relai_inspect:symbol' | 'relai_inspect:trace' | 'relai_inspect:related' | 'relai_inspect:architecture' | 'relai_inspect:audit' | 'relai_inspect:hover' | 'relai_inspect:references' | 'relai_inspect:definition' | 'relai_inspect:impact' | 'relai_inspect:implementation' | 'relai_validate:http' | 'relai_validate:checks' | 'relai_validate:diagnostics' | 'relai_work:result' | 'relai_work:status' | 'relai_work:begin' | 'relai_work:plan' | 'relai_work:finish' | 'relai_work:complete' | 'relai_work:stop' | 'relai_work:cancel' | 'relai_work:context';
 }>;
 
 function readDispatchReceipt(value: unknown, request: InstalledRequest, role: InstalledTransport): NativeReadDispatch {
@@ -531,6 +536,7 @@ function readDispatchReceipt(value: unknown, request: InstalledRequest, role: In
     : isWorkCancel(request) ? 'relai_work:cancel'
     : isWorkContext(request) ? 'relai_work:context'
     : isTextSearch(request) ? 'relai_search:text'
+    : isCommit(request) ? 'relai_publish:commit'
     : isDraftPr(request) ? 'relai_publish:draft_pr'
     : isRestore(request) ? 'relai_changes:restore'
     : isDiff(request) ? 'relai_changes:diff'
@@ -551,7 +557,7 @@ export function invokeInstalledDefaultAction(config: Record<string, unknown>, re
   // fixture as production. Both actual public ingress paths use this table.
   const selected = request.method === 'tools/call'
     ? isInstalledRustBinding(request.tool, request.arguments) : isInstalledRustBinding('relai_read');
-  if (!selected || isDraftPr(request) || isDiff(request) || isRestore(request) || isTidyPlan(request) || isTidyRun(request) || (request.method === 'tools/call' && request.tool === 'relai_process')) throw refusal('NATIVE_ACTION_OWNER_UNAVAILABLE');
+  if (!selected || isCommit(request) || isDraftPr(request) || isDiff(request) || isRestore(request) || isTidyPlan(request) || isTidyRun(request) || (request.method === 'tools/call' && request.tool === 'relai_process')) throw refusal('NATIVE_ACTION_OWNER_UNAVAILABLE');
   const traceDispatch = process.env.REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH === '1'
     && (request.method === 'resources/read' || isWorkLeasedAction(request));
   return invokeInstalledAction(config, request, context, traceDispatch);
@@ -581,6 +587,37 @@ export async function invokeInstalledWorkContext(
 }
 
 type ReviewTurn = {alias: string; workId: string | null};
+type CommitTurn = ReviewTurn & {
+  readonly commitOnly: true;
+  readonly finishedCommit: boolean;
+  observe: (input: unknown, signal: AbortSignal) => Promise<unknown>;
+  finish: (value: Record<string, unknown>) => Record<string, unknown>;
+};
+
+// Called only inside the ordinary workspace WRITE queue. No arguments for
+// Git, repository paths or user text are accepted on the private protocol.
+export async function invokeInstalledCommit(
+  config: Record<string, unknown>, project: {alias: string; path: string}, args: Record<string, unknown>,
+  context: Context & {taskId?: string; authorizedWorkspaces?: string[]; requestTaskContext?: {taskId?: string}},
+  create: (workId:string | null, authorize:() => void) => CommitTurn
+) {
+  const alias = project.alias;
+  const workId = String(context.taskId || '').trim() || null;
+  if (!searchOwners.includes(INSTALLED_READ_OWNER) || !alias || !context.authorizedWorkspaces?.includes(alias)
+    || (workId && (context.requestTaskContext?.taskId !== workId || args._taskId !== workId))
+    || (args.work_id && String(args.work_id).trim() !== workId)) throw refusal('AUTHORIZATION_DENIED');
+  const authorize = () => assertAuthorizedToolCall({principal:context.principal,operationName:OP.PUBLISH_COMMIT,workspace:alias});
+  authorize();
+  const turn = create(workId,authorize);
+  if (turn.alias !== alias || turn.workId !== workId || turn.commitOnly !== true) throw refusal();
+  if (workId) await withTaskHistoryPersistenceBarrier(config,workId,() => {},context);
+  return invokeInstalledAction(config, {
+    method:'tools/call',tool:'relai_publish',
+    arguments:{action:'commit',workspace:alias,...(workId && {work_id:workId})}
+  }, context, process.env.REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH === '1',
+  undefined,undefined,undefined,undefined,turn);
+}
+
 type DiffTurn = ReviewTurn & {
   readonly finished: boolean; scope: string;
   observe: (input: unknown, signal: AbortSignal) => Promise<unknown>;
@@ -1477,7 +1514,7 @@ async function invokeInstalledAction(
   config: Record<string, unknown>, request: InstalledRequest, context: Context, traceDispatch: boolean,
   workContext?: ObservationTurn, rosterSource?: ((childClosed: Promise<void>) => ManagedProcessObservation | Promise<ManagedProcessObservation>)
     & {deferStart?: (publish: () => void) => void},
-  diagnostics?: DiagnosticTurn, resultSource?: ResultSource, review?: CheckpointTurn | DiffTurn | ReviewReplyTurn | TidyTurn, checks?: ObservationTurn,
+  diagnostics?: DiagnosticTurn, resultSource?: ResultSource, review?: CheckpointTurn | DiffTurn | ReviewReplyTurn | TidyTurn | CommitTurn, checks?: ObservationTurn,
   httpProbe?: ObservationTurn, writer?: PlanTurn | StopTurn | FinishTurn | BeginTurn, readiness?: ObservationTurn, mutation?: GoalMutation, automationStatus?: ObservationTurn, compose?: ObservationTurn
 ): Promise<Record<string, unknown>> {
   const validation = request.method === 'tools/call' && request.tool === 'relai_validate';
@@ -1507,6 +1544,8 @@ async function invokeInstalledAction(
   const checkpoint = review && 'checkpointAtRisk' in review ? review : undefined;
   const diff = review && 'finished' in review ? review : undefined;
   const reviewReply = diff && 'finish' in diff ? diff as ReviewReplyTurn : undefined;
+  const commit = review && 'commitOnly' in review ? review : undefined;
+  if (Boolean(commit) !== isCommit(request)) throw refusal();
   const tidy = review && 'planAtRisk' in review ? review : undefined;
   if (Boolean(checkpoint) !== isCheckpoint(request) || Boolean(diff) !== (isDiff(request) || isDraftPr(request) || isRestore(request))
     || Boolean(reviewReply) !== (isDraftPr(request) || isRestore(request))
@@ -1568,7 +1607,7 @@ async function invokeInstalledAction(
       // invocation. There is no PATH lookup, shell, or fallback child.
       const child = spawn(`/proc/${process.pid}/fd/${binary.fd}`, ['--installed-mcp-action', role], {
         env: profileEnvironment(), shell: false, stdio: ['pipe', 'pipe', 'ignore'],
-        signal: context.signal, timeout:diagnostics || checks || httpProbe || readiness ? 0 : timeout, killSignal: 'SIGKILL'
+        signal: context.signal, timeout:diagnostics || checks || httpProbe || readiness || commit ? 0 : timeout, killSignal: 'SIGKILL'
       });
       let closed = false;
       const childClosed = new Promise<void>(done => {
@@ -1585,6 +1624,8 @@ async function invokeInstalledAction(
       let checkpointDrain: Promise<void> | undefined;
       let diffDrain: Promise<void> | undefined;
       let diffSequence = 0;
+      let commitDrain: Promise<void> | undefined;
+      let commitSequence = 0;
       let reviewAcknowledged = false;
       let tidyDrain: Promise<void> | undefined;
       let tidySequence = 0;
@@ -1641,7 +1682,7 @@ async function invokeInstalledAction(
         diagnosticWatch = setTimeout(() => fail(refusal('TIMEOUT')), ms);
         diagnosticWatch.unref();
       };
-      if (diagnostics || checks || httpProbe || readiness) {
+      if (diagnostics || checks || httpProbe || readiness || commit) {
         watchDiagnostics(timeout);
         child.once('close', () => clearTimeout(diagnosticWatch));
       }
@@ -1819,6 +1860,7 @@ async function invokeInstalledAction(
                 if (processStopDrain) await processStopDrain;
                 if (checkpointDrain) await checkpointDrain;
                 if (diffDrain) await diffDrain;
+                if (commitDrain) await commitDrain;
                 if (tidyDrain) await tidyDrain;
                 if (diagnostics) await diagnostics.drain();
                 if (checks) await checks.drain();
@@ -2093,6 +2135,29 @@ async function invokeInstalledAction(
           snapshotProgress = value.snapshotProgress;
           return;
         }
+        if (Object.hasOwn(value, 'commitProbe')) {
+          if (!commit || !running || witnessed.receipt || commit.finishedCommit || Object.keys(value).length !== 4
+            || sizeOfFrame > 8 * 1024 * 1024 || value.sequence !== commitSequence + 1 || commitSequence >= 10) throw refusal();
+          const sequence = ++commitSequence;
+          writingHints = true;
+          // As for Checks: retain the public deadline and the supervised
+          // command's own timeout instead of cutting a live Git hook at 60s.
+          clearTimeout(diagnosticWatch);
+          commitDrain = (async () => {
+            signal.throwIfAborted();
+            if (closed) throw refusal();
+            const commitFacts = await commit.observe(value.commitProbe,signal);
+            signal.throwIfAborted();
+            if (closed) throw refusal();
+            const bytes = JSON.stringify({version:INSTALLED_ACTION_VERSION,requestId,sequence,commitFacts}) + '\n';
+            if (Buffer.byteLength(bytes) > 8 * 1024 * 1024) throw refusal('PUBLISH_COMMIT_UNAVAILABLE');
+            writingHints = false;
+            watchDiagnostics(60_000);
+            if (commit.finishedCommit) child.stdin.end(bytes);
+            else child.stdin.write(bytes);
+          })().catch(error => fail(error instanceof Error ? error : refusal('PUBLISH_COMMIT_UNAVAILABLE')));
+          return;
+        }
         if (Object.hasOwn(value, 'tidyProbe')) {
           if (!tidy || !running || witnessed.receipt || tidy.finishedTidy || Object.keys(value).length !== 4
             || sizeOfFrame > WORK_INTENT_LIMIT || value.sequence !== tidySequence + 1 || tidySequence >= (tidy.runId ? 4 : 3)) throw refusal();
@@ -2223,7 +2288,11 @@ async function invokeInstalledAction(
         if (workContext && value.ok === true && object(value.value) && object(value.value.bootstrap)) {
           decodeSnapshotPrefixes(value.value.bootstrap);
         }
-        if (tidy?.runId && value.ok === true && object(value.value) && value.value.ok === true) {
+        if (commit && value.ok === true && object(value.value)) {
+          if (!commit.finishedCommit || (traceDispatch && Boolean(witnessed.receipt) !== (value.value.ok === true))) throw refusal();
+          value.value = commit.finish(value.value);
+          reviewAcknowledged = true;
+        } else if (tidy?.runId && value.ok === true && object(value.value) && value.value.ok === true) {
           const body = value.value, ack = tidy.journalReceipt, paths = tidy.grantedPaths;
           if (!tidy.finishedTidy || !tidy.planAtRisk || !ack || tidySequence !== 4
             || body.workspace !== tidy.alias || body.operation !== 'workspaceTidyApply'
@@ -2317,7 +2386,7 @@ async function invokeInstalledAction(
             }
           }
           if (!resolveEffect) { fail(refusal()); return; }
-          if (isRestore(request) && !reviewAcknowledged) { fail(refusal()); return; }
+          if ((isRestore(request) || isCommit(request)) && !reviewAcknowledged) { fail(refusal()); return; }
           if (tidy?.runId && final.value.ok !== true) {
             const body = final.value;
             if (tidy.planAtRisk || tidy.journalReceipt || tidySequence !== 2

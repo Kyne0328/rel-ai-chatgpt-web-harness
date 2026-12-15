@@ -679,6 +679,17 @@ def verify_released_draft_pr_payload(resources):
                 "The installed local PR draft owner must be the canonical action.")
 
 
+def commit_release_modules():
+    return {"src/repo/publicCommit.js": b"export { commit } from '../mcp/installedCommit.js';\n"}
+
+
+def verify_released_commit_payload(resources):
+    for relative, data in commit_release_modules().items():
+        target = resources / relative
+        require(target.is_file() and not target.is_symlink() and target.read_bytes() == data,
+                "The installed local commit owner must be the canonical action.")
+
+
 def restore_release_modules():
     return {"src/bridge/restore.js": b"export { relaiRestorePaths } from '../mcp/installedRestore.js';\n"}
 
@@ -937,7 +948,7 @@ def stage_service_resources(directory, resource_root, *, package_role,
                                      {DIAGNOSTICS_MODULE: DEB_DIAGNOSTICS, CHECKS_MODULE: DEB_CHECKS,
                                       **compose_release_modules(), **http_probe_release_modules(), **inspect_readiness_release_modules(),
                                       **browser_status_release_modules(),
-                                      **computer_status_release_modules(), **draft_pr_release_modules(),
+                                      **computer_status_release_modules(), **draft_pr_release_modules(), **commit_release_modules(),
                                       **restore_release_modules()})
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
                                      result_release_modules())
@@ -1216,6 +1227,7 @@ def _build_package(args, version, sources, *, epoch, contract):
             verify_released_checks_payload(extracted / contract["resource_root"])
             verify_released_http_probe_payload(extracted / contract["resource_root"])
             verify_released_draft_pr_payload(extracted / contract["resource_root"])
+            verify_released_commit_payload(extracted / contract["resource_root"])
             verify_released_restore_payload(extracted / contract["resource_root"])
             verify_released_browser_status_payload(extracted / contract["resource_root"])
             verify_released_computer_status_payload(extracted / contract["resource_root"])
@@ -1240,6 +1252,8 @@ def _build_package(args, version, sources, *, epoch, contract):
         print("RELAI_NATIVE_DEB_SEARCH_PAYLOAD=rust-text no-node-text-effect semantic-preserved "
               f"artifact_sha256={sha256(args.output)}")
         print("RELAI_NATIVE_DEB_READ_PAYLOAD=rust-default no-node-read-effects no-read-selection "
+              f"artifact_sha256={sha256(args.output)}")
+        print("RELAI_NATIVE_DEB_COMMIT_PAYLOAD=rust-default no-legacy-commit "
               f"artifact_sha256={sha256(args.output)}")
         print("RELAI_NATIVE_DEB_TIDY_RUN_PAYLOAD=rust-default no-legacy-apply "
               f"artifact_sha256={sha256(args.output)}")

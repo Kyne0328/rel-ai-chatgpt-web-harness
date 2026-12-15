@@ -128,15 +128,18 @@ function prepareTrackedReview(project) {
     const run = spawnSync('/usr/bin/git', args, {cwd:project,timeout:10000,maxBuffer:65536,
       env:{PATH:'/usr/bin:/bin',HOME:path.dirname(project),LC_ALL:'C',GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null'}});
     assert.equal(run.status,0,'could not prepare disposable replay repository');
+    return run.stdout;
   };
   git('init','--initial-branch=main','--template=');
+  git('config','--local','user.name','Replay Fixture');
+  git('config','--local','user.email','fixture@example.invalid');
   git('-c','user.name=Replay Fixture','-c','user.email=fixture@example.invalid','commit','--no-gpg-sign','--allow-empty','-m','Empty parent');
   fs.writeFileSync(target,'Review baseline.\n',{flag:'wx',mode:0o600});
   git('add','--',file);
   git('-c','user.name=Replay Fixture','-c','user.email=fixture@example.invalid','commit','--no-gpg-sign','-m','Baseline');
   const saved = 'ReplayFixture "café 雪"', current = 'New working tree after issuance.\n';
   fs.writeFileSync(target,saved+'\n');
-  return {file,target,saved,current,stage:() => git('add','--',file),assertStaged:() => {
+  return {file,target,saved,current,git,stage:() => git('add','--',file),assertStaged:() => {
     const index = spawnSync('/usr/bin/git',['show',':'+file],{cwd:project,timeout:10000,maxBuffer:65536,
       env:{PATH:'/usr/bin:/bin',HOME:path.dirname(project),LC_ALL:'C',GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null'}});
     assert.equal(index.status,0);
@@ -342,7 +345,7 @@ async function verifyDraftPr({project,workspace,work_id,file,request,peer,transp
   }
   const receipt = {dispatches,explicit:true,inferredFromWork:true,draftOnly:true,canonicalWithheld:false,
     ...(foreign ? {foreignPrincipalDenied:true} : {})};
-  return {receipt,assertWithheld:async () => {
+  return {receipt,assertWithheld:async headDigest => {
     const n = launches.length, start = stage2Frames.length;
     const denied = await request('relai_publish',{...explicit,title:'Unused private draft'});
     assert.equal(denied?.isError,true);
@@ -351,7 +354,7 @@ async function verifyDraftPr({project,workspace,work_id,file,request,peer,transp
       assert(!Object.hasOwn(denied.structuredContent,key));
     assert(!JSON.stringify(denied).includes('Review baseline.'));
     assert.deepEqual([launches.length,stage2Frames.length],[n,start]);
-    assert.deepEqual(inventory(),before);
+    assert.deepEqual(inventory(),[before[0],headDigest,before[2],before[3]]);
     receipt.canonicalWithheld = true;
   }};
 }
@@ -421,6 +424,102 @@ async function verifyRestore({project,workspace,work_id,fixture,request,peer,tra
     assert.equal(denied.structuredContent?.errorCode,'NATIVE_ACTION_UNAVAILABLE');
     assert.deepEqual([launches.length,stage2Frames.length],[n,start]);
     unchanged();
+    receipt.canonicalWithheld = true;
+  }};
+}
+
+// The only repository consumed here was freshly initialized without a
+// template or remotes in this fixture. Preserve the unrelated staged blob
+// and its different working copy across both the dry run and publication.
+async function verifyLocalCommit({project,workspace,work_id,fixture,request,peer,transport,foreign}) {
+  const {git,assertStaged,target,current} = fixture;
+  const {launches,stage2Frames,stage2Correlations} = peer;
+  const stdio = transport === 'stdio', dispatches = [];
+  const file = 'commit-owned.txt', text = 'Single local fixture change.\n';
+  const owned = path.join(project,file);
+  const ref = path.join(project,'.git','refs','heads','main');
+  const oldHead = git('rev-parse','HEAD').toString().trim();
+  const inventory = () => ['.git/HEAD','.git/refs/heads/main','.git/config','.git/index',file]
+    .map(name => sha256(fs.readFileSync(path.join(project,name))));
+  const unrelated = () => {
+    assertStaged();
+    assert.equal(fs.readFileSync(target,'utf8'),current);
+    assert.equal(git('remote').length,0);
+    assert.equal(fs.existsSync(path.join(project,'.git','index.lock')),false);
+  };
+  unrelated();
+  assert(!fs.existsSync(owned));
+  const edit = await request('relai_edit',{work_id,path:file,content:text,runChecks:false});
+  assert.equal(edit?.isError,false,edit?.structuredContent?.error);
+  assert.equal(fs.readFileSync(owned,'utf8'),text);
+  const before = inventory(), message = 'One bounded local change';
+  const actual = {work_id,paths:[file,file],message};
+  if (foreign) {
+    const n = foreign.launches.length;
+    const denied = await foreign.call('tools/call',{name:'relai_publish',arguments:actual});
+    assert.equal(denied.result?.isError,true);
+    assert.equal(denied.result?.structuredContent?.committed,undefined);
+    assert.equal(foreign.launches.length,n);
+    assert.deepEqual(foreign.stage2Frames,[]);
+    assert.deepEqual(inventory(),before);
+  }
+  for (const args of [{workspace,action:'commit',...actual,dryRun:true},actual]) {
+    const start = stage2Frames.length, n = launches.length;
+    const result = await request('relai_publish',args);
+    const value = result?.structuredContent;
+    assert.equal(result?.isError,false,value?.error);
+    dispatches.push(...await waitForInstalledStage2Dispatch(stage2Frames,start,{
+      transport,label:'public local Commit',routedBinding:'relai_publish:commit',correlations:stage2Correlations
+    }));
+    const seen = launches.slice(n);
+    assert.deepEqual(seen.filter(item => item !== 'git-observation'),[stdio ? true : 'canonical']);
+    assert(seen.some(item => item === 'git-observation'));
+    assert.deepEqual([value.ok,value.workspace,value.paths],[true,workspace,[file]]);
+    // Successful HTTP results prune matching arguments. Check the actual
+    // committed subject in Git below, independently of the public echo.
+    if (stdio) assert.equal(value.message,message);
+    else for (const key of ['message','dryRun','work_id']) assert(!Object.hasOwn(value,key));
+    assert.equal(value.work_id,stdio ? work_id : undefined);
+    assert.equal(value.mutationEffect,args.dryRun ? 'none' : 'applied');
+    unrelated();
+    if (args.dryRun) {
+      if (stdio) assert.equal(value.dryRun,true);
+      assert.equal(value.commit,undefined);
+      assert(!Object.hasOwn(value,'committed'));
+      assert(!Object.hasOwn(value,'head'));
+      assert.deepEqual(inventory(),before);
+    } else {
+      const head = git('rev-parse','HEAD').toString().trim();
+      assert.notEqual(head,oldHead);
+      assert.deepEqual([value.committed,value.indexReconciled,value.head],[true,true,head]);
+      assert.equal(git('rev-parse','HEAD^').toString(),oldHead+'\n');
+      assert.equal(git('diff-tree','--no-commit-id','--name-only','-r','-z','HEAD').toString(),file+'\0');
+      assert.equal(git('show','HEAD:'+file).toString(),text);
+      assert.equal(git('show',':'+file).toString(),text);
+      assert.equal(git('log','-1','--format=%s').toString(),message+'\n');
+      assert.equal(fs.readFileSync(ref,'utf8'),head+'\n');
+      assert.equal(fs.readFileSync(owned,'utf8'),text);
+      const after = inventory();
+      for (const i of [0,2,4]) assert.equal(after[i],before[i]);
+    }
+  }
+  // Use a still-dirty, independently selectable tracked path for owner loss.
+  // Do not mistake a no-op against the already committed bytes for denial.
+  fs.writeFileSync(owned,text+'Separate unpublished change.\n');
+  const pending = inventory();
+  const receipt = {dispatches,dryRunUnchanged:true,oneScopedCommit:true,unrelatedIndexPreserved:true,
+    canonicalWithheld:false,...(foreign ? {foreignPrincipalDenied:true} : {})};
+  return {receipt,headDigest:pending[1],assertWithheld:async () => {
+    const start = stage2Frames.length, n = launches.length;
+    const denied = await request('relai_publish',{workspace,action:'commit',independent:true,
+      paths:[file],message:'Not authorized without the installed owner'});
+    assert.equal(denied?.isError,true);
+    assert.equal(denied.structuredContent?.errorCode,'NATIVE_ACTION_UNAVAILABLE');
+    for (const key of ['committed','commit','head','statusAfter','indexReconciled'])
+      assert.equal(denied.structuredContent?.[key],undefined);
+    assert.deepEqual([launches.length,stage2Frames.length],[n,start]);
+    assert.deepEqual(inventory(),pending);
+    unrelated();
     receipt.canonicalWithheld = true;
   }};
 }
@@ -638,7 +737,9 @@ export async function verifyPublicReviewReplay({workspace,project,state,work_id,
   const draft = await verifyDraftPr({project,workspace,work_id,file,request,peer,transport,foreign});
   const restore = await verifyRestore({project,workspace,work_id,fixture,request,peer,transport,foreign});
   assert.deepEqual(inventory(),immutable);
-  const receipt = {dispatches,checkpointDispatches,diffDispatches,restore:restore.receipt,draftPr:draft.receipt,tidyPlan:tidy.receipt,tidyRun:tidy.runReceipt,diffWithheld:false,checkpointWithheld:false,taskScopeBounded:true,publicCheckpoint:true,explicit:true,inferredFromWork:true,unknownWorkspaceDenied:true,
+  const local = await verifyLocalCommit({project,workspace,work_id,fixture,request,peer,transport,foreign});
+  assert.deepEqual(inventory(),immutable);
+  const receipt = {dispatches,checkpointDispatches,diffDispatches,commit:local.receipt,restore:restore.receipt,draftPr:draft.receipt,tidyPlan:tidy.receipt,tidyRun:tidy.runReceipt,diffWithheld:false,checkpointWithheld:false,taskScopeBounded:true,publicCheckpoint:true,explicit:true,inferredFromWork:true,unknownWorkspaceDenied:true,
     sameSavedBytes:true,tamperDenied:true,canonicalWithheld:false,...(stdio ? {foreignPrincipalDenied:true} : {})};
   const assertWithheld = async () => {
     const start = launches.length;
@@ -653,7 +754,8 @@ export async function verifyPublicReviewReplay({workspace,project,state,work_id,
     }
     assert.deepEqual(inventory(),immutable);
     receipt.diffWithheld = true;
-    await draft.assertWithheld();
+    await draft.assertWithheld(local.headDigest);
+    await local.assertWithheld();
     await restore.assertWithheld();
     await tidy.assertWithheld();
     assert.equal(launches.length,start);

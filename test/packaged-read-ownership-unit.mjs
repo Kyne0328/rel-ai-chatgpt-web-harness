@@ -18,7 +18,7 @@ const { hasInstalledGoalUpdate, invokeInstalledGoalUpdate, hasInstalledGoalResum
   invokeInstalledRustAction, invokeInstalledWorkHistory, invokeInstalledWorkResult, invokeInstalledWorkStatus, invokeInstalledWorkBegin, invokeInstalledWorkPlan, invokeInstalledWorkContext, invokeInstalledWorkStop, invokeInstalledWorkFinish, invokeInstalledWorkCancel } = await import('../src/mcp/installedRustActions.ts');
 const { create: createTar } = await import('tar');
 const { compilePackagedRuntimeTypeScript } = await import('../scripts/packaged-runtime-ts.mjs');
-const { stagePackagedInspectImpactOwnership, stagePackagedDraftPrOwnership, stagePackagedRestoreOwnership, stagePackagedBrowserStatusOwnership, stagePackagedComputerStatusOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectReferencesOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectImplementationOwnership, stagePackagedInspectArchitectureOwnership, stagePackagedComposeOwnership, stagePackagedInspectAuditOwnership, stagePackagedSemanticSearchOwnership, stagePackagedInspectRelatedOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectTraceOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessStartOwnership, stagePackagedProcessStopOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
+const { stagePackagedInspectImpactOwnership, stagePackagedDraftPrOwnership, stagePackagedCommitOwnership, stagePackagedRestoreOwnership, stagePackagedBrowserStatusOwnership, stagePackagedComputerStatusOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectReferencesOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectImplementationOwnership, stagePackagedInspectArchitectureOwnership, stagePackagedComposeOwnership, stagePackagedInspectAuditOwnership, stagePackagedSemanticSearchOwnership, stagePackagedInspectRelatedOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectTraceOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessStartOwnership, stagePackagedProcessStopOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
   stagePackagedGoalUpdateOwnership, stagePackagedGoalResumeOwnership, stagePackagedGoalStopOwnership, stagePackagedGoalPauseOwnership, stagePackagedGoalStatusOwnership, stagePackagedHistoryOwnership, stagePackagedResultOwnership, stagePackagedWorkStatusOwnership, stagePackagedWorkBeginOwnership, stagePackagedWorkPlanOwnership, stagePackagedWorkContextOwnership, stagePackagedWorkStopOwnership, stagePackagedWorkFinishOwnership, stagePackagedWorkCancelOwnership, stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -2696,6 +2696,40 @@ try {
     "assert.deepEqual(Object.keys(reg),['runSemanticSearch']);"+
     "await assert.rejects(reg.runSemanticSearch({alias:'app'}, {}, {query:'needle'}, {}), "+
     "{code:'NATIVE_INSPECT_READINESS_UNAVAILABLE',retryable:false});");
+  const commitFile = 'src/repo/publicCommit.js';
+  const oldCommit = fs.readFileSync(path.join(stage,commitFile));
+  assert.match(oldCommit.toString(),/beginGitIndexTransaction/);
+  assert.throws(() => stagePackagedCommitOwnership({stagingRoot:stage,
+    nativeAction:{...receipts.nativeAction,sha256:'0'.repeat(64)}}),/canonical/);
+  assert.deepEqual(fs.readFileSync(path.join(stage,commitFile)),oldCommit);
+  const rawCommit = fs.readFileSync(path.join(root,commitFile));
+  assert.equal(sha(rawCommit),'01dbb98a6052b27354aba5f01da8eddd2e1f70f1d470e550997e1856c99ef263');
+  assert.equal(sha(oldCommit),'1c493d94d732d83b959af9a86ffd8da177589f144a871f3e951190a7f16bba49');
+  const changedCommit = Buffer.from(oldCommit.toString().replace('if (!statusBefore.ok)', 'if (statusBefore.ok)'));
+  assert.notDeepEqual(changedCommit,oldCommit);
+  for (const invalid of [rawCommit,changedCommit]) {
+    fs.writeFileSync(path.join(stage,commitFile),invalid);
+    assert.throws(() => stagePackagedCommitOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction}),
+      /unexpected staged Local commit owner/);
+    assert.deepEqual(fs.readFileSync(path.join(stage,commitFile)),invalid);
+  }
+  fs.writeFileSync(path.join(stage,commitFile),oldCommit);
+  const installedCommitOwnership = stagePackagedCommitOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
+  const withCommit = {...withSemantic,installedCommitOwnership};
+  const registeredCommit = fs.readFileSync(path.join(stage,commitFile));
+  assert.equal(registeredCommit.toString(),"export { commit } from '../mcp/installedCommit.js';\n");
+  archivedFiles.push(commitFile);
+  verifyPackedReadSidecar(archive('commit'),withCommit);
+  fs.writeFileSync(path.join(stage,commitFile),oldCommit);
+  assert.throws(() => verifyPackedReadSidecar(archive('commit-restored'),withCommit),/Local commit|oversized/);
+  fs.writeFileSync(path.join(stage,commitFile),registeredCommit);
+  probe("import assert from 'node:assert/strict';"+
+    "const reg = await import('./src/repo/publicCommit.js');"+
+    "const owner = await import('./src/mcp/installedCommit.js');"+
+    "assert.equal(reg.commit,owner.commit);"+
+    "assert.deepEqual(Object.keys(reg),['commit']);"+
+    "await assert.rejects(reg.commit({alias:'app'}, {}, {action:'commit'}, {},{}), {code:'AUTHORIZATION_DENIED'});");
+
   const draftFile = 'src/repo/publicDraftPr.js';
   const oldDraft = fs.readFileSync(path.join(stage,draftFile));
   assert.match(oldDraft.toString(),/buildPrBodyFromFiles/);
@@ -2703,7 +2737,7 @@ try {
     nativeAction:{...receipts.nativeAction,sha256:'0'.repeat(64)}}),/canonical/);
   assert.deepEqual(fs.readFileSync(path.join(stage,draftFile)),oldDraft);
   const installedDraftPrOwnership = stagePackagedDraftPrOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
-  const withDraft = {...withSemantic,installedDraftPrOwnership};
+  const withDraft = {...withCommit,installedDraftPrOwnership};
   const registeredDraft = fs.readFileSync(path.join(stage,draftFile));
   assert.equal(registeredDraft.toString(),"export { draftPr } from '../mcp/installedDraftPr.js';\n");
   archivedFiles.push(draftFile);

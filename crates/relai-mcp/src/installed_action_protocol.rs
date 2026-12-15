@@ -143,6 +143,10 @@ pub struct InstalledPreparedScope {
 pub trait EffectChannel {
     fn started(&mut self) -> Result<(), &'static str>;
     #[cfg(target_os = "linux")]
+    fn commit_probe(&mut self, _probe: Value) -> ActionResult {
+        Err("PUBLISH_COMMIT_UNAVAILABLE")
+    }
+    #[cfg(target_os = "linux")]
     fn tidy_probe(&mut self, _probe: Value) -> ActionResult {
         Err("TIDY_PLAN_UNAVAILABLE")
     }
@@ -340,6 +344,8 @@ struct HostChannel<'a, R, W> {
     tidy_plan: bool,
     #[cfg(target_os = "linux")]
     tidy_run: bool,
+    #[cfg(target_os = "linux")]
+    commit: bool,
     output: &'a mut W,
     request_id: &'a str,
     search: bool,
@@ -393,6 +399,51 @@ impl<R: BufRead, W: Write> EffectChannel for HostChannel<'_, R, W> {
         }
         self.started = true;
         Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn commit_probe(&mut self, probe: Value) -> ActionResult {
+        use std::io::Read;
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Facts {
+            version: u8,
+            request_id: String,
+            sequence: usize,
+            commit_facts: Value,
+        }
+        let fail = "PUBLISH_COMMIT_UNAVAILABLE";
+        const LIMIT: usize = 8 * 1024 * 1024;
+        let step = probe.get("step").and_then(Value::as_str).ok_or(fail)?;
+        if !self.started || !self.commit || self.sequence >= 10
+            || (self.sequence == 0) != (step == "open")
+        {
+            return Err(fail);
+        }
+        let last = step == "close";
+        // A failed turn must never be re-issued, especially after publication.
+        self.commit = false;
+        self.sequence += 1;
+        let out = json!({"version":VERSION,"requestId":self.request_id,
+            "sequence":self.sequence,"commitProbe":probe});
+        if !crate::frames::write_stdio_reply(self.output,&out,true).map_err(|_|fail)? {
+            return Err(fail);
+        }
+        let mut bytes = Vec::new();
+        Read::take(&mut *self.input, LIMIT as u64 + 1)
+            .read_until(b'\n', &mut bytes).map_err(|_| fail)?;
+        if bytes.len() > LIMIT || bytes.pop() != Some(b'\n') || bytes.contains(&b'\r') {
+            return Err(fail);
+        }
+        let facts: Facts = serde_json::from_slice(&bytes).map_err(|_| fail)?;
+        if facts.version != VERSION || facts.request_id != self.request_id || facts.sequence != self.sequence {
+            return Err(fail);
+        }
+        if last && !self.input.fill_buf().map_err(|_| fail)?.is_empty() {
+            return Err(fail);
+        }
+        self.commit = !last;
+        Ok(facts.commit_facts)
     }
 
     #[cfg(target_os = "linux")]
@@ -1082,6 +1133,10 @@ fn observed_read(
         } if arguments.get("action").and_then(Value::as_str) == Some("draft_pr") =>
             ("tools/call", "relai_publish:draft_pr"),
         InstalledRequest::Call {
+            tool: InstalledTool::Publish, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("commit") =>
+            ("tools/call", "relai_publish:commit"),
+        InstalledRequest::Call {
             tool: InstalledTool::Changes, arguments, ..
         } if arguments.get("action").and_then(Value::as_str) == Some("diff") =>
             ("tools/call", "relai_changes:diff"),
@@ -1411,6 +1466,10 @@ fn serve_frame(
         tool: InstalledTool::Changes, arguments, ..
     } if arguments.get("action").and_then(Value::as_str) == Some("checkpoint"));
     #[cfg(target_os = "linux")]
+    let commit = matches!(&frame.request, InstalledRequest::Call {
+        tool: InstalledTool::Publish, arguments, ..
+    } if arguments.get("action").and_then(Value::as_str) == Some("commit"));
+    #[cfg(target_os = "linux")]
     let tidy_run = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Changes, arguments, ..
     } if arguments.get("action").and_then(Value::as_str) == Some("tidy_run"));
@@ -1635,6 +1694,8 @@ fn serve_frame(
         tidy_plan,
         #[cfg(target_os = "linux")]
         tidy_run,
+        #[cfg(target_os = "linux")]
+        commit,
         output,
         request_id: &frame.request_id,
         search,

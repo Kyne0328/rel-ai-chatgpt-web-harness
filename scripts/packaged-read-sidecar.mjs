@@ -500,6 +500,24 @@ function stagePackagedDraftPrOwnership(options) {
   return stagePackagedRegistration(options,DRAFT_PR,SELECTED_DRAFT_PR,'Local PR draft');
 }
 
+const COMMIT = 'src/repo/publicCommit.js';
+const SELECTED_COMMIT = "export { commit } from '../mcp/installedCommit.js';\n";
+
+// The npm runtime compiler rewrites this one TypeScript import in the
+// legacy coordinator. Derive the exact expected bytes only from this
+// checkout, never by normalizing the staged file being verified.
+function compiledCommitCoordinator(source) {
+  requireFact(sha256(source) === '01dbb98a6052b27354aba5f01da8eddd2e1f70f1d470e550997e1856c99ef263',
+    'unexpected Local commit source');
+  return Buffer.from(source.toString('utf8').replace(
+    "import { beginGitIndexTransaction } from './gitIndexTransaction.ts';",
+    'import { beginGitIndexTransaction } from "./gitIndexTransaction.runtime.js";'));
+}
+
+function stagePackagedCommitOwnership(options) {
+  return stagePackagedRegistration(options,COMMIT,SELECTED_COMMIT,'Local commit');
+}
+
 const RESTORE = 'src/bridge/restore.js';
 const SELECTED_RESTORE = "export { relaiRestorePaths } from '../mcp/installedRestore.js';\n";
 
@@ -599,8 +617,10 @@ function stagePackagedRegistration({stagingRoot,nativeAction},modulePath,registr
   verifyPackagedOwner(root,nativeAction,label);
   const target = path.join(root,modulePath);
   const before = fs.lstatSync(target);
+  const source = fs.readFileSync(new URL('../' + modulePath,import.meta.url));
+  const expected = modulePath === COMMIT ? compiledCommitCoordinator(source) : source;
   requireFact(before.isFile() && before.nlink === 1 && !(before.mode & 0o111) && fs.realpathSync(target) === target
-    && fs.readFileSync(target).equals(fs.readFileSync(new URL('../' + modulePath,import.meta.url))),
+    && fs.readFileSync(target).equals(expected),
   'unexpected staged ' + label + ' owner');
   fs.writeFileSync(target,registration);
   return {selected:true,modulePath,owner:'relai-mcp'};
@@ -1052,6 +1072,7 @@ function stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin, i
   });
   if (ownership?.selected) {
     receipts.installedDraftPrOwnership = stagePackagedDraftPrOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
+    receipts.installedCommitOwnership = stagePackagedCommitOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedRestoreOwnership = stagePackagedRestoreOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedComputerStatusOwnership = stagePackagedComputerStatusOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedBrowserStatusOwnership = stagePackagedBrowserStatusOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
@@ -1170,6 +1191,15 @@ function verifyPackedReadSidecar(artifact, expected) {
     const bytes = Buffer.from(SELECTED_DRAFT_PR);
     required.set('package/' + DRAFT_PR,{mode:0,sha256:sha256(bytes),
       size:bytes.length,cap:256,label:'selected Local PR draft'});
+  }
+  if (expected?.installedCommitOwnership) {
+    const declaration = expected.installedCommitOwnership;
+    requireFact(declaration.selected === true && declaration.owner === 'relai-mcp'
+      && declaration.modulePath === COMMIT && expected.installedReadOwnership?.selected
+      && expected.nativeAction, 'invalid Local commit ownership receipt');
+    const bytes = Buffer.from(SELECTED_COMMIT);
+    required.set('package/' + COMMIT,{mode:0,sha256:sha256(bytes),
+      size:bytes.length,cap:256,label:'selected Local commit'});
   }
   if (expected?.installedRestoreOwnership) {
     const declaration = expected.installedRestoreOwnership;
@@ -1690,6 +1720,7 @@ function verifyPackedReadSidecar(artifact, expected) {
 export { SELECTED_PROCESS_LIST_EFFECT, stagePackagedProcessListOwnership,
   SELECTED_PROCESS_READ_EFFECT, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessStartOwnership, stagePackagedProcessStopOwnership,
   stagePackagedDraftPrOwnership,
+  stagePackagedCommitOwnership,
   stagePackagedRestoreOwnership,
   stagePackagedComputerStatusOwnership,
   stagePackagedBrowserStatusOwnership,

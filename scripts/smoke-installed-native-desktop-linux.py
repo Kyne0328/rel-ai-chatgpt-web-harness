@@ -267,7 +267,7 @@ def withheld_deb_owner(node_pid, owner):
 
 
 def require_withheld_reply(reply, kind):
-    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "restore", "tidy-plan", "tidy-run", "process-list", "process-read", "process-write", "process-start", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "browser-status", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "inspect-architecture", "inspect-audit", "search-semantic", "work-stop", "work-finish", "work-complete", "work-cancel", "work-begin"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "restore", "commit", "tidy-plan", "tidy-run", "process-list", "process-read", "process-write", "process-start", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "browser-status", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "inspect-architecture", "inspect-audit", "search-semantic", "work-stop", "work-finish", "work-complete", "work-cancel", "work-begin"), "Unknown withheld proof shape.")
     if kind == "resource":
         require("result" not in reply and reply.get("error", {}).get("message") == NATIVE_UNAVAILABLE,
                 "Withheld artifact redemption did not fail at the canonical owner.")
@@ -388,6 +388,9 @@ def require_withheld_reply(reply, kind):
     if kind == "restore":
         require(not any(key in value for key in ("exitCode", "stdout", "stderr", "possibleChangedFiles"))
                 and "ReplayFixture" not in json.dumps(reply), "Withheld Restore returned Git output.")
+    if kind == "commit":
+        require(not any(key in value for key in ("commit", "committed", "head", "indexReconciled", "statusAfter"))
+                and value.get("errorCode") == "NATIVE_ACTION_UNAVAILABLE", "Withheld Commit reported a mutation.")
     if kind == "draft-pr":
         require(not any(key in value for key in ("body", "title", "changedFiles", "changedFileCount", "draftOnly",
                                                   "diff", "revisions", "fileList", "remoteChanged"))
@@ -594,6 +597,7 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_WORK_FINISH_DISPATCH=": ("relai_work:finish", 2),
     b"RELAI_DEB_WORK_COMPLETE_DISPATCH=": ("relai_work:complete", 2),
     b"RELAI_DEB_INSPECT_REFERENCES_DISPATCH=": ("relai_inspect:references", 2),
+    b"RELAI_DEB_COMMIT_DISPATCH=": ("relai_publish:commit", 2),
     b"RELAI_DEB_RESTORE_DISPATCH=": ("relai_changes:restore", 2),
     b"RELAI_DEB_DRAFT_PR_DISPATCH=": ("relai_publish:draft_pr", 2),
     b"RELAI_DEB_WORK_CANCEL_DISPATCH=": ("relai_work:cancel", 2),
@@ -637,6 +641,8 @@ ADDITIONAL_ACTION_PROBES = {
     331: "relai_publish:draft_pr",
     460: "relai_changes:restore",
     461: "relai_changes:restore",
+    480: "relai_publish:commit",
+    481: "relai_publish:commit",
     160: "relai_changes:tidy_plan",
     161: "relai_changes:tidy_plan",
     470: "relai_changes:tidy_run",
@@ -774,6 +780,7 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
                 or (number in (60, 61) and binding == "relai_changes:replay")
                 or (number in (64, 66) and binding == "relai_changes:checkpoint")
                 or (number in (130, 131, 132, 133) and binding == "relai_changes:diff")
+                or (number in (480, 481) and binding == "relai_publish:commit")
                 or (number in (460, 461) and binding == "relai_changes:restore")
                 or (number in (330, 331) and binding == "relai_publish:draft_pr")
                 or (number in (160, 161) and binding == "relai_changes:tidy_plan")
@@ -817,7 +824,7 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
     # The two real issuances precede rollback/owner-loss and immutable Replay.
     # Public Status supplies #100's producer, checks owner loss and its
     # restoration (#17/#140), then precedes the projectless first Read.
-    first = [12, 13, 26, 27, 100, 14, 15, 16, 64, 66, 130, 131, 132, 133, 160, 161, 470, 471, 330, 331, 460, 461, 112, 240, 170, 171, 17, 140, 23, 30, 31, 32]
+    first = [12, 13, 26, 27, 100, 14, 15, 16, 64, 66, 130, 131, 132, 133, 160, 161, 470, 471, 330, 331, 460, 461, 480, 481, 112, 240, 170, 171, 17, 140, 23, 30, 31, 32]
     # Only the actual #26 running response may move the existing scoped
     # Result ahead of the cursor. Never infer the schedule from the frames.
     if pending_exec:
@@ -1693,6 +1700,74 @@ def prove_deb_restore(call, tool, project, work, file, current, staged, git, nod
         print("RELAI_INSTALLED_DEB_RESTORE_OWNER_LOSS=same-app authenticated denied restored index-preserved", flush=True)
 
 
+def prove_deb_commit(call, tool, project, work, file, current, staged, git, node_pid, owner):
+    # Only the new local repository from issue_deb_review, with no remotes,
+    # user identity, hooks, signing key, or network dependency from the host.
+    target = project / "commit-owned.txt"
+    require(not os.path.lexists(target) and file == project / "replay-notes.txt",
+            "Commit requires fresh isolated fixture paths.")
+    git("remote", expected=b"")
+    old_head = git("rev-parse", "HEAD")
+    content = b"Single local fixture change.\n"
+    call(485, "tools/call", tool("relai_edit", {
+        "work_id": work, "path": target.name, "content": content.decode(), "runChecks": False,
+    }))
+
+    def inventory():
+        return [digest(project / name) for name in
+                (".git/HEAD", ".git/refs/heads/main", ".git/config", ".git/index", target.name)]
+
+    def unrelated():
+        require(target.is_file() and not target.is_symlink() and target.read_bytes() == content
+                and file.read_bytes() == current and not os.path.lexists(project / ".git/index.lock"),
+                "Local Commit changed unrelated data or left a visible index lock.")
+        git("show", ":" + file.name, expected=staged)
+        git("remote", expected=b"")
+
+    unrelated()
+    before = inventory()
+    message = "One bounded local change"
+    args = {"work_id": work, "paths": [target.name, target.name], "message": message}
+    actual = {"name": "relai_publish", "arguments": args}
+    call(488, "tools/call", actual, admitted=False)
+    require(inventory() == before, "Unauthenticated Commit changed HEAD, the index or fixture.")
+    if WITHHELD_OBSERVER_ORIGIN is not None:
+        with withheld_deb_owner(node_pid, owner):
+            call(489, "tools/call", actual, refusal="commit")
+        require(inventory() == before, "Withheld Commit changed HEAD, the index or fixture.")
+        unrelated()
+    dry = tool("relai_publish", {**args, "action": "commit", "dryRun": True})
+    for number, params in ((480, dry), (481, actual)):
+        result = call(number, "tools/call", params, canonical=True)["structuredContent"]
+        require(result.get("ok") is True and result.get("workspace") == PROJECT_ALIAS
+                and result.get("paths") == [target.name]
+                and not {"message", "dryRun", "work_id"}.intersection(result),
+                "Installed Commit did not select the exact local Work path.")
+        unrelated()
+        if number == 480:
+            # HTTP prunes matching request echoes. Prove the dry-run by
+            # effect and bytes; the live subject is read directly from Git.
+            require(result.get("mutationEffect") == "none"
+                    and not {"commit", "committed", "head"}.intersection(result)
+                    and inventory() == before,
+                    "Commit dry-run did not preserve HEAD, the index and fixture.")
+        else:
+            head = git("rev-parse", "HEAD")
+            require(head != old_head and result.get("committed") is True
+                    and result.get("head") == head.decode().strip()
+                    and result.get("mutationEffect") == "applied" and result.get("indexReconciled") is True
+                    and all(inventory()[i] == before[i] for i in (0, 2, 4)),
+                    "Commit did not return the single published local HEAD or preserve its scope.")
+            git("rev-parse", "HEAD^", expected=old_head)
+            git("diff-tree", "--no-commit-id", "--name-only", "-r", "-z", "HEAD",
+                expected=target.name.encode() + b"\0")
+            git("show", "HEAD:" + target.name, expected=content)
+            git("show", ":" + target.name, expected=content)
+            git("log", "-1", "--format=%s", expected=message.encode() + b"\n")
+    if WITHHELD_OBSERVER_ORIGIN is not None:
+        print("RELAI_INSTALLED_DEB_COMMIT_OWNER_LOSS=same-app authenticated denied restored scoped-index", flush=True)
+
+
 def issue_deb_review(call, tool, project, work, bucket, node_pid, owner):
     # A genuine public checkpoint of one disposable tracked file. The working
     # tree is then changed and our temporary Git metadata parked outside the
@@ -1706,15 +1781,18 @@ def issue_deb_review(call, tool, project, work, bucket, node_pid, owner):
         def git(*args, expected=None):
             completed = subprocess.run(
                 ["/usr/bin/git", *args], cwd=project, timeout=10, stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE if expected is not None else subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL, check=False,
                 env={"HOME": temporary, "PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1",
                      "GIT_CONFIG_GLOBAL": "/dev/null", "LC_ALL": "C"})
             require(completed.returncode == 0, "Could not prepare the isolated review fixture.")
             if expected is not None:
-                require(completed.stdout == expected, "Restore changed the existing staged version.")
+                require(completed.stdout == expected, "Review repository differs from its exact expected Git state.")
+            return completed.stdout
 
         git("init", "--initial-branch=main", "--template=")
+        git("config", "--local", "user.name", "Replay Fixture")
+        git("config", "--local", "user.email", "fixture@example.invalid")
         git("-c", "user.name=Replay Fixture", "-c", "user.email=fixture@example.invalid",
             "commit", "--no-gpg-sign", "--allow-empty", "-m", "Empty parent")
         with file.open("xb") as stream:
@@ -1807,6 +1885,8 @@ def issue_deb_review(call, tool, project, work, bucket, node_pid, owner):
         require(review_inventory(bucket) == now, "Local PR draft changed the saved review shelf.")
         prove_deb_restore(call, tool, project, work, file, current, (saved + "\n").encode(), git, node_pid, owner)
         require(review_inventory(bucket) == now, "Restore changed the saved review shelf.")
+        prove_deb_commit(call, tool, project, work, file, current, (saved + "\n").encode(), git, node_pid, owner)
+        require(review_inventory(bucket) == now, "Commit changed the saved review shelf.")
         repository.rename(Path(temporary) / "metadata")
     return issued, file, current
 
