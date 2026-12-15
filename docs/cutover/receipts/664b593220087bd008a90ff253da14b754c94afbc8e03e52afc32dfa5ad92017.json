@@ -1,0 +1,54 @@
+{
+  "binding": "relai_process:stop",
+  "candidateCommit": "5337f465658e6a686723755ffb6a2e1ad8acfa46",
+  "canonicalClosureSha256": "65e3914cd4dc5abd54c93fd2cc12f06f293ac720908dce3648e38289a3c3c2d6",
+  "evidenceVersion": 1,
+  "gate": "installed-deb-production-process-stop",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "d5d6ee88b18b0c9e538ff34687f7a327d4978877ce37235e2869aca4513c0247",
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49467171655/job/152278354697",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      360,
+      361
+    ],
+    "upgrade": [
+      360,
+      361
+    ]
+  },
+  "linkedVerificationSha256": "a3c78fea41ea0b40b376562cf2f79a6b3211fb2140934181ae150e36b473a057",
+  "linuxServiceSha256": "30dad1a27a234396f55eb294fe7071f8d4494d27add0b7106574b2f63ee7149a",
+  "managedProcessStart": 73,
+  "passed": true,
+  "preservedSharedOwner": "The live manager retains process handles, verifies OS ownership and reaps the guest. Rust selects the stop or terminal duplicate and validates the acknowledgement without replay.",
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "beb5290f88e86d005eb3812ebcb53c7a451b2a44f8475658234c24491fc6d638",
+    "routedBinding": "relai_process:stop",
+    "serviceSha256": "30dad1a27a234396f55eb294fe7071f8d4494d27add0b7106574b2f63ee7149a",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "resourceRoot": "/usr/libexec/rel-ai-mcp-launcher/resources",
+  "retainedTailProbe": 75,
+  "retiredFiles": [
+    "src/bridge/legacyProcessStop.js"
+  ],
+  "role": "Linux x64 rel-ai-mcp-launcher DEB, normal --release recipe; authenticated app-owned streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "processStop": 369,
+    "unchanged": true
+  },
+  "selectedOwnerDeclaration": "src/mcp/installedProcessStopOwnership.js",
+  "selectedOwnerDeclarationSha256": "746d9c8d39deafe1cb646941d6cc1c18b3e1ed76da6093c5181b560a2871b2c5",
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "stopAndReap": 360,
+  "terminalDuplicateProbe": 361,
+  "unauthenticatedDenied": 368
+}

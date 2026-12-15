@@ -28,6 +28,14 @@
       "installed-deb-fresh-retained-exec-26",
       "installed-deb-upgrade-retained-exec-26"
     ],
+    "relai_inspect:architecture": [
+      "installed-deb-fresh-inspect-architecture-420",
+      "installed-deb-upgrade-inspect-architecture-420"
+    ],
+    "relai_inspect:audit": [
+      "installed-deb-fresh-inspect-audit-410",
+      "installed-deb-upgrade-inspect-audit-410"
+    ],
     "relai_inspect:definition": [
       "installed-deb-fresh-inspect-definition-290",
       "installed-deb-upgrade-inspect-definition-290"
@@ -60,6 +68,10 @@
       "installed-deb-fresh-inspect-symbol-220",
       "installed-deb-upgrade-inspect-symbol-220"
     ],
+    "relai_inspect:trace": [
+      "installed-deb-fresh-inspect-trace-370",
+      "installed-deb-upgrade-inspect-trace-370"
+    ],
     "relai_process:list": [
       "installed-deb-fresh-configured-process-list-70",
       "installed-deb-upgrade-configured-process-list-70"
@@ -84,6 +96,10 @@
       "installed-deb-fresh-work-read-13",
       "installed-deb-upgrade-work-read-13"
     ],
+    "relai_search:semantic": [
+      "installed-deb-fresh-search-semantic-430",
+      "installed-deb-upgrade-search-semantic-430"
+    ],
     "relai_search:text": [
       "installed-deb-fresh-inferred-text-search-50",
       "installed-deb-upgrade-inferred-text-search-50"
@@ -104,13 +120,25 @@
       "installed-deb-fresh-validate-http-work-151",
       "installed-deb-upgrade-validate-http-work-151"
     ],
+    "relai_work:begin": [
+      "installed-deb-fresh-work-begin-440",
+      "installed-deb-upgrade-work-begin-440"
+    ],
     "relai_work:cancel": [
       "installed-deb-fresh-work-cancel-320",
       "installed-deb-upgrade-work-cancel-320"
     ],
+    "relai_work:complete": [
+      "installed-deb-fresh-work-complete-354",
+      "installed-deb-upgrade-work-complete-354"
+    ],
     "relai_work:context": [
       "installed-deb-fresh-work-context-210",
       "installed-deb-upgrade-work-context-210"
+    ],
+    "relai_work:finish": [
+      "installed-deb-fresh-work-finish-351",
+      "installed-deb-upgrade-work-finish-351"
     ],
     "relai_work:goal_pause": [
       "installed-deb-fresh-goal-pause-190",
@@ -155,22 +183,15 @@
   },
   "boundedPriorOnlyWitnesses": [
     "relai_changes:restore",
-    "relai_edit:default",
-    "relai_inspect:architecture",
-    "relai_inspect:audit",
-    "relai_inspect:trace",
-    "relai_search:semantic",
-    "relai_work:begin",
-    "relai_work:complete",
-    "relai_work:finish"
+    "relai_edit:default"
   ],
-  "candidateCommit": "a60554d9046156529e5feb81fa999d43ef315cf2",
+  "candidateCommit": "5337f465658e6a686723755ffb6a2e1ad8acfa46",
   "evidenceVersion": 1,
-  "linuxServiceSha256": "229a3188a6fa5c921cc81e7bd29d02cd091995f156218a9332415336c66551e0",
+  "linuxServiceSha256": "30dad1a27a234396f55eb294fe7071f8d4494d27add0b7106574b2f63ee7149a",
   "sourceArtifactsSha256": {
-    "boundedLedger": "a9b8b991684a6e7f110e7af1f01a195684cfcd86509e9c1c892910be68cf5215",
-    "linkedVerification": "2959427cf6edffd4cb092374073ed384cc5757be1243043a6bc8082d5a61ac00"
+    "boundedLedger": "356232ad6b59e1a07374d265987cf3fba68d5152e2e356a9ee84acc7c7b30c6e",
+    "linkedVerification": "a3c78fea41ea0b40b376562cf2f79a6b3211fb2140934181ae150e36b473a057"
   },
   "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
-  "verifiedGateCount": 76
+  "verifiedGateCount": 90
 }

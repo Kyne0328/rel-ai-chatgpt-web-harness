@@ -1,0 +1,53 @@
+{
+  "binding": "relai_work:history",
+  "candidateCommit": "5337f465658e6a686723755ffb6a2e1ad8acfa46",
+  "canonicalClosureSha256": "65e3914cd4dc5abd54c93fd2cc12f06f293ac720908dce3648e38289a3c3c2d6",
+  "evidenceVersion": 1,
+  "gate": "installed-deb-production-work-history",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "d5d6ee88b18b0c9e538ff34687f7a327d4978877ce37235e2869aca4513c0247",
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49467171655/job/152278354697",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      80,
+      81,
+      82
+    ],
+    "upgrade": [
+      80,
+      81,
+      82
+    ]
+  },
+  "linkedVerificationSha256": "a3c78fea41ea0b40b376562cf2f79a6b3211fb2140934181ae150e36b473a057",
+  "linuxServiceSha256": "30dad1a27a234396f55eb294fe7071f8d4494d27add0b7106574b2f63ee7149a",
+  "passed": true,
+  "preservedSharedOwner": "Node retains authentication, the observation queue and Work writes; canonical Rust owns public History.",
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "beb5290f88e86d005eb3812ebcb53c7a451b2a44f8475658234c24491fc6d638",
+    "routedBinding": "relai_work:history",
+    "serviceSha256": "30dad1a27a234396f55eb294fe7071f8d4494d27add0b7106574b2f63ee7149a",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "resourceRoot": "/usr/libexec/rel-ai-mcp-launcher/resources",
+  "retiredFiles": [
+    "src/tools/history.ts",
+    "src/tools/legacyHistoryProjection.js",
+    "src/tools/history.runtime.js"
+  ],
+  "role": "Linux x64 rel-ai-mcp-launcher DEB, normal --release recipe; authenticated app-owned streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "workHistory": 89,
+    "workUnchanged": 83
+  },
+  "selectedAdapter": "src/mcp/installedWorkHistoryOwnership.js",
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "unauthenticatedDenied": 88
+}

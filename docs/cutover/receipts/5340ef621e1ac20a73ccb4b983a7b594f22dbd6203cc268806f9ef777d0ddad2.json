@@ -1,0 +1,71 @@
+{
+  "binding": "relai_work:begin",
+  "candidateCommit": "5337f465658e6a686723755ffb6a2e1ad8acfa46",
+  "canonicalClosureSha256": "65e3914cd4dc5abd54c93fd2cc12f06f293ac720908dce3648e38289a3c3c2d6",
+  "evidenceVersion": 1,
+  "gate": "installed-deb-production-work-begin",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "d5d6ee88b18b0c9e538ff34687f7a327d4978877ce37235e2869aca4513c0247",
+  "initialPlanRevision": 1,
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49467171655/job/152278354697",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      12,
+      30,
+      112,
+      114,
+      192,
+      194,
+      302,
+      322,
+      350,
+      352,
+      440
+    ],
+    "upgrade": [
+      12,
+      30,
+      112,
+      114,
+      192,
+      194,
+      302,
+      322,
+      350,
+      352,
+      440
+    ]
+  },
+  "linkedVerificationSha256": "a3c78fea41ea0b40b376562cf2f79a6b3211fb2140934181ae150e36b473a057",
+  "linuxServiceSha256": "30dad1a27a234396f55eb294fe7071f8d4494d27add0b7106574b2f63ee7149a",
+  "passed": true,
+  "preservedSharedOwner": "Rust selects one creation or recovery policy. The host retains the authenticated lookup, reservation, tracker and single sealed writer.",
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "beb5290f88e86d005eb3812ebcb53c7a451b2a44f8475658234c24491fc6d638",
+    "routedBinding": "relai_work:begin",
+    "serviceSha256": "30dad1a27a234396f55eb294fe7071f8d4494d27add0b7106574b2f63ee7149a",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "projectlessProbe": 440,
+  "resourceRoot": "/usr/libexec/rel-ai-mcp-launcher/resources",
+  "retiredFiles": [
+    "src/tools/legacyWorkBegin.js"
+  ],
+  "role": "Linux x64 rel-ai-mcp-launcher DEB, normal --release recipe; authenticated app-owned streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "unchanged": true,
+    "workBegin": 449
+  },
+  "selectedAdapter": "src/mcp/installedWorkBeginOwnership.js",
+  "selectedAdapterSha256": "9ed59e49dd3f8a5c2ff3574a3b2d623c61ef65e8d0f702f5ca085cc30a7c2c9b",
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "unauthenticatedDenied": 448,
+  "verifiedAuthoritySeal": true
+}

@@ -40,13 +40,14 @@ class BindingMaturityTest(unittest.TestCase):
             self.assertEqual(actual.read_bytes(), (DATA / "binding-maturity.json").read_bytes())
         self.assertEqual(result["publicBindings"], 101)
         self.assertEqual(result["publicFamilies"], 16)
-        self.assertEqual(result["exactlyAtStage"], {0: 0, 1: 0, 2: 38, 3: 0, 4: 0, 5: 0})
-        self.assertEqual(result["cumulativeConfirmedAtLeast"], {0: 38, 1: 38, 2: 38, 3: 0, 4: 0, 5: 0})
-        self.assertEqual(result["unverifiedStageBindings"], 63)
-        self.assertEqual(result["scopedEvidenceCounts"], {"current": 38, "prior_only": 9, "not_established": 54})
+        self.assertEqual(result["exactlyAtStage"], {0: 0, 1: 0, 2: 45, 3: 0, 4: 0, 5: 0})
+        self.assertEqual(result["cumulativeConfirmedAtLeast"], {0: 45, 1: 45, 2: 45, 3: 0, 4: 0, 5: 0})
+        self.assertEqual(result["unverifiedStageBindings"], 56)
+        self.assertEqual(result["scopedEvidenceCounts"], {"current": 45, "prior_only": 2, "not_established": 54})
         self.assertEqual(result["bindings"][self.key]["stage"], 2)
-        self.assertEqual(result["bindings"]["relai_work:begin"]["scopedEvidence"], "prior_only")
-        self.assertIsNone(result["bindings"]["relai_work:begin"]["stage"])
+        self.assertEqual(result["bindings"]["relai_work:begin"]["stage"], 2)
+        self.assertEqual(result["bindings"]["relai_edit:default"]["scopedEvidence"], "prior_only")
+        self.assertIsNone(result["bindings"]["relai_edit:default"]["stage"])
         self.assertIsNone(result["bindings"][self.unknown]["stage"])
 
     def test_published_build_matches_installed_binding_measurements(self):
@@ -91,12 +92,12 @@ class BindingMaturityTest(unittest.TestCase):
                     "relai_process:read": ("PROCESS_READ", [74, 75, 78, 232]),
                     "relai_work:goal_status": ("GOAL_STATUS", [110, 111]),
                     "relai_validate:diagnostics": ("DIAGNOSTICS", [90, 91]),
-                    "relai_work:result": ("RESULT", [101, 102, 182, 222, 262, 272, 276, 292, 312, 382, 392]),
+                    "relai_work:result": ("RESULT", [101, 102, 182, 222, 262, 272, 276, 292, 312, 372, 382, 392, 412, 422, 432]),
                     "relai_changes:checkpoint": ("CHECKPOINT", [64, 66]),
                     "relai_validate:checks": ("CHECKS", [120, 121]),
                     "relai_changes:diff": ("DIFF", [130, 131, 132, 133]),
                     "relai_work:status": ("STATUS", [17, 31, 33, 43, 65, 83, 92, 100, 103, 122, 140, 141, 142,
-                                                   152, 181, 221, 261, 271, 275, 291, 311, 381, 391]),
+                                                   152, 181, 221, 261, 271, 275, 291, 311, 371, 381, 391, 411, 421, 431]),
                     "relai_validate:http": ("VALIDATE_HTTP", [150, 151]),
                     "relai_changes:tidy_plan": ("TIDY_PLAN", [160, 161]),
                     "relai_work:plan": ("PLAN", [170, 171]),
@@ -119,14 +120,21 @@ class BindingMaturityTest(unittest.TestCase):
                     "relai_browser:status": ("BROWSER_STATUS", [340, 341]),
                     "relai_process:stop": ("PROCESS_STOP", [360, 361]),
                     "relai_inspect:impact": ("INSPECT_IMPACT", [380]),
-                    "relai_inspect:related": ("INSPECT_RELATED", [390])}
+                    "relai_inspect:related": ("INSPECT_RELATED", [390]),
+                    "relai_inspect:trace": ("INSPECT_TRACE", [370]),
+                    "relai_inspect:audit": ("INSPECT_AUDIT", [410]),
+                    "relai_inspect:architecture": ("INSPECT_ARCHITECTURE", [420]),
+                    "relai_search:semantic": ("SEARCH_SEMANTIC", [430]),
+                    "relai_work:finish": ("WORK_FINISH", [351, 353]),
+                    "relai_work:complete": ("WORK_COMPLETE", [354, 355]),
+                    "relai_work:begin": ("BEGIN", [12, 30, 112, 114, 192, 194, 302, 322, 350, 352, 440])}
         self.assertEqual([e["binding"] for e in entries], list(expected))
         lines = linked["measurements"]
         self.assertEqual(set(current), set(expected))
         self.assertEqual(linked["requiredAndPassed"], 2 * len(expected))
         self.assertEqual(sum("_DISPATCH=" in line for line in lines), 2 * len(expected))
-        self.assertEqual(sum(len(probes) for _, probes in expected.values()), 112)
-        self.assertEqual(len({probe for _, probes in expected.values() for probe in probes}), 112)
+        self.assertEqual(sum(len(probes) for _, probes in expected.values()), 139)
+        self.assertEqual(len({probe for _, probes in expected.values() for probe in probes}), 139)
         # One owner-loss proof in each lifecycle. Two copies from just
         # one installation do not prove the other installed default.
         boundary, = [i for i, line in enumerate(lines) if line.startswith("RELAI_LINUX_DEB_IN_PLACE_UPGRADE=")]
@@ -151,10 +159,12 @@ class BindingMaturityTest(unittest.TestCase):
                            "INSPECT_DIAGNOSTICS", "COMPUTER_STATUS", "CONTEXT", "INSPECT_SYMBOL",
                            "PROCESS_WRITE", "WORK_STOP", "INSPECT_HOVER", "INSPECT_REFERENCES",
                            "INSPECT_DEFINITION", "INSPECT_IMPLEMENTATION", "BROWSER_STATUS",
-                           "INSPECT_IMPACT", "INSPECT_RELATED"):
+                           "INSPECT_IMPACT", "INSPECT_RELATED", "INSPECT_TRACE", "INSPECT_AUDIT",
+                           "INSPECT_ARCHITECTURE", "SEARCH_SEMANTIC"):
                 negative = f"RELAI_INSTALLED_DEB_{marker}_OWNER_LOSS=same-app authenticated denied restored"
                 self.assertEqual(section.count(negative), 1, (lifecycle, marker))
-            for marker in ("GOAL_PAUSE", "GOAL_STOP", "GOAL_RESUME", "GOAL_UPDATE", "PROCESS_STOP"):
+            for marker in ("GOAL_PAUSE", "GOAL_STOP", "GOAL_RESUME", "GOAL_UPDATE", "PROCESS_STOP",
+                           "WORK_FINISH", "WORK_COMPLETE", "BEGIN"):
                 negative = f"RELAI_INSTALLED_DEB_{marker}_OWNER_LOSS=same-app authenticated denied unchanged restored"
                 self.assertEqual(section.count(negative), 1, (lifecycle, marker))
             self.assertEqual(section.count("RELAI_INSTALLED_DEB_WORK_CANCEL_OWNER_LOSS="
@@ -183,10 +193,20 @@ class BindingMaturityTest(unittest.TestCase):
             "relai_process:stop": ("processStop", "process_list/stop"),
             "relai_inspect:impact": ("inspectImpact", "installed_action_protocol/inspect_impact"),
             "relai_inspect:related": ("inspectRelated", "installed_action_protocol/inspect_related"),
+            "relai_inspect:trace": ("inspectTrace", "installed_action_protocol/inspect_trace"),
+            "relai_inspect:audit": ("inspectAudit", "installed_action_protocol/inspect_audit"),
+            "relai_inspect:architecture": ("inspectArchitecture", "installed_action_protocol/inspect_architecture"),
+            "relai_search:semantic": ("semanticSearch", "installed_action_protocol/search_semantic"),
+        }
+        work_owners = {
+            "relai_work:begin": ("workBegin", "Begin", 448, 449),
+            "relai_work:finish": ("workFinish", "Finish", 356, 358),
+            "relai_work:complete": ("workComplete", "Finish", 357, 359),
         }
         self.assertEqual(set(previous["boundedCurrentRustWitnesses"]) - current.keys(), set())
         self.assertEqual(set(current) - previous["boundedCurrentRustWitnesses"].keys(),
-                         {"relai_inspect:impact", "relai_inspect:related"})
+                         {"relai_inspect:trace", "relai_inspect:audit", "relai_inspect:architecture",
+                          "relai_search:semantic", *work_owners})
         for entry in entries:
             self.assertEqual(entry["stage"], 2)
             observed = receipt(entry["receiptSha256"])
@@ -198,6 +218,28 @@ class BindingMaturityTest(unittest.TestCase):
                              closure["inputsSha256"][observed["implementationManifest"]])
             self.assertNotEqual(observed["sameAppOwnerWithheld"].get("workUnchanged"), 22)
             binding = entry["binding"]
+            if binding in work_owners:
+                owner, role, unauthenticated, withheld = work_owners[binding]
+                self.assertIn(f"crates/relai-mcp/src/work_{role.lower()}.rs", closure["inputsSha256"])
+                self.assertEqual(observed["unauthenticatedDenied"], unauthenticated)
+                self.assertEqual(observed["sameAppOwnerWithheld"], {owner: withheld, "unchanged": True})
+                self.assertEqual(observed["retiredFiles"], [f"src/tools/legacyWork{role}.js"])
+                self.assertEqual(observed["selectedAdapter"], f"src/mcp/installedWork{role}Ownership.js")
+                self.assertEqual(observed["selectedAdapterSha256"], {
+                    "Begin": "9ed59e49dd3f8a5c2ff3574a3b2d623c61ef65e8d0f702f5ca085cc30a7c2c9b",
+                    "Finish": "345780165cecf24330e084c90fb9b5a9c5d7bcf1e0e99010c8ad4c46cedfdb1d",
+                }[role])
+                if owner == "workBegin":
+                    self.assertEqual(observed["projectlessProbe"], 440)
+                    self.assertEqual(observed["initialPlanRevision"], 1)
+                    self.assertIs(observed["verifiedAuthoritySeal"], True)
+                elif owner == "workFinish":
+                    self.assertEqual([observed["projectlessIssuer"], observed["ordinaryClosureProbe"],
+                                      observed["loopIssuer"], observed["iterationOnlyProbe"]], [350, 351, 352, 353])
+                else:
+                    self.assertEqual([observed["loopIssuer"], observed["closeProbe"],
+                                      observed["terminalDuplicateProbe"]], [352, 354, 355])
+                    self.assertIs(observed["summaryPreserved"], True)
             if binding in selected_owners:
                 owner, implementation = selected_owners[binding]
                 self.assertIn(f"crates/relai-mcp/src/{implementation}.rs", closure["inputsSha256"])
@@ -213,8 +255,9 @@ class BindingMaturityTest(unittest.TestCase):
                     self.assertEqual(observed[field], f"src/mcp/installed{role}Ownership.js")
                     self.assertRegex(observed[field + "Sha256"], module.SHA)
                 else:
-                    if owner.startswith("inspect"):
-                        bridge = "src/repository/intelligence/public" + role.removeprefix("Inspect") + ".js"
+                    if owner.startswith("inspect") or owner == "semanticSearch":
+                        label = "Semantic" if owner == "semanticSearch" else role.removeprefix("Inspect")
+                        bridge = "src/repository/intelligence/public" + label + ".js"
                         self.assertEqual(observed["workStatusProbe"], first + 1)
                         self.assertEqual(observed["originalResultProbe"], first + 2)
                     else:
@@ -226,8 +269,12 @@ class BindingMaturityTest(unittest.TestCase):
                     if owner in ("inspectDefinition", "inspectImplementation"):
                         role = "InspectHover"
                     self.assertEqual(observed["selectedAdapter"], f"src/mcp/installed{role}.js")
-                    if owner in ("inspectImpact", "inspectRelated"):
-                        raw = f"export {{ {owner} }} from '../../mcp/installed{role}.js';\n".encode("ascii")
+                    if owner in ("inspectImpact", "inspectRelated", "inspectTrace", "inspectArchitecture",
+                                 "inspectAudit", "semanticSearch"):
+                        exported = "runSemanticSearch" if owner == "semanticSearch" else owner
+                        if owner == "semanticSearch":
+                            self.assertEqual(observed["retiredFiles"], ["src/repository/intelligence/fusion.js"])
+                        raw = f"export {{ {exported} }} from '../../mcp/installed{role}.js';\n".encode("ascii")
                         self.assertEqual(observed["selectedBridgeSha256"], module.sha256(raw).hexdigest())
             if binding == "relai_process:read":
                 self.assertEqual(observed["managedProcess"], {"start": 73, "stopAndReap": 360})
@@ -332,7 +379,9 @@ class BindingMaturityTest(unittest.TestCase):
                 self.assertEqual(observed["compactStatusBeforeAndAfter"], [100, 103])
                 self.assertEqual(observed["unauthenticatedDenied"], 108)
                 self.assertEqual(observed["sameAppOwnerWithheld"],
-                                 {"workResult": 109, "workUnchanged": 140, "restoredResult": 101})
+                                 {"workResult": 109, "workUnchanged": 140, "restoredResult": 102})
+                self.assertEqual(observed["scopedResultProbe"], 101)
+                self.assertIs(observed["scopedResultMayPrecedeCursor"], True)
             dispatch = observed["productionDispatch"]
             self.assertEqual(dispatch["routedBinding"], entry["binding"])
             self.assertEqual(dispatch["serviceSha256"], linked["linuxServiceSha256"])
@@ -428,7 +477,7 @@ class BindingMaturityTest(unittest.TestCase):
             result = module.report(self.registry, self.build, index)
             self.assertEqual(result["bindings"][self.unknown]["stage"], 0)
             self.assertEqual(result["exactlyAtStage"][0], 1)
-            self.assertEqual(result["unverifiedStageBindings"], 62)
+            self.assertEqual(result["unverifiedStageBindings"], 55)
             contradictory = self.make_index(Path(t), self.key, [0])
             with self.assertRaisesRegex(ValueError, "contradictory"):
                 module.report(self.registry, self.build, contradictory)
@@ -444,7 +493,7 @@ class BindingMaturityTest(unittest.TestCase):
                 result = module.report(self.registry, self.build, index, directory)
                 guard.assert_called_once_with(directory, self.build["candidateCommit"])
             self.assertEqual(result["bindings"][self.key]["stage"], 5)
-            self.assertEqual([result["cumulativeConfirmedAtLeast"][i] for i in range(1, 6)], [38, 1, 1, 1, 1])
+            self.assertEqual([result["cumulativeConfirmedAtLeast"][i] for i in range(1, 6)], [45, 1, 1, 1, 1])
             row = module.load(index)["bindingMilestones"][0]
             (directory / "receipts" / (row["receiptSha256"] + ".json")).write_text("{}")
             with self.assertRaisesRegex(ValueError, "changed milestone receipt"):
