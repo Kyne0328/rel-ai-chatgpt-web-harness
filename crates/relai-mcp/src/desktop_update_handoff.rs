@@ -12,6 +12,10 @@ use std::path::Path;
 #[path = "desktop_window_session/windows_links.rs"]
 mod windows_links;
 
+#[cfg(any(windows, test))]
+#[path = "desktop_build_status.rs"]
+pub(super) mod build_status;
+
 const FILE: &str = "update-installing.json";
 const LIMIT: u64 = 16 * 1024;
 const PHASES: [&str; 7] = [

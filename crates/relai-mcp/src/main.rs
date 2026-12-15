@@ -27,6 +27,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         return relai_mcp::serve_desktop_tunnel_key()
             .map_err(|_| "Desktop tunnel credential unavailable.".into());
     }
+    #[cfg(all(windows, feature = "desktop-update-handoff"))]
+    if matches!(args.as_slice(), [verb] if verb == "--desktop-build-status") {
+        return desktop_update_handoff::build_status::serve()
+            .map_err(|_| "Desktop build status unavailable.".into());
+    }
     #[cfg(feature = "desktop-update-handoff")]
     if matches!(args.as_slice(), [verb] if verb == "--desktop-update-handoff") {
         return desktop_update_handoff::serve()

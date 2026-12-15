@@ -159,6 +159,10 @@ const systemGitProbeDirectory = path.posix.dirname(SYSTEM_GIT_PROBE_BINARY_PATH)
 assert.ok(!fs.lstatSync(path.join(root, systemGitProbeDirectory), { throwIfNoEntry: false }),
   'The source bin tree must not contain generated Linux native resources.');
 const runtimeParity = linuxRelease ? verifyLinuxReleaseRuntimeParity() : assertPackagedRuntimeParity(parityOptions);
+const packagedBuildProvenance = normalizeBuildProvenance(JSON.parse(fs.readFileSync(path.join(resourcesRoot, 'build-provenance.json'), 'utf8')));
+assert.ok(packagedBuildProvenance, 'Packaged build provenance must be valid.');
+assert.equal(packagedBuildProvenance.version, rootPackage.version, 'Packaged build provenance has the wrong application version.');
+assert.match(buildIdFromFingerprint(packagedBuildProvenance.sourceFingerprint), /^[a-f0-9]{12}$/, 'Packaged build provenance must provide a valid build ID.');
 // Execute only the verified, target-native payload. A path-shaped selector
 // is never an alias; this smoke cannot open the desktop or observe a real profile.
 if (platform === process.platform && targetArch === process.arch) {
@@ -176,20 +180,23 @@ if (platform === process.platform && targetArch === process.arch) {
     if (platform === 'win32') {
       // Exercise the exact ASAR adapter and the already-verified Windows
       // backend. No installer, updater network, or user profile is involved.
-      for (const entry of ['main.js', 'update-install-marker.js']) {
+      for (const entry of ['main.js', 'update-install-marker.js', 'desktop-host.js', 'build-provenance.js']) {
         assert.deepEqual(extractFile(asarPath, entry), fs.readFileSync(path.join(root, 'electron', entry)));
       }
       const { verifyUpdateHandoff } = await import('../test/update-install-marker-race-unit.mjs');
       const unchanged = fs.readFileSync(config);
       await verifyUpdateHandoff(resourcesRoot, profile);
+      await verifyWindowsBuildStatus(profile, packagedBuildProvenance);
       assert.deepEqual(fs.readFileSync(config), unchanged);
       console.log('RELAI_WINDOWS_UPDATE_HANDOFF=rust preparing stopping closing installing updated-launch terminal stale disposable-profile fresh-preflight');
     } else {
-      const absent = spawnSync(path.join(resourcesRoot, desktopBackendAssetPath(platform)), ['--desktop-update-handoff'],
-        { input:'{"op":"read"}', cwd:profile, env, encoding:'utf8', timeout:15000, maxBuffer:2048, windowsHide:true });
-      assert.equal(absent.status, 1);
-      assert.match(absent.stderr, /Usage: relai-mcp --stdio/);
-      assert.equal(absent.stdout, '', 'the Windows journal command must not ship in other desktop payloads');
+      for (const verb of ['--desktop-update-handoff', '--desktop-build-status']) {
+        const absent = spawnSync(path.join(resourcesRoot, desktopBackendAssetPath(platform)), [verb],
+          { input:'{"op":"read"}', cwd:profile, env, encoding:'utf8', timeout:15000, maxBuffer:2048, windowsHide:true });
+        assert.equal(absent.status, 1);
+        assert.match(absent.stderr, /Usage: relai-mcp --stdio/);
+        assert.equal(absent.stdout, '', 'Windows-only commands must not ship in other desktop payloads');
+      }
     }
   } finally { fs.rmSync(profile, { recursive:true }); }
   if (platform === 'linux') {
@@ -205,10 +212,6 @@ verifyBundleInventory(path.join(resourcesRoot, 'public'), JSON.parse(fs.readFile
 const packagedPackage = JSON.parse(fs.readFileSync(path.join(resourcesRoot, 'package.json'), 'utf8')); 
 assert.equal(packagedPackage.name, rootPackage.name, 'Packaged package metadata has the wrong product name.');
 assert.equal(packagedPackage.version, rootPackage.version, 'Packaged package metadata has the wrong version.');
-const packagedBuildProvenance = normalizeBuildProvenance(JSON.parse(fs.readFileSync(path.join(resourcesRoot, 'build-provenance.json'), 'utf8')));
-assert.ok(packagedBuildProvenance, 'Packaged build provenance must be valid.');
-assert.equal(packagedBuildProvenance.version, rootPackage.version, 'Packaged build provenance has the wrong application version.');
-assert.match(buildIdFromFingerprint(packagedBuildProvenance.sourceFingerprint), /^[a-f0-9]{12}$/, 'Packaged build provenance must provide a valid build ID.');
 const rootOpenTelemetryDirectory = path.join(root, 'node_modules', '@opentelemetry');
 const packagedOpenTelemetryDirectory = path.join(resourcesRoot, 'node_modules', '@opentelemetry');
 const rootOpenTelemetryPackages = fs.readdirSync(rootOpenTelemetryDirectory, { withFileTypes: true })
@@ -288,6 +291,73 @@ for (const sensitiveName of ['privateJwk', 'recoverySecret']) {
   assert.equal(packagedFiles.some(file => file.toLowerCase().includes(sensitiveName.toLowerCase())), false, `Packaged desktop must not contain secret-state file names matching ${sensitiveName}.`);
 }
 assert.equal(fs.existsSync(path.join(resourcesRoot, '.env')), false, 'Runtime credentials must not be materialized in the packaged application.');
+
+async function verifyWindowsBuildStatus(profile, provenance) {
+  assert.equal(process.versions.electron, undefined);
+  const previous = Object.getOwnPropertyDescriptor(process, 'resourcesPath');
+  const use = value => Object.defineProperty(process, 'resourcesPath', { value, configurable:true });
+  const app = { isPackaged:true, getVersion:() => rootPackage.version };
+  const expected = {
+    state:'recorded', version:provenance.version, buildId:buildIdFromFingerprint(provenance.sourceFingerprint),
+    builtAt:provenance.builtAt, sourceRevision:provenance.sourceRevision,
+    sourceFingerprint:provenance.sourceFingerprint, sourceDirty:provenance.dirty
+  };
+  const unavailable = { state:'unavailable' };
+  const backend = desktopBackendAssetPath('win32');
+  const executable = path.join(resourcesRoot, backend);
+  const receipt = path.join(resourcesRoot, 'build-provenance.json');
+  const original = fs.readFileSync(receipt);
+  try {
+    use(resourcesRoot);
+    const { readBuildStatus } = await import('../electron/build-provenance.js');
+    const recorded = readBuildStatus({ app });
+    assert.deepEqual(recorded, expected, 'Packaged Rust status must match independently verified provenance.');
+    assert.ok(Object.isFrozen(recorded));
+    assert.deepEqual(readBuildStatus({ app:{ ...app, getVersion:() => 'other' } }), unavailable);
+    assert.deepEqual(readBuildStatus({ app:{ isPackaged:false } }), { state:'development' });
+    const direct = (...args) => spawnSync(executable, ['--desktop-build-status', ...args], {
+      cwd:profile, env:{ SystemRoot:process.env.SystemRoot }, encoding:'utf8', timeout:15000, maxBuffer:2048, windowsHide:true
+    });
+    const native = direct();
+    assert.equal(native.status, 0);
+    assert.equal(native.stderr, '');
+    assert.deepEqual(JSON.parse(native.stdout), expected, 'The executable location, not cwd, must select provenance.');
+    const extra = direct(receipt);
+    assert.equal(extra.status, 1);
+    assert.match(extra.stderr, /Usage: relai-mcp --stdio/);
+    assert.equal(extra.stdout, '');
+
+    // Withhold only in a disposable copy: a valid document must not
+    // activate the old JS reader, even when given a second resource root.
+    const detached = path.join(profile, 'Detached Package', 'resources');
+    const binary = path.join(detached, backend);
+    const file = path.join(detached, 'build-provenance.json');
+    fs.mkdirSync(path.dirname(binary), { recursive:true });
+    fs.writeFileSync(file, original, { flag:'wx' });
+    use(detached);
+    assert.deepEqual(readBuildStatus({ app, resourcesPath:resourcesRoot }), unavailable);
+    fs.copyFileSync(executable, binary, fs.constants.COPYFILE_EXCL);
+    assert.ok(fs.readFileSync(binary).equals(fs.readFileSync(executable)), 'Detached Windows backend differs.');
+    assert.deepEqual(readBuildStatus({ app }), expected);
+    const link = path.join(profile, 'duplicate.json');
+    fs.linkSync(file, link);
+    assert.deepEqual(readBuildStatus({ app }), unavailable);
+    fs.unlinkSync(link);
+    for (const bad of ['{', JSON.stringify({ ...provenance, version:'other' }), Buffer.concat([original, Buffer.alloc(4096, 32)])]) {
+      fs.writeFileSync(file, bad);
+      assert.deepEqual(readBuildStatus({ app }), unavailable);
+    }
+    fs.unlinkSync(file);
+    assert.deepEqual(readBuildStatus({ app }), unavailable);
+    use(resourcesRoot);
+    assert.deepEqual(readBuildStatus({ app }), expected);
+    assert.deepEqual(fs.readFileSync(receipt), original);
+    console.log('RELAI_WINDOWS_BUILD_STATUS=rust verified-package version-bound fixed-input owner-withheld no-fallback restored');
+  } finally {
+    if (previous) Object.defineProperty(process, 'resourcesPath', previous);
+    else delete process.resourcesPath;
+  }
+}
 
 function verifyLinuxReleaseRuntimeParity() {
   // Rebuild from the same checkout with the pinned offline toolchain; never trust the packaged manifest alone.
