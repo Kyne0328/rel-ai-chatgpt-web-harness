@@ -28,3 +28,8 @@ export async function uiReload(workspace, _config, args, _context, lease) {
   const result = await lease.reload(timeoutFor(args.timeoutMs));
   return {ok:true,workspace:workspace.alias,action:'reload',sessionId:lease.sessionId,...result};
 }
+
+export async function uiScreenshot(workspace, _config, args, _context, lease) {
+  const result = await lease.captureImage(args.fullPage === true);
+  return {ok:true,workspace:workspace.alias,action:'screenshot',sessionId:lease.sessionId,...result};
+}

@@ -1,13 +1,14 @@
 // The authenticated registry retains the opaque session, Playwright handle
 // and browser errors. Rust orders each operation and owns its result.
 import { installedActionTransport } from './installedActionProtocol.ts';
-import { MAX_SNAPSHOT_CHARS, timeoutFor } from '../computer/webPolicy.ts';
+import { MAX_SCREENSHOT_BYTES, MAX_SNAPSHOT_CHARS, timeoutFor } from '../computer/webPolicy.ts';
 
 async function admittedUi(action,workspace,config,args,context,lease) {
   const registration = await import('../computer/uiStopOwner.js');
   const principal = context.principal, role = installedActionTransport(principal);
   const alias = workspace.alias, work = String(context.taskId || '').trim() || null;
   const session = lease?.sessionId;
+  const screenshot = action === 'screenshot';
   const viewport = action === 'viewport', snapshot = action === 'snapshot', reload = action === 'reload';
   const readTimeout = () => {
     const value = Number(args.timeoutMs);
@@ -15,12 +16,13 @@ async function admittedUi(action,workspace,config,args,context,lease) {
   };
   function guard(ok) {
     if (!ok) throw Object.assign(new Error('UI ' + action + ' unavailable.'),
-      {code:reload ? 'NATIVE_UI_RELOAD_UNAVAILABLE' : snapshot ? 'NATIVE_UI_SNAPSHOT_UNAVAILABLE' : viewport ? 'NATIVE_UI_VIEWPORT_UNAVAILABLE' : 'NATIVE_UI_STOP_UNAVAILABLE',retryable:false});
+      {code:screenshot ? 'NATIVE_UI_SCREENSHOT_UNAVAILABLE' : reload ? 'NATIVE_UI_RELOAD_UNAVAILABLE' : snapshot ? 'NATIVE_UI_SNAPSHOT_UNAVAILABLE' : viewport ? 'NATIVE_UI_VIEWPORT_UNAVAILABLE' : 'NATIVE_UI_STOP_UNAVAILABLE',retryable:false});
   }
   guard(role && !context.isolatedExecution
     && context.authorizedWorkspaces?.includes(alias) && (!args.work_id || String(args.work_id).trim() === work)
     && args.action === action && typeof session === 'string' && session === String(args.sessionId || '').trim()
     && (viewport ? registration.uiViewport === uiViewport && typeof lease.check === 'function' && typeof lease.resize === 'function'
+      : screenshot ? registration.uiScreenshot === uiScreenshot && typeof lease.check === 'function' && typeof lease.captureImage === 'function'
       : snapshot ? registration.uiSnapshot === uiSnapshot && typeof lease.check === 'function' && typeof lease.capture === 'function'
       : reload ? registration.uiReload === uiReload && typeof lease.check === 'function' && typeof lease.reload === 'function'
       : registration.uiStop === uiStop && typeof lease.joining === 'function' && typeof lease.close === 'function'));
@@ -29,13 +31,17 @@ async function admittedUi(action,workspace,config,args,context,lease) {
   const clearRevision = epoch();
   guard(!work || (Number.isSafeInteger(clearRevision) && clearRevision >= 0));
   const request = Object.freeze({action,workspace:alias,work_id:work,clearRevision,
-    ...(viewport ? {width:args.width,height:args.height} : snapshot || reload ? {timeoutMs:readTimeout()} : {})});
+    ...(screenshot ? {fullPage:args.fullPage === true} : viewport ? {width:args.width,height:args.height} : snapshot || reload ? {timeoutMs:readTimeout()} : {})});
   function verify() {
     context.signal?.throwIfAborted();
     guard(workspace.alias === alias && context.authorizedWorkspaces?.includes(alias)
       && context.principal === principal && installedActionTransport(principal) === role
       && clearRevision === epoch() && (String(context.taskId || '').trim() || null) === work
       && args.action === action && String(args.sessionId || '').trim() === session);
+    if (screenshot) {
+      guard(request.fullPage === (args.fullPage === true));
+      lease.check();
+    }
     if (viewport) {
       guard(request.width === args.width && request.height === args.height);
       lease.check();
@@ -248,5 +254,60 @@ export async function uiReload(workspace,config,args,context,lease) {
     if (!atRisk) throw error;
     throw Object.assign(new Error('Unable to confirm UI reload.'),
       {code:'UI_RELOAD_OUTCOME_UNKNOWN',retryable:false});
+  }
+}
+
+// Rust admits exactly one existing Page screenshot and owns its numeric
+// receipt. Image bytes and all page/session data remain with the host.
+export async function uiScreenshot(workspace,config,args,context,lease) {
+  const {request,verify,guard,alias,session} = await admittedUi('screenshot',workspace,config,args,context,lease);
+  const {invokeInstalledUi} = await import('./installedRustActions.ts');
+  let pending, captured, measured, failure;
+  const dimension = n => Number.isSafeInteger(n) && n > 0 && n <= 0xffffffff;
+  const host = {
+    async exchange(message,signal) {
+      const {fullPage} = message;
+      guard(!pending && Object.keys(message).length === 2 && message.ordinal === 0
+        && fullPage === request.fullPage);
+      pending = Promise.resolve().then(async () => {
+        signal.throwIfAborted();
+        verify();
+        try { captured = await lease.captureImage(fullPage); }
+        catch (error) { failure = error; throw error; }
+      });
+      await pending;
+      signal.throwIfAborted();
+      verify();
+      const image = captured?.image, viewport = captured?.viewport;
+      guard(typeof captured?.url === 'string' && typeof captured.title === 'string'
+        && image?.mimeType === 'image/png' && typeof image.data === 'string'
+        && image.fullPage === fullPage && Number.isSafeInteger(image.bytes)
+        && image.bytes > 0 && image.bytes <= MAX_SCREENSHOT_BYTES
+        && Buffer.byteLength(image.data,'base64') === image.bytes
+        && [image.width,image.height,viewport?.width,viewport?.height].every(dimension));
+      measured = Object.freeze({ordinal:0,fullPage,bytes:image.bytes,
+        width:image.width,height:image.height,viewportWidth:viewport.width,viewportHeight:viewport.height});
+      return measured;
+    },
+    async drain() { await pending?.catch(() => {}); },
+    async finish(body) {
+      verify();
+      const image = body.image, viewport = body.viewport;
+      guard(measured && Object.keys(body).length === 5 && body.ok === true
+        && body.action === 'screenshot' && body.workspace === alias
+        && image && Object.keys(image).length === 5 && image.fullPage === measured.fullPage
+        && image.mimeType === 'image/png' && image.bytes === measured.bytes
+        && image.width === measured.width && image.height === measured.height
+        && viewport && Object.keys(viewport).length === 2
+        && viewport.width === measured.viewportWidth && viewport.height === measured.viewportHeight);
+      return {...body,sessionId:session,url:captured.url,title:captured.title,
+        image:{...image,data:captured.image.data}};
+    }
+  };
+  try { return await invokeInstalledUi(config,request,context,host); }
+  catch (error) {
+    await host.drain();
+    if (failure) throw failure;
+    throw error;
   }
 }

@@ -851,7 +851,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt, modules)
         verify = PACKAGE["verify_released_ui_stop_payload"]
         verify(self.stage)
-        self.assertEqual(file.read_bytes(), b"export { uiReload, uiSnapshot, uiStop, uiViewport } from '../mcp/installedUiStop.js';\n")
+        self.assertEqual(file.read_bytes(), b"export { uiReload, uiScreenshot, uiSnapshot, uiStop, uiViewport } from '../mcp/installedUiStop.js';\n")
         file.write_bytes(data)
         with self.assertRaises(SystemExit):
             verify(self.stage)
@@ -1742,6 +1742,7 @@ class DebReadDispatch(unittest.TestCase):
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_ui:viewport"], [550])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_ui:snapshot"], [570])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_ui:reload"], [580])
+        self.assertEqual([key for key, name in self.actions.items() if name == "relai_ui:screenshot"], [590])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_computer:status"], [200, 201])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_computer:stop"], [510])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_computer:approve_app"], [530])
@@ -1883,6 +1884,9 @@ class DebReadDispatch(unittest.TestCase):
             if 580 in actions:
                 numbers.remove(580)
                 numbers.insert(numbers.index(520), 580)
+            if 590 in actions:
+                numbers.remove(590)
+                numbers.insert(numbers.index(520), 590)
             if 12 in actions:
                 # Physical order of original Begin calls, not sorted IDs.
                 for issuer, next_call in ((12, 13), (112, 240), (30, 31), (114, 241), (302, 303),
@@ -1944,6 +1948,8 @@ class DebReadDispatch(unittest.TestCase):
                     label = "UI_SNAPSHOT"
                 if actions.get(number) == "relai_ui:reload":
                     label = "UI_RELOAD"
+                if actions.get(number) == "relai_ui:screenshot":
+                    label = "UI_SCREENSHOT"
                 if actions.get(number) == "relai_ui:stop":
                     label = "UI_STOP"
                 if actions.get(number) == "relai_computer:status":
@@ -2022,13 +2028,13 @@ class DebReadDispatch(unittest.TestCase):
             decoded = SMOKE["read_supervisor_receipt"](io.StringIO(line))
             self.assertEqual(decoded, receipt)
             if 74 in actions:
-                self.assertEqual((len(frames), len(line)), (158, 4062) if pending else (157, 4037))
+                self.assertEqual((len(frames), len(line)), (159, 4087) if pending else (158, 4062))
             if actions == self.actions:
-                # The deployed order proves the same-page Snapshot before Reload and Stop.
+                # The deployed order proves same-page Snapshot, Reload and Screenshot before Stop.
                 # Wire capacity cannot admit an unscheduled row.
                 stop = next(i for i, row in enumerate(frames) if row[3] == "relai_ui:stop")
-                self.assertEqual([row[3] for row in frames[stop - 3:stop + 1]],
-                                 ["relai_ui:viewport", "relai_ui:snapshot", "relai_ui:reload", "relai_ui:stop"])
+                self.assertEqual([row[3] for row in frames[stop - 4:stop + 1]],
+                                 ["relai_ui:viewport", "relai_ui:snapshot", "relai_ui:reload", "relai_ui:screenshot", "relai_ui:stop"])
                 encode, read = SMOKE["encode_supervisor_receipt"], SMOKE["read_supervisor_receipt"]
                 # Preserve the real schedule, growing only the synthetic counter.
                 extra_digits = 4096 - len(line)
@@ -2043,8 +2049,12 @@ class DebReadDispatch(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     verify(rows, one_more, withheld=True, pending_start=pending)
                 expanded = {**receipt, "read_frames": one_more}
-                self.assertEqual(len(encode(expanded)), len(line) + 25)
-                self.assertEqual(read(io.StringIO(encode(expanded))), expanded)
+                if len(line) + 25 <= SMOKE["SUPERVISOR_RECEIPT_LIMIT"]:
+                    self.assertEqual(len(encode(expanded)), len(line) + 25)
+                    self.assertEqual(read(io.StringIO(encode(expanded))), expanded)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "proof bound"):
+                        encode(expanded)
                 too_many = [*frames, *extra]
                 with self.assertRaisesRegex(RuntimeError, "proof bound"):
                     encode({**receipt, "read_frames": too_many})
@@ -2102,7 +2112,7 @@ class DebReadDispatch(unittest.TestCase):
                 if 550 in actions:
                     reversed_session = list(range(len(rows)))
                     i, j = numbers.index(550), numbers.index(520)
-                    self.assertEqual(i + 1 + int(570 in actions) + int(580 in actions), j)
+                    self.assertEqual(i + 1 + int(570 in actions) + int(580 in actions) + int(590 in actions), j)
                     reversed_session[i], reversed_session[j] = j, i
                     with self.assertRaises(RuntimeError):
                         verify([rows[k] for k in reversed_session], ordered_frames(reversed_session),
@@ -2641,6 +2651,7 @@ class DebReadDispatch(unittest.TestCase):
             550: "viewport", 558: "viewport", 559: "viewport",
             570: "snapshot", 578: "snapshot", 579: "snapshot",
             580: "reload", 588: "reload", 589: "reload",
+            590: "screenshot", 598: "screenshot", 599: "screenshot",
         }
         self.assertEqual(SMOKE["UI_PROOF_HTTP_PROBES"], probes)
         self.assertEqual((SMOKE["CLOSE_TIMEOUT_S"], SMOKE["DRAIN_TIMEOUT_S"]), (15, 8))
@@ -2964,7 +2975,17 @@ class DebReadDispatch(unittest.TestCase):
         proof = inspect.getsource(SMOKE["prove_selected_deb_ui_stop"])
         self.assertLess(proof.index("call(550,"), proof.index("call(570,"))
         self.assertLess(proof.index("call(570,"), proof.index("call(580,"))
-        self.assertLess(proof.index("call(580,"), proof.index("call(520,"))
+        self.assertLess(proof.index("call(580,"), proof.index("call(590,"))
+        self.assertLess(proof.index("call(590,"), proof.index("call(520,"))
+        self.assertLess(proof.index("call(599,"), proof.index("call(590,"))
+        withheld({"result": {"isError": True, "structuredContent": failure}}, "ui-screenshot")
+        for field in ("sessionId", "image", "viewport", "url", "title", "ordinal", "fullPage", "profile", "browserEngine"):
+            with self.assertRaises(RuntimeError):
+                withheld({"result": {"isError": True, "structuredContent": {**failure, field: "unexpected"}}},
+                         "ui-screenshot")
+        with self.assertRaises(RuntimeError):
+            withheld({"result": {"isError": True, "structuredContent": failure,
+                                 "content": [{"type": "image"}]}}, "ui-screenshot")
         self.assertLess(proof.index("call(589,"), proof.index("call(580,"))
         withheld({"result": {"isError": True, "structuredContent": failure}}, "ui-reload")
         for field in ("sessionId", "status", "statusCode", "url", "title", "ordinal", "timeoutMs", "profile", "browserEngine"):

@@ -173,6 +173,8 @@ export async function installedUiStop({workspace:alias,work_id,transport,peer,in
   const scope = {workspace:alias,...(work_id ? {work_id} : {})};
   const request = args => invoke({name:'relai_ui',arguments:args});
   const stop = sessionId => ({...scope,action:'stop',sessionId});
+  const fullPage = transport === 'streamable-http';
+  const screenshot = sessionId => ({...scope,action:'screenshot',sessionId,...(fullPage ? {fullPage:true} : {})});
   const snapshot = sessionId => ({...scope,action:'snapshot',sessionId,timeoutMs:2500});
   const reload = sessionId => ({...scope,action:'reload',sessionId,timeoutMs:2500});
   const viewport = sessionId => ({...scope,action:'viewport',sessionId,width:901.875,height:733.25});
@@ -185,7 +187,7 @@ export async function installedUiStop({workspace:alias,work_id,transport,peer,in
       || req.headers.host !== '127.0.0.1:' + page.address().port) return res.writeHead(404).end();
     visits++;
     res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'none'; base-uri 'none'",
-      'Cache-Control':'no-store',Connection:'close'}).end('<!doctype html><title>Owned UI fixture</title><main><h1>Owned accessibility Ω</h1></main>');
+      'Cache-Control':'no-store',Connection:'close'}).end('<!doctype html><title>Owned UI fixture</title><main><h1>Owned accessibility Ω</h1><svg aria-hidden="true" width="1" height="860"></svg></main>');
   });
   let retained = false, port, closing;
   const closePage = () => closing ??= new Promise(resolve => {
@@ -221,6 +223,9 @@ export async function installedUiStop({workspace:alias,work_id,transport,peer,in
     assert.deepEqual([response?.isError,value?.ok,value?.errorCode],[true,false,code]);
     for (const key of ['sessionId','status','ordinal','closeFailed','browserEngine','url','viewport','width','height','title','snapshot','truncated','units','suffix','statusCode'])
       assert(!Object.hasOwn(value,key));
+    if (args.action === 'screenshot') {
+      assert(!Object.hasOwn(value,'image') && response.content?.every(part => part.type === 'text'));
+    }
     assert.deepEqual(baseline(),before);
     chrome?.present();
   };
@@ -279,6 +284,35 @@ export async function installedUiStop({workspace:alias,work_id,transport,peer,in
     assert.deepEqual(peer.launches.slice(reloadLaunch),['canonical']);
     assert.equal(peer.otherLaunches?.length,reloadOther);
     first.chrome.present();
+    await denied({...screenshot(first.id),workspace:'process-other',work_id:undefined},
+      'UI_SESSION_WORKSPACE_MISMATCH',first.chrome);
+    assert.equal(visits,2,'Wrong-workspace screenshot reached the page');
+    const [shotLaunch,shotOther,shotFrames] = baseline();
+    const shot = await request(screenshot(first.id));
+    assert.equal(shot?.isError,false,shot?.structuredContent?.errorCode);
+    const picture = shot.structuredContent;
+    const parts = shot.content?.filter(part => part.type === 'image');
+    assert.deepEqual([picture.ok,picture.action,picture.workspace,picture.sessionId,picture.url,picture.title,picture.viewport,visits],
+      [true,'screenshot',alias,first.id,data.url,data.title,{width:901,height:733},2]);
+    assert(parts?.length === 1 && parts[0].mimeType === 'image/png' && typeof parts[0].data === 'string'
+      && parts[0].data.length <= 128 * 1024 && picture.image?.mimeType === 'image/png'
+      && picture.image.fullPage === fullPage && !Object.hasOwn(picture.image,'data')
+      && !['ordinal','profile','browserEngine'].some(key => Object.hasOwn(picture,key)),
+    'Expected one private-fixture PNG in MCP image content and metadata only in structured content');
+    const png = Buffer.from(parts[0].data,'base64');
+    assert(png.length >= 24 && png.length === picture.image.bytes
+      && png.subarray(0,8).toString('hex') === '89504e470d0a1a0a'
+      && png.readUInt32BE(8) === 13 && png.toString('ascii',12,16) === 'IHDR'
+      && png.readUInt32BE(16) === 901 && picture.image.width === 901
+      && png.readUInt32BE(20) === picture.image.height
+      && (fullPage ? picture.image.height >= 860 : picture.image.height === 733),
+    'The actual returned PNG does not match the owned page and requested capture dimensions');
+    const shotDispatches = await waitForInstalledStage2Dispatch(stage2Frames,shotFrames,{
+      transport,label:'public UI Screenshot',routedBinding:'relai_ui:screenshot',correlations
+    });
+    assert.deepEqual(peer.launches.slice(shotLaunch),['canonical']);
+    assert.equal(peer.otherLaunches?.length,shotOther);
+    first.chrome.present();
     const [launch,other,frames] = baseline();
     const response = await request(stop(first.id));
     assert.equal(response?.isError,false,response?.structuredContent?.errorCode);
@@ -298,7 +332,8 @@ export async function installedUiStop({workspace:alias,work_id,transport,peer,in
     assert.notEqual(first.id,second.id);
     retained = true;
     return {dispatches,workAfterRestart:Boolean(work_id),wrongWorkspaceDenied:true,closedAndReaped:true,
-      closePage,uiReload:{dispatches:reloadDispatches,workAfterRestart:Boolean(work_id),wrongWorkspaceDenied:true,samePageRefreshed:true},
+      closePage,uiScreenshot:{dispatches:shotDispatches,workAfterRestart:Boolean(work_id),wrongWorkspaceDenied:true,fullPage,confirmedPng:true},
+      uiReload:{dispatches:reloadDispatches,workAfterRestart:Boolean(work_id),wrongWorkspaceDenied:true,samePageRefreshed:true},
       uiSnapshot:{dispatches:snapshotDispatches,workAfterRestart:Boolean(work_id),wrongWorkspaceDenied:true,retainedAccessibility:true},
       uiViewport:{dispatches:resizeDispatches,workAfterRestart:Boolean(work_id),wrongWorkspaceDenied:true,confirmedDimensions:true},
       verifiedAbsent:true,verifyLoss:async () => {
@@ -308,6 +343,8 @@ export async function installedUiStop({workspace:alias,work_id,transport,peer,in
           const prior = visits;
           await denied(reload(second.id),'NATIVE_ACTION_UNAVAILABLE',second.chrome);
           assert.equal(visits,prior,'Withheld reload reached the original live page');
+          await denied(screenshot(second.id),'NATIVE_ACTION_UNAVAILABLE',second.chrome);
+          assert.equal(visits,prior,'Withheld screenshot must not change the page');
           await denied(stop(second.id),'NATIVE_ACTION_UNAVAILABLE',second.chrome);
         } finally { await closePage(); }
       },

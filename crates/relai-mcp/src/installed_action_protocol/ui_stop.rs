@@ -29,6 +29,8 @@ struct Scope {
 const RESIZE_DENIED: &str = "NATIVE_UI_VIEWPORT_UNAVAILABLE";
 const INVALID: &str = "INVALID_TOOL_ARGUMENTS";
 const SNAPSHOT_DENIED: &str = "NATIVE_UI_SNAPSHOT_UNAVAILABLE";
+const SCREENSHOT_DENIED: &str = "NATIVE_UI_SCREENSHOT_UNAVAILABLE";
+const MAX_SCREENSHOT_BYTES: u32 = 4 * 1024 * 1024;
 const RELOAD_DENIED: &str = "NATIVE_UI_RELOAD_UNAVAILABLE";
 const MAX_SNAPSHOT_UNITS: u32 = 64 * 1024;
 
@@ -76,10 +78,19 @@ impl LiveReadProfile {
         } else {
             None
         };
+        let full_page = if args.get("action").and_then(Value::as_str) == Some("screenshot") {
+            Some(
+                args.remove("fullPage")
+                    .and_then(|value| value.as_bool())
+                    .ok_or(INVALID)?,
+            )
+        } else {
+            None
+        };
         let scope: Scope = serde_json::from_value(Value::Object(args)).map_err(|_| INVALID)?;
         if !matches!(
             scope.action.as_str(),
-            "stop" | "viewport" | "snapshot" | "reload"
+            "stop" | "viewport" | "snapshot" | "reload" | "screenshot"
         ) || scope.work.as_deref().is_some_and(|id| trim(id).is_empty())
             || scope.work.is_some() != scope.clear_revision.is_some()
         {
@@ -106,12 +117,16 @@ impl LiveReadProfile {
                     {
                         return Err(match scope.action.as_str() {
                             "snapshot" => SNAPSHOT_DENIED,
+                            "screenshot" => SCREENSHOT_DENIED,
                             "reload" => RELOAD_DENIED,
                             "viewport" => RESIZE_DENIED,
                             _ => DENIED,
                         });
                     }
                     channel.started()?;
+                    if let Some(full_page) = full_page {
+                        return channel.ui_screenshot(&scope.workspace, full_page);
+                    }
                     match (scope.action.as_str(), resize, timed) {
                         ("viewport", Some(size), None) => {
                             channel.ui_viewport(&scope.workspace, size)
@@ -315,6 +330,57 @@ pub(super) fn reload(
     Ok(json!({"ok":true,"workspace":alias,"action":"reload","statusCode":ack.status_code}))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ScreenshotHost {
+    version: u8,
+    request_id: String,
+    ui_screenshot: ScreenshotAck,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ScreenshotAck {
+    ordinal: u8,
+    full_page: bool,
+    bytes: u32,
+    width: u32,
+    height: u32,
+    viewport_width: u32,
+    viewport_height: u32,
+}
+
+pub(super) fn screenshot(
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+    id: &str,
+    alias: &str,
+    full_page: bool,
+) -> ActionResult {
+    let frame = json!({"version":VERSION,"requestId":id,
+        "uiScreenshotRequest":{"ordinal":0,"fullPage":full_page}});
+    let reply: ScreenshotHost = round_trip(input, output, &frame, SCREENSHOT_DENIED)?;
+    let ack = reply.ui_screenshot;
+    if reply.version != VERSION
+        || reply.request_id != id
+        || ack.ordinal != 0
+        || ack.full_page != full_page
+        || !(1..=MAX_SCREENSHOT_BYTES).contains(&ack.bytes)
+        || [
+            ack.width,
+            ack.height,
+            ack.viewport_width,
+            ack.viewport_height,
+        ]
+        .contains(&0)
+    {
+        return Err(SCREENSHOT_DENIED);
+    }
+    Ok(json!({"ok":true,"workspace":alias,"action":"screenshot",
+        "viewport":{"width":ack.viewport_width,"height":ack.viewport_height},
+        "image":{"mimeType":"image/png","bytes":ack.bytes,"width":ack.width,"height":ack.height,"fullPage":full_page}}))
+}
+
 pub(super) fn run(
     input: &mut impl BufRead,
     output: &mut impl Write,
@@ -377,6 +443,59 @@ mod tests {
                     Err(RELOAD_DENIED)
                 );
             }
+        }
+    }
+
+    #[test]
+    fn ui_screenshot_owns_only_bounded_png_metadata() {
+        for (full_page, height) in [(false, 733), (true, 860)] {
+            let ack = json!({"version":VERSION,"requestId":"id","uiScreenshot":{
+                "ordinal":0,"fullPage":full_page,"bytes":MAX_SCREENSHOT_BYTES,
+                "width":901,"height":height,"viewportWidth":901,"viewportHeight":733}});
+            let reply = format!("{ack}\n");
+            let mut out = Vec::new();
+            assert_eq!(
+                screenshot(&mut reply.as_bytes(), &mut out, "id", "w", full_page),
+                Ok(json!({"ok":true,"workspace":"w","action":"screenshot",
+                    "viewport":{"width":901,"height":733},
+                    "image":{"mimeType":"image/png","bytes":MAX_SCREENSHOT_BYTES,"width":901,"height":height,"fullPage":full_page}}))
+            );
+            assert_eq!(
+                serde_json::from_slice::<Value>(&out).unwrap(),
+                json!({"version":VERSION,"requestId":"id","uiScreenshotRequest":{"ordinal":0,"fullPage":full_page}})
+            );
+            for (key, value) in [
+                ("ordinal", json!(1)),
+                ("fullPage", json!(!full_page)),
+                ("bytes", json!(0)),
+                ("bytes", json!(MAX_SCREENSHOT_BYTES + 1)),
+                ("viewportHeight", json!(0)),
+                ("width", json!(0)),
+                ("data", json!("pixels")),
+            ] {
+                let mut wrong = ack.clone();
+                wrong["uiScreenshot"][key] = value;
+                assert_eq!(
+                    screenshot(
+                        &mut format!("{wrong}\n").as_bytes(),
+                        &mut Vec::new(),
+                        "id",
+                        "w",
+                        full_page
+                    ),
+                    Err(SCREENSHOT_DENIED)
+                );
+            }
+            assert_eq!(
+                screenshot(
+                    &mut reply.as_bytes(),
+                    &mut Vec::new(),
+                    "foreign",
+                    "w",
+                    full_page
+                ),
+                Err(SCREENSHOT_DENIED)
+            );
         }
     }
 

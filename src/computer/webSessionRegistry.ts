@@ -1,6 +1,6 @@
 import * as crypto from 'node:crypto';
 import { throwIfAborted, withAbort } from '../abortablePromise.ts';
-import { uiReload, uiSnapshot, uiStop, uiViewport } from './uiStopOwner.js';
+import { uiReload, uiScreenshot, uiSnapshot, uiStop, uiViewport } from './uiStopOwner.js';
 import { taskError } from '../toolActivity.js';
 import { confirmInstalledUiStartLaunch, recordInstalledUiStartPhase } from '../transportTiming.ts';
 import {
@@ -240,6 +240,29 @@ async function reloadUiSession(
   });
 }
 
+async function screenshotUiSession(
+  workspace: AutomationWorkspace,
+  config: unknown,
+  args: UiArgs,
+  context: UiContext
+): Promise<Record<string, unknown>> {
+  return withUiSession(workspace, args, context, record => {
+    const check = () => {
+      throwIfAborted(context.signal, uiCancellationError);
+      if (requireUiSession(workspace, args, context) !== record) {
+        throw taskError('UI_SESSION_NOT_FOUND', 'UI test session is no longer available.');
+      }
+    };
+    return uiScreenshot(workspace, config, args, context, Object.freeze({
+      sessionId: record.sessionId, check,
+      captureImage(fullPage: boolean) {
+        check();
+        return record.browser.screenshot(fullPage);
+      }
+    }));
+  });
+}
+
 async function snapshotUiSession(
   workspace: AutomationWorkspace,
   config: unknown,
@@ -361,6 +384,7 @@ export {
   pageResult,
   reloadUiSession,
   startUiSession,
+  screenshotUiSession,
   snapshotUiSession,
   stopAllUiSessions,
   stopUiSession,

@@ -471,12 +471,12 @@ function stagePackagedChecksOwnership({stagingRoot, nativeAction}) {
 }
 
 const UI_STOP = 'src/computer/uiStopOwner.js';
-const SELECTED_UI_STOP = "export { uiReload, uiSnapshot, uiStop, uiViewport } from '../mcp/installedUiStop.js';\n";
+const SELECTED_UI_STOP = "export { uiReload, uiScreenshot, uiSnapshot, uiStop, uiViewport } from '../mcp/installedUiStop.js';\n";
 
 // The stock UI coordinator imports the same policy used at startup.
 // Compare only against the exact compiler rewrite of that import.
 function compiledUiCoordinator(source) {
-  requireFact(sha256(source) === '90d4588bf5126a289f7804d98a01c597a525d74ecbf71420c659907c76bd5ab9',
+  requireFact(sha256(source) === '11408df5ebc16276c1e0bbcf4506370bac065f40273a1e89843f60a4a812e42e',
     'unexpected UI source');
   return Buffer.from(source.toString('utf8').replace(
     "import { MAX_SNAPSHOT_CHARS, boundText, normalizeViewport, timeoutFor } from './webPolicy.ts';",

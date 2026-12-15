@@ -173,6 +173,10 @@ pub trait EffectChannel {
         Err("NATIVE_UI_RELOAD_UNAVAILABLE")
     }
     #[cfg(target_os = "linux")]
+    fn ui_screenshot(&mut self, _alias: &str, _full_page: bool) -> ActionResult {
+        Err("NATIVE_UI_SCREENSHOT_UNAVAILABLE")
+    }
+    #[cfg(target_os = "linux")]
     fn ui_snapshot(&mut self, _alias: &str, _timeout_ms: u64) -> ActionResult {
         Err("NATIVE_UI_SNAPSHOT_UNAVAILABLE")
     }
@@ -326,6 +330,8 @@ struct HostChannel<'a, R, W> {
     diagnostics: bool,
     #[cfg(target_os = "linux")]
     ui_reload: bool,
+    #[cfg(target_os = "linux")]
+    ui_screenshot: bool,
     #[cfg(target_os = "linux")]
     ui_snapshot: bool,
     #[cfg(target_os = "linux")]
@@ -665,6 +671,14 @@ impl<R: BufRead, W: Write> EffectChannel for HostChannel<'_, R, W> {
             return Err("NATIVE_UI_RELOAD_UNAVAILABLE");
         }
         ui_stop::reload(self.input, self.output, self.request_id, alias, timeout_ms)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn ui_screenshot(&mut self, alias: &str, full_page: bool) -> ActionResult {
+        if !self.started || !std::mem::take(&mut self.ui_screenshot) {
+            return Err("NATIVE_UI_SCREENSHOT_UNAVAILABLE");
+        }
+        ui_stop::screenshot(self.input, self.output, self.request_id, alias, full_page)
     }
 
     #[cfg(target_os = "linux")]
@@ -1291,6 +1305,10 @@ fn observed_read(
             ("tools/call", "relai_ui:snapshot"),
         InstalledRequest::Call {
             tool: InstalledTool::Ui, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("screenshot") =>
+            ("tools/call", "relai_ui:screenshot"),
+        InstalledRequest::Call {
+            tool: InstalledTool::Ui, arguments, ..
         } if arguments.get("action").and_then(Value::as_str) == Some("reload") =>
             ("tools/call", "relai_ui:reload"),
         InstalledRequest::Call {
@@ -1622,6 +1640,10 @@ fn serve_frame(
         tool: InstalledTool::Ui, arguments, ..
     } if arguments.get("action").and_then(Value::as_str) == Some("reload"));
     #[cfg(target_os = "linux")]
+    let ui_screenshot = matches!(&frame.request, InstalledRequest::Call {
+        tool: InstalledTool::Ui, arguments, ..
+    } if arguments.get("action").and_then(Value::as_str) == Some("screenshot"));
+    #[cfg(target_os = "linux")]
     let ui_snapshot = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Ui, arguments, ..
     } if arguments.get("action").and_then(Value::as_str) == Some("snapshot"));
@@ -1796,6 +1818,8 @@ fn serve_frame(
         diagnostics,
         #[cfg(target_os = "linux")]
         ui_reload,
+        #[cfg(target_os = "linux")]
+        ui_screenshot,
         #[cfg(target_os = "linux")]
         ui_snapshot,
         #[cfg(target_os = "linux")]

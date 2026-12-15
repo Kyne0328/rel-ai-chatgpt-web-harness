@@ -9,6 +9,7 @@ import {
 import {
   pageResult,
   reloadUiSession,
+  screenshotUiSession,
   snapshotUiSession,
   startUiSession,
   stopAllUiSessions,
@@ -47,11 +48,7 @@ async function runUiAction(
         await record.browser.interact(args, timeoutFor(args.timeoutMs))
       )));
     case 'screenshot':
-      return Promise.resolve(withUiSession(workspace, args, context, async record => pageResult(
-        record,
-        'screenshot',
-        await record.browser.screenshot(args.fullPage === true)
-      )));
+      return screenshotUiSession(workspace, _config, args, context);
     case 'console':
       return Promise.resolve(withUiSession(workspace, args, context, record => pageResult(
         record,

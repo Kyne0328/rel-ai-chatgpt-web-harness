@@ -269,7 +269,7 @@ def withheld_deb_owner(node_pid, owner):
 
 
 def require_withheld_reply(reply, kind):
-    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "restore", "commit", "edit", "tidy-plan", "tidy-run", "process-list", "process-read", "process-write", "process-start", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "computer-stop", "computer-approve-app", "computer-revoke-app", "browser-status", "ui-stop", "ui-viewport", "ui-snapshot", "ui-reload", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "inspect-architecture", "inspect-audit", "search-semantic", "work-stop", "work-finish", "work-complete", "work-cancel", "work-begin"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "restore", "commit", "edit", "tidy-plan", "tidy-run", "process-list", "process-read", "process-write", "process-start", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "computer-stop", "computer-approve-app", "computer-revoke-app", "browser-status", "ui-stop", "ui-viewport", "ui-snapshot", "ui-reload", "ui-screenshot", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "inspect-architecture", "inspect-audit", "search-semantic", "work-stop", "work-finish", "work-complete", "work-cancel", "work-begin"), "Unknown withheld proof shape.")
     if kind == "resource":
         require("result" not in reply and reply.get("error", {}).get("message") == NATIVE_UNAVAILABLE,
                 "Withheld artifact redemption did not fail at the canonical owner.")
@@ -299,6 +299,10 @@ def require_withheld_reply(reply, kind):
         require(not any(key in value for key in ("sessionId", "status", "statusCode", "title", "url", "ordinal",
                                                  "timeoutMs", "profile", "browserEngine")),
                 "Withheld UI Reload disclosed page data or reported a reload.")
+    if kind == "ui-screenshot":
+        require(not any(key in value for key in ("sessionId", "image", "viewport", "title", "url", "ordinal",
+                                                 "fullPage", "profile", "browserEngine")),
+                "Withheld UI Screenshot disclosed page data or pixels.")
     if kind == "ui-snapshot":
         require(not any(key in value for key in ("sessionId", "title", "snapshot", "url", "truncated",
                                                  "ordinal", "units", "maxUnits", "suffix", "browserEngine")),
@@ -649,6 +653,7 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_UI_VIEWPORT_DISPATCH=": ("relai_ui:viewport", 1),
     b"RELAI_DEB_UI_SNAPSHOT_DISPATCH=": ("relai_ui:snapshot", 1),
     b"RELAI_DEB_UI_RELOAD_DISPATCH=": ("relai_ui:reload", 1),
+    b"RELAI_DEB_UI_SCREENSHOT_DISPATCH=": ("relai_ui:screenshot", 1),
 }
 # Each of these two serialized public requests has one outer coordinator
 # and exactly one nested action. Neither PID nor dispatch order is inferred.
@@ -780,6 +785,7 @@ ADDITIONAL_ACTION_PROBES = {
     536: "relai_computer:revoke_app",
     570: "relai_ui:snapshot",
     580: "relai_ui:reload",
+    590: "relai_ui:screenshot",
 }
 READ_TRACE = re.compile(
     rb"([1-9][0-9]{0,9}) (tools/call|resources/read) "
@@ -859,6 +865,7 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
                 or (number == 550 and binding == "relai_ui:viewport")
                 or (number == 570 and binding == "relai_ui:snapshot")
                 or (number == 580 and binding == "relai_ui:reload")
+                or (number == 590 and binding == "relai_ui:screenshot")
                 or (number in (200, 201) and binding == "relai_computer:status")
                 or (number == 510 and binding == "relai_computer:stop")
                 or (number == 530 and binding == "relai_computer:approve_app")
@@ -901,7 +908,7 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
     # Each prior issuer is also an independently selected and observed Begin.
     probe_order = {104: (74, -1), 114: (110, -2), 192: (190, -1), 194: (191, -1), 322: (320, -1),
                   241: (110, -1), 242: (190, 1), 243: (191, 1), 280: (110, 1), 281: (111, 1),
-                  300: (110, 2), 301: (111, 2), 302: (111, 3), 303: (111, 4), 550: (520, -3), 570: (520, -2), 580: (520, -1)}
+                  300: (110, 2), 301: (111, 2), 302: (111, 3), 303: (111, 4), 550: (520, -4), 570: (520, -3), 580: (520, -2), 590: (520, -1)}
     # The two live writes and their readback must precede the stopped tail.
     remaining = sorted(set(actions) - set(first), key=lambda n: (74, n) if n in (230, 231, 232, 360, 361) else probe_order.get(n, (n, 0)))
     scheduled = [n for n in first if n in probes or n in actions] + remaining
@@ -1172,6 +1179,7 @@ UI_PROOF_HTTP_PROBES = {
     550: "viewport", 558: "viewport", 559: "viewport",
     570: "snapshot", 578: "snapshot", 579: "snapshot",
     580: "reload", 588: "reload", 589: "reload",
+    590: "screenshot", 598: "screenshot", 599: "screenshot",
 }
 
 
@@ -2933,7 +2941,7 @@ def prove_selected_deb_ui_stop(call, node_pid, owner, work, other):
             self.send_header("Cache-Control", "no-store")
             self.send_header("Connection", "close")
             self.end_headers()
-            self.wfile.write("<!doctype html><title>Owned UI fixture</title><main><h1>Owned accessibility Ω</h1></main>".encode())
+            self.wfile.write("<!doctype html><title>Owned UI fixture</title><main><h1>Owned accessibility Ω</h1><svg aria-hidden=\"true\" width=\"1\" height=\"860\"></svg></main>".encode())
 
         def log_message(self, *_):
             pass
@@ -2983,6 +2991,10 @@ def prove_selected_deb_ui_stop(call, node_pid, owner, work, other):
                 **stop["arguments"], "action": "snapshot", "timeoutMs": 2500}}
             reload = {"name": "relai_ui", "arguments": {
                 **stop["arguments"], "action": "reload", "timeoutMs": 2500}}
+            screenshot = {"name": "relai_ui", "arguments": {
+                **stop["arguments"], "action": "screenshot", "fullPage": True}}
+            call(598, "tools/call", {**screenshot, "arguments": {**screenshot["arguments"], "work_id": other}}, ui_proof=True)
+            require(page.visits == 1, "Foreign Work screenshot reached the page.")
             call(588, "tools/call", {**reload, "arguments": {**reload["arguments"], "work_id": other}}, ui_proof=True)
             require(page.visits == 1, "Foreign Work reload reached the page.")
             call(578, "tools/call", {**ui_snapshot, "arguments": {**ui_snapshot["arguments"], "work_id": other}}, ui_proof=True)
@@ -2996,6 +3008,8 @@ def prove_selected_deb_ui_stop(call, node_pid, owner, work, other):
                     call(579, "tools/call", ui_snapshot, refusal="ui-snapshot", ui_proof=True)
                     call(589, "tools/call", reload, refusal="ui-reload", ui_proof=True)
                     require(page.visits == 1, "Withheld reload reached the page.")
+                    call(599, "tools/call", screenshot, refusal="ui-screenshot", ui_proof=True)
+                    require(page.visits == 1, "Withheld screenshot reached the page.")
                     call(529, "tools/call", stop, refusal="ui-stop", ui_proof=True)
                 require(process_identity(pid) == ident and temporary.is_dir(), "Withheld Stop closed the UI session.")
             resized = call(550, "tools/call", viewport, canonical=True, ui_proof=True)["structuredContent"]
@@ -3023,6 +3037,31 @@ def prove_selected_deb_ui_stop(call, node_pid, owner, work, other):
                     and not any(key in refreshed for key in ("ordinal", "profile", "browserEngine", "timeoutMs", "snapshot"))
                     and process_identity(pid) == ident and temporary.is_dir(),
                     "UI Reload did not perform exactly one refresh on the existing attributed page.")
+            picture = call(590, "tools/call", screenshot, canonical=True, ui_proof=True)
+            shot = picture["structuredContent"]
+            parts = [part for part in picture.get("content", ()) if part.get("type") == "image"]
+            image = shot.get("image")
+            require(shot.get("ok") is True and shot.get("action") == "screenshot"
+                    and shot.get("workspace") == PROJECT_ALIAS and shot.get("sessionId") == sid
+                    and shot.get("work_id", work) == work and shot.get("url") == data["url"]
+                    and shot.get("title") == data["title"] and shot.get("viewport") == {"width": 901, "height": 733}
+                    and isinstance(image, dict) and image.get("mimeType") == "image/png"
+                    and image.get("fullPage") is True and "data" not in image and len(parts) == 1
+                    and parts[0].get("mimeType") == "image/png"
+                    and isinstance(parts[0].get("data"), str) and len(parts[0]["data"]) <= 128 * 1024
+                    and not any(key in shot for key in ("ordinal", "profile", "browserEngine"))
+                    and page.visits == 2 and process_identity(pid) == ident and temporary.is_dir(),
+                    "UI Screenshot did not capture the existing owned page as one MCP image.")
+            try:
+                png = base64.b64decode(parts[0]["data"], validate=True)
+            except ValueError:
+                raise RuntimeError("UI Screenshot did not return a valid fixture image.") from None
+            require(len(png) >= 24 and len(png) == image.get("bytes")
+                    and png[:16] == b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR"
+                    and int.from_bytes(png[16:20], "big") == image.get("width") == 901
+                    and int.from_bytes(png[20:24], "big") == image.get("height")
+                    and image["height"] >= 860,
+                    "The actual UI PNG geometry did not match the owned full-page capture.")
         finally:
             page.shutdown()
             server.join()
@@ -3041,6 +3080,7 @@ def prove_selected_deb_ui_stop(call, node_pid, owner, work, other):
     call(524, "tools/call", stop, ui_proof=True)
     if WITHHELD_OBSERVER_ORIGIN is not None:
         print("RELAI_INSTALLED_DEB_UI_VIEWPORT_OWNER_LOSS=same-app authenticated denied restored measured", flush=True)
+        print("RELAI_INSTALLED_DEB_UI_SCREENSHOT_OWNER_LOSS=same-app authenticated denied restored captured", flush=True)
         print("RELAI_INSTALLED_DEB_UI_RELOAD_OWNER_LOSS=same-app authenticated denied restored refreshed", flush=True)
         print("RELAI_INSTALLED_DEB_UI_SNAPSHOT_OWNER_LOSS=same-app authenticated denied restored observed", flush=True)
         print("RELAI_INSTALLED_DEB_UI_STOP_OWNER_LOSS=same-app authenticated denied restored reaped", flush=True)
@@ -3092,7 +3132,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
         if ui_proof and ui_start_launch is not None:
             observation["ui_start_launch"] = ui_start_launch
         # These rejected UI requests must not launch a selected browser-effect turn.
-        if canonical or not admitted or request_id in (558, 559, 578, 579, 588, 589):
+        if canonical or not admitted or request_id in (558, 559, 578, 579, 588, 589, 598, 599):
             with ThreadPoolExecutor(max_workers=1) as pool:
                 pending = pool.submit(local_service_request, "POST", "/mcp", token=credential, payload=payload,
                                       **observation)
@@ -3128,15 +3168,16 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
         label = params.get("name") if method == "tools/call" else method
         require(status == 200 and reply.get("id") == request_id,
                 f"The authenticated installed {label} request failed (HTTP {status}).")
-        if request_id in (523, 524, 558, 578, 588):
+        if request_id in (523, 524, 558, 578, 588, 598):
             expected = "UI_SESSION_TASK_MISMATCH" if request_id != 524 else "UI_SESSION_NOT_FOUND"
             denied = reply.get("result", {})
             body = denied.get("structuredContent", {})
-            require(label == "relai_ui" and params["arguments"]["action"] == {558: "viewport", 578: "snapshot", 588: "reload"}.get(request_id, "stop")
+            require(label == "relai_ui" and params["arguments"]["action"] == {558: "viewport", 578: "snapshot", 588: "reload", 598: "screenshot"}.get(request_id, "stop")
                     and not canonical and refusal is None and "error" not in reply
                     and denied.get("isError") is True and body.get("ok") is False and body.get("errorCode") == expected
                     and not any(key in body for key in ("sessionId", "status", "url", "ordinal", "closeFailed", "viewport", "width", "height",
-                                                        "title", "snapshot", "truncated", "units", "maxUnits", "suffix", "statusCode")),
+                                                        "title", "snapshot", "truncated", "units", "maxUnits", "suffix", "statusCode", "image"))
+                    and (request_id != 598 or all(part.get("type") == "text" for part in denied.get("content", ()))),
                     "The installed UI owner did not refuse a foreign or absent session.")
             return denied
         if refusal is not None:
