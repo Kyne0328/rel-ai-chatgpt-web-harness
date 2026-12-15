@@ -12,7 +12,7 @@ import { pathToFileURL } from 'node:url';
 import { checkInstalledStdioReplay, verifyPublicReviewReplay } from './helpers/installed-review-replay.mjs';
 import { checkInstalledSnapshot, checkHttpSnapshot } from './helpers/installed-snapshot.mjs';
 import { installedConfiguredHttp } from './helpers/installed-http-health-probe.mjs';
-import { checkHttpChecks, installedUiStop, installedBrowserStatus, installedComputerStatus, installedComputerStop, installedComputerApproveApp, installedInspectActions, observeInstalledTypeScript } from './helpers/installed-checks.mjs';
+import { checkHttpChecks, installedUiStop, installedBrowserStatus, installedComputerStatus, installedComputerStop, installedComputerAppMembership, installedInspectActions, observeInstalledTypeScript } from './helpers/installed-checks.mjs';
 import { checkHttpDiagnostics } from './helpers/installed-diagnostics.mjs';
 import { checkInstalledProcessWrite } from './helpers/installed-process-write.mjs';
 import { checkHttpProcessList, checkInstalledProcessRead, seedInstalledProcessList } from './helpers/installed-process-list.mjs';
@@ -275,7 +275,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
           return reply.body.result;
         }}) : {};
     let processWriteProof;
-    let verifyInspectLoss, inspectReadiness, inspectSymbol, inspectTrace, inspectHover, inspectReferences, inspectDefinition, inspectImplementation, inspectImpact, inspectRelated, inspectArchitecture, inspectAudit, semanticSearch, verifyComputerLoss, verifyComputerStopLoss, computerStatus, computerStop, verifyComputerAppLoss, computerApproveApp, verifyBrowserLoss, browserStatus, verifyUiLoss, verifyUiShutdown, uiViewport, uiStop;
+    let verifyInspectLoss, inspectReadiness, inspectSymbol, inspectTrace, inspectHover, inspectReferences, inspectDefinition, inspectImplementation, inspectImpact, inspectRelated, inspectArchitecture, inspectAudit, semanticSearch, verifyComputerLoss, verifyComputerStopLoss, computerStatus, computerStop, verifyComputerAppLoss, computerApproveApp, computerRevokeApp, verifyBrowserLoss, browserStatus, verifyUiLoss, verifyUiShutdown, uiViewport, uiStop;
     const snapshot = await checkHttpSnapshot({session,call,workspace,work_id,canonical,peer,
       checkHistoryUnavailable:async () => {
         await goalProof.checkWithheld();
@@ -317,8 +317,8 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
             workspace,work_id,transport:'streamable-http',peer,invoke:({name,arguments:args}) => request(name,args)};
           ({verifyLoss:verifyComputerLoss,...computerStatus} = await installedComputerStatus(computerOptions));
           ({verifyLoss:verifyComputerStopLoss,...computerStop} = await installedComputerStop(computerOptions));
-          ({verifyLoss:verifyComputerAppLoss,...computerApproveApp} = await installedComputerApproveApp(computerOptions));
-          assert.deepEqual([typeof verifyComputerAppLoss,computerApproveApp.dispatches.length],['function',1]);
+          ({verifyLoss:verifyComputerAppLoss,computerApproveApp,computerRevokeApp} = await installedComputerAppMembership(computerOptions));
+          assert.deepEqual([typeof verifyComputerAppLoss,computerApproveApp.dispatches.length,computerRevokeApp.dispatches.length],['function',1,1]);
           ({verifyLoss:verifyBrowserLoss,...browserStatus} = await installedBrowserStatus({
             workspace,work_id,transport:'streamable-http',peer,invoke:({name,arguments:args}) => request(name,args)
           }));
@@ -364,7 +364,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
     assert.equal(reviewReplay.tidyPlan.dispatches.length,3);
     assert.equal(reviewReplay.tidyPlan.canonicalWithheld,true);
     if (stage2Artifact) {
-      for (const proof of [computerStatus,computerStop,computerApproveApp]) Object.assign(proof,{canonicalUnavailable:true,serviceSha256:stage2Artifact.serviceSha256,
+      for (const proof of [computerStatus,computerStop,computerApproveApp,computerRevokeApp]) Object.assign(proof,{canonicalUnavailable:true,serviceSha256:stage2Artifact.serviceSha256,
         releaseArtifactSha256:stage2Artifact.archiveSha256});
       for (const proof of [uiViewport,uiStop]) Object.assign(proof,{canonicalUnavailable:true,serviceSha256:stage2Artifact.serviceSha256,
         releaseArtifactSha256:stage2Artifact.archiveSha256});
@@ -420,7 +420,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
       workHistory:{dispatches:historyDispatches,canonicalWithheld:true,persistedAfterRestart:true},
       workStatus:{dispatches:statusDispatches,canonicalWithheld:true,persistedAfterRestart:true},
       ...(processWriteProof ? {processStart:processWriteProof.startReceipt,processWrite:processWriteProof.receipt,processStop:processWriteProof.stopReceipt} : {}),
-      canonicalSha256:canonicalSha, snapshot, processList, processRead, reviewReplay, ...(stage2Artifact ? {diagnostics,checks,httpHealthProbe,inspectReadiness,inspectSymbol,inspectTrace,inspectHover,inspectReferences,inspectDefinition,inspectImplementation,inspectImpact,inspectRelated,inspectArchitecture,inspectAudit,semanticSearch,computerStatus,computerStop,computerApproveApp,browserStatus,uiViewport,uiStop} : {}), journalRetained:true, sameOwnerAfterRestart:true,
+      canonicalSha256:canonicalSha, snapshot, processList, processRead, reviewReplay, ...(stage2Artifact ? {diagnostics,checks,httpHealthProbe,inspectReadiness,inspectSymbol,inspectTrace,inspectHover,inspectReferences,inspectDefinition,inspectImplementation,inspectImpact,inspectRelated,inspectArchitecture,inspectAudit,semanticSearch,computerStatus,computerStop,computerApproveApp,computerRevokeApp,browserStatus,uiViewport,uiStop} : {}), journalRetained:true, sameOwnerAfterRestart:true,
       publicFirstBindAndInlineProgress:true, persistedPlanAfterRestart:true,
       productionRustReadVerified:Boolean(stage2Artifact)};
   } finally {
@@ -720,14 +720,17 @@ try {
       assert.equal(proof.serviceSha256,canonicalSha);
       assert.equal(proof.releaseArtifactSha256,archiveSha);
     }
-    for (const proof of [receipt.computerApproveApp,receipt.canonicalProfilePrerequisite.computerApproveApp]) {
-      assert.equal(proof.dispatches.length,1);
-      assert.equal(proof.dispatches[0].routedBinding,'relai_computer:approve_app');
-      assert.equal(proof.workAfterRestart,proof !== receipt.computerApproveApp);
-      if (proof === receipt.computerApproveApp) assert.equal(proof.foreignPrincipalDenied,true);
-      for (const field of ['sessionOnly','disabledRefused','exactList','stockRevokeCleanup','canonicalUnavailable']) assert.equal(proof[field],true);
-      assert.equal(proof.serviceSha256,canonicalSha);
-      assert.equal(proof.releaseArtifactSha256,archiveSha);
+    for (const [key,action,verified] of [['computerApproveApp','approve_app','selectedRevokeCleanup'],
+      ['computerRevokeApp','revoke_app','sameInertMember']]) {
+      for (const proof of [receipt[key],receipt.canonicalProfilePrerequisite[key]]) {
+        assert.equal(proof.dispatches.length,1);
+        assert.equal(proof.dispatches[0].routedBinding,'relai_computer:'+action);
+        assert.equal(proof.workAfterRestart,proof !== receipt[key]);
+        if (proof === receipt[key]) assert.equal(proof.foreignPrincipalDenied,true);
+        for (const field of ['sessionOnly','disabledRefused','exactList',verified,'canonicalUnavailable']) assert.equal(proof[field],true);
+        assert.equal(proof.serviceSha256,canonicalSha);
+        assert.equal(proof.releaseArtifactSha256,archiveSha);
+      }
     }
     for (const proof of [receipt.computerStop,receipt.canonicalProfilePrerequisite.computerStop]) {
       assert.equal(proof.dispatches.length,1);

@@ -335,7 +335,7 @@ function isComputerStatus(request: InstalledRequest): boolean {
 
 function isComputerApp(request: InstalledRequest): boolean {
   return request.method === 'tools/call' && request.tool === 'relai_computer'
-    && request.arguments.action === 'approve_app';
+    && (request.arguments.action === 'approve_app' || request.arguments.action === 'revoke_app');
 }
 
 function isComputerStop(request: InstalledRequest): boolean {
@@ -521,7 +521,7 @@ function readyScope(request: InstalledRequest, value: unknown): ReadyScope {
 }
 
 type NativeReadDispatch = Readonly<{
-  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_search:semantic' | 'relai_process:list' | 'relai_process:read' | 'relai_process:write' | 'relai_process:start' | 'relai_process:stop' | 'relai_publish:commit' | 'relai_publish:draft_pr' | 'relai_changes:diff' | 'relai_changes:restore' | 'relai_edit:default' | 'relai_changes:tidy_plan' | 'relai_changes:tidy_run' | 'relai_changes:checkpoint' | 'relai_changes:replay' | 'relai_work:history' | 'relai_work:goal_status' | 'relai_work:goal_pause' | 'relai_work:goal_stop' | 'relai_work:goal_resume' | 'relai_work:goal_update' | 'relai_compose:default' | 'relai_computer:status' | 'relai_computer:stop' | 'relai_computer:approve_app' | 'relai_ui:stop' | 'relai_ui:viewport' | 'relai_browser:status' | 'relai_inspect:diagnostics' | 'relai_inspect:symbol' | 'relai_inspect:trace' | 'relai_inspect:related' | 'relai_inspect:architecture' | 'relai_inspect:audit' | 'relai_inspect:hover' | 'relai_inspect:references' | 'relai_inspect:definition' | 'relai_inspect:impact' | 'relai_inspect:implementation' | 'relai_validate:http' | 'relai_validate:checks' | 'relai_validate:diagnostics' | 'relai_work:result' | 'relai_work:status' | 'relai_work:begin' | 'relai_work:plan' | 'relai_work:finish' | 'relai_work:complete' | 'relai_work:stop' | 'relai_work:cancel' | 'relai_work:context';
+  method: InstalledRequest['method']; transport: 'stdio' | 'streamable-http'; routedBinding: 'relai_read:default' | 'relai_snapshot:default' | 'relai_search:text' | 'relai_search:semantic' | 'relai_process:list' | 'relai_process:read' | 'relai_process:write' | 'relai_process:start' | 'relai_process:stop' | 'relai_publish:commit' | 'relai_publish:draft_pr' | 'relai_changes:diff' | 'relai_changes:restore' | 'relai_edit:default' | 'relai_changes:tidy_plan' | 'relai_changes:tidy_run' | 'relai_changes:checkpoint' | 'relai_changes:replay' | 'relai_work:history' | 'relai_work:goal_status' | 'relai_work:goal_pause' | 'relai_work:goal_stop' | 'relai_work:goal_resume' | 'relai_work:goal_update' | 'relai_compose:default' | 'relai_computer:status' | 'relai_computer:stop' | 'relai_computer:approve_app' | 'relai_computer:revoke_app' | 'relai_ui:stop' | 'relai_ui:viewport' | 'relai_browser:status' | 'relai_inspect:diagnostics' | 'relai_inspect:symbol' | 'relai_inspect:trace' | 'relai_inspect:related' | 'relai_inspect:architecture' | 'relai_inspect:audit' | 'relai_inspect:hover' | 'relai_inspect:references' | 'relai_inspect:definition' | 'relai_inspect:impact' | 'relai_inspect:implementation' | 'relai_validate:http' | 'relai_validate:checks' | 'relai_validate:diagnostics' | 'relai_work:result' | 'relai_work:status' | 'relai_work:begin' | 'relai_work:plan' | 'relai_work:finish' | 'relai_work:complete' | 'relai_work:stop' | 'relai_work:cancel' | 'relai_work:context';
 }>;
 
 function readDispatchReceipt(value: unknown, request: InstalledRequest, role: InstalledTransport): NativeReadDispatch {
@@ -543,7 +543,8 @@ function readDispatchReceipt(value: unknown, request: InstalledRequest, role: In
     : isCompose(request) ? 'relai_compose:default'
     : isComputerStatus(request) ? 'relai_computer:status'
     : isComputerStop(request) ? 'relai_computer:stop'
-    : isComputerApp(request) ? 'relai_computer:approve_app'
+    : isComputerApp(request) && request.method === 'tools/call'
+      ? request.arguments.action === 'approve_app' ? 'relai_computer:approve_app' : 'relai_computer:revoke_app'
     : isSemanticSearch(request) ? 'relai_search:semantic'
     : isIndexedObservation(request)
     ? request.method === 'tools/call' && request.arguments.action === 'impact' ? 'relai_inspect:impact'
@@ -1158,7 +1159,7 @@ export function invokeInstalledComputerStatus(
   config: Record<string, unknown>, args: Record<string, unknown>,
   context: Context & {taskId?: string; authorizedWorkspaces?: string[]}, host: ObservationTurn
 ) {
-  if (INSTALLED_READ_OWNER === 'unselected' || (args.action !== 'status' && !((args.action === 'stop' || args.action === 'approve_app') && args.enabled === true))
+  if (INSTALLED_READ_OWNER === 'unselected' || (args.action !== 'status' && !((args.action === 'stop' || args.action === 'approve_app' || args.action === 'revoke_app') && args.enabled === true))
     || typeof args.workspace !== 'string' || !context.authorizedWorkspaces?.includes(args.workspace)
     || (String(context.taskId || '').trim() || null) !== args.work_id) throw refusal('AUTHORIZATION_DENIED');
   assertAuthorizedToolCall({principal:context.principal,operationName:OP.COMPUTER,workspace:args.workspace});

@@ -78,7 +78,7 @@ function computerAppSlot(value: unknown, sessionId: string, config: ComputerCont
   return Object.freeze({
     app, configured, member, count: before.length,
     tier: tierForComputerApp(app), warning: warningForComputerApp(app),
-    apply(change: 'add' | 'keep') {
+    apply(change: 'add' | 'delete' | 'keep') {
       const now = listComputerApprovedApps(config, sessionId);
       if (used || !sessionId || session !== sessionApprovedApps(sessionId)
           || member !== (session?.has(app) === true) || configured !== listComputerApprovedApps(config).includes(app)
@@ -91,18 +91,15 @@ function computerAppSlot(value: unknown, sessionId: string, config: ComputerCont
       if (change === 'add') {
         if (!app || member) throw new Error('Invalid session approval.');
         sessionApprovedApps(sessionId, true)!.add(app);
-      } else if (change !== 'keep' || !member) {
+      } else if (change === 'delete') {
+        if (!member) throw new Error('Invalid session revocation.');
+        session!.delete(app);
+      } else if (change !== 'keep') {
         throw new Error('Invalid session change.');
       }
       return listComputerApprovedApps(config, sessionId);
     }
   });
-}
-
-function revokeComputerApp(value: unknown, sessionId: unknown): string {
-  const app = normalizeAppName(value);
-  sessionApprovedApps(sessionId)?.delete(app);
-  return app;
 }
 
 function isComputerAppApproved(
@@ -234,7 +231,7 @@ function assertComputerTierAllowed(value: unknown, action: string): void {
 }
 
 export {
-  computerAppSlot, revokeComputerApp, assertComputerAppApproved, assertComputerControlEnabled, assertComputerTierAllowed, computerControlSettings, listComputerApprovedApps, normalizeAppName, tierForComputerApp, warningForComputerApp
+  computerAppSlot, assertComputerAppApproved, assertComputerControlEnabled, assertComputerTierAllowed, computerControlSettings, listComputerApprovedApps, normalizeAppName, tierForComputerApp, warningForComputerApp
 };
 export type { ComputerControlConfig };
 export { ComputerSessionLockedError };

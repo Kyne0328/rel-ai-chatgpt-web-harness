@@ -189,7 +189,7 @@ pub trait EffectChannel {
         Err("NATIVE_COMPUTER_STATUS_UNAVAILABLE")
     }
     #[cfg(target_os = "linux")]
-    fn computer_app(&mut self, _alias: &str) -> ActionResult {
+    fn computer_app(&mut self, _alias: &str, _approve: bool) -> ActionResult {
         Err("NATIVE_COMPUTER_APP_UNAVAILABLE")
     }
     #[cfg(target_os = "linux")]
@@ -327,7 +327,7 @@ struct HostChannel<'a, R, W> {
     #[cfg(target_os = "linux")]
     computer_status: bool,
     #[cfg(target_os = "linux")]
-    computer_app: bool,
+    computer_app: Option<bool>,
     #[cfg(target_os = "linux")]
     computer_stop: bool,
     #[cfg(target_os = "linux")]
@@ -683,11 +683,11 @@ impl<R: BufRead, W: Write> EffectChannel for HostChannel<'_, R, W> {
         computer_status::run(self.input, self.output, self.request_id, alias, enabled)
     }
     #[cfg(target_os = "linux")]
-    fn computer_app(&mut self, alias: &str) -> ActionResult {
-        if !self.started || !std::mem::take(&mut self.computer_app) {
+    fn computer_app(&mut self, alias: &str, approve: bool) -> ActionResult {
+        if !self.started || self.computer_app.take() != Some(approve) {
             return Err("NATIVE_COMPUTER_APP_UNAVAILABLE");
         }
-        computer_status::app(self.input, self.output, self.request_id, alias)
+        computer_status::app(self.input, self.output, self.request_id, alias, approve)
     }
     #[cfg(target_os = "linux")]
     fn computer_stop(&mut self, alias: &str) -> ActionResult {
@@ -1276,6 +1276,10 @@ fn observed_read(
         } if arguments.get("action").and_then(Value::as_str) == Some("approve_app") =>
             ("tools/call", "relai_computer:approve_app"),
         InstalledRequest::Call {
+            tool: InstalledTool::Computer, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("revoke_app") =>
+            ("tools/call", "relai_computer:revoke_app"),
+        InstalledRequest::Call {
             tool: InstalledTool::Inspect, arguments, ..
         } if arguments.get("action").and_then(Value::as_str) == Some("diagnostics") =>
             ("tools/call", "relai_inspect:diagnostics"),
@@ -1596,9 +1600,15 @@ fn serve_frame(
         tool: InstalledTool::Computer, arguments, ..
     } if arguments.get("action").and_then(Value::as_str) == Some("status"));
     #[cfg(target_os = "linux")]
-    let computer_app = matches!(&frame.request, InstalledRequest::Call {
-        tool: InstalledTool::Computer, arguments, ..
-    } if arguments.get("action").and_then(Value::as_str) == Some("approve_app"));
+    let computer_app = match &frame.request {
+        InstalledRequest::Call { tool: InstalledTool::Computer, arguments, .. } =>
+            match arguments.get("action").and_then(Value::as_str) {
+                Some("approve_app") => Some(true),
+                Some("revoke_app") => Some(false),
+                _ => None,
+            },
+        _ => None,
+    };
     #[cfg(target_os = "linux")]
     let computer_stop = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Computer, arguments, ..

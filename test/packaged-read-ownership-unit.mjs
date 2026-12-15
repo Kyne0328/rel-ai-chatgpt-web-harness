@@ -925,26 +925,26 @@ async function checkInstalledDrains() {
   // device setup nor application/session text may cross this private exchange.
   const inertApp = 'RelAI   Inert ' + crypto.randomUUID();
   const normalized = inertApp.toLowerCase().replace(/ +/g,' ');
-  const action = 'approve_app';
-  const successful = ['approve','repeat','overlap-add','overlap-keep','confirm-empty'];
-  await assert.rejects(runComputerAction(project,{...config,computerControl:{enabled:false}},
-    {action,app:inertApp},noAdapter),{code:'COMPUTER_CONTROL_DISABLED'});
-  async function stockCleanup(settings,configured) {
-    const cleanup = await runComputerAction(project,{...config,computerControl:settings},
-      {action:'revoke_app',app:inertApp},{...context,computerAdapter:{
-        environment:async () => assert.fail('Stock revoke opened an adapter')
-      }});
-    assert.deepEqual(cleanup,{ok:true,workspace:project.alias,action:'revoke_app',platform:'linux',
-      app:normalized,approved:false,approvedApps:configured ? [normalized] : []});
+  for (const action of ['approve_app','revoke_app']) {
+    await assert.rejects(runComputerAction(project,{...config,computerControl:{enabled:false}},
+      {action,app:inertApp},noAdapter),{code:'COMPUTER_CONTROL_DISABLED'});
   }
-  let member = false;
-  for (const phase of ['wrong-scope','early','extra','ordinal','duplicate','cross-binding','stale','lost',
-    'bad-change','wrong-evict','bad-count','foreign-field','failed-close',...successful]) {
-    const configured = phase.startsWith('overlap-');
-    const settings = {enabled:true,approvedApps:configured ? [inertApp] : []};
+  const successful = ['approve','repeat','revoke','absent','overlap-add','overlap-keep','overlap-delete','confirm-empty','reset'];
+  const launchApp = (action,settings) => {
     const owner = once(calls,'owner');
     const pending = runComputerAction(project,{...config,computerControl:settings},
       {action,app:inertApp},noAdapter).catch(error => error);
+    return {owner,pending,settings};
+  };
+  let member = false, queued;
+  for (const phase of ['wrong-scope','early','extra','ordinal','duplicate','cross-binding','stale','lost',
+    'bad-change','wrong-evict','bad-count','foreign-field','failed-close','approve','repeat','lost-revoke',
+    'wrong-revoke-evict','revoke','absent','overlap-add','overlap-keep','overlap-delete','confirm-empty','reset']) {
+    const approve = !['lost-revoke','wrong-revoke-evict','revoke','absent','overlap-delete','reset'].includes(phase);
+    const action = approve ? 'approve_app' : 'revoke_app';
+    const configured = phase.startsWith('overlap-');
+    const {owner,pending,settings} = queued ?? launchApp(action,{enabled:true,approvedApps:configured ? [inertApp] : []});
+    queued = undefined;
     const [{child}] = await owner;
     const {version,requestId,request} = JSON.parse(child.stdin.read().toString());
     assert.deepEqual(request,{method:'tools/call',tool:'relai_computer',arguments:{
@@ -964,36 +964,33 @@ async function checkInstalledDrains() {
         {ordinal:phase === 'ordinal' ? 1 : 0}});
     }
     const touched = !['wrong-scope','early','extra','ordinal','cross-binding'].includes(phase);
-    const terminal = touched && !['lost','duplicate'].includes(phase);
-    const expected = {ok:true,workspace:project.alias,action,platform:'linux',approved:true,tier:'full'};
+    const terminal = touched && !['lost','lost-revoke','duplicate'].includes(phase);
+    const expected = {ok:true,workspace:project.alias,action,platform:'linux',approved:approve,
+      ...(approve ? {tier:'full'} : {})};
     if (touched) {
       assert.deepEqual((await next()).computerApp,{ordinal:0,named:true,member,configured,
         count:Number(member || configured),tier:'full',warning:false},phase);
       if (phase === 'duplicate') emit({computerAppRequest:{ordinal:0}});
       if (phase === 'stale') settings.enabled = false;
-      const change = member ? 'keep' : 'add';
+      const change = approve === member ? 'keep' : approve ? 'add' : 'delete';
       if (terminal) emit({ok:true,value:{...expected,
-        change:phase === 'bad-change' ? 'delete' : change,evict:phase === 'wrong-evict',
-        approvedCount:phase === 'bad-count' ? 3 : 1,
-        warningSlot:false,...(phase === 'foreign-field' ? {app:inertApp} : {})}});
+        change:phase === 'bad-change' ? 'delete' : change,evict:['wrong-evict','wrong-revoke-evict'].includes(phase) ? approve : !approve,
+        approvedCount:phase === 'bad-count' ? 3 : Number(approve || configured),
+        ...(approve ? {warningSlot:false} : {}),...(phase === 'foreign-field' ? {app:inertApp} : {})}});
     }
-    let cleanup, cleaned = false;
+    let released = false;
     if (phase === 'overlap-keep') {
-      cleanup = stockCleanup(settings,configured).then(() => { cleaned = true; });
+      queued = launchApp('revoke_app',settings);
+      void queued.owner.then(() => { released = true; });
     }
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal(cleaned,false,'stock revoke crossed the session barrier before child close');
+    assert.equal(released,false,'revoke entered before the same-session approval owner closed');
     child.emit('close',terminal && phase !== 'failed-close' ? 0 : 1);
     const reply = await pending;
     if (successful.includes(phase)) {
-      member = true;
-      assert.deepEqual(reply,{...expected,app:normalized,approvedApps:[normalized]});
+      member = approve;
+      assert.deepEqual(reply,{...expected,app:normalized,approvedApps:member || configured ? [normalized] : []});
     } else assert(reply instanceof Error,'failed or stale owner cannot change session approval: ' + phase);
-    if (cleanup) { await cleanup; member = false; }
-    if (phase === 'repeat' || phase === 'confirm-empty') {
-      await stockCleanup(settings,configured);
-      member = false;
-    }
     assert.deepEqual(settings.approvedApps,configured ? [inertApp] : []);
   }
 
@@ -2597,6 +2594,18 @@ try {
     "await assert.rejects(reg.inspectReadiness({alias:'app'}, {}, {action:'diagnostics'}, {},()=>assert.fail('observed')), "+
     "{code:'NATIVE_INSPECT_READINESS_UNAVAILABLE',retryable:false});");
 
+  const warmupOrder = [];
+  const stock = await import('../src/computer/statusOwner.js');
+  const stockRevoke = await stock.computerApp({alias:'probe'}, {}, {action:'revoke_app'}, {}, () => {
+    warmupOrder.push('observe');
+    return {app:'inert stock approval',member:true,apply(change,evict) {
+      assert.deepEqual([change,evict],['delete',true]);
+      warmupOrder.push('apply');
+      return [];
+    }};
+  },() => warmupOrder.push('warmup'));
+  assert.deepEqual(warmupOrder,['warmup','observe','apply']);
+  assert.deepEqual(stockRevoke.approvedApps,[]);
   const computerFile = 'src/computer/statusOwner.js';
   const oldComputer = fs.readFileSync(path.join(stage,computerFile));
   assert.throws(() => stagePackagedComputerStatusOwnership({stagingRoot:stage,

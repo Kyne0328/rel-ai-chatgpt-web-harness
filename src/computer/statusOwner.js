@@ -35,10 +35,14 @@ export async function computerStop(workspace,_config,_args,_context,observe) {
 }
 
 // Only the unselected registration decides app changes locally.
-export async function computerApp(workspace,_config,_args,_context,observe) {
+export async function computerApp(workspace,_config,args,_context,observe,beforeLegacyRevoke) {
+  const approve = args.action === 'approve_app';
+  if (!approve) beforeLegacyRevoke();
   const slot = observe();
-  if (!slot.app) throw new Error('approve_app requires a non-empty app name.');
-  const approvedApps = slot.apply(slot.member ? 'keep' : 'add',false);
-  return {ok:true,workspace:workspace.alias,action:'approve_app',platform:process.platform,
-    app:slot.app,approved:true,approvedApps,tier:slot.tier,...(slot.warning ? {warning:slot.warning} : {})};
+  if (approve && !slot.app) throw new Error('approve_app requires a non-empty app name.');
+  const change = approve === slot.member ? 'keep' : approve ? 'add' : 'delete';
+  const approvedApps = slot.apply(change,!approve);
+  return {ok:true,workspace:workspace.alias,action:args.action,platform:process.platform,
+    app:slot.app,approved:approve,approvedApps,
+    ...(approve ? {tier:slot.tier,...(slot.warning ? {warning:slot.warning} : {})} : {})};
 }

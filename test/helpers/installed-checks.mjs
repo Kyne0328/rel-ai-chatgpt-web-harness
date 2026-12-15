@@ -373,7 +373,7 @@ function assertComputerOwnerUnavailable(denied) {
 }
 
 // One normal authenticated session. No app launch, input, image or display.
-export async function installedComputerApproveApp({workspace:alias,work_id,transport,peer,invoke,
+export async function installedComputerAppMembership({workspace:alias,work_id,transport,peer,invoke,
   fixtureConfig,fixtureState,foreign}) {
   const {stage2Frames,stage2Correlations:correlations} = peer;
   const id = randomUUID();
@@ -382,30 +382,33 @@ export async function installedComputerApproveApp({workspace:alias,work_id,trans
   const prior = () => [peer.launches.length,stage2Frames.length];
   const hidden = ['session','sessionId','ordinal','member','configured','change','count','evict',
     'approvedCount','warningSlot','targetId','image','displays','warning'];
+  const scope = work_id ? {work_id} : {workspace:alias};
   const initial = prior();
-  const disabled = await call('approve_app',{workspace:alias});
-  assert.equal(disabled?.isError,true);
-  assert.equal(disabled.structuredContent?.errorCode,'COMPUTER_CONTROL_DISABLED');
-  assert.equal(disabled.structuredContent?.executed,true);
-  for (const key of [...hidden,'approved','approvedApps','tier','app']) assert(!Object.hasOwn(disabled.structuredContent,key));
+  for (const [action,requestScope] of [['approve_app',{workspace:alias}],['revoke_app',scope]]) {
+    const disabled = await call(action,requestScope);
+    assert.equal(disabled?.isError,true);
+    assert.equal(disabled.structuredContent?.errorCode,'COMPUTER_CONTROL_DISABLED');
+    assert.equal(disabled.structuredContent?.executed,true);
+    for (const key of [...hidden,'approved','approvedApps','tier','app']) assert(!Object.hasOwn(disabled.structuredContent,key));
+  }
   assert.deepEqual(prior(),initial);
-  const dispatches = await withDisposableStopPolicy(fixtureConfig,fixtureState,async () => {
-    if (foreign) await foreign(name);
+  const [approved,revoked] = await withDisposableStopPolicy(fixtureConfig,fixtureState,async () => {
+    if (foreign) await foreign('approve_app',name);
     const [n,start] = prior();
-    const scope = work_id ? {work_id} : {workspace:alias};
     const reply = await call('approve_app',scope);
     const body = reply?.structuredContent;
     assert.equal(reply?.isError,false,body?.error);
     assert.deepEqual([body.ok,body.workspace,body.action,body.platform,body.app,body.approved,body.tier,body.approvedApps],
       [true,alias,'approve_app','linux',normalized,true,'full',[normalized]]);
     for (const key of hidden) assert(!Object.hasOwn(body,key));
-    const proof = await waitForInstalledStage2Dispatch(stage2Frames,start,{
+    const approval = await waitForInstalledStage2Dispatch(stage2Frames,start,{
       transport,label:'public Computer approve_app',routedBinding:'relai_computer:approve_app',correlations
     });
     assert.deepEqual(peer.launches.slice(n),['canonical']);
-    // The existing Node revoke uses the same session Set and app key. It is
-    // cleanup only: retain its ordinary output and assert no Rust dispatch.
-    const beforeCleanup = prior();
+
+    // This is the existing same-session cleanup request, now Rust-owned.
+    if (foreign) await foreign('revoke_app',name);
+    const [beforeCleanup,cleanupStart] = prior();
     const cleanup = await call('revoke_app',scope);
     assert.equal(cleanup?.isError,false,cleanup?.structuredContent?.error);
     const removed = cleanup.structuredContent;
@@ -414,15 +417,21 @@ export async function installedComputerApproveApp({workspace:alias,work_id,trans
     for (const key of [...hidden,'tier']) assert(!Object.hasOwn(removed,key));
     if (transport === 'stdio') assert.deepEqual(removed.approvedApps,[]);
     else assert(!Object.hasOwn(removed,'approvedApps'));
-    assert.deepEqual(prior(),beforeCleanup);
-    return proof;
+    const revocation = await waitForInstalledStage2Dispatch(stage2Frames,cleanupStart,{
+      transport,label:'public Computer revoke_app',routedBinding:'relai_computer:revoke_app',correlations
+    });
+    assert.deepEqual(peer.launches.slice(beforeCleanup),['canonical']);
+    return [approval,revocation];
   });
-  return {dispatches,workAfterRestart:Boolean(work_id),disabledRefused:true,sessionOnly:true,
-    exactList:true,stockRevokeCleanup:true,...(foreign ? {foreignPrincipalDenied:true} : {}),verifyLoss:async () => {
+  const facts = {workAfterRestart:Boolean(work_id),disabledRefused:true,sessionOnly:true,exactList:true,
+    ...(foreign ? {foreignPrincipalDenied:true} : {})};
+  return {computerApproveApp:{...facts,dispatches:approved,selectedRevokeCleanup:true},
+    computerRevokeApp:{...facts,dispatches:revoked,sameInertMember:true},verifyLoss:async () => {
       const before = prior();
-      const denied = await withDisposableStopPolicy(fixtureConfig,fixtureState,() =>
-        call('approve_app',{workspace:'process-other'}));
-      assertComputerOwnerUnavailable(denied);
+      await withDisposableStopPolicy(fixtureConfig,fixtureState,async () => {
+        assertComputerOwnerUnavailable(await call('approve_app',{workspace:'process-other'}));
+        assertComputerOwnerUnavailable(await call('revoke_app',scope));
+      });
       assert.deepEqual(prior(),before);
     }};
 }

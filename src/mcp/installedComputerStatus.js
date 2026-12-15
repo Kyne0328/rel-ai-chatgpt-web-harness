@@ -139,9 +139,9 @@ export async function computerApp(workspace,config,args,context,observe) {
   const registration = await import('../computer/statusOwner.js');
   const principal = context.principal, role = installedActionTransport(principal);
   const alias = workspace.alias, work = String(context.taskId || '').trim() || null;
-  const action = args.action;
+  const action = args.action, approve = action === 'approve_app';
   requireApp(registration.computerApp === computerApp && role && !context.isolatedExecution
-    && action === 'approve_app' && typeof observe === 'function'
+    && (approve || action === 'revoke_app') && typeof observe === 'function'
     && (!args.work_id || String(args.work_id).trim() === work));
   const {observeTaskHistoryClearRevision} = await import('../taskHistoryStorage.ts');
   const epoch = () => work ? Number(observeTaskHistoryClearRevision(config)) : null;
@@ -170,17 +170,21 @@ export async function computerApp(workspace,config,args,context,observe) {
       verify();
       requireApp(slot && !finished);
       finished = true;
-      if (!slot.app) {
+      if (approve && !slot.app) {
         requireApp(body.ok === false && body.error === 'approve_app requires a non-empty app name.'
           && Object.keys(body).length === 2);
         throw new Error(body.error);
       }
       const {change,evict,approvedCount,warningSlot,...result} = body;
       requireApp(result.ok === true && result.action === action && result.workspace === alias
-        && result.platform === 'linux' && result.approved === true && evict === false
-        && Object.keys(result).length === 6 && result.tier === slot.tier
-        && warningSlot === Boolean(slot.warning) && change === (slot.member ? 'keep' : 'add')
-        && approvedCount === slot.count + Number(!slot.configured && !slot.member));
+        && result.platform === 'linux' && result.approved === approve && evict === !approve
+        && Object.keys(result).length === (approve ? 6 : 5)
+        && (approve ? result.tier === slot.tier && warningSlot === Boolean(slot.warning)
+          : !Object.hasOwn(body,'warningSlot'))
+        && (change === 'keep' ? slot.member === approve
+          : change === 'add' ? approve && !slot.member : change === 'delete' && !approve && slot.member));
+      const delta = slot.configured || change === 'keep' ? 0 : approve ? 1 : -1;
+      requireApp(approvedCount === slot.count + delta);
       const approvedApps = slot.apply(change,evict);
       return {...result,app:slot.app,approvedApps,...(warningSlot ? {warning:slot.warning} : {})};
     }

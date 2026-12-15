@@ -269,7 +269,7 @@ def withheld_deb_owner(node_pid, owner):
 
 
 def require_withheld_reply(reply, kind):
-    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "restore", "commit", "edit", "tidy-plan", "tidy-run", "process-list", "process-read", "process-write", "process-start", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "computer-stop", "computer-approve-app", "browser-status", "ui-stop", "ui-viewport", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "inspect-architecture", "inspect-audit", "search-semantic", "work-stop", "work-finish", "work-complete", "work-cancel", "work-begin"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "restore", "commit", "edit", "tidy-plan", "tidy-run", "process-list", "process-read", "process-write", "process-start", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "computer-stop", "computer-approve-app", "computer-revoke-app", "browser-status", "ui-stop", "ui-viewport", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "inspect-architecture", "inspect-audit", "search-semantic", "work-stop", "work-finish", "work-complete", "work-cancel", "work-begin"), "Unknown withheld proof shape.")
     if kind == "resource":
         require("result" not in reply and reply.get("error", {}).get("message") == NATIVE_UNAVAILABLE,
                 "Withheld artifact redemption did not fail at the canonical owner.")
@@ -307,7 +307,7 @@ def require_withheld_reply(reply, kind):
                                                   "tabs", "handoff", "profile", "browserEngine", "slot", "ordinal"))
                 and "chromium" not in json.dumps(reply),
                 "Withheld Browser status returned a session inventory.")
-    if kind in ("computer-stop", "computer-approve-app"):
+    if kind in ("computer-stop", "computer-approve-app", "computer-revoke-app"):
         # The queue enters "running" before a non-Exec handler checks
         # availability. Only that admission timeline may report execution.
         timeline = value.get("timeline")
@@ -614,6 +614,7 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_COMPUTER_STATUS_DISPATCH=": ("relai_computer:status", 2),
     b"RELAI_DEB_COMPUTER_STOP_DISPATCH=": ("relai_computer:stop", 1),
     b"RELAI_DEB_COMPUTER_APPROVE_APP_DISPATCH=": ("relai_computer:approve_app", 1),
+    b"RELAI_DEB_COMPUTER_REVOKE_APP_DISPATCH=": ("relai_computer:revoke_app", 1),
     b"RELAI_DEB_INSPECT_DIAGNOSTICS_DISPATCH=": ("relai_inspect:diagnostics", 1),
     b"RELAI_DEB_CONTEXT_DISPATCH=": ("relai_work:context", 1),
     b"RELAI_DEB_INSPECT_SYMBOL_DISPATCH=": ("relai_inspect:symbol", 1),
@@ -766,6 +767,7 @@ ADDITIONAL_ACTION_PROBES = {
     520: "relai_ui:stop",
     550: "relai_ui:viewport",
     530: "relai_computer:approve_app",
+    536: "relai_computer:revoke_app",
 }
 READ_TRACE = re.compile(
     rb"([1-9][0-9]{0,9}) (tools/call|resources/read) "
@@ -846,6 +848,7 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
                 or (number in (200, 201) and binding == "relai_computer:status")
                 or (number == 510 and binding == "relai_computer:stop")
                 or (number == 530 and binding == "relai_computer:approve_app")
+                or (number == 536 and binding == "relai_computer:revoke_app")
                 or (number == 180 and binding == "relai_inspect:diagnostics")
                 or (number in (190, 191) and binding == "relai_work:goal_pause")
                 or (number == 210 and binding == "relai_work:context")
@@ -957,16 +960,16 @@ SUPERVISOR_RECEIPT_LIMIT = 4096
 
 
 # Both ends run this same private verifier. At 152 dispatches v2 needed
-# 4102 bytes. Drop only the constant UUID version nibble, checked by both
-# READ_TRACE and SUPERVISOR_UUID. Keep every PID, variant, correlation bit
-# and method/binding ordinal. Check the actual LF-inclusive size as well.
-SUPERVISOR_ROW_NIBBLES = 8 + 31 + 2  # big-endian PID, UUIDv4 minus version, route
-# Smallest valid envelope including prefix and LF. For N rows, base85
-# needs ceil(5 * ceil(N * 41 / 2) / 4) characters. Invert both ceilings
-# before decoding; even the smallest 158-row receipt would take 4097.
-SUPERVISOR_MIN_ENVELOPE = len('{"b":0,"c":0,"d":0,"e":0.0,"f":"v3:000:","r":0}\n')
+# 4102 bytes. The v3 UUID elision removes only the checked version nibble.
+# v4 omits only the high PID bit, already zero for PID 1..=2147483647.
+# Keep every PID, variant, correlation bit and method/binding ordinal.
+SUPERVISOR_ROW_BITS = 31 + 124 + 8  # PID, UUIDv4 minus version, route
+# Both ends run this same smoke file; no persisted or public wire reader.
+# Invert ceil(5 * ceil(N * 163 / 8) / 4) using the minimum LF-inclusive
+# envelope. Even the smallest 159-row receipt would take 4098 bytes.
+SUPERVISOR_MIN_ENVELOPE = len('{"b":0,"c":0,"d":0,"e":0.0,"f":"v4:000:","r":0}\n')
 SUPERVISOR_FRAME_CAPACITY = (SUPERVISOR_RECEIPT_LIMIT - SUPERVISOR_MIN_ENVELOPE) * 4 // 5
-SUPERVISOR_MAX_ROWS = SUPERVISOR_FRAME_CAPACITY * 2 // SUPERVISOR_ROW_NIBBLES
+SUPERVISOR_MAX_ROWS = SUPERVISOR_FRAME_CAPACITY * 8 // SUPERVISOR_ROW_BITS
 SUPERVISOR_BINDINGS = tuple(binding for binding, _ in TRACE_BINDINGS.values())
 SUPERVISOR_METHODS = ("tools/call", "resources/read")
 SUPERVISOR_UUID = re.compile(r"([0-9a-f]{8})([0-9a-f]{4})(4[0-9a-f]{3})([89ab][0-9a-f]{3})([0-9a-f]{12})")
@@ -977,14 +980,14 @@ def supervisor_binding_codec(receipt, *, decoding):
     frames = receipt.get("read_frames")
     if frames is None:
         return receipt
-    # One base85 block. Only an odd count has a final zero pad nibble.
+    # One base85 block of ordered fixed-width rows, followed by zero pad bits.
     if decoding:
         require(isinstance(frames, str) and len(frames) <= SUPERVISOR_RECEIPT_LIMIT
-                and frames.isascii() and re.fullmatch(r"v3:[0-9]{3}:", frames[:7]) is not None,
+                and frames.isascii() and re.fullmatch(r"v4:[0-9]{3}:", frames[:7]) is not None,
                 "Malformed supervisor frame sequence.")
         count = int(frames[3:6])
-        nibbles = count * SUPERVISOR_ROW_NIBBLES
-        size = (nibbles + 1) // 2
+        bits = count * SUPERVISOR_ROW_BITS
+        size = (bits + 7) // 8
         require(count <= SUPERVISOR_MAX_ROWS and len(frames) == 7 + (size * 5 + 3) // 4,
                 "Malformed supervisor frame sequence.")
         payload = frames[7:].encode("ascii")
@@ -995,9 +998,13 @@ def supervisor_binding_codec(receipt, *, decoding):
         # A partial terminal group can admit more than one spelling.
         require(len(raw) == size and base64.b85encode(raw) == payload,
                 "Noncanonical supervisor frame sequence.")
-        digits = raw.hex()
-        require(not nibbles % 2 or digits[-1] == "0", "Noncanonical supervisor frame padding.")
-        frames = [digits[i:i + SUPERVISOR_ROW_NIBBLES] for i in range(0, nibbles, SUPERVISOR_ROW_NIBBLES)]
+        padding = size * 8 - bits
+        packed = int.from_bytes(raw, "big")
+        require((packed & ((1 << padding) - 1)) == 0, "Noncanonical supervisor frame padding.")
+        packed >>= padding
+        mask = (1 << SUPERVISOR_ROW_BITS) - 1
+        # Formatting each row to 41 hex digits restores the omitted PID bit.
+        frames = [f"{(packed >> (i * SUPERVISOR_ROW_BITS)) & mask:041x}" for i in reversed(range(count))]
     require(isinstance(frames, list) and len(frames) <= SUPERVISOR_MAX_ROWS
             and len(set(SUPERVISOR_BINDINGS)) == len(SUPERVISOR_BINDINGS) <= 128
             and len(set(SUPERVISOR_METHODS)) == len(SUPERVISOR_METHODS) <= 2,
@@ -1036,9 +1043,14 @@ def supervisor_binding_codec(receipt, *, decoding):
             mapped.append(f"{pid:08x}{compact[:12]}{compact[13:]}{route:02x}")
     if decoding:
         return {**receipt, "read_frames": mapped}
-    digits = "".join(mapped) + ("0" if len(mapped) % 2 else "")
-    encoded = base64.b85encode(bytes.fromhex(digits)).decode("ascii")
-    return {**receipt, "read_frames": f"v3:{len(mapped):03d}:" + encoded}
+    packed = 0
+    for row in mapped:
+        packed = (packed << SUPERVISOR_ROW_BITS) | int(row, 16)
+    bits = len(mapped) * SUPERVISOR_ROW_BITS
+    size = (bits + 7) // 8
+    raw = (packed << (size * 8 - bits)).to_bytes(size, "big")
+    encoded = base64.b85encode(raw).decode("ascii")
+    return {**receipt, "read_frames": f"v4:{len(mapped):03d}:" + encoded}
 
 
 # At 142 dispatches the full private envelope was 4135 bytes. Abbreviate
@@ -2630,14 +2642,20 @@ def prove_selected_deb_computer_approve(call, tool, project, state, node_pid, ow
                          "platform": "linux", "app": normalized, "approved": True,
                          "tier": "full", "approvedApps": [normalized]},
                 "Installed approval did not return the one inert session member.")
-        # Stock cleanup, not an extra selected dispatch or ledger witness.
+        # Deny these exact inputs while the same session member is live.
+        # Restoring custody allows the existing cleanup request, once.
         cleanup = tool("relai_computer", {"action": "revoke_app", "app": label})
-        removed = call(536, "tools/call", cleanup)["structuredContent"]
+        call(533, "tools/call", cleanup, admitted=False)
+        if WITHHELD_OBSERVER_ORIGIN is not None:
+            with withheld_deb_owner(node_pid, owner):
+                call(535, "tools/call", cleanup, refusal="computer-revoke-app")
+        removed = call(536, "tools/call", cleanup, canonical=True)["structuredContent"]
         require({key: value for key, value in removed.items() if key != "timeline"} == {"ok": True, "workspace": PROJECT_ALIAS, "action": "revoke_app",
                             "platform": "linux", "app": normalized, "approved": False},
-                "Current stock revoke did not clear the same session.")
+                "Installed revoke did not clear the same session.")
     if WITHHELD_OBSERVER_ORIGIN is not None:
         print("RELAI_INSTALLED_DEB_COMPUTER_APPROVE_APP_OWNER_LOSS=same-app authenticated denied restored", flush=True)
+        print("RELAI_INSTALLED_DEB_COMPUTER_REVOKE_APP_OWNER_LOSS=same-app authenticated denied restored", flush=True)
 
 
 

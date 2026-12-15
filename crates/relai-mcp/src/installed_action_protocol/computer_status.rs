@@ -39,7 +39,7 @@ impl LiveReadProfile {
             serde_json::from_value(Value::Object(args)).map_err(|_| "INVALID_TOOL_ARGUMENTS")?;
         if !(scope.action == "status"
             || scope.enabled
-                && matches!(scope.action.as_str(), "stop" | "approve_app"))
+                && matches!(scope.action.as_str(), "stop" | "approve_app" | "revoke_app"))
             || scope.work.as_deref().is_some_and(|id| trim(id).is_empty())
             || scope.work.is_some() != scope.clear_revision.is_some()
         {
@@ -71,7 +71,8 @@ impl LiveReadProfile {
                     channel.started()?;
                     match scope.action.as_str() {
                         "stop" => channel.computer_stop(&scope.workspace),
-                        "approve_app" => channel.computer_app(&scope.workspace),
+                        "approve_app" => channel.computer_app(&scope.workspace, true),
+                        "revoke_app" => channel.computer_app(&scope.workspace, false),
                         "status" => channel.computer_status(&scope.workspace, scope.enabled),
                         _ => Err(DENIED),
                     }
@@ -409,6 +410,7 @@ pub(super) fn app(
     output: &mut impl Write,
     id: &str,
     alias: &str,
+    approve: bool,
 ) -> ActionResult {
     const UNAVAILABLE: &str = "NATIVE_COMPUTER_APP_UNAVAILABLE";
     let frame = json!({"version":VERSION,"requestId":id,"computerAppRequest":{"ordinal":0}});
@@ -435,23 +437,32 @@ pub(super) fn app(
     {
         return Err(UNAVAILABLE);
     }
-    if !facts.named {
+    if approve && !facts.named {
         return Ok(json!({"ok":false,"error":"approve_app requires a non-empty app name."}));
     }
 
     // Configured approvals are the persistent baseline, never a write target.
     // Adding a matching session member still matters if the baseline changes.
-    let change = if facts.member { "keep" } else { "add" };
-    let total = if facts.configured || facts.member {
-        facts.count
-    } else {
-        facts.count.checked_add(1).ok_or(UNAVAILABLE)?
+    let change = match (approve, facts.member) {
+        (true, false) => "add",
+        (false, true) => "delete",
+        _ => "keep",
     };
-    Ok(json!({
+    let total = match (facts.configured, change) {
+        (false, "add") => facts.count.checked_add(1).ok_or(UNAVAILABLE)?,
+        (false, "delete") => facts.count.checked_sub(1).ok_or(UNAVAILABLE)?,
+        _ => facts.count,
+    };
+    let mut result = json!({
         "ok":true, "workspace":alias, "platform":"linux",
-        "action":"approve_app", "approved":true, "approvedCount":total,
-        "change":change, "evict":false, "tier":facts.tier, "warningSlot":facts.warning
-    }))
+        "action": if approve { "approve_app" } else { "revoke_app" },
+        "approved":approve, "approvedCount":total, "change":change, "evict":!approve
+    });
+    if approve {
+        result["tier"] = json!(facts.tier);
+        result["warningSlot"] = json!(facts.warning);
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -459,7 +470,7 @@ mod app_tests {
     use super::*;
     use std::io::Cursor;
 
-    fn invoke(facts: Value, request_id: &str) -> ActionResult {
+    fn invoke(facts: Value, approve: bool, request_id: &str) -> ActionResult {
         let reply = json!({"version":VERSION,"requestId":request_id,"computerApp":facts});
         let mut frame = Vec::new();
         let result = app(
@@ -467,6 +478,7 @@ mod app_tests {
             &mut frame,
             "call",
             "repo",
+            approve,
         );
         assert_eq!(
             serde_json::from_slice::<Value>(&frame).unwrap(),
@@ -484,17 +496,31 @@ mod app_tests {
     fn one_session_membership_change_preserves_config_and_ordered_set_count() {
         for configured in [false, true] {
             for member in [false, true] {
-                let mut facts = fixture();
-                facts["member"] = json!(member);
-                facts["configured"] = json!(configured);
-                facts["count"] = json!(if member || configured { 2 } else { 1 });
-                let body = invoke(facts, "call").unwrap();
-                assert_eq!(body["approved"], true);
-                assert_eq!(body["approvedCount"], 2);
-                assert_eq!(body["evict"], false);
-                assert_eq!(body["change"], if member { "keep" } else { "add" });
-                assert_eq!(body["tier"], "full");
-                assert!(body.get("app").is_none() && body.get("approvedApps").is_none());
+                for approve in [false, true] {
+                    let mut facts = fixture();
+                    facts["member"] = json!(member);
+                    facts["configured"] = json!(configured);
+                    facts["count"] = json!(if member || configured { 2 } else { 1 });
+                    let body = invoke(facts, approve, "call").unwrap();
+                    assert_eq!(body["approved"], approve);
+                    assert_eq!(
+                        body["approvedCount"],
+                        if configured || approve { 2 } else { 1 }
+                    );
+                    assert_eq!(body["evict"], !approve);
+                    assert_eq!(
+                        body["change"],
+                        if approve == member {
+                            "keep"
+                        } else if approve {
+                            "add"
+                        } else {
+                            "delete"
+                        }
+                    );
+                    assert_eq!(body.get("tier").is_some(), approve);
+                    assert!(body.get("app").is_none() && body.get("approvedApps").is_none());
+                }
             }
         }
     }
@@ -504,17 +530,18 @@ mod app_tests {
         let mut facts = fixture();
         facts["tier"] = json!("click");
         facts["warning"] = json!(true);
-        let body = invoke(facts, "call").unwrap();
+        let body = invoke(facts, true, "call").unwrap();
         assert_eq!(body["tier"], "click");
         assert_eq!(body["warningSlot"], true);
         let mut blank = fixture();
         blank["named"] = json!(false);
-        assert_eq!(invoke(blank, "call").unwrap()["ok"], false);
+        assert_eq!(invoke(blank.clone(), true, "call").unwrap()["ok"], false);
+        assert_eq!(invoke(blank, false, "call").unwrap()["change"], "keep");
     }
 
     #[test]
     fn no_unbound_app_mutation_or_extra_authority_is_accepted() {
-        assert!(invoke(fixture(), "other").is_err());
+        assert!(invoke(fixture(), true, "other").is_err());
         for (field, value) in [
             ("app", json!("unexpected")),
             ("session", json!("unexpected")),
@@ -526,7 +553,7 @@ mod app_tests {
         ] {
             let mut facts = fixture();
             facts[field] = value;
-            assert!(invoke(facts, "call").is_err());
+            assert!(invoke(facts, true, "call").is_err());
         }
         for payload in [vec![0; 1025], b"{}".to_vec()] {
             assert!(
@@ -535,6 +562,7 @@ mod app_tests {
                     &mut Vec::new(),
                     "call",
                     "repo",
+                    true
                 )
                 .is_err()
             );

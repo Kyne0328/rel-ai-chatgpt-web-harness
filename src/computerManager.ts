@@ -3,7 +3,6 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { ComputerControlResultDto, ComputerControlStatusDto } from './contracts/computer.ts';
 import {
   computerAppSlot,
-  revokeComputerApp,
   assertComputerAppApproved,
   assertComputerControlEnabled,
   assertComputerTierAllowed,
@@ -288,7 +287,7 @@ async function runComputerAction(
     await sessionStops.get(sessionId);
     context.signal?.throwIfAborted?.();
   }
-  if (action === 'stop' || action === 'approve_app') {
+  if (action === 'stop' || action === 'approve_app' || action === 'revoke_app') {
     let release!: () => void;
     const pending = new Promise<void>(resolve => { release = resolve; });
     sessionStops.set(sessionId,pending);
@@ -301,19 +300,24 @@ async function runComputerAction(
         const slot = computerAppSlot(requestedApp, sessionId, config);
         return Object.freeze({
           ...slot,
-          apply(change: 'add' | 'keep', evict: boolean) {
+          apply(change: 'add' | 'delete' | 'keep', evict: boolean) {
             context.signal?.throwIfAborted?.();
             assertComputerControlEnabled(config);
             if (computerControlSessionId(context) !== sessionId || sessionStops.get(sessionId) !== pending
-                || evict !== false) {
+                || evict !== (action === 'revoke_app') || (evict ? change === 'add' : change === 'delete')) {
               throw Object.assign(new Error('Computer approval scope changed.'), {
                 code: 'NATIVE_COMPUTER_APP_UNAVAILABLE', retryable: false
               });
             }
-            return slot.apply(change);
+            const apps = slot.apply(change);
+            if (evict) {
+              const prefix = `${sessionId}\u0000${slot.app}\u0000`;
+              for (const key of appTargetBindings.keys()) if (key.startsWith(prefix)) appTargetBindings.delete(key);
+            }
+            return apps;
           }
         });
-      });
+      }, () => startSemanticWarmup(context));
     } finally {
       sessionStops.delete(sessionId);
       release();
@@ -323,11 +327,6 @@ async function runComputerAction(
 
   const adapter = resolveAdapter(context);
   const semanticAdapter = resolveSemanticAdapter(context);
-  if (action === 'revoke_app') {
-    const app = revokeComputerApp(args.app, sessionId);
-    for (const key of appTargetBindings.keys()) if (key.startsWith(`${sessionId}\u0000${app}\u0000`)) appTargetBindings.delete(key);
-    return baseResult(workspace, action, { app, approved: false, approvedApps: listComputerApprovedApps(config, sessionId) });
-  }
   if (action === 'displays') {
     const displays = await adapter.listDisplays();
     return baseResult(workspace, action, { displays, count: displays.length, engine: adapter.engine || '@midscene/computer' });
