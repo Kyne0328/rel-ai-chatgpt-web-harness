@@ -338,6 +338,19 @@ async function verifyArchiveOwner(owner) {
     }
   }
   try {
+    // This is the ordinary archive owner, not the fresh private backend
+    // bootstrap. Neither a substituted build argument nor an arbitrary cwd
+    // may launch Cargo or write a desktop backend here.
+    for (const extra of [[], ['--features', 'other'], ['--manifest-path', 'other']]) {
+      const denied = spawnSync(owner, ['--windows-build-desktop-backend', ...extra], {
+        cwd: root, windowsHide: true, encoding: 'utf8', timeout: 10000
+      });
+      assert.ifError(denied.error);
+      assert.equal(denied.status, 1);
+      assert.match(denied.stderr, extra.length ? /build accepts no arguments/ : /private Windows backend build slot/);
+      assert.deepEqual(fs.readdirSync(root), []);
+    }
+    console.log('RELAI_WINDOWS_DESKTOP_BUILD_GUARDS=fixed-context no-arguments');
     const version = '2.4.6';
     const cases = [
       ...['success', 'fail-nsis', 'fail-portable', 'parent-loss', 'bad-map', 'missing-portable', 'occupied-feed']

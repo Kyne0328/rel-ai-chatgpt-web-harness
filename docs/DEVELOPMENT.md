@@ -160,6 +160,8 @@ The macOS updater tests and combined release assembly use the locked Rust feed p
 cargo +1.95.0 fetch --locked --manifest-path crates/relai-appimage-feed/Cargo.toml
 ```
 
+On Windows, the desktop runtime command builds the Rust packaging owner with pinned Cargo. That owner compiles the desktop backend with its fixed Windows features, locked dependencies and no network. The wrapper independently checks the private executable before Rust stages it and checks the staged copy again.
+
 On Windows, both the unpacked and release commands use the locked Rust packaging owner to launch Electron Builder with the pinned native prebuild. The release command reuses that owner for the NSIS and portable archives. Once both builders finish, the same Rust process checks the setup executable and block map, generates the feed and collects all four files in private staging. After the updater client checks that feed, Rust copies the installer, block map and portable executable before replacing `latest.yml`. The same executable copies the unpacked application and writes `current-unpacked.json` last. If the controller guard reports that `dist/win-unpacked` is busy, it stays in place and the record points to the fresh `dist/unpacked-builds` directory. Neither command publishes artifacts.
 
 Build unpacked applications:

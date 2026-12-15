@@ -1,5 +1,5 @@
-//! Publish only the canonical Windows desktop CLI from the private Cargo
-//! directory. Nothing here selects features, changes signing, or runs the CLI.
+//! Build the canonical Windows desktop CLI in the private Cargo directory.
+//! Publish only after the caller independently measures the result.
 use super::{Result, identity, open_input};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -10,6 +10,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+pub(super) const TRIPLE: &str = "x86_64-pc-windows-msvc";
 const EXE: &str = "relai-mcp.exe";
 const MAX: u64 = 64 * 1024 * 1024;
 
@@ -252,14 +253,70 @@ pub(super) fn write_staged(
     Ok(())
 }
 
+// Only the fresh private bootstrap has a build slot. Its compiled-in Cargo
+// and sibling crate are fixed; there is no CLI compiler, output or feature
+// override. The host already verified both tool versions and stripped its env.
+#[cfg(windows)]
+pub(super) fn build() -> Result<Value> {
+    use std::ffi::OsStr;
+    let target = env::current_dir()?;
+    let private = target
+        .file_name()
+        .and_then(OsStr::to_str)
+        .and_then(|name| name.strip_prefix("relai-desktop-backend-"))
+        .is_some_and(|suffix| {
+            suffix.len() == 6 && suffix.bytes().all(|b| b.is_ascii_alphanumeric())
+        });
+    if !private {
+        return Err("expected a private Windows backend build slot".into());
+    }
+    let mut held = Vec::new();
+    let release = directory(&target, &[TRIPLE, "release"], false, &mut held)?;
+    let owner = release.join("relai-appimage-feed.exe");
+    let _owner = open_input(&owner)?;
+    if env::current_exe()?.canonicalize()? != owner.canonicalize()? {
+        return Err("unexpected Windows backend bootstrap".into());
+    }
+    match release.join(EXE).symlink_metadata() {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+        Ok(_) => return Err("occupied Windows backend build output".into()),
+    }
+    let cargo = Path::new(env!("CARGO"));
+    let rustc = cargo.with_file_name("rustc.exe");
+    if !cargo.is_absolute()
+        || cargo.file_name() != Some(OsStr::new("cargo.exe"))
+        || env::var_os("RUSTC").as_deref() != Some(rustc.as_os_str())
+        || env::var("CARGO_NET_OFFLINE").as_deref() != Ok("true")
+        || env::var("CARGO_INCREMENTAL").as_deref() != Ok("0")
+        || env::var("CARGO_BUILD_JOBS").as_deref() != Ok("2")
+    {
+        return Err("unexpected Windows backend toolchain or build environment".into());
+    }
+    let _cargo = open_input(cargo)?;
+    let _rustc = open_input(&rustc)?;
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .ok_or("missing crates root")?;
+    let backend = directory(crates, &["relai-mcp"], false, &mut held)?;
+    let manifest = backend.join("Cargo.toml");
+    let _manifest = open_input(&manifest)?;
+    let _lock = open_input(&backend.join("Cargo.lock"))?;
+    super::windows_archives::compile_backend(cargo, &manifest, &target)?;
+    let built = open_input(&release.join(EXE))?;
+    Ok(receipt(&fingerprint(&built)?))
+}
+
+fn receipt(expected: &(u64, String)) -> Value {
+    json!({
+        "assetPath": "bin/relai-native/desktop-backend/relai-mcp.exe",
+        "size": expected.0, "sha256": expected.1,
+    })
+}
+
 pub(super) fn stage(root: &Path, measured: &str) -> Result<Value> {
     let mut held = Vec::new();
-    let release = directory(
-        &env::current_dir()?,
-        &["x86_64-pc-windows-msvc", "release"],
-        false,
-        &mut held,
-    )?;
+    let release = directory(&env::current_dir()?, &[TRIPLE, "release"], false, &mut held)?;
     // Cargo may hardlink this output to deps/. Hold it read-only throughout.
     // By contrast, no existing output slot may have multiple links.
     let mut source = open_input(&release.join(EXE))?;
@@ -324,8 +381,5 @@ pub(super) fn stage(root: &Path, measured: &str) -> Result<Value> {
             return Err("Windows backend publication mismatch".into());
         }
     }
-    Ok(json!({
-        "assetPath": "bin/relai-native/desktop-backend/relai-mcp.exe",
-        "size": expected.0, "sha256": expected.1,
-    }))
+    Ok(receipt(&expected))
 }

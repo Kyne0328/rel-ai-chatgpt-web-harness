@@ -54,7 +54,7 @@ fn check(ok: i32) -> io::Result<()> {
 // That job allows silent breakaway for grandchildren, so a bare Command
 // here would orphan the archive workers on loss of the packaging process.
 // Match Node's direct-child job flags; do not request a runner breakaway.
-fn build_job() -> io::Result<OwnedHandle> {
+fn build_job(allow_breakaway: bool) -> io::Result<OwnedHandle> {
     // SAFETY: default security => unnamed, non-inheritable, uniquely owned.
     let handle = unsafe { CreateJobObjectW(null(), null()) };
     if handle.is_null() {
@@ -62,10 +62,12 @@ fn build_job() -> io::Result<OwnedHandle> {
     }
     let job = unsafe { OwnedHandle::from_raw_handle(handle) };
     let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-        | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK
-        | JOB_OBJECT_LIMIT_BREAKAWAY_OK
-        | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
+    limits.BasicLimitInformation.LimitFlags =
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
+    if allow_breakaway {
+        limits.BasicLimitInformation.LimitFlags |=
+            JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+    }
     // SAFETY: job and complete limit record remain live for the call.
     check(unsafe {
         SetInformationJobObject(
@@ -129,8 +131,8 @@ fn crt_flags(kind: FILE_TYPE, last_error: u32) -> io::Result<u8> {
     }
 }
 
-fn launch(job: &OwnedHandle, node: &OsStr, mut command: Vec<u16>) -> io::Result<OwnedHandle> {
-    let program: Vec<_> = node.encode_wide().chain([0]).collect();
+fn launch(job: &OwnedHandle, executable: &OsStr, mut command: Vec<u16>) -> io::Result<OwnedHandle> {
+    let program: Vec<_> = executable.encode_wide().chain([0]).collect();
     let mut stdio = [INVALID_HANDLE_VALUE; 3];
     let mut inherited = Vec::new();
     // Same CRT fd layout as Node's process-stdio.c: count, flags, handles.
@@ -236,8 +238,58 @@ fn launch(job: &OwnedHandle, node: &OsStr, mut command: Vec<u16>) -> io::Result<
     }
 }
 
+// Cargo and all of its descendants remain in a non-breakaway job. The Node
+// bootstrap keeps its independent 600 s limit and bounded stdout/stderr.
+pub(super) fn compile_backend(cargo: &Path, manifest: &Path, target: &Path) -> Result<()> {
+    use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
+    let args = [
+        cargo.as_os_str(),
+        OsStr::new("build"),
+        OsStr::new("--manifest-path"),
+        manifest.as_os_str(),
+        OsStr::new("--bin"),
+        OsStr::new("relai-mcp"),
+        OsStr::new("--features"),
+        OsStr::new(concat!(
+            "desktop-project-folder,desktop-window-session,desktop-project-status,",
+            "desktop-tunnel-vault,desktop-update-handoff"
+        )),
+        OsStr::new("--target"),
+        OsStr::new(super::windows_backend::TRIPLE),
+        OsStr::new("--target-dir"),
+        target.as_os_str(),
+        OsStr::new("--locked"),
+        OsStr::new("--offline"),
+        OsStr::new("--release"),
+    ];
+    let job = build_job(false)?;
+    let child = launch(&job, cargo.as_os_str(), command_line(&args))?;
+    // SAFETY: the handle is owned here until Cargo has exited.
+    let wait = unsafe { WaitForSingleObject(child.as_raw_handle(), 600_000) };
+    if wait != WAIT_OBJECT_0 {
+        let error = if wait == WAIT_TIMEOUT {
+            io::Error::new(io::ErrorKind::TimedOut, "Windows backend build timed out")
+        } else {
+            io::Error::last_os_error()
+        };
+        drop(job);
+        // SAFETY: closing our only job handle terminates the entire tree.
+        if unsafe { WaitForSingleObject(child.as_raw_handle(), INFINITE) } != WAIT_OBJECT_0 {
+            return Err(io::Error::last_os_error().into());
+        }
+        return Err(error.into());
+    }
+    let mut code = 0;
+    // SAFETY: Cargo has exited; its process handle is still open.
+    check(unsafe { GetExitCodeProcess(child.as_raw_handle(), &mut code) })?;
+    if code != 0 {
+        return Err(format!("Windows backend build failed with exit code {code}.").into());
+    }
+    Ok(())
+}
+
 fn supervise<const N: usize>(node: &OsStr, builds: [(&str, Vec<u16>); N]) -> Result<()> {
-    let job = build_job()?;
+    let job = build_job(true)?;
     let mut active = Vec::with_capacity(N);
     let result = (|| -> Result<()> {
         for (label, command) in builds {

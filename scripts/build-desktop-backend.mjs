@@ -83,27 +83,45 @@ export function buildDesktopBackend({ rootDir = ROOT, outputRoot = rootDir } = {
     const version = run(rustc, ['-vV']).split(/\r?\n/u);
     need(version.includes('release: ' + VERSION) && version.includes('host: ' + triple)
       && run(cargo, ['--version']).startsWith('cargo ' + VERSION + ' '), 'expected pinned native Rust and Cargo');
-    const features = ['desktop-project-folder', 'desktop-window-session', 'desktop-project-status'];
-    if (process.platform === 'win32') features.push('desktop-tunnel-vault', 'desktop-update-handoff');
-    run(cargo, ['build', '--manifest-path', manifest, '--bin', 'relai-mcp', '--features', features.join(','),
-      '--target', triple, '--target-dir', tmp,
-      '--locked', '--offline', '--release']);
-    const built = path.join(tmp, triple, 'release', 'relai-mcp' + suffix);
+    const windows = process.platform === 'win32';
+    const owner = path.join(root, 'crates', 'relai-appimage-feed');
+    const ownerManifest = path.join(owner, 'Cargo.toml');
+    const buildFlags = ['--target', triple, '--target-dir', tmp, '--locked', '--offline', '--release'];
+    const release = path.join(tmp, triple, 'release');
+    const executable = path.join(release, 'relai-appimage-feed.exe');
+    const built = path.join(release, 'relai-mcp' + suffix);
+    let ownerSha, buildReceipt;
+    if (windows) {
+      // Bootstrap only the packaging owner with the checked Cargo. Its build
+      // command takes no paths or switches and never publishes the PE.
+      regular(ownerManifest); regular(path.join(owner, 'Cargo.lock'));
+      env.CARGO = cargo;
+      run(cargo, ['build', '--manifest-path', ownerManifest, '--bin', 'relai-appimage-feed', ...buildFlags]);
+      ownerSha = fingerprint(executable).sha256;
+      buildReceipt = JSON.parse(run(executable, ['--windows-build-desktop-backend']));
+    } else {
+      const features = ['desktop-project-folder', 'desktop-window-session', 'desktop-project-status'];
+      run(cargo, ['build', '--manifest-path', manifest, '--bin', 'relai-mcp', '--features', features.join(','), ...buildFlags]);
+    }
     const receipt = fingerprint(built);
-    if (process.platform === 'win32' || process.platform === 'linux') {
-      // Only Rust stages the Windows and Linux executables. Independently
-      // compare the receipt and published bytes to the private Cargo output.
-      const windows = process.platform === 'win32';
-      const flag = windows ? '--windows-desktop-backend' : '--linux-desktop-backend';
-      const destinationRoot = windows ? fs.realpathSync(outputRoot) : path.resolve(outputRoot);
-      const owner = path.join(root, 'crates', 'relai-appimage-feed');
-      regular(path.join(owner, 'Cargo.toml')); regular(path.join(owner, 'Cargo.lock'));
-      const staged = JSON.parse(run(cargo, ['run', '--quiet', '--manifest-path', path.join(owner, 'Cargo.toml'),
-        '--target', triple, '--target-dir', tmp, '--locked', '--offline', '--release',
-        '--', flag, destinationRoot, receipt.sha256]));
+    if (windows || process.platform === 'linux') {
+      // Keep independent measurement before staging as well as after it.
+      let staged;
+      if (windows) {
+        need(buildReceipt?.assetPath === receipt.assetPath && buildReceipt.size === receipt.size
+          && buildReceipt.sha256 === receipt.sha256,
+          'the Windows build receipt does not match the measured Cargo output');
+        need(fingerprint(executable).sha256 === ownerSha, 'Windows packaging owner changed during compilation');
+        staged = JSON.parse(run(executable, ['--windows-desktop-backend', fs.realpathSync(outputRoot), receipt.sha256]));
+      } else {
+        regular(ownerManifest); regular(path.join(owner, 'Cargo.lock'));
+        staged = JSON.parse(run(cargo, ['run', '--quiet', '--manifest-path', ownerManifest, ...buildFlags,
+          '--', '--linux-desktop-backend', path.resolve(outputRoot), receipt.sha256]));
+      }
       need(staged.assetPath === receipt.assetPath && staged.size === receipt.size && staged.sha256 === receipt.sha256,
         'the ' + (windows ? 'Windows' : 'Linux') + ' staging receipt does not match the locked canonical build');
       verifyDesktopBackend(outputRoot, receipt);
+      if (windows) console.error('RELAI_WINDOWS_DESKTOP_BUILD=rust locked offline measured-before-staging');
       console.error((windows ? 'RELAI_WINDOWS_DESKTOP_BACKEND=rust sha256=' : 'RELAI_LINUX_DESKTOP_BACKEND=rust sha256=')
         + receipt.sha256);
       return receipt;
