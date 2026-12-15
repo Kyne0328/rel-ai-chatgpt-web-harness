@@ -267,7 +267,7 @@ def withheld_deb_owner(node_pid, owner):
 
 
 def require_withheld_reply(reply, kind):
-    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "tidy-plan", "process-list", "process-read", "process-write", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "browser-status", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "inspect-architecture", "inspect-audit", "search-semantic", "work-stop", "work-finish", "work-complete", "work-cancel"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "tidy-plan", "process-list", "process-read", "process-write", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "browser-status", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "inspect-architecture", "inspect-audit", "search-semantic", "work-stop", "work-finish", "work-complete", "work-cancel", "work-begin"), "Unknown withheld proof shape.")
     if kind == "resource":
         require("result" not in reply and reply.get("error", {}).get("message") == NATIVE_UNAVAILABLE,
                 "Withheld artifact redemption did not fail at the canonical owner.")
@@ -407,6 +407,10 @@ def require_withheld_reply(reply, kind):
         require(not any(key in value for key in ("goalActive", "modeAcknowledgement", "chatLink", "historyRevision"))
                 and "Observe the stopped installed" not in json.dumps(reply),
                 "Withheld Goal Status disclosed a saved goal.")
+    if kind == "work-begin":
+        require(not any(key in value for key in ("work_id", "plan", "modeAcknowledgement", "epoch", "owner",
+                                                  "workspaceBinding", "identity", "dispatchReceipt")),
+                "Withheld Begin returned a grant or Work data.")
     if kind == "work-cancel":
         require(not any(key in value for key in ("cancelledAt", "terminalReason", "processCleanup", "duplicate",
                                                   "stopRequest", "stopReceipt")),
@@ -562,6 +566,7 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_GOAL_RESUME_DISPATCH=": ("relai_work:goal_resume", 2),
     b"RELAI_DEB_GOAL_UPDATE_DISPATCH=": ("relai_work:goal_update", 3),
     b"RELAI_DEB_TIDY_PLAN_DISPATCH=": ("relai_changes:tidy_plan", 2),
+    b"RELAI_DEB_BEGIN_DISPATCH=": ("relai_work:begin", 11),
     b"RELAI_DEB_PLAN_DISPATCH=": ("relai_work:plan", 2),
     b"RELAI_DEB_BROWSER_STATUS_DISPATCH=": ("relai_browser:status", 2),
     b"RELAI_DEB_COMPUTER_STATUS_DISPATCH=": ("relai_computer:status", 2),
@@ -588,6 +593,17 @@ TRACE_BINDINGS = {
 # missing action, extra dispatch or reused process must fail the entire proof.
 STATUS_OBSERVATIONS = (17, 31, 33, 43, 65, 83, 92, 100, 103, 122, 140, 141, 142, 152, 181, 221, 261, 271, 275, 291, 311, 371, 381, 391, 411, 421, 431)
 ADDITIONAL_ACTION_PROBES = {
+    12: "relai_work:begin",
+    30: "relai_work:begin",
+    112: "relai_work:begin",
+    114: "relai_work:begin",
+    192: "relai_work:begin",
+    194: "relai_work:begin",
+    302: "relai_work:begin",
+    322: "relai_work:begin",
+    350: "relai_work:begin",
+    352: "relai_work:begin",
+    440: "relai_work:begin",
     **dict.fromkeys(STATUS_OBSERVATIONS, "relai_work:status"),
     26: "relai_exec:default",
     40: "relai_snapshot:default",
@@ -749,7 +765,8 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
                 or (number in (80, 81, 82) and binding == "relai_work:history")
                 or (number in (90, 91) and binding == "relai_validate:diagnostics")
                 or (number in (101, 102, 104, 182, 222, 262, 272, 276, 292, 312, 372, 382, 392, 412, 422, 432) and binding == "relai_work:result")
-                or (110 <= number < 120 and binding == "relai_work:goal_status")
+                or (number in (110, 111) and binding == "relai_work:goal_status")
+                or (number in (12, 30, 112, 114, 192, 194, 302, 322, 350, 352, 440) and binding == "relai_work:begin")
                 or (number in (120, 121) and binding == "relai_validate:checks")
                 or (number in (150, 151) and binding == "relai_validate:http")
                 or (number in (340, 341) and binding == "relai_browser:status")
@@ -779,7 +796,7 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
     # The two real issuances precede rollback/owner-loss and immutable Replay.
     # Public Status supplies #100's producer, checks owner loss and its
     # restoration (#17/#140), then precedes the projectless first Read.
-    first = [13, 26, 27, 100, 14, 15, 16, 64, 66, 130, 131, 132, 133, 160, 161, 330, 331, 240, 170, 171, 17, 140, 23, 31, 32]
+    first = [12, 13, 26, 27, 100, 14, 15, 16, 64, 66, 130, 131, 132, 133, 160, 161, 330, 331, 112, 240, 170, 171, 17, 140, 23, 30, 31, 32]
     # Only the actual #26 running response may move the existing scoped
     # Result ahead of the cursor. Never infer the schedule from the frames.
     if pending_exec:
@@ -789,8 +806,10 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
     # Stop issues the two Status fixtures, and separately confirms the two
     # Pause commits. Each Stop has its own private dispatch and child.
     # Explicit Resume is observed only after the stopped Status readback.
-    probe_order = {104: (74, -1), 241: (110, -1), 242: (190, 1), 243: (191, 1), 280: (110, 1), 281: (111, 1),
-                  300: (110, 2), 301: (111, 2), 303: (111, 3)}
+    # Each prior issuer is also an independently selected and observed Begin.
+    probe_order = {104: (74, -1), 114: (110, -2), 192: (190, -1), 194: (191, -1), 322: (320, -1),
+                  241: (110, -1), 242: (190, 1), 243: (191, 1), 280: (110, 1), 281: (111, 1),
+                  300: (110, 2), 301: (111, 2), 302: (111, 3), 303: (111, 4)}
     # The two live writes and their readback must precede the stopped tail.
     remaining = sorted(set(actions) - set(first), key=lambda n: (74, n) if n in (230, 231, 232, 360, 361) else probe_order.get(n, (n, 0)))
     scheduled = [n for n in first if n in probes or n in actions] + remaining
@@ -820,7 +839,8 @@ def report_installed_read(proof, receipt, owner, archive, lifecycle):
     archive_sha = verifier["verify_build_artifact"](archive)
     # The Rust supervisor reduced each complete, exact-schema dispatch to
     # its method and join keys. Those private keys never enter CI output.
-    dispatch = {"entrypoint": "installed-production-default", "method": observations[0][1],
+    read_method = next(method for key, method, _ in observations if key == probes[0])
+    dispatch = {"entrypoint": "installed-production-default", "method": read_method,
                 "transport": "streamable-http", "routedBinding": "relai_read:default",
                 "handler": "rust", "implementationCrate": "relai-mcp", "usedLegacyFallback": False,
                 "serviceSha256": service_sha, "releaseArtifactSha256": archive_sha}
@@ -1801,7 +1821,7 @@ def stopped_deb_goal(call, mode):
         **scope, "action": "begin", "mode": mode, "strategy": "fixed", "bootstrap": "none",
         "title": f"Installed {mode} status fixture", "objective": objective,
         "steps": [{"title": "Observe only", "status": "pending"}],
-    }})["structuredContent"]
+    }}, canonical=True)["structuredContent"]
     work = begin.get("work_id")
     params = {"mode": mode, "work_id": work}
     stopped = call(241 if scope else 240, "tools/call", {"name": "relai_work", "arguments": {
@@ -1861,7 +1881,7 @@ def prove_selected_deb_goal_status(call, projectless):
     normal = call(302, "tools/call", {"name": "relai_work", "arguments": {
         "workspace": PROJECT_ALIAS, "action": "begin", "mode": "normal", "bootstrap": "none",
         "title": "Normal Work activation", "steps": [{"title": "Scope fixture", "status": "pending"}],
-    }})["structuredContent"]
+    }}, canonical=True)["structuredContent"]
     brief = "bounded " * 250
     activated = call(303, "tools/call", {"name": "relai_work", "arguments": {
         "action": "goal_update", "work_id": normal["work_id"], "mode": "loop",
@@ -1892,7 +1912,7 @@ def prove_selected_deb_goal_pause(call, node_pid, owner):
             **scope, "action": "begin", "mode": mode, "strategy": "fixed", "bootstrap": "none",
             "title": f"Installed {mode} pause fixture", "objective": objective,
             "steps": [{"title": "Pause only", "status": "pending"}],
-        }})["structuredContent"]
+        }}, canonical=True)["structuredContent"]
         work = begin.get("work_id")
         require(work and begin.get("workspace") == scope.get("workspace"), "Goal Pause issuer scope changed.")
         params = {"name": "relai_work", "arguments": {"action": "goal_pause", "work_id": work}}
@@ -2000,7 +2020,7 @@ def prove_selected_deb_cancel(call, tool, state):
         "action": "begin", "mode": "normal", "bootstrap": "none",
         "title": "Installed cancellation", "objective": "Verify exact terminal Work custody.",
         "steps": [{"id": "cancel", "title": "Verify a single cancellation", "status": "pending"}],
-    }))["structuredContent"]
+    }), canonical=True)["structuredContent"]
     task = started.get("work_id")
     require(started.get("ok") is True and re.fullmatch(r"[0-9a-f-]{36}", task or "")
             and started.get("workspace") == PROJECT_ALIAS, "Work Cancel did not obtain an owned temporary task.")
@@ -2048,6 +2068,47 @@ def prove_selected_deb_cancel(call, tool, state):
             "Work Cancel duplicate altered terminal custody or replayed cleanup.")
 
 
+def prove_selected_deb_begin(call, node_pid, owner, state):
+    # The real issuer, not a database seed. Validate one new sealed row
+    # only in the disposable app's own profile; never print identities.
+    title = "Installed Begin restoration"
+    args = {"name": "relai_work", "arguments": {"action": "begin", "mode": "normal",
+            "bootstrap": "none", "title": title}}
+    uri = (state / "durable-state.sqlite").as_uri() + "?mode=ro"
+
+    def reservations():
+        with closing(sqlite3.connect(uri, uri=True, timeout=1)) as db:
+            return set(db.execute("SELECT id FROM task_history UNION ALL SELECT key FROM state_meta "
+                                  "WHERE key GLOB 'task_history_read_pending_v1:*'"))
+
+    before = reservations()
+    call(448, "tools/call", args, admitted=False)
+    if WITHHELD_OBSERVER_ORIGIN is not None:
+        with withheld_deb_owner(node_pid, owner):
+            call(449, "tools/call", args, refusal="work-begin")
+    require(reservations() == before, "A denied Begin created a Work or left a pending reservation.")
+    body = call(440, "tools/call", args, canonical=True)["structuredContent"]
+    task = body.get("work_id")
+    require(body.get("ok") is True and re.fullmatch(r"[0-9a-f-]{36}", task or "")
+            and body.get("status") == "planning" and "workspace" not in body
+            and not any(name in body for name in ("epoch", "owner", "seed", "reuse", "dispatchReceipt"))
+            and reservations() == before | {(task,)} and (task,) not in before,
+            "Restored Begin did not create exactly one projectless Work.")
+    with closing(sqlite3.connect(uri, uri=True, timeout=1)) as db:
+        row = db.execute(
+            "SELECT payload,updated_at_ms,(SELECT value FROM state_meta "
+            "WHERE key='task_history_read_authority_v1:'||h.id) FROM task_history h WHERE h.id=?", (task,)).fetchone()
+    require(row and row[2] == f"v1:{row[1]}:{hashlib.sha256(row[0].encode()).hexdigest()}",
+            "Begin did not seal its own task before disclosing it.")
+    saved = json.loads(row[0])
+    require(saved.get("id") == task and not saved.get("workspace") and saved.get("status") == "planning"
+            and saved.get("principalFingerprint") and saved.get("plan") == {"revision": 1, "steps": [
+                {"id": "goal", "title": title, "status": "in_progress"}]},
+            "Begin did not publish the exact owner and initial plan.")
+    if WITHHELD_OBSERVER_ORIGIN is not None:
+        print("RELAI_INSTALLED_DEB_BEGIN_OWNER_LOSS=same-app authenticated denied unchanged restored", flush=True)
+
+
 def prove_selected_deb_completion(call, node_pid, owner):
     # The general tool() helper injects PROJECT_ALIAS. Only the Loop Begin
     # chooses a project; Finish and Complete use the authenticated Work ID.
@@ -2057,7 +2118,7 @@ def prove_selected_deb_completion(call, node_pid, owner):
     # Only disposable Work. No external account or running monitor is needed.
     plain = call(350, "tools/call", request({
         "action": "begin", "mode": "normal", "bootstrap": "none", "title": "Ordinary Finish issuer"
-    }))["structuredContent"]
+    }), canonical=True)["structuredContent"]
     require(plain.get("ok") is True and plain.get("work_id") and "workspace" not in plain,
             "The Finish issuer must be projectless.")
 
@@ -2079,7 +2140,7 @@ def prove_selected_deb_completion(call, node_pid, owner):
         "action": "begin", "mode": "loop", "strategy": "fixed", "workspace": PROJECT_ALIAS, "bootstrap": "none",
         "title": "Loop completion issuer", "objective": "Close only on explicit Complete.",
         "steps": [{"title": "Observe once", "status": "pending"}],
-    }))["structuredContent"]
+    }), canonical=True)["structuredContent"]
     work = loop.get("work_id")
     require(work and work != plain["work_id"] and loop.get("workspace") == PROJECT_ALIAS,
             "Work Complete did not receive its own scoped Loop.")
@@ -2235,7 +2296,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
         "action": "begin", "mode": "normal", "bootstrap": "none",
         "title": "Installed Read route fixture", "objective": "Read the selected fixture without a fallback.",
         "steps": [{"id": "read", "title": "Read the exact fixture", "status": "in_progress"}],
-    })).get("structuredContent", {})
+    }), canonical=True).get("structuredContent", {})
     work = began.get("work_id")
     require(began.get("ok") is True and re.fullmatch(r"[0-9a-f-]{36}", work or ""),
             "The real installed Work route did not create a task.")
@@ -2443,7 +2504,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
     started = call(30, "tools/call", {"name": "relai_work", "arguments": {
         "action": "begin", "mode": "normal", "bootstrap": "none", "title": "Installed first-bind fixture",
         "objective": "Bind the saved project on its first public Read.", "steps": [step],
-    }})["structuredContent"]
+    }}, canonical=True)["structuredContent"]
     fresh = started.get("work_id")
     require(started.get("ok") is True and re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", fresh or "")
             and fresh != work and "workspace" not in started and started.get("status") == "planning",
@@ -2911,6 +2972,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
     require(symbol_file.read_bytes() == symbol_source, "Semantic search changed its input.")
     if WITHHELD_OBSERVER_ORIGIN is not None:
         print("RELAI_INSTALLED_DEB_SEARCH_SEMANTIC_OWNER_LOSS=same-app authenticated denied restored", flush=True)
+    prove_selected_deb_begin(call, node_pid, owner, state)
     return observations, pending_start, pending_exec
 
 

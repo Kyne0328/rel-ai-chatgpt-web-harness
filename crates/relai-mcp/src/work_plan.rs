@@ -24,7 +24,7 @@ fn utf16(text: &str) -> Vec<u16> {
 // including a possible lone surrogate. Keep units lossless across the pipe.
 #[derive(Deserialize, Serialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
-struct Step {
+pub(crate) struct Step {
     id: Vec<u16>,
     title: Vec<u16>,
     detail: Vec<u16>,
@@ -32,7 +32,31 @@ struct Step {
 }
 
 impl Step {
-    fn valid(&self) -> bool {
+    // Begin and explicit Plan retain original slot numbers when filtering empty titles.
+    pub(crate) fn ordered(steps: Vec<Self>) -> Vec<Self> {
+        let mut candidate = Vec::with_capacity(steps.len());
+        for (index, mut step) in steps.into_iter().enumerate() {
+            if step.title.is_empty() {
+                continue;
+            }
+            if step.id.is_empty() {
+                step.id = utf16(&format!("step-{}", index + 1));
+            }
+            candidate.push(step);
+        }
+        candidate
+    }
+
+    pub(crate) fn initial(title: Vec<u16>, detail: Vec<u16>) -> Self {
+        Self {
+            id: utf16("goal"),
+            title,
+            detail,
+            status: "in_progress".to_owned(),
+        }
+    }
+
+    pub(crate) fn valid(&self) -> bool {
         self.id.len() <= 80
             && self.title.len() <= 300
             && self.detail.len() <= 500
@@ -114,16 +138,7 @@ impl PlanTurn {
     }
 
     fn decide(self) -> ActionResult {
-        let mut candidate = Vec::with_capacity(self.steps.len());
-        for (index, mut step) in self.steps.into_iter().enumerate() {
-            if step.title.is_empty() {
-                continue;
-            }
-            if step.id.is_empty() {
-                step.id = utf16(&format!("step-{}", index + 1));
-            }
-            candidate.push(step);
-        }
+        let candidate = Step::ordered(self.steps);
         // A supplied nonempty list may lose all its display titles in the
         // shared sanitizer; the stock writer still compares the empty result.
         let changed = self.current.steps != candidate;

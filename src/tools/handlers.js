@@ -20,7 +20,7 @@ import { stopTaskOperations } from '../mcp/installedWorkStopOwnership.js';
 import { activateGoal, goalControllerSummary, goalStatus, stopGoal, pauseGoal, resumeGoal, updateGoal } from '../chatgptGoalMode.js';
 import { acceptNormalWorkMode, ensureChatLink, loadGoal } from '../chatgptGoalState.js';
 import { chatPairingMarker } from '../chatgptChatLink.js';
-import { validateWorkMode } from '../goalCommands.js';
+import { consumeWorkBegin } from '../mcp/installedWorkBeginOwnership.js';
 import { selectSearchHandler } from '../mcp/installedSearchOwnership.js';
 import { workflowPathEvidence } from '../workflow/searchEvidence.js';
 import { relaiCodeInspect } from '../bridge/codeIntelligence.js';
@@ -45,14 +45,13 @@ import { compactActiveRelatedWork } from '../context/activeRelatedWork.js';
 import { getToolActivity, getCurrentTaskAbortSignal, taskError } from '../toolActivity.js';
 import { combineAbortSignals } from '../abortSignals.js';
 import { composeTools } from './composition.js';
-import { applyTaskProgressPatch } from './taskProgress.js';
 export function resolveOptionalWorkspace(config, args = {}) {
   const reference = String(args.workspace || '').trim();
   return reference ? resolveWorkspace(config, reference) : null;
 }
 
 const startTaskHandler = async (config, args = {}, context = {}) => {
-  const mode = validateWorkMode(args);
+  const {mode, strategy, initialize} = consumeWorkBegin(args, context);
   const workspace = resolveOptionalWorkspace(config, args);
   const projectInstructions = taskProjectInstructions(workspace, args);
   const task = startTask(workspace, args);
@@ -60,8 +59,7 @@ const startTaskHandler = async (config, args = {}, context = {}) => {
   const activity = getToolActivity();
   const current = activity.tasks.find(item => String(item.id || item.taskId || '') === task.work_id);
   const hasPlan = Array.isArray(current?.plan?.steps) && current.plan.steps.length > 0;
-  const initialSteps = Array.isArray(args.steps) && args.steps.length ? args.steps : defaultTaskSteps(args);
-  const progress = hasPlan ? null : await applyTaskProgressPatch(config, task.work_id, { steps: initialSteps }, undefined, context);
+  const progress = hasPlan ? null : await initialize(config,task.work_id,context);
   const activeRelatedWork = compactActiveRelatedWork(activity, current || {});
   let chatLink;
   let modeAcknowledgement;
@@ -70,7 +68,7 @@ const startTaskHandler = async (config, args = {}, context = {}) => {
     if (existing && existing.mode !== mode) throw new Error('Use goal_update with this exact work_id to change its monitoring mode.');
     const goal = existing ? goalControllerSummary(config, { work_id: task.work_id }, context) : activateGoal(config,
       { ...args, work_id: task.work_id, objective: args.objective || current?.objective || args.title,
-        ...(!args.strategy ? { strategy: args.goal === true ? 'fixed' : 'adaptive' } : {}) },
+        mode, strategy },
       { ...context, requestTaskContext: { session: current || { ...task, status: 'planning', workspace: workspace?.alias || '', objective: args.objective || args.title } } });
     chatLink = ensureChatLink(config, task.work_id, context);
     modeAcknowledgement = { requested: mode, effective: goal.mode,
@@ -98,17 +96,6 @@ const startTaskHandler = async (config, args = {}, context = {}) => {
 export function taskProjectInstructions(workspace, args = {}) {
   if (!workspace) return undefined;
   return compactProjectInstructions(readProjectInstructions(workspace, { targetPath: args.instructionPath }));
-}
-
-function defaultTaskSteps(args = {}) {
-  const title = String(args.title || args.objective || 'Complete requested work').trim().slice(0, 300) || 'Complete requested work';
-  const objective = String(args.objective || '').trim();
-  return [{
-    id: 'goal',
-    title,
-    ...(objective && objective !== title ? { detail: objective.slice(0, 500) } : {}),
-    status: 'in_progress'
-  }];
 }
 
 export function scheduleInstalledIntelligenceWarmup(config, alias) {

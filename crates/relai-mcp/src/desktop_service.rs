@@ -503,6 +503,7 @@ const OBSERVED_GOAL_RESUME: &str = "RELAI_DEB_GOAL_RESUME_DISPATCH=";
 const OBSERVED_GOAL_UPDATE: &str = "RELAI_DEB_GOAL_UPDATE_DISPATCH=";
 const OBSERVED_RESULT: &str = "RELAI_DEB_RESULT_DISPATCH=";
 const OBSERVED_STATUS: &str = "RELAI_DEB_STATUS_DISPATCH=";
+const OBSERVED_BEGIN: &str = "RELAI_DEB_BEGIN_DISPATCH=";
 const OBSERVED_PLAN: &str = "RELAI_DEB_PLAN_DISPATCH=";
 const OBSERVED_CONTEXT: &str = "RELAI_DEB_CONTEXT_DISPATCH=";
 const OBSERVED_WORK_STOP: &str = "RELAI_DEB_WORK_STOP_DISPATCH=";
@@ -588,6 +589,7 @@ fn deb_action_observation(frame: &[u8]) -> Option<String> {
         ("relai_work:goal_update", "tools/call") => OBSERVED_GOAL_UPDATE,
         ("relai_work:result", "tools/call") => OBSERVED_RESULT,
         ("relai_work:status", "tools/call") => OBSERVED_STATUS,
+        ("relai_work:begin", "tools/call") => OBSERVED_BEGIN,
         ("relai_work:plan", "tools/call") => OBSERVED_PLAN,
         ("relai_work:context", "tools/call") => OBSERVED_CONTEXT,
         ("relai_work:stop", "tools/call") => OBSERVED_WORK_STOP,
@@ -1047,6 +1049,7 @@ mod tests {
             ("relai_work:goal_update", OBSERVED_GOAL_UPDATE),
             ("relai_work:result", OBSERVED_RESULT),
             ("relai_work:status", OBSERVED_STATUS),
+            ("relai_work:begin", OBSERVED_BEGIN),
             ("relai_work:plan", OBSERVED_PLAN),
             ("relai_work:context", OBSERVED_CONTEXT),
             ("relai_work:stop", OBSERVED_WORK_STOP),
@@ -1101,7 +1104,8 @@ mod tests {
         for bad in [
             line.replace("false", "true"),
             line.replace("relai_read:default", "foreign"),
-            line.replace("relai_read:default", "relai_work:begin"),
+            line.replace("relai_read:default", "relai_work:begin")
+                .replace("tools/call", "resources/read"),
             line.replace("relai_read:default", "relai_search:unknown"),
             exec.replace("tools/call", "resources/read"),
             line.replace("tools/call", "tools/list"),

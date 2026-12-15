@@ -515,6 +515,24 @@ def verify_released_work_status_payload(resources):
             "The extracted Work Status package retained a superseded owner.")
 
 
+WORK_BEGIN_MODULE = "src/mcp/installedWorkBeginOwnership.js"
+WORK_BEGIN_RETIRED = "src/tools/legacyWorkBegin.js"
+DEB_WORK_BEGIN = (b"export const INSTALLED_WORK_BEGIN_OWNER = 'linux-x64-deb-rust';\n"
+                  b"export function consumeWorkBegin(_args, context) {\n"
+                  b"  return context.requestTaskContext.consumeBegin(context);\n}\n")
+
+
+def work_begin_release_modules():
+    return {WORK_BEGIN_MODULE: DEB_WORK_BEGIN, WORK_BEGIN_RETIRED: None}
+
+
+def verify_released_work_begin_payload(resources):
+    marker = resources / WORK_BEGIN_MODULE
+    require(marker.is_file() and not marker.is_symlink() and marker.read_bytes() == DEB_WORK_BEGIN
+            and not os.path.lexists(resources / WORK_BEGIN_RETIRED),
+            "The extracted Work Begin package retained a superseded owner.")
+
+
 WORK_PLAN_MODULE = "src/mcp/installedWorkPlanOwnership.js"
 WORK_PLAN_RETIRED = "src/tools/legacyWorkPlan.js"
 DEB_WORK_PLAN = (b"export const INSTALLED_WORK_PLAN_OWNER = 'linux-x64-deb-rust';\n"
@@ -892,6 +910,8 @@ def stage_service_resources(directory, resource_root, *, package_role,
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
                                      work_status_release_modules())
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
+                                     work_begin_release_modules())
+        apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
                                      work_plan_release_modules())
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
                                      work_context_release_modules())
@@ -1168,6 +1188,7 @@ def _build_package(args, version, sources, *, epoch, contract):
             verify_released_diagnostics_payload(extracted / contract["resource_root"])
             verify_released_result_payload(extracted / contract["resource_root"])
             verify_released_work_status_payload(extracted / contract["resource_root"])
+            verify_released_work_begin_payload(extracted / contract["resource_root"])
             verify_released_work_plan_payload(extracted / contract["resource_root"])
             verify_released_work_context_payload(extracted / contract["resource_root"])
             verify_released_work_stop_payload(extracted / contract["resource_root"])

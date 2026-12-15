@@ -25,7 +25,7 @@ import { checkInstalledBatchRead } from './helpers/installed-batch-read.mjs';
 import { checkInstalledArtifactRead } from './helpers/installed-artifact-read.mjs';
 import { checkPackagedHttpSpill } from './helpers/installed-retained-output-http.mjs';
 import { createHttpMcpSession } from './helpers/http-mcp.mjs';
-import { waitForInstalledStage2Dispatch, detectInstalledStage2Artifact, observeInstalledExecutableDescriptors,
+import { observeInstalledBegin, waitForInstalledStage2Dispatch, detectInstalledStage2Artifact, observeInstalledExecutableDescriptors,
   reserveHttpTestPort, startHttpTestServer, stopHttpTestServer } from './helpers/http-test-server.mjs';
 
 const [tarball, archiveSha, helperSha, canonicalSha, npmCli, cache, ...extra] = process.argv.slice(2);
@@ -95,6 +95,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
     workspace:'text-search',project:path.join(home,'text-search')
   });
   const launches = [], stage2Frames = [], stage2Correlations = new Set();
+  const beginIssuers = [], beginPeer = {launches,stage2Frames,stage2Correlations};
   const typeScript = observeInstalledTypeScript(packageRoot);
   const observe = (stage2Artifact || snapshotArtifact || searchArtifact) && observeInstalledExecutableDescriptors([{
     binaryPath:canonical, sha256:canonicalSha, kind:'canonical'
@@ -144,8 +145,13 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
   try {
     server = await start();
     let session = await createHttpMcpSession(server.base, {token});
+    const send = (name,args) => {
+      const issue = () => session.request('tools/call',{name,arguments:args});
+      return name === 'relai_work' && args.action === 'begin'
+        ? observeInstalledBegin(beginPeer,'streamable-http',beginIssuers,issue) : issue();
+    };
     const call = async (name, args) => {
-      const reply = await session.request('tools/call', {name, arguments:args});
+      const reply = await send(name,args);
       assert.equal(reply.response.status, 200);
       assert.equal(reply.body.result?.isError, false, reply.body.result?.structuredContent?.error);
       return reply.body.result.structuredContent;
@@ -190,7 +196,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
     const textSearch = searchArtifact && await verifyInstalledTextSearch({fixture:searchFixture,statusSelected,
       launches,stage2Frames,stage2Correlations,transport:'streamable-http',stage2Artifact:searchArtifact,
       request:async(name,args) => {
-        const reply = await session.request('tools/call',{name,arguments:args});
+        const reply = await send(name,args);
         assert.equal(reply.response.status,200);
         return reply.body;
       }});
@@ -230,7 +236,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
       assert.doesNotMatch(JSON.stringify(page),/"(?:historyRevision|principalFingerprint|utf16)":/);
     }
     const goalProof = await installedGoalStatus({
-      workspace,peer,transport:'streamable-http',serviceSha256:canonicalSha,releaseArtifactSha256:archiveSha,
+      workspace,peer,transport:'streamable-http',serviceSha256:canonicalSha,releaseArtifactSha256:archiveSha,state:stateDir,
       request:async args => {
         const result = await session.request('tools/call',{name:'relai_work',arguments:args});
         assert.equal(result.response.status,200);
@@ -365,7 +371,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
     assert.equal(statusDispatches.length,4);
     await stopNormally(server);
     return {...(textSearch ? {textSearch}:{}),
-      goalStatus:goalProof.receipt,goalPause:goalProof.pauseReceipt,goalStop:goalProof.stopReceipt,goalResume:goalProof.resumeReceipt,goalUpdate:goalProof.updateReceipt,workFinish:goalProof.finishReceipt,workComplete:goalProof.completeReceipt,
+      workBegin:{...goalProof.beginReceipt,supporting:beginIssuers},goalStatus:goalProof.receipt,goalPause:goalProof.pauseReceipt,goalStop:goalProof.stopReceipt,goalResume:goalProof.resumeReceipt,goalUpdate:goalProof.updateReceipt,workFinish:goalProof.finishReceipt,workComplete:goalProof.completeReceipt,
       workHistory:{dispatches:historyDispatches,canonicalWithheld:true,persistedAfterRestart:true},
       workStatus:{dispatches:statusDispatches,canonicalWithheld:true,persistedAfterRestart:true},
       ...(processWriteProof ? {processWrite:processWriteProof.receipt,processStop:processWriteProof.stopReceipt} : {}),
@@ -555,6 +561,14 @@ try {
     receipt.stdioTextSearch = await checkInstalledStdioTextSearch({install,root,helperSha,stage2Artifact:searchArtifact,statusSelected});
   }
   receipt.canonicalProfilePrerequisite = await checkInstalledLiveProfile(packageRoot,stage2Artifact,snapshotArtifact,searchArtifact,statusSelected);
+  for (const [proof,count] of [[receipt.workBegin,12],[receipt.canonicalProfilePrerequisite.workBegin,2]]) {
+    assert.equal(proof.serviceSha256,canonicalSha);
+    assert.equal(proof.releaseArtifactSha256,archiveSha);
+    assert.deepEqual([proof.canonicalProcess,proof.canonicalWithheld,proof.withheldUnchanged],[true,true,true]);
+    assert.deepEqual(proof.dispatches.map(row => row.routedBinding),Array(8).fill('relai_work:begin'));
+    assert.deepEqual(proof.supporting.map(row => row.routedBinding),Array(count).fill('relai_work:begin'));
+    assert.equal(new Set([...proof.dispatches,...proof.supporting].map(row => row.correlation)).size,8+count);
+  }
   for (const {workFinish:finish,workComplete:complete} of [receipt,receipt.canonicalProfilePrerequisite]) {
     assert.equal(finish.iterationOnly,true);
     assert.deepEqual([complete.loopClosed,complete.duplicate,complete.evidenceRequired],[true,true,true]);
@@ -784,6 +798,7 @@ try {
     stage2Artifact, execArtifact
   });
   assert.equal(receipt.retainedOutputHttp.execEvidence?.canonicalUnavailable,true);
+  assert.deepEqual(receipt.retainedOutputHttp.beginIssuers.map(row => row.routedBinding),Array(6).fill('relai_work:begin'));
   for (const transport of [receipt,receipt.retainedOutputHttp]) {
     const result = transport.workResult;
     assert.equal(result.serviceSha256,canonicalSha);

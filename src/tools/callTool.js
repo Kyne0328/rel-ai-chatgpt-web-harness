@@ -6,7 +6,7 @@ import { fromJsonSchema } from '@modelcontextprotocol/server';
 import { toolArgumentError } from './validationGuidance.js';
 import { recordTransportTiming } from '../transportTiming.ts';
 import { getCatalogAction } from './actionCatalog.js';
-import { hasInstalledWorkReader, invokeInstalledDefaultAction, isInstalledRustBinding } from '../mcp/installedRustActions.ts';
+import { hasInstalledWorkBegin, invokeInstalledWorkBegin, hasInstalledWorkReader, invokeInstalledDefaultAction, isInstalledRustBinding } from '../mcp/installedRustActions.ts';
 
 import { safeLogAudit } from '../audit.js';
 import { createValidationFingerprint } from '../bridge/validationPlan.js';
@@ -238,17 +238,26 @@ async function callToolObserved(name, args = {}, context = {}) {
       ...(resolved.action ? { action: resolved.action } : {}),
       ...(publicArgs?.taskProgress !== undefined ? { taskProgress: publicArgs.taskProgress } : {})
     });
-    let reservedBeginId;
+    let reservedBeginId, beginGrant;
     if (operationName === OP.WORK_BEGIN) {
-      const reusable = () => findReusableTask(config, effectiveArgs?.workspace, effectiveArgs,
+      if (hasInstalledWorkBegin()) {
+        const epoch = await retryStateDatabaseBusy(() => observeTaskHistoryClearRevision(config),
+          {signal:context.signal,deadlineAtMs:context.deadlineAtMs});
+        beginGrant = await invokeInstalledWorkBegin(config, effectiveArgs, {
+          principal:effectivePrincipal, conversationId:context.conversationId,
+          signal:context.signal, deadlineAtMs:context.deadlineAtMs,
+          authorizedWorkspaces:authorizedWorkspaceAliases(effectivePrincipal, Object.keys(config.workspaces || {}))
+        }, randomUUID(), epoch);
+      }
+      const reusable = () => beginGrant && !beginGrant.reuse ? null : findReusableTask(config, effectiveArgs?.workspace, effectiveArgs,
         effectivePrincipal, context?.conversationId);
       let reusableTask = reusable();
       if (!reusableTask && context.trackTaskActivity !== false) {
         // Reserve a server-minted ID before any activity or handler runs.
         // A busy transaction was rolled back; only that transaction is retried.
-        const id = randomUUID();
+        const id = beginGrant?.id ?? randomUUID();
         // Resolve the epoch once; reservation retries must not follow a clear.
-        const epoch = await retryStateDatabaseBusy(
+        const epoch = beginGrant?.epoch ?? await retryStateDatabaseBusy(
           () => observeTaskHistoryClearRevision(config),
           { signal: context.signal, deadlineAtMs: context.deadlineAtMs });
         workAuthorityChange = await retryStateDatabaseBusy(
@@ -278,7 +287,7 @@ async function callToolObserved(name, args = {}, context = {}) {
     const inlinePlanWrite = Boolean(activeKnownTask && taskProgressPatch !== null);
     const preHandlerAuthorityWrite = !lifecycleWrite && (firstConfiguredWorkspaceBinding || inlinePlanWrite);
     const authorityEpoch = !reservedBeginId && (lifecycleWrite || preHandlerAuthorityWrite)
-      ? observeTaskHistoryClearRevision(config) : null;
+      ? beginGrant?.epoch ?? observeTaskHistoryClearRevision(config) : null;
     if (knownTask) {
       // The task record/principal/state was already validated above. Workspace
       // resolution cannot change that record, so validate ownership against the
@@ -367,6 +376,13 @@ async function callToolObserved(name, args = {}, context = {}) {
         delete effectiveArgs.workspace;
         workspaceResolution = null;
       }
+    }
+    if (beginGrant) {
+      // A concurrent Begin can win the existing conversation lookup while
+      // reservation is busy. Bind the grant once, only to that exact winner
+      // or to the fresh UUID. Never follow a new clear epoch.
+      const consumeBegin = beginGrant.bind(knownTask, reservedBeginId);
+      requestTaskContext = {...requestTaskContext, consumeBegin};
     }
     // Capability and compatible task/workspace scope have now been verified.
     if (!knownTask) workspaceScopeVerified = true;
@@ -645,6 +661,7 @@ async function callToolObserved(name, args = {}, context = {}) {
     const responseWithRepeatWarning = warning && responseValue && typeof responseValue === 'object'
       ? { ...responseValue, warning: [responseValue.warning, warning].filter(Boolean).join(' ') }
       : responseValue;
+    if (beginGrant && valueOk && finishedActivity && !workAuthorityChange) beginGrant.confirm(workId);
     return ok(responseWithRepeatWarning);
   } catch (error) {
     const noFinishWrite = operationName === OP.WORK_FINISH && unavailableFinishOwner === error

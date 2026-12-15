@@ -10,7 +10,7 @@ const source = '🦊 aaaaa\r\n' + 'aa\r\n'.repeat(9);
 const updated = '🦊 aaZXa\r\n' + 'aa\r\n'.repeat(9);
 const sha = text => createHash('sha256').update(text).digest('hex');
 
-export async function installedExactReplace({ rpc, repo, other, home, otherLaunches, nativeLaunches }) {
+export async function installedExactReplace({ rpc, nativeBegin = false, repo, other, home, otherLaunches, nativeLaunches }) {
   assert.equal(path.basename(repo),workspace);
   assert.deepEqual(fs.readdirSync(repo),[]);
   const init = spawnSync('/usr/bin/git',['init','--initial-branch=main','--template='],{
@@ -21,7 +21,7 @@ export async function installedExactReplace({ rpc, repo, other, home, otherLaunc
   assert(!fs.existsSync(deniedTarget));
   fs.writeFileSync(target,source,{flag:'wx',mode:0o600});
   const bytes = text => assert.deepEqual(fs.readFileSync(target),Buffer.from(text));
-  const nativeBefore = nativeLaunches.length;
+  const issuerBefore = nativeLaunches.length;
   let serial = 700;
   const call = (name,args) => rpc(++serial,'tools/call',{name,arguments:{workspace,...args}});
   const result = reply => {
@@ -40,6 +40,8 @@ export async function installedExactReplace({ rpc, repo, other, home, otherLaunc
   const { work_id } = result(await observe('relai_work',{action:'begin',mode:'normal',bootstrap:'none',
     title:'Exact Edit fixture',objective:'Replace the second synthetic marker only.'}));
   assert.match(work_id,/^[a-f0-9-]{36}$/);
+  assert.deepEqual(nativeLaunches.slice(issuerBefore),nativeBegin ? [true] : []);
+  const nativeBefore = nativeLaunches.length;
   const common = {work_id,path:file,oldText:'aa',newText:'ZX',expectedSha256:sha(source)};
   const ambiguous = await observe('relai_edit',common);
   assert.equal(ambiguous.result?.isError,true);

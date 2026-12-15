@@ -15,7 +15,7 @@ export async function installedWorkSummary({ rpc, foreignStatus, state, native, 
   assert.equal(begin.result?.isError, false);
   const work_id = begin.result.structuredContent.work_id;
   assert.match(work_id, /^[a-f0-9-]{36}$/);
-  assert.deepEqual(launches.slice(n), []);
+  assert.deepEqual(launches.slice(n), native ? [true] : []);
   assert.deepEqual(otherLaunches.slice(g), []);
   // Read only the issuer's synthetic task row, through the private fixture database.
   const file = path.join(state, 'durable-state.sqlite'), st = fs.lstatSync(file);
@@ -40,7 +40,7 @@ export async function installedWorkSummary({ rpc, foreignStatus, state, native, 
   assert.deepEqual(result.task, { goal, plan:{ revision:1, steps }, validation:'not_run',
     hostContextSummary:context, current:{ stage:'Following task plan', activity:'Step 1 of 2: Inspect the checklist',
       tool:'relai_work', outcome:'succeeded' }, status:'planning' });
-  assert.deepEqual(launches.slice(n), native ? [true] : []);
+  assert.deepEqual(launches.slice(n), native ? [true,true] : []);
   assert.deepEqual(otherLaunches.slice(g), ['/usr/bin/git']); // Existing stdio workspace observation.
   function denial(reply, errorCode) {
     assert.equal(reply.result?.isError, true);
@@ -53,7 +53,7 @@ export async function installedWorkSummary({ rpc, foreignStatus, state, native, 
     assert((await send(1, 'server/discover')).result?.capabilities?.tools);
     denial(await call(send,2,args), 'TASK_NOT_FOUND');
   });
-  assert.deepEqual(launches.slice(n), native ? [true] : []);
+  assert.deepEqual(launches.slice(n), native ? [true,true] : []);
   assert.deepEqual(otherLaunches.slice(g), ['/usr/bin/git']);
   return { work_id, cases:4, verifiedHelperDispatches:launches.length-n, persistedBegin:true, exactCompactTask:true,
     wrongWorkspaceDenied:true, wrongPrincipalDenied:true };

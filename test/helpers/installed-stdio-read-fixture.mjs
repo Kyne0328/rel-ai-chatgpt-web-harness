@@ -58,7 +58,7 @@ export async function withInstalledReadFixture({install, root, helperSha, stage2
     const lines = readline.createInterface({input:child.stdout})[Symbol.asyncIterator]();
     let id = 0;
     const call = async (method, params = {}) => {
-      const dispatchStart = stage2Frames.length;
+      const dispatchStart = stage2Frames.length, launchStart = launches.length;
       child.stdin.write(mcpBody(++id, method, params) + '\n');
       for (;;) {
         const {value,done} = await lines.next();
@@ -77,6 +77,13 @@ export async function withInstalledReadFixture({install, root, helperSha, stage2
           if (stage2Artifact && successfulRead) await waitForInstalledStage2Dispatch(stage2Frames, dispatchStart, {
             transport:'stdio', method, label:`${workspace} ${method} ${id}`, correlations:stage2Correlations
           });
+          if (stage2Artifact && method === 'tools/call' && params.name === 'relai_work'
+            && params.arguments?.action === 'begin' && reply.result?.isError === false) {
+            await waitForInstalledStage2Dispatch(stage2Frames,dispatchStart,{
+              transport:'stdio',method,routedBinding:'relai_work:begin',label:workspace+' Begin',correlations:stage2Correlations
+            });
+            assert.deepEqual(launches.slice(launchStart),[true]);
+          }
           return reply;
         }
       }

@@ -1046,7 +1046,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
                          *PACKAGE["goal_resume_release_modules"](),
                          *PACKAGE["goal_update_release_modules"](),
                          *PACKAGE["result_release_modules"](),
-                         *PACKAGE["work_status_release_modules"](), *PACKAGE["work_plan_release_modules"](),
+                         *PACKAGE["work_status_release_modules"](), *PACKAGE["work_begin_release_modules"](), *PACKAGE["work_plan_release_modules"](),
                          *PACKAGE["work_context_release_modules"](),
                          *PACKAGE["work_stop_release_modules"](),
                          *PACKAGE["work_finish_release_modules"](),
@@ -1238,6 +1238,38 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         receipt = {item["path"]: item for item in json.loads(self.runtime.read_bytes())["files"]}
         self.assertEqual(receipt[PACKAGE["WORK_STATUS_MODULE"]]["sha256"], hashlib.sha256(marker.read_bytes()).hexdigest())
         self.assertNotIn(PACKAGE["WORK_STATUS_RETIRED"], receipt)
+        self.assertFalse(os.path.lexists(target))
+        self.assertEqual(history.read_bytes(), before[1])
+        target.write_bytes(legacy)
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
+        target.unlink()
+        marker.write_bytes(before[0])
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
+
+    def test_work_begin_retires_only_its_authenticated_begin_owner(self):
+        self.seed_history()
+        apply = PACKAGE["apply_release_action_modules"]
+        verify = PACKAGE["verify_released_work_begin_payload"]
+        args = (self.stage, self.resource_root, self.binary, self.owner_receipt, PACKAGE["work_begin_release_modules"]())
+        marker = self.stage / PACKAGE["WORK_BEGIN_MODULE"]
+        target = self.stage / PACKAGE["WORK_BEGIN_RETIRED"]
+        history = self.stage / PACKAGE["HISTORY_MODULE"]
+        before = (marker.read_bytes(), history.read_bytes(), self.runtime.read_bytes())
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
+        legacy = target.read_bytes()
+        target.write_bytes(b"not the original owner")
+        with self.assertRaises(SystemExit):
+            apply(*args)
+        self.assertEqual(before, (marker.read_bytes(), history.read_bytes(), self.runtime.read_bytes()))
+        target.write_bytes(legacy)
+        apply(*args)
+        verify(self.stage)
+        receipt = {item["path"]: item for item in json.loads(self.runtime.read_bytes())["files"]}
+        self.assertEqual(receipt[PACKAGE["WORK_BEGIN_MODULE"]]["sha256"], hashlib.sha256(marker.read_bytes()).hexdigest())
+        self.assertNotIn(PACKAGE["WORK_BEGIN_RETIRED"], receipt)
         self.assertFalse(os.path.lexists(target))
         self.assertEqual(history.read_bytes(), before[1])
         target.write_bytes(legacy)
@@ -1485,6 +1517,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         PACKAGE["verify_released_goal_update_payload"](self.stage)
         PACKAGE["verify_released_result_payload"](self.stage)
         PACKAGE["verify_released_work_status_payload"](self.stage)
+        PACKAGE["verify_released_work_begin_payload"](self.stage)
         PACKAGE["verify_released_work_plan_payload"](self.stage)
         PACKAGE["verify_released_work_context_payload"](self.stage)
         PACKAGE["verify_released_work_stop_payload"](self.stage)
@@ -1638,6 +1671,12 @@ class DebReadDispatch(unittest.TestCase):
                 numbers.insert(numbers.index(280) + 1, 300)
                 numbers.insert(numbers.index(281) + 1, 301)
                 numbers.insert(numbers.index(301) + 1, 303)
+            if 12 in actions:
+                # Physical order of original Begin calls, not sorted IDs.
+                for issuer, next_call in ((12, 13), (112, 240), (30, 31), (114, 241), (302, 303),
+                                          (192, 190), (194, 191), (322, 320), (350, 351), (352, 353)):
+                    numbers.remove(issuer)
+                    numbers.insert(numbers.index(next_call), issuer)
             rows = [(number, "resources/read" if number == 16 else "tools/call", 2147483647 - number)
                     for number in numbers]
             lines = []
@@ -1719,6 +1758,8 @@ class DebReadDispatch(unittest.TestCase):
                     label = "WORK_COMPLETE"
                 if actions.get(number) == "relai_work:context":
                     label = "CONTEXT"
+                if actions.get(number) == "relai_work:begin":
+                    label = "BEGIN"
                 if actions.get(number) == "relai_work:plan":
                     label = "PLAN"
                 if actions.get(number) == "relai_work:status":
@@ -2091,6 +2132,17 @@ class DebReadDispatch(unittest.TestCase):
                 SMOKE["require_withheld_reply"]({"result": {**fail, "structuredContent": {
                     **fail["structuredContent"], name: {}}}}, "goal-update")
 
+    def test_installed_begin_requires_distinct_issuers_and_an_empty_refusal(self):
+        self.assertEqual([n for n, v in self.actions.items() if v == "relai_work:begin"],
+                         [12, 30, 112, 114, 192, 194, 302, 322, 350, 352, 440])
+        fail = {"ok": False, "errorCode": "NATIVE_ACTION_UNAVAILABLE", "error": SMOKE["NATIVE_UNAVAILABLE"]}
+        def deny(body):
+            SMOKE["require_withheld_reply"]({"result": {"isError": True, "structuredContent": body}}, "work-begin")
+        deny(fail)
+        for name in ("work_id", "plan", "modeAcknowledgement", "epoch", "owner", "workspaceBinding", "dispatchReceipt"):
+            with self.assertRaises(RuntimeError):
+                deny({**fail, name: {}})
+
     def test_work_completion_only_scopes_the_loop_issuer(self):
         calls = []
 
@@ -2103,6 +2155,7 @@ class DebReadDispatch(unittest.TestCase):
             else:
                 self.assertNotIn("workspace", args)
             if number in (350, 352):
+                self.assertIs(options.get("canonical"), True)
                 return {"structuredContent": {"ok": True, "work_id": str(number),
                                               **({"workspace": args["workspace"]} if number == 352 else {})}}
             self.assertEqual(args["work_id"], "350" if number == 351 else "352")
@@ -2179,7 +2232,7 @@ class DebReadDispatch(unittest.TestCase):
 
     def test_installed_cancel_requires_dedicated_receipts_and_denies_cleanup_on_loss(self):
         self.assertEqual([k for k, v in self.actions.items() if v == "relai_work:cancel"], [320, 321])
-        self.assertNotIn(322, self.actions)
+        self.assertEqual(self.actions[322], "relai_work:begin")
         fail = {"isError": True, "structuredContent": {"ok": False, "errorCode": "NATIVE_ACTION_UNAVAILABLE",
                                                        "error": SMOKE["NATIVE_UNAVAILABLE"]}}
         SMOKE["require_withheld_reply"]({"result": fail}, "work-cancel")

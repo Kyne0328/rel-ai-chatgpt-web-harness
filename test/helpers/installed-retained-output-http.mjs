@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { createHttpMcpSession, postMcp } from './http-mcp.mjs';
-import { waitForInstalledStage2Dispatch, assertInstalledExecUnavailable, assertInstalledExecCancellation, assertInstalledWorkResult, observeInstalledExecutableDescriptors, reserveHttpTestPort,
+import { observeInstalledBegin, waitForInstalledStage2Dispatch, assertInstalledExecUnavailable, assertInstalledExecCancellation, assertInstalledWorkResult, observeInstalledExecutableDescriptors, reserveHttpTestPort,
   startHttpTestServer, stopHttpTestServer } from './http-test-server.mjs';
 
 export async function checkPackagedHttpSpill(packageRoot, {includeBatch = false, includeSingle = false, includeSources = false,
@@ -67,6 +67,13 @@ export async function checkPackagedHttpSpill(packageRoot, {includeBatch = false,
       if (stage2Artifact) assert.deepEqual(witnessedOwners.slice(start),Array(count).fill('canonical'),message);
     };
     const session = await createHttpMcpSession(server.base, {token});
+    const beginIssuers = [];
+    const issueWork = (params,options) => {
+      const send = () => session.request('tools/call',params,options);
+      return execArtifact && params.name === 'relai_work' && params.arguments?.action === 'begin'
+        ? observeInstalledBegin({launches:witnessedOwners,stage2Frames,stage2Correlations},
+          'streamable-http',beginIssuers,send) : send();
+    };
     const requestRead = async (method, params, label) => {
       const start = stage2Frames.length;
       const reply = await session.request(method, params);
@@ -86,7 +93,7 @@ export async function checkPackagedHttpSpill(packageRoot, {includeBatch = false,
       transport:'streamable-http',correlations:stage2Correlations,cancelDispatches,
       artifact:execArtifact,project,state,owners:witnessedOwners,frames:stage2Frames,
       request:async (id,params) => {
-        const {body,response}=await session.request('tools/call',params,{id});
+        const {body,response}=await issueWork(params,{id});
         assert.equal(response.status,200);
         return body;
       }
@@ -95,7 +102,7 @@ export async function checkPackagedHttpSpill(packageRoot, {includeBatch = false,
       cancelDispatches,
       artifact:execArtifact,project,state,owners:witnessedOwners,frames:stage2Frames,transport:'streamable-http',
       correlations:stage2Correlations,request:async (id,params) => {
-        const {body,response}=await session.request('tools/call',params,{id});
+        const {body,response}=await issueWork(params,{id});
         assert.equal(response.status,200);
         return body;
       },
@@ -254,7 +261,7 @@ export async function checkPackagedHttpSpill(packageRoot, {includeBatch = false,
         params:{name:'relai_work',arguments:workArgs},token:'foreign-synthetic'});
       assert.equal(workDenied.response.status,401);
       assert.equal(launches(),beforeWork,'bad Work bearer reached the installed service');
-      const begun = await session.request('tools/call',{name:'relai_work',arguments:workArgs});
+      const begun = await issueWork({name:'relai_work',arguments:workArgs});
       assert.equal(begun.response.status,200);
       assert.equal(begun.body.result?.isError,false,begun.body.result?.structuredContent?.error);
       const work = begun.body.result.structuredContent;
@@ -362,6 +369,8 @@ export async function checkPackagedHttpSpill(packageRoot, {includeBatch = false,
     }
     if (execArtifact) {
       if (!stage2Artifact || !includeWorkArtifact) await checkExecLoss(false);
+      assert.equal(beginIssuers.length,5+Number(includeWorkArtifact));
+      receipt.beginIssuers = beginIssuers;
       receipt.workResult = workResult.receipt;
       receipt.workStatus = workResult.statusReceipt;
       receipt.workPlan = workResult.planReceipt;
@@ -381,7 +390,7 @@ export async function checkPackagedHttpSpill(packageRoot, {includeBatch = false,
       receipt.stage2Evidence = {
         canonicalProcess:witnessedOwners.includes('canonical'), exactArchive:true, readFallbackAbsent:true,
         canonicalReadLaunches:witnessedOwners.slice(execStart).filter(owner => owner === 'canonical').length
-          - execDispatches.length - Number(includeWorkArtifact),
+          - execDispatches.length - 2 * Number(includeWorkArtifact),
         ...stage2Dispatches
       };
     }

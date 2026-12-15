@@ -1170,6 +1170,10 @@ fn observed_read(
             ("tools/call", "relai_work:status"),
         InstalledRequest::Call {
             tool: InstalledTool::Work, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("begin") =>
+            ("tools/call", "relai_work:begin"),
+        InstalledRequest::Call {
+            tool: InstalledTool::Work, arguments, ..
         } if arguments.get("action").and_then(Value::as_str) == Some("plan") =>
             ("tools/call", "relai_work:plan"),
         InstalledRequest::Call {

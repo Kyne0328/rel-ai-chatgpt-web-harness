@@ -304,6 +304,24 @@ export async function waitForInstalledStage2Dispatch(evidence, start, {
   return selected;
 }
 
+// Bind the real Begin issuer to its own observed executable and dispatch
+// before another call (including Status or Close) can contribute a frame.
+export async function observeInstalledBegin({launches,stage2Frames,stage2Correlations},transport,dispatches,send) {
+  const before = launches.length, start = stage2Frames.length;
+  const reply = await send();
+  const result = reply?.body?.result ?? reply?.result ?? reply;
+  assert.equal(result?.isError,false,result?.structuredContent?.errorCode);
+  const data = result.structuredContent;
+  assert.equal(data?.ok,true);
+  assert.match(data?.work_id ?? '',/^[a-f0-9-]{36}$/);
+  assert.doesNotMatch(JSON.stringify(data),/"(?:epoch|seed|reuse|clearRevision|principalFingerprint|dispatchReceipt)":/);
+  dispatches.push(...await waitForInstalledStage2Dispatch(stage2Frames,start,{
+    transport,routedBinding:'relai_work:begin',label:transport+' Work Begin',correlations:stage2Correlations
+  }));
+  assert.deepEqual(launches.slice(before),['canonical']);
+  return reply;
+}
+
 // A serialized plan check must consume its own Status frame before the next
 // Search, Snapshot or Changes call starts its independent dispatch slice.
 export async function readInstalledWorkStatus(call, work_id, peer, transport, statusSelected) {

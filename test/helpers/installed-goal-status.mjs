@@ -6,11 +6,22 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { waitForInstalledStage2Dispatch } from './http-test-server.mjs';
+import { observeInstalledBegin, waitForInstalledStage2Dispatch } from './http-test-server.mjs';
 
 // Restoring the binary changes its pinned ctime. A new stdio process would
 // have a different principal: compare only this issuer's durable row digests,
 // not a fresh unauthorised process or any alternate Goal implementation.
+function beginInventory(state) {
+  const file = path.join(state,'durable-state.sqlite'), stat = fs.lstatSync(file);
+  assert(stat.isFile() && stat.nlink === 1 && stat.uid === process.getuid() && (stat.mode & 0o077) === 0);
+  const db = new DatabaseSync(file,{readOnly:true});
+  try {
+    const rows = db.prepare("SELECT id FROM task_history UNION ALL SELECT key FROM state_meta "
+      + "WHERE key GLOB 'task_history_read_pending_v1:*' ORDER BY 1").all();
+    return createHash('sha256').update(JSON.stringify(rows)).digest('hex');
+  } finally { db.close(); }
+}
+
 function stdioGoalDigest(state,ids) {
   const file = path.join(state,'durable-state.sqlite'), stat = fs.lstatSync(file);
   assert(stat.isFile() && stat.nlink === 1 && stat.uid === process.getuid() && (stat.mode & 0o077) === 0);
@@ -28,7 +39,9 @@ export async function installedGoalStatus({request,workspace,peer,transport,serv
   const dispatches = [];
   const good = async args => {
     const before = launches.length;
-    const result = await request(args);
+    const result = args.action === 'begin'
+      ? await observeInstalledBegin(peer,transport,beginReceipt.dispatches,() => request(args))
+      : await request(args);
     if (args.action === 'goal_pause' && result?.isError === true) {
       // A private native refusal otherwise has one generic public message.
       // Never log a Work id, profile path, controller or arbitrary child text.
@@ -47,6 +60,7 @@ export async function installedGoalStatus({request,workspace,peer,transport,serv
   };
   const receipt = {dispatches,serviceSha256,releaseArtifactSha256,
     canonicalProcess:true,canonicalWithheld:false,projectless:true,bound:true};
+  const beginReceipt = {...receipt,dispatches:[],withheldUnchanged:false};
   const pauseReceipt = {...receipt, dispatches:[], committedOnce:false, withheldUnchanged:false};
   const stopReceipt = {...receipt, dispatches:[], committedOnce:false, withheldUnchanged:false};
   const resumeReceipt = {...receipt, dispatches:[], committedOnce:false, withheldUnchanged:false};
@@ -208,10 +222,18 @@ export async function installedGoalStatus({request,workspace,peer,transport,serv
   const active = await good({action:'begin',mode:'goal',strategy:'fixed',bootstrap:'none',
     title:'Withheld Goal issuer',objective,steps:[{title:'Keep active',status:'pending'}]});
   assert.match(active.work_id ?? '',/^[a-f0-9-]{36}$/);
-  return {receipt,pauseReceipt,stopReceipt,resumeReceipt,updateReceipt,finishReceipt,completeReceipt, async checkWithheld() {
+  return {receipt,beginReceipt,pauseReceipt,stopReceipt,resumeReceipt,updateReceipt,finishReceipt,completeReceipt, async checkWithheld() {
     const ids = [immediate.work_id,active.work_id];
     const before = transport === 'stdio' ? stdioGoalDigest(state,ids) : null;
     const counts = [launches.length,stage2Frames.length];
+    const beforeBegin = beginInventory(state);
+    const noBegin = await request({action:'begin',mode:'normal',bootstrap:'none',title:'Withheld Work issuer'});
+    assert.equal(noBegin?.isError,true);
+    assert.equal(noBegin.structuredContent?.errorCode,'NATIVE_ACTION_UNAVAILABLE');
+    assert.doesNotMatch(JSON.stringify(noBegin),/"(?:work_id|plan|epoch|seed|dispatchReceipt|principalFingerprint)":/);
+    assert.deepEqual([launches.length,stage2Frames.length],counts);
+    assert.equal(beginInventory(state),beforeBegin,'withheld Begin created a task or left authority pending');
+    beginReceipt.canonicalWithheld = beginReceipt.withheldUnchanged = true;
     const denied = await request(status);
     assert.equal(denied?.isError,true);
     assert.equal(denied.structuredContent?.errorCode,'NATIVE_ACTION_UNAVAILABLE');

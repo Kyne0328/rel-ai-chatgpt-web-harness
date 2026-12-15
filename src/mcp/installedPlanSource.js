@@ -16,7 +16,7 @@ function stale() {
 
 // Keep the shared sanitizer, including its UTF-16 truncation, on the host.
 // Native code owns ordered slots, default IDs, comparisons and revisions.
-const units = value => Array.from({length: value.length}, (_, i) => value.charCodeAt(i));
+export const units = value => Array.from({length: value.length}, (_, i) => value.charCodeAt(i));
 function text(value, cap) {
   if (!Array.isArray(value) || value.length > cap
     || value.some(unit => !Number.isInteger(unit) || unit < 0 || unit > 65535)) throw stale();
@@ -25,11 +25,11 @@ function text(value, cap) {
 function displayStep({id, title, status, detail}) {
   return {id: units(id || ''), title: units(title), status, detail: units(detail || '')};
 }
-function requestedStep(step) {
+export function requestedStep(step) {
   return displayStep({id: sanitizeDisplayText(step.id,80), title: sanitizeDisplayText(step.title,300),
     status: step.status, detail: sanitizeDisplayText(step.detail,500)});
 }
-function decodeStep(step) {
+export function decodeStep(step) {
   const id = text(step.id,80), title = text(step.title,300), detail = text(step.detail,500);
   if (!id || !title || !['pending','in_progress','completed','blocked','skipped'].includes(step.status)) throw stale();
   return {id, title, status: step.status, ...(detail ? {detail} : {})};
