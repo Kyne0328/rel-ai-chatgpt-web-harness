@@ -1100,7 +1100,14 @@ def require_service_port_closed():
                 "The fixed local service port was not closed.")
 
 
-def local_service_request(method, route, *, token=None, payload=None):
+UI_PROOF_HTTP_PROBES = {
+    521: "start",
+    520: "stop", 523: "stop", 524: "stop", 528: "stop", 529: "stop",
+    550: "viewport", 558: "viewport", 559: "viewport",
+}
+
+
+def local_service_request(method, route, *, token=None, payload=None, ui_proof=False):
     headers = {"Accept": "application/json, text/event-stream"}
     if token is not None:
         headers["Authorization"] = f"Bearer {token}"
@@ -1113,12 +1120,28 @@ def local_service_request(method, route, *, token=None, payload=None):
             headers["MCP-Name"] = payload["params"][field]
         content = json.dumps(payload).encode()
     connection = HTTPConnection(LOOPBACK, SERVICE_PORT, timeout=5)
+    phase = "send-request"
     try:
         connection.request(method, route, body=content, headers=headers)
+        phase = "response-headers"
         response = connection.getresponse()
+        phase = "response-body"
         body = response.read(262145)
         require(len(body) <= 262144, "Unexpected oversized response from local fixture.")
         return response.status, body
+    except TimeoutError:
+        # The caller opts in only inside the disposable UI proof. Match the
+        # fixed route, request ID and action; never print payload or socket data.
+        if ui_proof is True and method == "POST" and route == "/mcp" and payload is not None:
+            probe = payload.get("id")
+            action = UI_PROOF_HTTP_PROBES.get(probe) if type(probe) is int else None
+            params = payload.get("params")
+            args = params.get("arguments") if isinstance(params, dict) else None
+            if (action is not None and payload.get("method") == "tools/call"
+                    and isinstance(params, dict) and params.get("name") == "relai_ui"
+                    and isinstance(args, dict) and args.get("action") == action):
+                raise TimeoutError(f"Installed UI fixture #{probe} timed out (phase={phase}).") from None
+        raise
     finally:
         connection.close()
 
@@ -2572,7 +2595,12 @@ def prove_selected_deb_ui_stop(call, node_pid, owner, work, other):
             start = {"name": "relai_ui", "arguments": {
                 "workspace": PROJECT_ALIAS, "work_id": work, "action": "start", "headless": True,
                 "host": "127.0.0.1", "port": page.server_port, "route": "/"}}
-            data = call(521, "tools/call", start)["structuredContent"]
+            try:
+                data = call(521, "tools/call", start, ui_proof=True)["structuredContent"]
+            except TimeoutError:
+                seen = "yes" if page.visits else "no"
+                print(f"RELAI_INSTALLED_DEB_UI_START_TIMEOUT=inert-document-observed:{seen}", flush=True)
+                raise
             sid = data.get("sessionId")
             require(data.get("ok") is True and data.get("action") == "start"
                     and data.get("workspace") == PROJECT_ALIAS and data.get("work_id", work) == work
@@ -2609,16 +2637,16 @@ def prove_selected_deb_ui_stop(call, node_pid, owner, work, other):
         "workspace": PROJECT_ALIAS, "work_id": work, "action": "stop", "sessionId": sid}}
     viewport = {"name": "relai_ui", "arguments": {
         **stop["arguments"], "action": "viewport", "width": 901.875, "height": 733.25}}
-    call(558, "tools/call", {**viewport, "arguments": {**viewport["arguments"], "work_id": other}})
-    call(528, "tools/call", stop, admitted=False)
-    call(523, "tools/call", {**stop, "arguments": {**stop["arguments"], "work_id": other}})
+    call(558, "tools/call", {**viewport, "arguments": {**viewport["arguments"], "work_id": other}}, ui_proof=True)
+    call(528, "tools/call", stop, admitted=False, ui_proof=True)
+    call(523, "tools/call", {**stop, "arguments": {**stop["arguments"], "work_id": other}}, ui_proof=True)
     require(process_identity(pid) == ident and temporary.is_dir(), "Unauthorized Stop closed the UI session.")
     if WITHHELD_OBSERVER_ORIGIN is not None:
         with withheld_deb_owner(node_pid, owner):
-            call(559, "tools/call", viewport, refusal="ui-viewport")
-            call(529, "tools/call", stop, refusal="ui-stop")
+            call(559, "tools/call", viewport, refusal="ui-viewport", ui_proof=True)
+            call(529, "tools/call", stop, refusal="ui-stop", ui_proof=True)
         require(process_identity(pid) == ident and temporary.is_dir(), "Withheld Stop closed the UI session.")
-    resized = call(550, "tools/call", viewport, canonical=True)["structuredContent"]
+    resized = call(550, "tools/call", viewport, canonical=True, ui_proof=True)["structuredContent"]
     require(resized.get("ok") is True and resized.get("action") == "viewport"
             and resized.get("workspace") == PROJECT_ALIAS and resized.get("sessionId") == sid
             and resized.get("work_id", work) == work and resized.get("url") == data["url"]
@@ -2626,7 +2654,7 @@ def prove_selected_deb_ui_stop(call, node_pid, owner, work, other):
             and not any(key in resized for key in ("ordinal", "width", "height", "closeFailed", "profile", "browserEngine"))
             and process_identity(pid) == ident and temporary.is_dir(),
             "UI Viewport did not confirm one measured resize of the exact owned session.")
-    result = call(520, "tools/call", stop, canonical=True)["structuredContent"]
+    result = call(520, "tools/call", stop, canonical=True, ui_proof=True)["structuredContent"]
     require(result.get("ok") is True and result.get("workspace") == PROJECT_ALIAS and result.get("action") == "stop"
             and result.get("status") == "stopped" and result.get("sessionId") == sid
             and result.get("work_id", work) == work
@@ -2637,7 +2665,7 @@ def prove_selected_deb_ui_stop(call, node_pid, owner, work, other):
         time.sleep(0.01)
     require(not Path(f"/proc/{pid}").exists() and not temporary.exists(),
             "UI Stop did not reap the owned browser and temporary profile.")
-    call(524, "tools/call", stop)
+    call(524, "tools/call", stop, ui_proof=True)
     if WITHHELD_OBSERVER_ORIGIN is not None:
         print("RELAI_INSTALLED_DEB_UI_VIEWPORT_OWNER_LOSS=same-app authenticated denied restored measured", flush=True)
         print("RELAI_INSTALLED_DEB_UI_STOP_OWNER_LOSS=same-app authenticated denied restored reaped", flush=True)
@@ -2668,7 +2696,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
     observations = []
 
     def call(request_id, method, params, *, canonical=False, admitted=True, refusal=None,
-             finite_owner=None, pending_exec=None):
+             finite_owner=None, pending_exec=None, ui_proof=False):
         if pending_exec is not None:
             # Only the just-pinned pending producer may overlap this call. It
             # cannot stand in for the independently measured Work Stop child.
@@ -2683,10 +2711,12 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
         needs_ceiling = request_id in (51, 53)  # real single and batched non-Git regex effects
         budget_seen = False
         credential = token if admitted else None
+        observation = {"ui_proof": True} if ui_proof else {}
         # A foreign Work or withheld owner must not reach a resize turn.
         if canonical or not admitted or request_id in (558, 559):
             with ThreadPoolExecutor(max_workers=1) as pool:
-                pending = pool.submit(local_service_request, "POST", "/mcp", token=credential, payload=payload)
+                pending = pool.submit(local_service_request, "POST", "/mcp", token=credential, payload=payload,
+                                      **observation)
                 while not pending.done():
                     observe_owned_read_child(node_pid, pin, sha256, observed,
                                              exec_owner=params.get("name") == "relai_exec",
@@ -2705,7 +2735,8 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
                         and not ({pid for pid, _ in diagnostic_units} & {pid for pid, _ in observed}),
                         "Validation did not have exactly one separate pinned check process.")
         else:
-            status, response = local_service_request("POST", "/mcp", token=credential, payload=payload)
+            status, response = local_service_request("POST", "/mcp", token=credential, payload=payload,
+                                                     **observation)
         require(process_identity(node_pid) == identity, "The desktop-owned service changed during the request.")
         if not admitted:
             require(status == 401, "Unauthenticated Read reached the installed service.")

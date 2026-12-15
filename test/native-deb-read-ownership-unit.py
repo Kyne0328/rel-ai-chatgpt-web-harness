@@ -2456,6 +2456,49 @@ class DebReadDispatch(unittest.TestCase):
         SMOKE["prove_selected_deb_completion"](call, None, None)
         self.assertEqual(calls, [350, 351, 352, 356, 357, 353, 354, 355])
 
+    def test_ui_http_timeout_reports_only_fixed_proof_probe_and_phase(self):
+        request = SMOKE["local_service_request"]
+        probes = {
+            521: "start",
+            520: "stop", 523: "stop", 524: "stop", 528: "stop", 529: "stop",
+            550: "viewport", 558: "viewport", 559: "viewport",
+        }
+        self.assertEqual(SMOKE["UI_PROOF_HTTP_PROBES"], probes)
+        source = inspect.getsource(SMOKE["prove_selected_deb_ui_stop"])
+        self.assertEqual(source.count("ui_proof=True"), len(probes))
+        raw = TimeoutError("untrusted output; never report")
+        for probe, action in probes.items():
+            self.assertRegex(source, rf"call\({probe},[^\n]+ui_proof=True\)")
+            base = {"jsonrpc": "2.0", "id": probe, "method": "tools/call", "params": {
+                "name": "relai_ui", "arguments": {"action": action, "work_id": "synthetic-private-test"}}}
+            for phase, chain in (("send-request", "request"), ("response-headers", "getresponse"),
+                                 ("response-body", "getresponse.return_value.read")):
+                stream = mock.Mock()
+                stream.configure_mock(**{f"{chain}.side_effect": raw})
+                factory = mock.Mock(return_value=stream)
+                with self.subTest(probe=probe, phase=phase), mock.patch.dict(request.__globals__, HTTPConnection=factory):
+                    with self.assertRaises(TimeoutError) as captured:
+                        request("POST", "/mcp", token="synthetic-secret", payload=base, ui_proof=True)
+                    self.assertEqual(str(captured.exception), f"Installed UI fixture #{probe} timed out (phase={phase}).")
+                    self.assertTrue(captured.exception.__suppress_context__)
+                    factory.assert_called_once_with(SMOKE["LOOPBACK"], SMOKE["SERVICE_PORT"], timeout=5)
+                    stream.close.assert_called_once_with()
+        start = {"jsonrpc": "2.0", "id": 521, "method": "tools/call", "params": {
+            "name": "relai_ui", "arguments": {"action": "start"}}}
+        stream = mock.Mock()
+        stream.request.side_effect = raw
+        for opt_in, other in ((False, start), (True, {**start, "id": 510}),
+                              (True, {**start, "id": "521"}),
+                              (True, {**start, "params": {"name": "relai_ui", "arguments": {"action": "stop"}}}),
+                              (True, {**start, "params": {"name": "relai_browser", "arguments": {"action": "start"}}})):
+            with mock.patch.dict(request.__globals__, HTTPConnection=mock.Mock(return_value=stream)):
+                with self.assertRaises(TimeoutError) as captured:
+                    request("POST", "/mcp", payload=other, ui_proof=opt_in)
+                self.assertIs(captured.exception, raw)
+        self.assertIn('seen = "yes" if page.visits else "no"', source)
+        self.assertIn('RELAI_INSTALLED_DEB_UI_START_TIMEOUT=inert-document-observed:{seen}', source)
+        self.assertLess(source.index('call(521,'), source.index('page.shutdown()'))
+
     def test_ui_stop_must_follow_begin_and_require_clean_owner_loss(self):
         source = inspect.getsource(SMOKE["prove_selected_deb_read"])
         self.assertLess(source.index("prove_selected_deb_begin(call,"), source.index("prove_selected_deb_ui_stop(call,"))
