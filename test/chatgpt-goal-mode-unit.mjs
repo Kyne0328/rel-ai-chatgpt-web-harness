@@ -1,4 +1,7 @@
 import test from 'node:test';
+import { once } from 'node:events';
+import { Worker } from 'node:worker_threads';
+import { monitoredCompletionResult } from '../src/tools/completion.js';
 import { createHash } from 'node:crypto';
 import { installedGoalMutation } from '../src/mcp/installedGoalMutation.js';
 import assert from 'node:assert/strict';
@@ -1604,6 +1607,66 @@ test('durable Goal migration preserves Stop, spent work and unresolved receipts 
   assert.equal(migrated.bounds.maxNoProgress, 4);
   assert.equal(normalizeGoalRecord({ ...legacy, state: 'sending', pendingOutcome: undefined }).pendingOutcome, 'uncertain');
   assert.equal(normalizeGoalRecord({ ...legacy, state: 'monitoring', pendingOutcome: undefined }).pendingOutcome, 'accepted');
+});
+
+test('installed Loop Finish waits only for admission; cancellation, expiry and post-lock failure never repeat a milestone', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-loop-wal-'));
+  const config = { stateDir: dir };
+  resetToolActivity();
+  const begin = beginConnectorToolCall({ tool: 'relai_work', internalOperation: 'work.begin',
+    createTask: true, scopeId: 'loop-wal', input: { title: 'Loop WAL fixture' } });
+  begin({ ok: true });
+  const workId = begin.taskId;
+  const initial = saveGoal(config, { workId, owner: 'fixture', workspace: 'fixture',
+    active: true, mode: 'loop', state: 'monitoring', objective: 'One milestone' });
+  const writer = new Worker(`
+    const { parentPort, workerData } = require('node:worker_threads');
+    const { DatabaseSync } = require('node:sqlite');
+    const db = new DatabaseSync(workerData);
+    db.exec('BEGIN IMMEDIATE');
+    parentPort.postMessage('locked');
+    parentPort.once('message', () => { db.exec('ROLLBACK'); db.close(); });
+  `, { eval: true, execArgv: [], workerData: stateDatabasePath(config) });
+  const exited = once(writer, 'exit');
+  let admissions = 0;
+  const verify = () => { admissions++; };
+  const finish = (operationId, { guard = verify, observed = initial, ...options } = {}) =>
+    runWithToolActivity({ taskId: workId, operationId }, () =>
+      monitoredCompletionResult(config, workId, {summary:'One iteration'}, options, observed, guard));
+  try {
+    assert.deepEqual(await once(writer, 'message', { signal: AbortSignal.timeout(5000) }), ['locked']);
+    const controller = new AbortController();
+    const reason = new Error('cancelled before admission');
+    const abort = setTimeout(() => controller.abort(reason), 30);
+    try { await assert.rejects(finish('cancelled', {signal:controller.signal}), error => error === reason); }
+    finally { clearTimeout(abort); }
+    await assert.rejects(finish('expired', {deadlineAtMs:Date.now()+50}), {name:'TimeoutError'});
+    assert.equal(admissions, 0);
+    assert.deepEqual(loadGoal(config, workId), initial);
+    // Only the main service event loop can signal the other writer to exit.
+    const release = setTimeout(() => writer.postMessage('release'), 40);
+    let result;
+    try { result = await finish('one'); }
+    finally { clearTimeout(release); }
+    assert.deepEqual(await exited, [0]);
+    assert.equal(result.iterationCount, 1);
+    assert.equal(admissions, 1);
+    const committed = loadGoal(config, workId);
+    assert.deepEqual([committed.iterationCount, committed.revision, committed.lastMilestone.operationId],
+      [1,initial.revision + 1,'one']);
+    const busy = Object.assign(new Error('busy after admission'), {errcode:5});
+    await assert.rejects(finish('late', {observed:committed,guard() { admissions++; throw busy; }}), error => error === busy);
+    assert.equal(admissions, 2, 'an admitted transaction must never be retried');
+    for (const changed of [{owner:'other'},{workspace:'other'},{revision:initial.revision}]) {
+      await assert.rejects(finish('stale', {observed:{...committed,...changed}}), {code:'GOAL_STATE_CHANGED'});
+    }
+    assert.equal(admissions, 5);
+    assert.deepEqual(loadGoal(config, workId), committed);
+  } finally {
+    await writer.terminate();
+    resetToolActivity();
+    fs.rmSync(dir, { recursive:true, force:true });
+  }
 });
 
 test('durable revisions reject stale decisions and cannot revive Stop or replenish spent counts', () => {

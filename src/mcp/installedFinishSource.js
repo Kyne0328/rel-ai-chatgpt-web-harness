@@ -146,7 +146,7 @@ export function installedFinishTurn(config, args, context) {
               validationAt:options.validationAt,validationFingerprint:options.validationFingerprint,changedFiles:options.changedFiles});
           }
           current();
-          return monitoredCompletionResult(config,workId,evidence,context,goal);
+          return monitoredCompletionResult(config,workId,evidence,context,goal,current);
         }
         default: throw stale();
       }

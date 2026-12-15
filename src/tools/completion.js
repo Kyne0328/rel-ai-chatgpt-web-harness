@@ -1,4 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises';
+import { retryStateDatabaseBusy } from '../stateDatabase.ts';
 import { cleanupTaskManagedProcesses } from '../processManager.js';
 import { clearSessionPolicy, resolvePolicy } from '../policyResolver.js';
 import { readTaskHistorySession, readTaskHistorySessionRecord } from '../taskHistoryStore.ts';
@@ -326,7 +327,7 @@ function requiresGoalEvidence(goal) {
     && goal.objectiveAchieved !== true;
 }
 
-function monitoredCompletionResult(config, taskId, evidence, handlerContext = {}, observedGoal) {
+function monitoredCompletionResult(config, taskId, evidence, handlerContext = {}, observedGoal, verifyIteration) {
   const context = requireMatchingTaskContext(taskId);
   const current = getToolActivity().tasks.find(task => String(task.id || task.taskId || '') === taskId);
   if (!current || isTerminalTaskStatus(current.status) || current.cancellationRequestedAt) {
@@ -347,9 +348,32 @@ function monitoredCompletionResult(config, taskId, evidence, handlerContext = {}
   const milestone = { ...evidence,
     changedFiles: Array.isArray(evidence.changedFiles) ? evidence.changedFiles.slice(0, 200) : [],
     operationId: String(handlerContext.fallbackOperationId || context.operationId || '') };
+  const expectedRevision = observedGoal.revision;
+  if (observedGoal.mode === 'loop' && verifyIteration) {
+    // Another Work's history worker can still own this WAL after our own
+    // history barrier. Wait only to enter the original transaction, never
+    // rerun Finish, re-observe evidence or retry a possibly committed write.
+    const signal = handlerContext.signal || getCurrentTaskAbortSignal();
+    const { deadlineAtMs } = handlerContext;
+    let entered = false;
+    return retryStateDatabaseBusy(() => recordLoopMilestone(config, taskId, milestone, {
+      expectedRevision, owner: observedGoal.owner, workspace: observedGoal.workspace,
+      onAdmitted() {
+        entered = true;
+        signal?.throwIfAborted();
+        if (deadlineAtMs > 0 && Date.now() >= deadlineAtMs) throw new DOMException('Loop admission expired.', 'TimeoutError');
+        verifyIteration();
+      }
+    }), { signal, deadlineAtMs, shouldRetry: () => !entered })
+      .then(goal => monitoredProgress(taskId, evidence, observedGoal, goal));
+  }
   const goal = observedGoal.mode === 'loop'
-    ? recordLoopMilestone(config, taskId, milestone, { expectedRevision: observedGoal.revision })
-    : recordGoalCompletionRequest(config, taskId, milestone, { expectedRevision: observedGoal.revision });
+    ? recordLoopMilestone(config, taskId, milestone, { expectedRevision })
+    : recordGoalCompletionRequest(config, taskId, milestone, { expectedRevision });
+  return monitoredProgress(taskId, evidence, observedGoal, goal);
+}
+
+function monitoredProgress(taskId, evidence, observedGoal, goal) {
   if (!goal) return { ok: false, work_id: taskId, completionKnown: false,
     iterationCompleted: false, mode: observedGoal.mode, errorCode: 'GOAL_STATE_CHANGED',
     nextAction: 'The Goal/Loop changed while recording progress. Inspect the exact work_id before continuing.' };

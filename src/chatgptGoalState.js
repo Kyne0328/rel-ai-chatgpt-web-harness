@@ -293,9 +293,16 @@ function recordLoopMilestone(config, workId, milestone, options = {}) {
     throw new TypeError('Loop milestone must be an object.');
   }
   return withStateDatabase(config, db => {
+    // First statement after BEGIN IMMEDIATE. A failure from here through
+    // COMMIT is never a reason to attempt this milestone a second time.
+    options.onAdmitted?.();
     const row = readGoalRow(db, workId);
     const current = row?.goal;
     assertCompletionRevision(current, options);
+    if (options.onAdmitted && (!current || current.workId !== workId
+      || current.owner !== options.owner || current.workspace !== options.workspace)) {
+      throw Object.assign(new Error('Loop ownership changed during completion.'), { code: 'GOAL_STATE_CHANGED' });
+    }
     if (!current?.active || current.mode !== 'loop' || current.state === 'stopped') return null;
     if (milestone.operationId && milestone.operationId === current.lastMilestone?.operationId) return current;
     const iterationCount = current.iterationCount + 1;
