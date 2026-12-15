@@ -1139,7 +1139,8 @@ def ui_proof_http_probe(method, route, payload, ui_proof):
     return None
 
 
-def local_service_request(method, route, *, token=None, payload=None, ui_proof=False, ui_start_timeout=None):
+def local_service_request(method, route, *, token=None, payload=None, ui_proof=False, ui_start_timeout=None,
+                          ui_start_launch=None):
     headers = {"Accept": "application/json, text/event-stream"}
     if token is not None:
         headers["Authorization"] = f"Bearer {token}"
@@ -1152,6 +1153,11 @@ def local_service_request(method, route, *, token=None, payload=None, ui_proof=F
             headers["MCP-Name"] = payload["params"][field]
         content = json.dumps(payload).encode()
     ui_probe = ui_proof_http_probe(method, route, payload, ui_proof)
+    launch_observer = ui_probe == 521 and token is not None and ui_start_launch is not None
+    if launch_observer:
+        require(re.fullmatch(r"[a-f0-9]{32}", ui_start_launch["nonce"]) is not None, "Invalid UI fixture challenge.")
+        headers[UI_START_LAUNCH_NONCE] = ui_start_launch["nonce"]
+        ui_start_launch["digest"] = None
     # Cold #521 alone gets a fixture socket budget: the installed stdio
     # 40s no-reply allowance less the existing 15s desktop close reserve.
     # This is not the Playwright deadline or the npm HTTP client policy.
@@ -1164,6 +1170,10 @@ def local_service_request(method, route, *, token=None, payload=None, ui_proof=F
         phase = "response-body"
         body = response.read(262145)
         require(len(body) <= 262144, "Unexpected oversized response from local fixture.")
+        if launch_observer:
+            witness = response.headers.get_all(UI_START_LAUNCH_HEADER, [])
+            if len(witness) == 1 and re.fullmatch(r"[a-f0-9]{64}", witness[0]):
+                ui_start_launch["digest"] = witness[0]
         return response.status, body
     except TimeoutError:
         if ui_probe == 521 and ui_start_timeout is not None:
@@ -2736,6 +2746,93 @@ def ui_start_timeout_chrome_status(node_pid, parent_identity, previous):
     return "unverified"
 
 
+UI_START_LAUNCH_NONCE = "X-Relai-Acceptance-Ui-Nonce"
+UI_START_LAUNCH_HEADER = "X-Relai-Acceptance-Ui-Launch"
+
+
+@contextmanager
+def ui_launch_observation():
+    try:
+        yield
+    except (OSError, ValueError):
+        raise RuntimeError("Installed UI launch custody observation was interrupted.") from None
+
+
+def resolve_ui_launch_path(path):
+    try:
+        return path.resolve(strict=True)
+    except RuntimeError:
+        # Some Python versions expose raw paths for symlink loops.
+        raise OSError("Invalid UI custody path.") from None
+
+
+def ui_launch_profiles(root):
+    names = set()
+    with os.scandir(root) as entries:
+        for count, entry in enumerate(entries):
+            require(count < 4096, "UI fixture temporary directory inventory exceeded its bound.")
+            if re.fullmatch(r"playwright_chromiumdev_profile-[A-Za-z0-9]+", entry.name):
+                names.add(entry.name)
+    return names
+
+
+def ui_launch_digest(nonce, sid, node_pid, pid, stamp, chrome, root, name, profile):
+    fields = ("relai-deb-ui-launch-v1", nonce, sid, node_pid, pid, stamp, chrome.st_dev, chrome.st_ino,
+              root.st_dev, root.st_ino, name, profile.st_dev, profile.st_ino)
+    return hashlib.sha256("\0".join(map(str, fields)).encode("ascii")).hexdigest()
+
+
+def verify_ui_launch_custody(node_pid, service_identity, previous, root, root_pin, profiles, chrome_pin, sid, launch):
+    with ui_launch_observation():
+        require(re.fullmatch(r"[a-f0-9]{64}", launch.get("digest") or "") is not None
+                and process_identity(node_pid) == service_identity,
+                "Missing request-bound UI launch witness or changed installed service.")
+        chrome = Path("/opt/google/chrome/chrome")
+        children = []
+        for key in direct_children(node_pid) - previous:
+            proc = Path("/proc") / key
+            try:
+                if resolve_ui_launch_path(proc / "exe") == chrome:
+                    children.append((int(key), proc))
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+        require(children, "Missing exact UI browser process (check=no-verified-child).")
+        require(len(children) == 1, "Ambiguous exact UI browser processes (check=multiple-verified-children).")
+        pid, proc = children[0]
+        ident = process_identity(pid)
+        exe = (proc / "exe").stat()
+        require(ident[0] == node_pid and os.path.samestat(exe, chrome_pin),
+                "UI launch witness did not name the owned installed Chrome.")
+        remaining = ui_launch_profiles(root) - profiles
+        require(len(remaining) == 1 and resolve_ui_launch_path(root) == root
+                and os.path.samestat(root.stat(), root_pin), "Expected one new profile under the pinned UI temporary root.")
+        temporary = root / next(iter(remaining))
+        leaf = temporary.lstat()
+        require(stat.S_ISDIR(leaf.st_mode) and not leaf.st_mode & 0o077 and leaf.st_uid == os.getuid()
+                and resolve_ui_launch_path(temporary) == temporary, "UI launch profile is not owner-private and canonical.")
+        expected = ui_launch_digest(launch["nonce"], sid, node_pid, pid, ident[1], exe, root_pin, temporary.name, leaf)
+        require(secrets.compare_digest(launch["digest"], expected), "UI launch witness did not match the live child and profile.")
+
+        with (proc / "cmdline").open("rb") as stream:
+            payload = stream.read(16 * 1024 + 1)
+        require(len(payload) <= 16 * 1024, "Live UI Chrome arguments exceeded their observation bound.")
+        args = payload.rstrip(b"\0").split(b"\0")
+        if len(args) == 1:
+            # Linux may display one flattened process title. This branch never
+            # reads switches from it; the matched pre-exec witness owns argv.
+            require(args[0].startswith(os.fsencode(chrome) + b" "), "Unexpected live UI Chrome process title.")
+        else:
+            dirs = [Path(os.fsdecode(item[16:])) for item in args if item.startswith(b"--user-data-dir=")]
+            require(dirs == [temporary] and ui_browser_profile_refusal(
+                node_pid, ident, args, dirs, lambda: process_identity(pid), timeout_sample=False) is None,
+                "Live UI Chrome argv disagreed with the launch witness.")
+        require(resolve_ui_launch_path(proc / "exe") == chrome and os.path.samestat((proc / "exe").stat(), exe)
+                and process_identity(pid) == ident and process_identity(node_pid) == service_identity
+                and os.path.samestat(root.stat(), root_pin) and os.path.samestat(temporary.lstat(), leaf),
+                "UI Chrome, profile or parent changed during custody observation.")
+        return pid, ident, temporary
+
+
 def prove_selected_deb_ui_stop(call, node_pid, owner, work, other):
     # Only a fresh disposable browser owned by this private service. The
     # service chooses the installed Chromium runtime and Playwright temp dir.
@@ -2763,6 +2860,12 @@ def prove_selected_deb_ui_stop(call, node_pid, owner, work, other):
             "The runner's existing Google Chrome installation is required for the disposable UI session.")
     parent_identity = process_identity(node_pid)
     previous = direct_children(node_pid)
+    with ui_launch_observation():
+        root = resolve_ui_launch_path(Path(tempfile.gettempdir()))
+        root_pin = root.stat()
+        profiles = ui_launch_profiles(root)
+        chrome_pin = Path("/opt/google/chrome/chrome").stat()
+    launch = {"nonce": secrets.token_hex(16)}
     with ThreadingHTTPServer(("127.0.0.1", 0), InertPage) as page:
         page.visits = 0
         server = Thread(target=page.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
@@ -2777,7 +2880,7 @@ def prove_selected_deb_ui_stop(call, node_pid, owner, work, other):
                 print(f"RELAI_INSTALLED_DEB_UI_START_TIMEOUT=inert-document-observed:{seen} "
                       f"owned-chrome-live:{chrome}", flush=True)
 
-            data = call(521, "tools/call", start, ui_proof=True, ui_start_timeout=timeout_observation)["structuredContent"]
+            data = call(521, "tools/call", start, ui_proof=True, ui_start_timeout=timeout_observation, ui_start_launch=launch)["structuredContent"]
             sid = data.get("sessionId")
             require(data.get("ok") is True and data.get("action") == "start"
                     and data.get("workspace") == PROJECT_ALIAS and data.get("work_id", work) == work
@@ -2790,10 +2893,8 @@ def prove_selected_deb_ui_stop(call, node_pid, owner, work, other):
             page.shutdown()
             server.join()
 
-    browsers = owned_ui_browser_children(node_pid, previous)
-    require(browsers, "Missing UI browser process (check=no-verified-child).")
-    require(len(browsers) == 1, "Ambiguous UI browser processes (check=multiple-verified-children).")
-    pid, ident, temporary = browsers[0]
+    pid, ident, temporary = verify_ui_launch_custody(
+        node_pid, parent_identity, previous, root, root_pin, profiles, chrome_pin, sid, launch)
     stop = {"name": "relai_ui", "arguments": {
         "workspace": PROJECT_ALIAS, "work_id": work, "action": "stop", "sessionId": sid}}
     viewport = {"name": "relai_ui", "arguments": {
@@ -2857,7 +2958,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
     observations = []
 
     def call(request_id, method, params, *, canonical=False, admitted=True, refusal=None,
-             finite_owner=None, pending_exec=None, ui_proof=False, ui_start_timeout=None):
+             finite_owner=None, pending_exec=None, ui_proof=False, ui_start_timeout=None, ui_start_launch=None):
         if pending_exec is not None:
             # Only the just-pinned pending producer may overlap this call. It
             # cannot stand in for the independently measured Work Stop child.
@@ -2875,6 +2976,8 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
         observation = {"ui_proof": True} if ui_proof else {}
         if ui_proof and ui_start_timeout is not None:
             observation["ui_start_timeout"] = ui_start_timeout
+        if ui_proof and ui_start_launch is not None:
+            observation["ui_start_launch"] = ui_start_launch
         # A foreign Work or withheld owner must not reach a resize turn.
         if canonical or not admitted or request_id in (558, 559):
             with ThreadPoolExecutor(max_workers=1) as pool:

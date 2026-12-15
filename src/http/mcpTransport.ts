@@ -272,7 +272,8 @@ async function handleMcpStreamableObserved(ctx: HttpRouteContext): Promise<void>
           && ui.headless === true && ui.host === '127.0.0.1' && ui.route === '/'
           && typeof ui.work_id === 'string' && ui.work_id.length > 0
           && ctx.req.socket.remoteAddress === '127.0.0.1') {
-          await withInstalledUiStartProbe(requestContext, ctx.res, dispatch);
+          await withInstalledUiStartProbe(requestContext, ctx.res, dispatch,
+            ctx.req.headers['x-relai-acceptance-ui-nonce']);
         } else {
           await dispatch();
         }

@@ -2,7 +2,7 @@ import * as crypto from 'node:crypto';
 import { throwIfAborted, withAbort } from '../abortablePromise.ts';
 import { uiStop, uiViewport } from './uiStopOwner.js';
 import { taskError } from '../toolActivity.js';
-import { recordInstalledUiStartPhase } from '../transportTiming.ts';
+import { confirmInstalledUiStartLaunch, recordInstalledUiStartPhase } from '../transportTiming.ts';
 import {
   assertAutomationAttribution,
   createAutomationAttribution,
@@ -140,6 +140,7 @@ async function startUiSession(
     recordInstalledUiStartPhase('navigation-entered');
     const initialNavigation = await withAbort(record.browser.navigate(initialUrl, timeoutFor(args.timeoutMs)), context.signal, uiCancellationError);
     assertStartActive();
+    confirmInstalledUiStartLaunch(sessionId);
     return {
       ok: true,
       workspace: workspace.alias,

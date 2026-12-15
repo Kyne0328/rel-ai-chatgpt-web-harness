@@ -2484,7 +2484,7 @@ class DebReadDispatch(unittest.TestCase):
         self.assertEqual(source.count("ui_proof=True"), len(probes))
         raw = TimeoutError("untrusted output; never report")
         for probe, action in probes.items():
-            self.assertRegex(source, rf"call\({probe},[^\n]+ui_proof=True(?:, ui_start_timeout=timeout_observation)?\)")
+            self.assertRegex(source, rf"call\({probe},[^\n]+ui_proof=True(?:, ui_start_timeout=timeout_observation, ui_start_launch=launch)?\)")
             base = {"jsonrpc": "2.0", "id": probe, "method": "tools/call", "params": {
                 "name": "relai_ui", "arguments": {"action": action, "work_id": "synthetic-private-test"}}}
             for phase, chain in (("send-request", "request"), ("response-headers", "getresponse"),
@@ -2635,7 +2635,7 @@ class DebReadDispatch(unittest.TestCase):
                     self.assertNotIn(str(root), str(denied.exception))
                     self.assertNotIn("discarded-argv-sentinel", str(denied.exception))
 
-        source = inspect.getsource(SMOKE["prove_selected_deb_ui_stop"])
+        source = inspect.getsource(SMOKE["verify_ui_launch_custody"])
         self.assertIn("check=no-verified-child", source)
         self.assertIn("check=multiple-verified-children", source)
 
@@ -2677,6 +2677,117 @@ class DebReadDispatch(unittest.TestCase):
             recheck = mock.Mock()
             self.assertEqual(custody(47, (47, 155), args, [], recheck, timeout_sample=False), "headless")
             recheck.assert_not_called()
+
+
+    def test_ui_start_launch_header_is_scoped_to_the_authenticated_fixture(self):
+        request = SMOKE["local_service_request"]
+        nonce, digest = "a" * 32, "b" * 64
+        start = {"jsonrpc": "2.0", "id": 521, "method": "tools/call", "params": {
+            "name": "relai_ui", "arguments": {"action": "start"}}}
+        for valid, token, payload, received, expected in (
+                (True, "fixture", start, [digest], digest),
+                (True, "fixture", start, [digest, digest], None),
+                (True, "fixture", start, ["bad"], None),
+                (False, "fixture", start, [digest], None),
+                (True, None, start, [digest], None),
+                (True, "fixture", {**start, "id": 558}, [digest], None)):
+            stream = mock.Mock()
+            response = stream.getresponse.return_value
+            response.status = 200
+            response.read.return_value = b'{}'
+            response.headers.get_all.return_value = received
+            launch = {"nonce": nonce}
+            with mock.patch.dict(request.__globals__, HTTPConnection=lambda *a, **b: stream):
+                self.assertEqual(request("POST", "/mcp", token=token, payload=payload, ui_proof=valid,
+                                         ui_start_launch=launch), (200, b'{}'))
+            qualified = valid and token is not None and payload["id"] == 521
+            self.assertEqual(stream.request.call_args.kwargs["headers"].get(SMOKE["UI_START_LAUNCH_NONCE"]),
+                             nonce if qualified else None)
+            self.assertEqual(launch.get("digest"), expected)
+            self.assertEqual(response.headers.get_all.call_count, int(qualified))
+            stream.close.assert_called_once_with()
+
+    def test_ui_start_custody_joins_nonce_pid_epoch_and_profile_inode(self):
+        verify = SMOKE["verify_ui_launch_custody"]
+        signed = SMOKE["ui_launch_digest"]
+        with tempfile.TemporaryDirectory() as tmp:
+            test_dir = Path(tmp).resolve()
+            root = test_dir / "profiles"
+            root.mkdir()
+            profile = root / "playwright_chromiumdev_profile-A1b2C3"
+            profile.mkdir(mode=0o700)
+            processes = test_dir / "proc"
+            proc = processes / "52"
+            proc.mkdir(parents=True)
+            shadow = processes / "53"
+            shadow.mkdir()
+            image = test_dir / "chrome"
+            image.write_bytes(b"mocked Chrome inode")
+            (proc / "exe").symlink_to(image)
+            (shadow / "exe").symlink_to(image)
+            command = proc / "cmdline"
+            command.write_bytes(b"/opt/google/chrome/chrome --headless --remote-debugging-pipe\0")
+            children = {"52"}
+            parent = (20, 170)
+            child = (47, 709)
+            nonce, sid = "a" * 32, "ui_" + "b" * 32
+            leaf = profile.lstat()
+            pin = root.stat()
+            launch = {"nonce": nonce, "digest": signed(nonce, sid, 47, 52, 709, image.stat(), pin, profile.name, leaf)}
+            original_resolve = Path.resolve
+            def resolve(path, *args, **kwargs):
+                if path in (proc / "exe", shadow / "exe"):
+                    return Path("/opt/google/chrome/chrome")
+                return original_resolve(path, *args, **kwargs)
+            with mock.patch.object(Path, "resolve", resolve), \
+                 mock.patch.object(tempfile, "gettempdir", return_value=str(root)), \
+                 mock.patch.dict(verify.__globals__, Path=lambda path: processes if path == "/proc" else Path(path),
+                                 process_identity=lambda pid: parent if pid == 47 else child,
+                                 direct_children=lambda _: children):
+                def run(witness=launch, actual_sid=sid, old=(), owner=parent):
+                    return verify(47, owner, set(), root, pin, set(old), image.stat(), actual_sid, witness)
+                self.assertEqual(run(), (52, child, profile))
+                broken = mock.Mock(side_effect=RuntimeError("synthetic-private-path"))
+                with mock.patch.object(Path, "resolve", broken), \
+                     self.assertRaisesRegex(RuntimeError, "^Installed UI launch custody observation was interrupted.$") as error:
+                    run()
+                self.assertNotIn("synthetic-private-path", str(error.exception))
+                for witness, actual_sid, old, owner in (
+                        ({"nonce": nonce}, sid, (), parent),
+                        ({**launch, "nonce": "c" * 32}, sid, (), parent),
+                        ({**launch, "digest": "d" * 64}, sid, (), parent),
+                        (launch, "ui_" + "e" * 32, (), parent),
+                        (launch, sid, (profile.name,), parent),
+                        (launch, sid, (), (20, 171))):
+                    with self.assertRaises(RuntimeError):
+                        run(witness, actual_sid, old, owner)
+                for wrong in ((48, 709), (47, 710)):
+                    child = wrong
+                    with self.assertRaises(RuntimeError):
+                        run()
+                child = (47, 709)
+                children.add("53")
+                with self.assertRaisesRegex(RuntimeError, "multiple-verified-children"):
+                    run()
+                children.remove("53")
+                children.clear()
+                children.add("53")
+                with self.assertRaisesRegex(RuntimeError, "witness did not match"):
+                    run()
+                children.clear()
+                children.add("52")
+                raw = [b"/usr/bin/google-chrome", b"--headless", b"--remote-debugging-pipe",
+                       b"--user-data-dir=" + os.fsencode(profile)]
+                command.write_bytes(b"\0".join(raw) + b"\0")
+                self.assertEqual(run(), (52, child, profile))
+                command.write_bytes(b"\0".join([raw[0], b"--headless=false", *raw[2:]]) + b"\0")
+                with self.assertRaisesRegex(RuntimeError, "argv disagreed"):
+                    run()
+                command.write_bytes(b"/opt/google/chrome/chrome --headless\0")
+                profile.rename(test_dir / "stale-profile")
+                profile.mkdir(mode=0o700)
+                with self.assertRaisesRegex(RuntimeError, "witness did not match"):
+                    run()
 
 
     def test_ui_stop_must_follow_begin_and_require_clean_owner_loss(self):

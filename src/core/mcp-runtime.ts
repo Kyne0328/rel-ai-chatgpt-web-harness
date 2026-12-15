@@ -105,10 +105,11 @@ export function createMcpRequestContext(authInfo: Record<string, unknown>, authM
 export function withInstalledUiStartProbe<T>(
   context: CoreMcpRequestContext,
   response: ServerResponse,
-  dispatch: () => T
+  dispatch: () => T,
+  nonce?: unknown
 ): T {
   return installedActionTransport(context.principal) === 'authenticated-http'
-    ? observeInstalledUiStart(response, dispatch) : dispatch();
+    ? observeInstalledUiStart(response, dispatch, nonce) : dispatch();
 }
 
 export function validateMcpRequestEnvelope(message: unknown): McpEnvelopeValidation {

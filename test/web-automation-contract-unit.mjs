@@ -83,6 +83,109 @@ import {
   }
 }
 
+// Exact pre-exec witness plumbing; synthetic only, no browser or socket.
+if (process.platform === 'linux' && process.versions.node === '26.8.2') {
+  const hookScope = new URL('../src/transportTiming.ts?ui-launch-witness', import.meta.url);
+  const evidence = new URL('../src/installedUiLaunchEvidence.ts?ui-launch-witness', import.meta.url);
+  const fixtureModule = 'data:text/javascript,' + encodeURIComponent(
+    ['realpathSync','lstatSync','statSync','readFileSync'].map(name =>
+      'export const ' + name + ' = (...args) => globalThis.__relaiUiLaunchFs.' + name + '(...args);').join(' '));
+  const hooks = registerHooks({resolve(specifier, context, next) {
+    if (context.parentURL === hookScope.href && specifier === './installedUiLaunchEvidence.ts')
+      return {url:evidence.href,shortCircuit:true};
+    if (context.parentURL === evidence.href && specifier === 'node:fs')
+      return {url:fixtureModule,shortCircuit:true};
+    return next(specifier, context);
+  }});
+  const opt = process.env.REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH,
+    parent = process.env.REL_AI_MCP_PARENT_CONTROL, entry = process.argv[1], oldWrite = process.stderr.write;
+  try {
+    const [{withInstalledUiStartProbe:probe, recordInstalledUiStartPhase:phase, confirmInstalledUiStartLaunch:confirm},
+      {channel}, {createHash}, {tmpdir}, {join}, {AsyncResource}] = await Promise.all([
+      import(hookScope.href), import('node:diagnostics_channel'), import('node:crypto'), import('node:os'),
+      import('node:path'), import('node:async_hooks')
+    ]);
+    const events = channel('tracing:child_process.spawn:end');
+    const baseline = events.hasSubscribers;
+    const root = tmpdir(), wrapper = '/opt/google/chrome/google-chrome', chrome = '/opt/google/chrome/chrome';
+    const name = 'playwright_chromiumdev_profile-A5b67c';
+    const profile = join(root, name);
+    const synthetic = {ppid:process.pid, stamp:'759', inode:88n};
+    globalThis.__relaiUiLaunchFs = {
+      realpathSync: path => path === '/usr/bin/google-chrome' ? wrapper : path.endsWith('/exe') ? chrome : path,
+      lstatSync: path => ({isDirectory: () => true, uid:BigInt(process.getuid()), mode:0o700n,
+        dev:4n, ino:path === root ? 77n : synthetic.inode}),
+      statSync: () => ({isFile: () => true, dev:9n, ino:41n}),
+      readFileSync: () => '54 (chrome) S ' + synthetic.ppid + ' ' + '0 '.repeat(17) + synthetic.stamp,
+    };
+    process.env.REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH = '1';
+    process.env.REL_AI_MCP_PARENT_CONTROL = '1';
+    process.argv[1] = '/usr/libexec/rel-ai-mcp-launcher/resources/bin/rel-ai-mcp-http.js';
+    process.stderr.write = () => true;
+    const nonce = 'a'.repeat(32), sid = 'ui_' + 'b'.repeat(32);
+    const proof = createHash('sha256').update(['relai-deb-ui-launch-v1',nonce,sid,process.pid,54,759,
+      9,41,4,77,name,4,88].join('\0')).digest('hex');
+    const channelChild = (flags = [], file = '/usr/bin/google-chrome') => Object.assign(new EventEmitter(), {
+      spawnfile:file, spawnargs:[file,'--headless','--remote-debugging-pipe','--user-data-dir=' + profile,...flags]
+    });
+    const complete = () => {
+      for (const value of ['launch-resolved','context-created','routes-ready','page-created',
+        'navigation-entered','navigation-resolved']) phase(value);
+      confirm(sid);
+    };
+    const outside = new AsyncResource('foreign-fixture-scope');
+    async function attempt(mode, known = nonce) {
+      const headers = [];
+      const res = Object.assign(new EventEmitter(), {setHeader:(name,value) => headers.push([name,value])});
+      const child = channelChild(mode === 'conflict' ? ['--headless=false'] :
+        mode === 'separator' ? ['--'] : []);
+      await probe(res, async () => {
+        phase('admitted'); phase('launch-entered');
+        if (mode === 'other-scope') {
+          outside.runInAsyncScope(() => events.publish({process:child}));
+        } else if (mode === 'other-file') {
+          events.publish({process:channelChild([], '/not-the-wrapper')});
+        } else {
+          events.publish({process:child});
+          if (mode === 'duplicate') events.publish({process:channelChild()});
+        }
+        if (mode === 'cancelled') res.emit('close');
+        child.pid = 54;
+        if (mode !== 'late') child.emit('spawn');
+        if (mode === 'post-exec-edit') child.spawnargs[1] = '--headless=false';
+        if (mode === 'wrong-parent') synthetic.ppid = process.pid + 1;
+        if (mode === 'recycled-pid') synthetic.stamp = '760';
+        if (mode === 'wrong-profile-inode') synthetic.inode++;
+        complete();
+        if (mode === 'late') child.emit('spawn');
+      }, known);
+      synthetic.ppid = process.pid;
+      synthetic.inode = 88n;
+      synthetic.stamp = '759';
+      assert.equal(child.listenerCount('spawn'), 0);
+      assert.equal(events.hasSubscribers, baseline);
+      return headers;
+    }
+    assert.deepEqual(await attempt('exact'), [['x-relai-acceptance-ui-launch',proof]]);
+    assert.deepEqual(await attempt('post-exec-edit'), [['x-relai-acceptance-ui-launch',proof]]);
+    for (const mode of ['other-scope','other-file','duplicate','conflict','separator','late',
+      'cancelled','wrong-parent','recycled-pid','wrong-profile-inode']) assert.deepEqual(await attempt(mode), [], mode);
+    assert.deepEqual(await attempt('exact','not-a-nonce'), []);
+    process.env.REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH = '0';
+    assert.deepEqual(await attempt('exact'), []);
+    outside.emitDestroy();
+  } finally {
+    process.stderr.write = oldWrite;
+    process.argv[1] = entry;
+    for (const [key,value] of [['REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH',opt], ['REL_AI_MCP_PARENT_CONTROL',parent]]) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    delete globalThis.__relaiUiLaunchFs;
+    hooks.deregister();
+  }
+}
+
 assert.equal(normalizeUiRoute('/dashboard#settings'), '/dashboard#settings');
 assert.throws(() => normalizeUiRoute('https://example.com'), /local path/);
 assert.throws(() => normalizeUiRoute('//example.com/path'), /Protocol-relative/);
