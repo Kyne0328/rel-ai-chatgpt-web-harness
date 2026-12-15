@@ -2376,7 +2376,8 @@ class DebReadDispatch(unittest.TestCase):
         check = SMOKE["deb_started_process"]
         alias, work = SMOKE["PROJECT_ALIAS"], "fixture-work"
         process, operation = "proc_" + "p" * 32, "fallback_" + str(uuid.uuid4())
-        started = {"ok": True, "processId": process, "pid": 987, "workspace": alias, "workSessionId": work,
+        started = {"ok": True, "operationId": operation, "processId": process, "pid": 987,
+                   "workspace": alias, "workSessionId": work,
                    "status": "running", "kind": "interactive", "lifecycle": "task", "reused": False}
         pending = {"ok": True, "workspace": alias, "status": "running", "operationId": operation}
         row = {"operationId": operation, "tool": "relai_process", "workspace": alias, "status": "completed",
@@ -2388,6 +2389,12 @@ class DebReadDispatch(unittest.TestCase):
             return {"name": name, "arguments": {"workspace": alias, **args}}
 
         self.assertEqual(check(call, tool, work, started), (process, False))
+        for bad in (None, "fallback_" + "x" * 32, operation.upper(), operation + "-other"):
+            for source in (started, pending):
+                with self.subTest(operation=bad), self.assertRaises(RuntimeError):
+                    check(call, tool, work, {**source, "operationId": bad})
+        with self.assertRaises(RuntimeError):
+            check(call, tool, work, {k: v for k, v in started.items() if k != "operationId"})
         for bad in ({"operationId": "foreign"}, {"workspace": "other"}, {"work_id": "other"},
                     {"processId": None}, {"ok": False}, {"status": "completed"}, {"pid": 42}):
             with self.subTest(bad=bad), self.assertRaises(RuntimeError):
@@ -2402,7 +2409,8 @@ class DebReadDispatch(unittest.TestCase):
             (row, {"operationId": "foreign", "workspace": "other", "work_id": "other", "tool": "relai_exec",
                    "status": "running", "resultSource": "retained", "resultTruncated": True, "isError": True,
                    "resultAvailable": False, "result": None, "retrievalInterrupted": True}),
-            (started, {"processId": "guess", "workSessionId": "other", "workspace": "other", "pid": False,
+            (started, {"operationId": "fallback_" + str(uuid.uuid4()), "processId": "guess",
+                       "workSessionId": "other", "workspace": "other", "pid": False,
                        "status": "stopped", "kind": "service", "lifecycle": "persistent", "reused": True,
                        "canArchiveRecovery": False}),
         ):

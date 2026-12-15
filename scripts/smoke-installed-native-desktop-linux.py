@@ -1677,13 +1677,17 @@ def prove_selected_deb_replay(call, tool, fresh, fixture):
 def deb_started_process(call, tool, work, observed):
     # Resilient HTTP Start's outer receipt is live and scoped by principal +
     # workspace, not indexed by Work. Never resubmit Start or guess a process.
+    # The resilient HTTP wrapper stamps its issued fallback UUID on both
+    # the inline success and the live result returned through #104.
+    operation = observed.get("operationId")
+    require(isinstance(operation, str) and re.fullmatch(
+        r"fallback_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", operation),
+        "Invalid fixture Start operation identity.")
     pending = "processId" not in observed
     started = observed
     if pending:
-        operation = observed.get("operationId")
         require(observed.get("ok") is True and observed.get("status") == "running"
                 and observed.get("workspace") == PROJECT_ALIAS and observed.get("work_id", work) == work
-                and isinstance(operation, str) and re.fullmatch(r"fallback_[A-Za-z0-9_-]{20,160}", operation)
                 and not any(key in observed for key in ("pid", "workSessionId", "canArchiveRecovery", "error")),
                 "Invalid pending fixture Start receipt.")
         value = call(104, "tools/call", tool("relai_work", {
@@ -1707,7 +1711,8 @@ def deb_started_process(call, tool, work, observed):
             and started.get("work_id", work) == work and started.get("lifecycle") == "task"
             and started.get("kind") == "interactive" and started.get("reused") is False
             and type(started.get("pid")) is int and started["pid"] > 0
-            and not any(key in started for key in ("canArchiveRecovery", "operationId", "error")),
+            and started.get("operationId") == operation
+            and not any(key in started for key in ("canArchiveRecovery", "error")),
             "The installed fixture guest did not start in the admitted Work.")
     return process_id, pending
 
