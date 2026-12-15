@@ -1,6 +1,6 @@
 // This turn runs inside the original authenticated Computer queue entry.
-// It has no verb, app, display or input selector: only the manager's private
-// one-shot metadata observation, after the canonical owner grants the turn.
+// Only the manager's fixed one-shot metadata or logical Stop slot is
+// available after the canonical owner grants the corresponding turn.
 import { installedActionTransport } from './installedActionProtocol.ts';
 
 function requireTurn(ok) {
@@ -67,5 +67,63 @@ export async function computerStatus(workspace,config,args,context,observe) {
     }
   };
   const {invokeInstalledComputerStatus} = await import('./installedRustActions.ts');
+  return invokeInstalledComputerStatus(config,request,context,host);
+}
+
+// The caller has already admitted this Work and checked the disabled policy.
+// No action selector, session key, device handle or input crosses the channel.
+export async function computerStop(workspace,config,args,context,observe) {
+  const requireStop = ok => {
+    if (!ok) throw Object.assign(new Error('Computer session Stop unavailable.'),
+      {code:'NATIVE_COMPUTER_STOP_UNAVAILABLE',retryable:false});
+  };
+  const registration = await import('../computer/statusOwner.js');
+  const principal = context.principal, role = installedActionTransport(principal);
+  const alias = workspace.alias, work = String(context.taskId || '').trim() || null;
+  requireStop(registration.computerStop === computerStop && role && !context.isolatedExecution
+    && args.action === 'stop' && typeof observe === 'function'
+    && (!args.work_id || String(args.work_id).trim() === work));
+  const {observeTaskHistoryClearRevision} = await import('../taskHistoryStorage.ts');
+  const epoch = () => work ? Number(observeTaskHistoryClearRevision(config)) : null;
+  const clearRevision = epoch();
+  requireStop(!work || (Number.isSafeInteger(clearRevision) && clearRevision >= 0));
+  function verify() {
+    context.signal?.throwIfAborted();
+    requireStop(workspace.alias === alias && context.authorizedWorkspaces?.includes(alias)
+      && context.principal === principal && installedActionTransport(principal) === role
+      && clearRevision === epoch() && config.computerControl?.enabled === true
+      && (String(context.taskId || '').trim() || null) === work);
+  }
+  verify();
+  let slot;
+  const host = {
+    async exchange(message,signal) {
+      signal.throwIfAborted();
+      verify();
+      requireStop(!slot && Object.keys(message).length === 1 && message.ordinal === 0);
+      slot = observe();
+      return {ordinal:0,lock:slot.lock,active:slot.active};
+    },
+    async drain() {},
+    async finish(body) {
+      verify();
+      requireStop(slot);
+      if (slot.lock === 'foreign') {
+        requireStop(body.ok === false && body.errorCode === 'COMPUTER_SESSION_LOCKED'
+          && Object.keys(body).length === 2);
+        return slot.deny();
+      }
+      const {cancel,clear,...result} = body;
+      requireStop(clear === true && cancel === slot.active && result.ok === true && result.executed === true
+        && result.workspace === alias && result.action === 'stop' && result.platform === 'linux'
+        && result.controlling === false && result.released === (slot.lock === 'owned')
+        && (cancel ? typeof result.message === 'string' : !Object.hasOwn(result,'message'))
+        && Object.keys(result).length === (cancel ? 8 : 7));
+      slot.retire(result.released,cancel);
+      return result;
+    }
+  };
+  const {invokeInstalledComputerStatus} = await import('./installedRustActions.ts');
+  const request = Object.freeze({action:'stop',workspace:alias,work_id:work,clearRevision,enabled:true});
   return invokeInstalledComputerStatus(config,request,context,host);
 }

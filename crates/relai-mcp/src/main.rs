@@ -212,7 +212,7 @@ fn run_installed_action(transport: &str) -> Result<(), Box<dyn std::error::Error
                         profile.prepare_installed_compose(arguments, fingerprint, aliases),
                     InstalledRequest::Call {
                         tool: InstalledTool::Computer, arguments, ..
-                    } if arguments.get("action").and_then(serde_json::Value::as_str) == Some("status") =>
+                    } if matches!(arguments.get("action").and_then(serde_json::Value::as_str), Some("status" | "stop")) =>
                         profile.prepare_installed_computer_status(arguments, fingerprint, aliases),
                     InstalledRequest::Call {
                         tool: InstalledTool::Inspect, arguments, ..

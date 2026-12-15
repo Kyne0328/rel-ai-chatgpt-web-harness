@@ -22,3 +22,14 @@ export async function renderComputerStatus(observe) {
 export async function computerStatus(workspace,_config,_args,_context,observe) {
   return {...await renderComputerStatus(observe),workspace:workspace.alias};
 }
+
+// Source/other platforms only. Selected Linux packages replace this module.
+export async function computerStop(workspace,_config,_args,_context,observe) {
+  const slot = observe();
+  if (slot.lock === 'foreign') return slot.deny();
+  const released = slot.lock === 'owned';
+  slot.retire(released,slot.active);
+  return {ok:true,workspace:workspace.alias,action:'stop',platform:process.platform,
+    executed:true,released,controlling:false,
+    ...(slot.active ? {message:'Older queued actions were stopped. Input already sent to an app may still finish; check its state before retrying.'} : {})};
+}

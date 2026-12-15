@@ -267,7 +267,7 @@ def withheld_deb_owner(node_pid, owner):
 
 
 def require_withheld_reply(reply, kind):
-    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "restore", "commit", "edit", "tidy-plan", "tidy-run", "process-list", "process-read", "process-write", "process-start", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "browser-status", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "inspect-architecture", "inspect-audit", "search-semantic", "work-stop", "work-finish", "work-complete", "work-cancel", "work-begin"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "restore", "commit", "edit", "tidy-plan", "tidy-run", "process-list", "process-read", "process-write", "process-start", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "computer-stop", "browser-status", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "inspect-architecture", "inspect-audit", "search-semantic", "work-stop", "work-finish", "work-complete", "work-cancel", "work-begin"), "Unknown withheld proof shape.")
     if kind == "resource":
         require("result" not in reply and reply.get("error", {}).get("message") == NATIVE_UNAVAILABLE,
                 "Withheld artifact redemption did not fail at the canonical owner.")
@@ -298,6 +298,23 @@ def require_withheld_reply(reply, kind):
                                                   "tabs", "handoff", "profile", "browserEngine", "slot", "ordinal"))
                 and "chromium" not in json.dumps(reply),
                 "Withheld Browser status returned a session inventory.")
+    if kind == "computer-stop":
+        # The queue enters "running" before a non-Exec handler checks
+        # availability. Only that admission timeline may report execution.
+        timeline = value.get("timeline")
+        details = value.get("errorDetails")
+        code = "NATIVE_ACTION_UNAVAILABLE"
+        facts = {"executed": True, "deadlineKind": "admission", "terminationCertainty": "unknown", "timeline": timeline}
+        require(isinstance(timeline, dict) and timeline.get("phase") == "running"
+                and timeline.get("errorCode") == code and timeline.get("executed") is True
+                and timeline.get("deadlineKind") == "admission" and timeline.get("terminationCertainty") == "unknown"
+                and value.get("executed") is True and value.get("retryable") is False
+                and isinstance(details, dict) and details.get("executed") is True and details.get("retryable") is False
+                and value == {"ok": False, "errorCode": code, "error": NATIVE_UNAVAILABLE, "retryable": False, **facts,
+                              "errorDetails": {"code": code, "source": "rel-ai-mcp", "operation": "write",
+                                               "retryable": False, "requiresUserConfirmation": False,
+                                               "allowedAlternatives": [], **facts}},
+                "Withheld Computer Stop returned a session effect or private metadata.")
     if kind == "computer-status":
         require(not any(key in value for key in ("enabled", "available", "platform", "engine", "displays",
                                                   "approvedApps", "controlling", "lockedBy", "lockSince", "banner"))
@@ -586,6 +603,7 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_PLAN_DISPATCH=": ("relai_work:plan", 2),
     b"RELAI_DEB_BROWSER_STATUS_DISPATCH=": ("relai_browser:status", 2),
     b"RELAI_DEB_COMPUTER_STATUS_DISPATCH=": ("relai_computer:status", 2),
+    b"RELAI_DEB_COMPUTER_STOP_DISPATCH=": ("relai_computer:stop", 1),
     b"RELAI_DEB_INSPECT_DIAGNOSTICS_DISPATCH=": ("relai_inspect:diagnostics", 1),
     b"RELAI_DEB_CONTEXT_DISPATCH=": ("relai_work:context", 1),
     b"RELAI_DEB_INSPECT_SYMBOL_DISPATCH=": ("relai_inspect:symbol", 1),
@@ -687,6 +705,7 @@ ADDITIONAL_ACTION_PROBES = {
     191: "relai_work:goal_pause",
     200: "relai_computer:status",
     201: "relai_computer:status",
+    510: "relai_computer:stop",
     210: "relai_work:context",
     220: "relai_inspect:symbol",
     222: "relai_work:result",
@@ -807,6 +826,7 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
                 or (number in (150, 151) and binding == "relai_validate:http")
                 or (number in (340, 341) and binding == "relai_browser:status")
                 or (number in (200, 201) and binding == "relai_computer:status")
+                or (number == 510 and binding == "relai_computer:stop")
                 or (number == 180 and binding == "relai_inspect:diagnostics")
                 or (number in (190, 191) and binding == "relai_work:goal_pause")
                 or (number == 210 and binding == "relai_work:context")
@@ -2439,6 +2459,63 @@ def prove_selected_deb_completion(call, node_pid, owner):
         print("RELAI_INSTALLED_DEB_WORK_COMPLETE_OWNER_LOSS=same-app authenticated denied unchanged restored", flush=True)
 
 
+@contextmanager
+def disposable_computer_stop_policy(state, project):
+    # Only the seeded private upgrade/fresh fixture. Retain the original
+    # inode: the saved-profile verifier checks identity as well as bytes.
+    home = state.parent
+    fresh = home.name.startswith("relai-ci-installed-") and project == home / "isolated-project"
+    saved = (home.name == "home" and home.parent.name.startswith("relai-linux-deb-proof-")
+             and project == home.parent / "saved-project")
+    file = state / "config.json"
+    info = file.lstat()
+    require((fresh or saved) and state == home / ".rel-ai-mcp" and home != Path.home()
+            and file.resolve(strict=True) == file and project.resolve(strict=True) == project
+            and stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.geteuid()
+            and stat.S_IMODE(info.st_mode) == 0o600,
+            "Computer Stop requires a disposable installed fixture.")
+    original = file.read_bytes()
+    config = json.loads(original)
+    require(config == {"version": 7, "workspaces": {PROJECT_ALIAS: {"path": str(project)}}, **(
+                {"projectAccess": {"directFilesystem": True}} if fresh else
+                {"stateDir": str(state), "telemetry": {"usageReportingEnabled": False,
+                                                      "diagnosticsEnabled": False, "endpoint": ""}})},
+            "Computer Stop requires the unmodified synthetic profile.")
+    with tempfile.TemporaryDirectory(dir=home) as staging:
+        backup, temporary = Path(staging) / "original", Path(staging) / "enabled"
+        config["computerControl"] = {"enabled": True, "approvedApps": []}
+        temporary.write_bytes(json.dumps(config).encode())
+        temporary.chmod(0o600)
+        os.link(file, backup)
+        try:
+            os.replace(temporary, file)
+            time.sleep(0.3)  # One config cache interval; never retry Stop.
+            yield
+        finally:
+            os.replace(backup, file)
+            require(os.path.samestat(info, file.lstat()) and file.read_bytes() == original,
+                    "Computer Stop did not restore the exact synthetic profile.")
+            time.sleep(0.3)
+
+
+def prove_selected_deb_computer_stop(call, tool, project, state, node_pid, owner):
+    params = tool("relai_computer", {"action": "stop"})
+    with disposable_computer_stop_policy(state, project):
+        call(518, "tools/call", params, admitted=False)
+        if WITHHELD_OBSERVER_ORIGIN is not None:
+            with withheld_deb_owner(node_pid, owner):
+                call(519, "tools/call", params, refusal="computer-stop")
+        body = call(510, "tools/call", params, canonical=True)["structuredContent"]
+        require(body.get("ok") is True and body.get("action") == "stop"
+                and body.get("workspace") == PROJECT_ALIAS and body.get("platform") == "linux"
+                and body.get("executed") is True and body.get("controlling") is False and body.get("released") is False
+                and not any(key in body for key in ("message", "lockedBy", "image", "observationId", "approvedApps",
+                                                     "clear", "cancel", "active", "slot", "ordinal")),
+                "Computer Stop did not retire the absent session without a device interaction.")
+    if WITHHELD_OBSERVER_ORIGIN is not None:
+        print("RELAI_INSTALLED_DEB_COMPUTER_STOP_OWNER_LOSS=same-app authenticated denied restored", flush=True)
+
+
 def prove_selected_deb_read(node_pid, token, project, owner, state):
     pin, sha256 = owner
     identity = process_identity(node_pid)
@@ -3246,6 +3323,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
     if WITHHELD_OBSERVER_ORIGIN is not None:
         print("RELAI_INSTALLED_DEB_SEARCH_SEMANTIC_OWNER_LOSS=same-app authenticated denied restored", flush=True)
     prove_selected_deb_begin(call, node_pid, owner, state)
+    prove_selected_deb_computer_stop(call, tool, project, state, node_pid, owner)
     return observations, pending_start, pending_exec
 
 

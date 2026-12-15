@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { inspect } from 'node:util';
 import { waitForInstalledStage2Dispatch } from './http-test-server.mjs';
@@ -138,6 +139,77 @@ export async function installedBrowserStatus({workspace:alias,work_id,transport,
     for (const key of ['activeSessionCount','sessions','sessionId','tabs','handoff','profile','slot','ordinal'])
       assert(!Object.hasOwn(denied.structuredContent,key));
     assert(!JSON.stringify(denied).includes('chromium'));
+    assert.deepEqual([peer.launches.length,stage2Frames.length],prior);
+  }};
+}
+
+// Temporary smoke profiles only. Keep every app unapproved, use only the
+// logical Stop verb on a never-used session, and put the exact bytes back.
+async function withDisposableStopPolicy(file,state,body) {
+  const directory = path.dirname(file);
+  const relative = path.relative(fs.realpathSync(os.tmpdir()),fs.realpathSync(directory));
+  assert.match(relative,/^(?:relai-installed-read-[A-Za-z0-9]{6}|relai-linux-stdio-release-[A-Za-z0-9]{6}\/live-profile-[A-Za-z0-9]{6})$/u);
+  assert.equal(fs.realpathSync(file),path.join(fs.realpathSync(directory),'config.json'));
+  assert.equal(state,path.join(directory,'state'));
+  assert.notEqual(file,process.env.REL_AI_MCP_CONFIG);
+  const stat = fs.lstatSync(file);
+  assert.deepEqual([stat.isFile(),stat.uid,stat.nlink,stat.mode & 0o777],[true,process.getuid(),1,0o600]);
+  const original = fs.readFileSync(file), config = JSON.parse(original);
+  assert.deepEqual([config.version,config.stateDir,config.workspaces?.['process-other']?.path,
+    config.telemetry?.diagnosticsEnabled,config.telemetry?.usageReportingEnabled,config.computerControl],
+  [7,state,path.join(directory,'process-other'),false,false,undefined]);
+  const replace = async bytes => {
+    const temp = path.join(directory,'stop-policy.tmp');
+    fs.writeFileSync(temp,bytes,{flag:'wx',mode:0o600});
+    fs.renameSync(temp,file);
+    // One complete readConfig cache interval. Never repeat a mutation.
+    await new Promise(resolve => setTimeout(resolve,300));
+  };
+  try {
+    await replace(JSON.stringify({...config,computerControl:{enabled:true,approvedApps:[]}}));
+    return await body();
+  } finally {
+    await replace(original);
+    assert.deepEqual(fs.readFileSync(file),original);
+  }
+}
+
+export async function installedComputerStop({workspace:alias,work_id,transport,peer,invoke,fixtureConfig,fixtureState}) {
+  const {stage2Frames,stage2Correlations:correlations} = peer;
+  const call = scope => invoke({name:'relai_computer',arguments:{action:'stop',...scope}});
+  const before = peer.launches.length, frames = stage2Frames.length;
+  const disabled = await call({workspace:alias});
+  assert.equal(disabled?.isError,true);
+  assert.equal(disabled.structuredContent?.errorCode,'COMPUTER_CONTROL_DISABLED');
+  assert.deepEqual([peer.launches.length,stage2Frames.length],[before,frames]);
+  const reply = await withDisposableStopPolicy(fixtureConfig,fixtureState,() =>
+    call(work_id ? {work_id} : {workspace:alias}));
+  assert.equal(reply?.isError,false,'Installed Computer Stop failed');
+  const output = reply.structuredContent;
+  assert.deepEqual([output.ok,output.action,output.workspace,output.platform,output.executed,output.released,output.controlling],
+    [true,'stop',alias,'linux',true,false,false]);
+  for (const key of ['message','lockedBy','lockSince','image','observationId','approvedApps','cancel','clear','active'])
+    assert(!Object.hasOwn(output,key));
+  const dispatches = await waitForInstalledStage2Dispatch(stage2Frames,frames,{
+    transport,label:'public Computer Stop',routedBinding:'relai_computer:stop',correlations
+  });
+  assert.deepEqual(peer.launches.slice(before),['canonical']);
+  return {dispatches,workAfterRestart:Boolean(work_id),disabledRefused:true,absentSession:true,verifyLoss:async () => {
+    const prior = [peer.launches.length,stage2Frames.length];
+    const denied = await withDisposableStopPolicy(fixtureConfig,fixtureState,() => call({workspace:'process-other'}));
+    assert.equal(denied?.isError,true);
+    // Non-Exec handlers enter "running" before checking policy/availability.
+    // This is the queue timeline, not an acknowledgement of session cleanup.
+    const {timeline} = denied.structuredContent;
+    const errorCode = 'NATIVE_ACTION_UNAVAILABLE';
+    const facts = {executed:true,deadlineKind:'admission',terminationCertainty:'unknown',timeline};
+    assert.deepEqual([timeline.phase,timeline.errorCode,timeline.executed,
+      timeline.deadlineKind,timeline.terminationCertainty],['running',errorCode,true,'admission','unknown']);
+    assert.deepEqual(denied.structuredContent,{
+      ok:false,errorCode,error:'The installed native action could not complete this request.',retryable:false,...facts,
+      errorDetails:{code:errorCode,source:'rel-ai-mcp',operation:'write',retryable:false,
+        requiresUserConfirmation:false,allowedAlternatives:[],...facts}
+    });
     assert.deepEqual([peer.launches.length,stage2Frames.length],prior);
   }};
 }

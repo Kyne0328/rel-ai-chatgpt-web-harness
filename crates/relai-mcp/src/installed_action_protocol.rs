@@ -179,6 +179,10 @@ pub trait EffectChannel {
         Err("NATIVE_COMPUTER_STATUS_UNAVAILABLE")
     }
     #[cfg(target_os = "linux")]
+    fn computer_stop(&mut self, _alias: &str) -> ActionResult {
+        Err("NATIVE_COMPUTER_STOP_UNAVAILABLE")
+    }
+    #[cfg(target_os = "linux")]
     fn work_stop(&mut self, _request: Value) -> ActionResult {
         Err("NATIVE_WORK_STOP_UNAVAILABLE")
     }
@@ -304,6 +308,8 @@ struct HostChannel<'a, R, W> {
     compose: bool,
     #[cfg(target_os = "linux")]
     computer_status: bool,
+    #[cfg(target_os = "linux")]
+    computer_stop: bool,
     #[cfg(target_os = "linux")]
     work_stop: bool,
     #[cfg(target_os = "linux")]
@@ -641,6 +647,13 @@ impl<R: BufRead, W: Write> EffectChannel for HostChannel<'_, R, W> {
             return Err("NATIVE_COMPUTER_STATUS_UNAVAILABLE");
         }
         computer_status::run(self.input, self.output, self.request_id, alias, enabled)
+    }
+    #[cfg(target_os = "linux")]
+    fn computer_stop(&mut self, alias: &str) -> ActionResult {
+        if !self.started || !std::mem::take(&mut self.computer_stop) {
+            return Err("NATIVE_COMPUTER_STOP_UNAVAILABLE");
+        }
+        computer_status::stop(self.input, self.output, self.request_id, alias)
     }
     #[cfg(target_os = "linux")]
     fn work_stop(&mut self, request: Value) -> ActionResult {
@@ -1206,6 +1219,10 @@ fn observed_read(
         } if arguments.get("action").and_then(Value::as_str) == Some("status") =>
             ("tools/call", "relai_computer:status"),
         InstalledRequest::Call {
+            tool: InstalledTool::Computer, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("stop") =>
+            ("tools/call", "relai_computer:stop"),
+        InstalledRequest::Call {
             tool: InstalledTool::Inspect, arguments, ..
         } if arguments.get("action").and_then(Value::as_str) == Some("diagnostics") =>
             ("tools/call", "relai_inspect:diagnostics"),
@@ -1516,6 +1533,10 @@ fn serve_frame(
         tool: InstalledTool::Computer, arguments, ..
     } if arguments.get("action").and_then(Value::as_str) == Some("status"));
     #[cfg(target_os = "linux")]
+    let computer_stop = matches!(&frame.request, InstalledRequest::Call {
+        tool: InstalledTool::Computer, arguments, ..
+    } if arguments.get("action").and_then(Value::as_str) == Some("stop"));
+    #[cfg(target_os = "linux")]
     let inspect_impact = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Inspect, arguments, ..
     } if arguments.get("action").and_then(Value::as_str) == Some("impact"));
@@ -1658,6 +1679,8 @@ fn serve_frame(
         compose,
         #[cfg(target_os = "linux")]
         computer_status,
+        #[cfg(target_os = "linux")]
+        computer_stop,
         #[cfg(target_os = "linux")]
         work_stop,
         #[cfg(target_os = "linux")]

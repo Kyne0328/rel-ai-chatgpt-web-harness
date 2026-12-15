@@ -726,7 +726,7 @@ def verify_released_browser_status_payload(resources):
 def computer_status_release_modules():
     return {
         "src/computer/statusOwner.js": (
-            b"export { computerStatus } from '../mcp/installedComputerStatus.js';\n"
+            b"export { computerStatus, computerStop } from '../mcp/installedComputerStatus.js';\n"
             b"export async function renderComputerStatus() { throw new Error('LEGACY_COMPUTER_STATUS_OWNER_REMOVED'); }\n"
         ),
     }

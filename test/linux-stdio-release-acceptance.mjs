@@ -12,7 +12,7 @@ import { pathToFileURL } from 'node:url';
 import { checkInstalledStdioReplay, verifyPublicReviewReplay } from './helpers/installed-review-replay.mjs';
 import { checkInstalledSnapshot, checkHttpSnapshot } from './helpers/installed-snapshot.mjs';
 import { installedConfiguredHttp } from './helpers/installed-http-health-probe.mjs';
-import { checkHttpChecks, installedBrowserStatus, installedComputerStatus, installedInspectActions, observeInstalledTypeScript } from './helpers/installed-checks.mjs';
+import { checkHttpChecks, installedBrowserStatus, installedComputerStatus, installedComputerStop, installedInspectActions, observeInstalledTypeScript } from './helpers/installed-checks.mjs';
 import { checkHttpDiagnostics } from './helpers/installed-diagnostics.mjs';
 import { checkInstalledProcessWrite } from './helpers/installed-process-write.mjs';
 import { checkHttpProcessList, checkInstalledProcessRead, seedInstalledProcessList } from './helpers/installed-process-list.mjs';
@@ -255,7 +255,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
           return reply.body.result;
         }}) : {};
     let processWriteProof;
-    let verifyInspectLoss, inspectReadiness, inspectSymbol, inspectTrace, inspectHover, inspectReferences, inspectDefinition, inspectImplementation, inspectImpact, inspectRelated, inspectArchitecture, inspectAudit, semanticSearch, verifyComputerLoss, computerStatus, verifyBrowserLoss, browserStatus;
+    let verifyInspectLoss, inspectReadiness, inspectSymbol, inspectTrace, inspectHover, inspectReferences, inspectDefinition, inspectImplementation, inspectImpact, inspectRelated, inspectArchitecture, inspectAudit, semanticSearch, verifyComputerLoss, verifyComputerStopLoss, computerStatus, computerStop, verifyBrowserLoss, browserStatus;
     const snapshot = await checkHttpSnapshot({session,call,workspace,work_id,canonical,peer,
       checkHistoryUnavailable:async () => {
         await goalProof.checkWithheld();
@@ -283,6 +283,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
         if (verifyInspectLoss) await verifyInspectLoss();
         if (verifyBrowserLoss) await verifyBrowserLoss();
         if (verifyComputerLoss) await verifyComputerLoss();
+        if (verifyComputerStopLoss) await verifyComputerStopLoss();
       },beforeWithdrawal:async () => {
         const request = async (name,args) => {
           const reply = await session.request('tools/call',{name,arguments:args});
@@ -290,9 +291,10 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
           return reply.body.result;
         };
         if (stage2Artifact) {
-          ({verifyLoss:verifyComputerLoss,...computerStatus} = await installedComputerStatus({
-            workspace,work_id,transport:'streamable-http',peer,invoke:({name,arguments:args}) => request(name,args)
-          }));
+          const computerOptions = {fixtureConfig:configPath,fixtureState:stateDir,
+            workspace,work_id,transport:'streamable-http',peer,invoke:({name,arguments:args}) => request(name,args)};
+          ({verifyLoss:verifyComputerLoss,...computerStatus} = await installedComputerStatus(computerOptions));
+          ({verifyLoss:verifyComputerStopLoss,...computerStop} = await installedComputerStop(computerOptions));
           ({verifyLoss:verifyBrowserLoss,...browserStatus} = await installedBrowserStatus({
             workspace,work_id,transport:'streamable-http',peer,invoke:({name,arguments:args}) => request(name,args)
           }));
@@ -334,7 +336,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
     assert.equal(reviewReplay.tidyPlan.dispatches.length,3);
     assert.equal(reviewReplay.tidyPlan.canonicalWithheld,true);
     if (stage2Artifact) {
-      Object.assign(computerStatus,{canonicalUnavailable:true,serviceSha256:stage2Artifact.serviceSha256,
+      for (const proof of [computerStatus,computerStop]) Object.assign(proof,{canonicalUnavailable:true,serviceSha256:stage2Artifact.serviceSha256,
         releaseArtifactSha256:stage2Artifact.archiveSha256});
       Object.assign(browserStatus,{canonicalUnavailable:true,serviceSha256:stage2Artifact.serviceSha256,
         releaseArtifactSha256:stage2Artifact.archiveSha256});
@@ -387,7 +389,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
       workHistory:{dispatches:historyDispatches,canonicalWithheld:true,persistedAfterRestart:true},
       workStatus:{dispatches:statusDispatches,canonicalWithheld:true,persistedAfterRestart:true},
       ...(processWriteProof ? {processStart:processWriteProof.startReceipt,processWrite:processWriteProof.receipt,processStop:processWriteProof.stopReceipt} : {}),
-      canonicalSha256:canonicalSha, snapshot, processList, processRead, reviewReplay, ...(stage2Artifact ? {diagnostics,checks,httpHealthProbe,inspectReadiness,inspectSymbol,inspectTrace,inspectHover,inspectReferences,inspectDefinition,inspectImplementation,inspectImpact,inspectRelated,inspectArchitecture,inspectAudit,semanticSearch,computerStatus,browserStatus} : {}), journalRetained:true, sameOwnerAfterRestart:true,
+      canonicalSha256:canonicalSha, snapshot, processList, processRead, reviewReplay, ...(stage2Artifact ? {diagnostics,checks,httpHealthProbe,inspectReadiness,inspectSymbol,inspectTrace,inspectHover,inspectReferences,inspectDefinition,inspectImplementation,inspectImpact,inspectRelated,inspectArchitecture,inspectAudit,semanticSearch,computerStatus,computerStop,browserStatus} : {}), journalRetained:true, sameOwnerAfterRestart:true,
       publicFirstBindAndInlineProgress:true, persistedPlanAfterRestart:true,
       productionRustReadVerified:Boolean(stage2Artifact)};
   } finally {
@@ -657,11 +659,20 @@ try {
       assert.equal(proof.releaseArtifactSha256,archiveSha);
     }
     assert.equal(fs.readFileSync(path.join(packageRoot,'src/computer/statusOwner.js'),'utf8'),
-      "export { computerStatus } from '../mcp/installedComputerStatus.js';\nexport async function renderComputerStatus() { throw new Error('LEGACY_COMPUTER_STATUS_OWNER_REMOVED'); }\n");
+      "export { computerStatus, computerStop } from '../mcp/installedComputerStatus.js';\nexport async function renderComputerStatus() { throw new Error('LEGACY_COMPUTER_STATUS_OWNER_REMOVED'); }\n");
     for (const proof of [receipt.computerStatus,receipt.canonicalProfilePrerequisite.computerStatus]) {
       assert.equal(proof.dispatches.length,1);
       assert.equal(proof.workAfterRestart,proof !== receipt.computerStatus);
       assert.equal(proof.disabledMetadata,true);
+      assert.equal(proof.canonicalUnavailable,true);
+      assert.equal(proof.serviceSha256,canonicalSha);
+      assert.equal(proof.releaseArtifactSha256,archiveSha);
+    }
+    for (const proof of [receipt.computerStop,receipt.canonicalProfilePrerequisite.computerStop]) {
+      assert.equal(proof.dispatches.length,1);
+      assert.equal(proof.workAfterRestart,proof !== receipt.computerStop);
+      assert.equal(proof.absentSession,true);
+      assert.equal(proof.disabledRefused,true);
       assert.equal(proof.canonicalUnavailable,true);
       assert.equal(proof.serviceSha256,canonicalSha);
       assert.equal(proof.releaseArtifactSha256,archiveSha);

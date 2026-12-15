@@ -851,6 +851,76 @@ async function checkInstalledDrains() {
     } else assert(result instanceof Error,'bad scope, cancelled, or lost owner cannot return metadata');
   }
 
+  // Stop has no adapter: a single-use private session slot is compared and
+  // retired synchronously only after the admitted owner's complete response.
+  const {computerStop} = await import(staged('computer/statusOwner.js'));
+  const noAdapter = { ...context,
+    get computerAdapter() { return assert.fail('Stop opened a device'); },
+    get semanticAdapter() { return assert.fail('Stop warmed a device'); }
+  };
+  await assert.rejects(runComputerAction(project,{...config,computerControl:{enabled:false}},
+    {action:'stop'},noAdapter),{code:'COMPUTER_CONTROL_DISABLED'});
+  for (const phase of ['wrong-scope','early','extra','ordinal','duplicate','cross-binding','stale','lost',
+    'wrong-release','wrong-cancel','foreign','foreign-as-success','owned','absent']) {
+    const settings = {enabled:true}, owner = once(calls,'owner');
+    const options = {...config,computerControl:settings};
+    const lock = phase.startsWith('foreign') ? 'foreign' : phase === 'absent' ? 'absent' : 'owned';
+    let observed = 0, retired = 0, denied = 0;
+    const observe = () => {
+      observed++;
+      return {lock,active:true,
+        deny() {
+          denied++;
+          throw Object.assign(new Error('foreign'),{code:'COMPUTER_SESSION_LOCKED'});
+        },
+        retire(release,cancel) {
+          assert.deepEqual([release,cancel],[true,true]);
+          retired++;
+        }};
+    };
+    const pending = (phase === 'absent' ? runComputerAction(project,options,{action:'stop'},noAdapter)
+      : computerStop(project,options,{action:'stop'},context,observe)).catch(error => error);
+    const [{child}] = await owner;
+    const {version,requestId,request} = JSON.parse(child.stdin.read().toString());
+    assert.deepEqual(request,{method:'tools/call',tool:'relai_computer',arguments:{
+      workspace:project.alias,work_id:null,clearRevision:null,action:'stop',enabled:true}});
+    const emit = fields => child.stdout.write(JSON.stringify({version,requestId,...fields})+'\n');
+    const next = async () => {
+      if (!child.stdin.readableLength) await once(child.stdin,'readable');
+      return JSON.parse(child.stdin.read().toString());
+    };
+    emit({ready:{workspaceAlias:phase === 'wrong-scope' ? 'wrong' : project.alias,
+      workPhase:'host',workId:null,clearRevision:null}});
+    if (phase !== 'wrong-scope') {
+      assert.equal((await next()).runAdmitted,true);
+      if (phase !== 'early') emit({running:true});
+      if (phase === 'cross-binding') emit({computerStatusRequest:{ordinal:0}});
+      else emit({computerStopRequest:phase === 'extra' ? {ordinal:0,session:'other'} :
+        {ordinal:phase === 'ordinal' ? 1 : 0}});
+    }
+    const touched = !['wrong-scope','early','extra','ordinal','cross-binding'].includes(phase);
+    const terminal = touched && !['lost','duplicate'].includes(phase);
+    const result = {ok:true,workspace:project.alias,action:'stop',platform:'linux',
+      executed:true,released:lock === 'owned' && phase !== 'wrong-release',controlling:false,
+      ...(lock !== 'absent' ? {message:'Older queued actions were stopped. Input already sent to an app may still finish; check its state before retrying.'} : {})};
+    if (touched) {
+      assert.deepEqual((await next()).computerStop,{ordinal:0,lock,active:lock !== 'absent'});
+      if (phase === 'duplicate') emit({computerStopRequest:{ordinal:0}});
+      if (phase === 'stale') settings.enabled = false;
+      if (terminal) emit({ok:true,value:phase === 'foreign' ? {ok:false,errorCode:'COMPUTER_SESSION_LOCKED'} :
+        {...result,clear:true,cancel:phase !== 'wrong-cancel' && lock !== 'absent'}});
+    }
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(retired,0,'Stop retired before the owner closed');
+    child.emit('close',terminal ? 0 : 1);
+    const reply = await pending;
+    assert.deepEqual([observed,retired,denied],
+      [Number(touched && phase !== 'absent'),Number(phase === 'owned'),Number(phase === 'foreign')],phase);
+    if (['absent','owned'].includes(phase)) assert.deepEqual(reply,result);
+    else if (phase === 'foreign') assert.equal(reply.code,'COMPUTER_SESSION_LOCKED');
+    else assert(reply instanceof Error,'failed or stale Stop cannot retire the session');
+  }
+
   // Browser metadata is an ordinal-only private exchange. Inert slots below
   // contain private display text so the wire assertions detect any disclosure.
   const {browserStatus} = await import(staged('browser/statusOwner.js'));
@@ -2460,7 +2530,7 @@ try {
     stagingRoot:stage,nativeAction:receipts.nativeAction});
   const withComputer = {...withReadiness, installedComputerStatusOwnership};
   const registeredComputer = fs.readFileSync(path.join(stage,computerFile));
-  assert.equal(registeredComputer.toString(),"export { computerStatus } from '../mcp/installedComputerStatus.js';\nexport async function renderComputerStatus() { throw new Error('LEGACY_COMPUTER_STATUS_OWNER_REMOVED'); }\n");
+  assert.equal(registeredComputer.toString(),"export { computerStatus, computerStop } from '../mcp/installedComputerStatus.js';\nexport async function renderComputerStatus() { throw new Error('LEGACY_COMPUTER_STATUS_OWNER_REMOVED'); }\n");
   archivedFiles.push(computerFile);
   verifyPackedReadSidecar(archive('computer-status'),withComputer);
   fs.writeFileSync(path.join(stage,computerFile),oldComputer);

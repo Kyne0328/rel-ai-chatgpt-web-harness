@@ -37,7 +37,7 @@ import {
 } from './computer/windowsUiaAdapter.ts';
 import { appCaptureUnavailable, appInputTargetUnverified, validateAppImage, validateAppPixelProvenance } from './computer/appCapture.ts';
 import { isResolvedAppApproved, type ResolvedAppTarget } from './computer/appTarget.ts';
-import { computerStatus, renderComputerStatus } from './computer/statusOwner.js';
+import { computerStatus, computerStop, renderComputerStatus } from './computer/statusOwner.js';
 import { principalFingerprint } from './mcp/principal.ts';
 
 const COMPUTER_ACTIONS = new Set([
@@ -153,6 +153,52 @@ type ComputerRunControl = { signal: AbortSignal; nativeSignal: AbortSignal | und
 const activeComputerSessions = new Map<string, { stop: AbortController; calls: number }>();
 const appTargetBindings = new Map<string, ResolvedAppTarget>();
 
+// Same-session calls cannot enter a new generation while its installed Stop
+// is deciding. A denied turn simply releases this barrier; no signals fire.
+const sessionStops = new Map<string, Promise<void>>();
+
+function observeStopSlot(sessionId: string, context: ComputerContext) {
+  const lock = currentComputerLock();
+  const active = activeComputerSessions.get(sessionId);
+  const relation = !lock ? 'absent' : lock.holder === sessionId ? 'owned' : 'foreign';
+  let used = false;
+  function claim() {
+    context.signal?.throwIfAborted?.();
+    const current = activeComputerSessions.get(sessionId);
+    if (used || computerControlSessionId(context) !== sessionId || currentComputerLock() !== lock
+      || (current !== active && !(active && active.calls === 0 && !current))) {
+      throw Object.assign(new Error('Computer control generation changed before Stop.'), {
+        code:'NATIVE_COMPUTER_STOP_UNAVAILABLE', retryable:false
+      });
+    }
+    used = true;
+  }
+  return Object.freeze({
+    lock: relation, active: Boolean(active),
+    deny() {
+      claim();
+      if (lock && lock.holder !== sessionId) throw new ComputerSessionLockedError(lock.holder);
+      throw new Error('Inconsistent Computer lock denial.');
+    },
+    retire(release: boolean, cancel: boolean) {
+      claim();
+      if (relation === 'foreign' || release !== (relation === 'owned') || cancel !== Boolean(active)) {
+        throw new Error('Inconsistent Computer session retirement.');
+      }
+      // One synchronous effect. Never cancel a native adapter shared with
+      // another session, or await between comparing and retiring this slot.
+      if (release && !releaseComputerLock(sessionId)) throw new Error('Computer lock expired before Stop.');
+      if (cancel && active) {
+        activeComputerSessions.delete(sessionId);
+        active.stop.abort(new DOMException('Computer control stopped for this session.', 'AbortError'));
+      }
+      displaySizeCache.clear();
+      clearSessionObservations(sessionId);
+      for (const key of appTargetBindings.keys()) if (key.startsWith(`${sessionId}\u0000`)) appTargetBindings.delete(key);
+    }
+  });
+}
+
 async function authorizeResolvedApp(
   semanticAdapter: ComputerSemanticAdapter, app: string, config: ComputerControlConfig | null | undefined,
   args: ComputerArgs, sessionId: string, action: string, control: ComputerRunControl
@@ -237,11 +283,26 @@ async function runComputerAction(
     return computerStatus(workspace, config, { ...args, action }, context, () => observeComputerStatus(config, context));
   }
   assertComputerControlEnabled(config);
+  const sessionId = computerControlSessionId(context);
+  while (sessionStops.has(sessionId)) {
+    await sessionStops.get(sessionId);
+    context.signal?.throwIfAborted?.();
+  }
+  if (action === 'stop') {
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    sessionStops.set(sessionId,pending);
+    try {
+      return await computerStop(workspace, config, { ...args, action }, context, () => observeStopSlot(sessionId,context));
+    } finally {
+      sessionStops.delete(sessionId);
+      release();
+    }
+  }
   startSemanticWarmup(context);
 
   const adapter = resolveAdapter(context);
   const semanticAdapter = resolveSemanticAdapter(context);
-  const sessionId = computerControlSessionId(context);
   if (action === 'approve_app') {
     const app = approveComputerApp(args.app, sessionId);
     const warning = warningForComputerApp(app);
@@ -255,19 +316,6 @@ async function runComputerAction(
     const app = revokeComputerApp(args.app, sessionId);
     for (const key of appTargetBindings.keys()) if (key.startsWith(`${sessionId}\u0000${app}\u0000`)) appTargetBindings.delete(key);
     return baseResult(workspace, action, { app, approved: false, approvedApps: listComputerApprovedApps(config, sessionId) });
-  }
-  if (action === 'stop') {
-    const released = releaseComputerLock(sessionId);
-    const active = activeComputerSessions.get(sessionId);
-    activeComputerSessions.delete(sessionId);
-    active?.stop.abort(new DOMException('Computer control stopped for this session.', 'AbortError'));
-    displaySizeCache.clear();
-    clearSessionObservations(sessionId);
-    for (const key of appTargetBindings.keys()) if (key.startsWith(`${sessionId}\u0000`)) appTargetBindings.delete(key);
-    return baseResult(workspace, action, {
-      executed: true, released, controlling: false,
-      ...(active ? { message: 'Older queued actions were stopped. Input already sent to an app may still finish; check its state before retrying.' } : {})
-    });
   }
   if (action === 'displays') {
     const displays = await adapter.listDisplays();
@@ -308,23 +356,23 @@ async function dispatchComputerOperation(
   if (action === 'wait_for_change') {
     return queueInput(
       () => executeWaitForChange(adapter, semanticAdapter, workspace, config, args, sessionId, control),
-      control.signal
+      control.signal, sessionId
     );
   }
   if (action === 'wait_for_stable') {
     return queueInput(
       () => executeWaitForStable(adapter, semanticAdapter, workspace, config, args, sessionId, control),
-      control.signal
+      control.signal, sessionId
     );
   }
   if (action === 'batch') {
     const steps = normalizeBatchSteps(args.actions);
     return queueInput(
       () => executeBatchAction(adapter, semanticAdapter, workspace, config, steps, args, sessionId, control),
-      control.signal
+      control.signal, sessionId
     );
   }
-  return queueInput(() => executeInputAction(adapter, semanticAdapter, workspace, config, action, args, sessionId, control), control.signal);
+  return queueInput(() => executeInputAction(adapter, semanticAdapter, workspace, config, action, args, sessionId, control), control.signal, sessionId);
 }
 
 async function executeInputAction(
@@ -1378,11 +1426,12 @@ function boundedInteger(
   return integer;
 }
 
-function queueInput<T>(operation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+function queueInput<T>(operation: () => Promise<T>, signal: AbortSignal, sessionId: string): Promise<T> {
   signal?.throwIfAborted?.();
   let started = false;
   const execute = async () => {
-    signal?.throwIfAborted?.();
+    while (sessionStops.has(sessionId)) await sessionStops.get(sessionId);
+    signal.throwIfAborted();
     started = true;
     return operation();
   };

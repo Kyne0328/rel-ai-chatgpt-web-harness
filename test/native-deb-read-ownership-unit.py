@@ -836,7 +836,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt, modules)
         verify = PACKAGE["verify_released_computer_status_payload"]
         verify(self.stage)
-        self.assertEqual(file.read_bytes(), b"export { computerStatus } from '../mcp/installedComputerStatus.js';\nexport async function renderComputerStatus() { throw new Error('LEGACY_COMPUTER_STATUS_OWNER_REMOVED'); }\n")
+        self.assertEqual(file.read_bytes(), b"export { computerStatus, computerStop } from '../mcp/installedComputerStatus.js';\nexport async function renderComputerStatus() { throw new Error('LEGACY_COMPUTER_STATUS_OWNER_REMOVED'); }\n")
         file.write_bytes(data)
         with self.assertRaises(SystemExit):
             verify(self.stage)
@@ -1697,6 +1697,7 @@ class DebReadDispatch(unittest.TestCase):
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_changes:tidy_plan"], [160, 161])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_browser:status"], [340, 341])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_computer:status"], [200, 201])
+        self.assertEqual([key for key, name in self.actions.items() if name == "relai_computer:stop"], [510])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_inspect:diagnostics"], [180])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_inspect:symbol"], [220])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_inspect:definition"], [290])
@@ -1869,6 +1870,8 @@ class DebReadDispatch(unittest.TestCase):
                     label = "BROWSER_STATUS"
                 if actions.get(number) == "relai_computer:status":
                     label = "COMPUTER_STATUS"
+                if actions.get(number) == "relai_computer:stop":
+                    label = "COMPUTER_STOP"
                 if actions.get(number) == "relai_inspect:hover":
                     label = "INSPECT_HOVER"
                 if actions.get(number) == "relai_inspect:references":
@@ -2374,6 +2377,7 @@ class DebReadDispatch(unittest.TestCase):
             "relai_work:goal_pause": source.index("prove_selected_deb_goal_pause(call,"),
             "relai_browser:status": source.index("for number, scope in ((340,"),
             "relai_computer:status": source.index("for number, scope in ((200,"),
+            "relai_computer:stop": source.index("prove_selected_deb_computer_stop(call,"),
             "relai_work:context": source.index("context = call(210,"),
             "relai_inspect:symbol": source.index("for body in inspect_bodies(220,"),
             "relai_inspect:definition": source.index("for body in inspect_bodies(290,"),
@@ -2608,6 +2612,41 @@ class DebReadDispatch(unittest.TestCase):
         denied = tool("relai_process", {**issuer["arguments"], "startupWaitMs": 601})
         self.assertEqual(observed[498], ("tools/call", denied, {"admitted": False}))
         self.assertEqual(observed[499], ("tools/call", denied, {"refusal": "process-start"}))
+
+    def test_stop_policy_touches_only_the_empty_fixture_and_restores_inode_after_failure(self):
+        control = SMOKE["disposable_computer_stop_policy"]
+        for saved in (False, True):
+            prefix = "relai-linux-deb-proof-" if saved else "relai-ci-installed-"
+            with tempfile.TemporaryDirectory(prefix=prefix) as root:
+                base = Path(root).resolve()
+                home = base / "home" if saved else base
+                project = base / ("saved-project" if saved else "isolated-project")
+                project.mkdir(mode=0o700)
+                state = home / ".rel-ai-mcp"
+                state.mkdir(mode=0o700, parents=True)
+                file = state / "config.json"
+                config = {"version": 7, "workspaces": {SMOKE["PROJECT_ALIAS"]: {"path": str(project)}}}
+                if saved:
+                    config.update(stateDir=str(state), telemetry={"usageReportingEnabled": False,
+                                                                 "diagnosticsEnabled": False, "endpoint": ""})
+                else:
+                    config.update(projectAccess={"directFilesystem": True})
+                original = json.dumps(config).encode()
+                file.write_bytes(original)
+                file.chmod(0o600)
+                prior = file.stat()
+                with mock.patch.dict(control.__globals__, time=mock.Mock()), self.assertRaises(InterruptedError):
+                    with control(state, project):
+                        self.assertEqual(json.loads(file.read_bytes()),
+                                         {**config, "computerControl": {"enabled": True, "approvedApps": []}})
+                        raise InterruptedError
+                self.assertTrue(os.path.samestat(prior, file.lstat()))
+                self.assertEqual(file.lstat().st_nlink, 1)
+                self.assertEqual(file.read_bytes(), original)
+                file.write_text(json.dumps({**config, "extra": True}))
+                with self.assertRaises(RuntimeError):
+                    with control(state, project):
+                        self.fail("unexpected profile was modified")
 
     def test_process_start_accepts_inline_or_one_exact_live_result_only(self):
         check = SMOKE["deb_started_process"]
@@ -3029,6 +3068,20 @@ class WithheldObserverTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             refusal(tool({**unavailable, "note": "chromium"}), "browser-status")
         refusal(tool(unavailable), "computer-status")
+        code = unavailable["errorCode"]
+        timing = {"executed": True, "deadlineKind": "admission", "terminationCertainty": "unknown"}
+        timeline = {"phase": "running", "errorCode": code, **timing}
+        details = {"code": code, "operation": "write", "source": "rel-ai-mcp", "retryable": False,
+                   "requiresUserConfirmation": False, "allowedAlternatives": [], "timeline": timeline, **timing}
+        stopped = {**unavailable, **timing, "retryable": False, "timeline": timeline, "errorDetails": details}
+        refusal(tool(stopped), "computer-stop")
+        for key in ("executed", "released", "controlling", "lockedBy", "approvedApps", "cancel", "clear", "slot", "ordinal"):
+            with self.assertRaises(RuntimeError):
+                refusal(tool({**stopped, key: False}), "computer-stop")
+        for malformed in (unavailable, {**stopped, "timeline": {**timeline, "phase": "spawned"}},
+                          {**stopped, "errorDetails": {**details, "released": True}}, {**stopped, "retryable": True}):
+            with self.assertRaises(RuntimeError):
+                refusal(tool(malformed), "computer-stop")
         for key in ("enabled", "available", "platform", "engine", "displays", "approvedApps",
                     "controlling", "lockedBy", "lockSince", "banner"):
             with self.assertRaises(RuntimeError):

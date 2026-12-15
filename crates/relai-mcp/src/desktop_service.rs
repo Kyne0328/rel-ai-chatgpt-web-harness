@@ -529,6 +529,7 @@ const OBSERVED_REPLAY: &str = "RELAI_DEB_REPLAY_DISPATCH=";
 const OBSERVED_VALIDATE_HTTP: &str = "RELAI_DEB_VALIDATE_HTTP_DISPATCH=";
 const OBSERVED_BROWSER_STATUS: &str = "RELAI_DEB_BROWSER_STATUS_DISPATCH=";
 const OBSERVED_COMPUTER_STATUS: &str = "RELAI_DEB_COMPUTER_STATUS_DISPATCH=";
+const OBSERVED_COMPUTER_STOP: &str = "RELAI_DEB_COMPUTER_STOP_DISPATCH=";
 const OBSERVED_INSPECT_SYMBOL: &str = "RELAI_DEB_INSPECT_SYMBOL_DISPATCH=";
 const OBSERVED_INSPECT_TRACE: &str = "RELAI_DEB_INSPECT_TRACE_DISPATCH=";
 const OBSERVED_INSPECT_RELATED: &str = "RELAI_DEB_INSPECT_RELATED_DISPATCH=";
@@ -621,6 +622,7 @@ fn deb_action_observation(frame: &[u8]) -> Option<String> {
         ("relai_validate:http", "tools/call") => OBSERVED_VALIDATE_HTTP,
         ("relai_browser:status", "tools/call") => OBSERVED_BROWSER_STATUS,
         ("relai_computer:status", "tools/call") => OBSERVED_COMPUTER_STATUS,
+        ("relai_computer:stop", "tools/call") => OBSERVED_COMPUTER_STOP,
         ("relai_inspect:symbol", "tools/call") => OBSERVED_INSPECT_SYMBOL,
         ("relai_inspect:trace", "tools/call") => OBSERVED_INSPECT_TRACE,
         ("relai_inspect:related", "tools/call") => OBSERVED_INSPECT_RELATED,
@@ -1087,6 +1089,7 @@ mod tests {
             ("relai_validate:http", OBSERVED_VALIDATE_HTTP),
             ("relai_browser:status", OBSERVED_BROWSER_STATUS),
             ("relai_computer:status", OBSERVED_COMPUTER_STATUS),
+            ("relai_computer:stop", OBSERVED_COMPUTER_STOP),
             ("relai_inspect:diagnostics", OBSERVED_INSPECT_DIAGNOSTICS),
             ("relai_inspect:symbol", OBSERVED_INSPECT_SYMBOL),
             ("relai_inspect:trace", OBSERVED_INSPECT_TRACE),

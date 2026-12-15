@@ -1,6 +1,6 @@
 //! Only the authenticated service can observe its adapter, approval set and
 //! session lock. No device handles, commands or user arguments cross this
-//! turn. Rust checks the configured scope and owns the public status result.
+//! turn. Rust owns status projection and the logical Stop decision.
 use super::{
     ActionResult, InstalledAction, InstalledPreparedAction, InstalledPreparedScope, VERSION,
     WorkPhase,
@@ -37,7 +37,7 @@ impl LiveReadProfile {
     ) -> Result<InstalledAction, &'static str> {
         let scope: Scope =
             serde_json::from_value(Value::Object(args)).map_err(|_| "INVALID_TOOL_ARGUMENTS")?;
-        if scope.action != "status"
+        if !(scope.action == "status" || (scope.action == "stop" && scope.enabled))
             || scope.work.as_deref().is_some_and(|id| trim(id).is_empty())
             || scope.work.is_some() != scope.clear_revision.is_some()
         {
@@ -67,7 +67,11 @@ impl LiveReadProfile {
                         return Err(DENIED);
                     }
                     channel.started()?;
-                    channel.computer_status(&scope.workspace, scope.enabled)
+                    if scope.action == "stop" {
+                        channel.computer_stop(&scope.workspace)
+                    } else {
+                        channel.computer_status(&scope.workspace, scope.enabled)
+                    }
                 })
             }),
         }))
@@ -244,5 +248,133 @@ mod tests {
             failed["message"],
             "Computer control runtime is unavailable: not installed"
         );
+    }
+}
+
+// The installed host retains the opaque session key, lock identity and
+// AbortController. Only this one-shot relation crosses the private channel.
+// A plan authorizes a single compare-and-retire in the same queued turn.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct StopReply {
+    version: u8,
+    request_id: String,
+    computer_stop: StopFacts,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StopFacts {
+    ordinal: u8,
+    lock: LockRelation,
+    active: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum LockRelation {
+    Absent,
+    Owned,
+    Foreign,
+}
+
+pub(super) fn stop(
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+    id: &str,
+    alias: &str,
+) -> ActionResult {
+    const UNAVAILABLE: &str = "NATIVE_COMPUTER_STOP_UNAVAILABLE";
+    let frame = json!({"version":VERSION,"requestId":id,"computerStopRequest":{"ordinal":0}});
+    if !write_stdio_reply(output, &frame, true).map_err(|_| UNAVAILABLE)? {
+        return Err(UNAVAILABLE);
+    }
+    let mut bytes = Vec::new();
+    let count = input
+        .by_ref()
+        .take(1025)
+        .read_until(b'\n', &mut bytes)
+        .map_err(|_| UNAVAILABLE)?;
+    if count > 1024 || !bytes.ends_with(b"\n") {
+        return Err(UNAVAILABLE);
+    }
+    let reply: StopReply = serde_json::from_slice(&bytes).map_err(|_| UNAVAILABLE)?;
+    if reply.version != VERSION || reply.request_id != id || reply.computer_stop.ordinal != 0 {
+        return Err(UNAVAILABLE);
+    }
+    let facts = reply.computer_stop;
+    let released = match facts.lock {
+        LockRelation::Foreign => {
+            return Ok(json!({"ok":false,"errorCode":"COMPUTER_SESSION_LOCKED"}));
+        }
+        LockRelation::Owned => true,
+        LockRelation::Absent => false,
+    };
+    let mut body = json!({"ok":true,"action":"stop","workspace":alias,"platform":"linux","executed":true,
+        "released":released,"controlling":false,"cancel":facts.active,"clear":true});
+    if facts.active {
+        body["message"] = json!(
+            "Older queued actions were stopped. Input already sent to an app may still finish; check its state before retrying."
+        );
+    }
+    Ok(body)
+}
+
+#[cfg(test)]
+mod stop_tests {
+    use super::*;
+    fn decide(facts: Value, id: &str) -> ActionResult {
+        let reply = json!({"version":VERSION,"requestId":id,"computerStop":facts});
+        let mut frame = Vec::new();
+        let decision = stop(
+            &mut std::io::Cursor::new(format!("{reply}\n")),
+            &mut frame,
+            "test",
+            "repo",
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&frame).unwrap(),
+            json!({"version":VERSION,"requestId":"test","computerStopRequest":{"ordinal":0}})
+        );
+        decision
+    }
+    #[test]
+    fn stop_is_session_scoped_and_never_controls_a_foreign_owner() {
+        for active in [false, true] {
+            let decide = |lock: &str| {
+                decide(json!({"ordinal":0,"lock":lock,"active":active}), "test").unwrap()
+            };
+            let denied = decide("foreign");
+            assert_eq!(
+                denied,
+                json!({"ok":false,"errorCode":"COMPUTER_SESSION_LOCKED"})
+            );
+            for (lock, released) in [("absent", false), ("owned", true)] {
+                let result = decide(lock);
+                assert_eq!(result["released"], released);
+                assert_eq!(result["cancel"], active);
+                assert_eq!(result["clear"], true);
+                assert_eq!(result["controlling"], false);
+                assert_eq!(result.get("message").is_some(), active);
+                assert_eq!(result["action"], "stop");
+            }
+        }
+    }
+    #[test]
+    fn stop_accepts_only_the_same_private_observation() {
+        let facts = json!({"ordinal":0,"lock":"absent","active":false});
+        assert!(decide(facts.clone(), "stale").is_err());
+        for (k, v) in [
+            ("ordinal", json!(1)),
+            ("lock", json!("other")),
+            ("active", json!(1)),
+            ("sessionId", json!("session")),
+            ("app", json!("unused")),
+            ("release", json!(true)),
+        ] {
+            let mut changed = facts.clone();
+            changed[k] = v;
+            assert!(decide(changed, "test").is_err(), "{k}");
+        }
     }
 }
