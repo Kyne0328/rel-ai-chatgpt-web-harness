@@ -7,6 +7,56 @@ use serde_json::{Value, json};
 use std::{io, path::Path};
 
 const MAX_INPUT: usize = 8192;
+const VERSION: &str = env!("RELAI_MANIFEST_APPLICATION_VERSION");
+const RELEASE: &[u8] = include_bytes!("../../../../release-manifest.json");
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Release {
+    application_version: String,
+    protocol_version: String,
+    tool_surface_version: u32,
+    tool_count: u32,
+    manifest_hash: String,
+    schema_version: u32,
+}
+
+// Derive the same refresh key as the original dashboard, but only from
+// the exact six bound release fields. No profile or client supplies a key.
+fn revision(bytes: &[u8]) -> io::Result<String> {
+    if bytes != RELEASE {
+        return Err(invalid());
+    }
+    let m: Release = serde_json::from_slice(bytes).map_err(|_| invalid())?;
+    if m.application_version != VERSION
+        || m.protocol_version.is_empty()
+        || m.protocol_version.len() > 40
+        || m.manifest_hash.is_empty()
+        || m.manifest_hash.len() > 80
+        || m.tool_surface_version == 0
+        || m.tool_count == 0
+        || m.schema_version == 0
+        || !m
+            .protocol_version
+            .bytes()
+            .chain(m.manifest_hash.bytes())
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return Err(invalid());
+    }
+    Ok(format!(
+        "{}:{}:{}:{}:{}",
+        m.protocol_version, m.tool_surface_version, m.tool_count, m.manifest_hash, m.schema_version
+    ))
+}
+
+#[cfg(windows)]
+fn installed_manifest() -> io::Result<Vec<u8>> {
+    let exe = std::env::current_exe()?;
+    let root = super::build_status::resources_root(&exe).ok_or_else(invalid)?;
+    let _package = super::pin_profile(exe.parent().ok_or_else(invalid)?)?;
+    read_bytes(&root.join("release-manifest.json"))?.ok_or_else(invalid)
+}
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
@@ -83,11 +133,13 @@ fn prior(value: Value) -> Value {
     Value::Object(fields)
 }
 
-fn handle(profile: &Path, bytes: &[u8]) -> io::Result<Value> {
+fn dispatch(profile: &Path, bytes: &[u8], manifest: &[u8]) -> io::Result<Value> {
     if bytes.len() > MAX_INPUT {
         return Err(invalid());
     }
     let request: Request = serde_json::from_slice(bytes).map_err(|_| invalid())?;
+    // Establish package identity before reading, restoring or replacing state.
+    let key = revision(manifest)?;
     #[cfg(windows)]
     let _held = super::pin_profile(profile)?;
     let path = profile.join("desktop-lifecycle.json");
@@ -95,7 +147,12 @@ fn handle(profile: &Path, bytes: &[u8]) -> io::Result<Value> {
     let current = read_bytes(&path)?;
     match request {
         Request::Save { state } => {
-            if !state.valid() {
+            if !state.valid()
+                || state.version != VERSION
+                || state.connector_revision != key
+                || (!state.pending_connector_refresh_revision.is_empty()
+                    && state.pending_connector_refresh_revision != key)
+            {
                 return Err(invalid());
             }
             if let Some(previous) = current {
@@ -105,25 +162,26 @@ fn handle(profile: &Path, bytes: &[u8]) -> io::Result<Value> {
             Ok(json!({"saved":true}))
         }
         Request::Read {} => {
-            let empty = || json!({"state":{}});
+            let receipt =
+                |state: Value| json!({"state":state,"version":VERSION,"connectorRevision":key});
             let Some(current) = current else {
-                return Ok(empty());
+                return Ok(receipt(json!({})));
             };
             if let Ok(value) = serde_json::from_slice(&current) {
-                return Ok(json!({"state":prior(value)}));
+                return Ok(receipt(prior(value)));
             }
             let Some(saved) = read_bytes(&backup)? else {
-                return Ok(empty());
+                return Ok(receipt(json!({})));
             };
             let Ok(value) = serde_json::from_slice(&saved) else {
-                return Ok(empty());
+                return Ok(receipt(json!({})));
             };
             if let Ok(state) = serde_json::from_slice::<State>(&saved) {
                 publish(&path, &state, || {})?;
             } else {
                 publish(&path, &value, || {})?;
             }
-            Ok(json!({"state":prior(value)}))
+            Ok(receipt(prior(value)))
         }
     }
 }
@@ -136,7 +194,7 @@ pub(crate) fn serve() -> io::Result<()> {
         .lock()
         .take(MAX_INPUT as u64 + 1)
         .read_to_end(&mut input)?;
-    let result = handle(&std::env::current_dir()?, &input)?;
+    let result = dispatch(&std::env::current_dir()?, &input, &installed_manifest()?)?;
     serde_json::to_writer(io::stdout().lock(), &result)?;
     Ok(())
 }
@@ -147,9 +205,44 @@ mod tests {
     use std::fs;
     const READ: &[u8] = br#"{"op":"read"}"#;
 
+    fn handle(profile: &Path, bytes: &[u8]) -> io::Result<Value> {
+        dispatch(profile, bytes, RELEASE)
+    }
+
+    #[test]
+    fn revision_uses_only_the_matching_release() {
+        let manifest: Value = serde_json::from_slice(RELEASE).unwrap();
+        let actual = revision(RELEASE).unwrap();
+        assert_eq!(
+            actual,
+            format!(
+                "{}:{}:{}:{}:{}",
+                manifest["protocolVersion"].as_str().unwrap(),
+                manifest["toolSurfaceVersion"],
+                manifest["toolCount"],
+                manifest["manifestHash"].as_str().unwrap(),
+                manifest["schemaVersion"]
+            )
+        );
+        assert!(revision(b"").is_err());
+        for (name, wrong) in [
+            ("applicationVersion", json!("0.0.1")),
+            ("protocolVersion", json!("old")),
+            ("toolSurfaceVersion", json!(0)),
+            ("toolCount", json!(0)),
+            ("manifestHash", json!("other")),
+            ("schemaVersion", json!(0)),
+        ] {
+            let mut changed = manifest.clone();
+            changed[name] = wrong;
+            assert!(revision(&serde_json::to_vec(&changed).unwrap()).is_err());
+        }
+    }
+
     fn request() -> Value {
+        let key = revision(RELEASE).unwrap();
         json!({"op":"save","state":{
-            "version":"1.3.0","connectorRevision":"r2","pendingConnectorRefreshRevision":"r2",
+            "version":VERSION,"connectorRevision":key,"pendingConnectorRefreshRevision":key,
             "running":true,"launchId":"00000000-0000-4000-8000-000000000001","launchCount":2,
             "launchedAt":"2026-11-29T00:00:00.000Z","lastCleanExitAt":"",
             "keepAwake":false,"keepRunningOnClose":true,"pulseEnabled":true,"themePreference":"system",
@@ -165,12 +258,18 @@ mod tests {
         let backup = path.join("desktop-lifecycle.json.bak");
         let prior = br#"{"version":"1.1.0","keepAwake":true,"extra":"not returned"}"#;
         fs::write(&backup, prior).unwrap();
-        assert_eq!(handle(path, READ).unwrap(), json!({"state":{}}));
-        assert!(!file.exists());
-        fs::write(&file, b"{").unwrap();
+        let key = revision(RELEASE).unwrap();
         assert_eq!(
             handle(path, READ).unwrap(),
-            json!({"state":{"version":"1.1.0","keepAwake":true}})
+            json!({"state":{},"version":VERSION,"connectorRevision":key})
+        );
+        assert!(!file.exists());
+        fs::write(&file, b"{").unwrap();
+        assert!(dispatch(path, READ, b"{}").is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"{");
+        assert_eq!(
+            handle(path, READ).unwrap(),
+            json!({"state":{"version":"1.1.0","keepAwake":true},"version":VERSION,"connectorRevision":key})
         );
         assert_eq!(fs::read(&backup).unwrap(), prior);
         let legacy = fs::read(&file).unwrap();
@@ -192,7 +291,7 @@ mod tests {
         let restored = &handle(path, READ).unwrap()["state"];
         assert_eq!(restored["running"], false);
         assert_eq!(restored["launchCount"], 2);
-        assert_eq!(restored["pendingConnectorRefreshRevision"], "r2");
+        assert_eq!(restored["pendingConnectorRefreshRevision"], key);
         assert!(restored.get("launchId").is_none());
         assert_eq!(fs::read_dir(path).unwrap().count(), 2);
     }
@@ -213,6 +312,9 @@ mod tests {
             ("launchCount", json!(-1)),
             ("launchId", json!("")),
             ("connectorRevision", json!("x".repeat(241))),
+            ("version", json!("other")),
+            ("connectorRevision", json!("old")),
+            ("pendingConnectorRefreshRevision", json!("other")),
         ] {
             let mut save = request();
             save["state"][name] = bad;

@@ -46,7 +46,7 @@ fn status(bytes: &[u8]) -> Option<Value> {
     }))
 }
 
-fn resources_root(exe: &Path) -> Option<&Path> {
+pub(super) fn resources_root(exe: &Path) -> Option<&Path> {
     if !exe.is_absolute()
         || !exe.ends_with("resources/bin/relai-native/desktop-backend/relai-mcp.exe")
     {

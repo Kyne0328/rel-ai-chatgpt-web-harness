@@ -20,6 +20,9 @@ async function case_desktop_lifecycle_unit() {
     const { createDesktopLifecycleManager, detectStartupSupport } = __m4;
   
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-lifecycle-'));
+  const manifest = JSON.parse(fs.readFileSync(new URL('../release-manifest.json', import.meta.url), 'utf8'));
+  const revision = [manifest.protocolVersion, manifest.toolSurfaceVersion, manifest.toolCount,
+    manifest.manifestHash, manifest.schemaVersion].join(':');
   let loginEnabled = false;
   let loginSettings = null;
   let loginReadSettings = null;
@@ -27,7 +30,7 @@ async function case_desktop_lifecycle_unit() {
   const logs = [];
   const app = {
     isPackaged: true,
-    getVersion: () => '0.21.0',
+    getVersion: () => manifest.applicationVersion,
     getPath: () => stateDir,
     getLoginItemSettings: settings => {
       loginReadSettings = settings ? { ...settings, args: [...(settings.args || [])] } : settings;
@@ -44,12 +47,12 @@ async function case_desktop_lifecycle_unit() {
   assert.match(detectStartupSupport({ app: { ...app, isPackaged: false }, platform: 'win32', env: {} }).reason, /installed Windows app/);
   assert.match(detectStartupSupport({ app, platform: 'win32', env: { PORTABLE_EXECUTABLE_DIR: 'C:\\RelAI' } }).reason, /Portable builds/);
   
-  const first = createDesktopLifecycleManager({ app, platform: 'win32', env: {}, now, connectorRevision: 'surface-a', onLog: (message, options) => logs.push({ message, options }) });
+  const first = createDesktopLifecycleManager({ app, platform: 'win32', env: {}, now, onLog: (message, options) => logs.push({ message, options }) });
   const firstStatus = await first.start();
   assert.equal(firstStatus.firstLaunch, true);
   assert.equal(firstStatus.updated, false);
   assert.equal(firstStatus.connectorRefreshRequired, false);
-  assert.equal(firstStatus.connectorRevision, 'surface-a');
+  assert.equal(firstStatus.connectorRevision, revision);
   assert.equal(firstStatus.recoveredAfterUncleanShutdown, false);
   assert.equal(firstStatus.launchCount, 1);
   assert.equal(firstStatus.launchAtLogin.supported, true);
@@ -79,7 +82,7 @@ async function case_desktop_lifecycle_unit() {
         if (readback === 'unavailable') throw new Error('fixture registry unavailable');
         return { openAtLogin: readback === 'unchanged' };
       }
-    }, platform: 'win32', env: {}, connectorRevision: 'surface-a' });
+    }, platform: 'win32', env: {} });
     const ignored = registrar.setLaunchAtLogin(false);
     assert.equal(ignored.ok, false, 'a still-enabled registration must block callers such as logout-and-clear');
     assert.equal(ignored.status.launchAtLogin.enabled, true);
@@ -123,7 +126,7 @@ async function case_desktop_lifecycle_unit() {
   assert.equal(JSON.parse(fs.readFileSync(path.join(stateDir, 'desktop-lifecycle.json'), 'utf8')).running, false);
 
   
-  const second = createDesktopLifecycleManager({ app, platform: 'win32', env: {}, now, connectorRevision: 'surface-a', onLog: (message, options) => logs.push({ message, options }) });
+  const second = createDesktopLifecycleManager({ app, platform: 'win32', env: {}, now, onLog: (message, options) => logs.push({ message, options }) });
   const secondStatus = await second.start();
   assert.equal(secondStatus.firstLaunch, false);
   assert.equal(secondStatus.updated, false);
@@ -144,7 +147,7 @@ async function case_desktop_lifecycle_unit() {
   const preDurableState = JSON.parse(fs.readFileSync(statePath, 'utf8'));
   delete preDurableState.pendingConnectorRefreshRevision;
   fs.writeFileSync(statePath, `${JSON.stringify(preDurableState, null, 2)}\n`);
-  const migrated = createDesktopLifecycleManager({ app, platform: 'win32', env: {}, now, connectorRevision: 'surface-a', onLog: (message, options) => logs.push({ message, options }) });
+  const migrated = createDesktopLifecycleManager({ app, platform: 'win32', env: {}, now, onLog: (message, options) => logs.push({ message, options }) });
   assert.equal((await migrated.start()).connectorRefreshRequired, true, 'existing lifecycle state from before durable refresh tracking must recover a potentially missed notice');
   assert.equal((await migrated.acknowledgeConnectorRefresh()).ok, true);
   await migrated.markCleanShutdown();
@@ -152,7 +155,7 @@ async function case_desktop_lifecycle_unit() {
   const previousState = JSON.parse(fs.readFileSync(statePath, 'utf8'));
   const { connectorRevision: _legacyConnectorRevision, ...legacyState } = previousState;
   fs.writeFileSync(statePath, `${JSON.stringify({ ...legacyState, version: '0.20.7', running: true }, null, 2)}\n`);
-  const updated = createDesktopLifecycleManager({ app, platform: 'win32', env: {}, now, connectorRevision: 'surface-b', onLog: (message, options) => logs.push({ message, options }) });
+  const updated = createDesktopLifecycleManager({ app, platform: 'win32', env: {}, now, onLog: (message, options) => logs.push({ message, options }) });
   const updatedStatus = await updated.start();
   assert.equal(updatedStatus.updated, true);
   assert.equal(updatedStatus.previousVersion, '0.20.7');
@@ -160,16 +163,23 @@ async function case_desktop_lifecycle_unit() {
   assert.equal(updatedStatus.recoveredAfterUncleanShutdown, false, 'a version-changing updater restart must not be reported as an unexpected crash');
   await updated.markCleanShutdown();
   
-  const changedSurface = createDesktopLifecycleManager({ app, platform: 'win32', env: {}, now, connectorRevision: 'surface-c', onLog: (message, options) => logs.push({ message, options }) });
+  // Keep the current binary and manifest paired; only simulate a previous
+  // installation's persisted revision, not an injected present-day identity.
+  const seedPriorSurface = () => {
+    const prior = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+    fs.writeFileSync(statePath, JSON.stringify({ ...prior, connectorRevision:'prior', pendingConnectorRefreshRevision:'' }));
+  };
+  seedPriorSurface();
+  const changedSurface = createDesktopLifecycleManager({ app, platform: 'win32', env: {}, now, onLog: (message, options) => logs.push({ message, options }) });
   const changedSurfaceStatus = await changedSurface.start();
   assert.equal(changedSurfaceStatus.updated, false);
   assert.equal(changedSurfaceStatus.connectorRefreshRequired, true, 'a changed connector revision must request refresh even without an app-version change');
-  assert.equal(changedSurfaceStatus.pendingConnectorRefreshRevision, 'surface-c');
+  assert.equal(changedSurfaceStatus.pendingConnectorRefreshRevision, revision);
   await changedSurface.markCleanShutdown();
   
   const interruptedState = JSON.parse(fs.readFileSync(statePath, 'utf8'));
   fs.writeFileSync(statePath, `${JSON.stringify({ ...interruptedState, running: true }, null, 2)}\n`);
-  const recovered = createDesktopLifecycleManager({ app, platform: 'win32', env: {}, now, connectorRevision: 'surface-c', onLog: (message, options) => logs.push({ message, options }) });
+  const recovered = createDesktopLifecycleManager({ app, platform: 'win32', env: {}, now, onLog: (message, options) => logs.push({ message, options }) });
   assert.equal((await recovered.start()).recoveredAfterUncleanShutdown, true);
   assert.equal(recovered.getStatus().connectorRefreshRequired, true, 'an unacknowledged connector refresh must survive a restart');
   assert.equal((await recovered.acknowledgeConnectorRefresh()).ok, true);
@@ -177,22 +187,23 @@ async function case_desktop_lifecycle_unit() {
   assert.ok(logs.some(entry => entry.options.code === 'unclean_shutdown_detected'));
   await recovered.markCleanShutdown();
   
-  const acknowledgedRestart = createDesktopLifecycleManager({ app, platform: 'win32', env: {}, now, connectorRevision: 'surface-c', onLog: (message, options) => logs.push({ message, options }) });
+  const acknowledgedRestart = createDesktopLifecycleManager({ app, platform: 'win32', env: {}, now, onLog: (message, options) => logs.push({ message, options }) });
   assert.equal((await acknowledgedRestart.start()).connectorRefreshRequired, false, 'an acknowledged connector revision must stay cleared on the next launch');
   await acknowledgedRestart.markCleanShutdown();
   
-  const background = createDesktopLifecycleManager({ app, platform: 'win32', env: {}, argv: ['RelAI.exe', '--background'], now, connectorRevision: 'surface-d' });
+  seedPriorSurface();
+  const background = createDesktopLifecycleManager({ app, platform: 'win32', env: {}, argv: ['RelAI.exe', '--background'], now });
   const backgroundStatus = await background.start();
   assert.equal(backgroundStatus.openedAtLogin, true);
   assert.equal(backgroundStatus.connectorRefreshRequired, true, 'a connector change detected during a background launch must remain pending');
   await background.markCleanShutdown();
   
-  const afterBackground = createDesktopLifecycleManager({ app, platform: 'win32', env: {}, now, connectorRevision: 'surface-d' });
+  const afterBackground = createDesktopLifecycleManager({ app, platform: 'win32', env: {}, now });
   assert.equal((await afterBackground.start()).connectorRefreshRequired, true, 'background startup must not consume the connector refresh notice');
   assert.equal((await afterBackground.acknowledgeConnectorRefresh()).ok, true);
   await afterBackground.markCleanShutdown();
   
-  const portable = createDesktopLifecycleManager({ app, platform: 'win32', env: { PORTABLE_EXECUTABLE_FILE: 'RelAI.exe' }, now, connectorRevision: 'surface-b' });
+  const portable = createDesktopLifecycleManager({ app, platform: 'win32', env: { PORTABLE_EXECUTABLE_FILE: 'RelAI.exe' }, now });
   assert.equal((await portable.start()).launchAtLogin.supported, false);
   assert.equal(portable.setLaunchAtLogin(true).errorCode, 'startup_setting_not_supported');
   
@@ -246,14 +257,24 @@ async function case_desktop_lifecycle_unit() {
 // backend. The fixture still supplies only temporary profiles and fake OS APIs.
 {
   const previous = Object.getOwnPropertyDescriptor(process, 'resourcesPath');
+  let cleanup;
   try {
     if (process.platform === 'win32') {
       const { default:assert } = await import('node:assert/strict');
       const { default:fs } = await import('node:fs');
       const { default:path } = await import('node:path');
       assert.equal(process.versions.electron, undefined);
-      const resources = fs.realpathSync(path.join(import.meta.dirname, '..'));
-      assert.ok(fs.lstatSync(path.join(resources, 'bin/relai-native/desktop-backend/relai-mcp.exe')).isFile());
+      const { default:os } = await import('node:os');
+      const source = fs.realpathSync(path.join(import.meta.dirname, '..'));
+      const exe = 'bin/relai-native/desktop-backend/relai-mcp.exe';
+      assert.ok(fs.lstatSync(path.join(source, exe)).isFile());
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-lifecycle-release-'));
+      cleanup = () => fs.rmSync(dir, { recursive:true, force:true });
+      const resources = path.join(dir, 'resources');
+      fs.mkdirSync(path.dirname(path.join(resources, exe)), { recursive:true });
+      for (const name of [exe, 'release-manifest.json']) {
+        fs.copyFileSync(path.join(source, name), path.join(resources, name));
+      }
       Object.defineProperty(process, 'resourcesPath', { value:resources, configurable:true });
     }
     await case_desktop_lifecycle_unit();
@@ -261,6 +282,7 @@ async function case_desktop_lifecycle_unit() {
     if (process.platform === 'win32') {
       if (previous) Object.defineProperty(process, 'resourcesPath', previous);
       else delete process.resourcesPath;
+      cleanup?.();
     }
   }
 }

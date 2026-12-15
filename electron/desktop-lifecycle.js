@@ -30,13 +30,16 @@ async function windowsLifecycleState(profile, state) {
     child.stdin.on('error', () => { failed = true; });
     child.stdin.end(input);
   });
-  if (!receipt || Object.keys(receipt).length !== 1) throw unavailable();
+  if (!receipt || Object.keys(receipt).length !== (saving ? 1 : 3)) throw unavailable();
   if (saving) {
     if (receipt.saved !== true) throw unavailable();
     return;
   }
   if (!receipt.state || typeof receipt.state !== 'object' || Array.isArray(receipt.state)) throw unavailable();
-  return receipt.state;
+  if (typeof receipt.version !== 'string' || !receipt.version
+    || typeof receipt.connectorRevision !== 'string' || !receipt.connectorRevision
+    || cleanText(receipt.connectorRevision, 240) !== receipt.connectorRevision) throw unavailable();
+  return receipt;
 }
 
 function createDesktopLifecycleManager(options = {}) {
@@ -51,7 +54,7 @@ function createDesktopLifecycleManager(options = {}) {
     readStateFile,
     writeStateFile,
     errorCodes = {},
-    connectorRevision = readConnectorRevision(app)
+    connectorRevision
   } = options;
   if (!app || typeof app.getVersion !== 'function') throw new TypeError('Electron app is required.');
   const windows = process.platform === 'win32' && app.isPackaged === true;
@@ -61,7 +64,10 @@ function createDesktopLifecycleManager(options = {}) {
   const statePath = windows ? null : path.join(safeUserDataPath(app), 'desktop-lifecycle.json');
   const loginItemIdentity = { path: execPath, args: ['--background'] };
   const startupSupport = detectStartupSupport({ app, platform, env });
-  const currentConnectorRevision = cleanText(connectorRevision, 240);
+  // Packaged Windows gets its revision on the same native lifecycle read.
+  // Never substitute a source manifest, injected key or an empty revision.
+  let currentConnectorRevision = windows ? ''
+    : cleanText(connectorRevision === undefined ? readConnectorRevision(app) : connectorRevision, 240);
   const codes = {
     unsupported: errorCodes.STARTUP_SETTING_NOT_SUPPORTED || 'startup_setting_not_supported',
     failed: errorCodes.STARTUP_SETTING_FAILED || 'startup_setting_failed',
@@ -282,7 +288,10 @@ function createDesktopLifecycleManager(options = {}) {
       return read(statePath, { backup: true, fallback: {} });
     }
     try {
-      return await windowsLifecycleState(profile);
+      const receipt = await windowsLifecycleState(profile);
+      if (receipt.version !== cleanVersion(app.getVersion())) throw new Error('Desktop release identity mismatch.');
+      currentConnectorRevision = receipt.connectorRevision;
+      return receipt.state;
     } catch {
       const message = 'Desktop launch recovery state could not be read.';
       onLog(message, { source:'desktop-lifecycle', level:'warning', code:codes.state });
