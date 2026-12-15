@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -32,15 +33,38 @@ assert.ok(getOperationDefinitions().every(item => !item.name.startsWith('relai_'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-hard-cutover-'));
-const configPath = path.join(temp, 'config.json');
-fs.writeFileSync(configPath, JSON.stringify({
-  version: 2,
-  stateDir: path.join(temp, 'state'),
-  workspaces: { repo: { path: root } }
-}, null, 2));
-
-const client = startMcpClient({ root, configPath, timeoutMs: 15_000 });
+let client;
 try {
+  // Use the real server from this checkout, but don't spend the check's
+  // operation deadline fingerprinting the checkout and its build outputs.
+  const workspace = path.join(temp, 'repo');
+  const home = path.join(temp, 'home');
+  const gitConfig = path.join(home, 'gitconfig');
+  fs.mkdirSync(workspace, { mode: 0o700 });
+  fs.mkdirSync(home, { mode: 0o700 });
+  fs.writeFileSync(gitConfig, '', { flag: 'wx', mode: 0o600 });
+  const env = {
+    ...Object.fromEntries(Object.keys(process.env).filter(key => /^GIT_/i.test(key)).map(key => [key, undefined])),
+    HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: home,
+    GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: gitConfig, GIT_ALLOW_PROTOCOL: '', GIT_TERMINAL_PROMPT: '0'
+  };
+  const git = (...args) => execFileSync('git', args, {
+    cwd: workspace, stdio: 'pipe', timeout: 5_000,
+    env: { ...process.env, ...env, GIT_AUTHOR_DATE: '2000-01-01T00:00:00Z', GIT_COMMITTER_DATE: '2000-01-01T00:00:00Z' }
+  });
+  git('init', '--quiet', '--initial-branch=main', '--template=');
+  fs.writeFileSync(path.join(workspace, 'fixture.txt'), 'Hard-cutover Git fixture.\n', { flag: 'wx', mode: 0o600 });
+  git('add', '--', 'fixture.txt');
+  git('-c', 'user.name=RelAI Test', '-c', 'user.email=relai@example.invalid',
+    'commit', '--quiet', '--no-gpg-sign', '-m', 'Seed hard-cutover fixture');
+
+  const configPath = path.join(temp, 'config.json');
+  fs.writeFileSync(configPath, JSON.stringify({
+    version: 2,
+    stateDir: path.join(temp, 'state'),
+    workspaces: { repo: { path: workspace } }
+  }, null, 2), { mode: 0o600 });
+  client = startMcpClient({ root, configPath, env, timeoutMs: 15_000 });
   client.initialize(1);
   const discovery = await client.waitFor(1);
   assert.ok(discovery.result?.supportedVersions?.includes(MCP_VERSION));
@@ -115,6 +139,6 @@ try {
 
   console.log('Hard cutover exposes only the current canonical public tool surface and canonical internal operation IDs.');
 } finally {
-  await client.close();
+  await client?.close();
   fs.rmSync(temp, { recursive: true, force: true });
 }
