@@ -2477,6 +2477,9 @@ class DebReadDispatch(unittest.TestCase):
             550: "viewport", 558: "viewport", 559: "viewport",
         }
         self.assertEqual(SMOKE["UI_PROOF_HTTP_PROBES"], probes)
+        self.assertEqual((SMOKE["CLOSE_TIMEOUT_S"], SMOKE["DRAIN_TIMEOUT_S"]), (15, 8))
+        self.assertIn("wait_owned_desktop(process, timeout=115)",
+                      inspect.getsource(SMOKE["supervise_owned_desktop"]))
         source = inspect.getsource(SMOKE["prove_selected_deb_ui_stop"])
         self.assertEqual(source.count("ui_proof=True"), len(probes))
         raw = TimeoutError("untrusted output; never report")
@@ -2497,7 +2500,7 @@ class DebReadDispatch(unittest.TestCase):
                     self.assertEqual(str(captured.exception), f"Installed UI fixture #{probe} timed out (phase={phase}).")
                     self.assertTrue(captured.exception.__suppress_context__)
                     factory.assert_called_once_with(SMOKE["LOOPBACK"], SMOKE["SERVICE_PORT"],
-                                                    timeout=10 if probe == 521 else 5)
+                                                    timeout=25 if probe == 521 else 5)
                     self.assertEqual(observe.call_count, 1 if probe == 521 else 0)
                     stream.close.assert_called_once_with()
         start = {"jsonrpc": "2.0", "id": 521, "method": "tools/call", "params": {
@@ -2510,7 +2513,7 @@ class DebReadDispatch(unittest.TestCase):
             self.assertEqual(request("POST", "/mcp", token="synthetic-secret", payload=start, ui_proof=True,
                                      ui_start_timeout=observe), (200, b'{"ok":true}'))
             observe.assert_not_called()
-            factory.assert_called_once_with(SMOKE["LOOPBACK"], SMOKE["SERVICE_PORT"], timeout=10)
+            factory.assert_called_once_with(SMOKE["LOOPBACK"], SMOKE["SERVICE_PORT"], timeout=25)
             stream.request.assert_called_once()
             self.assertEqual(json.loads(stream.request.call_args.kwargs["body"]), start)
             self.assertEqual(stream.request.call_args.kwargs["headers"]["Authorization"], "Bearer synthetic-secret")

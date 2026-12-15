@@ -1152,9 +1152,10 @@ def local_service_request(method, route, *, token=None, payload=None, ui_proof=F
             headers["MCP-Name"] = payload["params"][field]
         content = json.dumps(payload).encode()
     ui_probe = ui_proof_http_probe(method, route, payload, ui_proof)
-    # Only the disposable cold-start request gets one navigation-default
-    # interval. This does not cover all of Playwright's launch allowance.
-    connection = HTTPConnection(LOOPBACK, SERVICE_PORT, timeout=10 if ui_probe == 521 else 5)
+    # Cold #521 alone gets a fixture socket budget: the installed stdio
+    # 40s no-reply allowance less the existing 15s desktop close reserve.
+    # This is not the Playwright deadline or the npm HTTP client policy.
+    connection = HTTPConnection(LOOPBACK, SERVICE_PORT, timeout=25 if ui_probe == 521 else 5)
     phase = "send-request"
     try:
         connection.request(method, route, body=content, headers=headers)
