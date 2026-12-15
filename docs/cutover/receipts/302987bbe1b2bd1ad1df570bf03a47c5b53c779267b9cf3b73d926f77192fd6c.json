@@ -1,0 +1,55 @@
+{
+  "binding": "relai_changes:tidy_plan",
+  "candidateCommit": "007ef7ac074cf0987caf4db62bb01eff907873b6",
+  "canonicalClosureSha256": "9e5b42e68dc30ff6f5e3fc7f091fa2a89166d72ae7920c11a72959b16e421ed9",
+  "evidenceVersion": 1,
+  "explicitEmptyProbe": 160,
+  "gate": "installed-deb-production-changes-tidy-plan",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "d5d6ee88b18b0c9e538ff34687f7a327d4978877ce37235e2869aca4513c0247",
+  "implicitOwnedProbe": 161,
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49471537983/job/152292862359",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      160,
+      161
+    ],
+    "upgrade": [
+      160,
+      161
+    ]
+  },
+  "linkedVerificationSha256": "6778c6baab3af535fc4e8518da0a9c9e835d65c9ec098e3f80d5fe5946983b5b",
+  "linuxServiceSha256": "78c5529b9e0a2515fbef09101ebe71ebc8ea57974fa0cf4232d4a6161318cdd6",
+  "passed": true,
+  "preservedSharedOwner": "The host retains the Work queue, Edit writer and journal writer. Rust selects eligible files and publishes the private plan with a journal acknowledgement. Tidy Run requires its own authorized Write turn.",
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "32f826402802d30971c99f4e1f5fbb0ea2e73915abcfdb932ee74c6418e2f837",
+    "routedBinding": "relai_changes:tidy_plan",
+    "serviceSha256": "78c5529b9e0a2515fbef09101ebe71ebc8ea57974fa0cf4232d4a6161318cdd6",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "replacedWithImportFreeTripwires": [
+    "src/bridge/legacyTidyPlan.js"
+  ],
+  "resourceRoot": "/usr/libexec/rel-ai-mcp-launcher/resources",
+  "role": "Linux x64 rel-ai-mcp-launcher DEB, normal --release recipe; authenticated app-owned streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "implicitTidyPlan": 169,
+    "unchangedShelfAndJournal": true,
+    "workBefore": 17,
+    "workUnchanged": 140
+  },
+  "selectedOwnerDeclaration": "src/mcp/installedReplayOwnership.js",
+  "setupEditProbe": 162,
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "ttlSeconds": 900,
+  "unauthenticatedDenied": 168
+}

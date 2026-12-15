@@ -8,29 +8,29 @@ only to the last fully verified candidate and binary pinned in
 
 | Stage | Requirement | Exactly at stage | Confirmed at this stage or above |
 | --- | --- | ---: | ---: |
-| 0 | Unimplemented, verified explicitly | 0 | 47 |
-| 1 | Rust implementation exists | 0 | 47 |
-| 2 | Production route uses Rust | 47 | 47 |
+| 0 | Unimplemented, verified explicitly | 0 | 49 |
+| 1 | Rust implementation exists | 0 | 49 |
+| 2 | Production route uses Rust | 49 | 49 |
 | 3 | Positive production-shaped smoke passes | 0 | 0 |
 | 4 | Differential parity passes | 0 | 0 |
 | 5 | Production-certified | 0 | 0 |
 
-**54 bindings are unverified**, not confirmed absent. The bounded ledger
-has 47 current Rust witnesses, 1 prior-only row and 53 not established.
-The [previous 45-binding index](receipts/970dc44a3c1cc05325c2a4803f840e4aa5237f92d414f1c4663379e212bc61df.json)
+**52 bindings are unverified**, not confirmed absent. The bounded ledger
+has 49 current Rust witnesses, 1 prior-only row and 51 not established.
+The [previous 47-binding index](receipts/7f04c4c5291134653a00bd23ecbd8091624fb5d9de059a2debfc8c52b1224e62.json)
 and earlier receipts remain intact. No earlier positive was carried over without
 a dispatch from the new executable.
 
 ## Hard-cutover scoreboard
 
-**Stage 2: 47 / 101.** On the normal Linux x64 Debian release role, commit
-`4d35d0a17db64b5a1a4722c92a8a130852b72f13` verified these bindings:
+**Stage 2: 49 / 101.** On the normal Linux x64 Debian release role, commit
+`007ef7ac074cf0987caf4db62bb01eff907873b6` verified these bindings:
 
 | Public tool | Verified action |
 | --- | --- |
-| `relai_read`, `relai_snapshot`, `relai_exec` | `default` for each |
+| `relai_read`, `relai_snapshot`, `relai_exec`, `relai_compose` | `default` for each |
 | `relai_search` | `text`, `semantic` |
-| `relai_process` | `list`, `read`, `write`, `stop` |
+| `relai_process` | `list`, `start`, `read`, `write`, `stop` |
 | `relai_changes` | `replay`, `checkpoint`, `diff`, `tidy_plan`, `tidy_run`, `restore` |
 | `relai_work` | `begin`, `finish`, `complete`, `history`, `result`, `status`, `plan`, `context`, `stop`, `cancel`, `goal_status`, `goal_pause`, `goal_stop`, `goal_resume`, `goal_update` |
 | `relai_inspect` | `diagnostics`, `symbol`, `hover`, `references`, `definition`, `implementation`, `impact`, `related`, `trace`, `audit`, `architecture` |
@@ -38,7 +38,7 @@ a dispatch from the new executable.
 | `relai_browser`, `relai_computer` | `status` for each |
 | `relai_publish` | `draft_pr` (local draft only) |
 
-The [hosted build, upgrade and fresh install](https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49468412898/job/152282429798)
+The [hosted build, upgrade and fresh install](https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49471537983/job/152292862359)
 used the release workflow's `--release` and `--inspect --sbom-out` paths.
 The same package passed both installations. No package was published.
 The score does not certify another OS, package, entrypoint or later commit.
@@ -58,6 +58,13 @@ The score does not certify another OS, package, entrypoint or later commit.
   Work IDs exactly once. Probe 82 returned only the requested Work's
   activity, including its successful start, without private fields.
   Probes 63 and 88 rejected unauthenticated Replay and History calls.
+* Process Start (73) launched an interactive `/usr/bin/cat` under Work.
+  Neither the unauthenticated request (498) nor the request without the
+  Rust owner (499) created another guest.
+* Compose ran a nested Read (14) and a nested text Search (52). Each
+  request required two independently pinned children and dispatches:
+  one for Compose and one for the selected action. With the owner
+  unavailable (19), the response had no calls or outputs.
 * Process Read returned the first 1,000 bytes from a running process
   (74), the remaining output under Work scope after the process stopped
   (75), and an empty window at the end without repeating metadata (78).
@@ -168,7 +175,7 @@ The score does not certify another OS, package, entrypoint or later commit.
   Neither test operated a device or started a browser. Publish Draft PR
   built two local drafts (330, 331) without changing the repository.
 * The complete installed proof joined the independently measured ELF and
-  archive to 143 distinct Rust dispatches per installation. Process Start
+  archive to 146 Rust dispatches across 144 request IDs per install. Start
   returned inline in both cases, so neither needed Result probe 104.
   The proof covers direct, retained and nested Compose Read, artifact
   issue and `resources/read`,
@@ -176,7 +183,7 @@ The score does not certify another OS, package, entrypoint or later commit.
   Snapshot ran both independently and with a workspace inferred from Work.
   Text Search also handled Work-scoped regex context with a file digest,
   nested Compose and batched queries. The same app refused each
-  of the 47 actions when its canonical executable was withheld. No legacy
+  of the 49 actions when its canonical executable was withheld. No legacy
   fallback ran. Work scope and plan were checked on both sides of the denial.
 * Under the shipped service's `resources/`, the archive omits
   `src/bridge/readCursor.js`, `src/bridge/readSelection.js` and
@@ -244,6 +251,10 @@ The score does not certify another OS, package, entrypoint or later commit.
   selects `src/mcp/installedWorkStatusOwnership.js`. The host retains the
   authorized observation and producer state. Rust selects the operation,
   page, result detail, cursor and allowed workspace information.
+* The installed `src/tools/composition.js` only re-exports the adapter
+  from `src/mcp/installedCompose.js`. Rust owns the run and nested-call
+  decisions. The host retains QuickJS, the authenticated dispatcher and
+  opaque argument and result slots.
 * For Changes Diff, the package replaces `src/bridge/legacyPublicDiff.js`
   with an import-free refusal stub. The host provides scoped Git observations
   and bounded file prefixes. Rust plans the Diff, enforces review scope,
@@ -255,7 +266,8 @@ The score does not certify another OS, package, entrypoint or later commit.
 * The release package also omits `legacyGoalPause.js`, `legacyGoalStop.js`,
   `legacyGoalResume.js`, `legacyGoalUpdate.js`, `legacyWorkContext.js`,
   `legacyWorkStop.js` and `legacyWorkCancel.js` from `src/tools/`, and
-  `legacyProcessWrite.js` and `legacyProcessStop.js` from `src/bridge/`.
+  `legacyProcessStart.js`, `legacyProcessWrite.js` and `legacyProcessStop.js`
+  from `src/bridge/`.
   The host still holds the Work queue, live process handles, operation
   controllers and input bytes. Rust decides which change is authorized and
   checks the acknowledgement from the existing writer.
@@ -277,8 +289,8 @@ The score does not certify another OS, package, entrypoint or later commit.
   `src/computer/`, and the draft owner in `src/repo/publicDraftPr.js`.
   The former Computer Status renderer can only refuse a call. The host still
   supplies the authenticated index, language service and session observations.
-* The [measured job lines](receipts/46ed82587287654930a504841915ac229b135c811c5cf179c4db5cc7884cde9a.json)
-  retain the emitted crate name. All 47 milestones resolve it to
+* The [measured job lines](receipts/6778c6baab3af535fc4e8518da0a9c9e835d65c9ec098e3f80d5fe5946983b5b.json)
+  retain the emitted crate name. All 49 milestones resolve it to
   `crates/relai-mcp` using the verified Cargo manifest and closure.
 
 Every promotion follows this order:
@@ -301,7 +313,7 @@ what still has to move; it is not evidence for a Stage-2 promotion.
 
 | Area | Current owner or release role | Required hard-cutover action |
 | --- | --- | --- |
-| MCP bindings | Canonical Rust owns the 47 bindings listed above in the verified Linux DEB. Node still brokers authentication, Work settlement and HTTP transport. | Verify each following whole action and remove its previous owner before recording a milestone. |
+| MCP bindings | Canonical Rust owns the 49 bindings listed above in the verified Linux DEB. Node still brokers authentication, Work settlement and HTTP transport. | Verify each following whole action and remove its previous owner before recording a milestone. |
 | Local service | `bin/rel-ai-mcp-http.js`, `scripts/stage-node-service-resources.mjs`, `scripts/verify-node-service-resources.mjs`, and `vendor/node-runtime/**` remain in native service packaging | Transfer each service responsibility to `relai-mcp`, verify the installed path, then delete the Node entrypoint, runtime resources, stager/verifier, and dependencies that no longer have a caller |
 | Windows release | Rust generates `latest.yml` for the ordinary Windows release. Electron still builds the NSIS installer, sibling block map and portable EXE and owns the installed update client. Native Windows packaging is separate. | Switch the normal release producer and updater ownership only after native installed replacement and every required public action are verified |
 | Linux release | Rust generates `latest-linux.yml` from the final AppImage. Electron still builds the AppImage and owns the installed update client. Native Debian is a separate Rust release role. | Verify the existing client can upgrade to the native AppImage and that the native client can install the next update before replacing the Electron AppImage and client. |
@@ -380,7 +392,22 @@ blocks promotion even if the crate builds or the installed call succeeds.
 
 ### Separate Linux x64 npm checks
 
-At `4d35d0a1`, [installed-default run 213](https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49468413025/job/152282430808)
+At `007ef7ac`, [installed-default run 217](https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49471537971/job/152292862767)
+verified all 49 bindings on both transports. The normal archive produced
+170 stdio and 147 authenticated HTTP `tools/call` dispatches, plus one
+`resources/read` per transport. All 319 correlations were distinct.
+Every dispatch used the canonical Rust service without legacy fallback.
+Each transport verified three Process Start decisions, including reuse,
+and a Compose coordinator alongside a nested Read. Both actions refused
+a missing owner. Across 20,424 regular files, neither legacy owner body
+was present.
+
+- GitHub artifact `16846169846`, ZIP SHA-256: `784e5ce0791262bc553501d118695bdec4a93edcaf0311ea431e8e95adcc1f4d`
+- npm tarball SHA-256: `a82864bda34a8356ea187f0aab21f1c0e92abbb00ddd82040e0c2d41f633df2b`
+- npm `relai-mcp` SHA-256: `64d30b18cf2d3791721f5824d7d82932a33698a5cb131119638c02ff5abc3858`
+- `acceptance.json` SHA-256: `dbee812ebc3cf692466757a93097413f54487fd672ed1bfd0c49f2ed17be8788`
+
+At the previous `4d35d0a1`, [installed-default run 213](https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49468413025/job/152282430808)
 verified all 47 bindings on both transports. The regular Linux x64 archive
 produced 166 stdio and 143 authenticated HTTP `tools/call` dispatches, plus
 one `resources/read` on each transport. All 311 correlations were distinct.

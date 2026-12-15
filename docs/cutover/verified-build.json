@@ -28,6 +28,10 @@
       "installed-deb-fresh-changes-tidy-run-470",
       "installed-deb-upgrade-changes-tidy-run-470"
     ],
+    "relai_compose:default": [
+      "installed-deb-fresh-compose-default-14",
+      "installed-deb-upgrade-compose-default-14"
+    ],
     "relai_computer:status": [
       "installed-deb-fresh-computer-status-200",
       "installed-deb-upgrade-computer-status-200"
@@ -87,6 +91,10 @@
     "relai_process:read": [
       "installed-deb-fresh-retained-process-read-75",
       "installed-deb-upgrade-retained-process-read-75"
+    ],
+    "relai_process:start": [
+      "installed-deb-fresh-process-start-73",
+      "installed-deb-upgrade-process-start-73"
     ],
     "relai_process:stop": [
       "installed-deb-fresh-process-stop-360",
@@ -192,13 +200,13 @@
   "boundedPriorOnlyWitnesses": [
     "relai_edit:default"
   ],
-  "candidateCommit": "4d35d0a17db64b5a1a4722c92a8a130852b72f13",
+  "candidateCommit": "007ef7ac074cf0987caf4db62bb01eff907873b6",
   "evidenceVersion": 1,
-  "linuxServiceSha256": "3f79cb9bbf772b70fd1449b6f23f3d04a3da34ad3b66d0a44eaca1bc06ea7d37",
+  "linuxServiceSha256": "78c5529b9e0a2515fbef09101ebe71ebc8ea57974fa0cf4232d4a6161318cdd6",
   "sourceArtifactsSha256": {
-    "boundedLedger": "4b4bf6d45e95170b7a7153369ffbeebb54ae7ab71e4ca5185542208338884b9e",
-    "linkedVerification": "46ed82587287654930a504841915ac229b135c811c5cf179c4db5cc7884cde9a"
+    "boundedLedger": "f7c971c922d45e46877f0ea09e3e73490286a19648f44c83e15cb1c36fe0e1b4",
+    "linkedVerification": "6778c6baab3af535fc4e8518da0a9c9e835d65c9ec098e3f80d5fe5946983b5b"
   },
   "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
-  "verifiedGateCount": 94
+  "verifiedGateCount": 98
 }
