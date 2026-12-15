@@ -1569,8 +1569,8 @@ class DebReadDispatch(unittest.TestCase):
                        {"name": "relai_inspect", "arguments": {"action": "diagnostics"}}):
             self.assertFalse(uses_unit(params), params)
 
-    def test_inspect_grace_requires_the_observed_child_and_host_fd_to_drain(self):
-        wait = SMOKE["wait_inspect_release"]
+    def test_exec_and_inspect_grace_require_the_observed_child_and_host_fd_to_drain(self):
+        wait = SMOKE["wait_action_release"]
         parent = (12, 30)
         pin = mock.Mock(st_dev=7, st_ino=42)
         for pid, owner_fd in ((101, b"/proc/37/fd/4"), (102, b"/proc/37/fd/9")):
@@ -1734,6 +1734,21 @@ class DebReadDispatch(unittest.TestCase):
                 if 74 in actions:
                     with self.assertRaises(RuntimeError):
                         verify(rows, frames, withheld=True, pending_start=not pending)
+                    # Only a running #26 moves #101 before #27. #73's
+                    # independent schedule cannot justify a different order.
+                    early = list(range(len(rows)))
+                    early.insert(numbers.index(27), early.pop(numbers.index(101)))
+                    moved, joined = [rows[i] for i in early], [frames[i] for i in early]
+                    flags = {"withheld": True, "pending_start": pending, "pending_exec": True}
+                    self.assertEqual(verify(moved, joined, **flags), [13, 27, 14, 15, 16, 23, 32])
+                    with self.assertRaises(RuntimeError):
+                        verify(moved, joined, withheld=True, pending_start=pending)
+                    for wrong, private in ((rows, frames), (moved, frames), (moved[:2] + moved[3:], joined[:2] + joined[3:]),
+                                           (moved[:3] + moved[2:], joined[:3] + joined[2:]),
+                                           (moved[:2] + [moved[3], moved[2]] + moved[4:],
+                                            joined[:2] + [joined[3], joined[2]] + joined[4:])):
+                        with self.assertRaises(RuntimeError):
+                            verify(wrong, private, **flags)
                 self.assertEqual(verify(rows, frames, withheld=True, pending_start=pending), [13, 27, 14, 15, 16, 23, 32])
                 normal = [i for i, n in enumerate(numbers) if n not in (17, 23, 140)]
                 self.assertEqual(verify([rows[i] for i in normal], [frames[i] for i in normal], withheld=False, pending_start=pending),
@@ -2353,7 +2368,7 @@ class DebReadDispatch(unittest.TestCase):
             archive.with_suffix(".deb.sha256").write_text(f"{expected}  {archive.name}\n")
             output = io.StringIO()
             with mock.patch.object(sys, "stdout", output):
-                report((self.requests, False), {"read_frames": frames}, (None, service_hash), archive, "upgrade")
+                report((self.requests, False, False), {"read_frames": frames}, (None, service_hash), archive, "upgrade")
             sanitized = output.getvalue()
             self.assertNotIn("childPid", sanitized)
             self.assertNotIn("correlation", sanitized)
@@ -2365,7 +2380,7 @@ class DebReadDispatch(unittest.TestCase):
             self.assertEqual(dispatch["routedBinding"], "relai_read:default")
             archive.write_bytes(b"changed")
             with self.assertRaises(RuntimeError):
-                report((self.requests, False), {"read_frames": frames}, (None, service_hash), archive, "upgrade")
+                report((self.requests, False, False), {"read_frames": frames}, (None, service_hash), archive, "upgrade")
 
 
 class RetainedDebRead(unittest.TestCase):
@@ -2373,7 +2388,7 @@ class RetainedDebRead(unittest.TestCase):
         alias, work, ref = SMOKE["PROJECT_ALIAS"], "fixture-work", "spill_" + "A" * 24
         fixture = bytes(range(256)) * 12
         expected = fixture[1000:2000]
-        producer = {"ok": True, "executed": True, "commandSucceeded": True, "exitCode": 0,
+        producer = {"ok": True, "workspace": alias, "executed": True, "commandSucceeded": True, "exitCode": 0,
                     "stdoutBytes": len(fixture), "stdoutTruncated": True, "stdoutOutputRef": ref}
         item = {"type": "output", "outputRef": ref, "bytes": len(fixture), "byteOffset": 1000,
                 "returnedBytes": 1000, "nextOffset": 2000, "truncated": True, "encoding": "utf8", "invalidUtf8": True,
@@ -2402,6 +2417,65 @@ class RetainedDebRead(unittest.TestCase):
                 exercise(producer, {**item, field: wrong})
         with self.assertRaises(RuntimeError):
             exercise(producer, item, workspace="another-project")
+
+
+    def test_running_exec_reuses_the_scoped_result_once_and_binds_the_cursor_to_the_sole_receipt(self):
+        alias, work, ref = SMOKE["PROJECT_ALIAS"], "fixture-work", "spill_" + "B" * 24
+        op, other = "fallback_" + str(uuid.uuid4()), "fallback_" + str(uuid.uuid4())
+        fixture = bytes(range(256)) * 12
+        body = {"ok": True, "workspace": alias, "executed": True, "commandSucceeded": True, "exitCode": 0,
+                "stdoutBytes": len(fixture), "stdoutTruncated": True, "stdoutOutputRef": ref}
+        pending = {"ok": True, "workspace": alias, "work_id": work, "status": "running", "operationId": op}
+        summary = {"workspace": alias, "work_id": work, "status": "completed", "tool": "relai_exec",
+                   "operationId": op, "resultSummary": {"stdoutOutputRef": ref}}
+        row = {**summary, "resultAvailable": True, "resultSource": "live", "resultTruncated": False, "result": body}
+        result = {"ok": True, "workspace": {"alias": alias}, "work_id": work, "operationId": op, "backgroundOperation": row}
+        cursor = {"type": "output", "outputRef": ref, "bytes": len(fixture), "byteOffset": 1000, "returnedBytes": 1000,
+                  "nextOffset": 2000, "truncated": True, "encoding": "utf8", "invalidUtf8": True,
+                  "content": fixture[1000:2000].decode("utf-8", errors="replace"),
+                  "base64": base64.b64encode(fixture[1000:2000]).decode("ascii")}
+
+        def tool(name, args):
+            return {"name": name, "arguments": {"workspace": alias, **args}}
+
+        def exercise(issued=pending, retrieved=result, items=(summary,), returned=cursor):
+            replies = {26: issued, 101: retrieved, 102: result,
+                       27: {"ok": True, "workspace": alias, "requestedCount": 1, "returnedCount": 1, "items": [returned]},
+                       100: {"ok": True, "backgroundOperations": items}, 103: {"ok": True, "backgroundOperations": [summary]}}
+            call = mock.Mock(side_effect=lambda n, *a, **kw: {"structuredContent": replies[n]})
+            try:
+                reference, handle = SMOKE["prove_retained_deb_read"](call, tool, work, fixture)
+                identity = SMOKE["deb_result_operation"](call, tool, work, reference, 100, pending_operation=handle)
+                SMOKE["prove_selected_deb_result"](call, tool, work, reference, identity, len(fixture),
+                                                   pending_exec=handle is not None)
+            finally:
+                ids = [entry.args[0] for entry in call.call_args_list]
+                self.assertEqual(ids.count(26), 1)
+                self.assertLessEqual(ids.count(101), 1)
+            self.assertEqual((reference, identity), (ref, op))
+            self.assertIn(mock.call(101, "tools/call", tool("relai_work", {
+                "action": "result", "operationId": op, "work_id": work,
+                "waitMs": 5000 if handle else 0, "maxResponseBytes": 65536}), canonical=True), call.call_args_list)
+            return ids
+
+        self.assertEqual(exercise(), [26, 101, 27, 100, 102, 103])
+        self.assertEqual(exercise(issued=body), [26, 27, 100, 101, 102, 103])
+        for bad in ({"ok": False}, {"operationId": "not-an-operation"}, {"workspace": "other"}, {"work_id": "other"},
+                    {"executed": True}, {"stdoutOutputRef": ref}, {"status": "completed"}):
+            with self.subTest(issued=bad), self.assertRaises(RuntimeError):
+                exercise(issued={**pending, **bad})
+        for bad in ({"operationId": other}, {"tool": "relai_inspect"}, {"work_id": "other"}, {"workspace": "other"},
+                    {"resultAvailable": False}, {"resultSource": "other"}, {"status": "running"}, {"resultTruncated": True},
+                    {"result": {**body, "stdoutBytes": len(fixture) - 1}}, {"result": {**body, "exitCode": False}},
+                    {"result": {**body, "stdoutOutputRef": ref + "z"}}, {"noticeScope": "private"}):
+            with self.subTest(row=bad), self.assertRaises(RuntimeError):
+                exercise(retrieved={**result, "backgroundOperation": {**row, **bad}})
+        for items in ([], [{**summary, "operationId": other}], [summary, summary],
+                      [summary, {**summary, "operationId": other, "resultSummary": {}}]):
+            with self.subTest(items=items), self.assertRaises(RuntimeError):
+                exercise(items=items)
+        with self.assertRaises(RuntimeError):
+            exercise(returned={**cursor, "base64": "wrong"})
 
 
 class WithheldObserverTests(unittest.TestCase):

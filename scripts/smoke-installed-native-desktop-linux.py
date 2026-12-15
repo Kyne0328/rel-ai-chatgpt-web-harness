@@ -711,7 +711,7 @@ def private_read_dispatches(log):
     return frames
 
 
-def verify_read_dispatches(observations, frames, *, withheld, pending_start=False):
+def verify_read_dispatches(observations, frames, *, withheld, pending_start=False, pending_exec=False):
     # Each serialized call already witnessed one fstat/hash-verified child.
     # Bind the host's independently validated private receipt to that exact
     # process, not just to a total or an elapsed-time stderr slice.
@@ -771,6 +771,12 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
     # Public Status supplies #100's producer, checks owner loss and its
     # restoration (#17/#140), then precedes the projectless first Read.
     first = [13, 26, 27, 100, 14, 15, 16, 64, 66, 130, 131, 132, 133, 160, 161, 330, 331, 240, 170, 171, 17, 140, 23, 31, 32]
+    # Only the actual #26 running response may move the existing scoped
+    # Result ahead of the cursor. Never infer the schedule from the frames.
+    if pending_exec:
+        require(actions.get(26) == "relai_exec:default" and actions.get(101) == "relai_work:result"
+                and actions.get(100) == "relai_work:status", "Missing pending Exec retrieval probes.")
+        first.insert(first.index(27), 101)
     # Stop issues the two Status fixtures, and separately confirms the two
     # Pause commits. Each Stop has its own private dispatch and child.
     # Explicit Resume is observed only after the stopped Status readback.
@@ -795,8 +801,9 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
 
 
 def report_installed_read(proof, receipt, owner, archive, lifecycle):
-    observations, pending_start = proof
-    probes = verify_read_dispatches(observations, receipt.get("read_frames"), pending_start=pending_start,
+    observations, pending_start, pending_exec = proof
+    probes = verify_read_dispatches(observations, receipt.get("read_frames"),
+                                   pending_start=pending_start, pending_exec=pending_exec,
                                    withheld=WITHHELD_OBSERVER_ORIGIN is not None)
     pin, service_sha = owner
     same_owner_file(CANONICAL_RELEASE_OWNER, pin, service_sha)
@@ -1154,16 +1161,16 @@ def observe_owned_read_child(node_pid, pin, sha256, observed, *, exec_owner=Fals
             continue  # Never infer a completed spawn from a vanished PID.
 
 
-def wait_inspect_release(node_pid, identity, pin, key, owner_fd, deadline):
+def wait_action_release(node_pid, identity, pin, key, owner_fd, deadline):
     # Only after a real, exactly pinned child was observed. The host releases
     # its launch FD after child close and dispatch forwarding, not at grace.
     require(re.fullmatch(rb"/proc/" + str(node_pid).encode() + rb"/fd/[0-9]+", owner_fd),
-            "Inspect's observed launch descriptor was not owned by the service.")
+            "The observed launch descriptor was not owned by the service.")
     pid, started = key
     while time.monotonic() < deadline:
-        require(process_identity(node_pid) == identity, "Inspect's service changed during drain.")
+        require(process_identity(node_pid) == identity, "The observed service changed during drain.")
         try:
-            require(process_identity(pid) == (node_pid, started), "Inspect child identity changed during drain.")
+            require(process_identity(pid) == (node_pid, started), "The observed child identity changed during drain.")
         except (FileNotFoundError, ProcessLookupError):
             try:
                 info = os.stat(owner_fd)
@@ -1172,7 +1179,7 @@ def wait_inspect_release(node_pid, identity, pin, key, owner_fd, deadline):
             if (info.st_dev, info.st_ino) != (pin.st_dev, pin.st_ino):
                 return  # The exact descriptor slot now carries a different file.
         time.sleep(0.0005)
-    raise RuntimeError("The observed Inspect child and its host descriptor did not drain.")
+    raise RuntimeError("The observed action child and its host descriptor did not drain.")
 
 
 def observed_search_ceiling(node_pid, observed):
@@ -1197,6 +1204,37 @@ def observed_search_ceiling(node_pid, observed):
     return units == b"bytes" and soft.isdigit() and hard.isdigit() and 0 < int(soft) == int(hard) <= 768 * 1024 * 1024
 
 
+def deb_exec_result(call, tool, work, operation, number, scope):
+    value = call(number, "tools/call", tool("relai_work", {
+        "action": "result", "operationId": operation, "maxResponseBytes": 65536, **scope,
+    }), canonical=True)["structuredContent"]
+    row = value.get("backgroundOperation")
+    require(value.get("ok") is True and value.get("operationId") == operation and not value.get("truncated")
+            and value.get("workspace") == {"alias": PROJECT_ALIAS}
+            and value.get("work_id", work if number == 102 else None) == work
+            and isinstance(row, dict) and row.get("operationId") == operation
+            and row.get("work_id") == work and row.get("workspace") == PROJECT_ALIAS
+            and row.get("tool") == "relai_exec" and row.get("status") == "completed"
+            and row.get("resultAvailable") is True and row.get("resultSource") in ("live", "retained")
+            and row.get("resultTruncated") is False and isinstance(row.get("result"), dict)
+            and not any(key in row for key in ("isError", "retrievalInterrupted", "noticeScope", "signature",
+                                               "controller", "executionKey")),
+            "The installed Work Result did not match the authorized Exec operation.")
+    return row["result"]
+
+
+def deb_exec_reference(produced, work, size):
+    reference = produced.get("stdoutOutputRef")
+    require(produced.get("ok") is True and produced.get("executed") is True
+            and produced.get("workspace") == PROJECT_ALIAS and produced.get("work_id", work) == work
+            and produced.get("commandSucceeded") is True and type(produced.get("exitCode")) is int
+            and produced["exitCode"] == 0 and produced.get("stdoutBytes") == size
+            and produced.get("stdoutTruncated") is True and isinstance(reference, str)
+            and re.fullmatch(r"spill_[A-Za-z0-9_-]{20,80}", reference),
+            "The installed Exec did not create the expected retained stdout for this Work.")
+    return reference
+
+
 def prove_retained_deb_read(call, tool, work, fixture):
     # Reuse this disposable project's binary fixture; only the installed Exec
     # may mint the reference. No spill directory, key or metadata is seeded.
@@ -1204,13 +1242,19 @@ def prove_retained_deb_read(call, tool, work, fixture):
     produced = call(26, "tools/call", tool("relai_exec", {
         "work_id": work, "executable": "/usr/bin/cat", "argv": ["read-proof.bin"], "maxOutputBytes": size,
     }), canonical=True).get("structuredContent", {})
-    reference = produced.get("stdoutOutputRef")
-    require(produced.get("ok") is True and produced.get("executed") is True
-            and produced.get("commandSucceeded") is True and type(produced.get("exitCode")) is int
-            and produced["exitCode"] == 0 and produced.get("stdoutBytes") == len(fixture)
-            and produced.get("stdoutTruncated") is True and isinstance(reference, str)
-            and re.fullmatch(r"spill_[A-Za-z0-9_-]{20,80}", reference),
-            "The installed Exec did not create the expected retained stdout for this Work.")
+    # The transport may return the one-second running receipt. In that
+    # case consume #101 here, once, and never resubmit the command.
+    pending_operation = None
+    if produced.get("status") == "running":
+        pending_operation = produced.get("operationId")
+        require(produced.get("ok") is True and produced.get("work_id") == work
+                and produced.get("workspace") == PROJECT_ALIAS and isinstance(pending_operation, str)
+                and re.fullmatch(r"fallback_[A-Za-z0-9_-]{20,160}", pending_operation)
+                and not any(key in produced for key in ("executed", "commandSucceeded", "exitCode", "error",
+                                                        "stdoutOutputRef", "stdoutBytes", "stdoutTruncated")),
+                "Invalid pending installed Exec receipt.")
+        produced = deb_exec_result(call, tool, work, pending_operation, 101, {"work_id": work, "waitMs": 5000})
+    reference = deb_exec_reference(produced, work, len(fixture))
 
     # A non-zero cursor rules out simply returning the displayed prefix. The
     # existing call observer fstats/hashes the direct child of this same service.
@@ -1232,19 +1276,22 @@ def prove_retained_deb_read(call, tool, work, fixture):
             and item.get("content") == expected.decode("utf-8", errors="replace"),
             "The canonical retained Read did not return the exact requested stdout byte window.")
 
-    return reference
+    return reference, pending_operation
 
 
-def deb_result_operation(call, tool, work, reference, number):
+def deb_result_operation(call, tool, work, reference, number, *, pending_operation=None):
     # The public list omits bodies, but the exact previously returned output
     # reference ties the receipt to the sole #26 producer without direct SQL.
     value = call(number, "tools/call", tool("relai_work", {
         "action": "status", "detail": "compact", "work_id": work,
         "operationLimit": 50, "maxResponseBytes": 65536,
     }), canonical=True)["structuredContent"]
-    receipts = [row for row in value.get("backgroundOperations", [])
-                if row.get("tool") == "relai_exec" and row.get("resultSummary", {}).get("stdoutOutputRef") == reference]
+    commands = [row for row in value.get("backgroundOperations", []) if row.get("tool") == "relai_exec"]
+    receipts = [row for row in commands if row.get("resultSummary", {}).get("stdoutOutputRef") == reference]
+    # #100 precedes even the withheld Exec. No second issuer may exist.
     require(value.get("ok") is True and not value.get("operationsHasMore") and len(receipts) == 1
+            and (number != 100 or len(commands) == 1)
+            and (pending_operation is None or receipts[0].get("operationId") == pending_operation)
             and receipts[0].get("work_id") == work and receipts[0].get("status") == "completed"
             and receipts[0].get("workspace") == PROJECT_ALIAS and "result" not in receipts[0]
             and re.fullmatch(r"fallback_[A-Za-z0-9_-]{20,160}", receipts[0].get("operationId", "")),
@@ -1282,21 +1329,13 @@ def prove_selected_deb_status(call, tool, work, reference, operation):
             "Status changed the observed operation or repeated its page.")
 
 
-def prove_selected_deb_result(call, tool, work, reference, operation, size):
-    for number, scope in ((101, {"work_id": work, "waitMs": 0}), (102, {})):
-        value = call(number, "tools/call", tool("relai_work", {
-            "action": "result", "operationId": operation, "maxResponseBytes": 65536, **scope,
-        }), canonical=True)["structuredContent"]
-        row = value.get("backgroundOperation", {})
-        result = row.get("result", {})
-        require(value.get("ok") is True and row.get("operationId") == operation
-                and row.get("work_id") == work and row.get("workspace") == PROJECT_ALIAS
-                and row.get("tool") == "relai_exec" and row.get("status") == "completed"
-                and row.get("resultAvailable") is True and row.get("resultSource") in ("live", "retained")
-                and result.get("executed") is True and result.get("commandSucceeded") is True
-                and result.get("exitCode") == 0 and result.get("stdoutOutputRef") == reference
-                and result.get("stdoutBytes") == size and result.get("stdoutTruncated") is True
-                and not any(key in row for key in ("noticeScope", "signature", "controller", "executionKey")),
+def prove_selected_deb_result(call, tool, work, reference, operation, size, *, pending_exec):
+    scopes = [(102, {})]
+    if not pending_exec:
+        scopes.insert(0, (101, {"work_id": work, "waitMs": 0}))
+    for number, scope in scopes:
+        result = deb_exec_result(call, tool, work, operation, number, scope)
+        require(deb_exec_reference(result, work, size) == reference,
                 "The installed Work Result failed to return the same authorized Exec output.")
     require(deb_result_operation(call, tool, work, reference, 103) == operation,
             "Result retrieval replaced or duplicated the original Exec operation.")
@@ -2085,7 +2124,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
         payload = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": {**params, "_meta": meta}}
         require(process_identity(node_pid) == identity, "The desktop-owned service changed before the request.")
         observed = {}
-        owner_fds = {} if request_id in (180, 220, 260, 270, 274, 290, 310, 370, 380, 390, 410, 420) and canonical else None
+        owner_fds = {} if request_id in (26, 180, 220, 260, 270, 274, 290, 310, 370, 380, 390, 410, 420) and canonical else None
         deadline = time.monotonic() + 5 if owner_fds is not None else None
         diagnostic_units = {} if validation_uses_check_unit(params) else None
         needs_ceiling = request_id in (51, 53)  # real single and batched non-Git regex effects
@@ -2137,8 +2176,8 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
         if canonical:
             key = next(iter(observed))
             if owner_fds is not None and result.get("structuredContent", {}).get("status") == "running":
-                require(key in owner_fds, "The observed Inspect descriptor was missing.")
-                wait_inspect_release(node_pid, identity, pin, key, owner_fds[key], deadline)
+                require(key in owner_fds, "The observed action descriptor was missing.")
+                wait_action_release(node_pid, identity, pin, key, owner_fds[key], deadline)
             if finite_owner is not None:
                 require(request_id == 252 and label == "relai_exec" and not finite_owner
                         and result.get("structuredContent", {}).get("status") == "running",
@@ -2194,8 +2233,9 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
         "work_id": work, "executable": "/usr/bin/cat", "argv": ["read-proof.bin"], "maxOutputBytes": 1000,
     })
     call(25, "tools/call", exec_params, admitted=False)
-    output_ref = prove_retained_deb_read(call, tool, work, artifact)
-    operation = deb_result_operation(call, tool, work, output_ref, 100)
+    output_ref, pending_operation = prove_retained_deb_read(call, tool, work, artifact)
+    operation = deb_result_operation(call, tool, work, output_ref, 100, pending_operation=pending_operation)
+    pending_exec = pending_operation is not None
     result_args = tool("relai_work", {"action": "result", "operationId": operation, "work_id": work,
                                     "waitMs": 0, "maxResponseBytes": 65536})
     call(108, "tools/call", result_args, admitted=False)
@@ -2474,7 +2514,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
                 }], "The installed Diagnostics action did not interpret its authorized check.")
     require(compact_work_proof(call(92, "tools/call", status_args, canonical=True), fresh) == (fresh, after_status, after_plan),
             "Diagnostics changed the bound Work scope or plan.")
-    prove_selected_deb_result(call, tool, work, output_ref, operation, len(artifact))
+    prove_selected_deb_result(call, tool, work, output_ref, operation, len(artifact), pending_exec=pending_exec)
     if WITHHELD_OBSERVER_ORIGIN is not None:
         print("RELAI_INSTALLED_DEB_RESULT_OWNER_LOSS=same-app authenticated denied restored", flush=True)
     prove_selected_deb_goal_status(call, projectless_goal)
@@ -2820,7 +2860,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
     require(symbol_file.read_bytes() == symbol_source, "Architecture changed the source.")
     if WITHHELD_OBSERVER_ORIGIN is not None:
         print("RELAI_INSTALLED_DEB_INSPECT_ARCHITECTURE_OWNER_LOSS=same-app authenticated denied restored", flush=True)
-    return observations, pending_start
+    return observations, pending_start, pending_exec
 
 
 def app_is_alive(pidfd):
