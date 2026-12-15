@@ -1602,7 +1602,8 @@ class DebReadDispatch(unittest.TestCase):
         verify = SMOKE["verify_read_dispatches"]
         parse = SMOKE["private_read_dispatches"]
         for actions in ({26: "relai_exec:default", 40: "relai_snapshot:default", 50: "relai_search:text"},
-                        self.actions):
+                        {key: value for key, value in self.actions.items() if key != 104}, self.actions):
+            pending = 104 in actions
             numbers = [13, *([26] if 26 in actions else []), 27, *([100] if 100 in actions else []), 14, 15, 16,
                        *([64, 66] if 64 in actions else []), *([130, 131, 132, 133] if 130 in actions else []),
                        *([160, 161] if 160 in actions else []), *([330, 331] if 330 in actions else []),
@@ -1612,6 +1613,9 @@ class DebReadDispatch(unittest.TestCase):
                        23, *([31] if 31 in actions else []), 32,
                        *sorted(set(actions) - {26, 64, 66, 17, 31, 100, 140, 130, 131, 132, 133, 160, 161, 330, 331, 170, 171,
                                                240, 241, 242, 243, 280, 281, 300, 301, 303})]
+            if pending:
+                numbers.remove(104)
+                numbers.insert(numbers.index(74), 104)
             if 230 in actions:
                 for number in (230, 231, 232, 360, 361):
                     numbers.remove(number)
@@ -1725,19 +1729,23 @@ class DebReadDispatch(unittest.TestCase):
             decoded = SMOKE["read_supervisor_receipt"](io.StringIO(line))
             self.assertEqual(decoded, receipt)
             frames = decoded["read_frames"]
-            with mock.patch.dict(verify.__globals__, ADDITIONAL_ACTION_PROBES=actions):
-                self.assertEqual(verify(rows, frames, withheld=True), [13, 27, 14, 15, 16, 23, 32])
+            registered = self.actions if 74 in actions else actions
+            with mock.patch.dict(verify.__globals__, ADDITIONAL_ACTION_PROBES=registered):
+                if 74 in actions:
+                    with self.assertRaises(RuntimeError):
+                        verify(rows, frames, withheld=True, pending_start=not pending)
+                self.assertEqual(verify(rows, frames, withheld=True, pending_start=pending), [13, 27, 14, 15, 16, 23, 32])
                 normal = [i for i, n in enumerate(numbers) if n not in (17, 23, 140)]
-                self.assertEqual(verify([rows[i] for i in normal], [frames[i] for i in normal], withheld=False),
+                self.assertEqual(verify([rows[i] for i in normal], [frames[i] for i in normal], withheld=False, pending_start=pending),
                                  [13, 27, 14, 15, 16, 32])
                 for number in actions:
                     i = numbers.index(number)
                     bad = copy.deepcopy(frames)
                     bad[i][3] = "relai_read:default"
                     with self.assertRaises(RuntimeError):
-                        verify(rows, bad, withheld=True)
+                        verify(rows, bad, withheld=True, pending_start=pending)
                     with self.assertRaises(RuntimeError):
-                        verify(rows[:i] + rows[i + 1:], frames[:i] + frames[i + 1:], withheld=True)
+                        verify(rows[:i] + rows[i + 1:], frames[:i] + frames[i + 1:], withheld=True, pending_start=pending)
                     with self.assertRaises(RuntimeError):
                         parse(lines[i].replace(b"tools/call", b"resources/read") + self.end)
                     with self.assertRaises(RuntimeError):
@@ -2253,8 +2261,46 @@ class DebReadDispatch(unittest.TestCase):
                 SMOKE["require_withheld_reply"]({"result": {**fail, "structuredContent": {
                     **fail["structuredContent"], name: {}}}}, "status")
 
+    def test_process_start_accepts_inline_or_one_exact_live_result_only(self):
+        check = SMOKE["deb_started_process"]
+        alias, work = SMOKE["PROJECT_ALIAS"], "fixture-work"
+        process, operation = "proc_" + "p" * 32, "fallback_" + str(uuid.uuid4())
+        started = {"ok": True, "processId": process, "pid": 987, "workspace": alias, "workSessionId": work,
+                   "status": "running", "kind": "interactive", "lifecycle": "task", "reused": False}
+        pending = {"ok": True, "workspace": alias, "status": "running", "operationId": operation}
+        row = {"operationId": operation, "tool": "relai_process", "workspace": alias, "status": "completed",
+               "resultSource": "live", "resultAvailable": True, "resultTruncated": False, "result": started}
+        value = {"ok": True, "operationId": operation, "workspace": {"alias": alias}, "backgroundOperation": row}
+        call = mock.Mock(return_value={"structuredContent": value})
+
+        def tool(name, args):
+            return {"name": name, "arguments": {"workspace": alias, **args}}
+
+        self.assertEqual(check(call, tool, work, started), (process, False))
+        for bad in ({"operationId": "foreign"}, {"workspace": "other"}, {"work_id": "other"},
+                    {"processId": None}, {"ok": False}, {"status": "completed"}, {"pid": 42}):
+            with self.subTest(bad=bad), self.assertRaises(RuntimeError):
+                check(call, tool, work, {**pending, **bad})
+        call.assert_not_called()
+        self.assertEqual(check(call, tool, work, pending), (process, True))
+        call.assert_called_once_with(104, "tools/call", tool("relai_work", {
+            "action": "result", "operationId": operation, "waitMs": 5000, "maxResponseBytes": 65536,
+        }), canonical=True)
+        for layer, bad in (
+            (value, {"operationId": "foreign", "workspace": {"alias": "other"}, "truncated": True}),
+            (row, {"operationId": "foreign", "workspace": "other", "work_id": "other", "tool": "relai_exec",
+                   "status": "running", "resultSource": "retained", "resultTruncated": True, "isError": True,
+                   "resultAvailable": False, "result": None, "retrievalInterrupted": True}),
+            (started, {"processId": "guess", "workSessionId": "other", "workspace": "other", "pid": False,
+                       "status": "stopped", "kind": "service", "lifecycle": "persistent", "reused": True,
+                       "canArchiveRecovery": False}),
+        ):
+            for key, replacement in bad.items():
+                with self.subTest(key=key), mock.patch.dict(layer, {key: replacement}), self.assertRaises(RuntimeError):
+                    check(call, tool, work, pending)
+
     def test_installed_result_requires_its_own_fresh_children(self):
-        self.assertEqual([k for k, v in self.actions.items() if v == "relai_work:result"], [101, 102, 182, 222, 262, 272, 276, 292, 312, 372, 382, 392, 412, 422])
+        self.assertEqual([k for k, v in self.actions.items() if v == "relai_work:result"], [101, 102, 104, 182, 222, 262, 272, 276, 292, 312, 372, 382, 392, 412, 422])
         fail = {"isError": True, "structuredContent": {"ok": False, "errorCode": "NATIVE_ACTION_UNAVAILABLE",
                                                        "error": SMOKE["NATIVE_UNAVAILABLE"]}}
         SMOKE["require_withheld_reply"]({"result": fail}, "result")
@@ -2307,7 +2353,7 @@ class DebReadDispatch(unittest.TestCase):
             archive.with_suffix(".deb.sha256").write_text(f"{expected}  {archive.name}\n")
             output = io.StringIO()
             with mock.patch.object(sys, "stdout", output):
-                report(self.requests, {"read_frames": frames}, (None, service_hash), archive, "upgrade")
+                report((self.requests, False), {"read_frames": frames}, (None, service_hash), archive, "upgrade")
             sanitized = output.getvalue()
             self.assertNotIn("childPid", sanitized)
             self.assertNotIn("correlation", sanitized)
@@ -2319,7 +2365,7 @@ class DebReadDispatch(unittest.TestCase):
             self.assertEqual(dispatch["routedBinding"], "relai_read:default")
             archive.write_bytes(b"changed")
             with self.assertRaises(RuntimeError):
-                report(self.requests, {"read_frames": frames}, (None, service_hash), archive, "upgrade")
+                report((self.requests, False), {"read_frames": frames}, (None, service_hash), archive, "upgrade")
 
 
 class RetainedDebRead(unittest.TestCase):

@@ -549,7 +549,7 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_VALIDATE_HTTP_DISPATCH=": ("relai_validate:http", 2),
     b"RELAI_DEB_CHECKS_DISPATCH=": ("relai_validate:checks", 2),
     b"RELAI_DEB_DIAGNOSTICS_DISPATCH=": ("relai_validate:diagnostics", 2),
-    b"RELAI_DEB_RESULT_DISPATCH=": ("relai_work:result", 14),
+    b"RELAI_DEB_RESULT_DISPATCH=": ("relai_work:result", 15),
     b"RELAI_DEB_STATUS_DISPATCH=": ("relai_work:status", 26),
     b"RELAI_DEB_GOAL_STATUS_DISPATCH=": ("relai_work:goal_status", 2),
     b"RELAI_DEB_GOAL_PAUSE_DISPATCH=": ("relai_work:goal_pause", 2),
@@ -621,6 +621,7 @@ ADDITIONAL_ACTION_PROBES = {
     91: "relai_validate:diagnostics",
     101: "relai_work:result",
     102: "relai_work:result",
+    104: "relai_work:result",
     110: "relai_work:goal_status",
     111: "relai_work:goal_status",
     120: "relai_validate:checks",
@@ -710,13 +711,19 @@ def private_read_dispatches(log):
     return frames
 
 
-def verify_read_dispatches(observations, frames, *, withheld):
+def verify_read_dispatches(observations, frames, *, withheld, pending_start=False):
     # Each serialized call already witnessed one fstat/hash-verified child.
     # Bind the host's independently validated private receipt to that exact
     # process, not just to a total or an elapsed-time stderr slice.
     probes = [13, 27, 14, 15, 16] + ([23] if withheld else []) + [32]
     actions = {number: name for number, name in ADDITIONAL_ACTION_PROBES.items()
                if withheld or number not in (17, 140)}
+    # The actual #73 response selects this branch, not the observed children
+    # or emitted frames. Missing both the child and frame must still fail.
+    if pending_start:
+        require(actions.get(104) == "relai_work:result", "Missing Start retrieval probe.")
+    else:
+        actions.pop(104, None)
     require(all((number in STATUS_OBSERVATIONS and binding == "relai_work:status")
                 or (number in (170, 171) and binding == "relai_work:plan")
                 or (number == 26 and binding == "relai_exec:default")
@@ -733,7 +740,7 @@ def verify_read_dispatches(observations, frames, *, withheld):
                 or (number in (360, 361) and binding == "relai_process:stop")
                 or (number in (80, 81, 82) and binding == "relai_work:history")
                 or (number in (90, 91) and binding == "relai_validate:diagnostics")
-                or (number in (101, 102, 182, 222, 262, 272, 276, 292, 312, 372, 382, 392, 412, 422) and binding == "relai_work:result")
+                or (number in (101, 102, 104, 182, 222, 262, 272, 276, 292, 312, 372, 382, 392, 412, 422) and binding == "relai_work:result")
                 or (110 <= number < 120 and binding == "relai_work:goal_status")
                 or (number in (120, 121) and binding == "relai_validate:checks")
                 or (number in (150, 151) and binding == "relai_validate:http")
@@ -767,10 +774,10 @@ def verify_read_dispatches(observations, frames, *, withheld):
     # Stop issues the two Status fixtures, and separately confirms the two
     # Pause commits. Each Stop has its own private dispatch and child.
     # Explicit Resume is observed only after the stopped Status readback.
-    goal_order = {241: (110, -1), 242: (190, 1), 243: (191, 1), 280: (110, 1), 281: (111, 1),
+    probe_order = {104: (74, -1), 241: (110, -1), 242: (190, 1), 243: (191, 1), 280: (110, 1), 281: (111, 1),
                   300: (110, 2), 301: (111, 2), 303: (111, 3)}
     # The two live writes and their readback must precede the stopped tail.
-    remaining = sorted(set(actions) - set(first), key=lambda n: (74, n) if n in (230, 231, 232, 360, 361) else goal_order.get(n, (n, 0)))
+    remaining = sorted(set(actions) - set(first), key=lambda n: (74, n) if n in (230, 231, 232, 360, 361) else probe_order.get(n, (n, 0)))
     scheduled = [n for n in first if n in probes or n in actions] + remaining
     require([row[0] for row in observations] == scheduled
             and isinstance(frames, list) and len(frames) == len(scheduled)
@@ -787,8 +794,9 @@ def verify_read_dispatches(observations, frames, *, withheld):
     return probes
 
 
-def report_installed_read(observations, receipt, owner, archive, lifecycle):
-    probes = verify_read_dispatches(observations, receipt.get("read_frames"),
+def report_installed_read(proof, receipt, owner, archive, lifecycle):
+    observations, pending_start = proof
+    probes = verify_read_dispatches(observations, receipt.get("read_frames"), pending_start=pending_start,
                                    withheld=WITHHELD_OBSERVER_ORIGIN is not None)
     pin, service_sha = owner
     same_owner_file(CANONICAL_RELEASE_OWNER, pin, service_sha)
@@ -1588,6 +1596,44 @@ def prove_selected_deb_replay(call, tool, fresh, fixture):
                 and file.read_bytes() == current, "The installed Replay did not return the saved public review.")
 
 
+def deb_started_process(call, tool, work, observed):
+    # Resilient HTTP Start's outer receipt is live and scoped by principal +
+    # workspace, not indexed by Work. Never resubmit Start or guess a process.
+    pending = "processId" not in observed
+    started = observed
+    if pending:
+        operation = observed.get("operationId")
+        require(observed.get("ok") is True and observed.get("status") == "running"
+                and observed.get("workspace") == PROJECT_ALIAS and observed.get("work_id", work) == work
+                and isinstance(operation, str) and re.fullmatch(r"fallback_[A-Za-z0-9_-]{20,160}", operation)
+                and not any(key in observed for key in ("pid", "workSessionId", "canArchiveRecovery", "error")),
+                "Invalid pending fixture Start receipt.")
+        value = call(104, "tools/call", tool("relai_work", {
+            "action": "result", "operationId": operation, "waitMs": 5000, "maxResponseBytes": 65536,
+        }), canonical=True)["structuredContent"]
+        row = value.get("backgroundOperation")
+        require(value.get("ok") is True and value.get("operationId") == operation and not value.get("truncated")
+                and value.get("workspace") == {"alias": PROJECT_ALIAS} and value.get("work_id", work) == work
+                and isinstance(row, dict) and row.get("operationId") == operation and row.get("tool") == "relai_process"
+                and row.get("workspace") == PROJECT_ALIAS and row.get("work_id", work) == work
+                and row.get("status") == "completed" and row.get("resultSource") == "live"
+                and row.get("resultAvailable") is True and row.get("resultTruncated") is False
+                and not any(key in row for key in ("isError", "retrievalInterrupted", "noticeScope", "controller", "signature"))
+                and isinstance(row.get("result"), dict), "The installed Start result did not match its issued receipt.")
+        started = row["result"]
+    process_id = started.get("processId")
+    require(isinstance(process_id, str) and re.fullmatch(r"proc_[\w-]{20,160}", process_id, flags=re.ASCII),
+            "Invalid fixture process identity.")
+    require(started.get("ok") is True and started.get("status") == "running"
+            and started.get("workspace") == PROJECT_ALIAS and started.get("workSessionId") == work
+            and started.get("work_id", work) == work and started.get("lifecycle") == "task"
+            and started.get("kind") == "interactive" and started.get("reused") is False
+            and type(started.get("pid")) is int and started["pid"] > 0
+            and not any(key in started for key in ("canArchiveRecovery", "operationId", "error")),
+            "The installed fixture guest did not start in the admitted Work.")
+    return process_id, pending
+
+
 def prove_selected_deb_process_read(call, tool, work, node_pid, owner, state):
     # Use the existing direct, shell-free command and a bounded input only.
     # Test Write against this same live guest, then stop it before archived Read.
@@ -1597,13 +1643,9 @@ def prove_selected_deb_process_read(call, tool, work, node_pid, owner, state):
         "kind": "interactive", "purpose": "Verify installed process output", "lifecycle": "task",
         "work_id": work, "startupWaitMs": 600, "reuseExisting": False,
     }))["structuredContent"]
-    process_id = started.get("processId")
-    require(re.fullmatch(r"proc_[\w-]{20,160}", process_id or "", flags=re.ASCII), "Invalid fixture process identity.")
+    process_id, pending = deb_started_process(call, tool, work, started)
     args = {"action": "read", "processId": process_id, "maxBytes": 1000}
     try:
-        require(started.get("status") == "running" and started.get("workSessionId") == work
-                and "canArchiveRecovery" not in started,
-                "The installed fixture guest did not start in the admitted Work.")
         live = call(74, "tools/call", tool("relai_process", args), canonical=True)["structuredContent"]
         out = live.get("stdout", {})
         require(live.get("processId") == process_id and live.get("status") == "running"
@@ -1688,6 +1730,7 @@ def prove_selected_deb_process_read(call, tool, work, node_pid, owner, state):
         print("RELAI_INSTALLED_DEB_PROCESS_READ_OWNER_LOSS=same-app authenticated denied restored", flush=True)
         print("RELAI_INSTALLED_DEB_PROCESS_WRITE_OWNER_LOSS=same-app authenticated denied restored", flush=True)
         print("RELAI_INSTALLED_DEB_PROCESS_STOP_OWNER_LOSS=same-app authenticated denied unchanged restored", flush=True)
+    return pending
 
 
 def stopped_deb_goal(call, mode):
@@ -2389,7 +2432,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
                 "Process List did not preserve empty, authorized manager scope.")
     if WITHHELD_OBSERVER_ORIGIN is not None:
         print("RELAI_INSTALLED_DEB_PROCESS_LIST_OWNER_LOSS=same-app authenticated denied restored", flush=True)
-    prove_selected_deb_process_read(call, tool, work, node_pid, owner, state)
+    pending_start = prove_selected_deb_process_read(call, tool, work, node_pid, owner, state)
     # Reuse both real Work issuers and the existing observer, never a direct
     # database seed, manufactured cursor, or inferred process identity.
     first = call(80, "tools/call", tool("relai_work", history_args), canonical=True)["structuredContent"]
@@ -2777,7 +2820,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
     require(symbol_file.read_bytes() == symbol_source, "Architecture changed the source.")
     if WITHHELD_OBSERVER_ORIGIN is not None:
         print("RELAI_INSTALLED_DEB_INSPECT_ARCHITECTURE_OWNER_LOSS=same-app authenticated denied restored", flush=True)
-    return observations
+    return observations, pending_start
 
 
 def app_is_alive(pidfd):
