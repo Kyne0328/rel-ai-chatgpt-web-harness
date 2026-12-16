@@ -1559,9 +1559,9 @@ def selected_deb_read_owner(home, archive_extract):
 
 
 def preexisting_action_children(node_pid):
-    # Arm the outside sampler before sending the compact Status call. A
-    # child already present cannot witness this request, even if it has the
-    # exact executable. Identity includes its start tick, not just its PID.
+    # Snapshot the direct children before sending a serialized action. A
+    # pre-existing child cannot witness a new effect, even with the exact
+    # executable. Identity includes its start tick, not just its PID.
     prior = set()
     for child in direct_children(node_pid):
         require(child.isdecimal(), "Invalid service child identity.")
@@ -1575,34 +1575,37 @@ def preexisting_action_children(node_pid):
     return prior
 
 
-def request_with_action_observation(send, observe, observed, *, compact_status=False):
-    armed = Event() if compact_status else None
+def request_with_action_observation(send, observe, observed, *, expected_owners, diagnostic_units=None):
+    armed = Event()
 
     def request():
-        if armed is not None:
-            armed.wait()
+        armed.wait()
         return send()
 
     with ThreadPoolExecutor(max_workers=1) as pool:
         pending = pool.submit(request)
-        # Compact Work Status can finish in less than an observer sleep.
-        # Yield to the actual installed request without delaying its effect;
-        # keep the inexpensive 500us cadence after witnessing a child or
-        # consuming the 100ms front-loaded scheduling window.
-        rapid_until = time.monotonic() + 0.100 if compact_status else 0
-        if armed is not None:
-            armed.set()
+        # Any short installed action (including retained Result) can finish
+        # inside one ordinary polling sleep. Front-load live sampling for
+        # at most 100ms. A Compose coordinator or a separate validation unit
+        # does not end the burst before its distinct counterpart is seen.
+        rapid_until = time.monotonic() + 0.100
+        armed.set()
         while not pending.done():
             observe()
-            if compact_status and not observed and time.monotonic() < rapid_until:
+            if expected_owners:
+                awaiting_child = len(observed) < expected_owners or (diagnostic_units is not None and not diagnostic_units)
+            else:
+                # A denial cannot count as observed until it finishes
+                # without a child; an observed child will fail below.
+                awaiting_child = not observed and not diagnostic_units
+            if awaiting_child and time.monotonic() < rapid_until:
                 os.sched_yield()
             else:
                 time.sleep(0.0005)
         result = pending.result()
-        if compact_status:
-            # Completion can race the last loop condition. This is still a
-            # live /proc observation, never reconstruction from the reply.
-            observe()
+        # Completion can race the last loop condition. This samples /proc
+        # while available and never reconstructs a child from its response.
+        observe()
         return result
 
 
@@ -3587,8 +3590,12 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
             observation["ui_start_launch"] = ui_start_launch
         # These rejected UI requests must not launch a selected browser-effect turn.
         if canonical or not admitted or request_id in (558, 559, 578, 579, 588, 589, 598, 599, 608, 609, 611, 628, 629, 636, 637):
-            compact_status = canonical and request_id in STATUS_OBSERVATIONS
-            prior_children = preexisting_action_children(node_pid) if compact_status else ()
+            expected_owners = (2 if request_id in COMPOSE_PROBES else 1) if canonical else 0
+            # A denied call still admits no witness. The finite Exec / Stop
+            # pair retains its stricter rule: only the exact already-pinned
+            # producer may overlap, never an arbitrary pre-existing child.
+            prior_children = (preexisting_action_children(node_pid)
+                              if canonical and finite_owner is None and pending_exec is None else ())
 
             def observe():
                 nonlocal budget_seen
@@ -3601,11 +3608,10 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
 
             status, response = request_with_action_observation(
                 lambda: local_service_request("POST", "/mcp", token=credential, payload=payload, **observation),
-                observe, observed, compact_status=compact_status)
+                observe, observed, expected_owners=expected_owners, diagnostic_units=diagnostic_units)
             require(not needs_ceiling or budget_seen,
                     f"Missing the installed Search child address-space ceiling for request {request_id}.")
-            expected_owners = 2 if request_id in COMPOSE_PROBES else 1
-            require_action_child_witnesses(observed, expected_owners if canonical else 0, request_id,
+            require_action_child_witnesses(observed, expected_owners, request_id,
                                            status=status, response=response)
             if diagnostic_units is not None:
                 require(list(diagnostic_units.values()) == ([True] if canonical else [])

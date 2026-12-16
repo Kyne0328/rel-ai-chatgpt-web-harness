@@ -4041,7 +4041,7 @@ class DebReadDispatch(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform.startswith("linux") and Path("/usr/bin/echo").is_file(),
                          "requires the Linux process descriptor interface and an inert ELF")
-    def test_compact_status_arms_a_live_pinned_child_witness_before_reply(self):
+    def test_armed_sampler_requires_new_exact_live_children_for_status_and_result(self):
         from threading import Event
 
         observe = SMOKE["observe_owned_read_child"]
@@ -4049,14 +4049,12 @@ class DebReadDispatch(unittest.TestCase):
         preflight = SMOKE["preexisting_action_children"]
         require_witness = SMOKE["require_action_child_witnesses"]
         node = os.getpid()
-        success = (200, b'{"id":43,"result":{"isError":false,"structuredContent":{"ok":true}}}')
         with Path("/usr/bin/echo").open("rb") as elf:
             pin, pin_hash = os.fstat(elf.fileno()), hashlib.file_digest(elf, "sha256").hexdigest()
             argv = [f"/proc/{node}/fd/{elf.fileno()}", "--installed-mcp-action", "authenticated-http"]
 
-            def blocked_child():
-                # A full pipe holds the inert ELF after actual exec, with
-                # the same direct-parent argv/descriptor shape as the owner.
+            def blocked_child(args):
+                # Hold only the inert local ELF, not the production action.
                 reader, writer = os.pipe()
                 os.set_blocking(writer, False)
                 try:
@@ -4066,95 +4064,157 @@ class DebReadDispatch(unittest.TestCase):
                     pass
                 os.set_blocking(writer, True)
                 try:
-                    child = subprocess.Popen(argv, stdout=writer, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                    return child, reader
+                    return subprocess.Popen(args, stdout=writer, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL), reader
+                except BaseException:
+                    os.close(reader)
+                    raise
                 finally:
                     os.close(writer)
 
-            previous, previous_reader = blocked_child()
+            previous, previous_reader = blocked_child(argv)
             known = {str(previous.pid)}
             enumerate_children = SMOKE["direct_children"]
             if not Path(f"/proc/{node}/task/{node}/children").exists():
                 # Some executor kernels omit the proc children index. The
-                # test can supply only its own known disposable candidates;
-                # live parent/start, executable fstat and hash remain real.
+                # test supplies only its own known disposable candidates;
+                # live parent/start, argv, executable fstat and hash stay real.
                 enumerate_children = lambda _parent: set(known)
             try:
                 with mock.patch.dict(preflight.__globals__, direct_children=enumerate_children):
                     ignored = preflight(node)
                 old_identity = (previous.pid, SMOKE["process_identity"](previous.pid)[1])
                 self.assertIn(old_identity, ignored)
-                witnessed = {}
-                ready = Event()
+                for probe, argv_rows, expected, shape in (
+                    (43, [argv], 1, None), (432, [argv], 1, None), (250, [argv], 1, None),
+                    (121, [argv, [*argv, "--exec-stdio"]], 1, None),
+                    (432, [], 1, "zero"), (432, [[*argv, "--wrong-turn"]], 1, "wrong"),
+                    (432, [argv, argv], 1, "extra"), (432, [argv, argv], 2, None),
+                    (432, [argv], 0, "extra"), (432, [], 0, None),
+                ):
+                    with self.subTest(probe=probe, launches=len(argv_rows), expected=expected, shape=shape):
+                        witnessed = {}
+                        diagnostic_units = {} if probe == 121 else None
+                        pending_exec = old_identity if probe == 250 else None
+                        ready = Event()
+                        success = (200, json.dumps({"id": probe, "result": {
+                            "isError": False, "structuredContent": {"ok": True},
+                        }}).encode())
 
-                def send_exact():
-                    child, reader = blocked_child()
-                    known.add(str(child.pid))
-                    try:
-                        # No artificial production delay: this local test
-                        # seam releases the fixture immediately on custody.
-                        self.assertTrue(ready.wait(2), "did not measure the actual fixture executable")
-                        os.read(reader, 8192)
-                        self.assertEqual(child.wait(timeout=2), 0)
-                    finally:
-                        if child.poll() is None:
-                            child.kill()
-                            child.wait(timeout=2)
-                        os.close(reader)
-                        known.discard(str(child.pid))
-                    return success
+                        def send():
+                            children = []
+                            try:
+                                for args in argv_rows:
+                                    child, reader = blocked_child(args)
+                                    children.append((child, reader))
+                                    known.add(str(child.pid))
+                                if children:
+                                    self.assertTrue(ready.wait(2), "armed sampler missed a live fixture child")
+                                    for child, reader in children:
+                                        os.read(reader, 8192)
+                                        self.assertEqual(child.wait(timeout=2), 0)
+                                return success
+                            finally:
+                                for child, reader in children:
+                                    if child.poll() is None:
+                                        child.kill()
+                                        child.wait(timeout=2)
+                                    os.close(reader)
+                                    known.discard(str(child.pid))
 
-                def sample():
-                    with mock.patch.dict(observe.__globals__, direct_children=enumerate_children):
-                        observe(node, pin, pin_hash, witnessed, prior_children=ignored)
-                    if witnessed and all(witnessed.values()):
-                        ready.set()
+                        def sample():
+                            with mock.patch.dict(observe.__globals__, direct_children=enumerate_children):
+                                observe(node, pin, pin_hash, witnessed,
+                                        prior_children=() if pending_exec is not None else ignored,
+                                        pending_exec=pending_exec, diagnostic_units=diagnostic_units)
+                            if len(witnessed) + len(diagnostic_units or ()) >= len(argv_rows):
+                                ready.set()
 
-                status, response = request(send_exact, sample, witnessed, compact_status=True)
-                self.assertEqual((status, response), success)
-                require_witness(witnessed, 1, 43, status=status, response=response)
-                [(pid, started)] = witnessed
-                self.assertNotEqual((pid, started), old_identity)
-                # The same successful tool body and the earlier exact
-                # executable still cannot replace this request's witness.
-                witnessed.clear()
-                self.assertEqual(request(lambda: success, sample, witnessed, compact_status=True), success)
-                with self.assertRaisesRegex(RuntimeError, "probe=43.*observed=0, shape=zero, response=tool-success"):
-                    require_witness(witnessed, 1, 43, status=status, response=response)
+                        status, response = request(send, sample, witnessed, expected_owners=expected,
+                                                   diagnostic_units=diagnostic_units)
+                        self.assertEqual((status, response), success)
+                        self.assertNotIn(old_identity, witnessed)
+                        if diagnostic_units is not None:
+                            self.assertEqual(list(diagnostic_units.values()), [True])
+                            self.assertFalse({pid for pid, _ in diagnostic_units} & {pid for pid, _ in witnessed})
+                        if shape is None:
+                            require_witness(witnessed, expected, probe, status=status, response=response)
+                        else:
+                            with self.assertRaisesRegex(RuntimeError, f"probe={probe}.*shape={shape}, response=tool-success"):
+                                require_witness(witnessed, expected, probe, status=status, response=response)
             finally:
                 previous.kill()
                 previous.wait(timeout=2)
                 os.close(previous_reader)
 
-    def test_compact_status_takes_a_trailing_scan_even_if_response_already_completed(self):
+    def test_armed_sampler_takes_a_trailing_scan_even_if_response_already_completed(self):
         request = SMOKE["request_with_action_observation"]
-        process, future, sample = mock.Mock(), mock.Mock(), mock.Mock()
-        process.__enter__ = mock.Mock(return_value=process)
-        process.__exit__ = mock.Mock(return_value=False)
-        process.submit.return_value = future
-        future.done.return_value = True
-        future.result.return_value = (200, b"")
-        with mock.patch.dict(request.__globals__, ThreadPoolExecutor=lambda max_workers: process):
-            self.assertEqual(request(lambda: None, sample, {}, compact_status=True), (200, b""))
-            sample.assert_called_once_with()
-            sample.reset_mock()
-            self.assertEqual(request(lambda: None, sample, {}), (200, b""))
-            sample.assert_not_called()
+        for expected in (0, 1, 2):
+            pool, future, sample = mock.MagicMock(), mock.Mock(), mock.Mock()
+            pool.__enter__.return_value = pool
+            pool.submit.return_value = future
+            future.done.return_value = True
+            future.result.return_value = (200, b"")
+            with mock.patch.dict(request.__globals__, ThreadPoolExecutor=lambda max_workers: pool):
+                self.assertEqual(request(lambda: None, sample, {}, expected_owners=expected), (200, b""))
+                sample.assert_called_once_with()
 
-    def test_compact_status_rapid_observation_is_bounded_and_keeps_normal_cadence(self):
+    def test_armed_sampler_does_not_send_before_the_rapid_window_is_armed(self):
+        from time import sleep
+
         request = SMOKE["request_with_action_observation"]
-        process, future, sample, clock, scheduler = (mock.MagicMock() for _ in range(5))
-        process.__enter__.return_value = process
-        process.submit.return_value = future
-        future.done.side_effect = [False, False, True]
-        future.result.return_value = (200, b"")
-        clock.monotonic.side_effect = [0.0, 0.050, 0.110]
-        with mock.patch.dict(request.__globals__, ThreadPoolExecutor=lambda max_workers: process,
-                             time=clock, os=scheduler):
-            self.assertEqual(request(lambda: None, sample, {}, compact_status=True), (200, b""))
-        scheduler.sched_yield.assert_called_once_with()
-        clock.sleep.assert_called_once_with(0.0005)
-        self.assertEqual(sample.call_count, 3)
+        events = []
+
+        def monotonic():
+            events.append("armed")
+            return 0
+
+        def send():
+            self.assertIn("armed", events)
+            events.append("actual-send")
+            return (200, b"")
+
+        def sample():
+            events.append("live-sample")
+
+        with mock.patch.dict(request.__globals__, time=mock.Mock(monotonic=monotonic, sleep=sleep)):
+            self.assertEqual(request(send, sample, {}, expected_owners=1), (200, b""))
+        self.assertEqual(events[0], "armed")
+        self.assertEqual(events.count("actual-send"), 1)
+        self.assertEqual(events[-1], "live-sample")
+
+    def test_armed_sampler_bounds_the_burst_and_retains_separate_roles(self):
+        request = SMOKE["request_with_action_observation"]
+        for expected, initial, diagnostic_units, ready_role, rapid_yields in (
+            (0, {}, None, None, 2),
+            (1, {}, None, None, 2),
+            (1, {}, None, "owner", 0),
+            (2, {}, None, "owner", 2),
+            (1, {(1, 1): True}, {}, None, 2),
+            (1, {(1, 1): True}, {}, "diagnostic", 0),
+        ):
+            with self.subTest(expected=expected, diagnostic_units=diagnostic_units, role=ready_role):
+                pool, future, clock, scheduler = (mock.MagicMock() for _ in range(4))
+                pool.__enter__.return_value = pool
+                pool.submit.return_value = future
+                future.done.side_effect = [False, False, False, True]
+                future.result.return_value = (200, b"")
+                clock.monotonic.side_effect = [0.0, 0.015, 0.050, 0.110]
+                seen = dict(initial)
+
+                def update():
+                    if ready_role == "owner":
+                        seen[(1, 1)] = True
+                    elif ready_role == "diagnostic":
+                        diagnostic_units[(2, 2)] = True
+
+                sample = mock.Mock(side_effect=update)
+                with mock.patch.dict(request.__globals__, ThreadPoolExecutor=lambda max_workers: pool,
+                                     time=clock, os=scheduler):
+                    self.assertEqual(request(lambda: None, sample, seen, expected_owners=expected,
+                                             diagnostic_units=diagnostic_units), (200, b""))
+                self.assertEqual(scheduler.sched_yield.call_count, rapid_yields)
+                self.assertEqual(clock.sleep.call_args_list, [mock.call(0.0005)] * (3 - rapid_yields))
+                self.assertEqual(sample.call_count, 4)
 
     def test_live_child_witness_failure_is_bounded_and_keeps_exact_identity_count(self):
         check = SMOKE["require_action_child_witnesses"]
