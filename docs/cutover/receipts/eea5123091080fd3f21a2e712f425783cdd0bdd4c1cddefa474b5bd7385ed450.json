@@ -1,0 +1,55 @@
+{
+  "binding": "relai_inspect:references",
+  "candidateCommit": "65fd953e6c18603d2816f56b1e11385c57f5d039",
+  "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+  "evidenceVersion": 1,
+  "gate": "installed-deb-production-inspect-references",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "5ff721fc9d25390527dd7122949cd3332f666a5b2bbbe1a735e4056479776de3",
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49546480331/job/152548993838",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      270,
+      274
+    ],
+    "upgrade": [
+      270,
+      274
+    ]
+  },
+  "linkedVerificationSha256": "66018d945fcb38de0e4d232c8aa42c5c8b4cf7496892e4b86ee91ee4a2ba0d29",
+  "linuxServiceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+  "originalResultProbe": 272,
+  "passed": true,
+  "preservedSharedOwner": "Rust chooses indexed or explicit-position references, selects the location slots, counts and result window. The host retains the index, language-server session and raw locations.",
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+    "routedBinding": "relai_inspect:references",
+    "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "providerProbe": 274,
+  "providerResultProbe": 276,
+  "providerStatusProbe": 275,
+  "replacedWithDirectExports": [
+    "src/repository/intelligence/publicReferences.js"
+  ],
+  "resourceRoot": "/usr/libexec/rel-ai-mcp-launcher/resources",
+  "role": "Linux x64 rel-ai-mcp-launcher DEB, normal --release recipe; authenticated app-owned streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "inspectReferences": 279
+  },
+  "selectedAdapter": "src/mcp/installedInspectReferences.js",
+  "selectedBridgeSha256": "1260fd6dad95621dd323b80d6e4d952482fd3e69f6fb21ae1e1e9ba02e4b62f9",
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "taskProbe": 270,
+  "unauthenticatedDenied": 278,
+  "workStatusProbe": 271
+}

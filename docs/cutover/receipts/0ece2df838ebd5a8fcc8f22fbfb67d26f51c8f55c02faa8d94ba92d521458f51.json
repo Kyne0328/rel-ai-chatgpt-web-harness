@@ -1,0 +1,54 @@
+{
+  "binding": "relai_work:complete",
+  "candidateCommit": "65fd953e6c18603d2816f56b1e11385c57f5d039",
+  "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+  "closeProbe": 354,
+  "evidenceVersion": 1,
+  "gate": "installed-deb-production-work-complete",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "5ff721fc9d25390527dd7122949cd3332f666a5b2bbbe1a735e4056479776de3",
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49546480331/job/152548993838",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      354,
+      355
+    ],
+    "upgrade": [
+      354,
+      355
+    ]
+  },
+  "linkedVerificationSha256": "66018d945fcb38de0e4d232c8aa42c5c8b4cf7496892e4b86ee91ee4a2ba0d29",
+  "linuxServiceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+  "loopIssuer": 352,
+  "passed": true,
+  "preservedSharedOwner": "Rust checks completion evidence, decides when to close and preserves the first summary on duplicate completion. The host retains the same terminal writer.",
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+    "routedBinding": "relai_work:complete",
+    "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "resourceRoot": "/usr/libexec/rel-ai-mcp-launcher/resources",
+  "retiredFiles": [
+    "src/tools/legacyWorkFinish.js"
+  ],
+  "role": "Linux x64 rel-ai-mcp-launcher DEB, normal --release recipe; authenticated app-owned streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "unchanged": true,
+    "workComplete": 359
+  },
+  "selectedAdapter": "src/mcp/installedWorkFinishOwnership.js",
+  "selectedAdapterSha256": "345780165cecf24330e084c90fb9b5a9c5d7bcf1e0e99010c8ad4c46cedfdb1d",
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "summaryPreserved": true,
+  "terminalDuplicateProbe": 355,
+  "unauthenticatedDenied": 357
+}
