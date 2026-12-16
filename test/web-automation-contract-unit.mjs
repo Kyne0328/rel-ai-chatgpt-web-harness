@@ -297,8 +297,141 @@ for (const action of ['start', 'navigate', 'snapshot', 'interact', 'screenshot',
   }
 }
 
-// Host contract only: use the real shared locator and primitive against an
-// inert page double. No browser, network, binary or installed proof here.
+// Exercise the real collector and take primitive against page events.
+{
+  const url = new URL('../src/computer/webBrowserAdapter.ts?console-fixture',import.meta.url).href;
+  const page = new EventEmitter();
+  page.url = () => 'http://127.0.0.1:3000/?credential=private';
+  globalThis.__relaiConsolePageFixture = page;
+  const stub = content => 'data:text/javascript,' + encodeURIComponent(content);
+  const hooks = registerHooks({resolve(specifier,context,next) {
+    if (context.parentURL === url) {
+      if (specifier === 'playwright-core') return {url:stub(
+        'export const chromium={async launch(){return {async newContext(){return {async route(){},async routeWebSocket(){},async newPage(){return globalThis.__relaiConsolePageFixture;},async close(){}};},async close(){}};}};'),shortCircuit:true};
+      if (specifier === '../browser/playwrightPrimitives.ts') return {url:stub(
+        'export const resolveChromiumRuntime=()=>({executablePath:"fixture",product:"fixture"});' +
+        'export const performStructuredInteraction=()=>{},safeTitle=()=>{},screenshotPage=()=>{},targetLocator=()=>{};'),shortCircuit:true};
+    }
+    return next(specifier,context);
+  }});
+  try {
+    const {launchWebBrowserSession} = await import(url);
+    const {uiConsole:stock} = await import('../src/computer/uiStopOwner.js');
+    const browser = await launchWebBrowserSession({headless:true,protocol:'http',
+      allowedPorts:new Set([3000]),viewport:{width:320,height:240}});
+    try {
+      for (let i = 1; i <= 301; i++) page.emit('console',{
+        type:()=> 'log', text:()=> 'entry-' + i, location:()=>({url:page.url()})
+      });
+      const retained = browser.takeConsole(301,false);
+      assert.equal(retained.consoleEntries.length,300);
+      assert.equal(retained.consoleEntries[0].text,'entry-2');
+      assert.equal(retained.consoleEntries.at(-1).text,'entry-301');
+      assert(retained.consoleEntries.every(entry => entry.url === 'http://127.0.0.1:3000/?[redacted]'
+        && typeof entry.at === 'string' && entry.at.endsWith('Z')));
+      const sessionId = 'ui_' + 'c'.repeat(32);
+      const lease = {sessionId,take:(limit,clear) => browser.takeConsole(limit,clear)};
+      const bounded = await stock({alias:'app'}, {}, {maxEntries:2.75,clear:true}, {}, lease);
+      assert.deepEqual([bounded.count,bounded.cleared,bounded.sessionId],[2,true,sessionId]);
+      assert.deepEqual(bounded.consoleEntries.map(entry => entry.text),['entry-300','entry-301']);
+      assert.deepEqual(browser.takeConsole(300,false).consoleEntries,[]);
+    } finally {
+      await browser.close();
+    }
+  } finally {
+    hooks.deregister();
+    delete globalThis.__relaiConsolePageFixture;
+  }
+}
+
+// Console host contract and transport projection, without a browser or binary.
+{
+  const {createStdioPrincipal} = await import('../src/mcp/principal.ts');
+  const {bindInstalledStdioPrincipal} = await import('../src/mcp/installedActionProtocol.ts');
+  const principal = createStdioPrincipal();
+  bindInstalledStdioPrincipal(principal);
+  const url = new URL('../src/mcp/installedUiStop.js?ui-console-owner-fixture',import.meta.url).href;
+  const stub = 'data:text/javascript,' + encodeURIComponent(
+    'export const invokeInstalledUi = (...args) => globalThis.__relaiConsoleOwnerFixture(...args);');
+  const hooks = registerHooks({resolve(specifier,context,next) {
+    if (context.parentURL === url) {
+      if (specifier === '../computer/uiStopOwner.js') return {url,shortCircuit:true};
+      if (specifier === './installedRustActions.ts') return {url:stub,shortCircuit:true};
+    }
+    return next(specifier,context);
+  }});
+  try {
+    const {uiConsole} = await import(url);
+    const sessionId = 'ui_' + 'q'.repeat(32);
+    const args = {action:'console',sessionId,clear:true,maxEntries:2.75};
+    const signal = new AbortController().signal;
+    const context = {principal,authorizedWorkspaces:['app'],signal};
+    const entries = [{text:'fixture'}];
+    let takes = 0;
+    const lease = {sessionId,check(){},take(limit,clear) {
+      assert.deepEqual([limit,clear],[2,true]);
+      takes++;
+      return {url:'http://127.0.0.1:3000/',consoleEntries:entries};
+    }};
+    const order = {ordinal:0,limit:2,clear:true};
+    globalThis.__relaiConsoleOwnerFixture = async (_config,request,_context,host) => {
+      assert.deepEqual(request,{action:'console',workspace:'app',work_id:null,clearRevision:null,maxEntries:2.75,clear:true});
+      assert.deepEqual(await host.exchange(order,signal),{ordinal:0,count:1,cleared:true});
+      await assert.rejects(host.exchange(order,signal),{code:'NATIVE_UI_CONSOLE_UNAVAILABLE'});
+      return host.finish({ok:true,action:'console',workspace:'app',count:1,cleared:true});
+    };
+    const observed = await uiConsole({alias:'app'}, {}, args, context, lease);
+    assert.deepEqual(observed,{ok:true,action:'console',workspace:'app',count:1,cleared:true,
+      sessionId,url:'http://127.0.0.1:3000/',consoleEntries:entries});
+    assert.equal(takes,1);
+    globalThis.__relaiConsoleOwnerFixture = async (_config,_request,_context,host) =>
+      host.exchange({...order,clear:false},signal);
+    await assert.rejects(uiConsole({alias:'app'}, {}, args, context, lease),{code:'NATIVE_UI_CONSOLE_UNAVAILABLE'});
+    assert.equal(takes,1);
+    globalThis.__relaiConsoleOwnerFixture = async (_config,_request,_context,host) => {
+      await host.exchange(order,signal);
+      throw new Error('lost owner acknowledgement');
+    };
+    await assert.rejects(uiConsole({alias:'app'}, {}, args, context, lease),{code:'UI_CONSOLE_OUTCOME_UNKNOWN',retryable:false});
+    assert.equal(takes,2,'lost acknowledgement must not retry the take');
+
+    const {uiConsole:stock} = await import('../src/computer/uiStopOwner.js');
+    const {withTaskIdentity} = await import('../src/tools/task.js');
+    const workId = 'owned-console-work-fixture';
+    const workspace = {alias:'app'};
+    const outputUrl = 'http://127.0.0.1:3000/';
+    for (const clear of [true,false]) {
+      const request = {...args,clear};
+      const retained = clear ? entries : [];
+      const fixture = {sessionId,check(){},take(limit,cleared) {
+        assert.deepEqual([limit,cleared],[2,clear]);
+        return {url:outputUrl,consoleEntries:retained};
+      }};
+      globalThis.__relaiConsoleOwnerFixture = async (_config,_request,_context,host) => {
+        const ack = await host.exchange({...order,clear},signal);
+        return host.finish({ok:true,action:'console',workspace:'app',count:ack.count,cleared:ack.cleared});
+      };
+      const old = await stock(workspace, {}, request, context, fixture);
+      const selected = await uiConsole(workspace, {}, request, context, fixture);
+      assert.deepEqual(selected,old);
+      const full = toolResult(withTaskIdentity(selected,workId),false).structuredContent;
+      assert.deepEqual([full.consoleEntries,full.count,full.cleared,full.work_id],[retained,retained.length,clear,workId]);
+      const scopedArgs = {...request,work_id:workId};
+      const compact = value => toolResult(serializeConnectorResult({publicName:'relai_ui',action:'console',
+        operationName:'ui',value,args:scopedArgs,workId}),false).structuredContent;
+      const body = compact(selected);
+      assert.deepEqual(body,compact(old));
+      assert.deepEqual(body,{ok:true,workspace:'app',action:'console',sessionId,url:outputUrl,
+        count:retained.length,cleared:clear,...(clear ? {consoleEntries:retained} : {})});
+      await validateToolOutput({},'relai_ui',scopedArgs,body);
+    }
+  } finally {
+    hooks.deregister();
+    delete globalThis.__relaiConsoleOwnerFixture;
+  }
+}
+
+// Real locator/interaction primitive, against a page double.
 {
   const {performStructuredInteraction,targetLocator} = await import('../src/browser/playwrightPrimitives.ts');
   const {createStdioPrincipal} = await import('../src/mcp/principal.ts');

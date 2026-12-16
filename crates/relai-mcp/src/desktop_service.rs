@@ -534,6 +534,7 @@ const OBSERVED_UI_RELOAD: &str = "RELAI_DEB_UI_RELOAD_DISPATCH=";
 const OBSERVED_UI_START: &str = "RELAI_DEB_UI_START_DISPATCH=";
 const OBSERVED_UI_INTERACT: &str = "RELAI_DEB_UI_INTERACT_DISPATCH=";
 const OBSERVED_UI_NAVIGATE: &str = "RELAI_DEB_UI_NAVIGATE_DISPATCH=";
+const OBSERVED_UI_CONSOLE: &str = "RELAI_DEB_UI_CONSOLE_DISPATCH=";
 const OBSERVED_UI_VIEWPORT: &str = "RELAI_DEB_UI_VIEWPORT_DISPATCH=";
 const OBSERVED_BROWSER_STATUS: &str = "RELAI_DEB_BROWSER_STATUS_DISPATCH=";
 const OBSERVED_COMPUTER_STATUS: &str = "RELAI_DEB_COMPUTER_STATUS_DISPATCH=";
@@ -631,6 +632,7 @@ fn deb_action_observation(frame: &[u8]) -> Option<String> {
         ("relai_changes:replay", "tools/call") => OBSERVED_REPLAY,
         ("relai_validate:http", "tools/call") => OBSERVED_VALIDATE_HTTP,
         ("relai_ui:stop", "tools/call") => OBSERVED_UI_STOP,
+        ("relai_ui:console", "tools/call") => OBSERVED_UI_CONSOLE,
         ("relai_ui:viewport", "tools/call") => OBSERVED_UI_VIEWPORT,
         ("relai_ui:snapshot", "tools/call") => OBSERVED_UI_SNAPSHOT,
         ("relai_ui:screenshot", "tools/call") => OBSERVED_UI_SCREENSHOT,
@@ -1158,6 +1160,7 @@ mod tests {
             ("relai_changes:replay", OBSERVED_REPLAY),
             ("relai_validate:http", OBSERVED_VALIDATE_HTTP),
             ("relai_ui:stop", OBSERVED_UI_STOP),
+            ("relai_ui:console", OBSERVED_UI_CONSOLE),
             ("relai_ui:viewport", OBSERVED_UI_VIEWPORT),
             ("relai_ui:snapshot", OBSERVED_UI_SNAPSHOT),
             ("relai_ui:screenshot", OBSERVED_UI_SCREENSHOT),

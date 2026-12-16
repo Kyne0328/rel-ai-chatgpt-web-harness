@@ -169,6 +169,10 @@ pub trait EffectChannel {
         Err("PROCESS_LIST_UNAVAILABLE")
     }
     #[cfg(target_os = "linux")]
+    fn ui_console(&mut self, _alias: &str, _limit: u16, _clear: bool) -> ActionResult {
+        Err("NATIVE_UI_CONSOLE_UNAVAILABLE")
+    }
+    #[cfg(target_os = "linux")]
     fn ui_start(&mut self, _alias: &str, _size: [u16; 2], _timeout_ms: u64, _headless: bool) -> ActionResult {
         Err("NATIVE_UI_START_UNAVAILABLE")
     }
@@ -340,6 +344,8 @@ struct HostChannel<'a, R, W> {
     process_observation: Option<ProcessObservation>,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     diagnostics: bool,
+    #[cfg(target_os = "linux")]
+    ui_console: bool,
     #[cfg(target_os = "linux")]
     ui_start: bool,
     #[cfg(target_os = "linux")]
@@ -731,6 +737,13 @@ impl<R: BufRead, W: Write> EffectChannel for HostChannel<'_, R, W> {
         ui_stop::snapshot(self.input, self.output, self.request_id, alias, timeout_ms)
     }
 
+    #[cfg(target_os = "linux")]
+    fn ui_console(&mut self, alias: &str, limit: u16, clear: bool) -> ActionResult {
+        if !self.started || !std::mem::take(&mut self.ui_console) {
+            return Err("NATIVE_UI_CONSOLE_UNAVAILABLE");
+        }
+        ui_stop::console(self.input, self.output, self.request_id, alias, limit, clear)
+    }
     #[cfg(target_os = "linux")]
     fn ui_viewport(&mut self, alias: &str, size: [u16; 2]) -> ActionResult {
         if !self.started || !std::mem::take(&mut self.ui_viewport) {
@@ -1343,6 +1356,10 @@ fn observed_read(
             ("tools/call", "relai_ui:viewport"),
         InstalledRequest::Call {
             tool: InstalledTool::Ui, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("console") =>
+            ("tools/call", "relai_ui:console"),
+        InstalledRequest::Call {
+            tool: InstalledTool::Ui, arguments, ..
         } if arguments.get("action").and_then(Value::as_str) == Some("snapshot") =>
             ("tools/call", "relai_ui:snapshot"),
         InstalledRequest::Call {
@@ -1714,6 +1731,10 @@ fn serve_frame(
         tool: InstalledTool::Ui, arguments, ..
     } if arguments.get("action").and_then(Value::as_str) == Some("snapshot"));
     #[cfg(target_os = "linux")]
+    let ui_console = matches!(&frame.request, InstalledRequest::Call {
+        tool: InstalledTool::Ui, arguments, ..
+    } if arguments.get("action").and_then(Value::as_str) == Some("console"));
+    #[cfg(target_os = "linux")]
     let ui_viewport = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Ui, arguments, ..
     } if arguments.get("action").and_then(Value::as_str) == Some("viewport"));
@@ -1882,6 +1903,8 @@ fn serve_frame(
         input,
         process_observation,
         diagnostics,
+        #[cfg(target_os = "linux")]
+        ui_console,
         #[cfg(target_os = "linux")]
         ui_start,
         #[cfg(target_os = "linux")]

@@ -51,7 +51,8 @@ interface WebBrowserSession {
   interact(args: BrowserInteractionArgs, timeoutMs: number): Promise<BrowserActionResult>;
   screenshot(fullPage: boolean): Promise<BrowserActionResult>;
   setViewport(viewport: Viewport): Promise<BrowserActionResult>;
-  readEntries(kind: 'console' | 'network', maxEntries: unknown, clear: boolean): BrowserActionResult;
+  takeConsole(limit: number, clear: boolean): BrowserActionResult;
+  readEntries(kind: 'network', maxEntries: unknown, clear: boolean): BrowserActionResult;
   close(): Promise<void>;
   onDisconnected(listener: () => void): void;
 }
@@ -126,16 +127,15 @@ async function launchWebBrowserSession(options: LaunchWebBrowserOptions): Promis
         }
         return pageResult(page, { viewport: measured });
       },
-      readEntries: (kind: 'console' | 'network', maxEntries: unknown, clear: boolean) => {
-        const source = kind === 'console' ? consoleEntries : networkEntries;
-        const limit = clampInteger(maxEntries, 1, 200, 100);
-        const entries = source.slice(-limit);
-        if (clear) source.length = 0;
-        return pageResult(page, {
-          ...(kind === 'console' ? { consoleEntries: entries } : { networkEntries: entries }),
-          count: entries.length,
-          cleared: clear
-        });
+      takeConsole: (limit: number, clear: boolean) => {
+        const entries = consoleEntries.slice(-limit);
+        if (clear) consoleEntries.length = 0;
+        return pageResult(page, { consoleEntries: entries });
+      },
+      readEntries: (_kind: 'network', maxEntries: unknown, clear: boolean) => {
+        const entries = networkEntries.slice(-clampInteger(maxEntries, 1, 200, 100));
+        if (clear) networkEntries.length = 0;
+        return pageResult(page, { networkEntries: entries, count: entries.length, cleared: clear });
       },
       close: async () => {
         const failures: unknown[] = [];

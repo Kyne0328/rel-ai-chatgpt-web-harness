@@ -2684,7 +2684,7 @@ try {
   const installedUiStopOwnership = stagePackagedUiStopOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
   const withUiStop = {...withBrowser,installedUiStopOwnership};
   const registeredUiStop = fs.readFileSync(path.join(stage,uiStopFile));
-  assert.equal(registeredUiStop.toString(),"export { uiInteract, uiNavigate, uiReload, uiScreenshot, uiSnapshot, uiStart, uiStop, uiViewport } from '../mcp/installedUiStop.js';\n");
+  assert.equal(registeredUiStop.toString(),"export { uiConsole, uiInteract, uiNavigate, uiReload, uiScreenshot, uiSnapshot, uiStart, uiStop, uiViewport } from '../mcp/installedUiStop.js';\n");
   archivedFiles.push(uiStopFile);
   verifyPackedReadSidecar(archive('ui-stop'),withUiStop);
   fs.writeFileSync(path.join(stage,uiStopFile),oldUiStop);
@@ -2697,8 +2697,8 @@ try {
     "assert.equal(reg.uiViewport,owner.uiViewport);assert.equal(reg.uiSnapshot,owner.uiSnapshot);"+
     "assert.equal(reg.uiReload,owner.uiReload);"+
     "assert.equal(reg.uiScreenshot,owner.uiScreenshot);"+
-    "assert.equal(reg.uiInteract,owner.uiInteract);assert.equal(reg.uiNavigate,owner.uiNavigate);assert.equal(reg.uiStart,owner.uiStart);"+
-    "assert.deepEqual(Object.keys(reg),['uiInteract','uiNavigate','uiReload','uiScreenshot','uiSnapshot','uiStart','uiStop','uiViewport']);"+
+    "assert.equal(reg.uiConsole,owner.uiConsole);assert.equal(reg.uiInteract,owner.uiInteract);assert.equal(reg.uiNavigate,owner.uiNavigate);assert.equal(reg.uiStart,owner.uiStart);"+
+    "assert.deepEqual(Object.keys(reg),['uiConsole','uiInteract','uiNavigate','uiReload','uiScreenshot','uiSnapshot','uiStart','uiStop','uiViewport']);"+
     "let attempts = 0; const sessionId = 'ui_' + 'a'.repeat(32);"+
     "const view = {action:'viewport',sessionId,width:901.875,height:733.25};"+
     "await assert.rejects(reg.uiViewport({alias:'app'}, {}, view, {authorizedWorkspaces:['app']}, "+
@@ -2711,6 +2711,8 @@ try {
     "{sessionId,check(){attempts++},captureImage(){attempts++}}), {code:'NATIVE_UI_SCREENSHOT_UNAVAILABLE',retryable:false});"+
     "await assert.rejects(reg.uiInteract({alias:'app'}, {}, {action:'interact',sessionId,interaction:'click',target:{by:'text',value:'Fixture'}}, {authorizedWorkspaces:['app']}, "+
     "{sessionId,check(){attempts++},checkTarget(){attempts++},interact(){attempts++}}), {code:'NATIVE_UI_INTERACT_UNAVAILABLE',retryable:false});"+
+    "await assert.rejects(reg.uiConsole({alias:'app'}, {}, {action:'console',sessionId,clear:true}, {authorizedWorkspaces:['app']}, "+
+    "{sessionId,check(){attempts++},take(){attempts++}}), {code:'NATIVE_UI_CONSOLE_UNAVAILABLE',retryable:false});"+
     "await assert.rejects(reg.uiNavigate({alias:'app'}, {}, {action:'navigate',sessionId,route:'/'}, {authorizedWorkspaces:['app']}, "+
     "{sessionId,origin:'http://127.0.0.1:123',check(){attempts++},navigate(){attempts++}}), {code:'NATIVE_UI_NAVIGATE_UNAVAILABLE',retryable:false});"+
     "await assert.rejects(reg.uiStart({alias:'app'}, {}, {action:'start',port:3000}, {authorizedWorkspaces:['app']}, "+

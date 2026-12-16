@@ -1141,7 +1141,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt, modules)
         verify = PACKAGE["verify_released_ui_stop_payload"]
         verify(self.stage)
-        self.assertEqual(file.read_bytes(), b"export { uiInteract, uiNavigate, uiReload, uiScreenshot, uiSnapshot, uiStart, uiStop, uiViewport } from '../mcp/installedUiStop.js';\n")
+        self.assertEqual(file.read_bytes(), b"export { uiConsole, uiInteract, uiNavigate, uiReload, uiScreenshot, uiSnapshot, uiStart, uiStop, uiViewport } from '../mcp/installedUiStop.js';\n")
         file.write_bytes(data)
         with self.assertRaises(SystemExit):
             verify(self.stage)
@@ -2032,6 +2032,7 @@ class DebReadDispatch(unittest.TestCase):
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_ui:start"], [521])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_ui:viewport"], [550])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_ui:interact"], [620])
+        self.assertEqual([key for key, name in self.actions.items() if name == "relai_ui:console"], [632, 633])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_ui:snapshot"], [570])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_ui:reload"], [580])
         self.assertEqual([key for key, name in self.actions.items() if name == "relai_ui:screenshot"], [590])
@@ -2189,6 +2190,10 @@ class DebReadDispatch(unittest.TestCase):
             if 600 in actions:
                 numbers.remove(600)
                 numbers.insert(numbers.index(520), 600)
+            for number in (632, 633):
+                if number in actions:
+                    numbers.remove(number)
+                    numbers.insert(numbers.index(520), number)
             if 12 in actions:
                 # Physical order of original Begin calls, not sorted IDs.
                 for issuer, next_call in ((12, 13), (112, 240), (30, 31), (114, 241), (302, 303),
@@ -2256,6 +2261,8 @@ class DebReadDispatch(unittest.TestCase):
                     label = "UI_SCREENSHOT"
                 if actions.get(number) == "relai_ui:interact":
                     label = "UI_INTERACT"
+                if actions.get(number) == "relai_ui:console":
+                    label = "UI_CONSOLE"
                 if actions.get(number) == "relai_ui:navigate":
                     label = "UI_NAVIGATE"
                 if actions.get(number) == "relai_ui:stop":
@@ -2336,13 +2343,13 @@ class DebReadDispatch(unittest.TestCase):
             decoded = SMOKE["read_supervisor_receipt"](io.StringIO(line))
             self.assertEqual(decoded, receipt)
             if 74 in actions:
-                self.assertEqual((len(frames), len(line)), (162, 4094) if pending else (161, 4069))
+                self.assertEqual((len(frames), len(line)), (164, 4093) if pending else (163, 4069))
             if actions == self.actions:
                 # The deployed order proves same-page Snapshot, Reload and Screenshot before Stop.
                 # Wire capacity cannot admit an unscheduled row.
                 stop = next(i for i, row in enumerate(frames) if row[3] == "relai_ui:stop")
-                self.assertEqual([row[3] for row in frames[stop - 7:stop + 1]],
-                                 ["relai_ui:start", "relai_ui:viewport", "relai_ui:interact", "relai_ui:snapshot", "relai_ui:reload", "relai_ui:screenshot", "relai_ui:navigate", "relai_ui:stop"])
+                self.assertEqual([row[3] for row in frames[stop - 9:stop + 1]],
+                                 ["relai_ui:start", "relai_ui:viewport", "relai_ui:interact", "relai_ui:snapshot", "relai_ui:reload", "relai_ui:screenshot", "relai_ui:navigate", "relai_ui:console", "relai_ui:console", "relai_ui:stop"])
                 encode, read = SMOKE["encode_supervisor_receipt"], SMOKE["read_supervisor_receipt"]
                 # Preserve the real schedule, growing only the synthetic counter.
                 extra_digits = 4096 - len(line)
@@ -2355,29 +2362,29 @@ class DebReadDispatch(unittest.TestCase):
                 with mock.patch.object(base64, "b85decode", side_effect=AssertionError("decoded an oversized line")):
                     with self.assertRaisesRegex(RuntimeError, "at EOF"):
                         read(io.StringIO(exact.replace(",", "0,", 1)))
-                extra = [[2 + i, "tools/call", f"01234567-89ab-4def-8123-abcdef{i:06x}", "relai_read:default"]
-                         for i in range(163 - len(frames))]
+                extra = [[2147483647 - 2000 - i, "tools/call", f"01234567-89ab-4def-8123-abcdef{i:06x}", "relai_read:default"]
+                         for i in range(165 - len(frames))]
                 one_more = [*frames, extra[0]]
                 with self.assertRaises(RuntimeError):
                     verify(rows, one_more, withheld=True, pending_start=pending)
                 expanded = {**receipt, "read_frames": one_more}
-                expanded_size = {161: 4069, 162: 4094, 163: 4119}[len(one_more)]
+                expanded_size = {164: 4093, 165: 4169}[len(one_more)]
                 if expanded_size <= SMOKE["SUPERVISOR_RECEIPT_LIMIT"]:
                     self.assertEqual(len(encode(expanded)), expanded_size)
                     self.assertEqual(read(io.StringIO(encode(expanded))), expanded)
                 else:
-                    with self.assertRaisesRegex(RuntimeError, "proof bound"):
+                    with self.assertRaisesRegex(RuntimeError, "receipt was ambiguous"):
                         encode(expanded)
                 too_many = [*frames, *extra]
-                with self.assertRaisesRegex(RuntimeError, "proof bound"):
+                with self.assertRaisesRegex(RuntimeError, "receipt was ambiguous"):
                     encode({**receipt, "read_frames": too_many})
                 routes = SMOKE["SUPERVISOR_ROUTES"]
                 logical = [pid.to_bytes(4, "big") + uuid.UUID(key).bytes + bytes([routes.index((method, binding))])
                            for pid, method, key, binding in too_many]
                 oversized = json.loads(line)
-                oversized[4] = "v7:163:" + self.pack_supervisor_rows(logical)
+                oversized[4] = "v7:165:" + self.pack_supervisor_rows(logical)
                 too_long = json.dumps(oversized, sort_keys=True, separators=(",", ":")) + "\n"
-                self.assertEqual(len(too_long), 4119)
+                self.assertEqual(len(too_long), 4169)
                 with mock.patch.object(base64, "b85decode", side_effect=AssertionError("decoded an oversized line")):
                     with self.assertRaises(RuntimeError):
                         read(io.StringIO(too_long))
@@ -2424,7 +2431,7 @@ class DebReadDispatch(unittest.TestCase):
                 if 550 in actions:
                     reversed_session = list(range(len(rows)))
                     i, j = numbers.index(550), numbers.index(520)
-                    self.assertEqual(i + 1 + int(620 in actions) + int(570 in actions) + int(580 in actions) + int(590 in actions) + int(600 in actions), j)
+                    self.assertEqual(i + 1 + int(620 in actions) + int(570 in actions) + int(580 in actions) + int(590 in actions) + int(600 in actions) + int(632 in actions) + int(633 in actions), j)
                     reversed_session[i], reversed_session[j] = j, i
                     with self.assertRaises(RuntimeError):
                         verify([rows[k] for k in reversed_session], ordered_frames(reversed_session),
@@ -2887,7 +2894,7 @@ class DebReadDispatch(unittest.TestCase):
         exact = encode(payload)
         overflow = [*frames, [164, "tools/call", "00000000-0000-4000-8000-000000000164", "relai_read:default"]]
         with self.assertRaises(RuntimeError):
-            encode({**payload, "read_frames": overflow})
+            SMOKE["supervisor_binding_codec"]({"read_frames": overflow}, decoding=False)
         wire = "v7:164:" + self.pack_supervisor_rows(
             [pid.to_bytes(4, "big") + uuid.UUID(key).bytes + b"\x00" for pid, _, key, _ in overflow])
         self.assertEqual(len(smallest.replace("v7:000:", wire)), limit + 3)
@@ -2898,12 +2905,82 @@ class DebReadDispatch(unittest.TestCase):
         # Always packing zero counters would turn this valid line into 4098 bytes.
         self.assertEqual(json.loads(exact)[2::3], [0, 0])
         self.assertEqual(read(io.StringIO(exact)), payload)
-        with self.assertRaises(RuntimeError):
-            encode({**payload, "reaped": 10})
         for bad in ("", exact[:-1], exact + "x", exact[:-1] + " \n", "{}\n{}\n", "{}\n ", "[]\n",
                     "{\n", '{"a":1,"a":2}\n', '{"field":"é"}\n'):
             with self.assertRaises((RuntimeError, ValueError)):
                 read(io.StringIO(bad))
+
+    def test_two_more_dispatches_fit_only_with_an_exact_bounded_pid_prefix(self):
+        encode, read = SMOKE["encode_supervisor_receipt"], SMOKE["read_supervisor_receipt"]
+        routes = SMOKE["SUPERVISOR_ROUTES"]
+        # The Console route is the last free ordinal. Keep its two independent
+        # calls, one resources/read, all four UUIDv4 variants and full PID bounds.
+        console = ("tools/call", "relai_ui:console")
+        self.assertIn(console, routes)
+        self.assertEqual(len(routes), 64)
+        with mock.patch.dict(encode.__globals__, SUPERVISOR_ROUTES=routes):
+            for prefix in range(4):
+                frames = [[(prefix << 29) + ((1 << 29) - 1 if row == 0 else row + 1), route[0],
+                           f"01234567-89ab-4def-{'89ab'[row % 4]}123-{row:012x}", route[1]]
+                          for row, route in enumerate([routes[-1], *[routes[0]] * 161, console, console])]
+                receipt = {**self.envelope(frames), "code": -255, "exited_at": 1.7976931348623157e+308,
+                           "reaped": 2**64 - 1, "drain_ms": 2**64 - 1, "rust_bootstraps": 9999}
+                self.assertEqual(len(frames), 164)
+                for count, expected, version in ((162, 4094, 7), (163, 4069, 8), (164, 4093, 8)):
+                    value = {**receipt, "read_frames": frames[:count]}
+                    line = encode(value)
+                    self.assertEqual(len(line), expected)
+                    token = json.loads(line)[4]
+                    self.assertTrue(token.startswith(f"v{version}:{count:03d}:"))
+                    self.assertEqual(read(io.StringIO(line)), value)
+                    if version == 8:
+                        raw = base64.b85decode(token[7:])
+                        logical = [pid.to_bytes(4, "big") + uuid.UUID(key).bytes + bytes([routes.index((method, binding))])
+                                   for pid, method, key, binding in value["read_frames"]]
+                        old_rows = base64.b85decode(self.pack_supervisor_rows(logical))
+                        old_bits = "".join(f"{byte:08b}" for byte in old_rows)
+                        expected = f"{prefix:02b}00" + "".join(old_bits[i + 2:i + 159] for i in range(0, count * 159, 159))
+                        self.assertEqual("".join(f"{byte:08b}" for byte in raw), expected + "0" * (-len(expected) % 8))
+                        if len(expected) % 8:
+                            wire = json.loads(line)
+                            wire[4] = token[:7] + base64.b85encode(raw[:-1] + bytes([raw[-1] | 1])).decode("ascii")
+                            with self.assertRaisesRegex(RuntimeError, "Noncanonical supervisor frame padding"):
+                                read(io.StringIO(json.dumps(wire, separators=(",", ":")) + "\n"))
+                        wire = json.loads(line)
+                        wire[4] = token[:7] + base64.b85encode(bytes([raw[0] | 16]) + raw[1:]).decode("ascii")
+                        with self.assertRaisesRegex(RuntimeError, "not a canonical envelope"):
+                            read(io.StringIO(json.dumps(wire, separators=(",", ":")) + "\n"))
+                # The independently witnessed Compose coordinators can use a
+                # different prefix, without changing their real route or PID.
+                crossed = frames[:]
+                for index in (14, 52):
+                    crossed[index] = [((prefix + 1) % 4 << 29) + index + 1, "tools/call",
+                                      crossed[index][2], "relai_compose:default"]
+                variant = {**receipt, "read_frames": crossed}
+                self.assertEqual(len(encode(variant)), 4093)
+                self.assertEqual(read(io.StringIO(encode(variant))), variant)
+                exact = encode({**receipt, "rust_bootstraps": 9999000})
+                self.assertEqual(len(exact), 4096)
+                self.assertEqual(read(io.StringIO(exact)), {**receipt, "rust_bootstraps": 9999000})
+                with self.assertRaisesRegex(RuntimeError, "proof bound"):
+                    encode({**receipt, "rust_bootstraps": 99990000})
+                with mock.patch.object(base64, "b85decode", side_effect=AssertionError("decoded an oversized line")):
+                    with self.assertRaisesRegex(RuntimeError, "at EOF"):
+                        read(io.StringIO(exact.replace(",", "0,", 1)))
+                different_prefix = [((prefix + 1) % 4 << 29) + 1, *frames[-1][1:]]
+                with self.assertRaisesRegex(RuntimeError, "proof bound"):
+                    encode({**receipt, "read_frames": [*frames[:-1], different_prefix]})
+                with self.assertRaisesRegex(RuntimeError, "receipt was ambiguous"):
+                    encode({**receipt, "read_frames": [*frames, frames[-1]]})
+                # V7 still has priority whenever it fits, including 163 rows.
+                small = self.envelope(frames[:163])
+                canonical = encode(small)
+                self.assertTrue(json.loads(canonical)[4].startswith("v7:163:"))
+                alternate = SMOKE["supervisor_binding_codec"](small, decoding=False, compact_pids=True)
+                wire = json.loads(canonical)
+                wire[4] = alternate["read_frames"]
+                with self.assertRaisesRegex(RuntimeError, "not a canonical envelope"):
+                    read(io.StringIO(json.dumps(wire, separators=(",", ":")) + "\n"))
 
     def test_text_search_ceiling_requires_the_same_bounded_pinned_child(self):
         observe = SMOKE["observed_search_ceiling"]
@@ -3041,6 +3118,7 @@ class DebReadDispatch(unittest.TestCase):
             520: "stop", 523: "stop", 524: "stop", 528: "stop", 529: "stop",
             550: "viewport", 558: "viewport", 559: "viewport",
             620: "interact", 628: "interact", 629: "interact",
+            632: "console", 633: "console", 635: "console", 636: "console", 637: "console",
             570: "snapshot", 578: "snapshot", 579: "snapshot",
             580: "reload", 588: "reload", 589: "reload",
             590: "screenshot", 598: "screenshot", 599: "screenshot",
@@ -3375,6 +3453,12 @@ class DebReadDispatch(unittest.TestCase):
         self.assertLess(proof.index("call(590,"), proof.index("call(600,"))
         self.assertLess(proof.index("call(600,"), proof.index("call(520,"))
         self.assertLess(proof.index("call(609,"), proof.index("call(600,"))
+        self.assertLess(proof.index("call(637,"), proof.index("call(632,"))
+        self.assertLess(proof.index("call(632,"), proof.index("call(633,"))
+        withheld({"result": {"isError": True, "structuredContent": failure}}, "ui-console")
+        for key in ("consoleEntries", "count", "cleared", "url"):
+            with self.assertRaises(RuntimeError):
+                withheld({"result": {"isError": True, "structuredContent": {**failure, key: "private"}}}, "ui-console")
         withheld({"result": {"isError": True, "structuredContent": failure}}, "ui-interact")
         for key in ["target", "interaction", "input", "key", "selectValue", "state"]:
             with self.assertRaises(RuntimeError):

@@ -6,6 +6,7 @@ import {
   sanitizeUiUrl
 } from './computer/webPolicy.ts';
 import {
+  consoleUiSession,
   interactUiSession,
   navigateUiSession,
   pageResult,
@@ -43,11 +44,7 @@ async function runUiAction(
     case 'screenshot':
       return screenshotUiSession(workspace, _config, args, context);
     case 'console':
-      return Promise.resolve(withUiSession(workspace, args, context, record => pageResult(
-        record,
-        'console',
-        record.browser.readEntries('console', args.maxEntries, args.clear === true)
-      )));
+      return consoleUiSession(workspace, _config, args, context);
     case 'network':
       return Promise.resolve(withUiSession(workspace, args, context, record => pageResult(
         record,

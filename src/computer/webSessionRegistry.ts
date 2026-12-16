@@ -1,6 +1,6 @@
 import * as crypto from 'node:crypto';
 import { throwIfAborted, withAbort } from '../abortablePromise.ts';
-import { uiInteract, uiNavigate, uiReload, uiScreenshot, uiSnapshot, uiStart, uiStop, uiViewport } from './uiStopOwner.js';
+import { uiConsole, uiInteract, uiNavigate, uiReload, uiScreenshot, uiSnapshot, uiStart, uiStop, uiViewport } from './uiStopOwner.js';
 import { taskError } from '../toolActivity.js';
 import { confirmInstalledUiStartLaunch, recordInstalledUiStartPhase } from '../transportTiming.ts';
 import {
@@ -210,6 +210,29 @@ function requireUiSession(
   assertAutomationAttribution(record.attribution, workspace, args, context);
   if (!allowClosing && (closingSessions.has(sessionId) || reservedStops.has(record))) throw taskError('UI_SESSION_CLOSING', 'Wait for UI browser cleanup to finish before using this session.');
   return record;
+}
+
+async function consoleUiSession(
+  workspace: AutomationWorkspace,
+  config: unknown,
+  args: UiArgs,
+  context: UiContext
+): Promise<Record<string, unknown>> {
+  return withUiSession(workspace, args, context, record => {
+    const check = () => {
+      throwIfAborted(context.signal, uiCancellationError);
+      if (requireUiSession(workspace, args, context) !== record) {
+        throw taskError('UI_SESSION_NOT_FOUND', 'UI test session is no longer available.');
+      }
+    };
+    return uiConsole(workspace, config, args, context, Object.freeze({
+      sessionId: record.sessionId, check,
+      take(limit: number, clear: boolean) {
+        check();
+        return record.browser.takeConsole(limit, clear);
+      }
+    }));
+  });
 }
 
 async function viewportUiSession(
@@ -457,6 +480,7 @@ function errorMessage(error: unknown): string {
 }
 
 export {
+  consoleUiSession,
   interactUiSession,
   navigateUiSession,
   pageResult,

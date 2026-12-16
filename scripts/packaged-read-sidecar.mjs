@@ -471,16 +471,16 @@ function stagePackagedChecksOwnership({stagingRoot, nativeAction}) {
 }
 
 const UI_STOP = 'src/computer/uiStopOwner.js';
-const SELECTED_UI_STOP = "export { uiInteract, uiNavigate, uiReload, uiScreenshot, uiSnapshot, uiStart, uiStop, uiViewport } from '../mcp/installedUiStop.js';\n";
+const SELECTED_UI_STOP = "export { uiConsole, uiInteract, uiNavigate, uiReload, uiScreenshot, uiSnapshot, uiStart, uiStop, uiViewport } from '../mcp/installedUiStop.js';\n";
 
 // The stock UI coordinator imports the same policy used at startup.
 // Compare only against the exact compiler rewrite of that import.
 function compiledUiCoordinator(source) {
-  requireFact(sha256(source) === '605ea1f8d6c47b1e8421dadd0d968fd368871dbba67e77a53a81bbe94e5050bb',
+  requireFact(sha256(source) === 'cd858d58f338372a7918de79bc942ef4c64a518ea94ad87f79db7f5528e7fd8d',
     'unexpected UI source');
   return Buffer.from(source.toString('utf8').replace(
-    "import { MAX_SNAPSHOT_CHARS, boundText, normalizeViewport, resolveUiRoute, timeoutFor } from './webPolicy.ts';",
-    'import { MAX_SNAPSHOT_CHARS, boundText, normalizeViewport, resolveUiRoute, timeoutFor } from "./webPolicy.runtime.js";'));
+    "import { MAX_SNAPSHOT_CHARS, boundText, clampInteger, normalizeViewport, resolveUiRoute, timeoutFor } from './webPolicy.ts';",
+    'import { MAX_SNAPSHOT_CHARS, boundText, clampInteger, normalizeViewport, resolveUiRoute, timeoutFor } from "./webPolicy.runtime.js";'));
 }
 
 function stagePackagedUiStopOwnership(options) {

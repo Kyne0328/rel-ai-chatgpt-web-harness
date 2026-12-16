@@ -1,5 +1,12 @@
 // Stock roles only. The Linux production packages replace this module in full.
-import { MAX_SNAPSHOT_CHARS, boundText, normalizeViewport, resolveUiRoute, timeoutFor } from './webPolicy.ts';
+import { MAX_SNAPSHOT_CHARS, boundText, clampInteger, normalizeViewport, resolveUiRoute, timeoutFor } from './webPolicy.ts';
+
+export async function uiConsole(workspace, _config, args, _context, lease) {
+  const cleared = args.clear === true;
+  const captured = lease.take(clampInteger(args.maxEntries, 1, 200, 100), cleared);
+  return {ok:true,workspace:workspace.alias,action:'console',sessionId:lease.sessionId,
+    ...captured,count:captured.consoleEntries.length,cleared};
+}
 
 export async function uiStart(workspace, _config, args, _context, lease) {
   const {width,height} = normalizeViewport(args.width,args.height);
