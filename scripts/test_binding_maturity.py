@@ -22,7 +22,7 @@ class BindingMaturityTest(unittest.TestCase):
         self.registry = module.load(DATA / "tagged-bindings.json")
         self.build = module.load(DATA / "verified-build.json")
         self.key = "relai_read:default"
-        self.unknown = "relai_browser:tabs"
+        self.unknown = "relai_browser:stop"
 
     def test_published_report_and_counts(self):
         with tempfile.TemporaryDirectory() as t:
@@ -41,10 +41,10 @@ class BindingMaturityTest(unittest.TestCase):
             self.assertEqual(actual.read_bytes(), (DATA / "binding-maturity.json").read_bytes())
         self.assertEqual(result["publicBindings"], 101)
         self.assertEqual(result["publicFamilies"], 16)
-        self.assertEqual(result["exactlyAtStage"], {0: 0, 1: 0, 2: 63, 3: 0, 4: 0, 5: 0})
-        self.assertEqual(result["cumulativeConfirmedAtLeast"], {0: 63, 1: 63, 2: 63, 3: 0, 4: 0, 5: 0})
-        self.assertEqual(result["unverifiedStageBindings"], 38)
-        self.assertEqual(result["scopedEvidenceCounts"], {"current": 63, "not_established": 38})
+        self.assertEqual(result["exactlyAtStage"], {0: 0, 1: 0, 2: 64, 3: 0, 4: 0, 5: 0})
+        self.assertEqual(result["cumulativeConfirmedAtLeast"], {0: 64, 1: 64, 2: 64, 3: 0, 4: 0, 5: 0})
+        self.assertEqual(result["unverifiedStageBindings"], 37)
+        self.assertEqual(result["scopedEvidenceCounts"], {"current": 64, "not_established": 37})
         self.assertEqual(result["bindings"][self.key]["stage"], 2)
         self.assertEqual(result["bindings"]["relai_work:begin"]["stage"], 2)
         self.assertEqual(result["bindings"]["relai_changes:tidy_run"]["stage"], 2)
@@ -57,6 +57,8 @@ class BindingMaturityTest(unittest.TestCase):
                         "relai_ui:reload", "relai_ui:screenshot", "relai_ui:navigate", "relai_ui:start", "relai_ui:interact", "relai_ui:console"):
             self.assertEqual(result["bindings"][binding]["scopedEvidence"], "current")
             self.assertEqual(result["bindings"][binding]["stage"], 2)
+        self.assertEqual(result["bindings"]["relai_browser:tabs"]["stage"], 2)
+        self.assertEqual(result["bindings"]["relai_browser:tabs"]["scopedEvidence"], "current")
         self.assertIsNone(result["bindings"]["relai_ui:network"]["stage"])
         self.assertIsNone(result["bindings"][self.unknown]["stage"])
 
@@ -70,11 +72,11 @@ class BindingMaturityTest(unittest.TestCase):
         linked = receipt(pins["linkedVerification"])
         scoped = receipt(pins["boundedLedger"])
         self.assertEqual(scoped["priorVerifiedBuildSha256"],
-                         "95508ac28ac989dc1d8948062db93dd143da40b4f852b0ddfd22cae041b648ed")
+                         "67af6b0bc032abe28cbe9351fe87b44bed5acb2441379da4e0b52fe52e096ef0")
         previous = receipt(scoped["priorVerifiedBuildSha256"])
-        self.assertEqual(len(previous["boundedCurrentRustWitnesses"]), 62)
+        self.assertEqual(len(previous["boundedCurrentRustWitnesses"]), 63)
         self.assertEqual(set(self.build["boundedCurrentRustWitnesses"]) - set(previous["boundedCurrentRustWitnesses"]),
-                         {"relai_ui:console"})
+                         {"relai_browser:tabs"})
         for source in (linked, scoped):
             for field in ("stockTagCommit", "candidateCommit", "linuxServiceSha256"):
                 self.assertEqual(source[field], self.build[field])
@@ -160,7 +162,8 @@ class BindingMaturityTest(unittest.TestCase):
                     "relai_ui:navigate": ("UI_NAVIGATE", [600]),
                     "relai_ui:start": ("UI_START", [521]),
                     "relai_ui:interact": ("UI_INTERACT", [620]),
-                    "relai_ui:console": ("UI_CONSOLE", [632, 633])}
+                    "relai_ui:console": ("UI_CONSOLE", [632, 633]),
+                    "relai_browser:tabs": ("BROWSER_TABS", [640])}
         self.assertEqual([e["binding"] for e in entries], list(expected))
         lines = linked["measurements"]
         self.assertEqual(set(current), set(expected))
@@ -168,9 +171,9 @@ class BindingMaturityTest(unittest.TestCase):
         self.assertEqual(sum("_DISPATCH=" in line for line in lines), 2 * len(expected))
         # Only Compose may share a request ID with its nested action.
         pairs = [(probe, binding) for binding, (_, probes) in expected.items() for probe in probes]
-        self.assertEqual(len(pairs), 163)
-        self.assertEqual(len(set(pairs)), 163)
-        self.assertEqual(len({probe for probe, _ in pairs}), 161)
+        self.assertEqual(len(pairs), 164)
+        self.assertEqual(len(set(pairs)), 164)
+        self.assertEqual(len({probe for probe, _ in pairs}), 162)
         self.assertEqual({pair for pair in pairs if pair[0] in (14, 52)}, {
             (14, "relai_compose:default"), (14, "relai_read:default"),
             (52, "relai_compose:default"), (52, "relai_search:text"),
@@ -189,7 +192,7 @@ class BindingMaturityTest(unittest.TestCase):
                                      f"artifact_sha256={linked['releaseArtifactSha256']}"), 1)
         for lifecycle, section in installs.items():
             self.assertEqual(sum(bool(re.match(r"RELAI_INSTALLED_DEB_[A-Z_]+_OWNER_LOSS=", line))
-                                 for line in section), 60, lifecycle)
+                                 for line in section), 61, lifecycle)
             self.assertEqual(section.count("RELAI_INSTALLED_DEB_COMMIT_OWNER_LOSS="
                                            "same-app authenticated denied restored scoped-index"), 1, lifecycle)
             self.assertEqual(section.count("RELAI_INSTALLED_DEB_PROCESS_START_OWNER_LOSS="
@@ -234,7 +237,8 @@ class BindingMaturityTest(unittest.TestCase):
                                    ("UI_RELOAD", "restored refreshed"), ("UI_SCREENSHOT", "restored captured"),
                                    ("UI_NAVIGATE", "restored redirected"), ("UI_START", "restored launched"),
                                    ("UI_INTERACT", "restored disclosure"),
-                                   ("UI_CONSOLE", "restored bounded-tail cleared-empty")):
+                                   ("UI_CONSOLE", "restored bounded-tail cleared-empty"),
+                                   ("BROWSER_TABS", "restored closed")):
                 negative = f"RELAI_INSTALLED_DEB_{marker}_OWNER_LOSS=same-app authenticated denied {result}"
                 self.assertEqual(section.count(negative), 1, (lifecycle, marker))
         # Pin each new installed owner and its independent refusal probes to
@@ -271,7 +275,7 @@ class BindingMaturityTest(unittest.TestCase):
         }
         self.assertEqual(set(previous["boundedCurrentRustWitnesses"]) - current.keys(), set())
         self.assertEqual(set(current) - previous["boundedCurrentRustWitnesses"].keys(),
-                         {"relai_ui:console"})
+                         {"relai_browser:tabs"})
         self.assertEqual(previous["boundedPriorOnlyWitnesses"], [])
         new_edit = ("src/bridge/editOwner.js", "src/mcp/installedEdit.js", "live_read/edit",
                     b"export { executeEdit } from '../mcp/installedEdit.js';\n")
@@ -281,7 +285,14 @@ class BindingMaturityTest(unittest.TestCase):
                         b"export async function renderComputerStatus() { throw new Error('LEGACY_COMPUTER_STATUS_OWNER_REMOVED'); }\n")
         new_ui = ("src/computer/uiStopOwner.js", "src/mcp/installedUiStop.js", "installed_action_protocol/ui_stop",
                   b"export { uiConsole, uiInteract, uiNavigate, uiReload, uiScreenshot, uiSnapshot, uiStart, uiStop, uiViewport } from '../mcp/installedUiStop.js';\n")
+        new_tabs = ("src/browser/tabsOwner.js", "src/mcp/installedBrowserTabs.js",
+                    "installed_action_protocol/browser_status",
+                    b"export { browserTabs } from '../mcp/installedBrowserTabs.js';\n")
         fresh_owners = {
+            "relai_browser:tabs": (new_tabs, "browserTabs", 642, {"wrongWorkDenied": 641,
+                "ephemeralBrowserStartProbe": 644, "openSecondTabProbe": 645, "browserStopProbe": 646,
+                "twoOrderedOwnedTabs": True, "exactActiveTab": True, "noExtraNavigation": True,
+                "closedSameSession": True}),
             "relai_edit:default": (new_edit, "edit", 509, {"unauthenticatedDenied": 508,
                 "exactWorkEditProbes": [162, 485], "unchangedOnDenied": True}),
             "relai_computer:stop": (new_computer, "computerStop", 519, {
@@ -323,9 +334,9 @@ class BindingMaturityTest(unittest.TestCase):
                 "clearedWholeBuffer": True, "compactEmptyArrayOmitted": True,
                 "exactTailEntryOrdinals": [300, 301], "emptyCount": 0, "emptyCleared": False, "redactedQuery": True}),
         }
-        self.assertEqual(linked["candidateCommit"], "9d1ad73616bc8656ad3dac54d7675425fe9174bc")
-        self.assertEqual((linked["runId"], linked["jobId"]), (49804705187, 153445634585))
-        self.assertEqual(linked["runNumber"], 222)
+        self.assertEqual(linked["candidateCommit"], "d6c7bbd043a871cd126afa12bea8c0c747ce3753")
+        self.assertEqual((linked["runId"], linked["jobId"]), (49819401629, 153497349821))
+        self.assertEqual(linked["runNumber"], 224)
         self.assertEqual(linked["terminalRunConclusion"], "success")
         self.assertEqual({step["number"] for step in linked["successfulSteps"] if step["conclusion"] == "success"},
                          {6, 8, 9, 10, 11, 12, 13})
@@ -338,8 +349,8 @@ class BindingMaturityTest(unittest.TestCase):
         npm = receipt(linked["separateNpmReceiptSha256"])
         self.assertEqual(npm["candidateCommit"], linked["candidateCommit"])
         self.assertEqual(npm["terminalRunConclusion"], "success")
-        self.assertEqual((npm["runId"], npm["jobId"], npm["officialArtifactId"]), (49804705153, 153445634756, 17003384489))
-        self.assertEqual(npm["runNumber"], 252)
+        self.assertEqual((npm["runId"], npm["jobId"], npm["officialArtifactId"]), (49819402053, 153497353423, 17012810778))
+        self.assertEqual(npm["runNumber"], 254)
         self.assertRegex(npm["artifactZipSha256"], module.SHA)
         self.assertRegex(npm["tgzSha256"], module.SHA)
         self.assertRegex(npm["acceptanceJsonSha256"], module.SHA)
@@ -348,8 +359,8 @@ class BindingMaturityTest(unittest.TestCase):
         self.assertNotEqual(npm["canonicalExecutable"]["sha256"], linked["linuxServiceSha256"])
         self.assertEqual(npm["handler"], "rust")
         self.assertIs(npm["usedLegacyFallback"], False)
-        self.assertEqual(npm["distinctUuidV4Dispatches"], 358)
-        self.assertEqual(npm["toolsCallCounts"], {"stdio": 191, "streamable-http": 165})
+        self.assertEqual(npm["distinctUuidV4Dispatches"], 360)
+        self.assertEqual(npm["toolsCallCounts"], {"stdio": 192, "streamable-http": 166})
         self.assertEqual(npm["resourceReadCounts"], {"stdio": 1, "streamable-http": 1})
         self.assertEqual(set(npm["bindingCounts"]), {"stdio", "streamable-http"})
         self.assertEqual(npm["uiNavigate"], {
@@ -366,6 +377,10 @@ class BindingMaturityTest(unittest.TestCase):
             self.assertEqual(npm[owner], {
                 transport: {**facts, "canonicalUnavailable": True, "workAfterRestart": transport == "streamable-http"}
                 for transport in ("stdio", "streamable-http")})
+        self.assertEqual(npm["browserTabs"], {
+            transport: {"twoOwnedTabs": True, "wrongWorkspaceDenied": True, "canonicalWithheld": True, "closed": True}
+            for transport in ("stdio", "streamable-http")
+        })
         for transport, calls in npm["bindingCounts"].items():
             self.assertEqual(set(calls), set(expected))
             self.assertEqual(sum(calls.values()), npm["toolsCallCounts"][transport])
@@ -711,7 +726,7 @@ class BindingMaturityTest(unittest.TestCase):
             result = module.report(self.registry, self.build, index)
             self.assertEqual(result["bindings"][self.unknown]["stage"], 0)
             self.assertEqual(result["exactlyAtStage"][0], 1)
-            self.assertEqual(result["unverifiedStageBindings"], 37)
+            self.assertEqual(result["unverifiedStageBindings"], 36)
             contradictory = self.make_index(Path(t), self.key, [0])
             with self.assertRaisesRegex(ValueError, "contradictory"):
                 module.report(self.registry, self.build, contradictory)
@@ -727,7 +742,7 @@ class BindingMaturityTest(unittest.TestCase):
                 result = module.report(self.registry, self.build, index, directory)
                 guard.assert_called_once_with(directory, self.build["candidateCommit"])
             self.assertEqual(result["bindings"][self.key]["stage"], 5)
-            self.assertEqual([result["cumulativeConfirmedAtLeast"][i] for i in range(1, 6)], [63, 1, 1, 1, 1])
+            self.assertEqual([result["cumulativeConfirmedAtLeast"][i] for i in range(1, 6)], [64, 1, 1, 1, 1])
             row = module.load(index)["bindingMilestones"][0]
             (directory / "receipts" / (row["receiptSha256"] + ".json")).write_text("{}")
             with self.assertRaisesRegex(ValueError, "changed milestone receipt"):
