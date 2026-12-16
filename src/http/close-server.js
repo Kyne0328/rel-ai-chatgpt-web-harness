@@ -1,3 +1,5 @@
+import process from 'node:process';
+
 // The local HTTP listener has the same close contract in either desktop host or CLI.
 function closeHttpServer(server, options = {}) {
   if (!server) return Promise.resolve({ closed: true, forced: false });
@@ -67,4 +69,23 @@ function classifyHttpShutdownOwnerSteps(cleanup) {
   return HTTP_SHUTDOWN_OWNER_STEPS.filter(step => failures.has(step));
 }
 
-export { closeHttpServer, classifyHttpShutdownOwnerSteps, HTTP_SHUTDOWN_OWNER_STEPS };
+const defaultPlaywrightSignals = Object.freeze({});
+const httpCliPlaywrightSignals = Object.freeze({handleSIGINT:false,handleSIGTERM:false});
+let playwrightSignals = defaultPlaywrightSignals;
+
+function registerHttpCliShutdownSignals(stop) {
+  process.on('SIGTERM', () => void stop('SIGTERM'));
+  process.on('SIGINT', () => void stop('SIGINT'));
+  // The installed HTTP CLI owns these signals and joins both browser
+  // registries after transport drain. Playwright's signal handler is
+  // process-global. Two owners can concurrently close the same context,
+  // and a duplicate graceful close can force-kill the browser.
+  playwrightSignals = httpCliPlaywrightSignals;
+}
+
+function httpCliPlaywrightShutdownOptions() {
+  return playwrightSignals;
+}
+
+export { closeHttpServer, classifyHttpShutdownOwnerSteps, HTTP_SHUTDOWN_OWNER_STEPS,
+  registerHttpCliShutdownSignals, httpCliPlaywrightShutdownOptions };

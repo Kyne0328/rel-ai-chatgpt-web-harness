@@ -1,5 +1,6 @@
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright-core';
 import { taskError } from '../toolActivity.js';
+import { httpCliPlaywrightShutdownOptions } from '../http/close-server.js';
 import { recordInstalledUiStartPhase } from '../transportTiming.ts';
 import {
   boundText,
@@ -71,7 +72,8 @@ async function launchWebBrowserSession(options: LaunchWebBrowserOptions): Promis
     recordInstalledUiStartPhase('launch-entered');
     browser = await chromium.launch({
       headless: options.headless,
-      executablePath: runtime.executablePath
+      executablePath: runtime.executablePath,
+      ...httpCliPlaywrightShutdownOptions()
     });
     recordInstalledUiStartPhase('launch-resolved');
     browserContext = await browser.newContext({

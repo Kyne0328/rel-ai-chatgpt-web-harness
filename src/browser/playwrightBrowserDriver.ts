@@ -1,6 +1,7 @@
 import type { Readable } from 'node:stream';
 import { chromium, type Browser, type BrowserContext, type Download, type Page } from 'playwright-core';
 import { taskError } from '../toolActivity.js';
+import { httpCliPlaywrightShutdownOptions } from '../http/close-server.js';
 import { MAX_SNAPSHOT_CHARS, boundText, sanitizeUiUrl } from '../computer/webPolicy.ts';
 import { layoutSnapshotExpression, normalizeBrowserSnapshotDetail } from './layoutSnapshot.js';
 import {
@@ -70,11 +71,13 @@ async function launchLocalBrowserDriver(options: LaunchBrowserDriverOptions): Pr
         headless: false,
         executablePath: runtime.executablePath,
         viewport: options.viewport,
-        ignoreHTTPSErrors: options.ignoreHTTPSErrors === true
+        ignoreHTTPSErrors: options.ignoreHTTPSErrors === true,
+        ...httpCliPlaywrightShutdownOptions()
       });
       browser = context.browser() || undefined;
     } else {
-      browser = await chromium.launch({ headless: false, executablePath: runtime.executablePath });
+      browser = await chromium.launch({ headless: false, executablePath: runtime.executablePath,
+        ...httpCliPlaywrightShutdownOptions() });
       context = await browser.newContext({
         viewport: options.viewport,
         ignoreHTTPSErrors: options.ignoreHTTPSErrors === true

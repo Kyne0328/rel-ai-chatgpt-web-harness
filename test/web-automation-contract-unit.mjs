@@ -435,6 +435,114 @@ for (const action of ['start', 'navigate', 'snapshot', 'interact', 'screenshot',
   }
 }
 
+// Exercise both real launch adapters against a deterministic Playwright
+// process double. Playwright's competing signal hook is process-global, so
+// leaving even one of the HTTP CLI's local launch paths at the default would
+// disturb all sessions while the service is still draining admitted work.
+{
+  const ownedUrls = Object.fromEntries([
+    ['host','../src/http/close-server.js'], ['ui','../src/computer/webBrowserAdapter.ts'],
+    ['browser','../src/browser/playwrightBrowserDriver.ts']
+  ].map(([key,p]) => [key,new URL(p + '?ui-http-signal-ownership',import.meta.url).href]));
+  const data = source => 'data:text/javascript,' + encodeURIComponent(source);
+  const signalModule = data('export default globalThis.__relaiUiSignalFixture.signals;');
+  const driverModule = data('export const chromium = globalThis.__relaiUiSignalFixture.chromium;');
+  const signals = new EventEmitter(), launches = [];
+  const deferred = () => {
+    let resolve;
+    const promise = new Promise(done => { resolve = done; });
+    return {promise,resolve};
+  };
+  const protectedSignals = ['SIGTERM','SIGINT'];
+  function driver(options,persistent) {
+    const launch = {options,persistent,started:deferred(),reap:deferred(),closes:0,reaped:false};
+    launches.push(launch);
+    const browser = new EventEmitter(), context = new EventEmitter();
+    const sdkSignal = () => { for (const active of launches) if (!active.reaped) active.competingClose = true; };
+    for (const signal of protectedSignals) if (options['handle' + signal] !== false) signals.on(signal,sdkSignal);
+    const reap = async () => {
+      launch.closes++;
+      if (launch.competingClose) throw new Error('SDK closed the context before the owned drain');
+      launch.started.resolve();
+      await launch.reap.promise;
+      launch.reaped = true;
+      for (const signal of protectedSignals) signals.off(signal,sdkSignal);
+    };
+    context.browser = () => browser;
+    context.route = context.routeWebSocket = async () => {};
+    context.newPage = async () => new EventEmitter();
+    context.close = persistent ? reap : async () => {
+      if (launch.competingClose) throw new Error('SDK closed the context before the owned drain');
+    };
+    browser.newContext = async () => context;
+    browser.close = reap;
+    return persistent ? context : browser;
+  }
+  globalThis.__relaiUiSignalFixture = {signals,chromium:{
+    launch: async options => driver(options,false),
+    launchPersistentContext:async (_path,options) => driver(options,true)
+  }};
+  const hooks = registerHooks({resolve(specifier,context,next) {
+    if (context.parentURL === ownedUrls.host && specifier === 'node:process')
+      return {url:signalModule,shortCircuit:true};
+    if ([ownedUrls.ui,ownedUrls.browser].includes(context.parentURL)) {
+      if (specifier === 'playwright-core') return {url:driverModule,shortCircuit:true};
+      if (specifier === '../http/close-server.js') return {url:ownedUrls.host,shortCircuit:true};
+    }
+    return next(specifier,context);
+  }});
+  const runtimeKeys = ['REL_AI_BROWSER_CHROMIUM_PATH','REL_AI_UI_CHROMIUM_PATH'];
+  const savedRuntime = runtimeKeys.map(key => process.env[key]);
+  for (const key of runtimeKeys) process.env[key] = process.execPath;
+  try {
+    const {registerHttpCliShutdownSignals} = await import(ownedUrls.host);
+    const {launchWebBrowserSession} = await import(ownedUrls.ui);
+    const {launchLocalBrowserDriver} = await import(ownedUrls.browser);
+    const viewport = {width:800,height:600};
+    const sessions = () => Promise.all([
+      launchWebBrowserSession({protocol:'http',viewport,headless:true,allowedPorts:new Set([3000])}),
+      launchLocalBrowserDriver({viewport}),
+      launchLocalBrowserDriver({viewport,profileDirectory:'inert-persistent-profile'})
+    ]);
+    const otherHosts = await sessions();
+    for (const launch of launches) {
+      for (const signal of protectedSignals) assert(!Object.hasOwn(launch.options,'handle' + signal));
+      assert(!Object.hasOwn(launch.options,'handleSIGHUP'));
+      launch.reap.resolve();
+    }
+    await Promise.all(otherHosts.map(session => session.close()));
+    assert(protectedSignals.every(signal => signals.listenerCount(signal) === 0));
+    launches.length = 0;
+    let managed, draining, receipt = false;
+    registerHttpCliShutdownSignals(() => {
+      draining ??= Promise.all(managed.map(session => session.close())).then(() => { receipt = true; });
+    });
+    managed = await sessions();
+    for (const launch of launches) {
+      assert.equal(launch.options.handleSIGTERM,false);
+      assert.equal(launch.options.handleSIGINT,false);
+      assert(!Object.hasOwn(launch.options,'handleSIGHUP'));
+    }
+    assert.deepEqual(protectedSignals.map(signal => signals.listenerCount(signal)),[1,1]);
+    signals.emit('SIGTERM');
+    signals.emit('SIGINT'); // The CLI joins a duplicate signal's existing drain.
+    await Promise.all(launches.map(launch => launch.started.promise));
+    assert.equal(receipt,false);
+    assert(launches.every(launch => launch.closes === 1 && !launch.reaped && !launch.competingClose));
+    for (const launch of launches) launch.reap.resolve();
+    await draining;
+    assert.equal(receipt,true);
+    assert(launches.every(launch => launch.closes === 1 && launch.reaped));
+  } finally {
+    hooks.deregister();
+    delete globalThis.__relaiUiSignalFixture;
+    for (const [index,key] of runtimeKeys.entries()) {
+      if (savedRuntime[index] === undefined) delete process.env[key];
+      else process.env[key] = savedRuntime[index];
+    }
+  }
+}
+
 // Load the real registry in an isolated module instance with only its browser
 // adapter replaced. No Chromium process or network connection is created.
 {

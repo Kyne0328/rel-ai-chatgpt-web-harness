@@ -4049,6 +4049,32 @@ class WithheldObserverTests(unittest.TestCase):
                 self.assertEqual(state["mask"], case == "restore-fails")
                 self.assertGreaterEqual(inert_pin.call_count, 1)
 
+    def test_withheld_envelope_diagnostics_do_not_expose_reply(self):
+        check = SMOKE["require_withheld_reply"]
+        private = "must-not-appear-in-ci"
+        unavailable = {"ok": False, "errorCode": "NATIVE_ACTION_UNAVAILABLE", "error": SMOKE["NATIVE_UNAVAILABLE"]}
+        valid = {"isError": True, "structuredContent": unavailable,
+                 "content": [{"type": "text", "text": SMOKE["NATIVE_UNAVAILABLE"]}]}
+        check({"result": valid}, "read", probe_id=18)
+        check({"error": {"message": SMOKE["NATIVE_UNAVAILABLE"]}}, "resource", probe_id=21)
+        for reply, shape in (
+            ({"error": {"code": private, "message": private}}, "rpc-error"),
+            ({"result": private}, "malformed-tool-envelope"),
+            ({"result": {"isError": False, "structuredContent": {"ok": True, private: private}}}, "tool-success"),
+            ({"result": {"structuredContent": {"ok": False}}}, "missing-tool-error"),
+            ({"result": {"isError": True, "structuredContent": {private: private}}}, "missing-denied-body"),
+            ({"result": {**valid, "content": [{"type": private, "uri": private}]}}, "non-text-content"),
+        ):
+            with self.subTest(shape=shape), self.assertRaises(RuntimeError) as error:
+                check(reply, "read", probe_id=18)
+            self.assertEqual(str(error.exception),
+                             f"Unexpected withheld tool response. (probe=18, kind=read, shape={shape})")
+        with self.assertRaises(RuntimeError) as error:
+            check({"result": {private: private}}, "resource", probe_id=21)
+        self.assertEqual(str(error.exception),
+                         "Withheld artifact redemption did not fail at the canonical owner."
+                         " (probe=21, kind=resource, shape=resource-result)")
+
     def test_real_nested_contract_and_stable_work_fields(self):
         refusal = SMOKE["require_withheld_reply"]
         unavailable = {"ok": False, "errorCode": "NATIVE_ACTION_UNAVAILABLE", "error": SMOKE["NATIVE_UNAVAILABLE"]}

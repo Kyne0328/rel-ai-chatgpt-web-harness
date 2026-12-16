@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { Command, InvalidArgumentError } from 'commander';
 import { startHttpServer } from '../src/httpServer.ts';
-import { classifyHttpShutdownOwnerSteps, closeHttpServer } from '../src/http/close-server.js';
+import { classifyHttpShutdownOwnerSteps, closeHttpServer, registerHttpCliShutdownSignals } from '../src/http/close-server.js';
 import { initializeLocalSetup } from '../src/localSetup.js';
 
 function parsePort(value) {
@@ -91,8 +91,7 @@ try {
     allowNoAuth: parsed.allowNoAuth === true,
     writeProfile: parsed.profileWrite !== false
   });
-  process.on('SIGTERM', () => void stop('SIGTERM'));
-  process.on('SIGINT', () => void stop('SIGINT'));
+  registerHttpCliShutdownSignals(stop);
   if (parentControlled) {
     // Only the trusted native owner enables this private control channel. It
     // is not exposed through the renderer or any network route.

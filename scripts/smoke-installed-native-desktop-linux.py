@@ -268,17 +268,39 @@ def withheld_deb_owner(node_pid, owner):
                         "The app-owned service changed during the withheld requests.")
 
 
-def require_withheld_reply(reply, kind):
+def require_withheld_reply(reply, kind, *, probe_id=None):
     require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "restore", "commit", "edit", "tidy-plan", "tidy-run", "process-list", "process-read", "process-write", "process-start", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "computer-stop", "computer-approve-app", "computer-revoke-app", "browser-status", "ui-start", "ui-stop", "ui-viewport", "ui-snapshot", "ui-reload", "ui-screenshot", "ui-navigate", "ui-interact", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "inspect-architecture", "inspect-audit", "search-semantic", "work-stop", "work-finish", "work-complete", "work-cancel", "work-begin"), "Unknown withheld proof shape.")
+    # Only the hard-coded harness probe ID, allowlisted refusal kind, and
+    # fixed shape label reach CI. Do not include values or keys from the reply.
+    probe = probe_id if type(probe_id) is int and 1 <= probe_id <= 9999 else "unknown"
+    def envelope_failure(message, shape):
+        return f"{message} (probe={probe}, kind={kind}, shape={shape})"
+
     if kind == "resource":
-        require("result" not in reply and reply.get("error", {}).get("message") == NATIVE_UNAVAILABLE,
-                "Withheld artifact redemption did not fail at the canonical owner.")
+        error = reply.get("error", {})
+        require("result" not in reply and isinstance(error, dict) and error.get("message") == NATIVE_UNAVAILABLE,
+                envelope_failure("Withheld artifact redemption did not fail at the canonical owner.",
+                                 "resource-result" if "result" in reply else "unexpected-rpc-error"))
         return
     result = reply.get("result", {})
-    value = result.get("structuredContent", {})
-    require("error" not in reply and result.get("isError") is True and value.get("ok") is False
-            and all(item.get("type") == "text" for item in result.get("content", [])),
-            "Withheld Read returned a successful body or resource.")
+    value = result.get("structuredContent", {}) if isinstance(result, dict) else None
+    if "error" in reply:
+        shape = "rpc-error"
+    elif not isinstance(value, dict):
+        shape = "malformed-tool-envelope"
+    elif value.get("ok") is True:
+        shape = "tool-success"
+    elif result.get("isError") is not True:
+        shape = "missing-tool-error"
+    elif value.get("ok") is not False:
+        shape = "missing-denied-body"
+    else:
+        try:
+            text_only = all(item.get("type") == "text" for item in result.get("content", []))
+        except (AttributeError, TypeError):
+            text_only = False
+        shape = None if text_only else "non-text-content"
+    require(shape is None, envelope_failure("Unexpected withheld tool response.", shape))
     if kind == "process-start":
         require(not any(key in value for key in ("pid", "processId", "readiness", "reused", "input", "stdoutTail", "stderrTail"))
                 and "managed-log-tail" not in json.dumps(reply),
@@ -3286,7 +3308,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
                     "The installed UI owner did not refuse a foreign or absent session.")
             return denied
         if refusal is not None:
-            require_withheld_reply(reply, refusal)
+            require_withheld_reply(reply, refusal, probe_id=request_id)
             framed = json.dumps(reply)
             require(text.rstrip() not in framed and base64.b64encode(artifact[:48]).decode("ascii") not in framed,
                     "The withheld failure included fixture bytes outside the expected result.")
