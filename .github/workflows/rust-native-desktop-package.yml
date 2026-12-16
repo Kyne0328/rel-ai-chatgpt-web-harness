@@ -78,7 +78,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
             libwebkit2gtk-4.1-dev desktop-file-utils \
-            xvfb xauth dbus-x11 at-spi2-core gir1.2-atspi-2.0 python3-gi openbox wmctrl
+            xvfb xauth x11-utils dbus-x11 at-spi2-core gir1.2-atspi-2.0 python3-gi openbox wmctrl
       - uses: ./.github/actions/work-history-toolchain
       - name: Build the renderer, native desktop and canonical stdio MCP
         run: |

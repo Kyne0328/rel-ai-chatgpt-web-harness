@@ -18,7 +18,7 @@ const { hasInstalledGoalUpdate, invokeInstalledGoalUpdate, hasInstalledGoalResum
   invokeInstalledRustAction, invokeInstalledWorkHistory, invokeInstalledWorkResult, invokeInstalledWorkStatus, invokeInstalledWorkBegin, invokeInstalledWorkPlan, invokeInstalledWorkContext, invokeInstalledWorkStop, invokeInstalledWorkFinish, invokeInstalledWorkCancel } = await import('../src/mcp/installedRustActions.ts');
 const { create: createTar } = await import('tar');
 const { compilePackagedRuntimeTypeScript } = await import('../scripts/packaged-runtime-ts.mjs');
-const { stagePackagedInspectImpactOwnership, stagePackagedDraftPrOwnership, stagePackagedCommitOwnership, stagePackagedRestoreOwnership, stagePackagedEditOwnership, stagePackagedUiStopOwnership, stagePackagedBrowserStatusOwnership, stagePackagedComputerStatusOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectReferencesOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectImplementationOwnership, stagePackagedInspectArchitectureOwnership, stagePackagedComposeOwnership, stagePackagedInspectAuditOwnership, stagePackagedSemanticSearchOwnership, stagePackagedInspectRelatedOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectTraceOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessStartOwnership, stagePackagedProcessStopOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
+const { stagePackagedInspectImpactOwnership, stagePackagedDraftPrOwnership, stagePackagedCommitOwnership, stagePackagedRestoreOwnership, stagePackagedEditOwnership, stagePackagedUiStopOwnership, stagePackagedBrowserStatusOwnership, stagePackagedBrowserTabsOwnership, stagePackagedComputerStatusOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectReferencesOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectImplementationOwnership, stagePackagedInspectArchitectureOwnership, stagePackagedComposeOwnership, stagePackagedInspectAuditOwnership, stagePackagedSemanticSearchOwnership, stagePackagedInspectRelatedOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectTraceOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessStartOwnership, stagePackagedProcessStopOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
   stagePackagedGoalUpdateOwnership, stagePackagedGoalResumeOwnership, stagePackagedGoalStopOwnership, stagePackagedGoalPauseOwnership, stagePackagedGoalStatusOwnership, stagePackagedHistoryOwnership, stagePackagedResultOwnership, stagePackagedWorkStatusOwnership, stagePackagedWorkBeginOwnership, stagePackagedWorkPlanOwnership, stagePackagedWorkContextOwnership, stagePackagedWorkStopOwnership, stagePackagedWorkFinishOwnership, stagePackagedWorkCancelOwnership, stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -1098,6 +1098,76 @@ async function checkInstalledDrains() {
     ]});
     else if (phase === 'failure') assert.equal(result,denied);
     else assert(result instanceof Error,'an unverified Browser owner or stale observation cannot publish metadata');
+  }
+
+  const {browserTabs} = await import(staged('browser/tabsOwner.js'));
+  const {serializeConnectorResult} = await import(staged('tools/connector.js'));
+  const {serializeToolError} = await import(staged('tools/errors.js'));
+  const {validateToolOutput} = await import(staged('tools/outputValidation.js'));
+  const {toolResult} = await import(staged('mcp/results.js'));
+  for (const phase of ['done','wrong-action','foreign','stale','bad-count','wrong-slot']) {
+    const childReady = once(calls,'owner');
+    const args = {action:'tabs',sessionId:'browser_private'};
+    const tabs = [{tabId:'tab_one',active:false,url:'http://127.0.0.1:3000/one?q=%2F#first',title:'First Ω'},
+      {tabId:'tab_two',active:true,url:'http://127.0.0.1:3000/two?q=%E2%98%83#second',title:'Second ⛄'}];
+    const denied = Object.assign(new Error('Foreign Browser Work'),{code:'BROWSER_SESSION_TASK_MISMATCH'});
+    let observed = 0, stale = false;
+    const pending = browserTabs(project,config,args,context,async () => {
+      observed++;
+      if (phase === 'foreign') throw denied;
+      return {id:args.sessionId,active:'tab_two',mode:'ephemeral',handoff:null,tabs,verify() {
+        if (stale) throw new Error('Inert browser custody changed');
+      }};
+    }).catch(error => error);
+    const [{child}] = await childReady;
+    const {version,requestId,request} = JSON.parse(child.stdin.read().toString());
+    assert.deepEqual(request,{method:'tools/call',tool:'relai_browser',arguments:{
+      action:'tabs',workspace:project.alias,work_id:null,clearRevision:null,detail:true}});
+    const emit = fields => child.stdout.write(JSON.stringify({version,requestId,...fields})+'\n');
+    const next = async () => {
+      if (!child.stdin.readableLength) await once(child.stdin,'readable');
+      return JSON.parse(child.stdin.read().toString());
+    };
+    emit({ready:{workspaceAlias:project.alias,workPhase:'host',workId:null,clearRevision:null}});
+    assert.equal((await next()).runAdmitted,true);
+    assert.equal(observed,0);
+    emit({running:true});
+    emit({browserStatusRequest:{ordinal:0}});
+    assert.deepEqual(await next(),{version,requestId,browserStatus:phase === 'foreign'
+      ? {ordinal:0,kind:'failed'} : {ordinal:0,kind:'detail',count:2,active:1}});
+    stale = phase === 'stale';
+    const base = {workspace:project.alias,action:'tabs'};
+    emit({ok:true,value:phase === 'foreign' ? {...base,ok:false,observationFailed:true}
+      : {...base,ok:true,action:phase === 'wrong-action' ? 'status' : 'tabs',
+          count:phase === 'bad-count' ? 1 : 2,
+          tabs:[{slot:phase === 'wrong-slot' ? 1 : 0,active:false},{slot:1,active:true}]}});
+    await new Promise(resolve => setImmediate(resolve));
+    child.emit('close',0);
+    const result = await pending;
+    assert.equal(observed,1);
+    if (phase === 'done') {
+      const expected = {...base,ok:true,sessionId:args.sessionId,
+        activeTabId:'tab_two',profile:'ephemeral',tabs,count:2};
+      const workId = 'work-tabs-fixture';
+      const publicArgs = {...args,workspace:project.alias,work_id:workId};
+      const compact = serializeConnectorResult({publicName:'relai_browser',action:'tabs',
+        operationName:'browser',value:result,args:publicArgs,workId});
+      const fullReply = toolResult(result,false).structuredContent;
+      const compactReply = toolResult(compact,false).structuredContent;
+      assert.deepEqual(fullReply,{...expected,handoff:null});
+      assert.deepEqual(compactReply,expected);
+      await validateToolOutput({},'relai_browser',publicArgs,fullReply);
+      await validateToolOutput({},'relai_browser',publicArgs,compactReply);
+    } else {
+      assert(result instanceof Error,'wrong Rust Tabs ownership or a changed session must disclose no rows');
+      if (phase === 'foreign') assert.equal(result,denied);
+      const refusal = toolResult(serializeToolError('relai_browser',result),true);
+      const serialized = JSON.stringify(refusal);
+      assert.equal(refusal.structuredContent.ok,false);
+      assert(!Object.hasOwn(refusal.structuredContent,'tabs') && !serialized.includes(args.sessionId));
+      for (const tab of tabs) assert(!serialized.includes(tab.tabId) && !serialized.includes(tab.url)
+        && !serialized.includes(tab.title));
+    }
   }
 
   // A public readiness observation may reach only its fixed indexed-query
@@ -2672,6 +2742,20 @@ try {
     "await assert.rejects(reg.browserStatus({alias:'app'}, {}, {action:'status'}, {},{}), "+
     "{code:'NATIVE_BROWSER_STATUS_UNAVAILABLE',retryable:false});");
 
+  const browserTabsFile = 'src/browser/tabsOwner.js';
+  const oldTabs = fs.readFileSync(path.join(stage,browserTabsFile));
+  assert.throws(() => stagePackagedBrowserTabsOwnership({stagingRoot:stage,
+    nativeAction:{...receipts.nativeAction,sha256:'0'.repeat(64)}}),/canonical/);
+  const installedBrowserTabsOwnership = stagePackagedBrowserTabsOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
+  const withTabs = {...withBrowser,installedBrowserTabsOwnership};
+  const registeredTabs = fs.readFileSync(path.join(stage,browserTabsFile));
+  assert.equal(registeredTabs.toString(),"export { browserTabs } from '../mcp/installedBrowserTabs.js';\n");
+  archivedFiles.push(browserTabsFile);
+  verifyPackedReadSidecar(archive('browser-tabs'),withTabs);
+  fs.writeFileSync(path.join(stage,browserTabsFile),oldTabs);
+  assert.throws(() => verifyPackedReadSidecar(archive('browser-tabs-restored'),withTabs),/Browser tabs|oversized/);
+  fs.writeFileSync(path.join(stage,browserTabsFile),registeredTabs);
+
   const uiStopFile = 'src/computer/uiStopOwner.js';
   const oldUiStop = fs.readFileSync(path.join(stage,uiStopFile));
   assert.throws(() => stagePackagedUiStopOwnership({stagingRoot:stage,
@@ -2682,7 +2766,7 @@ try {
     nativeAction:receipts.nativeAction}),/unexpected staged UI Stop owner/);
   fs.writeFileSync(path.join(stage,uiStopFile),oldUiStop);
   const installedUiStopOwnership = stagePackagedUiStopOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
-  const withUiStop = {...withBrowser,installedUiStopOwnership};
+  const withUiStop = {...withTabs,installedUiStopOwnership};
   const registeredUiStop = fs.readFileSync(path.join(stage,uiStopFile));
   assert.equal(registeredUiStop.toString(),"export { uiConsole, uiInteract, uiNavigate, uiReload, uiScreenshot, uiSnapshot, uiStart, uiStop, uiViewport } from '../mcp/installedUiStop.js';\n");
   archivedFiles.push(uiStopFile);

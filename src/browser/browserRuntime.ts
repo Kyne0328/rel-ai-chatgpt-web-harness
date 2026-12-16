@@ -1,5 +1,6 @@
 import * as crypto from 'node:crypto';
 import { browserStatus } from './statusOwner.js';
+import { browserTabs } from './tabsOwner.js';
 import { throwIfAborted, withAbort, withAbortResource } from '../abortablePromise.ts';
 import { readConfig } from '../config.js';
 import { browserProfilePrincipalFingerprint } from '../mcp/principal.ts';
@@ -78,7 +79,7 @@ type BrowserRuntimeDependencies = Readonly<{
 interface BrowserRuntime {
   status(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, config?: unknown): Promise<Record<string, unknown>>;
   start(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, options?: BrowserOperationOptions): Promise<Record<string, unknown>>;
-  listTabs(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext): Promise<Record<string, unknown>>;
+  listTabs(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, config?: unknown): Promise<Record<string, unknown>>;
   openTab(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, options?: BrowserOperationOptions): Promise<Record<string, unknown>>;
   closeTab(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext): Promise<Record<string, unknown>>;
   navigate(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, options?: BrowserOperationOptions): Promise<Record<string, unknown>>;
@@ -292,10 +293,25 @@ function createBrowserRuntime(dependencies: BrowserRuntimeDependencies = {}): Br
   async function listTabs(
     workspace: AutomationWorkspace,
     args: BrowserArgs = {},
-    context: BrowserContext = {}
+    context: BrowserContext = {},
+    config?: unknown
   ): Promise<Record<string, unknown>> {
-    const record = requireSession(workspace, args, context);
-    return sessionResult(record, 'tabs', { tabs: await tabSummaries(record), count: record.tabs.size });
+    return browserTabs(workspace, config, args, context, async () => {
+      const record = requireSession(workspace, args, context);
+      const selected = [...record.tabs.values()];
+      const active = record.activeTabId;
+      const mode = record.profileMode, handoff = record.handoff;
+      const verify = () => {
+        if (requireSession(workspace, args, context) !== record || record.activeTabId !== active
+          || record.handoff !== handoff || record.tabs.size !== selected.length
+          || selected.some(tab => record.tabs.get(tab.tabId) !== tab)) {
+          throw taskError('BROWSER_TABS_CHANGED', 'The local browser tabs changed during observation.');
+        }
+      };
+      const tabs = await describeTabs(selected, active);
+      verify();
+      return { id:record.sessionId, active, mode, handoff, tabs, verify };
+    });
   }
 
   async function openTab(
@@ -613,9 +629,13 @@ function createBrowserRuntime(dependencies: BrowserRuntimeDependencies = {}): Br
   }
 
   async function tabSummaries(record: BrowserSessionRecord): Promise<Record<string, unknown>[]> {
-    return Promise.all([...record.tabs.values()].map(async tab => ({
+    return describeTabs([...record.tabs.values()], record.activeTabId);
+  }
+
+  async function describeTabs(tabs: BrowserTabRecord[], active: string): Promise<Record<string, unknown>[]> {
+    return Promise.all(tabs.map(async tab => ({
       tabId: tab.tabId,
-      active: tab.tabId === record.activeTabId,
+      active: tab.tabId === active,
       createdAt: tab.createdAt,
       ...(await tab.page.describe())
     })));

@@ -38,7 +38,8 @@ impl LiveReadProfile {
     ) -> Result<InstalledAction, &'static str> {
         let scope: Scope =
             serde_json::from_value(Value::Object(args)).map_err(|_| "INVALID_TOOL_ARGUMENTS")?;
-        if scope.action != "status"
+        if !matches!(scope.action.as_str(), "status" | "tabs")
+            || (scope.action == "tabs" && !scope.detail)
             || scope.work.as_deref().is_some_and(|id| trim(id).is_empty())
             || scope.work.is_some() != scope.clear_revision.is_some()
         {
@@ -66,7 +67,7 @@ impl LiveReadProfile {
                         return Err(DENIED);
                     }
                     channel.started()?;
-                    channel.browser_status(&scope.workspace, scope.detail)
+                    channel.browser_status(&scope.workspace, &scope.action, scope.detail)
                 })
             }),
         }))
@@ -110,31 +111,37 @@ pub(super) fn run(
     output: &mut impl Write,
     id: &str,
     alias: &str,
+    action: &str,
     detail: bool,
 ) -> ActionResult {
+    let denied = match (action, detail) {
+        ("status", _) => DENIED,
+        ("tabs", true) => "NATIVE_BROWSER_TABS_UNAVAILABLE",
+        _ => return Err("INVALID_TOOL_ARGUMENTS"),
+    };
     let frame = json!({"version":VERSION,"requestId":id,"browserStatusRequest":{"ordinal":0}});
-    if !write_stdio_reply(output, &frame, true).map_err(|_| DENIED)? {
-        return Err(DENIED);
+    if !write_stdio_reply(output, &frame, true).map_err(|_| denied)? {
+        return Err(denied);
     }
     let mut bytes = Vec::new();
     let n = input
         .by_ref()
         .take(MAX_FRAME + 1)
         .read_until(b'\n', &mut bytes)
-        .map_err(|_| DENIED)?;
+        .map_err(|_| denied)?;
     if n as u64 > MAX_FRAME || !bytes.ends_with(b"\n") {
-        return Err(DENIED);
+        return Err(denied);
     }
-    let reply: Host = serde_json::from_slice(&bytes).map_err(|_| DENIED)?;
+    let reply: Host = serde_json::from_slice(&bytes).map_err(|_| denied)?;
     if reply.version != VERSION || reply.request_id != id {
-        return Err(DENIED);
+        return Err(denied);
     }
     match reply.browser_status {
         Facts::Inventory { ordinal: 0, rows } if !detail && rows.len() <= MAX_SESSIONS => {
             let mut sessions = Vec::with_capacity(rows.len());
             for (slot, row) in rows.into_iter().enumerate() {
                 if row.tabs > MAX_TABS {
-                    return Err(DENIED);
+                    return Err(denied);
                 }
                 sessions.push(json!({"slot":slot,"tabCount":row.tabs,"browserEngine":"chromium","inUse":row.task}));
             }
@@ -150,14 +157,21 @@ pub(super) fn run(
             let tabs = (0..count)
                 .map(|slot| json!({"slot":slot,"active":slot as i16==active}))
                 .collect::<Vec<_>>();
-            Ok(json!({"ok":true,"action":"status","workspace":alias,"tabs":tabs}))
+            if action == "tabs" {
+                if count > 0 && active < 0 {
+                    return Err(denied);
+                }
+                Ok(json!({"ok":true,"action":action,"workspace":alias,"tabs":tabs,"count":count}))
+            } else {
+                Ok(json!({"ok":true,"action":action,"workspace":alias,"tabs":tabs}))
+            }
         }
         // Only the service has the attributed exception. Never copy it into
         // the child, and never turn a failed lookup into an empty inventory.
         Facts::Failed { ordinal: 0 } => {
-            Ok(json!({"ok":false,"workspace":alias,"action":"status","observationFailed":true}))
+            Ok(json!({"ok":false,"workspace":alias,"action":action,"observationFailed":true}))
         }
-        _ => Err(DENIED),
+        _ => Err(denied),
     }
 }
 
@@ -166,6 +180,10 @@ mod tests {
     use super::*;
     use std::io::Cursor;
     fn read(detail: bool, facts: Value) -> ActionResult {
+        read_action("status", detail, facts)
+    }
+
+    fn read_action(action: &str, detail: bool, facts: Value) -> ActionResult {
         let reply = json!({"version":VERSION,"requestId":"inert","browserStatus":facts});
         let mut output = Vec::new();
         let result = run(
@@ -173,6 +191,7 @@ mod tests {
             &mut output,
             "inert",
             "work",
+            action,
             detail,
         );
         assert_eq!(
@@ -211,6 +230,45 @@ mod tests {
         assert_eq!(
             read(true, json!({"kind":"failed","ordinal":0})).unwrap()["ok"],
             false
+        );
+    }
+
+    #[test]
+    fn tabs_is_not_status_or_inventory() {
+        let payload = json!({"kind":"detail","ordinal":0,"count":2,"active":1});
+        assert_eq!(
+            read_action("tabs", true, payload).unwrap(),
+            json!({"ok":true,"action":"tabs","workspace":"work","count":2,
+                "tabs":[{"slot":0,"active":false},{"slot":1,"active":true}]})
+        );
+        assert_eq!(
+            read_action(
+                "tabs",
+                true,
+                json!({"kind":"inventory","ordinal":0,"rows":[]})
+            ),
+            Err("NATIVE_BROWSER_TABS_UNAVAILABLE")
+        );
+        assert_eq!(
+            read_action(
+                "tabs",
+                true,
+                json!({"kind":"detail","ordinal":0,"count":2,"active":-1})
+            ),
+            Err("NATIVE_BROWSER_TABS_UNAVAILABLE")
+        );
+        assert_eq!(
+            read_action(
+                "tabs",
+                true,
+                json!({"kind":"detail","ordinal":0,"count":0,"active":-1})
+            )
+            .unwrap(),
+            json!({"ok":true,"action":"tabs","workspace":"work","count":0,"tabs":[]})
+        );
+        assert_eq!(
+            read_action("tabs", true, json!({"kind":"failed","ordinal":0})).unwrap(),
+            json!({"ok":false,"action":"tabs","workspace":"work","observationFailed":true})
         );
     }
 

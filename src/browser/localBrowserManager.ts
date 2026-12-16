@@ -25,7 +25,7 @@ async function runLocalBrowserAction(
   switch (action) {
     case 'status': return browserRuntime.status(workspace, args, context, config);
     case 'start': return browserRuntime.start(workspace, args, context, options);
-    case 'tabs': return browserRuntime.listTabs(workspace, args, context);
+    case 'tabs': return browserRuntime.listTabs(workspace, args, context, config);
     case 'open_tab': return browserRuntime.openTab(workspace, args, context, options);
     case 'close_tab': return browserRuntime.closeTab(workspace, args, context);
     case 'navigate': return browserRuntime.navigate(workspace, args, context, options);

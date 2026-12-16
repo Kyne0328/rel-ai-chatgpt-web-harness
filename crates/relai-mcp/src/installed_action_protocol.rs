@@ -205,7 +205,7 @@ pub trait EffectChannel {
         Err("NATIVE_UI_STOP_UNAVAILABLE")
     }
     #[cfg(target_os = "linux")]
-    fn browser_status(&mut self, _alias: &str, _detail: bool) -> ActionResult {
+    fn browser_status(&mut self, _alias: &str, _action: &str, _detail: bool) -> ActionResult {
         Err("NATIVE_BROWSER_STATUS_UNAVAILABLE")
     }
     #[cfg(target_os = "linux")]
@@ -759,11 +759,11 @@ impl<R: BufRead, W: Write> EffectChannel for HostChannel<'_, R, W> {
         ui_stop::run(self.input, self.output, self.request_id, alias)
     }
     #[cfg(target_os = "linux")]
-    fn browser_status(&mut self, alias: &str, detail: bool) -> ActionResult {
+    fn browser_status(&mut self, alias: &str, action: &str, detail: bool) -> ActionResult {
         if !self.started || !std::mem::take(&mut self.browser_status) {
             return Err("NATIVE_BROWSER_STATUS_UNAVAILABLE");
         }
-        browser_status::run(self.input, self.output, self.request_id, alias, detail)
+        browser_status::run(self.input, self.output, self.request_id, alias, action, detail)
     }
     #[cfg(target_os = "linux")]
     fn compose(&mut self, timeout: u64, has_owner: bool) -> ActionResult {
@@ -1386,6 +1386,10 @@ fn observed_read(
             tool: InstalledTool::Browser, arguments, ..
         } if arguments.get("action").and_then(Value::as_str) == Some("status") =>
             ("tools/call", "relai_browser:status"),
+        InstalledRequest::Call {
+            tool: InstalledTool::Browser, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("tabs") =>
+            ("tools/call", "relai_browser:tabs"),
         InstalledRequest::Call { tool: InstalledTool::Compose, .. } =>
             ("tools/call", "relai_compose:default"),
         InstalledRequest::Call {
@@ -1745,7 +1749,7 @@ fn serve_frame(
     #[cfg(target_os = "linux")]
     let browser_status = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Browser, arguments, ..
-    } if arguments.get("action").and_then(Value::as_str) == Some("status"));
+    } if matches!(arguments.get("action").and_then(Value::as_str), Some("status" | "tabs")));
     #[cfg(target_os = "linux")]
     let compose = matches!(&frame.request, InstalledRequest::Call { tool: InstalledTool::Compose, .. });
     #[cfg(target_os = "linux")]

@@ -66,6 +66,10 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund --cache "$RUNNER_TEMP/relai-npm-cache"
           cargo +1.95.0 fetch --locked --manifest-path crates/relai-mcp-read/Cargo.toml
           cargo +1.95.0 fetch --locked --manifest-path crates/relai-mcp/Cargo.toml
+      - name: Install the private headed Browser acceptance prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends xvfb xauth x11-utils
       - name: Build and test the installed default launcher
         shell: bash
         run: |

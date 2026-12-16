@@ -210,7 +210,7 @@ fn run_installed_action(transport: &str) -> Result<(), Box<dyn std::error::Error
                         profile.prepare_installed_ui(arguments, fingerprint, aliases),
                     InstalledRequest::Call {
                         tool: InstalledTool::Browser, arguments, ..
-                    } if arguments.get("action").and_then(serde_json::Value::as_str) == Some("status") =>
+                    } if matches!(arguments.get("action").and_then(serde_json::Value::as_str), Some("status" | "tabs")) =>
                         profile.prepare_installed_browser_status(arguments, fingerprint, aliases),
                     InstalledRequest::Call { tool: InstalledTool::Compose, arguments, .. } =>
                         profile.prepare_installed_compose(arguments, fingerprint, aliases),

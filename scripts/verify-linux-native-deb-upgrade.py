@@ -353,6 +353,7 @@ def require_profile_unchanged(root, expected, operation):
 
 def seed_profile(work, *, workspaces=None):
     home = work / "home"
+    home.mkdir(mode=0o700)
     state = home / ".rel-ai-mcp"
     state.mkdir(mode=0o700, parents=True)
     config = state / "config.json"
@@ -508,6 +509,7 @@ def run_saved_profile_desktop_smoke(home, state, before_profile, *, smoke, proje
         directory = home / name
         directory.mkdir(mode=0o700, exist_ok=True)
 
+    smoke["install_disposable_browser_xauthority"](home, env)
     token_match = re.search(
         r"^REL_AI_MCP_TOKEN=(?:\"|')?([A-Za-z0-9_-]+)(?:\"|')?$",
         (state / ".env").read_text(encoding="utf-8"),

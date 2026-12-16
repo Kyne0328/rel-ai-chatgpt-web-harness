@@ -22,6 +22,7 @@ import { relaiRestorePaths } from '../src/mcp/installedRestore.js';
 // Both Linux packages replace the stock Computer and Browser status modules.
 import { uiConsole, uiInteract, uiNavigate, uiReload, uiScreenshot, uiSnapshot, uiStart, uiStop, uiViewport } from '../src/mcp/installedUiStop.js';
 import { browserStatus } from '../src/mcp/installedBrowserStatus.js';
+import { browserTabs } from '../src/mcp/installedBrowserTabs.js';
 import { computerStatus, computerStop, computerApp } from '../src/mcp/installedComputerStatus.js';
 import { composeTools } from '../src/mcp/installedCompose.js';
 // The same installers replace the public Inspect registrations.
@@ -56,6 +57,7 @@ void uiStart;
 void uiStop;
 void uiViewport;
 void browserStatus;
+void browserTabs;
 void computerStatus;
 void computerStop;
 void computerApp;

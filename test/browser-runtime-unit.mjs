@@ -4,6 +4,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { BROWSER_HANDOFF_TTL_MS } from '../src/browser/browserHandoffPolicy.ts';
 import { createBrowserRuntime, normalizeBrowserUrl } from '../src/browser/browserRuntime.ts';
+import { serializeConnectorResult } from '../src/tools/connector.js';
+import { serializeToolError } from '../src/tools/errors.js';
+import { validateToolOutput } from '../src/tools/outputValidation.js';
+import { toolResult } from '../src/mcp/results.js';
 
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-browser-runtime-unit-'));
 const stateDir = path.join(temp, 'state');
@@ -122,7 +126,11 @@ const second = await runtime.openTab(workspace, {
 assert.notEqual(second.tabId, firstTabId);
 const tabs = await runtime.listTabs(workspace, { sessionId, work_id: context.taskId }, context);
 assert.equal(tabs.count, 2);
-assert.equal(tabs.tabs.filter(tab => tab.active).length, 1);
+assert.deepEqual(tabs.tabs.map(tab => [tab.tabId,tab.active,tab.url]), [
+  [firstTabId,false,navigated.url], [second.tabId,true,second.url]
+]);
+await assert.rejects(() => runtime.listTabs(workspace, {sessionId}, {taskId:'foreign-work'}),
+  {code:'BROWSER_SESSION_TASK_MISMATCH'});
 
 await runtime.closeTab(workspace, { sessionId, tabId: second.tabId, work_id: context.taskId }, context);
 assert.equal((await runtime.listTabs(workspace, { sessionId, work_id: context.taskId }, context)).count, 1);
@@ -269,7 +277,36 @@ await assert.rejects(
   error => error?.code === 'BROWSER_SESSION_NOT_FOUND'
 );
 
-const tasklessA = await runtime.start(workspace, { url: 'http://127.0.0.1:3000/a', profile: 'ephemeral' }, {});
+const privateStart = {workspace:workspace.alias,action:'start',url:'http://127.0.0.1:3000/a?value=%E2%98%83#first',profile:'ephemeral'};
+const tasklessA = await runtime.start(workspace, privateStart, {});
+const privateSecondUrl = 'http://127.0.0.1:3000/a/deeper?value=%2F#second';
+const privateSecond = await runtime.openTab(workspace,{sessionId:tasklessA.sessionId,url:privateSecondUrl},{});
+const browserConnector = (action,value,args) => toolResult(serializeConnectorResult({
+  publicName:'relai_browser',operationName:'browser',action,value,args
+}),false).structuredContent;
+assert.equal(toolResult(tasklessA,false).structuredContent.profile,'ephemeral');
+const compactStart = browserConnector('start',tasklessA,privateStart);
+assert.equal(compactStart.sessionId,tasklessA.sessionId);
+assert(!Object.hasOwn(compactStart,'profile') && !Object.hasOwn(compactStart,'url'));
+const privateArgs = {workspace:workspace.alias,action:'tabs',sessionId:tasklessA.sessionId};
+const fullTabs = toolResult(await runtime.listTabs(workspace,privateArgs,{}),false).structuredContent;
+const compactTabs = browserConnector('tabs',fullTabs,privateArgs);
+assert.equal(fullTabs.handoff,null);
+assert(!Object.hasOwn(compactTabs,'handoff'));
+for (const reply of [fullTabs,compactTabs]) {
+  assert.deepEqual([reply.workspace,reply.action,reply.sessionId,reply.activeTabId,reply.profile,reply.count],
+    [workspace.alias,'tabs',tasklessA.sessionId,privateSecond.tabId,'ephemeral',2]);
+  assert.deepEqual(reply.tabs.map(row => [row.tabId,row.active,row.url,row.title]),[
+    [tasklessA.tabId,false,privateStart.url,'Tab 2'],[privateSecond.tabId,true,privateSecondUrl,'Tab 2']
+  ]);
+  await validateToolOutput({},'relai_browser',privateArgs,reply);
+}
+const refused = await runtime.listTabs({alias:'other'},{...privateArgs,workspace:'other'},{}).then(
+  () => assert.fail('Stock Browser Tabs exposed another workspace'),
+  error => toolResult(serializeToolError('relai_browser',error),true));
+assert.equal(refused.structuredContent.errorCode,'BROWSER_SESSION_WORKSPACE_MISMATCH');
+assert(!JSON.stringify(refused).includes(tasklessA.sessionId)
+  && !JSON.stringify(refused).includes(privateStart.url) && !JSON.stringify(refused).includes(privateSecondUrl));
 const _tasklessB = await runtime.start(workspace, { url: 'http://127.0.0.1:3000/b', profile: 'ephemeral' }, {});
 assert.equal(runtime.activeSessionCount(), 2);
 const shutdown = await runtime.shutdown();

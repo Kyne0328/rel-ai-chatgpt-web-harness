@@ -1,6 +1,7 @@
 // Install the release archive with lock-verified local dependencies, then test its real npm launcher.
 // Usage: node test/linux-stdio-release-acceptance.mjs TARBALL TAR_SHA256 HELPER_SHA256 CANONICAL_SHA256 NPM_CLI NPM_CACHE [--expect-installed-read-owner rust]
 import assert from 'node:assert/strict';
+import { checkInstalledBrowserTabs } from './helpers/installed-browser-tabs.mjs';
 import { installedGoalStatus } from './helpers/installed-goal-status.mjs';
 import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
@@ -759,6 +760,9 @@ try {
     }
     assert.equal(fs.readFileSync(path.join(packageRoot,'src/browser/statusOwner.js'),'utf8'),
       "export { browserStatus } from '../mcp/installedBrowserStatus.js';\n");
+    assert.equal(fs.readFileSync(path.join(packageRoot,'src/browser/tabsOwner.js'),'utf8'),
+      "export { browserTabs } from '../mcp/installedBrowserTabs.js';\n");
+    receipt.browserTabs = await checkInstalledBrowserTabs({install,root,helperSha,stage2Artifact,archiveSha});
     for (const proof of [receipt.browserStatus,receipt.canonicalProfilePrerequisite.browserStatus]) {
       assert.equal(proof.dispatches.length,1);
       assert.equal(proof.workAfterRestart,proof !== receipt.browserStatus);

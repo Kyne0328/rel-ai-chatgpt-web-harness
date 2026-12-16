@@ -9,7 +9,7 @@ import { mcpBody } from './http-mcp.mjs';
 import { observeInstalledExecutableDescriptors, waitForInstalledStage2Dispatch } from './http-test-server.mjs';
 
 const sha = b => createHash('sha256').update(b).digest('hex');
-export async function withInstalledReadFixture({install, root, helperSha, stage2Artifact, observeCheckpointGit = false}, workspace, run) {
+export async function withInstalledReadFixture({install, root, helperSha, stage2Artifact, observeCheckpointGit = false, browserDisplay}, workspace, run) {
   const modules = path.join(install, 'node_modules'), pkg = path.join(modules, 'rel-ai-mcp');
   const entry = path.join(modules, '.bin', 'rel-ai-mcp');
   assert.equal(fs.realpathSync(entry), path.join(pkg, 'bin', 'rel-ai-mcp.js'));
@@ -20,7 +20,10 @@ export async function withInstalledReadFixture({install, root, helperSha, stage2
   const observe = observeInstalledExecutableDescriptors([{binaryPath,sha256,kind:expectedOwner}]);
   const home = fs.mkdtempSync(path.join(root, workspace + '-'));
   const state = path.join(home, 'state'), project = path.join(home, 'project'), config = path.join(home, 'config.json');
-  const env = {HOME:home, TMPDIR:home, PATH:path.dirname(process.execPath) + ':/usr/bin:/bin', LC_ALL:'C',
+  const wrongWorkspace = browserDisplay ? workspace + '-other' : undefined;
+  const other = path.join(home,'other');
+  const env = {...(browserDisplay && {DISPLAY:browserDisplay.DISPLAY,XAUTHORITY:browserDisplay.XAUTHORITY}),
+    HOME:home, TMPDIR:home, PATH:path.dirname(process.execPath) + ':/usr/bin:/bin', LC_ALL:'C',
     REL_AI_MCP_CONFIG:config, REL_AI_MCP_STATE_DIR:state, REL_AI_MCP_ISOLATED:stage2Artifact ? '0' : '1',
     REL_AI_MCP_DISABLE_UPDATE_CHECK:'1', REL_AI_REDUCED_BACKGROUND_WORK:'1', NODE_DEBUG:'child_process',
     ...(stage2Artifact ? {REL_AI_ACCEPTANCE_PRODUCTION_DISPATCH:'1'} : {})};
@@ -94,9 +97,11 @@ export async function withInstalledReadFixture({install, root, helperSha, stage2
   let result;
   try {
     for (const dir of [project, state]) fs.mkdirSync(dir, {mode:0o700});
+    if (browserDisplay) fs.mkdirSync(other,{mode:0o700});
     fs.writeFileSync(config, JSON.stringify({version:7, stateDir:state, telemetry:{diagnosticsEnabled:false,
-      usageReportingEnabled:false, endpoint:''}, workspaces:{[workspace]:{path:project, commands:{}, testCommands:{}}}}), {mode:0o600});
-    result = await run({workspace, project, open, canonicalSelected:Boolean(stage2Artifact)});
+      usageReportingEnabled:false, endpoint:''}, workspaces:{[workspace]:{path:project, commands:{}, testCommands:{}},
+        ...(wrongWorkspace && {[wrongWorkspace]:{path:other,commands:{},testCommands:{}}})}}), {mode:0o600});
+    result = await run({workspace, project, open, wrongWorkspace, home, config, state, canonicalSelected:Boolean(stage2Artifact)});
   } catch (error) { failures.push(error); }
   // Both principals still receive EOF together. A failed drain must neither
   // remove the shared profile out from under a peer nor hide a test failure.

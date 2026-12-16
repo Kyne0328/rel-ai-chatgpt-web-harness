@@ -39,6 +39,35 @@ REMOVED = ("src/bridge/readCursor.js", "src/bridge/readSelection.js", PROJECTION
 EXEC_PATHS = ("src/bridge/execOwner.js", "src/isolatedExecution.js", "src/tools/workHistoryProjection.js")
 
 
+class BrowserTabsInstalledFixture(unittest.TestCase):
+    def test_xauthority_record_requires_only_the_intended_local_display(self):
+        record = SMOKE["require_disposable_x11_record"]
+        fields = (b"fixture-local", b"165", b"MIT-MAGIC-COOKIE-1", b"private-cookie!!")
+        specimen = b"\x01\x00" + b"".join(len(value).to_bytes(2, "big") + value for value in fields)
+        record(specimen, b"165")
+        for candidate, display in (
+            (specimen, b"166"), (specimen + specimen, b"165"),
+            (specimen[:-1], b"165"), (b"\xff\xff" + specimen[2:], b"165"),
+        ):
+            with self.assertRaises(RuntimeError) as caught:
+                record(candidate, display)
+            self.assertNotIn("private-cookie", str(caught.exception))
+
+    def test_tabs_denials_are_scoped_and_do_not_admit_inventory(self):
+        check = SMOKE["require_withheld_reply"]
+        for kind, code in (("browser-tabs", "NATIVE_ACTION_UNAVAILABLE"),
+                           ("browser-tabs-task", "BROWSER_SESSION_TASK_MISMATCH")):
+            def reply(**extra):
+                return {"result": {"isError": True, "structuredContent": {
+                    "ok": False, "errorCode": code, **extra}, "content": [{"type": "text"}]}}
+            check(reply(), kind)
+            for field in ("tabs", "tabId", "sessionId", "activeTabId", "count", "title", "url"):
+                with self.assertRaisesRegex(RuntimeError, "disclosed inventory"):
+                    check(reply(**{field: "not-public"}), kind)
+            with self.assertRaisesRegex(RuntimeError, "wrong owner"):
+                check(reply(errorCode="WRONG"), kind)
+
+
 class DebOpenboxReadiness(unittest.TestCase):
     def setUp(self):
         self.now = 0
@@ -1158,6 +1187,18 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         with self.assertRaises(SystemExit):
             verify(self.stage)
 
+    def test_browser_tabs_replaces_only_the_public_registration(self):
+        relative, file, data = self.seed_automation_status("browser", "tabsOwner.js")
+        modules = PACKAGE["browser_tabs_release_modules"]()
+        self.assertEqual(set(modules), {relative})
+        PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt, modules)
+        verify = PACKAGE["verify_released_browser_tabs_payload"]
+        verify(self.stage)
+        self.assertEqual(file.read_bytes(), b"export { browserTabs } from '../mcp/installedBrowserTabs.js';\n")
+        file.write_bytes(data)
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
+
     def test_computer_status_replaces_only_the_public_registration(self):
         relative, file, data = self.seed_automation_status("computer")
         modules = PACKAGE["computer_status_release_modules"]()
@@ -1455,6 +1496,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.seed_edit()
         self.seed_automation_status("computer")
         self.seed_automation_status("browser")
+        self.seed_automation_status("browser", "tabsOwner.js")
         self.seed_automation_status("computer", "uiStopOwner.js")
         self.seed_snapshot()
         self.seed_process_actions()
@@ -1923,6 +1965,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.seed_edit()
         self.seed_automation_status("computer")
         self.seed_automation_status("browser")
+        self.seed_automation_status("browser", "tabsOwner.js")
         self.seed_automation_status("computer", "uiStopOwner.js")
         self.seed_snapshot()
         self.seed_process_actions()
@@ -1958,6 +2001,7 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         PACKAGE["verify_released_restore_payload"](self.stage)
         PACKAGE["verify_released_ui_stop_payload"](self.stage)
         PACKAGE["verify_released_browser_status_payload"](self.stage)
+        PACKAGE["verify_released_browser_tabs_payload"](self.stage)
         PACKAGE["verify_released_computer_status_payload"](self.stage)
         PACKAGE["verify_released_inspect_readiness_payload"](self.stage)
         PACKAGE["verify_released_diagnostics_payload"](self.stage)
@@ -2012,7 +2056,11 @@ class DebReadDispatch(unittest.TestCase):
     def setUp(self):
         # Keep the original Read-only controls independent of the additional
         # selected routes; exercise their exact merged sequence below.
-        self.actions = dict(SMOKE["ADDITIONAL_ACTION_PROBES"])
+        self.complete_actions = dict(SMOKE["ADDITIONAL_ACTION_PROBES"])
+        self.actions = dict(self.complete_actions)
+        # Exercise the pre-Tabs matrix unchanged first; the full test then
+        # inserts the one real, ordered Tabs row and uses the actual gate.
+        self.assertEqual(self.actions.pop(640), "relai_browser:tabs")
         self.assertEqual(self.actions.get(26), "relai_exec:default")
         self.assertEqual([k for k, v in self.actions.items() if v == "relai_process:write"], [230, 231])
         self.assertEqual([k for k, v in self.actions.items() if v == "relai_process:start"], [73])
@@ -2344,6 +2392,7 @@ class DebReadDispatch(unittest.TestCase):
             self.assertEqual(decoded, receipt)
             if 74 in actions:
                 self.assertEqual((len(frames), len(line)), (164, 4093) if pending else (163, 4069))
+                self.assert_projected_tabs_receipt(receipt, verify, rows, pending)
             if actions == self.actions:
                 # The deployed order proves same-page Snapshot, Reload and Screenshot before Stop.
                 # Wire capacity cannot admit an unscheduled row.
@@ -2550,7 +2599,7 @@ class DebReadDispatch(unittest.TestCase):
     def test_private_receipt_method_and_binding_codec_is_exact_and_closed(self):
         encode, read = SMOKE["encode_supervisor_receipt"], SMOKE["read_supervisor_receipt"]
         markers = SMOKE["TRACE_BINDINGS"]
-        names = [binding for binding, _ in markers.values()]
+        names = [binding for binding, _ in markers.values() if binding != "relai_browser:tabs"]
         pairs = [("tools/call", name) for name in names] + [("resources/read", "relai_read:default")]
         # Check the full old Cartesian codec domain against the actual sender.
         # A known method and known binding do not authorize an impossible pair.
@@ -2644,7 +2693,7 @@ class DebReadDispatch(unittest.TestCase):
                    "relai_read:default"]
             only_variant_differs = self.envelope([row])
             encoded_row = encode(only_variant_differs)
-            ordinal = len(SMOKE["TRACE_BINDINGS"])
+            ordinal = len([name for name, _ in SMOKE["TRACE_BINDINGS"].values() if name != "relai_browser:tabs"])
             independent = [row[0].to_bytes(4, "big") + uuid.UUID(row[2]).bytes + bytes([ordinal])]
             self.assertEqual(json.loads(encoded_row)[4], "v7:001:" + self.pack_supervisor_rows(independent))
             self.assertEqual(read(io.StringIO(encoded_row)), only_variant_differs)
@@ -2981,6 +3030,118 @@ class DebReadDispatch(unittest.TestCase):
                 wire[4] = alternate["read_frames"]
                 with self.assertRaisesRegex(RuntimeError, "not a canonical envelope"):
                     read(io.StringIO(json.dumps(wire, separators=(",", ":")) + "\n"))
+
+    def assert_projected_tabs_receipt(self, receipt, verify, observations, pending):
+        encode, read = SMOKE["encode_supervisor_receipt"], SMOKE["read_supervisor_receipt"]
+        frames = receipt["read_frames"][:]
+        stop = next(i for i, frame in enumerate(frames) if frame[3] == "relai_ui:stop")
+        self.assertEqual(observations[stop - 2][0], 520)  # Two Compose rows precede UI Stop.
+        self.assertEqual(observations[stop - 1][0], 530)
+        tabs_pid = 2147483647 - 640
+        row = b"RELAI_DEB_BROWSER_TABS_DISPATCH=" + str(tabs_pid).encode() + b" tools/call 00000000-0000-4000-8000-000000000640\n"
+        tabs_frames = SMOKE["private_read_dispatches"](row + self.end)
+        self.assertEqual(tabs_frames, [[tabs_pid, "tools/call", "00000000-0000-4000-8000-000000000640", "relai_browser:tabs"]])
+        frames[stop + 1:stop + 1] = tabs_frames
+        joined = observations[:stop - 1] + [(640, "tools/call", tabs_pid)] + observations[stop - 1:]
+        full = {**receipt, "read_frames": frames}
+        self.assertEqual(len(frames), 165 if pending else 164)
+        old_wire = encode(receipt)
+        self.assertTrue(json.loads(old_wire)[4].startswith("v8:"))
+        line = encode(full)
+        self.assertEqual(len(line), 4093 if pending else 4068)
+        self.assertEqual(read(io.StringIO(line)), full)
+        wire = json.loads(line)
+        self.assertTrue(wire[4].startswith(f"v9:{len(frames):03d}:"))
+        route_table = (*SMOKE["SUPERVISOR_ROUTES"], ("tools/call", "relai_browser:tabs"))
+        self.assertEqual(len(route_table), 65)
+        self.assertEqual(route_table[63], ("resources/read", "relai_read:default"))
+        # Independent bit-string oracle over the full existing matrix. The
+        # high-prefix ordinary PIDs and low-prefix Compose PIDs must survive.
+        self.assertEqual([pid for pid, _, _, key in frames if key == "relai_compose:default"], [30014, 30052])
+        expected = "11110000"
+        for pid, method, key, binding in frames:
+            uuid_bits = f"{uuid.UUID(key).int:0128b}"
+            expected += (f"{pid & ((1 << 27) - 1):027b}" + uuid_bits[:48] + uuid_bits[52:64]
+                         + uuid_bits[66:] + f"{route_table.index((method, binding)):07b}")
+        expected += "0" * (-len(expected) % 8)
+        raw = base64.b85decode(wire[4][7:])
+        self.assertEqual("".join(f"{byte:08b}" for byte in raw), expected)
+
+        with mock.patch.dict(verify.__globals__, ADDITIONAL_ACTION_PROBES=self.complete_actions):
+            self.assertEqual(verify(joined, frames, withheld=True, pending_start=pending), [13, 27, 14, 15, 16, 23, 32])
+            wrong = joined[:]
+            wrong[stop - 1], wrong[stop] = wrong[stop], wrong[stop - 1]
+            for sequence, dispatches in ((observations, frames), (wrong, frames), (joined, receipt["read_frames"])):
+                with self.assertRaises(RuntimeError):
+                    verify(sequence, dispatches, withheld=True, pending_start=pending)
+        with self.assertRaisesRegex(RuntimeError, "dispatch frame was invalid"):
+            SMOKE["private_read_dispatches"](row + row + self.end)
+        exact = {**full, "rust_bootstraps": full["rust_bootstraps"] * 10 ** (4096 - len(line))}
+        exact_line = encode(exact)
+        self.assertEqual(len(exact_line), 4096)
+        self.assertEqual(read(io.StringIO(exact_line)), exact)
+        with self.assertRaisesRegex(RuntimeError, "proof bound"):
+            encode({**exact, "rust_bootstraps": 10 * exact["rust_bootstraps"]})
+        with mock.patch.object(base64, "b85decode", side_effect=AssertionError("decoded a forbidden line")):
+            with self.assertRaisesRegex(RuntimeError, "at EOF"):
+                read(io.StringIO(exact_line.replace(",", "0,", 1)))
+            with self.assertRaisesRegex(RuntimeError, "Malformed supervisor frame sequence"):
+                SMOKE["supervisor_binding_codec"]({"read_frames": "v9:166:" + wire[4][7:]}, decoding=True)
+        if pending:
+            extra = [2147483647 - 641, "tools/call", "00000000-0000-4000-8000-000000000641", "relai_read:default"]
+            with self.assertRaisesRegex(RuntimeError, "receipt was ambiguous"):
+                encode({**full, "read_frames": [*frames, extra]})
+            token = wire[4][7:]
+            aliases = []
+            for code in range(33, 127):
+                candidate = token[:-1] + chr(code)
+                try:
+                    if candidate != token and base64.b85decode(candidate) == raw:
+                        aliases.append(candidate)
+                except ValueError:
+                    pass
+            self.assertTrue(aliases)
+            with self.assertRaisesRegex(RuntimeError, "Noncanonical supervisor frame sequence"):
+                SMOKE["supervisor_binding_codec"]({"read_frames": wire[4][:7] + aliases[0]}, decoding=True)
+            wire[4] = wire[4][:7] + base64.b85encode(raw[:-1] + bytes([raw[-1] | 1])).decode("ascii")
+            with self.assertRaisesRegex(RuntimeError, "Noncanonical supervisor frame padding"):
+                read(io.StringIO(json.dumps(wire, separators=(",", ":")) + "\n"))
+
+    def test_tabs_codec_is_closed_and_preserves_full_31_bit_pid_identity(self):
+        encode, read = SMOKE["encode_supervisor_receipt"], SMOKE["read_supervisor_receipt"]
+        codec = SMOKE["supervisor_binding_codec"]
+        for prefix in range(16):
+            tab = [(prefix << 27) | ((1 << 27) - 1), "tools/call",
+                   f"01234567-89ab-4def-{'89ab'[prefix % 4]}123-000000000640", "relai_browser:tabs"]
+            other_pid = ((15 - prefix) << 27) | 1
+            compose = [other_pid, "tools/call", "01234567-89ab-4def-8123-000000000014", "relai_compose:default"]
+            receipt = self.envelope([compose, tab])
+            line = encode(receipt)
+            wire = json.loads(line)
+            self.assertTrue(wire[4].startswith("v9:002:"))
+            self.assertEqual(read(io.StringIO(line)), receipt)
+            raw = bytearray(base64.b85decode(wire[4][7:]))
+            self.assertEqual(raw[0], (prefix << 4) | (15 - prefix))
+            for bad in ([other_pid, *tab[1:]], [*tab[:2], compose[2], tab[3]],
+                        [tab[0], "resources/read", *tab[2:]], [0, *tab[1:]], [2**31, *tab[1:]]):
+                with self.assertRaises(RuntimeError):
+                    encode(self.envelope([compose, bad]))
+            # Last row has an ordinal of 64 and ends on a byte boundary.
+            # Assign 65 to reject the first non-issued 7-bit code.
+            self.assertEqual(raw[-1] & 127, 64)
+            raw[-1] |= 1
+            with self.assertRaisesRegex(RuntimeError, "Unknown installed dispatch route ordinal"):
+                codec({"read_frames": wire[4][:7] + base64.b85encode(raw).decode("ascii")}, decoding=True)
+            # Changing only the route to an old ordinal cannot force V9.
+            raw[-1] &= 128
+            with self.assertRaisesRegex(RuntimeError, "without Browser Tabs"):
+                codec({"read_frames": wire[4][:7] + base64.b85encode(raw).decode("ascii")}, decoding=True)
+            with self.assertRaisesRegex(RuntimeError, "Unknown installed dispatch method/binding pair"):
+                codec(receipt, decoding=False)
+        with mock.patch.dict(encode.__globals__, SUPERVISOR_ROUTES=SMOKE["SUPERVISOR_ROUTES"][:-1]):
+            with mock.patch.object(base64, "b85decode", side_effect=AssertionError("decoded an invalid route table")):
+                with self.assertRaisesRegex(RuntimeError, "receipt was ambiguous"):
+                    read(io.StringIO(line))
 
     def test_text_search_ceiling_requires_the_same_bounded_pinned_child(self):
         observe = SMOKE["observed_search_ceiling"]

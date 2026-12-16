@@ -269,7 +269,7 @@ def withheld_deb_owner(node_pid, owner):
 
 
 def require_withheld_reply(reply, kind, *, probe_id=None):
-    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "restore", "commit", "edit", "tidy-plan", "tidy-run", "process-list", "process-read", "process-write", "process-start", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "computer-stop", "computer-approve-app", "computer-revoke-app", "browser-status", "ui-start", "ui-stop", "ui-viewport", "ui-snapshot", "ui-reload", "ui-screenshot", "ui-navigate", "ui-interact", "ui-console", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "inspect-architecture", "inspect-audit", "search-semantic", "work-stop", "work-finish", "work-complete", "work-cancel", "work-begin"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "restore", "commit", "edit", "tidy-plan", "tidy-run", "process-list", "process-read", "process-write", "process-start", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "computer-stop", "computer-approve-app", "computer-revoke-app", "browser-status", "browser-tabs", "browser-tabs-task", "ui-start", "ui-stop", "ui-viewport", "ui-snapshot", "ui-reload", "ui-screenshot", "ui-navigate", "ui-interact", "ui-console", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "inspect-architecture", "inspect-audit", "search-semantic", "work-stop", "work-finish", "work-complete", "work-cancel", "work-begin"), "Unknown withheld proof shape.")
     # Only the hard-coded harness probe ID, allowlisted refusal kind, and
     # fixed shape label reach CI. Do not include values or keys from the reply.
     probe = probe_id if type(probe_id) is int and 1 <= probe_id <= 9999 else "unknown"
@@ -354,6 +354,12 @@ def require_withheld_reply(reply, kind, *, probe_id=None):
     if kind == "ui-stop":
         require(not any(key in value for key in ("sessionId", "status", "browserEngine", "url", "ordinal", "closeFailed")),
                 "Withheld UI Stop disclosed session metadata or reported a close.")
+    if kind in ("browser-tabs", "browser-tabs-task"):
+        expected = "BROWSER_SESSION_TASK_MISMATCH" if kind == "browser-tabs-task" else "NATIVE_ACTION_UNAVAILABLE"
+        require(value.get("errorCode") == expected and not any(
+            key in value for key in ("tabs", "tabId", "sessionId", "activeTabId", "count", "title", "url")),
+            "Refused Browser Tabs used the wrong owner or disclosed inventory data.")
+        return
     if kind == "browser-status":
         require(not any(key in value for key in ("activeSessionCount", "sessions", "sessionId", "activeTabId",
                                                   "tabs", "handoff", "profile", "browserEngine", "slot", "ordinal"))
@@ -663,6 +669,7 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_BEGIN_DISPATCH=": ("relai_work:begin", 11),
     b"RELAI_DEB_PLAN_DISPATCH=": ("relai_work:plan", 2),
     b"RELAI_DEB_BROWSER_STATUS_DISPATCH=": ("relai_browser:status", 2),
+    b"RELAI_DEB_BROWSER_TABS_DISPATCH=": ("relai_browser:tabs", 1),
     b"RELAI_DEB_COMPUTER_STATUS_DISPATCH=": ("relai_computer:status", 2),
     b"RELAI_DEB_COMPUTER_STOP_DISPATCH=": ("relai_computer:stop", 1),
     b"RELAI_DEB_COMPUTER_APPROVE_APP_DISPATCH=": ("relai_computer:approve_app", 1),
@@ -829,6 +836,7 @@ ADDITIONAL_ACTION_PROBES = {
     620: "relai_ui:interact",
     632: "relai_ui:console",
     633: "relai_ui:console",
+    640: "relai_browser:tabs",
     530: "relai_computer:approve_app",
     536: "relai_computer:revoke_app",
     570: "relai_ui:snapshot",
@@ -915,6 +923,7 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
                 or (number == 550 and binding == "relai_ui:viewport")
                 or (number == 620 and binding == "relai_ui:interact")
                 or (number in (632, 633) and binding == "relai_ui:console")
+                or (number == 640 and binding == "relai_browser:tabs")
                 or (number == 570 and binding == "relai_ui:snapshot")
                 or (number == 580 and binding == "relai_ui:reload")
                 or (number == 590 and binding == "relai_ui:screenshot")
@@ -961,7 +970,7 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
     # Each prior issuer is also an independently selected and observed Begin.
     probe_order = {104: (74, -1), 114: (110, -2), 192: (190, -1), 194: (191, -1), 322: (320, -1),
                   241: (110, -1), 242: (190, 1), 243: (191, 1), 280: (110, 1), 281: (111, 1),
-                  300: (110, 2), 301: (111, 2), 302: (111, 3), 303: (111, 4), 521: (520, -9), 550: (520, -8), 620: (520, -7), 570: (520, -6), 580: (520, -5), 590: (520, -4), 600: (520, -3), 632: (520, -2), 633: (520, -1)}
+                  300: (110, 2), 301: (111, 2), 302: (111, 3), 303: (111, 4), 521: (520, -9), 550: (520, -8), 620: (520, -7), 570: (520, -6), 580: (520, -5), 590: (520, -4), 600: (520, -3), 632: (520, -2), 633: (520, -1), 640: (520, 1)}
     # The two live writes and their readback must precede the stopped tail.
     remaining = sorted(set(actions) - set(first), key=lambda n: (74, n) if n in (230, 231, 232, 360, 361) else probe_order.get(n, (n, 0)))
     scheduled = [n for n in first if n in probes or n in actions] + remaining
@@ -1054,15 +1063,22 @@ SUPERVISOR_MAX_ROWS = SUPERVISOR_FRAME_CAPACITY * 8 // SUPERVISOR_ROW_BITS
 SUPERVISOR_PID_PREFIX_BITS = 2
 SUPERVISOR_COMPACT_ROW_BITS = SUPERVISOR_ROW_BITS - SUPERVISOR_PID_PREFIX_BITS
 SUPERVISOR_COMPACT_MAX_ROWS = SUPERVISOR_MAX_ROWS + 1
+# Tabs needs exactly one new pair and one more proof row. In V9 both
+# existing groups share four PID bits, and every pair has seven bits.
+# Retain the V7/V8 codebook byte-for-byte and append only this exact pair.
+SUPERVISOR_TABS = ("tools/call", "relai_browser:tabs")
+SUPERVISOR_TABS_PID_PREFIX_BITS = 4
+SUPERVISOR_TABS_MAX_ROWS = SUPERVISOR_COMPACT_MAX_ROWS + 1
 # The Read marker alone allows resources/read. Each ordinal carries both
 # fields; the consumer never reconstructs either from a probe or position.
-SUPERVISOR_ROUTES = tuple(("tools/call", binding) for binding, _ in TRACE_BINDINGS.values()) + (
+SUPERVISOR_ROUTES = tuple(("tools/call", binding) for binding, _ in TRACE_BINDINGS.values()
+                          if binding != SUPERVISOR_TABS[1]) + (
     ("resources/read", "relai_read:default"),
 )
 SUPERVISOR_UUID = re.compile(r"([0-9a-f]{8})([0-9a-f]{4})(4[0-9a-f]{3})([89ab][0-9a-f]{3})([0-9a-f]{12})")
 
 
-def supervisor_binding_codec(receipt, *, decoding, compact_pids=False):
+def supervisor_binding_codec(receipt, *, decoding, compact_pids=False, tabs_wire=False):
     require(isinstance(receipt, dict), "The final supervisor receipt was not an object.")
     require(len(set(SUPERVISOR_ROUTES)) == len(SUPERVISOR_ROUTES) <= 64,
             "The installed action receipt was ambiguous.")
@@ -1076,17 +1092,29 @@ def supervisor_binding_codec(receipt, *, decoding, compact_pids=False):
     # One base85 block of ordered fixed-width rows.
     if decoding:
         require(isinstance(frames, str) and len(frames) <= SUPERVISOR_RECEIPT_LIMIT
-                and frames.isascii() and re.fullmatch(r"v[78]:[0-9]{3}:", frames[:7]) is not None,
+                and frames.isascii() and re.fullmatch(r"v[789]:[0-9]{3}:", frames[:7]) is not None,
                 "Malformed supervisor frame sequence.")
         compact_pids = frames.startswith("v8:")
-    row_bits = SUPERVISOR_COMPACT_ROW_BITS if compact_pids else SUPERVISOR_ROW_BITS
-    prefix_bits = 2 * SUPERVISOR_PID_PREFIX_BITS if compact_pids else 0
-    max_rows = SUPERVISOR_COMPACT_MAX_ROWS if compact_pids else SUPERVISOR_MAX_ROWS
-    min_rows = SUPERVISOR_MAX_ROWS if compact_pids else 0
+        tabs_wire = frames.startswith("v9:")
+    if tabs_wire:
+        require(len(SUPERVISOR_ROUTES) == 64 and SUPERVISOR_TABS not in SUPERVISOR_ROUTES,
+                "The installed action receipt was ambiguous.")
+        route_table = SUPERVISOR_ROUTES + (SUPERVISOR_TABS,)
+        route_bits, group_bits = 7, SUPERVISOR_TABS_PID_PREFIX_BITS
+        row_bits = SUPERVISOR_ROW_BITS + 1 - group_bits
+        min_rows, max_rows = 1, SUPERVISOR_TABS_MAX_ROWS
+    else:
+        route_table = SUPERVISOR_ROUTES
+        route_bits, group_bits = 6, SUPERVISOR_PID_PREFIX_BITS if compact_pids else 0
+        row_bits = SUPERVISOR_COMPACT_ROW_BITS if compact_pids else SUPERVISOR_ROW_BITS
+        min_rows = SUPERVISOR_MAX_ROWS if compact_pids else 0
+        max_rows = SUPERVISOR_COMPACT_MAX_ROWS if compact_pids else SUPERVISOR_MAX_ROWS
+    prefix_bits = 2 * group_bits
+    route_space = 1 << route_bits
     mask = (1 << row_bits) - 1
-    prefix_mask = (1 << SUPERVISOR_PID_PREFIX_BITS) - 1
+    prefix_mask = (1 << group_bits) - 1
     coordinator = ("tools/call", "relai_compose:default")
-    compose_route = SUPERVISOR_ROUTES.index(coordinator) if compact_pids and coordinator in SUPERVISOR_ROUTES else -1
+    compose_route = route_table.index(coordinator) if group_bits and coordinator in route_table else -1
     if decoding:
         count = int(frames[3:6])
         bits = prefix_bits + count * row_bits
@@ -1109,9 +1137,9 @@ def supervisor_binding_codec(receipt, *, decoding, compact_pids=False):
         frames = []
         for i in reversed(range(count)):
             row_value = (packed >> (i * row_bits)) & mask
-            shift = 0 if (row_value & 63) == compose_route else SUPERVISOR_PID_PREFIX_BITS
+            shift = 0 if (row_value & (route_space - 1)) == compose_route else group_bits
             prefix = (prefixes >> shift) & prefix_mask
-            identity, route = divmod((prefix << row_bits) | row_value, 64)
+            identity, route = divmod((prefix << row_bits) | row_value, route_space)
             high = (identity >> tail) << 2 | 0b10
             identity = (high << tail) | (identity & tail_mask)
             # Keep the original field slices with leading PID/route zeros.
@@ -1119,6 +1147,7 @@ def supervisor_binding_codec(receipt, *, decoding, compact_pids=False):
     require(isinstance(frames, list) and min_rows <= len(frames) <= max_rows,
             "The installed action receipt was ambiguous.")
     mapped, pids, ids = [], set(), set()
+    saw_tabs = False
     for row in frames:
         if decoding:
             pid = int(row[:8], 16)
@@ -1137,15 +1166,17 @@ def supervisor_binding_codec(receipt, *, decoding, compact_pids=False):
         pids.add(pid)
         ids.add(canonical)
         if decoding:
-            require(route < len(SUPERVISOR_ROUTES), "Unknown installed dispatch route ordinal.")
-            method, key = SUPERVISOR_ROUTES[route]
+            require(route < len(route_table), "Unknown installed dispatch route ordinal.")
+            method, key = route_table[route]
             mapped.append([pid, method, canonical, key])
         else:
             require(correlation == canonical, "Noncanonical dispatch correlation.")
-            require(isinstance(method, str) and isinstance(key, str) and (method, key) in SUPERVISOR_ROUTES,
+            require(isinstance(method, str) and isinstance(key, str) and (method, key) in route_table,
                     "Unknown installed dispatch method/binding pair.")
-            route = SUPERVISOR_ROUTES.index((method, key))
+            route = route_table.index((method, key))
             mapped.append(f"{pid:08x}{compact[:12]}{compact[13:]}{route:02x}")
+        saw_tabs |= (method, key) == SUPERVISOR_TABS
+    require(not tabs_wire or saw_tabs, "Noncanonical supervisor frame sequence without Browser Tabs.")
     if decoding:
         return {**receipt, "read_frames": mapped}
     prefixes = [None, None]
@@ -1154,25 +1185,25 @@ def supervisor_binding_codec(receipt, *, decoding, compact_pids=False):
         identity = int(row[:39], 16)
         reduced = ((identity >> (tail + 2)) << tail) | (identity & tail_mask)
         route = int(row[39:], 16)
-        row_value = (reduced << 6) | route
+        row_value = (reduced << route_bits) | route
         group = int(route == compose_route)
         prefix = row_value >> row_bits
         require(prefixes[group] in (None, prefix), "The final supervisor receipt exceeded its proof bound.")
         prefixes[group] = prefix
         packed = (packed << row_bits) | (row_value & mask)
-    if compact_pids:
-        prefix = ((prefixes[0] or 0) << SUPERVISOR_PID_PREFIX_BITS) | (prefixes[1] or 0)
+    if group_bits:
+        prefix = ((prefixes[0] or 0) << group_bits) | (prefixes[1] or 0)
         packed |= prefix << (len(mapped) * row_bits)
     bits = prefix_bits + len(mapped) * row_bits
     size = (bits + 7) // 8
     raw = (packed << (size * 8 - bits)).to_bytes(size, "big")
     encoded = base64.b85encode(raw).decode("ascii")
-    version = 8 if compact_pids else 7
+    version = 9 if tabs_wire else 8 if compact_pids else 7
     return {**receipt, "read_frames": f"v{version}:{len(mapped):03d}:" + encoded}
 
 
 # Keep the six-position b,c,d,e,f,r envelope unless replacing d,r with
-# one quoted Base85 pair is strictly shorter. V7 stays at index four.
+# one quoted Base85 pair is strictly shorter. The frame token stays at index four.
 SUPERVISOR_FIELDS = ("rust_bootstraps", "code", "drain_ms", "exited_at", "read_frames", "reaped")
 
 
@@ -1195,6 +1226,13 @@ def encode_supervisor_receipt(receipt):
         encoded.pop()
     frames = receipt["read_frames"]
     count = len(frames) if isinstance(frames, list) else 0
+    tabs_wire = isinstance(frames, list) and any(isinstance(row, list) and len(row) == 4
+        and (row[1], row[3]) == SUPERVISOR_TABS for row in frames)
+    if tabs_wire:
+        encoded[4] = supervisor_binding_codec(receipt, decoding=False, tabs_wire=True)["read_frames"]
+        line = json.dumps(encoded, sort_keys=True, ensure_ascii=True, allow_nan=False, separators=(",", ":")) + "\n"
+        require(len(line) <= SUPERVISOR_RECEIPT_LIMIT, "The final supervisor receipt exceeded its proof bound.")
+        return line
     for compact in (False, True):
         if (not compact and count > SUPERVISOR_MAX_ROWS) or (compact and count < SUPERVISOR_MAX_ROWS):
             continue
@@ -1328,7 +1366,11 @@ def local_service_request(method, route, *, token=None, payload=None, ui_proof=F
     # Cold #521 alone gets a fixture socket budget: the installed stdio
     # 40s no-reply allowance less the existing 15s desktop close reserve.
     # This is not the Playwright deadline or the npm HTTP client policy.
-    connection = HTTPConnection(LOOPBACK, SERVICE_PORT, timeout=25 if ui_probe == 521 else 5)
+    tabs_start = (method == "POST" and route == "/mcp" and token is not None
+                  and (payload or {}).get("id") == 644 and payload.get("method") == "tools/call"
+                  and payload.get("params", {}).get("name") == "relai_browser"
+                  and payload["params"].get("arguments", {}).get("action") == "start")
+    connection = HTTPConnection(LOOPBACK, SERVICE_PORT, timeout=25 if ui_probe == 521 or tabs_start else 5)
     phase = "send-request"
     try:
         connection.request(method, route, body=content, headers=headers)
@@ -3157,6 +3199,86 @@ def verify_ui_launch_custody(node_pid, service_identity, previous, root, root_pi
         return pid, ident, temporary
 
 
+def prove_selected_deb_browser_tabs(call, node_pid, owner, work, other):
+    """Real browser session on the authenticated installed service; one Tabs receipt."""
+    titles = {"/first": "Installed tab one", "/second": "Installed tab two"}
+
+    class InertPage(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if (self.path not in titles or self.client_address[0] != "127.0.0.1"
+                    or self.headers.get("Host") != f"127.0.0.1:{self.server.server_port}"):
+                self.send_error(404)
+                return
+            self.server.visits.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Security-Policy", "default-src 'none'; base-uri 'none'")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(f"<!doctype html><title>{titles[self.path]}</title><main>Private fixture</main>".encode())
+
+        def log_message(self, *_):
+            pass
+
+    require(work and other and work != other, "Browser Tabs requires separately attributed fixture Works.")
+    session = None
+
+    def request(action, **options):
+        return {"name": "relai_browser", "arguments": {
+            "workspace": PROJECT_ALIAS, "work_id": work, "action": action, **options}}
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), InertPage) as page:
+        page.visits = []
+        server = Thread(target=page.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        server.start()
+        base = f"http://127.0.0.1:{page.server_port}"
+        try:
+            left = call(644, "tools/call", request("start", profile="ephemeral", url=base + "/first"))["structuredContent"]
+            session = left.get("sessionId")
+            require(left.get("ok") is True and left.get("workspace") == PROJECT_ALIAS
+                    and left.get("action") == "start" and "profile" not in left and isinstance(session, str)
+                    and re.fullmatch(r"browser_[A-Za-z0-9_-]{32}", session),
+                    "The installed Browser Start did not return the compact attributed session.")
+            right = call(645, "tools/call", request("open_tab", sessionId=session, url=base + "/second"))["structuredContent"]
+            params = request("tabs", sessionId=session)
+            tabs = call(640, "tools/call", params, canonical=True)["structuredContent"]
+            ordered = [(left.get("tabId"), False, base + "/first", titles["/first"]),
+                       (right.get("tabId"), True, base + "/second", titles["/second"])]
+            rows = tabs.get("tabs")
+            require(tabs.get("ok") is True and tabs.get("action") == "tabs" and tabs.get("workspace") == PROJECT_ALIAS
+                    and tabs.get("sessionId") == session and tabs.get("activeTabId") == right.get("tabId")
+                    and tabs.get("profile") == "ephemeral" and "handoff" not in tabs and tabs.get("count") == 2
+                    and isinstance(rows, list) and len(rows) == 2 and ordered[0][0] != ordered[1][0]
+                    and all(isinstance(row, dict) and re.fullmatch(r"tab_[A-Za-z0-9_-]{20,160}", row.get("tabId") or "")
+                            for row in rows)
+                    and [tuple(row.get(key) for key in ("tabId", "active", "url", "title")) for row in rows] == ordered,
+                    "Installed Browser Tabs did not preserve both real tabs and the active slot.")
+            wrong = call(641, "tools/call", request("tabs", sessionId=session, work_id=other),
+                         canonical=True, refusal="browser-tabs-task")
+            if WITHHELD_OBSERVER_ORIGIN is not None:
+                with withheld_deb_owner(node_pid, owner):
+                    withheld = call(642, "tools/call", params, refusal="browser-tabs")
+            else:
+                withheld = {}
+            for failure in (wrong, withheld):
+                serial = json.dumps(failure)
+                require(not any(secret in serial for secret in (session, base, *titles.values())),
+                        "Refused Browser Tabs disclosed fixture browser data.")
+            require(page.visits == ["/first", "/second"], "Browser Tabs unexpectedly navigated any page.")
+        finally:
+            try:
+                if session:
+                    stopped = call(646, "tools/call", request("stop", sessionId=session))["structuredContent"]
+                    require(stopped.get("ok") is True and stopped.get("status") == "stopped"
+                            and stopped.get("sessionId") == session, "The installed Browser Stop did not drain.")
+            finally:
+                page.shutdown()
+                server.join()
+    if WITHHELD_OBSERVER_ORIGIN is not None:
+        print("RELAI_INSTALLED_DEB_BROWSER_TABS_OWNER_LOSS=same-app authenticated denied restored closed", flush=True)
+
+
 def prove_selected_deb_ui_stop(call, node_pid, owner, work, other):
     # Only a fresh disposable browser owned by this private service. The
     # service chooses the installed Chromium runtime and Playwright temp dir.
@@ -4258,6 +4380,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
     prove_selected_deb_begin(call, node_pid, owner, state)
     prove_selected_deb_computer_stop(call, tool, project, state, node_pid, owner)
     prove_selected_deb_ui_stop(call, node_pid, owner, fresh, work)
+    prove_selected_deb_browser_tabs(call, node_pid, owner, fresh, work)
     prove_selected_deb_computer_approve(call, tool, project, state, node_pid, owner)
     return observations, pending_start, pending_exec
 
@@ -4407,6 +4530,84 @@ def prove_project_folder(pid, pidfd, project, receipt):
         time.sleep(0.05)
     require(json.loads(receipt.read_text()) == [str(project)], "File manager received another path.")
     print("RELAI_INSTALLED_DEB_PROJECT_FOLDER=selected-primary-only", flush=True)
+
+
+def install_disposable_browser_xauthority(home, env):
+    try:
+        stage_disposable_browser_xauthority(home, env)
+    except OSError:
+        raise RuntimeError("The disposable Browser Tabs authority could not be staged.") from None
+
+
+def stage_disposable_browser_xauthority(home, env):
+    # The app-owned Node service preserves DISPLAY but drops XAUTHORITY.
+    # Supply only this fixture display's one cookie through its private HOME.
+    require_disposable_ci()
+    display = env.get("DISPLAY", "")
+    match = re.fullmatch(r":([0-9]{1,5})(?:\.0)?", display)
+    authority = Path(env.get("XAUTHORITY", ""))
+    home_info = home.lstat()
+    runner_temp = Path(os.environ["RUNNER_TEMP"])
+    require(match is not None and home.is_absolute() and home.resolve(strict=True) == home
+            and home != Path.home() and env.get("HOME") == str(home)
+            and (home.name.startswith("relai-ci-installed-") or
+                 (home.name == "home" and home.parent.name.startswith("relai-linux-deb-proof-")))
+            and stat.S_ISDIR(home_info.st_mode) and stat.S_IMODE(home_info.st_mode) == 0o700
+            and home_info.st_uid == os.geteuid() and authority.is_absolute()
+            # The child verifier may override TMPDIR after xvfb-run starts.
+            and authority.resolve(strict=True) == authority
+            and (authority.is_relative_to("/tmp") or authority.is_relative_to(runner_temp))
+            and authority.name == "Xauthority" and authority.parent.name.startswith("xvfb-run."),
+            "Browser Tabs requires the isolated CI Xvfb authority and a disposable service home.")
+    info = authority.lstat()
+    parent = authority.parent.lstat()
+    socket_info = Path("/tmp/.X11-unix").joinpath("X" + match[1]).lstat()
+    require(stat.S_ISDIR(parent.st_mode) and stat.S_IMODE(parent.st_mode) == 0o700
+            and parent.st_uid == os.geteuid()
+            and stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600
+            and info.st_uid == os.geteuid() and info.st_nlink == 1 and 0 < info.st_size <= 4096
+            and stat.S_ISSOCK(socket_info.st_mode) and socket_info.st_uid == os.geteuid(),
+            "Browser Tabs display authority or socket did not belong to the isolated fixture.")
+    try:
+        result = subprocess.run(["/usr/bin/xauth", "-i", "-f", str(authority), "extract", "-", display],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                timeout=3, check=False, env=env)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("The disposable Browser Tabs display authority could not be read.") from None
+    receipt = result.stdout
+    require(result.returncode == 0 and authority.lstat().st_ino == info.st_ino
+            and authority.lstat().st_dev == info.st_dev,
+            "Browser Tabs did not find one local Xvfb authorization record.")
+    require_disposable_x11_record(receipt, match[1].encode())
+    target = home / ".Xauthority"
+    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as stream:
+        stream.write(receipt)
+    service_env = {key: value for key, value in env.items() if key != "XAUTHORITY"}
+    try:
+        test = subprocess.run(["/usr/bin/xdpyinfo", "-display", display], env=service_env,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              timeout=3, check=False)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("The disposable Browser Tabs display could not be reached.") from None
+    require(test.returncode == 0, "The service-home X11 cookie did not authorize the disposable display.")
+
+
+def require_disposable_x11_record(receipt, display_number):
+    require(2 <= len(receipt) <= 4096 and receipt[:2] == b"\x01\x00",
+            "Invalid local Xvfb authorization record.")
+    fields, offset = [], 2
+    for _ in range(4):
+        require(offset + 2 <= len(receipt), "Invalid disposable X11 authorization record.")
+        size = int.from_bytes(receipt[offset:offset + 2], "big")
+        offset += 2
+        require(offset + size <= len(receipt), "Invalid disposable X11 authorization record.")
+        fields.append(receipt[offset:offset + size])
+        offset += size
+    address, number, protocol, cookie = fields
+    require(offset == len(receipt) and address and number == display_number
+            and protocol == b"MIT-MAGIC-COOKIE-1" and len(cookie) == 16,
+            "Invalid single-display Xvfb authorization record.")
 
 
 def wait_for_deb_openbox(process, env, *, timeout=10, run=subprocess.run,
@@ -4710,6 +4911,8 @@ def main():
                    XDG_CONFIG_HOME=str(home / "config"), XDG_DATA_HOME=str(home / "data"),
                    XDG_STATE_HOME=str(home / "state"), XDG_CACHE_HOME=str(home / "cache"),
                    GTK_A11Y="1", NO_AT_BRIDGE="0", GDK_BACKEND="x11", LC_ALL="C.UTF-8")
+        if args.release_input:
+            install_disposable_browser_xauthority(home, env)
         folder_receipt = prepare_directory_handler(home, env)
         Atspi.set_timeout(1500, 15000)
         require(Atspi.init() in (0, 1), "Could not connect to the private accessibility bus.")
