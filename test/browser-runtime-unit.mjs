@@ -60,6 +60,14 @@ assert.equal(snapshot.detail, 'semantic');
 assert.equal(snapshot.snapshot, 'snapshot:http://192.168.1.20/internal');
 const layoutSnapshot = await runtime.snapshot(workspace, { sessionId, tabId: firstTabId, detail: 'layout', work_id: context.taskId }, context);
 assert.equal(layoutSnapshot.detail, 'layout');
+// The stock projection must preserve a UTF-16 split at the exact tool cap.
+fake.state.snapshotPrefix = 's'.repeat(65535) + '😀';
+const capped = await runtime.snapshot(workspace,{sessionId,tabId:firstTabId,detail:'layout'},context);
+assert.equal(capped.truncated,true);
+assert.equal(capped.snapshot.charCodeAt(65535),0xd83d);
+assert.equal(capped.snapshot.slice(65536),'\n[truncated]');
+assert(JSON.stringify(capped).includes('\\ud83d'));
+fake.state.snapshotPrefix = '';
 
 const interaction = await runtime.interact(workspace, {
   sessionId,
@@ -531,6 +539,7 @@ function createFakeBrowserHarness() {
     closeBarrier: null,
     timeoutInteraction: false,
     pendingSnapshot: false,
+    snapshotPrefix: '',
     navigateCount: 0,
     launchOptions: [],
     controlChanges: [],
@@ -562,9 +571,10 @@ function createFakeBrowserHarness() {
         const page = {
           async describe() { return { url, title: `Tab ${pageCounter}` }; },
           async navigate(next) { state.navigateCount += 1; url = next; return { url, title: `Tab ${pageCounter}`, statusCode: 200 }; },
-          async snapshot(_timeoutMs, detail = 'semantic') {
+          async snapshot(_timeoutMs, detail = 'semantic', _signal, maxUnits) {
             if (state.pendingSnapshot) return new Promise(() => {});
-            return { url, title: `Tab ${pageCounter}`, detail, snapshot: `snapshot:${url}`, truncated: false };
+            return {url,title:`Tab ${pageCounter}`,detail,
+              snapshotPrefix:(state.snapshotPrefix || `snapshot:${url}`).slice(0,maxUnits)};
           },
           async interact(args) {
             if (state.timeoutInteraction) throw new Error('Timeout 100ms exceeded.');

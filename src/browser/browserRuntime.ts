@@ -3,7 +3,10 @@ import { browserStatus } from './statusOwner.js';
 import { browserHandoff } from './handoffOwner.js';
 import { browserNavigate } from './navigateOwner.js';
 import { browserTabs } from './tabsOwner.js';
+import { browserOpenTab } from './openTabOwner.js';
 import { browserCloseTab } from './closeTabOwner.js';
+import { browserSnapshot } from './snapshotOwner.js';
+import { normalizeBrowserUrl } from './navigationPolicy.ts';
 import { throwIfAborted, withAbort, withAbortResource } from '../abortablePromise.ts';
 import { readConfig } from '../config.js';
 import { browserProfilePrincipalFingerprint } from '../mcp/principal.ts';
@@ -17,13 +20,12 @@ import {
   type AutomationWorkspace
 } from '../computer/automationAttribution.ts';
 import { normalizeViewport, timeoutFor } from '../computer/webPolicy.ts';
-import { normalizeBrowserSnapshotDetail } from './layoutSnapshot.js';
 import {
   downloadBrowserFile,
   uploadAuthorizedBrowserFile,
   type BrowserLocalIoWorkspace
 } from './browserLocalIo.ts';
-import { clearBrowserProfileSession, launchBrowserDriver, type BrowserPageDriver, type LocalBrowserDriver } from './browserDriver.ts';
+import { clearBrowserProfileSession, launchBrowserDriver, type BrowserPageDriver, type BrowserPageResult, type LocalBrowserDriver } from './browserDriver.ts';
 import { assertPersistentBrowserProfileSafe, clearPersistentBrowserProfile, normalizeBrowserProfileMode, preparePersistentBrowserProfile, recordPersistentBrowserSite, type BrowserProfileMode } from './browserProfile.ts';
 import type { StructuredInteractionArgs } from './playwrightPrimitives.ts';
 import { BROWSER_HANDOFF_TTL_MS, browserHandoffExpired } from './browserHandoffPolicy.ts';
@@ -51,6 +53,7 @@ type BrowserArgs = Readonly<Record<string, unknown> & StructuredInteractionArgs 
 }>;
 
 type BrowserOperationOptions = Readonly<{ signal?: AbortSignal }>;
+type NewPagePort = Pick<BrowserPageDriver, 'describe' | 'navigate'>;
 
 type BrowserTabRecord = {
   tabId: string;
@@ -84,10 +87,10 @@ interface BrowserRuntime {
   status(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, config?: unknown): Promise<Record<string, unknown>>;
   start(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, options?: BrowserOperationOptions): Promise<Record<string, unknown>>;
   listTabs(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, config?: unknown): Promise<Record<string, unknown>>;
-  openTab(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, options?: BrowserOperationOptions): Promise<Record<string, unknown>>;
+  openTab(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, options?: BrowserOperationOptions, config?: unknown): Promise<Record<string, unknown>>;
   closeTab(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, config?: unknown): Promise<Record<string, unknown>>;
   navigate(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, options?: BrowserOperationOptions, config?: unknown): Promise<Record<string, unknown>>;
-  snapshot(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, options?: BrowserOperationOptions): Promise<Record<string, unknown>>;
+  snapshot(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, options?: BrowserOperationOptions, config?: unknown): Promise<Record<string, unknown>>;
   interact(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, options?: BrowserOperationOptions): Promise<Record<string, unknown>>;
   screenshot(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, options?: BrowserOperationOptions): Promise<Record<string, unknown>>;
   upload(workspace: AutomationWorkspace, args?: BrowserArgs, context?: BrowserContext, options?: BrowserOperationOptions): Promise<Record<string, unknown>>;
@@ -323,24 +326,65 @@ function createBrowserRuntime(dependencies: BrowserRuntimeDependencies = {}): Br
     workspace: AutomationWorkspace,
     args: BrowserArgs = {},
     context: BrowserContext = {},
-    options: BrowserOperationOptions = {}
+    options: BrowserOperationOptions = {},
+    config?: unknown
   ): Promise<Record<string, unknown>> {
     const record = requireSession(workspace, args, context);
     assertAiControl(record, 'open a tab');
-    const tab = await createTab(record, options.signal);
+    const attribution = record.attribution;
+    let tab: BrowserTabRecord | undefined, acquired = false;
+    function check() {
+      throwIfAborted(options.signal, browserCancellationError);
+      if (requireSession(workspace, args, context) !== record || record.attribution !== attribution
+        || (tab && record.tabs.get(tab.tabId) !== tab)) {
+        throw taskError('BROWSER_SESSION_NOT_FOUND', 'The original local browser session or tab changed.');
+      }
+      assertAiControl(record, 'open a tab');
+    }
     try {
-      const result = args.url
-        ? await navigateTab(tab, normalizeBrowserUrl(args.url), timeoutFor(args.timeoutMs), options.signal)
-        : await withAbort(tab.page.describe(options.signal), options.signal, browserCancellationError);
-      if (record.profileDirectory && result.url && !record.driver.recordsPersistentSites) await recordPersistentBrowserSite(record.profileDirectory, result.url);
-      return sessionResult(record, 'open_tab', { tabId: tab.tabId, ...result });
+      return await browserOpenTab(workspace, config, args, context, Object.freeze({
+        check, session: record.sessionId, signal: options.signal,
+        normalizedDestination: () => normalizeBrowserUrl(args.url),
+        timeout: () => timeoutFor(args.timeoutMs),
+        // Keep this generic page turn in the existing browser registry.
+        // Its caller gets neither the browser handle nor any other tab.
+        withNewPage: async (operation: (page: NewPagePort) => Promise<BrowserPageResult>, signal?: AbortSignal) => {
+          if (acquired) throw taskError('BROWSER_TAB_UNAVAILABLE', 'This browser page turn was already used.');
+          acquired = true;
+          check();
+          signal?.throwIfAborted();
+          tab = await createTab(record, signal);
+          const pageForTurn = tab;
+          const live = () => { signal?.throwIfAborted(); check(); };
+          live();
+          const result = await operation(Object.freeze({
+            navigate: (url: string, timeout: number) => {
+              live();
+              return navigateTab(pageForTurn, url, timeout, signal);
+            },
+            describe: () => {
+              live();
+              return withAbort(pageForTurn.page.describe(signal), signal, browserCancellationError);
+            }
+          }));
+          live();
+          if (record.profileDirectory && result.url && !record.driver.recordsPersistentSites) {
+            await recordPersistentBrowserSite(record.profileDirectory, result.url);
+          }
+          live();
+          return { tabId: pageForTurn.tabId, activeTabId: record.activeTabId,
+            profile: record.profileMode, handoff: record.handoff, result };
+        }
+      }));
     } catch (error) {
+      if (!tab) throw error;
       try {
         await tab.page.close();
       } catch {
-        const retained = record.tabs.has(tab.tabId);
+        const retained = record.tabs.get(tab.tabId) === tab;
         const failure = error instanceof Error ? error : new Error(String(error));
-        failure.message += `\n\nBrowser tab ${tab.tabId} cleanup also failed. ${retained ? 'The tab remains available for cleanup.' : 'Inspect the existing session before retrying.'}`;
+        failure.message += '\n\nBrowser tab ' + tab.tabId + ' cleanup also failed. '
+          + (retained ? 'The tab remains available for cleanup.' : 'Inspect the existing session before retrying.');
         throw failure;
       }
       record.tabs.delete(tab.tabId);
@@ -439,11 +483,53 @@ function createBrowserRuntime(dependencies: BrowserRuntimeDependencies = {}): Br
     workspace: AutomationWorkspace,
     args: BrowserArgs = {},
     context: BrowserContext = {},
-    options: BrowserOperationOptions = {}
+    options: BrowserOperationOptions = {},
+    config?: unknown
   ): Promise<Record<string, unknown>> {
-    const detail = normalizeBrowserSnapshotDetail(args.detail);
-    return withTab(workspace, args, context, 'snapshot', options, (record, tab) =>
-      withAbort(tab.page.snapshot(timeoutFor(args.timeoutMs), detail, options.signal), options.signal, browserCancellationError).then(result => sessionResult(record, 'snapshot', { tabId: tab.tabId, ...result })));
+    return browserSnapshot(workspace, config, args, context, () => {
+      throwIfAborted(options.signal, browserCancellationError);
+      const record = requireSession(workspace, args, context);
+      assertAiControl(record, 'snapshot');
+      const tab = requireTab(record, args.tabId);
+      const attribution = record.attribution;
+      const check = () => {
+        throwIfAborted(options.signal, browserCancellationError);
+        if (requireSession(workspace, args, context) !== record || record.attribution !== attribution) {
+          throw taskError('BROWSER_SESSION_NOT_FOUND', 'The owned browser session changed.');
+        }
+        assertAiControl(record, 'snapshot');
+        if (record.tabs.get(tab.tabId) !== tab) {
+          throw taskError('BROWSER_TAB_NOT_FOUND', 'The owned browser tab is no longer available.');
+        }
+      };
+      return Object.freeze({
+        check,
+        async capture(timeoutMs: number, detail: 'semantic' | 'layout', maxUnits: number, ownerSignal?: AbortSignal) {
+          const signal = ownerSignal && options.signal ? AbortSignal.any([ownerSignal, options.signal])
+            : ownerSignal ?? options.signal;
+          throwIfAborted(signal, browserCancellationError);
+          check();
+          if (requireTab(record, args.tabId) !== tab) {
+            throw taskError('BROWSER_TAB_NOT_FOUND', 'The owned tab selection changed.');
+          }
+          // Keep stock active-tab behavior, but only an admitted observation
+          // may begin a capture or change which tab is active.
+          record.activeTabId = tab.tabId;
+          const pending = tab.page.snapshot(timeoutMs, detail, signal, maxUnits);
+          // The installed request retains the held native effect until Playwright
+          // actually settles; stock keeps its original cancellation behavior.
+          const observed = await (ownerSignal ? pending : withAbort(pending, signal, browserCancellationError));
+          throwIfAborted(signal, browserCancellationError);
+          check();
+          return observed;
+        },
+        identity() {
+          check();
+          return {sessionId:record.sessionId,tabId:tab.tabId,activeTabId:record.activeTabId,
+            profile:record.profileMode,handoff:record.handoff};
+        }
+      });
+    });
   }
 
   async function interact(
@@ -713,7 +799,7 @@ function createBrowserRuntime(dependencies: BrowserRuntimeDependencies = {}): Br
   ): Promise<T> {
     throwIfAborted(options.signal, browserCancellationError);
     const record = requireSession(workspace, args, context);
-    if (['snapshot', 'interact', 'screenshot', 'upload', 'download'].includes(_action)) assertAiControl(record, _action);
+    if (['interact', 'screenshot', 'upload', 'download'].includes(_action)) assertAiControl(record, _action);
     const tab = requireTab(record, args.tabId);
     record.activeTabId = tab.tabId;
     return callback(record, tab);
@@ -780,7 +866,7 @@ function createBrowserRuntime(dependencies: BrowserRuntimeDependencies = {}): Br
   });
 }
 
-async function navigateTab(tab: BrowserTabRecord, url: string, timeoutMs: number, signal?: AbortSignal): Promise<Record<string, unknown>> {
+async function navigateTab(tab: BrowserTabRecord, url: string, timeoutMs: number, signal?: AbortSignal): Promise<BrowserPageResult> {
   return withAbort(tab.page.navigate(url, timeoutMs, signal), signal, browserCancellationError);
 }
 
@@ -808,19 +894,6 @@ function normalizeHandoffReason(value: unknown): string {
     throw new Error('Browser handoff reason must be sign_in, mfa, captcha, or user_input.');
   }
   return reason;
-}
-
-function normalizeBrowserUrl(value: unknown): string {
-  const raw = String(value || '').trim();
-  if (!raw) throw new Error('Browser navigation requires url.');
-  let url: URL;
-  try {
-    url = new URL(raw);
-  } catch {
-    throw new Error('Browser url must be an absolute http or https URL.');
-  }
-  if (!['http:', 'https:'].includes(url.protocol)) throw new Error('Browser url must use http or https.');
-  return url.href;
 }
 
 function assertBrowserSessionId(value: unknown): string {

@@ -191,4 +191,4 @@ function objectValue(value: Record<string, unknown> | void): Record<string, unkn
 export {
   clearBrowserProfileSession, configureBrowserNativeBridge, dispatchBrowserNativeEvent, launchBrowserDriver
 };
-export type { BrowserPageDriver, LocalBrowserDriver };
+export type { BrowserPageDriver, BrowserPageResult, LocalBrowserDriver };

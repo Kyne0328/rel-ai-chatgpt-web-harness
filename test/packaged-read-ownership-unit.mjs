@@ -18,7 +18,7 @@ const { hasInstalledGoalUpdate, invokeInstalledGoalUpdate, hasInstalledGoalResum
   invokeInstalledRustAction, invokeInstalledWorkHistory, invokeInstalledWorkResult, invokeInstalledWorkStatus, invokeInstalledWorkBegin, invokeInstalledWorkPlan, invokeInstalledWorkContext, invokeInstalledWorkStop, invokeInstalledWorkFinish, invokeInstalledWorkCancel } = await import('../src/mcp/installedRustActions.ts');
 const { create: createTar } = await import('tar');
 const { compilePackagedRuntimeTypeScript } = await import('../scripts/packaged-runtime-ts.mjs');
-const { stagePackagedInspectImpactOwnership, stagePackagedDraftPrOwnership, stagePackagedPushOwnership, stagePackagedCommitOwnership, stagePackagedRestoreOwnership, stagePackagedEditOwnership, stagePackagedUiStopOwnership, stagePackagedBrowserStatusOwnership, stagePackagedBrowserTabsOwnership, stagePackagedBrowserCloseTabOwnership, stagePackagedBrowserHandoffOwnership, stagePackagedBrowserNavigateOwnership, stagePackagedComputerStatusOwnership, stagePackagedComputerDisplaysOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectReferencesOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectImplementationOwnership, stagePackagedInspectArchitectureOwnership, stagePackagedComposeOwnership, stagePackagedInspectAuditOwnership, stagePackagedSemanticSearchOwnership, stagePackagedInspectRelatedOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectTraceOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessStartOwnership, stagePackagedProcessStopOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
+const { stagePackagedInspectImpactOwnership, stagePackagedDraftPrOwnership, stagePackagedPushOwnership, stagePackagedCommitOwnership, stagePackagedRestoreOwnership, stagePackagedEditOwnership, stagePackagedUiStopOwnership, stagePackagedBrowserStatusOwnership, stagePackagedBrowserTabsOwnership, stagePackagedBrowserOpenTabOwnership, stagePackagedBrowserCloseTabOwnership, stagePackagedBrowserHandoffOwnership, stagePackagedBrowserNavigateOwnership, stagePackagedBrowserSnapshotOwnership, stagePackagedComputerStatusOwnership, stagePackagedComputerDisplaysOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectReferencesOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectImplementationOwnership, stagePackagedInspectArchitectureOwnership, stagePackagedComposeOwnership, stagePackagedInspectAuditOwnership, stagePackagedSemanticSearchOwnership, stagePackagedInspectRelatedOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectTraceOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessStartOwnership, stagePackagedProcessStopOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
   stagePackagedGoalUpdateOwnership, stagePackagedGoalResumeOwnership, stagePackagedGoalStopOwnership, stagePackagedGoalPauseOwnership, stagePackagedGoalStatusOwnership, stagePackagedHistoryOwnership, stagePackagedResultOwnership, stagePackagedWorkStatusOwnership, stagePackagedWorkBeginOwnership, stagePackagedWorkPlanOwnership, stagePackagedWorkContextOwnership, stagePackagedWorkStopOwnership, stagePackagedWorkFinishOwnership, stagePackagedWorkCancelOwnership, stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -1241,6 +1241,120 @@ async function checkInstalledDrains() {
   }
 
   // Rust must issue exactly one closed-tab intent and confirm the matching result.
+  // Exercise the selected registration through the real Browser registry.
+  // Its fake driver never starts a browser or connects to any destination.
+  const {createBrowserRuntime} = await import(staged('browser/browserRuntime.runtime.js'));
+  const inertTarget = 'http://127.0.0.1:8777/local?fixture=private';
+  const inertReported = 'http://127.0.0.1:8777/redirected?[redacted]';
+  for (const phase of ['blank','navigate','wrong-work','early','extra','cross-binding',
+    'wrong-operation','owner-unavailable','lost-ack','cancel','driver-error','invalid-url','stale']) {
+    let created = 0, navigation = 0, described = 0, closed = 0, spawns = 0;
+    const latch = Promise.withResolvers(), release = Promise.withResolvers();
+    const failDriver = new Error('inert browser operation failed');
+    const caller = new AbortController();
+    const driver = {
+      browserProduct:'inert',
+      onDisconnected() {},
+      async close() {},
+      async createPage() {
+        created++;
+        let listener;
+        return {
+          onClosed(fn) { listener = fn; },
+          onCrashed() {},
+          async screenshot() { return {url:'about:blank',title:''}; },
+          async close() { closed++; listener?.(); },
+          async describe() { described++; return {url:'about:blank',title:''}; },
+          async navigate(url,timeout) {
+            navigation++;
+            assert.deepEqual([url,timeout],[inertTarget,850]);
+            if (phase === 'driver-error') throw failDriver;
+            if (phase === 'cancel') { latch.resolve(); await release.promise; }
+            return {url:inertReported,title:'inert redirected',statusCode:202,
+              frames:[{index:0,name:'private frame',url:'about:blank'}]};
+          }
+        };
+      }
+    };
+    const runtime = createBrowserRuntime({launch:async () => driver});
+    const startContext = phase === 'wrong-work' ? {...context,taskId:'work_A'} : context;
+    const {sessionId,tabId} = await runtime.start(project,{profile:'ephemeral'},startContext);
+    const args = {action:'open_tab',sessionId, timeoutMs:850,
+      ...(phase === 'blank' ? {} : {url:phase === 'invalid-url' ? '/invalid-relative' : inertTarget})};
+    const operationContext = {...context,signal:caller.signal,
+      ...(phase === 'wrong-work' ? {taskId:'work_B'} : {})};
+    const count = () => { spawns++; };
+    calls.on('owner',count);
+    if (phase === 'wrong-work') {
+      await assert.rejects(runtime.openTab(project,args,operationContext,{signal:caller.signal},config),
+        {code:'BROWSER_SESSION_TASK_MISMATCH'});
+      assert.deepEqual([created,navigation,described,closed,spawns],[1,0,1,0,0]);
+      calls.off('owner',count);
+      await runtime.shutdown();
+      continue;
+    }
+    const owner = once(calls,'owner');
+    const result = runtime.openTab(project,args,operationContext,{signal:caller.signal},config).catch(error => error);
+    const [{child}] = await Promise.race([owner,result.then(value => { throw value; })]);
+    const {version,requestId,request} = JSON.parse(child.stdin.read().toString());
+    const destination = phase === 'blank' ? 'blank' : phase === 'invalid-url' ? 'malformed' : 'http';
+    assert.deepEqual(request,{method:'tools/call',tool:'relai_browser',arguments:{
+      action:'open_tab',workspace:project.alias,work_id:null,clearRevision:null,destination,timeoutMs:850}});
+    const emit = fields => child.stdout.write(JSON.stringify({version,requestId,...fields})+'\n');
+    const next = async () => {
+      if (!child.stdin.readableLength) await once(child.stdin,'readable');
+      return JSON.parse(child.stdin.read().toString());
+    };
+    const turn = {ordinal:0,destination,timeoutMs:850};
+    if (phase !== 'owner-unavailable') {
+      emit({ready:{workspaceAlias:project.alias,workPhase:'host',workId:null,clearRevision:null}});
+      assert.deepEqual(await next(),{version,requestId,runAdmitted:true});
+      assert.deepEqual([created,navigation,described,closed],[1,0,1,0]);
+      if (phase !== 'early') emit({running:true});
+      if (phase === 'cross-binding') emit({browserStatusRequest:{ordinal:0}});
+      else emit({browserOpenTabRequest:phase === 'extra' ? {...turn,url:inertTarget}
+        : phase === 'wrong-operation' ? {...turn,destination:'blank'} : turn});
+    }
+    const valid = ['blank','navigate','lost-ack','stale'].includes(phase);
+    if (valid) {
+      assert.deepEqual(await next(),{version,requestId,browserOpenTab:phase === 'blank'
+        ? {ordinal:0,kind:'blank'} : {ordinal:0,kind:'navigated',statusCode:202}});
+      if (phase === 'stale') args.sessionId = 'changed';
+      if (phase !== 'lost-ack') emit({ok:true,value:{workspace:project.alias,action:'open_tab',ok:true,
+        ...(phase === 'blank' ? {} : {statusCode:202})}});
+    } else if (phase === 'cancel') {
+      await latch.promise;
+      caller.abort();
+    }
+    await new Promise(resolve => setImmediate(resolve));
+    child.emit('close',valid && phase !== 'lost-ack' ? 0 : 1);
+    release.resolve();
+    const reply = await result;
+    calls.off('owner',count);
+    assert.equal(spawns,1);
+    if (phase === 'blank' || phase === 'navigate') {
+      assert.notEqual(reply.tabId,tabId);
+      assert.deepEqual(reply,{ok:true,workspace:project.alias,action:'open_tab',sessionId,
+        tabId:reply.tabId,activeTabId:reply.tabId,profile:'ephemeral',handoff:null,
+        ...(phase==='blank' ? {url:'about:blank',title:''} : {url:inertReported,title:'inert redirected',
+          statusCode:202,frames:[{index:0,name:'private frame',url:'about:blank'}]})});
+      assert.deepEqual([created,navigation,described,closed],phase==='blank' ? [2,0,2,0] : [2,1,1,0]);
+    } else if (['lost-ack','stale','cancel','driver-error','invalid-url'].includes(phase)) {
+      assert(reply instanceof Error);
+      if (phase === 'driver-error') assert.equal(reply,failDriver);
+      else if (phase === 'invalid-url') assert.match(reply.message,/absolute http or https/);
+      else assert.deepEqual([reply.code,reply.retryable],['BROWSER_OPEN_TAB_OUTCOME_UNKNOWN',false]);
+      assert.deepEqual([created,navigation,described,closed],[2,phase==='invalid-url' ? 0 : 1,1,1]);
+      // Read back the original active page through unchanged stock Screenshot.
+      const first = await runtime.screenshot(project,{sessionId},context);
+      assert.deepEqual([first.sessionId,first.tabId,first.activeTabId],[sessionId,tabId,tabId]);
+    } else {
+      assert(reply instanceof Error);
+      assert.deepEqual([created,navigation,described,closed],[1,0,1,0]);
+    }
+    await runtime.shutdown();
+  }
+
   const {browserCloseTab} = await import(staged('browser/closeTabOwner.js'));
   const privateTab = {sessionId:'private-browser',tabId:'private-tab',activeTabId:'survivor',profile:'ephemeral',handoff:null};
   for (const phase of ['early','wrong-scope','foreign-key','duplicate','lost','failure','closed']) {
@@ -1293,7 +1407,6 @@ async function checkInstalledDrains() {
 
   // Public Browser Handoff changes only this inert driver's exact control
   // gate, never performs input. Existing Console and Tabs routes still run.
-  const {createBrowserRuntime} = await import(staged('browser/browserRuntime.runtime.js'));
   for (const phase of ['new','keep','expired','wrong-work','wrong-tab','early','extra','cross-binding',
     'wrong-order','withheld','lost','cancel','released-midflight','driver-error']) {
     let starts = 0, changes = 0, descriptions = 0, settled = false, shouldHold = false;
@@ -1305,7 +1418,7 @@ async function checkInstalledDrains() {
       async createPage() { return {
         onClosed() {},onCrashed() {},async close() {},
         async describe() { descriptions++; return {url:'about:blank',title:'inert tab'}; },
-        async snapshot() { return {url:'about:blank',title:'inert tab',snapshot:'inert owned fixture'}; }
+        async screenshot() { return {url:'about:blank',title:'inert tab'}; }
       }; },
       async setControl(who,reason) {
         control.push([who,reason]);
@@ -1351,13 +1464,13 @@ async function checkInstalledDrains() {
       const confirmed = ['new','keep','expired','seed'].includes(scenario);
       if (confirmed || scenario === 'lost') {
         assert.deepEqual(await next(),{version,requestId,browserHandoff:{order,control:'user'}});
-        await assert.rejects(runtime.snapshot(project,{sessionId,tabId},context),{code:'BROWSER_USER_CONTROL_ACTIVE'},
+        await assert.rejects(runtime.snapshot(project,{action:'snapshot',sessionId,tabId},context,{},config),{code:'BROWSER_USER_CONTROL_ACTIVE'},
           'the local handoff gate closes before the effect is announced');
         if (confirmed) emit({ok:true,value:{ok:true,workspace:project.alias,action:'handoff',status:'user_input_required'}});
       }
       if (scenario === 'cancel' || scenario === 'released-midflight') {
         await entered.promise;
-        await assert.rejects(runtime.snapshot(project,{sessionId,tabId},context),{code:'BROWSER_USER_CONTROL_ACTIVE'});
+        await assert.rejects(runtime.snapshot(project,{action:'snapshot',sessionId,tabId},context,{},config),{code:'BROWSER_USER_CONTROL_ACTIVE'});
         if (scenario === 'cancel') caller.abort();
         else {
           // The fixture itself explicitly releases its own inert handoff
@@ -1417,14 +1530,99 @@ async function checkInstalledDrains() {
           assert.deepEqual([reply.code,reply.retryable],['BROWSER_HANDOFF_OUTCOME_UNKNOWN',false]);
         if (phase === 'released-midflight') assert.equal(reply.code,'BROWSER_HANDOFF_SCOPE_CHANGED');
         if (attempted && phase !== 'released-midflight')
-          await assert.rejects(runtime.snapshot(project,{sessionId,tabId},context),{code:'BROWSER_USER_CONTROL_ACTIVE'});
-        else assert.equal((await runtime.snapshot(project,{sessionId,tabId},context)).snapshot,'inert owned fixture');
+          await assert.rejects(runtime.snapshot(project,{action:'snapshot',sessionId,tabId},context,{},config),{code:'BROWSER_USER_CONTROL_ACTIVE'});
+        else {
+          const observed = await runtime.screenshot(project,{sessionId,tabId},context);
+          assert.deepEqual([observed.sessionId,observed.tabId,observed.title],[sessionId,tabId,'inert tab']);
+          assert.equal(starts,1,'The stock gate witness must not start another native owner.');
+        }
       }
     }
     calls.off('owner',count);
     await runtime.shutdown();
   }
 
+
+  // Count the bounded host UTF-16 prefix; never forward any private page fields.
+  const {browserSnapshot} = await import(staged('browser/snapshotOwner.js'));
+  const privateIdentity = {sessionId:'held-browser',tabId:'held-tab',activeTabId:'held-tab',profile:'ephemeral',handoff:null};
+  const privateFrame = [{index:0,name:'inert-frame',url:'http://127.0.0.1:3000/frame'}];
+  for (const phase of ['wrong-scope','early','foreign-key','wrong-detail','wrong-result','lost','failure',
+    'tab-invalidated','cancel','split','layout','semantic']) {
+    const owner = once(calls,'owner'), caller = new AbortController();
+    const latch = Promise.withResolvers(), release = Promise.withResolvers();
+    const fault = new Error('owned capture failed');
+    const stale = Object.assign(new Error('the held page closed'),{code:'BROWSER_TAB_NOT_FOUND'});
+    const detail = phase === 'layout' ? 'layout' : 'semantic';
+    const prefix = phase === 'split' ? 'x'.repeat(65535) + '😀' : 'inert private markup';
+    const args = {action:'snapshot',sessionId:privateIdentity.sessionId,tabId:privateIdentity.tabId,
+      ...(phase === 'layout' ? {detail} : {}),timeoutMs:1250.5};
+    let count = 0, invalid = false, settled = false;
+    const check = () => { if (invalid) throw stale; };
+    const pending = browserSnapshot(project,config,args,{...context,signal:caller.signal},() => ({
+      check, identity:() => privateIdentity,
+      async capture(timeoutMs,kind,maxUnits) {
+        count++;
+        assert.deepEqual([timeoutMs,kind,maxUnits],[1250,detail,65537]);
+        if (phase === 'failure') throw fault;
+        if (phase === 'cancel') { latch.resolve(); await release.promise; }
+        return {detail:kind,snapshotPrefix:prefix,url:'http://127.0.0.1:3000/owned',title:'Owned fixture',frames:privateFrame};
+      }
+    })).catch(error => error).finally(() => { settled = true; });
+    const [{child}] = await owner;
+    const {version,requestId,request} = JSON.parse(child.stdin.read().toString());
+    assert.deepEqual(request,{method:'tools/call',tool:'relai_browser',arguments:{
+      action:'snapshot',workspace:project.alias,work_id:null,clearRevision:null,detail,timeoutMs:1250.5}});
+    const emit = fields => child.stdout.write(JSON.stringify({version,requestId,...fields})+'\n');
+    const next = async () => {
+      if (!child.stdin.readableLength) await once(child.stdin,'readable');
+      return JSON.parse(child.stdin.read().toString());
+    };
+    emit({ready:{workspaceAlias:phase === 'wrong-scope' ? 'other' : project.alias,
+      workPhase:'host',workId:null,clearRevision:null}});
+    if (phase !== 'wrong-scope') {
+      assert.equal((await next()).runAdmitted,true);
+      if (phase !== 'early') emit({running:true});
+      emit({browserSnapshotRequest:{ordinal:0,detail:phase === 'wrong-detail' ? 'layout' : detail,timeoutMs:1250,maxUnits:65537,
+        ...(phase === 'foreign-key' ? {tabId:privateIdentity.tabId} : {})}});
+    }
+    const captured = !['wrong-scope','early','foreign-key','wrong-detail'].includes(phase);
+    const terminal = captured && !['lost','failure','cancel'].includes(phase);
+    const truncated = phase === 'split', suffix = truncated ? '\n[truncated]' : '';
+    const units = Math.min(65536,prefix.length);
+    if (phase === 'cancel') {
+      await latch.promise;
+      caller.abort();
+    } else if (captured && phase !== 'failure') {
+      assert.deepEqual(await next(),{version,requestId,browserSnapshot:{ordinal:0,units:prefix.length}});
+      if (phase === 'tab-invalidated') invalid = true;
+      if (terminal) emit({ok:true,value:{ok:true,workspace:project.alias,action:'snapshot',detail,units,truncated,
+        suffix:phase === 'wrong-result' ? 'unconfirmed' : suffix}});
+    }
+    await new Promise(resolve => setImmediate(resolve));
+    child.emit('close',terminal ? 0 : 1);
+    if (phase === 'cancel') {
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(settled,false,'Cancellation must not allow an outstanding fixture capture to disclose late data.');
+      release.resolve();
+    }
+    const reply = await pending;
+    assert.equal(count,Number(captured));
+    if (['split','layout','semantic'].includes(phase)) {
+      assert.deepEqual(reply,{ok:true,workspace:project.alias,action:'snapshot',...privateIdentity,
+        detail,snapshot:prefix.slice(0,units) + suffix,truncated,url:'http://127.0.0.1:3000/owned',
+        title:'Owned fixture',frames:privateFrame});
+      if (truncated) {
+        assert.equal(reply.snapshot.charCodeAt(65535),0xd83d);
+        assert(JSON.stringify(reply).includes('\\ud83d'));
+      }
+    } else {
+      assert(reply instanceof Error,phase);
+      if (phase === 'failure') assert.equal(reply,fault);
+      if (phase === 'tab-invalidated') assert.equal(reply,stale);
+      assert(!Object.hasOwn(reply,'snapshot') && !Object.hasOwn(reply,'url') && !Object.hasOwn(reply,'frames'));
+    }
+  }
 
   // A public readiness observation may reach only its fixed indexed-query
   // callback, never a caller-supplied root, command, level or language server.
@@ -2048,10 +2246,10 @@ async function checkInstalledDrains() {
   }
 }
 
-function probe(source, expected = 0) {
+function probe(source, expected = 0, viaStdin = false) {
   const home = fs.mkdtempSync(path.join(temp, 'home-'));
-  const result = spawnSync(process.execPath, ['--no-warnings', '--input-type=module', '-e', source], {
-    cwd: stage, encoding: 'utf8', timeout: 20_000,
+  const result = spawnSync(process.execPath, ['--no-warnings', '--input-type=module', ...(viaStdin ? [] : ['-e', source])], {
+    ...(viaStdin && {input:source}), cwd: stage, encoding: 'utf8', timeout: 20_000,
     env: { HOME: home, TMPDIR: home, PATH: path.dirname(process.execPath), LC_ALL: 'C' }
   });
   assert.equal(result.status, expected, result.stderr || result.error?.message);
@@ -3036,13 +3234,34 @@ try {
   assert.throws(() => verifyPackedReadSidecar(archive('browser-tabs-restored'),withTabs),/Browser tabs|oversized/);
   fs.writeFileSync(path.join(stage,browserTabsFile),registeredTabs);
 
+  const browserOpenTabFile = 'src/browser/openTabOwner.js';
+  const oldOpenTab = fs.readFileSync(path.join(stage,browserOpenTabFile));
+  assert.throws(() => stagePackagedBrowserOpenTabOwnership({stagingRoot:stage,
+    nativeAction:{...receipts.nativeAction,sha256:'0'.repeat(64)}}),/canonical/);
+  const installedBrowserOpenTabOwnership = stagePackagedBrowserOpenTabOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
+  const withOpenTab = {...withTabs,installedBrowserOpenTabOwnership};
+  const registeredOpenTab = fs.readFileSync(path.join(stage,browserOpenTabFile));
+  assert.equal(registeredOpenTab.toString(),"export { browserOpenTab } from '../mcp/installedBrowserOpenTab.js';\n");
+  archivedFiles.push(browserOpenTabFile);
+  verifyPackedReadSidecar(archive('browser-open-tab'),withOpenTab);
+  fs.writeFileSync(path.join(stage,browserOpenTabFile),oldOpenTab);
+  assert.throws(() => verifyPackedReadSidecar(archive('browser-open-tab-restored'),withOpenTab),/Browser Open Tab|oversized/);
+  fs.writeFileSync(path.join(stage,browserOpenTabFile),registeredOpenTab);
+
+  probe("import assert from 'node:assert/strict';"+
+    "const reg = await import('./src/browser/openTabOwner.js');"+
+    "const owner = await import('./src/mcp/installedBrowserOpenTab.js');"+
+    "assert.equal(reg.browserOpenTab,owner.browserOpenTab);"+
+    "assert.deepEqual(Object.keys(reg),['browserOpenTab']);");
+
+
   const closeTabFile = 'src/browser/closeTabOwner.js';
   const oldCloseTab = fs.readFileSync(path.join(stage,closeTabFile));
   assert.throws(() => stagePackagedBrowserCloseTabOwnership({stagingRoot:stage,
     nativeAction:{...receipts.nativeAction,sha256:'0'.repeat(64)}}),/canonical/);
   assert.deepEqual(fs.readFileSync(path.join(stage,closeTabFile)),oldCloseTab);
   const installedBrowserCloseTabOwnership = stagePackagedBrowserCloseTabOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
-  const withCloseTab = {...withTabs,installedBrowserCloseTabOwnership};
+  const withCloseTab = {...withOpenTab,installedBrowserCloseTabOwnership};
   const registeredCloseTab = fs.readFileSync(path.join(stage,closeTabFile));
   assert.equal(registeredCloseTab.toString(),"export { browserCloseTab } from '../mcp/installedBrowserCloseTab.js';\n");
   archivedFiles.push(closeTabFile);
@@ -3089,6 +3308,21 @@ try {
     "{code:'NATIVE_BROWSER_HANDOFF_UNAVAILABLE',retryable:false});"+
     "assert.equal(attempts,0);");
 
+  const browserSnapshotFile = 'src/browser/snapshotOwner.js';
+  const oldBrowserSnapshot = fs.readFileSync(path.join(stage,browserSnapshotFile));
+  assert.throws(() => stagePackagedBrowserSnapshotOwnership({stagingRoot:stage,
+    nativeAction:{...receipts.nativeAction,sha256:'0'.repeat(64)}}),/canonical/);
+  assert.deepEqual(fs.readFileSync(path.join(stage,browserSnapshotFile)),oldBrowserSnapshot);
+  const installedBrowserSnapshotOwnership = stagePackagedBrowserSnapshotOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
+  const withBrowserSnapshot = {...withHandoff,installedBrowserSnapshotOwnership};
+  const registeredBrowserSnapshot = fs.readFileSync(path.join(stage,browserSnapshotFile));
+  assert.equal(registeredBrowserSnapshot.toString(),"export { browserSnapshot } from '../mcp/installedBrowserSnapshot.js';\n");
+  archivedFiles.push(browserSnapshotFile);
+  verifyPackedReadSidecar(archive('browser-snapshot'),withBrowserSnapshot);
+  fs.writeFileSync(path.join(stage,browserSnapshotFile),oldBrowserSnapshot);
+  assert.throws(() => verifyPackedReadSidecar(archive('browser-snapshot-restored'),withBrowserSnapshot),/Browser Snapshot|oversized/);
+  fs.writeFileSync(path.join(stage,browserSnapshotFile),registeredBrowserSnapshot);
+
   const uiStopFile = 'src/computer/uiStopOwner.js';
   const oldUiStop = fs.readFileSync(path.join(stage,uiStopFile));
   assert.throws(() => stagePackagedUiStopOwnership({stagingRoot:stage,
@@ -3099,7 +3333,7 @@ try {
     nativeAction:receipts.nativeAction}),/unexpected staged UI Stop owner/);
   fs.writeFileSync(path.join(stage,uiStopFile),oldUiStop);
   const installedUiStopOwnership = stagePackagedUiStopOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
-  const withUiStop = {...withHandoff,installedUiStopOwnership};
+  const withUiStop = {...withBrowserSnapshot,installedUiStopOwnership};
   const registeredUiStop = fs.readFileSync(path.join(stage,uiStopFile));
   assert.equal(registeredUiStop.toString(),"export { uiConsole, uiInteract, uiNavigate, uiNetwork, uiReload, uiScreenshot, uiSnapshot, uiStart, uiStop, uiViewport } from '../mcp/installedUiStop.js';\n");
   archivedFiles.push(uiStopFile);
@@ -3526,7 +3760,8 @@ try {
     "await assert.rejects(reg.executeEdit({alias:'app'}, {}, {path:'inert.txt',content:'not written'}, {}), {code:'AUTHORIZATION_DENIED'});");
 
   stagePackagedGoalPauseOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
-  probe('await (' + checkInstalledDrains.toString() + ')();');
+  // Feed this combined driver suite over stdin, not the platform's bounded argv.
+  probe('await (' + checkInstalledDrains.toString() + ')();',0,true);
 
   // The selected flag survives binary loss after startup. Real production
   // custody and the selected dispatcher refuse before any child can run.

@@ -501,6 +501,13 @@ function stagePackagedBrowserTabsOwnership(options) {
   return stagePackagedRegistration(options,BROWSER_TABS,SELECTED_BROWSER_TABS,'Browser tabs');
 }
 
+const BROWSER_OPEN_TAB = 'src/browser/openTabOwner.js';
+const SELECTED_BROWSER_OPEN_TAB = "export { browserOpenTab } from '../mcp/installedBrowserOpenTab.js';\n";
+
+function stagePackagedBrowserOpenTabOwnership(options) {
+  return stagePackagedRegistration(options,BROWSER_OPEN_TAB,SELECTED_BROWSER_OPEN_TAB,'Browser Open Tab');
+}
+
 const BROWSER_CLOSE_TAB = 'src/browser/closeTabOwner.js';
 const SELECTED_BROWSER_CLOSE_TAB = "export { browserCloseTab } from '../mcp/installedBrowserCloseTab.js';\n";
 
@@ -530,6 +537,13 @@ function compiledBrowserNavigate(source) {
 
 function stagePackagedBrowserNavigateOwnership(options) {
   return stagePackagedRegistration(options,BROWSER_NAVIGATE,SELECTED_BROWSER_NAVIGATE,'Browser navigate');
+}
+
+const BROWSER_SNAPSHOT = 'src/browser/snapshotOwner.js';
+const SELECTED_BROWSER_SNAPSHOT = "export { browserSnapshot } from '../mcp/installedBrowserSnapshot.js';\n";
+
+function stagePackagedBrowserSnapshotOwnership(options) {
+  return stagePackagedRegistration(options,BROWSER_SNAPSHOT,SELECTED_BROWSER_SNAPSHOT,'Browser Snapshot');
 }
 
 const COMPUTER_STATUS = 'src/computer/statusOwner.js';
@@ -696,7 +710,9 @@ function stagePackagedRegistration({stagingRoot,nativeAction},modulePath,registr
   const source = fs.readFileSync(new URL('../' + modulePath,import.meta.url));
   const expected = modulePath === COMMIT ? compiledCommitCoordinator(source)
     : modulePath === UI_STOP ? compiledUiCoordinator(source)
-      : modulePath === BROWSER_NAVIGATE ? compiledBrowserNavigate(source) : source;
+    : modulePath === BROWSER_NAVIGATE ? compiledBrowserNavigate(source)
+    : modulePath === BROWSER_SNAPSHOT ? Buffer.from(source.toString('utf8').replace(
+      "'../computer/webPolicy.ts'",JSON.stringify('../computer/webPolicy.runtime.js'))) : source;
   requireFact(before.isFile() && before.nlink === 1 && !(before.mode & 0o111) && fs.realpathSync(target) === target
     && fs.readFileSync(target).equals(expected),
   'unexpected staged ' + label + ' owner');
@@ -1159,9 +1175,11 @@ function stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin, i
     receipts.installedUiStopOwnership = stagePackagedUiStopOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedBrowserStatusOwnership = stagePackagedBrowserStatusOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedBrowserTabsOwnership = stagePackagedBrowserTabsOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
+    receipts.installedBrowserOpenTabOwnership = stagePackagedBrowserOpenTabOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedBrowserCloseTabOwnership = stagePackagedBrowserCloseTabOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedBrowserHandoffOwnership = stagePackagedBrowserHandoffOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedBrowserNavigateOwnership = stagePackagedBrowserNavigateOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
+    receipts.installedBrowserSnapshotOwnership = stagePackagedBrowserSnapshotOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedInspectSymbolOwnership = stagePackagedInspectSymbolOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedInspectTraceOwnership = stagePackagedInspectTraceOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedInspectHoverOwnership = stagePackagedInspectHoverOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
@@ -1251,6 +1269,15 @@ function verifyPackedReadSidecar(artifact, expected) {
     required.set('package/' + BROWSER_CLOSE_TAB,{mode:0,sha256:sha256(bytes),
       size:bytes.length,cap:256,label:'selected Browser Close Tab'});
   }
+  if (expected?.installedBrowserSnapshotOwnership) {
+    const declaration = expected.installedBrowserSnapshotOwnership;
+    requireFact(declaration.selected === true && declaration.owner === 'relai-mcp'
+      && declaration.modulePath === BROWSER_SNAPSHOT && expected.installedReadOwnership?.selected
+      && expected.nativeAction, 'invalid Browser Snapshot ownership receipt');
+    const bytes = Buffer.from(SELECTED_BROWSER_SNAPSHOT);
+    required.set('package/' + BROWSER_SNAPSHOT,{mode:0,sha256:sha256(bytes),
+      size:bytes.length,cap:256,label:'selected Browser Snapshot'});
+  }
   if (expected?.installedBrowserStatusOwnership) {
     const declaration = expected.installedBrowserStatusOwnership;
     requireFact(declaration.selected === true && declaration.owner === 'relai-mcp'
@@ -1286,6 +1313,15 @@ function verifyPackedReadSidecar(artifact, expected) {
     const bytes = Buffer.from(SELECTED_BROWSER_NAVIGATE);
     required.set('package/' + BROWSER_NAVIGATE,{mode:0,sha256:sha256(bytes),
       size:bytes.length,cap:256,label:'selected Browser navigate'});
+  }
+  if (expected?.installedBrowserOpenTabOwnership) {
+    const declaration = expected.installedBrowserOpenTabOwnership;
+    requireFact(declaration.selected === true && declaration.owner === 'relai-mcp'
+      && declaration.modulePath === BROWSER_OPEN_TAB && expected.installedReadOwnership?.selected
+      && expected.nativeAction, 'invalid Browser Open Tab ownership receipt');
+    const bytes = Buffer.from(SELECTED_BROWSER_OPEN_TAB);
+    required.set('package/' + BROWSER_OPEN_TAB,{mode:0,sha256:sha256(bytes),
+      size:bytes.length,cap:256,label:'selected Browser Open Tab'});
   }
   if (expected?.installedInspectSymbolOwnership) {
     const declaration = expected.installedInspectSymbolOwnership;
@@ -1887,9 +1923,11 @@ export { SELECTED_PROCESS_LIST_EFFECT, stagePackagedProcessListOwnership,
   stagePackagedUiStopOwnership,
   stagePackagedBrowserStatusOwnership,
   stagePackagedBrowserTabsOwnership,
+  stagePackagedBrowserOpenTabOwnership,
   stagePackagedBrowserCloseTabOwnership,
   stagePackagedBrowserHandoffOwnership,
   stagePackagedBrowserNavigateOwnership,
+  stagePackagedBrowserSnapshotOwnership,
   stagePackagedInspectReadinessOwnership,
   stagePackagedInspectSymbolOwnership,
   stagePackagedInspectTraceOwnership,

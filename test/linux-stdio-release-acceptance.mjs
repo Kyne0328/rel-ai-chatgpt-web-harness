@@ -782,18 +782,22 @@ try {
       "export { browserStatus } from '../mcp/installedBrowserStatus.js';\n");
     assert.equal(fs.readFileSync(path.join(packageRoot,'src/browser/handoffOwner.js'),'utf8'),
       "export { browserHandoff } from '../mcp/installedBrowserHandoff.js';\n");
+    assert.equal(fs.readFileSync(path.join(packageRoot,'src/browser/snapshotOwner.js'),'utf8'),
+      "export { browserSnapshot } from '../mcp/installedBrowserSnapshot.js';\n");
     assert.equal(fs.readFileSync(path.join(packageRoot,'src/browser/tabsOwner.js'),'utf8'),
       "export { browserTabs } from '../mcp/installedBrowserTabs.js';\n");
     assert.equal(fs.readFileSync(path.join(packageRoot,'src/browser/closeTabOwner.js'),'utf8'),
       "export { browserCloseTab } from '../mcp/installedBrowserCloseTab.js';\n");
     assert.equal(fs.readFileSync(path.join(packageRoot,'src/browser/navigateOwner.js'),'utf8'),
       "export { browserNavigate } from '../mcp/installedBrowserNavigate.js';\n");
-    receipt.browserTabs = await checkInstalledBrowserTabs({install,root,helperSha,stage2Artifact,archiveSha});
+    assert.equal(fs.readFileSync(path.join(packageRoot,'src/browser/openTabOwner.js'),'utf8'),
+      "export { browserOpenTab } from '../mcp/installedBrowserOpenTab.js';\n");
     const headedBrowser = await checkInstalledBrowserTabs({install,root,helperSha,stage2Artifact,archiveSha});
     receipt.browserHandoff = {};
+    receipt.browserSnapshot = {};
     receipt.browserTabs = {};
     for (const [role,transport] of [['stdio','stdio'],['authenticatedHttp','streamable-http']]) {
-      const {handoff,...tabs} = headedBrowser[role];
+      const {handoff,snapshot,...tabs} = headedBrowser[role];
       assert(handoff);
       assert.equal(tabs.serviceSha256,canonicalSha);
       assert.equal(tabs.releaseArtifactSha256,archiveSha);
@@ -804,6 +808,14 @@ try {
       for (const key of ['sameTabUserGate','explicitRelease','wrongWorkDenied','canonicalWithheld','noDeniedControlChange'])
         assert.equal(handoff[key],true,key);
       receipt.browserHandoff[role] = {...handoff,serviceSha256:canonicalSha,releaseArtifactSha256:archiveSha};
+      assert.equal(snapshot.dispatches.length,2);
+      assert.equal(new Set(snapshot.dispatches.map(frame => frame.correlation)).size,2);
+      for (const {entrypoint,method,routedBinding,handler,implementationCrate,usedLegacyFallback,transport:observed} of snapshot.dispatches)
+        assert.deepEqual([entrypoint,method,observed,routedBinding,handler,implementationCrate,usedLegacyFallback],
+          ['installed-production-default','tools/call',transport,'relai_browser:snapshot','rust','relai-mcp',false]);
+      for (const key of ['workBound','semanticProjection','layoutUtf16Cap','foreignWorkDenied','canonicalWithheld'])
+        assert.equal(snapshot[key],true,key);
+      receipt.browserSnapshot[role] = {...snapshot,serviceSha256:canonicalSha,releaseArtifactSha256:archiveSha};
       receipt.browserTabs[role] = tabs;
     }
     for (const role of ['stdio','authenticatedHttp']) {
@@ -819,7 +831,23 @@ try {
       "export { computerDisplays } from '../mcp/installedComputerDisplays.js';\n");
     for (const role of ['stdio','authenticatedHttp']) {
       const owner = receipt.browserTabs[role], proof = owner.computerDisplays;
+      const open = owner.openTab;
+      assert.equal(open.dispatches.length,2);
+      assert.equal(new Set(open.dispatches.map(frame => frame.correlation)).size,2);
+      for (const frame of open.dispatches) {
+        assert.equal(frame.transport,role === 'stdio' ? 'stdio' : 'streamable-http');
+        assert.equal(frame.routedBinding,'relai_browser:open_tab');
+        assert.equal(frame.entrypoint,'installed-production-default');
+        assert.equal(frame.method,'tools/call');
+        assert.equal(frame.handler,'rust');
+        assert.equal(frame.implementationCrate,'relai-mcp');
+        assert.equal(frame.usedLegacyFallback,false);
+      }
+      for (const key of ['ownedRedirect','protectedPageObserved','wrongWorkDenied','canonicalWithheld','noDeniedNavigation'])
+        assert.equal(open[key],true,key);
+      Object.assign(open,{serviceSha256:canonicalSha,releaseArtifactSha256:archiveSha});
       const close = owner.closeTab;
+      assert.equal(close.survivalWitness,'stock-public-screenshot');
       assert.equal(close.dispatches.length,2);
       assert.equal(new Set(close.dispatches.map(frame => frame.correlation)).size,2);
       for (const frame of close.dispatches) {

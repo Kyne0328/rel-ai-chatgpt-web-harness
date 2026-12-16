@@ -278,8 +278,14 @@ BROWSER_HANDOFF_DENIALS = {
 }
 
 
+BROWSER_SNAPSHOT_DENIALS = {
+    718: ("browser-snapshot-task", "BROWSER_SESSION_TASK_MISMATCH"),
+    719: ("browser-snapshot", "NATIVE_ACTION_UNAVAILABLE"),
+}
+
+
 def require_withheld_reply(reply, kind, *, probe_id=None, expected_work_id=None):
-    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "restore", "commit", "push", "edit", "tidy-plan", "tidy-run", "process-list", "process-read", "process-write", "process-start", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "computer-displays", "computer-displays-unapproved", "computer-stop", "computer-approve-app", "computer-revoke-app", "browser-status", "browser-tabs", "browser-tabs-task", "browser-handoff", "browser-handoff-task", "browser-handoff-user", "ui-start", "ui-stop", "ui-viewport", "ui-snapshot", "ui-reload", "ui-screenshot", "ui-navigate", "ui-interact", "ui-console", "ui-network", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "inspect-architecture", "inspect-audit", "search-semantic", "work-stop", "work-finish", "work-complete", "work-cancel", "work-begin"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "restore", "commit", "push", "edit", "tidy-plan", "tidy-run", "process-list", "process-read", "process-write", "process-start", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "computer-displays", "computer-displays-unapproved", "computer-stop", "computer-approve-app", "computer-revoke-app", "browser-status", "browser-tabs", "browser-tabs-task", "browser-snapshot", "browser-snapshot-task", "browser-open-tab", "browser-open-tab-task", "browser-handoff", "browser-handoff-task", "browser-handoff-user", "ui-start", "ui-stop", "ui-viewport", "ui-snapshot", "ui-reload", "ui-screenshot", "ui-navigate", "ui-interact", "ui-console", "ui-network", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "inspect-architecture", "inspect-audit", "search-semantic", "work-stop", "work-finish", "work-complete", "work-cancel", "work-begin"), "Unknown withheld proof shape.")
     # Only the hard-coded harness probe ID, allowlisted refusal kind, and
     # fixed shape label reach CI. Do not include values or keys from the reply.
     probe = probe_id if type(probe_id) is int and 1 <= probe_id <= 9999 else "unknown"
@@ -370,6 +376,22 @@ def require_withheld_reply(reply, kind, *, probe_id=None, expected_work_id=None)
     if kind == "ui-stop":
         require(not any(key in value for key in ("sessionId", "status", "browserEngine", "url", "ordinal", "closeFailed")),
                 "Withheld UI Stop disclosed session metadata or reported a close.")
+    if kind in ("browser-snapshot", "browser-snapshot-task"):
+        require(BROWSER_SNAPSHOT_DENIALS.get(probe) == (kind, value.get("errorCode"))
+                and not any(key in value for key in ("snapshot", "snapshotPrefix", "sessionId", "tabId", "activeTabId",
+                                                     "title", "url", "frames", "units", "suffix", "ordinal", "maxUnits"))
+                and not any(text in json.dumps(reply) for text in ("Browser semantic fixture", "layout-row-", "Layout marker")),
+                "Refused Browser Snapshot used the wrong owner or disclosed its attributed page.")
+        return
+    if kind in ("browser-open-tab", "browser-open-tab-task"):
+        probe_number, code = ((666, "BROWSER_SESSION_TASK_MISMATCH") if kind == "browser-open-tab-task" else
+                              (667, "NATIVE_ACTION_UNAVAILABLE"))
+        require(probe == probe_number and value.get("errorCode") == code
+                and not any(key in value for key in (
+                    "tabs", "tabId", "sessionId", "activeTabId", "count", "title", "url", "profile", "handoff",
+                    "statusCode", "frames", "timeoutMs", "ordinal", "destination", "browserOpenTabRequest")),
+                "Refused Browser Open Tab used the wrong owner or disclosed page data.")
+        return
     if kind in ("browser-tabs", "browser-tabs-task"):
         expected = "BROWSER_SESSION_TASK_MISMATCH" if kind == "browser-tabs-task" else "NATIVE_ACTION_UNAVAILABLE"
         require(value.get("errorCode") == expected and not any(
@@ -710,9 +732,11 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_PLAN_DISPATCH=": ("relai_work:plan", 2),
     b"RELAI_DEB_BROWSER_STATUS_DISPATCH=": ("relai_browser:status", 2),
     b"RELAI_DEB_BROWSER_TABS_DISPATCH=": ("relai_browser:tabs", 1),
+    b"RELAI_DEB_BROWSER_OPEN_TAB_DISPATCH=": ("relai_browser:open_tab", 2),
     b"RELAI_DEB_BROWSER_CLOSE_TAB_DISPATCH=": ("relai_browser:close_tab", 1),
     b"RELAI_DEB_BROWSER_HANDOFF_DISPATCH=": ("relai_browser:handoff", 1),
     b"RELAI_DEB_BROWSER_NAVIGATE_DISPATCH=": ("relai_browser:navigate", 1),
+    b"RELAI_DEB_BROWSER_SNAPSHOT_DISPATCH=": ("relai_browser:snapshot", 2),
     b"RELAI_DEB_COMPUTER_STATUS_DISPATCH=": ("relai_computer:status", 2),
     b"RELAI_DEB_COMPUTER_DISPLAYS_DISPATCH=": ("relai_computer:displays", 2),
     b"RELAI_DEB_COMPUTER_STOP_DISPATCH=": ("relai_computer:stop", 1),
@@ -885,11 +909,14 @@ ADDITIONAL_ACTION_PROBES = {
     633: "relai_ui:console",
     630: "relai_ui:network",
     631: "relai_ui:network",
+    645: "relai_browser:open_tab",
+    654: "relai_browser:open_tab",
     640: "relai_browser:tabs",
     668: "relai_browser:close_tab",
     720: "relai_browser:handoff",
     680: "relai_browser:navigate",
     530: "relai_computer:approve_app",
+    710: "relai_browser:snapshot", 711: "relai_browser:snapshot",
     660: "relai_computer:displays",
     661: "relai_computer:displays",
     536: "relai_computer:revoke_app",
@@ -979,10 +1006,12 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
                 or (number == 620 and binding == "relai_ui:interact")
                 or (number in (632, 633) and binding == "relai_ui:console")
                 or (number in (630, 631) and binding == "relai_ui:network")
+                or (number in (645, 654) and binding == "relai_browser:open_tab")
                 or (number == 640 and binding == "relai_browser:tabs")
                 or (number == 668 and binding == "relai_browser:close_tab")
                 or (number == 720 and binding == "relai_browser:handoff")
                 or (number == 680 and binding == "relai_browser:navigate")
+                or (number in (710, 711) and binding == "relai_browser:snapshot")
                 or (number == 570 and binding == "relai_ui:snapshot")
                 or (number == 580 and binding == "relai_ui:reload")
                 or (number == 590 and binding == "relai_ui:screenshot")
@@ -1030,7 +1059,7 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
     # Each prior issuer is also an independently selected and observed Begin.
     probe_order = {104: (74, -1), 114: (110, -2), 192: (190, -1), 194: (191, -1), 322: (320, -1),
                   241: (110, -1), 242: (190, 1), 243: (191, 1), 280: (110, 1), 281: (111, 1),
-                  300: (110, 2), 301: (111, 2), 302: (111, 3), 303: (111, 4), 521: (520, -11), 550: (520, -10), 620: (520, -9), 570: (520, -8), 580: (520, -7), 590: (520, -6), 600: (520, -5), 632: (520, -4), 633: (520, -3), 630: (520, -2), 631: (520, -1), 640: (520, 1), 668: (520, 3), 680: (520, 3.5), 720: (520, 4), 660: (530, 1), 661: (530, 2)}
+                  300: (110, 2), 301: (111, 2), 302: (111, 3), 303: (111, 4), 521: (520, -11), 550: (520, -10), 620: (520, -9), 570: (520, -8), 580: (520, -7), 590: (520, -6), 600: (520, -5), 632: (520, -4), 633: (520, -3), 630: (520, -2), 631: (520, -1), 645: (520, 0.75), 640: (520, 1), 710: (520, 1, 1), 711: (520, 1, 2), 668: (520, 3), 654: (520, 3.25), 680: (520, 3.5), 720: (520, 4), 660: (530, 1), 661: (530, 2)}
     # The two live writes and their readback must precede the stopped tail.
     remaining = sorted(set(actions) - set(first), key=lambda n: (74, n) if n in (230, 231, 232, 360, 361) else probe_order.get(n, (n, 0)))
     scheduled = [n for n in first if n in probes or n in actions] + remaining
@@ -1147,10 +1176,20 @@ SUPERVISOR_V11_ROUTES = (
 )
 SUPERVISOR_V11_MAX_ROWS = SUPERVISOR_V10_MAX_ROWS + 8
 SUPERVISOR_V11_HEADER_BITS = 5 + 2 * 31
+# At 182+ frames V11's common PID span can exceed the line limit. V12
+# encodes the exact successive signed PID differences, including negative
+# jumps, without assuming monotone allocation, a namespace, or request order.
+SUPERVISOR_V12_ROUTES = (
+    ("tools/call", "relai_browser:snapshot"), ("tools/call", "relai_browser:screenshot"),
+    ("tools/call", "relai_browser:resume"), ("tools/call", "relai_browser:open_tab"),
+    ("tools/call", "relai_browser:interact"), ("tools/call", "relai_browser:upload"),
+    ("tools/call", "relai_browser:download"),
+)
+SUPERVISOR_V12_MAX_ROWS = SUPERVISOR_V11_MAX_ROWS + 12
 # The Read marker alone allows resources/read. Each ordinal carries both
 # fields; the consumer never reconstructs either from a probe or position.
 SUPERVISOR_ROUTES = tuple(("tools/call", binding) for binding, _ in TRACE_BINDINGS.values()
-                          if ("tools/call", binding) not in (SUPERVISOR_TABS, *SUPERVISOR_V10_ROUTES, *SUPERVISOR_V11_ROUTES)) + (
+                          if ("tools/call", binding) not in (SUPERVISOR_TABS, *SUPERVISOR_V10_ROUTES, *SUPERVISOR_V11_ROUTES, *SUPERVISOR_V12_ROUTES)) + (
     ("resources/read", "relai_read:default"),
 )
 SUPERVISOR_UUID = re.compile(r"([0-9a-f]{8})([0-9a-f]{4})(4[0-9a-f]{3})([89ab][0-9a-f]{3})([0-9a-f]{12})")
@@ -1165,11 +1204,64 @@ def supervisor_pid_layout(observed):
     return bases, width
 
 
-def supervisor_binding_codec(receipt, *, decoding, compact_pids=False, tabs_wire=False, v10_wire=False, v11_wire=False):
+def supervisor_pid_stride(pids):
+    # The lower median only centers deltas, it is never a PID witness.
+    # A constant 33+ thread/job stride must be as cheap as a one-PID step.
+    steps = sorted(b - a for a, b in zip(pids, pids[1:]))
+    return steps[(len(steps) - 1) // 2] if steps else 0
+
+
+def supervisor_pid_deltas(rows):
+    # Signed 32-bit stride and full 31-bit origin, then ZigZag residuals in
+    # canonical little-endian six-bit groups with a continuation flag.
+    pids = [int(row[:8], 16) for row in rows]
+    stride = supervisor_pid_stride(pids)
+    prefix = ((stride & 0xffffffff) << 31) | pids[0]
+    width = 63
+    for previous, pid in zip(pids, pids[1:]):
+        delta = pid - previous - stride
+        value = delta * 2 if delta >= 0 else -delta * 2 - 1
+        while True:
+            value, chunk = divmod(value, 64)
+            prefix = (prefix << 7) | (64 if value else 0) | chunk
+            width += 7
+            if not value:
+                break
+    return prefix, width
+
+
+def read_supervisor_pid_deltas(packed, raw_bits, count, row_bits):
+    left = raw_bits - 63
+    require(left >= count * row_bits, "Malformed supervisor PID sequence.")
+    header = packed >> left
+    stride = (header >> 31) - ((header >> 62) << 32)
+    pids = [header & 0x7fffffff]
+    require(pids[0], "Malformed dispatch PID.")
+    for _ in range(1, count):
+        value = 0
+        for shift in range(0, 33, 6):
+            left -= 7
+            require(left >= count * row_bits, "Malformed supervisor PID sequence.")
+            chunk = (packed >> left) & 127
+            value |= (chunk & 63) << shift
+            if chunk < 64:
+                require(not shift or chunk, "Noncanonical supervisor PID sequence.")
+                break
+        else:
+            raise RuntimeError("Malformed supervisor PID sequence.")
+        pid = pids[-1] + stride + ((value >> 1) ^ -(value & 1))
+        require(1 <= pid <= 2147483647, "Malformed dispatch PID.")
+        pids.append(pid)
+    require(supervisor_pid_stride(pids) == stride, "Noncanonical supervisor PID stride.")
+    return pids, raw_bits - left
+
+
+def supervisor_binding_codec(receipt, *, decoding, compact_pids=False, tabs_wire=False, v10_wire=False,
+                             v11_wire=False, v12_wire=False):
     require(isinstance(receipt, dict), "The final supervisor receipt was not an object.")
     require(len(set(SUPERVISOR_ROUTES)) == len(SUPERVISOR_ROUTES) <= 64,
             "The installed action receipt was ambiguous.")
-    modes = (compact_pids, tabs_wire, v10_wire, v11_wire)
+    modes = (compact_pids, tabs_wire, v10_wire, v11_wire, v12_wire)
     require(all(type(mode) is bool for mode in modes) and sum(modes) <= (0 if decoding else 1),
             "The supervisor wire mode was ambiguous.")
     frames = receipt.get("read_frames")
@@ -1183,27 +1275,32 @@ def supervisor_binding_codec(receipt, *, decoding, compact_pids=False, tabs_wire
     if decoding:
         require(isinstance(frames, str) and len(frames) <= SUPERVISOR_RECEIPT_LIMIT and frames.isascii(),
                 "Malformed supervisor frame sequence.")
-        header = re.match(r"v(7|8|9|10|11):([0-9]{3}):", frames)
+        header = re.match(r"v(7|8|9|10|11|12):([0-9]{3}):", frames)
         require(header is not None, "Malformed supervisor frame sequence.")
         compact_pids = header[1] == "8"
         tabs_wire = header[1] == "9"
         v10_wire = header[1] == "10"
         v11_wire = header[1] == "11"
-    if tabs_wire or v10_wire or v11_wire:
+        v12_wire = header[1] == "12"
+    if tabs_wire or v10_wire or v11_wire or v12_wire:
         require(len(SUPERVISOR_ROUTES) == 64 and SUPERVISOR_TABS not in SUPERVISOR_ROUTES,
                 "The installed action receipt was ambiguous.")
         route_table = SUPERVISOR_ROUTES + (SUPERVISOR_TABS,)
         group_bits, max_rows = SUPERVISOR_TABS_PID_PREFIX_BITS, SUPERVISOR_TABS_MAX_ROWS
-        if v10_wire or v11_wire:
+        if v10_wire or v11_wire or v12_wire:
             route_table += SUPERVISOR_V10_ROUTES
             require(len(set(route_table)) == len(route_table) == 67, "The installed action receipt was ambiguous.")
             group_bits, max_rows = SUPERVISOR_V10_PID_PREFIX_BITS, SUPERVISOR_V10_MAX_ROWS
-        if v11_wire:
+        if v11_wire or v12_wire:
             route_table += SUPERVISOR_V11_ROUTES
             require(len(set(route_table)) == len(route_table) == 73, "The installed action receipt was ambiguous.")
             group_bits, max_rows = 0, SUPERVISOR_V11_MAX_ROWS
         route_bits, min_rows = 7, 1
         row_bits = SUPERVISOR_ROW_BITS + 1 - group_bits
+        if v12_wire:
+            route_table += SUPERVISOR_V12_ROUTES
+            require(len(set(route_table)) == len(route_table) == 80, "The installed action receipt was ambiguous.")
+            max_rows, row_bits = SUPERVISOR_V12_MAX_ROWS, 122 + route_bits
     else:
         route_table = SUPERVISOR_ROUTES
         route_bits, group_bits = 6, SUPERVISOR_PID_PREFIX_BITS if compact_pids else 0
@@ -1221,7 +1318,7 @@ def supervisor_binding_codec(receipt, *, decoding, compact_pids=False, tabs_wire
     if decoding:
         count = int(header[2])
         require(min_rows <= count <= max_rows, "Malformed supervisor frame sequence.")
-        if not v11_wire:
+        if not v11_wire and not v12_wire:
             bits = prefix_bits + count * row_bits
             size = (bits + 7) // 8
             require(len(frames) == header.end() + (size * 5 + 3) // 4,
@@ -1242,6 +1339,10 @@ def supervisor_binding_codec(receipt, *, decoding, compact_pids=False, tabs_wire
             bits = SUPERVISOR_V11_HEADER_BITS + count * row_bits
             size = (bits + 7) // 8
             require(len(frames) == header.end() + (size * 5 + 3) // 4, "Malformed supervisor frame sequence.")
+        if v12_wire:
+            decoded_pids, width = read_supervisor_pid_deltas(packed, len(raw) * 8, count, row_bits)
+            bits = width + count * row_bits
+            size = (bits + 7) // 8
         # A partial terminal group can admit more than one spelling.
         require(len(raw) == size and base64.b85encode(raw) == payload,
                 "Noncanonical supervisor frame sequence.")
@@ -1260,6 +1361,8 @@ def supervisor_binding_codec(receipt, *, decoding, compact_pids=False, tabs_wire
                 full_pid = delta_bases[int(route == compose_route)] + delta_pid
                 require(1 <= full_pid <= pid_mask, "Malformed dispatch PID.")
                 identity = (full_pid << 122) | uuid_prefix
+            if v12_wire:
+                identity |= decoded_pids[len(frames)] << 122
             high = (identity >> tail) << 2 | 0b10
             identity = (high << tail) | (identity & tail_mask)
             # Keep the original field slices with leading PID/route zeros.
@@ -1267,7 +1370,7 @@ def supervisor_binding_codec(receipt, *, decoding, compact_pids=False, tabs_wire
     require(isinstance(frames, list) and min_rows <= len(frames) <= max_rows,
             "The installed action receipt was ambiguous.")
     mapped, pids, ids = [], set(), set()
-    saw_tabs = saw_v10 = saw_v11 = False
+    saw_tabs = saw_v10 = saw_v11 = saw_v12 = False
     for row in frames:
         if decoding:
             pid = int(row[:8], 16)
@@ -1298,6 +1401,8 @@ def supervisor_binding_codec(receipt, *, decoding, compact_pids=False, tabs_wire
         saw_tabs |= (method, key) == SUPERVISOR_TABS
         saw_v10 |= (method, key) in SUPERVISOR_V10_ROUTES
         saw_v11 |= (method, key) in SUPERVISOR_V11_ROUTES
+        saw_v12 |= (method, key) in SUPERVISOR_V12_ROUTES
+    require(not v12_wire or saw_v12, "Noncanonical supervisor frame sequence without a V12 method/binding pair.")
     require(not v11_wire or saw_v11, "Noncanonical supervisor frame sequence without a V11 method/binding pair.")
     require(not tabs_wire or saw_tabs, "Noncanonical supervisor frame sequence without Browser Tabs.")
     require(not v10_wire or saw_v10, "Noncanonical supervisor frame sequence without a V10 method/binding pair.")
@@ -1314,6 +1419,8 @@ def supervisor_binding_codec(receipt, *, decoding, compact_pids=False, tabs_wire
         row_bits = 122 + route_bits + delta_width
         mask = (1 << row_bits) - 1
         prefix_bits = SUPERVISOR_V11_HEADER_BITS
+    if v12_wire:
+        packed, prefix_bits = supervisor_pid_deltas(mapped)
     for row in mapped:
         identity = int(row[:39], 16)
         reduced = ((identity >> (tail + 2)) << tail) | (identity & tail_mask)
@@ -1321,6 +1428,8 @@ def supervisor_binding_codec(receipt, *, decoding, compact_pids=False, tabs_wire
         group = int(route == compose_route)
         if v11_wire:
             reduced -= delta_bases[group] << 122
+        if v12_wire:
+            reduced &= (1 << 122) - 1
         row_value = (reduced << route_bits) | route
         prefix = row_value >> row_bits
         require(prefixes[group] in (None, prefix), "The final supervisor receipt exceeded its proof bound.")
@@ -1336,7 +1445,7 @@ def supervisor_binding_codec(receipt, *, decoding, compact_pids=False, tabs_wire
     size = (bits + 7) // 8
     raw = (packed << (size * 8 - bits)).to_bytes(size, "big")
     encoded = base64.b85encode(raw).decode("ascii")
-    version = 11 if v11_wire else 10 if v10_wire else 9 if tabs_wire else 8 if compact_pids else 7
+    version = 12 if v12_wire else 11 if v11_wire else 10 if v10_wire else 9 if tabs_wire else 8 if compact_pids else 7
     return {**receipt, "read_frames": f"v{version}:{len(mapped):03d}:" + encoded}
 
 
@@ -1364,15 +1473,17 @@ def encode_supervisor_receipt(receipt):
         encoded.pop()
     frames = receipt["read_frames"]
     count = len(frames) if isinstance(frames, list) else 0
-    v11_wire = isinstance(frames, list) and any(isinstance(row, list) and len(row) == 4
+    v12_wire = isinstance(frames, list) and any(isinstance(row, list) and len(row) == 4
+        and (row[1], row[3]) in SUPERVISOR_V12_ROUTES for row in frames)
+    v11_wire = not v12_wire and isinstance(frames, list) and any(isinstance(row, list) and len(row) == 4
         and (row[1], row[3]) in SUPERVISOR_V11_ROUTES for row in frames)
-    v10_wire = not v11_wire and isinstance(frames, list) and any(isinstance(row, list) and len(row) == 4
+    v10_wire = not v12_wire and not v11_wire and isinstance(frames, list) and any(isinstance(row, list) and len(row) == 4
         and (row[1], row[3]) in SUPERVISOR_V10_ROUTES for row in frames)
-    tabs_wire = not v11_wire and not v10_wire and isinstance(frames, list) and any(isinstance(row, list) and len(row) == 4
+    tabs_wire = not v12_wire and not v11_wire and not v10_wire and isinstance(frames, list) and any(isinstance(row, list) and len(row) == 4
         and (row[1], row[3]) == SUPERVISOR_TABS for row in frames)
-    if tabs_wire or v10_wire or v11_wire:
+    if tabs_wire or v10_wire or v11_wire or v12_wire:
         encoded[4] = supervisor_binding_codec(receipt, decoding=False, tabs_wire=tabs_wire,
-                                              v10_wire=v10_wire, v11_wire=v11_wire)["read_frames"]
+                                              v10_wire=v10_wire, v11_wire=v11_wire, v12_wire=v12_wire)["read_frames"]
         line = json.dumps(encoded, sort_keys=True, ensure_ascii=True, allow_nan=False, separators=(",", ":")) + "\n"
         require(len(line) <= SUPERVISOR_RECEIPT_LIMIT, "The final supervisor receipt exceeded its proof bound.")
         return line
@@ -3573,21 +3684,21 @@ def prove_selected_deb_browser_close_tab(call, request, node_pid, owner, other, 
 
 
 def prove_selected_deb_browser_tabs(call, node_pid, owner, work, other):
-    """Bounded live Tabs, Close Tab, Navigate, and Handoff in one owned session."""
+    """Bounded live Open Tab, Tabs, Snapshot, Close Tab, Navigate, and Handoff in one owned session."""
     navigate_from, navigate_to = "/navigate-redirect?private=fixture", "/navigate-target?private=fixture"
     titles = {"/first": "Installed tab one", "/second": "Installed tab two", "/denied": "Browser denied-route canary",
               navigate_to: "Installed Navigate destination"}
 
     class InertPage(BaseHTTPRequestHandler):
         def do_GET(self):
-            if ((self.path not in titles and self.path != navigate_from) or self.client_address[0] != "127.0.0.1"
+            if ((self.path not in titles and self.path not in (navigate_from, "/go-second")) or self.client_address[0] != "127.0.0.1"
                     or self.headers.get("Host") != f"127.0.0.1:{self.server.server_port}"):
                 self.send_error(404)
                 return
             self.server.visits.append(self.path)
-            if self.path == navigate_from:
+            if self.path in (navigate_from, "/go-second"):
                 self.send_response(302)
-                self.send_header("Location", navigate_to)
+                self.send_header("Location", navigate_to if self.path == navigate_from else "/second")
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("Connection", "close")
                 self.end_headers()
@@ -3598,7 +3709,11 @@ def prove_selected_deb_browser_tabs(call, node_pid, owner, work, other):
             self.send_header("Cache-Control", "no-store")
             self.send_header("Connection", "close")
             self.end_headers()
-            self.wfile.write(f"<!doctype html><title>{titles[self.path]}</title><main>Private fixture</main>".encode())
+            heading = "Browser semantic fixture Ω 🚀" if self.path == "/first" else "Browser layout fixture"
+            rows = ("".join(f'<button id="layout-row-{i}-{"x" * 180}" aria-label="Layout marker 🚀">Inert</button>'
+                            for i in range(390)) if self.path == "/second" else "")
+            self.wfile.write((f"<!doctype html><title>{titles[self.path]}</title><main><h1>{heading}</h1>"
+                              f"{rows}</main>").encode())
 
         def log_message(self, *_):
             pass
@@ -3622,7 +3737,27 @@ def prove_selected_deb_browser_tabs(call, node_pid, owner, work, other):
                     and left.get("action") == "start" and "profile" not in left and isinstance(session, str)
                     and re.fullmatch(r"browser_[A-Za-z0-9_-]{32}", session),
                     "The installed Browser Start did not return the compact attributed session.")
-            right = call(645, "tools/call", request("open_tab", sessionId=session, url=base + "/second"))["structuredContent"]
+            def open_page(number, route, title_path, *, distinct_from):
+                require(ADDITIONAL_ACTION_PROBES.get(number) == "relai_browser:open_tab",
+                        "Missing installed Browser Open Tab proof slot.")
+                opened = call(number, "tools/call", request("open_tab", sessionId=session, url=base + route),
+                              canonical=True)["structuredContent"]
+                tab_id = opened.get("tabId")
+                require(opened.get("ok") is True and opened.get("workspace") == PROJECT_ALIAS
+                        and opened.get("action") == "open_tab" and opened.get("sessionId") == session
+                        and opened.get("profile") == "ephemeral" and tab_id not in distinct_from
+                        and isinstance(tab_id, str) and re.fullmatch(r"tab_[A-Za-z0-9_-]{20,160}", tab_id)
+                        and opened.get("activeTabId") == tab_id
+                        and opened.get("url") == base + title_path and opened.get("title") == titles[title_path]
+                        and opened.get("statusCode") == 200 and "handoff" not in opened
+                        and not any(key in opened for key in ("destination", "ordinal", "browserOpenTabRequest")),
+                        "Browser Open Tab did not preserve the exact newly active tab and its response.")
+                return opened
+
+            right = open_page(645, "/go-second", "/second", distinct_from=(left.get("tabId"),))
+            wrong_open = call(666, "tools/call",
+                              request("open_tab", sessionId=session, work_id=other, url=base + "/denied"),
+                              refusal="browser-open-tab-task")
             params = request("tabs", sessionId=session)
             tabs = call(640, "tools/call", params, canonical=True)["structuredContent"]
             ordered = [(left.get("tabId"), False, base + "/first", titles["/first"]),
@@ -3636,13 +3771,42 @@ def prove_selected_deb_browser_tabs(call, node_pid, owner, work, other):
                             for row in rows)
                     and [tuple(row.get(key) for key in ("tabId", "active", "url", "title")) for row in rows] == ordered,
                     "Installed Browser Tabs did not preserve both real tabs and the active slot.")
+            def snapshot(probe, tab, path, **options):
+                observed = call(probe, "tools/call", request("snapshot", sessionId=session, tabId=tab, **options),
+                                canonical=True)["structuredContent"]
+                require(observed.get("ok") is True and observed.get("action") == "snapshot"
+                        and observed.get("workspace") == PROJECT_ALIAS and observed.get("sessionId") == session
+                        and observed.get("tabId") == observed.get("activeTabId") == tab
+                        and observed.get("url") == base + path and observed.get("title") == titles[path]
+                        and isinstance(observed.get("snapshot"), str)
+                        and not any(key in observed for key in ("snapshotPrefix", "units", "suffix", "ordinal", "maxUnits")),
+                        "Browser Snapshot did not observe exactly the attributed local tab.")
+                return observed
+
+            semantic = snapshot(710, left["tabId"], "/first")
+            require(semantic.get("detail") == "semantic" and semantic.get("truncated") is False
+                    and "Browser semantic fixture Ω 🚀" in semantic["snapshot"]
+                    and "layout-row-" not in semantic["snapshot"],
+                    "Browser Snapshot did not preserve the stock semantic projection.")
+            layout = snapshot(711, right["tabId"], "/second", detail="layout", timeoutMs=2500)
+            text = layout["snapshot"]
+            suffix = "\n[truncated]"
+            require("detail" not in layout and layout.get("truncated") is True
+                    and text.startswith("viewport ") and "button#layout-row-0-" in text
+                    and "Layout marker 🚀" in text and text.endswith(suffix)
+                    and len(text.encode("utf-16-le", errors="surrogatepass")) // 2 == 65536 + len(suffix)
+                    and len(text) < 65536 + len(suffix),
+                    "Browser Snapshot did not apply the stock UTF-16 cap with its exact suffix.")
+            wrong_snapshot = call(718, "tools/call", request("snapshot", sessionId=session,
+                                  tabId=right["tabId"], work_id=other), refusal="browser-snapshot-task")
             require(ADDITIONAL_ACTION_PROBES.get(668) == "relai_browser:close_tab",
                     "Missing installed Browser Close Tab proof slot.")
             prove_selected_deb_browser_close_tab(call, request, node_pid, owner, other, session,
                                                  right["tabId"], left["tabId"])
-            # Only the surviving left tab remains after #668; all three
-            # Navigate probes address that same already-attributed slot.
-            nav_target = {"sessionId": session, "tabId": left["tabId"]}
+            # Allocate the actual later Navigate/Handoff target through a
+            # second pinned Open Tab, not with an unobserved setup action.
+            protected = open_page(654, "/first", "/first", distinct_from=(left["tabId"], right["tabId"]))
+            nav_target = {"sessionId": session, "tabId": protected["tabId"]}
             wrong_navigate = call(688, "tools/call",
                                   request("navigate", **nav_target, work_id=other, url=base + "/denied"),
                                   refusal="browser-navigate")
@@ -3650,23 +3814,39 @@ def prove_selected_deb_browser_tabs(call, node_pid, owner, work, other):
                          canonical=True)["structuredContent"]
             require(moved.get("ok") is True and moved.get("workspace") == PROJECT_ALIAS
                     and moved.get("action") == "navigate" and moved.get("sessionId") == session
-                    and moved.get("tabId") == moved.get("activeTabId") == left["tabId"]
+                    and moved.get("tabId") == moved.get("activeTabId") == protected["tabId"]
                     and moved.get("profile") == "ephemeral" and "handoff" not in moved
                     and moved.get("url") == base + "/navigate-target?[redacted]"
                     and moved.get("title") == titles[navigate_to] and moved.get("statusCode") == 200
                     and "private=fixture" not in json.dumps(moved),
                     "The installed Browser Navigate did not preserve the held tab and redacted redirect.")
-            # Handoff transfers the surviving original page, not the tab
-            # just closed by the separate canonical Close Tab request.
-            tab = {"sessionId": session, "tabId": left.get("tabId")}
+            # Handoff transfers that same live and now redirected page.
+            tab = nav_target
             handoff = {**tab, "reason": "user_input"}
 
             def observe_ai(number):
-                observed = call(number, "tools/call", request("snapshot", **tab))["structuredContent"]
-                require(observed.get("sessionId") == session and observed.get("tabId") == tab["tabId"]
+                # Stock Screenshot stays independent of the selected owner
+                # while proving the same redirected tab is still AI-owned.
+                # Revisit this witness before selecting Screenshot itself.
+                reply = call(number, "tools/call", request("screenshot", **tab))
+                observed = reply.get("structuredContent", {})
+                require(observed.get("ok") is True and observed.get("action") == "screenshot"
+                        and observed.get("workspace") == PROJECT_ALIAS and observed.get("work_id", work) == work
+                        and observed.get("sessionId") == session and observed.get("tabId") == observed.get("activeTabId") == tab["tabId"]
                         and observed.get("url") == base + "/navigate-target?[redacted]" and observed.get("title") == titles[navigate_to]
-                        and "Private fixture" in observed.get("snapshot", ""),
-                        "Browser Handoff fixture could not observe the same inert tab after explicit release.")
+                        and "handoff" not in observed and "private=fixture" not in json.dumps(observed),
+                        "The stock capture did not see the same AI-owned redirected tab.")
+                image = observed.get("image", {})
+                parts = [part for part in reply.get("content", []) if part.get("type") == "image"]
+                require(isinstance(image, dict) and image.get("mimeType") == "image/png"
+                        and len(parts) == 1 and parts[0].get("mimeType") == "image/png"
+                        and isinstance(parts[0].get("data"), str), "Expected one live Browser PNG.")
+                png = base64.b64decode(parts[0]["data"], validate=True)
+                require(len(png) > 24 and len(png) == image.get("bytes")
+                        and png[:16] == b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR"
+                        and int.from_bytes(png[16:20], "big") == image.get("width") > 0
+                        and int.from_bytes(png[20:24], "big") == image.get("height") > 0,
+                        "The surviving same-session page did not produce a real nonempty PNG.")
 
             observe_ai(723)
             held = call(720, "tools/call", request("handoff", **handoff), canonical=True)["structuredContent"]
@@ -3698,21 +3878,24 @@ def prove_selected_deb_browser_tabs(call, node_pid, owner, work, other):
                     withheld_navigate = call(689, "tools/call",
                                              request("navigate", **nav_target, url=base + "/denied"),
                                              refusal="browser-navigate")
-                    # Stock Snapshot must still see the redirected tab and
+                    withheld_open = call(667, "tools/call", request("open_tab", sessionId=session, url=base + "/denied"),
+                                         refusal="browser-open-tab")
+                    # Stock Screenshot must still see the redirected tab and
                     # work before restoring any selected owner.
                     observe_ai(727)
+                    withheld_snapshot = call(719, "tools/call", request("snapshot", **tab, detail="layout"), refusal="browser-snapshot")
             else:
-                withheld = withheld_handoff = withheld_navigate = {}
-            for failure in (wrong, withheld, wrong_handoff, withheld_handoff):
+                withheld = withheld_open = withheld_handoff = withheld_navigate = withheld_snapshot = {}
+            for failure in (wrong, withheld, wrong_open, withheld_open, wrong_handoff, withheld_handoff, wrong_snapshot, withheld_snapshot):
                 serial = json.dumps(failure)
-                require(not any(secret in serial for secret in (session, base, *titles.values())),
+                require(not any(secret in serial for secret in (session, base, left["tabId"], right["tabId"], protected["tabId"], *titles.values())),
                         "Refused Browser Tabs disclosed fixture browser data.")
             for failure in (wrong_navigate, withheld_navigate):
                 serial = json.dumps(failure)
-                require(not any(secret in serial for secret in (session, left["tabId"], right["tabId"], base, *titles.values())),
+                require(not any(secret in serial for secret in (session, left["tabId"], right["tabId"], protected["tabId"], base, *titles.values())),
                         "Refused Browser Navigate disclosed fixture browser data.")
-            require(page.visits == ["/first", "/second", navigate_from, navigate_to],
-                    "Only the exact authorized Browser Navigate may reach the inert redirect.")
+            require(page.visits == ["/first", "/go-second", "/second", "/first", navigate_from, navigate_to],
+                    "Only the exact authorized Browser Open Tab and Navigate may reach the inert listener.")
         finally:
             try:
                 if session:
@@ -3723,10 +3906,13 @@ def prove_selected_deb_browser_tabs(call, node_pid, owner, work, other):
                 page.shutdown()
                 server.join()
     if WITHHELD_OBSERVER_ORIGIN is not None:
+        print("RELAI_INSTALLED_DEB_BROWSER_SNAPSHOT_OWNER_LOSS=same-app authenticated denied restored closed", flush=True)
         print("RELAI_INSTALLED_DEB_BROWSER_TABS_OWNER_LOSS=same-app authenticated denied restored closed", flush=True)
         print("RELAI_INSTALLED_DEB_BROWSER_NAVIGATE_OWNER_LOSS=same-app authenticated denied same-tab redacted redirect",
               flush=True)
         print("RELAI_INSTALLED_DEB_BROWSER_HANDOFF_OWNER_LOSS=same-app authenticated denied control-unchanged restored closed",
+              flush=True)
+        print("RELAI_INSTALLED_DEB_BROWSER_OPEN_TAB_OWNER_LOSS=same-app authenticated denied no-navigation restored closed",
               flush=True)
 
 
@@ -4097,11 +4283,27 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
             require(admitted and not canonical and refusal == kind and method == "tools/call"
                     and params.get("name") == "relai_browser" and params.get("arguments", {}).get("action") == action,
                     "Invalid Browser Handoff denial probe.")
-        # These rejected calls must not launch a selected owner. The stock
-        # post-denial Snapshot (#727) must also use no selected owner.
-        if (canonical or not admitted or refusal == "browser-close-tab" or request_id in BROWSER_HANDOFF_DENIALS
+        if request_id in (666, 667):
+            require(admitted and not canonical
+                    and refusal == ("browser-open-tab-task" if request_id == 666 else "browser-open-tab")
+                    and method == "tools/call" and params.get("name") == "relai_browser"
+                    and params.get("arguments", {}).get("action") == "open_tab",
+                    "Invalid denied Browser Open Tab probe.")
+        if request_id in BROWSER_SNAPSHOT_DENIALS:
+            require(admitted and not canonical and refusal == BROWSER_SNAPSHOT_DENIALS[request_id][0]
+                    and method == "tools/call" and params.get("name") == "relai_browser"
+                    and params.get("arguments", {}).get("action") == "snapshot",
+                    "Invalid denied Browser Snapshot probe.")
+        if request_id in (723, 726, 727):
+            require(admitted and not canonical and refusal is None and method == "tools/call"
+                    and params.get("name") == "relai_browser" and params.get("arguments", {}).get("action") == "screenshot",
+                    "Invalid stock Browser Screenshot witness.")
+        # These denied calls and the stock Screenshot witnesses must not
+        # launch any selected owner, including #727 while it is masked.
+        if (canonical or not admitted or refusal in ("browser-close-tab", "browser-open-tab", "browser-open-tab-task") or request_id in BROWSER_HANDOFF_DENIALS
+                or request_id in BROWSER_SNAPSHOT_DENIALS
                 or request_id in (497, 534, 535, 558, 559, 578, 579, 588, 589, 598, 599, 608, 609, 611,
-                                  628, 629, 636, 637, 638, 639, 663, 664, 665, 688, 689, 727)):
+                                  628, 629, 636, 637, 638, 639, 663, 664, 665, 688, 689, 723, 726, 727)):
             expected_owners = (2 if request_id in COMPOSE_PROBES else 1) if canonical else 0
             # A denied call still admits no witness. The finite Exec / Stop
             # pair retains its stricter rule: only the exact already-pinned
