@@ -1,0 +1,50 @@
+{
+  "binding": "relai_snapshot:default",
+  "candidateCommit": "b5a3a3ea94c0ff9c224c917c69c6439151387877",
+  "canonicalClosureSha256": "fe9b4bf2958886514d902a81d5f2cc40e2f5dbd130ed4d2607cf7a02e862e847",
+  "evidenceVersion": 1,
+  "gate": "installed-deb-production-snapshot",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "5ff721fc9d25390527dd7122949cd3332f666a5b2bbbe1a735e4056479776de3",
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49878896068/job/153708840858",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      40,
+      41
+    ],
+    "upgrade": [
+      40,
+      41
+    ]
+  },
+  "linkedVerificationSha256": "ecbe02bce706ba4c6ba0f25aa91d19a181a625641d4c9edb15330bcac7b94156",
+  "linuxServiceSha256": "854cd16c7f52294a7f0ae695ceaeb6526b64bede5b9cda5bf71e61bf5af654f4",
+  "passed": true,
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "0eef0384332171e9690b6832084e9cd69891a6a159d41c047f14bd139f3c30af",
+    "routedBinding": "relai_snapshot:default",
+    "serviceSha256": "854cd16c7f52294a7f0ae695ceaeb6526b64bede5b9cda5bf71e61bf5af654f4",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "replacedWithImportFreeTripwires": [
+    "src/bridge/snapshot.js"
+  ],
+  "resourceRoot": "/usr/libexec/rel-ai-mcp-launcher/resources",
+  "restoredOwnerWorkCheck": 43,
+  "retiredFiles": [
+    "src/bridge/snapshotManifests.js"
+  ],
+  "role": "Normal Linux x64 Debian release input; app-owned authenticated streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "snapshot": 42,
+    "workUnchanged": 140
+  },
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376"
+}

@@ -4,6 +4,14 @@
       "installed-deb-fresh-browser-close-tab-668",
       "installed-deb-upgrade-browser-close-tab-668"
     ],
+    "relai_browser:handoff": [
+      "installed-deb-fresh-browser-handoff-720",
+      "installed-deb-upgrade-browser-handoff-720"
+    ],
+    "relai_browser:navigate": [
+      "installed-deb-fresh-browser-navigate-680",
+      "installed-deb-upgrade-browser-navigate-680"
+    ],
     "relai_browser:status": [
       "installed-deb-fresh-browser-status-340",
       "installed-deb-upgrade-browser-status-340"
@@ -274,13 +282,13 @@
     ]
   },
   "boundedPriorOnlyWitnesses": [],
-  "candidateCommit": "6ca11042cc7b987b4042fe003d44c9399e0fb284",
+  "candidateCommit": "b5a3a3ea94c0ff9c224c917c69c6439151387877",
   "evidenceVersion": 1,
-  "linuxServiceSha256": "45ac30fd037dd93057d5feaa237e39751bde67478b6251a32b0a3e27d395c9cd",
+  "linuxServiceSha256": "854cd16c7f52294a7f0ae695ceaeb6526b64bede5b9cda5bf71e61bf5af654f4",
   "sourceArtifactsSha256": {
-    "boundedLedger": "3037b8be4b30b95b9b6e1073accebca73bc5752c837ce242a468d4776f376a4a",
-    "linkedVerification": "a9b2d673ff58af8872286891b3fe4bd3afae4b41b3b3e5d2531676831b317fd7"
+    "boundedLedger": "d8c486fb775d7b8e8b6188afcfb471e10cefe4c735a7b47a2ef7c7016d241655",
+    "linkedVerification": "ecbe02bce706ba4c6ba0f25aa91d19a181a625641d4c9edb15330bcac7b94156"
   },
   "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
-  "verifiedGateCount": 136
+  "verifiedGateCount": 140
 }

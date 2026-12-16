@@ -1,0 +1,50 @@
+{
+  "activeTabClosed": true,
+  "binding": "relai_browser:close_tab",
+  "candidateCommit": "b5a3a3ea94c0ff9c224c917c69c6439151387877",
+  "canonicalClosureSha256": "fe9b4bf2958886514d902a81d5f2cc40e2f5dbd130ed4d2607cf7a02e862e847",
+  "evidenceVersion": 1,
+  "gate": "installed-deb-production-browser-close-tab",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "5ff721fc9d25390527dd7122949cd3332f666a5b2bbbe1a735e4056479776de3",
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49878896068/job/153708840858",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      668
+    ],
+    "upgrade": [
+      668
+    ]
+  },
+  "linkedVerificationSha256": "ecbe02bce706ba4c6ba0f25aa91d19a181a625641d4c9edb15330bcac7b94156",
+  "linuxServiceSha256": "854cd16c7f52294a7f0ae695ceaeb6526b64bede5b9cda5bf71e61bf5af654f4",
+  "passed": true,
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "0eef0384332171e9690b6832084e9cd69891a6a159d41c047f14bd139f3c30af",
+    "routedBinding": "relai_browser:close_tab",
+    "serviceSha256": "854cd16c7f52294a7f0ae695ceaeb6526b64bede5b9cda5bf71e61bf5af654f4",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "replacedWithDirectExports": [
+    "src/browser/closeTabOwner.js"
+  ],
+  "role": "Normal Linux x64 Debian release input; app-owned authenticated streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "browserCloseTab": 670
+  },
+  "scope": "Rust owns target authorization and result for the normal Close Tab route. The existing browser host closes only the admitted synthetic page; the sibling survives. Same-app owner loss has no fallback.",
+  "selectedAdapter": "src/mcp/installedBrowserCloseTab.js",
+  "selectedBridgeSha256": "3ae61a08ffc71976b7640dbd0d258c3f750166eff2161180465b9f353a9dc5c4",
+  "separateNpmReceiptSha256": "bbbcbdc1dabb883e3b065db43bdf3f03d14f1013453948b7c04f644bec29d4ce",
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "survivingTabStillActive": true,
+  "survivorConfirmed": true,
+  "wrongWorkDenied": 669
+}

@@ -1,0 +1,54 @@
+{
+  "binding": "relai_browser:tabs",
+  "browserStopProbe": 646,
+  "candidateCommit": "b5a3a3ea94c0ff9c224c917c69c6439151387877",
+  "canonicalClosureSha256": "fe9b4bf2958886514d902a81d5f2cc40e2f5dbd130ed4d2607cf7a02e862e847",
+  "closedSameSession": true,
+  "ephemeralBrowserStartProbe": 644,
+  "evidenceVersion": 1,
+  "exactActiveTab": true,
+  "gate": "installed-deb-production-browser-tabs",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "5ff721fc9d25390527dd7122949cd3332f666a5b2bbbe1a735e4056479776de3",
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49878896068/job/153708840858",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      640
+    ],
+    "upgrade": [
+      640
+    ]
+  },
+  "linkedVerificationSha256": "ecbe02bce706ba4c6ba0f25aa91d19a181a625641d4c9edb15330bcac7b94156",
+  "linuxServiceSha256": "854cd16c7f52294a7f0ae695ceaeb6526b64bede5b9cda5bf71e61bf5af654f4",
+  "noExtraNavigation": true,
+  "openSecondTabProbe": 645,
+  "passed": true,
+  "preservedSharedOwner": "The host retains existing headed browser sessions and performs Browser Start, Open Tab and Stop for the fixture. Rust checks the exact scoped inventory and produces the Tabs response. No credit is given to session setup or cleanup.",
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "0eef0384332171e9690b6832084e9cd69891a6a159d41c047f14bd139f3c30af",
+    "routedBinding": "relai_browser:tabs",
+    "serviceSha256": "854cd16c7f52294a7f0ae695ceaeb6526b64bede5b9cda5bf71e61bf5af654f4",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "replacedWithDirectExports": [
+    "src/browser/tabsOwner.js"
+  ],
+  "resourceRoot": "/usr/libexec/rel-ai-mcp-launcher/resources",
+  "role": "Normal Linux x64 Debian release input; app-owned authenticated streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "browserTabs": 642
+  },
+  "selectedAdapter": "src/mcp/installedBrowserTabs.js",
+  "selectedBridgeSha256": "a93412ab9004d02b631798a520bee102fd5a6f97e49ec0db8564906bcbf88d43",
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "twoOrderedOwnedTabs": true,
+  "wrongWorkDenied": 641
+}
