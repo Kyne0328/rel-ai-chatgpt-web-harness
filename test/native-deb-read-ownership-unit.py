@@ -1067,6 +1067,30 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.write_runtime()
         return relative, file, data
 
+    def seed_push(self):
+        relative = "src/repo/publicPush.js"
+        file = self.stage / relative
+        file.parent.mkdir(parents=True, exist_ok=True)
+        data = (ROOT / relative).read_bytes()
+        file.write_bytes(data)
+        self.receipt["files"].append({"path": relative, "bytes": len(data),
+            "sha256": hashlib.sha256(data).hexdigest(), "executable": False})
+        self.write_runtime()
+        return relative, file, data
+
+    def test_push_replaces_only_the_public_registration(self):
+        relative, file, data = self.seed_push()
+        modules = PACKAGE["push_release_modules"]()
+        self.assertEqual(set(modules), {relative})
+        PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt, modules)
+        verify = PACKAGE["verify_released_push_payload"]
+        verify(self.stage)
+        self.assertEqual(file.read_bytes(), b"export { pushBranch } from '../mcp/installedPush.js';\n")
+        self.assertNotIn(b"resolveGitPushTarget", file.read_bytes())
+        file.write_bytes(data)
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
+
     def test_draft_pr_replaces_only_the_public_registration(self):
         relative, file, data = self.seed_draft_pr()
         modules = PACKAGE["draft_pr_release_modules"]()
@@ -1491,10 +1515,12 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.seed_http_probe()
         self.seed_inspect_readiness()
         self.seed_draft_pr()
+        self.seed_push()
         self.seed_commit()
         self.seed_restore()
         self.seed_edit()
         self.seed_automation_status("computer")
+        self.seed_computer_displays()
         self.seed_automation_status("browser")
         self.seed_automation_status("browser", "tabsOwner.js")
         self.seed_automation_status("computer", "uiStopOwner.js")
@@ -1952,6 +1978,30 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         with self.assertRaisesRegex(SystemExit, "retained a superseded owner"):
             verify(self.stage)
 
+    def seed_computer_displays(self):
+        relative = "src/computer/displaysOwner.js"
+        data = (ROOT / relative).read_bytes()
+        file = self.stage / relative
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(data)
+        self.receipt["files"].append({"path": relative, "bytes": len(data),
+            "sha256": hashlib.sha256(data).hexdigest(), "executable": False})
+        self.write_runtime()
+        return relative, file, data
+
+    def test_computer_displays_replaces_only_the_public_registration(self):
+        relative, file, data = self.seed_computer_displays()
+        modules = PACKAGE["computer_displays_release_modules"]()
+        self.assertEqual(set(modules), {relative})
+        PACKAGE["apply_release_action_modules"](self.stage, self.resource_root, self.binary, self.owner_receipt, modules)
+        verify = PACKAGE["verify_released_computer_displays_payload"]
+        verify(self.stage)
+        self.assertEqual(file.read_bytes(), b"export { computerDisplays } from '../mcp/installedComputerDisplays.js';\n")
+        self.assertNotIn(b"adapter.listDisplays", file.read_bytes())
+        file.write_bytes(data)
+        with self.assertRaises(SystemExit):
+            verify(self.stage)
+
     def test_pipeline_keeps_verifier_after_explicit_declaration(self):
         self.seed_history()
         self.seed_diagnostics()
@@ -1960,10 +2010,12 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         self.seed_http_probe()
         self.seed_inspect_readiness()
         self.seed_draft_pr()
+        self.seed_push()
         self.seed_commit()
         self.seed_restore()
         self.seed_edit()
         self.seed_automation_status("computer")
+        self.seed_computer_displays()
         self.seed_automation_status("browser")
         self.seed_automation_status("browser", "tabsOwner.js")
         self.seed_automation_status("computer", "uiStopOwner.js")
@@ -1997,12 +2049,14 @@ await assert.rejects(artifact.readArtifactResource(), refused);
         PACKAGE["verify_released_checks_payload"](self.stage)
         PACKAGE["verify_released_http_probe_payload"](self.stage)
         PACKAGE["verify_released_draft_pr_payload"](self.stage)
+        PACKAGE["verify_released_push_payload"](self.stage)
         PACKAGE["verify_released_commit_payload"](self.stage)
         PACKAGE["verify_released_restore_payload"](self.stage)
         PACKAGE["verify_released_ui_stop_payload"](self.stage)
         PACKAGE["verify_released_browser_status_payload"](self.stage)
         PACKAGE["verify_released_browser_tabs_payload"](self.stage)
         PACKAGE["verify_released_computer_status_payload"](self.stage)
+        PACKAGE["verify_released_computer_displays_payload"](self.stage)
         PACKAGE["verify_released_inspect_readiness_payload"](self.stage)
         PACKAGE["verify_released_diagnostics_payload"](self.stage)
         PACKAGE["verify_released_search_payload"](self.stage)
@@ -2056,7 +2110,11 @@ class DebReadDispatch(unittest.TestCase):
     def setUp(self):
         # Keep the original Read-only controls independent of the additional
         # selected routes; exercise their exact merged sequence below.
-        self.complete_actions = dict(SMOKE["ADDITIONAL_ACTION_PROBES"])
+        self.grouped_actions = dict(SMOKE["ADDITIONAL_ACTION_PROBES"])
+        self.push_actions = dict(self.grouped_actions)
+        self.assertEqual([self.push_actions.pop(i) for i in (660, 661)], ["relai_computer:displays"] * 2)
+        self.complete_actions = dict(self.push_actions)
+        self.assertEqual(self.complete_actions.pop(490), "relai_publish:push")
         self.actions = dict(self.complete_actions)
         # Exercise the pre-Tabs matrix unchanged first; the full test then
         # inserts the one real, ordered Tabs row and uses the actual gate.
@@ -2599,7 +2657,7 @@ class DebReadDispatch(unittest.TestCase):
     def test_private_receipt_method_and_binding_codec_is_exact_and_closed(self):
         encode, read = SMOKE["encode_supervisor_receipt"], SMOKE["read_supervisor_receipt"]
         markers = SMOKE["TRACE_BINDINGS"]
-        names = [binding for binding, _ in markers.values() if binding != "relai_browser:tabs"]
+        names = [binding for binding, _ in markers.values() if binding not in ("relai_browser:tabs", "relai_publish:push", "relai_computer:displays")]
         pairs = [("tools/call", name) for name in names] + [("resources/read", "relai_read:default")]
         # Check the full old Cartesian codec domain against the actual sender.
         # A known method and known binding do not authorize an impossible pair.
@@ -2693,7 +2751,7 @@ class DebReadDispatch(unittest.TestCase):
                    "relai_read:default"]
             only_variant_differs = self.envelope([row])
             encoded_row = encode(only_variant_differs)
-            ordinal = len([name for name, _ in SMOKE["TRACE_BINDINGS"].values() if name != "relai_browser:tabs"])
+            ordinal = len([name for name, _ in SMOKE["TRACE_BINDINGS"].values() if name not in ("relai_browser:tabs", "relai_publish:push", "relai_computer:displays")])
             independent = [row[0].to_bytes(4, "big") + uuid.UUID(row[2]).bytes + bytes([ordinal])]
             self.assertEqual(json.loads(encoded_row)[4], "v7:001:" + self.pack_supervisor_rows(independent))
             self.assertEqual(read(io.StringIO(encoded_row)), only_variant_differs)
@@ -3066,6 +3124,8 @@ class DebReadDispatch(unittest.TestCase):
         expected += "0" * (-len(expected) % 8)
         raw = base64.b85decode(wire[4][7:])
         self.assertEqual("".join(f"{byte:08b}" for byte in raw), expected)
+        self.assert_projected_v10_receipt(full, verify, joined, pending)
+        self.assert_installed_push_receipt(full, verify, joined, pending)
 
         with mock.patch.dict(verify.__globals__, ADDITIONAL_ACTION_PROBES=self.complete_actions):
             self.assertEqual(verify(joined, frames, withheld=True, pending_start=pending), [13, 27, 14, 15, 16, 23, 32])
@@ -3106,6 +3166,204 @@ class DebReadDispatch(unittest.TestCase):
             wire[4] = wire[4][:7] + base64.b85encode(raw[:-1] + bytes([raw[-1] | 1])).decode("ascii")
             with self.assertRaisesRegex(RuntimeError, "Noncanonical supervisor frame padding"):
                 read(io.StringIO(json.dumps(wire, separators=(",", ":")) + "\n"))
+
+    def assert_installed_push_receipt(self, receipt, verify, observations, pending):
+        encode, read = SMOKE["encode_supervisor_receipt"], SMOKE["read_supervisor_receipt"]
+        index = next(i for i, (number, _, _) in enumerate(observations) if number == 481) + 1
+        frames = receipt["read_frames"][:]
+        frame_index = next(i for i, row in enumerate(frames)
+                           if row[2] == "00000000-0000-4000-8000-000000000481") + 1
+        pid = 2147483647 - 490
+        row = b"RELAI_DEB_PUSH_DISPATCH=" + str(pid).encode() + b" tools/call 00000000-0000-4000-8000-000000000490\n"
+        marker = SMOKE["private_read_dispatches"](row + self.end)
+        self.assertEqual(marker, [[pid, "tools/call", "00000000-0000-4000-8000-000000000490", "relai_publish:push"]])
+        frames[frame_index:frame_index] = marker
+        expected = [*observations[:index], (490, "tools/call", pid), *observations[index:]]
+        proof = {**receipt, "read_frames": frames}
+        line = encode(proof)
+        self.assertEqual(len(line), 4042 if pending else 4018)
+        self.assertEqual(len(frames), 166 if pending else 165)
+        self.assertTrue(json.loads(line)[4].startswith(f"v10:{len(frames):03d}:"))
+        self.assertEqual(read(io.StringIO(line)), proof)
+        with mock.patch.dict(verify.__globals__, ADDITIONAL_ACTION_PROBES=self.push_actions):
+            self.assertEqual(verify(expected, frames, withheld=True, pending_start=pending),
+                             [13, 27, 14, 15, 16, 23, 32])
+            for bad_rows, bad_frames in (
+                (observations, frames),
+                (expected, receipt["read_frames"]),
+                ([*expected[:index], (490, "tools/call", pid - 1), *expected[index + 1:]], frames),
+                (expected, [*frames[:frame_index], [*marker[0][:3], "relai_publish:commit"], *frames[frame_index + 1:]]),
+            ):
+                with self.assertRaises(RuntimeError):
+                    verify(bad_rows, bad_frames, withheld=True, pending_start=pending)
+        self.assert_grouped_displays_receipt(proof, verify, expected, pending)
+        for bad in (row + row, row.replace(b"tools/call", b"resources/read")):
+            with self.assertRaisesRegex(RuntimeError, "dispatch frame was invalid"):
+                SMOKE["private_read_dispatches"](bad + self.end)
+
+    def assert_grouped_displays_receipt(self, receipt, verify, observations, pending):
+        encode, read = SMOKE["encode_supervisor_receipt"], SMOKE["read_supervisor_receipt"]
+        frame_index = next(i for i, row in enumerate(receipt["read_frames"])
+                           if row[2] == "00000000-0000-4000-8000-000000000530") + 1
+        index = next(i for i, (number, _, _) in enumerate(observations) if number == 530) + 1
+        new_rows = [(number, "tools/call", 2147483647 - number) for number in (660, 661)]
+        lines = [f"RELAI_DEB_COMPUTER_DISPLAYS_DISPATCH={pid} tools/call 00000000-0000-4000-8000-{number:012d}\n".encode()
+                 for number, _, pid in new_rows]
+        extra = SMOKE["private_read_dispatches"](b"".join(lines) + self.end)
+        self.assertEqual(extra, [[pid, "tools/call", f"00000000-0000-4000-8000-{number:012d}", "relai_computer:displays"]
+                                 for number, _, pid in new_rows])
+        frames = [*receipt["read_frames"][:frame_index], *extra, *receipt["read_frames"][frame_index:]]
+        expected = [*observations[:index], *new_rows, *observations[index:]]
+        self.assertEqual([n for n, _, _ in expected[index - 1:index + 3]], [530, 660, 661, 536])
+        proof = {**receipt, "read_frames": frames}
+        line = encode(proof)
+        self.assertEqual((len(frames), len(line.encode("ascii"))), (168, 4089) if pending else (167, 4065))
+        self.assertEqual(read(io.StringIO(line)), proof)
+        with mock.patch.dict(verify.__globals__, ADDITIONAL_ACTION_PROBES=self.grouped_actions):
+            self.assertEqual(verify(expected, frames, withheld=True, pending_start=pending),
+                             [13, 27, 14, 15, 16, 23, 32])
+            for bad_rows, bad_frames in (
+                (observations, frames),
+                (expected, receipt["read_frames"]),
+                ([*expected[:index], *reversed(new_rows), *expected[index + 2:]], frames),
+                (expected, [*frames[:frame_index], *reversed(extra), *frames[frame_index + 2:]]),
+            ):
+                with self.assertRaises(RuntimeError):
+                    verify(bad_rows, bad_frames, withheld=True, pending_start=pending)
+        for bad in (b"".join([*lines, lines[0]]), lines[0].replace(b"tools/call", b"resources/read")):
+            with self.assertRaisesRegex(RuntimeError, "dispatch frame was invalid"):
+                SMOKE["private_read_dispatches"](bad + self.end)
+
+    def assert_projected_v10_receipt(self, receipt, verify, observations, pending):
+        # Reserve no public probe numbers: this isolates the projected full
+        # frame cost from the two owners' independently integrated schedules.
+        encode, read = SMOKE["encode_supervisor_receipt"], SMOKE["read_supervisor_receipt"]
+        frames = receipt["read_frames"]
+        added = [[2147481120 + index, "tools/call", f"01234567-89ab-4def-a123-abcdef{index:06x}", binding]
+                 for index, binding in enumerate(("relai_publish:push", "relai_computer:displays", "relai_computer:displays"))]
+        proof = {**receipt, "read_frames": frames + added}
+        self.assertEqual(len(proof["read_frames"]), 168 if pending else 167)
+        line = encode(proof)
+        self.assertEqual(len(line.encode("ascii")), 4089 if pending else 4065)
+        decoded = read(io.StringIO(line))
+        self.assertEqual(decoded, proof)
+        token = json.loads(line)[4]
+        self.assertTrue(token.startswith(f"v10:{len(proof['read_frames']):03d}:"))
+        route_table = (*SMOKE["SUPERVISOR_ROUTES"], ("tools/call", "relai_browser:tabs"),
+                       ("tools/call", "relai_publish:push"), ("tools/call", "relai_computer:displays"))
+        expected = "11111110000000"
+        for pid, method, key, binding in proof["read_frames"]:
+            uuid_bits = f"{uuid.UUID(key).int:0128b}"
+            expected += (f"{pid & ((1 << 24) - 1):024b}" + uuid_bits[:48] + uuid_bits[52:64]
+                         + uuid_bits[66:] + f"{route_table.index((method, binding)):07b}")
+        expected += "0" * (-len(expected) % 8)
+        self.assertEqual("".join(f"{byte:08b}" for byte in base64.b85decode(token[8:])), expected)
+        # The exact existing observations still join to their independently
+        # pinned PIDs and route identities after decode, never to row counts.
+        existing = decoded["read_frames"][:-3]
+        with mock.patch.dict(verify.__globals__, ADDITIONAL_ACTION_PROBES=self.complete_actions):
+            self.assertEqual(verify(observations, existing, withheld=True, pending_start=pending),
+                             [13, 27, 14, 15, 16, 23, 32])
+            bad = [[2301, *existing[0][1:]], *existing[1:]]
+            with self.assertRaisesRegex(RuntimeError, "expected pinned owner set"):
+                verify(observations, bad, withheld=True, pending_start=pending)
+        low = {**proof, "read_frames": [[pid & ((1 << 22) - 1), *frame]
+                                        for pid, *frame in proof["read_frames"]]}
+        self.assertEqual(len(encode(low)), len(line))
+        self.assertEqual(read(io.StringIO(encode(low))), low)
+        exact = {**proof, "rust_bootstraps": proof["rust_bootstraps"] * 10 ** (4096 - len(line))}
+        exact_line = encode(exact)
+        self.assertEqual(len(exact_line), 4096)
+        self.assertEqual(read(io.StringIO(exact_line)), exact)
+        with self.assertRaisesRegex(RuntimeError, "proof bound"):
+            encode({**exact, "rust_bootstraps": 10 * exact["rust_bootstraps"]})
+        with mock.patch.object(base64, "b85decode", side_effect=AssertionError("decoded a forbidden line")):
+            for broken in (exact_line + " ", exact_line[:-1], exact_line + line):
+                with self.assertRaisesRegex(RuntimeError, "at EOF"):
+                    read(io.StringIO(broken))
+            with self.assertRaisesRegex(RuntimeError, "Malformed supervisor frame sequence"):
+                SMOKE["supervisor_binding_codec"]({"read_frames": "v10:169:" + token[8:]}, decoding=True)
+        if pending:
+            extra = [2147481150, "tools/call", "01234567-89ab-4def-a123-abcdef000010", "relai_computer:displays"]
+            with self.assertRaisesRegex(RuntimeError, "receipt was ambiguous"):
+                encode({**proof, "read_frames": [*proof["read_frames"], extra]})
+            # Process Start's pending Result is an ordinary row, even though
+            # the coordinator has a separate prefix. It cannot drift blocks.
+            pending_pid = next(pid for number, _, pid in observations if number == 104)
+            moved = [[(126 << 24) | 104, *frame] if pid == pending_pid else [pid, *frame]
+                     for pid, *frame in proof["read_frames"]]
+            with self.assertRaisesRegex(RuntimeError, "proof bound"):
+                encode({**proof, "read_frames": moved})
+
+    def test_v10_requires_its_exact_pairs_and_a_proven_prefix_for_each_cohort(self):
+        encode, read = SMOKE["encode_supervisor_receipt"], SMOKE["read_supervisor_receipt"]
+        codec = SMOKE["supervisor_binding_codec"]
+
+        def row(pid, binding, marker):
+            return [pid, "tools/call", f"01234567-89ab-4def-8123-0000000000{marker:02x}", binding]
+
+        high = 1 << 24
+        for prefix in range(128):
+            with self.subTest(prefix=prefix):
+                push = row((prefix + 1) * high - 1, "relai_publish:push", 1)
+                compose_prefix = (prefix + 1) % 128
+                compose = row((compose_prefix + 1) * high - 1, "relai_compose:default", 2)
+                proof = self.envelope([compose, push])
+                line = encode(proof)
+                self.assertEqual(read(io.StringIO(line)), proof)
+                raw = base64.b85decode(json.loads(line)[4][8:])
+                self.assertEqual(int.from_bytes(raw[:2], "big") >> 2, (prefix << 7) | compose_prefix)
+                for prior in (push, compose):
+                    next_pid = (prior[0] + 1) if prior[0] < 2**31 - 1 else 1
+                    mismatch = row(next_pid, prior[3], 3)
+                    with self.assertRaisesRegex(RuntimeError, "proof bound"):
+                        encode(self.envelope([compose, push, mismatch]))
+        push = row(15, "relai_publish:push", 1)
+        displays = row(16, "relai_computer:displays", 2)
+        for bad in ([push[0], *displays[1:]], [*displays[:2], push[2], displays[3]],
+                    [displays[0], "resources/read", *displays[2:]], [2**31, *displays[1:]]):
+            with self.assertRaises(RuntimeError):
+                encode(self.envelope([push, bad]))
+        wire = json.loads(encode(self.envelope([push])))
+        token = wire[4]
+        raw = bytearray(base64.b85decode(token[8:]))
+
+        def replace_raw(value):
+            changed = [*wire]
+            changed[4] = token[:8] + base64.b85encode(value).decode("ascii")
+            return io.StringIO(json.dumps(changed, separators=(",", ":")) + "\n")
+
+        # Toggle an unused Compose prefix. Decoding recovered the same tuple,
+        # but the normal envelope check rejects this alternative spelling.
+        wrong_prefix = bytearray(raw)
+        wrong_prefix[0] ^= 1
+        with self.assertRaisesRegex(RuntimeError, "not a canonical envelope"):
+            read(replace_raw(wrong_prefix))
+        # Replace the independent route ordinal without altering any PID or
+        # UUID bits. Ordinal 64 is Tabs, and 67 is not a registered pair.
+        for route, diagnostic in ((64, "without a V10 method/binding pair"), (67, "Unknown installed dispatch route ordinal")):
+            wrong_route = bytearray(raw)
+            wrong_route[-1] = (raw[-1] & 1) | (route << 1)
+            with self.assertRaisesRegex(RuntimeError, diagnostic):
+                read(replace_raw(wrong_route))
+        wrong_padding = bytearray(raw)
+        wrong_padding[-1] |= 1
+        with self.assertRaisesRegex(RuntimeError, "Noncanonical supervisor frame padding"):
+            read(replace_raw(wrong_padding))
+        aliases = []
+        for code in range(33, 127):
+            alternate = token[8:-1] + chr(code)
+            try:
+                if alternate != token[8:] and base64.b85decode(alternate) == raw:
+                    aliases.append(alternate)
+            except ValueError:
+                pass
+        self.assertTrue(aliases)
+        with self.assertRaisesRegex(RuntimeError, "Noncanonical supervisor frame sequence"):
+            codec({"read_frames": token[:8] + aliases[0]}, decoding=True)
+        for header in ("v010:001:", "v10:0001:", "v10:00:", "V10:001:"):
+            with self.assertRaisesRegex(RuntimeError, "Malformed supervisor frame sequence"):
+                codec({"read_frames": header + token[8:]}, decoding=True)
 
     def test_tabs_codec_is_closed_and_preserves_full_31_bit_pid_identity(self):
         encode, read = SMOKE["encode_supervisor_receipt"], SMOKE["read_supervisor_receipt"]
@@ -4599,6 +4857,29 @@ class WithheldObserverTests(unittest.TestCase):
                 self.assertEqual(commands, ["bind", "restore"])
                 self.assertEqual(state["mask"], case == "restore-fails")
                 self.assertGreaterEqual(inert_pin.call_count, 1)
+
+    def test_withheld_computer_displays_and_unapproved_batch_admit_no_metadata(self):
+        check = SMOKE["require_withheld_reply"]
+        for kind, probe, code in (
+            ("computer-displays", 664, "NATIVE_ACTION_UNAVAILABLE"),
+            ("computer-displays-unapproved", 663, "COMPUTER_APP_APPROVAL_REQUIRED"),
+        ):
+            body = {"ok": False, "errorCode": code, "error": SMOKE["NATIVE_UNAVAILABLE"]}
+            check({"result": {"isError": True, "structuredContent": body}}, kind, probe_id=probe)
+            for bad in ({"ok": True}, {"errorCode": "NATIVE_COMPUTER_DISPLAYS_UNAVAILABLE"},
+                        *({key: None} for key in ("displays", "results", "image", "count", "engine"))):
+                with self.subTest(kind=kind, bad=bad), self.assertRaises(RuntimeError):
+                    check({"result": {"isError": True, "structuredContent": {**body, **bad}}}, kind, probe_id=probe)
+
+    def test_withheld_push_requires_the_exact_no_effect_error(self):
+        check = SMOKE["require_withheld_reply"]
+        body = {"ok": False, "errorCode": "NATIVE_ACTION_UNAVAILABLE", "error": SMOKE["NATIVE_UNAVAILABLE"]}
+        denied = {"result": {"isError": True, "structuredContent": body}}
+        check(denied, "push", probe_id=497)
+        for bad in ({"ok": True}, {"errorCode": "PUBLISH_PUSH_OUTCOME_UNKNOWN"}, {"push": {}},
+                    {"remote": "origin"}, {"branch": "main"}, {"setUpstream": False}, {"mutationEffect": "unknown"}):
+            with self.subTest(bad=bad), self.assertRaises(RuntimeError):
+                check({"result": {"isError": True, "structuredContent": {**body, **bad}}}, "push", probe_id=497)
 
     def test_withheld_envelope_diagnostics_do_not_expose_reply(self):
         check = SMOKE["require_withheld_reply"]

@@ -679,6 +679,17 @@ def verify_released_draft_pr_payload(resources):
                 "The installed local PR draft owner must be the canonical action.")
 
 
+def push_release_modules():
+    return {"src/repo/publicPush.js": b"export { pushBranch } from '../mcp/installedPush.js';\n"}
+
+
+def verify_released_push_payload(resources):
+    for relative, data in push_release_modules().items():
+        target = resources / relative
+        require(target.is_file() and not target.is_symlink() and target.read_bytes() == data,
+                "The installed Git Push owner must be the canonical action.")
+
+
 def commit_release_modules():
     return {"src/repo/publicCommit.js": b"export { commit } from '../mcp/installedCommit.js';\n"}
 
@@ -743,6 +754,17 @@ def verify_released_browser_status_payload(resources):
         target = resources / relative
         require(target.is_file() and not target.is_symlink() and target.read_bytes() == data,
                 "The installed Browser status owner must be the canonical action.")
+
+
+def computer_displays_release_modules():
+    return {"src/computer/displaysOwner.js": b"export { computerDisplays } from '../mcp/installedComputerDisplays.js';\n"}
+
+
+def verify_released_computer_displays_payload(resources):
+    for relative, data in computer_displays_release_modules().items():
+        target = resources / relative
+        require(target.is_file() and not target.is_symlink() and target.read_bytes() == data,
+                "The installed Computer Displays owner must be the canonical action.")
 
 
 def computer_status_release_modules():
@@ -983,7 +1005,9 @@ def stage_service_resources(directory, resource_root, *, package_role,
                                       **ui_stop_release_modules(),
                                       **browser_status_release_modules(),
                                       **browser_tabs_release_modules(),
-                                      **computer_status_release_modules(), **draft_pr_release_modules(), **commit_release_modules(),
+                                      **computer_status_release_modules(), **computer_displays_release_modules(),
+                                      **draft_pr_release_modules(), **commit_release_modules(),
+                                      **push_release_modules(),
                                       **restore_release_modules(), **edit_release_modules()})
         apply_release_action_modules(directory, resource_root, canonical_binary, canonical_receipt,
                                      result_release_modules())
@@ -1262,6 +1286,7 @@ def _build_package(args, version, sources, *, epoch, contract):
             verify_released_checks_payload(extracted / contract["resource_root"])
             verify_released_http_probe_payload(extracted / contract["resource_root"])
             verify_released_draft_pr_payload(extracted / contract["resource_root"])
+            verify_released_push_payload(extracted / contract["resource_root"])
             verify_released_commit_payload(extracted / contract["resource_root"])
             verify_released_restore_payload(extracted / contract["resource_root"])
             verify_released_edit_payload(extracted / contract["resource_root"])
@@ -1269,6 +1294,7 @@ def _build_package(args, version, sources, *, epoch, contract):
             verify_released_browser_status_payload(extracted / contract["resource_root"])
             verify_released_browser_tabs_payload(extracted / contract["resource_root"])
             verify_released_computer_status_payload(extracted / contract["resource_root"])
+            verify_released_computer_displays_payload(extracted / contract["resource_root"])
             verify_released_compose_payload(extracted / contract["resource_root"])
             verify_released_inspect_readiness_payload(extracted / contract["resource_root"])
             verify_released_diagnostics_payload(extracted / contract["resource_root"])

@@ -37,6 +37,15 @@ assert((extra.length === 0 || requireRustRead) && [tarball, npmCli, cache].every
 assert.equal(process.platform, 'linux'); assert.equal(process.arch, 'x64');
 assert.equal(path.basename(npmCli), 'npm-cli.js');
 const project = path.resolve(import.meta.dirname, '..');
+function verifyInstalledPushProof(proof, stdio, canonicalSha, archiveSha) {
+  assert.deepEqual([proof.dispatches.length,proof.composeDispatches.length,proof.composeCoordinatorDispatches.length],
+    [2,1,1],'Push must have two direct dispatches and the distinct nested owner and coordinator');
+  assert.equal(proof.foreignPrincipalDenied,stdio ? true : undefined);
+  for (const key of ['dryRunUnchanged','disposableBranchPublished','exactUpstream','refspecDenied','unknownRemoteDenied','ownerWithheld'])
+    assert.equal(proof[key],true,key);
+  Object.assign(proof,{serviceSha256:canonicalSha,releaseArtifactSha256:archiveSha});
+}
+
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'relai-linux-stdio-release-'));
 const json = f => JSON.parse(fs.readFileSync(f, 'utf8'));
 const env = { HOME:root, TMPDIR:root, PATH:path.dirname(process.execPath) + ':/usr/bin:/bin', LC_ALL:'C',
@@ -353,6 +362,7 @@ async function checkInstalledLiveProfile(packageRoot, stage2Artifact, snapshotAr
     assert.equal(reviewReplay.restore.canonicalWithheld,true);
     Object.assign(reviewReplay.draftPr,{serviceSha256:canonicalSha,releaseArtifactSha256:archiveSha});
     Object.assign(reviewReplay.commit,{serviceSha256:canonicalSha,releaseArtifactSha256:archiveSha});
+    verifyInstalledPushProof(reviewReplay.push,false,canonicalSha,archiveSha);
     Object.assign(reviewReplay.restore,{serviceSha256:canonicalSha,releaseArtifactSha256:archiveSha});
     assert.equal(reviewReplay.canonicalWithheld,true);
     assert.equal(reviewReplay.checkpointDispatches.length,2);
@@ -587,13 +597,15 @@ try {
     "export { draftPr } from '../mcp/installedDraftPr.js';\n");
   assert.equal(fs.readFileSync(path.join(packageRoot,'src/repo/publicCommit.js'),'utf8'),
     "export { commit } from '../mcp/installedCommit.js';\n");
+  assert.equal(fs.readFileSync(path.join(packageRoot,'src/repo/publicPush.js'),'utf8'),
+    "export { pushBranch } from '../mcp/installedPush.js';\n");
   assert.equal(fs.readFileSync(path.join(packageRoot,'src/bridge/restore.js'),'utf8'),
     "export { relaiRestorePaths } from '../mcp/installedRestore.js';\n");
   assert.equal(fs.readFileSync(path.join(packageRoot,'src/bridge/editOwner.js'),'utf8'),
     "export { executeEdit } from '../mcp/installedEdit.js';\n");
   for (const file of ['gitOps.ts','gitOps.runtime.js']) {
     const target = path.join(packageRoot,'src/repo',file);
-    if (fs.existsSync(target)) assert.doesNotMatch(fs.readFileSync(target,'utf8'),/buildPrBodyFromFiles|detectDefaultBaseBranch|beginGitIndexTransaction|runIndexMutation/);
+    if (fs.existsSync(target)) assert.doesNotMatch(fs.readFileSync(target,'utf8'),/buildPrBodyFromFiles|detectDefaultBaseBranch|beginGitIndexTransaction|runIndexMutation|resolveGitPushTarget|assertPlainBranchName/);
   }
   assert.equal(receipt.stdioReviewReplay.draftPr.dispatches.length,2);
   assert.equal(receipt.stdioReviewReplay.commit.dispatches.length,2);
@@ -606,6 +618,7 @@ try {
   assert.equal(receipt.stdioReviewReplay.restore.canonicalWithheld,true);
   Object.assign(receipt.stdioReviewReplay.draftPr,{serviceSha256:canonicalSha,releaseArtifactSha256:archiveSha});
   Object.assign(receipt.stdioReviewReplay.commit,{serviceSha256:canonicalSha,releaseArtifactSha256:archiveSha});
+  verifyInstalledPushProof(receipt.stdioReviewReplay.push,true,canonicalSha,archiveSha);
   Object.assign(receipt.stdioReviewReplay.restore,{serviceSha256:canonicalSha,releaseArtifactSha256:archiveSha});
   assert.equal(receipt.stdioReviewReplay.checkpointDispatches.length,2);
   assert.equal(receipt.stdioReviewReplay.checkpointWithheld,true);
@@ -763,6 +776,17 @@ try {
     assert.equal(fs.readFileSync(path.join(packageRoot,'src/browser/tabsOwner.js'),'utf8'),
       "export { browserTabs } from '../mcp/installedBrowserTabs.js';\n");
     receipt.browserTabs = await checkInstalledBrowserTabs({install,root,helperSha,stage2Artifact,archiveSha});
+    assert.equal(fs.readFileSync(path.join(packageRoot,'src/computer/displaysOwner.js'),'utf8'),
+      "export { computerDisplays } from '../mcp/installedComputerDisplays.js';\n");
+    for (const role of ['stdio','authenticatedHttp']) {
+      const owner = receipt.browserTabs[role], proof = owner.computerDisplays;
+      assert.equal(proof.dispatches.length,2);
+      for (const key of ['direct','batch','unapprovedAppDenied','wrongWorkScopeDenied','canonicalWithheld','localDisplayOnly'])
+        assert.equal(proof[key],true,key);
+      assert.equal(owner.serviceSha256,canonicalSha);
+      assert.equal(owner.releaseArtifactSha256,archiveSha);
+      Object.assign(proof,{serviceSha256:canonicalSha,releaseArtifactSha256:archiveSha});
+    }
     for (const proof of [receipt.browserStatus,receipt.canonicalProfilePrerequisite.browserStatus]) {
       assert.equal(proof.dispatches.length,1);
       assert.equal(proof.workAfterRestart,proof !== receipt.browserStatus);

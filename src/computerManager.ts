@@ -37,6 +37,7 @@ import {
 import { appCaptureUnavailable, appInputTargetUnverified, validateAppImage, validateAppPixelProvenance } from './computer/appCapture.ts';
 import { isResolvedAppApproved, type ResolvedAppTarget } from './computer/appTarget.ts';
 import { computerApp, computerStatus, computerStop, renderComputerStatus } from './computer/statusOwner.js';
+import { computerDisplays } from './computer/displaysOwner.js';
 import { principalFingerprint } from './mcp/principal.ts';
 
 const COMPUTER_ACTIONS = new Set([
@@ -149,6 +150,7 @@ type ComputerContext = Readonly<{
 // requests already sent keep their own caller signal: interrupting the shared
 // Windows helper here could also terminate another conversation's read.
 type ComputerRunControl = { signal: AbortSignal; nativeSignal: AbortSignal | undefined };
+type OwnedDisplays = (displayArgs: ComputerArgs, signal: AbortSignal, recheckBatch: () => void) => Promise<ComputerControlResultDto>;
 const activeComputerSessions = new Map<string, { stop: AbortController; calls: number }>();
 const appTargetBindings = new Map<string, ResolvedAppTarget>();
 
@@ -328,15 +330,16 @@ async function runComputerAction(
   const adapter = resolveAdapter(context);
   const semanticAdapter = resolveSemanticAdapter(context);
   if (action === 'displays') {
-    const displays = await adapter.listDisplays();
-    return baseResult(workspace, action, { displays, count: displays.length, engine: adapter.engine || '@midscene/computer' });
+    return computerDisplays(workspace,config,{...args,action},context,adapter);
   }
   const active = activeComputerSessions.get(sessionId) || { stop: new AbortController(), calls: 0 };
   activeComputerSessions.set(sessionId, active);
   active.calls++;
   const control = { signal: context.signal ? AbortSignal.any([context.signal, active.stop.signal]) : active.stop.signal, nativeSignal: context.signal };
   try {
-    return await dispatchComputerOperation(adapter, semanticAdapter, workspace, config, action, args, sessionId, control);
+    return await dispatchComputerOperation(adapter, semanticAdapter, workspace, config, action, args, sessionId, control,
+      (displayArgs, signal, recheckBatch) => computerDisplays(workspace,config,{...displayArgs,action:'displays'},
+        {...context,signal},adapter,recheckBatch));
   } finally {
     if (--active.calls === 0 && activeComputerSessions.get(sessionId) === active) activeComputerSessions.delete(sessionId);
   }
@@ -345,7 +348,7 @@ async function runComputerAction(
 async function dispatchComputerOperation(
   adapter: ComputerAdapter, semanticAdapter: ComputerSemanticAdapter, workspace: ComputerWorkspace,
   config: ComputerControlConfig | null | undefined, action: ComputerAction, args: ComputerArgs,
-  sessionId: string, control: ComputerRunControl
+  sessionId: string, control: ComputerRunControl, displays: OwnedDisplays
 ): Promise<ComputerControlResultDto> {
   if (action === 'observe') {
     return executeObserve(adapter, semanticAdapter, workspace, config, args, sessionId, control);
@@ -378,7 +381,7 @@ async function dispatchComputerOperation(
   if (action === 'batch') {
     const steps = normalizeBatchSteps(args.actions);
     return queueInput(
-      () => executeBatchAction(adapter, semanticAdapter, workspace, config, steps, args, sessionId, control),
+      () => executeBatchAction(adapter, semanticAdapter, workspace, config, steps, args, sessionId, control, displays),
       control.signal, sessionId
     );
   }
@@ -613,7 +616,8 @@ async function executeBatchAction(
   steps: ComputerArgs[],
   parentArgs: ComputerArgs,
   sessionId: string,
-  control: ComputerRunControl
+  control: ComputerRunControl,
+  displays: OwnedDisplays
 ): Promise<ComputerControlResultDto> {
   const { signal } = control;
   const parentApp = requiredComputerApp((parentArgs as Record<string, unknown>).app);
@@ -652,8 +656,13 @@ async function executeBatchAction(
       if (stepAction === 'screenshot' || stepAction === 'displays' || stepAction === 'wait_for_change' || stepAction === 'wait_for_stable') {
         const displayId = optionalDisplayId(stepArgs.displayId);
         if (stepAction === 'displays') {
-          const displays = await adapter.listDisplays();
-          results.push(baseResult(workspace, stepAction, { displays, count: displays.length, engine: adapter.engine || '@midscene/computer' }));
+          results.push(await displays(stepArgs,signal,() => {
+            signal.throwIfAborted();
+            assertComputerControlEnabled(config);
+            assertComputerAppApproved(parentApp,config,sessionId);
+            assertComputerTierAllowed(parentApp,'batch');
+            if (currentComputerLock()?.holder !== sessionId) throw new Error('Computer batch no longer owns its session lock.');
+          }));
         } else if (stepAction === 'wait_for_change') {
           results.push(await executeWaitForChange(adapter, semanticAdapter, workspace, config, stepArgs, sessionId, control));
         } else if (stepAction === 'wait_for_stable') {

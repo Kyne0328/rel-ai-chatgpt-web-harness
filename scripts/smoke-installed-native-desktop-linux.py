@@ -269,7 +269,7 @@ def withheld_deb_owner(node_pid, owner):
 
 
 def require_withheld_reply(reply, kind, *, probe_id=None):
-    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "restore", "commit", "edit", "tidy-plan", "tidy-run", "process-list", "process-read", "process-write", "process-start", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "computer-stop", "computer-approve-app", "computer-revoke-app", "browser-status", "browser-tabs", "browser-tabs-task", "ui-start", "ui-stop", "ui-viewport", "ui-snapshot", "ui-reload", "ui-screenshot", "ui-navigate", "ui-interact", "ui-console", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "inspect-architecture", "inspect-audit", "search-semantic", "work-stop", "work-finish", "work-complete", "work-cancel", "work-begin"), "Unknown withheld proof shape.")
+    require(kind in ("read", "compose", "resource", "snapshot", "search", "exec", "replay", "checkpoint", "diff", "draft-pr", "restore", "commit", "push", "edit", "tidy-plan", "tidy-run", "process-list", "process-read", "process-write", "process-start", "process-stop", "history", "diagnostics", "goal-status", "goal-pause", "goal-stop", "goal-resume", "goal-update", "result", "checks", "status", "http", "plan", "inspect", "computer-status", "computer-displays", "computer-displays-unapproved", "computer-stop", "computer-approve-app", "computer-revoke-app", "browser-status", "browser-tabs", "browser-tabs-task", "ui-start", "ui-stop", "ui-viewport", "ui-snapshot", "ui-reload", "ui-screenshot", "ui-navigate", "ui-interact", "ui-console", "context", "inspect-symbol", "inspect-trace", "inspect-hover", "inspect-references", "inspect-definition", "inspect-implementation", "inspect-impact", "inspect-related", "inspect-architecture", "inspect-audit", "search-semantic", "work-stop", "work-finish", "work-complete", "work-cancel", "work-begin"), "Unknown withheld proof shape.")
     # Only the hard-coded harness probe ID, allowlisted refusal kind, and
     # fixed shape label reach CI. Do not include values or keys from the reply.
     probe = probe_id if type(probe_id) is int and 1 <= probe_id <= 9999 else "unknown"
@@ -382,6 +382,12 @@ def require_withheld_reply(reply, kind, *, probe_id=None):
                                                "retryable": False, "requiresUserConfirmation": False,
                                                "allowedAlternatives": [], **facts}},
                 "Withheld Computer action returned a session effect or private metadata.")
+    if kind in ("computer-displays", "computer-displays-unapproved"):
+        require(not any(key in value for key in ("displays", "results", "image", "count", "engine")),
+                "A refused display disclosure returned metadata.")
+        expected = "COMPUTER_APP_APPROVAL_REQUIRED" if kind == "computer-displays-unapproved" else "NATIVE_ACTION_UNAVAILABLE"
+        require(value.get("errorCode") == expected, "Computer Displays did not refuse at its expected authority boundary.")
+        return
     if kind == "computer-status":
         require(not any(key in value for key in ("enabled", "available", "platform", "engine", "displays",
                                                   "approvedApps", "controlling", "lockedBy", "lockSince", "banner"))
@@ -480,6 +486,9 @@ def require_withheld_reply(reply, kind, *, probe_id=None):
     if kind == "commit":
         require(not any(key in value for key in ("commit", "committed", "head", "indexReconciled", "statusAfter"))
                 and value.get("errorCode") == "NATIVE_ACTION_UNAVAILABLE", "Withheld Commit reported a mutation.")
+    if kind == "push":
+        require(not any(key in value for key in ("push", "remote", "branch", "setUpstream", "mutationEffect"))
+                and value.get("errorCode") == "NATIVE_ACTION_UNAVAILABLE", "Withheld Push reported a remote effect.")
     if kind == "draft-pr":
         require(not any(key in value for key in ("body", "title", "changedFiles", "changedFileCount", "draftOnly",
                                                   "diff", "revisions", "fileList", "remoteChanged"))
@@ -671,6 +680,7 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_BROWSER_STATUS_DISPATCH=": ("relai_browser:status", 2),
     b"RELAI_DEB_BROWSER_TABS_DISPATCH=": ("relai_browser:tabs", 1),
     b"RELAI_DEB_COMPUTER_STATUS_DISPATCH=": ("relai_computer:status", 2),
+    b"RELAI_DEB_COMPUTER_DISPLAYS_DISPATCH=": ("relai_computer:displays", 2),
     b"RELAI_DEB_COMPUTER_STOP_DISPATCH=": ("relai_computer:stop", 1),
     b"RELAI_DEB_COMPUTER_APPROVE_APP_DISPATCH=": ("relai_computer:approve_app", 1),
     b"RELAI_DEB_COMPUTER_REVOKE_APP_DISPATCH=": ("relai_computer:revoke_app", 1),
@@ -691,6 +701,7 @@ TRACE_BINDINGS = {
     b"RELAI_DEB_WORK_COMPLETE_DISPATCH=": ("relai_work:complete", 2),
     b"RELAI_DEB_INSPECT_REFERENCES_DISPATCH=": ("relai_inspect:references", 2),
     b"RELAI_DEB_COMMIT_DISPATCH=": ("relai_publish:commit", 2),
+    b"RELAI_DEB_PUSH_DISPATCH=": ("relai_publish:push", 1),
     b"RELAI_DEB_EDIT_DISPATCH=": ("relai_edit:default", 2),
     b"RELAI_DEB_RESTORE_DISPATCH=": ("relai_changes:restore", 2),
     b"RELAI_DEB_DRAFT_PR_DISPATCH=": ("relai_publish:draft_pr", 2),
@@ -746,6 +757,7 @@ ADDITIONAL_ACTION_PROBES = {
     461: "relai_changes:restore",
     480: "relai_publish:commit",
     481: "relai_publish:commit",
+    490: "relai_publish:push",
     162: "relai_edit:default",
     485: "relai_edit:default",
     160: "relai_changes:tidy_plan",
@@ -838,6 +850,8 @@ ADDITIONAL_ACTION_PROBES = {
     633: "relai_ui:console",
     640: "relai_browser:tabs",
     530: "relai_computer:approve_app",
+    660: "relai_computer:displays",
+    661: "relai_computer:displays",
     536: "relai_computer:revoke_app",
     570: "relai_ui:snapshot",
     580: "relai_ui:reload",
@@ -900,6 +914,7 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
                 or (number in (64, 66) and binding == "relai_changes:checkpoint")
                 or (number in (130, 131, 132, 133) and binding == "relai_changes:diff")
                 or (number in (480, 481) and binding == "relai_publish:commit")
+                or (number == 490 and binding == "relai_publish:push")
                 or (number in (460, 461) and binding == "relai_changes:restore")
                 or (number in (330, 331) and binding == "relai_publish:draft_pr")
                 or (number in (162, 485) and binding == "relai_edit:default")
@@ -931,6 +946,7 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
                 or (number in (200, 201) and binding == "relai_computer:status")
                 or (number == 510 and binding == "relai_computer:stop")
                 or (number == 530 and binding == "relai_computer:approve_app")
+                or (number in (660, 661) and binding == "relai_computer:displays")
                 or (number == 536 and binding == "relai_computer:revoke_app")
                 or (number == 180 and binding == "relai_inspect:diagnostics")
                 or (number in (190, 191) and binding == "relai_work:goal_pause")
@@ -957,7 +973,7 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
     # The two real issuances precede rollback/owner-loss and immutable Replay.
     # Public Status supplies #100's producer, checks owner loss and its
     # restoration (#17/#140), then precedes the projectless first Read.
-    first = [12, 13, 26, 27, 100, 14, 15, 16, 64, 66, 130, 131, 132, 133, 160, 162, 161, 470, 471, 330, 331, 460, 461, 485, 480, 481, 112, 240, 170, 171, 17, 140, 23, 30, 31, 32]
+    first = [12, 13, 26, 27, 100, 14, 15, 16, 64, 66, 130, 131, 132, 133, 160, 162, 161, 470, 471, 330, 331, 460, 461, 485, 480, 481, 490, 112, 240, 170, 171, 17, 140, 23, 30, 31, 32]
     # Only the actual #26 running response may move the existing scoped
     # Result ahead of the cursor. Never infer the schedule from the frames.
     if pending_exec:
@@ -970,7 +986,7 @@ def verify_read_dispatches(observations, frames, *, withheld, pending_start=Fals
     # Each prior issuer is also an independently selected and observed Begin.
     probe_order = {104: (74, -1), 114: (110, -2), 192: (190, -1), 194: (191, -1), 322: (320, -1),
                   241: (110, -1), 242: (190, 1), 243: (191, 1), 280: (110, 1), 281: (111, 1),
-                  300: (110, 2), 301: (111, 2), 302: (111, 3), 303: (111, 4), 521: (520, -9), 550: (520, -8), 620: (520, -7), 570: (520, -6), 580: (520, -5), 590: (520, -4), 600: (520, -3), 632: (520, -2), 633: (520, -1), 640: (520, 1)}
+                  300: (110, 2), 301: (111, 2), 302: (111, 3), 303: (111, 4), 521: (520, -9), 550: (520, -8), 620: (520, -7), 570: (520, -6), 580: (520, -5), 590: (520, -4), 600: (520, -3), 632: (520, -2), 633: (520, -1), 640: (520, 1), 660: (530, 1), 661: (530, 2)}
     # The two live writes and their readback must precede the stopped tail.
     remaining = sorted(set(actions) - set(first), key=lambda n: (74, n) if n in (230, 231, 232, 360, 361) else probe_order.get(n, (n, 0)))
     scheduled = [n for n in first if n in probes or n in actions] + remaining
@@ -1069,16 +1085,23 @@ SUPERVISOR_COMPACT_MAX_ROWS = SUPERVISOR_MAX_ROWS + 1
 SUPERVISOR_TABS = ("tools/call", "relai_browser:tabs")
 SUPERVISOR_TABS_PID_PREFIX_BITS = 4
 SUPERVISOR_TABS_MAX_ROWS = SUPERVISOR_COMPACT_MAX_ROWS + 1
+# V10 adds one Push and two Displays rows within the same 4096-byte line.
+# Keep the two PID cohorts, sharing seven rather than four high bits. Both
+# cohorts still reconstruct full 31-bit PIDs; the encoder proves each prefix
+# is shared or fails closed. New rows still carry seven independent route bits.
+SUPERVISOR_V10_ROUTES = (("tools/call", "relai_publish:push"), ("tools/call", "relai_computer:displays"))
+SUPERVISOR_V10_PID_PREFIX_BITS = 7
+SUPERVISOR_V10_MAX_ROWS = SUPERVISOR_TABS_MAX_ROWS + 3
 # The Read marker alone allows resources/read. Each ordinal carries both
 # fields; the consumer never reconstructs either from a probe or position.
 SUPERVISOR_ROUTES = tuple(("tools/call", binding) for binding, _ in TRACE_BINDINGS.values()
-                          if binding != SUPERVISOR_TABS[1]) + (
+                          if ("tools/call", binding) not in (SUPERVISOR_TABS, *SUPERVISOR_V10_ROUTES)) + (
     ("resources/read", "relai_read:default"),
 )
 SUPERVISOR_UUID = re.compile(r"([0-9a-f]{8})([0-9a-f]{4})(4[0-9a-f]{3})([89ab][0-9a-f]{3})([0-9a-f]{12})")
 
 
-def supervisor_binding_codec(receipt, *, decoding, compact_pids=False, tabs_wire=False):
+def supervisor_binding_codec(receipt, *, decoding, compact_pids=False, tabs_wire=False, v10_wire=False):
     require(isinstance(receipt, dict), "The final supervisor receipt was not an object.")
     require(len(set(SUPERVISOR_ROUTES)) == len(SUPERVISOR_ROUTES) <= 64,
             "The installed action receipt was ambiguous.")
@@ -1091,18 +1114,24 @@ def supervisor_binding_codec(receipt, *, decoding, compact_pids=False, tabs_wire
     tail_mask = (1 << tail) - 1
     # One base85 block of ordered fixed-width rows.
     if decoding:
-        require(isinstance(frames, str) and len(frames) <= SUPERVISOR_RECEIPT_LIMIT
-                and frames.isascii() and re.fullmatch(r"v[789]:[0-9]{3}:", frames[:7]) is not None,
+        require(isinstance(frames, str) and len(frames) <= SUPERVISOR_RECEIPT_LIMIT and frames.isascii(),
                 "Malformed supervisor frame sequence.")
-        compact_pids = frames.startswith("v8:")
-        tabs_wire = frames.startswith("v9:")
-    if tabs_wire:
+        header = re.match(r"v(7|8|9|10):([0-9]{3}):", frames)
+        require(header is not None, "Malformed supervisor frame sequence.")
+        compact_pids = header[1] == "8"
+        tabs_wire = header[1] == "9"
+        v10_wire = header[1] == "10"
+    if tabs_wire or v10_wire:
         require(len(SUPERVISOR_ROUTES) == 64 and SUPERVISOR_TABS not in SUPERVISOR_ROUTES,
                 "The installed action receipt was ambiguous.")
         route_table = SUPERVISOR_ROUTES + (SUPERVISOR_TABS,)
-        route_bits, group_bits = 7, SUPERVISOR_TABS_PID_PREFIX_BITS
+        group_bits, max_rows = SUPERVISOR_TABS_PID_PREFIX_BITS, SUPERVISOR_TABS_MAX_ROWS
+        if v10_wire:
+            route_table += SUPERVISOR_V10_ROUTES
+            require(len(set(route_table)) == len(route_table) == 67, "The installed action receipt was ambiguous.")
+            group_bits, max_rows = SUPERVISOR_V10_PID_PREFIX_BITS, SUPERVISOR_V10_MAX_ROWS
+        route_bits, min_rows = 7, 1
         row_bits = SUPERVISOR_ROW_BITS + 1 - group_bits
-        min_rows, max_rows = 1, SUPERVISOR_TABS_MAX_ROWS
     else:
         route_table = SUPERVISOR_ROUTES
         route_bits, group_bits = 6, SUPERVISOR_PID_PREFIX_BITS if compact_pids else 0
@@ -1116,12 +1145,12 @@ def supervisor_binding_codec(receipt, *, decoding, compact_pids=False, tabs_wire
     coordinator = ("tools/call", "relai_compose:default")
     compose_route = route_table.index(coordinator) if group_bits and coordinator in route_table else -1
     if decoding:
-        count = int(frames[3:6])
+        count = int(header[2])
         bits = prefix_bits + count * row_bits
         size = (bits + 7) // 8
-        require(min_rows <= count <= max_rows and len(frames) == 7 + (size * 5 + 3) // 4,
+        require(min_rows <= count <= max_rows and len(frames) == header.end() + (size * 5 + 3) // 4,
                 "Malformed supervisor frame sequence.")
-        payload = frames[7:].encode("ascii")
+        payload = frames[header.end():].encode("ascii")
         try:
             raw = base64.b85decode(payload)
         except ValueError as error:
@@ -1147,7 +1176,7 @@ def supervisor_binding_codec(receipt, *, decoding, compact_pids=False, tabs_wire
     require(isinstance(frames, list) and min_rows <= len(frames) <= max_rows,
             "The installed action receipt was ambiguous.")
     mapped, pids, ids = [], set(), set()
-    saw_tabs = False
+    saw_tabs = saw_v10 = False
     for row in frames:
         if decoding:
             pid = int(row[:8], 16)
@@ -1176,7 +1205,9 @@ def supervisor_binding_codec(receipt, *, decoding, compact_pids=False, tabs_wire
             route = route_table.index((method, key))
             mapped.append(f"{pid:08x}{compact[:12]}{compact[13:]}{route:02x}")
         saw_tabs |= (method, key) == SUPERVISOR_TABS
+        saw_v10 |= (method, key) in SUPERVISOR_V10_ROUTES
     require(not tabs_wire or saw_tabs, "Noncanonical supervisor frame sequence without Browser Tabs.")
+    require(not v10_wire or saw_v10, "Noncanonical supervisor frame sequence without a V10 method/binding pair.")
     if decoding:
         return {**receipt, "read_frames": mapped}
     prefixes = [None, None]
@@ -1198,7 +1229,7 @@ def supervisor_binding_codec(receipt, *, decoding, compact_pids=False, tabs_wire
     size = (bits + 7) // 8
     raw = (packed << (size * 8 - bits)).to_bytes(size, "big")
     encoded = base64.b85encode(raw).decode("ascii")
-    version = 9 if tabs_wire else 8 if compact_pids else 7
+    version = 10 if v10_wire else 9 if tabs_wire else 8 if compact_pids else 7
     return {**receipt, "read_frames": f"v{version}:{len(mapped):03d}:" + encoded}
 
 
@@ -1226,10 +1257,12 @@ def encode_supervisor_receipt(receipt):
         encoded.pop()
     frames = receipt["read_frames"]
     count = len(frames) if isinstance(frames, list) else 0
-    tabs_wire = isinstance(frames, list) and any(isinstance(row, list) and len(row) == 4
+    v10_wire = isinstance(frames, list) and any(isinstance(row, list) and len(row) == 4
+        and (row[1], row[3]) in SUPERVISOR_V10_ROUTES for row in frames)
+    tabs_wire = not v10_wire and isinstance(frames, list) and any(isinstance(row, list) and len(row) == 4
         and (row[1], row[3]) == SUPERVISOR_TABS for row in frames)
-    if tabs_wire:
-        encoded[4] = supervisor_binding_codec(receipt, decoding=False, tabs_wire=True)["read_frames"]
+    if tabs_wire or v10_wire:
+        encoded[4] = supervisor_binding_codec(receipt, decoding=False, tabs_wire=tabs_wire, v10_wire=v10_wire)["read_frames"]
         line = json.dumps(encoded, sort_keys=True, ensure_ascii=True, allow_nan=False, separators=(",", ":")) + "\n"
         require(len(line) <= SUPERVISOR_RECEIPT_LIMIT, "The final supervisor receipt exceeded its proof bound.")
         return line
@@ -2211,6 +2244,60 @@ def prove_deb_commit(call, tool, project, work, file, current, staged, git, node
         print("RELAI_INSTALLED_DEB_COMMIT_OWNER_LOSS=same-app authenticated denied restored scoped-index", flush=True)
 
 
+def prove_deb_push(call, project, work, git, node_pid, owner):
+    # One real publication to a fresh bare local fixture, no network or credentials.
+    positive, unauthenticated, withheld = 490, 496, 497
+    git("remote", expected=b"")
+    config = project / ".git/config"
+    require(config.is_file() and not config.is_symlink(), "Expected a private seeded repository.")
+    original = config.read_bytes()
+    index = (project / ".git/index").read_bytes()
+    branch, remote = "installed-publish-fixture", "origin"
+    with tempfile.TemporaryDirectory(prefix="relai-push-local-", dir=project.parent) as temporary:
+        bare = Path(temporary) / "disposable.git"
+        git("init", "--bare", "--template=", str(bare))
+        git("config", "--local", "protocol.allow", "never")
+        git("config", "--local", "protocol.file.allow", "always")
+        git("branch", branch)
+        try:
+            git("remote", "add", remote, str(bare))
+            git("remote", expected=b"origin\\n")
+            git("remote", "get-url", "--push", "--all", remote, expected=os.fsencode(bare) + b"\\n")
+            head = git("rev-parse", "--verify", "refs/heads/" + branch).strip()
+            def remote_refs():
+                return git("--git-dir=" + str(bare), "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads")
+            params = {"name": "relai_publish", "arguments": {
+                "action": "push", "work_id": work, "remote": remote, "branch": branch, "setUpstream": True,
+            }}
+            require(not remote_refs(), "The installed Git Push target must be an empty fixture remote.")
+            allowed_config = config.read_bytes()
+            call(unauthenticated, "tools/call", params, admitted=False)
+            if WITHHELD_OBSERVER_ORIGIN is not None:
+                with withheld_deb_owner(node_pid, owner):
+                    call(withheld, "tools/call", params, refusal="push")
+            require(not remote_refs() and config.read_bytes() == allowed_config
+                    and (project / ".git/index").read_bytes() == index,
+                    "An unauthenticated or withheld Push changed the remote refs, config or index.")
+            value = call(positive, "tools/call", params, canonical=True)["structuredContent"]
+            require(value.get("ok") is True and value.get("workspace") == PROJECT_ALIAS
+                    and value.get("push", {}).get("exitCode") == 0
+                    and not {"remote", "branch", "setUpstream", "work_id"}.intersection(value)
+                    and remote_refs() == head + b" refs/heads/" + branch.encode() + b"\\n"
+                    and (project / ".git/index").read_bytes() == index,
+                    "Installed Git Push did not publish exactly the disposable branch.")
+            git("config", "--local", "--get", "branch." + branch + ".remote", expected=b"origin\\n")
+            git("config", "--local", "--get", "branch." + branch + ".merge",
+                expected=b"refs/heads/" + branch.encode() + b"\\n")
+        finally:
+            git("remote", "remove", remote)
+            git("branch", "-D", branch)
+            config.write_bytes(original)
+        require(config.read_bytes() == original and (project / ".git/index").read_bytes() == index,
+                "The Push fixture did not restore Git configuration and index.")
+    if WITHHELD_OBSERVER_ORIGIN is not None:
+        print("RELAI_INSTALLED_DEB_PUSH_OWNER_LOSS=same-app authenticated denied restored bare-local-only", flush=True)
+
+
 def issue_deb_review(call, tool, project, work, bucket, node_pid, owner):
     # A genuine public checkpoint of one disposable tracked file. The working
     # tree is then changed and our temporary Git metadata parked outside the
@@ -2330,6 +2417,8 @@ def issue_deb_review(call, tool, project, work, bucket, node_pid, owner):
         require(review_inventory(bucket) == now, "Restore changed the saved review shelf.")
         prove_deb_commit(call, tool, project, work, file, current, (saved + "\n").encode(), git, node_pid, owner)
         require(review_inventory(bucket) == now, "Commit changed the saved review shelf.")
+        prove_deb_push(call, project, work, git, node_pid, owner)
+        require(review_inventory(bucket) == now, "Push changed the saved review shelf.")
         repository.rename(Path(temporary) / "metadata")
     return issued, file, current
 
@@ -2940,13 +3029,78 @@ def prove_selected_deb_computer_stop(call, tool, project, state, node_pid, owner
         print("RELAI_INSTALLED_DEB_COMPUTER_STOP_OWNER_LOSS=same-app authenticated denied restored", flush=True)
 
 
-def prove_selected_deb_computer_approve(call, tool, project, state, node_pid, owner):
+def prove_selected_deb_computer_displays(call, tool, state, node_pid, owner, work, app, *, request_ids):
+    """Called after the shipped DEB's existing private Xvfb/cookie setup.
+
+    Register only the two positives in the strict shared V10 schedule and
+    invoke between the existing same-Work approval and revocation (no
+    additional Computer approval row and no authority from config data).
+    """
+    positive_direct, positive_batch, bad_bearer, no_app, withheld_direct, withheld_batch = request_ids
+    require_disposable_ci()
+    # The Tabs fixture stages this single Xvfb cookie at the disposable HOME
+    # because the installed app supervisor inherits DISPLAY, not XAUTHORITY.
+    home = state.parent
+    cookie = home / ".Xauthority"
+    display = os.environ.get("DISPLAY", "")
+    info = cookie.lstat()
+    require(home != Path.home() and re.fullmatch(r":[0-9]{1,5}(?:\.0)?", display) is not None
+            and cookie.resolve(strict=True) == cookie and stat.S_ISREG(info.st_mode)
+            and info.st_nlink == 1 and info.st_uid == os.geteuid()
+            and stat.S_IMODE(info.st_mode) == 0o600 and 0 < info.st_size <= 4096,
+            "Computer Displays requires the existing disposable Xvfb authority.")
+    try:
+        observed = subprocess.run(["/usr/bin/xrandr", "--current"],
+            cwd=home, env={"HOME": str(home), "DISPLAY": display, "PATH": "/usr/bin:/bin", "LC_ALL": "C"},
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=3, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        raise RuntimeError("The isolated Computer Displays proof requires /usr/bin/xrandr.") from None
+    require(observed.returncode == 0 and 0 < len(observed.stdout) <= 1024 * 1024,
+            "The fixture display returned no bounded Xrandr output.")
+    expected = [{"id": name, "name": name, "primary": bool(primary), "coordinateSpace": "display-local-pixels"}
+                for name, primary in re.findall(r"^(\S+) connected (primary )?[0-9]+x[0-9]+[+-][0-9]+[+-][0-9]+(?: |$)",
+                                                observed.stdout.decode("utf-8"), re.M)]
+    require(expected, "The isolated Computer Displays proof has no active output.")
+    direct = tool("relai_computer", {"action": "displays", "work_id": work})
+    batch = tool("relai_computer", {"action": "batch", "work_id": work, "app": app, "actions": [{"action": "displays"}]})
+    unapproved = tool("relai_computer", {**batch["arguments"], "app": "fixture unrelated catalogue"})
+
+    def validate(value):
+        require(value.get("ok") is True and value.get("workspace") == PROJECT_ALIAS and value.get("action") == "displays"
+                and value.get("platform") == "linux" and value.get("engine") == "@midscene/computer"
+                and value.get("count") == len(expected) and value.get("displays") == expected
+                and not {"executed", "image", "pixels", "xauthority", "display"}.intersection(value),
+                "The installed Computer display projection did not match the admitted private framebuffer.")
+
+    call(bad_bearer, "tools/call", direct, admitted=False)
+    call(no_app, "tools/call", unapproved, refusal="computer-displays-unapproved")
+    validate(call(positive_direct, "tools/call", direct, canonical=True)["structuredContent"])
+    body = call(positive_batch, "tools/call", batch, canonical=True)["structuredContent"]
+    require(body.get("action") == "batch" and body.get("executed") is True and body.get("failed") is False
+            and body.get("count") == 1 and isinstance(body.get("results"), list) and len(body["results"]) == 1,
+            "Computer Batch did not retain its single approved Displays step.")
+    validate(body["results"][0])
+    if WITHHELD_OBSERVER_ORIGIN is not None:
+        with withheld_deb_owner(node_pid, owner):
+            call(withheld_direct, "tools/call", direct, refusal="computer-displays")
+            denied = call(withheld_batch, "tools/call", batch)["structuredContent"]
+        require(denied.get("action") == "batch" and denied.get("executed") is False and denied.get("failed") is True
+                and denied.get("count") == 1 and isinstance(denied.get("results"), list) and len(denied["results"]) == 1
+                and denied["results"][0].get("ok") is False and denied["results"][0].get("executed") is False
+                and denied["results"][0].get("action") == "displays" and "displays" not in denied["results"][0],
+                "Withheld Computer Displays fell back within Batch.")
+    if WITHHELD_OBSERVER_ORIGIN is not None:
+        print("RELAI_INSTALLED_DEB_DISPLAYS_OWNER_LOSS=same-app direct-and-batch denied no-metadata", flush=True)
+
+
+def prove_selected_deb_computer_approve(call, tool, project, state, node_pid, owner, *, displays_work=None):
     # No native input or app target. This generated name is never persisted
     # as an approval or included in the evidence.
     suffix = secrets.token_hex(16)
     label = "RelAI   Inert " + suffix
     normalized = "relai inert " + suffix
-    params = tool("relai_computer", {"action": "approve_app", "app": label})
+    work_scope = {"work_id": displays_work} if displays_work else {}
+    params = tool("relai_computer", {"action": "approve_app", "app": label, **work_scope})
     with disposable_computer_stop_policy(state, project):
         call(532, "tools/call", params, admitted=False)
         if WITHHELD_OBSERVER_ORIGIN is not None:
@@ -2957,9 +3111,12 @@ def prove_selected_deb_computer_approve(call, tool, project, state, node_pid, ow
                          "platform": "linux", "app": normalized, "approved": True,
                          "tier": "full", "approvedApps": [normalized]},
                 "Installed approval did not return the one inert session member.")
+        if displays_work:
+            prove_selected_deb_computer_displays(call, tool, state, node_pid, owner, displays_work, normalized,
+                                                 request_ids=(660, 661, 662, 663, 664, 665))
         # Deny these exact inputs while the same session member is live.
         # Restoring custody allows the existing cleanup request, once.
-        cleanup = tool("relai_computer", {"action": "revoke_app", "app": label})
+        cleanup = tool("relai_computer", {"action": "revoke_app", "app": label, **work_scope})
         call(533, "tools/call", cleanup, admitted=False)
         if WITHHELD_OBSERVER_ORIGIN is not None:
             with withheld_deb_owner(node_pid, owner):
@@ -3588,8 +3745,8 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
             observation["ui_start_timeout"] = ui_start_timeout
         if ui_proof and ui_start_launch is not None:
             observation["ui_start_launch"] = ui_start_launch
-        # These rejected UI requests must not launch a selected browser-effect turn.
-        if canonical or not admitted or request_id in (558, 559, 578, 579, 588, 589, 598, 599, 608, 609, 611, 628, 629, 636, 637):
+        # These rejected calls must not launch a selected owner.
+        if canonical or not admitted or request_id in (497, 558, 559, 578, 579, 588, 589, 598, 599, 608, 609, 611, 628, 629, 636, 637, 663, 664, 665):
             expected_owners = (2 if request_id in COMPOSE_PROBES else 1) if canonical else 0
             # A denied call still admits no witness. The finite Exec / Stop
             # pair retains its stricter rule: only the exact already-pinned
@@ -4387,7 +4544,7 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
     prove_selected_deb_computer_stop(call, tool, project, state, node_pid, owner)
     prove_selected_deb_ui_stop(call, node_pid, owner, fresh, work)
     prove_selected_deb_browser_tabs(call, node_pid, owner, fresh, work)
-    prove_selected_deb_computer_approve(call, tool, project, state, node_pid, owner)
+    prove_selected_deb_computer_approve(call, tool, project, state, node_pid, owner, displays_work=fresh)
     return observations, pending_start, pending_exec
 
 

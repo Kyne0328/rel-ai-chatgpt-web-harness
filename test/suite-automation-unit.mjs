@@ -90,6 +90,19 @@ async function case_computer_manager_unit() {
   assert.equal(displays.engine, '@midscene/computer');
   assert.equal(displays.displays[0].coordinateSpace, 'display-local-pixels');
   assert.equal(displays.displays[1].primary, true);
+  const displayBatchContext = {...contextA,conversationId:'display-batch-stock-fixture'};
+  const displayBatch = {action:'batch',app:APP,actions:[{action:'displays'}]};
+  await assert.rejects(() => runComputerAction(workspace,enabledConfig,displayBatch,displayBatchContext),
+    error => error.code === 'COMPUTER_APP_APPROVAL_REQUIRED');
+  await assert.rejects(() => runComputerAction(workspace,disabledConfig,{action:'displays'},displayBatchContext),
+    error => error.code === 'COMPUTER_CONTROL_DISABLED');
+  const displayBatchConfig = {computerControl:{enabled:true,approvedApps:[APP]}};
+  try {
+    const batch = await runComputerAction(workspace,displayBatchConfig,displayBatch,displayBatchContext);
+    assert.equal(batch.executed,true);
+    assert.deepEqual(batch.results,[displays],'the source-only display projection is identical in direct and Batch');
+    assert.deepEqual(calls,[],'the display-only batch never operates an app or a display input');
+  } finally { await runComputerAction(workspace,displayBatchConfig,{action:'stop'},displayBatchContext); }
   
   await assert.rejects(
     () => runComputerAction(workspace, enabledConfig, { action: 'click', x: 1, y: 1 }, contextA),

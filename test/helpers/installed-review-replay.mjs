@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { withInstalledReadFixture } from './installed-stdio-read-fixture.mjs';
+import { verifyInstalledPublishPush } from './installed-publish-push.mjs';
 import { readInstalledWorkStatus, waitForInstalledStage2Dispatch } from './http-test-server.mjs';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -762,7 +763,9 @@ export async function verifyPublicReviewReplay({workspace,project,state,work_id,
   assert.deepEqual(inventory(),immutable);
   const local = await verifyLocalCommit({project,workspace,work_id,fixture,request,peer,transport,foreign});
   assert.deepEqual(inventory(),immutable);
-  const receipt = {dispatches,checkpointDispatches,diffDispatches,commit:local.receipt,restore:restore.receipt,draftPr:draft.receipt,tidyPlan:tidy.receipt,tidyRun:tidy.runReceipt,edit:tidy.editReceipt,diffWithheld:false,checkpointWithheld:false,taskScopeBounded:true,publicCheckpoint:true,explicit:true,inferredFromWork:true,unknownWorkspaceDenied:true,
+  const push = await verifyInstalledPublishPush({project,workspace,work_id,request,peer,transport,foreign});
+  assert.deepEqual(inventory(),immutable);
+  const receipt = {dispatches,checkpointDispatches,diffDispatches,commit:local.receipt,push:push.receipt,restore:restore.receipt,draftPr:draft.receipt,tidyPlan:tidy.receipt,tidyRun:tidy.runReceipt,edit:tidy.editReceipt,diffWithheld:false,checkpointWithheld:false,taskScopeBounded:true,publicCheckpoint:true,explicit:true,inferredFromWork:true,unknownWorkspaceDenied:true,
     sameSavedBytes:true,tamperDenied:true,canonicalWithheld:false,...(stdio ? {foreignPrincipalDenied:true} : {})};
   const assertWithheld = async () => {
     const start = launches.length;
@@ -779,6 +782,7 @@ export async function verifyPublicReviewReplay({workspace,project,state,work_id,
     receipt.diffWithheld = true;
     await draft.assertWithheld(local.headDigest);
     await local.assertWithheld();
+    await push.assertWithheld();
     await restore.assertWithheld();
     await tidy.assertWithheld();
     assert.equal(launches.length,start);

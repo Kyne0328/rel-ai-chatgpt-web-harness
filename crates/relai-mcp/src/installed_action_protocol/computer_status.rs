@@ -39,7 +39,7 @@ impl LiveReadProfile {
             serde_json::from_value(Value::Object(args)).map_err(|_| "INVALID_TOOL_ARGUMENTS")?;
         if !(scope.action == "status"
             || scope.enabled
-                && matches!(scope.action.as_str(), "stop" | "approve_app" | "revoke_app"))
+                && matches!(scope.action.as_str(), "displays" | "stop" | "approve_app" | "revoke_app"))
             || scope.work.as_deref().is_some_and(|id| trim(id).is_empty())
             || scope.work.is_some() != scope.clear_revision.is_some()
         {
@@ -74,6 +74,7 @@ impl LiveReadProfile {
                         "approve_app" => channel.computer_app(&scope.workspace, true),
                         "revoke_app" => channel.computer_app(&scope.workspace, false),
                         "status" => channel.computer_status(&scope.workspace, scope.enabled),
+                        "displays" => channel.computer_displays(&scope.workspace),
                         _ => Err(DENIED),
                     }
                 })
@@ -567,5 +568,125 @@ mod app_tests {
                 .is_err()
             );
         }
+    }
+}
+
+// Match the locked Linux screenshot-desktop 1.15.7 display-selection rules.
+// Inactive, disconnected and mode lines cannot become published displays.
+// Preserve provider order and primary=false when no output is designated.
+fn display_rows(stdout: &str) -> Vec<Value> {
+    stdout
+        .split('\n')
+        .filter(|line| line.find(" connected ").is_some_and(|i| i > 0))
+        .filter(|line| {
+            line.as_bytes().windows(3).enumerate().any(|(i, part)| {
+                i > 0 && part[0].is_ascii_digit() && part[1] == b'x' && part[2].is_ascii_digit()
+            })
+        })
+        .map(|line| {
+            let mut columns = line.split(' ');
+            let name = columns.next().unwrap_or("");
+            let primary = columns.nth(1) == Some("primary");
+            json!({
+                "id":name, "name":if name.is_empty() { "Display " } else { name },
+                "primary":primary,"coordinateSpace":"display-local-pixels"
+            })
+        })
+        .collect()
+}
+
+pub(super) fn displays(
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+    id: &str,
+    alias: &str,
+) -> ActionResult {
+    const FAIL: &str = "NATIVE_COMPUTER_DISPLAYS_UNAVAILABLE";
+    const STDOUT_MAX: usize = 1024 * 1024;
+    const DISPLAY_FRAME_MAX: usize = 6 * STDOUT_MAX + 1024;
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Observer {
+        version: u8,
+        request_id: String,
+        computer_displays: Observation,
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Observation {
+        ordinal: u8,
+        stdout: String,
+    }
+
+    let frame = json!({"version":VERSION,"requestId":id,"computerDisplaysRequest":{"ordinal":0}});
+    if !write_stdio_reply(output, &frame, true).map_err(|_| FAIL)? {
+        return Err(FAIL);
+    }
+    let mut bytes = Vec::new();
+    let n = input
+        .by_ref()
+        .take((DISPLAY_FRAME_MAX + 1) as u64)
+        .read_until(b'\n', &mut bytes)
+        .map_err(|_| FAIL)?;
+    if n > DISPLAY_FRAME_MAX || bytes.pop() != Some(b'\n') || bytes.contains(&b'\r') {
+        return Err(FAIL);
+    }
+    let observation: Observer = serde_json::from_slice(&bytes).map_err(|_| FAIL)?;
+    if observation.version != VERSION
+        || observation.request_id != id
+        || observation.computer_displays.ordinal != 0
+        || observation.computer_displays.stdout.len() > STDOUT_MAX
+    {
+        return Err(FAIL);
+    }
+    let rows = display_rows(&observation.computer_displays.stdout);
+    Ok(json!({
+        "ok":true, "workspace":alias, "action":"displays", "platform":"linux",
+        "engine":"@midscene/computer", "count":rows.len(), "displays":rows
+    }))
+}
+
+#[cfg(test)]
+mod displays_tests {
+    use super::*;
+    use std::io::Cursor;
+
+    const SAMPLE: &str = concat!(
+        "Screen 0: minimum 8 x 8, current 2640 x 1920, maximum 32767 x 32767\n",
+        "eDP-1 connected primary 1920x1080+0+0 (normal left inverted right x axis y axis) 300mm x 180mm\n",
+        "   1920x1080     60.00*+\n",
+        "HDMI-1 disconnected (normal left inverted right x axis y axis) 0mm x 0mm\n",
+        "DP-1 connected (normal left inverted right x axis y axis)\n",
+        "DP-2 connected 1080x1920-1080+0 left (normal left inverted right x axis y axis)\n",
+        "screen connected 640x480+0+0 0mm x 0mm\n",
+    );
+
+    #[test]
+    fn display_projection_preserves_stock_active_order_and_primary() {
+        let rows = display_rows(SAMPLE);
+        assert_eq!(rows, vec![
+            json!({"id":"eDP-1","name":"eDP-1","primary":true,"coordinateSpace":"display-local-pixels"}),
+            json!({"id":"DP-2","name":"DP-2","primary":false,"coordinateSpace":"display-local-pixels"}),
+            json!({"id":"screen","name":"screen","primary":false,"coordinateSpace":"display-local-pixels"}),
+        ]);
+        assert!(display_rows("DP-1 disconnected 800x600+0+0\n").is_empty());
+    }
+
+    #[test]
+    fn display_reply_requires_the_exact_one_shot_observation() {
+        let response = |id: &str, ordinal| -> Cursor<Vec<u8>> {
+            Cursor::new(format!("{}\n", json!({"version":VERSION,"requestId":id,
+                "computerDisplays":{"ordinal":ordinal,"stdout":SAMPLE}})).into_bytes())
+        };
+        let mut wire = Vec::new();
+        let body = displays(&mut response("id", 0), &mut wire, "id", "fixture").unwrap();
+        assert_eq!(body["count"], 3);
+        assert_eq!(body["displays"], json!(display_rows(SAMPLE)));
+        assert!(displays(&mut response("other", 0), &mut wire, "id", "fixture").is_err());
+        assert!(displays(&mut response("id", 1), &mut wire, "id", "fixture").is_err());
+        let bounded = json!({"version":VERSION,"requestId":"id","computerDisplays":{"ordinal":0,
+            "stdout":"a".repeat(1024 * 1024 + 1)}});
+        let mut bytes = Cursor::new(format!("{bounded}\n").into_bytes());
+        assert!(displays(&mut bytes, &mut wire, "id", "fixture").is_err());
     }
 }

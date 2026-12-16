@@ -51,6 +51,8 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
       installedSearchOwner:'rust' });
     if (installedReadOwner === 'rust') requireFact(packed.installedComputerStatusOwnership?.selected === true,
       'Computer status must be native in the Linux x64 archive');
+    if (installedReadOwner === 'rust') requireFact(packed.installedComputerDisplaysOwnership?.selected === true,
+      'Computer Displays must be native in the Linux x64 archive');
     if (installedReadOwner === 'rust') requireFact(packed.installedUiStopOwnership?.selected === true,
       'UI Stop must be native in the Linux x64 archive');
     if (installedReadOwner === 'rust') requireFact(packed.installedBrowserTabsOwnership?.selected === true,
@@ -67,6 +69,8 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
       'Inspect references must be native in the Linux x64 archive');
     if (installedReadOwner === 'rust') requireFact(packed.installedDraftPrOwnership?.selected === true,
       'Local PR draft must be native in the Linux x64 archive');
+    if (installedReadOwner === 'rust') requireFact(packed.installedPushOwnership?.selected === true,
+      'shipping Linux archive must replace the Git Push owner');
     if (installedReadOwner === 'rust') requireFact(packed.installedCommitOwnership?.selected === true,
       'Local commit must be native in the Linux x64 archive');
     if (installedReadOwner === 'rust') requireFact(packed.installedRestoreOwnership?.selected === true,
@@ -180,6 +184,7 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
       installedSearchOwnership:packed.installedSearchOwnership,
       installedExecOwnership: packed.installedExecOwnership,
       ...(packed.installedComputerStatusOwnership ? {installedComputerStatusOwnership:packed.installedComputerStatusOwnership} : {}),
+      ...(packed.installedComputerDisplaysOwnership ? {installedComputerDisplaysOwnership:packed.installedComputerDisplaysOwnership} : {}),
       ...(packed.installedUiStopOwnership ? {installedUiStopOwnership:packed.installedUiStopOwnership} : {}),
       ...(packed.installedBrowserStatusOwnership ? {installedBrowserStatusOwnership:packed.installedBrowserStatusOwnership} : {}),
       ...(packed.installedBrowserTabsOwnership ? {installedBrowserTabsOwnership:packed.installedBrowserTabsOwnership} : {}),
@@ -188,6 +193,7 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
       ...(packed.installedInspectHoverOwnership ? {installedInspectHoverOwnership:packed.installedInspectHoverOwnership} : {}),
       ...(packed.installedInspectReferencesOwnership ? {installedInspectReferencesOwnership:packed.installedInspectReferencesOwnership} : {}),
       ...(packed.installedDraftPrOwnership ? {installedDraftPrOwnership:packed.installedDraftPrOwnership} : {}),
+      ...(packed.installedPushOwnership ? {installedPushOwnership:packed.installedPushOwnership} : {}),
       ...(packed.installedCommitOwnership ? {installedCommitOwnership:packed.installedCommitOwnership} : {}),
       ...(packed.installedRestoreOwnership ? {installedRestoreOwnership:packed.installedRestoreOwnership} : {}),
       ...(packed.installedEditOwnership ? {installedEditOwnership:packed.installedEditOwnership} : {}),

@@ -18,7 +18,7 @@ const { hasInstalledGoalUpdate, invokeInstalledGoalUpdate, hasInstalledGoalResum
   invokeInstalledRustAction, invokeInstalledWorkHistory, invokeInstalledWorkResult, invokeInstalledWorkStatus, invokeInstalledWorkBegin, invokeInstalledWorkPlan, invokeInstalledWorkContext, invokeInstalledWorkStop, invokeInstalledWorkFinish, invokeInstalledWorkCancel } = await import('../src/mcp/installedRustActions.ts');
 const { create: createTar } = await import('tar');
 const { compilePackagedRuntimeTypeScript } = await import('../scripts/packaged-runtime-ts.mjs');
-const { stagePackagedInspectImpactOwnership, stagePackagedDraftPrOwnership, stagePackagedCommitOwnership, stagePackagedRestoreOwnership, stagePackagedEditOwnership, stagePackagedUiStopOwnership, stagePackagedBrowserStatusOwnership, stagePackagedBrowserTabsOwnership, stagePackagedComputerStatusOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectReferencesOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectImplementationOwnership, stagePackagedInspectArchitectureOwnership, stagePackagedComposeOwnership, stagePackagedInspectAuditOwnership, stagePackagedSemanticSearchOwnership, stagePackagedInspectRelatedOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectTraceOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessStartOwnership, stagePackagedProcessStopOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
+const { stagePackagedInspectImpactOwnership, stagePackagedDraftPrOwnership, stagePackagedPushOwnership, stagePackagedCommitOwnership, stagePackagedRestoreOwnership, stagePackagedEditOwnership, stagePackagedUiStopOwnership, stagePackagedBrowserStatusOwnership, stagePackagedBrowserTabsOwnership, stagePackagedComputerStatusOwnership, stagePackagedComputerDisplaysOwnership, stagePackagedInspectHoverOwnership, stagePackagedInspectReferencesOwnership, stagePackagedInspectDefinitionOwnership, stagePackagedInspectImplementationOwnership, stagePackagedInspectArchitectureOwnership, stagePackagedComposeOwnership, stagePackagedInspectAuditOwnership, stagePackagedSemanticSearchOwnership, stagePackagedInspectRelatedOwnership, stagePackagedInspectSymbolOwnership, stagePackagedInspectTraceOwnership, stagePackagedInspectReadinessOwnership, stagePackagedHttpProbeOwnership, stagePackagedChecksOwnership, stagePackagedDiagnosticsOwnership, stagePackagedProcessReadOwnership, stagePackagedProcessWriteOwnership, stagePackagedProcessStartOwnership, stagePackagedProcessStopOwnership, stagePackagedProcessListOwnership, stagePackagedReplayOwnership, stagePackagedExecOwnership, stagePackagedSnapshotOwnership, stagePackagedReadOwnership, stagePackagedReadSidecar, verifyPackedReadSidecar,
   stagePackagedGoalUpdateOwnership, stagePackagedGoalResumeOwnership, stagePackagedGoalStopOwnership, stagePackagedGoalPauseOwnership, stagePackagedGoalStatusOwnership, stagePackagedHistoryOwnership, stagePackagedResultOwnership, stagePackagedWorkStatusOwnership, stagePackagedWorkBeginOwnership, stagePackagedWorkPlanOwnership, stagePackagedWorkContextOwnership, stagePackagedWorkStopOwnership, stagePackagedWorkFinishOwnership, stagePackagedWorkCancelOwnership, stagePackagedSearchOwnership, SELECTED_SEARCH_REMOVED_BRIDGES } = await import('../scripts/packaged-read-sidecar.mjs');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -2720,13 +2720,37 @@ try {
   assert.throws(() => verifyPackedReadSidecar(archive('computer-status-restored'),withComputer),/Computer status|oversized/);
   fs.writeFileSync(path.join(stage,computerFile),registeredComputer);
 
+  const displaysFile = 'src/computer/displaysOwner.js';
+  const oldDisplays = fs.readFileSync(path.join(stage,displaysFile));
+  assert.match(oldDisplays.toString(),/adapter\.listDisplays/);
+  assert.throws(() => stagePackagedComputerDisplaysOwnership({stagingRoot:stage,
+    nativeAction:{...receipts.nativeAction,sha256:'0'.repeat(64)}}),/canonical/);
+  assert.deepEqual(fs.readFileSync(path.join(stage,displaysFile)),oldDisplays);
+  const installedComputerDisplaysOwnership = stagePackagedComputerDisplaysOwnership({
+    stagingRoot:stage,nativeAction:receipts.nativeAction});
+  const withDisplays = {...withComputer,installedComputerDisplaysOwnership};
+  const registeredDisplays = fs.readFileSync(path.join(stage,displaysFile));
+  assert.equal(registeredDisplays.toString(),"export { computerDisplays } from '../mcp/installedComputerDisplays.js';\n");
+  archivedFiles.push(displaysFile);
+  verifyPackedReadSidecar(archive('computer-displays'),withDisplays);
+  fs.writeFileSync(path.join(stage,displaysFile),oldDisplays);
+  assert.throws(() => verifyPackedReadSidecar(archive('computer-displays-restored'),withDisplays),/Computer Displays|oversized/);
+  fs.writeFileSync(path.join(stage,displaysFile),registeredDisplays);
+  probe("import assert from 'node:assert/strict';"+
+    "const reg = await import('./src/computer/displaysOwner.js');"+
+    "const owner = await import('./src/mcp/installedComputerDisplays.js');"+
+    "assert.equal(reg.computerDisplays,owner.computerDisplays);"+
+    "assert.deepEqual(Object.keys(reg),['computerDisplays']);"+
+    "await assert.rejects(reg.computerDisplays({alias:'app'}, {}, {action:'displays'}, {},{listDisplays:()=>assert.fail('fallback')}), "+
+    "{code:'NATIVE_COMPUTER_DISPLAYS_UNAVAILABLE',retryable:false});");
+
   const browserFile = 'src/browser/statusOwner.js';
   const oldBrowser = fs.readFileSync(path.join(stage,browserFile));
   assert.throws(() => stagePackagedBrowserStatusOwnership({stagingRoot:stage,
     nativeAction:{...receipts.nativeAction,sha256:'0'.repeat(64)}}),/canonical/);
   assert.deepEqual(fs.readFileSync(path.join(stage,browserFile)),oldBrowser);
   const installedBrowserStatusOwnership = stagePackagedBrowserStatusOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
-  const withBrowser = {...withComputer,installedBrowserStatusOwnership};
+  const withBrowser = {...withDisplays,installedBrowserStatusOwnership};
   const registeredBrowser = fs.readFileSync(path.join(stage,browserFile));
   assert.equal(registeredBrowser.toString(),"export { browserStatus } from '../mcp/installedBrowserStatus.js';\n");
   archivedFiles.push(browserFile);
@@ -3125,6 +3149,28 @@ try {
     "assert.deepEqual(Object.keys(reg),['draftPr']);"+
     "await assert.rejects(reg.draftPr({alias:'app'}, {}, {action:'draft_pr'}, {},{}), {code:'AUTHORIZATION_DENIED'});");
 
+  const pushFile = 'src/repo/publicPush.js';
+  const oldPush = fs.readFileSync(path.join(stage,pushFile));
+  assert.match(oldPush.toString(),/resolveGitPushTarget/);
+  assert.throws(() => stagePackagedPushOwnership({stagingRoot:stage,
+    nativeAction:{...receipts.nativeAction,sha256:'0'.repeat(64)}}),/canonical/);
+  assert.deepEqual(fs.readFileSync(path.join(stage,pushFile)),oldPush);
+  const installedPushOwnership = stagePackagedPushOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
+  const withPush = {...withDraft,installedPushOwnership};
+  const registeredPush = fs.readFileSync(path.join(stage,pushFile));
+  assert.equal(registeredPush.toString(),"export { pushBranch } from '../mcp/installedPush.js';\n");
+  archivedFiles.push(pushFile);
+  verifyPackedReadSidecar(archive('push'),withPush);
+  fs.writeFileSync(path.join(stage,pushFile),oldPush);
+  assert.throws(() => verifyPackedReadSidecar(archive('push-restored'),withPush),/Git Push|oversized/);
+  fs.writeFileSync(path.join(stage,pushFile),registeredPush);
+  probe("import assert from 'node:assert/strict';"+
+    "const reg = await import('./src/repo/publicPush.js');"+
+    "const owner = await import('./src/mcp/installedPush.js');"+
+    "assert.equal(reg.pushBranch,owner.pushBranch);"+
+    "assert.deepEqual(Object.keys(reg),['pushBranch']);"+
+    "await assert.rejects(reg.pushBranch({alias:'app'}, {}, {action:'push'}, {},{}), {code:'AUTHORIZATION_DENIED'});");
+
   const restoreFile = 'src/bridge/restore.js';
   const oldRestore = fs.readFileSync(path.join(stage,restoreFile));
   assert.match(oldRestore.toString(),/normalizePaths/);
@@ -3132,7 +3178,7 @@ try {
     nativeAction:{...receipts.nativeAction,sha256:'0'.repeat(64)}}),/canonical/);
   assert.deepEqual(fs.readFileSync(path.join(stage,restoreFile)),oldRestore);
   const installedRestoreOwnership = stagePackagedRestoreOwnership({stagingRoot:stage,nativeAction:receipts.nativeAction});
-  const withRestore = {...withDraft,installedRestoreOwnership};
+  const withRestore = {...withPush,installedRestoreOwnership};
   const registeredRestore = fs.readFileSync(path.join(stage,restoreFile));
   assert.equal(registeredRestore.toString(),"export { relaiRestorePaths } from '../mcp/installedRestore.js';\n");
   archivedFiles.push(restoreFile);

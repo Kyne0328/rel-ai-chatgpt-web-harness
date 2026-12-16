@@ -11,6 +11,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { createHttpMcpSession } from './http-mcp.mjs';
 import { observeInstalledExecutableDescriptors, startHttpTestServer, waitForInstalledStage2Dispatch } from './http-test-server.mjs';
 import { withInstalledReadFixture } from './installed-stdio-read-fixture.mjs';
+import { checkInstalledComputerDisplays, enableFixtureDisplayReads } from './installed-computer-displays.mjs';
 
 async function withPrivateXvfb(root, body) {
   const home = fs.mkdtempSync(path.join(root, 'browser-x11-'));
@@ -181,13 +182,16 @@ export async function checkInstalledBrowserTabs(options) {
   }]);
   return withPrivateXvfb(root,async display => {
     const fixture = {...options, browserDisplay:display};
-    const stdio = await withInstalledReadFixture(fixture,'browser-tabs-stdio',async ({workspace,wrongWorkspace,open}) => {
+    const runStdio = (label, verify) => withInstalledReadFixture(fixture,label,async ({workspace,wrongWorkspace,home,config,open}) => {
+      if (verify === checkInstalledComputerDisplays) enableFixtureDisplayReads(config,home);
       const peer = open();
       assert((await peer.call('server/discover')).result?.capabilities?.tools);
-      return checkBrowserTabs({workspace,wrongWorkspace,canonical,peer,transport:'stdio',
-        invoke:async params => (await peer.call('tools/call',params)).result});
+      const options = {workspace,wrongWorkspace,canonical,peer,transport:'stdio',home,environment:display,
+        invoke:async params => (await peer.call('tools/call',params)).result};
+      return verify(options);
     });
-    const authenticatedHttp = await withInstalledReadFixture(fixture,'browser-tabs-http',async ({workspace,wrongWorkspace,home,config,state}) => {
+    const runHttp = (label, verify) => withInstalledReadFixture(fixture,label,async ({workspace,wrongWorkspace,home,config,state}) => {
+      if (verify === checkInstalledComputerDisplays) enableFixtureDisplayReads(config,home);
       const token = randomBytes(32).toString('hex');
       const peer = {launches:[],stage2Frames:[],stage2Correlations:new Set()};
       let server;
@@ -205,12 +209,13 @@ export async function checkInstalledBrowserTabs(options) {
       } catch { throw new Error('The private headed installed HTTP peer could not start.'); }
       try {
         const session = await createHttpMcpSession(server.base,{token});
-        return await checkBrowserTabs({workspace,wrongWorkspace,canonical,peer,transport:'streamable-http',
+        const options = {workspace,wrongWorkspace,canonical,peer,transport:'streamable-http',home,environment:display,
           invoke:async params => {
             const result = await session.request('tools/call',params);
             assert.equal(result.response.status,200);
             return result.body.result;
-          }});
+          }};
+        return await verify(options);
       } finally {
         const drain = once(server.child,'close');
         const timer = setTimeout(() => server.child.kill('SIGKILL'),10_000);
@@ -220,8 +225,15 @@ export async function checkInstalledBrowserTabs(options) {
         } finally { clearTimeout(timer); }
       }
     });
+    // A rename-and-restore changes canonical ctime even when inode and hash
+    // are restored. Start each disposable peer after the prior mask and drain.
+    const stdio = await runStdio('browser-tabs-stdio',checkBrowserTabs);
+    const stdioDisplays = await runStdio('displays-stdio',checkInstalledComputerDisplays);
+    const authenticatedHttp = await runHttp('browser-tabs-http',checkBrowserTabs);
+    const httpDisplays = await runHttp('displays-http',checkInstalledComputerDisplays);
     // No cookie, display, executable path, bearer, or page metadata is
     // copied into artifact evidence; only independently measured pins.
-    return {stdio:{...stdio,...pin},authenticatedHttp:{...authenticatedHttp,...pin}};
+    return {stdio:{...stdio,computerDisplays:stdioDisplays,...pin},
+      authenticatedHttp:{...authenticatedHttp,computerDisplays:httpDisplays,...pin}};
   });
 }

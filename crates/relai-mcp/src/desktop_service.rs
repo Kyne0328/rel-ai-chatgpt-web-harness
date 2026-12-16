@@ -518,6 +518,7 @@ const OBSERVED_PROCESS_WRITE: &str = "RELAI_DEB_PROCESS_WRITE_DISPATCH=";
 const OBSERVED_PROCESS_START: &str = "RELAI_DEB_PROCESS_START_DISPATCH=";
 const OBSERVED_PROCESS_STOP: &str = "RELAI_DEB_PROCESS_STOP_DISPATCH=";
 const OBSERVED_COMMIT: &str = "RELAI_DEB_COMMIT_DISPATCH=";
+const OBSERVED_PUSH: &str = "RELAI_DEB_PUSH_DISPATCH=";
 const OBSERVED_DRAFT_PR: &str = "RELAI_DEB_DRAFT_PR_DISPATCH=";
 const OBSERVED_DIFF: &str = "RELAI_DEB_DIFF_DISPATCH=";
 const OBSERVED_TIDY_PLAN: &str = "RELAI_DEB_TIDY_PLAN_DISPATCH=";
@@ -539,6 +540,7 @@ const OBSERVED_UI_VIEWPORT: &str = "RELAI_DEB_UI_VIEWPORT_DISPATCH=";
 const OBSERVED_BROWSER_STATUS: &str = "RELAI_DEB_BROWSER_STATUS_DISPATCH=";
 const OBSERVED_BROWSER_TABS: &str = "RELAI_DEB_BROWSER_TABS_DISPATCH=";
 const OBSERVED_COMPUTER_STATUS: &str = "RELAI_DEB_COMPUTER_STATUS_DISPATCH=";
+const OBSERVED_COMPUTER_DISPLAYS: &str = "RELAI_DEB_COMPUTER_DISPLAYS_DISPATCH=";
 const OBSERVED_COMPUTER_STOP: &str = "RELAI_DEB_COMPUTER_STOP_DISPATCH=";
 const OBSERVED_COMPUTER_APPROVE: &str = "RELAI_DEB_COMPUTER_APPROVE_APP_DISPATCH=";
 const OBSERVED_COMPUTER_REVOKE: &str = "RELAI_DEB_COMPUTER_REVOKE_APP_DISPATCH=";
@@ -623,6 +625,7 @@ fn deb_action_observation(frame: &[u8]) -> Option<String> {
         ("relai_process:start", "tools/call") => OBSERVED_PROCESS_START,
         ("relai_process:stop", "tools/call") => OBSERVED_PROCESS_STOP,
         ("relai_publish:commit", "tools/call") => OBSERVED_COMMIT,
+        ("relai_publish:push", "tools/call") => OBSERVED_PUSH,
         ("relai_publish:draft_pr", "tools/call") => OBSERVED_DRAFT_PR,
         ("relai_changes:diff", "tools/call") => OBSERVED_DIFF,
         ("relai_changes:tidy_plan", "tools/call") => OBSERVED_TIDY_PLAN,
@@ -644,6 +647,7 @@ fn deb_action_observation(frame: &[u8]) -> Option<String> {
         ("relai_browser:status", "tools/call") => OBSERVED_BROWSER_STATUS,
         ("relai_browser:tabs", "tools/call") => OBSERVED_BROWSER_TABS,
         ("relai_computer:status", "tools/call") => OBSERVED_COMPUTER_STATUS,
+        ("relai_computer:displays", "tools/call") => OBSERVED_COMPUTER_DISPLAYS,
         ("relai_computer:stop", "tools/call") => OBSERVED_COMPUTER_STOP,
         ("relai_computer:approve_app", "tools/call") => OBSERVED_COMPUTER_APPROVE,
         ("relai_computer:revoke_app", "tools/call") => OBSERVED_COMPUTER_REVOKE,
@@ -1152,6 +1156,7 @@ mod tests {
             ("relai_process:start", OBSERVED_PROCESS_START),
             ("relai_process:stop", OBSERVED_PROCESS_STOP),
             ("relai_publish:commit", OBSERVED_COMMIT),
+            ("relai_publish:push", OBSERVED_PUSH),
             ("relai_publish:draft_pr", OBSERVED_DRAFT_PR),
             ("relai_changes:diff", OBSERVED_DIFF),
             ("relai_changes:tidy_plan", OBSERVED_TIDY_PLAN),
@@ -1173,6 +1178,7 @@ mod tests {
             ("relai_browser:status", OBSERVED_BROWSER_STATUS),
             ("relai_browser:tabs", OBSERVED_BROWSER_TABS),
             ("relai_computer:status", OBSERVED_COMPUTER_STATUS),
+            ("relai_computer:displays", OBSERVED_COMPUTER_DISPLAYS),
             ("relai_computer:stop", OBSERVED_COMPUTER_STOP),
             ("relai_computer:approve_app", OBSERVED_COMPUTER_APPROVE),
             ("relai_computer:revoke_app", OBSERVED_COMPUTER_REVOKE),

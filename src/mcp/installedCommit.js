@@ -210,8 +210,8 @@ function commitTurn(project, config, args, context, ops, workId, authorize) {
     }
   }
   return {
-    alias,workId,commitOnly:true,
-    get finishedCommit() { return phase === 'closed'; },
+    alias,workId,gitMutationScope:'commit',
+    get finishedGitMutation() { return phase === 'closed'; },
     async observe(query, signal) {
       try {
         const value = await exchange(query,signal);

@@ -1,0 +1,147 @@
+// The selected Push host provides fixed observations and a single supervised
+// Git effect. It does not select the remote, branch, flags, result or retry.
+import fs from 'node:fs';
+import { redactCommandSecrets } from '../commandDisplay.js';
+import { runProcess, runReadOnlyProcess, summarizeCommand } from '../process.js';
+import { invokeInstalledPush } from './installedRustActions.ts';
+
+function check(condition) {
+  if (!condition) throw Object.assign(new Error('Git publish unavailable.'),
+    {code:'PUBLISH_PUSH_UNAVAILABLE',retryable:false});
+}
+
+// Git's human-readable result may print an HTTPS token as the user name.
+// Preserve command diagnostics but never pass URL user info to the caller.
+function safeOutput(value) {
+  return redactCommandSecrets(value)
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi,'$1[REDACTED]@');
+}
+
+export async function pushBranch(project, config, args, context, ops) {
+  const registration = await import('../repo/publicPush.js');
+  check(registration.pushBranch === pushBranch);
+  let live;
+  try {
+    return await invokeInstalledPush(config, project, args, context, (workId, authorize) => {
+      live = pushTurn(project, config, args, context, ops, workId, authorize);
+      return live;
+    });
+  } catch (error) {
+    throw live ? live.failure(error) : error;
+  }
+}
+
+function pushTurn(project, config, args, context, ops, workId, authorize) {
+  const {ensureGitRepo,currentGitBranch,configuredRemoteNames,gitOperationOptions,
+    completeGitCommand,resolveCommitHead,clampNumber} = ops;
+  const alias = project.alias;
+  const normalized = value => String(value).trim();
+  const inputRemote = args.remote ? normalized(args.remote) : null;
+  const inputBranch = args.branch ? normalized(args.branch) : null;
+  const dryRun = Boolean(args.dryRun), setUpstream = Boolean(args.setUpstream);
+  let phase = 'open', root, pin, offered, branch, push, attempted = false;
+  const verify = signal => {
+    signal.throwIfAborted();
+    authorize();
+    const st = fs.statSync(project.path,{bigint:true});
+    check(st.isDirectory() && st.dev === pin.dev && st.ino === pin.ino
+      && root === fs.realpathSync.native(project.path));
+  };
+  function failure(error) {
+    if (!attempted || dryRun || push?.executed === false) return error;
+    return Object.assign(new Error('Git push outcome could not be finalized. Inspect the configured remote and any upstream change before retrying.'),
+      {code:'PUBLISH_PUSH_OUTCOME_UNKNOWN',retryable:false,mutationEffect:'unknown'});
+  }
+  async function observe(query, signal) {
+    check(query && typeof query === 'object' && !Array.isArray(query));
+    const keys = Object.keys(query).length;
+    if (phase === 'open') {
+      check(keys === 4 && query.step === 'pushOpen' && query.alias === alias && query.workId === workId);
+      root = query.root;
+      pin = fs.statSync(project.path,{bigint:true});
+    }
+    verify(signal);
+    const ctx = {...context,signal};
+    const git = async argv => {
+      const observation = await runReadOnlyProcess('git',argv,
+        {cwd:project.path,...gitOperationOptions(ctx,30000)},config);
+      check(completeGitCommand(observation) && !observation.stdoutTruncated && !observation.stdoutSpillTruncated);
+      return configuredRemoteNames(observation.stdout);
+    };
+    const remote = inputRemote ?? 'origin';
+    if (phase === 'open') {
+      await ensureGitRepo(project,config,ctx);
+      verify(signal);
+      phase = 'configured';
+      return {remote:inputRemote?.toWellFormed() ?? null,branch:inputBranch?.toWellFormed() ?? null,dryRun,setUpstream};
+    }
+    if (phase === 'configured') {
+      check(keys === 2 && query.step === 'pushConfigured' && query.remote === remote
+        && /^[A-Za-z0-9._/-]{1,200}$/.test(remote) && !remote.startsWith('-') && !remote.includes('..'));
+      const names = await git(['remote']);
+      verify(signal);
+      phase = 'urls';
+      return names.includes(remote);
+    }
+    const pushUrls = () => git(['remote','get-url','--push','--all',remote]);
+    if (phase === 'urls') {
+      check(keys === 2 && query.step === 'pushUrls' && query.remote === remote);
+      offered = await pushUrls();
+      verify(signal);
+      phase = inputBranch === null ? 'branch' : 'head';
+      branch = inputBranch;
+      return offered.map(url => ({startsWithDash:url.startsWith('-'),
+        control:Array.from(url,c => c.charCodeAt(0)).some(n => n < 32 || n === 127),
+        explicitHelper:/^[A-Za-z][A-Za-z0-9+.-]*::/.test(url)}));
+    }
+    if (phase === 'branch') {
+      check(keys === 1 && query.step === 'pushCurrentBranch');
+      branch = normalized(await currentGitBranch(project,config,ctx));
+      verify(signal);
+      phase = 'head';
+      return branch.toWellFormed();
+    }
+    if (phase === 'head') {
+      check(keys === 1 && query.step === 'pushHead');
+      const head = await resolveCommitHead(project,config,ctx);
+      verify(signal);
+      phase = 'execute';
+      return head;
+    }
+    check(phase === 'execute' && keys === 5 && query.step === 'pushExecute'
+      && query.remote === remote && typeof branch === 'string' && query.branch === branch.toWellFormed()
+      && query.dryRun === dryRun && query.setUpstream === setUpstream);
+    const current = await pushUrls();
+    check(current.length > 0 && current.length === offered.length && current.every((url, i) => url === offered[i]));
+    verify(signal);
+    const limits = gitOperationOptions(ctx,clampNumber(args.timeoutMs,1000,240000,120000));
+    phase = 'running';
+    attempted = true;
+    push = await runProcess('git',['push',...(query.dryRun ? ['--dry-run'] : []),
+      ...(query.setUpstream ? ['--set-upstream'] : []),query.remote,query.branch],
+    {cwd:project.path,...limits,inheritCredentials:true},config);
+    verify(signal);
+    phase = 'done';
+    return {executed:push.executed === true,exitCode:push.exitCode ?? null,timedOut:Boolean(push.timedOut),
+      cancelled:Boolean(push.cancelled),spawnError:Boolean(push.spawnError),
+      terminationConfirmed:push.terminationConfirmed !== false,outputFinalizationTimedOut:Boolean(push.outputFinalizationTimedOut)};
+  }
+  return {
+    alias,workId,gitMutationScope:'push',
+    get finishedGitMutation() { return phase === 'done'; },
+    observe,failure,
+    finish(body) {
+      check(phase === 'done' && Object.keys(body).length === 6 && body.workspace === alias
+        && body.remote === (inputRemote ?? 'origin') && body.branch === branch.toWellFormed()
+        && body.dryRun === dryRun && body.setUpstream === setUpstream
+        && body.push === null && typeof body.ok === 'boolean');
+      body.branch = branch;
+      const summary = summarizeCommand(push);
+      for (const key of ['stdout','stderr','error','spawnError']) {
+        if (typeof summary[key] === 'string') summary[key] = safeOutput(summary[key]);
+      }
+      body.push = summary;
+      return body;
+    }
+  };
+}

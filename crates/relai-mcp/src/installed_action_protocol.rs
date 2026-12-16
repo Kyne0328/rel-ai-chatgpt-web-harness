@@ -217,6 +217,10 @@ pub trait EffectChannel {
         Err("NATIVE_COMPUTER_STATUS_UNAVAILABLE")
     }
     #[cfg(target_os = "linux")]
+    fn computer_displays(&mut self, _alias: &str) -> ActionResult {
+        Err("NATIVE_COMPUTER_DISPLAYS_UNAVAILABLE")
+    }
+    #[cfg(target_os = "linux")]
     fn computer_app(&mut self, _alias: &str, _approve: bool) -> ActionResult {
         Err("NATIVE_COMPUTER_APP_UNAVAILABLE")
     }
@@ -369,6 +373,8 @@ struct HostChannel<'a, R, W> {
     #[cfg(target_os = "linux")]
     computer_status: bool,
     #[cfg(target_os = "linux")]
+    computer_displays: bool,
+    #[cfg(target_os = "linux")]
     computer_app: Option<bool>,
     #[cfg(target_os = "linux")]
     computer_stop: bool,
@@ -416,6 +422,8 @@ struct HostChannel<'a, R, W> {
     tidy_run: bool,
     #[cfg(target_os = "linux")]
     commit: bool,
+    #[cfg(target_os = "linux")]
+    push: bool,
     output: &'a mut W,
     request_id: &'a str,
     search: bool,
@@ -482,15 +490,16 @@ impl<R: BufRead, W: Write> EffectChannel for HostChannel<'_, R, W> {
             sequence: usize,
             commit_facts: Value,
         }
-        let fail = "PUBLISH_COMMIT_UNAVAILABLE";
+        let fail = if self.push { "PUBLISH_PUSH_UNAVAILABLE" } else { "PUBLISH_COMMIT_UNAVAILABLE" };
         const LIMIT: usize = 8 * 1024 * 1024;
         let step = probe.get("step").and_then(Value::as_str).ok_or(fail)?;
-        if !self.started || !self.commit || self.sequence >= 10
-            || (self.sequence == 0) != (step == "open")
+        let (first, final_step, maximum) = if self.push { ("pushOpen", "pushExecute", 6) } else { ("open", "close", 10) };
+        if !self.started || !self.commit || self.sequence >= maximum
+            || (self.sequence == 0) != (step == first)
         {
             return Err(fail);
         }
-        let last = step == "close";
+        let last = step == final_step;
         // A failed turn must never be re-issued, especially after publication.
         self.commit = false;
         self.sequence += 1;
@@ -778,6 +787,13 @@ impl<R: BufRead, W: Write> EffectChannel for HostChannel<'_, R, W> {
             return Err("NATIVE_COMPUTER_STATUS_UNAVAILABLE");
         }
         computer_status::run(self.input, self.output, self.request_id, alias, enabled)
+    }
+    #[cfg(target_os = "linux")]
+    fn computer_displays(&mut self, alias: &str) -> ActionResult {
+        if !self.started || !std::mem::take(&mut self.computer_displays) {
+            return Err("NATIVE_COMPUTER_DISPLAYS_UNAVAILABLE");
+        }
+        computer_status::displays(self.input, self.output, self.request_id, alias)
     }
     #[cfg(target_os = "linux")]
     fn computer_app(&mut self, alias: &str, approve: bool) -> ActionResult {
@@ -1286,6 +1302,10 @@ fn observed_read(
         } => ("tools/call", "relai_edit:default"),
         InstalledRequest::Call {
             tool: InstalledTool::Publish, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("push") =>
+            ("tools/call", "relai_publish:push"),
+        InstalledRequest::Call {
+            tool: InstalledTool::Publish, arguments, ..
         } if arguments.get("action").and_then(Value::as_str) == Some("draft_pr") =>
             ("tools/call", "relai_publish:draft_pr"),
         InstalledRequest::Call {
@@ -1396,6 +1416,10 @@ fn observed_read(
             tool: InstalledTool::Computer, arguments, ..
         } if arguments.get("action").and_then(Value::as_str) == Some("status") =>
             ("tools/call", "relai_computer:status"),
+        InstalledRequest::Call {
+            tool: InstalledTool::Computer, arguments, ..
+        } if arguments.get("action").and_then(Value::as_str) == Some("displays") =>
+            ("tools/call", "relai_computer:displays"),
         InstalledRequest::Call {
             tool: InstalledTool::Computer, arguments, ..
         } if arguments.get("action").and_then(Value::as_str) == Some("stop") =>
@@ -1677,7 +1701,11 @@ fn serve_frame(
         tool: InstalledTool::Changes, arguments, ..
     } if arguments.get("action").and_then(Value::as_str) == Some("checkpoint"));
     #[cfg(target_os = "linux")]
-    let commit = matches!(&frame.request, InstalledRequest::Call {
+    let push = matches!(&frame.request, InstalledRequest::Call {
+        tool: InstalledTool::Publish, arguments, ..
+    } if arguments.get("action").and_then(Value::as_str) == Some("push"));
+    #[cfg(target_os = "linux")]
+    let commit = push || matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Publish, arguments, ..
     } if arguments.get("action").and_then(Value::as_str) == Some("commit"));
     #[cfg(target_os = "linux")]
@@ -1756,6 +1784,10 @@ fn serve_frame(
     let computer_status = matches!(&frame.request, InstalledRequest::Call {
         tool: InstalledTool::Computer, arguments, ..
     } if arguments.get("action").and_then(Value::as_str) == Some("status"));
+    #[cfg(target_os = "linux")]
+    let computer_displays = matches!(&frame.request, InstalledRequest::Call {
+        tool: InstalledTool::Computer, arguments, ..
+    } if arguments.get("action").and_then(Value::as_str) == Some("displays"));
     #[cfg(target_os = "linux")]
     let computer_app = match &frame.request {
         InstalledRequest::Call { tool: InstalledTool::Computer, arguments, .. } =>
@@ -1932,6 +1964,8 @@ fn serve_frame(
         #[cfg(target_os = "linux")]
         computer_status,
         #[cfg(target_os = "linux")]
+        computer_displays,
+        #[cfg(target_os = "linux")]
         computer_app,
         #[cfg(target_os = "linux")]
         computer_stop,
@@ -1979,6 +2013,8 @@ fn serve_frame(
         tidy_run,
         #[cfg(target_os = "linux")]
         commit,
+        #[cfg(target_os = "linux")]
+        push,
         output,
         request_id: &frame.request_id,
         search,

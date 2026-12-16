@@ -16,6 +16,7 @@ import { stopAllBrowserSessions } from '../src/browser/browserRuntime.ts';
 // Linux npm and Debian select this API by replacing src/bridge/httpProbe.js at staging.
 import { relaiHttpProbe } from '../src/mcp/installedHttpProbe.js';
 import { draftPr } from '../src/mcp/installedDraftPr.js';
+import { pushBranch } from '../src/mcp/installedPush.js';
 import { commit } from '../src/mcp/installedCommit.js';
 import { executeEdit } from '../src/mcp/installedEdit.js';
 import { relaiRestorePaths } from '../src/mcp/installedRestore.js';
@@ -24,6 +25,7 @@ import { uiConsole, uiInteract, uiNavigate, uiReload, uiScreenshot, uiSnapshot, 
 import { browserStatus } from '../src/mcp/installedBrowserStatus.js';
 import { browserTabs } from '../src/mcp/installedBrowserTabs.js';
 import { computerStatus, computerStop, computerApp } from '../src/mcp/installedComputerStatus.js';
+import { computerDisplays } from '../src/mcp/installedComputerDisplays.js';
 import { composeTools } from '../src/mcp/installedCompose.js';
 // The same installers replace the public Inspect registrations.
 import { inspectRelated } from '../src/mcp/installedInspectRelated.js';
@@ -44,6 +46,7 @@ void readPersistentBrowserSites;
 void stopAllBrowserSessions;
 void relaiHttpProbe;
 void draftPr;
+void pushBranch;
 void commit;
 void relaiRestorePaths;
 void executeEdit;
@@ -59,6 +62,7 @@ void uiViewport;
 void browserStatus;
 void browserTabs;
 void computerStatus;
+void computerDisplays;
 void computerStop;
 void computerApp;
 void composeTools;
