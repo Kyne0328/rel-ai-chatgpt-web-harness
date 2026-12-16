@@ -2261,8 +2261,8 @@ def prove_deb_push(call, project, work, git, node_pid, owner):
         git("branch", branch)
         try:
             git("remote", "add", remote, str(bare))
-            git("remote", expected=b"origin\\n")
-            git("remote", "get-url", "--push", "--all", remote, expected=os.fsencode(bare) + b"\\n")
+            git("remote", expected=b"origin\n")
+            git("remote", "get-url", "--push", "--all", remote, expected=os.fsencode(bare) + b"\n")
             head = git("rev-parse", "--verify", "refs/heads/" + branch).strip()
             def remote_refs():
                 return git("--git-dir=" + str(bare), "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads")
@@ -2282,12 +2282,12 @@ def prove_deb_push(call, project, work, git, node_pid, owner):
             require(value.get("ok") is True and value.get("workspace") == PROJECT_ALIAS
                     and value.get("push", {}).get("exitCode") == 0
                     and not {"remote", "branch", "setUpstream", "work_id"}.intersection(value)
-                    and remote_refs() == head + b" refs/heads/" + branch.encode() + b"\\n"
+                    and remote_refs() == head + b" refs/heads/" + branch.encode() + b"\n"
                     and (project / ".git/index").read_bytes() == index,
                     "Installed Git Push did not publish exactly the disposable branch.")
-            git("config", "--local", "--get", "branch." + branch + ".remote", expected=b"origin\\n")
+            git("config", "--local", "--get", "branch." + branch + ".remote", expected=b"origin\n")
             git("config", "--local", "--get", "branch." + branch + ".merge",
-                expected=b"refs/heads/" + branch.encode() + b"\\n")
+                expected=b"refs/heads/" + branch.encode() + b"\n")
         finally:
             git("remote", "remove", remote)
             git("branch", "-D", branch)

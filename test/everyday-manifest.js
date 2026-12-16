@@ -108,6 +108,8 @@ export const EVERYDAY_TEST_FILES = [
   "process-root-memory-unit.mjs",
   "process-start-admission-diagnostics-unit.mjs",
   "prune-stale-tests-unit.mjs",
+  // Real bare-local Git push must isolate configuration, credentials, and process lifecycle.
+  "publish-push-unit.mjs",
   "read-issuer-admission-unit.mjs",
   "real-root-cache-unit.mjs",
   "repeat-call-guard-unit.mjs",

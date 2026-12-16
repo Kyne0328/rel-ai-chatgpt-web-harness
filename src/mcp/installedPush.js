@@ -131,7 +131,7 @@ function pushTurn(project, config, args, context, ops, workId, authorize) {
     get finishedGitMutation() { return phase === 'done'; },
     observe,failure,
     finish(body) {
-      check(phase === 'done' && Object.keys(body).length === 6 && body.workspace === alias
+      check(phase === 'done' && Object.keys(body).length === 7 && body.workspace === alias
         && body.remote === (inputRemote ?? 'origin') && body.branch === branch.toWellFormed()
         && body.dryRun === dryRun && body.setUpstream === setUpstream
         && body.push === null && typeof body.ok === 'boolean');
