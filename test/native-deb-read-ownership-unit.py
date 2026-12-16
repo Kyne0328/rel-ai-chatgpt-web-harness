@@ -223,6 +223,17 @@ class DebReadOwnership(unittest.TestCase):
         sha = "SHA256:" + "a" * 64
         remote = f"'{origin}pool/main/a/alpha/alpha_1_amd64.deb' alpha_1_amd64.deb 123 {sha}"
         alternative = f"'{origin}pool/universe/b/beta/beta_1_all.deb' beta_1_all.deb 7 {sha}"
+        # These are the literal encoded APT 2.8.4 rows from the pinned
+        # signed Noble dependency solve, not hand-normalized archive URLs.
+        encoded = (
+            ("pool/main/a/argon2/libargon2-1_0%7e20190702%2bdfsg-4build1_amd64.deb",
+             "libargon2-1_0~20190702+dfsg-4build1_amd64.deb", "20824",
+             "SHA256:e2c50cb5c50ca598585397f4d4ce43e6f0b5e3ddc212c23b30bdb34ca4a61f66"),
+            ("pool/main/g/gtk%2b3.0/gtk-update-icon-cache_3.24.41-4ubuntu1.3_amd64.deb",
+             "gtk-update-icon-cache_3.24.41-4ubuntu1.3_amd64.deb", "51898",
+             "SHA256:bd59cdd3d08524cfbf291efa5f9bed68916375e89476cc04ac5af515eb10e33c"),
+        )
+        encoded_rows = tuple(f"'{origin}{path}' {name} {size} {digest}" for path, name, size, digest in encoded)
         def call(plan):
             return subprocess.run(["bash", "-euo", "pipefail", "-c",
                                    definitions + 'parse_declared_snapshot_plan "$@"', "bash",
@@ -234,6 +245,11 @@ class DebReadOwnership(unittest.TestCase):
         self.assertEqual(rows[1:4], [b"alpha_1_amd64.deb", b"123", sha.encode()])
         self.assertEqual(rows[5:8], [b"beta_1_all.deb", b"7", sha.encode()])
         self.assertEqual(len(rows), 9)
+        signed = call("\n".join((local, *encoded_rows)))
+        self.assertEqual(signed.returncode, 0, signed.stderr)
+        expected = [field.encode() for path, name, size, digest in encoded
+                    for field in (origin + path, name, size, digest)]
+        self.assertEqual(signed.stdout.split(b"\0"), [*expected, b""])
         for malformed in (
             (remote,), (local, local, remote), (local, remote, remote),
             (local, remote, remote.replace("/a/alpha/", "/b/beta/")),
@@ -242,6 +258,15 @@ class DebReadOwnership(unittest.TestCase):
             (local, remote, alternative.replace("pool/universe", "pool/../universe")),
             (local, remote, alternative.replace("/beta_1_", "/beta%2f_")),
             (local, remote, alternative.replace("SHA256:", "MD5Sum:")),
+            (local, remote, encoded_rows[0].rsplit(" ", 1)[0] + " "),
+            (local, remote, encoded_rows[0].replace("%7e", "%2f")),
+            (local, remote, encoded_rows[0].replace("%7e", "%257e")),
+            (local, remote, encoded_rows[1].replace("gtk%2b3.0/", "gtk%2f3.0/")),
+            (local, remote, encoded_rows[1].replace("gtk%2b3.0/", "gtk%252b3.0/")),
+            (local, remote, encoded_rows[1].replace("gtk%2b3.0/", "gtk%7e3.0/")),
+            (local, remote, encoded_rows[1].replace("gtk%2b3.0/", "../")),
+            (local, remote, encoded_rows[1].replace("gtk%2b3.0/", "%2e%2e/")),
+            (local, remote, encoded_rows[1].replace("gtk%2b3.0/", "gtk@3.0/")),
             (local, remote, alternative.replace(" 7 ", " 67108865 ")),
             (local, remote, "Unexpected extra line"),
             (local.replace(" 100 ", " 99 "), remote),

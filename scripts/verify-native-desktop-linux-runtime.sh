@@ -58,6 +58,7 @@ SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 # Reject SDKs, not the pinned systemd-dev dependency (D-Bus and unit metadata only).
 # Prefetch the signed declared plan with four bounded workers. APT still
 # installs the exact local archive with downloads disabled and verifies closure.
+# APT quotes source-name plus and archive filename tilde as %2b and %7e.
 # Fetch the one previously corrupt fixture package in isolation, with no resume.
 # Retry only an outer timeout, in a fresh partial path. Both attempts, their
 # kill grace and the bulk display download share the same 12-minute allocation.
@@ -84,7 +85,7 @@ RUN --mount=type=bind,source=relai-native.deb,target=/tmp/relai-native.deb,reado
         local line uri name size sha local_count=0 count=0 bytes=0; \
         local row="^'([^']+)' ([^ ]+) ([1-9][0-9]{0,8}) (SHA256:[a-f0-9]{64})?$"; \
         local deb='^[a-z0-9][a-z0-9+.-]*_([A-Za-z0-9.+:~_-]|%3[aA]|%2[bB])+_(amd64|all)[.]deb$'; \
-        local pool='^(main|universe)/[a-z0-9][a-z0-9+.-]*/[a-z0-9][a-z0-9+.-]*/([A-Za-z0-9.+~_-]|%3[aA]|%2[bB])+[.]deb$'; \
+        local pool='^(main|universe)/[a-z0-9][a-z0-9+.-]*/[a-z0-9]([a-z0-9+.-]|%2[bB])*/([A-Za-z0-9.+~_-]|%3[aA]|%2[bB]|%7[eE])+[.]deb$'; \
         local -A names=() uris=(); \
         local -a items=(); \
         (( ${#plan} <= 262144 )) || return 1; \
