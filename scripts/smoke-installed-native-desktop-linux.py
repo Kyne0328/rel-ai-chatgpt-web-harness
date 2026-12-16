@@ -7,6 +7,7 @@ from contextlib import closing, contextmanager
 import ctypes
 from datetime import datetime, timedelta, timezone
 import errno
+import fcntl
 import hashlib
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -18,13 +19,15 @@ import re
 import runpy
 import select
 import secrets
+import signal
 import socket
 import sqlite3
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
-from threading import Event, Thread
+from threading import Event, Thread, get_native_id
 import time
 
 BINARY = Path("/usr/bin/relai-desktop")
@@ -1615,7 +1618,44 @@ def preexisting_action_children(node_pid):
     return prior
 
 
-def request_with_action_observation(send, observe, observed, *, expected_owners, diagnostic_units=None):
+@contextmanager
+def hold_artifact_probe_lease(path, expected):
+    # Linux x64 f_owner_ex: send SIGIO only to this observer thread.
+    # No process-global signal handler, privilege, pause signal, or app hook.
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+    io = {signal.SIGIO}
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, io)
+    leased = False
+    try:
+        info = os.fstat(fd)
+        current = path.lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.geteuid()
+                and (info.st_dev, info.st_ino) == (current.st_dev, current.st_ino)
+                and info.st_size == len(expected) and os.read(fd, len(expected) + 1) == expected,
+                "The artifact observation lease requires the exact owned fixture file.")
+        require(not (io & (previous | signal.sigpending())),
+                "The artifact observer could not exclusively receive its Linux lease notification.")
+        try:
+            fcntl.fcntl(fd, 15, struct.pack("=ii", 0, get_native_id()))  # F_SETOWN_EX, F_OWNER_TID
+            fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_WRLCK)
+            leased = True
+        except OSError:
+            raise RuntimeError("Could not acquire the bounded synthetic artifact observation lease.") from None
+        yield fd
+    finally:
+        try:
+            # This also releases a breaking write lease when the request
+            # fails or the witness is wrong, before joining its HTTP thread.
+            os.close(fd)
+        finally:
+            try:
+                if leased:
+                    signal.sigtimedwait(io, 0)
+            finally:
+                signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+
+
+def request_with_action_observation(send, observe, observed, *, expected_owners, diagnostic_units=None, artifact=None):
     armed = Event()
 
     def request():
@@ -1623,7 +1663,30 @@ def request_with_action_observation(send, observe, observed, *, expected_owners,
         return send()
 
     with ThreadPoolExecutor(max_workers=1) as pool:
-        pending = pool.submit(request)
+        if artifact is not None:
+            require(expected_owners == 1 and diagnostic_units is None, "Invalid artifact witness assignment.")
+            with hold_artifact_probe_lease(*artifact) as fd:
+                pending = pool.submit(request)
+                armed.set()
+                deadline = time.monotonic() + 2
+                broken = False
+                while not pending.done() and time.monotonic() < deadline:
+                    if not broken:
+                        event = signal.sigtimedwait({signal.SIGIO}, max(0, min(0.02, deadline - time.monotonic())))
+                        broken = (event is not None and fcntl.fcntl(fd, fcntl.F_GETLEASE) == fcntl.F_RDLCK)
+                    if broken:
+                        observe()
+                        if observed:
+                            break
+                        time.sleep(0.0005)
+                joined = broken and list(observed.values()) == [True]
+            # No acquisition retry. The installed response and the private
+            # receipt still must independently match this exact exec and PID.
+            if not joined:
+                shape = action_child_reply_shape(*pending.result(), 16)
+                raise RuntimeError(f"Artifact #16 could not confirm its blocked pinned child (response={shape}).")
+        else:
+            pending = pool.submit(request)
         # Any short installed action (including retained Result) can finish
         # inside one ordinary polling sleep. Front-load live sampling for
         # at most 100ms. A Compose coordinator or a separate validation unit
@@ -1716,6 +1779,11 @@ def action_child_reply_shape(status, response, probe_id):
         body = result.get("structuredContent")
         if result.get("isError") is False and isinstance(body, dict) and body.get("ok") is True:
             return "tool-success"
+        contents = result.get("contents")
+        if (probe_id == 16 and "isError" not in result and isinstance(contents, list) and len(contents) == 1
+                and isinstance(contents[0], dict) and contents[0].get("mimeType") == "application/octet-stream"
+                and isinstance(contents[0].get("blob"), str) and isinstance(contents[0].get("uri"), str)):
+            return "resource-success"
     return "unclassified"
 
 
@@ -3721,7 +3789,9 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
     source.write_bytes(b"x" * (17 * 1024 * 1024) + b"\n" + text.encode())
     source_sha = digest(source)
     artifact = bytes(range(256)) * 576
-    (project / "read-proof.bin").write_bytes(artifact)
+    artifact_path = project / "read-proof.bin"
+    with artifact_path.open("xb") as fixture:
+        fixture.write(artifact)
 
     # Seed before any Work or Snapshot can warm the index.
     symbol_file = project / "installed-symbol.js"
@@ -3770,9 +3840,16 @@ def prove_selected_deb_read(node_pid, token, project, owner, state):
                 if needs_ceiling and not budget_seen:
                     budget_seen = observed_search_ceiling(node_pid, observed)
 
+            lease = None
+            if request_id == 16:
+                require_disposable_ci()
+                require(canonical and admitted and refusal is None and method == "resources/read",
+                        "Only the single authenticated artifact redemption may hold a fixture file lease.")
+                lease = (artifact_path, artifact)
             status, response = request_with_action_observation(
                 lambda: local_service_request("POST", "/mcp", token=credential, payload=payload, **observation),
-                observe, observed, expected_owners=expected_owners, diagnostic_units=diagnostic_units)
+                observe, observed, expected_owners=expected_owners, diagnostic_units=diagnostic_units,
+                artifact=lease)
             require(not needs_ceiling or budget_seen,
                     f"Missing the installed Search child address-space ceiling for request {request_id}.")
             require_action_child_witnesses(observed, expected_owners, request_id,

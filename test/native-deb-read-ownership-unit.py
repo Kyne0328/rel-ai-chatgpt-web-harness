@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import runpy
 import select
+import signal
 import subprocess
 import sys
 import tempfile
@@ -37,6 +38,83 @@ EFFECT_PATHS = ("src/bridge/legacyRead.ts", "src/artifactResources.js")
 PROJECTION = "bin/relai-native/read-selection/project.wasm"
 REMOVED = ("src/bridge/readCursor.js", "src/bridge/readSelection.js", PROJECTION)
 EXEC_PATHS = ("src/bridge/execOwner.js", "src/isolatedExecution.js", "src/tools/workHistoryProjection.js")
+
+
+class ArtifactLeaseWitness(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "linux", "Linux file lease fixture")
+    def test_fixture_reopen_waits_for_the_exact_live_executable_witness(self):
+        payload = b"only the synthetic fixture bytes"
+        probe = """
+import os, sys
+fd = os.open(sys.argv[1], os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
+try:
+    with open(f"/proc/self/fd/{fd}", "rb") as source:
+        sys.stdout.buffer.write(source.read())
+finally:
+    os.close(fd)
+"""
+        with tempfile.TemporaryDirectory() as scratch:
+            path = Path(scratch) / "read-proof.bin"
+            path.write_bytes(payload)
+            expected = Path(sys.executable).resolve(strict=True)
+            pin = expected.stat()
+            expected_hash = hashlib.sha256(expected.read_bytes()).hexdigest()
+            old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, set())
+            child = None
+            observed = {}
+
+            def send():
+                nonlocal child
+                with subprocess.Popen([str(expected), "-I", "-c", probe, str(path)],
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+                    output, error = child.communicate(timeout=4)
+                    self.assertEqual((child.returncode, output, error), (0, payload, b""))
+                    return 200, b"{}"
+
+            def observe():
+                if child is None or child.poll() is not None:
+                    return
+                with Path(f"/proc/{child.pid}/exe").open("rb") as executable:
+                    actual = os.fstat(executable.fileno())
+                    self.assertEqual((actual.st_dev, actual.st_ino), (pin.st_dev, pin.st_ino))
+                    self.assertEqual(hashlib.file_digest(executable, "sha256").hexdigest(), expected_hash)
+                observed[child.pid] = True
+
+            result = SMOKE["request_with_action_observation"](send, observe, observed,
+                expected_owners=1, artifact=(path, payload))
+            self.assertEqual(result, (200, b"{}"))
+            self.assertEqual(observed, {child.pid: True})
+            self.assertEqual(signal.pthread_sigmask(signal.SIG_BLOCK, set()), old_mask)
+            self.assertNotIn(signal.SIGIO, signal.sigpending())
+            self.assertEqual(path.read_bytes(), payload)
+
+            # A substituted inode (hardlink), malformed bytes, or missing
+            # witness must fail, never silently degrade to a timing sample.
+            alias = path.with_name("alias")
+            alias.hardlink_to(path)
+            with self.assertRaisesRegex(RuntimeError, "exact owned fixture file"):
+                SMOKE["request_with_action_observation"](send, observe, {},
+                    expected_owners=1, artifact=(path, payload))
+            alias.unlink()
+            with self.assertRaisesRegex(RuntimeError, "exact owned fixture file"):
+                SMOKE["request_with_action_observation"](send, observe, {},
+                    expected_owners=1, artifact=(path, b"wrong bytes"))
+            with self.assertRaisesRegex(RuntimeError, "blocked pinned child"):
+                SMOKE["request_with_action_observation"](lambda: (200, b"{}"), lambda: None, {},
+                    expected_owners=1, artifact=(path, payload))
+            self.assertEqual(signal.pthread_sigmask(signal.SIG_BLOCK, set()), old_mask)
+            self.assertEqual(path.read_bytes(), payload)
+
+    def test_resource_diagnostic_is_distinct_from_tools_and_json_rpc_errors(self):
+        shape = SMOKE["action_child_reply_shape"]
+        body = {"jsonrpc": "2.0", "id": 16, "result": {"contents": [
+            {"uri": "relai://artifact/inert", "mimeType": "application/octet-stream", "blob": "WA=="}]}}
+        encoded = json.dumps(body).encode()
+        self.assertEqual(shape(200, encoded, 16), "resource-success")
+        self.assertEqual(shape(200, b"data: " + encoded + b"\n\n", 16), "resource-success")
+        self.assertEqual(shape(200, encoded, 15), "unclassified")
+        self.assertEqual(shape(200, b'{"id":16,"error":{"code":-32603}}', 16), "rpc-error")
+        self.assertEqual(shape(401, encoded, 16), "non-ok-http")
 
 
 class BrowserTabsInstalledFixture(unittest.TestCase):
