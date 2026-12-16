@@ -28,13 +28,13 @@ async function runLocalBrowserAction(
     case 'tabs': return browserRuntime.listTabs(workspace, args, context, config);
     case 'open_tab': return browserRuntime.openTab(workspace, args, context, options);
     case 'close_tab': return browserRuntime.closeTab(workspace, args, context, config);
-    case 'navigate': return browserRuntime.navigate(workspace, args, context, options);
+    case 'navigate': return browserRuntime.navigate(workspace, args, context, options, config);
     case 'snapshot': return browserRuntime.snapshot(workspace, args, context, options);
     case 'interact': return browserRuntime.interact(workspace, args, context, options);
     case 'screenshot': return browserRuntime.screenshot(workspace, args, context, options);
     case 'upload': return browserRuntime.upload(workspace, args, context, options);
     case 'download': return browserRuntime.download(workspace, args, context, options);
-    case 'handoff': return browserRuntime.handoff(workspace, args, context);
+    case 'handoff': return browserRuntime.handoff(workspace, args, context, config);
     case 'resume': return browserRuntime.resume(workspace, args, context);
     case 'clear_profile': return browserRuntime.clearProfile(workspace, args, context);
     case 'stop': return browserRuntime.stop(workspace, args, context);

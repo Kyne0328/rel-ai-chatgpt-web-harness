@@ -90,8 +90,22 @@ for (const blocked of [
 ]) {
   await assert.rejects(blocked, error => error?.code === 'BROWSER_USER_CONTROL_ACTIVE');
 }
+const handoffVisits = fake.state.navigateCount;
+await assert.rejects(
+  () => runtime.navigate(workspace,{sessionId,tabId:popupTabId,url:'http://127.0.0.1:3000/denied',work_id:context.taskId},context),
+  {code:'BROWSER_USER_CONTROL_ACTIVE'}
+);
+assert.equal(fake.state.navigateCount,handoffVisits);
 const resumed = await runtime.resume(workspace, { sessionId, work_id: context.taskId }, context);
 assert.equal(resumed.status, 'ready');
+const onActive = await runtime.navigate(workspace,{sessionId,url:'http://127.0.0.1:3000/current',work_id:context.taskId},context);
+assert.equal(onActive.tabId,popupTabId);
+assert.equal(onActive.activeTabId,popupTabId);
+const explicit = await runtime.navigate(workspace,{sessionId,tabId:firstTabId,
+  url:'http://127.0.0.1:3000/explicit',work_id:context.taskId},context);
+assert.equal(explicit.url,'http://127.0.0.1:3000/explicit');
+assert.equal(explicit.tabId,firstTabId);
+assert.equal(explicit.activeTabId,firstTabId);
 assert.equal(resumed.handoff, null);
 assert.deepEqual(fake.state.controlChanges.at(-1), { owner: 'ai', reason: '' });
 await runtime.closeTab(workspace, { sessionId, tabId: popupTabId, work_id: context.taskId }, context);
@@ -127,7 +141,7 @@ assert.notEqual(second.tabId, firstTabId);
 const tabs = await runtime.listTabs(workspace, { sessionId, work_id: context.taskId }, context);
 assert.equal(tabs.count, 2);
 assert.deepEqual(tabs.tabs.map(tab => [tab.tabId,tab.active,tab.url]), [
-  [firstTabId,false,navigated.url], [second.tabId,true,second.url]
+  [firstTabId,false,explicit.url], [second.tabId,true,second.url]
 ]);
 await assert.rejects(() => runtime.listTabs(workspace, {sessionId}, {taskId:'foreign-work'}),
   {code:'BROWSER_SESSION_TASK_MISMATCH'});

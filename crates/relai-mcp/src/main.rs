@@ -216,6 +216,14 @@ fn run_installed_action(transport: &str) -> Result<(), Box<dyn std::error::Error
                         tool: InstalledTool::Browser, arguments, ..
                     } if arguments.get("action").and_then(serde_json::Value::as_str) == Some("close_tab") =>
                         profile.prepare_installed_browser_close_tab(arguments, fingerprint, aliases),
+                    InstalledRequest::Call {
+                        tool: InstalledTool::Browser, arguments, ..
+                    } if arguments.get("action").and_then(serde_json::Value::as_str) == Some("handoff") =>
+                        profile.prepare_installed_browser_handoff(arguments, fingerprint, aliases),
+                    InstalledRequest::Call {
+                        tool: InstalledTool::Browser, arguments, ..
+                    } if arguments.get("action").and_then(serde_json::Value::as_str) == Some("navigate") =>
+                        profile.prepare_installed_browser_navigate(arguments, fingerprint, aliases),
                     InstalledRequest::Call { tool: InstalledTool::Compose, arguments, .. } =>
                         profile.prepare_installed_compose(arguments, fingerprint, aliases),
                     InstalledRequest::Call {

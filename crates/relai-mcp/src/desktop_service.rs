@@ -538,9 +538,11 @@ const OBSERVED_UI_NAVIGATE: &str = "RELAI_DEB_UI_NAVIGATE_DISPATCH=";
 const OBSERVED_UI_CONSOLE: &str = "RELAI_DEB_UI_CONSOLE_DISPATCH=";
 const OBSERVED_UI_NETWORK: &str = "RELAI_DEB_UI_NETWORK_DISPATCH=";
 const OBSERVED_UI_VIEWPORT: &str = "RELAI_DEB_UI_VIEWPORT_DISPATCH=";
+const OBSERVED_BROWSER_HANDOFF: &str = "RELAI_DEB_BROWSER_HANDOFF_DISPATCH=";
 const OBSERVED_BROWSER_STATUS: &str = "RELAI_DEB_BROWSER_STATUS_DISPATCH=";
 const OBSERVED_BROWSER_TABS: &str = "RELAI_DEB_BROWSER_TABS_DISPATCH=";
 const OBSERVED_BROWSER_CLOSE_TAB: &str = "RELAI_DEB_BROWSER_CLOSE_TAB_DISPATCH=";
+const OBSERVED_BROWSER_NAVIGATE: &str = "RELAI_DEB_BROWSER_NAVIGATE_DISPATCH=";
 const OBSERVED_COMPUTER_STATUS: &str = "RELAI_DEB_COMPUTER_STATUS_DISPATCH=";
 const OBSERVED_COMPUTER_DISPLAYS: &str = "RELAI_DEB_COMPUTER_DISPLAYS_DISPATCH=";
 const OBSERVED_COMPUTER_STOP: &str = "RELAI_DEB_COMPUTER_STOP_DISPATCH=";
@@ -647,9 +649,11 @@ fn deb_action_observation(frame: &[u8]) -> Option<String> {
         ("relai_ui:interact", "tools/call") => OBSERVED_UI_INTERACT,
         ("relai_ui:navigate", "tools/call") => OBSERVED_UI_NAVIGATE,
         ("relai_ui:start", "tools/call") => OBSERVED_UI_START,
+        ("relai_browser:handoff", "tools/call") => OBSERVED_BROWSER_HANDOFF,
         ("relai_browser:status", "tools/call") => OBSERVED_BROWSER_STATUS,
         ("relai_browser:tabs", "tools/call") => OBSERVED_BROWSER_TABS,
         ("relai_browser:close_tab", "tools/call") => OBSERVED_BROWSER_CLOSE_TAB,
+        ("relai_browser:navigate", "tools/call") => OBSERVED_BROWSER_NAVIGATE,
         ("relai_computer:status", "tools/call") => OBSERVED_COMPUTER_STATUS,
         ("relai_computer:displays", "tools/call") => OBSERVED_COMPUTER_DISPLAYS,
         ("relai_computer:stop", "tools/call") => OBSERVED_COMPUTER_STOP,
@@ -1180,9 +1184,11 @@ mod tests {
             ("relai_ui:interact", OBSERVED_UI_INTERACT),
             ("relai_ui:navigate", OBSERVED_UI_NAVIGATE),
             ("relai_ui:start", OBSERVED_UI_START),
+            ("relai_browser:handoff", OBSERVED_BROWSER_HANDOFF),
             ("relai_browser:status", OBSERVED_BROWSER_STATUS),
             ("relai_browser:tabs", OBSERVED_BROWSER_TABS),
             ("relai_browser:close_tab", OBSERVED_BROWSER_CLOSE_TAB),
+            ("relai_browser:navigate", OBSERVED_BROWSER_NAVIGATE),
             ("relai_computer:status", OBSERVED_COMPUTER_STATUS),
             ("relai_computer:displays", OBSERVED_COMPUTER_DISPLAYS),
             ("relai_computer:stop", OBSERVED_COMPUTER_STOP),

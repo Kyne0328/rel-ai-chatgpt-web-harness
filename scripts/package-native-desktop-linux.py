@@ -749,6 +749,27 @@ def verify_released_browser_tabs_payload(resources):
                 "The installed Browser Tabs owner must be the canonical action.")
 
 
+def browser_handoff_release_modules():
+    return {"src/browser/handoffOwner.js": b"export { browserHandoff } from '../mcp/installedBrowserHandoff.js';\n"}
+
+
+def verify_released_browser_handoff_payload(resources):
+    for relative, data in browser_handoff_release_modules().items():
+        target = resources / relative
+        require(target.is_file() and not target.is_symlink() and target.read_bytes() == data,
+                "The installed Browser Handoff owner must be the canonical action.")
+
+def browser_navigate_release_modules():
+    return {"src/browser/navigateOwner.js": b"export { browserNavigate } from '../mcp/installedBrowserNavigate.js';\n"}
+
+
+def verify_released_browser_navigate_payload(resources):
+    for relative, data in browser_navigate_release_modules().items():
+        target = resources / relative
+        require(target.is_file() and not target.is_symlink() and target.read_bytes() == data,
+                "The installed Browser Navigate owner must be the canonical action.")
+
+
 def verify_released_browser_status_payload(resources):
     for relative, data in browser_status_release_modules().items():
         target = resources / relative
@@ -1017,6 +1038,8 @@ def stage_service_resources(directory, resource_root, *, package_role,
                                       **browser_status_release_modules(),
                                       **browser_tabs_release_modules(),
                                       **browser_close_tab_release_modules(),
+                                      **browser_handoff_release_modules(),
+                                      **browser_navigate_release_modules(),
                                       **computer_status_release_modules(), **computer_displays_release_modules(),
                                       **draft_pr_release_modules(), **commit_release_modules(),
                                       **push_release_modules(),
@@ -1306,6 +1329,8 @@ def _build_package(args, version, sources, *, epoch, contract):
             verify_released_browser_status_payload(extracted / contract["resource_root"])
             verify_released_browser_tabs_payload(extracted / contract["resource_root"])
             verify_released_browser_close_tab_payload(extracted / contract["resource_root"])
+            verify_released_browser_handoff_payload(extracted / contract["resource_root"])
+            verify_released_browser_navigate_payload(extracted / contract["resource_root"])
             verify_released_computer_status_payload(extracted / contract["resource_root"])
             verify_released_computer_displays_payload(extracted / contract["resource_root"])
             verify_released_compose_payload(extracted / contract["resource_root"])

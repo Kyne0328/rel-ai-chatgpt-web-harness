@@ -780,11 +780,41 @@ try {
     }
     assert.equal(fs.readFileSync(path.join(packageRoot,'src/browser/statusOwner.js'),'utf8'),
       "export { browserStatus } from '../mcp/installedBrowserStatus.js';\n");
+    assert.equal(fs.readFileSync(path.join(packageRoot,'src/browser/handoffOwner.js'),'utf8'),
+      "export { browserHandoff } from '../mcp/installedBrowserHandoff.js';\n");
     assert.equal(fs.readFileSync(path.join(packageRoot,'src/browser/tabsOwner.js'),'utf8'),
       "export { browserTabs } from '../mcp/installedBrowserTabs.js';\n");
     assert.equal(fs.readFileSync(path.join(packageRoot,'src/browser/closeTabOwner.js'),'utf8'),
       "export { browserCloseTab } from '../mcp/installedBrowserCloseTab.js';\n");
+    assert.equal(fs.readFileSync(path.join(packageRoot,'src/browser/navigateOwner.js'),'utf8'),
+      "export { browserNavigate } from '../mcp/installedBrowserNavigate.js';\n");
     receipt.browserTabs = await checkInstalledBrowserTabs({install,root,helperSha,stage2Artifact,archiveSha});
+    const headedBrowser = await checkInstalledBrowserTabs({install,root,helperSha,stage2Artifact,archiveSha});
+    receipt.browserHandoff = {};
+    receipt.browserTabs = {};
+    for (const [role,transport] of [['stdio','stdio'],['authenticatedHttp','streamable-http']]) {
+      const {handoff,...tabs} = headedBrowser[role];
+      assert(handoff);
+      assert.equal(tabs.serviceSha256,canonicalSha);
+      assert.equal(tabs.releaseArtifactSha256,archiveSha);
+      assert.equal(handoff.dispatches.length,1);
+      assert.deepEqual(handoff.dispatches.map(({entrypoint,method,transport,routedBinding,handler,implementationCrate,usedLegacyFallback}) =>
+        [entrypoint,method,transport,routedBinding,handler,implementationCrate,usedLegacyFallback]),
+      [['installed-production-default','tools/call',transport,'relai_browser:handoff','rust','relai-mcp',false]]);
+      for (const key of ['sameTabUserGate','explicitRelease','wrongWorkDenied','canonicalWithheld','noDeniedControlChange'])
+        assert.equal(handoff[key],true,key);
+      receipt.browserHandoff[role] = {...handoff,serviceSha256:canonicalSha,releaseArtifactSha256:archiveSha};
+      receipt.browserTabs[role] = tabs;
+    }
+    for (const role of ['stdio','authenticatedHttp']) {
+      const owner = receipt.browserTabs[role], proof = owner.navigate;
+      assert.equal(proof.dispatches.length,1);
+      for (const key of ['sameTab','redirected','redactedQuery','wrongWorkspaceDenied','canonicalWithheld','noDeniedNavigation'])
+        assert.equal(proof[key],true,key);
+      assert.equal(owner.serviceSha256,canonicalSha);
+      assert.equal(owner.releaseArtifactSha256,archiveSha);
+      Object.assign(proof,{serviceSha256:canonicalSha,releaseArtifactSha256:archiveSha});
+    }
     assert.equal(fs.readFileSync(path.join(packageRoot,'src/computer/displaysOwner.js'),'utf8'),
       "export { computerDisplays } from '../mcp/installedComputerDisplays.js';\n");
     for (const role of ['stdio','authenticatedHttp']) {

@@ -508,6 +508,30 @@ function stagePackagedBrowserCloseTabOwnership(options) {
   return stagePackagedRegistration(options,BROWSER_CLOSE_TAB,SELECTED_BROWSER_CLOSE_TAB,'Browser Close Tab');
 }
 
+const BROWSER_HANDOFF = 'src/browser/handoffOwner.js';
+const SELECTED_BROWSER_HANDOFF = "export { browserHandoff } from '../mcp/installedBrowserHandoff.js';\n";
+
+function stagePackagedBrowserHandoffOwnership(options) {
+  return stagePackagedRegistration(options,BROWSER_HANDOFF,SELECTED_BROWSER_HANDOFF,'Browser handoff');
+}
+
+const BROWSER_NAVIGATE = 'src/browser/navigateOwner.js';
+const SELECTED_BROWSER_NAVIGATE = "export { browserNavigate } from '../mcp/installedBrowserNavigate.js';\n";
+
+// Only the npm compiler's two deterministic import rewrites are accepted.
+// Never derive the expected bytes from the mutable stage.
+function compiledBrowserNavigate(source) {
+  requireFact(sha256(source) === 'a3e1d47a8cb6339cc0f378618311fac952a63782424b2737f6770a81727dc8bf',
+    'unexpected Browser navigate source');
+  return Buffer.from(source.toString('utf8')
+    .replace("'../abortablePromise.ts'", '"../abortablePromise.runtime.js"')
+    .replace("'../computer/webPolicy.ts'", '"../computer/webPolicy.runtime.js"'));
+}
+
+function stagePackagedBrowserNavigateOwnership(options) {
+  return stagePackagedRegistration(options,BROWSER_NAVIGATE,SELECTED_BROWSER_NAVIGATE,'Browser navigate');
+}
+
 const COMPUTER_STATUS = 'src/computer/statusOwner.js';
 const SELECTED_COMPUTER_STATUS = "export { computerStatus, computerStop, computerApp } from '../mcp/installedComputerStatus.js';\n"
   + "export async function renderComputerStatus() { throw new Error('LEGACY_COMPUTER_STATUS_OWNER_REMOVED'); }\n";
@@ -671,7 +695,8 @@ function stagePackagedRegistration({stagingRoot,nativeAction},modulePath,registr
   const before = fs.lstatSync(target);
   const source = fs.readFileSync(new URL('../' + modulePath,import.meta.url));
   const expected = modulePath === COMMIT ? compiledCommitCoordinator(source)
-    : modulePath === UI_STOP ? compiledUiCoordinator(source) : source;
+    : modulePath === UI_STOP ? compiledUiCoordinator(source)
+      : modulePath === BROWSER_NAVIGATE ? compiledBrowserNavigate(source) : source;
   requireFact(before.isFile() && before.nlink === 1 && !(before.mode & 0o111) && fs.realpathSync(target) === target
     && fs.readFileSync(target).equals(expected),
   'unexpected staged ' + label + ' owner');
@@ -1135,6 +1160,8 @@ function stagePackagedReadSidecar({ root, stagingRoot, nativeReadToolchainBin, i
     receipts.installedBrowserStatusOwnership = stagePackagedBrowserStatusOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedBrowserTabsOwnership = stagePackagedBrowserTabsOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedBrowserCloseTabOwnership = stagePackagedBrowserCloseTabOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
+    receipts.installedBrowserHandoffOwnership = stagePackagedBrowserHandoffOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
+    receipts.installedBrowserNavigateOwnership = stagePackagedBrowserNavigateOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedInspectSymbolOwnership = stagePackagedInspectSymbolOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedInspectTraceOwnership = stagePackagedInspectTraceOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
     receipts.installedInspectHoverOwnership = stagePackagedInspectHoverOwnership({stagingRoot:realStage,nativeAction:receipts.nativeAction});
@@ -1241,6 +1268,24 @@ function verifyPackedReadSidecar(artifact, expected) {
     const bytes = Buffer.from(SELECTED_BROWSER_TABS);
     required.set('package/' + BROWSER_TABS,{mode:0,sha256:sha256(bytes),
       size:bytes.length,cap:256,label:'selected Browser tabs'});
+  }
+  if (expected?.installedBrowserHandoffOwnership) {
+    const declaration = expected.installedBrowserHandoffOwnership;
+    requireFact(declaration.selected === true && declaration.owner === 'relai-mcp'
+      && declaration.modulePath === BROWSER_HANDOFF && expected.installedReadOwnership?.selected
+      && expected.nativeAction, 'invalid Browser handoff ownership receipt');
+    const bytes = Buffer.from(SELECTED_BROWSER_HANDOFF);
+    required.set('package/' + BROWSER_HANDOFF,{mode:0,sha256:sha256(bytes),
+      size:bytes.length,cap:256,label:'selected Browser handoff'});
+  }
+  if (expected?.installedBrowserNavigateOwnership) {
+    const declaration = expected.installedBrowserNavigateOwnership;
+    requireFact(declaration.selected === true && declaration.owner === 'relai-mcp'
+      && declaration.modulePath === BROWSER_NAVIGATE && expected.installedReadOwnership?.selected
+      && expected.nativeAction, 'invalid Browser navigate ownership receipt');
+    const bytes = Buffer.from(SELECTED_BROWSER_NAVIGATE);
+    required.set('package/' + BROWSER_NAVIGATE,{mode:0,sha256:sha256(bytes),
+      size:bytes.length,cap:256,label:'selected Browser navigate'});
   }
   if (expected?.installedInspectSymbolOwnership) {
     const declaration = expected.installedInspectSymbolOwnership;
@@ -1843,6 +1888,8 @@ export { SELECTED_PROCESS_LIST_EFFECT, stagePackagedProcessListOwnership,
   stagePackagedBrowserStatusOwnership,
   stagePackagedBrowserTabsOwnership,
   stagePackagedBrowserCloseTabOwnership,
+  stagePackagedBrowserHandoffOwnership,
+  stagePackagedBrowserNavigateOwnership,
   stagePackagedInspectReadinessOwnership,
   stagePackagedInspectSymbolOwnership,
   stagePackagedInspectTraceOwnership,

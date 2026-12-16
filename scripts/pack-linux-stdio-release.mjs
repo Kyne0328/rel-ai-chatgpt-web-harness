@@ -57,6 +57,10 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
       'UI Stop must be native in the Linux x64 archive');
     if (installedReadOwner === 'rust') requireFact(packed.installedBrowserTabsOwnership?.selected === true,
       'ordinary package lacks the canonical Browser Tabs registration');
+    if (installedReadOwner === 'rust') requireFact(packed.installedBrowserHandoffOwnership?.selected === true,
+      'ordinary package lacks the canonical Browser Handoff registration');
+    if (installedReadOwner === 'rust') requireFact(packed.installedBrowserNavigateOwnership?.selected === true,
+      'ordinary package lacks the canonical Browser Navigate registration');
     if (installedReadOwner === 'rust') requireFact(packed.installedBrowserStatusOwnership?.selected === true,
       'Browser status must be native in the Linux x64 archive');
     if (installedReadOwner === 'rust') requireFact(packed.installedBrowserCloseTabOwnership?.selected === true,
@@ -191,6 +195,8 @@ async function packLinuxStdioRelease({ destination, nativeReadToolchainBin, inst
       ...(packed.installedBrowserStatusOwnership ? {installedBrowserStatusOwnership:packed.installedBrowserStatusOwnership} : {}),
       ...(packed.installedBrowserTabsOwnership ? {installedBrowserTabsOwnership:packed.installedBrowserTabsOwnership} : {}),
       ...(packed.installedBrowserCloseTabOwnership ? {installedBrowserCloseTabOwnership:packed.installedBrowserCloseTabOwnership} : {}),
+      ...(packed.installedBrowserHandoffOwnership ? {installedBrowserHandoffOwnership:packed.installedBrowserHandoffOwnership} : {}),
+      ...(packed.installedBrowserNavigateOwnership ? {installedBrowserNavigateOwnership:packed.installedBrowserNavigateOwnership} : {}),
       ...(packed.installedInspectSymbolOwnership ? {installedInspectSymbolOwnership:packed.installedInspectSymbolOwnership} : {}),
       ...(packed.installedInspectTraceOwnership ? {installedInspectTraceOwnership:packed.installedInspectTraceOwnership} : {}),
       ...(packed.installedInspectHoverOwnership ? {installedInspectHoverOwnership:packed.installedInspectHoverOwnership} : {}),

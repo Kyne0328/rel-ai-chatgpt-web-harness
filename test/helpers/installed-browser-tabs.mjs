@@ -84,14 +84,19 @@ async function withPrivateXvfb(root, body) {
 
 async function checkBrowserTabs({workspace, wrongWorkspace, invoke, canonical, peer, transport}) {
   const compact = transport === 'streamable-http';
-  const route = { '/first': 'Installed tab one', '/second': 'Installed tab two' };
+  const navigateFrom = '/navigate-redirect?private=fixture', navigateTo = '/navigate-target?private=fixture';
+  const route = { '/first': 'Installed tab one', '/second': 'Installed tab two',
+    '/denied': 'Browser denied-route canary', [navigateTo]: 'Installed Navigate destination' };
   const visits = [];
   const page = http.createServer((req,res) => {
-    if (req.method !== 'GET' || !Object.hasOwn(route,req.url)
+    if (req.method !== 'GET' || (!Object.hasOwn(route,req.url) && req.url !== navigateFrom)
       || req.socket.remoteAddress !== '127.0.0.1' || req.headers.host !== '127.0.0.1:' + page.address().port) {
       return res.writeHead(404,{Connection:'close'}).end();
     }
     visits.push(req.url);
+    if (req.url === navigateFrom) {
+      return res.writeHead(302,{Location:navigateTo,'Cache-Control':'no-store',Connection:'close'}).end();
+    }
     res.writeHead(200,{'Content-Type':'text/html; charset=utf-8',
       'Content-Security-Policy':"default-src 'none'; base-uri 'none'",'Cache-Control':'no-store',Connection:'close'});
     res.end('<!doctype html><title>' + route[req.url] + '</title><main>Private fixture</main>');
@@ -105,18 +110,34 @@ async function checkBrowserTabs({workspace, wrongWorkspace, invoke, canonical, p
   const reject = (reply, code, tabId) => {
     const body = reply?.structuredContent;
     assert(reply?.isError === true && body?.ok === false && body.errorCode === code,
-      'Installed Browser Tabs did not refuse the scoped request.');
-    assert(!['tabs','tabId','activeTabId','sessionId','title','url','count','status','closeFailed','ordinal']
+      'Installed Browser did not refuse the scoped request.');
+    assert(!['tabs','tabId','activeTabId','sessionId','title','url','count','status','closeFailed','handoff','reason','profile','snapshot','frames','ordinal']
       .some(key => Object.hasOwn(body,key))
       && (!tabId || !JSON.stringify(reply).includes(tabId)) && !JSON.stringify(reply).includes(sessionId) && !JSON.stringify(reply).includes(route['/first'])
-      && !JSON.stringify(reply).includes(route['/second']), 'A refused Tabs call disclosed the browser inventory.');
+      && !JSON.stringify(reply).includes(route['/second']), 'A refused Browser call disclosed browser data.');
   };
   const marks = () => [peer.launches.length,peer.stage2Frames.length];
   try {
     page.listen(0,'127.0.0.1');
     await once(page,'listening');
     const base = 'http://127.0.0.1:' + page.address().port;
-    const left = clean(await call('start',{profile:'ephemeral',url:base + '/first'}));
+    const begin = async title => {
+      const [launch,frame] = marks();
+      const issued = clean(await invoke({name:'relai_work',arguments:{
+        action:'begin',workspace,mode:'normal',bootstrap:'none',title,
+        steps:[{id:'observe',title:'Observe the inert owned browser fixture',status:'pending'}]
+      }}));
+      // The ordinary stdio fixture already consumes its own Begin receipt.
+      if (compact) {
+        await waitForInstalledStage2Dispatch(peer.stage2Frames,frame,{
+          transport,routedBinding:'relai_work:begin',label:'Browser fixture Begin',correlations:peer.stage2Correlations});
+        assert.deepEqual(peer.launches.slice(launch),[true],'Browser fixture Begin owner mismatch.');
+      }
+      return issued.work_id;
+    };
+    const work = await begin('Browser Handoff issuer'), foreign = await begin('Browser Handoff denied scope');
+    assert(typeof work === 'string' && typeof foreign === 'string' && work !== foreign);
+    const left = clean(await call('start',{work_id:work,profile:'ephemeral',url:base + '/first'}));
     sessionId = left.sessionId;
     assert(typeof sessionId === 'string' && /^browser_[A-Za-z0-9_-]{32}$/.test(sessionId)
       && left.action === 'start' && left.workspace === workspace
@@ -185,6 +206,63 @@ async function checkBrowserTabs({workspace, wrongWorkspace, invoke, canonical, p
       && /^tab_[A-Za-z0-9_-]{20,160}$/.test(protectedPage.tabId)
       && ![left.tabId,right.tabId].includes(protectedPage.tabId),
     'The owner-loss proof requires a new attributable active tab.');
+    assert.deepEqual(visits,['/first','/second','/first'],'Browser Tabs or Close Tab unexpectedly navigated a page.');
+    // Both original tabs are closed. Navigate only the newly opened, live
+    // tab which the shared final owner-loss mask will deliberately deny.
+    const navigate = (scope, url) => call('navigate',{workspace:scope,sessionId,tabId:protectedPage.tabId,url});
+    const checkDeniedNavigate = (reply, error) => {
+      reject(reply,error);
+      const wire = JSON.stringify(reply);
+      for (const marker of [protectedPage.tabId,base,route[navigateTo]]) {
+        assert(!wire.includes(marker),'A refused Navigate disclosed the held page.');
+      }
+    };
+    const beforeNavigate = marks();
+    checkDeniedNavigate(await navigate(wrongWorkspace,base + '/denied'),'BROWSER_SESSION_WORKSPACE_MISMATCH');
+    assert.deepEqual(marks(),beforeNavigate,'Wrong-workspace Navigate launched an owner or emitted success.');
+    const moved = clean(await navigate(workspace,base + navigateFrom));
+    assert(moved.action === 'navigate' && moved.workspace === workspace && moved.sessionId === sessionId
+      && moved.tabId === protectedPage.tabId && moved.activeTabId === protectedPage.tabId && moved.profile === 'ephemeral'
+      && (compact ? !Object.hasOwn(moved,'handoff') : moved.handoff === null)
+      && moved.url === base + '/navigate-target?[redacted]' && moved.title === route[navigateTo]
+      && moved.statusCode === 200 && !JSON.stringify(moved).includes('private=fixture'),
+    'Browser Navigate did not follow the exact same-listener redirect on the held tab.');
+    const navigateDispatches = await waitForInstalledStage2Dispatch(peer.stage2Frames,beforeNavigate[1],{
+      transport,routedBinding:'relai_browser:navigate',label:'public Browser Navigate',correlations:peer.stage2Correlations});
+    assert.deepEqual(peer.launches.slice(beforeNavigate[0]),[true]);
+    const scope = {sessionId,work_id:work}, box = {...scope,tabId:protectedPage.tabId};
+    const handoff = {...box,reason:'user_input'};
+    const redirectedUrl = base + '/navigate-target?[redacted]';
+    const canObserve = async () => {
+      const tabId = protectedPage.tabId;
+      const view = clean(await call('snapshot',{...scope,tabId}));
+      assert(view.sessionId === sessionId && view.tabId === tabId && view.url === redirectedUrl
+        && view.title === route[navigateTo] && view.snapshot.includes('Private fixture'),
+      'The protected stock snapshot did not observe the same local inert tab.');
+    };
+    await canObserve();
+    const [handoffLaunch,handoffFrame] = marks();
+    const held = clean(await call('handoff',handoff));
+    assert(held.action === 'handoff' && held.workspace === workspace && held.sessionId === sessionId
+      && held.tabId === protectedPage.tabId && held.activeTabId === protectedPage.tabId && held.status === 'user_input_required'
+      && held.userInputRequired === true && held.nextAction?.includes('action "resume"')
+      && held.handoff?.active === true && held.handoff?.reason === 'user_input'
+      && held.url === redirectedUrl && held.title === route[navigateTo]);
+    const handoffDispatches = await waitForInstalledStage2Dispatch(peer.stage2Frames,handoffFrame,{
+      transport,routedBinding:'relai_browser:handoff',label:'public Browser Handoff',correlations:peer.stage2Correlations});
+    assert.deepEqual(peer.launches.slice(handoffLaunch),[true],'Browser Handoff must use one pinned canonical owner.');
+    const beforeGate = marks();
+    reject(await call('snapshot',box),'BROWSER_USER_CONTROL_ACTIVE');
+    assert.deepEqual(marks(),beforeGate,'The user-control gate must reject before dispatch.');
+    // Explicit release from the fixture owner; it never answers a login or
+    // credential prompt and no browser data is used to infer consent.
+    const resumed = clean(await call('resume',scope));
+    assert(resumed.action === 'resume' && resumed.sessionId === sessionId
+      && resumed.activeTabId === protectedPage.tabId && resumed.status === 'ready');
+    const foreignHandoff = marks();
+    reject(await call('handoff',{...handoff,work_id:foreign}),'BROWSER_SESSION_TASK_MISMATCH');
+    assert.deepEqual(marks(),foreignHandoff,'Wrong-work Browser Handoff reached an owner.');
+    await canObserve();
     const before = marks(), pin = fs.lstatSync(canonical,{bigint:true});
     const withheld = canonical + '.tabs-withheld';
     assert(!fs.existsSync(withheld));
@@ -193,17 +271,33 @@ async function checkBrowserTabs({workspace, wrongWorkspace, invoke, canonical, p
       reject(await call('tabs',{sessionId}), 'NATIVE_ACTION_UNAVAILABLE');
       reject(await call('close_tab',{sessionId,tabId:protectedPage.tabId}), 'NATIVE_ACTION_UNAVAILABLE',protectedPage.tabId);
       assert.deepEqual(marks(),before, 'Withheld Browser Tabs or Close Tab launched an owner or emitted success.');
+      checkDeniedNavigate(await navigate(workspace,base + '/denied'),'NATIVE_ACTION_UNAVAILABLE');
+      assert.deepEqual(marks(),before,'Withheld Browser Navigate launched an owner or emitted success.');
+      reject(await call('handoff',handoff),
+        'NATIVE_ACTION_UNAVAILABLE',protectedPage.tabId);
+      assert.deepEqual(marks(),before,'Withheld Browser Handoff reached any owner.');
+      // Stock Snapshot must be able to read the same still-owned tab while
+      // Handoff is actually masked; neither denial can change control.
+      await canObserve();
+      assert.deepEqual(marks(),before,'The stock gate witness dispatched an unexpected native action.');
     } finally { fs.renameSync(withheld,canonical); }
     const restored = fs.lstatSync(canonical,{bigint:true});
     assert(restored.dev === pin.dev && restored.ino === pin.ino,'The pinned Browser Tabs owner was not restored.');
 
     const live = clean(await call('snapshot',{sessionId,tabId:protectedPage.tabId,detail:'semantic'}));
-    assert(live.sessionId === sessionId && live.tabId === protectedPage.tabId && live.url === base + '/first',
-      'The withheld owner must not close its target through another path.');
-    assert.deepEqual(visits,['/first','/second','/first'],'Browser Tabs or Close Tab unexpectedly navigated a page.');
+    assert(live.sessionId === sessionId && live.tabId === protectedPage.tabId && live.url === base + '/navigate-target?[redacted]',
+      'Neither withheld owner may close or navigate the same live target.');
+    assert.deepEqual(visits,['/first','/second','/first',navigateFrom,navigateTo],
+      'Only the permitted navigation may reach the local listener.');
     return {dispatches,twoOwnedTabs:true,wrongWorkspaceDenied:true,canonicalWithheld:true,closed:true,
       closeTab:{dispatches:closeDispatches,wrongWorkspaceDenied:true,canonicalWithheld:true,withheldTargetAlive:true,
-        survivorConfirmed:true,finalCloseAndNoTabDenial:true}};
+        survivorConfirmed:true,finalCloseAndNoTabDenial:true},
+      handoff:{dispatches:handoffDispatches,sameTabUserGate:true,explicitRelease:true,
+        wrongWorkDenied:true,canonicalWithheld:true,noDeniedControlChange:true},
+
+      navigate:{dispatches:navigateDispatches,sameTab:true,redirected:true,redactedQuery:true,
+        wrongWorkspaceDenied:true,canonicalWithheld:true,noDeniedNavigation:true}};
+
   } finally {
     try {
       if (sessionId) {
