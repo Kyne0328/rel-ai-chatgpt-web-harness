@@ -1,0 +1,54 @@
+{
+  "ambientPreserved": true,
+  "binding": "relai_changes:restore",
+  "candidateCommit": "f0cad1568ecbd65ea607d06734ac00adb9e84cae",
+  "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
+  "evidenceVersion": 1,
+  "explicitLiteralProbe": 460,
+  "gate": "installed-deb-production-changes-restore",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "5ff721fc9d25390527dd7122949cd3332f666a5b2bbbe1a735e4056479776de3",
+  "indexNotHead": true,
+  "inferredWorkProbe": 461,
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49788060282/job/153388205942",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      460,
+      461
+    ],
+    "upgrade": [
+      460,
+      461
+    ]
+  },
+  "linkedVerificationSha256": "c5342abd0bb2214f7065713ca528f75fde8f1ace21c63f68e7357aca9a5ea642",
+  "linuxServiceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
+  "passed": true,
+  "preservedSharedOwner": "Rust verifies the literal tracked selection against the index and decides whether to restore. The host retains path policy, the mutation queue and the fixed Git process runner.",
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
+    "routedBinding": "relai_changes:restore",
+    "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "replacedWithDirectExports": [
+    "src/bridge/restore.js"
+  ],
+  "resourceRoot": "/usr/libexec/rel-ai-mcp-launcher/resources",
+  "role": "Linux x64 rel-ai-mcp-launcher DEB, normal --release recipe; authenticated app-owned streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "restore": 469,
+    "unchangedTargetAndIndex": true
+  },
+  "selectedAdapter": "src/mcp/installedRestore.js",
+  "selectedBridgeSha256": "00f631ffc80c0d4b217cd79b413c5bbabf370462b4aaba8bf043b7ff1df3f9b5",
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "unauthenticatedDenied": 468
+}

@@ -1,0 +1,53 @@
+{
+  "binding": "relai_validate:checks",
+  "candidateCommit": "f0cad1568ecbd65ea607d06734ac00adb9e84cae",
+  "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
+  "evidenceVersion": 1,
+  "gate": "installed-deb-production-validate-checks",
+  "implementationManifest": "crates/relai-mcp/Cargo.toml",
+  "implementationManifestSha256": "5ff721fc9d25390527dd7122949cd3332f666a5b2bbbe1a735e4056479776de3",
+  "jobUrl": "https://github.com/Kyne0328/rel-ai-chatgpt-web-harness/actions/runs/49788060282/job/153388205942",
+  "kind": "canonical-production-rust-route",
+  "lifecycleProbes": {
+    "fresh": [
+      120,
+      121
+    ],
+    "upgrade": [
+      120,
+      121
+    ]
+  },
+  "linkedVerificationSha256": "c5342abd0bb2214f7065713ca528f75fde8f1ace21c63f68e7357aca9a5ea642",
+  "linuxServiceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
+  "passed": true,
+  "preservedSharedOwner": "The Node host retains the Work queue, process scheduling, cleanup and mutation journal. Rust selects check units and decides validation evidence, completion and the public result.",
+  "productionDispatch": {
+    "entrypoint": "installed-production-default",
+    "handler": "rust",
+    "implementationCrate": "crates/relai-mcp",
+    "method": "tools/call",
+    "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
+    "routedBinding": "relai_validate:checks",
+    "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
+    "transport": "streamable-http",
+    "usedLegacyFallback": false
+  },
+  "replacedWithDirectExports": [
+    "src/bridge/validation.js"
+  ],
+  "resourceRoot": "/usr/libexec/rel-ai-mcp-launcher/resources",
+  "role": "Linux x64 rel-ai-mcp-launcher DEB, normal --release recipe; authenticated app-owned streamable HTTP. Not an uploaded or published release.",
+  "sameAppOwnerWithheld": {
+    "checks": 129,
+    "restoredChecks": 120,
+    "workUnchanged": 140
+  },
+  "selectedAdapter": "src/mcp/installedChecks.js",
+  "stage": 2,
+  "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
+  "unauthenticatedDenied": 128,
+  "workProbe": 121,
+  "workUnchangedAfterChecks": 122,
+  "workspaceProbe": 120
+}

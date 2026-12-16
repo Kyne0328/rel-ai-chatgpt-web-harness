@@ -71,7 +71,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-browser-status",
@@ -81,13 +81,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_browser:status",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "ebb74f1fcb8a19f98552e1e8343a14a5a1c7b4e220feed55c17088d9ac416ed9"
+          "receiptSha256": "5d6a4192eb61125b1f3ae467ef5926175f3d5ef5ecb389d28ac618c162ab3b42"
         }
       },
       "scopedEvidence": "current",
@@ -123,7 +123,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-changes-checkpoint",
@@ -133,13 +133,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_changes:checkpoint",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "9ac1ef82d07a8e5c40e45a326df92e61ffdc70ec424923ed8a944f4f32b91961"
+          "receiptSha256": "6132def2b9307aec8add22e9b662ff9407f3cb5feb0909243d37b04d8d66314c"
         }
       },
       "scopedEvidence": "current",
@@ -157,7 +157,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-changes-diff",
@@ -167,13 +167,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_changes:diff",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "5f242110f12d562e3f7995e888f1d17721f27d898bdaf6fc7d22b402d2302c10"
+          "receiptSha256": "2acdef2393e218933924a35ca834c44b262e5a24d5949b39f81709088d91a6e4"
         }
       },
       "scopedEvidence": "current",
@@ -191,7 +191,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-changes-replay",
@@ -201,13 +201,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_changes:replay",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "d37a8439c99d99ab7bb393ebf5cb53aab193350574dfc2cda62429e7b1951ae0"
+          "receiptSha256": "fbc364788a567fd7382ef2b3621a12e99605efdbc2162c849155c676f0b5a2bb"
         }
       },
       "scopedEvidence": "current",
@@ -225,7 +225,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-changes-restore",
@@ -235,13 +235,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_changes:restore",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "923ba89850a188fb38eceb9e633ae467e1fb1210a80ad6174a9397fc6c22ac4d"
+          "receiptSha256": "9d855697c62078280f03d01b541e225e7036fa05133af88bc6d29af1dd27559f"
         }
       },
       "scopedEvidence": "current",
@@ -259,7 +259,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-changes-tidy-plan",
@@ -269,13 +269,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_changes:tidy_plan",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "d0af484f982bf1c92414276806afeb9a5f0b264b9169bad225bbbdbb4fdfc05b"
+          "receiptSha256": "999140b1446df8edc0378e395e7c29f752c44013d044bdd906056ea35c074b67"
         }
       },
       "scopedEvidence": "current",
@@ -293,7 +293,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-changes-tidy-run",
@@ -303,13 +303,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_changes:tidy_run",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "e990c074835f8e8476b6ecc989de11369a8806ce68f6c2c6c34b4b6a4171c9ce"
+          "receiptSha256": "e25e7caa11a30ab0fd927896b9a487d832542e9f0018f18c84fbb01303aac5be"
         }
       },
       "scopedEvidence": "current",
@@ -327,7 +327,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-compose-default",
@@ -337,13 +337,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_compose:default",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "fdb2b0d9500c794e0b07da4eb6c322388c23727f6b4d5a61ec34eeacf33f5a6f"
+          "receiptSha256": "9c461a98957104efcdfe88a79d1a297f58ff2fd36f3d3285c3a9c4650828422f"
         }
       },
       "scopedEvidence": "current",
@@ -367,7 +367,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-computer-approve-app",
@@ -377,13 +377,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_computer:approve_app",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "e385d043b8732753acaadef38da5c3fbb14ceb4f3ade1abb6a0d495b9cc762db"
+          "receiptSha256": "c16b16d079ca2db03efddca2cd4477ce46646791d08ddb1d0b80559bc2bb5191"
         }
       },
       "scopedEvidence": "current",
@@ -455,7 +455,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-computer-revoke-app",
@@ -465,13 +465,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_computer:revoke_app",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "b69cde52d92e53461cf2a53448cc45a5a7ab3f5a9203b968f7aa4448a4997db4"
+          "receiptSha256": "8db8de19f0af0afdb53c8d40b677d4f1885505306cd7dfeda1df801043a1cd0d"
         }
       },
       "scopedEvidence": "current",
@@ -513,7 +513,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-computer-status",
@@ -523,13 +523,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_computer:status",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "a387eb54b9aec4a0f2a32334265eb1ef9c5f6cd30758c6a7ffee62b37f5d9595"
+          "receiptSha256": "4fecf33814afec64525e468dc56b05931fd54313161fb7e161ca5171038f3be4"
         }
       },
       "scopedEvidence": "current",
@@ -547,7 +547,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-computer-stop",
@@ -557,13 +557,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_computer:stop",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "bd2c89fde6d34a0cf58827bf22be1d34de870389828f2d19fb2c07180b7de99e"
+          "receiptSha256": "5846c8e9e7f8dde6015e76277592f9799544d25177c0e734c2a273df0ad6070a"
         }
       },
       "scopedEvidence": "current",
@@ -635,7 +635,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-edit",
@@ -645,13 +645,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_edit:default",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "cb0bbc94f58829eb051073a91f2a081c41b19c646738abb14ecb0177eb2e4d79"
+          "receiptSha256": "99b8cd3a0901db9534bd9476680b4b9295a3b5760b4ef476cba00cc8c39e4a4c"
         }
       },
       "scopedEvidence": "current",
@@ -669,7 +669,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-exec",
@@ -679,13 +679,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_exec:default",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "d5a6a7e123b55f7fb4ad7e4f2256dfe71bb468eb1c3cd745ed1ff01441b57efc"
+          "receiptSha256": "ba7afe3537df0323e01b5b3438b304f2e951f2e4343ef4abbce0cbfb29af13d9"
         }
       },
       "scopedEvidence": "current",
@@ -703,7 +703,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-inspect-architecture",
@@ -713,13 +713,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_inspect:architecture",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "3c9e6c0adf81763dc2f7d1457c11482cc07b4def78b2ba4f75c98ad8b9a4c3f0"
+          "receiptSha256": "d6537312fd0f43a73e6e54da38b85055b9e15dab6a50e0c999ab35f1ae5d893b"
         }
       },
       "scopedEvidence": "current",
@@ -737,7 +737,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-inspect-audit",
@@ -747,13 +747,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_inspect:audit",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "6039fb438b399609b1c46a00a316db9da24ddc640962e2b1a57b5d9c2b4e2cf2"
+          "receiptSha256": "5804a0806eb939d2669ea0243f8cbcb56ab94da0f98549d9f827c24c8d299081"
         }
       },
       "scopedEvidence": "current",
@@ -771,7 +771,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-inspect-definition",
@@ -781,13 +781,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_inspect:definition",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "b8e75a384a5fa850a1d1a59bb4e992f508210f7c84f9eba1a32e44b09393031d"
+          "receiptSha256": "0ed9a5e1463ac9e6c4e4140c57c51806fe329422d72af3be39c9b2323b44ad87"
         }
       },
       "scopedEvidence": "current",
@@ -805,7 +805,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-inspect-diagnostics",
@@ -815,13 +815,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_inspect:diagnostics",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "e9802658b06907674700f17a091f73e2d66d14bc3c4f43ad135bb0823cb883ca"
+          "receiptSha256": "e6e235a2c3df0758578c249505320df11782172339ad3659a113cab1a815355d"
         }
       },
       "scopedEvidence": "current",
@@ -839,7 +839,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-inspect-hover",
@@ -849,13 +849,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_inspect:hover",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "99d78fe899bf2ad1cf07d5c80bac40c0316d8360842d7b0c54cdd41c4611fbf1"
+          "receiptSha256": "2343246efbbd8b056bf48bfe75e9c43280818a3f8b0b9d5720b0eaaa116b4a4b"
         }
       },
       "scopedEvidence": "current",
@@ -873,7 +873,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-inspect-impact",
@@ -883,13 +883,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_inspect:impact",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "36c105c29dacb1bf454d84363f486e4d59459561af8559bf3f79a1194bbef04e"
+          "receiptSha256": "386e111931b33a07e0b8e640e78208bb200fc0d4f5cfdf3539b53c19393e223c"
         }
       },
       "scopedEvidence": "current",
@@ -907,7 +907,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-inspect-implementation",
@@ -917,13 +917,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_inspect:implementation",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "b2fc13364e43cc27721c5a74ece97cd27f0dfa3430a4bb5d63bcf580fe6520d0"
+          "receiptSha256": "7962af98bb53f6be015bbb1a1a6a297e398d6684d67456c685b7410827d79625"
         }
       },
       "scopedEvidence": "current",
@@ -941,7 +941,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-inspect-references",
@@ -951,13 +951,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_inspect:references",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "eea5123091080fd3f21a2e712f425783cdd0bdd4c1cddefa474b5bd7385ed450"
+          "receiptSha256": "2b461b384bd7568eb0e48e768bed0e4ffa32e95bf0bc22eaf12cf11b2f861d14"
         }
       },
       "scopedEvidence": "current",
@@ -975,7 +975,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-inspect-related",
@@ -985,13 +985,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_inspect:related",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "52f6b892033510e111f5f730d184c216052a108374772fafb1e4300c64df92d5"
+          "receiptSha256": "22e9859975636a1a1b25023678d7474c364bafb6f69d5aafd4c2712b653cfa93"
         }
       },
       "scopedEvidence": "current",
@@ -1009,7 +1009,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-inspect-symbol",
@@ -1019,13 +1019,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_inspect:symbol",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "6ef68fc87f4693a6e1642238c668648249298e9ea50b81fb3307bf86a7858815"
+          "receiptSha256": "7bf4caf16eb53692594fd97132bed23d269b897e59a667a73ed4d7b49a34eb11"
         }
       },
       "scopedEvidence": "current",
@@ -1043,7 +1043,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-inspect-trace",
@@ -1053,13 +1053,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_inspect:trace",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "76294d93026233f9d480966e292aa8d80d5852a841f2e0ac12a3f1e27ef70c52"
+          "receiptSha256": "935a2811fc9249fa816e5279493d6578659136536e33920182ccc4a69fcef7c5"
         }
       },
       "scopedEvidence": "current",
@@ -1077,7 +1077,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-process-list",
@@ -1087,13 +1087,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_process:list",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "8ce7aa357fc32cde3fe4fbff92cb7ca71cb0f4be19359d1a3d7e3da1c4d02642"
+          "receiptSha256": "ff570f8ac24744d966befdcb7d309c5e30a30254a6dc9c1912cf6048905c7619"
         }
       },
       "scopedEvidence": "current",
@@ -1111,7 +1111,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-process-read",
@@ -1121,13 +1121,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_process:read",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "f1f641975bcefa7880fd22ddf685660fe40cf1fbb8fce53f50cef361fa6c4bc4"
+          "receiptSha256": "b96a08f05b2d585392c3e4cb4e8bdad73f1df8ea0be188c5a2094a0a67a4d2db"
         }
       },
       "scopedEvidence": "current",
@@ -1145,7 +1145,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-process-start",
@@ -1155,13 +1155,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_process:start",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "9d8dabd80ea8de62eb8ec0cd4dfa8553f3f773a41115d6aa01b516cc305c2cc8"
+          "receiptSha256": "a5da15bca2e4c5e4f4118b819f6a4b469f6b4d4db4a5f7675e7664b970c27681"
         }
       },
       "scopedEvidence": "current",
@@ -1179,7 +1179,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-process-stop",
@@ -1189,13 +1189,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_process:stop",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "4f86f33feaf21658603ce8f42964358fc7f5460dc4187ccfd363d9608afc8b09"
+          "receiptSha256": "53996c64cf782b78b67352d7f88710fff69e1b61af7b976f705e6e335e1261cf"
         }
       },
       "scopedEvidence": "current",
@@ -1213,7 +1213,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-process-write",
@@ -1223,13 +1223,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_process:write",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "51375f140e8269e3ce672303e0eb348aabc88c04f87f24c3a7d34f006b292a01"
+          "receiptSha256": "a4e84ca9e323211aa87b9e0cdd787fa2d973fbaa50d4582e25a9181b11111bb8"
         }
       },
       "scopedEvidence": "current",
@@ -1247,7 +1247,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-publish-commit",
@@ -1257,13 +1257,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_publish:commit",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "f01e04ae482a413755c6749845b81c470936e0a846c89f573013a24aa5ef104e"
+          "receiptSha256": "34ea5387ac8afdd2bbc1f1a4a782e300da634df9896cc9819fcf562a5d47ecd0"
         }
       },
       "scopedEvidence": "current",
@@ -1281,7 +1281,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-draft-pr",
@@ -1291,13 +1291,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_publish:draft_pr",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "2372e8814462925baf16092dbd1b16cf6e3073a145b04c24a4a01f7d16657562"
+          "receiptSha256": "ae0688be3d79c420468b04d3a2235e70a93c12ae45783947dad3d23e79c35818"
         }
       },
       "scopedEvidence": "current",
@@ -1321,7 +1321,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-read",
@@ -1331,13 +1331,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_read:default",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "b5c33c0239d5745ec06418a90c5b0e71d07031b29d48d22d81fbdfa0bbb31e0a"
+          "receiptSha256": "acd24c518633fe829d15d92e8d908c891d5227e6cc896b77758bdea5b1d837d3"
         }
       },
       "scopedEvidence": "current",
@@ -1355,7 +1355,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-search-semantic",
@@ -1365,13 +1365,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_search:semantic",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "0bf373ba2e00f660aec1fdf9f13cf7b8986d17f80df779b3652119f9babb1acf"
+          "receiptSha256": "c17b092034800ccce7157202af3acce88815ab23099684893858eba8527ce65c"
         }
       },
       "scopedEvidence": "current",
@@ -1389,7 +1389,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-text-search",
@@ -1399,13 +1399,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_search:text",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "e22f86a56a4054317e036ed4bcd8d06639d2d65baa8cdc55d5d1d277de6dcce8"
+          "receiptSha256": "f2fe1d33ccf844b4a7289133a74d4a2cdc0e49e5deb4da6c8a8101d57047954a"
         }
       },
       "scopedEvidence": "current",
@@ -1423,7 +1423,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-snapshot",
@@ -1433,13 +1433,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_snapshot:default",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "5366fe6982fd74d4fb380041bcd0d95f32d58ce33ea7adc63075c660df6bf505"
+          "receiptSha256": "62d140b44b12a31330c9eb3e12a561f949c0f9d140084c81196568a1df0518bb"
         }
       },
       "scopedEvidence": "current",
@@ -1453,10 +1453,38 @@
       "state": "unverified"
     },
     "relai_ui:interact": {
-      "milestones": {},
-      "scopedEvidence": "not_established",
-      "stage": null,
-      "state": "unverified"
+      "milestones": {
+        "1": {
+          "gates": [
+            "installed-deb-fresh-ui-interact-620",
+            "installed-deb-upgrade-ui-interact-620"
+          ],
+          "kind": "bounded-linked-rust-implementation"
+        },
+        "2": {
+          "canonicalClosure": {
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
+            "implementationCrate": "crates/relai-mcp"
+          },
+          "gate": "installed-deb-production-ui-interact",
+          "kind": "canonical-production-rust-route",
+          "productionDispatch": {
+            "entrypoint": "installed-production-default",
+            "handler": "rust",
+            "implementationCrate": "crates/relai-mcp",
+            "method": "tools/call",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
+            "routedBinding": "relai_ui:interact",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
+            "transport": "streamable-http",
+            "usedLegacyFallback": false
+          },
+          "receiptSha256": "b6c1d5ce0ce894db0cf0bc63f230e68bb5ccc312d7ea67843846778782f0fc42"
+        }
+      },
+      "scopedEvidence": "current",
+      "stage": 2,
+      "state": "Production route uses Rust"
     },
     "relai_ui:navigate": {
       "milestones": {
@@ -1469,7 +1497,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-ui-navigate",
@@ -1479,13 +1507,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_ui:navigate",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "f2a12ecb60aeb3d8e3adc3423c1a7b8bba93c1ffc6317b03fb66aed174eb8f1c"
+          "receiptSha256": "f0c225efb2edf0549fd2c41a303c442081760dd061e42dc961d5e472a5b7eb52"
         }
       },
       "scopedEvidence": "current",
@@ -1509,7 +1537,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-ui-reload",
@@ -1519,13 +1547,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_ui:reload",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "f235baff148ae14846836140ea504ac19a824a9831791e432b399513897da4dc"
+          "receiptSha256": "636a447f4f67525526ffcbec27d0aed5fc9a05cfbac4ef721b2415f9549842b0"
         }
       },
       "scopedEvidence": "current",
@@ -1543,7 +1571,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-ui-screenshot",
@@ -1553,13 +1581,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_ui:screenshot",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "c0f5ea1717b8dea1273c34a2226bd300aed78100b701d087925f0230c1b7afed"
+          "receiptSha256": "0339d20336a86373d671bd107c2bdbb2db5474708128ff78ba7bf25c6e5fb14f"
         }
       },
       "scopedEvidence": "current",
@@ -1577,7 +1605,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-ui-snapshot",
@@ -1587,13 +1615,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_ui:snapshot",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "7bf5d83c02c1236b206539bdc9d29c8ee0f290213828b177fc9358ac932ce6a0"
+          "receiptSha256": "1aeddcd0442fa44be753da0aec63dfc2b07c733dd71f5b50c53350fe903dc451"
         }
       },
       "scopedEvidence": "current",
@@ -1601,10 +1629,38 @@
       "state": "Production route uses Rust"
     },
     "relai_ui:start": {
-      "milestones": {},
-      "scopedEvidence": "not_established",
-      "stage": null,
-      "state": "unverified"
+      "milestones": {
+        "1": {
+          "gates": [
+            "installed-deb-fresh-ui-start-521",
+            "installed-deb-upgrade-ui-start-521"
+          ],
+          "kind": "bounded-linked-rust-implementation"
+        },
+        "2": {
+          "canonicalClosure": {
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
+            "implementationCrate": "crates/relai-mcp"
+          },
+          "gate": "installed-deb-production-ui-start",
+          "kind": "canonical-production-rust-route",
+          "productionDispatch": {
+            "entrypoint": "installed-production-default",
+            "handler": "rust",
+            "implementationCrate": "crates/relai-mcp",
+            "method": "tools/call",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
+            "routedBinding": "relai_ui:start",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
+            "transport": "streamable-http",
+            "usedLegacyFallback": false
+          },
+          "receiptSha256": "ccbe6eb697fa02b097f4c66cad97ab7e86a395f2bcf78bc2a0198f39a6753bab"
+        }
+      },
+      "scopedEvidence": "current",
+      "stage": 2,
+      "state": "Production route uses Rust"
     },
     "relai_ui:stop": {
       "milestones": {
@@ -1617,7 +1673,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-ui-stop",
@@ -1627,13 +1683,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_ui:stop",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "f9e2ba30f598837071a8efa113521ddd0b7f4d52816ec4ce158d7723adb5ffce"
+          "receiptSha256": "70cd0747091feee0a5bfe76ba48267b6879d303c49ac0ad4be592fe609f267d4"
         }
       },
       "scopedEvidence": "current",
@@ -1651,7 +1707,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-ui-viewport",
@@ -1661,13 +1717,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_ui:viewport",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "15df03f49e5840bcf0c23f5f192f4e723241e948c590ad664f00e8589cc36631"
+          "receiptSha256": "9fcf860a586c410adce7479ea4344f304cc2aabd79e9d74fe0020c5fa349c8ad"
         }
       },
       "scopedEvidence": "current",
@@ -1685,7 +1741,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-validate-checks",
@@ -1695,13 +1751,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_validate:checks",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "f1231d2bcfb1294b3816c5c709784050d9b903aac69b6739e7807716d5ecfc4c"
+          "receiptSha256": "c7a37b5df1357034e20ce60a364ad574c0f33ef1004e961e514349919ec58ea2"
         }
       },
       "scopedEvidence": "current",
@@ -1719,7 +1775,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-validate-diagnostics",
@@ -1729,13 +1785,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_validate:diagnostics",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "9a7c2f8bcaf155b3081d6d49207e50587a65767f30cf89d58911c7663a1d8b69"
+          "receiptSha256": "a5d684e57a9832340fed6daa1793297aaa588471177e0a819cd198cf9f8c7b6e"
         }
       },
       "scopedEvidence": "current",
@@ -1753,7 +1809,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-validate-http",
@@ -1763,13 +1819,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_validate:http",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "1f4361530e09cdff2e04ffe4f4289b5e4711a341e48094567a094f74bab5bb83"
+          "receiptSha256": "3c9b8558176cb6f7753f29fe003203beff28e00802dbdcf79fdc8607a7d90a95"
         }
       },
       "scopedEvidence": "current",
@@ -1787,7 +1843,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-work-begin",
@@ -1797,13 +1853,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_work:begin",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "d1d913d8ebdfd1ce59e02e882154d6303a86071c6b5ce91832b17d925a7db1eb"
+          "receiptSha256": "c4cffb03eea639e227a2e71e6f3d5e429cd6e2cbd29158c4d9e582945131cb1f"
         }
       },
       "scopedEvidence": "current",
@@ -1821,7 +1877,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-work-cancel",
@@ -1831,13 +1887,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_work:cancel",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "c642e984f7536f9a3d99c8ba443b50010eb87a2e02d0bfbb28ea4aa43b309402"
+          "receiptSha256": "aa838c9e6329be8f3af7a5e334fa19c8db39749e678ab1f96e72834464564716"
         }
       },
       "scopedEvidence": "current",
@@ -1855,7 +1911,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-work-complete",
@@ -1865,13 +1921,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_work:complete",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "0ece2df838ebd5a8fcc8f22fbfb67d26f51c8f55c02faa8d94ba92d521458f51"
+          "receiptSha256": "32e441e669db8cb0abe8e43b25e5214e08704f40461b69e8716edd25230c4b8b"
         }
       },
       "scopedEvidence": "current",
@@ -1889,7 +1945,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-work-context",
@@ -1899,13 +1955,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_work:context",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "60edf7f5a4bbd871f172664be6f24fe8ccf0d7085436a86210d7dd26c34e8aea"
+          "receiptSha256": "28ac8e541318d251cf97ada52b8cb582fac6bd1676e7bab8684cb9c29af13b60"
         }
       },
       "scopedEvidence": "current",
@@ -1923,7 +1979,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-work-finish",
@@ -1933,13 +1989,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_work:finish",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "1a5a76aabec63e8bcdf63ccffaf1d1ffaeeaedf6a4ae96c0c893b6ff8626645e"
+          "receiptSha256": "f8a367965afbcdd0b5e766aeaf82d704512629c694315371c2f984561975db5a"
         }
       },
       "scopedEvidence": "current",
@@ -1957,7 +2013,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-goal-pause",
@@ -1967,13 +2023,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_work:goal_pause",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "c2d801c24e1370ab1c58267a986d969d21cbad2bad54b7cdf07861b300121f52"
+          "receiptSha256": "810272e9caf46bfbc2ea961a9b5828748305c89b6f8ebabca43d227570f4c347"
         }
       },
       "scopedEvidence": "current",
@@ -1991,7 +2047,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-goal-resume",
@@ -2001,13 +2057,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_work:goal_resume",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "7d4c54fe309ee47854b3e4885921b73781cb7f62c6f693fa620bcb0500fed586"
+          "receiptSha256": "5d16d3512fbc08c3bcf4429ea96d269b19b6349d1ba5ef4a67b57821747adb0f"
         }
       },
       "scopedEvidence": "current",
@@ -2025,7 +2081,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-work-goal-status",
@@ -2035,13 +2091,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_work:goal_status",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "d157d6a5b8866260c0b62adea1a619342aff376b100713fd251386d69b72c7d2"
+          "receiptSha256": "5a2e32e8ac9cba6069b24db85d75bacbe6a760ad792003dcf8d6a0e547d73d81"
         }
       },
       "scopedEvidence": "current",
@@ -2059,7 +2115,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-goal-stop",
@@ -2069,13 +2125,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_work:goal_stop",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "774b47f3f5f18e9b4eb2c0e4ce6075c40537c4a42bd04889944a3046b1b8ccdc"
+          "receiptSha256": "49df9b179431df5c26ac9108e89611df3f8bd2fcd788f63cde604198ed656d45"
         }
       },
       "scopedEvidence": "current",
@@ -2093,7 +2149,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-goal-update",
@@ -2103,13 +2159,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_work:goal_update",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "748b0e19996b051c27cd192acf1e2e177288c9abd1fb3105c33fd10e7a363b1f"
+          "receiptSha256": "287a7b5364f4747aaf4ac4a1e73df2f829781dda78d31cf6e68312c63dd7b77c"
         }
       },
       "scopedEvidence": "current",
@@ -2127,7 +2183,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-work-history",
@@ -2137,13 +2193,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_work:history",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "f2d7006c40eb129b260bbf55083e89f1fb0f4babbc2ee8ce266fef16e2146b0b"
+          "receiptSha256": "31cf4f0067779cec7fce43d1e2fa8fa644b611e772e998f7a3b5843d7e3b7d00"
         }
       },
       "scopedEvidence": "current",
@@ -2161,7 +2217,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-work-plan",
@@ -2171,13 +2227,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_work:plan",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "fbb1bdf89eca8de55a1f01923c717566486ffaab531f58d919668b6aa4b625d3"
+          "receiptSha256": "dabc1d1c530aa13a8245be73d4eaa1ecc6eb7b0f6d18cf0c043f65356fecca80"
         }
       },
       "scopedEvidence": "current",
@@ -2195,7 +2251,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-work-result",
@@ -2205,13 +2261,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_work:result",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "d599fbbdfe3ab6bc923ba74157fbf1910f2824f871b7efc8a9c45705f5c89124"
+          "receiptSha256": "2c82c0f2a0a3b6e4d9240315b3c49be02e315a7b71f9efcf984a667699f61c15"
         }
       },
       "scopedEvidence": "current",
@@ -2229,7 +2285,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-work-status",
@@ -2239,13 +2295,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_work:status",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "8e8013f38da55bfceb044b77902e7aad8a3340e26178c6cb58b3f686728e872e"
+          "receiptSha256": "ada851579e5c5d5939db2eecc0bac71fe500651441b459d2e47dcae81d81e1e9"
         }
       },
       "scopedEvidence": "current",
@@ -2263,7 +2319,7 @@
         },
         "2": {
           "canonicalClosure": {
-            "canonicalClosureSha256": "d2bfa8ad40233eb8dc66eace856d7db222eec9aa81cd118b0efcf8b1529f0c74",
+            "canonicalClosureSha256": "5afdea171d00609ab20fd361047b5f2c7dffdb238820397e512801267ff7f14b",
             "implementationCrate": "crates/relai-mcp"
           },
           "gate": "installed-deb-production-work-stop",
@@ -2273,13 +2329,13 @@
             "handler": "rust",
             "implementationCrate": "crates/relai-mcp",
             "method": "tools/call",
-            "releaseArtifactSha256": "9ecd0212194d15cdf3de70abdfc8986b21498a2faa48f89585d25844b1737174",
+            "releaseArtifactSha256": "cc1d8ec92dea255fcb01bb49320af72cbbde8dd1d06485e812683c907a1500d5",
             "routedBinding": "relai_work:stop",
-            "serviceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+            "serviceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
             "transport": "streamable-http",
             "usedLegacyFallback": false
           },
-          "receiptSha256": "d3befa8e02122a44c8787ab9c3e2ec345a816a6eee7d4e7f9e3218953df1cd48"
+          "receiptSha256": "2828a1e386b569005af4acb7d220bc27a75fb784f0ed7ff00a73143e989f8071"
         }
       },
       "scopedEvidence": "current",
@@ -2288,9 +2344,9 @@
     }
   },
   "cumulativeConfirmedAtLeast": {
-    "0": 60,
-    "1": 60,
-    "2": 60,
+    "0": 62,
+    "1": 62,
+    "2": 62,
     "3": 0,
     "4": 0,
     "5": 0
@@ -2298,7 +2354,7 @@
   "exactlyAtStage": {
     "0": 0,
     "1": 0,
-    "2": 60,
+    "2": 62,
     "3": 0,
     "4": 0,
     "5": 0
@@ -2311,16 +2367,16 @@
     "4": "Differential parity passes",
     "5": "Production-certified"
   },
-  "linuxServiceSha256": "691cf5a085cb8b040c69b8cff1ae4a530b1b9bc7295e16f3fbf8ee1b6b2e32ea",
+  "linuxServiceSha256": "28deb991da77836461f9a868771df71766881e38115b0791b5b9ccd456ad3932",
   "publicBindings": 101,
   "publicFamilies": 16,
   "schemaVersion": 1,
   "scopedEvidenceCounts": {
-    "current": 60,
-    "not_established": 41
+    "current": 62,
+    "not_established": 39
   },
-  "sourceCandidateCommit": "65fd953e6c18603d2816f56b1e11385c57f5d039",
+  "sourceCandidateCommit": "f0cad1568ecbd65ea607d06734ac00adb9e84cae",
   "stockTagCommit": "d3fe775b8f61d858c6e205fba970bc4a21f43376",
-  "unverifiedStageBindings": 41,
-  "verifiedBoundedGateCount": 120
+  "unverifiedStageBindings": 39,
+  "verifiedBoundedGateCount": 124
 }
