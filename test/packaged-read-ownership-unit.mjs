@@ -36,6 +36,28 @@ const removedBridges = ['src/bridge/readCursor.js', 'src/bridge/readSelection.js
 const removedProjection = 'bin/relai-native/read-selection/project.wasm';
 const archivedFiles = [modulePath, ...legacyEffects, ...removedBridges];
 
+// Start must reach the normal installed Rust receiver and its real receipt
+// validator. No browser or child is launched in this source contract.
+async function checkInstalledUiStartRoute() {
+  const receiver = fs.readFileSync(path.join(root,'crates/relai-mcp/src/main.rs'),'utf8')
+    .match(/InstalledTool::Ui\b([\s\S]*?)=>\s*profile\.prepare_installed_ui\(/);
+  assert(receiver?.[1].includes('"start"'), 'installed UI receiver must admit Start');
+  const target = new URL('../src/mcp/installedRustActions.ts?ui-start-test',import.meta.url);
+  const hook = registerHooks({load(url,context,next) {
+    if (url !== target.href) return next(url,context);
+    return {format:'module-typescript',shortCircuit:true,source:fs.readFileSync(target,'utf8')
+      + '\nexport { readDispatchReceipt };'};
+  }});
+  const {readDispatchReceipt} = await import(target.href).finally(() => hook.deregister());
+  const request = {method:'tools/call',tool:'relai_ui',arguments:{action:'start'}};
+  for (const [role,transport] of [['stdio','stdio'],['authenticated-http','streamable-http']]) {
+    const receipt = {method:request.method,transport,routedBinding:'relai_ui:start'};
+    assert.deepEqual(readDispatchReceipt(receipt,request,role),receipt);
+    assert.throws(() => readDispatchReceipt({...receipt,routedBinding:'relai_ui:stop'},request,role),
+      {code:'NATIVE_ACTION_UNAVAILABLE',retryable:false});
+  }
+}
+
 // Run only inert writer handles in the isolated package ownership test.
 // No process, command, PTY allocation, additional store or alternate route.
 async function checkProcessWriteTurn() {
@@ -1706,6 +1728,7 @@ function probe(source, expected = 0) {
 }
 
 try {
+  await checkInstalledUiStartRoute();
   await checkProcessWriteTurn();
   await checkTidyPlanWriter();
   // The separate installed CLI fixture imports this private export from its

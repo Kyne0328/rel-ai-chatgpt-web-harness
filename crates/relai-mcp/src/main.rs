@@ -206,7 +206,7 @@ fn run_installed_action(transport: &str) -> Result<(), Box<dyn std::error::Error
                     },
                     InstalledRequest::Call {
                         tool: InstalledTool::Ui, arguments, ..
-                    } if matches!(arguments.get("action").and_then(serde_json::Value::as_str), Some("stop" | "viewport" | "snapshot" | "reload" | "screenshot" | "navigate")) =>
+                    } if matches!(arguments.get("action").and_then(serde_json::Value::as_str), Some("stop" | "viewport" | "snapshot" | "reload" | "screenshot" | "navigate" | "start")) =>
                         profile.prepare_installed_ui(arguments, fingerprint, aliases),
                     InstalledRequest::Call {
                         tool: InstalledTool::Browser, arguments, ..
